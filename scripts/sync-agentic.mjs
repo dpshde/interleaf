@@ -424,7 +424,9 @@ const BSB_BOOKS_DIR = path.join(DATA_DIR, "bsb");
 const KJV_BOOKS_DIR = path.join(DATA_DIR, "kjv");
 ensureDir(BSB_BOOKS_DIR);
 ensureDir(KJV_BOOKS_DIR);
-const fullCorpus = JSON.parse(fs.readFileSync(path.join(ROOT, "src/data/corpus.json"), "utf8"));
+const corpusRaw = fs.readFileSync(path.join(ROOT, "src/data/corpus.json"), "utf8");
+const corpusVersion = crypto.createHash("sha256").update(corpusRaw).digest("hex").slice(0, 10);
+const fullCorpus = JSON.parse(corpusRaw);
 const normalizeVerse = (v) => {
   if (Array.isArray(v)) {
     const [ref, bsb, kjv, entities, strongs] = v;
@@ -500,6 +502,7 @@ for (const [k, hs] of Object.entries(allHeadings)) {
 fs.writeFileSync(
   path.join(ROOT, "src/data/corpus-seed.json"),
   JSON.stringify({
+    corpusVersion,
     strongsLexicon: fullCorpus.strongsLexicon,
     chapterLayout: seedLayout,
     verses: seedVerses,

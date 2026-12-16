@@ -20,6 +20,7 @@ type CompactFullTuple = readonly [string, string, string, (readonly string[])?, 
 type ChapterHeadingList = ReadonlyArray<readonly [number, string]>;
 
 interface SeedCorpus {
+  readonly corpusVersion?: string;
   readonly loadedChapters?: readonly string[];
   readonly strongsLexicon: readonly StrongsEntry[];
   readonly chapterLayout: Record<string, ChapterBlock[]>;
@@ -44,6 +45,7 @@ interface RouteBibleSuggestionBundle {
 }
 
 const SEED = corpusSeed as unknown as SeedCorpus;
+const CORPUS_VERSION = SEED.corpusVersion ?? "v2";
 
 export const STRONGS_LEXICON: readonly StrongsEntry[] = SEED.strongsLexicon;
 export const STRONGS_BY_CODE: ReadonlyMap<string, StrongsEntry> = new Map(
@@ -208,11 +210,11 @@ export function isChapterHydrated(chapterRef: string): boolean {
 }
 
 export function isBookBsbLoaded(book: string): boolean {
-  return fullBsbLoaded || loadedBsbBooks.has(book);
+  return loadedBsbBooks.has(book);
 }
 
 export function isBookKjvLoaded(book: string): boolean {
-  return kjvLoaded || loadedKjvBooks.has(book);
+  return loadedKjvBooks.has(book);
 }
 
 export function isFullBsbLoaded(): boolean {
@@ -228,15 +230,15 @@ export function isSuggestionsLoaded(): boolean {
 }
 
 export function loadBookBsb(book: string): Promise<boolean> {
-  if (!isBrowserRuntime || fullBsbLoaded || loadedBsbBooks.has(book)) {
+  if (!isBrowserRuntime || loadedBsbBooks.has(book)) {
     return Promise.resolve(false);
   }
   const existing = pendingBsbBookPromises.get(book);
   if (existing) return existing;
-  const p = fetch(`/data/bsb/${book}.json`)
+  const p = fetch(`/data/bsb/${book}.json?v=${CORPUS_VERSION}`)
     .then((r) => (r.ok ? (r.json() as Promise<BsbShardPayload>) : null))
     .then((data) => {
-      if (!data) return false;
+      if (!data || !Array.isArray(data.verses) || data.verses.length === 0) return false;
       if (data.chapterLayout) Object.assign(chapterLayout, data.chapterLayout);
       if (data.chapterHeadings) Object.assign(chapterHeadings, data.chapterHeadings);
       for (const t of data.verses) hydrateTuple(t);
@@ -253,21 +255,28 @@ export function loadBookBsb(book: string): Promise<boolean> {
 }
 
 export function loadBookKjv(book: string): Promise<boolean> {
-  if (!isBrowserRuntime || kjvLoaded || loadedKjvBooks.has(book)) {
+  if (!isBrowserRuntime || loadedKjvBooks.has(book)) {
     return Promise.resolve(false);
   }
   const existing = pendingKjvBookPromises.get(book);
   if (existing) return existing;
   const p = Promise.all([
     loadBookBsb(book),
-    fetch(`/data/kjv/${book}.json`).then((r) => (r.ok ? (r.json() as Promise<Record<string, string>>) : null)),
+    fetch(`/data/kjv/${book}.json?v=${CORPUS_VERSION}`).then((r) =>
+      r.ok ? (r.json() as Promise<Record<string, string>>) : null,
+    ),
   ])
     .then(([, kjvMap]) => {
       if (!kjvMap) return false;
+      let applied = 0;
       for (const [ref, kjv] of Object.entries(kjvMap)) {
         const entry = verseByRef.get(ref);
-        if (entry) (entry.text as { BSB: string; KJV: string }).KJV = kjv;
+        if (entry) {
+          (entry.text as { BSB: string; KJV: string }).KJV = kjv;
+          applied++;
+        }
       }
+      if (applied === 0) return false;
       loadedKjvBooks.add(book);
       providerRevision++;
       return true;
@@ -283,15 +292,19 @@ export function loadBookKjv(book: string): Promise<boolean> {
 export function loadFullBsbCorpus(): Promise<boolean> {
   if (fullBsbLoaded || !isBrowserRuntime) return Promise.resolve(false);
   if (fullBsbPromise) return fullBsbPromise;
-  fullBsbPromise = fetch("/data/corpus-bsb.json")
+  fullBsbPromise = fetch(`/data/corpus-bsb.json?v=${CORPUS_VERSION}`)
     .then((r) => (r.ok ? (r.json() as Promise<BsbShardPayload>) : null))
     .then((data) => {
-      if (!data) return false;
+      if (!data || !Array.isArray(data.verses)) return false;
       if (data.chapterLayout) Object.assign(chapterLayout, data.chapterLayout);
       if (data.chapterHeadings) Object.assign(chapterHeadings, data.chapterHeadings);
       for (const t of data.verses) hydrateTuple(t);
-      for (const b of BOOKS) loadedBsbBooks.add(b.code);
-      fullBsbLoaded = true;
+      for (const b of BOOKS) {
+        if (hydratedChapters.has(`${b.code}.1`) && hydratedChapters.has(`${b.code}.${b.chapters}`)) {
+          loadedBsbBooks.add(b.code);
+        }
+      }
+      fullBsbLoaded = loadedBsbBooks.size >= BOOKS.length;
       providerRevision++;
       return true;
     })
@@ -307,7 +320,9 @@ export function loadKjvTranslation(): Promise<boolean> {
   if (kjvPromise) return kjvPromise;
   kjvPromise = Promise.all([
     loadFullBsbCorpus(),
-    fetch("/data/corpus-kjv.json").then((r) => (r.ok ? (r.json() as Promise<Record<string, string>>) : null)),
+    fetch(`/data/corpus-kjv.json?v=${CORPUS_VERSION}`).then((r) =>
+      r.ok ? (r.json() as Promise<Record<string, string>>) : null,
+    ),
   ])
     .then(([, kjvMap]) => {
       if (!kjvMap) return false;
@@ -315,8 +330,10 @@ export function loadKjvTranslation(): Promise<boolean> {
         const kjv = kjvMap[v.ref];
         if (kjv) (v.text as { BSB: string; KJV: string }).KJV = kjv;
       }
-      for (const b of BOOKS) loadedKjvBooks.add(b.code);
-      kjvLoaded = true;
+      for (const b of BOOKS) {
+        if (kjvMap[`${b.code}.1.1`]) loadedKjvBooks.add(b.code);
+      }
+      kjvLoaded = loadedKjvBooks.size >= BOOKS.length;
       providerRevision++;
       return true;
     })

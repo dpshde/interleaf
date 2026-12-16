@@ -56,6 +56,7 @@ import {
   getProviderRevision,
   isBookBsbLoaded,
   isBookKjvLoaded,
+  isChapterHydrated,
   isFullBsbLoaded,
   isKjvLoaded,
   layoutForChapter,
@@ -2246,7 +2247,7 @@ function loadBooksForChapters(chapters: readonly string[], translation: Translat
       if (!isBookKjvLoaded(book)) {
         cmds.push(LoadBookKjv.make({ book }).pipe(Command.map(() => Msg.DataHydrated())));
       }
-    } else if (!isBookBsbLoaded(book)) {
+    } else if (!isChapterHydrated(ch) || !isBookBsbLoaded(book)) {
       if (book !== "ROM" || chapters.some((c) => c.startsWith("ROM.") && c !== "ROM.8")) {
         cmds.push(LoadBookBsb.make({ book }).pipe(Command.map(() => Msg.DataHydrated())));
       }
@@ -5435,6 +5436,10 @@ export const App = Html.component({
                         h.div.key(cn.id).class("chapter-note-item").children(renderInlineNote(h, cn.text, cn.tags, cn.computedTags)),
                       ),
                     )
+                : null,
+
+              blocks.length === 0 && !isChapterHydrated(chapKey)
+                ? h.p.class("chapter-loading").children(`Loading ${humanRefLabel(chapKey)}…`)
                 : null,
 
               ...blocks.map((block, bIdx) => {

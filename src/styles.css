@@ -562,6 +562,14 @@ body,
   transition: background 0.08s ease;
 }
 
+.chapter-loading {
+  font-family: var(--font-ui);
+  font-size: 13px;
+  color: var(--ink-faint);
+  padding: 12px 0;
+  margin: 0;
+}
+
 .v-inline:hover {
   text-decoration: underline;
   text-decoration-color: var(--border-strong);
