@@ -2,7 +2,8 @@ import crypto from "crypto";
 import fs from "fs";
 import path from "path";
 
-const DIST = path.join(process.cwd(), "dist");
+const CF_ASSETS = path.join(process.cwd(), ".cloudflare/output/v1/workers/default/assets");
+const DIST = fs.existsSync(CF_ASSETS) ? CF_ASSETS : path.join(process.cwd(), "dist");
 let checks = 0;
 
 function assert(cond, msg) {

@@ -16,6 +16,7 @@
     "dev": "bun run sync:agentic && vite --host 0.0.0.0 --port 4179",
     "build": "bun run sync:agentic && vite build",
     "preview": "vite preview --host 0.0.0.0 --port 4179",
+    "deploy": "bun run sync:agentic && cf deploy",
     "typecheck": "tsc --noEmit",
     "test:vectors": "bun run scripts/verify-vectors.ts",
     "test:rust": "cargo test --manifest-path crates/interleaf-core/Cargo.toml",
@@ -26,7 +27,10 @@
     "effect": "^4.2.1"
   },
   "devDependencies": {
+    "@cloudflare/vite-plugin": "^2.0.3",
+    "cf": "^1.1.0",
     "typescript": "^7.0.2",
-    "vite": "^8.4.4"
+    "vite": "^8.4.4",
+    "wrangler": "^4.173.1"
   }
 }

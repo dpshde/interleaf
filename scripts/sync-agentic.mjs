@@ -56,7 +56,7 @@ fs.writeFileSync(
 );
 
 // 4. Emit sitemap.xml
-const SITE_ORIGIN = (process.env.INTERLEAF_ORIGIN || "https://interleaf.dev").replace(/\/$/, "");
+const SITE_ORIGIN = (process.env.INTERLEAF_ORIGIN || "https://interleaf.dpshade.workers.dev").replace(/\/$/, "");
 const pages = [
   "/",
   "/index.md",
@@ -185,7 +185,19 @@ interleaf bench
 `;
 fs.writeFileSync(path.join(PUBLIC, "index.md"), indexMd);
 
-// 7. Cloudflare Pages / Workers static headers for clean agent content-types & CORS
+// 7. Emit crisp minimal SVG OG image (/og.svg)
+fs.writeFileSync(
+  path.join(PUBLIC, "og.svg"),
+  `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
+  <rect width="1200" height="630" fill="#fdfcfa"/>
+  <rect x="72" y="72" width="1056" height="486" rx="16" fill="none" stroke="#e8e3d9" stroke-width="2"/>
+  <text x="120" y="250" font-family="Georgia, serif" font-size="76" font-weight="500" fill="#221f1c">Interleaf</text>
+  <text x="120" y="325" font-family="system-ui, sans-serif" font-size="30" fill="#6c665d">Agent-first, human-editable plain-text Bible study language (.leaf)</text>
+  <text x="120" y="420" font-family="monospace" font-size="24" fill="#b8423e">@ROM.8.1-2  mark blue "no condemnation"  ·  strict human/AI blame</text>
+</svg>\n`,
+);
+
+// 8. Cloudflare static headers for clean agent content-types & CORS
 fs.writeFileSync(
   path.join(PUBLIC, "_headers"),
   [

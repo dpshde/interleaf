@@ -1,13 +1,14 @@
 import fs from "fs";
 import path from "path";
+import { cloudflare } from "@cloudflare/vite-plugin";
 import { defineConfig, type Plugin } from "vite";
 
-/**
- * Serves /index.md when an AI agent requests `/` with `Accept: text/markdown`
- * in both `vite dev` and `vite preview`.
- */
 function markdownNegotiation(): Plugin {
-  const middleware = (req: { url?: string; headers?: Record<string, string | string[] | undefined> }, res: { setHeader: (k: string, v: string) => void; end: (b: string) => void }, next: () => void) => {
+  const middleware = (
+    req: { url?: string; headers?: Record<string, string | string[] | undefined> },
+    res: { setHeader: (k: string, v: string) => void; end: (b: string) => void },
+    next: () => void,
+  ) => {
     const accept = String(req.headers?.accept ?? "");
     const urlPath = (req.url ?? "/").split("?")[0];
     if ((urlPath === "/" || urlPath === "/index.html") && accept.includes("text/markdown")) {
@@ -34,7 +35,7 @@ function markdownNegotiation(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [markdownNegotiation()],
+  plugins: [cloudflare(), markdownNegotiation()],
   server: {
     host: "0.0.0.0",
     port: 4179,
