@@ -34,6 +34,7 @@ import {
   type CompletionItem,
   composeQueryParts,
   deleteLinesFromSource,
+  detectInlineIntent,
   type Diagnostic,
   evaluateQuery,
   evaluateRules,
@@ -111,6 +112,7 @@ const Msg = UiSchema.TaggedEnum({
   ClearSelection: {},
   // Inline Bear composer for the selected verse(s)
   InlineInput: { value: Schema.String, cursor: Schema.Number },
+  InlineOpenSlash: {},
   InlineCompleteMove: { delta: Schema.Number },
   InlineCompleteAccept: { index: Schema.Number },
   InlineCompleteClose: {},
@@ -1092,7 +1094,12 @@ export const App = Html.component({
 
       InlineInput: ({ value, cursor }) => {
         const sel = activeSelection($.model);
-        const items = sel ? completeInlineVerseInput(value, cursor, sel.canonical, $.model.translation) : [];
+        const doc = parseDocument($.model.source);
+        const computed = evaluateRules(doc, $.model.translation);
+        const ctx = { tags: extractAllTags(doc, computed), chains: doc.chains.map((c) => c.name) };
+        const items = sel
+          ? completeInlineVerseInput(value, cursor, sel.canonical, $.model.translation, undefined, ctx)
+          : [];
         return $.evolve({
           inlineDraft: value,
           inlineCursor: cursor,
@@ -1101,10 +1108,31 @@ export const App = Html.component({
         });
       },
 
+      InlineOpenSlash: () =>
+        $.evolve({
+          inlineDraft: "/",
+          inlineCursor: 1,
+          inlineCompleteOpen: true,
+          inlineCompleteIndex: 0,
+        }).run(
+          HtmlCommand.focus(InlineInputRef, () => Msg.Noop()),
+          HtmlCommand.select(InlineInputRef, () => Msg.Noop(), { start: 1, end: 1 }),
+        ),
+
       InlineCompleteMove: ({ delta }) => {
         const sel = activeSelection($.model);
         if (!sel) return $.model;
-        const items = completeInlineVerseInput($.model.inlineDraft, $.model.inlineCursor, sel.canonical, $.model.translation);
+        const doc = parseDocument($.model.source);
+        const computed = evaluateRules(doc, $.model.translation);
+        const ctx = { tags: extractAllTags(doc, computed), chains: doc.chains.map((c) => c.name) };
+        const items = completeInlineVerseInput(
+          $.model.inlineDraft,
+          $.model.inlineCursor,
+          sel.canonical,
+          $.model.translation,
+          undefined,
+          ctx,
+        );
         if (items.length === 0) return $.model;
         return $.evolve({
           inlineCompleteIndex: ($.model.inlineCompleteIndex + delta + items.length) % items.length,
@@ -1114,7 +1142,17 @@ export const App = Html.component({
       InlineCompleteAccept: ({ index }) => {
         const sel = activeSelection($.model);
         if (!sel) return $.model;
-        const items = completeInlineVerseInput($.model.inlineDraft, $.model.inlineCursor, sel.canonical, $.model.translation);
+        const doc = parseDocument($.model.source);
+        const computed = evaluateRules(doc, $.model.translation);
+        const ctx = { tags: extractAllTags(doc, computed), chains: doc.chains.map((c) => c.name) };
+        const items = completeInlineVerseInput(
+          $.model.inlineDraft,
+          $.model.inlineCursor,
+          sel.canonical,
+          $.model.translation,
+          undefined,
+          ctx,
+        );
         const picked = items[index] ?? items[0];
         if (!picked) return $.evolve({ inlineCompleteOpen: false });
         const nextVal =
@@ -1122,11 +1160,17 @@ export const App = Html.component({
           picked.insertText +
           $.model.inlineDraft.slice(picked.replaceEnd);
         const nextCur = picked.replaceStart + picked.insertText.length;
-        const nextItems = completeInlineVerseInput(nextVal, nextCur, sel.canonical, $.model.translation);
+        const nextItems = completeInlineVerseInput(nextVal, nextCur, sel.canonical, $.model.translation, undefined, ctx);
+        const keepOpen =
+          nextItems.length > 0 &&
+          (picked.insertText.endsWith(" ") ||
+            picked.insertText.endsWith('"') ||
+            picked.insertText.endsWith("#") ||
+            picked.insertText.endsWith("["));
         return $.evolve({
           inlineDraft: nextVal,
           inlineCursor: nextCur,
-          inlineCompleteOpen: nextItems.length > 0 && picked.insertText.endsWith(" "),
+          inlineCompleteOpen: keepOpen,
           inlineCompleteIndex: 0,
         }).run(
           HtmlCommand.focus(InlineInputRef, () => Msg.Noop()),
@@ -1556,10 +1600,19 @@ export const App = Html.component({
       }
     }
 
+    const inlineCtx = { tags: allTags, chains: doc.chains.map((c) => c.name) };
     const inlineCompletions =
       model.inlineCompleteOpen && sel
-        ? completeInlineVerseInput(model.inlineDraft, model.inlineCursor, sel.canonical, model.translation)
+        ? completeInlineVerseInput(
+            model.inlineDraft,
+            model.inlineCursor,
+            sel.canonical,
+            model.translation,
+            undefined,
+            inlineCtx,
+          )
         : [];
+    const inlineIntent = detectInlineIntent(model.inlineDraft);
     const editorCompletions =
       model.openPanel === "script" && model.editorCompleteOpen
         ? completeScript(model.source, model.editorCursor, model.translation)
@@ -2081,7 +2134,7 @@ export const App = Html.component({
                   .children(icon(h, I.close, 15)),
               ),
 
-              // Bear inline WYSIWYG input with autocomplete
+              // Passage Omnibox: calm plain-prose input + `/` slash command palette + live intent pill
               h.div.class("dock-composer-wrap").children(
                 h.form
                   .class("dock-composer")
@@ -2092,10 +2145,7 @@ export const App = Html.component({
                       .class("composer-field")
                       .attr("type", "text")
                       .attr("spellcheck", "false")
-                      .attr(
-                        "placeholder",
-                        `Write a note on ${humanRefLabel(sel.canonical)}, #tag, -> ROM.5.1, or mark blue "phrase"...`,
-                      )
+                      .attr("placeholder", "Write a note, or type / for commands…")
                       .value(model.inlineDraft)
                       .on("input", ({ value, selectionStart }) =>
                         Msg.InlineInput({ value, cursor: selectionStart ?? value.length }),
@@ -2107,7 +2157,7 @@ export const App = Html.component({
                           if (inlineCompletions.length > 0) {
                             if (key === "ArrowDown") return Msg.InlineCompleteMove({ delta: 1 });
                             if (key === "ArrowUp") return Msg.InlineCompleteMove({ delta: -1 });
-                            if (key === "Tab") {
+                            if (key === "Tab" || key === "Enter") {
                               return Msg.InlineCompleteAccept({ index: model.inlineCompleteIndex });
                             }
                             if (key === "Escape") return Msg.InlineCompleteClose();
@@ -2118,6 +2168,14 @@ export const App = Html.component({
                         },
                         { preventDefault: true },
                       ),
+                    inlineIntent
+                      ? h.span.class(`intent-pill intent-${inlineIntent}`).children(`↵ ${inlineIntent}`)
+                      : h.button
+                          .class("slash-btn")
+                          .attr("type", "button")
+                          .attr("title", "Open passage commands (/mark, /xref, /tag, /chain, /blame)")
+                          .on("click", Msg.InlineOpenSlash())
+                          .children("/"),
                   ),
                 renderAcList(
                   h,

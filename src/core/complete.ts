@@ -398,13 +398,136 @@ export function completeQuery(
   return [];
 }
 
+export interface InlineCompleteContext {
+  readonly tags?: readonly { readonly tag: string; readonly count: number }[];
+  readonly chains?: readonly string[];
+}
+
+export type InlineIntent = "note" | "mark" | "xref" | "chain" | null;
+
+export function detectInlineIntent(input: string): InlineIntent {
+  const t = input.trim();
+  if (!t || t.startsWith("/")) return null;
+  if (/^mark\b/i.test(t)) return "mark";
+  if (/^(xref\b|->|<->)/i.test(t)) return "xref";
+  if (/^chain\b/i.test(t)) return "chain";
+  return "note";
+}
+
 export function completeInlineVerseInput(
   input: string,
   cursor: number,
   verseRef: string,
   activeTranslation: Translation,
   provider: StudyProvider = defaultStudyProvider,
+  context: InlineCompleteContext = {},
 ): readonly CompletionItem[] {
+  const before = input.slice(0, cursor);
+
+  // 1. Slash command palette at start of input (`/`, `/m`, `/x`, `/t`, `/c`, `/n`)
+  const slashM = /^\/([a-z]*)$/i.exec(before);
+  if (slashM) {
+    const q = slashM[1].toLowerCase();
+    const firstVerse = expandRefToVerses(verseRef, provider.chapterVerseCount)[0];
+    const samplePhrase = provider
+      .getVerse(firstVerse)
+      ?.text[activeTranslation].split(/[,;:.!?—]+/)
+      .map((c) => c.trim())
+      .find((c) => c.length >= 6 && c.length <= 36);
+
+    return [
+      {
+        label: "/mark",
+        insertText: 'mark blue "',
+        detail: samplePhrase ? `Highlight phrase (e.g. "${samplePhrase}")` : "Highlight a phrase or verse",
+        kind: "style" as const,
+        replaceStart: 0,
+        replaceEnd: cursor,
+      },
+      {
+        label: "/xref",
+        insertText: "-> ",
+        detail: "Link a cross-reference with grab-bcv autocomplete",
+        kind: "ref" as const,
+        replaceStart: 0,
+        replaceEnd: cursor,
+      },
+      {
+        label: "/tag",
+        insertText: "#",
+        detail:
+          context.tags && context.tags.length > 0
+            ? `Reuse #tag (${context.tags.slice(0, 3).map((t) => t.tag).join(", ")})`
+            : "Add a #tag to this note",
+        kind: "keyword" as const,
+        replaceStart: 0,
+        replaceEnd: cursor,
+      },
+      {
+        label: "/chain",
+        insertText: "chain ",
+        detail:
+          context.chains && context.chains.length > 0
+            ? `Append to chain (${context.chains[0]})`
+            : "Add passage to a cross-reference chain",
+        kind: "keyword" as const,
+        replaceStart: 0,
+        replaceEnd: cursor,
+      },
+      {
+        label: "/blame",
+        insertText: "[by ",
+        detail: "Attribute note/mark to another author or source",
+        kind: "actor" as const,
+        replaceStart: 0,
+        replaceEnd: cursor,
+      },
+    ].filter((c) => c.label.slice(1).startsWith(q));
+  }
+
+  // 2. `#tag` autocomplete anywhere in the input (reuses existing study tags!)
+  const tagM = /(?:^|\s)(#[A-Za-z0-9_-]*)$/.exec(before);
+  if (tagM && context.tags && context.tags.length > 0) {
+    const prefix = tagM[1].toLowerCase();
+    const repStart = cursor - tagM[1].length;
+    const matches = context.tags
+      .filter((t) => t.tag.toLowerCase().startsWith(prefix))
+      .slice(0, 6)
+      .map((t) => ({
+        label: t.tag,
+        insertText: `${t.tag} `,
+        detail: `used ${t.count}× in study`,
+        kind: "keyword" as const,
+        replaceStart: repStart,
+        replaceEnd: cursor,
+      }));
+    if (matches.length > 0) return matches;
+  }
+
+  // 3. `chain ` autocomplete (existing chains in the file!)
+  const chainM = /^chain\s+"?([^"]*)$/i.exec(before);
+  if (chainM && context.chains && context.chains.length > 0) {
+    const q = chainM[1].toLowerCase();
+    const repStart = before.toLowerCase().indexOf("chain ") + 6;
+    return context.chains
+      .filter((name) => name.toLowerCase().includes(q))
+      .slice(0, 6)
+      .map((name) => ({
+        label: `"${name}"`,
+        insertText: `"${name}"`,
+        detail: `append ${verseRef} to chain`,
+        kind: "keyword" as const,
+        replaceStart: repStart,
+        replaceEnd: cursor,
+      }));
+  }
+
+  // 4. Only trigger structured syntax completions on explicit triggers (never hijack plain prose!)
+  const hasExplicitTrigger =
+    /^(mark|xref|note)\b/i.test(before) ||
+    /(?:->|<->|\[\[|\[)/.test(before);
+  if (!hasExplicitTrigger) return [];
+
   const synthetic = `@${verseRef}\n  ${input}`;
   const offset = verseRef.length + 4;
   return completeScript(synthetic, offset + cursor, activeTranslation, provider).map((item) => ({

@@ -1058,6 +1058,34 @@ export function deleteLinesFromSource(source: string, startLine: number, endLine
   return lines.join("\n").replace(/\n{3,}/g, "\n\n").trim() + "\n";
 }
 
+export function appendRefToChainInSource(
+  source: string,
+  chainName: string,
+  ref: string,
+  actor = "human:dylan",
+): string {
+  const cleanName = chainName.trim().replace(/^"|"$/g, "");
+  if (!cleanName) return source;
+  const lines = source.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const m = /^chain\s+"([^"]+)"/.exec(lines[i].trim());
+    if (m && m[1].toLowerCase() === cleanName.toLowerCase()) {
+      let j = i + 1;
+      while (j < lines.length && /^\s+\S/.test(lines[j])) j++;
+      const targetIdx = j - 1;
+      if (targetIdx > i) {
+        lines[targetIdx] = `${lines[targetIdx].trimEnd()} -> ${ref}`;
+      } else {
+        lines.splice(i + 1, 0, `  ${ref}`);
+      }
+      return lines.join("\n");
+    }
+  }
+  const doc = parseDocument(source);
+  const meta = doc.header.by !== actor ? ` [by ${actor}]` : "";
+  return `${source.trimEnd()}\n\nchain "${cleanName}"${meta}\n  ${ref}\n`;
+}
+
 export function applyInlineInputToSource(
   source: string,
   ref: string,
@@ -1069,6 +1097,10 @@ export function applyInlineInputToSource(
   const doc = parseDocument(source);
   const needBy = doc.header.by !== actor;
 
+  const chainM = /^chain\s+"?([^"]+)"?$/i.exec(trimmed);
+  if (chainM) {
+    return appendRefToChainInSource(source, chainM[1], ref, actor);
+  }
   if (/^(mark|xref|note)\s+/i.test(trimmed)) {
     const hasBracket = /\[[^\]]+\]\s*$/.test(trimmed);
     const suffix = needBy && !hasBracket ? ` [by ${actor}]` : "";
@@ -1088,7 +1120,6 @@ export function applyInlineInputToSource(
     .trim();
   const tagStr = tags.length > 0 ? ` ${tags.join(" ")}` : "";
   const meta = needBy ? ` [by ${actor}]` : "";
-  // If user typed raw double quotes or multiple lines, emit a clean `note:` block instead of escaping!
   if (cleanText.includes('"') || cleanText.includes("\n")) {
     const bodyLines = cleanText
       .split(/\r?\n/)
