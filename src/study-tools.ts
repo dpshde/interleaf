@@ -16,10 +16,12 @@ export {
   guideDocumentDiagnostics,
   guideInlineInput,
   guideQuery,
+  normalizeQueryRefClauses,
   type GuidedDiagnostic,
   type GuidedQuery,
   type GuideFix,
   type InlineHint,
+  type NormalizedRefQuery,
 } from "./core/guide";
 export {
   buildDiffHunks,

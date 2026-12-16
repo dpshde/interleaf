@@ -909,6 +909,114 @@ function isMidTypingLine(rawLine: string): boolean {
   return false;
 }
 
+const QUERY_NAMED_SCOPES: Readonly<Record<string, string>> = {
+  ot: "OT",
+  nt: "NT",
+  torah: "Torah",
+  history: "History",
+  wisdom: "Wisdom",
+  prophets: "Prophets",
+  gospels: "Gospels",
+  acts: "Acts",
+  epistles: "Epistles",
+  apocalyptic: "Apocalyptic",
+};
+
+export interface NormalizedRefQuery {
+  readonly query: string;
+  readonly summary: string;
+  readonly corrections: readonly {
+    readonly field: string;
+    readonly rawVal: string;
+    readonly correctedClause: string;
+    readonly label: string;
+  }[];
+}
+
+/**
+ * Uses Interleaf's grab-bcv parser (`parseRef`) and canonical scope names to normalize
+ * casual Bible references inside query `where` clauses (e.g. `ref romans` → `ref in ROM`,
+ * `ref rom 8` → `ref in ROM.8`, `ref in psalms 51` → `ref in PSA.51`, `from nt` → `from in NT`).
+ * Returns `null` when no ref clause needed correction.
+ */
+export function normalizeQueryRefClauses(rawQuery: string): NormalizedRefQuery | null {
+  const trimmed = rawQuery.trim();
+  if (!trimmed) return null;
+
+  const corrections: Array<{
+    field: string;
+    rawVal: string;
+    correctedClause: string;
+    label: string;
+  }> = [];
+
+  const next = trimmed.replace(
+    /(^|\b(?:where|and|or|not)\s+|\(\s*)(ref|from|to|links)\s+(?:(not\s+in|in|!=|=|~)\s+)?([^\s()"=<>!~][^()"=<>!~]*?)(?=\s+(?:and|or|group\s+by|order\s+by|limit)\b|\s*\)|$)/gi,
+    (full, prefix: string, rawField: string, rawOp: string | undefined, rawVal: string) => {
+      const valTrim = rawVal.trim();
+      if (!valTrim) return full;
+      const valLow = valTrim.toLowerCase();
+      // Never treat mid-typing operators as refs
+      if (valLow === "in" || valLow === "not" || valLow === "not in") return full;
+
+      const field = rawField.toLowerCase();
+      const opLow = rawOp ? rawOp.replace(/\s+/g, " ").toLowerCase() : null;
+
+      let canonical: string | null = null;
+      let label: string | null = null;
+      let isExactVerse = false;
+
+      const namedScope = QUERY_NAMED_SCOPES[valLow];
+      if (namedScope) {
+        canonical = namedScope;
+        label = namedScope;
+      } else {
+        const parsed = parseRef(valTrim);
+        if (parsed) {
+          canonical = parsed.canonical;
+          label = humanRefLabel(parsed.canonical);
+          isExactVerse = parsed.verseStart !== null && parsed.verseEnd === parsed.verseStart;
+        }
+      }
+
+      if (!canonical || !label) return full;
+
+      // Choose the right operator:
+      // - Missing op or `~` -> `in`
+      // - `=` on a whole book/chapter (not a single verse) -> `in` (since `ref = ROM` returns 0 matches)
+      // - Otherwise preserve `in`, `not in`, `!=`, or `=` on exact single verse
+      const nextOp =
+        !opLow || opLow === "~"
+          ? "in"
+          : opLow === "=" && !isExactVerse
+            ? "in"
+            : opLow;
+
+      const correctedClause = `${field} ${nextOp} ${canonical}`;
+      const originalClause = `${rawField} ${rawOp ? `${rawOp} ` : ""}${valTrim}`.replace(/\s+/g, " ");
+      if (originalClause === correctedClause) return full;
+
+      corrections.push({
+        field,
+        rawVal: valTrim,
+        correctedClause,
+        label,
+      });
+      return `${prefix}${correctedClause}`;
+    },
+  );
+
+  if (corrections.length === 0 || next === trimmed) return null;
+
+  const first = corrections[0];
+  const summary =
+    corrections.length === 1
+      ? `Parsed '${first.rawVal}' → ${first.correctedClause}`
+      : `Normalized ${corrections.length} Bible refs via grab-bcv`;
+
+  return { query: next, summary, corrections };
+}
+
 function guideWhereClauseError(
   whereExpr: string,
   error: string,
@@ -916,6 +1024,25 @@ function guideWhereClauseError(
   indent: string,
 ): { message: string; example?: string; fixes: GuideFix[] } {
   const fixes: GuideFix[] = [];
+
+  // Casual grab-bcv ref shorthand (e.g. `where ref romans` -> `where ref in ROM`)
+  const refNorm = normalizeQueryRefClauses(whereExpr);
+  if (refNorm) {
+    const nextLine = `${indent}where ${refNorm.query}`;
+    const first = refNorm.corrections[0];
+    fixes.push({
+      id: `where-bcv:${lineNum}`,
+      label: `Use ${first.correctedClause}`,
+      preview: nextLine.trim(),
+      startLine: lineNum,
+      endLine: lineNum,
+      replacement: [nextLine],
+    });
+    return {
+      message: `${refNorm.summary} (${first.label}).`,
+      fixes,
+    };
+  }
 
   // Unknown field typo / synonym
   const unkM = /Unknown query field '([^']+)'/i.exec(error);
@@ -2334,6 +2461,18 @@ export function guideQuery(
       tone: "typing",
       message: "Continue with another filter condition.",
       chips,
+    };
+  }
+
+  // 2b. Casual grab-bcv ref shorthand inside `where` (e.g. `verses where ref romans` -> `verses where ref in ROM`,
+  // `verses where ref in rom 8` -> `verses where ref in ROM.8`, `xrefs where from nt and to psalms 51`)
+  const refNorm = normalizeQueryRefClauses(q);
+  if (refNorm) {
+    const first = refNorm.corrections[0];
+    return {
+      tone: "suggestion",
+      message: `${refNorm.summary} (${first.label}).`,
+      chips: [{ label: refNorm.query, query: refNorm.query }],
     };
   }
 

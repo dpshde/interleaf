@@ -977,6 +977,112 @@ export function completeQuery(
     }));
   }
 
+  // 4b. grab-bcv shorthand completion for ref/from/to/links (handles omitted `in` like `ref romans`
+  // or multi-word refs like `ref in rom 8`, `ref rom 8`, `from psalms 51`)
+  const refBcvM =
+    /(?:^|.*\b(?:where|and|or|not)\s+|.*\(\s*)(ref|from|to|links)\s+(?:(not\s+in|in|!=|=|~)\s+)?([1-3]?\s*[A-Za-z][^()"=<>!~]*)$/i.exec(
+      before,
+    );
+  if (refBcvM && !/\b(?:and|or|group\s+by|order\s+by|limit)\b/i.test(refBcvM[3])) {
+    const rawOp = refBcvM[2]?.replace(/\s+/g, " ").toLowerCase() ?? null;
+    const rawVal = refBcvM[3];
+    const trimmedVal = rawVal.trim();
+    const trimmedLow = trimmedVal.toLowerCase();
+    const hasTrailingSpace = /\s$/.test(rawVal);
+
+    if (!rawOp && !hasTrailingSpace && trimmedLow && ("in".startsWith(trimmedLow) || "not in".startsWith(trimmedLow))) {
+      const repStart = cursor - rawVal.length;
+      const ops = [
+        { label: "in", insertText: "in ", detail: "inside book, chapter, testament, or pericope" },
+        { label: "not in", insertText: "not in ", detail: "outside book, chapter, or testament" },
+      ].filter((o) => o.label.startsWith(trimmedLow));
+      if (ops.length > 0) {
+        return ops.map((o) => ({
+          label: o.label,
+          insertText: o.insertText,
+          detail: o.detail,
+          kind: "keyword" as const,
+          replaceStart: repStart,
+          replaceEnd: cursor,
+        }));
+      }
+    }
+
+    if (trimmedVal && trimmedLow !== "in" && trimmedLow !== "not" && trimmedLow !== "not in") {
+      const scopeNames: Record<string, { canonical: string; detail: string }> = {
+        ot: { canonical: "OT", detail: "Old Testament" },
+        nt: { canonical: "NT", detail: "New Testament" },
+        torah: { canonical: "Torah", detail: "Genesis–Deuteronomy" },
+        wisdom: { canonical: "Wisdom", detail: "Job–Song of Solomon" },
+        prophets: { canonical: "Prophets", detail: "Isaiah–Malachi" },
+        gospels: { canonical: "Gospels", detail: "Matthew–John" },
+        epistles: { canonical: "Epistles", detail: "Romans–Jude" },
+      };
+      const named = scopeNames[trimmedLow];
+      const parsed = named ? null : parseRef(trimmedVal);
+      const canonical = named?.canonical ?? parsed?.canonical ?? null;
+
+      if (canonical) {
+        const alreadyCanonical = rawOp !== null && rawOp !== "~" && trimmedVal === canonical;
+        // If already canonical with a trailing space (e.g. `verses where ref in ROM `),
+        // let combinator completion (`and`, `or`, `group by`) run instead.
+        if (!(alreadyCanonical && hasTrailingSpace)) {
+          const repStart = cursor - rawVal.length;
+          const isExactVerse = Boolean(parsed && parsed.verseStart !== null && parsed.verseEnd === parsed.verseStart);
+          const needOp = !rawOp || rawOp === "~" || (rawOp === "=" && !isExactVerse);
+          const prefixOp = !rawOp ? "in " : "";
+          const insertText = `${prefixOp}${canonical} `;
+          const label = prefixOp ? `${prefixOp}${canonical}` : canonical;
+          const bookInfo = parsed ? BOOK_BY_CODE.get(parsed.book) : undefined;
+          const detail = named
+            ? named.detail
+            : parsed && parsed.chapter === null && bookInfo
+              ? `${bookInfo.name} (${bookInfo.testament})`
+              : `${humanRefLabel(canonical)} · grab-bcv`;
+
+          // If user typed `ref ~ rom 8`, replace from the `~` onward so operator is fixed too
+          const fullStart =
+            rawOp === "~" || (rawOp === "=" && !isExactVerse)
+              ? cursor - rawVal.length - (refBcvM[2]?.length ?? 0) - 1
+              : repStart;
+          const fullInsert =
+            rawOp === "~" || (rawOp === "=" && !isExactVerse) ? `in ${canonical} ` : insertText;
+          const fullLabel =
+            rawOp === "~" || (rawOp === "=" && !isExactVerse) ? `in ${canonical}` : label;
+
+          const items: CompletionItem[] = [
+            {
+              label: fullLabel,
+              insertText: fullInsert,
+              detail,
+              kind: "ref",
+              replaceStart: Math.max(0, fullStart),
+              replaceEnd: cursor,
+            },
+          ];
+
+          // When typing a book name (no chapter yet), also offer loaded chapters in that book
+          if (parsed && parsed.chapter === null && !needOp) {
+            for (const ch of provider.loadedChapters) {
+              if (ch.startsWith(`${parsed.book}.`)) {
+                items.push({
+                  label: ch,
+                  insertText: `${ch} `,
+                  detail: `${bookInfo?.name ?? parsed.book} ch. ${ch.split(".")[1]}`,
+                  kind: "ref",
+                  replaceStart: repStart,
+                  replaceEnd: cursor,
+                });
+              }
+              if (items.length >= 6) break;
+            }
+          }
+          return items;
+        }
+      }
+    }
+  }
+
   // 4. Value position: `<field> <op> <partial-value>`
   const valM = /([A-Za-z]+(?:\[(?:BSB|KJV)\])?)\s*(=|!=|~|\bin)\s*("?[^"\s()]*)$/i.exec(before);
   if (valM) {

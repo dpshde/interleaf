@@ -1356,7 +1356,24 @@ function buildOmniEntries(model: Model): {
           : "";
 
   if (effectiveQuery && tools) {
-    const res = tools.evaluateQuery(effectiveQuery, doc, computedMarks, model.translation, demoStudyProvider);
+    let res = tools.evaluateQuery(effectiveQuery, doc, computedMarks, model.translation, demoStudyProvider);
+    if (!res.ok && isStructured) {
+      const fixedRef = tools.normalizeQueryRefClauses(effectiveQuery);
+      if (fixedRef) {
+        const fixedRes = tools.evaluateQuery(fixedRef.query, doc, computedMarks, model.translation, demoStudyProvider);
+        if (fixedRes.ok) {
+          entries.push({
+            id: `fixref:${fixedRef.query}`,
+            kind: "query",
+            badge: "Fix",
+            title: fixedRef.query,
+            subtitle: `${fixedRef.summary} · ${fixedRes.items.length} ${fixedRes.items.length === 1 ? "match" : "matches"}`,
+            action: Msg.OmniSetQuery({ query: fixedRef.query }),
+          });
+          res = fixedRes;
+        }
+      }
+    }
     if (!res.ok) {
       const tags = allTags.map((t) => t.tag);
       return {
