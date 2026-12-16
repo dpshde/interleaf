@@ -238,6 +238,7 @@ const Msg = UiSchema.TaggedEnum({
   OmniMove: { delta: Schema.Number },
   OmniConfirm: {},
   OmniTabComplete: { shift: Schema.Boolean },
+  OmniCompleteMove: { delta: Schema.Number },
   OmniSetQuery: { query: Schema.String },
   OmniPickComplete: { index: Schema.Number },
   OmniToggleFilterPicker: {},
@@ -2459,10 +2460,11 @@ export const App = Html.component({
         if (!tools) return $.model;
         const qCtx = getDerivedWorkspace($.model.source, $.model.layers, $.model.translation).queryCompleteCtx;
         const items = tools.completeQuery($.model.omniInput, $.model.omniCursor, demoStudyProvider, qCtx);
-        if (items.length === 0) return $.model;
+        const visibleCount = Math.min(items.length, 6);
+        if (visibleCount === 0) return $.model;
         if (shift) {
           return $.evolve({
-            omniCompleteIndex: ($.model.omniCompleteIndex + 1) % items.length,
+            omniCompleteIndex: ($.model.omniCompleteIndex + 1) % visibleCount,
           });
         }
         const picked = items[$.model.omniCompleteIndex] ?? items[0];
@@ -2482,6 +2484,18 @@ export const App = Html.component({
           HtmlCommand.focus(OmniInputRef, () => Msg.Noop()),
           HtmlCommand.select(OmniInputRef, () => Msg.Noop(), { start: nextCur, end: nextCur }),
         );
+      },
+
+      OmniCompleteMove: ({ delta }) => {
+        const tools = getStudyTools();
+        if (!tools) return $.model;
+        const qCtx = getDerivedWorkspace($.model.source, $.model.layers, $.model.translation).queryCompleteCtx;
+        const items = tools.completeQuery($.model.omniInput, $.model.omniCursor, demoStudyProvider, qCtx);
+        const visibleCount = Math.min(items.length, 6);
+        if (visibleCount <= 1) return $.model;
+        return $.evolve({
+          omniCompleteIndex: ($.model.omniCompleteIndex + delta + visibleCount) % visibleCount,
+        });
       },
 
       OmniPickComplete: ({ index }) => {
@@ -3435,10 +3449,24 @@ export const App = Html.component({
                         )
                         .on(
                           "keydown",
-                          ({ key, shift, composing }) => {
+                          ({ key, shift, ctrl, alt, meta, composing, selectionStart, selectionEnd }) => {
                             if (composing) return undefined;
                             if (key === "ArrowDown") return Msg.OmniMove({ delta: 1 });
                             if (key === "ArrowUp") return Msg.OmniMove({ delta: -1 });
+                            if (
+                              omniCompletions.length > 1 &&
+                              !shift &&
+                              !ctrl &&
+                              !alt &&
+                              !meta &&
+                              selectionStart === model.omniInput.length &&
+                              selectionEnd === model.omniInput.length
+                            ) {
+                              if (key === "ArrowRight") return Msg.OmniCompleteMove({ delta: 1 });
+                              if (key === "ArrowLeft" && model.omniCompleteIndex > 0) {
+                                return Msg.OmniCompleteMove({ delta: -1 });
+                              }
+                            }
                             if (key === "Enter") return Msg.OmniConfirm();
                             if (key === "Tab") return Msg.OmniTabComplete({ shift });
                             if (key === "Escape") return Msg.ClosePanels();
