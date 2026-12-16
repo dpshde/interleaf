@@ -767,7 +767,7 @@ export function completeScript(
       { label: 'chain ""', detail: "ordered cross-reference chain" },
       { label: 'rule ""', detail: "declarative highlight or auto-tag rule" },
       { label: "by human:dylan", detail: "strict-blame document actor" },
-      { label: "v11n eng", detail: "versification (eng | org | lxx)" },
+      { label: "v11n eng", detail: "versification (eng | org | lxx | cath)" },
     ]
       .filter((t) => t.label.toLowerCase().startsWith(q))
       .map((t) => ({
@@ -1120,6 +1120,8 @@ export function completeQuery(
       const scopeNames: Record<string, { canonical: string; detail: string }> = {
         ot: { canonical: "OT", detail: "Old Testament" },
         nt: { canonical: "NT", detail: "New Testament" },
+        dc: { canonical: "DC", detail: "Deuterocanon (USFM 3.0)" },
+        deuterocanon: { canonical: "Deuterocanon", detail: "Tobit–2 Maccabees & LXX additions" },
         torah: { canonical: "Torah", detail: "Genesis–Deuteronomy" },
         wisdom: { canonical: "Wisdom", detail: "Job–Song of Solomon" },
         prophets: { canonical: "Prophets", detail: "Isaiah–Malachi" },
@@ -1227,6 +1229,8 @@ export function completeQuery(
       const scopes: Array<{ label: string; insert: string; detail: string }> = [
         { label: "OT", insert: "OT ", detail: "Old Testament" },
         { label: "NT", insert: "NT ", detail: "New Testament" },
+        { label: "DC", insert: "DC ", detail: "Deuterocanon (USFM 3.0)" },
+        { label: "Deuterocanon", insert: "Deuterocanon ", detail: "Tobit–2 Maccabees & LXX additions" },
         { label: "Torah", insert: "Torah ", detail: "Genesis–Deuteronomy" },
         { label: "Wisdom", insert: "Wisdom ", detail: "Job–Song of Solomon" },
         { label: "Prophets", insert: "Prophets ", detail: "Isaiah–Malachi" },
@@ -1393,12 +1397,12 @@ export function completeQuery(
     }
 
     if (field === "testament") {
-      return (["OT", "NT"] as const)
+      return (["OT", "NT", "DC"] as const)
         .filter((t) => t.toLowerCase().startsWith(q))
         .map((t) => ({
           label: t,
           insertText: `${t} `,
-          detail: t === "OT" ? "Old Testament" : "New Testament",
+          detail: t === "OT" ? "Old Testament" : t === "NT" ? "New Testament" : "Deuterocanon",
           kind: "ref" as const,
           replaceStart: repStart,
           replaceEnd: cursor,
@@ -1406,7 +1410,7 @@ export function completeQuery(
     }
 
     if (field === "section") {
-      return (["Torah", "History", "Wisdom", "Prophets", "Gospels", "Acts", "Epistles", "Apocalyptic"] as const)
+      return (["Torah", "History", "Wisdom", "Prophets", "Gospels", "Acts", "Epistles", "Apocalyptic", "Deuterocanon"] as const)
         .filter((s) => s.toLowerCase().startsWith(q))
         .map((s) => ({
           label: s,

@@ -577,13 +577,13 @@ export function parseDocument(source: string): ParsedDocument {
       }
       const v11nM = /^v11n\s+(\S+)$/.exec(trimmed);
       if (v11nM) {
-        if (v11nM[1] === "eng" || v11nM[1] === "org" || v11nM[1] === "lxx") v11n = v11nM[1];
+        if (v11nM[1] === "eng" || v11nM[1] === "org" || v11nM[1] === "lxx" || v11nM[1] === "cath") v11n = v11nM[1];
         else {
           diagnostics.push({
             line: lineNum,
             severity: "error",
             code: "E007",
-            message: `Unknown versification '${v11nM[1]}'. Expected eng, org, or lxx.`,
+            message: `Unknown versification '${v11nM[1]}'. Expected eng, org, lxx, or cath.`,
           });
         }
         continue;

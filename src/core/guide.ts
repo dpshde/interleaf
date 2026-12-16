@@ -904,7 +904,7 @@ function isMidTypingLine(rawLine: string): boolean {
   if (/^note\s+"[^"]*$/i.test(t)) return true;
   if (/^read\s+\d{1,4}(?:-\d{0,2}(?:-\d{0,2})?)?$/i.test(t)) return true;
   if (/^by\s+(?:h|hu|hum|huma|human:?|s|so|sou|sour|sourc|source:?|a|ai:?|g|gr|gro|grou|group:?)$/i.test(t)) return true;
-  if (/^v11n\s+(?:e|en|o|or|l|lx)$/i.test(t)) return true;
+  if (/^v11n\s+(?:e|en|o|or|l|lx|c|ca|cat)$/i.test(t)) return true;
   if (/^where\s+.*(?:\band|\bor|\bnot|=|!=|~|\bin)$/i.test(t)) return true;
   return false;
 }
@@ -912,6 +912,8 @@ function isMidTypingLine(rawLine: string): boolean {
 const QUERY_NAMED_SCOPES: Readonly<Record<string, string>> = {
   ot: "OT",
   nt: "NT",
+  dc: "DC",
+  deuterocanon: "Deuterocanon",
   torah: "Torah",
   history: "History",
   wisdom: "Wisdom",
@@ -1119,7 +1121,7 @@ export function normalizeQueryClauses(
       } else if (field === "section") {
         if (opLow) return full;
         const sec = QUERY_NAMED_SCOPES[valLow];
-        if (!sec || sec === "OT" || sec === "NT") return full;
+        if (!sec || sec === "OT" || sec === "NT" || sec === "DC") return full;
         nextOp = "=";
         nextVal = sec;
         label = sec;

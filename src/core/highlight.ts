@@ -119,7 +119,7 @@ export function tokenizeScriptLine(line: string): readonly HighlightToken[] {
         kind = `style-${lower}` as TokenKind;
       } else if (QUERY_OPS.has(lower)) {
         kind = "op";
-      } else if (text === "BSB" || text === "KJV" || text === "OT" || text === "NT") {
+      } else if (text === "BSB" || text === "KJV" || text === "OT" || text === "NT" || text === "DC") {
         kind = "ref";
       }
       firstWordSeen = true;
@@ -170,7 +170,7 @@ const QL_FIELDS = new Set([
 ]);
 
 const QL_RE =
-  /("(?:[^"\\]|\\.)*")|(\/(?:[^/\\]|\\.)+\/[gimsuy]*)|(\b(?:ai|human|source|group|rule):[A-Za-z0-9._*-]+\b)|(\b\d{4}-\d{2}-(?:\d{2}|\*)|\b\d{4}-\*)|(\b[GH]\d{1,5}\b)|(\b[1-3]?[A-Z]{2,3}\.\d+(?:\.\d+(?:-\d+(?:\.\d+)?)?)?\b)|(#[A-Za-z][A-Za-z0-9_-]*)|(!=|>=|<=|[=~<>()])|(\btext\[(?:BSB|KJV)\])|(\b[A-Za-z][A-Za-z0-9_-]*\b)/gi;
+  /("(?:[^"\\]|\\.)*")|(\/(?:[^/\\]|\\.)+\/[gimsuy]*)|(\b(?:ai|human|source|group|rule):[A-Za-z0-9._*-]+\b)|(\b\d{4}-\d{2}-(?:\d{2}|\*)|\b\d{4}-\*)|(\b[GH]\d{1,5}\b)|(\b(?:[1-4]?[A-Z]{2,3}|S3Y|PS2)\.\d+(?:\.\d+(?:-\d+(?:\.\d+)?)?)?\b)|(#[A-Za-z][A-Za-z0-9_-]*)|(!=|>=|<=|[=~<>()])|(\btext\[(?:BSB|KJV)\])|(\b[A-Za-z][A-Za-z0-9_-]*\b)/gi;
 
 /**
  * Highlights live Omnibox QL queries (`verses where ref in ROM and strongs = G5485 group by book`)
@@ -210,9 +210,10 @@ export function tokenizeQueryInput(input: string): readonly HighlightToken[] {
       else if (
         text === "OT" ||
         text === "NT" ||
+        text === "DC" ||
         text === "BSB" ||
         text === "KJV" ||
-        /^(ROM|GEN|PSA|ISA|JHN|GAL|REV|MAT|MRK|LUK|ACT|EPH|PHP|COL|HEB)$/i.test(text)
+        /^(ROM|GEN|PSA|ISA|JHN|GAL|REV|MAT|MRK|LUK|ACT|EPH|PHP|COL|HEB|TOB|JDT|ESG|WIS|SIR|BAR|LJE|S3Y|SUS|BEL|1MA|2MA|1ES|MAN|PS2|3MA|2ES|4MA|DAG)$/i.test(text)
       ) {
         kind = "ref";
       }

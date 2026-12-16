@@ -1,6 +1,7 @@
 import {
   BOOK_BY_CODE,
   BOOKS,
+  CATHOLIC_DC_CODES,
   expandRefToVerses,
   humanRefLabel,
   parseRef,
@@ -1258,7 +1259,13 @@ export function evaluateQuery(
   }
 
   if (target === "chapters") {
+    const v11n = doc.header.v11n;
+    const queryMentionsDc = astMentionsDeuterocanon(whereAst);
     for (const book of BOOKS) {
+      if (book.testament === "DC" && !queryMentionsDc) {
+        const inV11n = v11n === "lxx" || (v11n === "cath" && CATHOLIC_DC_CODES.has(book.code));
+        if (!inV11n) continue;
+      }
       const counts = ENG_VERSE_COUNTS[book.code] ?? [];
       for (let ch = 1; ch <= counts.length; ch++) {
         const chapRef = `${book.code}.${ch}`;
@@ -1710,6 +1717,27 @@ export function matchStrongsForPhrase(
   return null;
 }
 
+function valueMentionsDeuterocanon(val: string): boolean {
+  const t = val.trim();
+  const up = t.toUpperCase();
+  if (up === "DC" || up === "DEUTEROCANON") return true;
+  const p = parseRef(t);
+  return Boolean(p && BOOK_BY_CODE.get(p.book)?.testament === "DC");
+}
+
+function astMentionsDeuterocanon(ast: WhereAst): boolean {
+  if (ast.kind === "true") return false;
+  if (ast.kind === "or" || ast.kind === "and") {
+    return astMentionsDeuterocanon(ast.left) || astMentionsDeuterocanon(ast.right);
+  }
+  if (ast.kind === "not") return astMentionsDeuterocanon(ast.expr);
+  const f = ast.field.toLowerCase();
+  if (f !== "ref" && f !== "book" && f !== "testament" && f !== "section") return false;
+  if (ast.rhs.kind === "scalar") return valueMentionsDeuterocanon(ast.rhs.value);
+  if (ast.rhs.kind === "list") return ast.rhs.values.some(valueMentionsDeuterocanon);
+  return false;
+}
+
 export function liftShorthandToQuery(
   raw: string,
   provider: StudyProvider = emptyStudyProvider,
@@ -1728,7 +1756,7 @@ export function liftShorthandToQuery(
   if (unreadM) {
     const scopeRaw = unreadM[1].trim();
     const up = scopeRaw.toUpperCase();
-    const scope = up === "OT" || up === "NT" ? up : parseRef(scopeRaw)?.canonical ?? null;
+    const scope = up === "OT" || up === "NT" || up === "DC" ? up : parseRef(scopeRaw)?.canonical ?? null;
     if (scope) {
       return {
         label: `Unread chapters in ${scope}`,
@@ -1771,7 +1799,7 @@ export function liftShorthandToQuery(
   let scopeLabel = "";
   if (scopeRaw) {
     const up = scopeRaw.toUpperCase();
-    if (up === "OT" || up === "NT") {
+    if (up === "OT" || up === "NT" || up === "DC") {
       scopeClause = `ref in ${up}`;
       scopeLabel = up;
     } else {

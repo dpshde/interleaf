@@ -1,7 +1,7 @@
 use crate::parser::{ActorKind, Artifact, Blame, ChainDef, ParsedDocument};
 use crate::refs::{
-    classify_ref_scope, compare_canonical_ref, human_ref_label, lookup_book, parse_ref,
-    ref_in_scope, ref_overlaps, BOOKS,
+    classify_ref_scope, compare_canonical_ref, human_ref_label, is_catholic_dc_book, lookup_book,
+    parse_ref, ref_in_scope, ref_overlaps, BOOKS,
 };
 use crate::v11n_eng::eng_max_verse;
 use std::cmp::Ordering;
@@ -1823,8 +1823,54 @@ pub fn evaluate_query(raw_query: &str, doc: &ParsedDocument) -> QueryResult {
     let gb = parsed.group_by.as_deref();
     let mut items = Vec::new();
 
+fn value_mentions_deuterocanon(val: &str) -> bool {
+    let t = val.trim();
+    if t.eq_ignore_ascii_case("DC") || t.eq_ignore_ascii_case("Deuterocanon") {
+        return true;
+    }
+    if let Some(p) = parse_ref(t) {
+        if let Some(b) = lookup_book(&p.book) {
+            return b.testament == "DC";
+        }
+    }
+    false
+}
+
+fn ast_mentions_deuterocanon(ast: &WhereAst) -> bool {
+    match ast {
+        WhereAst::True => false,
+        WhereAst::Or(a, b) | WhereAst::And(a, b) => {
+            ast_mentions_deuterocanon(a) || ast_mentions_deuterocanon(b)
+        }
+        WhereAst::Not(e) => ast_mentions_deuterocanon(e),
+        WhereAst::Cmp { field, rhs, .. } => {
+            let f = field.to_ascii_lowercase();
+            if !matches!(f.as_str(), "ref" | "book" | "testament" | "section") {
+                return false;
+            }
+            match rhs {
+                RhsValue::Scalar(v) => value_mentions_deuterocanon(v),
+                RhsValue::List(vs) => vs.iter().any(|v| value_mentions_deuterocanon(v)),
+                RhsValue::Regex { .. } => false,
+            }
+        }
+    }
+}
+
     if parsed.target == "chapters" {
+        let v11n = doc.header.v11n.as_str();
+        let query_mentions_dc = ast_mentions_deuterocanon(&ast);
         for book in BOOKS {
+            if book.testament == "DC" && !query_mentions_dc {
+                let in_v11n = match v11n {
+                    "lxx" => true,
+                    "cath" => is_catholic_dc_book(book.code),
+                    _ => false,
+                };
+                if !in_v11n {
+                    continue;
+                }
+            }
             for ch in 1..=book.chapters {
                 let chap_ref = format!("{}.{}", book.code, ch);
                 let ctx = EvalCtx {

@@ -214,6 +214,23 @@ chain "Seed of the Woman" [rel fulfills, by human:dylan]
 
         // verses target honestly reports corpus-free limitation
         assert!(!evaluate_query("verses where ref in ROM.8", &doc).ok);
+
+        // Deuterocanonical USFM 3.0 codes + v11n eng/cath/lxx chapter bounds
+        assert_eq!(evaluate_query("chapters", &doc).items.len(), 1189);
+        assert_eq!(evaluate_query("chapters where ref in WIS", &doc).items.len(), 19);
+        assert_eq!(evaluate_query("chapters where ref in DC", &doc).items.len(), 217);
+
+        let cath_doc = parse_document(
+            "v11n cath\nby human:dylan\n@WIS.2.23\n  note \"Created for incorruption.\" #wisdom\n@1MA.2.50\n  read 2026-12-16\n@S3Y.1.29\n  mark gold\n",
+        );
+        assert!(cath_doc.diagnostics.is_empty(), "cath diags: {:?}", cath_doc.diagnostics);
+        assert_eq!(evaluate_query("chapters", &cath_doc).items.len(), 1326);
+        assert_eq!(evaluate_query("notes where ref in DC", &cath_doc).items.len(), 1);
+        assert_eq!(evaluate_query("notes where ref in Deuterocanon", &cath_doc).items.len(), 1);
+
+        let lxx_doc = parse_document("v11n lxx\nby human:dylan\n@PS2.1.1\n  note \"Psalm 151.\"\n");
+        assert!(lxx_doc.diagnostics.is_empty(), "lxx diags: {:?}", lxx_doc.diagnostics);
+        assert_eq!(evaluate_query("chapters", &lxx_doc).items.len(), 1406);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 import { engMaxVerse } from "./v11n-eng";
 
-export type Testament = "OT" | "NT";
+export type Testament = "OT" | "NT" | "DC";
 export type Section =
   | "Torah"
   | "History"
@@ -9,10 +9,11 @@ export type Section =
   | "Gospels"
   | "Acts"
   | "Epistles"
-  | "Apocalyptic";
+  | "Apocalyptic"
+  | "Deuterocanon";
 
 export type Translation = "BSB" | "KJV";
-export type Versification = "eng" | "org" | "lxx";
+export type Versification = "eng" | "org" | "lxx" | "cath";
 
 export interface BookMeta {
   readonly code: string;
@@ -121,6 +122,26 @@ const RAW_BOOKS: ReadonlyArray<[string, string, string[], Testament, Section, nu
   ["3JN", "3 John", ["3jn", "3john", "3 john"], "NT", "Epistles", 1],
   ["JUD", "Jude", ["jud", "jude"], "NT", "Epistles", 1],
   ["REV", "Revelation", ["rev", "re", "revelation"], "NT", "Apocalyptic", 22],
+  // Standard USFM 3.0 Deuterocanonical / Apocryphal books (Paratext eng.vrs)
+  ["TOB", "Tobit", ["tob", "tobit"], "DC", "Deuterocanon", 14],
+  ["JDT", "Judith", ["jdt", "jdth", "judith"], "DC", "Deuterocanon", 16],
+  ["ESG", "Esther (Greek)", ["esg", "gkest", "greek esther", "addesth", "additions to esther"], "DC", "Deuterocanon", 10],
+  ["WIS", "Wisdom of Solomon", ["wis", "wisd", "wisdom", "wisdom of solomon"], "DC", "Deuterocanon", 19],
+  ["SIR", "Sirach", ["sir", "sirach", "ecclus", "ecclesiasticus", "ben sira"], "DC", "Deuterocanon", 51],
+  ["BAR", "Baruch", ["bar", "baruch"], "DC", "Deuterocanon", 6],
+  ["LJE", "Letter of Jeremiah", ["lje", "epjer", "letter of jeremiah", "epistle of jeremiah"], "DC", "Deuterocanon", 1],
+  ["S3Y", "Song of the Three Young Men", ["s3y", "pr azar", "prayer of azariah", "song of the three", "song of the three young men"], "DC", "Deuterocanon", 1],
+  ["SUS", "Susanna", ["sus", "susanna"], "DC", "Deuterocanon", 1],
+  ["BEL", "Bel and the Dragon", ["bel", "bel and the dragon"], "DC", "Deuterocanon", 1],
+  ["1MA", "1 Maccabees", ["1ma", "1macc", "1 macc", "1 maccabees"], "DC", "Deuterocanon", 16],
+  ["2MA", "2 Maccabees", ["2ma", "2macc", "2 macc", "2 maccabees"], "DC", "Deuterocanon", 15],
+  ["1ES", "1 Esdras", ["1es", "1esd", "1 esd", "1 esdras"], "DC", "Deuterocanon", 9],
+  ["MAN", "Prayer of Manasseh", ["man", "prman", "pr man", "prayer of manasseh"], "DC", "Deuterocanon", 1],
+  ["PS2", "Psalm 151", ["ps2", "addps", "psalm 151"], "DC", "Deuterocanon", 1],
+  ["3MA", "3 Maccabees", ["3ma", "3macc", "3 macc", "3 maccabees"], "DC", "Deuterocanon", 7],
+  ["2ES", "2 Esdras", ["2es", "2esd", "2 esd", "2 esdras", "4 ezra"], "DC", "Deuterocanon", 16],
+  ["4MA", "4 Maccabees", ["4ma", "4macc", "4 macc", "4 maccabees"], "DC", "Deuterocanon", 18],
+  ["DAG", "Daniel (Greek)", ["dag", "gkdan", "greek daniel"], "DC", "Deuterocanon", 14],
 ];
 
 export const BOOKS: readonly BookMeta[] = RAW_BOOKS.map(
@@ -134,6 +155,17 @@ export const BOOKS: readonly BookMeta[] = RAW_BOOKS.map(
     order: idx,
   }),
 );
+
+export const PROTESTANT_BOOKS: readonly BookMeta[] = BOOKS.filter((b) => b.testament !== "DC");
+export const CATHOLIC_DC_CODES: ReadonlySet<string> = new Set([
+  "TOB",
+  "JDT",
+  "WIS",
+  "SIR",
+  "BAR",
+  "1MA",
+  "2MA",
+]);
 
 export const BOOK_BY_CODE: ReadonlyMap<string, BookMeta> = new Map(BOOKS.map((b) => [b.code, b]));
 
@@ -220,23 +252,27 @@ function parseRefUncached(s: string): ParsedRef | null {
     return { book: code, chapter, verseStart, endChapter: ec, verseEnd: verseEnd ?? verseStart, canonical };
   };
 
-  // 1. Cross-chapter canonical or human form: "ISA.52.13-53.12" or "Isa 52:13-53:12"
+  // 0. Exact bare book name (handles "Psalm 151", "S3Y", "PS2", "Wisdom of Solomon", etc.)
+  const bareEarly = resolveBookCode(s);
+  if (bareEarly) return build(bareEarly, null, null, null, null);
+
+  // 1. Cross-chapter canonical or human form: "ISA.52.13-53.12", "Isa 52:13-53:12", "1 Maccabees 1:1-2:10"
   const crossM =
-    /^([1-3]?\s*[A-Za-z]+(?:\s+of\s+[A-Za-z]+)?)[.\s]+(\d+)[:.](\d+)\s*[-–—]\s*(\d+)[:.](\d+)$/.exec(s);
+    /^([1-4]?\s*[A-Za-z][A-Za-z0-9]*(?:\s+[A-Za-z]+){0,5})[.\s]+(\d+)[:.](\d+)\s*[-–—]\s*(\d+)[:.](\d+)$/.exec(s);
   if (crossM) {
     const code = resolveBookCode(crossM[1]);
     if (code) return build(code, Number(crossM[2]), Number(crossM[3]), Number(crossM[4]), Number(crossM[5]));
   }
 
-  // 2. Canonical or human chapter range: "ROM.5-8", "Rom 5-8", "Genesis 4-7"
-  const chapRangeM = /^([1-3]?\s*[A-Za-z]+(?:\s+of\s+[A-Za-z]+)?)[.\s]+(\d+)\s*[-–—]\s*(\d+)$/.exec(s);
+  // 2. Canonical or human chapter range: "ROM.5-8", "Rom 5-8", "Genesis 4-7", "1MA.1-2"
+  const chapRangeM = /^([1-4]?\s*[A-Za-z][A-Za-z0-9]*(?:\s+[A-Za-z]+){0,5})[.\s]+(\d+)\s*[-–—]\s*(\d+)$/.exec(s);
   if (chapRangeM) {
     const code = resolveBookCode(chapRangeM[1]);
     if (code) return build(code, Number(chapRangeM[2]), null, Number(chapRangeM[3]), null);
   }
 
-  // 3. Canonical dot form: BOOK(.CH(.V(-V2)?)?)?
-  const dotM = /^([1-3]?[A-Za-z]+)(?:\.(\d+)(?:\.(\d+)(?:-(\d+))?)?)?$/.exec(s);
+  // 3. Canonical dot form: BOOK(.CH(.V(-V2)?)?)? (supports S3Y.1.29, PS2.1.1, 4MA.1.1)
+  const dotM = /^([1-4]?[A-Za-z][A-Za-z0-9]*)(?:\.(\d+)(?:\.(\d+)(?:-(\d+))?)?)?$/.exec(s);
   if (dotM) {
     const code = resolveBookCode(dotM[1]);
     if (code) {
@@ -247,9 +283,9 @@ function parseRefUncached(s: string): ParsedRef | null {
     }
   }
 
-  // 4. Compact or spaced grab-bcv form: "rom8", "rom8:15", "jn3 16", "ps 51:1-4", "1 cor 13 4"
+  // 4. Compact or spaced grab-bcv form: "rom8", "rom8:15", "jn3 16", "ps 51:1-4", "1 cor 13 4", "s3y 1:29"
   const flexM =
-    /^([1-3]?\s*[A-Za-z]+(?:\s+of\s+[A-Za-z]+)?)\s*(\d+)(?:(?:\s*[:.\s]\s*)(\d+)(?:\s*[-–—]\s*(\d+))?)?$/.exec(
+    /^([1-4]?\s*[A-Za-z]+(?:\s+[A-Za-z]+){0,5}|S3Y|PS2)\s*(\d+)(?:(?:\s*[:.\s]\s*)(\d+)(?:\s*[-–—]\s*(\d+))?)?$/i.exec(
       s,
     );
   if (flexM) {
@@ -337,7 +373,7 @@ export function refInScope(ref: string, scope: string): boolean {
 
   const s = scope.trim();
   const upper = s.toUpperCase();
-  if (upper === "OT" || upper === "NT") return book.testament === upper;
+  if (upper === "OT" || upper === "NT" || upper === "DC") return book.testament === upper;
   if (book.section.toLowerCase() === s.toLowerCase()) return true;
 
   const target = parseRef(s);
@@ -444,7 +480,7 @@ export type AtRefSegment =
 
 /** Shared `@Ref` source pattern (reused by both inline `@Ref` linkifying and `.leaf` syntax highlighting). */
 export const AT_REF_PATTERN =
-  "@[1-3]?\\s*[A-Za-z]+(?:\\s+of\\s+[A-Za-z]+)?\\s+\\d+(?::\\d+(?:-\\d+(?::\\d+)?)?|-\\d+)?|@[1-3]?[A-Za-z]+(?:\\.\\d+(?:\\.\\d+(?:-\\d+(?:\\.\\d+)?)?|-\\d+)?)?";
+  "@[1-4]?\\s*[A-Za-z]+(?:\\s+(?:of|and|the)\\s+[A-Za-z]+)*\\s+\\d+(?::\\d+(?:-\\d+(?::\\d+)?)?|-\\d+)?|@(?:[1-4]?[A-Za-z]+|S3Y|PS2)(?:\\.\\d+(?:\\.\\d+(?:-\\d+(?:\\.\\d+)?)?|-\\d+)?)?";
 
 const AT_REF_RE = new RegExp(`(?:${AT_REF_PATTERN})`, "g");
 
@@ -461,8 +497,8 @@ export function splitTextWithAtRefs(text: string): readonly AtRefSegment[] {
     const rawRef = m[0].slice(1);
     const parsed = parseRef(rawRef);
     if (!parsed) continue;
-    // Avoid false positives on lowercase prose like `@is` or `@am`; allow bare book refs only when uppercase USFM (e.g. `@ROM`, `@1CO`)
-    if (parsed.chapter === null && !/^[1-3]?[A-Z]{2,3}$/.test(rawRef)) continue;
+    // Avoid false positives on lowercase prose like `@is` or `@am`; allow bare book refs only when uppercase USFM (e.g. `@ROM`, `@1CO`, `@S3Y`, `@PS2`)
+    if (parsed.chapter === null && !/^(?:[1-4]?[A-Z]{2,3}|S3Y|PS2)$/.test(rawRef)) continue;
 
     if (start > last) out.push({ kind: "text", text: text.slice(last, start) });
     out.push({ kind: "at-ref", text: m[0], canonical: parsed.canonical });
@@ -492,7 +528,7 @@ const AMBIGUOUS_LOWERCASE_BOOK_WORDS = new Set([
 // 1. Human `Book Ch:V` (with optional range or cross-chapter range), e.g. `1 Corinthians 7:9`, `1 Cor. 7:9`, `Isa 52:13–53:12`
 // 2. Canonical dot-notation, e.g. `1CO.7.9`, `ROM.8.1-4`, `PSA.51`
 const PROSE_REF_RE =
-  /(?<![A-Za-z0-9_])(?:([1-3]?\s*[A-Za-z]{2,}(?:\s+of\s+[A-Za-z]+)?)\.?\s+(\d{1,3}:\d{1,3}(?:\s*[-–—]\s*\d{1,3}(?::\d{1,3})?)?)|([1-3]?[A-Z]{2,3}\.\d{1,3}(?:\.\d{1,3}(?:-\d{1,3}(?:\.\d{1,3})?)?|-\d{1,3})?))(?![A-Za-z0-9_])/g;
+  /(?<![A-Za-z0-9_])(?:([1-4]?\s*[A-Za-z]{2,}(?:\s+(?:of|and|the)\s+[A-Za-z]+)*)\.?\s+(\d{1,3}:\d{1,3}(?:\s*[-–—]\s*\d{1,3}(?::\d{1,3})?)?)|((?:[1-4]?[A-Z]{2,3}|S3Y|PS2)\.\d{1,3}(?:\.\d{1,3}(?:-\d{1,3}(?:\.\d{1,3})?)?|-\d{1,3})?))(?![A-Za-z0-9_])/g;
 
 /**
  * Extracts high-confidence bare Scripture references written in plain note prose

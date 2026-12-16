@@ -573,7 +573,7 @@ pub fn parse_document(source: &str) -> ParsedDocument {
                 }
             } else if let Some(rest) = trimmed.strip_prefix("v11n ") {
                 let v = rest.trim();
-                if matches!(v, "eng" | "org" | "lxx") {
+                if matches!(v, "eng" | "org" | "lxx" | "cath") {
                     header.v11n = v.into();
                 } else {
                     diags.push(Diagnostic::new(line_num, "error", "E007", format!("Unknown v11n '{v}'")));

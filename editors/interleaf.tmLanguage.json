@@ -22,7 +22,7 @@
       "name": "comment.line.number-sign.interleaf"
     },
     "anchors": {
-      "match": "^@[1-3]?[A-Za-z]+(?:\\.\\d+(?:\\.\\d+(?:-\\d+(?:\\.\\d+)?)?)?)?",
+      "match": "^@(?:[1-4]?[A-Za-z]+|S3Y|PS2)(?:\\.\\d+(?:\\.\\d+(?:-\\d+(?:\\.\\d+)?)?)?)?",
       "name": "entity.name.section.anchor.interleaf"
     },
     "headers": {
@@ -60,7 +60,7 @@
       "name": "constant.numeric.strongs.interleaf"
     },
     "refs": {
-      "match": "\\b[1-3]?[A-Z]{2,3}\\.\\d+(?:\\.\\d+(?:-\\d+(?:\\.\\d+)?)?)?\\b",
+      "match": "\\b(?:[1-4]?[A-Z]{2,3}|S3Y|PS2)\\.\\d+(?:\\.\\d+(?:-\\d+(?:\\.\\d+)?)?)?\\b",
       "name": "constant.other.reference.interleaf"
     },
     "tags": {
