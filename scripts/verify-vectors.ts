@@ -7,6 +7,7 @@ import {
   decodeUtf8Base64,
   encodeUtf8Base64,
   type GitHubSyncConfig,
+  makeBlankLeafSource,
   normalizeRepoSlug,
   pullRemoteLeaf,
   pushRemoteLeaf,
@@ -924,6 +925,16 @@ assert(
   const s2 = normalizeRepoSlug("git@github.com:dpshde/bible-study.git");
   assert(s2?.owner === "dpshde" && s2?.repo === "bible-study", "normalizeRepoSlug parses SSH URLs");
   assert(normalizeRepoSlug("not-a-slug") === null, "normalizeRepoSlug rejects malformed slugs");
+
+  // 2b. Blank `.leaf` initializer generates valid header-only document with zero errors
+  const blankDocSrc = makeBlankLeafSource("dpshde");
+  const blankParsed = parseDocument(blankDocSrc);
+  assert(
+    blankParsed.header.by === "human:dpshde" &&
+      blankParsed.artifacts.length === 0 &&
+      blankParsed.diagnostics.length === 0,
+    "makeBlankLeafSource produces a clean valid empty .leaf document",
+  );
 
   // 3. 3-way semantic `.leaf` merge (concurrent additions + deletions + human verification preservation)
   const baseLeaf = `title "Lifelong Study"

@@ -14,6 +14,7 @@ import {
   type GitHubSyncConfig,
   type GitHubTokenBundle,
   listAccessibleGitHubRepos,
+  makeBlankLeafSource,
   normalizeRepoFilePath,
   normalizeRepoSlug,
   pullRemoteLeaf,
@@ -67,6 +68,8 @@ export interface GitHubConnectionView {
   readonly branch: string;
   readonly path: string;
   readonly lastSyncedAt: number | null;
+  readonly autoSync: boolean;
+  readonly remoteExists: boolean;
 }
 
 function toConnectionView(cfg: GitHubSyncConfig): GitHubConnectionView {
@@ -77,11 +80,14 @@ function toConnectionView(cfg: GitHubSyncConfig): GitHubConnectionView {
     branch: cfg.branch,
     path: cfg.path,
     lastSyncedAt: cfg.lastSyncedAt,
+    autoSync: Boolean(cfg.autoSync),
+    remoteExists: cfg.remoteSha !== null,
   };
 }
 
 // Active GitHub sync config & pending OAuth session (held in memory + IndexedDB, never in localStorage)
 let activeGitHubConfig: GitHubSyncConfig | null = null;
+let pendingRemoteContent: string | null = null;
 let cachedOAuthServerCfg: GitHubOAuthServerConfig = { oauthEnabled: false, clientId: null, appSlug: null };
 let pendingOAuthSession: {
   readonly tokens: GitHubTokenBundle;
@@ -354,8 +360,17 @@ export const CompleteGitHubOAuth = Command.make(
 export interface GitHubSyncOutcome {
   readonly ok: boolean;
   readonly offline: boolean;
-  readonly action: "connected" | "pulled" | "pushed" | "merged" | "unchanged" | "error";
+  readonly action:
+    | "connected"
+    | "needs_init"
+    | "needs_choice"
+    | "pulled"
+    | "pushed"
+    | "merged"
+    | "unchanged"
+    | "error";
   readonly source: string | null;
+  readonly remoteLineCount: number;
   readonly connection: GitHubConnectionView | null;
   readonly commits: readonly GitHubRemoteCommit[];
   readonly error: string | null;
@@ -377,83 +392,83 @@ function isNetworkError(err: unknown): boolean {
   return msg.includes("failed to fetch") || msg.includes("network") || msg.includes("offline");
 }
 
+function countNonEmptyLines(text: string): number {
+  return text.split(/\r?\n/).filter((l) => l.trim()).length;
+}
+
 async function connectAndInitialSync(
   config: GitHubSyncConfig,
   localSource: string,
   isDefaultDemo: boolean,
 ): Promise<GitHubSyncOutcome> {
   try {
+    // Pure read-only inspect on connect — NEVER silently push sample/local data to the user's repo!
     const pull = await pullRemoteLeaf(config, { ignoreEtag: true });
 
     if (pull.status === "missing") {
-      // Brand new repo or no `study.leaf` yet — seed it cleanly from current study
-      const pushed = await pushRemoteLeaf(pull.config, localSource, "Initial study.leaf commit");
-      activeGitHubConfig = pushed.config;
+      pendingRemoteContent = null;
+      activeGitHubConfig = { ...pull.config, autoSync: false, remoteSha: null, baseSource: null };
       await saveIdbGitHubConfig(activeGitHubConfig);
-      const log = await fetchRemoteCommitLog(activeGitHubConfig).catch(() => ({
-        commits: [] as GitHubRemoteCommit[],
-        config: activeGitHubConfig!,
-      }));
-      activeGitHubConfig = log.config;
       return {
         ok: true,
         offline: false,
-        action: "connected",
-        source: pushed.source,
+        action: "needs_init",
+        source: null,
+        remoteLineCount: 0,
         connection: toConnectionView(activeGitHubConfig),
-        commits: log.commits,
+        commits: [],
         error: null,
       };
     }
 
     if (pull.status === "pulled") {
-      let nextSource = pull.content;
-      let finalCfg = pull.config;
-      let action: GitHubSyncOutcome["action"] = "connected";
-
-      // If this device only holds the untouched demo preset, adopt remote cleanly without polluting the user's repo.
-      // If the user already made real local edits, run a deduplicated union merge and push back!
       const sameText = localSource.replace(/\r\n/g, "\n").trim() === pull.content.replace(/\r\n/g, "\n").trim();
-      if (!isDefaultDemo && !sameText) {
-        const formatFn = await getOptionalWasmFormatter();
-        const merged = mergeLeafForSync(localSource, pull.content, null, formatFn);
-        if (merged.merged.replace(/\r\n/g, "\n").trim() !== pull.content.replace(/\r\n/g, "\n").trim()) {
-          const pushed = await pushRemoteLeaf(pull.config, merged.merged, "Merge local study.leaf on connect", {
-            formatFn,
-          });
-          nextSource = pushed.source;
-          finalCfg = pushed.config;
-          action = "merged";
-        } else {
-          nextSource = pull.content;
-        }
-      }
-
+      const log = await fetchRemoteCommitLog(pull.config).catch(() => ({
+        commits: [] as GitHubRemoteCommit[],
+        config: pull.config,
+      }));
+      const finalCfg: GitHubSyncConfig = { ...log.config, autoSync: false };
       activeGitHubConfig = finalCfg;
       await saveIdbGitHubConfig(activeGitHubConfig);
-      const log = await fetchRemoteCommitLog(activeGitHubConfig).catch(() => ({
-        commits: [] as GitHubRemoteCommit[],
-        config: activeGitHubConfig!,
-      }));
-      activeGitHubConfig = log.config;
+
+      // If this device only holds the untouched demo preset (or matches remote already),
+      // safely adopt remote read-only with zero writes to GitHub.
+      if (isDefaultDemo || sameText) {
+        pendingRemoteContent = null;
+        return {
+          ok: true,
+          offline: false,
+          action: "connected",
+          source: pull.content,
+          remoteLineCount: countNonEmptyLines(pull.content),
+          connection: toConnectionView(activeGitHubConfig),
+          commits: log.commits,
+          error: null,
+        };
+      }
+
+      // Both local (user-edited) and remote have distinct content — pause and let the user choose!
+      pendingRemoteContent = pull.content;
       return {
         ok: true,
         offline: false,
-        action,
-        source: nextSource,
+        action: "needs_choice",
+        source: null,
+        remoteLineCount: countNonEmptyLines(pull.content),
         connection: toConnectionView(activeGitHubConfig),
         commits: log.commits,
         error: null,
       };
     }
 
-    activeGitHubConfig = pull.config;
+    activeGitHubConfig = { ...pull.config, autoSync: false };
     await saveIdbGitHubConfig(activeGitHubConfig);
     return {
       ok: true,
       offline: false,
       action: "connected",
       source: null,
+      remoteLineCount: 0,
       connection: toConnectionView(activeGitHubConfig),
       commits: [],
       error: null,
@@ -464,12 +479,196 @@ async function connectAndInitialSync(
       offline: isNetworkError(err),
       action: "error",
       source: null,
+      remoteLineCount: 0,
       connection: activeGitHubConfig ? toConnectionView(activeGitHubConfig) : null,
       commits: [],
       error: err instanceof Error ? err.message : "Could not connect to GitHub repository.",
     };
   }
 }
+
+export const ResolveGitHubInit = Command.make(
+  "ResolveGitHubInit",
+  {
+    args: {
+      mode: Schema.Literals(["blank", "push_current", "load_remote", "merge_push", "keep_local"]),
+      localSource: Schema.String,
+    },
+  },
+  ({ mode, localSource }) =>
+    Effect.promise<GitHubSyncOutcome>(async () => {
+      if (!activeGitHubConfig) {
+        return {
+          ok: false,
+          offline: false,
+          action: "error",
+          source: null,
+          remoteLineCount: 0,
+          connection: null,
+          commits: [],
+          error: "No GitHub repository is connected.",
+        };
+      }
+      try {
+        if (mode === "blank") {
+          const blankSource = makeBlankLeafSource(activeGitHubConfig.login);
+          const pushed = await pushRemoteLeaf(activeGitHubConfig, blankSource, "Initialize study.leaf");
+          activeGitHubConfig = pushed.config;
+          pendingRemoteContent = null;
+          await saveIdbGitHubConfig(activeGitHubConfig);
+          const log = await fetchRemoteCommitLog(activeGitHubConfig).catch(() => ({
+            commits: [] as GitHubRemoteCommit[],
+            config: activeGitHubConfig!,
+          }));
+          activeGitHubConfig = log.config;
+          return {
+            ok: true,
+            offline: false,
+            action: "pushed",
+            source: pushed.source,
+            remoteLineCount: countNonEmptyLines(pushed.source),
+            connection: toConnectionView(activeGitHubConfig),
+            commits: log.commits,
+            error: null,
+          };
+        }
+
+        if (mode === "push_current") {
+          const pushed = await pushRemoteLeaf(activeGitHubConfig, localSource, "Initial study.leaf commit");
+          activeGitHubConfig = pushed.config;
+          pendingRemoteContent = null;
+          await saveIdbGitHubConfig(activeGitHubConfig);
+          const log = await fetchRemoteCommitLog(activeGitHubConfig).catch(() => ({
+            commits: [] as GitHubRemoteCommit[],
+            config: activeGitHubConfig!,
+          }));
+          activeGitHubConfig = log.config;
+          return {
+            ok: true,
+            offline: false,
+            action: "pushed",
+            source: pushed.source,
+            remoteLineCount: countNonEmptyLines(pushed.source),
+            connection: toConnectionView(activeGitHubConfig),
+            commits: log.commits,
+            error: null,
+          };
+        }
+
+        // Remaining modes operate on an existing remote `study.leaf`
+        let remoteText = pendingRemoteContent;
+        if (remoteText === null) {
+          const freshPull = await pullRemoteLeaf(activeGitHubConfig, { ignoreEtag: true });
+          if (freshPull.status === "pulled") {
+            activeGitHubConfig = freshPull.config;
+            remoteText = freshPull.content;
+          }
+        }
+        if (remoteText === null) {
+          return {
+            ok: false,
+            offline: false,
+            action: "needs_init",
+            source: null,
+            remoteLineCount: 0,
+            connection: toConnectionView(activeGitHubConfig),
+            commits: [],
+            error: null,
+          };
+        }
+
+        if (mode === "load_remote") {
+          activeGitHubConfig = { ...activeGitHubConfig, baseSource: remoteText };
+          pendingRemoteContent = null;
+          await saveIdbGitHubConfig(activeGitHubConfig);
+          const log = await fetchRemoteCommitLog(activeGitHubConfig).catch(() => ({
+            commits: [] as GitHubRemoteCommit[],
+            config: activeGitHubConfig!,
+          }));
+          activeGitHubConfig = log.config;
+          return {
+            ok: true,
+            offline: false,
+            action: "pulled",
+            source: remoteText,
+            remoteLineCount: countNonEmptyLines(remoteText),
+            connection: toConnectionView(activeGitHubConfig),
+            commits: log.commits,
+            error: null,
+          };
+        }
+
+        if (mode === "keep_local") {
+          activeGitHubConfig = { ...activeGitHubConfig, baseSource: remoteText };
+          pendingRemoteContent = null;
+          await saveIdbGitHubConfig(activeGitHubConfig);
+          return {
+            ok: true,
+            offline: false,
+            action: "unchanged",
+            source: null,
+            remoteLineCount: countNonEmptyLines(remoteText),
+            connection: toConnectionView(activeGitHubConfig),
+            commits: [],
+            error: null,
+          };
+        }
+
+        // mode === "merge_push"
+        const formatFn = await getOptionalWasmFormatter();
+        const merged = mergeLeafForSync(localSource, remoteText, null, formatFn);
+        const pushed = await pushRemoteLeaf(activeGitHubConfig, merged.merged, "Merge local study.leaf with GitHub", {
+          formatFn,
+        });
+        activeGitHubConfig = pushed.config;
+        pendingRemoteContent = null;
+        await saveIdbGitHubConfig(activeGitHubConfig);
+        const log = await fetchRemoteCommitLog(activeGitHubConfig).catch(() => ({
+          commits: [] as GitHubRemoteCommit[],
+          config: activeGitHubConfig!,
+        }));
+        activeGitHubConfig = log.config;
+        return {
+          ok: true,
+          offline: false,
+          action: "merged",
+          source: pushed.source,
+          remoteLineCount: countNonEmptyLines(pushed.source),
+          connection: toConnectionView(activeGitHubConfig),
+          commits: log.commits,
+          error: null,
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          offline: isNetworkError(err),
+          action: "error",
+          source: null,
+          remoteLineCount: 0,
+          connection: activeGitHubConfig ? toConnectionView(activeGitHubConfig) : null,
+          commits: [],
+          error: err instanceof Error ? err.message : "Could not initialize repository.",
+        };
+      }
+    }),
+);
+
+export const SetGitHubAutoSync = Command.make(
+  "SetGitHubAutoSync",
+  { args: { enabled: Schema.Boolean } },
+  ({ enabled }) =>
+    Effect.promise(async () => {
+      if (activeGitHubConfig) {
+        activeGitHubConfig = { ...activeGitHubConfig, autoSync: enabled };
+        await saveIdbGitHubConfig(activeGitHubConfig);
+      }
+      if (!enabled && debouncePushTimer !== null) {
+        clearTimeout(debouncePushTimer);
+        debouncePushTimer = null;
+      }
+      return Component.noop;
+    }),
+);
 
 export const ConnectGitHubToken = Command.make(
   "ConnectGitHubToken",
@@ -492,6 +691,7 @@ export const ConnectGitHubToken = Command.make(
           offline: false,
           action: "error",
           source: null,
+          remoteLineCount: 0,
           connection: null,
           commits: [],
           error: "Enter a GitHub repository in owner/repo format (for example, yourname/bible-study).",
@@ -504,6 +704,7 @@ export const ConnectGitHubToken = Command.make(
           offline: false,
           action: "error",
           source: null,
+          remoteLineCount: 0,
           connection: null,
           commits: [],
           error: "Paste a fine-grained GitHub token with Contents (Read & Write) on that repository.",
@@ -527,6 +728,7 @@ export const ConnectGitHubToken = Command.make(
           etag: null,
           lastSyncedAt: null,
           baseSource: null,
+          autoSync: false,
         };
         return await connectAndInitialSync(cfg, localSource, isDefaultDemo);
       } catch (err) {
@@ -535,6 +737,7 @@ export const ConnectGitHubToken = Command.make(
           offline: isNetworkError(err),
           action: "error",
           source: null,
+          remoteLineCount: 0,
           connection: null,
           commits: [],
           error: err instanceof Error ? err.message : "Could not verify GitHub token.",
@@ -562,6 +765,7 @@ export const ConnectGitHubOAuthRepo = Command.make(
           offline: false,
           action: "error",
           source: null,
+          remoteLineCount: 0,
           connection: null,
           commits: [],
           error: "GitHub sign-in session expired. Click Connect GitHub to sign in again.",
@@ -574,6 +778,7 @@ export const ConnectGitHubOAuthRepo = Command.make(
           offline: false,
           action: "error",
           source: null,
+          remoteLineCount: 0,
           connection: null,
           commits: [],
           error: "Choose or enter a repository in owner/repo format.",
@@ -594,6 +799,7 @@ export const ConnectGitHubOAuthRepo = Command.make(
         etag: null,
         lastSyncedAt: null,
         baseSource: null,
+        autoSync: false,
       };
       const outcome = await connectAndInitialSync(cfg, localSource, isDefaultDemo);
       if (outcome.ok) {
@@ -619,6 +825,7 @@ export const PullGitHubStudy = Command.make(
           offline: false,
           action: "unchanged",
           source: null,
+          remoteLineCount: 0,
           connection: null,
           commits: [],
           error: null,
@@ -639,6 +846,7 @@ export const PullGitHubStudy = Command.make(
             offline: false,
             action: "unchanged",
             source: null,
+            remoteLineCount: 0,
             connection: toConnectionView(activeGitHubConfig),
             commits: log.commits,
             error: null,
@@ -646,22 +854,17 @@ export const PullGitHubStudy = Command.make(
         }
 
         if (pull.status === "missing") {
-          // Push local study if remote file doesn't exist yet
-          const pushed = await pushRemoteLeaf(pull.config, localSource, "Update study.leaf");
-          activeGitHubConfig = pushed.config;
+          // Never silently push on pull when remote file does not exist — let user initialize explicitly
+          activeGitHubConfig = { ...pull.config, remoteSha: null, baseSource: null };
           await saveIdbGitHubConfig(activeGitHubConfig);
-          const log = await fetchRemoteCommitLog(activeGitHubConfig).catch(() => ({
-            commits: [] as GitHubRemoteCommit[],
-            config: activeGitHubConfig!,
-          }));
-          activeGitHubConfig = log.config;
           return {
             ok: true,
             offline: false,
-            action: "pushed",
-            source: pushed.source,
+            action: "needs_init",
+            source: null,
+            remoteLineCount: 0,
             connection: toConnectionView(activeGitHubConfig),
-            commits: log.commits,
+            commits: [],
             error: null,
           };
         }
@@ -682,13 +885,36 @@ export const PullGitHubStudy = Command.make(
             offline: false,
             action: mergeRes.changed ? "pulled" : "unchanged",
             source: mergeRes.changed ? pull.content : null,
+            remoteLineCount: countNonEmptyLines(pull.content),
             connection: toConnectionView(activeGitHubConfig),
             commits: log.commits,
             error: null,
           };
         }
 
-        // Local has unpushed edits (either fast-forward-local or true 3-way merge) -> push cleanly!
+        // Manual commit mode (default): never silently push during a pull!
+        // Keep local edits ahead of remote as UNCOMMITTED (rebasing cleanly via 3-way merge if remote also moved).
+        if (!activeGitHubConfig.autoSync) {
+          activeGitHubConfig = pull.config;
+          await saveIdbGitHubConfig(activeGitHubConfig);
+          const log = await fetchRemoteCommitLog(activeGitHubConfig).catch(() => ({
+            commits: [] as GitHubRemoteCommit[],
+            config: activeGitHubConfig!,
+          }));
+          activeGitHubConfig = log.config;
+          return {
+            ok: true,
+            offline: false,
+            action: mergeRes.changed ? "pulled" : "unchanged",
+            source: mergeRes.changed ? mergeRes.merged : null,
+            remoteLineCount: countNonEmptyLines(pull.content),
+            connection: toConnectionView(activeGitHubConfig),
+            commits: log.commits,
+            error: null,
+          };
+        }
+
+        // Auto-sync enabled: push local edits / 3-way merge cleanly
         const pushed = await pushRemoteLeaf(
           pull.config,
           mergeRes.merged,
@@ -707,6 +933,7 @@ export const PullGitHubStudy = Command.make(
           offline: false,
           action: mergeRes.strategy === "fast-forward-local" ? "pushed" : "merged",
           source: pushed.source,
+          remoteLineCount: countNonEmptyLines(pushed.source),
           connection: toConnectionView(activeGitHubConfig),
           commits: log.commits,
           error: null,
@@ -717,6 +944,7 @@ export const PullGitHubStudy = Command.make(
           offline: isNetworkError(err),
           action: "error",
           source: null,
+          remoteLineCount: 0,
           connection: activeGitHubConfig ? toConnectionView(activeGitHubConfig) : null,
           commits: [],
           error: err instanceof Error ? err.message : "Could not pull from GitHub.",
@@ -741,6 +969,7 @@ export const PushGitHubStudy = Command.make(
           offline: false,
           action: "unchanged",
           source: null,
+          remoteLineCount: 0,
           connection: null,
           commits: [],
           error: null,
@@ -756,6 +985,7 @@ export const PushGitHubStudy = Command.make(
           offline: false,
           action: "unchanged",
           source: null,
+          remoteLineCount: countNonEmptyLines(localSource),
           connection: toConnectionView(activeGitHubConfig),
           commits: [],
           error: null,
@@ -765,6 +995,7 @@ export const PushGitHubStudy = Command.make(
         const formatFn = await getOptionalWasmFormatter();
         const pushed = await pushRemoteLeaf(activeGitHubConfig, localSource, message, { formatFn });
         activeGitHubConfig = pushed.config;
+        pendingRemoteContent = null;
         await saveIdbGitHubConfig(activeGitHubConfig);
         const log = await fetchRemoteCommitLog(activeGitHubConfig).catch(() => ({
           commits: [] as GitHubRemoteCommit[],
@@ -776,6 +1007,7 @@ export const PushGitHubStudy = Command.make(
           offline: false,
           action: pushed.status,
           source: pushed.source,
+          remoteLineCount: countNonEmptyLines(pushed.source),
           connection: toConnectionView(activeGitHubConfig),
           commits: log.commits,
           error: null,
@@ -786,6 +1018,7 @@ export const PushGitHubStudy = Command.make(
           offline: isNetworkError(err),
           action: "error",
           source: null,
+          remoteLineCount: 0,
           connection: activeGitHubConfig ? toConnectionView(activeGitHubConfig) : null,
           commits: [],
           error: err instanceof Error ? err.message : "Could not push commit to GitHub.",
@@ -826,6 +1059,7 @@ export const DebounceGitHubPush = Command.make(
 export const DisconnectGitHub = Command.make("DisconnectGitHub", {}, () =>
   Effect.promise(async () => {
     activeGitHubConfig = null;
+    pendingRemoteContent = null;
     pendingOAuthSession = null;
     if (debouncePushTimer !== null) {
       clearTimeout(debouncePushTimer);

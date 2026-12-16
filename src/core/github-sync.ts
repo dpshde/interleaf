@@ -33,6 +33,13 @@ export interface GitHubSyncConfig {
   readonly etag: string | null;
   readonly lastSyncedAt: number | null;
   readonly baseSource: string | null;
+  readonly autoSync?: boolean;
+}
+
+export function makeBlankLeafSource(login: string | null): string {
+  const clean = (login ?? "reader").replace(/[^a-zA-Z0-9._-]+/g, "").toLowerCase() || "reader";
+  const today = new Date().toISOString().slice(0, 10);
+  return `title "Bible Study"\nv11n eng\nby human:${clean}\ndate ${today}\n`;
 }
 
 export interface GitHubOAuthServerConfig {
