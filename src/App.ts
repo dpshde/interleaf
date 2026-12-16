@@ -6535,12 +6535,19 @@ export const App = Html.component({
                       const target = sel.verses.some((v) => expandRefToVerses(x.from).includes(v))
                         ? x.to
                         : x.from;
+                      const relSuffix = x.rel && x.rel !== "see" ? ` · ${x.rel}` : "";
                       return h.div.key(x.id).class("d-item").children(
                         h.button
                           .class("qm-xref")
                           .attr("type", "button")
+                          .attr(
+                            "title",
+                            x.rel && x.rel !== "see"
+                              ? `Open ${humanRefLabel(target)} (${x.rel})`
+                              : `Open ${humanRefLabel(target)} (cross-reference)`,
+                          )
                           .on("click", Msg.JumpToRef({ ref: target }))
-                          .children(`${x.bidirectional ? "↔" : "→"} ${humanRefLabel(target)} · ${x.rel}`),
+                          .children(`${x.bidirectional ? "↔" : "→"} ${humanRefLabel(target)}${relSuffix}`),
                         blamePill(h, x.blame, x.line, x.endLine, x.sourceFile),
                       );
                     }),

@@ -1007,7 +1007,10 @@ export function mountGraphView(root: HTMLElement): void {
       for (const ch of node.chains) {
         const block = el("div", "gp-chain-block");
         const headRow = el("div", "gp-chain-head");
-        headRow.append(el("span", "gp-chain-name", ch.name), el("span", "gp-link-meta", `${ch.rel} · ${ch.blame.by}`));
+        headRow.append(
+          el("span", "gp-chain-name", ch.name),
+          el("span", "gp-link-meta", ch.rel && ch.rel !== "see" ? `${ch.rel} · ${ch.blame.by}` : ch.blame.by),
+        );
         const stops = el("div", "gp-chain-stops");
         ch.refs.forEach((r, idx) => {
           if (idx > 0) stops.append(el("span", "gp-link-meta", "→"));
@@ -1033,7 +1036,7 @@ export function mountGraphView(root: HTMLElement): void {
         const prov = classifyBlame(e.blame);
         const row = el("button", "gp-edge-row");
         row.type = "button";
-        row.title = `${e.rel} · ${e.blame.by}`;
+        row.title = e.rel && e.rel !== "see" ? `${e.rel} · ${e.blame.by}` : e.blame.by;
 
         const left = el("span", "gp-edge-left");
         left.append(
@@ -1042,11 +1045,11 @@ export function mountGraphView(root: HTMLElement): void {
         );
 
         const right = el("span", "gp-edge-right");
-        const relLabel = e.kind === "inline" ? "note" : e.rel;
-        right.append(
-          el("span", "gp-edge-rel", relLabel),
-          el("span", `gp-dot gp-dot-${prov}`),
-        );
+        const relLabel = e.kind === "inline" ? "note" : e.rel !== "see" ? e.rel : "";
+        if (relLabel) {
+          right.append(el("span", "gp-edge-rel", relLabel));
+        }
+        right.append(el("span", `gp-dot gp-dot-${prov}`));
 
         row.append(left, right);
         row.onclick = () => {
