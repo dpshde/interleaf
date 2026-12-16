@@ -102,14 +102,14 @@ rule "Hebrew Chesed (H2617)" [by human:dylan]
   * `<`, `<=`, `>`, `>=` — lexicographical ISO date range (`date >= 2026-01-01 and date <= 2026-03-31`) or canonical Scripture order (`ref >= ROM.8.1 and ref <= ROM.8.17`).
 * **Core fields:**
   * Location & graph: `ref`, `from`, `to`, `links` (inline `[[REF]]` note links, `xref` targets + bidirectional `<->` endpoints, and `chain` hops), `scope` (`book | chapter | verse | range`), `book`, `testament`, `section`.
-  * Provenance & artifact: `by`, `actor`, `verified`, `trusted`, `style`, `tag`, `rel`, `plan`, `tr`, `date`, `kind`, `bidirectional`.
+  * Provenance & artifact: `by`, `actor`, `verified`, `trusted`, `style`, `tag`, `rel`, `plan`, `tr`, `date`, `kind`, `file` (populated in multi-file queries), `bidirectional`.
   * Content & joins: `text`, `text[<TR>]`, `has` (`any | artifact | mark | highlight | note | xref | read | ai | unverified | backlink | chain`).
 * **Pluggable provider fields:** `strongs`, `entity` (extensible by any host client via `StudyProvider`).
 * **Grouping & sorting:**
-  * `group by`: `book | chapter | testament | section | by | actor | verified | trusted | style | rel | plan | tr | date | tag | kind`.
-  * `order by`: `ref | date | by | book | kind | line | title` (`asc` default or `desc`); `limit <n>` requires `n >= 1`.
+  * `group by`: `book | chapter | testament | section | by | actor | verified | trusted | style | rel | plan | tr | date | tag | kind | file`.
+  * `order by`: `ref | date | by | book | kind | line | title | file` (`asc` default or `desc`); `limit <n>` requires `n >= 1`.
 * **Strict validation:** Unknown fields, unknown `has` / `group by` / `order by` values, or illegal field-operator pairs MUST fail query validation (and emit `E016` inside `rule` `where` blocks) rather than silently evaluating to `false`.
-* **Corpus-free CLI mode:** `chapters`, `marks`, `xrefs`, `notes`, `reads`, `chains`, and `artifacts` run without Bible text via the embedded 1,189-chapter `v11n: eng` table (`interleaf query <file.leaf> "<q>" [--json]`).
+* **Corpus-free CLI mode (single-file or multi-file):** `chapters`, `marks`, `xrefs`, `notes`, `reads`, `chains`, and `artifacts` run without Bible text via the embedded 1,189-chapter `v11n: eng` table (`interleaf query <file-or-dir...> "<q>" [--json]`). Single-file with `#tags` is the default; multi-file composition and single-file collapse (`interleaf merge`) are opt-in and require no special syntax inside `.leaf` files.
 
 ## 7. Diagnostic Codes
 

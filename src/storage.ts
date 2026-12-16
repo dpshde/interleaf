@@ -1,10 +1,28 @@
 import { Effect, Schema } from "effect";
 import { Command, Component } from "effect/ui";
+import { buildGitBundle, type StudyCommitInput } from "./core/git-bundle";
 
 const STORAGE_KEY = "interleaf.workspace.v1";
 
+export interface SavedOverlayLayer {
+  readonly id: string;
+  readonly name: string;
+  readonly source: string;
+  readonly enabled: boolean;
+}
+
+export interface SavedCommit {
+  readonly id: string;
+  readonly message: string;
+  readonly timestampSec: number;
+  readonly source: string;
+  readonly layers: readonly SavedOverlayLayer[];
+}
+
 export interface SavedWorkspace {
   readonly source: string;
+  readonly layers?: readonly SavedOverlayLayer[];
+  readonly commits?: readonly SavedCommit[];
   readonly currentChapter: string;
   readonly translation: "BSB" | "KJV";
   readonly viewV11n: "eng" | "org";
@@ -24,11 +42,28 @@ export function loadSavedWorkspace(): Partial<SavedWorkspace> | null {
   }
 }
 
+const OverlayLayerSchema = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  source: Schema.String,
+  enabled: Schema.Boolean,
+});
+
+const CommitSchema = Schema.Struct({
+  id: Schema.String,
+  message: Schema.String,
+  timestampSec: Schema.Number,
+  source: Schema.String,
+  layers: Schema.Array(OverlayLayerSchema),
+});
+
 export const SaveWorkspace = Command.make(
   "SaveWorkspace",
   {
     args: {
       source: Schema.String,
+      layers: Schema.Array(OverlayLayerSchema),
+      commits: Schema.Array(CommitSchema),
       currentChapter: Schema.String,
       translation: Schema.Literals(["BSB", "KJV"]),
       viewV11n: Schema.Literals(["eng", "org"]),
@@ -57,6 +92,67 @@ export const ExportLeafFile = Command.make(
       const a = document.createElement("a");
       a.href = url;
       a.download = filename.endsWith(".leaf") ? filename : `${filename}.leaf`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      return Component.noop;
+    }),
+);
+
+export const ExportGitBundle = Command.make(
+  "ExportGitBundle",
+  {
+    args: {
+      filename: Schema.String,
+      authorName: Schema.String,
+      commits: Schema.Array(CommitSchema),
+      currentSource: Schema.String,
+      currentLayers: Schema.Array(OverlayLayerSchema),
+    },
+  },
+  ({ filename, authorName, commits, currentSource, currentLayers }) =>
+    Effect.promise(async () => {
+      const cleanAuthor = authorName.replace(/^human:/, "").trim() || "Interleaf User";
+      const authorEmail = `${cleanAuthor.toLowerCase().replace(/[^a-z0-9._-]+/g, "") || "study"}@interleaf.local`;
+
+      const toFiles = (src: string, layers: readonly SavedOverlayLayer[]) => [
+        { path: "study.leaf", content: src },
+        ...layers.map((l) => ({
+          path: l.name.endsWith(".leaf") ? l.name : `${l.name}.leaf`,
+          content: l.source,
+        })),
+      ];
+
+      const list: StudyCommitInput[] = commits.map((c) => ({
+        message: c.message,
+        timestampSec: c.timestampSec,
+        authorName: cleanAuthor,
+        authorEmail,
+        files: toFiles(c.source, c.layers),
+      }));
+
+      const last = commits[commits.length - 1];
+      const layersKey = (ls: readonly SavedOverlayLayer[]) =>
+        ls.map((l) => `${l.name}:${l.source}`).join("\0");
+      if (!last || last.source !== currentSource || layersKey(last.layers) !== layersKey(currentLayers)) {
+        list.push({
+          message: last ? "Working snapshot" : "Initial study snapshot",
+          timestampSec: Math.floor(Date.now() / 1000),
+          authorName: cleanAuthor,
+          authorEmail,
+          files: toFiles(currentSource, currentLayers),
+        });
+      }
+
+      const bundle = await buildGitBundle(list, "main");
+      const copy = new Uint8Array(bundle.bytes.byteLength);
+      copy.set(bundle.bytes);
+      const blob = new Blob([copy], { type: "application/octet-stream" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename.endsWith(".bundle") ? filename : `${filename}.bundle`;
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -104,16 +200,21 @@ export const CaptureSelectedPhrase = Command.make(
     }),
 );
 
+export interface ImportedDiskFile {
+  readonly filename: string;
+  readonly content: string;
+}
+
 export const ImportLeafFile = Command.make(
   "ImportLeafFile",
   {},
   () =>
-    Effect.promise<string | null>(
+    Effect.promise<ImportedDiskFile | null>(
       () =>
         new Promise((resolve) => {
           const input = document.createElement("input");
           input.type = "file";
-          input.accept = ".leaf,.txt,.md,text/plain";
+          input.accept = ".leaf,.md,.markdown,.txt,.csv,.tsv,.json,text/plain,text/markdown,text/csv,application/json";
           input.onchange = () => {
             const file = input.files?.[0];
             if (!file) {
@@ -121,7 +222,7 @@ export const ImportLeafFile = Command.make(
               return;
             }
             file.text().then(
-              (text) => resolve(text),
+              (content) => resolve({ filename: file.name, content }),
               () => resolve(null),
             );
           };

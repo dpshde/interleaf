@@ -82,19 +82,21 @@ rule "Spirit (G4151) in Romans 8" [by ai:claude-sonnet-4]
 
 - Precedence: `or` < `and` < `not` < `( ... )` / `<field> <op> <value>`
 - Operators: `=` / `!=` (exact ref or `*` suffix wildcard), `in` / `not in` (scope `OT`/`NT`/section/ref or list `(a, b)`), `~` (substring `"..."` or regex `/.../i`), `<` / `<=` / `>` / `>=` (on `date`, `ref`, `from`, `to`).
-- Fields: `ref`, `from`, `to`, `links`, `scope`, `book`, `testament`, `section`, `by`, `actor`, `verified`, `trusted`, `style`, `tag`, `rel`, `plan`, `tr`, `date`, `kind`, `bidirectional`, `has` (`any | mark | note | xref | read | ai | unverified | backlink | chain`), `text`, `text[KJV]`, `strongs`, `entity`.
-- `group by`: `book | chapter | testament | section | by | actor | verified | trusted | style | rel | plan | tr | date | tag | kind`.
-- `order by`: `ref | date | by | book | kind | line | title` (`asc` | `desc`).
+- Fields: `ref`, `from`, `to`, `links`, `scope`, `book`, `testament`, `section`, `by`, `actor`, `verified`, `trusted`, `style`, `tag`, `rel`, `plan`, `tr`, `date`, `kind`, `file` (multi-file queries), `bidirectional`, `has` (`any | mark | note | xref | read | ai | unverified | backlink | chain`), `text`, `text[KJV]`, `strongs`, `entity`.
+- `group by`: `book | chapter | testament | section | by | actor | verified | trusted | style | rel | plan | tr | date | tag | kind | file`.
+- `order by`: `ref | date | by | book | kind | line | title | file` (`asc` | `desc`).
 - Unknown fields or invalid operator/field pairs fail validation (`E016` inside `rule` blocks).
 
-## 5. Validate & Query Before Delivering
+## 5. Validate, Query, Merge, & Import Before Delivering
 
-Whenever `interleaf` CLI is available, validate or query `.leaf` files directly:
+Whenever `interleaf` CLI is available, operate on either a single `.leaf` file (default, organized by `#tags`) or multiple `.leaf` files / directories:
 
 ```bash
 interleaf check path/to/study.leaf
 interleaf query path/to/study.leaf 'artifacts where by = ai:* and verified = none' --json
-interleaf query path/to/study.leaf 'chapters where ref in ROM and has != read'
+interleaf query personal.leaf tsk.leaf 'xrefs where ref in ROM.8 group by file'
+interleaf merge personal.leaf sermons.leaf --tag-from-file --out all.leaf
+interleaf import export.json --from auto --tag #youversion --into study.leaf
 ```
 
 Fix any `E001`–`E019` diagnostics before finishing.

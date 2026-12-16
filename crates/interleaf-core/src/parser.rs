@@ -30,6 +30,7 @@ pub enum Artifact {
         tr: Option<String>,
         tags: Vec<String>,
         blame: Blame,
+        source_file: Option<String>,
     },
     Xref {
         line: usize,
@@ -38,6 +39,8 @@ pub enum Artifact {
         bidirectional: bool,
         rel: String,
         blame: Blame,
+        from_chain: bool,
+        source_file: Option<String>,
     },
     Note {
         line: usize,
@@ -47,6 +50,7 @@ pub enum Artifact {
         inline_refs: Vec<String>,
         tags: Vec<String>,
         blame: Blame,
+        source_file: Option<String>,
     },
     Read {
         line: usize,
@@ -55,7 +59,28 @@ pub enum Artifact {
         plan: Option<String>,
         tr: Option<String>,
         blame: Blame,
+        source_file: Option<String>,
     },
+}
+
+impl Artifact {
+    pub fn source_file(&self) -> Option<&str> {
+        match self {
+            Artifact::Mark { source_file, .. }
+            | Artifact::Xref { source_file, .. }
+            | Artifact::Note { source_file, .. }
+            | Artifact::Read { source_file, .. } => source_file.as_deref(),
+        }
+    }
+
+    pub fn set_source_file(&mut self, name: Option<String>) {
+        match self {
+            Artifact::Mark { source_file, .. }
+            | Artifact::Xref { source_file, .. }
+            | Artifact::Note { source_file, .. }
+            | Artifact::Read { source_file, .. } => *source_file = name,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,6 +90,7 @@ pub struct ChainDef {
     pub refs: Vec<String>,
     pub rel: String,
     pub blame: Blame,
+    pub source_file: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,7 +99,9 @@ pub struct RuleDef {
     pub line: usize,
     pub where_expr: String,
     pub style: String,
+    pub tags: Vec<String>,
     pub blame: Blame,
+    pub source_file: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -82,6 +110,19 @@ pub struct Diagnostic {
     pub severity: &'static str, // "error" | "warning"
     pub code: &'static str,
     pub message: String,
+    pub source_file: Option<String>,
+}
+
+impl Diagnostic {
+    pub fn new(line: usize, severity: &'static str, code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            line,
+            severity,
+            code,
+            message: message.into(),
+            source_file: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -274,12 +315,12 @@ fn parse_tags_strict(raw: &str, line: usize, diags: &mut Vec<Diagnostic>) -> Vec
         if valid_tag {
             tags.push(tok.to_string());
         } else {
-            diags.push(Diagnostic {
+            diags.push(Diagnostic::new(
                 line,
-                severity: "error",
-                code: "E018",
-                message: format!("Unrecognized trailing token '{tok}'. Only #tags or [...] metadata are allowed here."),
-            });
+                "error",
+                "E018",
+                format!("Unrecognized trailing token '{tok}'. Only #tags or [...] metadata are allowed here."),
+            ));
         }
     }
     tags
@@ -320,12 +361,7 @@ fn resolve_blame(header: &DocHeader, meta: Option<&Meta>, line: usize, diags: &m
         Some((k, _)) => k,
         None => {
             if meta.and_then(|m| m.by.as_ref()).is_some() {
-                diags.push(Diagnostic {
-                    line,
-                    severity: "error",
-                    code: "E002",
-                    message: format!("Invalid actor '{raw_by}'"),
-                });
+                diags.push(Diagnostic::new(line, "error", "E002", format!("Invalid actor '{raw_by}'")));
             }
             ActorKind::Human
         }
@@ -336,30 +372,15 @@ fn resolve_blame(header: &DocHeader, meta: Option<&Meta>, line: usize, diags: &m
 
     if let Some(ref vb) = verified_by {
         if !matches!(parse_actor(vb), Some((ActorKind::Human, _))) {
-            diags.push(Diagnostic {
-                line,
-                severity: "error",
-                code: "E005",
-                message: format!("Only human:<id> can verify (got '{vb}')"),
-            });
+            diags.push(Diagnostic::new(line, "error", "E005", format!("Only human:<id> can verify (got '{vb}')")));
         }
     }
 
     if let Some(st) = meta.and_then(|m| m.deprecated_status.as_deref()) {
         if actor_kind == ActorKind::Ai && st == "verified" && verified_by.is_none() {
-            diags.push(Diagnostic {
-                line,
-                severity: "error",
-                code: "E003",
-                message: format!("AI actor '{raw_by}' cannot claim 'status verified'"),
-            });
+            diags.push(Diagnostic::new(line, "error", "E003", format!("AI actor '{raw_by}' cannot claim 'status verified'")));
         } else {
-            diags.push(Diagnostic {
-                line,
-                severity: "warning",
-                code: "W005",
-                message: format!("Redundant 'status {st}'"),
-            });
+            diags.push(Diagnostic::new(line, "warning", "W005", format!("Redundant 'status {st}'")));
         }
     }
 
@@ -399,7 +420,7 @@ pub fn parse_document(source: &str) -> ParsedDocument {
     enum Block {
         Ref(String),
         Chain { name: String, line: usize, rel: String, blame: Blame, refs: Vec<String> },
-        Rule { name: String, line: usize, blame: Blame, where_expr: String, style: Option<String> },
+        Rule { name: String, line: usize, blame: Blame, where_expr: String, style: Option<String>, tags: Vec<String> },
     }
     struct OpenNote {
         ref_str: String,
@@ -417,7 +438,7 @@ pub fn parse_document(source: &str) -> ParsedDocument {
     let flush_note = |open: &mut Option<OpenNote>, arts: &mut Vec<Artifact>, ds: &mut Vec<Diagnostic>| {
         if let Some(n) = open.take() {
             if n.lines.is_empty() {
-                ds.push(Diagnostic { line: n.line, severity: "warning", code: "W006", message: "Empty note: block".into() });
+                ds.push(Diagnostic::new(n.line, "warning", "W006", "Empty note: block"));
             } else {
                 let text = n.lines.join("\n");
                 let inline_refs = extract_inline_refs(&text);
@@ -429,6 +450,7 @@ pub fn parse_document(source: &str) -> ParsedDocument {
                     inline_refs,
                     tags: n.tags,
                     blame: n.blame,
+                    source_file: None,
                 });
             }
         }
@@ -446,7 +468,7 @@ pub fn parse_document(source: &str) -> ParsedDocument {
                 Block::Ref(_) => {}
                 Block::Chain { name, line, rel, blame, refs } => {
                     if refs.len() < 2 {
-                        ds.push(Diagnostic { line, severity: "warning", code: "W001", message: "Chain needs >= 2 refs".into() });
+                        ds.push(Diagnostic::new(line, "warning", "W001", "Chain needs >= 2 refs"));
                     } else {
                         for pair in refs.windows(2) {
                             arts.push(Artifact::Xref {
@@ -456,19 +478,21 @@ pub fn parse_document(source: &str) -> ParsedDocument {
                                 bidirectional: false,
                                 rel: rel.clone(),
                                 blame: blame.clone(),
+                                from_chain: true,
+                                source_file: None,
                             });
                         }
-                        chs.push(ChainDef { name, line, refs, rel, blame });
+                        chs.push(ChainDef { name, line, refs, rel, blame, source_file: None });
                     }
                 }
-                Block::Rule { name, line, blame, where_expr, style } => {
+                Block::Rule { name, line, blame, where_expr, style, tags } => {
                     if where_expr.is_empty() || style.is_none() {
-                        ds.push(Diagnostic { line, severity: "error", code: "E006", message: "Rule requires where + mark".into() });
+                        ds.push(Diagnostic::new(line, "error", "E006", "Rule requires where + mark"));
                     } else {
                         if let Err(e) = validate_where_expr(&where_expr) {
-                            ds.push(Diagnostic { line, severity: "error", code: "E016", message: format!("Invalid where: {e}") });
+                            ds.push(Diagnostic::new(line, "error", "E016", format!("Invalid where: {e}")));
                         }
-                        rls.push(RuleDef { name, line, where_expr, style: style.unwrap(), blame });
+                        rls.push(RuleDef { name, line, where_expr, style: style.unwrap(), tags, blame, source_file: None });
                     }
                 }
             }
@@ -526,34 +550,34 @@ pub fn parse_document(source: &str) -> ParsedDocument {
                 if matches!(v, "eng" | "org" | "lxx") {
                     header.v11n = v.into();
                 } else {
-                    diags.push(Diagnostic { line: line_num, severity: "error", code: "E007", message: format!("Unknown v11n '{v}'") });
+                    diags.push(Diagnostic::new(line_num, "error", "E007", format!("Unknown v11n '{v}'")));
                 }
                 continue;
             } else if let Some(rest) = trimmed.strip_prefix("translation ") {
                 let code = rest.trim().to_ascii_uppercase();
-                diags.push(Diagnostic {
-                    line: line_num,
-                    severity: "warning",
-                    code: "W002",
-                    message: format!(
+                diags.push(Diagnostic::new(
+                    line_num,
+                    "warning",
+                    "W002",
+                    format!(
                         "File-level 'translation {code}' is deprecated — Interleaf files are translation-agnostic; use per-statement [tr {code}] instead"
                     ),
-                });
+                ));
                 continue;
             } else if let Some(rest) = trimmed.strip_prefix("by ") {
                 let actor = rest.trim();
                 header.by = Some(actor.into());
                 if parse_actor(actor).is_none() {
-                    diags.push(Diagnostic { line: line_num, severity: "error", code: "E002", message: format!("Invalid header actor '{actor}'") });
+                    diags.push(Diagnostic::new(line_num, "error", "E002", format!("Invalid header actor '{actor}'")));
                 }
                 continue;
             } else if let Some(rest) = trimmed.strip_prefix("status ") {
                 let st = rest.trim();
                 let is_ai = header.by.as_deref().and_then(parse_actor).is_some_and(|(k, _)| k == ActorKind::Ai);
                 if is_ai && st == "verified" {
-                    diags.push(Diagnostic { line: line_num, severity: "error", code: "E003", message: "AI header cannot set status verified".into() });
+                    diags.push(Diagnostic::new(line_num, "error", "E003", "AI header cannot set status verified"));
                 } else {
-                    diags.push(Diagnostic { line: line_num, severity: "warning", code: "W005", message: format!("Redundant status '{st}'") });
+                    diags.push(Diagnostic::new(line_num, "warning", "W005", format!("Redundant status '{st}'")));
                 }
                 continue;
             } else if let Some(rest) = trimmed.strip_prefix("date ") {
@@ -563,17 +587,17 @@ pub fn parse_document(source: &str) -> ParsedDocument {
                 match parse_ref(raw_ref) {
                     Some(p) => {
                         if p.canonical != raw_ref.trim() {
-                            diags.push(Diagnostic { line: line_num, severity: "warning", code: "W003", message: format!("Non-canonical ref '@{raw_ref}'") });
+                            diags.push(Diagnostic::new(line_num, "warning", "W003", format!("Non-canonical ref '@{raw_ref}'")));
                         }
                         block = Some(Block::Ref(p.canonical));
                     }
-                    None => diags.push(Diagnostic { line: line_num, severity: "error", code: "E004", message: format!("Invalid ref '@{raw_ref}'") }),
+                    None => diags.push(Diagnostic::new(line_num, "error", "E004", format!("Invalid ref '@{raw_ref}'"))),
                 }
                 continue;
             } else if let Some(rest) = trimmed.strip_prefix("chain ") {
                 let (body, meta, err) = split_trailing_bracket(rest);
                 if let Some(e) = err {
-                    diags.push(Diagnostic { line: line_num, severity: "error", code: "E017", message: e.into() });
+                    diags.push(Diagnostic::new(line_num, "error", "E017", e));
                 }
                 if let Some((name, _)) = parse_quoted_prefix(body) {
                     let rel = meta.as_ref().and_then(|m| m.rel.clone()).unwrap_or_else(|| "see".into());
@@ -584,48 +608,50 @@ pub fn parse_document(source: &str) -> ParsedDocument {
             } else if let Some(rest) = trimmed.strip_prefix("rule ") {
                 let (body, meta, err) = split_trailing_bracket(rest);
                 if let Some(e) = err {
-                    diags.push(Diagnostic { line: line_num, severity: "error", code: "E017", message: e.into() });
+                    diags.push(Diagnostic::new(line_num, "error", "E017", e));
                 }
                 if let Some((name, _)) = parse_quoted_prefix(body) {
                     let blame = resolve_blame(&header, meta.as_ref(), line_num, &mut diags);
-                    block = Some(Block::Rule { name, line: line_num, blame, where_expr: String::new(), style: None });
+                    block = Some(Block::Rule { name, line: line_num, blame, where_expr: String::new(), style: None, tags: Vec::new() });
                     continue;
                 }
             }
 
-            diags.push(Diagnostic { line: line_num, severity: "error", code: "E009", message: format!("Unexpected top-level '{trimmed}'") });
+            diags.push(Diagnostic::new(line_num, "error", "E009", format!("Unexpected top-level '{trimmed}'")));
             continue;
         }
 
         // Indented body
         match block {
-            None => diags.push(Diagnostic { line: line_num, severity: "error", code: "E010", message: "Indented outside block".into() }),
+            None => diags.push(Diagnostic::new(line_num, "error", "E010", "Indented outside block")),
             Some(Block::Chain { ref mut refs, .. }) => {
                 for seg in trimmed.split("->") {
                     match parse_ref(seg) {
                         Some(p) => refs.push(p.canonical),
-                        None => diags.push(Diagnostic { line: line_num, severity: "error", code: "E004", message: format!("Invalid chain ref '{seg}'") }),
+                        None => diags.push(Diagnostic::new(line_num, "error", "E004", format!("Invalid chain ref '{seg}'"))),
                     }
                 }
             }
-            Some(Block::Rule { ref mut where_expr, ref mut style, .. }) => {
+            Some(Block::Rule { ref mut where_expr, ref mut style, ref mut tags, .. }) => {
                 if let Some(w) = trimmed.strip_prefix("where ") {
                     *where_expr = w.trim().to_string();
                 } else if let Some(m) = trimmed.strip_prefix("mark ") {
-                    let st = m.split_whitespace().next().unwrap_or("");
+                    let mut parts = m.split_whitespace();
+                    let st = parts.next().unwrap_or("");
                     if STYLES.contains(&st) {
                         *style = Some(st.to_string());
+                        *tags = parts.filter(|t| t.starts_with('#')).map(str::to_string).collect();
                     } else {
-                        diags.push(Diagnostic { line: line_num, severity: "error", code: "E011", message: format!("Unknown style '{st}'") });
+                        diags.push(Diagnostic::new(line_num, "error", "E011", format!("Unknown style '{st}'")));
                     }
                 } else {
-                    diags.push(Diagnostic { line: line_num, severity: "error", code: "E012", message: "Expected where or mark in rule".into() });
+                    diags.push(Diagnostic::new(line_num, "error", "E012", "Expected where or mark in rule"));
                 }
             }
             Some(Block::Ref(ref anchor)) => {
                 let (body, meta, err) = split_trailing_bracket(trimmed);
                 if let Some(e) = err {
-                    diags.push(Diagnostic { line: line_num, severity: "error", code: "E017", message: e.into() });
+                    diags.push(Diagnostic::new(line_num, "error", "E017", e));
                     continue;
                 }
                 let blame = resolve_blame(&header, meta.as_ref(), line_num, &mut diags);
@@ -637,14 +663,14 @@ pub fn parse_document(source: &str) -> ParsedDocument {
                         None => (rest, ""),
                     };
                     if !STYLES.contains(&st) {
-                        diags.push(Diagnostic { line: line_num, severity: "error", code: "E011", message: format!("Unknown mark style '{st}'") });
+                        diags.push(Diagnostic::new(line_num, "error", "E011", format!("Unknown mark style '{st}'")));
                         continue;
                     }
                     let (quote, tag_str) = if after_style.starts_with('"') {
                         match parse_quoted_prefix(after_style) {
                             Some((q, rem)) => (Some(q), rem),
                             None => {
-                                diags.push(Diagnostic { line: line_num, severity: "error", code: "E017", message: "Unterminated quote in mark".into() });
+                                diags.push(Diagnostic::new(line_num, "error", "E017", "Unterminated quote in mark"));
                                 continue;
                             }
                         }
@@ -653,7 +679,7 @@ pub fn parse_document(source: &str) -> ParsedDocument {
                     };
                     let tags = parse_tags_strict(tag_str, line_num, &mut diags);
                     let tr = meta.as_ref().and_then(|m| m.tr.clone());
-                    artifacts.push(Artifact::Mark { line: line_num, ref_str: anchor.clone(), style: st.into(), quote, tr, tags, blame });
+                    artifacts.push(Artifact::Mark { line: line_num, ref_str: anchor.clone(), style: st.into(), quote, tr, tags, blame, source_file: None });
                 } else if let Some(rest) = body.strip_prefix("xref ") {
                     let rest = rest.trim();
                     let (bidir, targets) = if let Some(t) = rest.strip_prefix("<->") {
@@ -661,7 +687,7 @@ pub fn parse_document(source: &str) -> ParsedDocument {
                     } else if let Some(t) = rest.strip_prefix("->") {
                         (false, t.trim())
                     } else {
-                        diags.push(Diagnostic { line: line_num, severity: "error", code: "E013", message: "Expected -> or <-> in xref".into() });
+                        diags.push(Diagnostic::new(line_num, "error", "E013", "Expected -> or <-> in xref"));
                         continue;
                     };
                     let rel = meta.as_ref().and_then(|m| m.rel.clone()).unwrap_or_else(|| "see".into());
@@ -674,8 +700,10 @@ pub fn parse_document(source: &str) -> ParsedDocument {
                                 bidirectional: bidir,
                                 rel: rel.clone(),
                                 blame: blame.clone(),
+                                from_chain: false,
+                                source_file: None,
                             }),
-                            None => diags.push(Diagnostic { line: line_num, severity: "error", code: "E004", message: format!("Invalid xref target '{t}'") }),
+                            None => diags.push(Diagnostic::new(line_num, "error", "E004", format!("Invalid xref target '{t}'"))),
                         }
                     }
                 } else if body == "note:" || body.starts_with("note: ") {
@@ -702,21 +730,22 @@ pub fn parse_document(source: &str) -> ParsedDocument {
                                 inline_refs,
                                 tags,
                                 blame,
+                                source_file: None,
                             });
                         }
-                        None => diags.push(Diagnostic { line: line_num, severity: "error", code: "E014", message: "Malformed note string".into() }),
+                        None => diags.push(Diagnostic::new(line_num, "error", "E014", "Malformed note string")),
                     }
                 } else if let Some(rest) = body.strip_prefix("read ") {
                     let dates: Vec<&str> = rest.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
                     if dates.is_empty() {
-                        diags.push(Diagnostic { line: line_num, severity: "error", code: "E019", message: "Expected ISO date after 'read'".into() });
+                        diags.push(Diagnostic::new(line_num, "error", "E019", "Expected ISO date after 'read'"));
                         continue;
                     }
                     let plan = meta.as_ref().and_then(|m| m.plan.clone());
                     let tr = meta.as_ref().and_then(|m| m.tr.clone());
                     for dt in dates {
                         if !is_iso_date(dt) {
-                            diags.push(Diagnostic { line: line_num, severity: "error", code: "E019", message: format!("Invalid read date '{dt}'") });
+                            diags.push(Diagnostic::new(line_num, "error", "E019", format!("Invalid read date '{dt}'")));
                         } else {
                             let mut rb = blame.clone();
                             rb.date = Some(dt.to_string());
@@ -727,11 +756,12 @@ pub fn parse_document(source: &str) -> ParsedDocument {
                                 plan: plan.clone(),
                                 tr: tr.clone(),
                                 blame: rb,
+                                source_file: None,
                             });
                         }
                     }
                 } else {
-                    diags.push(Diagnostic { line: line_num, severity: "error", code: "E015", message: format!("Unknown statement '{body}'") });
+                    diags.push(Diagnostic::new(line_num, "error", "E015", format!("Unknown statement '{body}'")));
                 }
             }
         }
@@ -740,7 +770,7 @@ pub fn parse_document(source: &str) -> ParsedDocument {
     flush_block(&mut block, &mut open_note, &mut artifacts, &mut chains, &mut rules, &mut diags);
 
     if header.by.is_none() {
-        diags.insert(0, Diagnostic { line: 1, severity: "error", code: "E001", message: "Missing top-level 'by <actor>' header".into() });
+        diags.insert(0, Diagnostic::new(1, "error", "E001", "Missing top-level 'by <actor>' header"));
     }
 
     ParsedDocument { header, artifacts, chains, rules, diagnostics: diags }

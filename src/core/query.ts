@@ -62,6 +62,7 @@ export const VALID_GROUP_BY_FIELDS = new Set([
   "date",
   "tag",
   "kind",
+  "file",
 ]);
 
 export const VALID_ORDER_BY_FIELDS = new Set([
@@ -72,6 +73,7 @@ export const VALID_ORDER_BY_FIELDS = new Set([
   "kind",
   "line",
   "title",
+  "file",
 ]);
 
 const REF_FIELDS = new Set(["ref", "from", "to", "links"]);
@@ -96,6 +98,7 @@ const KNOWN_SCALAR_FIELDS = new Set([
   "tr",
   "date",
   "kind",
+  "file",
   "has",
   "bidirectional",
   "text",
@@ -736,6 +739,11 @@ function evalComparison(field: string, op: CompareOp, rhs: RhsValue, ctx: EvalCo
     const actual = ctx.chain ? "chain" : ctx.artifact?.kind ?? "";
     return matchScalarOp(actual, op, rhs);
   }
+  if (f === "file") {
+    const actual = ctx.chain?.sourceFile ?? ctx.artifact?.sourceFile ?? "";
+    if (!actual) return op === "!=" || op === "not in";
+    return matchScalarOp(actual, op, rhs);
+  }
   if (f === "rel") {
     const actual = ctx.chain ? ctx.chain.rel : ctx.artifact?.kind === "xref" ? ctx.artifact.rel : "";
     if (!actual) return op === "!=" || op === "not in";
@@ -822,7 +830,7 @@ export function evaluateRules(
         const matchedStrongs = strongsMentioned.filter((code) => verse.strongs.includes(code));
         out.push({
           kind: "mark",
-          id: `rule:${rule.line}:${verse.ref}`,
+          id: rule.sourceFile ? `rule:${rule.sourceFile}:${rule.line}:${verse.ref}` : `rule:${rule.line}:${verse.ref}`,
           line: rule.line,
           endLine: rule.endLine,
           ref: verse.ref,
@@ -830,6 +838,7 @@ export function evaluateRules(
           quote: null,
           tr: null,
           tags: rule.tags,
+          sourceFile: rule.sourceFile,
           blame: {
             by: `rule:${ruleSlug || "unnamed"}`,
             actorKind: "rule",
@@ -862,6 +871,7 @@ export interface QueryResultItem {
   readonly strongs?: readonly string[];
   readonly groupKey: string;
   readonly sourceLine?: number;
+  readonly sourceFile?: string;
 }
 
 export interface QueryOrderBy {
@@ -1066,6 +1076,8 @@ function sortResultItems(items: QueryResultItem[], orderBy: QueryOrderBy): void 
       }
       case "title":
         return a.title.localeCompare(b.title) * dir;
+      case "file":
+        return (a.sourceFile ?? "").localeCompare(b.sourceFile ?? "") * dir;
       default:
         return 0;
     }
@@ -1122,6 +1134,7 @@ export function evaluateQuery(
       date?: string;
       tags?: readonly string[];
       kind?: string;
+      sourceFile?: string;
     },
   ): string => {
     if (!groupBy) return "All";
@@ -1142,6 +1155,7 @@ export function evaluateQuery(
     if (groupBy === "date") return extra?.date ?? blame?.date ?? "Undated";
     if (groupBy === "tag") return extra?.tags?.[0] ?? "Untagged";
     if (groupBy === "kind") return extra?.kind ?? target;
+    if (groupBy === "file") return extra?.sourceFile ?? "Primary";
     return "All";
   };
 
@@ -1251,15 +1265,21 @@ export function evaluateQuery(
       if (!matched) continue;
       items.push({
         kind: "chain",
-        id: `c:${c.line}`,
+        id: c.sourceFile ? `c:${c.sourceFile}:${c.line}` : `c:${c.line}`,
         ref: firstRef || "GEN.3.15",
         title: c.name,
         snippet: c.refs.join(" -> "),
         rel: c.rel,
         blame: c.blame,
         date: c.blame.date ?? undefined,
-        groupKey: groupKeyFor(firstRef, c.blame, { rel: c.rel, date: c.blame.date ?? undefined, kind: "chain" }),
+        groupKey: groupKeyFor(firstRef, c.blame, {
+          rel: c.rel,
+          date: c.blame.date ?? undefined,
+          kind: "chain",
+          sourceFile: c.sourceFile,
+        }),
         sourceLine: c.line,
+        sourceFile: c.sourceFile,
       });
     }
     return finalize(items);
@@ -1307,8 +1327,10 @@ export function evaluateQuery(
           tags: a.tags,
           date: a.blame.date ?? undefined,
           kind: "mark",
+          sourceFile: a.sourceFile,
         }),
         sourceLine: a.line,
+        sourceFile: a.sourceFile,
       });
     } else if (a.kind === "xref") {
       const targetVerse = provider.getVerse(expandRefToVerses(a.to, provider.chapterVerseCount)[0]);
@@ -1326,8 +1348,10 @@ export function evaluateQuery(
           rel: a.rel,
           date: a.blame.date ?? undefined,
           kind: "xref",
+          sourceFile: a.sourceFile,
         }),
         sourceLine: a.line,
+        sourceFile: a.sourceFile,
       });
     } else if (a.kind === "read") {
       items.push({
@@ -1338,8 +1362,15 @@ export function evaluateQuery(
         snippet: a.plan ? `Read ${a.date} · plan "${a.plan}"` : `Read ${a.date}`,
         blame: a.blame,
         date: a.date,
-        groupKey: groupKeyFor(a.ref, a.blame, { plan: a.plan, tr: a.tr, date: a.date, kind: "read" }),
+        groupKey: groupKeyFor(a.ref, a.blame, {
+          plan: a.plan,
+          tr: a.tr,
+          date: a.date,
+          kind: "read",
+          sourceFile: a.sourceFile,
+        }),
         sourceLine: a.line,
+        sourceFile: a.sourceFile,
       });
     } else {
       items.push({
@@ -1354,8 +1385,10 @@ export function evaluateQuery(
           tags: a.tags,
           date: a.blame.date ?? undefined,
           kind: "note",
+          sourceFile: a.sourceFile,
         }),
         sourceLine: a.line,
+        sourceFile: a.sourceFile,
       });
     }
   }

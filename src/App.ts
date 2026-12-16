@@ -5,6 +5,7 @@ import SKILL_MD from "../skills/interleaf/SKILL.md?raw";
 import {
   CaptureSelectedPhrase,
   CopyToClipboard,
+  ExportGitBundle,
   ExportLeafFile,
   ImportLeafFile,
   loadSavedWorkspace,
@@ -41,6 +42,7 @@ import {
   applyRuleToSource,
   type Blame,
   chainsContainingVerse,
+  combineDocumentsToSource,
   completeInlineVerseInput,
   completeQuery,
   completeScript,
@@ -54,15 +56,19 @@ import {
   extractAllTags,
   extractQueryWhereExpr,
   formatDocument,
+  importToLeaf,
   liftShorthandToQuery,
   type MarkArtifact,
   type MarkStyle,
+  mergeDocuments,
+  normalizeTag,
   type NoteArtifact,
   parseDocument,
   parseQueryParts,
   passageTouchHistory,
   type QueryCompleteContext,
   type ReadArtifact,
+  tagFromFilename,
   updateNoteLinesInSource,
   verifyLineInSource,
   type XrefArtifact,
@@ -76,12 +82,43 @@ const SKILL_INSTALL_CURL =
 const Panel = Schema.Literals(["none", "chapter", "omni", "script"]);
 type Panel = typeof Panel.Type;
 
-const ScriptTab = Schema.Literals(["source", "ir", "spec"]);
+const ScriptTab = Schema.Literals(["source", "history", "ir", "spec"]);
 type ScriptTab = typeof ScriptTab.Type;
+
+const OverlayLayer = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  source: Schema.String,
+  enabled: Schema.Boolean,
+});
+type OverlayLayer = typeof OverlayLayer.Type;
+
+const StudyCommit = Schema.Struct({
+  id: Schema.String,
+  message: Schema.String,
+  timestampSec: Schema.Number,
+  source: Schema.String,
+  layers: Schema.Array(OverlayLayer),
+});
+type StudyCommit = typeof StudyCommit.Type;
+
+const PendingImport = Schema.Struct({
+  filename: Schema.String,
+  format: Schema.String,
+  leafSource: Schema.String,
+  tag: Schema.String,
+  summary: Schema.String,
+  warningCount: Schema.Number,
+});
 
 const Model = Schema.Struct({
   presetId: Schema.String,
   source: Schema.String,
+  // Optional read-only overlay layers (empty by default so single-file + tags stays zero-clutter)
+  layers: Schema.Array(OverlayLayer),
+  commits: Schema.Array(StudyCommit),
+  commitDraft: Schema.String,
+  pendingImport: Schema.NullOr(PendingImport),
   // Infinite scroll stream of consecutive chapters
   visibleChapters: Schema.Array(Schema.String),
   currentChapter: Schema.String,
@@ -182,10 +219,24 @@ const Msg = UiSchema.TaggedEnum({
   EditorCompleteAccept: { index: Schema.Number },
   EditorCompleteClose: {},
   FormatSource: {},
-  // Real .leaf file persistence & import/export
+  // Real .leaf file persistence, Git bundle history, importers & optional overlay layers
   ExportLeaf: {},
+  ExportGitRepo: {},
+  CommitDraftInput: { value: Schema.String },
+  SaveCommitSnapshot: {},
+  RestoreCommit: { id: Schema.String },
   ImportLeaf: {},
-  LoadedLeafFile: { content: Schema.NullOr(Schema.String) },
+  LoadedLeafFile: {
+    file: Schema.NullOr(Schema.Struct({ filename: Schema.String, content: Schema.String })),
+  },
+  SetImportTag: { tag: Schema.String },
+  CommitImportMerge: {},
+  CommitImportLayer: {},
+  CommitImportReplace: {},
+  CancelImport: {},
+  ToggleLayer: { id: Schema.String },
+  RemoveLayer: { id: Schema.String },
+  FoldLayerIntoPrimary: { id: Schema.String },
   CopySkillCurl: {},
   CopySkillMd: {},
   // Reading prefs
@@ -424,7 +475,23 @@ interface OmniEntry {
   readonly strongs?: readonly string[];
   readonly blame?: Blame;
   readonly sourceLine?: number;
+  readonly sourceFile?: string;
   readonly action: Msg;
+}
+
+const PRIMARY_FILE_NAME = "primary.leaf";
+
+function isPrimaryFile(sourceFile?: string): boolean {
+  return !sourceFile || sourceFile === PRIMARY_FILE_NAME;
+}
+
+function composeWorkspaceDoc(source: string, layers: readonly OverlayLayer[]) {
+  const active = layers.filter((l) => l.enabled);
+  if (active.length === 0) return parseDocument(source);
+  return mergeDocuments([
+    { name: PRIMARY_FILE_NAME, source },
+    ...active.map((l) => ({ name: l.name, source: l.source })),
+  ]);
 }
 
 function buildOmniEntries(model: Model): {
@@ -433,7 +500,7 @@ function buildOmniEntries(model: Model): {
   readonly isGrouped: boolean;
   readonly resultCount: number;
 } {
-  const doc = parseDocument(model.source);
+  const doc = composeWorkspaceDoc(model.source, model.layers);
   const computedMarks = evaluateRules(doc, model.translation, demoStudyProvider);
   const raw = model.omniInput.trim();
   const lower = raw.toLowerCase();
@@ -612,12 +679,23 @@ function buildOmniEntries(model: Model): {
       },
     },
     {
-      match: ["import", "open", "load", "file"],
+      match: ["git", "bundle", "repo", "history", "backup", "version", "clone"],
+      entry: {
+        id: "a:export-git",
+        kind: "action",
+        badge: "Git",
+        title: "Export full Git repository (.bundle)",
+        subtitle: "Zero lock-in — run `git clone interleaf-study.bundle my-study` locally",
+        action: Msg.ExportGitRepo(),
+      },
+    },
+    {
+      match: ["import", "open", "load", "file", "youversion", "logos", "obsidian", "csv", "tsk", "markdown", "layer"],
       entry: {
         id: "a:import",
         kind: "action",
         badge: "Action",
-        title: "Import .leaf file from disk",
+        title: "Import study file (.leaf, Obsidian/MD, YouVersion, Logos, CSV, TSK, JSON)",
         action: Msg.ImportLeaf(),
       },
     },
@@ -649,7 +727,7 @@ function buildOmniEntries(model: Model): {
     });
   }
 
-  const isStructured = /^(artifacts|marks|xrefs|notes|reads|verses|chains)\b/i.test(raw);
+  const isStructured = /^(artifacts|marks|xrefs|notes|reads|verses|chapters|chains)\b/i.test(raw);
   const isTag = raw.startsWith("#");
   const isStrongs = /^[GH]\d+$/i.test(raw);
 
@@ -687,6 +765,7 @@ function buildOmniEntries(model: Model): {
         strongs: item.strongs,
         blame: item.blame,
         sourceLine: item.sourceLine,
+        sourceFile: item.sourceFile,
         action: Msg.JumpToRef({ ref: item.ref }),
       });
     }
@@ -854,7 +933,10 @@ function renderAcList(
   );
 }
 
-function blamePill(h: Html.H<Msg>, blame: Blame, line?: number, endLine?: number) {
+function blamePill(h: Html.H<Msg>, blame: Blame, line?: number, endLine?: number, sourceFile?: string) {
+  const fromLayer = !isPrimaryFile(sourceFile);
+  const effectiveLine = fromLayer ? undefined : line;
+  const effectiveEnd = fromLayer ? undefined : endLine;
   const pending = isUnverifiedAi(blame);
   const label =
     blame.actorKind === "human"
@@ -866,6 +948,9 @@ function blamePill(h: Html.H<Msg>, blame: Blame, line?: number, endLine?: number
           : `ai · ${blame.actorId.split("-")[0]}`;
 
   return h.span.class("blame-row").children(
+    fromLayer && sourceFile
+      ? h.span.class("blame-pill is-layer").attr("title", `Overlay layer: ${sourceFile}`).children(sourceFile)
+      : null,
     h.span
       .class("blame-pill", pending ? "is-ai" : blame.verifiedBy ? "is-verified" : "is-quiet")
       .attr(
@@ -875,20 +960,20 @@ function blamePill(h: Html.H<Msg>, blame: Blame, line?: number, endLine?: number
           : `Origin: ${blame.by} (${blame.status})`,
       )
       .children(label, blame.verifiedBy ? " ✓" : pending ? " · proposed" : ""),
-    pending && line !== undefined
+    pending && effectiveLine !== undefined
       ? h.button
           .class("verify-btn")
           .attr("type", "button")
-          .on("click", Msg.VerifyLine({ line }))
+          .on("click", Msg.VerifyLine({ line: effectiveLine }))
           .children("Verify")
       : null,
-    line !== undefined && endLine !== undefined
+    effectiveLine !== undefined && effectiveEnd !== undefined
       ? h.button
           .class("del-btn")
           .attr("type", "button")
           .attr("title", pending ? "Dismiss AI suggestion from script" : "Delete from script")
           .attr("aria-label", "Remove")
-          .on("click", Msg.DeleteLines({ startLine: line, endLine }))
+          .on("click", Msg.DeleteLines({ startLine: effectiveLine, endLine: effectiveEnd }))
           .children("×")
       : null,
   );
@@ -961,8 +1046,48 @@ function summarizeTouchDates(
 
 const initialPreset = PRESETS[0];
 
+function layersSignature(layers: readonly OverlayLayer[]): string {
+  return layers.map((l) => `${l.name}:${l.enabled ? "1" : "0"}:${l.source}`).join("\0");
+}
+
+function appendCommitIfChanged(
+  commits: readonly StudyCommit[],
+  message: string,
+  source: string,
+  layers: readonly OverlayLayer[],
+): StudyCommit[] {
+  const last = commits[commits.length - 1];
+  if (last && last.source === source && layersSignature(last.layers) === layersSignature(layers)) {
+    return [...commits];
+  }
+  const nowSec = Math.floor(Date.now() / 1000);
+  const next: StudyCommit = {
+    id: `c:${nowSec}:${commits.length + 1}`,
+    message: message.trim() || "Study snapshot",
+    timestampSec: nowSec,
+    source,
+    layers: [...layers],
+  };
+  return [...commits.slice(-99), next];
+}
+
+function formatCommitTime(timestampSec: number): string {
+  try {
+    return new Date(timestampSec * 1000).toLocaleString(undefined, {
+      month: "short",
+      day: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+    });
+  } catch {
+    return String(timestampSec);
+  }
+}
+
 function persistCmd(m: {
   readonly source: string;
+  readonly layers: readonly OverlayLayer[];
+  readonly commits: readonly StudyCommit[];
   readonly currentChapter: string;
   readonly translation: "BSB" | "KJV";
   readonly viewV11n: "eng" | "org";
@@ -971,6 +1096,8 @@ function persistCmd(m: {
 }) {
   return SaveWorkspace.make({
     source: m.source,
+    layers: [...m.layers],
+    commits: [...m.commits],
     currentChapter: m.currentChapter,
     translation: m.translation,
     viewV11n: m.viewV11n,
@@ -991,9 +1118,26 @@ export const App = Html.component({
         ? saved.currentChapter
         : initialPreset.chapter;
     const startSource = saved?.source ?? initialPreset.source;
+    const startLayers = saved?.layers ? [...saved.layers] : [];
+    const startCommits =
+      saved?.commits && saved.commits.length > 0
+        ? [...saved.commits]
+        : [
+            {
+              id: "c:init",
+              message: "Initial study snapshot",
+              timestampSec: Math.floor(Date.now() / 1000),
+              source: startSource,
+              layers: startLayers,
+            },
+          ];
     return {
       presetId: saved ? "saved" : initialPreset.id,
       source: startSource,
+      layers: startLayers,
+      commits: startCommits,
+      commitDraft: "",
+      pendingImport: null,
       visibleChapters: initialStreamFor(startChapter),
       currentChapter: startChapter,
       openPanel: "none",
@@ -1496,9 +1640,21 @@ export const App = Html.component({
             ExportLeafFile.make({ filename: "interleaf-study.leaf", source: $.model.source }),
           );
         }
+        if (a._tag === "ExportGitRepo") {
+          const author = parseDocument($.model.source).header.by ?? "human:dylan";
+          return $.evolve({ openPanel: "none" }).run(
+            ExportGitBundle.make({
+              filename: "interleaf-study.bundle",
+              authorName: author,
+              commits: [...$.model.commits],
+              currentSource: $.model.source,
+              currentLayers: [...$.model.layers],
+            }),
+          );
+        }
         if (a._tag === "ImportLeaf") {
           return $.evolve({ openPanel: "none" }).run(
-            ImportLeafFile.make().pipe(Command.map((content) => Msg.LoadedLeafFile({ content }))),
+            ImportLeafFile.make().pipe(Command.map((file) => Msg.LoadedLeafFile({ file }))),
           );
         }
         if (a._tag === "TogglePanel") return $.evolve({ openPanel: a.panel });
@@ -1641,7 +1797,10 @@ export const App = Html.component({
 
       VerifyLine: ({ line }) => {
         const nextSource = verifyLineInSource($.model.source, line, "human:dylan");
-        return $.evolve({ source: nextSource }).run(persistCmd({ ...$.model, source: nextSource }));
+        const nextCommits = appendCommitIfChanged($.model.commits, `Verify AI proposal (line ${line})`, nextSource, $.model.layers);
+        return $.evolve({ source: nextSource, commits: nextCommits }).run(
+          persistCmd({ ...$.model, source: nextSource, commits: nextCommits }),
+        );
       },
 
       DeleteLines: ({ startLine, endLine }) => {
@@ -1702,21 +1861,204 @@ export const App = Html.component({
       EditorCompleteClose: () => $.evolve({ editorCompleteOpen: false }),
       FormatSource: () => {
         const nextSource = formatDocument($.model.source);
-        return $.evolve({ source: nextSource }).run(persistCmd({ ...$.model, source: nextSource }));
+        const nextCommits = appendCommitIfChanged($.model.commits, "Format canonically", nextSource, $.model.layers);
+        return $.evolve({ source: nextSource, commits: nextCommits }).run(
+          persistCmd({ ...$.model, source: nextSource, commits: nextCommits }),
+        );
       },
       ExportLeaf: () =>
         $.run(ExportLeafFile.make({ filename: "interleaf-study.leaf", source: $.model.source })),
-      ImportLeaf: () =>
-        $.run(ImportLeafFile.make().pipe(Command.map((content) => Msg.LoadedLeafFile({ content })))),
-      LoadedLeafFile: ({ content }) => {
-        if (!content || !content.trim()) return $.model;
-        const hasErr = parseDocument(content).diagnostics.some((d) => d.severity === "error");
+      ExportGitRepo: () => {
+        const author = parseDocument($.model.source).header.by ?? "human:dylan";
+        return $.run(
+          ExportGitBundle.make({
+            filename: "interleaf-study.bundle",
+            authorName: author,
+            commits: [...$.model.commits],
+            currentSource: $.model.source,
+            currentLayers: [...$.model.layers],
+          }),
+        );
+      },
+      CommitDraftInput: ({ value }) => $.evolve({ commitDraft: value }),
+      SaveCommitSnapshot: () => {
+        const msg = $.model.commitDraft.trim() || "Study snapshot";
+        const nextCommits = appendCommitIfChanged($.model.commits, msg, $.model.source, $.model.layers);
+        return $.evolve({ commits: nextCommits, commitDraft: "" }).run(
+          persistCmd({ ...$.model, commits: nextCommits }),
+        );
+      },
+      RestoreCommit: ({ id }) => {
+        const target = $.model.commits.find((c) => c.id === id);
+        if (!target) return $.model;
+        const withBackup = appendCommitIfChanged(
+          $.model.commits,
+          "Auto-save before restore",
+          $.model.source,
+          $.model.layers,
+        );
+        const nextCommits = appendCommitIfChanged(
+          withBackup,
+          `Restore: ${target.message}`,
+          target.source,
+          target.layers,
+        );
         return $.evolve({
-          source: content,
-          presetId: "imported",
-          openPanel: hasErr ? "script" : "none",
+          source: target.source,
+          layers: [...target.layers],
+          commits: nextCommits,
+        }).run(persistCmd({ ...$.model, source: target.source, layers: target.layers, commits: nextCommits }));
+      },
+      ImportLeaf: () =>
+        $.run(ImportLeafFile.make().pipe(Command.map((file) => Msg.LoadedLeafFile({ file })))),
+      LoadedLeafFile: ({ file }) => {
+        if (!file || !file.content.trim()) return $.model;
+        const imported = importToLeaf(file.content, { filename: file.filename });
+        const counts: string[] = [];
+        if (imported.importedMarks > 0) counts.push(`${imported.importedMarks} marks`);
+        if (imported.importedNotes > 0) counts.push(`${imported.importedNotes} notes`);
+        if (imported.importedXrefs > 0) counts.push(`${imported.importedXrefs} xrefs`);
+        if (imported.importedReads > 0) counts.push(`${imported.importedReads} reads`);
+        const summary = counts.length > 0 ? counts.join(" · ") : "0 artifacts detected";
+        const defaultTag =
+          imported.format === "leaf" ? "" : tagFromFilename(file.filename) ?? `#${imported.format}`;
+        return $.evolve({
+          pendingImport: {
+            filename: file.filename,
+            format: imported.format,
+            leafSource: imported.source,
+            tag: defaultTag,
+            summary,
+            warningCount: imported.warnings.length,
+          },
+          openPanel: "script",
           scriptTab: "source",
-        }).run(persistCmd({ ...$.model, source: content }));
+        });
+      },
+      SetImportTag: ({ tag }) =>
+        $.model.pendingImport
+          ? $.evolve({ pendingImport: { ...$.model.pendingImport, tag } })
+          : $.model,
+      CommitImportMerge: () => {
+        const p = $.model.pendingImport;
+        if (!p) return $.model;
+        const extraTag = normalizeTag(p.tag);
+        const importedTagged = extraTag
+          ? combineDocumentsToSource([{ name: p.filename, source: p.leafSource }], {
+              extraTags: [extraTag],
+              dedupe: true,
+            }).source
+          : p.leafSource;
+        const combined = combineDocumentsToSource(
+          [
+            { name: PRIMARY_FILE_NAME, source: $.model.source },
+            { name: p.filename, source: importedTagged },
+          ],
+          { dedupe: true },
+        ).source;
+        const nextCommits = appendCommitIfChanged(
+          $.model.commits,
+          `Import & merge ${p.filename} (${p.format})`,
+          combined,
+          $.model.layers,
+        );
+        return $.evolve({
+          source: combined,
+          commits: nextCommits,
+          presetId: "imported",
+          pendingImport: null,
+        }).run(persistCmd({ ...$.model, source: combined, commits: nextCommits }));
+      },
+      CommitImportLayer: () => {
+        const p = $.model.pendingImport;
+        if (!p) return $.model;
+        const extraTag = normalizeTag(p.tag);
+        const layerSource = extraTag
+          ? combineDocumentsToSource([{ name: p.filename, source: p.leafSource }], {
+              extraTags: [extraTag],
+              dedupe: true,
+            }).source
+          : p.leafSource;
+        const layerName = p.filename.endsWith(".leaf") ? p.filename : `${p.filename.replace(/\.[^.]+$/, "")}.leaf`;
+        const nextLayers = [
+          ...$.model.layers.filter((l) => l.name !== layerName),
+          { id: `layer:${Date.now()}`, name: layerName, source: layerSource, enabled: true },
+        ];
+        const nextCommits = appendCommitIfChanged(
+          $.model.commits,
+          `Mount layer ${layerName}`,
+          $.model.source,
+          nextLayers,
+        );
+        return $.evolve({
+          layers: nextLayers,
+          commits: nextCommits,
+          pendingImport: null,
+        }).run(persistCmd({ ...$.model, layers: nextLayers, commits: nextCommits }));
+      },
+      CommitImportReplace: () => {
+        const p = $.model.pendingImport;
+        if (!p) return $.model;
+        const extraTag = normalizeTag(p.tag);
+        const nextSource = extraTag
+          ? combineDocumentsToSource([{ name: p.filename, source: p.leafSource }], {
+              extraTags: [extraTag],
+              dedupe: true,
+            }).source
+          : p.leafSource;
+        const hasErr = parseDocument(nextSource).diagnostics.some((d) => d.severity === "error");
+        const nextCommits = appendCommitIfChanged(
+          $.model.commits,
+          `Replace with ${p.filename} (${p.format})`,
+          nextSource,
+          $.model.layers,
+        );
+        return $.evolve({
+          source: nextSource,
+          commits: nextCommits,
+          presetId: "imported",
+          pendingImport: null,
+          openPanel: hasErr ? "script" : "none",
+        }).run(persistCmd({ ...$.model, source: nextSource, commits: nextCommits }));
+      },
+      CancelImport: () => $.evolve({ pendingImport: null }),
+      ToggleLayer: ({ id }) => {
+        const nextLayers = $.model.layers.map((l) => (l.id === id ? { ...l, enabled: !l.enabled } : l));
+        return $.evolve({ layers: nextLayers }).run(persistCmd({ ...$.model, layers: nextLayers }));
+      },
+      RemoveLayer: ({ id }) => {
+        const nextLayers = $.model.layers.filter((l) => l.id !== id);
+        return $.evolve({ layers: nextLayers }).run(persistCmd({ ...$.model, layers: nextLayers }));
+      },
+      FoldLayerIntoPrimary: ({ id }) => {
+        const target = $.model.layers.find((l) => l.id === id);
+        if (!target) return $.model;
+        const layerTag = tagFromFilename(target.name);
+        const taggedLayer = layerTag
+          ? combineDocumentsToSource([{ name: target.name, source: target.source }], {
+              extraTags: [layerTag],
+              dedupe: true,
+            }).source
+          : target.source;
+        const combined = combineDocumentsToSource(
+          [
+            { name: PRIMARY_FILE_NAME, source: $.model.source },
+            { name: target.name, source: taggedLayer },
+          ],
+          { dedupe: true },
+        ).source;
+        const nextLayers = $.model.layers.filter((l) => l.id !== id);
+        const nextCommits = appendCommitIfChanged(
+          $.model.commits,
+          `Fold layer ${target.name} into primary file`,
+          combined,
+          nextLayers,
+        );
+        return $.evolve({
+          source: combined,
+          layers: nextLayers,
+          commits: nextCommits,
+        }).run(persistCmd({ ...$.model, source: combined, layers: nextLayers, commits: nextCommits }));
       },
       CopySkillCurl: () =>
         $.evolve({ copiedItem: "curl" }).run(CopyToClipboard.make({ text: SKILL_INSTALL_CURL })),
@@ -1738,7 +2080,8 @@ export const App = Html.component({
     }),
 
   view: (h, model) => {
-    const doc = parseDocument(model.source);
+    const primaryDoc = parseDocument(model.source);
+    const doc = composeWorkspaceDoc(model.source, model.layers);
     const computedMarks = evaluateRules(doc, model.translation, demoStudyProvider);
     const allMarks: readonly MarkArtifact[] = [
       ...doc.artifacts.filter((a): a is MarkArtifact => a.kind === "mark"),
@@ -1747,7 +2090,7 @@ export const App = Html.component({
     const allXrefs = doc.artifacts.filter((a): a is XrefArtifact => a.kind === "xref");
     const allNotes = doc.artifacts.filter((a): a is NoteArtifact => a.kind === "note");
     const allTags = extractAllTags(doc, computedMarks);
-    const errorCount = doc.diagnostics.filter((d) => d.severity === "error").length;
+    const errorCount = primaryDoc.diagnostics.filter((d) => d.severity === "error").length;
 
     const marksByVerse = new Map<string, MarkArtifact[]>();
     for (const m of allMarks) {
@@ -2020,7 +2363,7 @@ export const App = Html.component({
                       ...currentBookNotes.map((bn) =>
                         h.div.key(bn.id).class("book-note-row").children(
                           renderInlineNote(h, bn.text, bn.tags),
-                          blamePill(h, bn.blame, bn.line, bn.endLine),
+                          blamePill(h, bn.blame, bn.line, bn.endLine, bn.sourceFile),
                         ),
                       ),
                     )
@@ -2263,7 +2606,7 @@ export const App = Html.component({
                                       ? h.span.class(`omni-badge kind-${entry.kind}`).children(entry.badge)
                                       : null,
                                     h.span.class("omni-title").children(entry.title),
-                                    entry.blame ? blamePill(h, entry.blame, entry.sourceLine) : null,
+                                    entry.blame ? blamePill(h, entry.blame, entry.sourceLine, undefined, entry.sourceFile) : null,
                                   ),
                                   entry.subtitle ? h.div.class("omni-sub").children(entry.subtitle) : null,
                                   entry.strongs && entry.strongs.length > 0
@@ -2627,12 +2970,14 @@ export const App = Html.component({
                               ),
                             )
                         : h.div.key(n.id).class("d-item").children(
-                            h.span
-                              .class("editable-note")
-                              .attr("title", "Click to edit this note in place")
-                              .on("click", Msg.StartEditNote({ startLine: n.line, endLine: n.endLine, text: n.text }))
-                              .children(renderInlineNote(h, n.text, n.tags)),
-                            blamePill(h, n.blame, n.line, n.endLine),
+                            isPrimaryFile(n.sourceFile)
+                              ? h.span
+                                  .class("editable-note")
+                                  .attr("title", "Click to edit this note in place")
+                                  .on("click", Msg.StartEditNote({ startLine: n.line, endLine: n.endLine, text: n.text }))
+                                  .children(renderInlineNote(h, n.text, n.tags))
+                              : h.span.class("readonly-note").children(renderInlineNote(h, n.text, n.tags)),
+                            blamePill(h, n.blame, n.line, n.endLine, n.sourceFile),
                           ),
                     ),
                     ...selXrefs.map((x) => {
@@ -2645,13 +2990,13 @@ export const App = Html.component({
                           .attr("type", "button")
                           .on("click", Msg.JumpToRef({ ref: target }))
                           .children(`${x.bidirectional ? "↔" : "→"} ${humanRefLabel(target)} · ${x.rel}`),
-                        blamePill(h, x.blame, x.line, x.endLine),
+                        blamePill(h, x.blame, x.line, x.endLine, x.sourceFile),
                       );
                     }),
                     ...selRules.map((rm) =>
                       h.div.key(rm.id).class("d-item").children(
                         h.span.class("rule-label").children(`Active rule: ${rm.ruleName}`),
-                        blamePill(h, rm.blame, rm.line, rm.endLine),
+                        blamePill(h, rm.blame, rm.line, rm.endLine, rm.sourceFile),
                       ),
                     ),
                     selStrongs.size > 0
@@ -2687,6 +3032,7 @@ export const App = Html.component({
                   ...(
                     [
                       ["source", "Script"],
+                      ["history", `History (${model.commits.length})`],
                       ["ir", "Parsed JSON"],
                       ["spec", "Agent Skill"],
                     ] as ReadonlyArray<[ScriptTab, string]>
@@ -2717,7 +3063,7 @@ export const App = Html.component({
                 h.button
                   .class("drop-pill")
                   .attr("type", "button")
-                  .attr("title", "Import a .leaf file from disk")
+                  .attr("title", "Import .leaf, Markdown/Obsidian, YouVersion, Logos, CSV, TSK, or JSON")
                   .on("click", Msg.ImportLeaf())
                   .children("Import"),
                 h.button
@@ -2729,10 +3075,80 @@ export const App = Html.component({
               ),
             ),
 
+            model.pendingImport
+              ? h.div.class("import-bar").children(
+                  h.div.class("import-bar-head").children(
+                    h.span.class("import-bar-title").children(
+                      `${model.pendingImport.filename} `,
+                      h.span.class("import-fmt-pill").children(model.pendingImport.format),
+                    ),
+                    h.span.class("import-bar-meta").children(model.pendingImport.summary),
+                  ),
+                  h.div.class("import-bar-controls").children(
+                    h.input
+                      .class("import-tag-input")
+                      .attr("type", "text")
+                      .attr("value", model.pendingImport.tag)
+                      .attr("placeholder", "Optional #tag (e.g. #youversion)")
+                      .on("input", ({ value }) => Msg.SetImportTag({ tag: value })),
+                    h.button
+                      .class("drop-pill is-active")
+                      .attr("type", "button")
+                      .attr("title", "Merge into your single .leaf file with optional #tag")
+                      .on("click", Msg.CommitImportMerge())
+                      .children("Merge into file"),
+                    h.button
+                      .class("drop-pill")
+                      .attr("type", "button")
+                      .attr("title", "Keep separate as a toggleable overlay layer")
+                      .on("click", Msg.CommitImportLayer())
+                      .children("Mount layer"),
+                    h.button
+                      .class("drop-pill")
+                      .attr("type", "button")
+                      .on("click", Msg.CommitImportReplace())
+                      .children("Replace"),
+                    h.button
+                      .class("drop-pill")
+                      .attr("type", "button")
+                      .on("click", Msg.CancelImport())
+                      .children("Cancel"),
+                  ),
+                )
+              : null,
+
+            model.layers.length > 0
+              ? h.div.class("layers-bar").children(
+                  h.span.class("layers-label").children("Layers"),
+                  ...model.layers.map((layer) =>
+                    h.span.key(layer.id).class("layer-chip", layer.enabled && "is-active").children(
+                      h.button
+                        .class("layer-toggle")
+                        .attr("type", "button")
+                        .attr("title", layer.enabled ? "Click to hide layer" : "Click to show layer")
+                        .on("click", Msg.ToggleLayer({ id: layer.id }))
+                        .children(layer.name),
+                      h.button
+                        .class("layer-act")
+                        .attr("type", "button")
+                        .attr("title", "Merge this layer into your single .leaf file (tagged by filename)")
+                        .on("click", Msg.FoldLayerIntoPrimary({ id: layer.id }))
+                        .children("Merge"),
+                      h.button
+                        .class("layer-act")
+                        .attr("type", "button")
+                        .attr("aria-label", `Remove layer ${layer.name}`)
+                        .on("click", Msg.RemoveLayer({ id: layer.id }))
+                        .children("×"),
+                    ),
+                  ),
+                )
+              : null,
+
             model.scriptTab === "source"
               ? (() => {
                   const errorLines = new Set(
-                    doc.diagnostics.filter((d) => d.severity === "error").map((d) => d.line),
+                    primaryDoc.diagnostics.filter((d) => d.severity === "error").map((d) => d.line),
                   );
                   const tokenLines = tokenizeScript(model.source);
                   return h.div.class("script-body").children(
@@ -2816,7 +3232,72 @@ export const App = Html.component({
                       : null,
                   );
                 })()
-              : model.scriptTab === "ir"
+              : model.scriptTab === "history"
+                ? (() => {
+                    const latest = model.commits[model.commits.length - 1];
+                    const isDirty =
+                      !latest ||
+                      latest.source !== model.source ||
+                      layersSignature(latest.layers) !== layersSignature(model.layers);
+                    return h.div.class("drawer-panel-col history-col").children(
+                      h.div.class("history-top").children(
+                        h.div.class("drawer-caption").children(
+                          "Standard Git history stored locally — export a real .bundle anytime and run ",
+                          h.code.children("git clone interleaf-study.bundle my-study"),
+                          " with zero lock-in.",
+                        ),
+                        h.div.class("history-commit-row").children(
+                          h.input
+                            .class("import-tag-input")
+                            .attr("type", "text")
+                            .attr("value", model.commitDraft)
+                            .attr("placeholder", isDirty ? "Snapshot message (e.g. Romans 8 study)" : "Working tree clean")
+                            .on("input", ({ value }) => Msg.CommitDraftInput({ value }))
+                            .on(
+                              "keydown",
+                              ({ key }) => (key === "Enter" ? Msg.SaveCommitSnapshot() : undefined),
+                              { preventDefault: true },
+                            ),
+                          h.button
+                            .class("drop-pill", isDirty && "is-active")
+                            .attr("type", "button")
+                            .on("click", Msg.SaveCommitSnapshot())
+                            .children("Commit"),
+                          h.button
+                            .class("drop-pill")
+                            .attr("type", "button")
+                            .attr("title", "Download your full Git commit history as a standard .bundle repo")
+                            .on("click", Msg.ExportGitRepo())
+                            .children("Export Git (.bundle)"),
+                        ),
+                      ),
+                      h.div.class("history-list").children(
+                        ...[...model.commits].reverse().map((c, idx) => {
+                          const lineCount = c.source.split(/\r?\n/).filter((l) => l.trim()).length;
+                          const isHead = idx === 0 && !isDirty;
+                          return h.div.key(c.id).class("history-item").children(
+                            h.div.class("history-item-main").children(
+                              h.div.class("history-msg").children(
+                                c.message,
+                                isHead ? h.span.class("import-fmt-pill").children("HEAD") : null,
+                              ),
+                              h.div.class("history-meta").children(
+                                `${formatCommitTime(c.timestampSec)} · ${lineCount} lines${c.layers.length > 0 ? ` · ${c.layers.length} layers` : ""}`,
+                              ),
+                            ),
+                            !isHead
+                              ? h.button
+                                  .class("drop-pill")
+                                  .attr("type", "button")
+                                  .on("click", Msg.RestoreCommit({ id: c.id }))
+                                  .children("Restore")
+                              : null,
+                          );
+                        }),
+                      ),
+                    );
+                  })()
+                : model.scriptTab === "ir"
                 ? (() => {
                     const jsonStr = JSON.stringify(
                       { header: doc.header, artifacts: doc.artifacts, chains: doc.chains, rules: doc.rules },

@@ -1,14 +1,21 @@
+import { execFileSync } from "child_process";
 import fs from "fs";
+import os from "os";
+import path from "path";
 import { expandRefToVerses, humanRefLabel, parseRef } from "../src/core/bible";
 import {
   applyGuiMarkToSource,
   applyGuiPhraseMarkToSource,
   applyGuiReadToSource,
+  buildGitBundle,
+  combineDocumentsToSource,
   deleteLinesFromSource,
   evaluateQuery,
   evaluateRules,
   formatDocument,
+  importToLeaf,
   liftShorthandToQuery,
+  mergeDocuments,
   parseDocument,
   parseQueryParts,
   passageTouchHistory,
@@ -166,5 +173,169 @@ assert(
   ),
   "phrase mark round-trip stamps [tr BSB]",
 );
+
+// 7. Multi-file workspace composition + single-file collapse with tags
+const layerPersonal = `title "My Study"
+v11n eng
+by human:dylan
+date 2026-12-15
+
+@ROM.8.1
+  mark blue "no condemnation" #justification
+  note "Forensic acquittal." #justification
+`;
+const layerTsk = `title "TSK Layer"
+v11n eng
+by source:tsk
+
+@ROM.8.1
+  xref -> ROM.5.1, JHN.3.18 [rel parallel]
+`;
+const layerAi = `title "AI Drafts"
+v11n eng
+by ai:claude-sonnet-4
+
+@ROM.8.15
+  note "Aramaic Abba echoes Gethsemane." #adoption
+`;
+const mergedDoc = mergeDocuments([
+  { name: "personal.leaf", source: layerPersonal },
+  { name: "tsk.leaf", source: layerTsk },
+  { name: "ai-drafts.leaf", source: layerAi },
+]);
+assert(mergedDoc.diagnostics.length === 0, "multi-file merge clean");
+assert(mergedDoc.artifacts.length === 5, `merged artifacts count (${mergedDoc.artifacts.length})`);
+const qFile = evaluateQuery("artifacts where file = tsk.leaf", mergedDoc, [], "BSB", demoStudyProvider);
+assert(qFile.ok && qFile.items.length === 2 && qFile.items[0].sourceFile === "tsk.leaf", "query where file = tsk.leaf");
+const qGroupFile = evaluateQuery("artifacts group by file order by file asc", mergedDoc, [], "BSB", demoStudyProvider);
+assert(qGroupFile.ok && qGroupFile.items[0].groupKey === "ai-drafts.leaf", "group by file + order by file");
+
+// Single-file collapse preserves provenance and optionally adds filename #tags
+const collapsed = combineDocumentsToSource(
+  [
+    { name: "personal.leaf", source: layerPersonal },
+    { name: "tsk.leaf", source: layerTsk },
+    { name: "ai-drafts.leaf", source: layerAi },
+  ],
+  { by: "human:dylan", tagFromFilename: true, dedupe: true },
+);
+const collapsedDoc = parseDocument(collapsed.source);
+assert(collapsedDoc.diagnostics.filter((d) => d.severity === "error").length === 0, "collapsed single file parses with 0 errors");
+assert(collapsed.source.includes("[rel parallel, by source:tsk]"), "collapse preserves source:tsk blame");
+assert(collapsed.source.includes("[by ai:claude-sonnet-4]"), "collapse preserves ai blame");
+assert(collapsed.source.includes("#ai-drafts") && collapsed.source.includes("#personal"), "collapse adds filename tags");
+// Deduplication check when merging same file twice
+const collapsedTwice = combineDocumentsToSource(
+  [
+    { name: "personal.leaf", source: layerPersonal },
+    { name: "personal.leaf", source: layerPersonal },
+  ],
+  { dedupe: true },
+);
+assert(collapsedTwice.skippedDuplicates === 2, `dedupe skipped duplicates (${collapsedTwice.skippedDuplicates})`);
+
+// 8. Importers: Obsidian/Markdown, CSV, YouVersion JSON, Logos text, TSK TSV
+const mdInput = `---
+tags: [romans, paul]
+date: 2026-12-10
+---
+## Romans 8:1-2 (ESV)
+> "no condemnation for those who are in Christ Jesus"
+- Answers [[ROM.5.16]] directly #grace
+`;
+const mdRes = importToLeaf(mdInput, { filename: "romans-notes.md", by: "human:dylan" });
+assert(mdRes.format === "markdown", `md format detected (${mdRes.format})`);
+assert(mdRes.importedMarks === 1 && mdRes.importedNotes === 1, "md marks & notes imported");
+assert(parseDocument(mdRes.source).diagnostics.filter((d) => d.severity === "error").length === 0, "md import valid .leaf");
+assert(mdRes.source.includes("[tr ESV]") || mdRes.source.includes("tr ESV"), "md import preserves ESV tr");
+
+const csvInput = `Reference,Color,Highlight,Note,Tags,Translation,Date
+"Romans 8:1",Yellow,"no condemnation","Acquittal in Christ","justification, gospel",BSB,2026-12-15
+"Isa 52:13-53:12",Blue,"","Fourth Servant Song",servant,ESV,12/14/2026
+`;
+const csvRes = importToLeaf(csvInput, { filename: "readwise.csv", extraTags: ["#readwise"] });
+assert(csvRes.format === "csv" && csvRes.importedMarks === 2 && csvRes.importedNotes === 2, "csv imported marks+notes");
+assert(csvRes.source.includes("@ISA.52.13-53.12") && csvRes.source.includes("#readwise"), "csv cross-chapter + extra tag");
+assert(parseDocument(csvRes.source).diagnostics.filter((d) => d.severity === "error").length === 0, "csv import valid .leaf");
+
+const yvJson = JSON.stringify({
+  highlights: [
+    {
+      references: ["ROM.8.1", "ROM.8.2"],
+      color: "ffd54f",
+      version_abbreviation: "ESV",
+      created_dt: "2025-09-02T14:22:01Z",
+      quote: "There is therefore now no condemnation",
+    },
+  ],
+  notes: [
+    {
+      human_reference: "Ps 23:1-3",
+      content: "Shepherd psalm of rest.",
+      created_dt: "2026-01-10T08:00:00Z",
+    },
+  ],
+});
+const yvRes = importToLeaf(yvJson, { filename: "youversion-export.json", extraTags: ["#youversion"] });
+assert(yvRes.format === "youversion" && yvRes.importedMarks === 1 && yvRes.importedNotes === 1, "youversion json imported");
+assert(yvRes.source.includes("@ROM.8.1-2") && yvRes.source.includes("@PSA.23.1-3"), "youversion ref normalization");
+assert(parseDocument(yvRes.source).diagnostics.filter((d) => d.severity === "error").length === 0, "youversion import valid .leaf");
+
+const logosTxt = `Bible: Romans 8:15-17
+Highlight: Blue
+Notebook: Adoption
+Created: Dec 15, 2026
+Note: Spirit of adoption cries Abba, Father.
+`;
+const logosRes = importToLeaf(logosTxt, { filename: "logos-export.txt" });
+assert(logosRes.format === "logos" && logosRes.importedNotes === 1, "logos text imported");
+assert(logosRes.source.includes("@ROM.8.15-17") && logosRes.source.includes("#adoption"), "logos notebook -> #tag");
+assert(parseDocument(logosRes.source).diagnostics.filter((d) => d.severity === "error").length === 0, "logos import valid .leaf");
+
+const tskTsv = `From Verse\tTo Verse\tVotes
+Gen.1.1\tJhn.1.1-Jhn.1.3\t180
+Rom.8.1\tIsa.52.13-Isa.53.12\t42
+Rom.8.1\tGen.1.2\t3
+`;
+const tskRes = importToLeaf(tskTsv, { filename: "cross_references.txt", minVotes: 20 });
+assert(tskRes.format === "tsk" && tskRes.importedXrefs === 2 && tskRes.skipped === 1, "tsk votes filter + repeated-book range");
+assert(tskRes.source.includes("by source:tsk") && tskRes.source.includes("JHN.1.1-3") && tskRes.source.includes("ISA.52.13-53.12"), "tsk output canonical");
+assert(parseDocument(tskRes.source).diagnostics.filter((d) => d.severity === "error").length === 0, "tsk import valid .leaf");
+
+// 9. Zero-dependency Git v2 bundle export verified against real `git clone` & `git fsck --full`
+const bundle = await buildGitBundle([
+  {
+    message: "Initial study commit",
+    timestampSec: 1797379200,
+    authorName: "dylan",
+    authorEmail: "dylan@interleaf.local",
+    files: [{ path: "study.leaf", content: layerPersonal }],
+  },
+  {
+    message: "Add TSK overlay layer",
+    timestampSec: 1797382800,
+    authorName: "dylan",
+    authorEmail: "dylan@interleaf.local",
+    files: [
+      { path: "study.leaf", content: layerPersonal },
+      { path: "tsk.leaf", content: layerTsk },
+    ],
+  },
+]);
+assert(bundle.commitCount === 2 && /^[0-9a-f]{40}$/.test(bundle.headSha), "git bundle metadata valid");
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "interleaf-git-bundle-"));
+try {
+  const bundlePath = path.join(tmpDir, "study.bundle");
+  const cloneDir = path.join(tmpDir, "cloned");
+  fs.writeFileSync(bundlePath, bundle.bytes);
+  execFileSync("git", ["clone", "--quiet", bundlePath, cloneDir]);
+  execFileSync("git", ["-C", cloneDir, "fsck", "--full"], { stdio: "pipe" });
+  const logOut = execFileSync("git", ["-C", cloneDir, "log", "--format=%s"], { encoding: "utf8" }).trim();
+  assert(logOut === "Add TSK overlay layer\nInitial study commit", `git log mismatch: ${logOut}`);
+  assert(fs.readFileSync(path.join(cloneDir, "study.leaf"), "utf8") === layerPersonal, "cloned study.leaf exact match");
+  assert(fs.readFileSync(path.join(cloneDir, "tsk.leaf"), "utf8") === layerTsk, "cloned tsk.leaf exact match");
+} finally {
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+}
 
 console.log(`ALL CONFORMANCE VECTORS + ROUND-TRIP ASSERTIONS PASSED (${checks} checks).`);

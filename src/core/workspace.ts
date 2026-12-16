@@ -1,0 +1,365 @@
+import {
+  formatDocument,
+  parseDocument,
+  type Artifact,
+  type Blame,
+  type ChainDef,
+  type Diagnostic,
+  type DocHeader,
+  type MarkArtifact,
+  type NoteArtifact,
+  type ParsedDocument,
+  type ReadArtifact,
+  type RuleDef,
+  type XrefArtifact,
+} from "./parser";
+import { compareCanonicalRef } from "./query";
+
+export interface LeafSourceFile {
+  readonly name: string;
+  readonly source: string;
+}
+
+export interface CombineOptions {
+  readonly title?: string;
+  readonly by?: string;
+  readonly date?: string;
+  readonly extraTags?: readonly string[];
+  readonly tagFromFilename?: boolean;
+  readonly dedupe?: boolean;
+}
+
+export interface CombineResult {
+  readonly source: string;
+  readonly added: number;
+  readonly skippedDuplicates: number;
+  readonly filesMerged: number;
+}
+
+export function normalizeTag(raw: string): string | null {
+  const cleaned = raw
+    .trim()
+    .replace(/^#+/, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  if (!cleaned) return null;
+  const prefixed = /^[a-z]/.test(cleaned) ? cleaned : `t-${cleaned}`;
+  return `#${prefixed}`;
+}
+
+export function tagFromFilename(filename: string): string | null {
+  const base = filename.split(/[\\/]/).pop() ?? filename;
+  const stem = base.replace(/\.[^.]+$/, "");
+  return normalizeTag(stem);
+}
+
+/**
+ * Composes one or more `.leaf` files into a single queryable/renderable `ParsedDocument`
+ * without mutating any underlying file. Each artifact, chain, rule, and diagnostic carries
+ * `sourceFile` so multi-file layers remain traceable while single-file usage stays zero-overhead.
+ */
+export function mergeDocuments(files: readonly LeafSourceFile[]): ParsedDocument {
+  if (files.length === 0) {
+    return {
+      header: { title: null, v11n: "eng", by: null, date: null },
+      artifacts: [],
+      chains: [],
+      rules: [],
+      diagnostics: [],
+    };
+  }
+
+  let primaryHeader: DocHeader | null = null;
+  const artifacts: Artifact[] = [];
+  const chains: ChainDef[] = [];
+  const rules: RuleDef[] = [];
+  const diagnostics: Diagnostic[] = [];
+
+  for (const file of files) {
+    const doc = parseDocument(file.source);
+    if (!primaryHeader) primaryHeader = doc.header;
+
+    for (const a of doc.artifacts) {
+      artifacts.push({
+        ...a,
+        id: `${file.name}:${a.id}`,
+        sourceFile: file.name,
+      });
+    }
+    for (const c of doc.chains) {
+      chains.push({ ...c, sourceFile: file.name });
+    }
+    for (const r of doc.rules) {
+      rules.push({ ...r, sourceFile: file.name });
+    }
+    for (const d of doc.diagnostics) {
+      diagnostics.push({ ...d, sourceFile: file.name });
+    }
+  }
+
+  return {
+    header: primaryHeader ?? { title: null, v11n: "eng", by: null, date: null },
+    artifacts,
+    chains,
+    rules,
+    diagnostics,
+  };
+}
+
+function escapeQuoted(s: string): string {
+  return s.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+}
+
+function buildMetaParts(
+  blame: Blame,
+  headerBy: string,
+  headerDate: string | null,
+  extra?: { rel?: string | null; plan?: string | null; tr?: string | null; includeDate?: boolean },
+): string {
+  const parts: string[] = [];
+  if (extra?.rel && extra.rel !== "see") parts.push(`rel ${extra.rel}`);
+  if (extra?.plan) parts.push(`plan "${escapeQuoted(extra.plan)}"`);
+  if (blame.by && blame.by !== headerBy) parts.push(`by ${blame.by}`);
+  if (blame.verifiedBy) {
+    parts.push(`verified ${blame.verifiedBy}${blame.verifiedDate ? ` ${blame.verifiedDate}` : ""}`);
+  }
+  if (extra?.includeDate !== false && blame.date && blame.date !== headerDate) {
+    parts.push(`date ${blame.date}`);
+  }
+  if (extra?.tr) parts.push(`tr ${extra.tr}`);
+  return parts.length > 0 ? ` [${parts.join(", ")}]` : "";
+}
+
+function mergeTags(base: readonly string[], extra: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of [...base, ...extra]) {
+    const t = normalizeTag(raw);
+    if (t && !seen.has(t)) {
+      seen.add(t);
+      out.push(t);
+    }
+  }
+  return out;
+}
+
+/**
+ * Collapses one or more `.leaf` files into ONE canonical, deduplicated single `.leaf` file
+ * ordered by canonical Scripture reference — preserving strict per-statement provenance (`by`,
+ * `verified`, `date`, `tr`, `plan`, `rel`) and optionally tagging statements from each file.
+ * Ideal for users who prefer one lifelong file organized by `#tags` rather than separate files.
+ */
+export function combineDocumentsToSource(
+  files: readonly LeafSourceFile[],
+  options: CombineOptions = {},
+): CombineResult {
+  const parsedList = files.map((f) => ({ file: f, doc: parseDocument(f.source) }));
+  const firstHeader = parsedList[0]?.doc.header;
+
+  const headerTitle = options.title ?? firstHeader?.title ?? null;
+  const headerV11n = firstHeader?.v11n ?? "eng";
+  const headerBy = options.by ?? firstHeader?.by ?? "human:dylan";
+  const headerDate = options.date ?? firstHeader?.date ?? null;
+  const dedupe = options.dedupe !== false;
+  const globalExtraTags = (options.extraTags ?? [])
+    .map((t) => normalizeTag(t))
+    .filter((t): t is string => t !== null);
+
+  interface BlockBucket {
+    marks: MarkArtifact[];
+    xrefs: XrefArtifact[];
+    notes: NoteArtifact[];
+    reads: ReadArtifact[];
+  }
+
+  const buckets = new Map<string, BlockBucket>();
+  const getBucket = (ref: string): BlockBucket => {
+    let b = buckets.get(ref);
+    if (!b) {
+      b = { marks: [], xrefs: [], notes: [], reads: [] };
+      buckets.set(ref, b);
+    }
+    return b;
+  };
+
+  const seenMarks = new Set<string>();
+  const seenXrefs = new Set<string>();
+  const seenNotes = new Set<string>();
+  const seenReads = new Set<string>();
+  const seenChains = new Set<string>();
+  const seenRules = new Set<string>();
+
+  const chains: ChainDef[] = [];
+  const rules: RuleDef[] = [];
+  let added = 0;
+  let skippedDuplicates = 0;
+
+  for (const { file, doc } of parsedList) {
+    const fileTag = options.tagFromFilename ? tagFromFilename(file.name) : null;
+    const perFileTags = fileTag ? [...globalExtraTags, fileTag] : globalExtraTags;
+
+    for (const a of doc.artifacts) {
+      // Skip synthetic xrefs generated by `chain` blocks (serialized via `chains` below).
+      if (a.kind === "xref" && a.id.startsWith("chain:")) continue;
+
+      if (a.kind === "mark") {
+        const tags = mergeTags(a.tags, perFileTags);
+        const key = `${a.ref}|${a.style}|${a.quote ?? ""}|${a.tr ?? ""}|${a.blame.by}|${tags.join(",")}`;
+        if (dedupe && seenMarks.has(key)) {
+          skippedDuplicates++;
+          continue;
+        }
+        seenMarks.add(key);
+        getBucket(a.ref).marks.push({ ...a, tags });
+        added++;
+      } else if (a.kind === "xref") {
+        const key = `${a.from}|${a.bidirectional ? "<->" : "->"}|${a.to}|${a.rel}|${a.blame.by}`;
+        if (dedupe && seenXrefs.has(key)) {
+          skippedDuplicates++;
+          continue;
+        }
+        seenXrefs.add(key);
+        getBucket(a.from).xrefs.push(a);
+        added++;
+      } else if (a.kind === "note") {
+        const tags = mergeTags(a.tags, perFileTags);
+        const key = `${a.ref}|${a.text.trim()}|${a.blame.by}`;
+        if (dedupe && seenNotes.has(key)) {
+          skippedDuplicates++;
+          continue;
+        }
+        seenNotes.add(key);
+        getBucket(a.ref).notes.push({ ...a, tags });
+        added++;
+      } else if (a.kind === "read") {
+        const key = `${a.ref}|${a.date}|${a.plan ?? ""}|${a.tr ?? ""}|${a.blame.by}`;
+        if (dedupe && seenReads.has(key)) {
+          skippedDuplicates++;
+          continue;
+        }
+        seenReads.add(key);
+        getBucket(a.ref).reads.push(a);
+        added++;
+      }
+    }
+
+    for (const c of doc.chains) {
+      const key = `${c.name}|${c.rel}|${c.refs.join("->")}|${c.blame.by}`;
+      if (dedupe && seenChains.has(key)) {
+        skippedDuplicates++;
+        continue;
+      }
+      seenChains.add(key);
+      chains.push(c);
+      added++;
+    }
+
+    for (const r of doc.rules) {
+      const tags = mergeTags(r.tags, perFileTags);
+      const key = `${r.name}|${r.whereExpr}|${r.style}|${r.blame.by}`;
+      if (dedupe && seenRules.has(key)) {
+        skippedDuplicates++;
+        continue;
+      }
+      seenRules.add(key);
+      rules.push({ ...r, tags });
+      added++;
+    }
+  }
+
+  const lines: string[] = [];
+  if (headerTitle) lines.push(`title "${escapeQuoted(headerTitle)}"`);
+  lines.push(`v11n ${headerV11n}`);
+  lines.push(`by ${headerBy}`);
+  if (headerDate) lines.push(`date ${headerDate}`);
+
+  const sortedRefs = [...buckets.keys()].sort(compareCanonicalRef);
+  for (const ref of sortedRefs) {
+    const b = buckets.get(ref)!;
+    lines.push("");
+    lines.push(`@${ref}`);
+
+    // Compact `read` entries grouped by (plan, tr, blame)
+    const readGroups = new Map<string, { dates: string[]; sample: ReadArtifact }>();
+    for (const r of b.reads) {
+      const gk = `${r.plan ?? ""}|${r.tr ?? ""}|${r.blame.by}|${r.blame.verifiedBy ?? ""}`;
+      let g = readGroups.get(gk);
+      if (!g) {
+        g = { dates: [], sample: r };
+        readGroups.set(gk, g);
+      }
+      if (!g.dates.includes(r.date)) g.dates.push(r.date);
+    }
+    for (const g of readGroups.values()) {
+      g.dates.sort();
+      const meta = buildMetaParts(g.sample.blame, headerBy, headerDate, {
+        plan: g.sample.plan,
+        tr: g.sample.tr,
+        includeDate: false,
+      });
+      lines.push(`  read ${g.dates.join(", ")}${meta}`);
+    }
+
+    for (const m of b.marks) {
+      const quoteStr = m.quote ? ` "${escapeQuoted(m.quote)}"` : "";
+      const tagStr = m.tags.length > 0 ? ` ${m.tags.join(" ")}` : "";
+      const meta = buildMetaParts(m.blame, headerBy, headerDate, { tr: m.tr });
+      lines.push(`  mark ${m.style}${quoteStr}${tagStr}${meta}`);
+    }
+
+    // Group xrefs with identical arrow/rel/blame into compact comma lists
+    const xrefGroups = new Map<string, { targets: string[]; sample: XrefArtifact }>();
+    for (const x of b.xrefs) {
+      const gk = `${x.bidirectional ? "<->" : "->"}|${x.rel}|${x.blame.by}|${x.blame.verifiedBy ?? ""}|${x.blame.verifiedDate ?? ""}|${x.blame.date ?? ""}`;
+      let g = xrefGroups.get(gk);
+      if (!g) {
+        g = { targets: [], sample: x };
+        xrefGroups.set(gk, g);
+      }
+      if (!g.targets.includes(x.to)) g.targets.push(x.to);
+    }
+    for (const g of xrefGroups.values()) {
+      const arrow = g.sample.bidirectional ? "<->" : "->";
+      const meta = buildMetaParts(g.sample.blame, headerBy, headerDate, { rel: g.sample.rel });
+      lines.push(`  xref ${arrow} ${g.targets.join(", ")}${meta}`);
+    }
+
+    for (const n of b.notes) {
+      const tagStr = n.tags.length > 0 ? ` ${n.tags.join(" ")}` : "";
+      const meta = buildMetaParts(n.blame, headerBy, headerDate);
+      const isMultiline = n.text.includes("\n") || n.text.includes('"');
+      if (isMultiline) {
+        lines.push(`  note:${tagStr}${meta}`);
+        for (const nl of n.text.split(/\r?\n/)) {
+          lines.push(nl.trim() ? `    ${nl.trim()}` : "");
+        }
+      } else {
+        lines.push(`  note "${escapeQuoted(n.text)}"${tagStr}${meta}`);
+      }
+    }
+  }
+
+  for (const c of chains) {
+    const meta = buildMetaParts(c.blame, headerBy, headerDate, { rel: c.rel });
+    lines.push("");
+    lines.push(`chain "${escapeQuoted(c.name)}"${meta}`);
+    lines.push(`  ${c.refs.join(" -> ")}`);
+  }
+
+  for (const r of rules) {
+    const meta = buildMetaParts(r.blame, headerBy, headerDate);
+    const tagStr = r.tags.length > 0 ? ` ${r.tags.join(" ")}` : "";
+    lines.push("");
+    lines.push(`rule "${escapeQuoted(r.name)}"${meta}`);
+    lines.push(`  where ${r.whereExpr}`);
+    lines.push(`  mark ${r.style}${tagStr}`);
+  }
+
+  return {
+    source: formatDocument(lines.join("\n")),
+    added,
+    skippedDuplicates,
+    filesMerged: files.length,
+  };
+}

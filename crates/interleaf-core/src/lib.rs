@@ -1,8 +1,14 @@
+pub mod importers;
 pub mod parser;
 pub mod query;
 pub mod refs;
 pub mod v11n_eng;
+pub mod workspace;
 
+pub use importers::{
+    detect_import_format, import_to_leaf, map_color_to_style, normalize_date,
+    normalize_external_ref, ImportOptions, ImportResult,
+};
 pub use parser::{
     format_document, parse_actor, parse_document, validate_where_expr, ActorKind, Artifact, Blame,
     ChainDef, Diagnostic, DocHeader, ParsedDocument, RuleDef,
@@ -16,6 +22,10 @@ pub use refs::{
     parse_ref, ref_in_scope, ref_overlaps, BookMeta, ParsedRef, BOOKS,
 };
 pub use v11n_eng::eng_max_verse;
+pub use workspace::{
+    collect_leaf_paths, combine_documents_to_source, merge_documents, normalize_tag,
+    tag_from_filename, CombineOptions, CombineResult, LeafSourceFile,
+};
 
 #[cfg(test)]
 mod tests {
@@ -253,5 +263,128 @@ chain "Seed of the Woman" [rel fulfills, by human:dylan]
         assert!(clean.contains("@ROM.8.1-2"));
         assert!(clean.contains("xref -> ROM.5.1, JHN.3.18"));
         assert!(!clean.contains("status verified"));
+    }
+
+    #[test]
+    fn multi_file_workspace_and_single_file_collapse() {
+        let f1 = LeafSourceFile {
+            name: "personal.leaf".into(),
+            source: "title \"My Study\"\nv11n eng\nby human:dylan\ndate 2026-12-15\n\n@ROM.8.1\n  mark blue \"no condemnation\" #justification\n  note \"Forensic acquittal.\" #justification\n".into(),
+        };
+        let f2 = LeafSourceFile {
+            name: "tsk.leaf".into(),
+            source: "v11n eng\nby source:tsk\n\n@ROM.8.1\n  xref -> ROM.5.1, JHN.3.18 [rel parallel]\n".into(),
+        };
+        let f3 = LeafSourceFile {
+            name: "ai-drafts.leaf".into(),
+            source: "v11n eng\nby ai:claude-sonnet-4\n\n@ROM.8.15\n  note \"Abba echoes Gethsemane.\" #adoption\n".into(),
+        };
+
+        let merged = merge_documents(&[f1.clone(), f2.clone(), f3.clone()]);
+        assert!(merged.diagnostics.is_empty());
+        assert_eq!(merged.artifacts.len(), 5);
+
+        let q_tsk = evaluate_query("artifacts where file = tsk.leaf", &merged);
+        assert!(q_tsk.ok && q_tsk.items.len() == 2);
+        assert_eq!(q_tsk.items[0].source_file.as_deref(), Some("tsk.leaf"));
+
+        let q_gb = evaluate_query("artifacts group by file order by file asc", &merged);
+        assert!(q_gb.ok && q_gb.items[0].group_key == "ai-drafts.leaf");
+
+        let collapsed = combine_documents_to_source(
+            &[f1.clone(), f2, f3],
+            &CombineOptions {
+                by: Some("human:dylan".into()),
+                tag_from_filename: true,
+                dedupe: true,
+                ..Default::default()
+            },
+        );
+        let parsed = parse_document(&collapsed.source);
+        assert!(parsed.diagnostics.iter().all(|d| d.severity != "error"), "diags: {:?}", parsed.diagnostics);
+        assert!(collapsed.source.contains("[rel parallel, by source:tsk]"));
+        assert!(collapsed.source.contains("[by ai:claude-sonnet-4]"));
+        assert!(collapsed.source.contains("#personal") && collapsed.source.contains("#ai-drafts"));
+
+        // Deduplication when merging same file twice
+        let dup = combine_documents_to_source(
+            &[f1.clone(), f1],
+            &CombineOptions { dedupe: true, ..Default::default() },
+        );
+        assert_eq!(dup.skipped_duplicates, 2);
+    }
+
+    #[test]
+    fn importers_markdown_csv_youversion_logos_tsk() {
+        let md = "---\ntags: [romans, paul]\ndate: 2026-12-10\n---\n## Romans 8:1-2 (ESV)\n> \"no condemnation\"\n- Answers [[ROM.5.16]] #grace\n";
+        let md_res = import_to_leaf(
+            md,
+            &ImportOptions {
+                filename: Some("romans-notes.md".into()),
+                by: Some("human:dylan".into()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(md_res.format, "markdown");
+        assert_eq!(md_res.imported_marks, 1);
+        assert_eq!(md_res.imported_notes, 1);
+        assert!(parse_document(&md_res.source).diagnostics.iter().all(|d| d.severity != "error"));
+
+        let csv = "Reference,Color,Highlight,Note,Tags,Translation,Date\n\"Romans 8:1\",Yellow,\"no condemnation\",\"Acquittal\",\"justification, gospel\",BSB,2026-12-15\n\"Isa 52:13-53:12\",Blue,\"\",\"Fourth Servant Song\",servant,ESV,12/14/2026\n";
+        let csv_res = import_to_leaf(
+            csv,
+            &ImportOptions {
+                filename: Some("readwise.csv".into()),
+                extra_tags: vec!["#readwise".into()],
+                ..Default::default()
+            },
+        );
+        assert_eq!(csv_res.format, "csv");
+        assert_eq!(csv_res.imported_marks, 2);
+        assert_eq!(csv_res.imported_notes, 2);
+        assert!(csv_res.source.contains("@ISA.52.13-53.12") && csv_res.source.contains("#readwise"));
+        assert!(parse_document(&csv_res.source).diagnostics.iter().all(|d| d.severity != "error"));
+
+        let yv = r#"{"highlights":[{"references":["ROM.8.1","ROM.8.2"],"color":"ffd54f","version_abbreviation":"ESV","created_dt":"2025-09-02T14:22:01Z","quote":"There is therefore now no condemnation"}],"notes":[{"human_reference":"Ps 23:1-3","content":"Shepherd psalm.","created_dt":"2026-01-10T08:00:00Z"}]}"#;
+        let yv_res = import_to_leaf(
+            yv,
+            &ImportOptions {
+                filename: Some("youversion-export.json".into()),
+                extra_tags: vec!["#youversion".into()],
+                ..Default::default()
+            },
+        );
+        assert_eq!(yv_res.format, "youversion");
+        assert_eq!(yv_res.imported_marks, 1);
+        assert_eq!(yv_res.imported_notes, 1);
+        assert!(yv_res.source.contains("@ROM.8.1-2") && yv_res.source.contains("@PSA.23.1-3"));
+        assert!(parse_document(&yv_res.source).diagnostics.iter().all(|d| d.severity != "error"));
+
+        let logos = "Bible: Romans 8:15-17\nHighlight: Blue\nNotebook: Adoption\nCreated: Dec 15, 2026\nNote: Spirit of adoption cries Abba, Father.\n";
+        let logos_res = import_to_leaf(
+            logos,
+            &ImportOptions {
+                filename: Some("logos.txt".into()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(logos_res.format, "logos");
+        assert_eq!(logos_res.imported_notes, 1);
+        assert!(logos_res.source.contains("@ROM.8.15-17") && logos_res.source.contains("#adoption"));
+
+        let tsk = "From Verse\tTo Verse\tVotes\nGen.1.1\tJhn.1.1-Jhn.1.3\t180\nRom.8.1\tIsa.52.13-Isa.53.12\t42\nRom.8.1\tGen.1.2\t3\n";
+        let tsk_res = import_to_leaf(
+            tsk,
+            &ImportOptions {
+                filename: Some("cross_references.txt".into()),
+                min_votes: 20,
+                ..Default::default()
+            },
+        );
+        assert_eq!(tsk_res.format, "tsk");
+        assert_eq!(tsk_res.imported_xrefs, 2);
+        assert_eq!(tsk_res.skipped, 1);
+        assert!(tsk_res.source.contains("by source:tsk") && tsk_res.source.contains("JHN.1.1-3") && tsk_res.source.contains("ISA.52.13-53.12"));
+        assert!(parse_document(&tsk_res.source).diagnostics.iter().all(|d| d.severity != "error"));
     }
 }

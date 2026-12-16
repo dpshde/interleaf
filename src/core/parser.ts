@@ -50,6 +50,7 @@ export interface MarkArtifact {
   readonly tr: string | null;
   readonly tags: readonly string[];
   readonly blame: Blame;
+  readonly sourceFile?: string;
   readonly ruleName?: string;
   readonly matchedStrongs?: readonly string[];
 }
@@ -64,6 +65,7 @@ export interface XrefArtifact {
   readonly bidirectional: boolean;
   readonly rel: XrefRel;
   readonly blame: Blame;
+  readonly sourceFile?: string;
 }
 
 export interface NoteArtifact {
@@ -77,6 +79,7 @@ export interface NoteArtifact {
   readonly inlineRefs: readonly string[];
   readonly tags: readonly string[];
   readonly blame: Blame;
+  readonly sourceFile?: string;
 }
 
 export interface ReadArtifact {
@@ -89,6 +92,7 @@ export interface ReadArtifact {
   readonly plan: string | null;
   readonly tr: string | null;
   readonly blame: Blame;
+  readonly sourceFile?: string;
 }
 
 export type Artifact = MarkArtifact | XrefArtifact | NoteArtifact | ReadArtifact;
@@ -100,6 +104,7 @@ export interface ChainDef {
   readonly refs: readonly string[];
   readonly rel: XrefRel;
   readonly blame: Blame;
+  readonly sourceFile?: string;
 }
 
 export interface RuleDef {
@@ -110,6 +115,7 @@ export interface RuleDef {
   readonly style: MarkStyle;
   readonly tags: readonly string[];
   readonly blame: Blame;
+  readonly sourceFile?: string;
 }
 
 export interface Diagnostic {
@@ -117,6 +123,7 @@ export interface Diagnostic {
   readonly severity: "error" | "warning";
   readonly code: string;
   readonly message: string;
+  readonly sourceFile?: string;
   readonly fixLabel?: string;
   readonly fixKind?: "add-header-by" | "strip-status" | "strip-translation" | "normalize-ref";
 }

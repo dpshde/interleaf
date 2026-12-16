@@ -3,5 +3,8 @@ export * from "./v11n-eng";
 export * from "./provider";
 export * from "./parser";
 export * from "./query";
+export * from "./workspace";
+export * from "./importers";
+export * from "./git-bundle";
 export * from "./complete";
 export * from "./highlight";

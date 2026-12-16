@@ -33,9 +33,10 @@ pub const VALID_GROUP_BY: &[&str] = &[
     "date",
     "tag",
     "kind",
+    "file",
 ];
 
-pub const VALID_ORDER_BY: &[&str] = &["ref", "date", "by", "book", "kind", "line", "title"];
+pub const VALID_ORDER_BY: &[&str] = &["ref", "date", "by", "book", "kind", "line", "title", "file"];
 
 const REF_FIELDS: &[&str] = &["ref", "from", "to", "links"];
 const RANGE_FIELDS: &[&str] = &["date", "ref", "from", "to"];
@@ -59,6 +60,7 @@ const KNOWN_SCALAR_FIELDS: &[&str] = &[
     "tr",
     "date",
     "kind",
+    "file",
     "has",
     "bidirectional",
     "text",
@@ -910,6 +912,7 @@ pub struct QueryResultItem {
     pub date: Option<String>,
     pub group_key: String,
     pub source_line: Option<usize>,
+    pub source_file: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -1541,6 +1544,17 @@ fn eval_cmp(field: &str, op: CompareOp, rhs: &RhsValue, ctx: &EvalCtx<'_>) -> bo
                     };
                     match_scalar_op(actual, op, rhs)
                 }
+                "file" => {
+                    let actual = ctx
+                        .chain
+                        .and_then(|c| c.source_file.as_deref())
+                        .or_else(|| ctx.artifact.and_then(Artifact::source_file))
+                        .unwrap_or("");
+                    if actual.is_empty() {
+                        return matches!(op, CompareOp::Ne | CompareOp::NotIn);
+                    }
+                    match_scalar_op(actual, op, rhs)
+                }
                 "rel" => {
                     let actual = if let Some(c) = ctx.chain {
                         c.rel.as_str()
@@ -1614,6 +1628,7 @@ fn group_key_for(
     date: Option<&str>,
     first_tag: Option<&str>,
     kind: &str,
+    source_file: Option<&str>,
 ) -> String {
     let Some(gb) = group_by else {
         return "All".to_string();
@@ -1653,6 +1668,7 @@ fn group_key_for(
             .into(),
         "tag" => first_tag.unwrap_or("Untagged").into(),
         "kind" => kind.into(),
+        "file" => source_file.unwrap_or("Primary").into(),
         _ => "All".into(),
     }
 }
@@ -1693,6 +1709,7 @@ fn sort_items(items: &mut [QueryResultItem], order_by: &QueryOrderBy) {
             "kind" => a.kind.cmp(&b.kind),
             "line" => a.source_line.unwrap_or(usize::MAX).cmp(&b.source_line.unwrap_or(usize::MAX)),
             "title" => a.title.cmp(&b.title),
+            "file" => a.source_file.as_deref().unwrap_or("").cmp(b.source_file.as_deref().unwrap_or("")),
             _ => Ordering::Equal,
         };
         if order_by.descending { ord.reverse() } else { ord }
@@ -1812,7 +1829,7 @@ pub fn evaluate_query(raw_query: &str, doc: &ParsedDocument) -> QueryResult {
                     parts.push("unread".into());
                 }
                 let date_opt = if latest_date.is_empty() { None } else { Some(latest_date) };
-                let group_key = group_key_for(gb, &chap_ref, None, None, None, None, None, date_opt.as_deref(), None, "chapter");
+                let group_key = group_key_for(gb, &chap_ref, None, None, None, None, None, date_opt.as_deref(), None, "chapter", None);
                 items.push(QueryResultItem {
                     kind: "chapter".into(),
                     id: format!("ch:{chap_ref}"),
@@ -1826,6 +1843,7 @@ pub fn evaluate_query(raw_query: &str, doc: &ParsedDocument) -> QueryResult {
                     date: date_opt,
                     group_key,
                     source_line: None,
+                    source_file: None,
                 });
             }
         }
@@ -1854,6 +1872,7 @@ pub fn evaluate_query(raw_query: &str, doc: &ParsedDocument) -> QueryResult {
                 c.blame.date.as_deref(),
                 None,
                 "chain",
+                c.source_file.as_deref(),
             );
             items.push(QueryResultItem {
                 kind: "chain".into(),
@@ -1868,6 +1887,7 @@ pub fn evaluate_query(raw_query: &str, doc: &ParsedDocument) -> QueryResult {
                 date: c.blame.date.clone(),
                 group_key,
                 source_line: Some(c.line),
+                source_file: c.source_file.clone(),
             });
         }
     } else {
@@ -1900,7 +1920,7 @@ pub fn evaluate_query(raw_query: &str, doc: &ParsedDocument) -> QueryResult {
                 continue;
             }
             match a {
-                Artifact::Mark { line, ref_str, style, quote, tr, tags, blame } => {
+                Artifact::Mark { line, ref_str, style, quote, tr, tags, blame, source_file } => {
                     let group_key = group_key_for(
                         gb,
                         ref_str,
@@ -1912,6 +1932,7 @@ pub fn evaluate_query(raw_query: &str, doc: &ParsedDocument) -> QueryResult {
                         blame.date.as_deref(),
                         tags.first().map(String::as_str),
                         "mark",
+                        source_file.as_deref(),
                     );
                     items.push(QueryResultItem {
                         kind: "mark".into(),
@@ -1929,9 +1950,10 @@ pub fn evaluate_query(raw_query: &str, doc: &ParsedDocument) -> QueryResult {
                         date: blame.date.clone(),
                         group_key,
                         source_line: Some(*line),
+                        source_file: source_file.clone(),
                     });
                 }
-                Artifact::Xref { line, from, to, bidirectional, rel, blame } => {
+                Artifact::Xref { line, from, to, bidirectional, rel, blame, source_file, .. } => {
                     let group_key = group_key_for(
                         gb,
                         from,
@@ -1943,6 +1965,7 @@ pub fn evaluate_query(raw_query: &str, doc: &ParsedDocument) -> QueryResult {
                         blame.date.as_deref(),
                         None,
                         "xref",
+                        source_file.as_deref(),
                     );
                     items.push(QueryResultItem {
                         kind: "xref".into(),
@@ -1957,9 +1980,10 @@ pub fn evaluate_query(raw_query: &str, doc: &ParsedDocument) -> QueryResult {
                         date: blame.date.clone(),
                         group_key,
                         source_line: Some(*line),
+                        source_file: source_file.clone(),
                     });
                 }
-                Artifact::Note { line, ref_str, text, tags, blame, .. } => {
+                Artifact::Note { line, ref_str, text, tags, blame, source_file, .. } => {
                     let group_key = group_key_for(
                         gb,
                         ref_str,
@@ -1971,6 +1995,7 @@ pub fn evaluate_query(raw_query: &str, doc: &ParsedDocument) -> QueryResult {
                         blame.date.as_deref(),
                         tags.first().map(String::as_str),
                         "note",
+                        source_file.as_deref(),
                     );
                     items.push(QueryResultItem {
                         kind: "note".into(),
@@ -1985,9 +2010,10 @@ pub fn evaluate_query(raw_query: &str, doc: &ParsedDocument) -> QueryResult {
                         date: blame.date.clone(),
                         group_key,
                         source_line: Some(*line),
+                        source_file: source_file.clone(),
                     });
                 }
-                Artifact::Read { line, ref_str, date, plan, tr, blame } => {
+                Artifact::Read { line, ref_str, date, plan, tr, blame, source_file } => {
                     let group_key = group_key_for(
                         gb,
                         ref_str,
@@ -1999,6 +2025,7 @@ pub fn evaluate_query(raw_query: &str, doc: &ParsedDocument) -> QueryResult {
                         Some(date),
                         None,
                         "read",
+                        source_file.as_deref(),
                     );
                     items.push(QueryResultItem {
                         kind: "read".into(),
@@ -2016,6 +2043,7 @@ pub fn evaluate_query(raw_query: &str, doc: &ParsedDocument) -> QueryResult {
                         date: Some(date.clone()),
                         group_key,
                         source_line: Some(*line),
+                        source_file: source_file.clone(),
                     });
                 }
             }
@@ -2123,6 +2151,9 @@ impl QueryResult {
                     ));
                 }
                 out.push_str(&format!("      \"groupKey\": {},\n", json_escape(&it.group_key)));
+                if let Some(ref f) = it.source_file {
+                    out.push_str(&format!("      \"file\": {},\n", json_escape(f)));
+                }
                 match it.source_line {
                     Some(ln) => out.push_str(&format!("      \"line\": {ln}\n")),
                     None => out.push_str("      \"line\": null\n"),

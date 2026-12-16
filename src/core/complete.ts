@@ -390,6 +390,7 @@ const ALL_FIELDS = [
   "tr",
   "date",
   "kind",
+  "file",
 ];
 
 export function completeQuery(
@@ -464,6 +465,8 @@ export function completeQuery(
       { label: "rel", detail: "group by xref relation" },
       { label: "plan", detail: "group by reading plan" },
       { label: "date", detail: "group by read date" },
+      { label: "tag", detail: "group by first #tag" },
+      { label: "file", detail: "group by source .leaf file / layer" },
     ]
       .filter((g) => g.label.startsWith(q))
       .map((g) => ({

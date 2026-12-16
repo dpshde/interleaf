@@ -43,7 +43,7 @@ Notice the strict human–AI boundary: **`ai:*` artifacts are always `proposed`*
 
 * **`SPEC.md`** — Formal v0.1 language specification & diagnostic codes.
 * **`vectors/v0.1.json`** — Multi-client conformance test suite (62 vectors across refs, cross-chapter spans, strict blame, multi-line `note:`, read logs, per-statement `[tr]`, and positive + negative queries).
-* **`crates/interleaf-core/`** — **Zero-external-crate (`std`-only) Rust core & CLI** (`interleaf check`, `interleaf fmt`, `interleaf info`, `interleaf query`, `interleaf bench`) with the embedded 1,189-chapter `v11n: eng` table (~537 KB binary; parses 20,000 annotations in ~70 ms).
+* **`crates/interleaf-core/`** — **Zero-external-crate (`std`-only) Rust core & CLI** (`interleaf check`, `interleaf fmt`, `interleaf info`, `interleaf query`, `interleaf merge`, `interleaf import`, `interleaf bench`) with the embedded 1,189-chapter `v11n: eng` table, optional multi-file/directory composition, and built-in importers for Markdown/Obsidian, CSV/TSV/Readwise, YouVersion, Logos, TSK/OpenBible, and JSON.
 * **`editors/interleaf.tmLanguage.json`** — TextMate syntax grammar for VS Code, Shiki, Obsidian, and docs sites.
 * **`src/`** — **Interleaf Web App** built on **Effect UI (`effect/ui` Elm architecture)**:
   * Flowing USFM book paragraphs + optional Verse-by-Verse (`VBV`) view
@@ -51,7 +51,7 @@ Notice the strict human–AI boundary: **`ai:*` artifacts are always `proposed`*
   * Drag-to-select contiguous verse ranges + Bear-style floating Selection Dock (true 2-way highlight toggle/replace, inline WYSIWYG composer, 1-click AI `Verify` & delete, chain hops, Strong's lookup)
   * Infinite scroll across 32 consecutive BSB & KJV chapters (`Romans 1–16`, `Genesis 1–3`, `Psalms 23 & 50–52`, `Isaiah 52–54`, `John 1–3`, `Galatians 4–5`, `Revelation 12`)
   * `⌘K` Omnibox with `grab-bcv` instant jumper, natural shorthand lift (`grace in romans`, `unverified ai`), single-line active-clause token bar, searchable `+ Filter` picker, and 1-click **Highlight as Rule**
-  * Syntax-highlighted raw `.leaf` drawer with autocomplete, `Format`, and `.leaf` import/export + `localStorage` persistence
+  * Syntax-highlighted raw `.leaf` drawer with autocomplete, `Format`, multi-format import (`.leaf`, Obsidian/Markdown, YouVersion, Logos, CSV, TSK, JSON) with choice to **merge into one file with `#tags`** or **mount as toggleable overlay layers**, `.leaf` export, local **Git commit history + restore**, and zero-dependency **full Git repository export (`.bundle`)** (`git clone interleaf-study.bundle my-study`) + `localStorage` persistence
 
 ---
 
@@ -75,10 +75,19 @@ bun run dev
 # Run full verification (TypeScript + 30 conformance vectors + Rust tests + production build)
 bun run check
 
-# Build & run the zero-dependency Rust CLI
+# Build & run the zero-dependency Rust CLI (single-file OR multi-file/directory)
 bun run build:cli
 ./crates/interleaf-core/target/release/interleaf check examples/romans-8-study.leaf
-./crates/interleaf-core/target/release/interleaf query examples/romans-8-study.leaf 'artifacts where by = ai:* and verified = none'
+./crates/interleaf-core/target/release/interleaf query examples/ 'artifacts where by = ai:* and verified = none group by file'
+
+# Import from YouVersion, Logos, Obsidian/Markdown, CSV/Readwise, TSK/OpenBible, or JSON
+# Merge directly into ONE master file with a #tag:
+./crates/interleaf-core/target/release/interleaf import export.json --tag #youversion --into study.leaf
+# Or emit a standalone overlay layer:
+./crates/interleaf-core/target/release/interleaf import cross_references.txt --from tsk --min-votes 20 --out tsk.leaf
+# Or collapse multiple .leaf files into one canonical file tagged by filename:
+./crates/interleaf-core/target/release/interleaf merge examples/ --tag-from-file --out all-in-one.leaf
+
 ./crates/interleaf-core/target/release/interleaf bench
 ```
 
