@@ -1051,7 +1051,22 @@ function buildOmniEntries(model: Model): {
     return { entries, queryGuide: null, isGrouped: false, resultCount: 0, isEmpty: true };
   }
 
-  const parsedRef = parseRef(raw);
+  const isAtRef = raw.startsWith("@");
+  const refInput = isAtRef ? raw.slice(1).trim() : raw;
+  const parsedRef = refInput ? parseRef(refInput) : null;
+  if (isAtRef && !refInput) {
+    for (const ch of ["ROM.8", "PSA.51", "ISA.53", "GEN.3", "JHN.1", "GAL.4"]) {
+      entries.push({
+        id: `atch:${ch}`,
+        kind: "jump",
+        badge: "Go to",
+        title: humanRefLabel(ch),
+        subtitle: VERSE_BY_REF.get(`${ch}.1`)?.text[model.translation],
+        action: Msg.SelectChapter({ chapter: ch }),
+      });
+    }
+    return { entries, queryGuide: null, isGrouped: false, resultCount: 0, isEmpty: false };
+  }
   if (parsedRef) {
     if (parsedRef.chapter !== null) {
       const chapKey = `${parsedRef.book}.${parsedRef.chapter}`;
@@ -1391,24 +1406,24 @@ function buildOmniEntries(model: Model): {
         : ""
       : isStrongs
         ? `verses where strongs = ${raw.toUpperCase()}`
-        : !parsedRef
+        : !parsedRef && !isAtRef
           ? `verses where text ~ /${raw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/i`
           : "";
 
   if (effectiveQuery && tools) {
     let res = tools.evaluateQuery(effectiveQuery, doc, computedMarks, model.translation, demoStudyProvider);
-    if (!res.ok && isStructured) {
-      const fixedRef = tools.normalizeQueryRefClauses(effectiveQuery);
-      if (fixedRef) {
-        const fixedRes = tools.evaluateQuery(fixedRef.query, doc, computedMarks, model.translation, demoStudyProvider);
-        if (fixedRes.ok) {
+    if ((!res.ok || res.items.length === 0) && isStructured) {
+      const fixedClause = tools.normalizeQueryClauses(effectiveQuery, demoStudyProvider);
+      if (fixedClause) {
+        const fixedRes = tools.evaluateQuery(fixedClause.query, doc, computedMarks, model.translation, demoStudyProvider);
+        if (fixedRes.ok && (!res.ok || fixedRes.items.length > res.items.length)) {
           entries.push({
-            id: `fixref:${fixedRef.query}`,
+            id: `fixclause:${fixedClause.query}`,
             kind: "query",
             badge: "Fix",
-            title: fixedRef.query,
-            subtitle: `${fixedRef.summary} · ${fixedRes.items.length} ${fixedRes.items.length === 1 ? "match" : "matches"}`,
-            action: Msg.OmniSetQuery({ query: fixedRef.query }),
+            title: fixedClause.query,
+            subtitle: `${fixedClause.summary} · ${fixedRes.items.length} ${fixedRes.items.length === 1 ? "match" : "matches"}`,
+            action: Msg.OmniSetQuery({ query: fixedClause.query }),
           });
           res = fixedRes;
         }

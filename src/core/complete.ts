@@ -893,6 +893,33 @@ export function completeQuery(
     return hits;
   }
 
+  // 0b. `@` anchor sigil at start of omnibox (`@`, `@rom 8`, `@ps 51`)
+  const bareAtM = /^@(.*)$/.exec(before);
+  if (bareAtM) {
+    const rawRef = bareAtM[1];
+    if (!rawRef.trim()) {
+      return provider.loadedChapters.slice(0, 6).map((ch) => ({
+        label: `@${ch}`,
+        insertText: `@${ch}`,
+        detail: humanRefLabel(ch),
+        kind: "ref" as const,
+        replaceStart: 0,
+        replaceEnd: cursor,
+      }));
+    }
+    const hits = suggestRefs(rawRef, 1, cursor, "anchor", {
+      currentRef: null,
+      chainPrevRef: null,
+      activeTranslation: "BSB",
+      provider,
+      appendSpace: false,
+    });
+    if (hits.length > 0) {
+      return hits.map((h) => ({ ...h, label: `@${h.label}` }));
+    }
+    return [];
+  }
+
   // 1. Target position (beginning of query, e.g. "v", "xr", "re", "ma")
   const startM = /^([a-z]+)$/i.exec(before);
   if (startM) {
@@ -924,7 +951,25 @@ export function completeQuery(
   const target = targetM[1].toLowerCase();
   const afterTarget = before.slice(targetM[0].length);
 
-  // 2. Immediately after `<target> ` -> suggest `where ` or `group by `
+  // 2. Immediately after `<target> ` -> suggest `where ` or `group by ` (or `where ref in ...` if `<target> in <ref>`)
+  const targetInRefM = /^\s+in\s+([1-3]?\s*[A-Za-z][^()"=<>!~]*)$/i.exec(afterTarget);
+  if (targetInRefM) {
+    const rawVal = targetInRefM[1].trim();
+    const parsed = parseRef(rawVal);
+    if (parsed) {
+      return [
+        {
+          label: `where ref in ${parsed.canonical}`,
+          insertText: ` where ref in ${parsed.canonical} `,
+          detail: `${humanRefLabel(parsed.canonical)} · grab-bcv`,
+          kind: "ref" as const,
+          replaceStart: targetM[0].length,
+          replaceEnd: cursor,
+        },
+      ];
+    }
+  }
+
   const postTargetM = /^\s+([a-z]*)$/i.exec(afterTarget);
   if (postTargetM) {
     const q = postTargetM[1].toLowerCase();
@@ -932,6 +977,8 @@ export function completeQuery(
     return [
       { label: "where", insertText: "where ", detail: "filter results with declarative conditions" },
       { label: "group by", insertText: "group by ", detail: "group results by book, by, rel, plan, or date" },
+      { label: "order by", insertText: "order by ", detail: "sort results by ref, date, by, or book" },
+      { label: "limit", insertText: "limit ", detail: "cap the number of returned results" },
     ]
       .filter((c) => c.label.startsWith(q))
       .map((c) => ({
@@ -944,7 +991,14 @@ export function completeQuery(
       }));
   }
 
-  // 3. After `group by <prefix>`
+  // 3. Clause tails: `group `, `group by <prefix>`, `order `, `order by <prefix>`, `limit <prefix>`
+  // Checked BEFORE field/operator rules so `order by ` never matches `by` as an author field!
+  if (/\bgroup\s+$/i.test(before)) {
+    return [
+      { label: "by", insertText: "by ", detail: "group results by book, by, rel, tag, or date", kind: "keyword", replaceStart: cursor, replaceEnd: cursor },
+    ];
+  }
+
   const groupM = /\bgroup\s+by\s+([a-z]*)$/i.exec(before);
   if (groupM) {
     const q = groupM[1].toLowerCase();
@@ -963,8 +1017,53 @@ export function completeQuery(
       .filter((g) => g.label.startsWith(q))
       .map((g) => ({
         label: g.label,
-        insertText: g.label,
+        insertText: `${g.label} `,
         detail: g.detail,
+        kind: "keyword" as const,
+        replaceStart: repStart,
+        replaceEnd: cursor,
+      }));
+  }
+
+  if (/\border\s+$/i.test(before)) {
+    return [
+      { label: "by", insertText: "by ", detail: "sort results by ref, date, by, or book", kind: "keyword", replaceStart: cursor, replaceEnd: cursor },
+    ];
+  }
+
+  const orderM = /\border\s+by\s+([a-z]*)$/i.exec(before);
+  if (orderM) {
+    const q = orderM[1].toLowerCase();
+    const repStart = cursor - orderM[1].length;
+    return [
+      { label: "ref", insertText: "ref ", detail: "canonical Bible order" },
+      { label: "date desc", insertText: "date desc ", detail: "most recent first" },
+      { label: "date", insertText: "date ", detail: "oldest first" },
+      { label: "by", insertText: "by ", detail: "sort by author" },
+      { label: "book", insertText: "book ", detail: "sort by book" },
+      { label: "kind", insertText: "kind ", detail: "sort by artifact kind" },
+    ]
+      .filter((o) => o.label.startsWith(q))
+      .map((o) => ({
+        label: o.label,
+        insertText: o.insertText,
+        detail: o.detail,
+        kind: "keyword" as const,
+        replaceStart: repStart,
+        replaceEnd: cursor,
+      }));
+  }
+
+  const limitM = /\blimit\s+(\d*)$/i.exec(before);
+  if (limitM) {
+    const q = limitM[1];
+    const repStart = cursor - q.length;
+    return ["10", "25", "50", "100"]
+      .filter((n) => n.startsWith(q))
+      .map((n) => ({
+        label: n,
+        insertText: n,
+        detail: `show at most ${n} results`,
         kind: "keyword" as const,
         replaceStart: repStart,
         replaceEnd: cursor,
@@ -1364,8 +1463,101 @@ export function completeQuery(
     }));
   }
 
+  // 5c. Omitted-operator shorthand completion for non-ref fields (`strongs grace`, `has note`, `style gold`, `by ai`, `tag pneuma`, `text grace`)
+  const omitOpM =
+    /(?:^|.*\b(?:where|and|or|not)\s+|.*\(\s*)(strongs|has|style|rel|by|tag|text(?:\[(?:BSB|KJV)\])?|verified|trusted|status|kind)\s+([^\s()"=<>!~]+)$/i.exec(
+      before,
+    );
+  if (omitOpM) {
+    const field = omitOpM[1].toLowerCase();
+    const rawVal = omitOpM[2];
+    const q = rawVal.toLowerCase();
+    const repStart = cursor - rawVal.length;
+    if (field === "strongs") {
+      const hits = searchStrongsLexicon(q, provider, 6);
+      if (hits.length > 0) {
+        return hits.map((s) => ({
+          label: `= ${s.code} · ${primaryEnglishGloss(s.gloss)}`,
+          insertText: `= ${s.code} `,
+          detail: `${s.translit} (${s.lemma})`,
+          kind: "strongs" as const,
+          replaceStart: repStart,
+          replaceEnd: cursor,
+        }));
+      }
+    } else if (field === "has") {
+      const hits = ["note", "mark", "xref", "read", "ai", "unverified"].filter((x) => x.startsWith(q));
+      if (hits.length > 0) {
+        return hits.map((x) => ({
+          label: `= ${x}`,
+          insertText: `= ${x} `,
+          detail: `verses with ${x}`,
+          kind: "keyword" as const,
+          replaceStart: repStart,
+          replaceEnd: cursor,
+        }));
+      }
+    } else if (field === "style") {
+      const hits = MARK_STYLES.filter((s) => s.startsWith(q));
+      if (hits.length > 0) {
+        return hits.map((s) => ({
+          label: `= ${s}`,
+          insertText: `= ${s} `,
+          detail: "mark style",
+          kind: "style" as const,
+          replaceStart: repStart,
+          replaceEnd: cursor,
+        }));
+      }
+    } else if (field === "rel") {
+      const hits = XREF_RELS.filter((r) => r.startsWith(q));
+      if (hits.length > 0) {
+        return hits.map((r) => ({
+          label: `= ${r}`,
+          insertText: `= ${r} `,
+          detail: "xref relation",
+          kind: "keyword" as const,
+          replaceStart: repStart,
+          replaceEnd: cursor,
+        }));
+      }
+    } else if (field === "by") {
+      const defaults = ["human:dylan", "ai:*", "source:tsk", "human:pastor-mark", "rule:*"];
+      const actors = Array.from(new Set([...(ctx.actors ?? []), ...defaults]));
+      const hits = actors.filter((a) => a.toLowerCase().includes(q)).slice(0, 6);
+      if (hits.length > 0) {
+        return hits.map((a) => ({
+          label: `= ${a}`,
+          insertText: `= ${a} `,
+          detail: "strict-blame actor",
+          kind: "actor" as const,
+          replaceStart: repStart,
+          replaceEnd: cursor,
+        }));
+      }
+    } else if (field === "tag") {
+      const userTags = (ctx.tags ?? []).map((tag) => ({ tag, count: 0 }));
+      return suggestTags(rawVal, repStart, cursor, null, provider, userTags, true).map((item) => ({
+        ...item,
+        label: `= ${item.label}`,
+        insertText: `= ${item.insertText}`,
+      }));
+    } else if (field.startsWith("text")) {
+      return [
+        {
+          label: `~ "${rawVal}"`,
+          insertText: `~ "${rawVal}" `,
+          detail: "case-insensitive text match",
+          kind: "quote" as const,
+          replaceStart: repStart,
+          replaceEnd: cursor,
+        },
+      ];
+    }
+  }
+
   // 6. Field position: right after `where `, `and `, `or `, `not `, or `(`
-  const fieldPosM = /(?:where|and|or|not|\()\s*([A-Za-z]*)$/i.exec(before);
+  const fieldPosM = /(?:\b(?:where|and|or|not)\s+|\(\s*)([A-Za-z]*)$/i.exec(before);
   if (fieldPosM) {
     const q = fieldPosM[1].toLowerCase();
     const repStart = cursor - fieldPosM[1].length;
@@ -1385,13 +1577,21 @@ export function completeQuery(
 
   // 7. Combinator position: after a completed clause + space (e.g. `verses where ref in ROM `)
   const combM = /\bwhere\s+.+\s+([a-z]*)$/i.exec(before);
-  if (combM && !/\bgroup\s+by\b/i.test(before)) {
+  if (combM && !/\blimit\s+\d/i.test(before)) {
     const q = combM[1].toLowerCase();
     const repStart = cursor - combM[1].length;
+    const hasGroup = /\bgroup\s+by\b/i.test(before);
+    const hasOrder = /\border\s+by\b/i.test(before);
     return [
-      { label: "and", insertText: "and ", detail: "combine another condition" },
-      { label: "or", insertText: "or ", detail: "match either condition" },
-      { label: "group by", insertText: "group by ", detail: "group results by book, by, rel, plan, or date" },
+      ...(!hasGroup && !hasOrder
+        ? [
+            { label: "and", insertText: "and ", detail: "combine another condition" },
+            { label: "or", insertText: "or ", detail: "match either condition" },
+          ]
+        : []),
+      ...(!hasGroup ? [{ label: "group by", insertText: "group by ", detail: "group results by book, by, rel, plan, or date" }] : []),
+      ...(!hasOrder ? [{ label: "order by", insertText: "order by ", detail: "sort results by ref, date, by, or book" }] : []),
+      { label: "limit", insertText: "limit ", detail: "cap the number of returned results" },
     ]
       .filter((c) => c.label.startsWith(q))
       .map((c) => ({

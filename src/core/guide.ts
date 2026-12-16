@@ -922,6 +922,11 @@ const QUERY_NAMED_SCOPES: Readonly<Record<string, string>> = {
   apocalyptic: "Apocalyptic",
 };
 
+const QUERY_STATUS_ENUM = new Set(["proposed", "accepted", "verified", "rejected"]);
+const QUERY_KIND_ENUM = new Set(["mark", "xref", "note", "read"]);
+const QUERY_STYLE_SET = new Set<string>(STYLES);
+const QUERY_XREF_REL_SET = new Set<string>(["parallel", "quotes", "alludes", "fulfills", "contrasts", "explains", "echoes", "types"]);
+
 export interface NormalizedRefQuery {
   readonly query: string;
   readonly summary: string;
@@ -933,13 +938,31 @@ export interface NormalizedRefQuery {
   }[];
 }
 
+function resolveActorShorthand(val: string): string | null {
+  const low = val.toLowerCase();
+  if (low === "ai" || low === "ai:*") return "ai:*";
+  if (low === "human" || low === "human:*") return "human:*";
+  if (low === "source" || low === "source:*") return "source:*";
+  if (low === "tsk" || low === "source:tsk") return "source:tsk";
+  if (low === "dylan" || low === "me" || low === "mine") return "human:dylan";
+  if (/^(?:human|ai|source|group|rule):[^\s]+$/i.test(val)) return val;
+  return null;
+}
+
 /**
- * Uses Interleaf's grab-bcv parser (`parseRef`) and canonical scope names to normalize
- * casual Bible references inside query `where` clauses (e.g. `ref romans` → `ref in ROM`,
- * `ref rom 8` → `ref in ROM.8`, `ref in psalms 51` → `ref in PSA.51`, `from nt` → `from in NT`).
- * Returns `null` when no ref clause needed correction.
+ * Table-driven normalizer for casual Interleaf query syntax:
+ * - `<target> in <ref>` without `where` (`notes in rom 8` → `notes where ref in ROM.8`)
+ * - Bare `#tag` in `where` (`artifacts where #pneuma` → `artifacts where tag = #pneuma`)
+ * - Omitted operators & shorthand values on any field (`ref romans` → `ref in ROM`,
+ *   `has note` → `has = note`, `style gold` → `style = gold`, `by ai` → `by = ai:*`,
+ *   `tag pneuma` → `tag = #pneuma`, `text grace` → `text ~ "grace"`,
+ *   `strongs grace` / `strongs = grace` → `strongs = G5485`).
+ * Returns `null` when nothing needed normalization.
  */
-export function normalizeQueryRefClauses(rawQuery: string): NormalizedRefQuery | null {
+export function normalizeQueryClauses(
+  rawQuery: string,
+  provider: StudyProvider = emptyStudyProvider,
+): NormalizedRefQuery | null {
   const trimmed = rawQuery.trim();
   if (!trimmed) return null;
 
@@ -950,54 +973,172 @@ export function normalizeQueryRefClauses(rawQuery: string): NormalizedRefQuery |
     label: string;
   }> = [];
 
-  const next = trimmed.replace(
-    /(^|\b(?:where|and|or|not)\s+|\(\s*)(ref|from|to|links)\s+(?:(not\s+in|in|!=|=|~)\s+)?([^\s()"=<>!~][^()"=<>!~]*?)(?=\s+(?:and|or|group\s+by|order\s+by|limit)\b|\s*\)|$)/gi,
+  let working = trimmed;
+
+  // 1. `<target> in <ref>` without `where` (e.g. `notes in rom 8`, `marks in psalms 51`, `verses in ot`)
+  const targetInM =
+    /^(verses|chapters|marks|xrefs|notes|reads|artifacts|chains)\s+in\s+([^\s()"=<>!~][^()"=<>!~]*?)(?=\s+(?:and|or|group\s+by|order\s+by|limit)\b|$)/i.exec(
+      working,
+    );
+  if (targetInM) {
+    const tgt = targetInM[1].toLowerCase();
+    const rawVal = targetInM[2].trim();
+    const named = QUERY_NAMED_SCOPES[rawVal.toLowerCase()];
+    const parsed = named ? null : parseRef(rawVal);
+    const canonical = named ?? parsed?.canonical ?? null;
+    if (canonical) {
+      const label = named ?? humanRefLabel(canonical);
+      const correctedClause = `ref in ${canonical}`;
+      corrections.push({ field: "ref", rawVal, correctedClause, label });
+      working = `${tgt} where ${correctedClause}${working.slice(targetInM[0].length)}`;
+    }
+  }
+
+  // 2. Bare `#tag` inside `where` (`artifacts where #pneuma` -> `artifacts where tag = #pneuma`)
+  working = working.replace(
+    /(^|\b(?:where|and|or|not)\s+|\(\s*)(#[A-Za-z][A-Za-z0-9_-]*)(?=\s|$|\))/gi,
+    (_full, prefix: string, tag: string) => {
+      const correctedClause = `tag = ${tag}`;
+      corrections.push({ field: "tag", rawVal: tag, correctedClause, label: tag });
+      return `${prefix}${correctedClause}`;
+    },
+  );
+
+  // 3. Field clauses with omitted operator or shorthand value
+  const next = working.replace(
+    /(^|\b(?:where|and|or|not)\s+|\(\s*)(ref|from|to|links|strongs|text(?:\[(?:BSB|KJV)\])?|tag|by|verified|has|style|rel|status|trusted|kind|testament|section|plan)\s+(?:(not\s+in|in|!=|=|~)\s+)?([^\s()"=<>!~][^()"=<>!~]*?|"[^"]*")(?=\s+(?:and|or|group\s+by|order\s+by|limit)\b|\s*\)|$)/gi,
     (full, prefix: string, rawField: string, rawOp: string | undefined, rawVal: string) => {
       const valTrim = rawVal.trim();
       if (!valTrim) return full;
       const valLow = valTrim.toLowerCase();
-      // Never treat mid-typing operators as refs
       if (valLow === "in" || valLow === "not" || valLow === "not in") return full;
 
       const field = rawField.toLowerCase();
       const opLow = rawOp ? rawOp.replace(/\s+/g, " ").toLowerCase() : null;
 
-      let canonical: string | null = null;
+      let nextOp: string | null = null;
+      let nextVal: string | null = null;
       let label: string | null = null;
-      let isExactVerse = false;
 
-      const namedScope = QUERY_NAMED_SCOPES[valLow];
-      if (namedScope) {
-        canonical = namedScope;
-        label = namedScope;
-      } else {
-        const parsed = parseRef(valTrim);
-        if (parsed) {
-          canonical = parsed.canonical;
-          label = humanRefLabel(parsed.canonical);
-          isExactVerse = parsed.verseStart !== null && parsed.verseEnd === parsed.verseStart;
+      if (field === "ref" || field === "from" || field === "to" || field === "links") {
+        const namedScope = QUERY_NAMED_SCOPES[valLow];
+        const parsed = namedScope ? null : parseRef(valTrim);
+        const canonical = namedScope ?? parsed?.canonical ?? null;
+        if (!canonical) return full;
+        const isExactVerse = Boolean(parsed && parsed.verseStart !== null && parsed.verseEnd === parsed.verseStart);
+        nextOp = !opLow || opLow === "~" ? "in" : opLow === "=" && !isExactVerse ? "in" : opLow;
+        nextVal = canonical;
+        label = namedScope ?? humanRefLabel(canonical);
+      } else if (field === "strongs") {
+        if (/^[GH]\d+$/i.test(valTrim)) {
+          if (opLow) return full;
+          nextOp = "=";
+          nextVal = valTrim.toUpperCase();
+          label = nextVal;
+        } else if (!opLow || opLow === "=" || opLow === "!=") {
+          const hit = searchStrongsLexicon(valTrim.replace(/^"|"$/g, ""), provider, 1)[0];
+          if (!hit) return full;
+          nextOp = opLow ?? "=";
+          nextVal = hit.code;
+          label = `${hit.gloss.split(",")[0]?.trim() ?? hit.code} (${hit.code})`;
+        } else {
+          return full;
         }
+      } else if (field.startsWith("text")) {
+        if (opLow) return full;
+        nextOp = "~";
+        nextVal = valTrim.startsWith('"') || valTrim.startsWith("/") ? valTrim : `"${valTrim}"`;
+        label = nextVal;
+      } else if (field === "tag") {
+        if (opLow && valTrim.startsWith("#")) return full;
+        if (opLow && opLow !== "=" && opLow !== "!=") return full;
+        if (!/^[#A-Za-z][A-Za-z0-9_-]*$/.test(valTrim)) return full;
+        nextOp = opLow ?? "=";
+        nextVal = valTrim.startsWith("#") ? valTrim : `#${valTrim}`;
+        label = nextVal;
+      } else if (field === "by") {
+        if (opLow) return full;
+        const actor = resolveActorShorthand(valTrim);
+        if (!actor) return full;
+        nextOp = "=";
+        nextVal = actor;
+        label = actor;
+      } else if (field === "verified") {
+        if (opLow) return full;
+        const ver =
+          valLow === "none" || valLow === "any" ? valLow : resolveActorShorthand(valTrim);
+        if (!ver) return full;
+        nextOp = "=";
+        nextVal = ver;
+        label = ver;
+      } else if (field === "has") {
+        if (opLow) return full;
+        const mapped = (QUERY_HAS_VALUES as readonly string[]).includes(valLow)
+          ? valLow
+          : QUERY_HAS_SYNONYMS[valLow] ?? null;
+        if (!mapped) return full;
+        nextOp = "=";
+        nextVal = mapped;
+        label = mapped;
+      } else if (field === "style") {
+        if (opLow) return full;
+        if (!QUERY_STYLE_SET.has(valLow)) return full;
+        nextOp = "=";
+        nextVal = valLow;
+        label = valLow;
+      } else if (field === "rel") {
+        if (opLow) return full;
+        if (!QUERY_XREF_REL_SET.has(valLow)) return full;
+        nextOp = "=";
+        nextVal = valLow;
+        label = valLow;
+      } else if (field === "status") {
+        if (opLow) return full;
+        if (!QUERY_STATUS_ENUM.has(valLow)) return full;
+        nextOp = "=";
+        nextVal = valLow;
+        label = valLow;
+      } else if (field === "trusted") {
+        if (opLow) return full;
+        if (valLow !== "true" && valLow !== "false") return full;
+        nextOp = "=";
+        nextVal = valLow;
+        label = valLow;
+      } else if (field === "kind") {
+        if (opLow) return full;
+        if (!QUERY_KIND_ENUM.has(valLow)) return full;
+        nextOp = "=";
+        nextVal = valLow;
+        label = valLow;
+      } else if (field === "testament") {
+        if (opLow) return full;
+        if (valLow !== "ot" && valLow !== "nt") return full;
+        nextOp = "=";
+        nextVal = valLow.toUpperCase();
+        label = nextVal;
+      } else if (field === "section") {
+        if (opLow) return full;
+        const sec = QUERY_NAMED_SCOPES[valLow];
+        if (!sec || sec === "OT" || sec === "NT") return full;
+        nextOp = "=";
+        nextVal = sec;
+        label = sec;
+      } else if (field === "plan") {
+        if (opLow) return full;
+        nextOp = "=";
+        nextVal = valTrim.startsWith('"') ? valTrim : `"${valTrim}"`;
+        label = nextVal;
       }
 
-      if (!canonical || !label) return full;
+      if (!nextOp || !nextVal || !label) return full;
 
-      // Choose the right operator:
-      // - Missing op or `~` -> `in`
-      // - `=` on a whole book/chapter (not a single verse) -> `in` (since `ref = ROM` returns 0 matches)
-      // - Otherwise preserve `in`, `not in`, `!=`, or `=` on exact single verse
-      const nextOp =
-        !opLow || opLow === "~"
-          ? "in"
-          : opLow === "=" && !isExactVerse
-            ? "in"
-            : opLow;
-
-      const correctedClause = `${field} ${nextOp} ${canonical}`;
+      const fieldOut = field.startsWith("text[") ? rawField : field;
+      const correctedClause = `${fieldOut} ${nextOp} ${nextVal}`;
       const originalClause = `${rawField} ${rawOp ? `${rawOp} ` : ""}${valTrim}`.replace(/\s+/g, " ");
       if (originalClause === correctedClause) return full;
 
       corrections.push({
-        field,
+        field: fieldOut,
         rawVal: valTrim,
         correctedClause,
         label,
@@ -1012,10 +1153,12 @@ export function normalizeQueryRefClauses(rawQuery: string): NormalizedRefQuery |
   const summary =
     corrections.length === 1
       ? `Parsed '${first.rawVal}' → ${first.correctedClause}`
-      : `Normalized ${corrections.length} Bible refs via grab-bcv`;
+      : `Normalized ${corrections.length} filters into canonical syntax`;
 
   return { query: next, summary, corrections };
 }
+
+export const normalizeQueryRefClauses = normalizeQueryClauses;
 
 function guideWhereClauseError(
   whereExpr: string,
@@ -1025,8 +1168,8 @@ function guideWhereClauseError(
 ): { message: string; example?: string; fixes: GuideFix[] } {
   const fixes: GuideFix[] = [];
 
-  // Casual grab-bcv ref shorthand (e.g. `where ref romans` -> `where ref in ROM`)
-  const refNorm = normalizeQueryRefClauses(whereExpr);
+  // Casual clause shorthand (e.g. `where ref romans`, `where has note`, `where style gold`)
+  const refNorm = normalizeQueryClauses(whereExpr);
   if (refNorm) {
     const nextLine = `${indent}where ${refNorm.query}`;
     const first = refNorm.corrections[0];
@@ -2450,43 +2593,36 @@ export function guideQuery(
     };
   }
 
-  // 2. Mid-typing right after `and`, `or`, `not`
+  // 2. Mid-typing right after `and`, `or`, `not` (never repeat a clause already in the query!)
   if (/\b(?:and|or|not)$/i.test(q)) {
-    const chips: QuerySuggestionChip[] = [
-      { label: "ref in ROM.8", query: `${q} ref in ROM.8` },
-      { label: "by = human:dylan", query: `${q} by = human:dylan` },
-      { label: "has = note", query: `${q} has = note` },
+    const qLow = q.toLowerCase();
+    const candidates = [
+      { label: "ref in ROM.8", field: "ref" },
+      { label: "strongs = G4151", field: "strongs" },
+      { label: "has = note", field: "has" },
+      { label: "by = human:dylan", field: "by" },
+      { label: "trusted = true", field: "trusted" },
     ];
+    const chips: QuerySuggestionChip[] = candidates
+      .filter((c) => !qLow.includes(c.label.toLowerCase()) && !new RegExp(`\\b${c.field}\\s+(?:=|!=|in|~)`, "i").test(qLow))
+      .slice(0, 3)
+      .map((c) => ({ label: c.label, query: `${q} ${c.label}` }));
     return {
       tone: "typing",
       message: "Continue with another filter condition.",
-      chips,
+      chips: chips.length > 0 ? chips : [{ label: "trusted = true", query: `${q} trusted = true` }],
     };
   }
 
-  // 2b. Casual grab-bcv ref shorthand inside `where` (e.g. `verses where ref romans` -> `verses where ref in ROM`,
-  // `verses where ref in rom 8` -> `verses where ref in ROM.8`, `xrefs where from nt and to psalms 51`)
-  const refNorm = normalizeQueryRefClauses(q);
-  if (refNorm) {
-    const first = refNorm.corrections[0];
+  // 2b. Table-driven normalization for casual shorthand (`verses where ref romans`, `verses where has note`,
+  // `verses where text grace`, `verses where strongs grace`, `notes in rom 8`, `artifacts where #pneuma`)
+  const clauseNorm = normalizeQueryClauses(q, provider);
+  if (clauseNorm) {
+    const first = clauseNorm.corrections[0];
     return {
       tone: "suggestion",
-      message: `${refNorm.summary} (${first.label}).`,
-      chips: [{ label: refNorm.query, query: refNorm.query }],
-    };
-  }
-
-  // 2c. Bare `#tag` shorthand inside `where` (e.g. `artifacts where #pneuma` -> `artifacts where tag = #pneuma`)
-  const bareWhereTagM = /(^|\b(?:where|and|or|not)\s+|\(\s*)(#[A-Za-z][A-Za-z0-9_-]*)(?=\s|$|\))/i.exec(q);
-  if (bareWhereTagM) {
-    const fixed = q.replace(
-      /(^|\b(?:where|and|or|not)\s+|\(\s*)(#[A-Za-z][A-Za-z0-9_-]*)(?=\s|$|\))/gi,
-      "$1tag = $2",
-    );
-    return {
-      tone: "suggestion",
-      message: `Use 'tag = ${bareWhereTagM[2]}' to filter by tag.`,
-      chips: [{ label: fixed, query: fixed }],
+      message: `${clauseNorm.summary} (${first.label}).`,
+      chips: [{ label: clauseNorm.query, query: clauseNorm.query }],
     };
   }
 
@@ -2495,10 +2631,13 @@ export function guideQuery(
   if (opMissM) {
     const rawField = opMissM[1];
     const fLow = rawField.toLowerCase();
+    // Trim any stray partial operator token after `rawField` (e.g. `verses where ref i` -> `verses where ref`)
+    const fieldEsc = rawField.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const baseQ = q.replace(new RegExp(`(\\b${fieldEsc})(?:\\s+[^\\s]+)?$`, "i"), "$1");
     // Check if the user actually mistyped a field name before typing an operator
     const syn = QUERY_FIELD_SYNONYMS[fLow];
     if (syn && !(QUERY_KNOWN_FIELDS as readonly string[]).includes(fLow)) {
-      const fixedPrefix = q.replace(new RegExp(`\\b${rawField.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`), syn);
+      const fixedPrefix = baseQ.replace(new RegExp(`\\b${fieldEsc}$`), syn);
       return {
         tone: "suggestion",
         message: `Use '${syn}' instead of '${rawField}'.`,
@@ -2514,18 +2653,18 @@ export function guideQuery(
     const opChips: QuerySuggestionChip[] =
       fLow === "ref" || fLow === "from" || fLow === "to" || fLow === "links"
         ? [
-            { label: `${rawField} in ROM.8`, query: `${q} in ROM.8` },
-            { label: `${rawField} in OT`, query: `${q} in OT` },
-            { label: `${rawField} in NT`, query: `${q} in NT` },
+            { label: `${rawField} in ROM.8`, query: `${baseQ} in ROM.8` },
+            { label: `${rawField} in OT`, query: `${baseQ} in OT` },
+            { label: `${rawField} in NT`, query: `${baseQ} in NT` },
           ]
         : fLow.startsWith("text")
           ? [
-              { label: `${rawField} ~ "grace"`, query: `${q} ~ "grace"` },
-              { label: `${rawField} ~ "Spirit"`, query: `${q} ~ "Spirit"` },
+              { label: `${rawField} ~ "grace"`, query: `${baseQ} ~ "grace"` },
+              { label: `${rawField} ~ "Spirit"`, query: `${baseQ} ~ "Spirit"` },
             ]
           : [
-              { label: `${rawField} =`, query: `${q} = ` },
-              { label: `${rawField} !=`, query: `${q} != ` },
+              { label: `${rawField} =`, query: `${baseQ} = ` },
+              { label: `${rawField} !=`, query: `${baseQ} != ` },
             ];
     return {
       tone: "typing",
@@ -2554,7 +2693,17 @@ export function guideQuery(
     return { tone: "typing", message: msg, chips };
   }
 
-  // 5. Mid-typing `group by` / `order by` / `limit`
+  // 5. Mid-typing `group`, `group by` / `order`, `order by` / `limit`
+  if (/\bgroup$/i.test(q)) {
+    return {
+      tone: "typing",
+      message: "Add 'by' and choose how to group these results.",
+      chips: ["book", "by", "tag", "date"].map((f) => ({
+        label: `group by ${f}`,
+        query: `${q} by ${f}`,
+      })),
+    };
+  }
   if (/\bgroup\s+by$/i.test(q)) {
     return {
       tone: "typing",
@@ -2563,6 +2712,13 @@ export function guideQuery(
         label: f,
         query: `${q} ${f}`,
       })),
+    };
+  }
+  if (/\border$/i.test(q)) {
+    return {
+      tone: "typing",
+      message: "Add 'by' and choose a field to sort by.",
+      chips: ["ref", "date desc", "by", "book"].map((f) => ({ label: `order by ${f}`, query: `${q} by ${f}` })),
     };
   }
   if (/\border\s+by$/i.test(q)) {
@@ -2610,7 +2766,8 @@ export function guideQuery(
     const tgt = unexpAfterTarget[2].toLowerCase();
     const chips: QuerySuggestionChip[] = [];
 
-    const asRef = parseRef(rest);
+    const refCandidate = rest.replace(/^in\s+/i, "").trim();
+    const asRef = parseRef(refCandidate);
     if (asRef) {
       chips.push({ label: `${tgt} where ref in ${asRef.canonical}`, query: `${tgt} where ref in ${asRef.canonical}` });
       return {
