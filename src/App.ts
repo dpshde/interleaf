@@ -394,6 +394,7 @@ const Msg = UiSchema.TaggedEnum({
   OmniInput: { value: Schema.String, cursor: Schema.Number },
   OmniMove: { delta: Schema.Number },
   OmniConfirm: {},
+  OmniConfirmAt: { index: Schema.Number },
   OmniTabComplete: { shift: Schema.Boolean },
   OmniCompleteMove: { delta: Schema.Number },
   OmniSetQuery: { query: Schema.String },
@@ -1015,6 +1016,8 @@ function icon(h: Html.H<Msg>, d: string, size = 16) {
 const I = {
   caret:
     "M213.66,101.66l-80,80a8,8,0,0,1-11.32,0l-80-80A8,8,0,0,1,53.66,90.34L128,164.69l74.34-74.35a8,8,0,0,1,11.32,11.32Z",
+  caretUp:
+    "M213.66,165.66a8,8,0,0,1-11.32,0L128,91.31,53.66,165.66a8,8,0,0,1-11.32-11.32l80-80a8,8,0,0,1,11.32,0l80,80A8,8,0,0,1,213.66,165.66Z",
   search:
     "M229.66,218.34l-50.07-50.06a88.11,88.11,0,1,0-11.31,11.31l50.06,50.07a8,8,0,0,0,11.32-11.32ZM40,112a72,72,0,1,1,72,72A72.08,72.08,0,0,1,40,112Z",
   code:
@@ -1023,15 +1026,81 @@ const I = {
     "M205.66,194.34a8,8,0,0,1-11.32,11.32L128,139.31,61.66,205.66a8,8,0,0,1-11.32-11.32L116.69,128,50.34,61.66A8,8,0,0,1,61.66,50.34L128,116.69l66.34-66.35a8,8,0,0,1,11.32,11.32L139.31,128Z",
   arrow:
     "M221.66,133.66l-72,72a8,8,0,0,1-11.32-11.32L196.69,136H40a8,8,0,0,1,0-16H196.69L138.34,61.66a8,8,0,0,1,11.32-11.32l72,72A8,8,0,0,1,221.66,133.66Z",
+  arrowLeft:
+    "M224,128a8,8,0,0,1-8,8H59.31l58.35,58.34a8,8,0,0,1-11.32,11.32l-72-72a8,8,0,0,1,0-11.32l72-72a8,8,0,0,1,11.32,11.32L59.31,120H216A8,8,0,0,1,224,128Z",
+  arrowUp:
+    "M205.66,117.66a8,8,0,0,1-11.32,0L136,59.31V216a8,8,0,0,1-16,0V59.31L61.66,117.66a8,8,0,0,1-11.32-11.32l72-72a8,8,0,0,1,11.32,0l72,72A8,8,0,0,1,205.66,117.66Z",
+  arrowDown:
+    "M205.66,149.66l-72,72a8,8,0,0,1-11.32,0l-72-72a8,8,0,0,1,11.32-11.32L120,196.69V40a8,8,0,0,1,16,0V196.69l58.34-58.35a8,8,0,0,1,11.32,11.32Z",
+  arrowUpRight:
+    "M200,64V168a8,8,0,0,1-16,0V83.31L69.66,197.66a8,8,0,0,1-11.32-11.32L172.69,72H88a8,8,0,0,1,0-16H192A8,8,0,0,1,200,64Z",
+  arrowsLeftRight:
+    "M213.66,181.66l-32,32a8,8,0,0,1-11.32-11.32L188.69,184H48a8,8,0,0,1,0-16H188.69l-18.35-18.34a8,8,0,0,1,11.32-11.32l32,32A8,8,0,0,1,213.66,181.66Zm-139.32-64a8,8,0,0,0,11.32-11.32L67.31,88H208a8,8,0,0,0,0-16H67.31L85.66,53.66A8,8,0,0,0,74.34,42.34l-32,32a8,8,0,0,0,0,11.32Z",
   info:
     "M128,24A104,104,0,1,0,232,128,104.11,104.11,0,0,0,128,24Zm0,192a88,88,0,1,1,88-88A88.1,88.1,0,0,1,128,216Zm16-40a8,8,0,0,1-8,8,16,16,0,0,1-16-16V128a8,8,0,0,1,0-16,16,16,0,0,1,16,16v40A8,8,0,0,1,144,176ZM112,84a12,12,0,1,1,12,12A12,12,0,0,1,112,84Z",
   check:
     "M229.66,77.66l-128,128a8,8,0,0,1-11.32,0l-56-56a8,8,0,0,1,11.32-11.32L96,188.69,218.34,66.34a8,8,0,0,1,11.32,11.32Z",
   gitBranch:
     "M208,64a32,32,0,1,0-40,31v17a24,24,0,0,1-24,24H112a39.8,39.8,0,0,0-24,8V95a32,32,0,1,0-16,0v66a32,32,0,1,0,16,0V160a24,24,0,0,1,24-24h32a40,40,0,0,0,40-40V95A32,32,0,0,0,208,64ZM64,64A16,16,0,1,1,80,80,16,16,0,0,1,64,64ZM96,192a16,16,0,1,1-16-16A16,16,0,0,1,96,192ZM192,80a16,16,0,1,1,16-16A16,16,0,0,1,192,80Z",
+  gitMerge:
+    "M208,112a32,32,0,0,0-30.65,22.8L147.61,128a56.11,56.11,0,0,1-40.82-35.33A32,32,0,1,0,72,95v66a32,32,0,1,0,16,0V108.6a72.14,72.14,0,0,0,56.37,35l33,7.55A32,32,0,1,0,208,112ZM80,48A16,16,0,1,1,64,64,16,16,0,0,1,80,48Zm0,160a16,16,0,1,1,16-16A16,16,0,0,1,80,208Zm128-48a16,16,0,1,1,16-16A16,16,0,0,1,208,160Z",
   note:
     "M88,96a8,8,0,0,1,8-8h64a8,8,0,0,1,0,16H96A8,8,0,0,1,88,96Zm8,40h64a8,8,0,0,0,0-16H96a8,8,0,0,0,0,16Zm32,16H96a8,8,0,0,0,0,16h32a8,8,0,0,0,0-16ZM224,48V156.69A15.86,15.86,0,0,1,219.31,168L168,219.31A15.86,15.86,0,0,1,156.69,224H48a16,16,0,0,1-16-16V48A16,16,0,0,1,48,32H208A16,16,0,0,1,224,48ZM48,208H152V160a8,8,0,0,1,8-8h48V48H48Zm120-40v28.7L196.69,168Z",
-};
+  filter:
+    "M227.81,66.76l-.08.09L160,139.17v55.49A16,16,0,0,1,152.87,208l-32,21.34A16,16,0,0,1,96,216V139.17L28.27,66.85l-.08-.09A16,16,0,0,1,40,40H216a16,16,0,0,1,11.84,26.76ZM216,56H40l69.84,74.5A8,8,0,0,1,112,136v80l32-21.33V136a8,8,0,0,1,2.16-5.47Z",
+  pencil:
+    "M227.31,73.37,182.63,28.68a16,16,0,0,0-22.63,0L36.69,152A15.86,15.86,0,0,0,32,163.31V208a16,16,0,0,0,16,16H92.69A15.86,15.86,0,0,0,104,219.31L227.31,96a16,16,0,0,0,0-22.63ZM92.69,208H48V163.31l88-88L180.69,120ZM192,108.68,147.31,64l24-24L216,84.68Z",
+  trash:
+    "M216,48H176V40a24,24,0,0,0-24-24H104A24,24,0,0,0,80,40v8H40a8,8,0,0,0,0,16h8V208a16,16,0,0,0,16,16H192a16,16,0,0,0,16-16V64h8a8,8,0,0,0,0-16ZM96,40a8,8,0,0,1,8-8h48a8,8,0,0,1,8,8v8H96Zm96,168H64V64H192ZM112,104v64a8,8,0,0,1-16,0V104a8,8,0,0,1,16,0Zm48,0v64a8,8,0,0,1-16,0V104a8,8,0,0,1,16,0Z",
+  download:
+    "M224,144v64a8,8,0,0,1-8,8H40a8,8,0,0,1-8-8V144a8,8,0,0,1,16,0v56H208V144a8,8,0,0,1,16,0Zm-101.66,5.66a8,8,0,0,0,11.32,0l40-40a8,8,0,0,0-11.32-11.32L136,124.69V32a8,8,0,0,0-16,0v92.69L93.66,98.34a8,8,0,0,0-11.32,11.32Z",
+  upload:
+    "M224,144v64a8,8,0,0,1-8,8H40a8,8,0,0,1-8-8V144a8,8,0,0,1,16,0v56H208V144a8,8,0,0,1,16,0ZM88.34,85.66,120,54V152a8,8,0,0,0,16,0V54l31.66,31.66a8,8,0,0,0,11.32-11.32l-45-45a8,8,0,0,0-11.32,0l-45,45A8,8,0,0,0,88.34,85.66Z",
+  sparkles:
+    "M197.58,129.06l-51.61-19-19-51.65a15.92,15.92,0,0,0-29.88,0L78.07,110l-51.65,19a15.92,15.92,0,0,0,0,29.88L78,178l19,51.62a15.92,15.92,0,0,0,29.88,0l19-51.61,51.65-19a15.92,15.92,0,0,0,0-29.88ZM140.39,163a15.87,15.87,0,0,0-9.43,9.43l-19,51.46L93,172.39A15.87,15.87,0,0,0,83.61,163h0L32.15,144l51.46-19A15.87,15.87,0,0,0,93,115.61l19-51.46,19,51.46a15.87,15.87,0,0,0,9.43,9.43l51.46,19ZM144,40a8,8,0,0,1,8-8h16V16a8,8,0,0,1,16,0V32h16a8,8,0,0,1,0,16H184V64a8,8,0,0,1-16,0V48H152A8,8,0,0,1,144,40ZM248,88a8,8,0,0,1-8,8h-8v8a8,8,0,0,1-16,0V96h-8a8,8,0,0,1,0-16h8V72a8,8,0,0,1,16,0v8h8A8,8,0,0,1,248,88Z",
+  sun:
+    "M120,40V16a8,8,0,0,1,16,0V40a8,8,0,0,1-16,0Zm72,88a64,64,0,1,1-64-64A64.07,64.07,0,0,1,192,128Zm-16,0a48,48,0,1,0-48,48A48.05,48.05,0,0,0,176,128ZM58.34,69.66A8,8,0,0,0,69.66,58.34l-16-16A8,8,0,0,0,42.34,53.66Zm0,116.68-16,16a8,8,0,0,0,11.32,11.32l16-16a8,8,0,0,0-11.32-11.32ZM192,72a8,8,0,0,0,5.66-2.34l16-16a8,8,0,0,0-11.32-11.32l-16,16A8,8,0,0,0,192,72Zm5.66,114.34a8,8,0,0,0-11.32,11.32l16,16a8,8,0,0,0,11.32-11.32ZM48,128a8,8,0,0,0-8-8H16a8,8,0,0,0,0,16H40A8,8,0,0,0,48,128Zm80,80a8,8,0,0,0-8,8v24a8,8,0,0,0,16,0V216A8,8,0,0,0,128,208Zm112-88H216a8,8,0,0,0,0,16h24a8,8,0,0,0,0-16Z",
+  moon:
+    "M233.54,142.23a8,8,0,0,0-8-2,88.08,88.08,0,0,1-109.8-109.8,8,8,0,0,0-10-10,104.84,104.84,0,0,0-52.91,37A104,104,0,0,0,136,224a103.09,103.09,0,0,0,62.52-20.88,104.84,104.84,0,0,0,37-52.91A8,8,0,0,0,233.54,142.23ZM188.9,190.34A88,88,0,0,1,65.66,67.11a89,89,0,0,1,31.4-26A106,106,0,0,0,96,56,104.11,104.11,0,0,0,200,160a106,106,0,0,0,14.92-1.06A89,89,0,0,1,188.9,190.34Z",
+  keyboard:
+    "M224,48H32A16,16,0,0,0,16,64V192a16,16,0,0,0,16,16H224a16,16,0,0,0,16-16V64A16,16,0,0,0,224,48Zm0,144H32V64H224V192ZM64,128a8,8,0,0,1-8,8H48a8,8,0,0,1,0-16h8A8,8,0,0,1,64,128Zm144,0a8,8,0,0,1-8,8H88a8,8,0,0,1,0-16H200A8,8,0,0,1,208,128Zm-32,32a8,8,0,0,1-8,8H88a8,8,0,0,1,0-16h80A8,8,0,0,1,176,160Zm32,0a8,8,0,0,1-8,8h-8a8,8,0,0,1,0-16h8A8,8,0,0,1,208,160ZM64,160a8,8,0,0,1-8,8H48a8,8,0,0,1,0-16h8A8,8,0,0,1,64,160Zm80-64a8,8,0,0,1-8,8H48a8,8,0,0,1,0-16h88A8,8,0,0,1,144,96Zm64,0a8,8,0,0,1-8,8H168a8,8,0,0,1,0-16h32A8,8,0,0,1,208,96Z",
+  sliders:
+    "M40,88H73a32,32,0,0,0,62,0h81a8,8,0,0,0,0-16H135a32,32,0,0,0-62,0H40a8,8,0,0,0,0,16Zm64-24A16,16,0,1,1,88,80,16,16,0,0,1,104,64ZM216,168H199a32,32,0,0,0-62,0H40a8,8,0,0,0,0,16h97a32,32,0,0,0,62,0h17a8,8,0,0,0,0-16Zm-48,24a16,16,0,1,1,16-16A16,16,0,0,1,168,192Z",
+  book:
+    "M224,48H160a40,40,0,0,0-32,16A40,40,0,0,0,96,48H32A16,16,0,0,0,16,64V192a16,16,0,0,0,16,16H96a24,24,0,0,1,24,24,8,8,0,0,0,16,0,24,24,0,0,1,24-24h64a16,16,0,0,0,16-16V64A16,16,0,0,0,224,48ZM96,192H32V64H96a24,24,0,0,1,24,24V200A39.81,39.81,0,0,0,96,192Zm128,0H160a39.81,39.81,0,0,0-24,8V88a24,24,0,0,1,24-24h64Z",
+  copy:
+    "M216,32H88a8,8,0,0,0-8,8V80H40a8,8,0,0,0-8,8V216a8,8,0,0,0,8,8H168a8,8,0,0,0,8-8V176h40a8,8,0,0,0,8-8V40A8,8,0,0,0,216,32ZM160,208H48V96H160Zm48-48H176V88a8,8,0,0,0-8-8H96V48H208Z",
+  refresh:
+    "M240,56v48a8,8,0,0,1-8,8H184a8,8,0,0,1,0-16H211.4L184.81,71.64l-.25-.24a80,80,0,1,0-1.67,114.78,8,8,0,0,1,11,11.63A95.44,95.44,0,0,1,128,224h-1.32A96,96,0,1,1,195.75,60L224,85.8V56a8,8,0,1,1,16,0Z",
+  history:
+    "M136,80v43.47l36.12,21.67a8,8,0,0,1-8.24,13.72l-40-24A8,8,0,0,1,120,128V80a8,8,0,0,1,16,0Zm-8-48A95.44,95.44,0,0,0,60.08,60.15C52.81,67.51,46.35,74.59,40,82V64a8,8,0,0,0-16,0v40a8,8,0,0,0,8,8H72a8,8,0,0,0,0-16H49c7.15-8.42,14.27-16.35,22.39-24.57a80,80,0,1,1,1.66,114.75,8,8,0,1,0-11,11.64A96,96,0,1,0,128,32Z",
+  graph:
+    "M200,152a31.84,31.84,0,0,0-19.53,6.68l-23.11-18A31.65,31.65,0,0,0,160,128c0-.74,0-1.48-.08-2.21l13.23-4.41A32,32,0,1,0,168,104c0,.74,0,1.48.08,2.21l-13.23,4.41A32,32,0,0,0,128,96a32.59,32.59,0,0,0-5.27.44L115.89,81A32,32,0,1,0,96,88a32.59,32.59,0,0,0,5.27-.44l6.84,15.4A31.92,31.92,0,0,0,96,128a31.65,31.65,0,0,0,2.64,12.7l-23.11,18A32,32,0,1,0,88,184a31.65,31.65,0,0,0-2.64-12.7l23.11-18a31.86,31.86,0,0,0,39.06,0l23.11,18A32,32,0,1,0,200,152Zm0-64a16,16,0,1,1-16,16A16,16,0,0,1,200,88ZM80,56A16,16,0,1,1,96,72,16,16,0,0,1,80,56ZM56,200a16,16,0,1,1,16-16A16,16,0,0,1,56,200Zm72-56a16,16,0,1,1,16-16A16,16,0,0,1,128,144Zm72,56a16,16,0,1,1,16-16A16,16,0,0,1,200,200Z",
+  sortAsc:
+    "M128,128a8,8,0,0,1-8,8H48a8,8,0,0,1,0-16h72A8,8,0,0,1,128,128ZM48,72H184a8,8,0,0,0,0-16H48a8,8,0,0,0,0,16Zm56,112H48a8,8,0,0,0,0,16h56a8,8,0,0,0,0-16Zm125.66-21.66a8,8,0,0,0-11.32,0L192,188.69V112a8,8,0,0,0-16,0v76.69l-26.34-26.35a8,8,0,0,0-11.32,11.32l40,40a8,8,0,0,0,11.32,0l40-40A8,8,0,0,0,229.66,162.34Z",
+  diff:
+    "M208,160.8V112a40,40,0,0,0-40-40H147.31l18.35-18.34a8,8,0,0,0-11.32-11.32l-32,32a8,8,0,0,0,0,11.32l32,32a8,8,0,0,0,11.32-11.32L147.31,88H168a24,24,0,0,1,24,24v48.8a32,32,0,1,0,16,0ZM200,208a16,16,0,1,1,16-16A16,16,0,0,1,200,208Zm-66.34-29.66a8,8,0,0,1,0,11.32l-32,32a8,8,0,0,1-11.32-11.32L108.69,192H88a40,40,0,0,1-40-40V95.2a32,32,0,1,1,16,0V152a24,24,0,0,0,24,24h20.69L90.34,157.66a8,8,0,0,1,11.32-11.32ZM40,64A16,16,0,1,0,56,48,16,16,0,0,0,40,64Z",
+  layout:
+    "M208,136H48a16,16,0,0,0-16,16v40a16,16,0,0,0,16,16H208a16,16,0,0,0,16-16V152A16,16,0,0,0,208,136Zm0,56H48V152H208v40Zm0-144H48A16,16,0,0,0,32,64v40a16,16,0,0,0,16,16H208a16,16,0,0,0,16-16V64A16,16,0,0,0,208,48Zm0,56H48V64H208v40Z",
+  prose:
+    "M32,64a8,8,0,0,1,8-8H216a8,8,0,0,1,0,16H40A8,8,0,0,1,32,64Zm8,48H168a8,8,0,0,0,0-16H40a8,8,0,0,0,0,16Zm176,32H40a8,8,0,0,0,0,16H216a8,8,0,0,0,0-16Zm-48,40H40a8,8,0,0,0,0,16H168a8,8,0,0,0,0-16Z",
+  tag:
+    "M243.31,136,144,36.69A15.86,15.86,0,0,0,132.69,32H40a8,8,0,0,0-8,8v92.69A15.86,15.86,0,0,0,36.69,144L136,243.31a16,16,0,0,0,22.63,0l84.68-84.68a16,16,0,0,0,0-22.63Zm-96,96L48,132.69V48h84.69L232,147.31ZM96,84A12,12,0,1,1,84,72,12,12,0,0,1,96,84Z",
+  plus:
+    "M224,128a8,8,0,0,1-8,8H136v80a8,8,0,0,1-16,0V136H40a8,8,0,0,1,0-16h80V40a8,8,0,0,1,16,0v80h80A8,8,0,0,1,224,128Z",
+  play:
+    "M232.4,114.49,88.32,26.35a16,16,0,0,0-16.2-.3A15.86,15.86,0,0,0,64,39.87V216.13A15.94,15.94,0,0,0,80,232a16.07,16.07,0,0,0,8.36-2.35L232.4,141.51a15.81,15.81,0,0,0,0-27ZM80,215.94V40l143.83,88Z",
+  hash:
+    "M216,152H168.18l11.2-48H224a8,8,0,0,0,0-16H183.11l10.68-45.82a8,8,0,1,0-15.58-3.64L166.69,88H118.18l10.68-45.82a8,8,0,1,0-15.58-3.64L101.76,88H48a8,8,0,0,0,0,16H98l-11.2,48H32a8,8,0,0,0,0,16H83.11L72.43,213.82a8,8,0,0,0,6,9.61,7.8,7.8,0,0,0,1.81.21,8,8,0,0,0,7.78-6.18L99.54,168h48.51l-10.68,45.82a8,8,0,0,0,6,9.61,7.8,7.8,0,0,0,1.81.21,8,8,0,0,0,7.78-6.18L164.45,168H216a8,8,0,0,0,0-16Zm-64.22,0H103.27l11.2-48H163Z",
+  textAa:
+    "M143.52,188.78l-56-136a8,8,0,0,0-14.8,0l-56,136a8,8,0,1,0,14.8,6.08L45.93,160h68.38l14.41,34.86a8,8,0,0,0,14.8-6.08ZM52.52,144,80.12,77l27.6,67ZM240,120v72a8,8,0,0,1-16,0v-5.73A40.12,40.12,0,0,1,196,198c-22.06,0-40-15.25-40-34s17.94-34,40-34a41.91,41.91,0,0,1,28,10.52V120c0-11-12.56-20-28-20a33.22,33.22,0,0,0-22.49,8.46,8,8,0,1,1-11-11.6A49.36,49.36,0,0,1,196,84C220.26,84,240,100.15,240,120Zm-16,44c0-9.93-12.56-18-28-18s-28,8.07-28,18,12.56,18,28,18S224,173.93,224,164Z",
+  link:
+    "M165.66,90.34a8,8,0,0,1,0,11.32l-64,64a8,8,0,0,1-11.32-11.32l64-64A8,8,0,0,1,165.66,90.34ZM215.6,40.4a56,56,0,0,0-79.2,0L106.34,70.45a8,8,0,0,0,11.32,11.32l30.06-30a40,40,0,0,1,56.57,56.56l-30.07,30.06a8,8,0,0,0,11.31,11.32L215.6,119.6a56,56,0,0,0,0-79.2ZM138.34,174.22l-30.06,30.06a40,40,0,1,1-56.56-56.57l30.05-30.05a8,8,0,0,0-11.32-11.32L40.4,136.4a56,56,0,0,0,79.2,79.2l30.06-30.07a8,8,0,0,0-11.32-11.31Z",
+  fileText:
+    "M213.66,82.34l-56-56A8,8,0,0,0,152,24H56A16,16,0,0,0,40,40V216a16,16,0,0,0,16,16H200a16,16,0,0,0,16-16V88A8,8,0,0,0,213.66,82.34ZM160,51.31,188.69,80H160ZM200,216H56V40h88V88a8,8,0,0,0,8,8h48V216Zm-32-80a8,8,0,0,1-8,8H96a8,8,0,0,1,0-16h64A8,8,0,0,1,168,136Zm0,32a8,8,0,0,1-8,8H96a8,8,0,0,1,0-16h64A8,8,0,0,1,168,168Z",
+} as const;
+
+type IconName = keyof typeof I;
 
 const STRONGS_WORD_PATTERNS: Readonly<Record<string, RegExp>> = {
   G5485: /\bgrace\b/gi,
@@ -1181,6 +1250,8 @@ interface OmniEntry {
   readonly id: string;
   readonly kind: "jump" | "result" | "action" | "query";
   readonly badge: string;
+  readonly icon?: IconName;
+  readonly ctaLabel?: string;
   readonly tone?: "ai";
   readonly section?: string;
   readonly meta?: string;
@@ -1470,10 +1541,24 @@ function buildOmniEntries(model: Model): {
   const scriptKey = formatShortcutCombo(resolveShortcutCombo("script", model.keybindings));
   const shortcutsKey = formatShortcutCombo(resolveShortcutCombo("shortcuts", model.keybindings));
   const themeKey = formatShortcutCombo(resolveShortcutCombo("theme", model.keybindings));
+  const displayKey = formatShortcutCombo(resolveShortcutCombo("display", model.keybindings));
+  const chaptersKey = formatShortcutCombo(resolveShortcutCombo("chapters", model.keybindings));
+  const layoutKey = formatShortcutCombo(resolveShortcutCombo("layout", model.keybindings));
+  const graphKey = formatShortcutCombo(resolveShortcutCombo("graph", model.keybindings));
+  const markReadKey = formatShortcutCombo(resolveShortcutCombo("mark_read", model.keybindings));
+  const prevChapKey = formatShortcutCombo(resolveShortcutCombo("prev_chapter", model.keybindings));
+  const nextChapKey = formatShortcutCombo(resolveShortcutCombo("next_chapter", model.keybindings));
+  const firstVisible = model.visibleChapters[0];
+  const lastVisible = model.visibleChapters[model.visibleChapters.length - 1];
+  const prevChap = firstVisible ? prevLoadedChapter(firstVisible) : null;
+  const nextChap = lastVisible ? nextLoadedChapter(lastVisible) : null;
+
   const switchTrEntry: OmniEntry = {
     id: `a:${nextTr.toLowerCase()}`,
     kind: "action",
-    badge: "Action",
+    badge: "",
+    icon: "arrowsLeftRight",
+    ctaLabel: "Switch",
     section: "Actions",
     shortcut: trKey || undefined,
     title: `Switch translation to ${nextTr}`,
@@ -1483,11 +1568,13 @@ function buildOmniEntries(model: Model): {
   const openScriptEntry: OmniEntry = {
     id: "a:script",
     kind: "action",
-    badge: "Action",
+    badge: "",
+    icon: "code",
+    ctaLabel: "Open",
     section: "Actions",
     shortcut: scriptKey || undefined,
-    title: "Open study script",
-    subtitle: "Plain-text .leaf notes, rules & blame",
+    title: "Study script",
+    subtitle: "Plain-text .leaf notes, rules & history",
     action: Msg.TogglePanel({ panel: "script" }),
   };
 
@@ -1497,6 +1584,8 @@ function buildOmniEntries(model: Model): {
         id: "q:ai",
         kind: "query",
         badge: "AI",
+        icon: "sparkles",
+        ctaLabel: "Review",
         tone: "ai",
         title: "Unverified AI suggestions",
         subtitle: "artifacts where by = ai:* and verified = none",
@@ -1505,7 +1594,9 @@ function buildOmniEntries(model: Model): {
       {
         id: "q:nt-ot",
         kind: "query",
-        badge: "Query",
+        badge: "",
+        icon: "link",
+        ctaLabel: "Search",
         title: "Cross-references: NT → OT",
         subtitle: "xrefs where from in NT and to in OT",
         action: Msg.OmniSetQuery({ query: "xrefs where from in NT and to in OT" }),
@@ -1519,6 +1610,8 @@ function buildOmniEntries(model: Model): {
         id: `ch:${ch}`,
         kind: "jump",
         badge: "Passage",
+        icon: "book",
+        ctaLabel: "Go",
         title: humanRefLabel(ch),
         action: Msg.SelectChapter({ chapter: ch }),
       });
@@ -1535,6 +1628,8 @@ function buildOmniEntries(model: Model): {
         id: `atch:${ch}`,
         kind: "jump",
         badge: "Go to",
+        icon: "book",
+        ctaLabel: "Go",
         title: humanRefLabel(ch),
         subtitle: VERSE_BY_REF.get(`${ch}.1`)?.text[model.translation],
         action: Msg.SelectChapter({ chapter: ch }),
@@ -1552,7 +1647,10 @@ function buildOmniEntries(model: Model): {
       entries.push({
         id: `bcv:${parsedRef.canonical}`,
         kind: "jump",
-        badge: isLoaded ? "Go to" : "BCV Ref",
+        badge: isLoaded ? "" : "BCV Ref",
+        icon: "book",
+        ctaLabel: "Go",
+        section: "Passages",
         title: humanRefLabel(parsedRef.canonical),
         subtitle: preview
           ? preview
@@ -1567,7 +1665,10 @@ function buildOmniEntries(model: Model): {
         entries.push({
           id: `bookch:${ch}`,
           kind: "jump",
-          badge: "Go to",
+          badge: "",
+          icon: "book",
+          ctaLabel: "Go",
+          section: "Passages",
           title: humanRefLabel(ch),
           subtitle: VERSE_BY_REF.get(`${ch}.1`)?.text[model.translation],
           action: Msg.SelectChapter({ chapter: ch }),
@@ -1586,7 +1687,10 @@ function buildOmniEntries(model: Model): {
         entries.push({
           id: `fch:${ch}`,
           kind: "jump",
-          badge: "Passage",
+          badge: "",
+          icon: "book",
+          ctaLabel: "Go",
+          section: "Passages",
           title: label,
           subtitle: VERSE_BY_REF.get(`${ch}.1`)?.text[model.translation],
           action: Msg.SelectChapter({ chapter: ch }),
@@ -1598,37 +1702,81 @@ function buildOmniEntries(model: Model): {
 
   const actions: Array<{ match: string[]; entry: OmniEntry }> = [
     {
-      match: ["kjv", "king james"],
+      match: ["kjv", "king james", "translation"],
       entry:
         nextTr === "KJV"
           ? switchTrEntry
           : {
               id: "a:kjv",
               kind: "action",
-              badge: "Action",
+              badge: "",
+              icon: "arrowsLeftRight",
+              ctaLabel: "Switch",
+              section: "Actions",
+              shortcut: trKey || undefined,
               title: "Switch translation to KJV",
+              subtitle: `Currently reading ${model.translation}`,
               action: Msg.SetTranslation({ translation: "KJV" }),
             },
     },
     {
-      match: ["bsb", "berean"],
+      match: ["bsb", "berean", "translation"],
       entry:
         nextTr === "BSB"
           ? switchTrEntry
           : {
               id: "a:bsb",
               kind: "action",
-              badge: "Action",
+              badge: "",
+              icon: "arrowsLeftRight",
+              ctaLabel: "Switch",
+              section: "Actions",
+              shortcut: trKey || undefined,
               title: "Switch translation to BSB",
+              subtitle: `Currently reading ${model.translation}`,
               action: Msg.SetTranslation({ translation: "BSB" }),
             },
+    },
+    {
+      match: ["display", "settings", "appearance", "preferences", "aa", "options"],
+      entry: {
+        id: "a:display",
+        kind: "action",
+        badge: "",
+        icon: "sliders",
+        ctaLabel: "Open",
+        section: "Actions",
+        shortcut: displayKey || undefined,
+        title: "Display settings",
+        subtitle: "Translation, layout, margins, typeface & theme",
+        action: Msg.TogglePanel({ panel: "display" }),
+      },
+    },
+    {
+      match: ["chapter", "chapters", "book", "books", "picker", "choose", "passage"],
+      entry: {
+        id: "a:chapters",
+        kind: "action",
+        badge: "",
+        icon: "book",
+        ctaLabel: "Open",
+        section: "Actions",
+        shortcut: chaptersKey || undefined,
+        title: "Choose passage",
+        subtitle: "Browse all 66 books & chapters",
+        action: Msg.TogglePanel({ panel: "chapter" }),
+      },
     },
     {
       match: ["vbv", "verse by verse", "paragraph", "prose", "layout"],
       entry: {
         id: "a:layout",
         kind: "action",
-        badge: "Action",
+        badge: "",
+        icon: model.layout === "paragraph" ? "layout" : "prose",
+        ctaLabel: "Switch",
+        section: "Actions",
+        shortcut: layoutKey || undefined,
         title: `Switch layout to ${model.layout === "paragraph" ? "Verse-by-Verse (VBV)" : "Paragraphs"}`,
         action: Msg.SetLayout({ layout: model.layout === "paragraph" ? "vbv" : "paragraph" }),
       },
@@ -1638,7 +1786,10 @@ function buildOmniEntries(model: Model): {
       entry: {
         id: "a:margins",
         kind: "action",
-        badge: "Action",
+        badge: "",
+        icon: "note",
+        ctaLabel: model.marginNotes === "markers" ? "Expand" : "Collapse",
+        section: "Actions",
         title:
           model.marginNotes === "markers"
             ? "Always preview margin notes"
@@ -1653,10 +1804,12 @@ function buildOmniEntries(model: Model): {
       entry: {
         id: "a:theme",
         kind: "action",
-        badge: "Action",
+        badge: "",
+        icon: model.theme === "paper" ? "moon" : "sun",
+        ctaLabel: "Switch",
         section: "Actions",
         shortcut: themeKey || undefined,
-        title: `Switch to ${model.theme === "paper" ? "Dark" : "Light"} theme`,
+        title: `Switch to ${model.theme === "paper" ? "Ink (dark)" : "Paper (light)"} theme`,
         action: Msg.ToggleTheme(),
       },
     },
@@ -1665,7 +1818,9 @@ function buildOmniEntries(model: Model): {
       entry: {
         id: "a:shortcuts",
         kind: "action",
-        badge: "Action",
+        badge: "",
+        icon: "keyboard",
+        ctaLabel: "Customize",
         section: "Actions",
         shortcut: shortcutsKey || undefined,
         title: "Keyboard shortcuts",
@@ -1678,8 +1833,11 @@ function buildOmniEntries(model: Model): {
       entry: {
         id: "a:font",
         kind: "action",
-        badge: "Font",
-        title: `Cycle reading font (current: ${model.font})`,
+        badge: "",
+        icon: "textAa",
+        ctaLabel: "Cycle",
+        section: "Actions",
+        title: `Cycle reading typeface (current: ${model.font})`,
         action: Msg.SetFont({
           font:
             model.font === "newsreader"
@@ -1693,12 +1851,80 @@ function buildOmniEntries(model: Model): {
       },
     },
     {
+      match: ["read", "mark read", "log", "check", "done", "complete"],
+      entry: {
+        id: "a:mark-read",
+        kind: "action",
+        badge: "",
+        icon: "check",
+        ctaLabel: "Mark",
+        section: "Actions",
+        shortcut: markReadKey || undefined,
+        title: `Mark ${humanRefLabel(model.currentChapter)} read`,
+        subtitle: "Log today's read date on the current chapter",
+        action: Msg.MarkReadToday({ ref: model.currentChapter }),
+      },
+    },
+    ...(prevChap
+      ? [
+          {
+            match: ["prev", "previous", "back", "above", "chapter"],
+            entry: {
+              id: "a:prev-chap",
+              kind: "action" as const,
+              badge: "",
+              icon: "arrowUp" as const,
+              ctaLabel: "Load",
+              section: "Actions",
+              shortcut: prevChapKey || undefined,
+              title: `Load previous chapter (${humanRefLabel(prevChap)})`,
+              action: Msg.PrependPrevChapter(),
+            },
+          },
+        ]
+      : []),
+    ...(nextChap
+      ? [
+          {
+            match: ["next", "continue", "below", "chapter"],
+            entry: {
+              id: "a:next-chap",
+              kind: "action" as const,
+              badge: "",
+              icon: "arrowDown" as const,
+              ctaLabel: "Load",
+              section: "Actions",
+              shortcut: nextChapKey || undefined,
+              title: `Continue to next chapter (${humanRefLabel(nextChap)})`,
+              action: Msg.AppendNextChapter(),
+            },
+          },
+        ]
+      : []),
+    {
+      match: ["format", "pretty", "clean", "tidy", "canonical", "leaf"],
+      entry: {
+        id: "a:format",
+        kind: "action",
+        badge: "",
+        icon: "sparkles",
+        ctaLabel: "Format",
+        section: "Actions",
+        title: "Format study script",
+        subtitle: "Normalize .leaf indentation, anchors & spacing",
+        action: Msg.FormatSource(),
+      },
+    },
+    {
       match: ["order", "sort", "canonical", "chronological", "recent", "date"],
       entry: {
         id: "a:order-canonical",
         kind: "action",
-        badge: "Order",
-        title: "Reorder .leaf blocks canonically (Genesis → Revelation)",
+        badge: "",
+        icon: "sortAsc",
+        ctaLabel: "Sort",
+        section: "Actions",
+        title: "Sort .leaf blocks canonically (Genesis → Revelation)",
         action: Msg.ApplyOrder({ mode: "canonical" }),
       },
     },
@@ -1707,19 +1933,39 @@ function buildOmniEntries(model: Model): {
       entry: {
         id: "a:order-recent",
         kind: "action",
-        badge: "Order",
-        title: "Reorder .leaf blocks by most recently modified",
+        badge: "",
+        icon: "history",
+        ctaLabel: "Sort",
+        section: "Actions",
+        title: "Sort .leaf blocks by most recently modified",
         action: Msg.ApplyOrder({ mode: "date-modified" }),
       },
     },
     {
-      match: ["hebrew", "org", "v11n", "versification"],
+      match: ["hebrew", "org", "v11n", "versification", "numbering"],
       entry: {
         id: "a:v11n",
         kind: "action",
-        badge: "Action",
+        badge: "",
+        icon: "hash",
+        ctaLabel: "Toggle",
+        section: "Actions",
         title: "Toggle Hebrew (org) verse numbering on Psalms 51",
         action: Msg.SetV11n({ v11n: model.viewV11n === "eng" ? "org" : "eng" }),
+      },
+    },
+    {
+      match: ["blank", "new", "reset", "empty", "fresh", "study"],
+      entry: {
+        id: "a:blank",
+        kind: "action",
+        badge: "",
+        icon: "plus",
+        ctaLabel: "Create",
+        section: "Actions",
+        title: "New blank study",
+        subtitle: "Start a fresh empty .leaf file",
+        action: Msg.StartBlankStudy(),
       },
     },
     {
@@ -1727,7 +1973,10 @@ function buildOmniEntries(model: Model): {
       entry: {
         id: "a:export",
         kind: "action",
-        badge: "Action",
+        badge: "",
+        icon: "download",
+        ctaLabel: "Export",
+        section: "Actions",
         title: "Export study file (.leaf)",
         action: Msg.ExportLeaf(),
       },
@@ -1739,7 +1988,10 @@ function buildOmniEntries(model: Model): {
           ? {
               id: "a:github-sync",
               kind: "action",
-              badge: "Sync",
+              badge: "",
+              icon: "refresh",
+              ctaLabel: "Sync",
+              section: "Actions",
               title: `Sync with GitHub (${model.ghOwner}/${model.ghRepo})`,
               subtitle: `Pull & merge ${model.ghPath} now`,
               action: Msg.GitHubSyncNow(),
@@ -1747,9 +1999,12 @@ function buildOmniEntries(model: Model): {
           : {
               id: "a:github-connect",
               kind: "action",
-              badge: "Sync",
-              title: "Connect GitHub repository (sync across devices)",
-              subtitle: "Keep study.leaf in your own private Git repo with automatic merge",
+              badge: "",
+              icon: "gitBranch",
+              ctaLabel: "Connect",
+              section: "Actions",
+              title: "Connect GitHub repository",
+              subtitle: "Keep study.leaf in your private Git repo with automatic merge",
               action: Msg.OpenSyncPanel(),
             },
     },
@@ -1758,8 +2013,11 @@ function buildOmniEntries(model: Model): {
       entry: {
         id: "a:export-git",
         kind: "action",
-        badge: "Git",
-        title: "Export full Git repository (.bundle)",
+        badge: "",
+        icon: "gitBranch",
+        ctaLabel: "Export",
+        section: "Actions",
+        title: "Export Git repository (.bundle)",
         subtitle: "Zero lock-in — run `git clone interleaf-study.bundle my-study` locally",
         action: Msg.ExportGitRepo(),
       },
@@ -1769,8 +2027,12 @@ function buildOmniEntries(model: Model): {
       entry: {
         id: "a:import",
         kind: "action",
-        badge: "Action",
-        title: "Import study file (route.bible .jsonl, .leaf, Obsidian/MD, YouVersion, Logos, CSV, TSK, JSON)",
+        badge: "",
+        icon: "upload",
+        ctaLabel: "Import",
+        section: "Actions",
+        title: "Import study file",
+        subtitle: "route.bible (.jsonl), .leaf, Obsidian/MD, YouVersion, Logos, CSV, TSK, JSON",
         action: Msg.ImportLeaf(),
       },
     },
@@ -1779,9 +2041,13 @@ function buildOmniEntries(model: Model): {
       entry: {
         id: "a:graph-xrefs",
         kind: "action",
-        badge: "View",
-        title: "Open Graph View — Cross-References",
-        subtitle: "Optional extra view (/graph) · clickable nodes, pele.run Mermaid, JSON Canvas export",
+        badge: "",
+        icon: "graph",
+        ctaLabel: "Open",
+        section: "Actions",
+        shortcut: graphKey || undefined,
+        title: "Graph View — Cross-References",
+        subtitle: "Clickable nodes, Mermaid & JSON Canvas export (/graph)",
         action: Msg.OpenGraphView({ tab: "xrefs" }),
       },
     },
@@ -1790,9 +2056,12 @@ function buildOmniEntries(model: Model): {
       entry: {
         id: "a:graph-history",
         kind: "action",
-        badge: "View",
-        title: "Open Graph View — Version History",
-        subtitle: "Optional extra view (/graph?tab=history) · clickable gitGraph commits & .leaf diffs",
+        badge: "",
+        icon: "history",
+        ctaLabel: "Open",
+        section: "Actions",
+        title: "Graph View — Version History",
+        subtitle: "Clickable gitGraph commits & .leaf diffs (/graph?tab=history)",
         action: Msg.OpenGraphView({ tab: "history" }),
       },
     },
@@ -1847,6 +2116,8 @@ function buildOmniEntries(model: Model): {
         id: `strongs:${s.code}:${scopeLabel}`,
         kind: "query",
         badge: "Strong's",
+        icon: "search",
+        ctaLabel: "Search",
         section: "Strong's",
         compact: true,
         meta: countLabel,
@@ -1864,6 +2135,9 @@ function buildOmniEntries(model: Model): {
       id: `lift:${lifted.query}`,
       kind: "query",
       badge: "Query",
+      icon: "play",
+      ctaLabel: "Run",
+      section: "Queries",
       title: lifted.label,
       subtitle: lifted.query,
       action: Msg.OmniSetQuery({ query: lifted.query }),
@@ -1885,6 +2159,9 @@ function buildOmniEntries(model: Model): {
           id: `tag:${t.tag}`,
           kind: "query",
           badge: "Tag",
+          icon: "tag",
+          ctaLabel: "Filter",
+          section: "Tags",
           title: t.tag,
           subtitle: `${t.count} ${t.count === 1 ? "artifact" : "artifacts"} in study · artifacts where tag = ${t.tag}`,
           action: Msg.OmniSetQuery({ query: `artifacts where tag = ${t.tag}` }),
@@ -1900,6 +2177,9 @@ function buildOmniEntries(model: Model): {
           id: `topic:${topic}`,
           kind: "query",
           badge: "Topic",
+          icon: "tag",
+          ctaLabel: "Filter",
+          section: "Topics",
           title: topic,
           subtitle: `Bible study topic · artifacts where tag = ${topic}`,
           action: Msg.OmniSetQuery({ query: `artifacts where tag = ${topic}` }),
@@ -1931,6 +2211,9 @@ function buildOmniEntries(model: Model): {
             id: `fixclause:${fixedClause.query}`,
             kind: "query",
             badge: "Fix",
+            icon: "sparkles",
+            ctaLabel: "Use",
+            section: "Queries",
             title: fixedClause.query,
             subtitle: `${fixedClause.summary} · ${fixedRes.items.length} ${fixedRes.items.length === 1 ? "match" : "matches"}`,
             action: Msg.OmniSetQuery({ query: fixedClause.query }),
@@ -2430,17 +2713,18 @@ function blamePill(h: Html.H<Msg>, blame: Blame, line?: number, endLine?: number
       ? h.button
           .class("verify-btn")
           .attr("type", "button")
+          .attr("title", "Verify AI suggestion as your own")
           .on("click", Msg.VerifyLine({ line: effectiveLine }))
-          .children("Verify")
+          .children(icon(h, I.check, 11), "Verify")
       : null,
     effectiveLine !== undefined && effectiveEnd !== undefined
       ? h.button
           .class("del-btn")
           .attr("type", "button")
           .attr("title", pending ? "Dismiss AI suggestion from script" : "Delete from script")
-          .attr("aria-label", "Remove")
+          .attr("aria-label", pending ? "Dismiss suggestion" : "Delete")
           .on("click", Msg.DeleteLines({ startLine: effectiveLine, endLine: effectiveEnd }))
-          .children("×")
+          .children(icon(h, I.trash, 12))
       : null,
   );
 }
@@ -3132,8 +3416,234 @@ export const App = Html.component({
     ];
   },
 
-  update: ($, msg) =>
-    Msg.match(msg, {
+  update: ($, msg) => {
+    const confirmOmniAction = (a: Msg) => {
+      const clearOmni = {
+        openPanel: "none" as Panel,
+        omniInput: "",
+        omniCursor: 0,
+        omniIndex: 0,
+        omniCompleteOpen: false,
+      };
+      if (a._tag === "SelectChapter") {
+        const stream = initialStreamFor(a.chapter);
+        const nextHistory = pushOmniHistory($.model.omniHistory, $.model.omniInput);
+        const cmds: AppCmd[] = [
+          HtmlCommand.scrollIntoView(ReaderTopRef, () => Msg.Noop()),
+          persistCmd({ ...$.model, currentChapter: a.chapter, omniHistory: nextHistory }),
+          ...loadBooksForChapters(stream, $.model.translation),
+        ];
+        return $.evolve({
+          ...clearOmni,
+          visibleChapters: stream,
+          currentChapter: a.chapter,
+          pendingScrollRef: null,
+          omniHistory: nextHistory,
+          selAnchor: null,
+          selFocus: null,
+        }).run(...cmds);
+      }
+      if (a._tag === "JumpToRef") {
+        const res = buildJumpToRefTransition($.model, a.ref);
+        if (!res) return $.model;
+        return $.evolve(res.patch).run(...res.cmds);
+      }
+      if (a._tag === "OmniSetQuery") {
+        const nextHistory = pushOmniHistory(pushOmniHistory($.model.omniHistory, $.model.omniInput), a.query);
+        const cmds: AppCmd[] = [
+          HtmlCommand.focus(OmniInputRef, () => Msg.Noop()),
+          HtmlCommand.select(OmniInputRef, () => Msg.Noop(), { start: a.query.length, end: a.query.length }),
+          persistCmd({ ...$.model, omniHistory: nextHistory }),
+        ];
+        if (!isFullBsbLoaded()) cmds.push(LoadFullBsb.make().pipe(Command.map(() => Msg.DataHydrated())));
+        if (!getStudyTools()) cmds.push(LoadStudyTools.make().pipe(Command.map(() => Msg.DataHydrated())));
+        return $.evolve({
+          openPanel: "omni",
+          omniInput: a.query,
+          omniCursor: a.query.length,
+          omniIndex: 0,
+          omniHistory: nextHistory,
+          omniCompleteOpen: false,
+          filterPickerOpen: false,
+          filterSearch: "",
+        }).run(...cmds);
+      }
+      if (a._tag === "SetTranslation") {
+        const cmds: AppCmd[] = [
+          persistCmd({ ...$.model, translation: a.translation }),
+          ...(a.translation === "KJV" ? loadBooksForChapters($.model.visibleChapters, "KJV") : []),
+        ];
+        return $.evolve({ ...clearOmni, translation: a.translation }).run(...cmds);
+      }
+      if (a._tag === "SetV11n") {
+        return $.evolve({ ...clearOmni, viewV11n: a.v11n }).run(persistCmd({ ...$.model, viewV11n: a.v11n }));
+      }
+      if (a._tag === "SetLayout") {
+        return $.evolve({ ...clearOmni, layout: a.layout }).run(persistCmd({ ...$.model, layout: a.layout }));
+      }
+      if (a._tag === "SetMarginNotes") {
+        return $.evolve({ ...clearOmni, marginNotes: a.mode, toggledMarginRefs: [] }).run(
+          persistCmd({ ...$.model, marginNotes: a.mode }),
+        );
+      }
+      if (a._tag === "SetFont") {
+        const cmds: AppCmd[] = [persistCmd({ ...$.model, font: a.font })];
+        if (a.font === "literata" || a.font === "mono") cmds.push(LoadFontStyle.make({ family: a.font }));
+        return $.evolve({ ...clearOmni, font: a.font }).run(...cmds);
+      }
+      if (a._tag === "ApplyOrder") {
+        return $.evolve({
+          omniInput: "",
+          omniCursor: 0,
+          omniIndex: 0,
+          omniCompleteOpen: false,
+        }).run(
+          OrderWithWasm.make({
+            source: $.model.source,
+            mode: a.mode,
+            commits: [...$.model.commits],
+            openScript: true,
+          }).pipe(Command.map((res) => Msg.OrderedSource(res))),
+        );
+      }
+      if (a._tag === "FormatSource") {
+        return $.evolve(clearOmni).run(
+          FormatWithWasm.make({ source: $.model.source }).pipe(
+            Command.map((source) => Msg.FormattedSource({ source })),
+          ),
+        );
+      }
+      if (a._tag === "MarkReadToday") {
+        const today = new Date().toISOString().slice(0, 10);
+        const nextSource = applyGuiReadToSource($.model.source, a.ref, today, null, "human:dylan");
+        const nextRev = $.model.syncEditRev + 1;
+        const nextModel = { ...$.model, source: nextSource, presetId: "saved", syncEditRev: nextRev };
+        return $.evolve({
+          ...clearOmni,
+          source: nextSource,
+          presetId: "saved",
+          syncEditRev: nextRev,
+          ghStatus: nextSyncStatusAfterEdit($.model, nextSource),
+        }).run(...persistSourceCmds($.model, nextModel, nextRev));
+      }
+      if (a._tag === "PrependPrevChapter") {
+        const first = $.model.visibleChapters[0];
+        const prev = first ? prevLoadedChapter(first) : null;
+        if (!prev || $.model.visibleChapters.includes(prev)) return $.evolve(clearOmni);
+        const step = $.evolve({
+          ...clearOmni,
+          visibleChapters: [prev, ...$.model.visibleChapters],
+          currentChapter: prev,
+        });
+        const cmds = loadBooksForChapters([prev], $.model.translation);
+        return cmds.length > 0 ? step.run(...cmds) : step;
+      }
+      if (a._tag === "AppendNextChapter") {
+        const last = $.model.visibleChapters[$.model.visibleChapters.length - 1];
+        const next = last ? nextLoadedChapter(last) : null;
+        if (!next || $.model.visibleChapters.includes(next)) return $.evolve(clearOmni);
+        const step = $.evolve({
+          ...clearOmni,
+          visibleChapters: [...$.model.visibleChapters, next],
+        });
+        const cmds = loadBooksForChapters([next], $.model.translation);
+        return cmds.length > 0 ? step.run(...cmds) : step;
+      }
+      if (a._tag === "StartBlankStudy") {
+        const blank = makeBlankLeafSource($.model.ghLogin);
+        const nextRev = $.model.syncEditRev + 1;
+        const nextModel = { ...$.model, source: blank, layers: [], presetId: "saved", syncEditRev: nextRev };
+        return $.evolve({
+          ...clearOmni,
+          source: blank,
+          layers: [],
+          presetId: "saved",
+          chapterEditorDraft: null,
+          syncEditRev: nextRev,
+          ghStatus: nextSyncStatusAfterEdit($.model, blank, []),
+        }).run(...persistSourceCmds($.model, nextModel, nextRev));
+      }
+      if (a._tag === "ToggleTheme") {
+        const nextTheme = $.model.theme === "paper" ? "ink" : "paper";
+        if (typeof document !== "undefined") {
+          document.documentElement.classList.toggle("theme-ink", nextTheme === "ink");
+        }
+        return $.evolve({ ...clearOmni, theme: nextTheme }).run(persistCmd({ ...$.model, theme: nextTheme }));
+      }
+      if (a._tag === "ExportLeaf") {
+        return $.evolve(clearOmni).run(
+          ExportLeafFile.make({ filename: "interleaf-study.leaf", source: $.model.source }),
+        );
+      }
+      if (a._tag === "ExportGitRepo") {
+        const author =
+          getDerivedWorkspace($.model.source, $.model.layers, $.model.translation).primaryDoc.header.by ?? "human:dylan";
+        return $.evolve(clearOmni).run(
+          ExportGitBundle.make({
+            filename: "interleaf-study.bundle",
+            authorName: author,
+            commits: [...$.model.commits],
+            currentSource: $.model.source,
+            currentLayers: [...$.model.layers],
+          }),
+        );
+      }
+      if (a._tag === "OpenGraphView") {
+        const url = a.tab === "history" ? "/graph?tab=history" : "/graph";
+        return $.evolve(clearOmni).run(persistCmd($.model), NavigateToUrl.make({ url }));
+      }
+      if (a._tag === "ImportLeaf") {
+        return $.evolve(clearOmni).run(
+          ImportLeafFile.make().pipe(Command.map((file) => Msg.LoadedLeafFile({ file }))),
+        );
+      }
+      if (a._tag === "OpenSyncPanel") {
+        const cmds: AppCmd[] = [];
+        if (!getStudyTools()) cmds.push(LoadStudyTools.make().pipe(Command.map(() => Msg.DataHydrated())));
+        const step = $.evolve({
+          ...clearOmni,
+          openPanel: "script",
+          scriptTab: "history",
+          ghError: null,
+        });
+        return cmds.length > 0 ? step.run(...cmds) : step;
+      }
+      if (a._tag === "GitHubSyncNow") {
+        const base = $.evolve(clearOmni);
+        if (!isGitHubConnected($.model)) return base;
+        if ($.model.ghAutoSync && $.model.ghStatus === "pending") {
+          return $.evolve({ ...clearOmni, ghStatus: "syncing", ghError: null }).run(
+            PushGitHubStudy.make({
+              localSource: $.model.source,
+              layers: [...$.model.layers],
+              message: "Sync study.leaf",
+            }).pipe(Command.map(mapSyncOutcome)),
+          );
+        }
+        lastBackgroundPullAt = Date.now();
+        return $.evolve({ ...clearOmni, ghStatus: "syncing", ghError: null }).run(
+          PullGitHubStudy.make({
+            localSource: $.model.source,
+            localLayers: [...$.model.layers],
+            ignoreEtag: true,
+          }).pipe(Command.map(mapSyncOutcome)),
+        );
+      }
+      if (a._tag === "TogglePanel") {
+        const cmds: AppCmd[] = [];
+        if (a.panel === "script") {
+          if (!getStudyTools()) cmds.push(LoadStudyTools.make().pipe(Command.map(() => Msg.DataHydrated())));
+          if ($.model.scriptTab === "spec" && $.model.skillMd === null) {
+            cmds.push(LoadSkillMd.make().pipe(Command.map((content) => Msg.SkillMdLoaded({ content }))));
+          }
+        }
+        const step = $.evolve({ ...clearOmni, openPanel: a.panel });
+        return cmds.length > 0 ? step.run(...cmds) : step;
+      }
+      return $.model;
+    };
+
+    return Msg.match(msg, {
       TogglePanel: ({ panel }) => {
         const next: Panel = $.model.openPanel === panel ? "none" : panel;
         const step = $.evolve({
@@ -3729,264 +4239,13 @@ export const App = Html.component({
           }
           return $.model;
         }
-        const a = picked.action;
-        if (a._tag === "SelectChapter") {
-          const stream = initialStreamFor(a.chapter);
-          const nextHistory = pushOmniHistory($.model.omniHistory, $.model.omniInput);
-          const cmds: AppCmd[] = [
-            HtmlCommand.scrollIntoView(ReaderTopRef, () => Msg.Noop()),
-            persistCmd({ ...$.model, currentChapter: a.chapter, omniHistory: nextHistory }),
-            ...loadBooksForChapters(stream, $.model.translation),
-          ];
-          return $.evolve({
-            visibleChapters: stream,
-            currentChapter: a.chapter,
-            pendingScrollRef: null,
-            omniHistory: nextHistory,
-            openPanel: "none",
-            omniInput: "",
-            omniCursor: 0,
-            omniIndex: 0,
-            selAnchor: null,
-            selFocus: null,
-          }).run(...cmds);
-        }
-        if (a._tag === "JumpToRef") {
-          const res = buildJumpToRefTransition($.model, a.ref);
-          if (!res) return $.model;
-          return $.evolve(res.patch).run(...res.cmds);
-        }
-        if (a._tag === "OmniSetQuery") {
-          const nextHistory = pushOmniHistory(pushOmniHistory($.model.omniHistory, $.model.omniInput), a.query);
-          const cmds: AppCmd[] = [
-            HtmlCommand.focus(OmniInputRef, () => Msg.Noop()),
-            HtmlCommand.select(OmniInputRef, () => Msg.Noop(), { start: a.query.length, end: a.query.length }),
-            persistCmd({ ...$.model, omniHistory: nextHistory }),
-          ];
-          if (!isFullBsbLoaded()) cmds.push(LoadFullBsb.make().pipe(Command.map(() => Msg.DataHydrated())));
-          if (!getStudyTools()) cmds.push(LoadStudyTools.make().pipe(Command.map(() => Msg.DataHydrated())));
-          return $.evolve({
-            openPanel: "omni",
-            omniInput: a.query,
-            omniCursor: a.query.length,
-            omniIndex: 0,
-            omniHistory: nextHistory,
-            omniCompleteOpen: false,
-            filterPickerOpen: false,
-            filterSearch: "",
-          }).run(...cmds);
-        }
-        if (a._tag === "SetTranslation") {
-          const cmds: AppCmd[] = [
-            persistCmd({ ...$.model, translation: a.translation }),
-            ...(a.translation === "KJV" ? loadBooksForChapters($.model.visibleChapters, "KJV") : []),
-          ];
-          return $.evolve({
-            translation: a.translation,
-            openPanel: "none",
-            omniInput: "",
-            omniCursor: 0,
-            omniIndex: 0,
-            omniCompleteOpen: false,
-          }).run(...cmds);
-        }
-        if (a._tag === "SetV11n") {
-          return $.evolve({
-            viewV11n: a.v11n,
-            openPanel: "none",
-            omniInput: "",
-            omniCursor: 0,
-            omniIndex: 0,
-            omniCompleteOpen: false,
-          }).run(persistCmd({ ...$.model, viewV11n: a.v11n }));
-        }
-        if (a._tag === "SetLayout") {
-          return $.evolve({
-            layout: a.layout,
-            openPanel: "none",
-            omniInput: "",
-            omniCursor: 0,
-            omniIndex: 0,
-            omniCompleteOpen: false,
-          }).run(persistCmd({ ...$.model, layout: a.layout }));
-        }
-        if (a._tag === "SetMarginNotes") {
-          return $.evolve({
-            marginNotes: a.mode,
-            toggledMarginRefs: [],
-            openPanel: "none",
-            omniInput: "",
-            omniCursor: 0,
-            omniIndex: 0,
-            omniCompleteOpen: false,
-          }).run(persistCmd({ ...$.model, marginNotes: a.mode }));
-        }
-        if (a._tag === "SetFont") {
-          const cmds: AppCmd[] = [persistCmd({ ...$.model, font: a.font })];
-          if (a.font === "literata" || a.font === "mono") cmds.push(LoadFontStyle.make({ family: a.font }));
-          return $.evolve({
-            font: a.font,
-            openPanel: "none",
-            omniInput: "",
-            omniCursor: 0,
-            omniIndex: 0,
-            omniCompleteOpen: false,
-          }).run(...cmds);
-        }
-        if (a._tag === "ApplyOrder") {
-          return $.evolve({
-            omniInput: "",
-            omniCursor: 0,
-            omniIndex: 0,
-            omniCompleteOpen: false,
-          }).run(
-            OrderWithWasm.make({
-              source: $.model.source,
-              mode: a.mode,
-              commits: [...$.model.commits],
-              openScript: true,
-            }).pipe(Command.map((res) => Msg.OrderedSource(res))),
-          );
-        }
-        if (a._tag === "ToggleTheme") {
-          const nextTheme = $.model.theme === "paper" ? "ink" : "paper";
-          return $.evolve({
-            theme: nextTheme,
-            openPanel: "none",
-            omniInput: "",
-            omniCursor: 0,
-            omniIndex: 0,
-            omniCompleteOpen: false,
-          }).run(persistCmd({ ...$.model, theme: nextTheme }));
-        }
-        if (a._tag === "ExportLeaf") {
-          return $.evolve({
-            openPanel: "none",
-            omniInput: "",
-            omniCursor: 0,
-            omniIndex: 0,
-            omniCompleteOpen: false,
-          }).run(
-            ExportLeafFile.make({ filename: "interleaf-study.leaf", source: $.model.source }),
-          );
-        }
-        if (a._tag === "ExportGitRepo") {
-          const author = getDerivedWorkspace($.model.source, $.model.layers, $.model.translation).primaryDoc.header.by ?? "human:dylan";
-          return $.evolve({
-            openPanel: "none",
-            omniInput: "",
-            omniCursor: 0,
-            omniIndex: 0,
-            omniCompleteOpen: false,
-          }).run(
-            ExportGitBundle.make({
-              filename: "interleaf-study.bundle",
-              authorName: author,
-              commits: [...$.model.commits],
-              currentSource: $.model.source,
-              currentLayers: [...$.model.layers],
-            }),
-          );
-        }
-        if (a._tag === "OpenGraphView") {
-          const url = a.tab === "history" ? "/graph?tab=history" : "/graph";
-          return $.evolve({
-            openPanel: "none",
-            omniInput: "",
-            omniCursor: 0,
-            omniIndex: 0,
-            omniCompleteOpen: false,
-          }).run(
-            persistCmd($.model),
-            NavigateToUrl.make({ url }),
-          );
-        }
-        if (a._tag === "ImportLeaf") {
-          return $.evolve({
-            openPanel: "none",
-            omniInput: "",
-            omniCursor: 0,
-            omniIndex: 0,
-            omniCompleteOpen: false,
-          }).run(
-            ImportLeafFile.make().pipe(Command.map((file) => Msg.LoadedLeafFile({ file }))),
-          );
-        }
-        if (a._tag === "OpenSyncPanel") {
-          const cmds: AppCmd[] = [];
-          if (!getStudyTools()) cmds.push(LoadStudyTools.make().pipe(Command.map(() => Msg.DataHydrated())));
-          const step = $.evolve({
-            openPanel: "script",
-            scriptTab: "history",
-            ghError: null,
-            omniInput: "",
-            omniCursor: 0,
-            omniIndex: 0,
-            omniCompleteOpen: false,
-          });
-          return cmds.length > 0 ? step.run(...cmds) : step;
-        }
-        if (a._tag === "GitHubSyncNow") {
-          const base = $.evolve({
-            openPanel: "none",
-            omniInput: "",
-            omniCursor: 0,
-            omniIndex: 0,
-            omniCompleteOpen: false,
-          });
-          if (!isGitHubConnected($.model)) return base;
-          if ($.model.ghAutoSync && $.model.ghStatus === "pending") {
-            return $.evolve({
-              openPanel: "none",
-              ghStatus: "syncing",
-              ghError: null,
-              omniInput: "",
-              omniCursor: 0,
-              omniIndex: 0,
-              omniCompleteOpen: false,
-            }).run(
-              PushGitHubStudy.make({
-                localSource: $.model.source,
-                layers: [...$.model.layers],
-                message: "Sync study.leaf",
-              }).pipe(Command.map(mapSyncOutcome)),
-            );
-          }
-          lastBackgroundPullAt = Date.now();
-          return $.evolve({
-            openPanel: "none",
-            ghStatus: "syncing",
-            ghError: null,
-            omniInput: "",
-            omniCursor: 0,
-            omniIndex: 0,
-            omniCompleteOpen: false,
-          }).run(
-            PullGitHubStudy.make({
-              localSource: $.model.source,
-              localLayers: [...$.model.layers],
-              ignoreEtag: true,
-            }).pipe(Command.map(mapSyncOutcome)),
-          );
-        }
-        if (a._tag === "TogglePanel") {
-          const cmds: AppCmd[] = [];
-          if (a.panel === "script") {
-            if (!getStudyTools()) cmds.push(LoadStudyTools.make().pipe(Command.map(() => Msg.DataHydrated())));
-            if ($.model.scriptTab === "spec" && $.model.skillMd === null) {
-              cmds.push(LoadSkillMd.make().pipe(Command.map((content) => Msg.SkillMdLoaded({ content }))));
-            }
-          }
-          const step = $.evolve({
-            openPanel: a.panel,
-            omniInput: "",
-            omniCursor: 0,
-            omniIndex: 0,
-            omniCompleteOpen: false,
-          });
-          return cmds.length > 0 ? step.run(...cmds) : step;
-        }
-        return $.model;
+        return confirmOmniAction(picked.action);
+      },
+
+      OmniConfirmAt: ({ index }) => {
+        const { entries } = buildOmniEntries($.model);
+        const picked = entries[index];
+        return picked ? confirmOmniAction(picked.action) : $.model;
       },
 
       OmniTabComplete: ({ shift }) => {
@@ -5255,7 +5514,8 @@ export const App = Html.component({
       },
       SkillMdLoaded: ({ content }) => $.evolve({ skillMd: content }),
       Noop: () => $.model,
-    }),
+    });
+  },
 
   view: (h, model) => {
     const tools = getStudyTools();
@@ -5736,12 +5996,12 @@ export const App = Html.component({
                       .class("seg-opt", model.layout === "paragraph" && "is-active")
                       .attr("type", "button")
                       .on("click", Msg.SetLayout({ layout: "paragraph" }))
-                      .children("Prose"),
+                      .children(icon(h, I.prose, 12), "Prose"),
                     h.button
                       .class("seg-opt", model.layout === "vbv" && "is-active")
                       .attr("type", "button")
                       .on("click", Msg.SetLayout({ layout: "vbv" }))
-                      .children("Verses"),
+                      .children(icon(h, I.layout, 12), "Verses"),
                   ),
                 ),
                 h.div.class("disp-row").children(
@@ -5781,12 +6041,12 @@ export const App = Html.component({
                       .class("seg-opt", model.theme === "paper" && "is-active")
                       .attr("type", "button")
                       .on("click", Msg.SetTheme({ theme: "paper" }))
-                      .children("Paper"),
+                      .children(icon(h, I.sun, 12), "Paper"),
                     h.button
                       .class("seg-opt", model.theme === "ink" && "is-active")
                       .attr("type", "button")
                       .on("click", Msg.SetTheme({ theme: "ink" }))
-                      .children("Ink"),
+                      .children(icon(h, I.moon, 12), "Ink"),
                   ),
                 ),
                 model.currentChapter === "PSA.51"
@@ -5813,6 +6073,7 @@ export const App = Html.component({
                     .attr("type", "button")
                     .on("click", Msg.OpenSyncPanel())
                     .children(
+                      icon(h, I.gitBranch, 12),
                       isGitHubConnected(model)
                         ? `${model.ghRepo} · ${
                             model.ghStatus === "synced"
@@ -5825,7 +6086,7 @@ export const App = Html.component({
                                     ? "Setup"
                                     : "Uncommitted"
                           }`
-                        : "Connect GitHub",
+                        : "Connect",
                     ),
                 ),
                 h.div.class("disp-row disp-sync-row").children(
@@ -5835,6 +6096,7 @@ export const App = Html.component({
                     .attr("type", "button")
                     .on("click", Msg.TogglePanel({ panel: "shortcuts" }))
                     .children(
+                      icon(h, I.keyboard, 13),
                       "Customize",
                       (() => {
                         const k = formatShortcutCombo(resolveShortcutCombo("shortcuts", model.keybindings));
@@ -5881,8 +6143,9 @@ export const App = Html.component({
                           ? h.button
                               .class("shortcuts-reset-btn")
                               .attr("type", "button")
+                              .attr("title", "Reset all shortcuts to defaults")
                               .on("click", Msg.ResetShortcuts())
-                              .children("Reset defaults")
+                              .children(icon(h, I.history, 13), "Reset")
                           : null,
                         h.button
                           .class("nav-ico-btn")
@@ -6026,8 +6289,10 @@ export const App = Html.component({
                     h.button
                       .class("omni-mode-btn", model.filterPickerOpen && "is-active")
                       .attr("type", "button")
+                      .attr("aria-label", "Toggle filter builder")
+                      .attr("title", "Add query filter (book, Strong's, blame, #tag, group)")
                       .on("click", Msg.OmniToggleFilterPicker())
-                      .children("+ Filter"),
+                      .children(icon(h, I.filter, 13), h.span.class("omni-mode-lbl").children("Filter")),
                     h.button
                       .class("omni-esc")
                       .attr("type", "button")
@@ -6234,8 +6499,10 @@ export const App = Html.component({
                                   h.button
                                     .class("omni-section-clear")
                                     .attr("type", "button")
+                                    .attr("aria-label", "Clear recent searches")
+                                    .attr("title", "Clear recent searches")
                                     .on("click", Msg.OmniClearHistory())
-                                    .children("Clear"),
+                                    .children(icon(h, I.trash, 13)),
                                 ),
                                 h.div.class("omni-chip-strip").children(
                                   ...model.omniHistory.slice(0, 6).map((q) =>
@@ -6259,12 +6526,21 @@ export const App = Html.component({
                                   .ref(OmniRowRef.at(idx))
                                   .class("omni-cta-btn", idx === model.omniIndex && "is-active", entry.tone && `tone-${entry.tone}`)
                                   .attr("role", "button")
-                                  .on("click", entry.action)
+                                  .on("click", Msg.OmniConfirmAt({ index: idx }))
                                   .children(
                                     h.div.class("omni-cta-top").children(
-                                      h.span
-                                        .class("omni-badge", `kind-${entry.kind}`, entry.tone && `tone-${entry.tone}`)
-                                        .children(entry.badge),
+                                      h.span.class("omni-cta-lead").children(
+                                        entry.icon
+                                          ? h.span
+                                              .class("omni-ico-wrap", entry.tone && `tone-${entry.tone}`)
+                                              .children(icon(h, I[entry.icon], 14))
+                                          : null,
+                                        entry.badge
+                                          ? h.span
+                                              .class("omni-badge", `kind-${entry.kind}`, entry.tone && `tone-${entry.tone}`)
+                                              .children(entry.badge)
+                                          : null,
+                                      ),
                                       h.span.class("omni-cta-right").children(
                                         entry.shortcut
                                           ? h.kbd.class("omni-kbd-hint").children(entry.shortcut)
@@ -6295,7 +6571,7 @@ export const App = Html.component({
                                     entry.id === `ch:${model.currentChapter}` && "is-current",
                                   )
                                   .attr("role", "button")
-                                  .on("click", entry.action)
+                                  .on("click", Msg.OmniConfirmAt({ index: idx }))
                                   .children(entry.title),
                               ),
                             ),
@@ -6360,7 +6636,9 @@ export const App = Html.component({
                         const listEntries = hasHeroCta ? omniData.entries.slice(1) : omniData.entries;
                         const listOffset = hasHeroCta ? 1 : 0;
                         const heroVerb =
-                          hero?.kind === "jump" ? "Open" : hero?.kind === "query" ? "Run" : "Apply";
+                          hero?.ctaLabel ??
+                          (hero?.kind === "jump" ? "Go" : hero?.kind === "query" ? "Run" : "Open");
+                        const heroIcon: IconName = hero?.icon ?? (hero?.kind === "jump" ? "book" : hero?.kind === "query" ? "play" : "arrow");
                         const showList =
                           listEntries.length > 0 ||
                           omniData.resultCount > 0 ||
@@ -6373,10 +6651,15 @@ export const App = Html.component({
                                   .ref(OmniRowRef.at(0))
                                   .class("omni-hero", model.omniIndex === 0 && "is-active", hero.tone && `tone-${hero.tone}`)
                                   .attr("role", "button")
-                                  .on("click", hero.action)
+                                  .on("click", Msg.OmniConfirmAt({ index: 0 }))
                                   .children(
                                     h.div.class("omni-row-main").children(
                                       h.div.class("omni-row-top").children(
+                                        hero.icon
+                                          ? h.span
+                                              .class("omni-ico-wrap", hero.tone && `tone-${hero.tone}`)
+                                              .children(icon(h, I[hero.icon], 14))
+                                          : null,
                                         hero.badge
                                           ? h.span
                                               .class("omni-badge", `kind-${hero.kind}`, hero.tone && `tone-${hero.tone}`)
@@ -6406,9 +6689,12 @@ export const App = Html.component({
                                             )
                                         : null,
                                     ),
-                                    h.span.class("omni-hero-cta").children(
-                                      heroVerb,
-                                      icon(h, I.arrow, 13),
+                                    h.span.class("omni-hero-right").children(
+                                      hero.shortcut ? h.kbd.class("omni-kbd-hint").children(hero.shortcut) : null,
+                                      h.span.class("omni-hero-cta").children(
+                                        icon(h, I[heroIcon], 13),
+                                        heroVerb,
+                                      ),
                                     ),
                                   ),
                               )
@@ -6478,10 +6764,15 @@ export const App = Html.component({
                                           entry.isVerse && "is-verse",
                                           idx === model.omniIndex && "is-active",
                                         )
-                                        .on("click", entry.action)
+                                        .on("click", Msg.OmniConfirmAt({ index: idx }))
                                         .children(
                                           h.div.class("omni-row-main").children(
                                             h.div.class("omni-row-top").children(
+                                              entry.icon && entry.kind !== "result"
+                                                ? h.span
+                                                    .class("omni-row-ico", entry.tone && `tone-${entry.tone}`)
+                                                    .children(icon(h, I[entry.icon], 13))
+                                                : null,
                                               entry.badge && !entry.compact
                                                 ? h.span
                                                     .class("omni-badge", `kind-${entry.kind}`, entry.tone && `tone-${entry.tone}`)
@@ -6557,7 +6848,7 @@ export const App = Html.component({
                   .attr("title", `Pull down at top or click to load ${humanRefLabel(prevChap)}`)
                   .on("click", Msg.PrependPrevChapter())
                   .children(
-                    h.span.class("prev-chapter-arrow").attr("aria-hidden", "true").children("↑"),
+                    h.span.class("prev-chapter-arrow").attr("aria-hidden", "true").children(icon(h, I.arrowUp, 13)),
                     h.span.class("prev-chapter-label-idle").children(humanRefLabel(prevChap)),
                     h.span.class("prev-chapter-label-ready").children(`Release for ${humanRefLabel(prevChap)}`),
                   ),
@@ -6750,15 +7041,16 @@ export const App = Html.component({
                                           ? h.span.class("sn-count").children(`· ${notes.length}`)
                                           : null,
                                         isExpanded
-                                          ? h.span.class("sn-hide-label").children("Hide")
+                                          ? h.span.class("sn-hide-label").children(icon(h, I.caretUp, 11))
                                           : null,
                                       ),
                                     h.button
                                       .class("sn-open-btn")
                                       .attr("type", "button")
+                                      .attr("aria-label", `Open margin ${noteCountLabel} for verse ${verseLabel}`)
                                       .attr("title", `Open full ${noteCountLabel} popup for v. ${verseLabel}`)
                                       .on("click", Msg.OpenVerseDock({ ref }))
-                                      .children("Open"),
+                                      .children(icon(h, I.arrowUpRight, 12)),
                                   ),
                                   isExpanded
                                     ? h.div
@@ -6810,7 +7102,7 @@ export const App = Html.component({
                   .class("prev-chapter-btn")
                   .attr("type", "button")
                   .on("click", Msg.AppendNextChapter())
-                  .children(`Continue into ${humanRefLabel(nextChap)} ↓`),
+                  .children(humanRefLabel(nextChap), icon(h, I.arrowDown, 13)),
               )
           : h.div.class("scroll-end").children("End of loaded passages · Press ⌘K to jump anywhere"),
       ),
@@ -6842,9 +7134,10 @@ export const App = Html.component({
                             h.button
                               .class("xc-back-btn")
                               .attr("type", "button")
+                              .attr("aria-label", `Back to ${humanRefLabel(sel.canonical)}`)
                               .attr("title", `Back to ${humanRefLabel(sel.canonical)}`)
                               .on("click", Msg.CloseXrefPreview())
-                              .children("← Back"),
+                              .children(icon(h, I.arrowLeft, 14)),
                             h.span.class("qrs-kicker").children("Compare passages"),
                             h.span.class("xc-tr-badge").children(model.translation),
                           ),
@@ -6852,9 +7145,9 @@ export const App = Html.component({
                             h.button
                               .class("xc-jump-btn")
                               .attr("type", "button")
-                              .attr("title", `Navigate to ${humanRefLabel(activeXrefPreview.targetRef)}`)
+                              .attr("title", `Open ${humanRefLabel(activeXrefPreview.targetRef)} in reader`)
                               .on("click", Msg.JumpToRef({ ref: activeXrefPreview.targetRef }))
-                              .children(`Jump to ${humanRefLabel(activeXrefPreview.targetRef)} ↗`),
+                              .children(humanRefLabel(activeXrefPreview.targetRef), icon(h, I.arrowUpRight, 12)),
                             h.kbd.class("xc-esc-kbd").children("ESC"),
                             h.button
                               .class("nav-ico-btn")
@@ -6905,7 +7198,9 @@ export const App = Html.component({
                                 }),
                               )
                               .children(
-                                `${humanRefLabel(activeXrefPreview.anchorRef)} → ${humanRefLabel(activeXrefPreview.targetRef)}`,
+                                humanRefLabel(activeXrefPreview.anchorRef),
+                                icon(h, I.arrow, 12),
+                                humanRefLabel(activeXrefPreview.targetRef),
                               ),
                             h.button
                               .class("xc-dir-btn")
@@ -6922,7 +7217,7 @@ export const App = Html.component({
                                   bidirectional: true,
                                 }),
                               )
-                              .children("↔ Bidirectional"),
+                              .children(icon(h, I.arrowsLeftRight, 12), "Bidirectional"),
                           ),
                         ),
                       ]
@@ -6945,9 +7240,12 @@ export const App = Html.component({
                               ? h.button
                                   .class("dock-phrase-chip")
                                   .attr("type", "button")
-                                  .attr("title", "Click a color dot to highlight this phrase, or click × to mark whole verse")
+                                  .attr("title", "Click a color dot to highlight this phrase, or clear to mark whole verse")
                                   .on("click", Msg.ClearPhrase())
-                                  .children(`“${model.selectedPhrase.length > 34 ? `${model.selectedPhrase.slice(0, 34)}…` : model.selectedPhrase}” ×`)
+                                  .children(
+                                    `“${model.selectedPhrase.length > 34 ? `${model.selectedPhrase.slice(0, 34)}…` : model.selectedPhrase}”`,
+                                    icon(h, I.close, 11),
+                                  )
                               : null,
                             model.selectedPhrase
                               ? h.button
@@ -6968,9 +7266,10 @@ export const App = Html.component({
                                     }),
                                   )
                                   .children(
+                                    icon(h, I.sparkles, 12),
                                     matchedPhraseStrongs
-                                      ? `+ Rule · ${matchedPhraseStrongs.entry.code}`
-                                      : "+ Rule",
+                                      ? matchedPhraseStrongs.entry.code
+                                      : "Rule",
                                   )
                               : null,
                           ),
@@ -7180,8 +7479,9 @@ export const App = Html.component({
                       h.div.class("qrs-actions").children(
                         existingQuickRule
                           ? h.button
-                              .class("qrs-link is-danger")
+                              .class("qrs-ico-btn is-danger")
                               .attr("type", "button")
+                              .attr("aria-label", "Remove rule")
                               .attr("title", "Remove this rule from your .leaf file")
                               .on(
                                 "click",
@@ -7190,14 +7490,15 @@ export const App = Html.component({
                                   endLine: existingQuickRule.endLine,
                                 }),
                               )
-                              .children("Remove")
+                              .children(icon(h, I.trash, 13))
                           : null,
                         h.button
-                          .class("qrs-link")
+                          .class("qrs-ico-btn")
                           .attr("type", "button")
-                          .attr("title", "Browse all matching verses in ⌘K Search")
+                          .attr("aria-label", "Browse matching verses in Omnibox")
+                          .attr("title", "Browse all matching verses in Omnibox (⌘K)")
                           .on("click", Msg.OmniSetQuery({ query: `verses where ${quickRuleInfo.where}` }))
-                          .children("Browse ⌘K"),
+                          .children(icon(h, I.search, 13)),
                       ),
                     ),
                   )
@@ -7269,13 +7570,19 @@ export const App = Html.component({
                                         { preventDefault: true },
                                       ),
                                     h.div.class("note-edit-actions").children(
-                                      h.button.class("drop-pill is-active").attr("type", "submit").children("Save"),
                                       h.button
-                                        .class("drop-pill")
+                                        .class("drop-pill is-active")
+                                        .attr("type", "submit")
+                                        .attr("title", "Save note (⌘↵)")
+                                        .children(icon(h, I.check, 12), "Save"),
+                                      h.button
+                                        .class("ico-pill")
                                         .attr("type", "button")
+                                        .attr("aria-label", "Cancel edit")
+                                        .attr("title", "Cancel edit (Esc)")
                                         .on("click", Msg.CancelEditNote())
-                                        .children("Cancel"),
-                                      h.span.class("note-edit-hint").children("⌘↵ to save · Esc to cancel"),
+                                        .children(icon(h, I.close, 13)),
+                                      h.span.class("note-edit-hint").children("⌘↵ · Esc"),
                                     ),
                                   );
                               }
@@ -7338,8 +7645,10 @@ export const App = Html.component({
                                         ? h.button
                                             .class("dock-note-edit-btn")
                                             .attr("type", "button")
+                                            .attr("aria-label", "Edit note")
+                                            .attr("title", "Edit note")
                                             .on("click", Msg.StartEditNote({ startLine: n.line, endLine: n.endLine, text: n.text }))
-                                            .children("Edit")
+                                            .children(icon(h, I.pencil, 12))
                                         : null,
                                       blamePill(h, n.blame, n.line, n.endLine, n.sourceFile),
                                     ),
@@ -7365,7 +7674,10 @@ export const App = Html.component({
                               : `Open ${humanRefLabel(target)} (cross-reference)`,
                           )
                           .on("click", Msg.JumpToRef({ ref: target }))
-                          .children(`${x.bidirectional ? "↔" : "→"} ${humanRefLabel(target)}${relSuffix}`),
+                          .children(
+                            icon(h, x.bidirectional ? I.arrowsLeftRight : I.arrow, 12),
+                            `${humanRefLabel(target)}${relSuffix}`,
+                          ),
                         blamePill(h, x.blame, x.line, x.endLine, x.sourceFile),
                       );
                     }),
@@ -7377,7 +7689,7 @@ export const App = Html.component({
                           .attr("type", "button")
                           .attr("title", `Incoming link from @${x.from}`)
                           .on("click", Msg.JumpToRef({ ref: x.from }))
-                          .children(`← ${humanRefLabel(x.from)}${relSuffix}`),
+                          .children(icon(h, I.arrowLeft, 12), `${humanRefLabel(x.from)}${relSuffix}`),
                         blamePill(h, x.blame, x.line, x.endLine, x.sourceFile),
                       );
                     }),
@@ -7467,7 +7779,7 @@ export const App = Html.component({
                     .attr("href", "/graph")
                     .attr("style", "text-decoration:none")
                     .attr("title", "Open optional Graph View (cross-references & version history)")
-                    .children("Graph ↗"),
+                    .children("Graph", icon(h, I.arrowUpRight, 12)),
                 ),
                 h.button
                   .class("nav-ico-btn script-close-btn")
@@ -7523,22 +7835,26 @@ export const App = Html.component({
                         h.option.attr("value", "date-modified").children("Order: Date modified"),
                       ),
                     h.button
-                      .class("drop-pill")
+                      .class("ico-pill")
                       .attr("type", "button")
+                      .attr("aria-label", "Format study script")
+                      .attr("title", "Format .leaf script canonically")
                       .on("click", Msg.FormatSource())
-                      .children("Format"),
+                      .children(icon(h, I.sparkles, 14)),
                     h.button
-                      .class("drop-pill")
+                      .class("ico-pill")
                       .attr("type", "button")
+                      .attr("aria-label", "Import study file")
                       .attr("title", "Import route.bible (.jsonl), .leaf, Markdown/Obsidian, YouVersion, Logos, CSV, TSK, or JSON")
                       .on("click", Msg.ImportLeaf())
-                      .children("Import"),
+                      .children(icon(h, I.upload, 14)),
                     h.button
-                      .class("drop-pill")
+                      .class("ico-pill")
                       .attr("type", "button")
-                      .attr("title", "Download your study file as .leaf")
+                      .attr("aria-label", "Export study file")
+                      .attr("title", "Export study file (.leaf)")
                       .on("click", Msg.ExportLeaf())
-                      .children("Export"),
+                      .children(icon(h, I.download, 14)),
                   )
                 : null,
             ),
@@ -7648,15 +7964,17 @@ export const App = Html.component({
                       h.button
                         .class("layer-act")
                         .attr("type", "button")
+                        .attr("aria-label", `Merge layer ${layer.name} into study file`)
                         .attr("title", "Merge this layer into your single .leaf file (tagged by filename)")
                         .on("click", Msg.FoldLayerIntoPrimary({ id: layer.id }))
-                        .children("Merge"),
+                        .children(icon(h, I.gitMerge, 12)),
                       h.button
                         .class("layer-act")
                         .attr("type", "button")
                         .attr("aria-label", `Remove layer ${layer.name}`)
+                        .attr("title", `Remove layer ${layer.name}`)
                         .on("click", Msg.RemoveLayer({ id: layer.id }))
-                        .children("×"),
+                        .children(icon(h, I.close, 11)),
                     ),
                   ),
                 )
@@ -7811,7 +8129,7 @@ export const App = Html.component({
                                   .class("guide-fix-btn is-all")
                                   .attr("type", "button")
                                   .on("click", Msg.ApplyAllGuideFixes())
-                                  .children(`Apply all (${fixableCount})`)
+                                  .children(icon(h, I.sparkles, 12), `Fix all (${fixableCount})`)
                               : null,
                           ),
                           ...visibleGuided.map((g: GuidedDiagnostic, i) => {
@@ -7868,7 +8186,7 @@ export const App = Html.component({
                                     .class("guide-fix-btn")
                                     .attr("type", "button")
                                     .on("click", Msg.SetScriptScope({ scope: "all" }))
-                                    .children("View All"),
+                                    .children(icon(h, I.fileText, 12), "Show full file"),
                                 ),
                               )
                             : null,
@@ -7942,7 +8260,8 @@ export const App = Html.component({
                                 .attr("title", `Branch: ${model.ghBranch} — open on GitHub`)
                                 .children(
                                   icon(h, I.gitBranch, 13),
-                                  `${model.ghOwner}/${model.ghRepo} · ${model.ghPath} ↗`,
+                                  `${model.ghOwner}/${model.ghRepo} · ${model.ghPath}`,
+                                  icon(h, I.arrowUpRight, 11),
                                 ),
                               h.span
                                 .class(
@@ -8012,7 +8331,7 @@ export const App = Html.component({
                                         .attr("href", "https://github.com/new?name=bible-study&visibility=private")
                                         .attr("target", "_blank")
                                         .attr("rel", "noreferrer")
-                                        .children("New private repo ↗"),
+                                        .children("New private repo", icon(h, I.arrowUpRight, 12)),
                                       h.button
                                         .class("sync-link-btn")
                                         .attr("type", "button")
@@ -8176,7 +8495,7 @@ export const App = Html.component({
                                 .attr("type", "button")
                                 .attr("title", "Pull latest study.leaf from GitHub")
                                 .on("click", Msg.GitHubSyncNow())
-                                .children("Pull"),
+                                .children(icon(h, I.refresh, 11), "Pull"),
                               h.span.class("sync-sep").children("·"),
                               h.button
                                 .class("sync-link-btn", model.ghAutoSync && "is-on")
@@ -8193,15 +8512,16 @@ export const App = Html.component({
                               h.button
                                 .class("sync-link-btn")
                                 .attr("type", "button")
+                                .attr("title", "Copy git clone command")
                                 .on("click", Msg.GitHubCopyClone())
-                                .children(model.copiedItem === "clone" ? "Copied ✓" : "Clone"),
+                                .children(icon(h, model.copiedItem === "clone" ? I.check : I.copy, 11), "Clone"),
                               h.span.class("sync-sep").children("·"),
                               h.button
                                 .class("sync-link-btn")
                                 .attr("type", "button")
                                 .attr("title", "Download full Git repository (.bundle)")
                                 .on("click", Msg.ExportGitRepo())
-                                .children(".bundle"),
+                                .children(icon(h, I.download, 11), ".bundle"),
                               h.span.class("sync-sep").children("·"),
                               h.button
                                 .class("sync-link-btn")
@@ -8215,14 +8535,14 @@ export const App = Html.component({
                                 .attr("type", "button")
                                 .attr("title", "Download your full Git history as a portable .bundle repo")
                                 .on("click", Msg.ExportGitRepo())
-                                .children("Export .bundle"),
+                                .children(icon(h, I.download, 11), ".bundle"),
                               h.span.class("sync-sep").children("·"),
                               h.a
                                 .class("sync-link-btn")
                                 .attr("href", "https://github.com/new?name=bible-study&visibility=private")
                                 .attr("target", "_blank")
                                 .attr("rel", "noreferrer")
-                                .children("New GitHub repo ↗"),
+                                .children("New repo", icon(h, I.arrowUpRight, 11)),
                               model.ghOAuthEnabled
                                 ? h.span.class("sync-sep").children("·")
                                 : null,
@@ -8284,10 +8604,12 @@ export const App = Html.component({
                                     ),
                                     h.div.class("history-item-actions").children(
                                       h.button
-                                        .class("drop-pill", isExpanded && "is-active")
+                                        .class("ico-pill", isExpanded && "is-active")
                                         .attr("type", "button")
+                                        .attr("aria-label", isExpanded ? "Hide diff" : "Show diff")
+                                        .attr("title", isExpanded ? "Hide diff" : "Show working tree diff")
                                         .on("click", Msg.ToggleCommitDiff({ id: "working" }))
-                                        .children(isExpanded ? "Hide diff" : "Diff"),
+                                        .children(icon(h, I.diff, 14)),
                                     ),
                                   ),
                                   isExpanded && diffData
@@ -8333,17 +8655,21 @@ export const App = Html.component({
                                   ),
                                   h.div.class("history-item-actions").children(
                                     h.button
-                                      .class("drop-pill", isExpanded && "is-active")
+                                      .class("ico-pill", isExpanded && "is-active")
                                       .attr("type", "button")
+                                      .attr("aria-label", isExpanded ? "Hide commit diff" : "Show commit diff")
+                                      .attr("title", isExpanded ? "Hide diff" : `Show diff for ${rc.shortSha}`)
                                       .on(
                                         "click",
                                         Msg.ToggleRemoteCommitDiff({ sha: rc.sha, parentSha: rc.parentSha }),
                                       )
-                                      .children(isExpanded ? "Hide diff" : "Diff"),
+                                      .children(icon(h, I.diff, 14)),
                                     !isHead
                                       ? h.button
-                                          .class("drop-pill")
+                                          .class("ico-pill")
                                           .attr("type", "button")
+                                          .attr("aria-label", `Restore snapshot ${rc.shortSha}`)
+                                          .attr("title", isRestoring ? "Restoring…" : `Restore ${rc.shortSha}`)
                                           .on(
                                             "click",
                                             Msg.RestoreRemoteCommit({
@@ -8352,16 +8678,16 @@ export const App = Html.component({
                                               message: rc.message,
                                             }),
                                           )
-                                          .children(isRestoring ? "Loading…" : "Restore")
+                                          .children(icon(h, I.history, 14))
                                       : null,
                                     h.a
-                                      .class("drop-pill sync-ext-link")
+                                      .class("ico-pill sync-ext-link")
                                       .attr("href", rc.htmlUrl)
                                       .attr("target", "_blank")
                                       .attr("rel", "noreferrer")
                                       .attr("title", `View ${rc.shortSha} on GitHub`)
                                       .attr("aria-label", `View commit ${rc.shortSha} on GitHub`)
-                                      .children("↗"),
+                                      .children(icon(h, I.arrowUpRight, 13)),
                                   ),
                                 ),
                                 isExpanded
@@ -8404,16 +8730,20 @@ export const App = Html.component({
                                   ),
                                   h.div.class("history-item-actions").children(
                                     h.button
-                                      .class("drop-pill", isExpanded && "is-active")
+                                      .class("ico-pill", isExpanded && "is-active")
                                       .attr("type", "button")
+                                      .attr("aria-label", isExpanded ? "Hide diff" : "Show diff")
+                                      .attr("title", isExpanded ? "Hide diff" : "Show snapshot diff")
                                       .on("click", Msg.ToggleCommitDiff({ id: c.id }))
-                                      .children(isExpanded ? "Hide diff" : "Diff"),
+                                      .children(icon(h, I.diff, 14)),
                                     !isHead
                                       ? h.button
-                                          .class("drop-pill")
+                                          .class("ico-pill")
                                           .attr("type", "button")
+                                          .attr("aria-label", "Restore snapshot")
+                                          .attr("title", "Restore this snapshot")
                                           .on("click", Msg.RestoreCommit({ id: c.id }))
-                                          .children("Restore")
+                                          .children(icon(h, I.history, 14))
                                       : null,
                                   ),
                                 ),
@@ -8461,17 +8791,19 @@ export const App = Html.component({
                             .class("drop-pill")
                             .attr("href", "/docs")
                             .attr("style", "text-decoration:none")
-                            .children("Docs ↗"),
+                            .children("Docs", icon(h, I.arrowUpRight, 12)),
                           h.button
                             .class("drop-pill", model.copiedItem === "curl" && "is-active")
                             .attr("type", "button")
+                            .attr("title", "Copy curl install command")
                             .on("click", Msg.CopySkillCurl())
-                            .children(model.copiedItem === "curl" ? "Copied curl ✓" : "Copy curl"),
+                            .children(icon(h, model.copiedItem === "curl" ? I.check : I.copy, 12), "curl"),
                           h.button
                             .class("drop-pill", model.copiedItem === "skill" && "is-active")
                             .attr("type", "button")
+                            .attr("title", "Copy SKILL.md")
                             .on("click", Msg.CopySkillMd())
-                            .children(model.copiedItem === "skill" ? "Copied SKILL.md ✓" : "Copy SKILL.md"),
+                            .children(icon(h, model.copiedItem === "skill" ? I.check : I.copy, 12), "SKILL.md"),
                         ),
                       ),
                       h.pre.class("skill-curl-pre").children(SKILL_INSTALL_CURL),
