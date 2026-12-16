@@ -1,8 +1,6 @@
-# Interleaf *(tentative name)*
+# Interleaf 
 
 **An agent-first, human-editable plain-text Bible study language, zero-dependency Rust core, and calm book-style Effect UI reader.**
-
-> **Note:** `Interleaf` (`.leaf`) is a tentative working name while the v0.1 spec matures.
 
 An entire 50-year lifelong Bible study—highlights, multi-line outlines, cross-reference webs, topical chains, Strong's inductive layers, and strict provenance separating your own notes from historical sources and AI drafts—fits cleanly in **one readable, git-friendly UTF-8 text file** (~2–3 MB).
 
