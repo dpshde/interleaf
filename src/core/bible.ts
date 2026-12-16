@@ -473,3 +473,72 @@ export function splitTextWithAtRefs(text: string): readonly AtRefSegment[] {
   if (last < text.length) out.push({ kind: "text", text: text.slice(last) });
   return out;
 }
+
+const AMBIGUOUS_LOWERCASE_BOOK_WORDS = new Set([
+  "is",
+  "re",
+  "ex",
+  "so",
+  "am",
+  "in",
+  "no",
+  "ge",
+  "le",
+  "pr",
+  "da",
+]);
+
+// High-confidence bare Scripture mentions in prose:
+// 1. Human `Book Ch:V` (with optional range or cross-chapter range), e.g. `1 Corinthians 7:9`, `1 Cor. 7:9`, `Isa 52:13–53:12`
+// 2. Canonical dot-notation, e.g. `1CO.7.9`, `ROM.8.1-4`, `PSA.51`
+const PROSE_REF_RE =
+  /(?<![A-Za-z0-9_])(?:([1-3]?\s*[A-Za-z]{2,}(?:\s+of\s+[A-Za-z]+)?)\.?\s+(\d{1,3}:\d{1,3}(?:\s*[-–—]\s*\d{1,3}(?::\d{1,3})?)?)|([1-3]?[A-Z]{2,3}\.\d{1,3}(?:\.\d{1,3}(?:-\d{1,3}(?:\.\d{1,3})?)?|-\d{1,3})?))(?![A-Za-z0-9_])/g;
+
+/**
+ * Extracts high-confidence bare Scripture references written in plain note prose
+ * (e.g. `Makes me think of 1 Corinthians 7:9` -> `["1CO.7.9"]`), ignoring
+ * already-linked `[[REF]]` tokens. Non-normative UI/recommender helper.
+ */
+export function extractProseRefs(text: string): readonly string[] {
+  if (!text) return [];
+  // Blank out formal `[[...]]` inline links so we only surface unlinked prose mentions
+  const cleaned = text.replace(/\[\[[^\]]+\]\]/g, (m) => " ".repeat(m.length));
+  const out: string[] = [];
+  const seen = new Set<string>();
+
+  for (const m of cleaned.matchAll(PROSE_REF_RE)) {
+    let parsed: ParsedRef | null = null;
+    if (m[1] && m[2]) {
+      const rawBook = m[1].trim();
+      const rawNums = m[2].replace(/\s+/g, "");
+      if (
+        rawBook.length === 2 &&
+        rawBook === rawBook.toLowerCase() &&
+        AMBIGUOUS_LOWERCASE_BOOK_WORDS.has(rawBook)
+      ) {
+        continue;
+      }
+      parsed = parseRef(`${rawBook} ${rawNums}`);
+      if (!parsed && /^[1-3]\s+/.test(rawBook)) {
+        const strippedBook = rawBook.replace(/^[1-3]\s+/, "");
+        if (
+          !(
+            strippedBook.length === 2 &&
+            strippedBook === strippedBook.toLowerCase() &&
+            AMBIGUOUS_LOWERCASE_BOOK_WORDS.has(strippedBook)
+          )
+        ) {
+          parsed = parseRef(`${strippedBook} ${rawNums}`);
+        }
+      }
+    } else if (m[3]) {
+      parsed = parseRef(m[3]);
+    }
+    if (!parsed) continue;
+    if (!seen.has(parsed.canonical)) {
+      seen.add(parsed.canonical);
+      out.push(parsed.canonical);
+    }
+  }
+  return out;
+}

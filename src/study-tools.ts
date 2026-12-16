@@ -50,6 +50,7 @@ export {
   evaluateQuery,
   extractQueryWhereExpr,
   liftShorthandToQuery,
+  matchStrongsForPhrase,
   parseQueryParts,
   searchStrongsLexicon,
 } from "./core/query";

@@ -499,11 +499,39 @@ for (const [k, hs] of Object.entries(allHeadings)) {
   }
   bm[k] = hs;
 }
+const strongsAlignPath = path.join(ROOT, "src/data/strongs-align.json");
+const strongsAlign = fs.existsSync(strongsAlignPath)
+  ? JSON.parse(fs.readFileSync(strongsAlignPath, "utf8"))
+  : null;
+const seedStrongsWords = {};
+let seedLexicon = fullCorpus.strongsLexicon;
+if (strongsAlign) {
+  const rom8Codes = new Set(fullCorpus.strongsLexicon.map((s) => s.code));
+  for (const [ref, pairs] of Object.entries(strongsAlign.verses ?? {})) {
+    if (ref.startsWith("ROM.8.")) {
+      seedStrongsWords[ref] = pairs;
+      for (const [, code] of pairs) rom8Codes.add(code);
+    }
+  }
+  const lexMap = new Map(
+    (strongsAlign.lexicon ?? []).map(([code, lemma, translit, gloss]) => [
+      code,
+      { code, lemma, translit, gloss },
+    ]),
+  );
+  for (const entry of fullCorpus.strongsLexicon) {
+    if (!lexMap.has(entry.code)) lexMap.set(entry.code, entry);
+  }
+  seedLexicon = Array.from(rom8Codes)
+    .map((c) => lexMap.get(c))
+    .filter(Boolean);
+}
 fs.writeFileSync(
   path.join(ROOT, "src/data/corpus-seed.json"),
   JSON.stringify({
     corpusVersion,
-    strongsLexicon: fullCorpus.strongsLexicon,
+    strongsLexicon: seedLexicon,
+    strongsWords: seedStrongsWords,
     chapterLayout: seedLayout,
     verses: seedVerses,
   }),
@@ -524,6 +552,9 @@ fs.writeFileSync(
   JSON.stringify({ chapterLayout: restLayout, chapterHeadings: allHeadings, verses: restVerses }),
 );
 fs.writeFileSync(path.join(DATA_DIR, "corpus-kjv.json"), JSON.stringify(kjvMap));
+if (strongsAlign) {
+  fs.copyFileSync(strongsAlignPath, path.join(DATA_DIR, "strongs-align.json"));
+}
 if (fs.existsSync(path.join(ROOT, "src/data/route-bible-suggestions.json"))) {
   fs.copyFileSync(
     path.join(ROOT, "src/data/route-bible-suggestions.json"),

@@ -823,6 +823,8 @@ export function evaluateRules(
     const strongsMentioned = Array.from(rule.whereExpr.matchAll(/\b([GH]\d+)\b/gi)).map((m) =>
       m[1].toUpperCase(),
     );
+    const textMatch = /\btext(?:\[[A-Za-z0-9_-]+\])?\s*~\s*"([^"]+)"/.exec(rule.whereExpr);
+    const rulePhraseQuote = strongsMentioned.length === 0 && textMatch ? textMatch[1] : null;
 
     for (const verse of provider.verses) {
       const matched = evalWhereAst(parsed.ast, {
@@ -842,7 +844,7 @@ export function evaluateRules(
           endLine: rule.endLine,
           ref: verse.ref,
           style: rule.style,
-          quote: null,
+          quote: rulePhraseQuote,
           tr: null,
           tags: rule.tags,
           sourceFile: rule.sourceFile,
@@ -1577,8 +1579,9 @@ export function searchStrongsLexicon(
   const q = foldDiacritics(query.trim());
   if (!q) return provider.strongsLexicon.slice(0, limit);
 
-  const scored: Array<{ entry: StrongsEntry; score: number }> = [];
-  for (const entry of provider.strongsLexicon) {
+  const scored: Array<{ entry: StrongsEntry; score: number; order: number }> = [];
+  for (let order = 0; order < provider.strongsLexicon.length; order++) {
+    const entry = provider.strongsLexicon[order];
     const code = entry.code.toLowerCase();
     const translit = foldDiacritics(entry.translit);
     const lemma = foldDiacritics(entry.lemma);
@@ -1594,11 +1597,117 @@ export function searchStrongsLexicon(
     else if (gloss.includes(q)) score = 55;
     else if (translit.includes(q) || code.includes(q) || lemma.includes(q)) score = 45;
 
-    if (score > 0) scored.push({ entry, score });
+    if (score > 0) scored.push({ entry, score, order });
   }
 
-  scored.sort((a, b) => b.score - a.score || a.entry.code.localeCompare(b.entry.code));
+  scored.sort((a, b) => b.score - a.score || a.order - b.order);
   return scored.slice(0, limit).map((x) => x.entry);
+}
+
+const PHRASE_STOPWORDS = new Set([
+  "a", "an", "and", "are", "as", "at", "be", "but", "by", "for", "from", "has", "have",
+  "he", "her", "him", "his", "i", "if", "in", "into", "is", "it", "its", "me", "my", "no",
+  "not", "of", "on", "or", "our", "out", "she", "so", "that", "the", "their", "them", "there",
+  "they", "this", "those", "to", "us", "was", "we", "were", "what", "which", "who", "will",
+  "with", "you", "your",
+]);
+
+function stemOverlap(a: string, b: string): number {
+  if (a === b) return 100;
+  if (a.length >= 4 && b.length >= 4) {
+    if (b.startsWith(a) || a.startsWith(b)) return 82;
+    // Share a 5+ char root (e.g. condemn/condemnation, righteous/righteousness, adopt/adoption, spirit/spiritual)
+    const minLen = Math.min(a.length, b.length);
+    let prefix = 0;
+    while (prefix < minLen && a[prefix] === b[prefix]) prefix++;
+    if (prefix >= 5) return 72;
+  }
+  return 0;
+}
+
+/**
+ * Matches a selected English word or phrase in a verse against the Strong's entries anchored
+ * to the selected verse(s), falling back to the full Strong's lexicon only if no verse entry matches.
+ */
+export function matchStrongsForPhrase(
+  phrase: string,
+  verseStrongsCodes: readonly string[],
+  provider: StudyProvider = emptyStudyProvider,
+  verseRef?: string,
+): { readonly entry: StrongsEntry; readonly onVerse: boolean } | null {
+  const cleanPhrase = foldDiacritics(phrase).replace(/[^a-z0-9\s]+/g, " ").replace(/\s+/g, " ").trim();
+  const words = cleanPhrase
+    .split(/\s+/)
+    .filter((w) => w.length >= 2 && !PHRASE_STOPWORDS.has(w));
+  if (words.length === 0) return null;
+
+  // 0. Exact BSB word-to-Strong's alignment lookup for this verse (100% accurate!)
+  if (verseRef && provider.strongsWordsForVerse) {
+    const aligned = provider.strongsWordsForVerse(verseRef);
+    let bestAligned: { entry: StrongsEntry; score: number } | null = null;
+    for (const [alignedPhrase, code] of aligned) {
+      const entry = provider.lookupStrongs(code);
+      if (!entry) continue;
+      const normAligned = foldDiacritics(alignedPhrase).replace(/[^a-z0-9\s]+/g, " ").replace(/\s+/g, " ").trim();
+      let score = 0;
+      if (normAligned === cleanPhrase) score = 120;
+      else if (cleanPhrase.includes(normAligned) && normAligned.length >= 3) score = 108;
+      else if (normAligned.includes(cleanPhrase) && cleanPhrase.length >= 3) score = 104;
+      else {
+        const aWords = normAligned.split(/\s+/).filter((w) => w.length >= 2 && !PHRASE_STOPWORDS.has(w));
+        for (const w of words) {
+          for (const aw of aWords) {
+            score = Math.max(score, stemOverlap(w, aw));
+          }
+        }
+      }
+      if (score > 0 && (!bestAligned || score > bestAligned.score)) {
+        bestAligned = { entry, score };
+      }
+    }
+    if (bestAligned) return { entry: bestAligned.entry, onVerse: true };
+  }
+
+  const scoreCandidate = (entry: StrongsEntry): number => {
+    const code = entry.code.toLowerCase();
+    const translit = foldDiacritics(entry.translit);
+    const glossWords = foldDiacritics(entry.gloss)
+      .split(/[^a-z0-9]+/)
+      .filter((w) => w.length >= 2 && !PHRASE_STOPWORDS.has(w));
+    let best = 0;
+    for (const w of words) {
+      if (w === code || w === translit) best = Math.max(best, 100);
+      else best = Math.max(best, stemOverlap(w, translit));
+      for (const gw of glossWords) {
+        best = Math.max(best, stemOverlap(w, gw));
+      }
+    }
+    return best;
+  };
+
+  // 1. Prefer Strong's entries actually tagged on the selected verse(s)
+  let bestVerse: { entry: StrongsEntry; score: number } | null = null;
+  for (const code of verseStrongsCodes) {
+    const entry = provider.lookupStrongs(code);
+    if (!entry) continue;
+    const score = scoreCandidate(entry);
+    if (score > 0 && (!bestVerse || score > bestVerse.score)) {
+      bestVerse = { entry, score };
+    }
+  }
+  if (bestVerse) return { entry: bestVerse.entry, onVerse: true };
+
+  // 2. Fallback: exact/strong lexicon match (e.g. user selected "grace" on a verse whose seed metadata didn't list G5485)
+  let bestLex: { entry: StrongsEntry; score: number } | null = null;
+  for (const entry of provider.strongsLexicon) {
+    const score = scoreCandidate(entry);
+    if (score >= 82 && (!bestLex || score > bestLex.score)) {
+      bestLex = { entry, score };
+    }
+  }
+  if (bestLex) return { entry: bestLex.entry, onVerse: false };
+
+  return null;
 }
 
 export function liftShorthandToQuery(

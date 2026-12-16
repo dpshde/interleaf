@@ -23,8 +23,14 @@ interface SeedCorpus {
   readonly corpusVersion?: string;
   readonly loadedChapters?: readonly string[];
   readonly strongsLexicon: readonly StrongsEntry[];
+  readonly strongsWords?: Record<string, ReadonlyArray<readonly [string, string]>>;
   readonly chapterLayout: Record<string, ChapterBlock[]>;
   readonly verses: readonly CompactVerseTuple[];
+}
+
+interface StrongsAlignBundle {
+  readonly lexicon: ReadonlyArray<readonly [string, string, string, string]>;
+  readonly verses: Record<string, ReadonlyArray<readonly [string, string]>>;
 }
 
 interface BsbShardPayload {
@@ -47,10 +53,30 @@ interface RouteBibleSuggestionBundle {
 const SEED = corpusSeed as unknown as SeedCorpus;
 const CORPUS_VERSION = SEED.corpusVersion ?? "v2";
 
-export const STRONGS_LEXICON: readonly StrongsEntry[] = SEED.strongsLexicon;
-export const STRONGS_BY_CODE: ReadonlyMap<string, StrongsEntry> = new Map(
-  STRONGS_LEXICON.map((s) => [s.code, s]),
+const strongsList: StrongsEntry[] = [...SEED.strongsLexicon];
+const strongsByCode = new Map<string, StrongsEntry>(
+  strongsList.map((s) => [s.code.toUpperCase(), s]),
 );
+const strongsWordsByRef = new Map<string, ReadonlyArray<readonly [string, string]>>(
+  Object.entries(SEED.strongsWords ?? {}),
+);
+
+export const STRONGS_LEXICON: readonly StrongsEntry[] = strongsList;
+export const STRONGS_BY_CODE: ReadonlyMap<string, StrongsEntry> = strongsByCode;
+
+function hydrateStrongsAlign(bundle: StrongsAlignBundle): void {
+  for (const [code, lemma, translit, gloss] of bundle.lexicon) {
+    const up = code.toUpperCase();
+    if (!strongsByCode.has(up)) {
+      const entry: StrongsEntry = { code: up, lemma, translit, gloss };
+      strongsByCode.set(up, entry);
+      strongsList.push(entry);
+    }
+  }
+  for (const [ref, pairs] of Object.entries(bundle.verses)) {
+    strongsWordsByRef.set(ref, pairs);
+  }
+}
 
 // Full 66-book Protestant canon (1,189 chapters) in canonical order
 export const LOADED_CHAPTERS: readonly string[] = BOOKS.flatMap((b) =>
@@ -198,6 +224,10 @@ export async function hydrateDemoProviderFromDisk(): Promise<void> {
   if (fsMod.existsSync(rbUrl)) {
     hydrateRbBundle(JSON.parse(fsMod.readFileSync(rbUrl, "utf8")) as RouteBibleSuggestionBundle);
   }
+  const saUrl = new URL(`${dataPrefix}strongs-align.json`, import.meta.url);
+  if (fsMod.existsSync(saUrl)) {
+    hydrateStrongsAlign(JSON.parse(fsMod.readFileSync(saUrl, "utf8")) as StrongsAlignBundle);
+  }
   providerRevision++;
 }
 
@@ -292,13 +322,20 @@ export function loadBookKjv(book: string): Promise<boolean> {
 export function loadFullBsbCorpus(): Promise<boolean> {
   if (fullBsbLoaded || !isBrowserRuntime) return Promise.resolve(false);
   if (fullBsbPromise) return fullBsbPromise;
-  fullBsbPromise = fetch(`/data/corpus-bsb.json?v=${CORPUS_VERSION}`)
-    .then((r) => (r.ok ? (r.json() as Promise<BsbShardPayload>) : null))
-    .then((data) => {
+  fullBsbPromise = Promise.all([
+    fetch(`/data/corpus-bsb.json?v=${CORPUS_VERSION}`).then((r) =>
+      r.ok ? (r.json() as Promise<BsbShardPayload>) : null,
+    ),
+    fetch(`/data/strongs-align.json?v=${CORPUS_VERSION}`)
+      .then((r) => (r.ok ? (r.json() as Promise<StrongsAlignBundle>) : null))
+      .catch(() => null),
+  ])
+    .then(([data, align]) => {
       if (!data || !Array.isArray(data.verses)) return false;
       if (data.chapterLayout) Object.assign(chapterLayout, data.chapterLayout);
       if (data.chapterHeadings) Object.assign(chapterHeadings, data.chapterHeadings);
       for (const t of data.verses) hydrateTuple(t);
+      if (align) hydrateStrongsAlign(align);
       for (const b of BOOKS) {
         if (hydratedChapters.has(`${b.code}.1`) && hydratedChapters.has(`${b.code}.${b.chapters}`)) {
           loadedBsbBooks.add(b.code);
@@ -511,6 +548,7 @@ export const demoStudyProvider: StudyProvider = {
   strongsLexicon: STRONGS_LEXICON,
   getVerse: (ref) => verseByRef.get(ref),
   lookupStrongs: (code) => STRONGS_BY_CODE.get(code.toUpperCase()),
+  strongsWordsForVerse: (ref) => strongsWordsByRef.get(ref) ?? [],
   chapterVerseCount: (book, chapter) => engMaxVerse(book, chapter) ?? 176,
   suggestXrefs: suggestXrefsForRef,
   suggestTopicsForRef,

@@ -1062,6 +1062,29 @@ export function applyGuiMarkToSource(
   return insertIntoRefBlock(source, ref, `  mark ${style}${meta}`);
 }
 
+/**
+ * Adds a directed `xref -> <targetRef>` under `@<anchorRef>` if one does not
+ * already link those two references.
+ */
+export function applyGuiXrefToSource(
+  source: string,
+  anchorRef: string,
+  targetRef: string,
+  actor = "human:dylan",
+): string {
+  const doc = parseDocument(source);
+  const exists = doc.artifacts.some(
+    (a) =>
+      a.kind === "xref" &&
+      ((a.from === anchorRef && a.to === targetRef) ||
+        (a.bidirectional && a.from === targetRef && a.to === anchorRef)),
+  );
+  if (exists) return source;
+  const needBy = doc.header.by !== actor;
+  const meta = needBy ? ` [by ${actor}]` : "";
+  return insertIntoRefBlock(source, anchorRef, `  xref -> ${targetRef}${meta}`);
+}
+
 export function applyGuiPhraseMarkToSource(
   source: string,
   ref: string,
@@ -1278,13 +1301,50 @@ export function applyRuleToSource(
   whereExpr: string,
   style: MarkStyle,
   actor = "human:dylan",
+  tags: readonly string[] = [],
 ): string {
   const cleanName = ruleName.trim().replace(/"/g, "'") || "Custom Study Layer";
   const cleanWhere = whereExpr.trim();
   if (!cleanWhere) return source;
   const doc = parseDocument(source);
+  const normWhere = cleanWhere.replace(/\s+/g, " ").toLowerCase();
+  const cleanTags = Array.from(
+    new Set(
+      tags
+        .map((t) => t.trim())
+        .filter(Boolean)
+        .map((t) => (t.startsWith("#") ? t : `#${t.replace(/[^a-zA-Z0-9_-]/g, "").toLowerCase()}`))
+        .filter((t) => t.length > 1),
+    ),
+  );
+  const tagSuffix = cleanTags.length > 0 ? ` ${cleanTags.join(" ")}` : "";
+
+  // Smart upsert: if a human rule with the same `where` clause already exists, update its style/tags in place
+  const existing = doc.rules.find(
+    (r) =>
+      r.blame.actorKind === "human" &&
+      r.whereExpr.replace(/\s+/g, " ").trim().toLowerCase() === normWhere &&
+      r.style !== null,
+  );
+  if (existing) {
+    const lines = source.split(/\r?\n/);
+    for (let i = existing.line - 1; i < Math.min(lines.length, existing.endLine); i++) {
+      const m = /^(\s+)mark\s+\S+(.*)$/.exec(lines[i]);
+      if (m) {
+        const preservedTags =
+          cleanTags.length > 0
+            ? tagSuffix
+            : m[2].trim()
+              ? ` ${m[2].trim()}`
+              : "";
+        lines[i] = `${m[1]}mark ${style}${preservedTags}`;
+        return lines.join("\n");
+      }
+    }
+  }
+
   const meta = doc.header.by !== actor ? ` [by ${actor}]` : "";
-  return `${source.trimEnd()}\n\nrule "${cleanName}"${meta}\n  where ${cleanWhere}\n  mark ${style}\n`;
+  return `${source.trimEnd()}\n\nrule "${cleanName}"${meta}\n  where ${cleanWhere}\n  mark ${style}${tagSuffix}\n`;
 }
 
 export function extractAllTags(

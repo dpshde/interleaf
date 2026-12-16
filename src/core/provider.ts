@@ -29,6 +29,8 @@ export interface StudyProvider {
   readonly strongsLexicon: readonly StrongsEntry[];
   getVerse(ref: string): VerseEntry | undefined;
   lookupStrongs(code: string): StrongsEntry | undefined;
+  /** Optional word-level BSB English phrase -> Strong's code alignments for a verse (`[[phrase, code], ...]`) */
+  strongsWordsForVerse?(ref: string): ReadonlyArray<readonly [string, string]>;
   chapterVerseCount(book: string, chapter: number): number;
   // Optional route.bible-grade dataset hooks for context-aware syntax suggestions
   suggestXrefs?(ref: string): readonly SuggestedXref[];

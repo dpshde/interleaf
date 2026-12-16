@@ -1,5 +1,8 @@
 use interleaf_core::json::{parse_json, JsonVal};
-use interleaf_core::{format_document, order_document, OrderMode};
+use interleaf_core::{
+    combine_documents_to_source, format_document, order_document, CombineOptions, LeafSourceFile,
+    OrderMode,
+};
 use interleaf_import::{
     detect_import_format, import_to_leaf, map_color_to_style, normalize_date,
     normalize_external_ref, ImportOptions,
@@ -114,6 +117,62 @@ pub extern "C" fn wasm_order_document(ptr: *const u8, len: usize) -> *mut u8 {
     let mode = OrderMode::parse(mode_str).unwrap_or(OrderMode::Canonical);
     let ordered = order_document(src, mode);
     write_output(&ordered)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_combine_documents(ptr: *const u8, len: usize) -> *mut u8 {
+    let raw = read_input(ptr, len);
+    let Ok(val) = parse_json(raw) else {
+        return write_output(r#"{"source":"","added":0,"skippedDuplicates":0,"filesMerged":0}"#);
+    };
+    let files: Vec<LeafSourceFile> = val
+        .get("files")
+        .and_then(JsonVal::as_arr)
+        .map(|arr| {
+            arr.iter()
+                .map(|f| LeafSourceFile {
+                    name: f.get("name").and_then(JsonVal::as_str).unwrap_or("study.leaf").to_string(),
+                    source: f.get("source").and_then(JsonVal::as_str).unwrap_or("").to_string(),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let opts_val = val.get("options");
+    let opts = CombineOptions {
+        title: opts_val.and_then(|o| o.get("title")).and_then(JsonVal::as_str).map(str::to_string),
+        by: opts_val.and_then(|o| o.get("by")).and_then(JsonVal::as_str).map(str::to_string),
+        date: opts_val.and_then(|o| o.get("date")).and_then(JsonVal::as_str).map(str::to_string),
+        extra_tags: opts_val
+            .and_then(|o| o.get("extraTags"))
+            .and_then(JsonVal::as_arr)
+            .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+            .unwrap_or_default(),
+        tag_from_filename: opts_val
+            .and_then(|o| o.get("tagFromFilename"))
+            .and_then(JsonVal::as_bool)
+            .unwrap_or(false),
+        dedupe: opts_val
+            .and_then(|o| o.get("dedupe"))
+            .and_then(JsonVal::as_bool)
+            .unwrap_or(true),
+        order: opts_val
+            .and_then(|o| o.get("order"))
+            .and_then(JsonVal::as_str)
+            .and_then(OrderMode::parse)
+            .unwrap_or(OrderMode::Canonical),
+    };
+    let res = combine_documents_to_source(&files, &opts);
+    let mut json = String::with_capacity(res.source.len() + 128);
+    json.push_str("{\"source\":");
+    push_json_escaped(&mut json, &res.source);
+    json.push_str(",\"added\":");
+    push_usize(&mut json, res.added);
+    json.push_str(",\"skippedDuplicates\":");
+    push_usize(&mut json, res.skipped_duplicates);
+    json.push_str(",\"filesMerged\":");
+    push_usize(&mut json, res.files_merged);
+    json.push('}');
+    write_output(&json)
 }
 
 #[unsafe(no_mangle)]

@@ -44,9 +44,11 @@ import {
   chapterDisplayTitle,
   displayVerseNumber,
   expandRefToVerses,
+  extractProseRefs,
   humanRefLabel,
   parseRef,
   readerHrefForRef,
+  refInScope,
   splitTextWithAtRefs,
   type Translation,
   type VerseEntry,
@@ -72,6 +74,7 @@ import {
   applyGuiMarkToSource,
   applyGuiPhraseMarkToSource,
   applyGuiReadToSource,
+  applyGuiXrefToSource,
   applyRuleToSource,
   type Blame,
   chainsContainingVerse,
@@ -92,7 +95,7 @@ import {
   XREF_RELS,
   type XrefArtifact,
 } from "./core/parser";
-import { applyTagRules, evaluateRules } from "./core/query";
+import { applyTagRules, evaluateRules, matchStrongsForPhrase } from "./core/query";
 import {
   extractOmniHighlightSpec,
   type OmniHighlightSpec,
@@ -220,6 +223,18 @@ const GitHubConnectionInfo = Schema.Struct({
   syncedLayersSig: Schema.String,
 });
 
+const QuickRuleMode = Schema.Literals(["strongs", "phrase"]);
+type QuickRuleMode = typeof QuickRuleMode.Type;
+const QuickRuleScope = Schema.Literals(["all", "book", "chapter"]);
+type QuickRuleScope = typeof QuickRuleScope.Type;
+const QuickRuleDraftSchema = Schema.Struct({
+  mode: QuickRuleMode,
+  strongsCode: Schema.NullOr(Schema.String),
+  phrase: Schema.NullOr(Schema.String),
+  scope: QuickRuleScope,
+});
+type QuickRuleDraft = typeof QuickRuleDraftSchema.Type;
+
 const Model = Schema.Struct({
   presetId: Schema.String,
   source: Schema.String,
@@ -247,6 +262,7 @@ const Model = Schema.Struct({
   editingNoteEnd: Schema.NullOr(Schema.Number),
   editingNoteDraft: Schema.String,
   touchHistoryOpen: Schema.Boolean,
+  quickRule: Schema.NullOr(QuickRuleDraftSchema),
   // Bear inline composer inside selection dock
   inlineDraft: Schema.String,
   inlineCursor: Schema.Number,
@@ -337,6 +353,16 @@ const Msg = UiSchema.TaggedEnum({
   InlineCompleteClose: {},
   SubmitInline: {},
   QuickMark: { style: Schema.String },
+  QuickAddXref: { anchorRef: Schema.String, targetRef: Schema.String },
+  OpenQuickRule: {
+    mode: QuickRuleMode,
+    strongsCode: Schema.NullOr(Schema.String),
+    phrase: Schema.NullOr(Schema.String),
+  },
+  SetQuickRuleScope: { scope: QuickRuleScope },
+  SetQuickRuleMode: { mode: QuickRuleMode },
+  CloseQuickRule: {},
+  ApplyQuickRule: { style: Schema.String },
   MarkReadToday: { ref: Schema.String },
   // ⌘K Omnibox
   OmniInput: { value: Schema.String, cursor: Schema.Number },
@@ -826,6 +852,111 @@ function activeSelection(model: Model): { readonly canonical: string; readonly v
   }
   const range = buildVerseRange(model.selAnchor, model.selFocus ?? model.selAnchor);
   return { canonical: range.canonical, verses: range.verses, isChapterOrBook: false };
+}
+
+function translitToTag(translit: string): string {
+  const slug = translit
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "");
+  return slug ? `#${slug}` : "";
+}
+
+function describeQuickRule(
+  draft: QuickRuleDraft,
+  selCanonical: string,
+  translation: Translation,
+): {
+  readonly name: string;
+  readonly where: string;
+  readonly tags: readonly string[];
+  readonly matchCount: number;
+  readonly bookCode: string | null;
+  readonly bookLabel: string | null;
+  readonly chapterRef: string | null;
+  readonly chapterLabel: string | null;
+  readonly labelText: string;
+  readonly glossText: string | null;
+} | null {
+  const parsed = parseRef(selCanonical);
+  const bookCode = parsed?.book ?? null;
+  const bookLabel = bookCode ? BOOK_BY_CODE.get(bookCode)?.name ?? bookCode : null;
+  const chapterRef = parsed && parsed.chapter !== null ? `${parsed.book}.${parsed.chapter}` : null;
+  const chapterLabel = chapterRef ? humanRefLabel(chapterRef) : null;
+
+  const scopeClause =
+    draft.scope === "chapter" && chapterRef
+      ? `ref in ${chapterRef}`
+      : draft.scope === "book" && bookCode
+        ? `ref in ${bookCode}`
+        : "";
+  const scopeSuffix =
+    draft.scope === "chapter" && chapterLabel
+      ? ` in ${chapterLabel}`
+      : draft.scope === "book" && bookLabel
+        ? ` in ${bookLabel}`
+        : "";
+
+  const matchesScope = (v: VerseEntry): boolean => {
+    if (draft.scope === "chapter" && parsed && parsed.chapter !== null) {
+      return v.book === parsed.book && v.chapter === parsed.chapter;
+    }
+    if (draft.scope === "book" && bookCode) {
+      return v.book === bookCode;
+    }
+    return true;
+  };
+
+  if (draft.mode === "strongs" && draft.strongsCode) {
+    const code = draft.strongsCode.toUpperCase();
+    const entry = STRONGS_BY_CODE.get(code);
+    const primaryGloss = entry ? entry.gloss.split(",")[0]?.trim() ?? entry.gloss : code;
+    const capGloss = primaryGloss.charAt(0).toUpperCase() + primaryGloss.slice(1);
+    const coreClause = `strongs = ${code}`;
+    const where = scopeClause ? `${scopeClause} and ${coreClause}` : coreClause;
+    const tag = entry ? translitToTag(entry.translit) : "";
+    const matchCount = demoStudyProvider.verses.filter(
+      (v) => matchesScope(v) && v.strongs.includes(code),
+    ).length;
+    return {
+      name: `${capGloss} (${code})${scopeSuffix}`,
+      where,
+      tags: tag ? [tag] : [],
+      matchCount,
+      bookCode,
+      bookLabel,
+      chapterRef,
+      chapterLabel,
+      labelText: entry ? `${code} ${entry.lemma} (${entry.translit})` : code,
+      glossText: entry?.gloss ?? null,
+    };
+  }
+
+  if (draft.phrase) {
+    const clean = draft.phrase.trim().replace(/"/g, "'");
+    if (!clean) return null;
+    const coreClause = `text ~ "${clean}"`;
+    const where = scopeClause ? `${scopeClause} and ${coreClause}` : coreClause;
+    const needle = clean.toLowerCase();
+    const matchCount = demoStudyProvider.verses.filter(
+      (v) => matchesScope(v) && (v.text[translation] ?? "").toLowerCase().includes(needle),
+    ).length;
+    return {
+      name: `"${clean}"${scopeSuffix}`,
+      where,
+      tags: [],
+      matchCount,
+      bookCode,
+      bookLabel,
+      chapterRef,
+      chapterLabel,
+      labelText: `“${clean}”`,
+      glossText: null,
+    };
+  }
+
+  return null;
 }
 
 // ---------------------------------------------------------------------------
@@ -1604,22 +1735,74 @@ function renderInlineVerseText(
     }
   }
 
-  // Strong's rules highlight only the aligned word(s) inline
+  // Strong's & text rules highlight only the aligned word(s) inline
+  const alignedWords = demoStudyProvider.strongsWordsForVerse?.(verse.ref) ?? [];
+  const lowerFull = fullText.toLowerCase();
+  const pushSpan = (start: number, end: number, style: MarkStyle, title?: string) => {
+    if (start < 0 || end <= start) return;
+    if (!spans.some((sp) => start < sp.end && end > sp.start)) {
+      spans.push({ start, end, style, title });
+    }
+  };
+
   for (const rm of ruleMarks) {
+    if (rm.quote) {
+      const qLower = rm.quote.toLowerCase();
+      let from = 0;
+      while (from < lowerFull.length) {
+        const idx = lowerFull.indexOf(qLower, from);
+        if (idx === -1) break;
+        pushSpan(idx, idx + rm.quote.length, rm.style, rm.ruleName);
+        from = idx + rm.quote.length;
+      }
+      continue;
+    }
+
     for (const code of rm.matchedStrongs ?? []) {
-      const re = STRONGS_WORD_PATTERNS[code];
-      if (!re) continue;
       const s = STRONGS_BY_CODE.get(code);
-      for (const m of fullText.matchAll(re)) {
-        const start = m.index ?? 0;
-        const end = start + m[0].length;
-        if (!spans.some((sp) => start < sp.end && end > sp.start)) {
-          spans.push({
-            start,
-            end,
-            style: rm.style,
-            title: s ? `${code} ${s.lemma} (${s.translit}) — ${rm.ruleName}` : rm.ruleName,
-          });
+      const tip = s ? `${code} ${s.lemma} (${s.translit}) — ${rm.ruleName}` : rm.ruleName;
+      let hitAny = false;
+
+      if (alignedWords.length > 0) {
+        for (const [wordSpan, wCode] of alignedWords) {
+          if (wCode !== code) continue;
+          const wLower = wordSpan.toLowerCase();
+          const escaped = wLower.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+          const re = new RegExp(`\\b${escaped}\\b`, "gi");
+          for (const m of fullText.matchAll(re)) {
+            const start = m.index ?? 0;
+            pushSpan(start, start + m[0].length, rm.style, tip);
+            hitAny = true;
+          }
+          if (!hitAny) {
+            const idx = lowerFull.indexOf(wLower);
+            if (idx !== -1) {
+              pushSpan(idx, idx + wordSpan.length, rm.style, tip);
+              hitAny = true;
+            }
+          }
+        }
+      }
+
+      if (!hitAny) {
+        const fallbackRe =
+          STRONGS_WORD_PATTERNS[code] ??
+          (s
+            ? new RegExp(
+                `\\b(?:${s.gloss
+                  .split(/[,;/]+/)
+                  .map((g) => g.trim())
+                  .filter((g) => g.length >= 3)
+                  .map((g) => g.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+                  .join("|")})\\b`,
+                "gi",
+              )
+            : null);
+        if (fallbackRe) {
+          for (const m of fullText.matchAll(fallbackRe)) {
+            const start = m.index ?? 0;
+            pushSpan(start, start + m[0].length, rm.style, tip);
+          }
         }
       }
     }
@@ -2388,6 +2571,7 @@ export const App = Html.component({
       editingNoteEnd: null,
       editingNoteDraft: "",
       touchHistoryOpen: false,
+      quickRule: null,
       inlineDraft: "",
       inlineCursor: 0,
       inlineCompleteOpen: false,
@@ -2684,6 +2868,7 @@ export const App = Html.component({
                 isDragging: false,
                 selectedPhrase: null,
                 editingNoteStart: null,
+                quickRule: null,
                 openPanel: "none",
               })
             : $.evolve({
@@ -2692,6 +2877,7 @@ export const App = Html.component({
                 isDragging: true,
                 selectedPhrase: null,
                 editingNoteStart: null,
+                quickRule: null,
                 openPanel: "none",
                 inlineDraft: "",
                 inlineCursor: 0,
@@ -2711,6 +2897,7 @@ export const App = Html.component({
           isDragging: false,
           selectedPhrase: null,
           editingNoteStart: null,
+          quickRule: null,
           openPanel: "none",
           inlineDraft: "",
           inlineCursor: 0,
@@ -2744,7 +2931,7 @@ export const App = Html.component({
         return $.evolve({ selectedPhrase: validSub ? phrase : null });
       },
 
-      ClearPhrase: () => $.evolve({ selectedPhrase: null }),
+      ClearPhrase: () => $.evolve({ selectedPhrase: null, quickRule: null }),
 
       ClearSelection: () =>
         $.evolve({
@@ -2756,6 +2943,7 @@ export const App = Html.component({
           editingNoteEnd: null,
           editingNoteDraft: "",
           touchHistoryOpen: false,
+          quickRule: null,
           inlineDraft: "",
           inlineCompleteOpen: false,
         }),
@@ -2933,7 +3121,78 @@ export const App = Html.component({
           selAnchor: null,
           selFocus: null,
           selectedPhrase: null,
+          quickRule: null,
           isDragging: false,
+          syncEditRev: nextRev,
+          ghStatus: nextSyncStatusAfterEdit($.model, nextSource),
+        }).run(...persistSourceCmds($.model, nextModel, nextRev));
+      },
+
+      QuickAddXref: ({ anchorRef, targetRef }) => {
+        const nextSource = applyGuiXrefToSource($.model.source, anchorRef, targetRef, "human:dylan");
+        if (nextSource === $.model.source) return $.model;
+        const nextRev = $.model.syncEditRev + 1;
+        const nextModel = { ...$.model, source: nextSource, presetId: "saved", syncEditRev: nextRev };
+        return $.evolve({
+          source: nextSource,
+          presetId: "saved",
+          syncEditRev: nextRev,
+          ghStatus: nextSyncStatusAfterEdit($.model, nextSource),
+        }).run(...persistSourceCmds($.model, nextModel, nextRev));
+      },
+
+      OpenQuickRule: ({ mode, strongsCode, phrase }) => {
+        const cur = $.model.quickRule;
+        const isSame =
+          cur !== null &&
+          cur.mode === mode &&
+          cur.strongsCode === strongsCode &&
+          cur.phrase === phrase;
+        const step = $.evolve({
+          quickRule: isSame
+            ? null
+            : {
+                mode,
+                strongsCode,
+                phrase,
+                scope: cur?.scope ?? "all",
+              },
+        });
+        return !isSame && !isFullBsbLoaded()
+          ? step.run(LoadFullBsb.make().pipe(Command.map(() => Msg.DataHydrated())))
+          : step;
+      },
+
+      SetQuickRuleScope: ({ scope }) =>
+        $.model.quickRule
+          ? $.evolve({ quickRule: { ...$.model.quickRule, scope } })
+          : $.model,
+
+      SetQuickRuleMode: ({ mode }) =>
+        $.model.quickRule
+          ? $.evolve({ quickRule: { ...$.model.quickRule, mode } })
+          : $.model,
+
+      CloseQuickRule: () => $.evolve({ quickRule: null }),
+
+      ApplyQuickRule: ({ style }) => {
+        const sel = activeSelection($.model);
+        if (!sel || !$.model.quickRule) return $.model;
+        const info = describeQuickRule($.model.quickRule, sel.canonical, $.model.translation);
+        if (!info) return $.model;
+        const nextSource = applyRuleToSource(
+          $.model.source,
+          info.name,
+          info.where,
+          style as MarkStyle,
+          "human:dylan",
+          info.tags,
+        );
+        const nextRev = $.model.syncEditRev + 1;
+        const nextModel = { ...$.model, source: nextSource, presetId: "saved", syncEditRev: nextRev };
+        return $.evolve({
+          source: nextSource,
+          presetId: "saved",
           syncEditRev: nextRev,
           ghStatus: nextSyncStatusAfterEdit($.model, nextSource),
         }).run(...persistSourceCmds($.model, nextModel, nextRev));
@@ -4563,7 +4822,7 @@ export const App = Html.component({
           if (!selXrefs.some((y) => y.id === x.id)) selXrefs.push(x);
         }
         for (const m of marksByVerse.get(vr) ?? []) {
-          if (m.ruleName && isUnverifiedAi(m.blame) && !selRules.some((r) => r.line === m.line)) {
+          if (m.ruleName && !selRules.some((r) => r.line === m.line && r.ruleName === m.ruleName)) {
             selRules.push(m);
           }
         }
@@ -4573,6 +4832,38 @@ export const App = Html.component({
         for (const s of VERSE_BY_REF.get(vr)?.strongs ?? []) selStrongs.add(s);
       }
     }
+
+    const matchedPhraseStrongs =
+      sel && model.selectedPhrase
+        ? matchStrongsForPhrase(
+            model.selectedPhrase,
+            Array.from(selStrongs),
+            demoStudyProvider,
+            sel.verses[0],
+          )
+        : null;
+    const orderedSelStrongs = Array.from(selStrongs);
+    if (matchedPhraseStrongs) {
+      const mIdx = orderedSelStrongs.indexOf(matchedPhraseStrongs.entry.code);
+      if (mIdx > 0) {
+        orderedSelStrongs.splice(mIdx, 1);
+        orderedSelStrongs.unshift(matchedPhraseStrongs.entry.code);
+      } else if (mIdx === -1) {
+        orderedSelStrongs.unshift(matchedPhraseStrongs.entry.code);
+      }
+    }
+    const activeQuickRule = model.quickRule;
+    const quickRuleInfo =
+      sel && activeQuickRule
+        ? describeQuickRule(activeQuickRule, sel.canonical, model.translation)
+        : null;
+    const existingQuickRule = quickRuleInfo
+      ? doc.rules.find(
+          (r) =>
+            r.blame.actorKind === "human" &&
+            r.whereExpr.replace(/\s+/g, " ").trim().toLowerCase() === quickRuleInfo.where.toLowerCase(),
+        )
+      : undefined;
 
     const inlineCtx = { tags: allTags, chains: doc.chains.map((c) => c.name), plans: allPlans };
     const inlineCompletions =
@@ -4592,6 +4883,64 @@ export const App = Html.component({
       sel && inlineCompletions.length === 0 && model.inlineDraft.trim() && tools
         ? tools.guideInlineInput(model.inlineDraft, todayIso)
         : null;
+
+    // Quiet 1-click xref recommendations for bare Scripture mentions in notes & note drafts
+    const existingLinkedRefs = new Set<string>();
+    for (const x of selXrefs) {
+      existingLinkedRefs.add(x.from);
+      existingLinkedRefs.add(x.to);
+    }
+    for (const n of selNotes) {
+      for (const r of n.inlineRefs) existingLinkedRefs.add(r);
+    }
+    const isSelfMention = (anchorRef: string, targetRef: string): boolean => {
+      if (targetRef === anchorRef) return true;
+      const ap = parseRef(anchorRef);
+      return ap !== null && ap.verseStart !== null && refInScope(targetRef, anchorRef);
+    };
+    const draftSuggestedXrefs: Array<{ anchorRef: string; targetRef: string }> = [];
+    const seenSuggestedTargets = new Set<string>();
+    if (
+      sel &&
+      inlineCompletions.length === 0 &&
+      !inlineHint &&
+      model.inlineDraft.trim() &&
+      !model.inlineDraft.trim().startsWith("/") &&
+      (!inlineIntent || inlineIntent === "note")
+    ) {
+      for (const targetRef of extractProseRefs(model.inlineDraft)) {
+        if (
+          existingLinkedRefs.has(targetRef) ||
+          seenSuggestedTargets.has(targetRef) ||
+          isSelfMention(sel.canonical, targetRef)
+        ) {
+          continue;
+        }
+        seenSuggestedTargets.add(targetRef);
+        draftSuggestedXrefs.push({ anchorRef: sel.canonical, targetRef });
+        if (draftSuggestedXrefs.length >= 4) break;
+      }
+    }
+    const noteSuggestedXrefs: Array<{ anchorRef: string; targetRef: string }> = [];
+    if (sel) {
+      for (const n of selNotes) {
+        const anchorRef = n.ref;
+        for (const targetRef of extractProseRefs(n.text)) {
+          if (
+            existingLinkedRefs.has(targetRef) ||
+            seenSuggestedTargets.has(targetRef) ||
+            isSelfMention(anchorRef, targetRef) ||
+            isSelfMention(sel.canonical, targetRef)
+          ) {
+            continue;
+          }
+          seenSuggestedTargets.add(targetRef);
+          noteSuggestedXrefs.push({ anchorRef, targetRef });
+          if (noteSuggestedXrefs.length >= 6) break;
+        }
+        if (noteSuggestedXrefs.length >= 6) break;
+      }
+    }
     const isScriptSourceOpen = model.openPanel === "script" && model.scriptTab === "source";
     const chapterSlice =
       isScriptSourceOpen && model.scriptScope === "chapter"
@@ -5676,6 +6025,30 @@ export const App = Html.component({
                         .on("click", Msg.ClearPhrase())
                         .children(`“${model.selectedPhrase.length > 34 ? `${model.selectedPhrase.slice(0, 34)}…` : model.selectedPhrase}” ×`)
                     : null,
+                  model.selectedPhrase
+                    ? h.button
+                        .class("dock-rule-trigger", activeQuickRule !== null && "is-open")
+                        .attr("type", "button")
+                        .attr(
+                          "title",
+                          matchedPhraseStrongs
+                            ? `Create a live rule highlighting all ${matchedPhraseStrongs.entry.code} (${matchedPhraseStrongs.entry.translit} — ${matchedPhraseStrongs.entry.gloss})`
+                            : `Create a live rule highlighting all occurrences of "${model.selectedPhrase}"`,
+                        )
+                        .on(
+                          "click",
+                          Msg.OpenQuickRule({
+                            mode: matchedPhraseStrongs ? "strongs" : "phrase",
+                            strongsCode: matchedPhraseStrongs ? matchedPhraseStrongs.entry.code : null,
+                            phrase: model.selectedPhrase,
+                          }),
+                        )
+                        .children(
+                          matchedPhraseStrongs
+                            ? `+ Rule · ${matchedPhraseStrongs.entry.code}`
+                            : "+ Rule",
+                        )
+                    : null,
                 ),
                 h.div.class("dock-swatches").children(
                   ...SWATCHES.map((st) =>
@@ -5777,11 +6150,132 @@ export const App = Html.component({
                         ? h.code.class("dock-guide-code").children(inlineHint.preview)
                         : null,
                     )
-                  : null,
+                  : draftSuggestedXrefs.length > 0
+                    ? h.div.class("xref-rec-row is-composer").children(
+                        h.span.class("xref-rec-label").children("Add xref"),
+                        ...draftSuggestedXrefs.map((rec) =>
+                          h.button
+                            .key(`drec:${rec.targetRef}`)
+                            .class("xref-rec-btn")
+                            .attr("type", "button")
+                            .attr(
+                              "title",
+                              `Add xref -> ${rec.targetRef} under @${rec.anchorRef}`,
+                            )
+                            .on(
+                              "click",
+                              Msg.QuickAddXref({
+                                anchorRef: rec.anchorRef,
+                                targetRef: rec.targetRef,
+                              }),
+                            )
+                            .children(`+ → ${humanRefLabel(rec.targetRef)}`),
+                        ),
+                      )
+                    : null,
               ),
 
+              // Whisper-quiet inline Quick Rule Strip (1-click Strong's or phrase highlight rules!)
+              activeQuickRule && quickRuleInfo
+                ? h.div.class("quick-rule-strip").children(
+                    h.div.class("qrs-top").children(
+                      h.div.class("qrs-title-wrap").children(
+                        h.span.class("qrs-kicker").children(existingQuickRule ? "Active rule" : "Rule"),
+                        h.span.class("qrs-title").children(quickRuleInfo.labelText),
+                        quickRuleInfo.glossText
+                          ? h.span.class("qrs-gloss").children(quickRuleInfo.glossText)
+                          : null,
+                        h.span.class("qrs-count").children(
+                          `${quickRuleInfo.matchCount} ${quickRuleInfo.matchCount === 1 ? "verse" : "verses"}`,
+                        ),
+                      ),
+                      h.button
+                        .class("qrs-close")
+                        .attr("type", "button")
+                        .attr("aria-label", "Close quick rule")
+                        .on("click", Msg.CloseQuickRule())
+                        .children(icon(h, I.close, 13)),
+                    ),
+                    h.div.class("qrs-controls").children(
+                      activeQuickRule.strongsCode && activeQuickRule.phrase
+                        ? h.div.class("qrs-seg").children(
+                            h.button
+                              .class("qrs-pill", activeQuickRule.mode === "strongs" && "is-active")
+                              .attr("type", "button")
+                              .on("click", Msg.SetQuickRuleMode({ mode: "strongs" }))
+                              .children(`Strong's ${activeQuickRule.strongsCode}`),
+                            h.button
+                              .class("qrs-pill", activeQuickRule.mode === "phrase" && "is-active")
+                              .attr("type", "button")
+                              .on("click", Msg.SetQuickRuleMode({ mode: "phrase" }))
+                              .children("Word"),
+                          )
+                        : null,
+                      h.div.class("qrs-seg").children(
+                        h.button
+                          .class("qrs-pill", activeQuickRule.scope === "all" && "is-active")
+                          .attr("type", "button")
+                          .on("click", Msg.SetQuickRuleScope({ scope: "all" }))
+                          .children("All"),
+                        quickRuleInfo.bookLabel
+                          ? h.button
+                              .class("qrs-pill", activeQuickRule.scope === "book" && "is-active")
+                              .attr("type", "button")
+                              .on("click", Msg.SetQuickRuleScope({ scope: "book" }))
+                              .children(quickRuleInfo.bookLabel)
+                          : null,
+                        quickRuleInfo.chapterLabel
+                          ? h.button
+                              .class("qrs-pill", activeQuickRule.scope === "chapter" && "is-active")
+                              .attr("type", "button")
+                              .on("click", Msg.SetQuickRuleScope({ scope: "chapter" }))
+                              .children(quickRuleInfo.chapterLabel)
+                          : null,
+                      ),
+                      h.div.class("qrs-swatches").children(
+                        ...SWATCHES.map((st) =>
+                          h.button
+                            .key(`qr:${st}`)
+                            .class(`dot dot-sm dot-${st}`, existingQuickRule?.style === st && "is-current")
+                            .attr("type", "button")
+                            .attr(
+                              "title",
+                              existingQuickRule
+                                ? `Update rule highlight to ${st}`
+                                : `Highlight all ${quickRuleInfo.matchCount} matching verses (${st})`,
+                            )
+                            .on("click", Msg.ApplyQuickRule({ style: st }))
+                            .children(st === "underline" ? "U" : ""),
+                        ),
+                      ),
+                      h.div.class("qrs-actions").children(
+                        existingQuickRule
+                          ? h.button
+                              .class("qrs-link is-danger")
+                              .attr("type", "button")
+                              .attr("title", "Remove this rule from your .leaf file")
+                              .on(
+                                "click",
+                                Msg.DeleteLines({
+                                  startLine: existingQuickRule.line,
+                                  endLine: existingQuickRule.endLine,
+                                }),
+                              )
+                              .children("Remove")
+                          : null,
+                        h.button
+                          .class("qrs-link")
+                          .attr("type", "button")
+                          .attr("title", "Browse all matching verses in ⌘K Search")
+                          .on("click", Msg.OmniSetQuery({ query: `verses where ${quickRuleInfo.where}` }))
+                          .children("Browse ⌘K"),
+                      ),
+                    ),
+                  )
+                : null,
+
               // Existing notes, cross-refs, chains, expandable touch history, AI proposals, and Strong's
-              selNotes.length > 0 || selXrefs.length > 0 || selRules.length > 0 || selChains.length > 0 || (model.touchHistoryOpen && selTouches.length > 0) || selStrongs.size > 0
+              selNotes.length > 0 || selXrefs.length > 0 || noteSuggestedXrefs.length > 0 || selRules.length > 0 || selChains.length > 0 || (model.touchHistoryOpen && selTouches.length > 0) || orderedSelStrongs.length > 0
                 ? h.div.class("dock-details").children(
                     model.touchHistoryOpen && selTouches.length > 0
                       ? h.div.class("touch-list").children(
@@ -5931,24 +6425,66 @@ export const App = Html.component({
                         blamePill(h, x.blame, x.line, x.endLine, x.sourceFile),
                       );
                     }),
+                    noteSuggestedXrefs.length > 0
+                      ? h.div.class("xref-rec-row").children(
+                          h.span.class("xref-rec-label").children("Add xref"),
+                          ...noteSuggestedXrefs.map((rec) =>
+                            h.button
+                              .key(`nrec:${rec.anchorRef}:${rec.targetRef}`)
+                              .class("xref-rec-btn")
+                              .attr("type", "button")
+                              .attr(
+                                "title",
+                                `Add xref -> ${rec.targetRef} under @${rec.anchorRef}`,
+                              )
+                              .on(
+                                "click",
+                                Msg.QuickAddXref({
+                                  anchorRef: rec.anchorRef,
+                                  targetRef: rec.targetRef,
+                                }),
+                              )
+                              .children(`+ → ${humanRefLabel(rec.targetRef)}`),
+                          ),
+                        )
+                      : null,
                     ...selRules.map((rm) =>
                       h.div.key(rm.id).class("d-item").children(
-                        h.span.class("rule-label").children(`Active rule: ${rm.ruleName}`),
+                        h.span.class("rule-label").children(
+                          h.span.class(`dot dot-xs dot-${rm.style}`),
+                          `Rule · ${rm.ruleName}`,
+                        ),
                         blamePill(h, rm.blame, rm.line, rm.endLine, rm.sourceFile),
                       ),
                     ),
-                    selStrongs.size > 0
+                    orderedSelStrongs.length > 0
                       ? h.div.class("verse-strongs").children(
-                          ...Array.from(selStrongs)
+                          ...orderedSelStrongs
                             .slice(0, 6)
                             .map((code) => {
                               const s = STRONGS_BY_CODE.get(code);
+                              const isRuleOpen =
+                                activeQuickRule?.mode === "strongs" &&
+                                activeQuickRule.strongsCode === code;
+                              const isMatched = matchedPhraseStrongs?.entry.code === code;
                               return h.button
                                 .key(`ds:${code}`)
-                                .class("strongs-btn")
+                                .class("strongs-btn", isRuleOpen && "is-active", isMatched && "is-matched")
                                 .attr("type", "button")
-                                .attr("title", s ? `${s.gloss} — click to query all occurrences` : code)
-                                .on("click", Msg.OmniSetQuery({ query: `verses where strongs = ${code}` }))
+                                .attr(
+                                  "title",
+                                  s
+                                    ? `${s.gloss} — click to highlight all occurrences as a rule`
+                                    : `${code} — click to create highlight rule`,
+                                )
+                                .on(
+                                  "click",
+                                  Msg.OpenQuickRule({
+                                    mode: "strongs",
+                                    strongsCode: code,
+                                    phrase: isMatched ? model.selectedPhrase : null,
+                                  }),
+                                )
                                 .children(s ? `${code} ${s.lemma} (${s.translit})` : code);
                             }),
                         )

@@ -60,10 +60,10 @@ rule "Law & Grace contrast" [by human:dylan]
   tag #soteriology
 ```
 
-## Finding Strong's Codes Without Memorizing Them
+## Finding Strong's Codes and Adding Rules Quickly
 
-Most readers do not memorize Strong's numbers like `G4151` (*pneuma*) or `H2617` (*chesed*). In the Interleaf Web Reader:
+Most readers do not memorize Strong's numbers like `G4151` (*pneuma*) or `H2617` (*chesed*). The Interleaf Web Reader embeds CC0 public-domain BSB word-to-Strong's alignment across all loaded passages so you can turn any noticed word into a live highlight rule in two clicks:
 
-- Press `⌘K` and type an English gloss or transliteration—such as `spirit`, `agape`, `chesed`, or `peace`—to get instant **Strong's** autosuggest results (including scoped queries like `spirit in romans`).
-- Inside the Script Editor or Omnibox query bar, typing `strongs = agape` or `strongs in (G4151, spirit` autocompletes directly to the canonical Strong's code with its lemma and gloss.
-- Diacritics are folded automatically, so `agape` matches `agapē` (`G26`) and `shalom` matches `šālôm` (`H7965`).
+- **Select a word directly in Scripture:** Drag or double-click any word (such as `"Spirit"`, `"slavery"`, `"mercy"`, or `"pierced"`) and click **`+ Rule`** in the Selection Dock header. Interleaf maps the selected English word to its exact Strong's lemma on that verse (with a one-click toggle between Strong's matching and literal word matching), lets you choose scope (`All`, current book, or current chapter), and highlights every mapped word inline when you pick a swatch.
+- **Click any Strong's pill in the Selection Dock:** Selecting a verse shows its Strong's lemmas at the bottom of the dock. Click any lemma to open the inline **Quick Rule Strip**, pick scope and color, or remove an existing rule in one click.
+- **Search by English gloss in `⌘K`:** Press `⌘K` and type an English gloss or transliteration (`spirit`, `agape`, `chesed`—diacritics are folded automatically so `agape` matches `agapē`), then pin the matching verses as a live rule.

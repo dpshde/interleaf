@@ -15,6 +15,7 @@ interface InterleafWasmExports {
   last_result_len(): number;
   wasm_format_document(ptr: number, len: number): number;
   wasm_order_document(ptr: number, len: number): number;
+  wasm_combine_documents(ptr: number, len: number): number;
   wasm_detect_import_format(ptr: number, len: number): number;
   wasm_map_color_to_style(ptr: number, len: number): number;
   wasm_normalize_date(ptr: number, len: number): number;
@@ -98,6 +99,7 @@ function getExports(): InterleafWasmExports {
 export type WasmFnName =
   | "wasm_format_document"
   | "wasm_order_document"
+  | "wasm_combine_documents"
   | "wasm_detect_import_format"
   | "wasm_map_color_to_style"
   | "wasm_normalize_date"
