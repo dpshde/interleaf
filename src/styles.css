@@ -1945,17 +1945,31 @@ body,
 }
 
 .order-select {
+  appearance: none;
+  -webkit-appearance: none;
   height: 28px;
-  padding: 0 8px;
+  padding: 0 26px 0 9px;
   border-radius: 7px;
   border: 1px solid var(--border);
-  background: var(--bg);
+  background-color: var(--bg);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none' stroke='%236c665d' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 4.5 6 8l3.5-3.5'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 8px center;
+  background-size: 12px 12px;
   color: var(--ink);
   font-family: var(--font-ui);
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
   outline: none;
+}
+
+.theme-ink .order-select {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none' stroke='%239e978d' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 4.5 6 8l3.5-3.5'/%3E%3C/svg%3E");
+}
+
+.order-select:hover {
+  border-color: var(--border-strong);
 }
 
 .order-select:focus {
@@ -2596,6 +2610,8 @@ body,
 
   .order-select {
     height: 34px;
+    padding: 0 28px 0 10px;
+    background-position: right 9px center;
     font-size: 14px;
   }
 
