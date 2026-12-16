@@ -108,6 +108,13 @@
       "id": "read-invalid-date-rejected",
       "source": "by human:dylan\n@ROM.8\n  read 2026-13-45\n",
       "expectErrors": ["E019"]
+    },
+    {
+      "id": "book-and-chapter-level-notes",
+      "source": "by human:dylan\n@ROM\n  note \"Paul's letter to Rome.\" #intro\n@ROM.8\n  note \"No condemnation to no separation.\" #overview\n",
+      "expectErrors": [],
+      "expectArtifacts": 2,
+      "expectFirstRef": "ROM"
     }
   ],
   "queries": [

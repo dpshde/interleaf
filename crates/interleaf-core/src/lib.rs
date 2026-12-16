@@ -108,6 +108,12 @@ mod tests {
 
         let bad = parse_document("by human:dylan\n@ROM.8\n  read 2026-13-45\n");
         assert!(bad.diagnostics.iter().any(|d| d.code == "E019"));
+
+        let book_and_chap = parse_document(
+            "by human:dylan\n@ROM\n  note \"Paul's letter to Rome.\" #intro\n@ROM.8\n  note \"No condemnation to no separation.\" #overview\n",
+        );
+        assert!(book_and_chap.diagnostics.is_empty());
+        assert_eq!(book_and_chap.artifacts.len(), 2);
     }
 
     #[test]

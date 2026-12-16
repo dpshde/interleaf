@@ -4,9 +4,13 @@ translation BSB
 by human:dylan
 date 2026-12-15
 
+@ROM
+  note "Written from Corinth (~AD 57) before visiting Rome — Paul's fullest exposition of the gospel." #intro
+
 @ROM.8
   read 2024-03-14, 2025-09-02
   read 2026-12-15 [plan "Church 2026"]
+  note "Turning point of Romans: bookended by 'no condemnation' (v. 1) and 'no separation' (v. 39)." #overview
 
 @ROM.8.1-2
   mark blue "no condemnation" #justification

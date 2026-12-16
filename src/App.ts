@@ -119,8 +119,9 @@ const Msg = UiSchema.TaggedEnum({
   AppendNextChapter: {},
   PrependPrevChapter: {},
   ChapterEnteredView: { chapter: Schema.String },
-  // Drag-to-select multiple verses in sequence
+  // Drag-to-select multiple verses in sequence (or click chapter/book heading)
   VersePointerDown: { ref: Schema.String, shift: Schema.Boolean },
+  SelectScopeRef: { ref: Schema.String },
   VersePointerEnter: { ref: Schema.String },
   DocumentPointerUp: {},
   ClearSelection: {},
@@ -374,9 +375,14 @@ function initialStreamFor(chapter: string): string[] {
   return next ? [chapter, next] : [chapter];
 }
 
-function activeSelection(model: Model): { readonly canonical: string; readonly verses: readonly string[] } | null {
+function activeSelection(model: Model): { readonly canonical: string; readonly verses: readonly string[]; readonly isChapterOrBook: boolean } | null {
   if (!model.selAnchor) return null;
-  return buildVerseRange(model.selAnchor, model.selFocus ?? model.selAnchor);
+  const p = parseRef(model.selAnchor);
+  if (p && p.verseStart === null) {
+    return { canonical: p.canonical, verses: [], isChapterOrBook: true };
+  }
+  const range = buildVerseRange(model.selAnchor, model.selFocus ?? model.selAnchor);
+  return { canonical: range.canonical, verses: range.verses, isChapterOrBook: false };
 }
 
 // ---------------------------------------------------------------------------
@@ -1092,6 +1098,17 @@ export const App = Html.component({
         });
       },
 
+      SelectScopeRef: ({ ref }) =>
+        $.evolve({
+          selAnchor: $.model.selAnchor === ref ? null : ref,
+          selFocus: $.model.selAnchor === ref ? null : ref,
+          isDragging: false,
+          openPanel: "none",
+          inlineDraft: "",
+          inlineCursor: 0,
+          inlineCompleteOpen: false,
+        }).run(HtmlCommand.focus(InlineInputRef, () => Msg.Noop())),
+
       VersePointerEnter: ({ ref }) => {
         if (!$.model.isDragging || !$.model.selAnchor) return $.model;
         // Keep sequence within the same chapter cleanly
@@ -1586,13 +1603,32 @@ export const App = Html.component({
     }
 
     const notesByVerse = new Map<string, NoteArtifact[]>();
+    const chapterNotesByChapter = new Map<string, NoteArtifact[]>();
+    const bookNotesByBook = new Map<string, NoteArtifact[]>();
     for (const n of allNotes) {
+      const p = parseRef(n.ref);
+      if (p && p.chapter === null) {
+        const list = bookNotesByBook.get(p.book) ?? [];
+        list.push(n);
+        bookNotesByBook.set(p.book, list);
+        continue;
+      }
+      if (p && p.verseStart === null && (p.endChapter ?? p.chapter) === p.chapter) {
+        const chapKey = `${p.book}.${p.chapter}`;
+        const list = chapterNotesByChapter.get(chapKey) ?? [];
+        list.push(n);
+        chapterNotesByChapter.set(chapKey, list);
+        continue;
+      }
       for (const vr of expandRefToVerses(n.ref)) {
         const list = notesByVerse.get(vr) ?? [];
         if (!list.some((item) => item.id === n.id)) list.push(n);
         notesByVerse.set(vr, list);
       }
     }
+
+    const currentBookCode = model.currentChapter.split(".")[0];
+    const currentBookNotes = bookNotesByBook.get(currentBookCode) ?? [];
 
     const sel = activeSelection(model);
     const selectedSet = new Set(sel?.verses ?? []);
@@ -1603,7 +1639,7 @@ export const App = Html.component({
     const chapterReadToday = chapterReads.some((r) => r.date === todayIso);
     const selTouches = sel ? passageTouchHistory(doc, sel.canonical) : [];
 
-    // Collect deduplicated notes, xrefs, chains, and Strong's across the selected verse sequence!
+    // Collect deduplicated notes, xrefs, chains, and Strong's across the selected ref/range!
     const selNotes: NoteArtifact[] = [];
     const selXrefs: XrefArtifact[] = [];
     const selStrongs = new Set<string>();
@@ -1620,6 +1656,14 @@ export const App = Html.component({
         )
       : undefined;
     if (sel) {
+      if (sel.isChapterOrBook) {
+        for (const n of allNotes) {
+          if (n.ref === sel.canonical) selNotes.push(n);
+        }
+        for (const x of allXrefs) {
+          if (x.from === sel.canonical || (x.bidirectional && x.to === sel.canonical)) selXrefs.push(x);
+        }
+      }
       for (const vr of sel.verses) {
         for (const n of notesByVerse.get(vr) ?? []) {
           if (!selNotes.some((x) => x.id === n.id)) selNotes.push(n);
@@ -1786,6 +1830,27 @@ export const App = Html.component({
                   .attr("type", "button")
                   .on("click", Msg.ToggleTheme())
                   .children(model.theme === "paper" ? "Dark mode" : "Light mode"),
+              ),
+              // Book-level notes for the current book (accessible from any chapter!)
+              h.div.class("drop-group").children(
+                h.div.class("drop-row").children(
+                  h.span.class("drop-label").children(`${BOOK_BY_CODE.get(currentBookCode)?.name ?? currentBookCode} Book Notes`),
+                  h.button
+                    .class("drop-pill")
+                    .attr("type", "button")
+                    .on("click", Msg.SelectScopeRef({ ref: currentBookCode }))
+                    .children(`+ Note on ${BOOK_BY_CODE.get(currentBookCode)?.name ?? currentBookCode}`),
+                ),
+                currentBookNotes.length > 0
+                  ? h.div.class("book-notes-list").children(
+                      ...currentBookNotes.map((bn) =>
+                        h.div.key(bn.id).class("book-note-row").children(
+                          renderInlineNote(h, bn.text, bn.tags),
+                          blamePill(h, bn.blame, bn.line, bn.endLine),
+                        ),
+                      ),
+                    )
+                  : null,
               ),
               h.div.class("drop-group").children(
                 h.div.class("drop-label").children("Study Files"),
@@ -2039,6 +2104,9 @@ export const App = Html.component({
 
         ...model.visibleChapters.map((chapKey) => {
           const blocks = layoutForChapter(chapKey);
+          const chapNotes = chapterNotesByChapter.get(chapKey) ?? [];
+          const visibleChapNotes = chapNotes.filter((n) => !isUnverifiedAi(n.blame));
+          const hasPendingChapAi = chapNotes.some((n) => isUnverifiedAi(n.blame));
 
           return h.section
             .key(`sec:${chapKey}`)
@@ -2049,7 +2117,25 @@ export const App = Html.component({
               ),
             )
             .children(
-              h.h1.class("chapter-heading").children(chapterDisplayTitle(chapKey, model.viewV11n)),
+              h.h1
+                .class("chapter-heading", sel?.canonical === chapKey && "is-selected")
+                .attr("title", `Click to add or view chapter notes & read dates on ${humanRefLabel(chapKey)}`)
+                .on("click", Msg.SelectScopeRef({ ref: chapKey }))
+                .children(
+                  chapterDisplayTitle(chapKey, model.viewV11n),
+                  hasPendingChapAi ? h.span.class("chap-ai-dot").children("·") : null,
+                ),
+
+              visibleChapNotes.length > 0
+                ? h.div
+                    .class("chapter-notes")
+                    .on("click", Msg.SelectScopeRef({ ref: chapKey }))
+                    .children(
+                      ...visibleChapNotes.map((cn) =>
+                        h.div.key(cn.id).class("chapter-note-item").children(renderInlineNote(h, cn.text, cn.tags)),
+                      ),
+                    )
+                : null,
 
               ...blocks.map((block, bIdx) => {
                 if (block.kind === "heading") {

@@ -259,13 +259,71 @@ body,
 }
 
 .chapter-heading {
-  margin: 22px 0 18px;
+  margin: 22px 0 14px;
   font-family: var(--font-serif);
   font-size: 36px;
   font-weight: 500;
   letter-spacing: -0.025em;
   color: var(--ink);
   line-height: 1.15;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.chapter-heading:hover {
+  color: var(--accent);
+}
+
+.chapter-heading.is-selected {
+  color: var(--accent);
+}
+
+.chap-ai-dot {
+  color: var(--ai);
+  font-size: 28px;
+  line-height: 1;
+}
+
+.chapter-notes {
+  margin: 0 0 20px;
+  padding-left: 12px;
+  border-left: 2px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  cursor: pointer;
+}
+
+.chapter-notes:hover {
+  border-left-color: var(--accent);
+}
+
+.chapter-note-item {
+  font-family: var(--font-ui);
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--ink-soft);
+}
+
+.book-notes-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-left: 10px;
+  border-left: 2px solid var(--border);
+}
+
+.book-note-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--ink-soft);
 }
 
 .section-heading {
