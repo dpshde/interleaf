@@ -4,6 +4,7 @@ Before writing copy, docs, UI, or visuals for Interleaf, read this menu and open
 
 | File | For |
 | --- | --- |
+| [DESIGN.md](../DESIGN.md) | Mandatory visual design system, token scales, accessibility, and component guardrails for every UI/CSS task. |
 | [brand.md](./brand.md) | Every brand, copy, UI, or visual task (core identity, stances, and non-negotiables). |
 | [voice.md](./voice.md) | Writing README copy, docs, landing pages, UI microcopy, error messages, or release notes. |
 | [visual.md](./visual.md) | Designing or changing UI layout, typography, Paper/Ink colors, icons, or OG/marketing graphics. |
