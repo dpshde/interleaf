@@ -41,11 +41,17 @@ Notice the strict human–AI boundary: **`ai:*` artifacts are always `proposed`*
 
 ## Repository Layout
 
-* **`SPEC.md`** — Formal v0.1 language specification & diagnostic codes.
-* **`vectors/v0.1.json`** — Multi-client conformance test suite (62 vectors across refs, cross-chapter spans, strict blame, multi-line `note:`, read logs, per-statement `[tr]`, and positive + negative queries).
-* **`crates/interleaf-core/`** — **Zero-external-crate (`std`-only) Rust core & CLI** (`interleaf check`, `interleaf fmt`, `interleaf info`, `interleaf query`, `interleaf merge`, `interleaf import`, `interleaf bench`) with the embedded 1,189-chapter `v11n: eng` table, optional multi-file/directory composition, and built-in importers for `route.bible` (Selah Vault v2 `.jsonl` + `/v2/bootstrap`), Markdown/Obsidian, CSV/TSV/Readwise, YouVersion, Logos, TSK/OpenBible, and JSON.
+Separated by change rate so the durable core stays small and finishable while bridges and clients evolve freely:
+
+* **`SPEC.md`** — Formal v0.1 specification split into **Part I (Core Data Format)** and **Part II (Optional Rules & Query Layer)**, plus diagnostic codes and conformance rules.
+* **`vectors/v0.1.json`** — Self-contained, language-agnostic conformance test suite (62 vectors + `queryFixture` across refs, cross-chapter spans, strict blame, multi-line `note:`, read logs, per-statement `[tr]`, and positive + negative queries), verified by both Rust (`cargo test`) and TypeScript (`bun run test:vectors`).
+* **`crates/`** — **Zero-external-crate (`std`-only) Rust workspace:**
+  * **`crates/interleaf-core/`** — Pure format engine (`v11n: eng` 1,189-chapter table, canonical refs, parser, strict blame, formatter, workspace merge/order, and corpus-free query engine). Zero external crates.
+  * **`crates/interleaf-import/`** — Consumable third-party bridges (`route.bible` Selah Vault v2 `.jsonl` + `/v2/bootstrap`, Markdown/Obsidian, CSV/TSV/Readwise, YouVersion, Logos, TSK/OpenBible, JSON) emitting Part I `.leaf` files.
+  * **`crates/interleaf-cli/`** — Thin standalone `interleaf` binary (`check`, `fmt`, `info`, `query`, `merge`, `import`, `bench`).
+  * **`crates/interleaf-wasm/`** — Zero-dep WASM bridge exposing the Rust formatter and importers directly to browser and JS hosts (single source of truth).
 * **`editors/interleaf.tmLanguage.json`** — TextMate syntax grammar for VS Code, Shiki, Obsidian, and docs sites.
-* **`src/`** — **Interleaf Web App** built on **Effect UI (`effect/ui` Elm architecture)**:
+* **`src/`** — **Interleaf Web Reader** (replaceable client built on **Effect UI**, consuming `interleaf-wasm`):
   * Flowing USFM book paragraphs + optional Verse-by-Verse (`VBV`) view
   * Traditional inline paper-book highlights & wide-margin Tufte sidenotes
   * Drag-to-select contiguous verse ranges + Bear-style floating Selection Dock (true 2-way highlight toggle/replace, inline WYSIWYG composer, 1-click AI `Verify` & delete, chain hops, Strong's lookup)
@@ -72,24 +78,27 @@ mkdir -p ~/.agents/skills/interleaf && curl -fsSL https://raw.githubusercontent.
 bun install
 bun run dev
 
-# Run full verification (TypeScript + 30 conformance vectors + Rust tests + production build)
+# Verify only the zero-dependency Rust core & conformance vectors (no Node/Vite/Cloudflare)
+cargo test --manifest-path crates/Cargo.toml -p interleaf-core
+
+# Run full verification (TypeScript + WASM + conformance vectors + Rust workspace + production build + agentic checks)
 bun run check
 
 # Build & run the zero-dependency Rust CLI (single-file OR multi-file/directory)
 bun run build:cli
-./crates/interleaf-core/target/release/interleaf check examples/romans-8-study.leaf
-./crates/interleaf-core/target/release/interleaf query examples/ 'artifacts where by = ai:* and verified = none group by file'
+./crates/target/release/interleaf check examples/romans-8-study.leaf
+./crates/target/release/interleaf query examples/ 'artifacts where by = ai:* and verified = none group by file'
 
 # Import from route.bible (.jsonl), YouVersion, Logos, Obsidian/Markdown, CSV/Readwise, TSK/OpenBible, or JSON
 # Merge directly into ONE master file with a #tag:
-./crates/interleaf-core/target/release/interleaf import route-bible-vault-2026-12-15.jsonl --into study.leaf
-./crates/interleaf-core/target/release/interleaf import export.json --tag #youversion --into study.leaf
+./crates/target/release/interleaf import route-bible-vault-2026-12-15.jsonl --into study.leaf
+./crates/target/release/interleaf import export.json --tag #youversion --into study.leaf
 # Or emit a standalone overlay layer:
-./crates/interleaf-core/target/release/interleaf import cross_references.txt --from tsk --min-votes 20 --out tsk.leaf
+./crates/target/release/interleaf import cross_references.txt --from tsk --min-votes 20 --out tsk.leaf
 # Or collapse multiple .leaf files into one canonical file tagged by filename:
-./crates/interleaf-core/target/release/interleaf merge examples/ --tag-from-file --out all-in-one.leaf
+./crates/target/release/interleaf merge examples/ --tag-from-file --out all-in-one.leaf
 
-./crates/interleaf-core/target/release/interleaf bench
+./crates/target/release/interleaf bench
 ```
 
 ## License
