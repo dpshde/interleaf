@@ -343,46 +343,58 @@ If you discover a security issue in the web reader, CLI, or parser (such as XSS,
     slug: "privacy",
     title: "Privacy Policy",
     description:
-      "Interleaf Privacy Policy: 100% local-first Bible study storage in your browser and .leaf files, with zero user accounts, zero tracking cookies, and zero third-party ad scripts.",
+      "Interleaf Privacy Policy: local-first Bible study storage in IndexedDB and plain-text .leaf files, with optional browser-direct GitHub sync, zero database custody, and zero tracking.",
     md: `# Privacy Policy
 
-Effective date: December 15, 2026
+Effective date: December 16, 2026
 
-Interleaf (operated by DPS Labs at \`https://interleaf.dpshade.workers.dev\`) is built as a local-first, zero-account tool. Your Bible study notes, highlights, cross-references, and reading logs belong to you.
+Interleaf (operated by DPS Labs at \`https://interleaf.dpshade.workers.dev\`) is built as a local-first, zero-custody tool. Your Bible study notes, highlights, cross-references, and reading logs belong to you.
 
 ## 1. Local-First Data Storage
 
-- **No accounts or logins:** Interleaf does not ask for your name, email address, or password to use the web reader or CLI.
-- **Browser-only persistence:** Edits you make in the web app are saved exclusively in your own browser's \`localStorage\` (\`interleaf.workspace.v1\`). They are never uploaded to our servers.
-- **Portable plain-text export:** You can export your entire study at any time as a plain-text \`.leaf\` file and delete your browser storage whenever you choose.
+- **No Interleaf accounts:** Interleaf does not ask for your name, email address, or password to use the web reader, Graph View, or CLI.
+- **Browser-local vault:** By default, everything you highlight, note, verify, or query is stored locally in your browser's content-addressed \`IndexedDB\` database (\`interleaf-vault\`) alongside a lightweight \`localStorage\` boot mirror (\`interleaf.workspace.v1\`). Nothing leaves your device unless you explicitly connect GitHub Sync.
+- **Portable plain-text & Git export:** You can export your entire study at any time as a plain-text \`.leaf\` file or a standard Git \`.bundle\` repository and clear browser storage whenever you choose.
 
-## 2. Cookies, Analytics & Tracking
+## 2. Optional Single-Repo GitHub Sync
+
+- **Strictly opt-in:** Connecting a private GitHub repository is optional and defaults to manual \`Commit & Push\` (auto-sync is off until you turn it on).
+- **Direct browser-to-GitHub sync:** Your \`.leaf\` study file, \`layers/*.leaf\` overlay files, and commit history are read and written directly between your browser and \`https://api.github.com\`. Interleaf's servers never see, proxy, or store your Bible study files.
+- **Stateless OAuth token exchange:** If you sign in with the Interleaf GitHub App (scoped to a single repository you select), our Cloudflare Worker performs a stateless OAuth code exchange and token refresh with \`github.com\` (\`Cache-Control: no-store\`, same-origin enforced, zero database, zero token storage). Tokens are held only in your browser's local \`IndexedDB\` vault until you click \`Disconnect\` or revoke access on GitHub.
+
+## 3. Cookies, Analytics & Tracking
 
 - Interleaf sets **no tracking cookies**, loads **no advertising networks**, and runs **no behavioral analytics scripts**.
 - External font stylesheets (Google Fonts) may be fetched by your browser to render typography unless blocked by your browser or content blocker.
 
-## 3. Infrastructure & Server Logs
+## 4. Infrastructure & Server Logs
 
-Interleaf's static website and content-negotiation Worker are hosted on Cloudflare Workers. Like any public web server, Cloudflare may process transient network metadata (such as IP address, HTTP method, requested path, and user agent) strictly to route requests, prevent abuse, and serve static files reliably. We do not sell, rent, or share visitor data with third parties.
+Interleaf's static website, OAuth exchange endpoint, and content-negotiation Worker run on Cloudflare Workers. Like any public web server, Cloudflare may process transient network metadata (such as IP address, HTTP method, requested path, and user agent) strictly to route requests, prevent abuse, and serve static files reliably. We do not sell, rent, or share visitor data with third parties.
 
-## 4. Contact
+## 5. Contact
 
 If you have questions about this privacy policy, email Dylan Shade at \`dpshde@gmail.com\` or review the full open-source code at https://github.com/dpshde/interleaf.
 `,
     bodyHtml: `<h1>Privacy Policy</h1>
-      <p><em>Effective date: December 15, 2026</em></p>
-      <p>Interleaf (operated by <strong>DPS Labs</strong> at <code>https://interleaf.dpshade.workers.dev</code>) is built as a local-first, zero-account tool. Your Bible study notes, highlights, cross-references, and reading logs belong strictly to you.</p>
+      <p><em>Effective date: December 16, 2026</em></p>
+      <p>Interleaf (operated by <strong>DPS Labs</strong> at <code>https://interleaf.dpshade.workers.dev</code>) is built as a local-first, zero-custody tool. Your Bible study notes, highlights, cross-references, and reading logs belong strictly to you.</p>
       <h2>1. Local-First Data Storage</h2>
       <ul>
-        <li><strong>No accounts or logins:</strong> Interleaf never asks for your name, email address, or password to use the web reader or CLI.</li>
-        <li><strong>Browser-only persistence:</strong> Everything you highlight, note, verify, or query in the web reader is stored exclusively in your browser's <code>localStorage</code> (<code>interleaf.workspace.v1</code>). Your study content is never transmitted to our servers.</li>
-        <li><strong>Zero lock-in export:</strong> You can export your entire study file at any time as a plain-text <code>.leaf</code> file and clear local storage whenever you wish.</li>
+        <li><strong>No Interleaf accounts:</strong> Interleaf never asks for your name, email address, or password to use the web reader, Graph View, or CLI.</li>
+        <li><strong>Browser-local vault:</strong> Everything you highlight, note, verify, or query is stored locally in your browser's content-addressed <code>IndexedDB</code> database (<code>interleaf-vault</code>) with a lightweight <code>localStorage</code> boot mirror (<code>interleaf.workspace.v1</code>). Nothing leaves your device unless you explicitly connect GitHub Sync.</li>
+        <li><strong>Zero lock-in export:</strong> You can export your entire study at any time as a plain-text <code>.leaf</code> file or a standard Git <code>.bundle</code> repository and clear browser storage whenever you wish.</li>
       </ul>
-      <h2>2. Cookies, Analytics &amp; Tracking</h2>
+      <h2>2. Optional Single-Repo GitHub Sync</h2>
+      <ul>
+        <li><strong>Strictly opt-in:</strong> Connecting a private GitHub repository is optional and defaults to manual <strong>Commit &amp; Push</strong> (auto-sync stays off unless you enable it).</li>
+        <li><strong>Direct browser-to-GitHub sync:</strong> Your <code>study.leaf</code> file, <code>layers/*.leaf</code> overlays, and commit diffs flow directly between your browser and <code>api.github.com</code>. Interleaf's servers never see, proxy, or store your Bible study content.</li>
+        <li><strong>Stateless OAuth exchange:</strong> When you connect via the Interleaf GitHub App (scoped to a single repository you choose), our Cloudflare Worker performs only a stateless OAuth code exchange and token refresh with GitHub (<code>Cache-Control: no-store</code>, same-origin enforced, zero database, zero stored tokens). Access tokens stay in your browser's local <code>IndexedDB</code> until you click <strong>Disconnect</strong> or revoke the app on GitHub.</li>
+      </ul>
+      <h2>3. Cookies, Analytics &amp; Tracking</h2>
       <p>Interleaf sets <strong>zero tracking cookies</strong>, loads <strong>zero advertising pixels</strong>, and runs <strong>zero third-party behavioral analytics</strong>. Your browser may request web fonts from Google Fonts to render typography.</p>
-      <h2>3. Hosting &amp; Transient Edge Metadata</h2>
-      <p>Interleaf's static site and content-negotiation Worker run on Cloudflare Workers. As with any public web host, Cloudflare processes standard transient HTTP request metadata (IP address, path, status code, user agent) strictly to deliver assets and defend against abuse. We do not sell, rent, or broker visitor data.</p>
-      <h2>4. Contact</h2>
+      <h2>4. Hosting &amp; Transient Edge Metadata</h2>
+      <p>Interleaf's static site, OAuth exchange endpoint, and content-negotiation Worker run on Cloudflare Workers. As with any public web host, Cloudflare processes standard transient HTTP request metadata (IP address, path, status code, user agent) strictly to deliver assets and defend against abuse. We do not sell, rent, or broker visitor data.</p>
+      <h2>5. Contact</h2>
       <p>Questions about this policy can be sent to <a href="mailto:dpshde@gmail.com">dpshde@gmail.com</a>, and the entire application source can be audited at <a href="https://github.com/dpshde/interleaf">github.com/dpshde/interleaf</a>.</p>`,
   },
 ];

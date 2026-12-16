@@ -1408,7 +1408,7 @@ body,
   line-height: 1;
   height: 28px;
   padding: 0 10px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   text-decoration: none;
   cursor: pointer;
   white-space: nowrap;
@@ -1425,7 +1425,15 @@ body,
   background: var(--accent-soft);
   color: var(--accent);
   border-color: transparent;
-  font-weight: 600;
+}
+
+.drop-pill:focus-visible,
+.pick-chip:focus-visible,
+.disp-sync-btn:focus-visible,
+.sync-repo-link:focus-visible,
+.sync-link-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .omni-backdrop {
@@ -3479,7 +3487,7 @@ body,
   gap: 8px;
   padding: 9px 11px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-md);
   background: var(--bg);
 }
 
@@ -3550,7 +3558,7 @@ body,
   font-size: 12px;
   font-weight: 500;
   padding: 4px 9px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   cursor: pointer;
   max-width: 170px;
   overflow: hidden;
@@ -3574,7 +3582,7 @@ body,
   font-size: 11px;
   color: var(--ink-soft);
   padding: 2px 7px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   border: 1px solid var(--border);
   background: var(--bg);
   white-space: nowrap;
@@ -3608,7 +3616,7 @@ body,
 .sync-handshake {
   padding: 8px 10px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-md);
   background: var(--bg);
 }
 
@@ -3686,6 +3694,15 @@ body,
   color: var(--ok);
 }
 
+.sync-ext-link {
+  padding: 0 7px;
+  color: var(--ink-faint);
+}
+
+.sync-ext-link:hover {
+  color: var(--ink);
+}
+
 .sync-actions-row,
 .sync-repo-list {
   display: flex;
@@ -3726,7 +3743,7 @@ body,
   color: var(--guide);
   padding: 6px 9px;
   border: 1px solid color-mix(in srgb, var(--guide) 40%, var(--border));
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: var(--subtle);
 }
 
@@ -3840,8 +3857,26 @@ body,
 
 .omni-res-count,
 .tab-count,
-.history-meta {
+.history-meta,
+.sync-pill {
   font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 760px) {
+  .drop-pill {
+    min-height: 32px;
+    padding: 0 11px;
+  }
+  .sync-ext-link {
+    min-width: 32px;
+    padding: 0 8px;
+  }
+  .sync-link-btn {
+    display: inline-flex;
+    align-items: center;
+    min-height: 32px;
+    padding: 4px 5px;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

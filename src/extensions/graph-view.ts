@@ -15,6 +15,18 @@ import flowchart from "pele/diagrams/flowchart";
 import gitGraph from "pele/diagrams/gitGraph";
 import { humanRefLabel, parseRef, readerHrefForRef, splitTextWithAtRefs, type Translation } from "../core/bible";
 import { buildDiffHunks, styleLeafDiffLine, type DiffLine } from "../core/diff";
+import {
+  fetchRemoteCommitLog,
+  fetchRemoteFileAtRef,
+  normalizeRepoFilePath,
+  type GitHubSyncConfig,
+} from "../core/github-sync";
+import {
+  loadCachedRemoteSnapshot,
+  loadIdbVault,
+  saveCachedRemoteSnapshot,
+  saveIdbGitHubConfig,
+} from "../core/idb-store";
 import { parseDocument, type MarkArtifact, type ParsedDocument } from "../core/parser";
 import { PRESETS } from "../core/presets";
 import { loadFullBsbCorpus, loadKjvTranslation } from "../demo-provider";
@@ -66,6 +78,11 @@ interface ViewState {
   showFullSnapshot: boolean;
   commitDraft: string;
   savedWorkspace: Partial<SavedWorkspace> | null;
+  githubConfig: GitHubSyncConfig | null;
+  githubCommits: readonly SavedCommit[];
+  githubLoading: boolean;
+  historySource: "local" | "github";
+  userPickedHistorySource: boolean;
 }
 
 function el<K extends keyof HTMLElementTagNameMap>(
@@ -239,6 +256,11 @@ export function mountGraphView(root: HTMLElement): void {
     showFullSnapshot: false,
     commitDraft: "",
     savedWorkspace: saved,
+    githubConfig: null,
+    githubCommits: [],
+    githubLoading: false,
+    historySource: "local",
+    userPickedHistorySource: false,
   };
 
   // Memoization caches so clicking nodes/commits is O(1)
@@ -284,7 +306,62 @@ export function mountGraphView(root: HTMLElement): void {
   root.appendChild(shell);
 
   const patchWorkspace = (patch: Partial<SavedWorkspace>) => {
-    state.savedWorkspace = saveWorkspacePatch(patch, PRESETS[0].source, PRESETS[0].chapter);
+    state.savedWorkspace = saveWorkspacePatch(patch, PRESETS[0].source, PRESETS[0].chapter, state.savedWorkspace);
+  };
+
+  let githubHistoryStarted = false;
+  const ensureGitHubHistoryHydrated = () => {
+    const cfg = state.githubConfig;
+    if (!cfg || githubHistoryStarted) return;
+    githubHistoryStarted = true;
+    state.githubLoading = true;
+    if (state.tab === "history") renderToolbar(getActiveSourceData());
+
+    void (async () => {
+      try {
+        const log = await fetchRemoteCommitLog(cfg);
+        let activeCfg = log.config;
+        const recent = log.commits.slice(0, 12);
+        const pathNorm = normalizeRepoFilePath(activeCfg.path);
+        const loaded = await Promise.all(
+          recent.map(async (c): Promise<SavedCommit | null> => {
+            const key = `${activeCfg.owner}/${activeCfg.repo}@${c.sha}:${pathNorm}`;
+            let text = await loadCachedRemoteSnapshot(key);
+            if (text === null) {
+              const fetched = await fetchRemoteFileAtRef(activeCfg, c.sha).catch(() => null);
+              if (fetched) {
+                activeCfg = fetched.config;
+                text = fetched.content;
+                if (text !== null) void saveCachedRemoteSnapshot(key, text);
+              }
+            }
+            if (text === null) return null;
+            return {
+              id: `gh:${c.shortSha}`,
+              message: c.message,
+              timestampSec: c.timestampSec,
+              source: text,
+              layers: [],
+            };
+          }),
+        );
+        if (activeCfg !== cfg) {
+          state.githubConfig = activeCfg;
+          void saveIdbGitHubConfig(activeCfg);
+        }
+        const chronological = loaded.filter((c): c is SavedCommit => c !== null).reverse();
+        state.githubCommits = chronological;
+        state.githubLoading = false;
+        if (chronological.length > 0 && !state.userPickedHistorySource) {
+          state.historySource = "github";
+          state.selectedCommitId = null;
+        }
+        if (state.tab === "history") renderAll();
+      } catch {
+        state.githubLoading = false;
+        if (state.tab === "history") renderToolbar(getActiveSourceData());
+      }
+    })();
   };
 
   const showToast = (msg: string) => {
@@ -344,10 +421,11 @@ export function mountGraphView(root: HTMLElement): void {
     isWorkspace: boolean;
   } => {
     if (state.sourceId === "workspace" && state.savedWorkspace?.source) {
+      const useGitHub = state.historySource === "github" && state.githubCommits.length > 0;
       return {
         source: state.savedWorkspace.source,
         layers: state.savedWorkspace.layers ?? [],
-        commits: state.savedWorkspace.commits ?? [],
+        commits: useGitHub ? state.githubCommits : (state.savedWorkspace.commits ?? []),
         isWorkspace: true,
       };
     }
@@ -556,6 +634,7 @@ export function mountGraphView(root: HTMLElement): void {
       b.onclick = () => {
         if (state.tab === id) return;
         state.tab = id;
+        if (id === "history") ensureGitHubHistoryHydrated();
         renderAll();
       };
       seg.append(b);
@@ -567,7 +646,10 @@ export function mountGraphView(root: HTMLElement): void {
     const select = el("select", "gp-select");
     select.setAttribute("aria-label", "Study source");
     if (state.savedWorkspace?.source) {
-      const opt = el("option", undefined, "Saved Workspace (local)");
+      const wsLabel = state.githubConfig
+        ? `Saved Workspace (${state.githubConfig.owner}/${state.githubConfig.repo})`
+        : "Saved Workspace (local)";
+      const opt = el("option", undefined, wsLabel);
       opt.value = "workspace";
       opt.selected = state.sourceId === "workspace";
       select.append(opt);
@@ -645,7 +727,10 @@ export function mountGraphView(root: HTMLElement): void {
           source: data.source,
           layers: data.layers,
         };
-        patchWorkspace({ commits: [...data.commits, nextCommit] });
+        const existingLocal = state.savedWorkspace?.commits ?? [];
+        patchWorkspace({ commits: [...existingLocal, nextCommit] });
+        state.historySource = "local";
+        state.userPickedHistorySource = true;
         state.commitDraft = "";
         state.selectedCommitId = `c${state.savedWorkspace?.commits?.length ?? 1}`;
         showToast(`Committed "${msg}"`);
@@ -675,6 +760,36 @@ export function mountGraphView(root: HTMLElement): void {
         legend.append(it);
       }
       rightGroup.append(legend);
+    } else if (data.isWorkspace && state.githubConfig) {
+      if (state.githubCommits.length > 0) {
+        const seg = el("div", "gp-segmented gp-segmented-sm");
+        seg.append(
+          btn(
+            `gp-seg-btn${state.historySource === "github" ? " is-active" : ""}`,
+            `GitHub (${state.githubCommits.length})`,
+            () => {
+              state.historySource = "github";
+              state.userPickedHistorySource = true;
+              state.selectedCommitId = null;
+              renderAll();
+            },
+            `${state.githubConfig.owner}/${state.githubConfig.repo}`,
+          ),
+          btn(
+            `gp-seg-btn${state.historySource === "local" ? " is-active" : ""}`,
+            `Local (${(state.savedWorkspace?.commits ?? []).length})`,
+            () => {
+              state.historySource = "local";
+              state.userPickedHistorySource = true;
+              state.selectedCommitId = null;
+              renderAll();
+            },
+          ),
+        );
+        rightGroup.append(seg);
+      } else if (state.githubLoading) {
+        rightGroup.append(el("span", "gp-muted-note", `Loading ${state.githubConfig.owner}/${state.githubConfig.repo}…`));
+      }
     }
 
     toolbar.append(leftGroup, rightGroup);
@@ -1110,6 +1225,44 @@ export function mountGraphView(root: HTMLElement): void {
   });
 
   renderAll();
+
+  // Hydrate full IndexedDB vault (complete >1.5 MB study + unlimited commits + GitHub connection)
+  void loadIdbVault().then((vault) => {
+    if (!vault) return;
+    let shouldRender = false;
+    if (vault.workspace?.source?.trim()) {
+      const fullCommits =
+        vault.commits.length > 0 ? vault.commits : (vault.workspace.commits ?? state.savedWorkspace?.commits ?? []);
+      state.savedWorkspace = {
+        ...state.savedWorkspace,
+        ...vault.workspace,
+        commits: fullCommits,
+      };
+      if (!matchedPreset && state.sourceId !== "workspace") {
+        state.sourceId = "workspace";
+        state.selectedNodeId = params.get("ref") ? refToNodeId(params.get("ref")!) : null;
+        state.selectedCommitId = null;
+      }
+      if (vault.workspace.theme && vault.workspace.theme !== state.theme) {
+        state.theme = vault.workspace.theme;
+        shell.className = `gp-shell theme-${state.theme}`;
+      }
+      if (vault.workspace.translation && vault.workspace.translation !== state.translation) {
+        state.translation = vault.workspace.translation;
+      }
+      shouldRender = true;
+    }
+    if (vault.github) {
+      state.githubConfig = vault.github;
+      shouldRender = true;
+      if (state.tab === "history") {
+        ensureGitHubHistoryHydrated();
+      }
+    }
+    if (shouldRender) {
+      renderAll();
+    }
+  });
 
   // Lazily hydrate full bundled Scripture corpus (BSB + KJV if active) so inspector verses resolve beyond the initial seed
   void (state.translation === "KJV" ? loadKjvTranslation() : loadFullBsbCorpus()).then((loaded) => {

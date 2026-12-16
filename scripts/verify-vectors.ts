@@ -4,14 +4,21 @@ import os from "os";
 import path from "path";
 import { expandRefToVerses, humanRefLabel, parseRef, readerHrefForRef, splitTextWithAtRefs } from "../src/core/bible";
 import {
+  computeLayersSignature,
   decodeUtf8Base64,
   encodeUtf8Base64,
+  fetchRemoteCommitLog,
+  fetchRemoteFileAtRef,
   type GitHubSyncConfig,
   makeBlankLeafSource,
   normalizeRepoSlug,
+  pullRemoteLayers,
   pullRemoteLeaf,
   pushRemoteLeaf,
+  pushRemoteStudyAndLayers,
+  sanitizeLayerFilename,
 } from "../src/core/github-sync";
+import { contentHash } from "../src/core/idb-store";
 import { extractOmniHighlightSpec, splitOmniHighlight } from "../src/core/omniHighlight";
 import { mergeLeafForSync } from "../src/core/sync-merge";
 import workerHandler from "../worker/index";
@@ -1190,6 +1197,181 @@ date 2026-12-16
     { ASSETS: dummyAssets, GITHUB_CLIENT_ID: "Iv1.test", GITHUB_CLIENT_SECRET: "secret_test" },
   );
   assert(crossOriginRes.status === 403, "Worker rejects cross-origin OAuth token exchange with 403");
+
+  // 6. Content-addressed IndexedDB hashing & layer signature helpers
+  const hA1 = await contentHash(phoneLeaf);
+  const hA2 = await contentHash(phoneLeaf);
+  const hB = await contentHash(laptopLeaf);
+  assert(hA1.length >= 16 && hA1 === hA2 && hA1 !== hB, "contentHash is deterministic and distinct for different .leaf texts");
+  assert(
+    sanitizeLayerFilename("Commentary / Romans 8 Notes") === "Romans-8-Notes.leaf",
+    "sanitizeLayerFilename normalizes paths and enforces .leaf extension",
+  );
+  const sig1 = computeLayersSignature([
+    { name: "b.leaf", source: "by human:dylan\r\n" },
+    { name: "a", source: "by human:dylan\n" },
+  ]);
+  const sig2 = computeLayersSignature([
+    { name: "a.leaf", source: "by human:dylan" },
+    { name: "b.leaf", source: "by human:dylan" },
+  ]);
+  assert(sig1 === sig2 && sig1.length > 0, "computeLayersSignature is order-independent and CRLF-normalized");
+
+  // 7. Historical commit log parentSha + fetchRemoteFileAtRef (base64, >1 MB blob fallback, 404 -> null)
+  const logRes = await fetchRemoteCommitLog(baseCfg, (async () =>
+    new Response(
+      JSON.stringify([
+        {
+          sha: "aaaa111122223333",
+          parents: [{ sha: "0000111122223333" }],
+          commit: { message: "Add Romans 8 notes\n\nExtra body", author: { name: "Dylan", date: "2026-12-16T12:00:00Z" } },
+          html_url: "https://github.com/dylan/bible-study/commit/aaaa111122223333",
+        },
+        {
+          sha: "0000111122223333",
+          parents: [],
+          commit: { message: "Initial commit", author: { name: "Dylan", date: "2026-12-15T12:00:00Z" } },
+        },
+      ]),
+      { status: 200 },
+    )) as typeof fetch);
+  assert(
+    logRes.commits.length === 2 &&
+      logRes.commits[0].parentSha === "0000111122223333" &&
+      logRes.commits[1].parentSha === null,
+    "fetchRemoteCommitLog populates parentSha for inline commit diffs",
+  );
+
+  let fetchedRefBlob = false;
+  const refLarge = await fetchRemoteFileAtRef(baseCfg, "aaaa111122223333", {
+    fetchImpl: (async (url: RequestInfo | URL) => {
+      const u = String(url);
+      if (u.includes("/contents/study.leaf?ref=aaaa111122223333")) {
+        return new Response(JSON.stringify({ sha: "blob_hist_99", content: "", encoding: "none" }), { status: 200 });
+      }
+      if (u.includes("/git/blobs/blob_hist_99")) {
+        fetchedRefBlob = true;
+        return new Response(phoneLeaf, { status: 200 });
+      }
+      return new Response("missing", { status: 404 });
+    }) as typeof fetch,
+  });
+  assert(fetchedRefBlob && refLarge.content === phoneLeaf, "fetchRemoteFileAtRef falls back to /git/blobs/{sha} for >1 MB historical snapshots");
+
+  const refMissing = await fetchRemoteFileAtRef(baseCfg, "0000111122223333", {
+    fetchImpl: (async () => new Response("Not Found", { status: 404 })) as typeof fetch,
+  });
+  assert(refMissing.content === null, "fetchRemoteFileAtRef returns null cleanly on 404");
+
+  // 8. pullRemoteLayers (404 -> [] and populated layers/*.leaf)
+  const emptyLayersPull = await pullRemoteLayers(
+    baseCfg,
+    (async () => new Response("Not Found", { status: 404 })) as typeof fetch,
+  );
+  assert(
+    emptyLayersPull.layers.length === 0 && emptyLayersPull.config.syncedLayersSig === "",
+    "pullRemoteLayers handles missing layers/ folder with zero errors",
+  );
+
+  const layerSrc = 'by source:tsk\n@ROM.8.1\n  xref -> JHN.3.18 [rel parallel]\n';
+  const popLayersPull = await pullRemoteLayers(baseCfg, (async (url: RequestInfo | URL) => {
+    const u = String(url);
+    if (u.endsWith("/contents/layers?ref=main")) {
+      return new Response(
+        JSON.stringify([
+          { type: "file", name: "tsk.leaf", path: "layers/tsk.leaf" },
+          { type: "file", name: "README.md", path: "layers/README.md" },
+        ]),
+        { status: 200 },
+      );
+    }
+    if (u.includes("/contents/layers/tsk.leaf?ref=main")) {
+      return new Response(
+        JSON.stringify({ sha: "sha_tsk", content: encodeUtf8Base64(layerSrc), encoding: "base64" }),
+        { status: 200 },
+      );
+    }
+    return new Response("not found", { status: 404 });
+  }) as typeof fetch);
+  assert(
+    popLayersPull.layers.length === 1 &&
+      popLayersPull.layers[0].name === "tsk.leaf" &&
+      popLayersPull.layers[0].source === layerSrc &&
+      (popLayersPull.config.syncedLayerNames?.length ?? 0) === 1,
+    "pullRemoteLayers fetches layers/*.leaf files and ignores non-.leaf files",
+  );
+
+  // 9. pushRemoteStudyAndLayers: atomic Git Data Trees commit + safe layer deletion + 422 merge retry
+  let treePatchBodies: Array<{ base_tree: string; tree: Array<{ path: string; content?: string; sha?: string | null }> }> = [];
+  let refPatchAttempts = 0;
+  const atomicCfg: GitHubSyncConfig = {
+    ...baseCfg,
+    syncedLayerNames: ["old-removed.leaf", "already-gone.leaf"],
+    syncedLayersSig: "prev-sig",
+  };
+  const atomicPush = await pushRemoteStudyAndLayers(
+    atomicCfg,
+    phoneLeaf,
+    [{ name: "tsk.leaf", source: layerSrc }],
+    "Add TSK layer",
+    {
+      formatFn: formatDocument,
+      fetchImpl: (async (url: RequestInfo | URL, init?: RequestInit) => {
+        const u = String(url);
+        const method = (init?.method ?? "GET").toUpperCase();
+        if (method === "GET" && u.endsWith("/git/ref/heads/main")) {
+          return new Response(JSON.stringify({ object: { sha: refPatchAttempts === 0 ? "head_1" : "head_2" } }), { status: 200 });
+        }
+        if (method === "GET" && u.includes("/git/commits/head_")) {
+          return new Response(JSON.stringify({ tree: { sha: "base_tree_1" } }), { status: 200 });
+        }
+        if (method === "GET" && u.includes("/contents/layers?ref=main")) {
+          // Only old-removed.leaf still exists remotely; already-gone.leaf was deleted externally
+          return new Response(JSON.stringify([{ type: "file", name: "old-removed.leaf" }]), { status: 200 });
+        }
+        if (method === "POST" && u.endsWith("/git/trees")) {
+          const body = JSON.parse(String(init?.body ?? "{}")) as (typeof treePatchBodies)[number];
+          treePatchBodies.push(body);
+          return new Response(
+            JSON.stringify({ sha: "new_tree_1", tree: [{ path: "study.leaf", sha: "sha_primary_new" }] }),
+            { status: 201 },
+          );
+        }
+        if (method === "POST" && u.endsWith("/git/commits")) {
+          return new Response(JSON.stringify({ sha: "new_commit_atomic" }), { status: 201 });
+        }
+        if (method === "PATCH" && u.endsWith("/git/refs/heads/main")) {
+          refPatchAttempts++;
+          if (refPatchAttempts === 1) {
+            return new Response(JSON.stringify({ message: "Update is not a fast forward" }), { status: 422 });
+          }
+          return new Response(JSON.stringify({ object: { sha: "new_commit_atomic" } }), { status: 200 });
+        }
+        if (method === "GET" && u.includes("/contents/study.leaf?ref=main")) {
+          return new Response(
+            JSON.stringify({ sha: "sha_remote_head", content: encodeUtf8Base64(laptopLeaf), encoding: "base64" }),
+            { status: 200 },
+          );
+        }
+        return new Response(`unexpected ${method} ${u}`, { status: 500 });
+      }) as typeof fetch,
+    },
+  );
+  assert(
+    atomicPush.status === "merged" &&
+      refPatchAttempts === 2 &&
+      treePatchBodies.length === 2 &&
+      atomicPush.config.syncedLayerNames?.join(",") === "tsk.leaf",
+    "pushRemoteStudyAndLayers retries 422 non-fast-forward conflict with 3-way merge in a single atomic tree commit",
+  );
+  const finalTree = treePatchBodies[1].tree;
+  assert(
+    finalTree.some((e) => e.path === "study.leaf" && e.content?.includes("Spirit of life") && e.content?.includes("Anchored to v. 29")) &&
+      finalTree.some((e) => e.path === "layers/tsk.leaf" && e.content === layerSrc) &&
+      finalTree.some((e) => e.path === "layers/old-removed.leaf" && e.sha === null) &&
+      !finalTree.some((e) => e.path === "layers/already-gone.leaf"),
+    "atomic tree commit writes merged study.leaf + layers/tsk.leaf, deletes existing old-removed.leaf, and skips already-gone.leaf",
+  );
 }
 
 console.log(`ALL CONFORMANCE VECTORS + ROUND-TRIP ASSERTIONS PASSED (${checks} checks).`);

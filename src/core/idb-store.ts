@@ -1,24 +1,110 @@
 /**
- * Zero-dependency IndexedDB durable local cache for Interleaf.
+ * Zero-dependency content-addressed IndexedDB vault for Interleaf (`interleaf-vault` v2).
  *
- * Replaces the 5 MB / 25-commit `localStorage` ceiling so a 50-year `study.leaf`
- * (2-3 MB + full commit history) and GitHub sync metadata persist reliably offline
- * across reloads without silent quota truncation.
+ * - Stores `.leaf` texts deduplicated by SHA-1 hash in `blobs` so repeated snapshots
+ *   and unchanged layers never duplicate multi-megabyte strings.
+ * - Replaces the active commit index on save and prunes unreferenced blobs so 50 years
+ *   of study stays compact instead of growing unboundedly.
+ * - Caches immutable remote GitHub commit snapshots (`remote_snapshots`) for instant
+ *   offline inline `.leaf` diffs and 1-click restores.
+ * - Backwards-compatible with v1 records storing inline `source`.
  */
 
-import type { SavedCommit, SavedWorkspace } from "../storage";
+import type { SavedCommit, SavedOverlayLayer, SavedWorkspace } from "../storage";
 import type { GitHubSyncConfig } from "./github-sync";
 
 const DB_NAME = "interleaf-vault";
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_WORKSPACE = "workspace";
 const STORE_COMMITS = "commits";
 const STORE_SYNC = "sync";
+const STORE_BLOBS = "blobs";
+const STORE_REMOTE_SNAPSHOTS = "remote_snapshots";
+const MAX_REMOTE_SNAPSHOT_CACHE = 200;
 
 export interface IdbVaultData {
   readonly workspace: SavedWorkspace | null;
   readonly commits: readonly SavedCommit[];
   readonly github: GitHubSyncConfig | null;
+}
+
+interface StoredLayerRef {
+  readonly id: string;
+  readonly name: string;
+  readonly enabled: boolean;
+  readonly sourceHash?: string;
+  readonly source?: string;
+}
+
+interface StoredCommitRecord {
+  readonly id: string;
+  readonly message: string;
+  readonly timestampSec: number;
+  readonly seq?: number;
+  readonly sourceHash?: string;
+  readonly source?: string;
+  readonly layers?: readonly StoredLayerRef[];
+}
+
+interface StoredWorkspaceRecord {
+  readonly id: string;
+  readonly sourceHash?: string;
+  readonly source?: string;
+  readonly layers?: readonly StoredLayerRef[];
+  readonly commits?: readonly SavedCommit[];
+  readonly currentChapter: string;
+  readonly translation: "BSB" | "KJV";
+  readonly viewV11n: "eng" | "org";
+  readonly layout: "paragraph" | "vbv";
+  readonly marginNotes?: SavedWorkspace["marginNotes"];
+  readonly theme: "paper" | "ink";
+  readonly font?: SavedWorkspace["font"];
+  readonly orderMode?: SavedWorkspace["orderMode"];
+  readonly updatedAt?: number;
+}
+
+interface BlobRecord {
+  readonly hash: string;
+  readonly text: string;
+}
+
+interface RemoteSnapshotRecord {
+  readonly key: string;
+  readonly text: string;
+  readonly fetchedAt: number;
+}
+
+const enc = new TextEncoder();
+
+/**
+ * Computes a deterministic content hash (SHA-1 hex via Web Crypto when available,
+ * falling back to 64-bit FNV-1a + length for non-secure local contexts).
+ */
+export async function contentHash(text: string): Promise<string> {
+  if (globalThis.crypto?.subtle?.digest) {
+    try {
+      const bytes = enc.encode(text);
+      const copy = new Uint8Array(bytes.byteLength);
+      copy.set(bytes);
+      const digest = await globalThis.crypto.subtle.digest("SHA-1", copy);
+      const arr = new Uint8Array(digest);
+      let hex = "";
+      for (let i = 0; i < arr.length; i++) {
+        hex += arr[i].toString(16).padStart(2, "0");
+      }
+      return hex;
+    } catch {
+      // Fall through to deterministic pure-JS hash below
+    }
+  }
+  let h1 = 0x811c9dc5;
+  let h2 = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ ((c << 7) | (i & 0xff)), 0x01000193) >>> 0;
+  }
+  return `fnv-${h1.toString(16).padStart(8, "0")}${h2.toString(16).padStart(8, "0")}-${text.length}`;
 }
 
 let dbPromise: Promise<IDBDatabase | null> | null = null;
@@ -42,6 +128,12 @@ function openVaultDb(): Promise<IDBDatabase | null> {
         }
         if (!db.objectStoreNames.contains(STORE_SYNC)) {
           db.createObjectStore(STORE_SYNC, { keyPath: "id" });
+        }
+        if (!db.objectStoreNames.contains(STORE_BLOBS)) {
+          db.createObjectStore(STORE_BLOBS, { keyPath: "hash" });
+        }
+        if (!db.objectStoreNames.contains(STORE_REMOTE_SNAPSHOTS)) {
+          db.createObjectStore(STORE_REMOTE_SNAPSHOTS, { keyPath: "key" });
         }
       };
       req.onsuccess = () => {
@@ -82,40 +174,71 @@ function txDone(tx: IDBTransaction): Promise<void> {
   });
 }
 
+function resolveLayers(
+  raw: readonly StoredLayerRef[] | undefined,
+  blobs: ReadonlyMap<string, string>,
+): SavedOverlayLayer[] {
+  if (!raw || raw.length === 0) return [];
+  return raw.map((l) => ({
+    id: l.id,
+    name: l.name,
+    enabled: l.enabled,
+    source: l.sourceHash ? (blobs.get(l.sourceHash) ?? l.source ?? "") : (l.source ?? ""),
+  }));
+}
+
 export async function loadIdbVault(): Promise<IdbVaultData | null> {
   const db = await openVaultDb();
   if (!db) return null;
   try {
-    const tx = db.transaction([STORE_WORKSPACE, STORE_COMMITS, STORE_SYNC], "readonly");
+    const stores = [STORE_WORKSPACE, STORE_COMMITS, STORE_SYNC, STORE_BLOBS].filter((s) =>
+      db.objectStoreNames.contains(s),
+    );
+    const tx = db.transaction(stores, "readonly");
     const wsRecord = (await idbRequest(tx.objectStore(STORE_WORKSPACE).get("primary"))) as
-      | ({ id: string } & SavedWorkspace)
+      | StoredWorkspaceRecord
       | undefined;
     const rawCommits = (await idbRequest(tx.objectStore(STORE_COMMITS).getAll())) as
-      | Array<SavedCommit & { seq?: number }>
+      | StoredCommitRecord[]
       | undefined;
     const syncRecord = (await idbRequest(tx.objectStore(STORE_SYNC).get("github"))) as
       | { id: string; config: GitHubSyncConfig }
       | undefined;
+    const rawBlobs = db.objectStoreNames.contains(STORE_BLOBS)
+      ? ((await idbRequest(tx.objectStore(STORE_BLOBS).getAll())) as BlobRecord[] | undefined)
+      : [];
 
-    const commits = (rawCommits ?? [])
+    const blobMap = new Map<string, string>();
+    for (const b of rawBlobs ?? []) {
+      blobMap.set(b.hash, b.text);
+    }
+
+    const commits: SavedCommit[] = (rawCommits ?? [])
       .sort((a, b) => (a.seq ?? a.timestampSec) - (b.seq ?? b.timestampSec))
-      .map(({ id, message, timestampSec, source, layers }) => ({
-        id,
-        message,
-        timestampSec,
-        source,
-        layers,
+      .map((c) => ({
+        id: c.id,
+        message: c.message,
+        timestampSec: c.timestampSec,
+        source: c.sourceHash ? (blobMap.get(c.sourceHash) ?? c.source ?? "") : (c.source ?? ""),
+        layers: resolveLayers(c.layers, blobMap),
       }));
 
-    const workspace = wsRecord
+    const wsSource = wsRecord
+      ? wsRecord.sourceHash
+        ? (blobMap.get(wsRecord.sourceHash) ?? wsRecord.source ?? "")
+        : (wsRecord.source ?? "")
+      : "";
+
+    const workspace: SavedWorkspace | null = wsRecord
       ? {
-          source: wsRecord.source,
-          layers: wsRecord.layers,
+          source: wsSource,
+          layers: resolveLayers(wsRecord.layers, blobMap),
           commits: commits.length > 0 ? commits : wsRecord.commits,
           currentChapter: wsRecord.currentChapter,
           translation: wsRecord.translation,
           viewV11n: wsRecord.viewV11n,
           layout: wsRecord.layout,
+          marginNotes: wsRecord.marginNotes,
           theme: wsRecord.theme,
           font: wsRecord.font,
           orderMode: wsRecord.orderMode,
@@ -136,21 +259,90 @@ export async function saveIdbWorkspace(payload: SavedWorkspace): Promise<void> {
   const db = await openVaultDb();
   if (!db) return;
   try {
-    const tx = db.transaction([STORE_WORKSPACE, STORE_COMMITS], "readwrite");
-    const wsStore = tx.objectStore(STORE_WORKSPACE);
-    const { commits, ...rest } = payload;
-    wsStore.put({
-      id: "primary",
-      ...rest,
-      updatedAt: Date.now(),
-    });
-    if (commits && commits.length > 0) {
-      const commitStore = tx.objectStore(STORE_COMMITS);
-      for (let i = 0; i < commits.length; i++) {
-        const c = commits[i];
-        commitStore.put({ ...c, seq: c.timestampSec * 1000 + i });
+    // Compute content hashes BEFORE opening the IDB transaction (transactions auto-close across awaits!)
+    const neededBlobs = new Map<string, string>();
+    const addBlob = async (text: string): Promise<string> => {
+      const h = await contentHash(text);
+      if (!neededBlobs.has(h)) neededBlobs.set(h, text);
+      return h;
+    };
+
+    const wsSourceHash = await addBlob(payload.source);
+    const wsLayers: StoredLayerRef[] = [];
+    for (const l of payload.layers ?? []) {
+      wsLayers.push({
+        id: l.id,
+        name: l.name,
+        enabled: l.enabled,
+        sourceHash: await addBlob(l.source),
+      });
+    }
+
+    const commitRecords: StoredCommitRecord[] = [];
+    if (payload.commits && payload.commits.length > 0) {
+      for (let i = 0; i < payload.commits.length; i++) {
+        const c = payload.commits[i];
+        const layerRefs: StoredLayerRef[] = [];
+        for (const l of c.layers) {
+          layerRefs.push({
+            id: l.id,
+            name: l.name,
+            enabled: l.enabled,
+            sourceHash: await addBlob(l.source),
+          });
+        }
+        commitRecords.push({
+          id: c.id,
+          message: c.message,
+          timestampSec: c.timestampSec,
+          seq: c.timestampSec * 1000 + i,
+          sourceHash: await addBlob(c.source),
+          layers: layerRefs,
+        });
       }
     }
+
+    const tx = db.transaction([STORE_WORKSPACE, STORE_COMMITS, STORE_BLOBS], "readwrite");
+    const wsStore = tx.objectStore(STORE_WORKSPACE);
+    const commitStore = tx.objectStore(STORE_COMMITS);
+    const blobStore = tx.objectStore(STORE_BLOBS);
+
+    wsStore.put({
+      id: "primary",
+      sourceHash: wsSourceHash,
+      layers: wsLayers,
+      currentChapter: payload.currentChapter,
+      translation: payload.translation,
+      viewV11n: payload.viewV11n,
+      layout: payload.layout,
+      marginNotes: payload.marginNotes,
+      theme: payload.theme,
+      font: payload.font,
+      orderMode: payload.orderMode,
+      updatedAt: Date.now(),
+    } satisfies StoredWorkspaceRecord);
+
+    if (payload.commits) {
+      // Replace commit list cleanly so pruned commits do not linger forever
+      commitStore.clear();
+      for (const rec of commitRecords) {
+        commitStore.put(rec);
+      }
+    }
+
+    // Upsert referenced blobs and prune unreferenced blobs when we own the full commit set
+    for (const [hash, text] of neededBlobs) {
+      blobStore.put({ hash, text } satisfies BlobRecord);
+    }
+    if (payload.commits) {
+      const existingKeys = (await idbRequest(blobStore.getAllKeys())) as string[];
+      for (const key of existingKeys) {
+        if (!neededBlobs.has(key)) {
+          blobStore.delete(key);
+        }
+      }
+    }
+
     await txDone(tx);
   } catch {
     // Gracefully ignore storage quota / private-mode IndexedDB errors
@@ -171,5 +363,48 @@ export async function saveIdbGitHubConfig(config: GitHubSyncConfig | null): Prom
     await txDone(tx);
   } catch {
     // Gracefully ignore private-mode IndexedDB errors
+  }
+}
+
+const memRemoteSnapshotCache = new Map<string, string>();
+
+export async function loadCachedRemoteSnapshot(key: string): Promise<string | null> {
+  const mem = memRemoteSnapshotCache.get(key);
+  if (mem !== undefined) return mem;
+  const db = await openVaultDb();
+  if (!db || !db.objectStoreNames.contains(STORE_REMOTE_SNAPSHOTS)) return null;
+  try {
+    const tx = db.transaction([STORE_REMOTE_SNAPSHOTS], "readonly");
+    const rec = (await idbRequest(tx.objectStore(STORE_REMOTE_SNAPSHOTS).get(key))) as
+      | RemoteSnapshotRecord
+      | undefined;
+    if (rec) {
+      memRemoteSnapshotCache.set(key, rec.text);
+      return rec.text;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveCachedRemoteSnapshot(key: string, text: string): Promise<void> {
+  memRemoteSnapshotCache.set(key, text);
+  const db = await openVaultDb();
+  if (!db || !db.objectStoreNames.contains(STORE_REMOTE_SNAPSHOTS)) return;
+  try {
+    const tx = db.transaction([STORE_REMOTE_SNAPSHOTS], "readwrite");
+    const store = tx.objectStore(STORE_REMOTE_SNAPSHOTS);
+    store.put({ key, text, fetchedAt: Date.now() } satisfies RemoteSnapshotRecord);
+    const all = (await idbRequest(store.getAll())) as RemoteSnapshotRecord[];
+    if (all.length > MAX_REMOTE_SNAPSHOT_CACHE) {
+      all.sort((a, b) => a.fetchedAt - b.fetchedAt);
+      for (const old of all.slice(0, all.length - MAX_REMOTE_SNAPSHOT_CACHE)) {
+        store.delete(old.key);
+      }
+    }
+    await txDone(tx);
+  } catch {
+    // Ignore cache write errors
   }
 }

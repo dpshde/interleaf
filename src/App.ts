@@ -12,6 +12,7 @@ import {
   DisconnectGitHub,
   ExportGitBundle,
   ExportLeafFile,
+  FetchGitHubCommitDiff,
   FormatWithWasm,
   type GitHubSyncOutcome,
   HydrateVault,
@@ -28,11 +29,12 @@ import {
   PullGitHubStudy,
   PushGitHubStudy,
   ResolveGitHubInit,
+  RestoreGitHubCommit,
   SaveWorkspace,
   SetGitHubAutoSync,
   StartGitHubOAuth,
 } from "./storage";
-import { makeBlankLeafSource } from "./core/github-sync";
+import { computeLayersSignature, makeBlankLeafSource, sanitizeLayerFilename } from "./core/github-sync";
 import {
   BOOK_BY_CODE,
   BOOKS,
@@ -186,10 +188,17 @@ const GitHubRepoItem = Schema.Struct({
 const GitHubRemoteCommitItem = Schema.Struct({
   sha: Schema.String,
   shortSha: Schema.String,
+  parentSha: Schema.NullOr(Schema.String),
   message: Schema.String,
   author: Schema.String,
   timestampSec: Schema.Number,
   htmlUrl: Schema.String,
+});
+
+const GitHubLoadedDiff = Schema.Struct({
+  sha: Schema.String,
+  currentSource: Schema.String,
+  parentSource: Schema.String,
 });
 
 const GitHubConnectionInfo = Schema.Struct({
@@ -202,6 +211,7 @@ const GitHubConnectionInfo = Schema.Struct({
   autoSync: Schema.Boolean,
   remoteExists: Schema.Boolean,
   syncedSource: Schema.NullOr(Schema.String),
+  syncedLayersSig: Schema.String,
 });
 
 const Model = Schema.Struct({
@@ -260,10 +270,14 @@ const Model = Schema.Struct({
   ghAutoSync: Schema.Boolean,
   ghRemoteExists: Schema.Boolean,
   ghSyncedSource: Schema.NullOr(Schema.String),
+  ghSyncedLayersSig: Schema.String,
   ghRemoteLineCount: Schema.Number,
   ghError: Schema.NullOr(Schema.String),
   ghRepos: Schema.Array(GitHubRepoItem),
   ghRemoteCommits: Schema.Array(GitHubRemoteCommitItem),
+  ghLoadedDiff: Schema.NullOr(GitHubLoadedDiff),
+  ghLoadingDiffSha: Schema.NullOr(Schema.String),
+  ghRestoringSha: Schema.NullOr(Schema.String),
   ghTokenFormOpen: Schema.Boolean,
   ghRepoDraft: Schema.String,
   ghBranchDraft: Schema.String,
@@ -420,9 +434,27 @@ const Msg = UiSchema.TaggedEnum({
       "error",
     ]),
     source: Schema.NullOr(Schema.String),
+    layers: Schema.NullOr(Schema.Array(OverlayLayer)),
     remoteLineCount: Schema.Number,
     connection: Schema.NullOr(GitHubConnectionInfo),
     commits: Schema.Array(GitHubRemoteCommitItem),
+    error: Schema.NullOr(Schema.String),
+  },
+  ToggleRemoteCommitDiff: { sha: Schema.String, parentSha: Schema.NullOr(Schema.String) },
+  RemoteCommitDiffLoaded: {
+    ok: Schema.Boolean,
+    sha: Schema.String,
+    currentSource: Schema.String,
+    parentSource: Schema.String,
+    error: Schema.NullOr(Schema.String),
+  },
+  RestoreRemoteCommit: { sha: Schema.String, shortSha: Schema.String, message: Schema.String },
+  RemoteCommitRestored: {
+    ok: Schema.Boolean,
+    sha: Schema.String,
+    shortSha: Schema.String,
+    message: Schema.String,
+    source: Schema.NullOr(Schema.String),
     error: Schema.NullOr(Schema.String),
   },
   GitHubCopyClone: {},
@@ -1928,6 +1960,7 @@ function mapSyncOutcome(res: GitHubSyncOutcome): Msg {
     offline: res.offline,
     action: res.action,
     source: res.source,
+    layers: res.layers ? [...res.layers] : null,
     remoteLineCount: res.remoteLineCount,
     connection: res.connection,
     commits: [...res.commits],
@@ -1942,12 +1975,15 @@ function persistSourceCmds(
   extra: readonly AppCmd[] = [],
 ): AppCmd[] {
   const cmds: AppCmd[] = [...extra, persistCmd(next)];
+  const changed =
+    next.source !== prev.source ||
+    computeLayersSignature(next.layers) !== computeLayersSignature(prev.layers);
   if (
     prev.ghAutoSync &&
     isGitHubConnected(prev) &&
     prev.ghStatus !== "needs_init" &&
     prev.ghStatus !== "needs_choice" &&
-    next.source !== prev.source
+    changed
   ) {
     cmds.push(
       DebounceGitHubPush.make({ rev: nextRev, delayMs: 2500 }).pipe(
@@ -1958,10 +1994,59 @@ function persistSourceCmds(
   return cmds;
 }
 
-function nextSyncStatusAfterEdit(prev: Model, nextSource: string): GitHubSyncStatus {
-  if (!isGitHubConnected(prev) || nextSource === prev.source) return prev.ghStatus;
+function nextSyncStatusAfterEdit(
+  prev: Model,
+  nextSource: string,
+  nextLayers?: readonly OverlayLayer[],
+): GitHubSyncStatus {
+  const layersChanged =
+    nextLayers !== undefined && computeLayersSignature(nextLayers) !== computeLayersSignature(prev.layers);
+  if (!isGitHubConnected(prev) || (nextSource === prev.source && !layersChanged)) return prev.ghStatus;
   if (prev.ghStatus === "needs_init" || prev.ghStatus === "needs_choice") return prev.ghStatus;
   return prev.ghStatus === "offline" ? "offline" : "pending";
+}
+
+function renderLeafDiffBox(
+  h: Html.H<Msg>,
+  tools: StudyTools | null,
+  diffData: ReturnType<StudyTools["summarizeDiff"]>,
+  keyPrefix: string,
+  emptyText: string,
+) {
+  return h.div.class("leaf-diff-box").children(
+    ...(diffData.hunks.length === 0
+      ? [h.div.class("leaf-diff-empty").children(emptyText)]
+      : diffData.hunks.flatMap((hunk, hi) => [
+          h.div.key(`${keyPrefix}h:${hi}`).class("leaf-diff-hunk").children(hunk.header),
+          ...hunk.lines.map((dl, li) => {
+            const segs = tools ? tools.styleLeafDiffLine(dl) : [];
+            return h.div
+              .key(`${keyPrefix}l:${hi}:${li}`)
+              .class(
+                "leaf-diff-row",
+                dl.kind === "add" ? "is-add" : dl.kind === "del" ? "is-del" : "is-ctx",
+              )
+              .children(
+                h.span.class("leaf-diff-num").children(dl.oldLine !== null ? String(dl.oldLine) : ""),
+                h.span.class("leaf-diff-num").children(dl.newLine !== null ? String(dl.newLine) : ""),
+                h.span.class("leaf-diff-sign").children(dl.kind === "add" ? "+" : dl.kind === "del" ? "−" : " "),
+                h.span.class("leaf-diff-code").children(
+                  ...(segs.length > 0
+                    ? segs.map((seg, si) =>
+                        h.span
+                          .key(`${keyPrefix}s:${si}`)
+                          .class(
+                            seg.tokenKind !== "plain" ? `tok-${seg.tokenKind}` : "",
+                            seg.changed && "leaf-diff-inline",
+                          )
+                          .children(seg.text),
+                      )
+                    : [h.text(" ")]),
+                ),
+              );
+          }),
+        ])),
+  );
 }
 
 function persistCmd(m: {
@@ -2163,10 +2248,14 @@ export const App = Html.component({
       ghAutoSync: false,
       ghRemoteExists: false,
       ghSyncedSource: null,
+      ghSyncedLayersSig: "",
       ghRemoteLineCount: 0,
       ghError: null,
       ghRepos: [],
       ghRemoteCommits: [],
+      ghLoadedDiff: null,
+      ghLoadingDiffSha: null,
+      ghRestoringSha: null,
       ghTokenFormOpen: false,
       ghRepoDraft: "",
       ghBranchDraft: "main",
@@ -3367,9 +3456,11 @@ export const App = Html.component({
         const cmds: AppCmd[] = [persistCmd({ ...$.model, commits: nextCommits })];
         if (isGitHubConnected($.model)) {
           cmds.push(
-            PushGitHubStudy.make({ localSource: $.model.source, message: msg }).pipe(
-              Command.map(mapSyncOutcome),
-            ),
+            PushGitHubStudy.make({
+              localSource: $.model.source,
+              layers: [...$.model.layers],
+              message: msg,
+            }).pipe(Command.map(mapSyncOutcome)),
           );
         }
         return $.evolve({
@@ -3466,10 +3557,12 @@ export const App = Html.component({
         const p = $.model.pendingImport;
         if (!p) return $.model;
         const layerSource = applyImportTags(p);
-        const layerName = p.filename.endsWith(".leaf") ? p.filename : `${p.filename.replace(/\.[^.]+$/, "")}.leaf`;
+        const layerName = sanitizeLayerFilename(
+          p.filename.endsWith(".leaf") ? p.filename : `${p.filename.replace(/\.[^.]+$/, "")}.leaf`,
+        );
         const nextLayers = [
-          ...$.model.layers.filter((l) => l.name !== layerName),
-          { id: `layer:${Date.now()}`, name: layerName, source: layerSource, enabled: true },
+          ...$.model.layers.filter((l) => sanitizeLayerFilename(l.name) !== layerName),
+          { id: `layer:${layerName}`, name: layerName, source: layerSource, enabled: true },
         ];
         const nextCommits = appendCommitIfChanged(
           $.model.commits,
@@ -3477,11 +3570,15 @@ export const App = Html.component({
           $.model.source,
           nextLayers,
         );
+        const nextRev = $.model.syncEditRev + 1;
+        const nextModel = { ...$.model, layers: nextLayers, commits: nextCommits, syncEditRev: nextRev };
         return $.evolve({
           layers: nextLayers,
           commits: nextCommits,
           pendingImport: null,
-        }).run(persistCmd({ ...$.model, layers: nextLayers, commits: nextCommits }));
+          syncEditRev: nextRev,
+          ghStatus: nextSyncStatusAfterEdit($.model, $.model.source, nextLayers),
+        }).run(...persistSourceCmds($.model, nextModel, nextRev));
       },
       CommitImportReplace: () => {
         const p = $.model.pendingImport;
@@ -3513,7 +3610,13 @@ export const App = Html.component({
       },
       RemoveLayer: ({ id }) => {
         const nextLayers = $.model.layers.filter((l) => l.id !== id);
-        return $.evolve({ layers: nextLayers }).run(persistCmd({ ...$.model, layers: nextLayers }));
+        const nextRev = $.model.syncEditRev + 1;
+        const nextModel = { ...$.model, layers: nextLayers, syncEditRev: nextRev };
+        return $.evolve({
+          layers: nextLayers,
+          syncEditRev: nextRev,
+          ghStatus: nextSyncStatusAfterEdit($.model, $.model.source, nextLayers),
+        }).run(...persistSourceCmds($.model, nextModel, nextRev));
       },
       FoldLayerIntoPrimary: ({ id }) => {
         const target = $.model.layers.find((l) => l.id === id);
@@ -3555,7 +3658,7 @@ export const App = Html.component({
           layers: nextLayers,
           commits: nextCommits,
           syncEditRev: nextRev,
-          ghStatus: nextSyncStatusAfterEdit($.model, combined),
+          ghStatus: nextSyncStatusAfterEdit($.model, combined, nextLayers),
         }).run(...persistSourceCmds($.model, nextModel, nextRev));
       },
       CopySkillCurl: () =>
@@ -3607,9 +3710,11 @@ export const App = Html.component({
         if (connection) {
           lastBackgroundPullAt = Date.now();
           cmds.push(
-            PullGitHubStudy.make({ localSource: nextSource, ignoreEtag: false }).pipe(
-              Command.map(mapSyncOutcome),
-            ),
+            PullGitHubStudy.make({
+              localSource: nextSource,
+              localLayers: nextLayers,
+              ignoreEtag: false,
+            }).pipe(Command.map(mapSyncOutcome)),
           );
           return $.evolve({
             source: nextSource,
@@ -3627,6 +3732,7 @@ export const App = Html.component({
             ghAutoSync: connection.autoSync,
             ghRemoteExists: connection.remoteExists,
             ghSyncedSource: connection.syncedSource,
+            ghSyncedLayersSig: connection.syncedLayersSig,
             ghError: oauthError,
           }).run(...cmds);
         }
@@ -3724,7 +3830,11 @@ export const App = Html.component({
       GitHubResolveInit: ({ mode }) => {
         if (!isGitHubConnected($.model)) return $.model;
         return $.evolve({ ghStatus: "syncing", ghError: null }).run(
-          ResolveGitHubInit.make({ mode, localSource: $.model.source }).pipe(Command.map(mapSyncOutcome)),
+          ResolveGitHubInit.make({
+            mode,
+            localSource: $.model.source,
+            layers: [...$.model.layers],
+          }).pipe(Command.map(mapSyncOutcome)),
         );
       },
       GitHubToggleAutoSync: () => {
@@ -3732,9 +3842,11 @@ export const App = Html.component({
         const cmds: AppCmd[] = [SetGitHubAutoSync.make({ enabled: nextAuto })];
         if (nextAuto && isGitHubConnected($.model) && $.model.ghStatus === "pending") {
           cmds.push(
-            PushGitHubStudy.make({ localSource: $.model.source, message: "Sync study.leaf" }).pipe(
-              Command.map(mapSyncOutcome),
-            ),
+            PushGitHubStudy.make({
+              localSource: $.model.source,
+              layers: [...$.model.layers],
+              message: "Sync study.leaf",
+            }).pipe(Command.map(mapSyncOutcome)),
           );
         }
         return $.evolve({
@@ -3755,23 +3867,27 @@ export const App = Html.component({
           presetId: "saved",
           chapterEditorDraft: null,
           syncEditRev: nextRev,
-          ghStatus: nextSyncStatusAfterEdit($.model, blank),
+          ghStatus: nextSyncStatusAfterEdit($.model, blank, []),
         }).run(...persistSourceCmds($.model, nextModel, nextRev));
       },
       GitHubSyncNow: () => {
         if (!isGitHubConnected($.model)) return $.model;
         if ($.model.ghAutoSync && $.model.ghStatus === "pending") {
           return $.evolve({ ghStatus: "syncing", ghError: null }).run(
-            PushGitHubStudy.make({ localSource: $.model.source, message: "Sync study.leaf" }).pipe(
-              Command.map(mapSyncOutcome),
-            ),
+            PushGitHubStudy.make({
+              localSource: $.model.source,
+              layers: [...$.model.layers],
+              message: "Sync study.leaf",
+            }).pipe(Command.map(mapSyncOutcome)),
           );
         }
         lastBackgroundPullAt = Date.now();
         return $.evolve({ ghStatus: "syncing", ghError: null }).run(
-          PullGitHubStudy.make({ localSource: $.model.source, ignoreEtag: true }).pipe(
-            Command.map(mapSyncOutcome),
-          ),
+          PullGitHubStudy.make({
+            localSource: $.model.source,
+            localLayers: [...$.model.layers],
+            ignoreEtag: true,
+          }).pipe(Command.map(mapSyncOutcome)),
         );
       },
       GitHubBackgroundPull: () => {
@@ -3786,18 +3902,22 @@ export const App = Html.component({
         }
         if ($.model.ghAutoSync && $.model.ghStatus === "pending") {
           return $.evolve({ ghStatus: "syncing", ghError: null }).run(
-            PushGitHubStudy.make({ localSource: $.model.source, message: "Sync study.leaf" }).pipe(
-              Command.map(mapSyncOutcome),
-            ),
+            PushGitHubStudy.make({
+              localSource: $.model.source,
+              layers: [...$.model.layers],
+              message: "Sync study.leaf",
+            }).pipe(Command.map(mapSyncOutcome)),
           );
         }
         const now = Date.now();
         if (now - lastBackgroundPullAt < 15_000) return $.model;
         lastBackgroundPullAt = now;
         return $.run(
-          PullGitHubStudy.make({ localSource: $.model.source, ignoreEtag: false }).pipe(
-            Command.map(mapSyncOutcome),
-          ),
+          PullGitHubStudy.make({
+            localSource: $.model.source,
+            localLayers: [...$.model.layers],
+            ignoreEtag: false,
+          }).pipe(Command.map(mapSyncOutcome)),
         );
       },
       GitHubPushDebounceFired: ({ rev, flush }) => {
@@ -3805,12 +3925,14 @@ export const App = Html.component({
           return $.model;
         }
         return $.evolve({ ghStatus: "syncing", ghError: null }).run(
-          PushGitHubStudy.make({ localSource: $.model.source, message: "Update study.leaf" }).pipe(
-            Command.map(mapSyncOutcome),
-          ),
+          PushGitHubStudy.make({
+            localSource: $.model.source,
+            layers: [...$.model.layers],
+            message: "Update study.leaf",
+          }).pipe(Command.map(mapSyncOutcome)),
         );
       },
-      GitHubSyncDone: ({ ok, offline, action, source, remoteLineCount, connection, commits, error }) => {
+      GitHubSyncDone: ({ ok, offline, action, source, layers, remoteLineCount, connection, commits, error }) => {
         if (!ok) {
           return $.evolve({
             ghStatus: offline
@@ -3823,6 +3945,18 @@ export const App = Html.component({
         }
         const nextSource = source ?? $.model.source;
         const sourceChanged = nextSource !== $.model.source;
+        const enabledByName = new Map(
+          $.model.layers.map((l) => [sanitizeLayerFilename(l.name), l.enabled] as const),
+        );
+        const nextLayers =
+          layers !== null
+            ? layers.map((l) => ({
+                ...l,
+                enabled: enabledByName.get(sanitizeLayerFilename(l.name)) ?? l.enabled,
+              }))
+            : [...$.model.layers];
+        const layersChanged =
+          layers !== null && computeLayersSignature(nextLayers) !== computeLayersSignature($.model.layers);
         const commitMsg =
           action === "merged"
             ? "Sync & merge with GitHub"
@@ -3834,8 +3968,8 @@ export const App = Html.component({
                   ? "Push study.leaf to GitHub"
                   : null;
         const nextCommits =
-          (sourceChanged || action === "pushed") && commitMsg
-            ? appendCommitIfChanged($.model.commits, commitMsg, nextSource, $.model.layers)
+          (sourceChanged || layersChanged || action === "pushed") && commitMsg
+            ? appendCommitIfChanged($.model.commits, commitMsg, nextSource, nextLayers)
             : $.model.commits;
         const nextStatus: GitHubSyncStatus =
           action === "needs_init"
@@ -3848,12 +3982,14 @@ export const App = Html.component({
         const nextModel = {
           ...$.model,
           source: nextSource,
+          layers: nextLayers,
           commits: nextCommits,
         };
         const step = $.evolve({
           source: nextSource,
+          layers: nextLayers,
           presetId:
-            sourceChanged || action === "connected" || action === "pushed" || action === "merged"
+            sourceChanged || layersChanged || action === "connected" || action === "pushed" || action === "merged"
               ? "saved"
               : $.model.presetId,
           chapterEditorDraft: sourceChanged ? null : $.model.chapterEditorDraft,
@@ -3868,6 +4004,7 @@ export const App = Html.component({
           ghAutoSync: connection?.autoSync ?? $.model.ghAutoSync,
           ghRemoteExists: connection?.remoteExists ?? $.model.ghRemoteExists,
           ghSyncedSource: connection ? connection.syncedSource : $.model.ghSyncedSource,
+          ghSyncedLayersSig: connection ? connection.syncedLayersSig : $.model.ghSyncedLayersSig,
           ghRemoteLineCount: remoteLineCount > 0 ? remoteLineCount : $.model.ghRemoteLineCount,
           ghError: null,
           ghTokenDraft: "",
@@ -3875,7 +4012,92 @@ export const App = Html.component({
           ghRepos: [],
           ghRemoteCommits: commits.length > 0 ? [...commits] : $.model.ghRemoteCommits,
         });
-        return sourceChanged || action === "pushed" ? step.run(persistCmd(nextModel)) : step;
+        return sourceChanged || layersChanged || action === "pushed" ? step.run(persistCmd(nextModel)) : step;
+      },
+      ToggleRemoteCommitDiff: ({ sha, parentSha }) => {
+        const key = `gh:${sha}`;
+        if ($.model.expandedCommitId === key) {
+          return $.evolve({ expandedCommitId: null, ghLoadingDiffSha: null });
+        }
+        const cmds: AppCmd[] = [];
+        if (!getStudyTools()) {
+          cmds.push(LoadStudyTools.make().pipe(Command.map(() => Msg.DataHydrated())));
+        }
+        if ($.model.ghLoadedDiff?.sha === sha) {
+          const step = $.evolve({ expandedCommitId: key, ghLoadingDiffSha: null });
+          return cmds.length > 0 ? step.run(...cmds) : step;
+        }
+        cmds.push(
+          FetchGitHubCommitDiff.make({ sha, parentSha }).pipe(
+            Command.map((res) => Msg.RemoteCommitDiffLoaded(res)),
+          ),
+        );
+        return $.evolve({
+          expandedCommitId: key,
+          ghLoadingDiffSha: sha,
+          ghError: null,
+        }).run(...cmds);
+      },
+      RemoteCommitDiffLoaded: ({ ok, sha, currentSource, parentSource, error }) => {
+        const clearLoading = $.model.ghLoadingDiffSha === sha ? null : $.model.ghLoadingDiffSha;
+        if (!ok) {
+          return $.evolve({
+            ghLoadingDiffSha: clearLoading,
+            expandedCommitId: $.model.expandedCommitId === `gh:${sha}` ? null : $.model.expandedCommitId,
+            ghError: error ?? "Could not load commit diff from GitHub.",
+          });
+        }
+        return $.evolve({
+          ghLoadingDiffSha: clearLoading,
+          ghLoadedDiff: { sha, currentSource, parentSource },
+        });
+      },
+      RestoreRemoteCommit: ({ sha, shortSha, message }) => {
+        if (!isGitHubConnected($.model)) return $.model;
+        return $.evolve({ ghRestoringSha: sha, ghError: null }).run(
+          RestoreGitHubCommit.make({ sha, shortSha, message }).pipe(
+            Command.map((res) => Msg.RemoteCommitRestored(res)),
+          ),
+        );
+      },
+      RemoteCommitRestored: ({ ok, sha, shortSha, message, source, error }) => {
+        const clearRestoring = $.model.ghRestoringSha === sha ? null : $.model.ghRestoringSha;
+        if (!ok || source === null) {
+          return $.evolve({
+            ghRestoringSha: clearRestoring,
+            ghError: error ?? "Could not restore commit from GitHub.",
+          });
+        }
+        const withBackup = appendCommitIfChanged(
+          $.model.commits,
+          "Auto-save before restore",
+          $.model.source,
+          $.model.layers,
+        );
+        const nextCommits = appendCommitIfChanged(
+          withBackup,
+          `Restore ${shortSha}: ${message}`,
+          source,
+          $.model.layers,
+        );
+        const nextRev = $.model.syncEditRev + 1;
+        const nextModel = {
+          ...$.model,
+          source,
+          commits: nextCommits,
+          presetId: "saved",
+          syncEditRev: nextRev,
+        };
+        return $.evolve({
+          source,
+          presetId: "saved",
+          chapterEditorDraft: null,
+          commits: nextCommits,
+          syncEditRev: nextRev,
+          ghRestoringSha: clearRestoring,
+          ghError: null,
+          ghStatus: nextSyncStatusAfterEdit($.model, source),
+        }).run(...persistSourceCmds($.model, nextModel, nextRev));
       },
       GitHubCopyClone: () => {
         if (!$.model.ghOwner || !$.model.ghRepo) return $.model;
@@ -3894,10 +4116,14 @@ export const App = Html.component({
           ghAutoSync: false,
           ghRemoteExists: false,
           ghSyncedSource: null,
+          ghSyncedLayersSig: "",
           ghRemoteLineCount: 0,
           ghError: null,
           ghRepos: [],
           ghRemoteCommits: [],
+          ghLoadedDiff: null,
+          ghLoadingDiffSha: null,
+          ghRestoringSha: null,
           ghTokenDraft: "",
         }).run(DisconnectGitHub.make()),
       SetTranslation: ({ translation }) => {
@@ -5757,12 +5983,15 @@ export const App = Html.component({
                     const isPresetWorkspace = PRESETS.some((p) => p.id === model.presetId);
                     const localLines = model.source.split(/\r?\n/).filter((l) => l.trim()).length;
                     const needsDecision = model.ghStatus === "needs_init" || model.ghStatus === "needs_choice";
-                    const isAheadOfGitHub =
+                    const sourceAheadOfGitHub =
                       connected &&
                       (!model.ghRemoteExists ||
                         model.ghSyncedSource === null ||
                         model.source.replace(/\r\n/g, "\n").trim() !==
                           model.ghSyncedSource.replace(/\r\n/g, "\n").trim());
+                    const layersAheadOfGitHub =
+                      connected && computeLayersSignature(model.layers) !== model.ghSyncedLayersSig;
+                    const isAheadOfGitHub = sourceAheadOfGitHub || layersAheadOfGitHub;
                     const hasUnpushed = connected ? isAheadOfGitHub : isDirty;
                     const diffBaseSource = connected ? (model.ghSyncedSource ?? "") : (latest?.source ?? "");
                     const rawFileUrl = connected
@@ -6137,11 +6366,15 @@ export const App = Html.component({
                                       ),
                                       h.div.class("history-meta").children(
                                         diffData
-                                          ? `+${diffData.added} / −${diffData.removed} lines vs ${connected ? (model.ghRemoteExists ? "GitHub" : "empty repo") : latest ? "HEAD" : "empty"}`
+                                          ? diffData.added === 0 && diffData.removed === 0 && layersAheadOfGitHub
+                                            ? `${model.layers.length} overlay layer${model.layers.length === 1 ? "" : "s"} changed · ahead of GitHub`
+                                            : `+${diffData.added} / −${diffData.removed} lines vs ${connected ? (model.ghRemoteExists ? "GitHub" : "empty repo") : latest ? "HEAD" : "empty"}`
                                           : connected
-                                            ? model.ghRemoteExists
-                                              ? `${localLines} lines · ahead of GitHub`
-                                              : `${localLines} lines · not on GitHub yet`
+                                            ? !model.ghRemoteExists
+                                              ? `${localLines} lines · not on GitHub yet`
+                                              : !sourceAheadOfGitHub && layersAheadOfGitHub
+                                                ? "Overlay layers changed · ahead of GitHub"
+                                                : `${localLines} lines · ahead of GitHub${layersAheadOfGitHub ? ` · ${model.layers.length} layers` : ""}`
                                             : `Uncommitted edits vs ${latest ? "HEAD" : "empty"}`,
                                       ),
                                     ),
@@ -6154,39 +6387,14 @@ export const App = Html.component({
                                     ),
                                   ),
                                   isExpanded && diffData
-                                    ? h.div.class("leaf-diff-box").children(
-                                        ...(diffData.hunks.length === 0
-                                          ? [h.div.class("leaf-diff-empty").children("No line changes.")]
-                                          : diffData.hunks.flatMap((hunk, hi) => [
-                                              h.div.key(`wh:${hi}`).class("leaf-diff-hunk").children(hunk.header),
-                                              ...hunk.lines.map((dl, li) => {
-                                                const segs = tools ? tools.styleLeafDiffLine(dl) : [];
-                                                return h.div
-                                                  .key(`wl:${hi}:${li}`)
-                                                  .class(
-                                                    "leaf-diff-row",
-                                                    dl.kind === "add" ? "is-add" : dl.kind === "del" ? "is-del" : "is-ctx",
-                                                  )
-                                                  .children(
-                                                    h.span.class("leaf-diff-num").children(dl.oldLine !== null ? String(dl.oldLine) : ""),
-                                                    h.span.class("leaf-diff-num").children(dl.newLine !== null ? String(dl.newLine) : ""),
-                                                    h.span.class("leaf-diff-sign").children(dl.kind === "add" ? "+" : dl.kind === "del" ? "−" : " "),
-                                                    h.span.class("leaf-diff-code").children(
-                                                      ...(segs.length > 0
-                                                        ? segs.map((seg, si) =>
-                                                            h.span
-                                                              .key(`ws:${si}`)
-                                                              .class(
-                                                                seg.tokenKind !== "plain" ? `tok-${seg.tokenKind}` : "",
-                                                                seg.changed && "leaf-diff-inline",
-                                                              )
-                                                              .children(seg.text),
-                                                          )
-                                                        : [h.text(" ")]),
-                                                    ),
-                                                  );
-                                              }),
-                                            ])),
+                                    ? renderLeafDiffBox(
+                                        h,
+                                        tools,
+                                        diffData,
+                                        "w",
+                                        layersAheadOfGitHub
+                                          ? "Overlay layer changes pending push to layers/*.leaf."
+                                          : "No line changes.",
                                       )
                                     : null,
                                 );
@@ -6194,30 +6402,79 @@ export const App = Html.component({
                             ]
                           : []),
                         ...(connected && model.ghRemoteCommits.length > 0
-                          ? model.ghRemoteCommits.slice(0, 15).map((rc, idx) =>
-                              h.div.key(`rc:${rc.sha}`).class("history-item").children(
+                          ? model.ghRemoteCommits.slice(0, 15).map((rc, idx) => {
+                              const diffKey = `gh:${rc.sha}`;
+                              const isHead = idx === 0 && !hasUnpushed;
+                              const isExpanded = model.expandedCommitId === diffKey;
+                              const isLoadingDiff = isExpanded && model.ghLoadingDiffSha === rc.sha;
+                              const loadedDiff =
+                                isExpanded && model.ghLoadedDiff?.sha === rc.sha ? model.ghLoadedDiff : null;
+                              const diffData =
+                                loadedDiff && tools
+                                  ? tools.summarizeDiff(loadedDiff.parentSource, loadedDiff.currentSource, 2)
+                                  : null;
+                              const isRestoring = model.ghRestoringSha === rc.sha;
+                              return h.div.key(`rc:${rc.sha}`).class("history-item").children(
                                 h.div.class("history-item-head").children(
                                   h.div.class("history-item-main").children(
                                     h.div.class("history-msg").children(
                                       rc.message,
-                                      h.span.class("import-fmt-pill").children(idx === 0 && !isDirty ? "HEAD" : rc.shortSha),
+                                      h.span.class("import-fmt-pill").children(isHead ? "HEAD" : rc.shortSha),
                                     ),
                                     h.div.class("history-meta").children(
-                                      `${formatCommitTime(rc.timestampSec)} · ${rc.author}${idx === 0 && !isDirty ? ` · ${rc.shortSha}` : ""}`,
+                                      `${formatCommitTime(rc.timestampSec)} · ${rc.author}${
+                                        isHead ? ` · ${rc.shortSha}` : ""
+                                      }${diffData ? ` · +${diffData.added} / −${diffData.removed}` : ""}`,
                                     ),
                                   ),
                                   h.div.class("history-item-actions").children(
+                                    h.button
+                                      .class("drop-pill", isExpanded && "is-active")
+                                      .attr("type", "button")
+                                      .on(
+                                        "click",
+                                        Msg.ToggleRemoteCommitDiff({ sha: rc.sha, parentSha: rc.parentSha }),
+                                      )
+                                      .children(isExpanded ? "Hide diff" : "Diff"),
+                                    !isHead
+                                      ? h.button
+                                          .class("drop-pill")
+                                          .attr("type", "button")
+                                          .on(
+                                            "click",
+                                            Msg.RestoreRemoteCommit({
+                                              sha: rc.sha,
+                                              shortSha: rc.shortSha,
+                                              message: rc.message,
+                                            }),
+                                          )
+                                          .children(isRestoring ? "Loading…" : "Restore")
+                                      : null,
                                     h.a
-                                      .class("drop-pill")
+                                      .class("drop-pill sync-ext-link")
                                       .attr("href", rc.htmlUrl)
                                       .attr("target", "_blank")
                                       .attr("rel", "noreferrer")
-                                      .attr("style", "text-decoration:none")
-                                      .children("Diff ↗"),
+                                      .attr("title", `View ${rc.shortSha} on GitHub`)
+                                      .attr("aria-label", `View commit ${rc.shortSha} on GitHub`)
+                                      .children("↗"),
                                   ),
                                 ),
-                              ),
-                            )
+                                isExpanded
+                                  ? isLoadingDiff || !diffData
+                                    ? h.div.class("leaf-diff-box").children(
+                                        h.div.class("leaf-diff-empty").children("Loading commit diff from GitHub…"),
+                                      )
+                                    : renderLeafDiffBox(
+                                        h,
+                                        tools,
+                                        diffData,
+                                        `r:${rc.shortSha}:`,
+                                        "No text changes in this file.",
+                                      )
+                                  : null,
+                              );
+                            })
                           : [...model.commits].reverse().map((c, idx) => {
                               const origIdx = model.commits.length - 1 - idx;
                               const prevCommit = origIdx > 0 ? model.commits[origIdx - 1] : null;
@@ -6257,39 +6514,12 @@ export const App = Html.component({
                                   ),
                                 ),
                                 isExpanded && diffData
-                                  ? h.div.class("leaf-diff-box").children(
-                                      ...(diffData.hunks.length === 0
-                                        ? [h.div.class("leaf-diff-empty").children("No text changes from previous snapshot.")]
-                                        : diffData.hunks.flatMap((hunk, hi) => [
-                                            h.div.key(`ch:${hi}`).class("leaf-diff-hunk").children(hunk.header),
-                                            ...hunk.lines.map((dl, li) => {
-                                              const segs = tools ? tools.styleLeafDiffLine(dl) : [];
-                                              return h.div
-                                                .key(`cl:${hi}:${li}`)
-                                                .class(
-                                                  "leaf-diff-row",
-                                                  dl.kind === "add" ? "is-add" : dl.kind === "del" ? "is-del" : "is-ctx",
-                                                )
-                                                .children(
-                                                  h.span.class("leaf-diff-num").children(dl.oldLine !== null ? String(dl.oldLine) : ""),
-                                                  h.span.class("leaf-diff-num").children(dl.newLine !== null ? String(dl.newLine) : ""),
-                                                  h.span.class("leaf-diff-sign").children(dl.kind === "add" ? "+" : dl.kind === "del" ? "−" : " "),
-                                                  h.span.class("leaf-diff-code").children(
-                                                    ...(segs.length > 0
-                                                      ? segs.map((seg, si) =>
-                                                          h.span
-                                                            .key(`cs:${si}`)
-                                                            .class(
-                                                              seg.tokenKind !== "plain" ? `tok-${seg.tokenKind}` : "",
-                                                              seg.changed && "leaf-diff-inline",
-                                                            )
-                                                            .children(seg.text),
-                                                        )
-                                                      : [h.text(" ")]),
-                                                  ),
-                                                );
-                                            }),
-                                          ])),
+                                  ? renderLeafDiffBox(
+                                      h,
+                                      tools,
+                                      diffData,
+                                      `c:${c.id}:`,
+                                      "No text changes from previous snapshot.",
                                     )
                                   : null,
                               );

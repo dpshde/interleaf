@@ -34,6 +34,35 @@ export interface GitHubSyncConfig {
   readonly lastSyncedAt: number | null;
   readonly baseSource: string | null;
   readonly autoSync?: boolean;
+  readonly syncedLayerNames?: readonly string[];
+  readonly syncedLayersSig?: string | null;
+}
+
+export interface RemoteLayerFile {
+  readonly name: string;
+  readonly source: string;
+}
+
+export function sanitizeLayerFilename(raw: string): string {
+  const base = raw.split(/[\\/]/).pop() ?? "layer.leaf";
+  const cleaned = base
+    .trim()
+    .replace(/[^a-zA-Z0-9._-]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  const stem = cleaned && cleaned !== "." && cleaned !== ".." ? cleaned : "layer";
+  return stem.endsWith(".leaf") ? stem : `${stem}.leaf`;
+}
+
+export function computeLayersSignature(layers: readonly { readonly name: string; readonly source: string }[]): string {
+  if (layers.length === 0) return "";
+  const deduped = new Map<string, string>();
+  for (const l of layers) {
+    deduped.set(sanitizeLayerFilename(l.name), l.source.replace(/\r\n/g, "\n").trim());
+  }
+  return [...deduped.entries()]
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .map(([name, src]) => `${name}\x1f${src}`)
+    .join("\x1e");
 }
 
 export function makeBlankLeafSource(login: string | null): string {
@@ -59,6 +88,7 @@ export interface GitHubRepoOption {
 export interface GitHubRemoteCommit {
   readonly sha: string;
   readonly shortSha: string;
+  readonly parentSha: string | null;
   readonly message: string;
   readonly author: string;
   readonly timestampSec: number;
@@ -712,6 +742,7 @@ export async function fetchRemoteCommitLog(
   const rawList = (await response.json()) as Array<{
     sha?: string;
     html_url?: string;
+    parents?: Array<{ sha?: string }>;
     commit?: {
       message?: string;
       author?: { name?: string; date?: string };
@@ -725,6 +756,7 @@ export async function fetchRemoteCommitLog(
     commits.push({
       sha: item.sha,
       shortSha: item.sha.slice(0, 7),
+      parentSha: item.parents?.[0]?.sha ?? null,
       message: (item.commit?.message ?? "Commit").split("\n")[0],
       author: item.commit?.author?.name ?? active.login,
       timestampSec: Number.isFinite(ts) ? ts : Math.floor(Date.now() / 1000),
@@ -732,4 +764,430 @@ export async function fetchRemoteCommitLog(
     });
   }
   return { commits, config: active };
+}
+
+/**
+ * Fetches the exact `.leaf` file content at any historical Git commit SHA or branch ref,
+ * supporting files > 1 MB transparently via the Git Blobs API.
+ */
+export async function fetchRemoteFileAtRef(
+  config: GitHubSyncConfig,
+  ref: string,
+  opts: { path?: string; fetchImpl?: FetchFn } = {},
+): Promise<{ content: string | null; sha: string | null; config: GitHubSyncConfig }> {
+  const fetchImpl = opts.fetchImpl ?? fetch;
+  const targetPath = encodePathSegments(opts.path ?? config.path);
+  const url = `${GITHUB_API}/repos/${encodeURIComponent(config.owner)}/${encodeURIComponent(config.repo)}/contents/${targetPath}?ref=${encodeURIComponent(ref)}`;
+  const { response, config: active } = await fetchWithAutoRefresh(config, url, { method: "GET" }, fetchImpl);
+
+  if (response.status === 404) {
+    return { content: null, sha: null, config: active };
+  }
+  if (!response.ok) {
+    throw new Error(formatGitHubError(response.status, await response.text(), "historical file fetch"));
+  }
+  const data = (await response.json()) as {
+    sha?: string;
+    content?: string;
+    encoding?: string;
+  };
+  const sha = data.sha ?? null;
+  if (typeof data.content === "string" && data.content.length > 0 && data.encoding === "base64") {
+    return { content: decodeUtf8Base64(data.content), sha, config: active };
+  }
+  if (sha) {
+    const blobUrl = `${GITHUB_API}/repos/${encodeURIComponent(active.owner)}/${encodeURIComponent(active.repo)}/git/blobs/${encodeURIComponent(sha)}`;
+    const blobRes = await fetchWithAutoRefresh(
+      active,
+      blobUrl,
+      { method: "GET", headers: { Accept: "application/vnd.github.raw+json" } },
+      fetchImpl,
+    );
+    if (!blobRes.response.ok) {
+      throw new Error(formatGitHubError(blobRes.response.status, await blobRes.response.text(), "blob fetch"));
+    }
+    return { content: await blobRes.response.text(), sha, config: blobRes.config };
+  }
+  return { content: "", sha, config: active };
+}
+
+/**
+ * Pulls any mounted overlay `.leaf` files stored under `layers/*.leaf` in the user's repository.
+ * Returns an empty list on `404` so single-file repos pay zero extra requests.
+ */
+export async function pullRemoteLayers(
+  config: GitHubSyncConfig,
+  fetchImpl: FetchFn = fetch,
+): Promise<{ layers: RemoteLayerFile[]; config: GitHubSyncConfig }> {
+  const url = `${GITHUB_API}/repos/${encodeURIComponent(config.owner)}/${encodeURIComponent(config.repo)}/contents/layers?ref=${encodeURIComponent(config.branch)}`;
+  const { response, config: active } = await fetchWithAutoRefresh(config, url, { method: "GET" }, fetchImpl);
+  if (response.status === 404) {
+    return { layers: [], config: { ...active, syncedLayerNames: [], syncedLayersSig: "" } };
+  }
+  if (!response.ok) {
+    return { layers: [], config: active };
+  }
+  const entries = (await response.json()) as Array<{
+    type?: string;
+    name?: string;
+    path?: string;
+    sha?: string;
+  }>;
+  if (!Array.isArray(entries)) {
+    return { layers: [], config: active };
+  }
+  const leafFiles = entries.filter((e) => e.type === "file" && e.name && e.name.endsWith(".leaf"));
+  let curCfg = active;
+  const layers: RemoteLayerFile[] = [];
+  for (const entry of leafFiles) {
+    const fetched = await fetchRemoteFileAtRef(curCfg, curCfg.branch, {
+      path: entry.path ?? `layers/${entry.name!}`,
+      fetchImpl,
+    });
+    curCfg = fetched.config;
+    if (fetched.content !== null) {
+      layers.push({ name: entry.name!, source: fetched.content });
+    }
+  }
+  return {
+    layers,
+    config: {
+      ...curCfg,
+      syncedLayerNames: layers.map((l) => l.name),
+      syncedLayersSig: computeLayersSignature(layers),
+    },
+  };
+}
+
+/**
+ * Atomically commits `study.leaf` plus any mounted `layers/*.leaf` overlay files in a single Git commit.
+ *
+ * - Single-file fast path (`layers.length === 0` and no previously synced layers): uses `pushRemoteLeaf`
+ *   directly (1 API call, handles 0-commit empty repos seamlessly).
+ * - Multi-file atomic path: uses GitHub Git Data Trees API (`/git/trees` + `/git/commits` + `/git/refs`)
+ *   under the exact same `Contents: Read & Write` permission so primary + layers stay atomically consistent.
+ */
+export async function pushRemoteStudyAndLayers(
+  config: GitHubSyncConfig,
+  localSource: string,
+  layers: readonly RemoteLayerFile[],
+  commitMessage: string,
+  opts: { formatFn?: (source: string) => string; fetchImpl?: FetchFn } = {},
+): Promise<GitHubPushResult> {
+  const prevSyncedLayers = config.syncedLayerNames ?? [];
+  if (layers.length === 0 && prevSyncedLayers.length === 0) {
+    const single = await pushRemoteLeaf(config, localSource, commitMessage, opts);
+    return {
+      ...single,
+      config: { ...single.config, syncedLayerNames: [], syncedLayersSig: "" },
+    };
+  }
+
+  const fetchImpl = opts.fetchImpl ?? fetch;
+  let active = config;
+
+  // Ensure the repo has an initialized default branch before using Git Data API
+  if (!active.remoteSha) {
+    const seeded = await pushRemoteLeaf(active, localSource, commitMessage, opts);
+    active = seeded.config;
+    if (layers.length === 0) {
+      return { ...seeded, config: { ...active, syncedLayerNames: [], syncedLayersSig: "" } };
+    }
+  }
+
+  const repoBase = `${GITHUB_API}/repos/${encodeURIComponent(active.owner)}/${encodeURIComponent(active.repo)}`;
+  const primaryPath = normalizeRepoFilePath(active.path);
+  const desiredByName = new Map<string, string>();
+  for (const l of layers) {
+    desiredByName.set(sanitizeLayerFilename(l.name), l.source);
+  }
+  const desiredLayers = [...desiredByName.entries()].map(([name, source]) => ({ name, source }));
+  const desiredNameSet = new Set(desiredLayers.map((l) => l.name));
+  const desiredSig = computeLayersSignature(desiredLayers);
+
+  const commitTreeOnce = async (
+    cfg: GitHubSyncConfig,
+    srcToWrite: string,
+    msg: string,
+  ): Promise<{ ok: boolean; conflict: boolean; commitSha: string | null; primarySha: string | null; config: GitHubSyncConfig; errMsg?: string }> => {
+    // 1. Read current branch head ref
+    const refRes = await fetchWithAutoRefresh(
+      cfg,
+      `${repoBase}/git/ref/heads/${encodeURIComponent(cfg.branch)}`,
+      { method: "GET" },
+      fetchImpl,
+    );
+    if (!refRes.response.ok) {
+      return {
+        ok: false,
+        conflict: false,
+        commitSha: null,
+        primarySha: null,
+        config: refRes.config,
+        errMsg: formatGitHubError(refRes.response.status, await refRes.response.text(), "branch ref lookup"),
+      };
+    }
+    const refData = (await refRes.response.json()) as { object?: { sha?: string } };
+    const headCommitSha = refData.object?.sha;
+    if (!headCommitSha) {
+      return {
+        ok: false,
+        conflict: false,
+        commitSha: null,
+        primarySha: null,
+        config: refRes.config,
+        errMsg: "Could not read branch HEAD commit SHA from GitHub.",
+      };
+    }
+
+    // 2. Read base tree SHA from HEAD commit
+    const commitRes = await fetchWithAutoRefresh(
+      refRes.config,
+      `${repoBase}/git/commits/${encodeURIComponent(headCommitSha)}`,
+      { method: "GET" },
+      fetchImpl,
+    );
+    if (!commitRes.response.ok) {
+      return {
+        ok: false,
+        conflict: false,
+        commitSha: null,
+        primarySha: null,
+        config: commitRes.config,
+        errMsg: formatGitHubError(commitRes.response.status, await commitRes.response.text(), "commit lookup"),
+      };
+    }
+    const commitData = (await commitRes.response.json()) as { tree?: { sha?: string } };
+    const baseTreeSha = commitData.tree?.sha;
+    if (!baseTreeSha) {
+      return {
+        ok: false,
+        conflict: false,
+        commitSha: null,
+        primarySha: null,
+        config: commitRes.config,
+        errMsg: "Could not read Git tree SHA from HEAD commit.",
+      };
+    }
+
+    // 3. Build atomic tree patch (primary study.leaf + desired layers/*.leaf + deletions for removed layers)
+    const treeEntries: Array<{
+      path: string;
+      mode: "100644";
+      type: "blob";
+      content?: string;
+      sha?: string | null;
+    }> = [
+      { path: primaryPath, mode: "100644", type: "blob", content: srcToWrite },
+      ...desiredLayers.map((l) => ({
+        path: `layers/${l.name}`,
+        mode: "100644" as const,
+        type: "blob" as const,
+        content: l.source,
+      })),
+    ];
+
+    const candidateRemovals = prevSyncedLayers
+      .map((oldName) => sanitizeLayerFilename(oldName))
+      .filter((cleanOld) => !desiredNameSet.has(cleanOld));
+
+    let curCfgForTree = commitRes.config;
+    if (candidateRemovals.length > 0) {
+      // Only emit `sha: null` deletions for paths that actually exist in `layers/` on GitHub
+      // (GitHub's Git Trees API rejects `sha: null` for already-deleted paths with 422).
+      const layersListRes = await fetchWithAutoRefresh(
+        curCfgForTree,
+        `${repoBase}/contents/layers?ref=${encodeURIComponent(curCfgForTree.branch)}`,
+        { method: "GET" },
+        fetchImpl,
+      );
+      curCfgForTree = layersListRes.config;
+      const existingRemoteNames = new Set<string>();
+      if (layersListRes.response.ok) {
+        const remoteList = (await layersListRes.response.json().catch(() => [])) as Array<{
+          type?: string;
+          name?: string;
+        }>;
+        if (Array.isArray(remoteList)) {
+          for (const item of remoteList) {
+            if (item.type === "file" && item.name) existingRemoteNames.add(item.name);
+          }
+        }
+      }
+      for (const cleanOld of new Set(candidateRemovals)) {
+        if (existingRemoteNames.size === 0 && layersListRes.response.status === 404) continue;
+        if (existingRemoteNames.size === 0 || existingRemoteNames.has(cleanOld)) {
+          treeEntries.push({
+            path: `layers/${cleanOld}`,
+            mode: "100644",
+            type: "blob",
+            sha: null,
+          });
+        }
+      }
+    }
+
+    const treeRes = await fetchWithAutoRefresh(
+      curCfgForTree,
+      `${repoBase}/git/trees`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ base_tree: baseTreeSha, tree: treeEntries }),
+      },
+      fetchImpl,
+    );
+    if (!treeRes.response.ok) {
+      return {
+        ok: false,
+        conflict: false,
+        commitSha: null,
+        primarySha: null,
+        config: treeRes.config,
+        errMsg: formatGitHubError(treeRes.response.status, await treeRes.response.text(), "tree creation"),
+      };
+    }
+    const treeData = (await treeRes.response.json()) as {
+      sha?: string;
+      tree?: Array<{ path?: string; sha?: string }>;
+    };
+    const newTreeSha = treeData.sha;
+    const primarySha = treeData.tree?.find((t) => t.path === primaryPath)?.sha ?? cfg.remoteSha;
+    if (!newTreeSha) {
+      return {
+        ok: false,
+        conflict: false,
+        commitSha: null,
+        primarySha: null,
+        config: treeRes.config,
+        errMsg: "GitHub did not return a new tree SHA.",
+      };
+    }
+
+    // 4. Create single atomic commit
+    const newCommitRes = await fetchWithAutoRefresh(
+      treeRes.config,
+      `${repoBase}/git/commits`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          message: msg.trim() || "Update study.leaf and overlay layers",
+          tree: newTreeSha,
+          parents: [headCommitSha],
+        }),
+      },
+      fetchImpl,
+    );
+    if (!newCommitRes.response.ok) {
+      return {
+        ok: false,
+        conflict: false,
+        commitSha: null,
+        primarySha: null,
+        config: newCommitRes.config,
+        errMsg: formatGitHubError(newCommitRes.response.status, await newCommitRes.response.text(), "commit creation"),
+      };
+    }
+    const newCommitData = (await newCommitRes.response.json()) as { sha?: string };
+    const newCommitSha = newCommitData.sha ?? null;
+    if (!newCommitSha) {
+      return {
+        ok: false,
+        conflict: false,
+        commitSha: null,
+        primarySha: null,
+        config: newCommitRes.config,
+        errMsg: "GitHub did not return a commit SHA.",
+      };
+    }
+
+    // 5. Fast-forward branch ref (`force: false` preserves optimistic concurrency!)
+    const patchRefRes = await fetchWithAutoRefresh(
+      newCommitRes.config,
+      `${repoBase}/git/refs/heads/${encodeURIComponent(cfg.branch)}`,
+      {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sha: newCommitSha, force: false }),
+      },
+      fetchImpl,
+    );
+    if (patchRefRes.response.status === 422 || patchRefRes.response.status === 409) {
+      return {
+        ok: false,
+        conflict: true,
+        commitSha: null,
+        primarySha: null,
+        config: patchRefRes.config,
+      };
+    }
+    if (!patchRefRes.response.ok) {
+      return {
+        ok: false,
+        conflict: false,
+        commitSha: null,
+        primarySha: null,
+        config: patchRefRes.config,
+        errMsg: formatGitHubError(patchRefRes.response.status, await patchRefRes.response.text(), "branch update"),
+      };
+    }
+    return {
+      ok: true,
+      conflict: false,
+      commitSha: newCommitSha,
+      primarySha,
+      config: patchRefRes.config,
+    };
+  };
+
+  const first = await commitTreeOnce(active, localSource, commitMessage);
+  if (first.ok) {
+    return {
+      status: "pushed",
+      source: localSource,
+      commitSha: first.commitSha,
+      config: {
+        ...first.config,
+        remoteSha: first.primarySha,
+        etag: null,
+        lastSyncedAt: Date.now(),
+        baseSource: localSource,
+        syncedLayerNames: desiredLayers.map((l) => l.name),
+        syncedLayersSig: desiredSig,
+      },
+    };
+  }
+  if (!first.conflict) {
+    throw new Error(first.errMsg || "Could not commit study and layers to GitHub.");
+  }
+
+  // Concurrent branch advance -> pull latest primary, run 3-way semantic merge, retry atomic tree commit once
+  const latest = await pullRemoteLeaf(first.config, { ignoreEtag: true, fetchImpl });
+  const mergedSrc =
+    latest.status === "pulled"
+      ? mergeLeafForSync(localSource, latest.content, active.baseSource, opts.formatFn).merged
+      : localSource;
+  const retry = await commitTreeOnce(
+    latest.config,
+    mergedSrc,
+    commitMessage.trim() ? `${commitMessage.trim()} (merged)` : "Sync & merge study.leaf",
+  );
+  if (!retry.ok) {
+    throw new Error(retry.errMsg || "Could not complete merged push to GitHub.");
+  }
+  return {
+    status: "merged",
+    source: mergedSrc,
+    commitSha: retry.commitSha,
+    config: {
+      ...retry.config,
+      remoteSha: retry.primarySha,
+      etag: null,
+      lastSyncedAt: Date.now(),
+      baseSource: mergedSrc,
+      syncedLayerNames: desiredLayers.map((l) => l.name),
+      syncedLayersSig: desiredSig,
+    },
+  };
 }

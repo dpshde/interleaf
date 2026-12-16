@@ -9,8 +9,7 @@ import {
   type RuleDef,
   type XrefArtifact,
 } from "./parser";
-import { compareCanonicalRef } from "./query";
-import { normalizeTag } from "./workspace";
+import { normalizeTag, serializeLeafDocument } from "./workspace";
 
 export interface LeafSyncMergeResult {
   readonly merged: string;
@@ -21,10 +20,6 @@ export interface LeafSyncMergeResult {
     readonly keptRemote: number;
     readonly respectedDeletions: number;
   };
-}
-
-function escapeQuoted(s: string): string {
-  return s.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
 }
 
 function mergeTags(a: readonly string[], b: readonly string[]): string[] {
@@ -54,26 +49,6 @@ function mergeBlame(local: Blame, remote: Blame): Blame {
   }
   if (!local.date && remote.date) return { ...local, date: remote.date };
   return local;
-}
-
-function buildMetaParts(
-  blame: Blame,
-  headerBy: string,
-  headerDate: string | null,
-  extra?: { rel?: string | null; plan?: string | null; tr?: string | null; includeDate?: boolean },
-): string {
-  const parts: string[] = [];
-  if (extra?.rel && extra.rel !== "see") parts.push(`rel ${extra.rel}`);
-  if (extra?.plan) parts.push(`plan "${escapeQuoted(extra.plan)}"`);
-  if (blame.by && blame.by !== headerBy) parts.push(`by ${blame.by}`);
-  if (blame.verifiedBy) {
-    parts.push(`verified ${blame.verifiedBy}${blame.verifiedDate ? ` ${blame.verifiedDate}` : ""}`);
-  }
-  if (extra?.includeDate !== false && blame.date && blame.date !== headerDate) {
-    parts.push(`date ${blame.date}`);
-  }
-  if (extra?.tr) parts.push(`tr ${extra.tr}`);
-  return parts.length > 0 ? ` [${parts.join(", ")}]` : "";
 }
 
 function markKey(m: MarkArtifact): string {
@@ -143,18 +118,14 @@ function mergeKeyedMap<T>(
     if (l && r) {
       out.push(combineBoth(l, r));
     } else if (l && !r) {
-      // Present locally, absent remotely
       if (b && sigOf(b) === sigOf(l)) {
-        // Unchanged locally and deleted remotely -> respect remote deletion
         counters.respectedDeletions++;
       } else {
         out.push(l);
         counters.keptLocal++;
       }
     } else if (!l && r) {
-      // Present remotely, absent locally
       if (b && sigOf(b) === sigOf(r)) {
-        // Unchanged remotely and deleted locally -> respect local deletion
         counters.respectedDeletions++;
       } else {
         out.push(r);
@@ -182,20 +153,11 @@ function mergeHeader(base: DocHeader | null, local: DocHeader, remote: DocHeader
   };
 }
 
-interface Bucket {
-  marks: MarkArtifact[];
-  xrefs: XrefArtifact[];
-  notes: NoteArtifact[];
-  reads: ReadArtifact[];
-}
-
 /**
  * Semantic 3-way (or 2-way union) merge for `.leaf` files during GitHub sync.
  *
- * - Preserves concurrent highlights, margin notes, cross-references, read logs, chains, and rules.
- * - Respects intentional deletions on either device when `baseSource` is known.
- * - Preserves human `verified` provenance stamps if either device verified an `ai:*` proposal.
- * - Produces clean canonical `.leaf` output without Git conflict markers.
+ * Delegates document serialization to `serializeLeafDocument` in `workspace.ts`
+ * (single source of truth for `.leaf` output formatting).
  */
 export function mergeLeafForSync(
   localSource: string,
@@ -263,7 +225,7 @@ export function mergeLeafForSync(
 
   const stats = { keptLocal: 0, keptRemote: 0, respectedDeletions: 0 };
 
-  const mergedMarks = mergeKeyedMap(
+  const marks = mergeKeyedMap(
     bIdx?.marks ?? null,
     lIdx.marks,
     rIdx.marks,
@@ -271,7 +233,7 @@ export function mergeLeafForSync(
     (l, r) => ({ ...l, tags: mergeTags(l.tags, r.tags), blame: mergeBlame(l.blame, r.blame) }),
     stats,
   );
-  const mergedXrefs = mergeKeyedMap(
+  const xrefs = mergeKeyedMap(
     bIdx?.xrefs ?? null,
     lIdx.xrefs,
     rIdx.xrefs,
@@ -279,7 +241,7 @@ export function mergeLeafForSync(
     (l, r) => ({ ...l, blame: mergeBlame(l.blame, r.blame) }),
     stats,
   );
-  const mergedNotes = mergeKeyedMap(
+  const notes = mergeKeyedMap(
     bIdx?.notes ?? null,
     lIdx.notes,
     rIdx.notes,
@@ -287,7 +249,7 @@ export function mergeLeafForSync(
     (l, r) => ({ ...l, tags: mergeTags(l.tags, r.tags), blame: mergeBlame(l.blame, r.blame) }),
     stats,
   );
-  const mergedReads = mergeKeyedMap(
+  const reads = mergeKeyedMap(
     bIdx?.reads ?? null,
     lIdx.reads,
     rIdx.reads,
@@ -295,7 +257,7 @@ export function mergeLeafForSync(
     (l, r) => ({ ...l, blame: mergeBlame(l.blame, r.blame) }),
     stats,
   );
-  const mergedChains = mergeKeyedMap(
+  const chains = mergeKeyedMap(
     bIdx?.chains ?? null,
     lIdx.chains,
     rIdx.chains,
@@ -303,7 +265,7 @@ export function mergeLeafForSync(
     (l, r) => ({ ...l, blame: mergeBlame(l.blame, r.blame) }),
     stats,
   );
-  const mergedRules = mergeKeyedMap(
+  const rules = mergeKeyedMap(
     bIdx?.rules ?? null,
     lIdx.rules,
     rIdx.rules,
@@ -313,117 +275,17 @@ export function mergeLeafForSync(
   );
 
   const header = mergeHeader(baseDoc?.header ?? null, localDoc.header, remoteDoc.header);
-  const headerBy = header.by ?? "human:reader";
-  const headerDate = header.date;
-
-  const buckets = new Map<string, Bucket>();
-  const getBucket = (ref: string): Bucket => {
-    let b = buckets.get(ref);
-    if (!b) {
-      b = { marks: [], xrefs: [], notes: [], reads: [] };
-      buckets.set(ref, b);
-    }
-    return b;
-  };
-
-  for (const m of mergedMarks) getBucket(m.ref).marks.push(m);
-  for (const x of mergedXrefs) getBucket(x.from).xrefs.push(x);
-  for (const n of mergedNotes) getBucket(n.ref).notes.push(n);
-  for (const r of mergedReads) getBucket(r.ref).reads.push(r);
-
-  const lines: string[] = [];
-  if (header.title) lines.push(`title "${escapeQuoted(header.title)}"`);
-  lines.push(`v11n ${header.v11n}`);
-  lines.push(`by ${headerBy}`);
-  if (headerDate) lines.push(`date ${headerDate}`);
-
-  const sortedRefs = [...buckets.keys()].sort(compareCanonicalRef);
-  for (const ref of sortedRefs) {
-    const b = buckets.get(ref)!;
-    lines.push("");
-    lines.push(`@${ref}`);
-
-    const readGroups = new Map<string, { dates: string[]; sample: ReadArtifact }>();
-    for (const r of b.reads) {
-      const gk = `${r.plan ?? ""}|${r.tr ?? ""}|${r.blame.by}|${r.blame.verifiedBy ?? ""}`;
-      let g = readGroups.get(gk);
-      if (!g) {
-        g = { dates: [], sample: r };
-        readGroups.set(gk, g);
-      }
-      if (!g.dates.includes(r.date)) g.dates.push(r.date);
-    }
-    for (const g of readGroups.values()) {
-      g.dates.sort();
-      const meta = buildMetaParts(g.sample.blame, headerBy, headerDate, {
-        plan: g.sample.plan,
-        tr: g.sample.tr,
-        includeDate: false,
-      });
-      lines.push(`  read ${g.dates.join(", ")}${meta}`);
-    }
-
-    for (const m of b.marks) {
-      const quoteStr = m.quote ? ` "${escapeQuoted(m.quote)}"` : "";
-      const tagStr = m.tags.length > 0 ? ` ${m.tags.join(" ")}` : "";
-      const meta = buildMetaParts(m.blame, headerBy, headerDate, { tr: m.tr });
-      lines.push(`  mark ${m.style}${quoteStr}${tagStr}${meta}`);
-    }
-
-    const xrefGroups = new Map<string, { targets: string[]; sample: XrefArtifact }>();
-    for (const x of b.xrefs) {
-      const gk = `${x.bidirectional ? "<->" : "->"}|${x.rel}|${x.blame.by}|${x.blame.verifiedBy ?? ""}|${x.blame.verifiedDate ?? ""}|${x.blame.date ?? ""}`;
-      let g = xrefGroups.get(gk);
-      if (!g) {
-        g = { targets: [], sample: x };
-        xrefGroups.set(gk, g);
-      }
-      if (!g.targets.includes(x.to)) g.targets.push(x.to);
-    }
-    for (const g of xrefGroups.values()) {
-      const arrow = g.sample.bidirectional ? "<->" : "->";
-      const meta = buildMetaParts(g.sample.blame, headerBy, headerDate, { rel: g.sample.rel });
-      lines.push(`  xref ${arrow} ${g.targets.join(", ")}${meta}`);
-    }
-
-    for (const n of b.notes) {
-      const tagStr = n.tags.length > 0 ? ` ${n.tags.join(" ")}` : "";
-      const meta = buildMetaParts(n.blame, headerBy, headerDate);
-      const isMultiline = n.text.includes("\n") || n.text.includes('"');
-      if (isMultiline) {
-        lines.push(`  note:${tagStr}${meta}`);
-        for (const nl of n.text.split(/\r?\n/)) {
-          lines.push(nl.trim() ? `    ${nl.trim()}` : "");
-        }
-      } else {
-        lines.push(`  note "${escapeQuoted(n.text)}"${tagStr}${meta}`);
-      }
-    }
-  }
-
-  for (const c of mergedChains) {
-    const meta = buildMetaParts(c.blame, headerBy, headerDate, { rel: c.rel });
-    lines.push("");
-    lines.push(`chain "${escapeQuoted(c.name)}"${meta}`);
-    lines.push(`  ${c.refs.join(" -> ")}`);
-  }
-
-  for (const r of mergedRules) {
-    const meta = buildMetaParts(r.blame, headerBy, headerDate);
-    lines.push("");
-    lines.push(`rule "${escapeQuoted(r.name)}"${meta}`);
-    lines.push(`  where ${r.whereExpr}`);
-    if (r.style) {
-      const tagStr = r.tags.length > 0 ? ` ${r.tags.join(" ")}` : "";
-      lines.push(`  mark ${r.style}${tagStr}`);
-    }
-    if (r.applyTags.length > 0) {
-      lines.push(`  tag ${r.applyTags.join(" ")}`);
-    }
-  }
-
-  const rawMerged = `${lines.join("\n").trimEnd()}\n`;
-  const formatted = formatFn ? formatFn(rawMerged) : rawMerged;
+  const formatted = serializeLeafDocument({
+    header,
+    marks,
+    xrefs,
+    notes,
+    reads,
+    chains,
+    rules,
+    order: "canonical",
+    formatFn,
+  });
 
   return {
     merged: formatted,

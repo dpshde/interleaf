@@ -423,13 +423,81 @@ export function combineDocumentsToSource(
     }
   }
 
+  const source = serializeLeafDocument({
+    header: {
+      title: headerTitle,
+      v11n: headerV11n,
+      by: headerBy,
+      date: headerDate,
+    },
+    buckets,
+    chains,
+    rules,
+    order: options.order ?? "canonical",
+    commitHistory: options.commitHistory,
+    formatFn: formatDocument,
+  });
+
+  return {
+    source,
+    added,
+    skippedDuplicates,
+    filesMerged: files.length,
+  };
+}
+
+export interface SerializeLeafInput {
+  readonly header: DocHeader;
+  readonly buckets?: ReadonlyMap<string, BlockBucket>;
+  readonly marks?: readonly MarkArtifact[];
+  readonly xrefs?: readonly XrefArtifact[];
+  readonly notes?: readonly NoteArtifact[];
+  readonly reads?: readonly ReadArtifact[];
+  readonly chains: readonly ChainDef[];
+  readonly rules: readonly RuleDef[];
+  readonly order?: OrderMode;
+  readonly commitHistory?: readonly CommitHistorySnapshot[];
+  readonly formatFn?: (source: string) => string;
+}
+
+/**
+ * Single-source-of-truth canonical `.leaf` document serializer shared by
+ * `combineDocumentsToSource`, `orderDocument`, and 3-way GitHub `mergeLeafForSync`.
+ */
+export function serializeLeafDocument(input: SerializeLeafInput): string {
+  const headerTitle = input.header.title;
+  const headerV11n = input.header.v11n || "eng";
+  const headerBy = input.header.by || "human:reader";
+  const headerDate = input.header.date;
+
+  let buckets: ReadonlyMap<string, BlockBucket>;
+  if (input.buckets) {
+    buckets = input.buckets;
+  } else {
+    const built = new Map<string, BlockBucket>();
+    let nextOrder = 0;
+    const getBucket = (ref: string): BlockBucket => {
+      let b = built.get(ref);
+      if (!b) {
+        b = { marks: [], xrefs: [], notes: [], reads: [], firstOrder: nextOrder++ };
+        built.set(ref, b);
+      }
+      return b;
+    };
+    for (const m of input.marks ?? []) getBucket(m.ref).marks.push(m);
+    for (const x of input.xrefs ?? []) getBucket(x.from).xrefs.push(x);
+    for (const n of input.notes ?? []) getBucket(n.ref).notes.push(n);
+    for (const r of input.reads ?? []) getBucket(r.ref).reads.push(r);
+    buckets = built;
+  }
+
   const lines: string[] = [];
   if (headerTitle) lines.push(`title "${escapeQuoted(headerTitle)}"`);
   lines.push(`v11n ${headerV11n}`);
   lines.push(`by ${headerBy}`);
   if (headerDate) lines.push(`date ${headerDate}`);
 
-  const sortedRefs = sortBlockRefs([...buckets.keys()], buckets, options.order ?? "canonical", options.commitHistory);
+  const sortedRefs = sortBlockRefs([...buckets.keys()], buckets, input.order ?? "canonical", input.commitHistory);
   for (const ref of sortedRefs) {
     const b = buckets.get(ref)!;
     lines.push("");
@@ -495,14 +563,14 @@ export function combineDocumentsToSource(
     }
   }
 
-  for (const c of chains) {
+  for (const c of input.chains) {
     const meta = buildMetaParts(c.blame, headerBy, headerDate, { rel: c.rel });
     lines.push("");
     lines.push(`chain "${escapeQuoted(c.name)}"${meta}`);
     lines.push(`  ${c.refs.join(" -> ")}`);
   }
 
-  for (const r of rules) {
+  for (const r of input.rules) {
     const meta = buildMetaParts(r.blame, headerBy, headerDate);
     lines.push("");
     lines.push(`rule "${escapeQuoted(r.name)}"${meta}`);
@@ -516,10 +584,6 @@ export function combineDocumentsToSource(
     }
   }
 
-  return {
-    source: formatDocument(lines.join("\n")),
-    added,
-    skippedDuplicates,
-    filesMerged: files.length,
-  };
+  const raw = `${lines.join("\n").trimEnd()}\n`;
+  return input.formatFn ? input.formatFn(raw) : raw;
 }
