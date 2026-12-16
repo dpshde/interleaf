@@ -72,6 +72,7 @@ export interface GitHubConnectionView {
   readonly lastSyncedAt: number | null;
   readonly autoSync: boolean;
   readonly remoteExists: boolean;
+  readonly syncedSource: string | null;
 }
 
 function toConnectionView(cfg: GitHubSyncConfig): GitHubConnectionView {
@@ -84,6 +85,7 @@ function toConnectionView(cfg: GitHubSyncConfig): GitHubConnectionView {
     lastSyncedAt: cfg.lastSyncedAt,
     autoSync: Boolean(cfg.autoSync),
     remoteExists: cfg.remoteSha !== null,
+    syncedSource: cfg.baseSource,
   };
 }
 

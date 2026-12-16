@@ -3717,6 +3717,9 @@ body,
 }
 
 .sync-error {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
   font-family: var(--font-ui);
   font-size: 12px;
   line-height: 1.4;
@@ -3725,6 +3728,12 @@ body,
   border: 1px solid color-mix(in srgb, var(--guide) 40%, var(--border));
   border-radius: 6px;
   background: var(--subtle);
+}
+
+.sync-error-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
 

@@ -187,7 +187,8 @@ function formatGitHubError(status: number, bodyText: string, context: string): s
     return "GitHub denied write access to this repository. Ensure the app or token grants Contents (Read & Write).";
   }
   if (status === 404) {
-    return `Could not find repository or branch during ${context}. Check the owner/repo name and token access.`;
+    const detail = apiMsg && apiMsg.toLowerCase() !== "not found" ? ` (${apiMsg})` : "";
+    return `GitHub returned 404 during ${context}${detail}. Check the repository name or grant Interleaf access to it on GitHub.`;
   }
   return apiMsg ? `GitHub sync error (${status}): ${apiMsg}` : `GitHub sync failed (${status}) during ${context}.`;
 }
@@ -481,9 +482,33 @@ export async function pullRemoteLeaf(
   }
 
   if (response.status === 404) {
+    // Distinguish "repo exists, just no study.leaf yet" from "repo typo or no permission"
+    const repoUrl = `${GITHUB_API}/repos/${encodeURIComponent(active.owner)}/${encodeURIComponent(active.repo)}`;
+    const repoCheck = await fetchWithAutoRefresh(active, repoUrl, { method: "GET" }, fetchImpl);
+    if (repoCheck.response.status === 404) {
+      throw new Error(
+        `Interleaf cannot access ${active.owner}/${active.repo}. Check the repository name or grant Interleaf access on GitHub.`,
+      );
+    }
+    if (repoCheck.response.ok) {
+      const repoInfo = (await repoCheck.response.json().catch(() => ({}))) as {
+        default_branch?: string;
+        permissions?: { push?: boolean };
+      };
+      if (repoInfo.permissions && repoInfo.permissions.push === false) {
+        throw new Error(
+          `Read-only access to ${active.owner}/${active.repo}. Grant Contents (Read & Write) permission on GitHub.`,
+        );
+      }
+      const nextBranch = repoInfo.default_branch || repoCheck.config.branch;
+      return {
+        status: "missing",
+        config: { ...repoCheck.config, branch: nextBranch, remoteSha: null, etag: null },
+      };
+    }
     return {
       status: "missing",
-      config: { ...active, remoteSha: null, etag: null },
+      config: { ...repoCheck.config, remoteSha: null, etag: null },
     };
   }
 
@@ -550,12 +575,15 @@ export async function pushRemoteLeaf(
     cfg: GitHubSyncConfig,
     sourceToWrite: string,
     msg: string,
+    includeBranch = true,
   ): Promise<{ response: Response; config: GitHubSyncConfig }> => {
     const body: Record<string, string> = {
       message: msg.trim() || "Update study.leaf",
       content: encodeUtf8Base64(sourceToWrite),
-      branch: cfg.branch,
     };
+    if (includeBranch && cfg.branch) {
+      body.branch = cfg.branch;
+    }
     if (cfg.remoteSha) {
       body.sha = cfg.remoteSha;
     }
@@ -571,7 +599,19 @@ export async function pushRemoteLeaf(
     );
   };
 
-  let { response, config: active } = await putOnce(config, localSource, commitMessage);
+  let { response, config: active } = await putOnce(config, localSource, commitMessage, true);
+
+  // Brand-new empty GitHub repos (0 commits, no README) reject `branch: "main"` with 404 ("Branch main not found").
+  // Retrying without `branch` initializes the default branch and creates the first commit cleanly.
+  if (response.status === 404 && !active.remoteSha) {
+    const emptyRetry = await putOnce(active, localSource, commitMessage, false);
+    if (emptyRetry.response.ok) {
+      response = emptyRetry.response;
+      active = emptyRetry.config;
+    } else {
+      throw new Error(formatGitHubError(emptyRetry.response.status, await emptyRetry.response.text(), "push"));
+    }
+  }
 
   // Optimistic concurrency conflict (another device or AI agent committed to this file).
   // Automatically fetch latest remote, run 3-way semantic `.leaf` merge, and retry once!

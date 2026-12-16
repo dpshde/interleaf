@@ -201,6 +201,7 @@ const GitHubConnectionInfo = Schema.Struct({
   lastSyncedAt: Schema.NullOr(Schema.Number),
   autoSync: Schema.Boolean,
   remoteExists: Schema.Boolean,
+  syncedSource: Schema.NullOr(Schema.String),
 });
 
 const Model = Schema.Struct({
@@ -257,6 +258,8 @@ const Model = Schema.Struct({
   ghPath: Schema.String,
   ghLastSyncedAt: Schema.NullOr(Schema.Number),
   ghAutoSync: Schema.Boolean,
+  ghRemoteExists: Schema.Boolean,
+  ghSyncedSource: Schema.NullOr(Schema.String),
   ghRemoteLineCount: Schema.Number,
   ghError: Schema.NullOr(Schema.String),
   ghRepos: Schema.Array(GitHubRepoItem),
@@ -2158,6 +2161,8 @@ export const App = Html.component({
       ghPath: "study.leaf",
       ghLastSyncedAt: null,
       ghAutoSync: false,
+      ghRemoteExists: false,
+      ghSyncedSource: null,
       ghRemoteLineCount: 0,
       ghError: null,
       ghRepos: [],
@@ -3620,6 +3625,8 @@ export const App = Html.component({
             ghPath: connection.path,
             ghLastSyncedAt: connection.lastSyncedAt,
             ghAutoSync: connection.autoSync,
+            ghRemoteExists: connection.remoteExists,
+            ghSyncedSource: connection.syncedSource,
             ghError: oauthError,
           }).run(...cmds);
         }
@@ -3859,6 +3866,8 @@ export const App = Html.component({
           ghPath: connection?.path ?? $.model.ghPath,
           ghLastSyncedAt: connection?.lastSyncedAt ?? $.model.ghLastSyncedAt ?? Date.now(),
           ghAutoSync: connection?.autoSync ?? $.model.ghAutoSync,
+          ghRemoteExists: connection?.remoteExists ?? $.model.ghRemoteExists,
+          ghSyncedSource: connection ? connection.syncedSource : $.model.ghSyncedSource,
           ghRemoteLineCount: remoteLineCount > 0 ? remoteLineCount : $.model.ghRemoteLineCount,
           ghError: null,
           ghTokenDraft: "",
@@ -3883,6 +3892,8 @@ export const App = Html.component({
           ghPath: "study.leaf",
           ghLastSyncedAt: null,
           ghAutoSync: false,
+          ghRemoteExists: false,
+          ghSyncedSource: null,
           ghRemoteLineCount: 0,
           ghError: null,
           ghRepos: [],
@@ -5746,7 +5757,14 @@ export const App = Html.component({
                     const isPresetWorkspace = PRESETS.some((p) => p.id === model.presetId);
                     const localLines = model.source.split(/\r?\n/).filter((l) => l.trim()).length;
                     const needsDecision = model.ghStatus === "needs_init" || model.ghStatus === "needs_choice";
-                    const hasUnpushed = isDirty || model.ghStatus === "pending";
+                    const isAheadOfGitHub =
+                      connected &&
+                      (!model.ghRemoteExists ||
+                        model.ghSyncedSource === null ||
+                        model.source.replace(/\r\n/g, "\n").trim() !==
+                          model.ghSyncedSource.replace(/\r\n/g, "\n").trim());
+                    const hasUnpushed = connected ? isAheadOfGitHub : isDirty;
+                    const diffBaseSource = connected ? (model.ghSyncedSource ?? "") : (latest?.source ?? "");
                     const rawFileUrl = connected
                       ? `https://github.com/${model.ghOwner}/${model.ghRepo}/blob/${encodeURIComponent(model.ghBranch)}/${model.ghPath}`
                       : "";
@@ -5766,7 +5784,9 @@ export const App = Html.component({
                                   : hasUnpushed
                                     ? model.ghAutoSync
                                       ? "Syncing…"
-                                      : "Uncommitted"
+                                      : !model.ghRemoteExists
+                                        ? "Not pushed"
+                                        : "Unpushed"
                                     : model.ghStatus === "synced"
                                       ? `Synced · ${formatSyncTimeAgo(model.ghLastSyncedAt)}`
                                       : "Local only";
@@ -6083,29 +6103,46 @@ export const App = Html.component({
                             ),
 
                         model.ghError
-                          ? h.div.class("sync-error").children(model.ghError)
+                          ? h.div.class("sync-error").children(
+                              h.span.children(model.ghError),
+                              connected && model.ghOAuthEnabled
+                                ? h.div.class("sync-error-actions").children(
+                                    h.button
+                                      .class("sync-link-btn")
+                                      .attr("type", "button")
+                                      .on("click", Msg.GitHubStartOAuth({ intent: "install" }))
+                                      .children("Manage repo access on GitHub ↗"),
+                                  )
+                                : null,
+                            )
                           : null,
                       ),
                       h.div.class("history-list").children(
-                        ...(isDirty
+                        ...(hasUnpushed && !needsDecision
                           ? [
                               (() => {
                                 const isExpanded = model.expandedCommitId === "working";
                                 const diffData =
                                   isExpanded && tools
-                                    ? tools.summarizeDiff(latest?.source ?? "", model.source, 2)
+                                    ? tools.summarizeDiff(diffBaseSource, model.source, 2)
                                     : null;
                                 return h.div.key("working").class("history-item is-working").children(
                                   h.div.class("history-item-head").children(
                                     h.div.class("history-item-main").children(
                                       h.div.class("history-msg").children(
-                                        "Working tree changes",
-                                        h.span.class("import-fmt-pill").children("UNCOMMITTED"),
+                                        connected ? "Unpushed changes" : "Working tree changes",
+                                        h.span
+                                          .class("import-fmt-pill")
+                                          .children(connected ? "UNPUSHED" : "UNCOMMITTED"),
                                       ),
                                       h.div.class("history-meta").children(
                                         diffData
-                                          ? `+${diffData.added} / −${diffData.removed} lines vs ${latest ? "HEAD" : "empty"}`
-                                          : `Uncommitted edits vs ${latest ? "HEAD" : "empty"}`,
+                                          ? `+${diffData.added} / −${diffData.removed} lines vs ${connected ? (model.ghRemoteExists ? "GitHub" : "empty repo") : latest ? "HEAD" : "empty"}`
+                                          : connected
+                                            ? model.ghRemoteExists
+                                              ? `${localLines} lines · ahead of GitHub`
+                                              : `${localLines} lines · not on GitHub yet`
+                                            : `Uncommitted edits vs ${latest ? "HEAD" : "empty"}`,
                                       ),
                                     ),
                                     h.div.class("history-item-actions").children(

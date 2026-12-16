@@ -1125,6 +1125,41 @@ date 2026-12-16
     "401 on expiring GitHub App token transparently refreshes and retries",
   );
 
+  // 4e. Brand-new 0-commit empty repo: PUT with `branch: "main"` returns 404 -> retries without `branch` and succeeds
+  let emptyRepoPutCalls = 0;
+  const emptyRepoCfg: GitHubSyncConfig = { ...baseCfg, remoteSha: null, baseSource: null };
+  const pushEmpty = await pushRemoteLeaf(emptyRepoCfg, phoneLeaf, "Initial commit", {
+    fetchImpl: (async (_url: RequestInfo | URL, init?: RequestInit) => {
+      emptyRepoPutCalls++;
+      const body = JSON.parse(String(init?.body ?? "{}")) as { branch?: string };
+      if (emptyRepoPutCalls === 1) {
+        assert(body.branch === "main", "first PUT includes branch");
+        return new Response(JSON.stringify({ message: "Branch main not found" }), { status: 404 });
+      }
+      assert(body.branch === undefined, "empty-repo retry omits branch so GitHub initializes default branch");
+      return new Response(
+        JSON.stringify({ content: { sha: "sha_init_1" }, commit: { sha: "commit_init_1" } }),
+        { status: 201 },
+      );
+    }) as typeof fetch,
+  });
+  assert(
+    pushEmpty.status === "pushed" && emptyRepoPutCalls === 2 && pushEmpty.config.remoteSha === "sha_init_1",
+    "pushRemoteLeaf initializes a 0-commit empty GitHub repo automatically",
+  );
+
+  // 4f. pullRemoteLeaf distinguishes unauthorized/missing repo from an accessible empty repo
+  let accessErrThrown = false;
+  try {
+    await pullRemoteLeaf(emptyRepoCfg, {
+      ignoreEtag: true,
+      fetchImpl: (async () => new Response(JSON.stringify({ message: "Not Found" }), { status: 404 })) as typeof fetch,
+    });
+  } catch (e) {
+    accessErrThrown = e instanceof Error && e.message.includes("cannot access");
+  }
+  assert(accessErrThrown, "pullRemoteLeaf throws a clear access error when repo itself returns 404");
+
   // 5. Stateless Worker OAuth config & security checks
   const dummyAssets = { fetch: async () => new Response("ok", { status: 200 }) };
   const cfgOffRes = await workerHandler.fetch(new Request("https://interleaf.app/api/github/config"), {
