@@ -290,6 +290,7 @@ const Model = Schema.Struct({
   omniIndex: Schema.Number,
   omniCompleteOpen: Schema.Boolean,
   omniCompleteIndex: Schema.Number,
+  omniHistory: Schema.Array(Schema.String),
   filterPickerOpen: Schema.Boolean,
   filterSearch: Schema.String,
   // Script drawer autocomplete
@@ -396,6 +397,7 @@ const Msg = UiSchema.TaggedEnum({
   OmniTabComplete: { shift: Schema.Boolean },
   OmniCompleteMove: { delta: Schema.Number },
   OmniSetQuery: { query: Schema.String },
+  OmniClearHistory: {},
   OmniPickComplete: { index: Schema.Number },
   OmniToggleFilterPicker: {},
   OmniFilterSearch: { value: Schema.String },
@@ -2652,6 +2654,14 @@ function renderLeafDiffBox(
   );
 }
 
+function pushOmniHistory(history: readonly string[], raw: string): string[] {
+  const trimmed = raw.trim();
+  if (trimmed.length < 2) return [...history];
+  const low = trimmed.toLowerCase();
+  const rest = history.filter((item) => item.toLowerCase() !== low);
+  return [trimmed, ...rest].slice(0, 8);
+}
+
 function persistCmd(m: {
   readonly source: string;
   readonly layers: readonly OverlayLayer[];
@@ -2665,6 +2675,7 @@ function persistCmd(m: {
   readonly font: ReadingFont;
   readonly orderMode: OrderModeVal;
   readonly keybindings?: Readonly<Record<string, string>>;
+  readonly omniHistory?: readonly string[];
 }) {
   return SaveWorkspace.make({
     source: m.source,
@@ -2679,6 +2690,7 @@ function persistCmd(m: {
     font: m.font,
     orderMode: m.orderMode,
     ...(m.keybindings && Object.keys(m.keybindings).length > 0 ? { keybindings: { ...m.keybindings } } : {}),
+    ...(m.omniHistory && m.omniHistory.length > 0 ? { omniHistory: [...m.omniHistory] } : {}),
   });
 }
 
@@ -2798,7 +2810,9 @@ function buildJumpToRefTransition(model: Model, ref: string) {
   if (!target) return null;
   const stream = initialStreamFor(target.chap);
   const canScrollVerseNow = target.vStart !== null && VERSE_BY_REF.has(target.vStart);
-  const nextModel = { ...model, currentChapter: target.chap };
+  const nextHistory =
+    model.openPanel === "omni" ? pushOmniHistory(model.omniHistory, model.omniInput) : [...model.omniHistory];
+  const nextModel = { ...model, currentChapter: target.chap, omniHistory: nextHistory };
   const cmds: AppCmd[] = [
     canScrollVerseNow
       ? HtmlCommand.scrollIntoView(VerseRef.at(target.vStart!), () => Msg.Noop(), { block: "center" })
@@ -2819,6 +2833,7 @@ function buildJumpToRefTransition(model: Model, ref: string) {
       omniInput: "",
       omniCursor: 0,
       omniIndex: 0,
+      omniHistory: nextHistory,
       selAnchor: target.vStart,
       selFocus: target.vEnd,
       isDragging: false,
@@ -2897,6 +2912,7 @@ export const App = Html.component({
       omniIndex: 0,
       omniCompleteOpen: false,
       omniCompleteIndex: 0,
+      omniHistory: saved?.omniHistory ? [...saved.omniHistory].slice(0, 8) : [],
       filterPickerOpen: false,
       filterSearch: "",
       editorCursor: startSource.length,
@@ -3149,10 +3165,18 @@ export const App = Html.component({
         return cmds.length > 0 ? step.run(...cmds) : step;
       },
 
-      ClosePanels: () =>
-        $.evolve({
+      ClosePanels: () => {
+        const nextHistory =
+          $.model.openPanel === "omni"
+            ? pushOmniHistory($.model.omniHistory, $.model.omniInput)
+            : [...$.model.omniHistory];
+        const historyChanged =
+          nextHistory.length !== $.model.omniHistory.length ||
+          nextHistory.some((h, i) => h !== $.model.omniHistory[i]);
+        const step = $.evolve({
           openPanel: "none",
           recordingShortcutId: null,
+          omniHistory: nextHistory,
           selAnchor: $.model.openPanel === "none" ? null : $.model.selAnchor,
           selFocus: $.model.openPanel === "none" ? null : $.model.selFocus,
           isDragging: false,
@@ -3160,11 +3184,17 @@ export const App = Html.component({
           filterPickerOpen: false,
           filterSearch: "",
           editorCompleteOpen: false,
-        }),
+        });
+        return historyChanged ? step.run(persistCmd({ ...$.model, omniHistory: nextHistory })) : step;
+      },
 
       SelectChapter: ({ chapter }) => {
         const stream = initialStreamFor(chapter);
-        const next = { ...$.model, currentChapter: chapter };
+        const nextHistory =
+          $.model.openPanel === "omni"
+            ? pushOmniHistory($.model.omniHistory, $.model.omniInput)
+            : [...$.model.omniHistory];
+        const next = { ...$.model, currentChapter: chapter, omniHistory: nextHistory };
         const cmds: AppCmd[] = [
           HtmlCommand.scrollIntoView(ReaderTopRef, () => Msg.Noop()),
           persistCmd(next),
@@ -3174,6 +3204,7 @@ export const App = Html.component({
           visibleChapters: stream,
           currentChapter: chapter,
           pendingScrollRef: null,
+          omniHistory: nextHistory,
           openPanel: "none",
           selAnchor: null,
           selFocus: null,
@@ -3701,15 +3732,17 @@ export const App = Html.component({
         const a = picked.action;
         if (a._tag === "SelectChapter") {
           const stream = initialStreamFor(a.chapter);
+          const nextHistory = pushOmniHistory($.model.omniHistory, $.model.omniInput);
           const cmds: AppCmd[] = [
             HtmlCommand.scrollIntoView(ReaderTopRef, () => Msg.Noop()),
-            persistCmd({ ...$.model, currentChapter: a.chapter }),
+            persistCmd({ ...$.model, currentChapter: a.chapter, omniHistory: nextHistory }),
             ...loadBooksForChapters(stream, $.model.translation),
           ];
           return $.evolve({
             visibleChapters: stream,
             currentChapter: a.chapter,
             pendingScrollRef: null,
+            omniHistory: nextHistory,
             openPanel: "none",
             omniInput: "",
             omniCursor: 0,
@@ -3724,9 +3757,11 @@ export const App = Html.component({
           return $.evolve(res.patch).run(...res.cmds);
         }
         if (a._tag === "OmniSetQuery") {
+          const nextHistory = pushOmniHistory(pushOmniHistory($.model.omniHistory, $.model.omniInput), a.query);
           const cmds: AppCmd[] = [
             HtmlCommand.focus(OmniInputRef, () => Msg.Noop()),
             HtmlCommand.select(OmniInputRef, () => Msg.Noop(), { start: a.query.length, end: a.query.length }),
+            persistCmd({ ...$.model, omniHistory: nextHistory }),
           ];
           if (!isFullBsbLoaded()) cmds.push(LoadFullBsb.make().pipe(Command.map(() => Msg.DataHydrated())));
           if (!getStudyTools()) cmds.push(LoadStudyTools.make().pipe(Command.map(() => Msg.DataHydrated())));
@@ -3735,6 +3770,7 @@ export const App = Html.component({
             omniInput: a.query,
             omniCursor: a.query.length,
             omniIndex: 0,
+            omniHistory: nextHistory,
             omniCompleteOpen: false,
             filterPickerOpen: false,
             filterSearch: "",
@@ -4022,7 +4058,14 @@ export const App = Html.component({
       },
 
       OmniSetQuery: ({ query }) => {
-        const cmds: AppCmd[] = [HtmlCommand.focus(OmniInputRef, () => Msg.Noop())];
+        const nextHistory = pushOmniHistory(
+          $.model.openPanel === "omni" ? pushOmniHistory($.model.omniHistory, $.model.omniInput) : $.model.omniHistory,
+          query,
+        );
+        const cmds: AppCmd[] = [
+          HtmlCommand.focus(OmniInputRef, () => Msg.Noop()),
+          persistCmd({ ...$.model, omniHistory: nextHistory }),
+        ];
         if (!isFullBsbLoaded()) cmds.push(LoadFullBsb.make().pipe(Command.map(() => Msg.DataHydrated())));
         if (!getStudyTools()) cmds.push(LoadStudyTools.make().pipe(Command.map(() => Msg.DataHydrated())));
         return $.evolve({
@@ -4030,11 +4073,15 @@ export const App = Html.component({
           omniInput: query,
           omniCursor: query.length,
           omniIndex: 0,
+          omniHistory: nextHistory,
           omniCompleteOpen: false,
           filterPickerOpen: false,
           filterSearch: "",
         }).run(...cmds);
       },
+
+      OmniClearHistory: () =>
+        $.evolve({ omniHistory: [] }).run(persistCmd({ ...$.model, omniHistory: [] })),
 
       OmniToggleFilterPicker: () => {
         const nextOpen = !$.model.filterPickerOpen;
@@ -5981,7 +6028,12 @@ export const App = Html.component({
                       .attr("type", "button")
                       .on("click", Msg.OmniToggleFilterPicker())
                       .children("+ Filter"),
-                    h.span.class("omni-esc").children("ESC"),
+                    h.button
+                      .class("omni-esc")
+                      .attr("type", "button")
+                      .attr("aria-label", "Close search")
+                      .on("click", Msg.ClosePanels())
+                      .children("ESC"),
                     h.button
                       .class("nav-ico-btn omni-close-btn")
                       .attr("type", "button")
@@ -6175,6 +6227,29 @@ export const App = Html.component({
                         const quickActions = indexed.filter(({ entry }) => entry.kind !== "jump");
                         const passageJumps = indexed.filter(({ entry }) => entry.kind === "jump");
                         return h.div.class("omni-launch").children(
+                          model.omniHistory.length > 0
+                            ? h.div.class("omni-section").children(
+                                h.div.class("omni-section-head").children(
+                                  h.div.class("omni-section-lbl").children("Recent searches"),
+                                  h.button
+                                    .class("omni-section-clear")
+                                    .attr("type", "button")
+                                    .on("click", Msg.OmniClearHistory())
+                                    .children("Clear"),
+                                ),
+                                h.div.class("omni-chip-strip").children(
+                                  ...model.omniHistory.slice(0, 6).map((q) =>
+                                    h.button
+                                      .key(`oh:${q}`)
+                                      .class("pick-chip is-recent")
+                                      .attr("type", "button")
+                                      .attr("title", `Re-run search: ${q}`)
+                                      .on("click", Msg.OmniSetQuery({ query: q }))
+                                      .children(q),
+                                  ),
+                                ),
+                              )
+                            : null,
                           h.div.class("omni-section").children(
                             h.div.class("omni-section-lbl").children("Quick actions"),
                             h.div.class("omni-cta-grid").children(
