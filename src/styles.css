@@ -820,22 +820,49 @@ body,
 .intent-pill.intent-chain { background: var(--ai-soft); color: var(--ai); }
 .intent-pill.intent-read { background: var(--ok-soft); color: var(--ok); }
 
-.touch-row {
-  padding-bottom: 5px;
+.dock-touch-pill {
+  border: none;
+  background: var(--ok-soft);
+  color: var(--ok);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 2px 6px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.dock-touch-pill.is-open {
+  background: var(--ok);
+  color: #ffffff;
+}
+
+.touch-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding-bottom: 6px;
   border-bottom: 1px dashed var(--border);
 }
 
-.touch-lbl {
-  font-family: var(--font-mono);
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--ok);
+.touch-line {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 11.5px;
 }
 
-.touch-dates {
+.touch-date {
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-weight: 600;
+  color: var(--ok);
+  white-space: nowrap;
+}
+
+.touch-kinds {
   color: var(--ink-faint);
+  text-align: right;
 }
 
 .dock-details {

@@ -96,6 +96,7 @@ const Model = Schema.Struct({
   editingNoteStart: Schema.NullOr(Schema.Number),
   editingNoteEnd: Schema.NullOr(Schema.Number),
   editingNoteDraft: Schema.String,
+  touchHistoryOpen: Schema.Boolean,
   // Bear inline composer inside selection dock
   inlineDraft: Schema.String,
   inlineCursor: Schema.Number,
@@ -145,6 +146,7 @@ const Msg = UiSchema.TaggedEnum({
   EditNoteInput: { value: Schema.String },
   SaveEditNote: {},
   CancelEditNote: {},
+  ToggleTouchHistory: {},
   // Inline Bear composer for the selected verse(s)
   InlineInput: { value: Schema.String, cursor: Schema.Number },
   InlineOpenSlash: {},
@@ -929,6 +931,32 @@ function smartCaretAfterInsert(replaceStart: number, insertText: string): number
   return replaceStart + insertText.length;
 }
 
+function shortTouchDate(iso: string): string {
+  const [y, m, d] = iso.split("-").map(Number);
+  const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  if (!y || !m || !d || m < 1 || m > 12) return iso;
+  return `${months[m - 1]} ${d}, ${y}`;
+}
+
+function summarizeTouchDates(
+  touches: readonly { readonly date: string; readonly kind: string; readonly plan?: string | null }[],
+): readonly { readonly date: string; readonly label: string; readonly summary: string }[] {
+  const byDate = new Map<string, string[]>();
+  for (const t of touches) {
+    const list = byDate.get(t.date) ?? [];
+    const tag = t.plan ? `read (${t.plan})` : t.kind;
+    if (!list.includes(tag)) list.push(tag);
+    byDate.set(t.date, list);
+  }
+  return Array.from(byDate.entries())
+    .sort((a, b) => b[0].localeCompare(a[0]))
+    .map(([date, kinds]) => ({
+      date,
+      label: shortTouchDate(date),
+      summary: kinds.join(", "),
+    }));
+}
+
 const initialPreset = PRESETS[0];
 
 function persistCmd(m: {
@@ -975,6 +1003,7 @@ export const App = Html.component({
       editingNoteStart: null,
       editingNoteEnd: null,
       editingNoteDraft: "",
+      touchHistoryOpen: false,
       inlineDraft: "",
       inlineCursor: 0,
       inlineCompleteOpen: false,
@@ -1209,9 +1238,12 @@ export const App = Html.component({
           editingNoteStart: null,
           editingNoteEnd: null,
           editingNoteDraft: "",
+          touchHistoryOpen: false,
           inlineDraft: "",
           inlineCompleteOpen: false,
         }),
+
+      ToggleTouchHistory: () => $.evolve({ touchHistoryOpen: !$.model.touchHistoryOpen }),
 
       StartEditNote: ({ startLine, endLine, text }) =>
         $.evolve({
@@ -1768,7 +1800,7 @@ export const App = Html.component({
       (a): a is ReadArtifact => a.kind === "read" && a.ref === model.currentChapter,
     );
     const chapterReadToday = chapterReads.some((r) => r.date === todayIso);
-    const selTouches = sel ? passageTouchHistory(doc, sel.canonical) : [];
+    const selTouches = sel ? summarizeTouchDates(passageTouchHistory(doc, sel.canonical)) : [];
 
     // Collect deduplicated notes, xrefs, chains, and Strong's across the selected ref/range!
     const selNotes: NoteArtifact[] = [];
@@ -2411,6 +2443,14 @@ export const App = Html.component({
                   sel.verses.length > 1
                     ? h.span.class("dock-count").children(`${sel.verses.length} verses`)
                     : null,
+                  selTouches.length > 0 && !model.selectedPhrase
+                    ? h.button
+                        .class("dock-touch-pill", model.touchHistoryOpen && "is-open")
+                        .attr("type", "button")
+                        .attr("title", `Touched on ${selTouches.length} date${selTouches.length === 1 ? "" : "s"} — tap to inspect`)
+                        .on("click", Msg.ToggleTouchHistory())
+                        .children(`${selTouches.length}×`)
+                    : null,
                   model.selectedPhrase
                     ? h.button
                         .class("dock-phrase-chip")
@@ -2513,17 +2553,16 @@ export const App = Html.component({
                 ),
               ),
 
-              // Existing notes, cross-refs, chains, touch history, AI proposals, and Strong's
-              selNotes.length > 0 || selXrefs.length > 0 || selRules.length > 0 || selChains.length > 0 || selTouches.length > 0 || selStrongs.size > 0
+              // Existing notes, cross-refs, chains, expandable touch history, AI proposals, and Strong's
+              selNotes.length > 0 || selXrefs.length > 0 || selRules.length > 0 || selChains.length > 0 || (model.touchHistoryOpen && selTouches.length > 0) || selStrongs.size > 0
                 ? h.div.class("dock-details").children(
-                    selTouches.length > 0
-                      ? h.div.class("d-item touch-row").children(
-                          h.span.class("touch-lbl").children(`Touched ${selTouches.length}×`),
-                          h.span.class("touch-dates").children(
-                            selTouches
-                              .slice(0, 5)
-                              .map((t) => (t.plan ? `${t.date} (${t.plan})` : `${t.date} · ${t.kind}`))
-                              .join("  ·  "),
+                    model.touchHistoryOpen && selTouches.length > 0
+                      ? h.div.class("touch-list").children(
+                          ...selTouches.map((t) =>
+                            h.div.key(`td:${t.date}`).class("touch-line").children(
+                              h.span.class("touch-date").children(t.label),
+                              h.span.class("touch-kinds").children(t.summary),
+                            ),
                           ),
                         )
                       : null,
