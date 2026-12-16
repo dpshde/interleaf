@@ -57,6 +57,7 @@ import {
   deleteLinesFromSource,
   extractAllTags,
   extractChapterScript,
+  MARK_STYLES,
   type MarkArtifact,
   type MarkStyle,
   type NoteArtifact,
@@ -67,6 +68,7 @@ import {
   spliceChapterScript,
   updateNoteLinesInSource,
   verifyLineInSource,
+  XREF_RELS,
   type XrefArtifact,
 } from "./core/parser";
 import { applyTagRules, evaluateRules } from "./core/query";
@@ -240,9 +242,10 @@ const Msg = UiSchema.TaggedEnum({
   OmniPickComplete: { index: Schema.Number },
   OmniToggleFilterPicker: {},
   OmniFilterSearch: { value: Schema.String },
-  OmniCycleTarget: {},
   OmniSetTarget: { target: Schema.String },
   OmniToggleClause: { clause: Schema.String, defaultTarget: Schema.NullOr(Schema.String) },
+  OmniReplaceClause: { oldClause: Schema.String, newClause: Schema.String },
+  OmniCustomClauseValue: { oldClause: Schema.String, field: Schema.String, op: Schema.String },
   OmniSetGroupBy: { groupBy: Schema.NullOr(Schema.String) },
   OmniPinAsRule: { style: Schema.String },
   // Strict blame verification, deletion & gentle syntax fixes
@@ -306,7 +309,129 @@ const FilterSearchRef = Html.ref("OmniFilterSearchInput", "input");
 const ScriptEditorRef = Html.ref("ScriptSourceEditor", "textarea");
 const ReaderTopRef = Html.ref("ReaderTopAnchor", "div");
 
-const QUERY_TARGETS = ["verses", "marks", "xrefs", "notes", "reads", "artifacts"] as const;
+const QUERY_TARGETS = ["verses", "marks", "xrefs", "notes", "reads", "artifacts", "chapters", "chains"] as const;
+const GROUP_BY_FIELDS = ["book", "by", "rel", "tag", "style", "date"] as const;
+const QUERY_HAS_VALUES = ["read", "note", "mark", "xref", "ai", "strongs"] as const;
+const QUERY_STATUS_VALUES = ["proposed", "accepted", "verified", "rejected"] as const;
+const QUERY_SCOPE_VALUES = ["OT", "NT", "Torah", "Wisdom", "Prophets", "Gospels", "Epistles"] as const;
+const CUSTOM_ENUM_SENTINEL = "__interleaf_custom__";
+
+interface EnumClauseSpec {
+  readonly field: string;
+  readonly op: string;
+  readonly value: string;
+  readonly options: readonly { readonly value: string; readonly label: string }[];
+  readonly customLabel: string | null;
+}
+
+function parseEnumClause(
+  clause: string,
+  ctx: {
+    readonly doc: ParsedDocument;
+    readonly allTags: readonly { readonly tag: string; readonly count: number }[];
+    readonly allPlans: readonly string[];
+  },
+): EnumClauseSpec | null {
+  const m = /^([a-z_]+)\s+(=|!=|in)\s+(.+)$/i.exec(clause.trim());
+  if (!m) return null;
+  const field = m[1].toLowerCase();
+  const op = m[2].toLowerCase();
+  const value = m[3].trim();
+  if (!value || /\s+(?:and|or)\s+/i.test(value) || value.includes("(") || value.includes(")")) {
+    return null;
+  }
+
+  let rawOptions: Array<{ value: string; label: string }> | null = null;
+  let customLabel: string | null = null;
+
+  if (field === "style" && op !== "in") {
+    rawOptions = MARK_STYLES.map((s) => ({ value: s, label: s }));
+  } else if (field === "has" && op !== "in") {
+    rawOptions = QUERY_HAS_VALUES.map((v) => ({ value: v, label: v }));
+  } else if (field === "status" && op !== "in") {
+    rawOptions = QUERY_STATUS_VALUES.map((v) => ({ value: v, label: v }));
+  } else if (field === "trusted" && op !== "in") {
+    rawOptions = [
+      { value: "true", label: "true" },
+      { value: "false", label: "false" },
+    ];
+  } else if (field === "rel" && op !== "in") {
+    rawOptions = XREF_RELS.map((r) => ({ value: r, label: r }));
+    customLabel = "+ New relation…";
+  } else if (field === "tag" && op !== "in") {
+    rawOptions = ctx.allTags.map((t) => ({ value: t.tag, label: t.tag }));
+    customLabel = "+ New tag…";
+  } else if (field === "by" && op !== "in") {
+    const actors = new Set<string>(["human:dylan", "ai:*", "source:tsk"]);
+    for (const a of ctx.doc.artifacts) actors.add(a.blame.by);
+    rawOptions = Array.from(actors).map((v) => ({ value: v, label: v }));
+    customLabel = "+ Custom author…";
+  } else if (field === "verified" && op !== "in") {
+    const verifiers = new Set<string>(["none", "any", "human:*"]);
+    for (const a of ctx.doc.artifacts) {
+      if (a.blame.verifiedBy) verifiers.add(a.blame.verifiedBy);
+    }
+    rawOptions = Array.from(verifiers).map((v) => ({ value: v, label: v }));
+    customLabel = "+ Custom verifier…";
+  } else if (field === "plan" && op !== "in") {
+    const plans = new Set<string>(["Church 2026", ...ctx.allPlans]);
+    rawOptions = Array.from(plans).map((p) => {
+      const quoted = p.startsWith('"') && p.endsWith('"') ? p : `"${p}"`;
+      return { value: quoted, label: p.replace(/^"|"$/g, "") };
+    });
+    customLabel = "+ New plan…";
+  } else if ((field === "ref" || field === "from" || field === "to") && op === "in") {
+    const scopes = new Set<string>(QUERY_SCOPE_VALUES);
+    for (const ch of LOADED_CHAPTERS) scopes.add(ch.split(".")[0]);
+    rawOptions = Array.from(scopes).map((v) => ({ value: v, label: v }));
+    customLabel = "+ Custom scope…";
+  } else if (field === "strongs" && op !== "in") {
+    rawOptions = STRONGS_LEXICON.map((s) => ({
+      value: s.code,
+      label: `${s.code} · ${s.translit}`,
+    }));
+    customLabel = "+ Custom Strong's…";
+  }
+
+  if (!rawOptions) return null;
+
+  const seen = new Set<string>();
+  const options: Array<{ value: string; label: string }> = [];
+  for (const opt of rawOptions) {
+    const key = opt.value.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    options.push(opt);
+  }
+  const currentKey = value.toLowerCase();
+  const matched = options.find((o) => o.value.toLowerCase() === currentKey);
+  if (!matched) {
+    options.unshift({ value, label: value.replace(/^"|"$/g, "") });
+  }
+  return {
+    field,
+    op,
+    value: matched ? matched.value : value,
+    options,
+    customLabel,
+  };
+}
+
+function replaceClauseInQuery(
+  rawQuery: string,
+  oldClause: string,
+  replacement: string,
+): { readonly next: string; readonly insertStart: number } {
+  const exactIdx = rawQuery.indexOf(oldClause);
+  const idx = exactIdx !== -1 ? exactIdx : rawQuery.toLowerCase().indexOf(oldClause.toLowerCase());
+  if (idx === -1) {
+    return { next: rawQuery, insertStart: rawQuery.length };
+  }
+  return {
+    next: rawQuery.slice(0, idx) + replacement + rawQuery.slice(idx + oldClause.length),
+    insertStart: idx,
+  };
+}
 
 interface FilterOption {
   readonly id: string;
@@ -2410,28 +2535,23 @@ export const App = Html.component({
 
       OmniFilterSearch: ({ value }) => $.evolve({ filterSearch: value }),
 
-      OmniCycleTarget: () => {
-        const tools = getStudyTools();
-        if (!tools) return $.model;
-        const parts = tools.parseQueryParts($.model.omniInput);
-        const curIdx = QUERY_TARGETS.indexOf(parts.target as (typeof QUERY_TARGETS)[number]);
-        const nextTarget = QUERY_TARGETS[(curIdx + 1) % QUERY_TARGETS.length];
-        const next = tools.composeQueryParts($.model.omniInput, { kind: "setTarget", target: nextTarget });
-        return $.evolve({
-          omniInput: next,
-          omniCursor: next.length,
-          omniIndex: 0,
-        });
-      },
-
       OmniSetTarget: ({ target }) => {
         const tools = getStudyTools();
         if (!tools) return $.model;
-        const next = tools.composeQueryParts($.model.omniInput, { kind: "setTarget", target });
+        const hadTrailingSpace = /\s+$/.test($.model.omniInput);
+        const parts = tools.parseQueryParts($.model.omniInput);
+        let next = tools.composeQueryParts($.model.omniInput, { kind: "setTarget", target });
+        if (hadTrailingSpace && parts.clauses.length === 0 && !parts.groupBy) {
+          next = `${next} `;
+        }
+        const ws = getDerivedWorkspace($.model.source, $.model.layers, $.model.translation);
+        const ac = tools.completeQuery(next, next.length, demoStudyProvider, ws.queryCompleteCtx);
         return $.evolve({
           omniInput: next,
           omniCursor: next.length,
           omniIndex: 0,
+          omniCompleteOpen: ac.length > 0,
+          omniCompleteIndex: 0,
           filterPickerOpen: false,
           filterSearch: "",
         }).run(HtmlCommand.focus(OmniInputRef, () => Msg.Noop()));
@@ -2452,6 +2572,45 @@ export const App = Html.component({
           filterPickerOpen: false,
           filterSearch: "",
         }).run(HtmlCommand.focus(OmniInputRef, () => Msg.Noop()));
+      },
+
+      OmniReplaceClause: ({ oldClause, newClause }) => {
+        const { next } = replaceClauseInQuery($.model.omniInput, oldClause, newClause);
+        return $.evolve({
+          omniInput: next,
+          omniCursor: next.length,
+          omniIndex: 0,
+          omniCompleteOpen: false,
+          omniCompleteIndex: 0,
+        }).run(HtmlCommand.focus(OmniInputRef, () => Msg.Noop()));
+      },
+
+      OmniCustomClauseValue: ({ oldClause, field, op }) => {
+        const tools = getStudyTools();
+        const starter =
+          field === "tag"
+            ? `${field} ${op} #`
+            : field === "plan"
+              ? `${field} ${op} ""`
+              : `${field} ${op} `;
+        const { next, insertStart } = replaceClauseInQuery($.model.omniInput, oldClause, starter);
+        const nextCur = smartCaretAfterInsert(insertStart, starter);
+        const ws = getDerivedWorkspace($.model.source, $.model.layers, $.model.translation);
+        const ac = tools
+          ? tools.completeQuery(next, nextCur, demoStudyProvider, ws.queryCompleteCtx)
+          : [];
+        return $.evolve({
+          omniInput: next,
+          omniCursor: nextCur,
+          omniIndex: 0,
+          omniCompleteOpen: ac.length > 0,
+          omniCompleteIndex: 0,
+          filterPickerOpen: false,
+          filterSearch: "",
+        }).run(
+          HtmlCommand.focus(OmniInputRef, () => Msg.Noop()),
+          HtmlCommand.select(OmniInputRef, () => Msg.Noop(), { start: nextCur, end: nextCur }),
+        );
       },
 
       OmniSetGroupBy: ({ groupBy }) => {
@@ -3316,31 +3475,90 @@ export const App = Html.component({
                     if (!hasTokens && !hasCompletions) return null;
                     return h.div.class("token-bar").children(
                       parts && hasTokens
-                        ? h.button
-                            .class("tok-chip is-target")
-                            .attr("type", "button")
-                            .attr("title", "Click to cycle target (verses / highlights / xrefs / notes / artifacts)")
-                            .on("click", Msg.OmniCycleTarget())
-                            .children(parts.target, " ▾")
+                        ? h.select
+                            .class("tok-select is-target")
+                            .attr("aria-label", "Query target")
+                            .attr("title", "Choose what to query")
+                            .value(parts.target)
+                            .on("change", ({ value }) => Msg.OmniSetTarget({ target: value }))
+                            .children(
+                              ...QUERY_TARGETS.map((t) =>
+                                h.option.key(`qt:${t}`).attr("value", t).children(t),
+                              ),
+                            )
                         : null,
                       ...(parts && hasTokens
-                        ? parts.clauses.map((clause, ci) =>
-                            h.button
-                              .key(`tc:${ci}:${clause}`)
-                              .class("tok-chip")
-                              .attr("type", "button")
-                              .attr("title", `Remove '${clause}'`)
-                              .on("click", Msg.OmniToggleClause({ clause, defaultTarget: parts.target }))
-                              .children(clause, h.span.class("tok-x").children("×")),
-                          )
+                        ? parts.clauses.map((clause, ci) => {
+                            const enumSpec = parseEnumClause(clause, { doc, allTags, allPlans });
+                            if (!enumSpec) {
+                              return h.button
+                                .key(`tc:${ci}:${clause}`)
+                                .class("tok-chip")
+                                .attr("type", "button")
+                                .attr("title", `Remove '${clause}'`)
+                                .on("click", Msg.OmniToggleClause({ clause, defaultTarget: parts.target }))
+                                .children(clause, h.span.class("tok-x").children("×"));
+                            }
+                            return h.span.key(`tc:${ci}:${clause}`).class("tok-chip is-select").children(
+                              h.span.class("tok-chip-field").children(`${enumSpec.field} ${enumSpec.op}`),
+                              h.select
+                                .class("tok-inline-select")
+                                .attr("aria-label", `${enumSpec.field} value`)
+                                .value(enumSpec.value)
+                                .on("change", ({ value }) =>
+                                  value === CUSTOM_ENUM_SENTINEL
+                                    ? Msg.OmniCustomClauseValue({
+                                        oldClause: clause,
+                                        field: enumSpec.field,
+                                        op: enumSpec.op,
+                                      })
+                                    : Msg.OmniReplaceClause({
+                                        oldClause: clause,
+                                        newClause: `${enumSpec.field} ${enumSpec.op} ${value}`,
+                                      }),
+                                )
+                                .children(
+                                  ...enumSpec.options.map((opt) =>
+                                    h.option.key(`opt:${opt.value}`).attr("value", opt.value).children(opt.label),
+                                  ),
+                                  enumSpec.customLabel
+                                    ? h.option.key("opt:custom").attr("value", CUSTOM_ENUM_SENTINEL).children(enumSpec.customLabel)
+                                    : null,
+                                ),
+                              h.button
+                                .class("tok-x-btn")
+                                .attr("type", "button")
+                                .attr("title", `Remove '${clause}'`)
+                                .attr("aria-label", `Remove ${clause}`)
+                                .on("click", Msg.OmniToggleClause({ clause, defaultTarget: parts.target }))
+                                .children("×"),
+                            );
+                          })
                         : []),
                       parts && hasTokens && parts.groupBy
-                        ? h.button
-                            .class("tok-chip")
-                            .attr("type", "button")
-                            .attr("title", "Remove grouping")
-                            .on("click", Msg.OmniSetGroupBy({ groupBy: null }))
-                            .children(`group: ${parts.groupBy}`, h.span.class("tok-x").children("×"))
+                        ? (() => {
+                            const curGroup = parts.groupBy;
+                            const groupOpts: string[] = [...GROUP_BY_FIELDS];
+                            if (!groupOpts.includes(curGroup)) groupOpts.unshift(curGroup);
+                            return h.span.class("tok-chip is-select").children(
+                              h.span.class("tok-chip-field").children("group:"),
+                              h.select
+                                .class("tok-inline-select")
+                                .attr("aria-label", "Group results by")
+                                .value(curGroup)
+                                .on("change", ({ value }) => Msg.OmniSetGroupBy({ groupBy: value || null }))
+                                .children(
+                                  ...groupOpts.map((g) => h.option.key(`gb:${g}`).attr("value", g).children(g)),
+                                ),
+                              h.button
+                                .class("tok-x-btn")
+                                .attr("type", "button")
+                                .attr("title", "Remove grouping")
+                                .attr("aria-label", "Remove grouping")
+                                .on("click", Msg.OmniSetGroupBy({ groupBy: null }))
+                                .children("×"),
+                            );
+                          })()
                         : null,
                       hasTokens && hasCompletions
                         ? h.span.class("tok-sep").attr("aria-hidden", "true").children("›")
