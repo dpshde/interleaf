@@ -18,6 +18,7 @@ import {
   pushRemoteStudyAndLayers,
   sanitizeLayerFilename,
 } from "../src/core/github-sync";
+import { normalizeQueryClauses } from "../src/core/guide";
 import { contentHash } from "../src/core/idb-store";
 import { extractOmniHighlightSpec, splitOmniHighlight } from "../src/core/omniHighlight";
 import { mergeLeafForSync } from "../src/core/sync-merge";
@@ -534,6 +535,15 @@ const qComp = completeQuery("verses where strongs in (G4151, spirit", "verses wh
 assert(qComp.some((c) => c.insertText === "H7307"), "completeQuery suggests Strong's codes inside `strongs in (...)` by English word");
 const sComp = completeScript('by human:dylan\nrule "Love"\n  where strongs = agap', 'by human:dylan\nrule "Love"\n  where strongs = agap'.length, "BSB", demoStudyProvider);
 assert(sComp[0]?.insertText === "G26", "completeScript suggests Strong's code G26 when typing 'agap'");
+assert(demoStudyProvider.strongsLexicon.length > 10000, "full 66-book Strong's lexicon loaded (>10,000 entries)");
+assert(searchStrongsLexicon("nachum", demoStudyProvider)[0]?.code === "H5151", "searchStrongsLexicon('nachum') finds H5151 Nachūm (Nahum)");
+assert(searchStrongsLexicon("nacham", demoStudyProvider)[0]?.code === "H5162", "searchStrongsLexicon('nacham') finds H5162 nācham (comfort)");
+const nachumFixed = normalizeQueryClauses("verses where strongs = nachum", demoStudyProvider);
+assert(nachumFixed?.query === "verses where strongs = H5151", "normalizeQueryClauses rewrites `strongs = nachum` to `strongs = H5151`");
+const nachumEval = evaluateQuery("verses where strongs = H5151", strongsTagged, [], "BSB", demoStudyProvider);
+assert(nachumEval.ok && nachumEval.items.some((it) => it.ref === "NAM.1.1"), "verses where strongs = H5151 matches NAM.1.1");
+const nachamEval = evaluateQuery("verses where strongs = H5162", strongsTagged, [], "BSB", demoStudyProvider);
+assert(nachamEval.ok && nachamEval.items.length >= 90, `verses where strongs = H5162 matches >=90 OT verses (got ${nachamEval.items.length})`);
 
 // 13. Chapter-scoped script slice/splice round-trips & @Ref linkification
 const preset0 = PRESETS[0].source;

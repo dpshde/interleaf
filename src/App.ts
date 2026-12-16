@@ -58,6 +58,7 @@ import {
   getProviderRevision,
   isBookBsbLoaded,
   isBookKjvLoaded,
+  isBookStrongsLoaded,
   isChapterHydrated,
   isFullBsbLoaded,
   isKjvLoaded,
@@ -95,7 +96,7 @@ import {
   XREF_RELS,
   type XrefArtifact,
 } from "./core/parser";
-import { applyTagRules, evaluateRules, matchStrongsForPhrase } from "./core/query";
+import { applyTagRules, evaluateRules, matchStrongsForPhrase, searchStrongsLexicon } from "./core/query";
 import {
   extractOmniHighlightSpec,
   type OmniHighlightSpec,
@@ -601,10 +602,17 @@ function parseEnumClause(
     rawOptions = Array.from(scopes).map((v) => ({ value: v, label: v }));
     customLabel = "+ Custom scope…";
   } else if (field === "strongs" && op !== "in") {
-    rawOptions = STRONGS_LEXICON.map((s) => ({
+    rawOptions = STRONGS_LEXICON.slice(0, 60).map((s) => ({
       value: s.code,
       label: `${s.code} · ${s.translit}`,
     }));
+    const activeEntry = STRONGS_BY_CODE.get(value.toUpperCase());
+    if (activeEntry && !rawOptions.some((o) => o.value.toUpperCase() === activeEntry.code)) {
+      rawOptions.unshift({
+        value: activeEntry.code,
+        label: `${activeEntry.code} · ${activeEntry.translit}`,
+      });
+    }
     customLabel = "+ Custom Strong's…";
   }
 
@@ -697,8 +705,11 @@ function buildFilterOptions(search: string, tags: readonly { tag: string; count:
     { id: "g:book", category: "Group", label: "Group by Book", detail: "group by book", action: Msg.OmniSetGroupBy({ groupBy: "book" }) },
     { id: "g:by", category: "Group", label: "Group by Author", detail: "group by by", action: Msg.OmniSetGroupBy({ groupBy: "by" }) },
     { id: "g:rel", category: "Group", label: "Group by Relation", detail: "group by rel", action: Msg.OmniSetGroupBy({ groupBy: "rel" }) },
-    // All Strong's lexicon entries — English gloss first, then Strong's code!
-    ...STRONGS_LEXICON.map((s) => {
+    // Strong's lexicon entries — ranked & diacritic-insensitive via searchStrongsLexicon
+    ...(q
+      ? searchStrongsLexicon(q, demoStudyProvider, 12)
+      : STRONGS_LEXICON.slice(0, 14)
+    ).map((s) => {
       const english = s.gloss.split(",")[0]?.trim() || s.gloss;
       return {
         id: `st:${s.code}`,
@@ -739,6 +750,7 @@ function buildFilterOptions(search: string, tags: readonly { tag: string; count:
   return opts
     .filter(
       (o) =>
+        o.category === "Strong's" ||
         o.label.toLowerCase().includes(q) ||
         o.detail.toLowerCase().includes(q) ||
         o.category.toLowerCase().includes(q),
@@ -2474,7 +2486,7 @@ function loadBooksForChapters(chapters: readonly string[], translation: Translat
       if (!isBookKjvLoaded(book)) {
         cmds.push(LoadBookKjv.make({ book }).pipe(Command.map(() => Msg.DataHydrated())));
       }
-    } else if (!isChapterHydrated(ch) || !isBookBsbLoaded(book)) {
+    } else if (!isChapterHydrated(ch) || !isBookBsbLoaded(book) || !isBookStrongsLoaded(book)) {
       if (book !== "ROM" || chapters.some((c) => c.startsWith("ROM.") && c !== "ROM.8")) {
         cmds.push(LoadBookBsb.make({ book }).pipe(Command.map(() => Msg.DataHydrated())));
       }

@@ -1,15 +1,14 @@
 #!/usr/bin/env node
 /**
- * One-shot sync of CC0 Public Domain BSB word-to-Strong's alignment tables
- * (from BSB-publishing/bsb-data) for the 32 chapters loaded in src/data/corpus.json.
+ * Syncs CC0 Public Domain BSB word-to-Strong's alignment tables
+ * (from BSB-publishing/bsb-data) across all 66 books in src/data/corpus.json,
+ * enriched with OpenScriptures Strong's Hebrew & Greek canonical lemmas,
+ * vowelized transliterations, and definitions.
  *
  * Outputs:
- * - Updates `strongs` arrays on every verse in `src/data/corpus.json` (preserving curated entries)
- * - Writes `src/data/strongs-align.json` containing:
- *     {
- *       lexicon: [[code, lemma, translit, gloss], ...],
- *       verses: { "ROM.8.1": [["condemnation", "G2631"], ["Christ", "G5547"], ...], ... }
- *     }
+ * - Updates `strongs` arrays on every verse tuple in `src/data/corpus.json` (preserving curated entries first)
+ * - Writes `src/data/strongs-lexicon.json` (full compact Strong's lexicon for Omnibox & lookup)
+ * - Writes `src/data/strongs-align.json` (word-to-Strong's spans for all 66 books; sharded per book into public/data/strongs/{BOOK}.json by sync-agentic.mjs)
  */
 
 import fs from "fs";
@@ -17,7 +16,8 @@ import path from "path";
 
 const ROOT = process.cwd();
 const CORPUS_PATH = path.join(ROOT, "src/data/corpus.json");
-const OUT_PATH = path.join(ROOT, "src/data/strongs-align.json");
+const LEXICON_OUT_PATH = path.join(ROOT, "src/data/strongs-lexicon.json");
+const ALIGN_OUT_PATH = path.join(ROOT, "src/data/strongs-align.json");
 
 const OT_BOOKS = new Set([
   "GEN", "EXO", "LEV", "NUM", "DEU", "JOS", "JDG", "RUT", "1SA", "2SA", "1KI", "2KI",
@@ -27,7 +27,7 @@ const OT_BOOKS = new Set([
 ]);
 
 // High-frequency purely grammatical Strong's codes (articles, conjunctions, particles, pronouns)
-// Excluded from the top "interesting lemmas" summary chips, while still kept if explicitly matched!
+// Excluded from verse-level chips & alignment spans to keep corpus compact and study results meaningful.
 const GRAMMATICAL_STRONGS = new Set([
   // Greek articles, conjunctions, particles, prepositions, pronouns, "to be"
   "G3588", "G2532", "G1161", "G1063", "G1722", "G1519", "G1537", "G1909", "G4314", "G1223",
@@ -55,7 +55,7 @@ const HEBREW_MAP = {
   ף: "p", צ: "ts", ץ: "ts", ק: "q", ר: "r", ש: "sh", ת: "t",
 };
 
-function transliterate(lemma, isHebrew) {
+function fallbackTransliterate(lemma, isHebrew) {
   const clean = lemma.normalize("NFD").replace(/[\u0300-\u036f\u0591-\u05c7]/g, "").toLowerCase();
   const map = isHebrew ? HEBREW_MAP : GREEK_MAP;
   let out = "";
@@ -66,9 +66,50 @@ function transliterate(lemma, isHebrew) {
   return out.replace(/^['`]+|['`]+$/g, "") || lemma;
 }
 
+/**
+ * Converts OpenScriptures Strong's xlit/translit into clean, searchable human transliteration:
+ * e.g. `Nachûwm` -> `Nachūm`, `nâcham` -> `nācham`, `ʼĕlôhîym` -> `elōhīm`, `chêçêd` -> `chēsēd`.
+ */
+function normalizeDictTranslit(raw, isHebrew) {
+  if (!raw || typeof raw !== "string") return "";
+  let s = raw.trim();
+  if (isHebrew) {
+    s = s
+      .replace(/[ʼʻ'`´]/g, "")
+      .replace(/ᵉ/g, "e")
+      .replace(/ᵃ/g, "a")
+      .replace(/ᵒ/g, "o")
+      .replace(/ûw/gi, (m) => (m[0] === "Û" ? "Ū" : "ū"))
+      .replace(/îy/gi, (m) => (m[0] === "Î" ? "Ī" : "ī"))
+      .replace(/ôw/gi, (m) => (m[0] === "Ô" ? "Ō" : "ō"))
+      .replace(/êy/gi, (m) => (m[0] === "Ê" ? "Ē" : "ē"))
+      .replace(/ç/g, "s")
+      .replace(/Ç/g, "S")
+      .replace(/â/g, "ā")
+      .replace(/Â/g, "Ā")
+      .replace(/ê/g, "ē")
+      .replace(/Ê/g, "Ē")
+      .replace(/î/g, "ī")
+      .replace(/Î/g, "Ī")
+      .replace(/ô/g, "ō")
+      .replace(/Ô/g, "Ō")
+      .replace(/û/g, "ū")
+      .replace(/Û/g, "Ū")
+      .replace(/ă/g, "a")
+      .replace(/ĕ/g, "e")
+      .replace(/ŏ/g, "o")
+      .replace(/\s+/g, " ")
+      .trim();
+  } else {
+    s = s.replace(/[ʼʻ'`´]/g, "").replace(/\s+/g, " ").trim();
+  }
+  return s;
+}
+
 function cleanBsbGloss(raw) {
   return raw
-    .replace(/\[[^\]]*\]/g, " ")
+    .replace(/\[[^\]]*\]|\{[^}]*\}/g, " ")
+    .replace(/['’]s\b/gi, "")
     .replace(/[“”"‘’'`(),.;:!?—–-]+/g, " ")
     .replace(/\s+/g, " ")
     .trim();
@@ -76,13 +117,34 @@ function cleanBsbGloss(raw) {
 
 function cleanBsbSpan(raw) {
   return raw
-    .replace(/\[([^\]]*)\]/g, "$1")
+    .replace(/\[([^\]]*)\]|\{([^}]*)\}/g, "$1$2")
     .replace(/^[“”"'‘’(\s.,;:!?—–-]+|[“”"'‘’)\s.,;:!?—–-]+$/g, "")
     .replace(/\s+/g, " ")
     .trim();
 }
 
-const ENGLISH_FUNC_PREFIXES = /^(?:the|a|an|of|to|in|for|and|or|but|with|by|from|on|at|as|is|are|was|were|be|been|that|which|who|his|her|its|their|our|your|my|not|no)\s+/i;
+function parseKjvDefGlosses(raw) {
+  if (!raw || typeof raw !== "string") return [];
+  const cleaned = raw
+    .replace(/\[[^\]]*\]/g, "")
+    .replace(/\([^)]*\)/g, "")
+    .replace(/[X+]\s+/g, "")
+    .replace(/\.$/, "");
+  const out = [];
+  const seen = new Set();
+  for (const part of cleaned.split(/[,;]/)) {
+    const w = part.replace(/^[\s-]+|[\s-]+$/g, "").replace(/\s+/g, " ").trim();
+    if (!w || w.length < 2 || w.length > 26) continue;
+    const low = w.toLowerCase();
+    if (seen.has(low)) continue;
+    seen.add(low);
+    out.push(w);
+    if (out.length >= 4) break;
+  }
+  return out;
+}
+
+const ENGLISH_FUNC_PREFIXES = /^(?:the|a|an|of|to|in|for|and|or|but|with|by|from|on|at|as|is|are|was|were|be|been|that|which|who|his|her|its|their|our|your|my|not|no|o|then|now|so|about|into|onto|upon|against|toward|towards|before|after|under|over)\s+/i;
 
 function coreWordFromSpan(span) {
   let s = span.trim();
@@ -94,13 +156,57 @@ function coreWordFromSpan(span) {
   return s;
 }
 
+function parseOpenScripturesJs(src) {
+  const start = src.indexOf("{");
+  const end = src.lastIndexOf("}");
+  if (start === -1 || end === -1) throw new Error("Failed to parse OpenScriptures dictionary JSON");
+  return JSON.parse(src.slice(start, end + 1));
+}
+
+async function fetchOpenScripturesDictionaries() {
+  const hebrewUrl =
+    "https://raw.githubusercontent.com/openscriptures/strongs/master/hebrew/strongs-hebrew-dictionary.js";
+  const greekUrl =
+    "https://raw.githubusercontent.com/openscriptures/strongs/master/greek/strongs-greek-dictionary.js";
+  process.stdout.write("Fetching OpenScriptures Hebrew & Greek Strong's dictionaries... ");
+  const [hResp, gResp] = await Promise.all([fetch(hebrewUrl), fetch(greekUrl)]);
+  if (!hResp.ok) throw new Error(`Failed to fetch Hebrew dict: ${hResp.status}`);
+  if (!gResp.ok) throw new Error(`Failed to fetch Greek dict: ${gResp.status}`);
+  const [hText, gText] = await Promise.all([hResp.text(), gResp.text()]);
+  const hebrew = parseOpenScripturesJs(hText);
+  const greek = parseOpenScripturesJs(gText);
+  console.log(`${Object.keys(hebrew).length} Hebrew + ${Object.keys(greek).length} Greek entries`);
+  return { hebrew, greek };
+}
+
+async function mapPool(items, concurrency, fn) {
+  const results = new Array(items.length);
+  let nextIdx = 0;
+  async function worker() {
+    while (nextIdx < items.length) {
+      const idx = nextIdx++;
+      results[idx] = await fn(items[idx], idx);
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, () => worker()));
+  return results;
+}
+
 async function main() {
   const corpus = JSON.parse(fs.readFileSync(CORPUS_PATH, "utf8"));
-  const verseRefs = new Set(corpus.verses.map((v) => v.ref));
-  const books = Array.from(new Set(corpus.verses.map((v) => v.book)));
+  const isTupleFormat = Array.isArray(corpus.verses[0]);
 
-  // Preserve curated lexicon entries (high-quality glosses & transliterations)
-  const curatedByCode = new Map(corpus.strongsLexicon.map((s) => [s.code.toUpperCase(), s]));
+  const verseRefs = new Set();
+  const booksSet = new Set();
+  for (const v of corpus.verses) {
+    const ref = isTupleFormat ? v[0] : v.ref;
+    const book = isTupleFormat ? ref.split(".")[0] : v.book;
+    verseRefs.add(ref);
+    booksSet.add(book);
+  }
+  const books = Array.from(booksSet);
+
+  const { hebrew: hebrewDict, greek: greekDict } = await fetchOpenScripturesDictionaries();
 
   // code -> { lemmaCounts: Map, glossCounts: Map, isHebrew: boolean }
   const codeStats = new Map();
@@ -108,16 +214,20 @@ async function main() {
   const verseAligns = new Map();
   const verseStrongsOrder = new Map();
 
-  for (const book of books) {
+  console.log(`Fetching BSB alignment TSVs for ${books.length} books...`);
+  const fetchedBooks = await mapPool(books, 8, async (book) => {
     const isHebrew = OT_BOOKS.has(book);
     const dir = isHebrew ? "hebrew-tsv" : "greek-tsv";
     const url = `https://raw.githubusercontent.com/BSB-publishing/bsb-data/main/output/base/${dir}/${book}.tsv`;
-    process.stdout.write(`Fetching ${book} (${dir})... `);
     const resp = await fetch(url);
     if (!resp.ok) throw new Error(`Failed to fetch ${url}: ${resp.status}`);
     const tsv = await resp.text();
-    const lines = tsv.split(/\r?\n/);
+    return { book, isHebrew, tsv };
+  });
 
+  let totalTokens = 0;
+  for (const { book, isHebrew, tsv } of fetchedBooks) {
+    const lines = tsv.split(/\r?\n/);
     let matchedRows = 0;
     for (let i = 1; i < lines.length; i++) {
       const line = lines[i];
@@ -131,44 +241,54 @@ async function main() {
       const strongMatch = /^([GH])0*(\d+)/i.exec((rawStrong || "").trim());
       if (!strongMatch) continue;
       const code = `${strongMatch[1].toUpperCase()}${strongMatch[2]}`;
+      if (GRAMMATICAL_STRONGS.has(code)) continue;
+
       const bsbSpan = cleanBsbSpan(rawBsb || "");
-      if (!bsbSpan || bsbSpan === "-") continue;
+      const hasSpan = Boolean(bsbSpan && bsbSpan !== "-");
 
       matchedRows++;
+      totalTokens++;
 
-      if (!verseAligns.has(ref)) verseAligns.set(ref, []);
       if (!verseStrongsOrder.has(ref)) verseStrongsOrder.set(ref, new Set());
+      verseStrongsOrder.get(ref).add(code);
 
-      // Keep every content-bearing alignment (and grammatical ones only if non-empty word)
-      const corePhrase = coreWordFromSpan(bsbSpan);
-      if (corePhrase.length >= 2 && !GRAMMATICAL_STRONGS.has(code)) {
-        const list = verseAligns.get(ref);
-        // Dedupe exact (phrase, code) inside same verse
-        if (!list.some(([p, c]) => p.toLowerCase() === corePhrase.toLowerCase() && c === code)) {
-          list.push([corePhrase, code]);
+      if (hasSpan) {
+        const corePhrase = coreWordFromSpan(bsbSpan);
+        if (corePhrase.length >= 2) {
+          let list = verseAligns.get(ref);
+          if (!list) {
+            list = [];
+            verseAligns.set(ref, list);
+          }
+          if (!list.some(([p, c]) => p.toLowerCase() === corePhrase.toLowerCase() && c === code)) {
+            list.push([corePhrase, code]);
+          }
         }
-        verseStrongsOrder.get(ref).add(code);
       }
 
-      // Collect lexicon stats for every non-grammatical Strong's code
-      if (!GRAMMATICAL_STRONGS.has(code)) {
-        let st = codeStats.get(code);
-        if (!st) {
-          st = { lemmaCounts: new Map(), glossCounts: new Map(), isHebrew };
-          codeStats.set(code, st);
-        }
-        const lemma = (origWord || "").replace(/[׃.,;·]/g, "").trim();
-        if (lemma) st.lemmaCounts.set(lemma, (st.lemmaCounts.get(lemma) ?? 0) + 1);
-        const glossWord = coreWordFromSpan(cleanBsbGloss(rawBsb || "")).toLowerCase();
+      let st = codeStats.get(code);
+      if (!st) {
+        st = { lemmaCounts: new Map(), glossCounts: new Map(), isHebrew };
+        codeStats.set(code, st);
+      }
+      const lemma = (origWord || "").replace(/[׃.,;·]/g, "").trim();
+      if (lemma) st.lemmaCounts.set(lemma, (st.lemmaCounts.get(lemma) ?? 0) + 1);
+      if (hasSpan) {
+        const glossWord = coreWordFromSpan(cleanBsbGloss(rawBsb || "")).trim();
         if (glossWord && glossWord.length >= 2 && glossWord.length <= 28) {
-          st.glossCounts.set(glossWord, (st.glossCounts.get(glossWord) ?? 0) + 1);
+          // Preserve case for proper names / LORD, fold otherwise
+          const key = /^[A-Z]/.test(glossWord) ? glossWord : glossWord.toLowerCase();
+          st.glossCounts.set(key, (st.glossCounts.get(key) ?? 0) + 1);
         }
       }
     }
-    console.log(`${matchedRows} aligned tokens`);
+    if (matchedRows === 0) {
+      console.warn(`Warning: 0 matched tokens for ${book}`);
+    }
   }
+  console.log(`Processed ${totalTokens.toLocaleString()} content tokens across ${books.length} books.`);
 
-  // Build compact lexicon array: curated entries first, then all corpus Strong's sorted by frequency
+  // Build compact lexicon array: curated entries first, then all occurring Strong's sorted by frequency
   const lexiconRows = [];
   const addedCodes = new Set();
   for (const s of corpus.strongsLexicon) {
@@ -180,17 +300,37 @@ async function main() {
   const extraCodes = Array.from(codeStats.entries())
     .filter(([code]) => !addedCodes.has(code))
     .map(([code, st]) => {
-      const topLemma = Array.from(st.lemmaCounts.entries()).sort((a, b) => b[1] - a[1])[0]?.[0] ?? code;
-      const topGlosses = Array.from(st.glossCounts.entries())
+      const dict = st.isHebrew ? hebrewDict[code] : greekDict[code];
+      const topSurfaceLemma =
+        Array.from(st.lemmaCounts.entries()).sort((a, b) => b[1] - a[1])[0]?.[0] ?? code;
+      const lemma = (dict?.lemma && String(dict.lemma).trim()) || topSurfaceLemma;
+      const rawTranslit = st.isHebrew ? dict?.xlit : dict?.translit;
+      const translit =
+        normalizeDictTranslit(rawTranslit, st.isHebrew) ||
+        fallbackTransliterate(lemma, st.isHebrew);
+
+      // Prefer top BSB glosses (modern English), supplemented by OpenScriptures KJV glosses
+      const bsbGlosses = Array.from(st.glossCounts.entries())
         .sort((a, b) => b[1] - a[1])
         .slice(0, 3)
         .map(([g]) => g);
+      const dictGlosses = parseKjvDefGlosses(dict?.kjv_def);
+      const mergedGlosses = [];
+      const seenGloss = new Set();
+      for (const g of [...bsbGlosses, ...dictGlosses]) {
+        const low = g.toLowerCase();
+        if (seenGloss.has(low)) continue;
+        seenGloss.add(low);
+        mergedGlosses.push(g);
+        if (mergedGlosses.length >= 3) break;
+      }
+
       const totalFreq = Array.from(st.lemmaCounts.values()).reduce((a, b) => a + b, 0);
       return {
         code,
-        lemma: topLemma,
-        translit: transliterate(topLemma, st.isHebrew),
-        gloss: topGlosses.join(", ") || code,
+        lemma,
+        translit,
+        gloss: mergedGlosses.join(", ") || code,
         freq: totalFreq,
       };
     })
@@ -203,38 +343,66 @@ async function main() {
   // Update every verse in corpus.json to preserve existing curated Strong's + append real BSB Strong's
   let coveredVerses = 0;
   const versesOut = {};
-  for (const v of corpus.verses) {
-    const existing = new Set(v.strongs ?? []);
-    const aligned = verseAligns.get(v.ref) ?? [];
-    for (const code of verseStrongsOrder.get(v.ref) ?? []) {
-      existing.add(code);
-    }
+  for (let i = 0; i < corpus.verses.length; i++) {
+    const v = corpus.verses[i];
+    const ref = isTupleFormat ? v[0] : v.ref;
+    const prevStrongs = isTupleFormat ? (Array.isArray(v[4]) ? v[4] : []) : (v.strongs ?? []);
+    const aligned = verseAligns.get(ref) ?? [];
+    const bsbCodes = Array.from(verseStrongsOrder.get(ref) ?? []);
+
     // Keep curated codes first, then BSB content codes (so curated chips stay prominent)
-    const merged = [
-      ...(v.strongs ?? []),
-      ...Array.from(existing).filter((c) => !(v.strongs ?? []).includes(c)),
-    ];
-    v.strongs = merged;
+    const seen = new Set(prevStrongs);
+    const merged = [...prevStrongs];
+    for (const code of bsbCodes) {
+      if (!seen.has(code)) {
+        seen.add(code);
+        merged.push(code);
+      }
+    }
+
+    if (isTupleFormat) {
+      const ents = Array.isArray(v[3]) ? v[3] : [];
+      const nextRow = [v[0], v[1], v[2]];
+      if (ents.length > 0 || merged.length > 0) nextRow.push(ents);
+      if (merged.length > 0) nextRow.push(merged);
+      corpus.verses[i] = nextRow;
+    } else {
+      v.strongs = merged;
+    }
+
     if (merged.length > 0) coveredVerses++;
     if (aligned.length > 0) {
-      versesOut[v.ref] = aligned;
+      versesOut[ref] = aligned;
     }
   }
 
+  const source =
+    "BSB CC0 Public Domain (BSB-publishing/bsb-data) + OpenScriptures Strong's Lexicon (CC-BY-SA)";
+
   fs.writeFileSync(CORPUS_PATH, JSON.stringify(corpus));
   fs.writeFileSync(
-    OUT_PATH,
+    LEXICON_OUT_PATH,
     JSON.stringify({
-      source: "BSB CC0 Public Domain (BSB-publishing/bsb-data)",
+      source,
+      lexicon: lexiconRows,
+    }),
+  );
+  fs.writeFileSync(
+    ALIGN_OUT_PATH,
+    JSON.stringify({
+      source,
       lexicon: lexiconRows,
       verses: versesOut,
     }),
   );
 
-  const bytes = fs.statSync(OUT_PATH).size;
+  const corpusMb = (fs.statSync(CORPUS_PATH).size / 1e6).toFixed(2);
+  const lexKb = (fs.statSync(LEXICON_OUT_PATH).size / 1024).toFixed(1);
+  const alignMb = (fs.statSync(ALIGN_OUT_PATH).size / 1e6).toFixed(2);
   console.log(
-    `Done: ${coveredVerses}/${corpus.verses.length} verses (${Math.round((coveredVerses / corpus.verses.length) * 100)}%) covered, ${lexiconRows.length} Strong's entries, ${(bytes / 1024).toFixed(1)} KB (${OUT_PATH})`,
+    `Done: ${coveredVerses.toLocaleString()}/${corpus.verses.length.toLocaleString()} verses (${Math.round((coveredVerses / corpus.verses.length) * 100)}%) covered, ${lexiconRows.length.toLocaleString()} Strong's entries.`,
   );
+  console.log(`Sizes: corpus.json ${corpusMb} MB | strongs-lexicon.json ${lexKb} KB | strongs-align.json ${alignMb} MB`);
 }
 
 main().catch((err) => {

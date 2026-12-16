@@ -422,10 +422,21 @@ fs.writeFileSync(
 const DATA_DIR = path.join(PUBLIC, "data");
 const BSB_BOOKS_DIR = path.join(DATA_DIR, "bsb");
 const KJV_BOOKS_DIR = path.join(DATA_DIR, "kjv");
+const STRONGS_BOOKS_DIR = path.join(DATA_DIR, "strongs");
 ensureDir(BSB_BOOKS_DIR);
 ensureDir(KJV_BOOKS_DIR);
+ensureDir(STRONGS_BOOKS_DIR);
 const corpusRaw = fs.readFileSync(path.join(ROOT, "src/data/corpus.json"), "utf8");
-const corpusVersion = crypto.createHash("sha256").update(corpusRaw).digest("hex").slice(0, 10);
+const strongsLexiconPath = path.join(ROOT, "src/data/strongs-lexicon.json");
+const strongsLexiconRaw = fs.existsSync(strongsLexiconPath)
+  ? fs.readFileSync(strongsLexiconPath, "utf8")
+  : "";
+const corpusVersion = crypto
+  .createHash("sha256")
+  .update(corpusRaw)
+  .update(strongsLexiconRaw)
+  .digest("hex")
+  .slice(0, 10);
 const fullCorpus = JSON.parse(corpusRaw);
 const normalizeVerse = (v) => {
   if (Array.isArray(v)) {
@@ -503,18 +514,28 @@ const strongsAlignPath = path.join(ROOT, "src/data/strongs-align.json");
 const strongsAlign = fs.existsSync(strongsAlignPath)
   ? JSON.parse(fs.readFileSync(strongsAlignPath, "utf8"))
   : null;
+const strongsLexiconData = strongsLexiconRaw ? JSON.parse(strongsLexiconRaw) : null;
 const seedStrongsWords = {};
 let seedLexicon = fullCorpus.strongsLexicon;
+const strongsAlignByBook = new Map();
 if (strongsAlign) {
   const rom8Codes = new Set(fullCorpus.strongsLexicon.map((s) => s.code));
   for (const [ref, pairs] of Object.entries(strongsAlign.verses ?? {})) {
+    const book = ref.split(".")[0];
+    let bookMap = strongsAlignByBook.get(book);
+    if (!bookMap) {
+      bookMap = {};
+      strongsAlignByBook.set(book, bookMap);
+    }
+    bookMap[ref] = pairs;
     if (ref.startsWith("ROM.8.")) {
       seedStrongsWords[ref] = pairs;
       for (const [, code] of pairs) rom8Codes.add(code);
     }
   }
+  const lexRows = strongsLexiconData?.lexicon ?? strongsAlign.lexicon ?? [];
   const lexMap = new Map(
-    (strongsAlign.lexicon ?? []).map(([code, lemma, translit, gloss]) => [
+    lexRows.map(([code, lemma, translit, gloss]) => [
       code,
       { code, lemma, translit, gloss },
     ]),
@@ -547,14 +568,23 @@ for (const [book, verses] of bsbByBook) {
 for (const [book, map] of kjvByBook) {
   fs.writeFileSync(path.join(KJV_BOOKS_DIR, `${book}.json`), JSON.stringify(map));
 }
+for (const [book, verses] of strongsAlignByBook) {
+  fs.writeFileSync(path.join(STRONGS_BOOKS_DIR, `${book}.json`), JSON.stringify({ verses }));
+}
 fs.writeFileSync(
   path.join(DATA_DIR, "corpus-bsb.json"),
   JSON.stringify({ chapterLayout: restLayout, chapterHeadings: allHeadings, verses: restVerses }),
 );
 fs.writeFileSync(path.join(DATA_DIR, "corpus-kjv.json"), JSON.stringify(kjvMap));
-if (strongsAlign) {
-  fs.copyFileSync(strongsAlignPath, path.join(DATA_DIR, "strongs-align.json"));
+if (strongsLexiconRaw) {
+  fs.writeFileSync(path.join(DATA_DIR, "strongs-lexicon.json"), strongsLexiconRaw);
+} else if (strongsAlign) {
+  fs.writeFileSync(
+    path.join(DATA_DIR, "strongs-lexicon.json"),
+    JSON.stringify({ source: strongsAlign.source, lexicon: strongsAlign.lexicon ?? [] }),
+  );
 }
+fs.rmSync(path.join(DATA_DIR, "strongs-align.json"), { force: true });
 if (fs.existsSync(path.join(ROOT, "src/data/route-bible-suggestions.json"))) {
   fs.copyFileSync(
     path.join(ROOT, "src/data/route-bible-suggestions.json"),

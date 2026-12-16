@@ -28,8 +28,16 @@ interface SeedCorpus {
   readonly verses: readonly CompactVerseTuple[];
 }
 
-interface StrongsAlignBundle {
+interface StrongsLexiconBundle {
   readonly lexicon: ReadonlyArray<readonly [string, string, string, string]>;
+}
+
+interface StrongsBookAlignBundle {
+  readonly verses: Record<string, ReadonlyArray<readonly [string, string]>>;
+}
+
+interface StrongsAlignBundle {
+  readonly lexicon?: ReadonlyArray<readonly [string, string, string, string]>;
   readonly verses: Record<string, ReadonlyArray<readonly [string, string]>>;
 }
 
@@ -64,8 +72,10 @@ const strongsWordsByRef = new Map<string, ReadonlyArray<readonly [string, string
 export const STRONGS_LEXICON: readonly StrongsEntry[] = strongsList;
 export const STRONGS_BY_CODE: ReadonlyMap<string, StrongsEntry> = strongsByCode;
 
-function hydrateStrongsAlign(bundle: StrongsAlignBundle): void {
-  for (const [code, lemma, translit, gloss] of bundle.lexicon) {
+function hydrateStrongsLexiconRows(
+  rows: ReadonlyArray<readonly [string, string, string, string]>,
+): void {
+  for (const [code, lemma, translit, gloss] of rows) {
     const up = code.toUpperCase();
     if (!strongsByCode.has(up)) {
       const entry: StrongsEntry = { code: up, lemma, translit, gloss };
@@ -73,9 +83,19 @@ function hydrateStrongsAlign(bundle: StrongsAlignBundle): void {
       strongsList.push(entry);
     }
   }
-  for (const [ref, pairs] of Object.entries(bundle.verses)) {
+}
+
+function hydrateStrongsVerses(
+  verses: Record<string, ReadonlyArray<readonly [string, string]>>,
+): void {
+  for (const [ref, pairs] of Object.entries(verses)) {
     strongsWordsByRef.set(ref, pairs);
   }
+}
+
+function hydrateStrongsAlign(bundle: StrongsAlignBundle): void {
+  if (bundle.lexicon) hydrateStrongsLexiconRows(bundle.lexicon);
+  hydrateStrongsVerses(bundle.verses);
 }
 
 // Full 66-book Protestant canon (1,189 chapters) in canonical order
@@ -98,17 +118,21 @@ const generatedLayoutCache = new Map<string, ChapterBlock[]>();
 const hydratedChapters = new Set<string>();
 const loadedBsbBooks = new Set<string>();
 const loadedKjvBooks = new Set<string>();
+const loadedStrongsBooks = new Set<string>();
 const pendingBsbBookPromises = new Map<string, Promise<boolean>>();
 const pendingKjvBookPromises = new Map<string, Promise<boolean>>();
+const pendingStrongsBookPromises = new Map<string, Promise<boolean>>();
 
 const POETRY_BOOKS = new Set(["PSA", "PRO", "SNG", "LAM"]);
 
 let providerRevision = 1;
 let fullBsbLoaded = false;
 let kjvLoaded = false;
+let strongsLexiconLoaded = false;
 let suggestionsLoaded = false;
 let fullBsbPromise: Promise<boolean> | null = null;
 let kjvPromise: Promise<boolean> | null = null;
+let strongsLexiconPromise: Promise<boolean> | null = null;
 let suggestionsPromise: Promise<boolean> | null = null;
 
 let rbBundle: RouteBibleSuggestionBundle | null = null;
@@ -224,9 +248,17 @@ export async function hydrateDemoProviderFromDisk(): Promise<void> {
   if (fsMod.existsSync(rbUrl)) {
     hydrateRbBundle(JSON.parse(fsMod.readFileSync(rbUrl, "utf8")) as RouteBibleSuggestionBundle);
   }
+  const lexUrl = new URL(`${dataPrefix}strongs-lexicon.json`, import.meta.url);
+  if (fsMod.existsSync(lexUrl)) {
+    const lexBundle = JSON.parse(fsMod.readFileSync(lexUrl, "utf8")) as StrongsLexiconBundle;
+    hydrateStrongsLexiconRows(lexBundle.lexicon);
+    strongsLexiconLoaded = true;
+  }
   const saUrl = new URL(`${dataPrefix}strongs-align.json`, import.meta.url);
   if (fsMod.existsSync(saUrl)) {
     hydrateStrongsAlign(JSON.parse(fsMod.readFileSync(saUrl, "utf8")) as StrongsAlignBundle);
+    strongsLexiconLoaded = true;
+    for (const b of BOOKS) loadedStrongsBooks.add(b.code);
   }
   providerRevision++;
 }
@@ -247,6 +279,10 @@ export function isBookKjvLoaded(book: string): boolean {
   return loadedKjvBooks.has(book);
 }
 
+export function isBookStrongsLoaded(book: string): boolean {
+  return loadedStrongsBooks.has(book);
+}
+
 export function isFullBsbLoaded(): boolean {
   return fullBsbLoaded;
 }
@@ -259,15 +295,67 @@ export function isSuggestionsLoaded(): boolean {
   return suggestionsLoaded;
 }
 
-export function loadBookBsb(book: string): Promise<boolean> {
-  if (!isBrowserRuntime || loadedBsbBooks.has(book)) {
+export function isStrongsLexiconLoaded(): boolean {
+  return strongsLexiconLoaded;
+}
+
+export function loadStrongsLexicon(): Promise<boolean> {
+  if (strongsLexiconLoaded || !isBrowserRuntime) return Promise.resolve(false);
+  if (strongsLexiconPromise) return strongsLexiconPromise;
+  strongsLexiconPromise = fetch(`/data/strongs-lexicon.json?v=${CORPUS_VERSION}`)
+    .then((r) => (r.ok ? (r.json() as Promise<StrongsLexiconBundle>) : null))
+    .then((bundle) => {
+      if (!bundle || !Array.isArray(bundle.lexicon)) return false;
+      hydrateStrongsLexiconRows(bundle.lexicon);
+      strongsLexiconLoaded = true;
+      providerRevision++;
+      return true;
+    })
+    .catch(() => {
+      strongsLexiconPromise = null;
+      return false;
+    });
+  return strongsLexiconPromise;
+}
+
+export function loadBookStrongsAlign(book: string): Promise<boolean> {
+  if (!isBrowserRuntime || loadedStrongsBooks.has(book)) {
     return Promise.resolve(false);
+  }
+  const existing = pendingStrongsBookPromises.get(book);
+  if (existing) return existing;
+  const p = fetch(`/data/strongs/${book}.json?v=${CORPUS_VERSION}`)
+    .then((r) => (r.ok ? (r.json() as Promise<StrongsBookAlignBundle>) : null))
+    .then((bundle) => {
+      if (!bundle || !bundle.verses) return false;
+      hydrateStrongsVerses(bundle.verses);
+      loadedStrongsBooks.add(book);
+      providerRevision++;
+      return true;
+    })
+    .catch(() => false)
+    .finally(() => {
+      pendingStrongsBookPromises.delete(book);
+    });
+  pendingStrongsBookPromises.set(book, p);
+  return p;
+}
+
+export function loadBookBsb(book: string): Promise<boolean> {
+  if (!isBrowserRuntime) return Promise.resolve(false);
+  if (loadedBsbBooks.has(book)) {
+    return loadedStrongsBooks.has(book) ? Promise.resolve(false) : loadBookStrongsAlign(book);
   }
   const existing = pendingBsbBookPromises.get(book);
   if (existing) return existing;
-  const p = fetch(`/data/bsb/${book}.json?v=${CORPUS_VERSION}`)
-    .then((r) => (r.ok ? (r.json() as Promise<BsbShardPayload>) : null))
-    .then((data) => {
+  const p = Promise.all([
+    fetch(`/data/bsb/${book}.json?v=${CORPUS_VERSION}`).then((r) =>
+      r.ok ? (r.json() as Promise<BsbShardPayload>) : null,
+    ),
+    loadBookStrongsAlign(book),
+    loadStrongsLexicon(),
+  ])
+    .then(([data]) => {
       if (!data || !Array.isArray(data.verses) || data.verses.length === 0) return false;
       if (data.chapterLayout) Object.assign(chapterLayout, data.chapterLayout);
       if (data.chapterHeadings) Object.assign(chapterHeadings, data.chapterHeadings);
@@ -320,22 +408,20 @@ export function loadBookKjv(book: string): Promise<boolean> {
 }
 
 export function loadFullBsbCorpus(): Promise<boolean> {
-  if (fullBsbLoaded || !isBrowserRuntime) return Promise.resolve(false);
+  if (fullBsbLoaded && strongsLexiconLoaded) return Promise.resolve(false);
+  if (!isBrowserRuntime) return Promise.resolve(false);
   if (fullBsbPromise) return fullBsbPromise;
   fullBsbPromise = Promise.all([
     fetch(`/data/corpus-bsb.json?v=${CORPUS_VERSION}`).then((r) =>
       r.ok ? (r.json() as Promise<BsbShardPayload>) : null,
     ),
-    fetch(`/data/strongs-align.json?v=${CORPUS_VERSION}`)
-      .then((r) => (r.ok ? (r.json() as Promise<StrongsAlignBundle>) : null))
-      .catch(() => null),
+    loadStrongsLexicon(),
   ])
-    .then(([data, align]) => {
+    .then(([data]) => {
       if (!data || !Array.isArray(data.verses)) return false;
       if (data.chapterLayout) Object.assign(chapterLayout, data.chapterLayout);
       if (data.chapterHeadings) Object.assign(chapterHeadings, data.chapterHeadings);
       for (const t of data.verses) hydrateTuple(t);
-      if (align) hydrateStrongsAlign(align);
       for (const b of BOOKS) {
         if (hydratedChapters.has(`${b.code}.1`) && hydratedChapters.has(`${b.code}.${b.chapters}`)) {
           loadedBsbBooks.add(b.code);
