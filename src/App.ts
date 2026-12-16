@@ -294,6 +294,7 @@ type AppCmd = Command.Command<Msg | Component.Noop>;
 
 const InlineInputRef = Html.ref("DockInlineInput", "input");
 const OmniInputRef = Html.ref("OmniBoxInput", "input");
+const OmniRowRef = Html.ref("OmniBoxRow", "div");
 const FilterSearchRef = Html.ref("OmniFilterSearchInput", "input");
 const ScriptEditorRef = Html.ref("ScriptSourceEditor", "textarea");
 const ReaderTopRef = Html.ref("ReaderTopAnchor", "div");
@@ -2117,15 +2118,26 @@ export const App = Html.component({
           omniIndex: 0,
           omniCompleteOpen: ac.length > 0,
           omniCompleteIndex: 0,
-        });
+        }).run(
+          HtmlCommand.scrollIntoView(OmniRowRef.at(0), () => Msg.Noop(), {
+            block: "nearest",
+            inline: "nearest",
+          }),
+        );
       },
 
       OmniMove: ({ delta }) => {
         const { entries } = buildOmniEntries($.model);
         if (entries.length === 0) return $.model;
+        const nextIndex = ($.model.omniIndex + delta + entries.length) % entries.length;
         return $.evolve({
-          omniIndex: ($.model.omniIndex + delta + entries.length) % entries.length,
-        });
+          omniIndex: nextIndex,
+        }).run(
+          HtmlCommand.scrollIntoView(OmniRowRef.at(nextIndex), () => Msg.Noop(), {
+            block: "nearest",
+            inline: "nearest",
+          }),
+        );
       },
 
       OmniConfirm: () => {
@@ -3388,6 +3400,7 @@ export const App = Html.component({
                             ...groupHeader,
                             h.div
                               .key(entry.id)
+                              .ref(OmniRowRef.at(idx))
                               .class("omni-row", idx === model.omniIndex && "is-active")
                               .on("click", entry.action)
                               .children(

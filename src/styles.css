@@ -1685,6 +1685,7 @@ body,
 
 .omni-row {
   flex-shrink: 0;
+  scroll-margin-block: 6px;
   display: flex;
   align-items: center;
   justify-content: space-between;
