@@ -152,6 +152,7 @@ const Model = Schema.Struct({
   layers: Schema.Array(OverlayLayer),
   commits: Schema.Array(StudyCommit),
   commitDraft: Schema.String,
+  expandedCommitId: Schema.NullOr(Schema.String),
   pendingImport: Schema.NullOr(PendingImport),
   // Infinite scroll stream of consecutive chapters
   visibleChapters: Schema.Array(Schema.String),
@@ -270,6 +271,7 @@ const Msg = UiSchema.TaggedEnum({
   ExportGitRepo: {},
   OpenGraphView: { tab: Schema.Literals(["xrefs", "history"]) },
   CommitDraftInput: { value: Schema.String },
+  ToggleCommitDiff: { id: Schema.String },
   SaveCommitSnapshot: {},
   RestoreCommit: { id: Schema.String },
   ImportLeaf: {},
@@ -1804,6 +1806,7 @@ export const App = Html.component({
       layers: startLayers,
       commits: startCommits,
       commitDraft: "",
+      expandedCommitId: null,
       pendingImport: null,
       visibleChapters: initialStreamFor(startChapter),
       currentChapter: startChapter,
@@ -2895,6 +2898,8 @@ export const App = Html.component({
         return $.run(persistCmd($.model), NavigateToUrl.make({ url }));
       },
       CommitDraftInput: ({ value }) => $.evolve({ commitDraft: value }),
+      ToggleCommitDiff: ({ id }) =>
+        $.evolve({ expandedCommitId: $.model.expandedCommitId === id ? null : id }),
       SaveCommitSnapshot: () => {
         const msg = $.model.commitDraft.trim() || "Study snapshot";
         const nextCommits = appendCommitIfChanged($.model.commits, msg, $.model.source, $.model.layers);
@@ -4803,25 +4808,148 @@ export const App = Html.component({
                         ),
                       ),
                       h.div.class("history-list").children(
+                        ...(isDirty
+                          ? [
+                              (() => {
+                                const isExpanded = model.expandedCommitId === "working";
+                                const diffData =
+                                  isExpanded && tools
+                                    ? tools.summarizeDiff(latest?.source ?? "", model.source, 2)
+                                    : null;
+                                return h.div.key("working").class("history-item is-working").children(
+                                  h.div.class("history-item-head").children(
+                                    h.div.class("history-item-main").children(
+                                      h.div.class("history-msg").children(
+                                        "Working tree changes",
+                                        h.span.class("import-fmt-pill").children("UNCOMMITTED"),
+                                      ),
+                                      h.div.class("history-meta").children(
+                                        diffData
+                                          ? `+${diffData.added} / −${diffData.removed} lines vs ${latest ? "HEAD" : "empty"}`
+                                          : `Uncommitted edits vs ${latest ? "HEAD" : "empty"}`,
+                                      ),
+                                    ),
+                                    h.div.class("history-item-actions").children(
+                                      h.button
+                                        .class("drop-pill", isExpanded && "is-active")
+                                        .attr("type", "button")
+                                        .on("click", Msg.ToggleCommitDiff({ id: "working" }))
+                                        .children(isExpanded ? "Hide diff" : "Diff"),
+                                    ),
+                                  ),
+                                  isExpanded && diffData
+                                    ? h.div.class("leaf-diff-box").children(
+                                        ...(diffData.hunks.length === 0
+                                          ? [h.div.class("leaf-diff-empty").children("No line changes.")]
+                                          : diffData.hunks.flatMap((hunk, hi) => [
+                                              h.div.key(`wh:${hi}`).class("leaf-diff-hunk").children(hunk.header),
+                                              ...hunk.lines.map((dl, li) => {
+                                                const segs = tools ? tools.styleLeafDiffLine(dl) : [];
+                                                return h.div
+                                                  .key(`wl:${hi}:${li}`)
+                                                  .class(
+                                                    "leaf-diff-row",
+                                                    dl.kind === "add" ? "is-add" : dl.kind === "del" ? "is-del" : "is-ctx",
+                                                  )
+                                                  .children(
+                                                    h.span.class("leaf-diff-num").children(dl.oldLine !== null ? String(dl.oldLine) : ""),
+                                                    h.span.class("leaf-diff-num").children(dl.newLine !== null ? String(dl.newLine) : ""),
+                                                    h.span.class("leaf-diff-sign").children(dl.kind === "add" ? "+" : dl.kind === "del" ? "−" : " "),
+                                                    h.span.class("leaf-diff-code").children(
+                                                      ...(segs.length > 0
+                                                        ? segs.map((seg, si) =>
+                                                            h.span
+                                                              .key(`ws:${si}`)
+                                                              .class(
+                                                                seg.tokenKind !== "plain" ? `tok-${seg.tokenKind}` : "",
+                                                                seg.changed && "leaf-diff-inline",
+                                                              )
+                                                              .children(seg.text),
+                                                          )
+                                                        : [h.text(" ")]),
+                                                    ),
+                                                  );
+                                              }),
+                                            ])),
+                                      )
+                                    : null,
+                                );
+                              })(),
+                            ]
+                          : []),
                         ...[...model.commits].reverse().map((c, idx) => {
+                          const origIdx = model.commits.length - 1 - idx;
+                          const prevCommit = origIdx > 0 ? model.commits[origIdx - 1] : null;
                           const lineCount = c.source.split(/\r?\n/).filter((l) => l.trim()).length;
                           const isHead = idx === 0 && !isDirty;
+                          const isExpanded = model.expandedCommitId === c.id;
+                          const diffData =
+                            isExpanded && tools
+                              ? tools.summarizeDiff(prevCommit?.source ?? "", c.source, 2)
+                              : null;
                           return h.div.key(c.id).class("history-item").children(
-                            h.div.class("history-item-main").children(
-                              h.div.class("history-msg").children(
-                                c.message,
-                                isHead ? h.span.class("import-fmt-pill").children("HEAD") : null,
+                            h.div.class("history-item-head").children(
+                              h.div.class("history-item-main").children(
+                                h.div.class("history-msg").children(
+                                  c.message,
+                                  isHead ? h.span.class("import-fmt-pill").children("HEAD") : null,
+                                ),
+                                h.div.class("history-meta").children(
+                                  `${formatCommitTime(c.timestampSec)} · ${lineCount} lines${
+                                    diffData ? ` · +${diffData.added} / −${diffData.removed}` : ""
+                                  }${c.layers.length > 0 ? ` · ${c.layers.length} layers` : ""}`,
+                                ),
                               ),
-                              h.div.class("history-meta").children(
-                                `${formatCommitTime(c.timestampSec)} · ${lineCount} lines${c.layers.length > 0 ? ` · ${c.layers.length} layers` : ""}`,
+                              h.div.class("history-item-actions").children(
+                                h.button
+                                  .class("drop-pill", isExpanded && "is-active")
+                                  .attr("type", "button")
+                                  .on("click", Msg.ToggleCommitDiff({ id: c.id }))
+                                  .children(isExpanded ? "Hide diff" : "Diff"),
+                                !isHead
+                                  ? h.button
+                                      .class("drop-pill")
+                                      .attr("type", "button")
+                                      .on("click", Msg.RestoreCommit({ id: c.id }))
+                                      .children("Restore")
+                                  : null,
                               ),
                             ),
-                            !isHead
-                              ? h.button
-                                  .class("drop-pill")
-                                  .attr("type", "button")
-                                  .on("click", Msg.RestoreCommit({ id: c.id }))
-                                  .children("Restore")
+                            isExpanded && diffData
+                              ? h.div.class("leaf-diff-box").children(
+                                  ...(diffData.hunks.length === 0
+                                    ? [h.div.class("leaf-diff-empty").children("No text changes from previous snapshot.")]
+                                    : diffData.hunks.flatMap((hunk, hi) => [
+                                        h.div.key(`ch:${hi}`).class("leaf-diff-hunk").children(hunk.header),
+                                        ...hunk.lines.map((dl, li) => {
+                                          const segs = tools ? tools.styleLeafDiffLine(dl) : [];
+                                          return h.div
+                                            .key(`cl:${hi}:${li}`)
+                                            .class(
+                                              "leaf-diff-row",
+                                              dl.kind === "add" ? "is-add" : dl.kind === "del" ? "is-del" : "is-ctx",
+                                            )
+                                            .children(
+                                              h.span.class("leaf-diff-num").children(dl.oldLine !== null ? String(dl.oldLine) : ""),
+                                              h.span.class("leaf-diff-num").children(dl.newLine !== null ? String(dl.newLine) : ""),
+                                              h.span.class("leaf-diff-sign").children(dl.kind === "add" ? "+" : dl.kind === "del" ? "−" : " "),
+                                              h.span.class("leaf-diff-code").children(
+                                                ...(segs.length > 0
+                                                  ? segs.map((seg, si) =>
+                                                      h.span
+                                                        .key(`cs:${si}`)
+                                                        .class(
+                                                          seg.tokenKind !== "plain" ? `tok-${seg.tokenKind}` : "",
+                                                          seg.changed && "leaf-diff-inline",
+                                                        )
+                                                        .children(seg.text),
+                                                    )
+                                                  : [h.text(" ")]),
+                                              ),
+                                            );
+                                        }),
+                                      ])),
+                                )
                               : null,
                           );
                         }),

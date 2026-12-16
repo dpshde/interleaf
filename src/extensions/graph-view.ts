@@ -14,6 +14,7 @@ import { register, render } from "pele/core";
 import flowchart from "pele/diagrams/flowchart";
 import gitGraph from "pele/diagrams/gitGraph";
 import { humanRefLabel, readerHrefForRef, splitTextWithAtRefs, type Translation } from "../core/bible";
+import { buildDiffHunks, styleLeafDiffLine, type DiffLine } from "../core/diff";
 import { parseDocument, type ParsedDocument } from "../core/parser";
 import { PRESETS } from "../core/presets";
 import { loadFullBsbCorpus, loadKjvTranslation } from "../demo-provider";
@@ -901,32 +902,47 @@ export function mountGraphView(root: HTMLElement): void {
     );
     diffSec.append(diffHead);
 
-    const diffBox = el("div", "gp-diff-box");
-    if (state.showFullSnapshot) {
-      for (const line of commit.source.replace(/\r\n/g, "\n").split("\n")) {
-        const row = el("div", "gp-diff-line gp-diff-ctx");
-        appendTextWithAtRefs(row, line || " ");
-        diffBox.append(row);
-      }
-    } else {
-      const visible = new Set<number>();
-      commit.diff.forEach((d, idx) => {
-        if (d.kind === "context") return;
-        for (let k = Math.max(0, idx - 2); k <= Math.min(commit.diff.length - 1, idx + 2); k++) visible.add(k);
-      });
-      if (visible.size === 0) {
-        diffBox.append(el("div", "gp-diff-line gp-diff-ctx", "No text changes from previous snapshot."));
+    const appendDiffRow = (diffBox: HTMLElement, d: DiffLine) => {
+      const rowCls =
+        d.kind === "add"
+          ? "leaf-diff-row is-add"
+          : d.kind === "del"
+            ? "leaf-diff-row is-del"
+            : "leaf-diff-row is-ctx";
+      const row = el("div", rowCls);
+      row.append(
+        el("span", "leaf-diff-num", d.oldLine !== null ? String(d.oldLine) : ""),
+        el("span", "leaf-diff-num", d.newLine !== null ? String(d.newLine) : ""),
+        el("span", "leaf-diff-sign", d.kind === "add" ? "+" : d.kind === "del" ? "−" : " "),
+      );
+      const code = el("span", "leaf-diff-code");
+      const segs = styleLeafDiffLine(d);
+      if (segs.length === 0) {
+        code.append(document.createTextNode(" "));
       } else {
-        let lastPrinted = -1;
-        for (let idx = 0; idx < commit.diff.length; idx++) {
-          if (!visible.has(idx)) continue;
-          if (lastPrinted !== -1 && idx > lastPrinted + 1) diffBox.append(el("div", "gp-diff-line gp-diff-ctx", "···"));
-          const d = commit.diff[idx];
-          const cls = d.kind === "add" ? "gp-diff-line gp-diff-add" : d.kind === "del" ? "gp-diff-line gp-diff-del" : "gp-diff-line gp-diff-ctx";
-          const row = el("div", cls);
-          appendTextWithAtRefs(row, `${d.kind === "add" ? "+ " : d.kind === "del" ? "− " : "  "}${d.text}`);
-          diffBox.append(row);
-          lastPrinted = idx;
+        for (const seg of segs) {
+          const span = el("span", `${seg.tokenKind !== "plain" ? `tok-${seg.tokenKind}` : ""}${seg.changed ? " leaf-diff-inline" : ""}`.trim());
+          appendTextWithAtRefs(span, seg.text);
+          code.append(span);
+        }
+      }
+      row.append(code);
+      diffBox.append(row);
+    };
+
+    const diffBox = el("div", "leaf-diff-box");
+    if (state.showFullSnapshot) {
+      commit.source.replace(/\r\n/g, "\n").split("\n").forEach((line, idx) => {
+        appendDiffRow(diffBox, { kind: "context", text: line, oldLine: idx + 1, newLine: idx + 1 });
+      });
+    } else {
+      const hunks = buildDiffHunks(commit.diff, 2);
+      if (hunks.length === 0) {
+        diffBox.append(el("div", "leaf-diff-empty", "No text changes from previous snapshot."));
+      } else {
+        for (const hunk of hunks) {
+          diffBox.append(el("div", "leaf-diff-hunk", hunk.header));
+          for (const d of hunk.lines) appendDiffRow(diffBox, d);
         }
       }
     }

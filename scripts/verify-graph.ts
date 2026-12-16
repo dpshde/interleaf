@@ -1,6 +1,7 @@
 import { register, render } from "pele/core";
 import flowchart from "pele/diagrams/flowchart";
 import gitGraph from "pele/diagrams/gitGraph";
+import { buildDiffHunks, styleLeafDiffLine, summarizeDiff } from "../src/core/diff";
 import { parseDocument } from "../src/core/parser";
 import { PRESETS } from "../src/core/presets";
 import {
@@ -83,5 +84,18 @@ for (const c of hist.commits) {
 
 const diff = computeLineDiff("a\nb\nc", "a\nb2\nc\nd");
 assert(diff.some((d) => d.kind === "del" && d.text === "b") && diff.some((d) => d.kind === "add" && d.text === "b2") && diff.some((d) => d.kind === "add" && d.text === "d"), "LCS diff detects edits and additions");
+
+// Verify shared syntax-colored diff + word-level inline spans + hunks
+const leafDiff = summarizeDiff(
+  '@ROM.8.1\n  mark blue "no condemnation" #grace\n',
+  '@ROM.8.1\n  mark gold "no condemnation" #justification\n',
+  2,
+);
+assert(leafDiff.added === 1 && leafDiff.removed === 1 && leafDiff.hunks.length === 1, "summarizeDiff computes accurate hunks and counts");
+const addRow = leafDiff.lines.find((l) => l.kind === "add");
+assert(Boolean(addRow?.inlineSpans?.some((s) => s.changed && s.text.includes("gold"))), "paired word-level inline span highlights changed style");
+const styledSegs = styleLeafDiffLine(addRow!);
+assert(styledSegs.some((s) => s.tokenKind === "tag" && s.changed) && styledSegs.some((s) => s.tokenKind === "kw" && !s.changed), "styleLeafDiffLine intersects .leaf syntax tokens with inline change spans");
+assert(buildDiffHunks(leafDiff.lines, 1)[0].header.startsWith("@@ -1,"), "hunk header formats line ranges");
 
 console.log(`ALL GRAPH EXTENSION CHECKS PASSED (${checks} assertions).`);

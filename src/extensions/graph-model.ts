@@ -17,6 +17,7 @@ import {
   type Testament,
   type Translation,
 } from "../core/bible";
+import { computeLineDiff, type DiffLine } from "../core/diff";
 import {
   parseDocument,
   type Blame,
@@ -27,6 +28,8 @@ import {
   type ReadArtifact,
   type XrefRel,
 } from "../core/parser";
+
+export { computeLineDiff, type DiffLine };
 import { VERSE_BY_REF } from "../demo-provider";
 import type { SavedCommit, SavedOverlayLayer } from "../storage";
 
@@ -81,11 +84,6 @@ export interface XrefGraphFilter {
   readonly provenance: ProvenanceFilter;
   readonly focusNodeId: string | null;
   readonly hopScope: HopScope;
-}
-
-export interface DiffLine {
-  readonly kind: "context" | "add" | "del";
-  readonly text: string;
 }
 
 export interface CommitArtifactStats {
@@ -516,59 +514,6 @@ export function emitXrefJsonCanvas(graph: XrefGraph, translation: Translation = 
   }));
 
   return JSON.stringify({ nodes: canvasNodes, edges: canvasEdges }, null, 2);
-}
-
-/** Deterministic line-level LCS diff between two `.leaf` snapshots. */
-export function computeLineDiff(before: string, after: string): readonly DiffLine[] {
-  const a = before ? before.replace(/\r\n/g, "\n").split("\n") : [];
-  const b = after ? after.replace(/\r\n/g, "\n").split("\n") : [];
-
-  let prefix = 0;
-  while (prefix < a.length && prefix < b.length && a[prefix] === b[prefix]) prefix++;
-  let suffix = 0;
-  while (
-    suffix < a.length - prefix &&
-    suffix < b.length - prefix &&
-    a[a.length - 1 - suffix] === b[b.length - 1 - suffix]
-  ) {
-    suffix++;
-  }
-
-  const aMid = a.slice(prefix, a.length - suffix);
-  const bMid = b.slice(prefix, b.length - suffix);
-  const out: DiffLine[] = [];
-  for (let i = 0; i < prefix; i++) out.push({ kind: "context", text: a[i] });
-
-  if (aMid.length * bMid.length > 250_000) {
-    for (const line of aMid) out.push({ kind: "del", text: line });
-    for (const line of bMid) out.push({ kind: "add", text: line });
-  } else {
-    const m = aMid.length;
-    const n = bMid.length;
-    const dp: number[][] = Array.from({ length: m + 1 }, () => new Array<number>(n + 1).fill(0));
-    for (let i = m - 1; i >= 0; i--) {
-      for (let j = n - 1; j >= 0; j--) {
-        dp[i][j] = aMid[i] === bMid[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
-      }
-    }
-    let i = 0;
-    let j = 0;
-    while (i < m && j < n) {
-      if (aMid[i] === bMid[j]) {
-        out.push({ kind: "context", text: aMid[i++] });
-        j++;
-      } else if (dp[i + 1][j] >= dp[i][j + 1]) {
-        out.push({ kind: "del", text: aMid[i++] });
-      } else {
-        out.push({ kind: "add", text: bMid[j++] });
-      }
-    }
-    while (i < m) out.push({ kind: "del", text: aMid[i++] });
-    while (j < n) out.push({ kind: "add", text: bMid[j++] });
-  }
-
-  for (let i = a.length - suffix; i < a.length; i++) out.push({ kind: "context", text: a[i] });
-  return out;
 }
 
 function summarizeDocStats(source: string): CommitArtifactStats {

@@ -22,10 +22,22 @@ export {
   type InlineHint,
 } from "./core/guide";
 export {
+  buildDiffHunks,
+  computeLineDiff,
+  styleLeafDiffLine,
+  summarizeDiff,
+  type DiffHunk,
+  type DiffInlineSpan,
+  type DiffLine,
+  type DiffSummary,
+  type StyledDiffSegment,
+} from "./core/diff";
+export {
   tokenizeInlineInput,
   tokenizeJson,
   tokenizeQueryInput,
   tokenizeScript,
+  tokenizeScriptLine,
   type HighlightToken,
   type JsonToken,
 } from "./core/highlight";
