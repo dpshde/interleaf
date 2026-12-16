@@ -27,6 +27,29 @@ assert(html.includes('application/ld+json'), "index.html missing JSON-LD structu
 assert(html.includes('href="/llms.txt"'), "index.html missing link to /llms.txt");
 assert(html.includes('href="/SPEC.md"'), "index.html missing link to /SPEC.md");
 assert(html.includes('href="/skills/interleaf/SKILL.md"'), "index.html missing link to SKILL.md");
+assert(html.includes('rel="canonical"'), "index.html missing canonical URL");
+assert(html.includes('property="og:image"'), "index.html missing og:image");
+assert(html.includes('property="og:type"'), "index.html missing og:type");
+assert(html.includes('<html lang="en">'), "index.html missing html lang");
+
+// 1b. Verify JSON-LD contains complete SoftwareApplication (with url) + Organization (with contactPoint + PostalAddress)
+const ldMatch = /<script type="application\/ld\+json">([\s\S]*?)<\/script>/.exec(html);
+assert(ldMatch !== null, "Missing JSON-LD script block");
+const ld = JSON.parse(ldMatch[1]);
+const graph = Array.isArray(ld["@graph"]) ? ld["@graph"] : [ld];
+const org = graph.find((n) => n["@type"] === "Organization");
+const app = graph.find((n) => n["@type"] === "SoftwareApplication");
+assert(org && org.contactPoint?.email && org.address?.["@type"] === "PostalAddress", "Organization JSON-LD incomplete");
+assert(app && typeof app.url === "string" && app.url.startsWith("https://"), "SoftwareApplication JSON-LD missing url");
+
+// 1c. Verify trust anchor pages (/about, /contact, /privacy) exist in HTML & Markdown with >= 500 chars each
+for (const slug of ["about", "contact", "privacy"]) {
+  const pageHtml = readDist(`${slug}/index.html`);
+  const pageMd = readDist(`${slug}.md`);
+  const plainText = pageHtml.replace(/<style[\s\S]*?<\/style>/g, "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+  assert(plainText.length >= 500, `/${slug} HTML text too short (${plainText.length} < 500)`);
+  assert(pageMd.length >= 500, `/${slug}.md too short (${pageMd.length} < 500)`);
+}
 
 // 2. Core agent discovery files present & non-empty
 const llms = readDist("llms.txt");
@@ -61,7 +84,8 @@ assert(skillEntry.digest === expectedDigest, `SKILL.md digest mismatch: ${skillE
 // 4. Verify every local link in llms.txt resolves inside dist/
 for (const m of llms.matchAll(/\]\((\/[^)]+)\)/g)) {
   const rel = m[1].replace(/^\//, "");
-  assert(fs.existsSync(path.join(DIST, rel)), `Broken local link in llms.txt: ${m[1]}`);
+  const ok = fs.existsSync(path.join(DIST, rel)) || fs.existsSync(path.join(DIST, rel, "index.html"));
+  assert(ok, `Broken local link in llms.txt: ${m[1]}`);
 }
 
 console.log(`ALL AGENTIC READINESS CHECKS PASSED (${checks} assertions, SKILL.md digest verified).`);

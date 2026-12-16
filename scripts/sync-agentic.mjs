@@ -60,6 +60,9 @@ const SITE_ORIGIN = (process.env.INTERLEAF_ORIGIN || "https://interleaf.dpshade.
 const pages = [
   "/",
   "/index.md",
+  "/about",
+  "/contact",
+  "/privacy",
   "/llms.txt",
   "/SPEC.md",
   "/skills/interleaf/SKILL.md",
@@ -95,6 +98,12 @@ Interleaf stores a lifelong Bible study—highlights, cross-references, chains, 
 - [Formal Specification v0.1](/SPEC.md): Complete grammar, canonical refs (1,189-chapter v11n:eng), strict blame rules, queries, and diagnostic codes (E001-E019)
 - [Agent Skill (SKILL.md)](/skills/interleaf/SKILL.md): Ready-to-install agent skill for authoring and validating .leaf files
 - [Agent Skills Discovery Index](/.well-known/agent-skills/index.json): Machine-readable skills index (agentskills.io 0.2.0) with SHA-256 digest
+
+## Trust & Project Pages
+
+- [About Interleaf](/about): Project background, design philosophy, open-source architecture, and maintainer details
+- [Contact & Support](/contact): How to reach DPS Labs, report bugs, propose spec changes, or contribute conformance vectors
+- [Privacy Policy](/privacy): Local-first data handling, zero accounts, zero tracking cookies, and Cloudflare edge asset serving
 
 ## Conformance, Grammar & Examples
 
@@ -184,6 +193,192 @@ interleaf bench
 * [GitHub Repository](https://github.com/dpshde/interleaf)
 `;
 fs.writeFileSync(path.join(PUBLIC, "index.md"), indexMd);
+
+// 6b. Emit real Trust Anchor pages (/about, /contact, /privacy) in both HTML and Markdown
+function renderTrustHtml({ slug, title, description, bodyHtml }) {
+  const canonical = `${SITE_ORIGIN}/${slug}`;
+  return `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>${title} — Interleaf</title>
+    <meta name="description" content="${description}" />
+    <meta property="og:title" content="${title} — Interleaf" />
+    <meta property="og:description" content="${description}" />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="${canonical}" />
+    <meta property="og:image" content="${SITE_ORIGIN}/og.svg" />
+    <link rel="canonical" href="${canonical}" />
+    <link rel="alternate" type="text/markdown" href="/${slug}.md" title="Markdown mirror" />
+    <style>
+      body { margin: 0; background: #fdfcfa; color: #221f1c; font-family: Georgia, "Times New Roman", serif; line-height: 1.75; }
+      main { max-width: 680px; margin: 0 auto; padding: 36px 24px 80px; }
+      header { display: flex; gap: 16px; align-items: center; margin-bottom: 32px; font-family: -apple-system, BlinkMacSystemFont, sans-serif; font-size: 13.5px; }
+      header a { color: #6c665d; text-decoration: none; font-weight: 600; }
+      header a:hover, header a.active { color: #b8423e; }
+      h1 { font-size: 34px; font-weight: 500; margin: 0 0 16px; letter-spacing: -0.02em; }
+      h2 { font-size: 20px; font-weight: 600; margin: 28px 0 10px; font-family: -apple-system, BlinkMacSystemFont, sans-serif; }
+      p, li { font-size: 18px; color: #2d2925; }
+      a { color: #b8423e; }
+      code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.88em; background: #f5f3ee; padding: 1px 5px; border-radius: 4px; }
+      footer { margin-top: 48px; padding-top: 16px; border-top: 1px solid #e8e3d9; font-family: -apple-system, BlinkMacSystemFont, sans-serif; font-size: 13px; color: #6c665d; display: flex; gap: 16px; flex-wrap: wrap; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <a href="/">← Interleaf Reader</a>
+        <a href="/about"${slug === "about" ? ' class="active"' : ""}>About</a>
+        <a href="/contact"${slug === "contact" ? ' class="active"' : ""}>Contact</a>
+        <a href="/privacy"${slug === "privacy" ? ' class="active"' : ""}>Privacy</a>
+        <a href="/SPEC.md">SPEC.md</a>
+      </header>
+      ${bodyHtml}
+      <footer>
+        <span>Interleaf (tentative name) · MIT Open Source · DPS Labs</span>
+        <a href="/llms.txt">llms.txt</a>
+        <a href="/sitemap.xml">sitemap.xml</a>
+        <a href="https://github.com/dpshde/interleaf">GitHub</a>
+      </footer>
+    </main>
+  </body>
+</html>
+`;
+}
+
+const TRUST_PAGES = [
+  {
+    slug: "about",
+    title: "About Interleaf",
+    description:
+      "About Interleaf (tentative name): an open-source, agent-first plain-text Bible study language (.leaf), zero-dependency Rust core, and Effect UI reader by DPS Labs.",
+    md: `# About Interleaf
+
+Interleaf (tentative working name) is an open-source, plain-text Bible study artifacts language (\`.leaf\`), a zero-dependency Rust core (\`interleaf-core\`), and a calm book-style web reader built with Effect UI by Dylan Shade at DPS Labs.
+
+## Why Interleaf Exists
+
+Readers and pastors pour decades into Bible highlights, margin notes, cross-reference chains, and reading logs—yet most study software traps that work inside proprietary databases or cloud subscriptions. Interleaf takes inspiration from historic interleaved Bibles (blank study pages bound between printed Scripture pages) and durable plain-text tools: an entire 50-year Bible study fits cleanly in one readable, git-friendly UTF-8 text file (~2–3 MB).
+
+## Core Principles
+
+- **Plain text that outlives every app:** Highlights (\`mark\`), cross-references (\`xref\`), multi-line outlines (\`note:\`), completed reading logs (\`read\`), chains (\`chain\`), and declarative Strong's rules (\`rule\`) remain legible in any text editor decades from now.
+- **Structurally strict human–AI blame:** Every file requires a \`by <actor>\` header. AI-authored artifacts (\`ai:*\`) are always \`proposed\` until a human explicitly stamps \`verified human:<id> YYYY-MM-DD\`, preserving original provenance forever.
+- **Multi-client conformance:** Any reader, CLI, Obsidian plugin, or MCP server (with \`route.bible\` as Consumer #1) can implement the v0.1 specification and verify parity against \`/vectors/v0.1.json\`.
+- **Zero-dependency core:** The Rust library and CLI embed the canonical 1,189-chapter \`v11n: eng\` verse-bound table with zero external crate dependencies.
+
+## Maintainer & License
+
+Interleaf is created and maintained by Dylan Shade (DPS Labs) in Louisville, Kentucky, and released under the MIT License at https://github.com/dpshde/interleaf.
+`,
+    bodyHtml: `<h1>About Interleaf</h1>
+      <p><strong>Interleaf</strong> <em>(tentative working name)</em> is an open-source, plain-text Bible study artifacts language (<code>.leaf</code>), a zero-dependency Rust core (<code>interleaf-core</code>), and a calm book-style web reader built with Effect UI by Dylan Shade at <strong>DPS Labs</strong>.</p>
+      <h2>Why Interleaf Exists</h2>
+      <p>Readers and pastors pour decades into Bible highlights, margin notes, cross-reference chains, and reading logs—yet most study software traps that work inside proprietary databases or cloud subscriptions. Interleaf draws inspiration from historic interleaved Bibles (blank study pages bound between printed Scripture pages) and durable plain-text tools: an entire 50-year Bible study fits cleanly in one readable, git-friendly UTF-8 text file (~2–3 MB).</p>
+      <h2>Core Principles</h2>
+      <ul>
+        <li><strong>Plain text that outlives every app:</strong> Highlights (<code>mark</code>), cross-references (<code>xref</code>), multi-line outlines (<code>note:</code>), completed reading logs (<code>read</code>), ordered chains (<code>chain</code>), and declarative Strong's rules (<code>rule</code>) remain legible in any plain-text viewer decades from now.</li>
+        <li><strong>Structurally strict human–AI blame:</strong> Every file requires a top-level <code>by &lt;actor&gt;</code> header. AI-authored items (<code>ai:*</code>) are always <code>proposed</code> until a human stamps <code>verified human:&lt;id&gt; YYYY-MM-DD</code>, preserving original provenance forever.</li>
+        <li><strong>Multi-client conformance:</strong> Any Bible reader, CLI, Obsidian plugin, or MCP server (with <a href="https://route.bible">route.bible</a> as Consumer #1) can implement <a href="/SPEC.md">SPEC.md</a> and verify exact parity against <a href="/vectors/v0.1.json">vectors/v0.1.json</a>.</li>
+        <li><strong>Zero-dependency core:</strong> The Rust library and CLI embed the canonical 1,189-chapter <code>v11n: eng</code> verse-bound table with zero third-party crate dependencies.</li>
+      </ul>
+      <h2>Maintainer &amp; Open-Source License</h2>
+      <p>Interleaf is created and maintained by Dylan Shade (DPS Labs) in Louisville, Kentucky, USA, and published under the MIT License at <a href="https://github.com/dpshde/interleaf">github.com/dpshde/interleaf</a>.</p>`,
+  },
+  {
+    slug: "contact",
+    title: "Contact & Support",
+    description:
+      "Contact DPS Labs regarding Interleaf (.leaf), report parser or specification bugs, contribute conformance vectors, or ask integration questions.",
+    md: `# Contact & Support
+
+Interleaf is an open-source project maintained by Dylan Shade at DPS Labs (Louisville, KY, USA). We welcome bug reports, specification feedback, multi-client implementation questions, and conformance vector contributions.
+
+## Direct Contact
+
+- **Email:** dpshde@gmail.com (general inquiries, integration questions, and security reports)
+- **GitHub Issues:** https://github.com/dpshde/interleaf/issues (bug reports, parser edge cases, and diagnostic feedback)
+- **GitHub Repository:** https://github.com/dpshde/interleaf (source code, pull requests, and v0.1 spec discussions)
+
+## Contributing to the Interleaf v0.1 Specification
+
+If you are building a client, editor extension, or importer for \`.leaf\` files:
+
+1. Review the formal v0.1 grammar and diagnostic codes at \`/SPEC.md\`.
+2. Run your implementation against \`/vectors/v0.1.json\` to verify canonical reference normalization, cross-chapter pericopes, multi-line \`note:\` blocks, strict blame enforcement, and query semantics.
+3. Open a GitHub issue or email \`dpshde@gmail.com\` with any ambiguous edge case—we add confirmed edge cases directly to \`vectors/v0.1.json\` so all clients stay in sync.
+
+## Security & Responsible Disclosure
+
+If you discover a security issue in the web reader, CLI, or parser (such as XSS, ReDoS, or injection flaws), please email \`dpshde@gmail.com\` with reproduction details before opening a public issue.
+`,
+    bodyHtml: `<h1>Contact &amp; Support</h1>
+      <p>Interleaf is an open-source project maintained by Dylan Shade at <strong>DPS Labs</strong> (Louisville, KY, USA). We welcome bug reports, specification feedback, multi-client implementation questions, and conformance vector contributions.</p>
+      <h2>Direct Contact Channels</h2>
+      <ul>
+        <li><strong>Email:</strong> <a href="mailto:dpshde@gmail.com">dpshde@gmail.com</a> — general inquiries, client integration questions, and security disclosures.</li>
+        <li><strong>GitHub Issues:</strong> <a href="https://github.com/dpshde/interleaf/issues">github.com/dpshde/interleaf/issues</a> — parser bugs, query edge cases, and feature discussions.</li>
+        <li><strong>Source Repository:</strong> <a href="https://github.com/dpshde/interleaf">github.com/dpshde/interleaf</a> — pull requests, Rust core, TextMate grammar, and agent skill.</li>
+      </ul>
+      <h2>Client &amp; Spec Contributions</h2>
+      <p>If you are building a Bible reader, Obsidian plugin, MCP server, or converter that reads or writes <code>.leaf</code> files, start with <a href="/SPEC.md">SPEC.md</a> and validate against <a href="/vectors/v0.1.json">vectors/v0.1.json</a>. If you uncover an ambiguity between implementations, send a minimal reproducer via GitHub or email so we can lock it into the shared conformance suite.</p>
+      <h2>Security &amp; Responsible Disclosure</h2>
+      <p>Please report potential security issues (such as XSS, ReDoS in regex queries, or malformed input crashes) privately to <a href="mailto:dpshde@gmail.com">dpshde@gmail.com</a> with reproduction steps before publishing publicly.</p>`,
+  },
+  {
+    slug: "privacy",
+    title: "Privacy Policy",
+    description:
+      "Interleaf Privacy Policy: 100% local-first Bible study storage in your browser and .leaf files, with zero user accounts, zero tracking cookies, and zero third-party ad scripts.",
+    md: `# Privacy Policy
+
+Effective date: December 15, 2026
+
+Interleaf (operated by DPS Labs at \`https://interleaf.dpshade.workers.dev\`) is built as a local-first, zero-account tool. Your Bible study notes, highlights, cross-references, and reading logs belong to you.
+
+## 1. Local-First Data Storage
+
+- **No accounts or logins:** Interleaf does not ask for your name, email address, or password to use the web reader or CLI.
+- **Browser-only persistence:** Edits you make in the web app are saved exclusively in your own browser's \`localStorage\` (\`interleaf.workspace.v1\`). They are never uploaded to our servers.
+- **Portable plain-text export:** You can export your entire study at any time as a plain-text \`.leaf\` file and delete your browser storage whenever you choose.
+
+## 2. Cookies, Analytics & Tracking
+
+- Interleaf sets **no tracking cookies**, loads **no advertising networks**, and runs **no behavioral analytics scripts**.
+- External font stylesheets (Google Fonts) may be fetched by your browser to render typography unless blocked by your browser or content blocker.
+
+## 3. Infrastructure & Server Logs
+
+Interleaf's static website and content-negotiation Worker are hosted on Cloudflare Workers. Like any public web server, Cloudflare may process transient network metadata (such as IP address, HTTP method, requested path, and user agent) strictly to route requests, prevent abuse, and serve static files reliably. We do not sell, rent, or share visitor data with third parties.
+
+## 4. Contact
+
+If you have questions about this privacy policy, email Dylan Shade at \`dpshde@gmail.com\` or review the full open-source code at https://github.com/dpshde/interleaf.
+`,
+    bodyHtml: `<h1>Privacy Policy</h1>
+      <p><em>Effective date: December 15, 2026</em></p>
+      <p>Interleaf (operated by <strong>DPS Labs</strong> at <code>https://interleaf.dpshade.workers.dev</code>) is built as a local-first, zero-account tool. Your Bible study notes, highlights, cross-references, and reading logs belong strictly to you.</p>
+      <h2>1. Local-First Data Storage</h2>
+      <ul>
+        <li><strong>No accounts or logins:</strong> Interleaf never asks for your name, email address, or password to use the web reader or CLI.</li>
+        <li><strong>Browser-only persistence:</strong> Everything you highlight, note, verify, or query in the web reader is stored exclusively in your browser's <code>localStorage</code> (<code>interleaf.workspace.v1</code>). Your study content is never transmitted to our servers.</li>
+        <li><strong>Zero lock-in export:</strong> You can export your entire study file at any time as a plain-text <code>.leaf</code> file and clear local storage whenever you wish.</li>
+      </ul>
+      <h2>2. Cookies, Analytics &amp; Tracking</h2>
+      <p>Interleaf sets <strong>zero tracking cookies</strong>, loads <strong>zero advertising pixels</strong>, and runs <strong>zero third-party behavioral analytics</strong>. Your browser may request web fonts from Google Fonts to render typography.</p>
+      <h2>3. Hosting &amp; Transient Edge Metadata</h2>
+      <p>Interleaf's static site and content-negotiation Worker run on Cloudflare Workers. As with any public web host, Cloudflare processes standard transient HTTP request metadata (IP address, path, status code, user agent) strictly to deliver assets and defend against abuse. We do not sell, rent, or broker visitor data.</p>
+      <h2>4. Contact</h2>
+      <p>Questions about this policy can be sent to <a href="mailto:dpshde@gmail.com">dpshde@gmail.com</a>, and the entire application source can be audited at <a href="https://github.com/dpshde/interleaf">github.com/dpshde/interleaf</a>.</p>`,
+  },
+];
+
+for (const tp of TRUST_PAGES) {
+  ensureDir(path.join(PUBLIC, tp.slug));
+  fs.writeFileSync(path.join(PUBLIC, tp.slug, "index.html"), renderTrustHtml(tp));
+  fs.writeFileSync(path.join(PUBLIC, `${tp.slug}.md`), tp.md);
+}
 
 // 7. Emit crisp minimal SVG OG image (/og.svg)
 fs.writeFileSync(

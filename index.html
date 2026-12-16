@@ -33,21 +33,53 @@
     <script type="application/ld+json">
       {
         "@context": "https://schema.org",
-        "@type": "SoftwareApplication",
-        "name": "Interleaf",
-        "url": "https://interleaf.dpshade.workers.dev/",
-        "applicationCategory": "ReferenceApplication",
-        "operatingSystem": "Web, macOS, Linux, iOS",
-        "description": "Agent-first, human-editable plain-text Bible study language (.leaf) with strict human/AI blame, zero-dependency Rust core, Strong's inductive rules, and Effect UI reader.",
-        "keywords": "Interleaf, plain-text Bible study, .leaf format, Bible cross-references, Strong's query language, strict AI blame",
-        "license": "https://opensource.org/licenses/MIT",
-        "codeRepository": "https://github.com/dpshde/interleaf",
-        "softwareVersion": "0.1.0",
-        "offers": {
-          "@type": "Offer",
-          "price": "0",
-          "priceCurrency": "USD"
-        }
+        "@graph": [
+          {
+            "@type": "Organization",
+            "@id": "https://interleaf.dpshade.workers.dev/#organization",
+            "name": "DPS Labs",
+            "url": "https://interleaf.dpshade.workers.dev/",
+            "email": "dpshde@gmail.com",
+            "sameAs": [
+              "https://github.com/dpshde/interleaf",
+              "https://route.bible"
+            ],
+            "contactPoint": {
+              "@type": "ContactPoint",
+              "contactType": "technical support",
+              "email": "dpshde@gmail.com",
+              "url": "https://interleaf.dpshade.workers.dev/contact",
+              "availableLanguage": "English"
+            },
+            "address": {
+              "@type": "PostalAddress",
+              "addressLocality": "Louisville",
+              "addressRegion": "KY",
+              "addressCountry": "US"
+            }
+          },
+          {
+            "@type": "SoftwareApplication",
+            "@id": "https://interleaf.dpshade.workers.dev/#software",
+            "name": "Interleaf",
+            "url": "https://interleaf.dpshade.workers.dev/",
+            "applicationCategory": "ReferenceApplication",
+            "operatingSystem": "Web, macOS, Linux, iOS",
+            "description": "Agent-first, human-editable plain-text Bible study language (.leaf) with strict human/AI blame, zero-dependency Rust core, Strong's inductive rules, and Effect UI reader.",
+            "keywords": "Interleaf, plain-text Bible study language, .leaf format, Bible cross-references, Strong's query language, strict AI blame",
+            "license": "https://opensource.org/licenses/MIT",
+            "codeRepository": "https://github.com/dpshde/interleaf",
+            "softwareVersion": "0.1.0",
+            "publisher": {
+              "@id": "https://interleaf.dpshade.workers.dev/#organization"
+            },
+            "offers": {
+              "@type": "Offer",
+              "price": "0",
+              "priceCurrency": "USD"
+            }
+          }
+        ]
       }
     </script>
   </head>
@@ -111,6 +143,9 @@ rule "Spirit (G4151) in Romans 8" [by ai:gemini-4-neon]
             <li><a href="/vectors/v0.1.json">vectors/v0.1.json — Multi-client conformance test vectors</a></li>
             <li><a href="/editors/interleaf.tmLanguage.json">interleaf.tmLanguage.json — TextMate syntax grammar</a></li>
             <li><a href="/examples/romans-8-study.leaf">examples/romans-8-study.leaf — Sample .leaf study file</a></li>
+            <li><a href="/about">About Interleaf</a></li>
+            <li><a href="/contact">Contact &amp; Support</a></li>
+            <li><a href="/privacy">Privacy Policy</a></li>
             <li><a href="https://github.com/dpshde/interleaf">GitHub Repository (dpshde/interleaf)</a></li>
           </ul>
         </nav>
