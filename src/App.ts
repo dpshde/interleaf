@@ -2708,7 +2708,12 @@ export const App = Html.component({
           key: "Escape",
           whileTyping: model.xrefPreview !== null,
           whileModal: true,
-          message: model.xrefPreview !== null ? Msg.CloseXrefPreview() : Msg.ClosePanels(),
+          message:
+            model.xrefPreview !== null
+              ? Msg.CloseXrefPreview()
+              : model.openPanel !== "none"
+                ? Msg.ClosePanels()
+                : Msg.ClearSelection(),
         },
         ...(model.openPanel === "omni"
           ? [
@@ -6209,86 +6214,212 @@ export const App = Html.component({
       ),
 
       // =====================================================================
-      // LAYER 1 — FLOATING BEAR SELECTION DOCK (Appears on click or multi-verse drag!)
+      // LAYER 1 — UNIFIED FOCUSED PASSAGE MODAL (Study + Side-by-Side Compare)
       // =====================================================================
-      sel && !model.isDragging
-        ? h.div.class("selection-dock").children(
-            h.div.class("dock-inner").children(
-              h.div.class("dock-head").children(
-                h.span.class("dock-ref").children(
-                  humanRefLabel(sel.canonical),
-                  sel.verses.length > 1
-                    ? h.span.class("dock-count").children(`${sel.verses.length} verses`)
-                    : null,
-                  selTouches.length > 0 && !model.selectedPhrase
-                    ? h.button
-                        .class("dock-touch-pill", model.touchHistoryOpen && "is-open")
-                        .attr("type", "button")
-                        .attr("title", `Touched on ${selTouches.length} date${selTouches.length === 1 ? "" : "s"} — tap to inspect`)
-                        .on("click", Msg.ToggleTouchHistory())
-                        .children(`${selTouches.length}×`)
-                    : null,
-                  model.selectedPhrase
-                    ? h.button
-                        .class("dock-phrase-chip")
-                        .attr("type", "button")
-                        .attr("title", "Click a color dot to highlight this phrase, or click × to mark whole verse")
-                        .on("click", Msg.ClearPhrase())
-                        .children(`“${model.selectedPhrase.length > 34 ? `${model.selectedPhrase.slice(0, 34)}…` : model.selectedPhrase}” ×`)
-                    : null,
-                  model.selectedPhrase
-                    ? h.button
-                        .class("dock-rule-trigger", activeQuickRule !== null && "is-open")
-                        .attr("type", "button")
-                        .attr(
-                          "title",
-                          matchedPhraseStrongs
-                            ? `Create a live rule highlighting all ${matchedPhraseStrongs.entry.code} (${matchedPhraseStrongs.entry.translit} — ${matchedPhraseStrongs.entry.gloss})`
-                            : `Create a live rule highlighting all occurrences of "${model.selectedPhrase}"`,
-                        )
-                        .on(
-                          "click",
-                          Msg.OpenQuickRule({
-                            mode: matchedPhraseStrongs ? "strongs" : "phrase",
-                            strongsCode: matchedPhraseStrongs ? matchedPhraseStrongs.entry.code : null,
-                            phrase: model.selectedPhrase,
-                          }),
-                        )
-                        .children(
-                          matchedPhraseStrongs
-                            ? `+ Rule · ${matchedPhraseStrongs.entry.code}`
-                            : "+ Rule",
-                        )
-                    : null,
-                ),
-                h.div.class("dock-swatches").children(
-                  ...SWATCHES.map((st) =>
-                    h.button
-                      .key(st)
-                      .class(`dot dot-${st}`, !model.selectedPhrase && existingHumanMark?.style === st && "is-current")
-                      .attr("type", "button")
-                      .attr(
-                        "title",
-                        model.selectedPhrase
-                          ? `Highlight phrase "${model.selectedPhrase}" (${st})`
-                          : existingHumanMark?.style === st
-                            ? `Remove ${st} highlight from ${humanRefLabel(sel.canonical)}`
-                            : `Highlight ${humanRefLabel(sel.canonical)} (${st})`,
-                      )
-                      .on("click", Msg.QuickMark({ style: st }))
-                      .children(st === "underline" ? "U" : ""),
-                  ),
-                ),
-                h.button
-                  .class("nav-ico-btn")
-                  .attr("type", "button")
-                  .attr("aria-label", "Clear selection")
-                  .on("click", Msg.ClearSelection())
-                  .children(icon(h, I.close, 15)),
-              ),
-
-              // Passage Omnibox: calm plain-prose input + `/` slash command palette + live intent pill
-              h.div.class("dock-composer-wrap").children(
+      sel && !model.isDragging && model.openPanel === "none"
+        ? h.div
+            .class("xc-backdrop")
+            .on("mousedown", activeXrefPreview ? Msg.CloseXrefPreview() : Msg.ClearSelection())
+            .children(
+              h.div
+                .class("xc-modal", activeXrefPreview ? "is-compare" : "is-study")
+                .attr("role", "dialog")
+                .attr("aria-modal", "true")
+                .attr(
+                  "aria-label",
+                  activeXrefPreview
+                    ? `Compare ${humanRefLabel(activeXrefPreview.anchorRef)} and ${humanRefLabel(activeXrefPreview.targetRef)}`
+                    : humanRefLabel(sel.canonical),
+                )
+                .on("mousedown", Msg.Noop())
+                .children(
+                  ...(activeXrefPreview
+                    ? [
+                        h.div.class("xc-modal-head").children(
+                          h.div.class("xc-modal-title-wrap").children(
+                            h.button
+                              .class("xc-back-btn")
+                              .attr("type", "button")
+                              .attr("title", `Back to ${humanRefLabel(sel.canonical)}`)
+                              .on("click", Msg.CloseXrefPreview())
+                              .children("← Back"),
+                            h.span.class("qrs-kicker").children("Compare passages"),
+                            h.span.class("xc-tr-badge").children(model.translation),
+                          ),
+                          h.div.class("xc-head-actions").children(
+                            h.button
+                              .class("xc-jump-btn")
+                              .attr("type", "button")
+                              .attr("title", `Navigate to ${humanRefLabel(activeXrefPreview.targetRef)}`)
+                              .on("click", Msg.JumpToRef({ ref: activeXrefPreview.targetRef }))
+                              .children(`Jump to ${humanRefLabel(activeXrefPreview.targetRef)} ↗`),
+                            h.kbd.class("xc-esc-kbd").children("ESC"),
+                            h.button
+                              .class("nav-ico-btn")
+                              .attr("type", "button")
+                              .attr("aria-label", "Close comparison")
+                              .on("click", Msg.CloseXrefPreview())
+                              .children(icon(h, I.close, 15)),
+                          ),
+                        ),
+                        h.div.class("xc-spread").children(
+                          renderPreviewPassage(activeXrefPreview.anchorRef, "Reading"),
+                          renderPreviewPassage(activeXrefPreview.targetRef, "Mentioned"),
+                        ),
+                        h.div.class("xc-modal-foot").children(
+                          h.span.class("xc-foot-label").children("Add cross-reference"),
+                          h.div.class("xc-actions").children(
+                            h.button
+                              .class("xc-dir-btn")
+                              .attr("type", "button")
+                              .attr(
+                                "title",
+                                `Add incoming link: writes xref -> ${activeXrefPreview.anchorRef} under @${activeXrefPreview.targetRef}`,
+                              )
+                              .on(
+                                "click",
+                                Msg.QuickAddXref({
+                                  anchorRef: activeXrefPreview.targetRef,
+                                  targetRef: activeXrefPreview.anchorRef,
+                                  bidirectional: false,
+                                }),
+                              )
+                              .children(
+                                `${humanRefLabel(activeXrefPreview.targetRef)} → ${humanRefLabel(activeXrefPreview.anchorRef)}`,
+                              ),
+                            h.button
+                              .class("xc-dir-btn")
+                              .attr("type", "button")
+                              .attr(
+                                "title",
+                                `Add outgoing link: writes xref -> ${activeXrefPreview.targetRef} under @${activeXrefPreview.anchorRef}`,
+                              )
+                              .on(
+                                "click",
+                                Msg.QuickAddXref({
+                                  anchorRef: activeXrefPreview.anchorRef,
+                                  targetRef: activeXrefPreview.targetRef,
+                                  bidirectional: false,
+                                }),
+                              )
+                              .children(
+                                `${humanRefLabel(activeXrefPreview.anchorRef)} → ${humanRefLabel(activeXrefPreview.targetRef)}`,
+                              ),
+                            h.button
+                              .class("xc-dir-btn")
+                              .attr("type", "button")
+                              .attr(
+                                "title",
+                                `Add bidirectional link: writes xref <-> ${activeXrefPreview.targetRef} under @${activeXrefPreview.anchorRef}`,
+                              )
+                              .on(
+                                "click",
+                                Msg.QuickAddXref({
+                                  anchorRef: activeXrefPreview.anchorRef,
+                                  targetRef: activeXrefPreview.targetRef,
+                                  bidirectional: true,
+                                }),
+                              )
+                              .children("↔ Bidirectional"),
+                          ),
+                        ),
+                      ]
+                    : [
+                        h.div.class("xc-modal-head study-modal-head").children(
+                          h.span.class("dock-ref").children(
+                            h.span.class("study-modal-ref").children(humanRefLabel(sel.canonical)),
+                            sel.verses.length > 1
+                              ? h.span.class("dock-count").children(`${sel.verses.length} verses`)
+                              : null,
+                            selTouches.length > 0 && !model.selectedPhrase
+                              ? h.button
+                                  .class("dock-touch-pill", model.touchHistoryOpen && "is-open")
+                                  .attr("type", "button")
+                                  .attr("title", `Touched on ${selTouches.length} date${selTouches.length === 1 ? "" : "s"} — tap to inspect`)
+                                  .on("click", Msg.ToggleTouchHistory())
+                                  .children(`${selTouches.length}×`)
+                              : null,
+                            model.selectedPhrase
+                              ? h.button
+                                  .class("dock-phrase-chip")
+                                  .attr("type", "button")
+                                  .attr("title", "Click a color dot to highlight this phrase, or click × to mark whole verse")
+                                  .on("click", Msg.ClearPhrase())
+                                  .children(`“${model.selectedPhrase.length > 34 ? `${model.selectedPhrase.slice(0, 34)}…` : model.selectedPhrase}” ×`)
+                              : null,
+                            model.selectedPhrase
+                              ? h.button
+                                  .class("dock-rule-trigger", activeQuickRule !== null && "is-open")
+                                  .attr("type", "button")
+                                  .attr(
+                                    "title",
+                                    matchedPhraseStrongs
+                                      ? `Create a live rule highlighting all ${matchedPhraseStrongs.entry.code} (${matchedPhraseStrongs.entry.translit} — ${matchedPhraseStrongs.entry.gloss})`
+                                      : `Create a live rule highlighting all occurrences of "${model.selectedPhrase}"`,
+                                  )
+                                  .on(
+                                    "click",
+                                    Msg.OpenQuickRule({
+                                      mode: matchedPhraseStrongs ? "strongs" : "phrase",
+                                      strongsCode: matchedPhraseStrongs ? matchedPhraseStrongs.entry.code : null,
+                                      phrase: model.selectedPhrase,
+                                    }),
+                                  )
+                                  .children(
+                                    matchedPhraseStrongs
+                                      ? `+ Rule · ${matchedPhraseStrongs.entry.code}`
+                                      : "+ Rule",
+                                  )
+                              : null,
+                          ),
+                          h.div.class("xc-head-actions").children(
+                            h.div.class("dock-swatches").children(
+                              ...SWATCHES.map((st) =>
+                                h.button
+                                  .key(st)
+                                  .class(`dot dot-${st}`, !model.selectedPhrase && existingHumanMark?.style === st && "is-current")
+                                  .attr("type", "button")
+                                  .attr(
+                                    "title",
+                                    model.selectedPhrase
+                                      ? `Highlight phrase "${model.selectedPhrase}" (${st})`
+                                      : existingHumanMark?.style === st
+                                        ? `Remove ${st} highlight from ${humanRefLabel(sel.canonical)}`
+                                        : `Highlight ${humanRefLabel(sel.canonical)} (${st})`,
+                                  )
+                                  .on("click", Msg.QuickMark({ style: st }))
+                                  .children(st === "underline" ? "U" : ""),
+                              ),
+                            ),
+                            h.kbd.class("xc-esc-kbd").children("ESC"),
+                            h.button
+                              .class("nav-ico-btn")
+                              .attr("type", "button")
+                              .attr("aria-label", "Close passage modal")
+                              .on("click", Msg.ClearSelection())
+                              .children(icon(h, I.close, 15)),
+                          ),
+                        ),
+                        h.div.class("study-modal-body").children(
+                          sel.verses.length > 0
+                            ? (() => {
+                                const slice = sel.verses.slice(0, 4);
+                                const loaded = slice
+                                  .map((vr) => VERSE_BY_REF.get(vr))
+                                  .filter((v): v is VerseEntry => v !== undefined);
+                                if (loaded.length === 0) return null;
+                                return h.blockquote.class("study-verse-quote").children(
+                                  ...loaded.flatMap((v, idx) => [
+                                    ...(idx > 0 ? [h.text(" ")] : []),
+                                    h.sup.class("xc-vnum is-focus").children(String(v.verse)),
+                                    h.text(v.text[model.translation]),
+                                  ]),
+                                  ...(sel.verses.length > 4 ? [h.text(" …")] : []),
+                                );
+                              })()
+                            : null,
+                          // Passage Omnibox: calm plain-prose input + `/` slash command palette + live intent pill
+                          h.div.class("dock-composer-wrap").children(
                 h.form
                   .class("dock-composer")
                   .on("submit", Msg.SubmitInline())
@@ -6636,17 +6767,18 @@ export const App = Html.component({
                         blamePill(h, x.blame, x.line, x.endLine, x.sourceFile),
                       );
                     }),
-                    ...selIncomingXrefs.map((x) =>
-                      h.div.key(`in:${x.id}`).class("d-item").children(
+                    ...selIncomingXrefs.map((x) => {
+                      const relSuffix = x.rel && x.rel !== "see" ? ` · ${x.rel}` : "";
+                      return h.div.key(`in:${x.id}`).class("d-item").children(
                         h.button
                           .class("qm-xref is-incoming")
                           .attr("type", "button")
                           .attr("title", `Incoming link from @${x.from}`)
                           .on("click", Msg.JumpToRef({ ref: x.from }))
-                          .children(`← ${humanRefLabel(x.from)} · ${x.rel}`),
+                          .children(`← ${humanRefLabel(x.from)}${relSuffix}`),
                         blamePill(h, x.blame, x.line, x.endLine, x.sourceFile),
-                      ),
-                    ),
+                      );
+                    }),
                     ...selRules.map((rm) =>
                       h.div.key(rm.id).class("d-item").children(
                         h.span.class("rule-label").children(
@@ -6690,8 +6822,10 @@ export const App = Html.component({
                       : null,
                   )
                 : null,
-            ),
-          )
+                        ),
+                      ]),
+                ),
+            )
         : null,
 
       // =====================================================================
@@ -7745,110 +7879,6 @@ export const App = Html.component({
                       .children(...renderTextWithAtRefs(h, model.skillMd ?? "Loading SKILL.md…", "skill")),
                   ),
           )
-        : null,
-
-      // =====================================================================
-      // LAYER 3 — FOCUSED PASSAGE COMPARISON MODAL (blur background, book measure)
-      // =====================================================================
-      activeXrefPreview
-        ? h.div
-            .class("xc-backdrop")
-            .on("mousedown", Msg.CloseXrefPreview())
-            .children(
-              h.div
-                .class("xc-modal")
-                .attr("role", "dialog")
-                .attr("aria-modal", "true")
-                .attr(
-                  "aria-label",
-                  `Compare ${humanRefLabel(activeXrefPreview.anchorRef)} and ${humanRefLabel(activeXrefPreview.targetRef)}`,
-                )
-                .on("mousedown", Msg.Noop())
-                .children(
-                  h.div.class("xc-modal-head").children(
-                    h.div.class("xc-modal-title-wrap").children(
-                      h.span.class("qrs-kicker").children("Compare passages"),
-                      h.span.class("xc-tr-badge").children(model.translation),
-                    ),
-                    h.div.class("xc-head-actions").children(
-                      h.button
-                        .class("xc-jump-btn")
-                        .attr("type", "button")
-                        .attr("title", `Navigate to ${humanRefLabel(activeXrefPreview.targetRef)}`)
-                        .on("click", Msg.JumpToRef({ ref: activeXrefPreview.targetRef }))
-                        .children(`Jump to ${humanRefLabel(activeXrefPreview.targetRef)} ↗`),
-                      h.kbd.class("xc-esc-kbd").children("ESC"),
-                      h.button
-                        .class("nav-ico-btn")
-                        .attr("type", "button")
-                        .attr("aria-label", "Close comparison")
-                        .on("click", Msg.CloseXrefPreview())
-                        .children(icon(h, I.close, 15)),
-                    ),
-                  ),
-                  h.div.class("xc-spread").children(
-                    renderPreviewPassage(activeXrefPreview.anchorRef, "Reading"),
-                    renderPreviewPassage(activeXrefPreview.targetRef, "Mentioned"),
-                  ),
-                  h.div.class("xc-modal-foot").children(
-                    h.span.class("xc-foot-label").children("Add cross-reference"),
-                    h.div.class("xc-actions").children(
-                      h.button
-                        .class("xc-dir-btn")
-                        .attr("type", "button")
-                        .attr(
-                          "title",
-                          `Add incoming link: writes xref -> ${activeXrefPreview.anchorRef} under @${activeXrefPreview.targetRef}`,
-                        )
-                        .on(
-                          "click",
-                          Msg.QuickAddXref({
-                            anchorRef: activeXrefPreview.targetRef,
-                            targetRef: activeXrefPreview.anchorRef,
-                            bidirectional: false,
-                          }),
-                        )
-                        .children(
-                          `${humanRefLabel(activeXrefPreview.targetRef)} → ${humanRefLabel(activeXrefPreview.anchorRef)}`,
-                        ),
-                      h.button
-                        .class("xc-dir-btn")
-                        .attr("type", "button")
-                        .attr(
-                          "title",
-                          `Add outgoing link: writes xref -> ${activeXrefPreview.targetRef} under @${activeXrefPreview.anchorRef}`,
-                        )
-                        .on(
-                          "click",
-                          Msg.QuickAddXref({
-                            anchorRef: activeXrefPreview.anchorRef,
-                            targetRef: activeXrefPreview.targetRef,
-                            bidirectional: false,
-                          }),
-                        )
-                        .children(
-                          `${humanRefLabel(activeXrefPreview.anchorRef)} → ${humanRefLabel(activeXrefPreview.targetRef)}`,
-                        ),
-                      h.button
-                        .class("xc-dir-btn")
-                        .attr("type", "button")
-                        .attr(
-                          "title",
-                          `Add bidirectional link: writes xref <-> ${activeXrefPreview.targetRef} under @${activeXrefPreview.anchorRef}`,
-                        )
-                        .on(
-                          "click",
-                          Msg.QuickAddXref({
-                            anchorRef: activeXrefPreview.anchorRef,
-                            targetRef: activeXrefPreview.targetRef,
-                            bidirectional: true,
-                          }),
-                        )
-                        .children("↔ Bidirectional"),
-                    ),
-                  ),
-                ),
-            )
         : null,
     );
   },

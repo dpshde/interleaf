@@ -802,38 +802,40 @@ body,
 }
 
 /* ==========================================================================
-   LAYER 1 — FLOATING BEAR SELECTION DOCK (1 Click or Drag-Select Range)
+   LAYER 1 — UNIFIED FOCUSED PASSAGE MODAL (Study + Side-by-Side Compare)
    ========================================================================== */
-.selection-dock {
-  position: fixed;
-  left: 50%;
-  bottom: 18px;
-  transform: translateX(-50%);
-  width: min(620px, calc(100vw - 24px));
-  z-index: var(--z-popover);
-  background: var(--bg);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-md);
+.study-modal-ref {
+  font-family: var(--font-serif);
+  font-size: 17px;
+  font-weight: 600;
+  color: var(--ink);
 }
 
-.dock-inner {
-  padding: 12px 14px;
+.study-modal-body {
+  padding: 16px 20px 20px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 14px;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
 }
 
-.dock-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
+.study-verse-quote {
+  margin: 0;
+  padding: 12px 16px;
+  border-radius: var(--radius-sm);
+  background: var(--subtle);
+  font-family: var(--font-serif);
+  font-size: 16.5px;
+  line-height: 1.72;
+  color: var(--ink);
 }
 
 .dock-ref {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
   font-size: 13.5px;
   font-weight: 700;
@@ -1345,10 +1347,8 @@ body,
 .dock-details {
   display: flex;
   flex-direction: column;
-  gap: 9px;
-  max-height: 34vh;
-  overflow-y: auto;
-  padding-top: 8px;
+  gap: 12px;
+  padding-top: 10px;
   border-top: 1px solid var(--border);
 }
 
@@ -1685,7 +1685,8 @@ body,
 
 .xref-rec-btn:focus-visible,
 .xc-dir-btn:focus-visible,
-.xc-jump-btn:focus-visible {
+.xc-jump-btn:focus-visible,
+.xc-back-btn:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
@@ -1704,8 +1705,8 @@ body,
 }
 
 .xc-modal {
-  width: min(880px, 100%);
-  max-height: min(84vh, 720px);
+  width: min(740px, 100%);
+  max-height: min(86vh, 780px);
   background: var(--bg);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-lg);
@@ -1713,6 +1714,29 @@ body,
   display: flex;
   flex-direction: column;
   overflow: hidden;
+}
+
+.xc-modal.is-compare {
+  width: min(880px, 100%);
+}
+
+.xc-back-btn {
+  border: 1px solid var(--border);
+  background: var(--subtle);
+  color: var(--ink-soft);
+  font-family: var(--font-ui);
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 3px 8px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  transition: border-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
+}
+
+.xc-back-btn:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 
 .xc-modal-head {
@@ -3778,25 +3802,13 @@ body,
     font-size: 13px;
   }
 
-  /* Flush mobile bottom sheet for Selection Dock (zero floating gap, safe-area aware) */
-  .selection-dock {
-    left: 0;
-    right: 0;
-    bottom: 0;
-    transform: none;
-    width: 100%;
-    max-width: 100%;
-    border-radius: 16px 16px 0 0;
-    border-left: none;
-    border-right: none;
-    border-bottom: none;
-    max-height: 72dvh;
-    overflow-y: auto;
-    padding-bottom: env(safe-area-inset-bottom);
+  .study-modal-body {
+    padding: 14px 16px 18px;
   }
 
-  .dock-inner {
-    padding: 12px 14px 16px;
+  .study-modal-head {
+    flex-wrap: wrap;
+    padding: 12px 16px;
   }
 
   .note-edit-area {
@@ -3805,10 +3817,6 @@ body,
 
   .note-edit-hint {
     display: none;
-  }
-
-  .dock-head {
-    min-height: 40px;
   }
 
   .dot {
