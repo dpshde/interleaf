@@ -3302,19 +3302,20 @@ export const App = Html.component({
                       .children(icon(h, I.close, 16)),
                   ),
 
-                  // Old Growth Trim: Single-line active-clause token bar (zero 24-button pill wall!)
+                  // Unified query builder bar: committed tokens + inline next-step completions + rule pin
                   (() => {
-                    if (!tools) return null;
-                    const parts = tools.parseQueryParts(model.omniInput);
-                    const showTokenBar = parts.isStructured || model.filterPickerOpen;
+                    const parts = tools ? tools.parseQueryParts(model.omniInput) : null;
+                    const hasTokens = Boolean(parts?.isStructured);
+                    const hasCompletions = omniCompletions.length > 0;
                     const canPinRule =
-                      parts.isStructured &&
-                      parts.target === "verses" &&
+                      Boolean(parts?.isStructured) &&
+                      parts?.target === "verses" &&
+                      tools !== null &&
                       tools.extractQueryWhereExpr(model.omniInput) !== null &&
                       omniData.resultCount > 0;
-                    if (!showTokenBar) return null;
+                    if (!hasTokens && !hasCompletions) return null;
                     return h.div.class("token-bar").children(
-                      parts.isStructured
+                      parts && hasTokens
                         ? h.button
                             .class("tok-chip is-target")
                             .attr("type", "button")
@@ -3322,16 +3323,18 @@ export const App = Html.component({
                             .on("click", Msg.OmniCycleTarget())
                             .children(parts.target, " ▾")
                         : null,
-                      ...parts.clauses.map((clause, ci) =>
-                        h.button
-                          .key(`tc:${ci}:${clause}`)
-                          .class("tok-chip")
-                          .attr("type", "button")
-                          .attr("title", `Remove '${clause}'`)
-                          .on("click", Msg.OmniToggleClause({ clause, defaultTarget: parts.target }))
-                          .children(clause, h.span.class("tok-x").children("×")),
-                      ),
-                      parts.groupBy
+                      ...(parts && hasTokens
+                        ? parts.clauses.map((clause, ci) =>
+                            h.button
+                              .key(`tc:${ci}:${clause}`)
+                              .class("tok-chip")
+                              .attr("type", "button")
+                              .attr("title", `Remove '${clause}'`)
+                              .on("click", Msg.OmniToggleClause({ clause, defaultTarget: parts.target }))
+                              .children(clause, h.span.class("tok-x").children("×")),
+                          )
+                        : []),
+                      parts && hasTokens && parts.groupBy
                         ? h.button
                             .class("tok-chip")
                             .attr("type", "button")
@@ -3339,6 +3342,26 @@ export const App = Html.component({
                             .on("click", Msg.OmniSetGroupBy({ groupBy: null }))
                             .children(`group: ${parts.groupBy}`, h.span.class("tok-x").children("×"))
                         : null,
+                      hasTokens && hasCompletions
+                        ? h.span.class("tok-sep").attr("aria-hidden", "true").children("›")
+                        : null,
+                      ...omniCompletions.slice(0, 6).map((c, idx) =>
+                        h.button
+                          .key(`oac:${idx}:${c.label}`)
+                          .class("ql-sug-pill", idx === model.omniCompleteIndex && "is-active")
+                          .attr("type", "button")
+                          .attr("title", c.detail)
+                          .on("mousedown", Msg.OmniPickComplete({ index: idx }), { preventDefault: true })
+                          .children(
+                            h.span.class("ql-sug-lbl").children(c.label),
+                            idx === model.omniCompleteIndex
+                              ? h.span.class("ql-sug-det").children(c.detail)
+                              : null,
+                            idx === model.omniCompleteIndex
+                              ? h.span.class("ql-sug-tab").children("Tab ⇥")
+                              : null,
+                          ),
+                      ),
                       canPinRule
                         ? h.div.class("qb-pin").children(
                             h.span.class("qb-pin-lbl").children(`Highlight ${omniData.resultCount} as rule:`),
@@ -3390,26 +3413,6 @@ export const App = Html.component({
                           ),
                         );
                       })()
-                    : null,
-
-                  omniCompletions.length > 0
-                    ? h.div.class("omni-ac-strip").children(
-                        h.span.class("omni-ac-hint").children("Tab ⇥"),
-                        ...omniCompletions.slice(0, 6).map((c, idx) =>
-                          h.button
-                            .key(`oac:${idx}:${c.label}`)
-                            .class("ql-sug-pill", idx === model.omniCompleteIndex && "is-active")
-                            .attr("type", "button")
-                            .attr("title", c.detail)
-                            .on("mousedown", Msg.OmniPickComplete({ index: idx }), { preventDefault: true })
-                            .children(
-                              h.span.class("ql-sug-lbl").children(c.label),
-                              idx === model.omniCompleteIndex
-                                ? h.span.class("ql-sug-det").children(c.detail)
-                                : null,
-                            ),
-                        ),
-                      )
                     : null,
 
                   omniData.isEmpty && !model.filterPickerOpen
