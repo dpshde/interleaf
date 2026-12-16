@@ -1,0 +1,26 @@
+# Interleaf tasks. Run `mise tasks` to list them.
+# Each task is a thin shortcut over package.json / cargo commands, so nothing here needs mise to work.
+
+[tasks.dev]
+description = "Run the local Effect UI reader dev server (port 4179)"
+run = "bun run dev"
+
+[tasks.check]
+description = "Verify TypeScript, conformance vectors, Rust tests, production build, and agentic checks"
+run = "bun run check"
+
+[tasks.build]
+description = "Build production Cloudflare Worker and client assets"
+run = "bun run build"
+
+[tasks.cli]
+description = "Build the zero-dependency release Rust CLI binary"
+run = "bun run build:cli"
+
+[tasks.bench]
+description = "Run the 50-year lifelong study archive benchmark (20,000 annotations)"
+run = "cargo run --release --manifest-path crates/interleaf-core/Cargo.toml -- bench"
+
+[tasks.deploy]
+description = "Build and deploy Interleaf to Cloudflare Workers"
+run = "bun run deploy"

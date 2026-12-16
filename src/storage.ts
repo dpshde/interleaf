@@ -19,6 +19,9 @@ export interface SavedCommit {
   readonly layers: readonly SavedOverlayLayer[];
 }
 
+export type SavedReadingFont = "newsreader" | "literata" | "sans" | "mono";
+export type SavedOrderMode = "canonical" | "chronological" | "recent" | "date-added" | "date-modified";
+
 export interface SavedWorkspace {
   readonly source: string;
   readonly layers?: readonly SavedOverlayLayer[];
@@ -28,6 +31,8 @@ export interface SavedWorkspace {
   readonly viewV11n: "eng" | "org";
   readonly layout: "paragraph" | "vbv";
   readonly theme: "paper" | "ink";
+  readonly font?: SavedReadingFont;
+  readonly orderMode?: SavedOrderMode;
 }
 
 export function loadSavedWorkspace(): Partial<SavedWorkspace> | null {
@@ -69,6 +74,8 @@ export const SaveWorkspace = Command.make(
       viewV11n: Schema.Literals(["eng", "org"]),
       layout: Schema.Literals(["paragraph", "vbv"]),
       theme: Schema.Literals(["paper", "ink"]),
+      font: Schema.Literals(["newsreader", "literata", "sans", "mono"]),
+      orderMode: Schema.Literals(["canonical", "chronological", "recent", "date-added", "date-modified"]),
     },
   },
   (args) =>
@@ -214,7 +221,7 @@ export const ImportLeafFile = Command.make(
         new Promise((resolve) => {
           const input = document.createElement("input");
           input.type = "file";
-          input.accept = ".leaf,.md,.markdown,.txt,.csv,.tsv,.json,text/plain,text/markdown,text/csv,application/json";
+          input.accept = ".leaf,.jsonl,.ndjson,.md,.markdown,.txt,.csv,.tsv,.json,text/plain,text/markdown,text/csv,application/json,application/x-ndjson";
           input.onchange = () => {
             const file = input.files?.[0];
             if (!file) {

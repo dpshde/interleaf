@@ -20,6 +20,13 @@ export interface LeafSourceFile {
   readonly source: string;
 }
 
+export type OrderMode = "canonical" | "chronological" | "recent" | "date-added" | "date-modified";
+
+export interface CommitHistorySnapshot {
+  readonly timestampSec: number;
+  readonly source: string;
+}
+
 export interface CombineOptions {
   readonly title?: string;
   readonly by?: string;
@@ -27,6 +34,8 @@ export interface CombineOptions {
   readonly extraTags?: readonly string[];
   readonly tagFromFilename?: boolean;
   readonly dedupe?: boolean;
+  readonly order?: OrderMode;
+  readonly commitHistory?: readonly CommitHistorySnapshot[];
 }
 
 export interface CombineResult {
@@ -144,11 +153,163 @@ function mergeTags(base: readonly string[], extra: readonly string[]): string[] 
   return out;
 }
 
+interface BlockBucket {
+  marks: MarkArtifact[];
+  xrefs: XrefArtifact[];
+  notes: NoteArtifact[];
+  reads: ReadArtifact[];
+  firstOrder: number;
+}
+
+function extractRefBlocksRaw(source: string): Map<string, string> {
+  const map = new Map<string, string>();
+  let curRef: string | null = null;
+  let buf: string[] = [];
+  const flush = () => {
+    if (curRef) {
+      const prev = map.get(curRef);
+      const body = buf.join("\n").trim();
+      map.set(curRef, prev ? `${prev}\n${body}` : body);
+    }
+    buf = [];
+  };
+  for (const line of source.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!line.startsWith(" ") && !line.startsWith("\t") && trimmed) {
+      flush();
+      if (trimmed.startsWith("@")) {
+        curRef = trimmed.slice(1).trim();
+      } else {
+        curRef = null;
+      }
+      continue;
+    }
+    if (curRef) buf.push(line);
+  }
+  flush();
+  return map;
+}
+
+function bucketDates(b: BlockBucket): { earliest: string; latest: string } {
+  const dates: string[] = [];
+  for (const r of b.reads) dates.push(r.date);
+  for (const m of b.marks) {
+    if (m.blame.date) dates.push(m.blame.date);
+    if (m.blame.verifiedDate) dates.push(m.blame.verifiedDate);
+  }
+  for (const x of b.xrefs) {
+    if (x.blame.date) dates.push(x.blame.date);
+    if (x.blame.verifiedDate) dates.push(x.blame.verifiedDate);
+  }
+  for (const n of b.notes) {
+    if (n.blame.date) dates.push(n.blame.date);
+    if (n.blame.verifiedDate) dates.push(n.blame.verifiedDate);
+  }
+  if (dates.length === 0) return { earliest: "", latest: "" };
+  dates.sort();
+  return { earliest: dates[0], latest: dates[dates.length - 1] };
+}
+
+function sortBlockRefs(
+  refs: string[],
+  buckets: ReadonlyMap<string, BlockBucket>,
+  mode: OrderMode,
+  commitHistory?: readonly CommitHistorySnapshot[],
+): string[] {
+  if (mode === "canonical") {
+    return [...refs].sort(compareCanonicalRef);
+  }
+
+  // Compute per-@REF commit first-seen & last-modified timestamps when commit history is available
+  const firstSeenSec = new Map<string, number>();
+  const lastModSec = new Map<string, number>();
+  if (commitHistory && commitHistory.length > 0) {
+    const prevBodies = new Map<string, string>();
+    for (const snap of commitHistory) {
+      const blocks = extractRefBlocksRaw(snap.source);
+      for (const [ref, body] of blocks) {
+        if (!firstSeenSec.has(ref)) firstSeenSec.set(ref, snap.timestampSec);
+        if (prevBodies.get(ref) !== body) {
+          lastModSec.set(ref, snap.timestampSec);
+          prevBodies.set(ref, body);
+        }
+      }
+    }
+  }
+
+  return [...refs].sort((a, b) => {
+    const ba = buckets.get(a)!;
+    const bb = buckets.get(b)!;
+    const da = bucketDates(ba);
+    const db = bucketDates(bb);
+
+    if (mode === "chronological") {
+      if (da.earliest !== db.earliest) {
+        if (!da.earliest) return 1;
+        if (!db.earliest) return -1;
+        return da.earliest.localeCompare(db.earliest);
+      }
+      return compareCanonicalRef(a, b);
+    }
+
+    if (mode === "recent") {
+      if (da.latest !== db.latest) {
+        if (!da.latest) return 1;
+        if (!db.latest) return -1;
+        return db.latest.localeCompare(da.latest);
+      }
+      return compareCanonicalRef(a, b);
+    }
+
+    if (mode === "date-added") {
+      const ta = firstSeenSec.get(a);
+      const tb = firstSeenSec.get(b);
+      if (ta !== undefined && tb !== undefined && ta !== tb) return ta - tb;
+      if (da.earliest !== db.earliest) {
+        if (!da.earliest) return 1;
+        if (!db.earliest) return -1;
+        return da.earliest.localeCompare(db.earliest);
+      }
+      return ba.firstOrder - bb.firstOrder;
+    }
+
+    // date-modified: most recently modified passage first
+    const ma = lastModSec.get(a);
+    const mb = lastModSec.get(b);
+    if (ma !== undefined && mb !== undefined && ma !== mb) return mb - ma;
+    if (da.latest !== db.latest) {
+      if (!da.latest) return 1;
+      if (!db.latest) return -1;
+      return db.latest.localeCompare(da.latest);
+    }
+    return bb.firstOrder - ba.firstOrder;
+  });
+}
+
+/**
+ * Reorders a single `.leaf` document cleanly according to the selected `OrderMode`:
+ * - `canonical`: Genesis -> Revelation (Scripture order)
+ * - `chronological`: oldest recorded date -> newest
+ * - `recent`: newest recorded date -> oldest
+ * - `date-added`: oldest first-seen commit / earliest date -> newest
+ * - `date-modified`: most recently edited commit / latest date -> oldest
+ */
+export function orderDocument(
+  source: string,
+  mode: OrderMode,
+  commitHistory?: readonly CommitHistorySnapshot[],
+): string {
+  return combineDocumentsToSource([{ name: "study.leaf", source }], {
+    dedupe: true,
+    order: mode,
+    commitHistory,
+  }).source;
+}
+
 /**
  * Collapses one or more `.leaf` files into ONE canonical, deduplicated single `.leaf` file
- * ordered by canonical Scripture reference — preserving strict per-statement provenance (`by`,
- * `verified`, `date`, `tr`, `plan`, `rel`) and optionally tagging statements from each file.
- * Ideal for users who prefer one lifelong file organized by `#tags` rather than separate files.
+ * ordered by canonical Scripture reference (or another `OrderMode`) — preserving strict per-statement
+ * provenance (`by`, `verified`, `date`, `tr`, `plan`, `rel`) and optionally tagging statements from each file.
  */
 export function combineDocumentsToSource(
   files: readonly LeafSourceFile[],
@@ -166,18 +327,12 @@ export function combineDocumentsToSource(
     .map((t) => normalizeTag(t))
     .filter((t): t is string => t !== null);
 
-  interface BlockBucket {
-    marks: MarkArtifact[];
-    xrefs: XrefArtifact[];
-    notes: NoteArtifact[];
-    reads: ReadArtifact[];
-  }
-
+  let nextOrder = 0;
   const buckets = new Map<string, BlockBucket>();
   const getBucket = (ref: string): BlockBucket => {
     let b = buckets.get(ref);
     if (!b) {
-      b = { marks: [], xrefs: [], notes: [], reads: [] };
+      b = { marks: [], xrefs: [], notes: [], reads: [], firstOrder: nextOrder++ };
       buckets.set(ref, b);
     }
     return b;
@@ -274,7 +429,7 @@ export function combineDocumentsToSource(
   lines.push(`by ${headerBy}`);
   if (headerDate) lines.push(`date ${headerDate}`);
 
-  const sortedRefs = [...buckets.keys()].sort(compareCanonicalRef);
+  const sortedRefs = sortBlockRefs([...buckets.keys()], buckets, options.order ?? "canonical", options.commitHistory);
   for (const ref of sortedRefs) {
     const b = buckets.get(ref)!;
     lines.push("");

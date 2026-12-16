@@ -96,6 +96,7 @@ interleaf check path/to/study.leaf
 interleaf query path/to/study.leaf 'artifacts where by = ai:* and verified = none' --json
 interleaf query personal.leaf tsk.leaf 'xrefs where ref in ROM.8 group by file'
 interleaf merge personal.leaf sermons.leaf --tag-from-file --out all.leaf
+interleaf import route-bible-vault-2026-12-15.jsonl --from auto --into study.leaf
 interleaf import export.json --from auto --tag #youversion --into study.leaf
 ```
 

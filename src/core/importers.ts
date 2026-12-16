@@ -15,6 +15,7 @@ import {
 export type ImportFormat =
   | "auto"
   | "leaf"
+  | "route-bible"
   | "markdown"
   | "obsidian"
   | "csv"
@@ -259,7 +260,20 @@ export function detectImportFormat(content: string, filename?: string): Exclude<
     return "leaf";
   }
 
+  if (ext === "jsonl" || ext === "ndjson") {
+    if (/"selah-vault"\s*:\s*2|"kind"\s*:\s*"(?:highlight|note\.block|passage|schedule|color|srs|library)\./.test(head)) {
+      return "route-bible";
+    }
+  }
+  if (/"selah-vault"\s*:\s*2/.test(head)) return "route-bible";
+  if (head.startsWith("{") && /"kind"\s*:\s*"(?:highlight\.set|note\.block\.set|passage\.saved|schedule\.day\.set)"/.test(head)) {
+    return "route-bible";
+  }
+
   if (ext === "json" || head.startsWith("{") || head.startsWith("[")) {
+    if (/"(?:highlights|blocks|passages)"/.test(head) && /"(?:seq|library|completedByPlan)"/.test(head)) {
+      return "route-bible";
+    }
     if (/"(?:human_reference|version_abbreviation|usfm|references)"/.test(head)) return "youversion";
     if (/"(?:anchor|notebook|highlightStyle)"/i.test(head)) return "logos";
     return "json";
@@ -901,6 +915,579 @@ function importMarkdownOrText(
 
 // ---------- Main entry point ----------
 
+function isoDateFromMs(ms: number | undefined): string | null {
+  if (typeof ms !== "number" || !Number.isFinite(ms) || ms <= 0) return null;
+  try {
+    return new Date(ms).toISOString().slice(0, 10);
+  } catch {
+    return null;
+  }
+}
+
+function addDaysIso(startIso: string, deltaDays: number): string | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(startIso);
+  if (!m) return null;
+  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + deltaDays));
+  if (Number.isNaN(d.getTime())) return null;
+  return d.toISOString().slice(0, 10);
+}
+
+/**
+ * Imports a `route.bible` / Selah Vault v2 export:
+ * - Streamed `.jsonl` / `.ndjson` backups (`GET /v2/export`, `route-bible-account-*.jsonl`, `route-bible-vault-*.jsonl`)
+ *   replayed with deterministic `(ts, id)` LWW convergence per `selah-vault/SPEC.md`
+ * - Materialized `/v2/bootstrap` JSON snapshots
+ */
+function importRouteBible(
+  content: string,
+  defaultStyle: MarkStyle,
+  defaultTr: string | null,
+  warnings: string[],
+): { entries: RawEntry[]; skipped: number; detectedTitle?: string } {
+  const trimmed = content.trim();
+  if (!trimmed) return { entries: [], skipped: 0 };
+
+  interface VaultEventLike {
+    id: string;
+    ts: number;
+    kind: string;
+    ref?: string | null;
+    tags?: readonly string[];
+    data?: Record<string, unknown>;
+  }
+
+  let detectedTitle: string | undefined;
+  const events: VaultEventLike[] = [];
+  let bootstrapObj: Record<string, unknown> | null = null;
+  let skipped = 0;
+
+  // Try single JSON document first (e.g. `/v2/bootstrap`), otherwise parse line-by-line NDJSON (`.jsonl`)
+  const rawLines = trimmed.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  if (rawLines.length === 1 && trimmed.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+      if (typeof parsed.kind === "string") {
+        events.push({
+          id: String(parsed.id ?? "ev_0"),
+          ts: Number(parsed.ts ?? 0),
+          kind: parsed.kind,
+          ref: typeof parsed.ref === "string" ? parsed.ref : null,
+          tags: Array.isArray(parsed.tags) ? (parsed.tags as string[]) : [],
+          data: (parsed.data && typeof parsed.data === "object" ? parsed.data : {}) as Record<string, unknown>,
+        });
+      } else {
+        bootstrapObj = parsed;
+      }
+    } catch (e) {
+      warnings.push(`Invalid route.bible JSON: ${e instanceof Error ? e.message : String(e)}`);
+      return { entries: [], skipped: 1 };
+    }
+  } else {
+    // Check if multi-line pretty-printed single JSON object (bootstrap)
+    let parsedWhole: Record<string, unknown> | null = null;
+    if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+      try {
+        const obj = JSON.parse(trimmed) as Record<string, unknown>;
+        if (obj && typeof obj === "object" && !Array.isArray(obj) && ("highlights" in obj || "blocks" in obj || "passages" in obj)) {
+          parsedWhole = obj;
+        }
+      } catch {
+        // Expected for multi-line NDJSON `.jsonl`
+      }
+    }
+
+    if (parsedWhole) {
+      bootstrapObj = parsedWhole;
+    } else {
+      for (let i = 0; i < rawLines.length; i++) {
+        try {
+          const obj = JSON.parse(rawLines[i]) as Record<string, unknown>;
+          if (!obj || typeof obj !== "object") continue;
+          if ("selah-vault" in obj) {
+            if (typeof obj.name === "string" && obj.name.trim()) {
+              detectedTitle = obj.name.trim();
+            }
+            continue;
+          }
+          if (typeof obj.kind === "string") {
+            events.push({
+              id: String(obj.id ?? `ev_${i}`),
+              ts: Number(obj.ts ?? 0),
+              kind: obj.kind,
+              ref: typeof obj.ref === "string" ? obj.ref : null,
+              tags: Array.isArray(obj.tags) ? (obj.tags as string[]) : [],
+              data: (obj.data && typeof obj.data === "object" ? obj.data : {}) as Record<string, unknown>,
+            });
+          }
+        } catch {
+          skipped++;
+          warnings.push(`Line ${i + 1}: skipped malformed JSONL line.`);
+        }
+      }
+    }
+  }
+
+  // State maps populated either by `(ts, id)` replay or `/v2/bootstrap` snapshot
+  const colors = new Map<string, { name: string; hex?: string | null }>();
+  const highlights = new Map<string, { ref: string; color: string; quote: string | null; date: string | null; tags: string[] }>();
+  const savedPassages = new Map<string, { ref: string; date: string | null }>();
+  interface BlockState {
+    id: string;
+    outlineId: string;
+    parentId: string | null;
+    rank: string;
+    text: string;
+    bullet: boolean;
+    date: string | null;
+    tags: string[];
+  }
+  const blocks = new Map<string, BlockState>();
+  interface PlanState {
+    id: string;
+    name: string;
+    readings: Array<{ day?: number; date?: string; reading: string }>;
+  }
+  const plans = new Map<string, PlanState>();
+  const completedDays = new Map<string, Map<string, boolean>>(); // planId -> date -> done
+  let scheduleStartDate: string | null = null;
+
+  const filterUserTags = (rawTags: readonly string[] | undefined): string[] => {
+    const out: string[] = [];
+    for (const t of rawTags ?? []) {
+      if (typeof t !== "string") continue;
+      if (/^(?:book|card|plan):/i.test(t)) continue;
+      const n = normalizeTag(t);
+      if (n && !out.includes(n)) out.push(n);
+    }
+    return out;
+  };
+
+  if (bootstrapObj) {
+    const lib = bootstrapObj.library as Record<string, unknown> | undefined;
+    if (typeof lib?.name === "string" && lib.name.trim()) detectedTitle = lib.name.trim();
+
+    if (Array.isArray(bootstrapObj.colors)) {
+      for (const c of bootstrapObj.colors as Record<string, unknown>[]) {
+        if (typeof c.id === "string") {
+          colors.set(c.id, { name: String(c.name ?? c.id), hex: typeof c.hex === "string" ? c.hex : null });
+        }
+      }
+    }
+    if (Array.isArray(bootstrapObj.highlights)) {
+      for (const h of bootstrapObj.highlights as Record<string, unknown>[]) {
+        const norm = typeof h.ref === "string" ? normalizeExternalRef(h.ref) : null;
+        if (!norm) {
+          skipped++;
+          continue;
+        }
+        highlights.set(norm.ref, {
+          ref: norm.ref,
+          color: String(h.color ?? ""),
+          quote: typeof h.quote === "string" && h.quote.trim() ? h.quote.trim() : null,
+          date: isoDateFromMs(Number(h.updatedTs ?? h.createdTs ?? 0)),
+          tags: [],
+        });
+      }
+    }
+    if (Array.isArray(bootstrapObj.passages)) {
+      for (const p of bootstrapObj.passages as Record<string, unknown>[]) {
+        const refStr = typeof p === "string" ? p : typeof p?.ref === "string" ? p.ref : "";
+        const norm = normalizeExternalRef(refStr);
+        if (norm) {
+          savedPassages.set(norm.ref, {
+            ref: norm.ref,
+            date: typeof p === "object" && p ? isoDateFromMs(Number(p.createdTs ?? p.updatedTs ?? 0)) : null,
+          });
+        }
+      }
+    }
+    if (Array.isArray(bootstrapObj.blocks)) {
+      for (const b of bootstrapObj.blocks as Record<string, unknown>[]) {
+        const id = typeof b.id === "string" ? b.id : "";
+        const outlineRaw = typeof b.outlineId === "string" ? b.outlineId : typeof b.ref === "string" ? b.ref : "";
+        const norm = normalizeExternalRef(outlineRaw);
+        const text = typeof b.text === "string" ? b.text.trim() : "";
+        if (!id || !norm || !text) continue;
+        const apps = b.apps as Record<string, unknown> | undefined;
+        blocks.set(id, {
+          id,
+          outlineId: norm.ref,
+          parentId: typeof b.parentId === "string" ? b.parentId : null,
+          rank: typeof b.rank === "string" ? b.rank : "",
+          text,
+          bullet: apps?.bullet !== false,
+          date: isoDateFromMs(Number(b.updatedTs ?? b.createdTs ?? 0)),
+          tags: extractInlineTags(text),
+        });
+      }
+    }
+    const sched = bootstrapObj.schedules as Record<string, unknown> | undefined;
+    if (sched && typeof sched === "object") {
+      const prefs = sched.prefs as Record<string, unknown> | undefined;
+      if (typeof prefs?.startDate === "string") scheduleStartDate = normalizeDate(prefs.startDate);
+      if (Array.isArray(sched.plans)) {
+        for (const pl of sched.plans as Record<string, unknown>[]) {
+          if (typeof pl.id === "string" && Array.isArray(pl.readings)) {
+            plans.set(pl.id, {
+              id: pl.id,
+              name: typeof pl.name === "string" && pl.name.trim() ? pl.name.trim() : pl.id,
+              readings: pl.readings as Array<{ day?: number; date?: string; reading: string }>,
+            });
+          }
+        }
+      }
+      if (sched.completedByPlan && typeof sched.completedByPlan === "object") {
+        for (const [planId, dates] of Object.entries(sched.completedByPlan as Record<string, unknown>)) {
+          const map = new Map<string, boolean>();
+          if (Array.isArray(dates)) {
+            for (const d of dates) {
+              const nd = normalizeDate(typeof d === "string" ? d : null);
+              if (nd) map.set(nd, true);
+            }
+          }
+          completedDays.set(planId, map);
+        }
+      }
+    }
+  } else {
+    // Deterministic `(ts, id)` replay order per Selah Vault v2 SPEC.md §3.3
+    events.sort((a, b) => (a.ts !== b.ts ? a.ts - b.ts : a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+
+    for (const ev of events) {
+      const d = ev.data ?? {};
+      const evDate = isoDateFromMs(ev.ts);
+      switch (ev.kind) {
+        case "library.renamed": {
+          if (typeof d.name === "string" && d.name.trim()) detectedTitle = d.name.trim();
+          break;
+        }
+        case "color.set": {
+          if (typeof d.id === "string") {
+            colors.set(d.id, { name: String(d.name ?? d.id), hex: typeof d.hex === "string" ? d.hex : null });
+          }
+          break;
+        }
+        case "color.removed": {
+          if (typeof d.id === "string") colors.delete(d.id);
+          break;
+        }
+        case "highlight.set": {
+          const norm = ev.ref ? normalizeExternalRef(ev.ref) : null;
+          if (!norm) {
+            skipped++;
+            break;
+          }
+          highlights.set(norm.ref, {
+            ref: norm.ref,
+            color: String(d.color ?? ""),
+            quote: typeof d.quote === "string" && d.quote.trim() ? d.quote.trim() : null,
+            date: evDate,
+            tags: filterUserTags(ev.tags),
+          });
+          break;
+        }
+        case "highlight.removed": {
+          const norm = ev.ref ? normalizeExternalRef(ev.ref) : null;
+          if (norm) highlights.delete(norm.ref);
+          break;
+        }
+        case "passage.saved": {
+          const norm = ev.ref ? normalizeExternalRef(ev.ref) : null;
+          if (norm) savedPassages.set(norm.ref, { ref: norm.ref, date: evDate });
+          break;
+        }
+        case "passage.removed": {
+          const norm = ev.ref ? normalizeExternalRef(ev.ref) : null;
+          if (norm) savedPassages.delete(norm.ref);
+          break;
+        }
+        case "note.block.set": {
+          const id = typeof d.id === "string" ? d.id : "";
+          const outlineRaw = typeof d.outlineId === "string" ? d.outlineId : ev.ref ?? "";
+          const norm = normalizeExternalRef(outlineRaw);
+          const text = typeof d.text === "string" ? d.text.trim() : "";
+          if (!id || !norm) {
+            skipped++;
+            break;
+          }
+          if (!text) {
+            blocks.delete(id);
+            break;
+          }
+          const apps = d.apps as Record<string, unknown> | undefined;
+          blocks.set(id, {
+            id,
+            outlineId: norm.ref,
+            parentId: typeof d.parentId === "string" ? d.parentId : null,
+            rank: typeof d.rank === "string" ? d.rank : "",
+            text,
+            bullet: apps?.bullet !== false,
+            date: evDate,
+            tags: [...filterUserTags(ev.tags), ...extractInlineTags(text)],
+          });
+          break;
+        }
+        case "note.block.deleted": {
+          if (typeof d.id === "string") blocks.delete(d.id);
+          break;
+        }
+        case "schedule.plan.set": {
+          if (typeof d.id === "string" && Array.isArray(d.readings)) {
+            plans.set(d.id, {
+              id: d.id,
+              name: typeof d.name === "string" && d.name.trim() ? d.name.trim() : d.id,
+              readings: d.readings as Array<{ day?: number; date?: string; reading: string }>,
+            });
+          }
+          break;
+        }
+        case "schedule.plan.removed": {
+          if (typeof d.id === "string") plans.delete(d.id);
+          break;
+        }
+        case "schedule.prefs.set": {
+          if (typeof d.startDate === "string") {
+            scheduleStartDate = normalizeDate(d.startDate) ?? scheduleStartDate;
+          }
+          break;
+        }
+        case "schedule.day.set": {
+          const planId = typeof d.planId === "string" ? d.planId : "";
+          const dt = normalizeDate(typeof d.date === "string" ? d.date : null);
+          if (planId && dt) {
+            let map = completedDays.get(planId);
+            if (!map) {
+              map = new Map();
+              completedDays.set(planId, map);
+            }
+            if (d.done === true) map.set(dt, true);
+            else map.delete(dt);
+          }
+          break;
+        }
+        case "schedule.progress.cleared": {
+          if (typeof d.planId === "string") completedDays.delete(d.planId);
+          break;
+        }
+        default:
+          // Forward-compatible: ignore srs.* and future additive event kinds cleanly
+          break;
+      }
+    }
+  }
+
+  const entries: RawEntry[] = [];
+
+  // 1. Resolve highlight colors (custom `c-*` -> color name/hex) & merge contiguous single-verse runs
+  const resolveStyle = (rawColor: string): MarkStyle => {
+    const custom = colors.get(rawColor);
+    if (custom) {
+      return mapColorToStyle(custom.name, mapColorToStyle(custom.hex, defaultStyle));
+    }
+    return mapColorToStyle(rawColor, defaultStyle);
+  };
+
+  interface SingleVerseHl {
+    book: string;
+    chapter: number;
+    verse: number;
+    style: MarkStyle;
+    date: string | null;
+    tags: string[];
+  }
+  const singleVerseHls: SingleVerseHl[] = [];
+  const highlightedRefs = new Set<string>();
+
+  for (const h of highlights.values()) {
+    highlightedRefs.add(h.ref);
+    const style = resolveStyle(h.color);
+    const p = parseRef(h.ref);
+    if (
+      !h.quote &&
+      p &&
+      p.chapter !== null &&
+      p.verseStart !== null &&
+      (p.verseEnd === null || p.verseEnd === p.verseStart) &&
+      (p.endChapter === null || p.endChapter === p.chapter)
+    ) {
+      singleVerseHls.push({
+        book: p.book,
+        chapter: p.chapter,
+        verse: p.verseStart,
+        style,
+        date: h.date,
+        tags: h.tags,
+      });
+    } else {
+      entries.push({
+        ref: h.ref,
+        kind: "mark",
+        style,
+        quote: h.quote,
+        tr: defaultTr,
+        date: h.date,
+        tags: h.tags,
+      });
+    }
+  }
+
+  // Group contiguous single-verse highlights with matching (book, chapter, style, tags) into ranges like JHN.3.16-18
+  singleVerseHls.sort((a, b) =>
+    a.book !== b.book
+      ? a.book.localeCompare(b.book)
+      : a.chapter !== b.chapter
+        ? a.chapter - b.chapter
+        : a.verse - b.verse,
+  );
+  let i = 0;
+  while (i < singleVerseHls.length) {
+    const first = singleVerseHls[i];
+    let last = first;
+    let latestDate = first.date;
+    const tagSig = first.tags.join(",");
+    while (
+      i + 1 < singleVerseHls.length &&
+      singleVerseHls[i + 1].book === first.book &&
+      singleVerseHls[i + 1].chapter === first.chapter &&
+      singleVerseHls[i + 1].verse === last.verse + 1 &&
+      singleVerseHls[i + 1].style === first.style &&
+      singleVerseHls[i + 1].tags.join(",") === tagSig
+    ) {
+      i++;
+      last = singleVerseHls[i];
+      if (last.date && (!latestDate || last.date > latestDate)) latestDate = last.date;
+    }
+    const ref =
+      first.verse === last.verse
+        ? `${first.book}.${first.chapter}.${first.verse}`
+        : `${first.book}.${first.chapter}.${first.verse}-${last.verse}`;
+    entries.push({
+      ref,
+      kind: "mark",
+      style: first.style,
+      quote: null,
+      tr: defaultTr,
+      date: latestDate,
+      tags: first.tags,
+    });
+    i++;
+  }
+
+  // 2. Saved passages not already highlighted -> `mark underline #saved`
+  for (const sp of savedPassages.values()) {
+    if (!highlightedRefs.has(sp.ref)) {
+      entries.push({
+        ref: sp.ref,
+        kind: "mark",
+        style: "underline",
+        quote: null,
+        tr: null,
+        date: sp.date,
+        tags: ["#saved"],
+      });
+    }
+  }
+
+  // 3. Project note block trees per `outlineId` in `(rank ASC, id ASC)` order
+  const blocksByOutline = new Map<string, BlockState[]>();
+  for (const b of blocks.values()) {
+    const list = blocksByOutline.get(b.outlineId) ?? [];
+    list.push(b);
+    blocksByOutline.set(b.outlineId, list);
+  }
+  for (const [outlineRef, outlineBlocks] of blocksByOutline) {
+    const byId = new Map(outlineBlocks.map((b) => [b.id, b]));
+    const childrenMap = new Map<string | null, BlockState[]>();
+    for (const b of outlineBlocks) {
+      const parentKey = b.parentId && byId.has(b.parentId) ? b.parentId : null;
+      const list = childrenMap.get(parentKey) ?? [];
+      list.push(b);
+      childrenMap.set(parentKey, list);
+    }
+    for (const list of childrenMap.values()) {
+      list.sort((a, b) => (a.rank !== b.rank ? (a.rank < b.rank ? -1 : 1) : a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    }
+
+    const ordered: Array<{ depth: number; block: BlockState }> = [];
+    const visited = new Set<string>();
+    const walk = (parentId: string | null, depth: number) => {
+      for (const child of childrenMap.get(parentId) ?? []) {
+        if (visited.has(child.id)) continue;
+        visited.add(child.id);
+        ordered.push({ depth, block: child });
+        walk(child.id, depth + 1);
+      }
+    };
+    walk(null, 0);
+
+    if (ordered.length === 0) continue;
+
+    const allTags: string[] = [];
+    let latestDate: string | null = null;
+    for (const { block } of ordered) {
+      for (const t of block.tags) {
+        if (!allTags.includes(t)) allTags.push(t);
+      }
+      if (block.date && (!latestDate || block.date > latestDate)) latestDate = block.date;
+    }
+
+    const text =
+      ordered.length === 1 && ordered[0].depth === 0
+        ? ordered[0].block.text
+        : ordered
+            .map(({ depth, block }) => {
+              if (!block.bullet) return block.text;
+              const prefix = depth === 0 ? "- " : `${"-".repeat(Math.min(depth + 1, 4))} `;
+              return `${prefix}${block.text}`;
+            })
+            .join("\n");
+
+    entries.push({
+      ref: outlineRef,
+      kind: "note",
+      text,
+      date: latestDate,
+      tags: allTags,
+    });
+  }
+
+  // 4. Completed reading schedule days -> `read YYYY-MM-DD [plan "<name>"]`
+  for (const [planId, dayMap] of completedDays) {
+    const plan = plans.get(planId);
+    if (!plan) continue;
+    const dateToReading = new Map<string, string>();
+    for (const r of plan.readings) {
+      if (r.date) {
+        const nd = normalizeDate(r.date);
+        if (nd) dateToReading.set(nd, r.reading);
+      } else if (typeof r.day === "number" && scheduleStartDate) {
+        const dt = addDaysIso(scheduleStartDate, r.day - 1);
+        if (dt) dateToReading.set(dt, r.reading);
+      }
+    }
+    for (const [dt, done] of dayMap) {
+      if (!done) continue;
+      const readingStr = dateToReading.get(dt);
+      if (!readingStr) continue;
+      for (const part of readingStr.split(/[;,]+/)) {
+        const norm = normalizeExternalRef(part);
+        if (norm) {
+          entries.push({
+            ref: norm.ref,
+            kind: "read",
+            date: dt,
+            plan: plan.name,
+            tr: defaultTr,
+            tags: [],
+          });
+        }
+      }
+    }
+  }
+
+  return { entries, skipped, detectedTitle };
+}
+
 function escapeQuoted(s: string): string {
   return s.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
 }
@@ -1021,8 +1608,11 @@ export function importToLeaf(content: string, options: ImportOptions = {}): Impo
     };
   }
 
-  let parsedEntries: { entries: RawEntry[]; skipped: number };
+  let parsedEntries: { entries: RawEntry[]; skipped: number; detectedTitle?: string };
   switch (detected) {
+    case "route-bible":
+      parsedEntries = importRouteBible(content, defaultStyle, defaultTr, warnings);
+      break;
     case "csv":
     case "tsv":
       parsedEntries = importCsvOrLogosTable(content, defaultStyle, defaultTr, warnings);
@@ -1058,6 +1648,7 @@ export function importToLeaf(content: string, options: ImportOptions = {}): Impo
 
   const title =
     options.title ??
+    parsedEntries.detectedTitle ??
     (options.filename
       ? `Imported from ${options.filename.split(/[\\/]/).pop()}`
       : `Imported (${detected})`);

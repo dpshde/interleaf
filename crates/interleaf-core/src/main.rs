@@ -1,7 +1,7 @@
 use interleaf_core::{
     collect_leaf_paths, combine_documents_to_source, eng_max_verse, evaluate_query,
-    format_document, import_to_leaf, merge_documents, parse_document, CombineOptions,
-    ImportOptions, LeafSourceFile,
+    format_document, import_to_leaf, merge_documents, order_document, parse_document,
+    CombineOptions, ImportOptions, LeafSourceFile, OrderMode,
 };
 use std::env;
 use std::fs;
@@ -14,11 +14,11 @@ fn usage() {
         "interleaf v0.1.0 (tentative name) — Zero-dependency Bible study language CLI\n\n\
          Usage:\n  \
            interleaf check <path...>                             Validate 1+ .leaf files or directories\n  \
-           interleaf fmt [--write] <path...>                     Format canonically (stdout for 1 file, or --write in place)\n  \
+           interleaf fmt [--write] [--order <mode>] <path...>    Format (and optionally reorder: canonical|chronological|recent|date-added|date-modified)\n  \
            interleaf info <path...>                              Print artifact, chain, rule, and blame summary\n  \
            interleaf query <path...> \"<q>\" [--json] [--count]    Query 1+ .leaf files or directories\n  \
            interleaf merge <path...> [options]                   Collapse multiple .leaf files into one canonical file\n  \
-           interleaf import <path...> [options]                  Import Markdown/Obsidian, CSV/TSV, YouVersion, Logos, TSK, JSON\n  \
+           interleaf import <path...> [options]                  Import route.bible (.jsonl), Markdown/Obsidian, CSV/TSV, YouVersion, Logos, TSK, JSON\n  \
            interleaf bench                                       Run 50-year lifelong archive benchmark (20,000 annotations)\n\n\
          Merge options:\n  \
            --by <actor>            Override header actor (e.g. human:dylan)\n  \
@@ -26,9 +26,10 @@ fn usage() {
            --tag <#tag>            Attach tag to merged marks/notes (repeatable)\n  \
            --tag-from-file         Attach each source filename stem as a #tag\n  \
            --no-dedupe             Keep duplicate artifacts\n  \
+           --order <mode>          canonical | chronological | recent | date-added | date-modified\n  \
            --out <file.leaf>       Write output to file (default: stdout)\n\n\
          Import options:\n  \
-           --from <fmt>            auto (default) | markdown | obsidian | csv | tsv | youversion | logos | tsk | json | leaf\n  \
+           --from <fmt>            auto (default) | route-bible | markdown | obsidian | csv | tsv | youversion | logos | tsk | json | leaf\n  \
            --by <actor>            Author/source actor (default: human:dylan, or source:tsk for tsk)\n  \
            --title \"<title>\"       Document title\n  \
            --style <style>         Default highlight style (gold|blue|green|pink|purple|orange|underline)\n  \
@@ -94,7 +95,7 @@ fn walk_import_dir(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
                 .and_then(|s| s.to_str())
                 .map(|s| s.to_ascii_lowercase())
                 .unwrap_or_default();
-            if matches!(ext.as_str(), "md" | "markdown" | "txt" | "csv" | "tsv" | "json" | "leaf") {
+            if matches!(ext.as_str(), "md" | "markdown" | "txt" | "csv" | "tsv" | "json" | "jsonl" | "ndjson" | "leaf") {
                 out.push(path);
             }
         }
@@ -179,13 +180,31 @@ fn main() {
             }
         }
         "fmt" => {
-            let write_in_place = args.iter().any(|a| a == "--write" || a == "-w");
-            let inputs: Vec<String> = args
-                .iter()
-                .skip(2)
-                .filter(|a| !a.starts_with('-'))
-                .cloned()
-                .collect();
+            let mut write_in_place = false;
+            let mut order_mode: Option<OrderMode> = None;
+            let mut inputs: Vec<String> = Vec::new();
+            let mut i = 2;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--write" | "-w" => write_in_place = true,
+                    "--order" => {
+                        i += 1;
+                        let Some(raw) = args.get(i) else {
+                            eprintln!("Missing value after --order (expected canonical|chronological|recent|date-added|date-modified)");
+                            process::exit(2);
+                        };
+                        match OrderMode::parse(raw) {
+                            Some(m) => order_mode = Some(m),
+                            None => {
+                                eprintln!("Unknown --order '{raw}'. Expected: canonical, chronological, recent, date-added, date-modified.");
+                                process::exit(2);
+                            }
+                        }
+                    }
+                    other => inputs.push(other.to_string()),
+                }
+                i += 1;
+            }
             if inputs.is_empty() {
                 eprintln!("Missing file or directory path.");
                 usage();
@@ -214,7 +233,10 @@ fn main() {
                         process::exit(1);
                     }
                 };
-                let formatted = format_document(&source);
+                let formatted = match order_mode {
+                    Some(m) => order_document(&source, m),
+                    None => format_document(&source),
+                };
                 if write_in_place {
                     if let Err(e) = fs::write(&path, &formatted) {
                         eprintln!("Failed to write '{}': {e}", path.display());
@@ -371,6 +393,18 @@ fn main() {
                     }
                     "--tag-from-file" => opts.tag_from_filename = true,
                     "--no-dedupe" => opts.dedupe = false,
+                    "--order" => {
+                        i += 1;
+                        if let Some(raw) = args.get(i) {
+                            match OrderMode::parse(raw) {
+                                Some(m) => opts.order = m,
+                                None => {
+                                    eprintln!("Unknown --order '{raw}'. Expected: canonical, chronological, recent, date-added, date-modified.");
+                                    process::exit(2);
+                                }
+                            }
+                        }
+                    }
                     "--out" | "-o" => {
                         i += 1;
                         out_path = args.get(i).cloned();
@@ -535,6 +569,7 @@ fn main() {
                         extra_tags: Vec::new(),
                         tag_from_filename: false,
                         dedupe: true,
+                        ..Default::default()
                     },
                 )
                 .source
@@ -550,6 +585,7 @@ fn main() {
                         extra_tags: Vec::new(),
                         tag_from_filename: false,
                         dedupe: true,
+                        ..Default::default()
                     },
                 )
                 .source

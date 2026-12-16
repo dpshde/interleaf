@@ -214,8 +214,8 @@ export function parseRef(raw: string): ParsedRef | null {
     if (code) return build(code, Number(crossM[2]), Number(crossM[3]), Number(crossM[4]), Number(crossM[5]));
   }
 
-  // 2. Canonical chapter range: "ROM.5-8"
-  const chapRangeM = /^([1-3]?[A-Za-z]+)\.(\d+)-(\d+)$/.exec(s);
+  // 2. Canonical or human chapter range: "ROM.5-8", "Rom 5-8", "Genesis 4-7"
+  const chapRangeM = /^([1-3]?\s*[A-Za-z]+(?:\s+of\s+[A-Za-z]+)?)[.\s]+(\d+)\s*[-–—]\s*(\d+)$/.exec(s);
   if (chapRangeM) {
     const code = resolveBookCode(chapRangeM[1]);
     if (code) return build(code, Number(chapRangeM[2]), null, Number(chapRangeM[3]), null);

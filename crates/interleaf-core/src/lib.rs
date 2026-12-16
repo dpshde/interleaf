@@ -24,7 +24,7 @@ pub use refs::{
 pub use v11n_eng::eng_max_verse;
 pub use workspace::{
     collect_leaf_paths, combine_documents_to_source, merge_documents, normalize_tag,
-    tag_from_filename, CombineOptions, CombineResult, LeafSourceFile,
+    order_document, tag_from_filename, CombineOptions, CombineResult, LeafSourceFile, OrderMode,
 };
 
 #[cfg(test)]
@@ -386,5 +386,308 @@ chain "Seed of the Woman" [rel fulfills, by human:dylan]
         assert_eq!(tsk_res.skipped, 1);
         assert!(tsk_res.source.contains("by source:tsk") && tsk_res.source.contains("JHN.1.1-3") && tsk_res.source.contains("ISA.52.13-53.12"));
         assert!(parse_document(&tsk_res.source).diagnostics.iter().all(|d| d.severity != "error"));
+
+        let rb_jsonl = [
+            r#"{"selah-vault":2,"library":"u_test","name":"Dylan's route.bible Library","exportedAt":1765000099000}"#,
+            r#"{"id":"ev_hl_3","ts":1765000012000,"app":"route.bible","kind":"highlight.set","ref":"JHN.3.18","tags":["book:JHN"],"data":{"color":"yellow"}}"#,
+            r#"{"id":"ev_hl_1","ts":1765000010000,"app":"route.bible","kind":"highlight.set","ref":"JHN.3.16","tags":["book:JHN"],"data":{"color":"yellow"}}"#,
+            r#"{"id":"ev_hl_2","ts":1765000011000,"app":"route.bible","kind":"highlight.set","ref":"JHN.3.17","tags":["book:JHN"],"data":{"color":"yellow"}}"#,
+            r#"{"id":"ev_hl_4","ts":1765000015000,"app":"route.bible","kind":"highlight.set","ref":"PSA.23.1","data":{"color":"yellow"}}"#,
+            r#"{"id":"ev_hl_5","ts":1765000016000,"app":"route.bible","kind":"highlight.set","ref":"PSA.23.2","data":{"color":"yellow"}}"#,
+            r#"{"id":"ev_hl_6","ts":1765000018000,"app":"route.bible","kind":"highlight.removed","ref":"PSA.23.2","data":{}}"#,
+            r##"{"id":"ev_col_1","ts":1765000019000,"app":"route.bible","kind":"color.set","ref":null,"data":{"id":"c-gold","name":"Gold","hex":"#d4af37"}}"##,
+            r#"{"id":"ev_hl_7","ts":1765000020000,"app":"route.bible","kind":"highlight.set","ref":"JUD.1.24","data":{"color":"c-gold"}}"#,
+            r#"{"id":"ev_ps_1","ts":1765000021000,"app":"route.bible","kind":"passage.saved","ref":"ROM.8.28","data":{}}"#,
+            r#"{"id":"ev_n_1","ts":1765000030000,"app":"route.bible","kind":"note.block.set","ref":"JHN.3.16","data":{"id":"b_root","outlineId":"JHN.3.16","parentId":null,"rank":"V","text":"God so loved the world"}}"#,
+            r#"{"id":"ev_n_2","ts":1765000031000,"app":"route.bible","kind":"note.block.set","ref":"JHN.3.16","data":{"id":"b_c2","outlineId":"JHN.3.16","parentId":"b_root","rank":"k","text":"Gave his one and only Son","apps":{"bullet":false}}}"#,
+            r#"{"id":"ev_n_3","ts":1765000032000,"app":"route.bible","kind":"note.block.set","ref":"JHN.3.16","data":{"id":"b_c1","outlineId":"JHN.3.16","parentId":"b_root","rank":"F","text":"Covenant love, not sentiment #grace"}}"#,
+            r#"{"id":"ev_n_4","ts":1765000033000,"app":"route.bible","kind":"note.block.set","ref":"JHN.3.16","data":{"id":"b_tmp","outlineId":"JHN.3.16","parentId":null,"rank":"z","text":"Temporary draft"}}"#,
+            r#"{"id":"ev_n_5","ts":1765000034000,"app":"route.bible","kind":"note.block.deleted","ref":"JHN.3.16","data":{"id":"b_tmp"}}"#,
+            r#"{"id":"ev_sp_1","ts":1765000001000,"app":"route.bible","kind":"schedule.plan.set","ref":null,"data":{"id":"church-2026","name":"Church 2026","readings":[{"day":1,"reading":"Genesis 1-3"},{"day":2,"reading":"Genesis 4-7"}]}}"#,
+            r#"{"id":"ev_sp_2","ts":1765000002000,"app":"route.bible","kind":"schedule.prefs.set","ref":null,"data":{"activePlanId":"church-2026","startDate":"2026-01-01"}}"#,
+            r#"{"id":"ev_sp_3","ts":1765000003000,"app":"route.bible","kind":"schedule.day.set","ref":null,"data":{"planId":"church-2026","date":"2026-01-01","done":true}}"#,
+            r#"{"id":"ev_sp_4","ts":1765000004000,"app":"route.bible","kind":"schedule.day.set","ref":null,"data":{"planId":"church-2026","date":"2026-01-02","done":true}}"#,
+            r#"{"id":"ev_sp_5","ts":1765000005000,"app":"route.bible","kind":"schedule.day.set","ref":null,"data":{"planId":"church-2026","date":"2026-01-01","done":false}}"#,
+        ].join("\n");
+        let rb_res = import_to_leaf(
+            &rb_jsonl,
+            &ImportOptions {
+                filename: Some("route-bible-vault-2026-12-15.jsonl".into()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(rb_res.format, "route-bible");
+        assert!(rb_res.source.contains("@JHN.3.16-18"));
+        assert!(rb_res.source.contains("@PSA.23.1") && !rb_res.source.contains("@PSA.23.2"));
+        assert!(rb_res.source.contains("@JUD.1.24") && rb_res.source.contains("mark gold"));
+        assert!(rb_res.source.contains("@ROM.8.28") && rb_res.source.contains("#saved"));
+        assert!(rb_res.source.contains("Covenant love, not sentiment") && !rb_res.source.contains("Temporary draft"));
+        assert!(rb_res.source.find("Covenant love").unwrap() < rb_res.source.find("Gave his one").unwrap());
+        assert!(rb_res.source.contains("@GEN.4-7") && rb_res.source.contains("read 2026-01-02 [plan \"Church 2026\"]"));
+        assert!(!rb_res.source.contains("@GEN.1-3"));
+        assert!(parse_document(&rb_res.source).diagnostics.iter().all(|d| d.severity != "error"));
+
+        // Auto-ordering modes (canonical, chronological, recent, date-added, date-modified)
+        let unordered = "v11n eng\nby human:dylan\n\n@ROM.8.1\n  note \"March\" [date 2026-03-01]\n\n@GEN.1.1\n  note \"Jan\" [date 2026-01-10]\n\n@PSA.23.1\n  note \"Feb\" [date 2026-02-05]\n";
+        let canon = order_document(unordered, OrderMode::Canonical);
+        assert!(canon.find("@GEN.1.1").unwrap() < canon.find("@PSA.23.1").unwrap());
+        assert!(canon.find("@PSA.23.1").unwrap() < canon.find("@ROM.8.1").unwrap());
+        let recent = order_document(unordered, OrderMode::Recent);
+        assert!(recent.find("@ROM.8.1").unwrap() < recent.find("@PSA.23.1").unwrap());
+        assert!(recent.find("@PSA.23.1").unwrap() < recent.find("@GEN.1.1").unwrap());
+        let chrono = order_document(unordered, OrderMode::Chronological);
+        assert!(chrono.find("@GEN.1.1").unwrap() < chrono.find("@PSA.23.1").unwrap());
+        assert!(chrono.find("@PSA.23.1").unwrap() < chrono.find("@ROM.8.1").unwrap());
+    }
+
+    fn expand_parsed_ref(p: &ParsedRef) -> Vec<String> {
+        let mut out = Vec::new();
+        let Some(start_ch) = p.chapter else {
+            return out;
+        };
+        let end_ch = p.end_chapter.unwrap_or(start_ch);
+        for ch in start_ch..=end_ch {
+            let max_v = eng_max_verse(&p.book, ch).unwrap_or(0);
+            let v_start = if ch == start_ch {
+                p.verse_start.unwrap_or(1)
+            } else {
+                1
+            };
+            let v_end = if ch == end_ch {
+                p.verse_end.unwrap_or(if p.verse_start.is_some() && end_ch == start_ch {
+                    v_start
+                } else {
+                    max_v
+                })
+            } else {
+                max_v
+            };
+            for v in v_start..=v_end {
+                out.push(format!("{}.{}.{}", p.book, ch, v));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn conformance_vectors_v0_1() {
+        let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let vec_path = manifest_dir.join("../../vectors/v0.1.json");
+        let raw = std::fs::read_to_string(&vec_path)
+            .unwrap_or_else(|e| panic!("failed to read {}: {}", vec_path.display(), e));
+        let root = crate::importers::parse_json(&raw)
+            .unwrap_or_else(|e| panic!("failed to parse vectors/v0.1.json: {}", e));
+
+        // 1. Refs (12 vectors)
+        let refs = root.get("refs").and_then(|v| v.as_arr()).expect("missing refs array");
+        assert!(!refs.is_empty());
+        for r in refs {
+            let input = r.get("input").and_then(|v| v.as_str()).expect("ref input");
+            let invalid = r.get("invalid").and_then(|v| v.as_bool()).unwrap_or(false);
+            let parsed = parse_ref(input);
+            if invalid {
+                assert!(parsed.is_none(), "expected invalid ref for '{}', got {:?}", input, parsed);
+                continue;
+            }
+            let p = parsed.unwrap_or_else(|| panic!("failed to parse ref '{}'", input));
+            let expected_canon = r.get("canonical").and_then(|v| v.as_str()).expect("canonical");
+            assert_eq!(p.canonical, expected_canon, "canonical mismatch for '{}'", input);
+            let expected_label = r.get("label").and_then(|v| v.as_str()).expect("label");
+            assert_eq!(human_ref_label(&p.canonical), expected_label, "label mismatch for '{}'", input);
+
+            let expanded = expand_parsed_ref(&p);
+            if let Some(verses) = r.get("verses").and_then(|v| v.as_arr()) {
+                let expected: Vec<&str> = verses.iter().filter_map(|x| x.as_str()).collect();
+                let got: Vec<&str> = expanded.iter().map(|s| s.as_str()).collect();
+                assert_eq!(got, expected, "expanded verses mismatch for '{}'", input);
+            }
+            if let Some(min_v) = r.get("minVerses").and_then(|v| v.as_i64()) {
+                assert!(
+                    expanded.len() >= min_v as usize,
+                    "expected >= {} verses for '{}', got {}",
+                    min_v,
+                    input,
+                    expanded.len()
+                );
+            }
+        }
+
+        // 2. Documents (20 vectors + format idempotence)
+        let docs = root.get("documents").and_then(|v| v.as_arr()).expect("missing documents array");
+        assert!(!docs.is_empty());
+        for d in docs {
+            let id = d.get("id").and_then(|v| v.as_str()).expect("doc id");
+            let source = d.get("source").and_then(|v| v.as_str()).expect("doc source");
+            let doc = parse_document(source);
+            let errs: Vec<&str> = doc
+                .diagnostics
+                .iter()
+                .filter(|x| x.severity == "error")
+                .map(|x| x.code)
+                .collect();
+            let warns: Vec<&str> = doc
+                .diagnostics
+                .iter()
+                .filter(|x| x.severity == "warning")
+                .map(|x| x.code)
+                .collect();
+
+            let expect_errs: Vec<&str> = d
+                .get("expectErrors")
+                .and_then(|v| v.as_arr())
+                .expect("expectErrors")
+                .iter()
+                .filter_map(|x| x.as_str())
+                .collect();
+            if expect_errs.is_empty() {
+                assert!(errs.is_empty(), "{}: unexpected errors {:?}", id, errs);
+            } else {
+                for code in &expect_errs {
+                    assert!(errs.contains(code), "{}: expected error {}, got {:?}", id, code, errs);
+                }
+            }
+
+            if let Some(expect_warns) = d.get("expectWarnings").and_then(|v| v.as_arr()) {
+                for w in expect_warns.iter().filter_map(|x| x.as_str()) {
+                    assert!(warns.contains(&w), "{}: expected warning {}, got {:?}", id, w, warns);
+                }
+            }
+
+            if let Some(fb) = d.get("expectFirstBlame") {
+                let first = doc.artifacts.first().unwrap_or_else(|| panic!("{}: no artifacts", id));
+                let b = match first {
+                    Artifact::Mark { blame, .. }
+                    | Artifact::Xref { blame, .. }
+                    | Artifact::Note { blame, .. }
+                    | Artifact::Read { blame, .. } => blame,
+                };
+                assert_eq!(b.by, fb.get("by").and_then(|v| v.as_str()).unwrap(), "{}: blame.by", id);
+                assert_eq!(b.status, fb.get("status").and_then(|v| v.as_str()).unwrap(), "{}: blame.status", id);
+                let exp_vb = fb.get("verifiedBy").and_then(|v| v.as_str());
+                assert_eq!(b.verified_by.as_deref(), exp_vb, "{}: blame.verifiedBy", id);
+            }
+
+            if let Some(exp_count) = d.get("expectArtifacts").and_then(|v| v.as_i64()) {
+                assert_eq!(doc.artifacts.len(), exp_count as usize, "{}: artifact count", id);
+            }
+
+            if let Some(exp_inline) = d.get("expectInlineRefs").and_then(|v| v.as_arr()) {
+                let expected: Vec<&str> = exp_inline.iter().filter_map(|x| x.as_str()).collect();
+                match doc.artifacts.first() {
+                    Some(Artifact::Note { inline_refs, .. }) => {
+                        let got: Vec<&str> = inline_refs.iter().map(|s| s.as_str()).collect();
+                        assert_eq!(got, expected, "{}: inlineRefs mismatch", id);
+                    }
+                    other => panic!("{}: expected Note artifact, got {:?}", id, other),
+                }
+            }
+
+            if let Some(exp_ref) = d.get("expectFirstRef").and_then(|v| v.as_str()) {
+                let got_ref = match doc.artifacts.first() {
+                    Some(Artifact::Mark { ref_str, .. })
+                    | Some(Artifact::Note { ref_str, .. })
+                    | Some(Artifact::Read { ref_str, .. }) => ref_str.as_str(),
+                    Some(Artifact::Xref { from, .. }) => from.as_str(),
+                    None => panic!("{}: expected first artifact", id),
+                };
+                assert_eq!(got_ref, exp_ref, "{}: first ref mismatch", id);
+            }
+
+            if let Some(exp_rel) = d.get("expectChainRel").and_then(|v| v.as_str()) {
+                assert_eq!(
+                    doc.chains.first().map(|c| c.rel.as_str()),
+                    Some(exp_rel),
+                    "{}: chain rel mismatch",
+                    id
+                );
+            }
+
+            // Idempotent canonical format check
+            let f1 = format_document(source);
+            let f2 = format_document(&f1);
+            assert_eq!(f1, f2, "{}: format_document not idempotent", id);
+        }
+
+        // 3. Corpus-free queries & strict query error vectors
+        let fixture = root
+            .get("queryFixture")
+            .and_then(|v| v.as_str())
+            .expect("missing queryFixture");
+        let base_doc = parse_document(fixture);
+        assert!(
+            base_doc.diagnostics.iter().all(|d| d.severity != "error"),
+            "queryFixture parse errors: {:?}",
+            base_doc.diagnostics
+        );
+
+        let queries = root.get("queries").and_then(|v| v.as_arr()).expect("missing queries array");
+        let mut ran_queries = 0usize;
+        for q in queries {
+            if q.get("shorthand").is_some() {
+                continue; // UI shorthand lift is web-client specific
+            }
+            let id = q.get("id").and_then(|v| v.as_str()).expect("query id");
+            let query_str = q.get("query").and_then(|v| v.as_str()).expect("query str");
+            let expect_error = q.get("expectError").and_then(|v| v.as_bool()).unwrap_or(false);
+
+            // Corpus-free CLI does not evaluate positive `verses` queries (requires Bible text corpus),
+            // but DOES validate `verses` query syntax errors.
+            if query_str.starts_with("verses ") && !expect_error {
+                continue;
+            }
+
+            ran_queries += 1;
+            let res = evaluate_query(query_str, &base_doc);
+            if expect_error {
+                assert!(!res.ok, "{}: expected query error, got ok=true ({} hits)", id, res.items.len());
+                continue;
+            }
+            assert!(res.ok, "{}: unexpected query error: {:?}", id, res.error);
+
+            if let Some(min_hits) = q.get("minHits").and_then(|v| v.as_i64()) {
+                assert!(
+                    res.items.len() >= min_hits as usize,
+                    "{}: expected >= {} hits, got {}",
+                    id,
+                    min_hits,
+                    res.items.len()
+                );
+            }
+            if let Some(exact_hits) = q.get("exactHits").and_then(|v| v.as_i64()) {
+                assert_eq!(
+                    res.items.len(),
+                    exact_hits as usize,
+                    "{}: expected exact {} hits, got {}",
+                    id,
+                    exact_hits,
+                    res.items.len()
+                );
+            }
+            if let Some(exp_ref) = q.get("expectFirstRef").and_then(|v| v.as_str()) {
+                assert_eq!(
+                    res.items.first().map(|i| i.ref_str.as_str()),
+                    Some(exp_ref),
+                    "{}: first ref mismatch",
+                    id
+                );
+            }
+            if let Some(exp_date) = q.get("expectFirstDate").and_then(|v| v.as_str()) {
+                assert_eq!(
+                    res.items.first().and_then(|i| i.date.as_deref()),
+                    Some(exp_date),
+                    "{}: first date mismatch",
+                    id
+                );
+            }
+            if let Some(exp_gk) = q.get("expectFirstGroupKey").and_then(|v| v.as_str()) {
+                assert_eq!(
+                    res.items.first().map(|i| i.group_key.as_str()),
+                    Some(exp_gk),
+                    "{}: first groupKey mismatch",
+                    id
+                );
+            }
+        }
+        assert!(ran_queries >= 23, "expected at least 23 Rust query vectors, ran {}", ran_queries);
     }
 }

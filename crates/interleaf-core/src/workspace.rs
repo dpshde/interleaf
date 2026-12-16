@@ -12,6 +12,29 @@ pub struct LeafSourceFile {
     pub source: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OrderMode {
+    #[default]
+    Canonical,
+    Chronological,
+    Recent,
+    DateAdded,
+    DateModified,
+}
+
+impl OrderMode {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "canonical" | "bible" | "scripture" => Some(OrderMode::Canonical),
+            "chronological" | "chrono" | "oldest" => Some(OrderMode::Chronological),
+            "recent" | "newest" => Some(OrderMode::Recent),
+            "date-added" | "added" => Some(OrderMode::DateAdded),
+            "date-modified" | "modified" => Some(OrderMode::DateModified),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct CombineOptions {
     pub title: Option<String>,
@@ -20,6 +43,7 @@ pub struct CombineOptions {
     pub extra_tags: Vec<String>,
     pub tag_from_filename: bool,
     pub dedupe: bool,
+    pub order: OrderMode,
 }
 
 #[derive(Debug, Clone)]
@@ -229,6 +253,48 @@ struct RefBucket {
     xrefs: Vec<(String, bool, String, Blame)>,
     notes: Vec<(String, Vec<String>, Blame)>,
     reads: Vec<(String, Option<String>, Option<String>, Blame)>,
+    first_order: usize,
+}
+
+impl RefBucket {
+    fn date_bounds(&self) -> (String, String) {
+        let mut dates: Vec<&str> = Vec::new();
+        for (d, _, _, _) in &self.reads {
+            dates.push(d.as_str());
+        }
+        for (_, _, _, _, b) in &self.marks {
+            if let Some(ref d) = b.date { dates.push(d.as_str()); }
+            if let Some(ref vd) = b.verified_date { dates.push(vd.as_str()); }
+        }
+        for (_, _, _, b) in &self.xrefs {
+            if let Some(ref d) = b.date { dates.push(d.as_str()); }
+            if let Some(ref vd) = b.verified_date { dates.push(vd.as_str()); }
+        }
+        for (_, _, b) in &self.notes {
+            if let Some(ref d) = b.date { dates.push(d.as_str()); }
+            if let Some(ref vd) = b.verified_date { dates.push(vd.as_str()); }
+        }
+        if dates.is_empty() {
+            return (String::new(), String::new());
+        }
+        dates.sort();
+        (dates[0].to_string(), dates[dates.len() - 1].to_string())
+    }
+}
+
+pub fn order_document(source: &str, mode: OrderMode) -> String {
+    combine_documents_to_source(
+        &[LeafSourceFile {
+            name: "study.leaf".into(),
+            source: source.to_string(),
+        }],
+        &CombineOptions {
+            dedupe: true,
+            order: mode,
+            ..Default::default()
+        },
+    )
+    .source
 }
 
 /// Collapses one or more `.leaf` files into ONE canonical, deduplicated single `.leaf` document
@@ -266,6 +332,7 @@ pub fn combine_documents_to_source(
         .collect();
 
     let mut buckets: BTreeMap<String, RefBucket> = BTreeMap::new();
+    let mut next_order = 0usize;
     let mut seen_marks = HashSet::new();
     let mut seen_xrefs = HashSet::new();
     let mut seen_notes = HashSet::new();
@@ -301,7 +368,12 @@ pub fn combine_documents_to_source(
                         skipped_duplicates += 1;
                         continue;
                     }
-                    buckets.entry(ref_str.clone()).or_default().marks.push((
+                    let entry = buckets.entry(ref_str.clone()).or_insert_with(|| {
+                        let o = next_order;
+                        next_order += 1;
+                        RefBucket { first_order: o, ..Default::default() }
+                    });
+                    entry.marks.push((
                         style.clone(),
                         quote.clone(),
                         tr.clone(),
@@ -320,7 +392,12 @@ pub fn combine_documents_to_source(
                         skipped_duplicates += 1;
                         continue;
                     }
-                    buckets.entry(from.clone()).or_default().xrefs.push((
+                    let entry = buckets.entry(from.clone()).or_insert_with(|| {
+                        let o = next_order;
+                        next_order += 1;
+                        RefBucket { first_order: o, ..Default::default() }
+                    });
+                    entry.xrefs.push((
                         to.clone(),
                         *bidirectional,
                         rel.clone(),
@@ -335,7 +412,12 @@ pub fn combine_documents_to_source(
                         skipped_duplicates += 1;
                         continue;
                     }
-                    buckets.entry(ref_str.clone()).or_default().notes.push((
+                    let entry = buckets.entry(ref_str.clone()).or_insert_with(|| {
+                        let o = next_order;
+                        next_order += 1;
+                        RefBucket { first_order: o, ..Default::default() }
+                    });
+                    entry.notes.push((
                         text.clone(),
                         merged,
                         blame.clone(),
@@ -353,7 +435,12 @@ pub fn combine_documents_to_source(
                         skipped_duplicates += 1;
                         continue;
                     }
-                    buckets.entry(ref_str.clone()).or_default().reads.push((
+                    let entry = buckets.entry(ref_str.clone()).or_insert_with(|| {
+                        let o = next_order;
+                        next_order += 1;
+                        RefBucket { first_order: o, ..Default::default() }
+                    });
+                    entry.reads.push((
                         date.clone(),
                         plan.clone(),
                         tr.clone(),
@@ -398,7 +485,53 @@ pub fn combine_documents_to_source(
     }
 
     let mut refs: Vec<String> = buckets.keys().cloned().collect();
-    refs.sort_by(|a, b| compare_canonical_ref(a, b));
+    refs.sort_by(|a, b| {
+        let ba = &buckets[a];
+        let bb = &buckets[b];
+        match opts.order {
+            OrderMode::Canonical => compare_canonical_ref(a, b),
+            OrderMode::Chronological => {
+                let (ea, _) = ba.date_bounds();
+                let (eb, _) = bb.date_bounds();
+                match (ea.is_empty(), eb.is_empty()) {
+                    (true, true) => compare_canonical_ref(a, b),
+                    (true, false) => std::cmp::Ordering::Greater,
+                    (false, true) => std::cmp::Ordering::Less,
+                    (false, false) => ea.cmp(&eb).then_with(|| compare_canonical_ref(a, b)),
+                }
+            }
+            OrderMode::Recent => {
+                let (_, la) = ba.date_bounds();
+                let (_, lb) = bb.date_bounds();
+                match (la.is_empty(), lb.is_empty()) {
+                    (true, true) => compare_canonical_ref(a, b),
+                    (true, false) => std::cmp::Ordering::Greater,
+                    (false, true) => std::cmp::Ordering::Less,
+                    (false, false) => lb.cmp(&la).then_with(|| compare_canonical_ref(a, b)),
+                }
+            }
+            OrderMode::DateAdded => {
+                let (ea, _) = ba.date_bounds();
+                let (eb, _) = bb.date_bounds();
+                match (ea.is_empty(), eb.is_empty()) {
+                    (true, true) => ba.first_order.cmp(&bb.first_order),
+                    (true, false) => std::cmp::Ordering::Greater,
+                    (false, true) => std::cmp::Ordering::Less,
+                    (false, false) => ea.cmp(&eb).then_with(|| ba.first_order.cmp(&bb.first_order)),
+                }
+            }
+            OrderMode::DateModified => {
+                let (_, la) = ba.date_bounds();
+                let (_, lb) = bb.date_bounds();
+                match (la.is_empty(), lb.is_empty()) {
+                    (true, true) => bb.first_order.cmp(&ba.first_order),
+                    (true, false) => std::cmp::Ordering::Greater,
+                    (false, true) => std::cmp::Ordering::Less,
+                    (false, false) => lb.cmp(&la).then_with(|| bb.first_order.cmp(&ba.first_order)),
+                }
+            }
+        }
+    });
 
     for ref_key in refs {
         let b = buckets.remove(&ref_key).unwrap();

@@ -341,7 +341,37 @@ pub fn detect_import_format(content: &str, filename: Option<&str>) -> String {
         return "leaf".into();
     }
 
+    if (ext == "jsonl" || ext == "ndjson")
+        && (head.contains("\"selah-vault\"")
+            || head.contains("\"kind\":\"highlight.")
+            || head.contains("\"kind\": \"highlight.")
+            || head.contains("\"kind\":\"note.block.")
+            || head.contains("\"kind\": \"note.block.")
+            || head.contains("\"kind\":\"passage.")
+            || head.contains("\"kind\": \"passage.")
+            || head.contains("\"kind\":\"schedule.")
+            || head.contains("\"kind\": \"schedule."))
+    {
+        return "route-bible".into();
+    }
+    if head.contains("\"selah-vault\"") {
+        return "route-bible".into();
+    }
+    if trimmed.starts_with('{')
+        && (head.contains("\"highlight.set\"")
+            || head.contains("\"note.block.set\"")
+            || head.contains("\"passage.saved\"")
+            || head.contains("\"schedule.day.set\""))
+    {
+        return "route-bible".into();
+    }
+
     if ext == "json" || trimmed.starts_with('{') || trimmed.starts_with('[') {
+        if (head.contains("\"highlights\"") || head.contains("\"blocks\"") || head.contains("\"passages\""))
+            && (head.contains("\"seq\"") || head.contains("\"library\"") || head.contains("\"completedByPlan\""))
+        {
+            return "route-bible".into();
+        }
         if head.contains("\"human_reference\"")
             || head.contains("\"version_abbreviation\"")
             || head.contains("\"usfm\"")
@@ -437,40 +467,60 @@ fn parse_delimited_rows(content: &str, delim: char) -> Vec<Vec<String>> {
 // ---------- Zero-dependency recursive-descent JSON parser ----------
 
 #[derive(Debug, Clone)]
-enum JsonVal {
+pub(crate) enum JsonVal {
     Null,
     Bool(bool),
-    Num,
+    Num(f64),
     Str(String),
     Arr(Vec<JsonVal>),
     Obj(Vec<(String, JsonVal)>),
 }
 
 impl JsonVal {
-    fn as_str(&self) -> Option<&str> {
+    pub(crate) fn as_str(&self) -> Option<&str> {
         match self {
             JsonVal::Str(s) => Some(s.as_str()),
             _ => None,
         }
     }
-    fn as_bool(&self) -> Option<bool> {
+    pub(crate) fn as_bool(&self) -> Option<bool> {
         match self {
             JsonVal::Bool(b) => Some(*b),
             _ => None,
         }
     }
-    fn as_arr(&self) -> Option<&[JsonVal]> {
+    pub(crate) fn as_f64(&self) -> Option<f64> {
+        match self {
+            JsonVal::Num(n) => Some(*n),
+            _ => None,
+        }
+    }
+    pub(crate) fn as_i64(&self) -> Option<i64> {
+        self.as_f64().map(|n| n as i64)
+    }
+    pub(crate) fn as_arr(&self) -> Option<&[JsonVal]> {
         match self {
             JsonVal::Arr(a) => Some(a.as_slice()),
             _ => None,
         }
     }
-    fn get(&self, key: &str) -> Option<&JsonVal> {
+    pub(crate) fn as_obj(&self) -> Option<&[(String, JsonVal)]> {
+        match self {
+            JsonVal::Obj(entries) => Some(entries.as_slice()),
+            _ => None,
+        }
+    }
+    pub(crate) fn get(&self, key: &str) -> Option<&JsonVal> {
         match self {
             JsonVal::Obj(entries) => entries.iter().find(|(k, _)| k == key).map(|(_, v)| v),
             _ => None,
         }
     }
+}
+
+#[cfg(test)]
+pub(crate) fn parse_json(s: &str) -> Result<JsonVal, String> {
+    JsonParser::new(s).parse_val()
 }
 
 struct JsonParser<'a> {
@@ -578,8 +628,8 @@ impl<'a> JsonParser<'a> {
             self.pos += 1;
         }
         let s = std::str::from_utf8(&self.bytes[start..self.pos]).map_err(|_| "Bad number")?;
-        let _n: f64 = s.parse().map_err(|_| format!("Invalid number '{s}'"))?;
-        Ok(JsonVal::Num)
+        let n: f64 = s.parse().map_err(|_| format!("Invalid number '{s}'"))?;
+        Ok(JsonVal::Num(n))
     }
     fn parse_arr(&mut self) -> Result<JsonVal, String> {
         self.pos += 1; // '['
@@ -1488,6 +1538,813 @@ fn import_markdown_or_text(
     (entries, skipped)
 }
 
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = (z - era * 146097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if m <= 2 { y + 1 } else { y };
+    (year, m as u32, d as u32)
+}
+
+fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = (y - era * 400) as u64;
+    let m = m as u64;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d as u64 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe as i64 - 719468
+}
+
+fn iso_date_from_ms(ms: i64) -> Option<String> {
+    if ms <= 0 {
+        return None;
+    }
+    let days = ms.div_euclid(86_400_000);
+    let (y, m, d) = civil_from_days(days);
+    if (1000..=9999).contains(&y) {
+        Some(format!("{y:04}-{m:02}-{d:02}"))
+    } else {
+        None
+    }
+}
+
+fn add_days_iso(start_iso: &str, delta_days: i64) -> Option<String> {
+    if start_iso.len() < 10 {
+        return None;
+    }
+    let y: i64 = start_iso[0..4].parse().ok()?;
+    let m: u32 = start_iso[5..7].parse().ok()?;
+    let d: u32 = start_iso[8..10].parse().ok()?;
+    let base = days_from_civil(y, m, d);
+    let (ny, nm, nd) = civil_from_days(base + delta_days);
+    Some(format!("{ny:04}-{nm:02}-{nd:02}"))
+}
+
+fn filter_vault_tags(val: Option<&JsonVal>) -> Vec<String> {
+    let Some(arr) = val.and_then(JsonVal::as_arr) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in arr {
+        if let Some(s) = item.as_str() {
+            let low = s.to_ascii_lowercase();
+            if low.starts_with("book:") || low.starts_with("card:") || low.starts_with("plan:") {
+                continue;
+            }
+            if let Some(t) = normalize_tag(s) {
+                if !out.contains(&t) {
+                    out.push(t);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Imports a `route.bible` / Selah Vault v2 export:
+/// - Streamed `.jsonl` / `.ndjson` backups (`GET /v2/export`, `route-bible-account-*.jsonl`, `route-bible-vault-*.jsonl`)
+///   replayed in deterministic `(ts, id)` LWW order per `selah-vault/SPEC.md`
+/// - Materialized `/v2/bootstrap` JSON snapshots
+fn import_route_bible(
+    content: &str,
+    default_style: &str,
+    default_tr: Option<&str>,
+    warnings: &mut Vec<String>,
+) -> (Vec<RawEntry>, usize, Option<String>) {
+    use std::collections::{HashMap, HashSet};
+
+    let trimmed = content.trim();
+    if trimmed.is_empty() {
+        return (Vec::new(), 0, None);
+    }
+
+    struct VaultEv {
+        id: String,
+        ts: i64,
+        kind: String,
+        ref_str: Option<String>,
+        tags: Vec<String>,
+        data: JsonVal,
+    }
+
+    let mut detected_title: Option<String> = None;
+    let mut events: Vec<VaultEv> = Vec::new();
+    let mut bootstrap: Option<JsonVal> = None;
+    let mut skipped = 0usize;
+
+    let raw_lines: Vec<&str> = trimmed.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    if raw_lines.len() == 1 && trimmed.starts_with('{') {
+        let mut p = JsonParser::new(trimmed);
+        match p.parse_val() {
+            Ok(val) => {
+                if let Some(k) = val.get("kind").and_then(JsonVal::as_str) {
+                    events.push(VaultEv {
+                        id: val.get("id").and_then(JsonVal::as_str).unwrap_or("ev_0").into(),
+                        ts: val.get("ts").and_then(JsonVal::as_i64).unwrap_or(0),
+                        kind: k.into(),
+                        ref_str: val.get("ref").and_then(JsonVal::as_str).map(str::to_string),
+                        tags: filter_vault_tags(val.get("tags")),
+                        data: val.get("data").cloned().unwrap_or(JsonVal::Obj(Vec::new())),
+                    });
+                } else {
+                    bootstrap = Some(val);
+                }
+            }
+            Err(e) => {
+                warnings.push(format!("Invalid route.bible JSON: {e}"));
+                return (Vec::new(), 1, None);
+            }
+        }
+    } else {
+        let mut parsed_whole: Option<JsonVal> = None;
+        if trimmed.starts_with('{') && trimmed.ends_with('}') {
+            let mut p = JsonParser::new(trimmed);
+            if let Ok(val) = p.parse_val() {
+                if val.get("highlights").is_some()
+                    || val.get("blocks").is_some()
+                    || val.get("passages").is_some()
+                {
+                    parsed_whole = Some(val);
+                }
+            }
+        }
+        if let Some(bw) = parsed_whole {
+            bootstrap = Some(bw);
+        } else {
+            for (i, line) in raw_lines.iter().enumerate() {
+                let mut p = JsonParser::new(line);
+                match p.parse_val() {
+                    Ok(val) => {
+                        if val.get("selah-vault").is_some() {
+                            if let Some(n) = val.get("name").and_then(JsonVal::as_str) {
+                                if !n.trim().is_empty() {
+                                    detected_title = Some(n.trim().to_string());
+                                }
+                            }
+                            continue;
+                        }
+                        if let Some(k) = val.get("kind").and_then(JsonVal::as_str) {
+                            events.push(VaultEv {
+                                id: val
+                                    .get("id")
+                                    .and_then(JsonVal::as_str)
+                                    .map(str::to_string)
+                                    .unwrap_or_else(|| format!("ev_{i}")),
+                                ts: val.get("ts").and_then(JsonVal::as_i64).unwrap_or(0),
+                                kind: k.into(),
+                                ref_str: val.get("ref").and_then(JsonVal::as_str).map(str::to_string),
+                                tags: filter_vault_tags(val.get("tags")),
+                                data: val.get("data").cloned().unwrap_or(JsonVal::Obj(Vec::new())),
+                            });
+                        }
+                    }
+                    Err(_) => {
+                        skipped += 1;
+                        warnings.push(format!("Line {}: skipped malformed JSONL line.", i + 1));
+                    }
+                }
+            }
+        }
+    }
+
+    struct HlState {
+        ref_str: String,
+        color: String,
+        quote: Option<String>,
+        date: Option<String>,
+        tags: Vec<String>,
+    }
+    #[derive(Clone)]
+    struct BlockState {
+        id: String,
+        outline_id: String,
+        parent_id: Option<String>,
+        rank: String,
+        text: String,
+        bullet: bool,
+        date: Option<String>,
+        tags: Vec<String>,
+    }
+    struct PlanReading {
+        day: Option<i64>,
+        date: Option<String>,
+        reading: String,
+    }
+    struct PlanState {
+        name: String,
+        readings: Vec<PlanReading>,
+    }
+
+    let mut colors: HashMap<String, (String, Option<String>)> = HashMap::new();
+    let mut highlights: BTreeMap<String, HlState> = BTreeMap::new();
+    let mut saved_passages: BTreeMap<String, Option<String>> = BTreeMap::new();
+    let mut blocks: HashMap<String, BlockState> = HashMap::new();
+    let mut plans: HashMap<String, PlanState> = HashMap::new();
+    let mut completed_days: HashMap<String, BTreeMap<String, bool>> = HashMap::new();
+    let mut schedule_start_date: Option<String> = None;
+
+    if let Some(root) = bootstrap {
+        if let Some(n) = root
+            .get("library")
+            .and_then(|l| l.get("name"))
+            .and_then(JsonVal::as_str)
+        {
+            if !n.trim().is_empty() {
+                detected_title = Some(n.trim().to_string());
+            }
+        }
+        if let Some(arr) = root.get("colors").and_then(JsonVal::as_arr) {
+            for c in arr {
+                if let Some(id) = c.get("id").and_then(JsonVal::as_str) {
+                    let name = c.get("name").and_then(JsonVal::as_str).unwrap_or(id).to_string();
+                    let hex = c.get("hex").and_then(JsonVal::as_str).map(str::to_string);
+                    colors.insert(id.to_string(), (name, hex));
+                }
+            }
+        }
+        if let Some(arr) = root.get("highlights").and_then(JsonVal::as_arr) {
+            for h in arr {
+                let Some(raw_r) = h.get("ref").and_then(JsonVal::as_str) else {
+                    skipped += 1;
+                    continue;
+                };
+                let Some((r, _)) = normalize_external_ref(raw_r) else {
+                    skipped += 1;
+                    continue;
+                };
+                let ts = h
+                    .get("updatedTs")
+                    .or_else(|| h.get("createdTs"))
+                    .and_then(JsonVal::as_i64)
+                    .unwrap_or(0);
+                highlights.insert(
+                    r.clone(),
+                    HlState {
+                        ref_str: r,
+                        color: h.get("color").and_then(JsonVal::as_str).unwrap_or("").into(),
+                        quote: h
+                            .get("quote")
+                            .and_then(JsonVal::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string),
+                        date: iso_date_from_ms(ts),
+                        tags: Vec::new(),
+                    },
+                );
+            }
+        }
+        if let Some(arr) = root.get("passages").and_then(JsonVal::as_arr) {
+            for p in arr {
+                let raw_r = p.as_str().or_else(|| p.get("ref").and_then(JsonVal::as_str));
+                if let Some((r, _)) = raw_r.and_then(normalize_external_ref) {
+                    let ts = p
+                        .get("createdTs")
+                        .or_else(|| p.get("updatedTs"))
+                        .and_then(JsonVal::as_i64)
+                        .unwrap_or(0);
+                    saved_passages.insert(r, iso_date_from_ms(ts));
+                }
+            }
+        }
+        if let Some(arr) = root.get("blocks").and_then(JsonVal::as_arr) {
+            for b in arr {
+                let id = b.get("id").and_then(JsonVal::as_str).unwrap_or("");
+                let outline_raw = b
+                    .get("outlineId")
+                    .or_else(|| b.get("ref"))
+                    .and_then(JsonVal::as_str)
+                    .unwrap_or("");
+                let text = b.get("text").and_then(JsonVal::as_str).unwrap_or("").trim();
+                if id.is_empty() || text.is_empty() {
+                    continue;
+                }
+                let Some((norm_r, _)) = normalize_external_ref(outline_raw) else {
+                    continue;
+                };
+                let bullet = b
+                    .get("apps")
+                    .and_then(|a| a.get("bullet"))
+                    .and_then(JsonVal::as_bool)
+                    .unwrap_or(true);
+                let ts = b
+                    .get("updatedTs")
+                    .or_else(|| b.get("createdTs"))
+                    .and_then(JsonVal::as_i64)
+                    .unwrap_or(0);
+                blocks.insert(
+                    id.to_string(),
+                    BlockState {
+                        id: id.to_string(),
+                        outline_id: norm_r,
+                        parent_id: b.get("parentId").and_then(JsonVal::as_str).map(str::to_string),
+                        rank: b.get("rank").and_then(JsonVal::as_str).unwrap_or("").into(),
+                        text: text.to_string(),
+                        bullet,
+                        date: iso_date_from_ms(ts),
+                        tags: extract_inline_tags(text),
+                    },
+                );
+            }
+        }
+        if let Some(sched) = root.get("schedules") {
+            if let Some(sd) = sched
+                .get("prefs")
+                .and_then(|p| p.get("startDate"))
+                .and_then(JsonVal::as_str)
+            {
+                schedule_start_date = normalize_date(Some(sd));
+            }
+            if let Some(arr) = sched.get("plans").and_then(JsonVal::as_arr) {
+                for pl in arr {
+                    if let (Some(id), Some(rarr)) = (
+                        pl.get("id").and_then(JsonVal::as_str),
+                        pl.get("readings").and_then(JsonVal::as_arr),
+                    ) {
+                        let name = pl
+                            .get("name")
+                            .and_then(JsonVal::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or(id)
+                            .to_string();
+                        let readings = rarr
+                            .iter()
+                            .filter_map(|r| {
+                                let reading = r.get("reading").and_then(JsonVal::as_str)?.to_string();
+                                Some(PlanReading {
+                                    day: r.get("day").and_then(JsonVal::as_i64),
+                                    date: r.get("date").and_then(JsonVal::as_str).map(str::to_string),
+                                    reading,
+                                })
+                            })
+                            .collect();
+                        plans.insert(id.to_string(), PlanState { name, readings });
+                    }
+                }
+            }
+            if let Some(cbp) = sched.get("completedByPlan").and_then(JsonVal::as_obj) {
+                for (plan_id, dates_val) in cbp {
+                    let mut map = BTreeMap::new();
+                    if let Some(arr) = dates_val.as_arr() {
+                        for dv in arr {
+                            if let Some(nd) = normalize_date(dv.as_str()) {
+                                map.insert(nd, true);
+                            }
+                        }
+                    }
+                    completed_days.insert(plan_id.clone(), map);
+                }
+            }
+        }
+    } else {
+        events.sort_by(|a, b| a.ts.cmp(&b.ts).then_with(|| a.id.cmp(&b.id)));
+        for ev in events {
+            let d = &ev.data;
+            let ev_date = iso_date_from_ms(ev.ts);
+            match ev.kind.as_str() {
+                "library.renamed" => {
+                    if let Some(n) = d.get("name").and_then(JsonVal::as_str) {
+                        if !n.trim().is_empty() {
+                            detected_title = Some(n.trim().to_string());
+                        }
+                    }
+                }
+                "color.set" => {
+                    if let Some(id) = d.get("id").and_then(JsonVal::as_str) {
+                        let name = d.get("name").and_then(JsonVal::as_str).unwrap_or(id).to_string();
+                        let hex = d.get("hex").and_then(JsonVal::as_str).map(str::to_string);
+                        colors.insert(id.to_string(), (name, hex));
+                    }
+                }
+                "color.removed" => {
+                    if let Some(id) = d.get("id").and_then(JsonVal::as_str) {
+                        colors.remove(id);
+                    }
+                }
+                "highlight.set" => {
+                    let Some((r, _)) = ev.ref_str.as_deref().and_then(normalize_external_ref) else {
+                        skipped += 1;
+                        continue;
+                    };
+                    highlights.insert(
+                        r.clone(),
+                        HlState {
+                            ref_str: r,
+                            color: d.get("color").and_then(JsonVal::as_str).unwrap_or("").into(),
+                            quote: d
+                                .get("quote")
+                                .and_then(JsonVal::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_string),
+                            date: ev_date,
+                            tags: ev.tags,
+                        },
+                    );
+                }
+                "highlight.removed" => {
+                    if let Some((r, _)) = ev.ref_str.as_deref().and_then(normalize_external_ref) {
+                        highlights.remove(&r);
+                    }
+                }
+                "passage.saved" => {
+                    if let Some((r, _)) = ev.ref_str.as_deref().and_then(normalize_external_ref) {
+                        saved_passages.insert(r, ev_date);
+                    }
+                }
+                "passage.removed" => {
+                    if let Some((r, _)) = ev.ref_str.as_deref().and_then(normalize_external_ref) {
+                        saved_passages.remove(&r);
+                    }
+                }
+                "note.block.set" => {
+                    let id = d.get("id").and_then(JsonVal::as_str).unwrap_or("");
+                    let outline_raw = d
+                        .get("outlineId")
+                        .and_then(JsonVal::as_str)
+                        .or(ev.ref_str.as_deref())
+                        .unwrap_or("");
+                    let Some((norm_r, _)) = normalize_external_ref(outline_raw) else {
+                        skipped += 1;
+                        continue;
+                    };
+                    if id.is_empty() {
+                        skipped += 1;
+                        continue;
+                    }
+                    let text = d.get("text").and_then(JsonVal::as_str).unwrap_or("").trim();
+                    if text.is_empty() {
+                        blocks.remove(id);
+                        continue;
+                    }
+                    let bullet = d
+                        .get("apps")
+                        .and_then(|a| a.get("bullet"))
+                        .and_then(JsonVal::as_bool)
+                        .unwrap_or(true);
+                    let mut ntags = ev.tags;
+                    ntags.extend(extract_inline_tags(text));
+                    blocks.insert(
+                        id.to_string(),
+                        BlockState {
+                            id: id.to_string(),
+                            outline_id: norm_r,
+                            parent_id: d.get("parentId").and_then(JsonVal::as_str).map(str::to_string),
+                            rank: d.get("rank").and_then(JsonVal::as_str).unwrap_or("").into(),
+                            text: text.to_string(),
+                            bullet,
+                            date: ev_date,
+                            tags: ntags,
+                        },
+                    );
+                }
+                "note.block.deleted" => {
+                    if let Some(id) = d.get("id").and_then(JsonVal::as_str) {
+                        blocks.remove(id);
+                    }
+                }
+                "schedule.plan.set" => {
+                    if let (Some(id), Some(rarr)) = (
+                        d.get("id").and_then(JsonVal::as_str),
+                        d.get("readings").and_then(JsonVal::as_arr),
+                    ) {
+                        let name = d
+                            .get("name")
+                            .and_then(JsonVal::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or(id)
+                            .to_string();
+                        let readings = rarr
+                            .iter()
+                            .filter_map(|r| {
+                                let reading = r.get("reading").and_then(JsonVal::as_str)?.to_string();
+                                Some(PlanReading {
+                                    day: r.get("day").and_then(JsonVal::as_i64),
+                                    date: r.get("date").and_then(JsonVal::as_str).map(str::to_string),
+                                    reading,
+                                })
+                            })
+                            .collect();
+                        plans.insert(id.to_string(), PlanState { name, readings });
+                    }
+                }
+                "schedule.plan.removed" => {
+                    if let Some(id) = d.get("id").and_then(JsonVal::as_str) {
+                        plans.remove(id);
+                    }
+                }
+                "schedule.prefs.set" => {
+                    if let Some(sd) = d.get("startDate").and_then(JsonVal::as_str) {
+                        if let Some(nd) = normalize_date(Some(sd)) {
+                            schedule_start_date = Some(nd);
+                        }
+                    }
+                }
+                "schedule.day.set" => {
+                    if let (Some(plan_id), Some(dt)) = (
+                        d.get("planId").and_then(JsonVal::as_str),
+                        normalize_date(d.get("date").and_then(JsonVal::as_str)),
+                    ) {
+                        let entry = completed_days.entry(plan_id.to_string()).or_default();
+                        if d.get("done").and_then(JsonVal::as_bool) == Some(true) {
+                            entry.insert(dt, true);
+                        } else {
+                            entry.remove(&dt);
+                        }
+                    }
+                }
+                "schedule.progress.cleared" => {
+                    if let Some(plan_id) = d.get("planId").and_then(JsonVal::as_str) {
+                        completed_days.remove(plan_id);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let resolve_style = |raw_color: &str| -> String {
+        if let Some((name, hex)) = colors.get(raw_color) {
+            let fallback = map_color_to_style(hex.as_deref(), default_style);
+            map_color_to_style(Some(name.as_str()), &fallback)
+        } else {
+            map_color_to_style(Some(raw_color), default_style)
+        }
+    };
+
+    let mut entries = Vec::new();
+    let mut highlighted_refs = HashSet::new();
+
+    struct SingleHl {
+        book: String,
+        chapter: u16,
+        verse: u16,
+        style: String,
+        date: Option<String>,
+        tags: Vec<String>,
+    }
+    let mut single_hls = Vec::new();
+
+    for h in highlights.values() {
+        highlighted_refs.insert(h.ref_str.clone());
+        let style = resolve_style(&h.color);
+        if h.quote.is_none() {
+            if let Some(p) = parse_ref(&h.ref_str) {
+                if let (Some(ch), Some(vs)) = (p.chapter, p.verse_start) {
+                    let single_ch = p.end_chapter.is_none() || p.end_chapter == Some(ch);
+                    let single_v = p.verse_end.is_none() || p.verse_end == Some(vs);
+                    if single_ch && single_v {
+                        single_hls.push(SingleHl {
+                            book: p.book,
+                            chapter: ch,
+                            verse: vs,
+                            style,
+                            date: h.date.clone(),
+                            tags: h.tags.clone(),
+                        });
+                        continue;
+                    }
+                }
+            }
+        }
+        entries.push(RawEntry {
+            ref_str: h.ref_str.clone(),
+            kind: "mark",
+            style: Some(style),
+            quote: h.quote.clone(),
+            text: None,
+            to: None,
+            bidirectional: false,
+            rel: None,
+            date: h.date.clone(),
+            plan: None,
+            tr: default_tr.map(str::to_string),
+            tags: h.tags.clone(),
+            by: None,
+        });
+    }
+
+    // Group contiguous single-verse highlights of identical (book, chapter, style, tags)
+    single_hls.sort_by(|a, b| {
+        a.book
+            .cmp(&b.book)
+            .then_with(|| a.chapter.cmp(&b.chapter))
+            .then_with(|| a.verse.cmp(&b.verse))
+    });
+    let mut idx = 0;
+    while idx < single_hls.len() {
+        let first = &single_hls[idx];
+        let mut last_v = first.verse;
+        let mut latest_date = first.date.clone();
+        while idx + 1 < single_hls.len()
+            && single_hls[idx + 1].book == first.book
+            && single_hls[idx + 1].chapter == first.chapter
+            && single_hls[idx + 1].verse == last_v + 1
+            && single_hls[idx + 1].style == first.style
+            && single_hls[idx + 1].tags == first.tags
+        {
+            idx += 1;
+            last_v = single_hls[idx].verse;
+            if let Some(ref d) = single_hls[idx].date {
+                if latest_date.as_deref().is_none_or(|ld| d.as_str() > ld) {
+                    latest_date = Some(d.clone());
+                }
+            }
+        }
+        let ref_str = if first.verse == last_v {
+            format!("{}.{}.{}", first.book, first.chapter, first.verse)
+        } else {
+            format!("{}.{}.{}-{}", first.book, first.chapter, first.verse, last_v)
+        };
+        entries.push(RawEntry {
+            ref_str,
+            kind: "mark",
+            style: Some(first.style.clone()),
+            quote: None,
+            text: None,
+            to: None,
+            bidirectional: false,
+            rel: None,
+            date: latest_date,
+            plan: None,
+            tr: default_tr.map(str::to_string),
+            tags: first.tags.clone(),
+            by: None,
+        });
+        idx += 1;
+    }
+
+    // Saved passages not already highlighted
+    for (r, dt) in saved_passages {
+        if !highlighted_refs.contains(&r) {
+            entries.push(RawEntry {
+                ref_str: r,
+                kind: "mark",
+                style: Some("underline".into()),
+                quote: None,
+                text: None,
+                to: None,
+                bidirectional: false,
+                rel: None,
+                date: dt,
+                plan: None,
+                tr: None,
+                tags: vec!["#saved".into()],
+                by: None,
+            });
+        }
+    }
+
+    // Project note block trees per outlineId in (rank ASC, id ASC) order
+    let mut by_outline: BTreeMap<String, Vec<BlockState>> = BTreeMap::new();
+    for b in blocks.into_values() {
+        by_outline.entry(b.outline_id.clone()).or_default().push(b);
+    }
+    for (outline_ref, outline_blocks) in by_outline {
+        let id_set: HashSet<String> = outline_blocks.iter().map(|b| b.id.clone()).collect();
+        let mut children: HashMap<Option<String>, Vec<BlockState>> = HashMap::new();
+        for b in outline_blocks {
+            let pkey = b.parent_id.as_ref().filter(|pid| id_set.contains(*pid)).cloned();
+            children.entry(pkey).or_default().push(b);
+        }
+        for list in children.values_mut() {
+            list.sort_by(|a, b| a.rank.cmp(&b.rank).then_with(|| a.id.cmp(&b.id)));
+        }
+
+        fn walk_tree(
+            parent: Option<&str>,
+            depth: usize,
+            children: &HashMap<Option<String>, Vec<BlockState>>,
+            visited: &mut HashSet<String>,
+            out: &mut Vec<(usize, BlockState)>,
+        ) {
+            let key = parent.map(str::to_string);
+            if let Some(list) = children.get(&key) {
+                for ch in list {
+                    if !visited.insert(ch.id.clone()) {
+                        continue;
+                    }
+                    out.push((depth, ch.clone()));
+                    walk_tree(Some(&ch.id), depth + 1, children, visited, out);
+                }
+            }
+        }
+
+        let mut ordered = Vec::new();
+        let mut visited = HashSet::new();
+        walk_tree(None, 0, &children, &mut visited, &mut ordered);
+        if ordered.is_empty() {
+            continue;
+        }
+
+        let mut all_tags = Vec::new();
+        let mut latest_date: Option<String> = None;
+        for (_, b) in &ordered {
+            for t in &b.tags {
+                if !all_tags.contains(t) {
+                    all_tags.push(t.clone());
+                }
+            }
+            if let Some(ref d) = b.date {
+                if latest_date.as_deref().is_none_or(|ld| d.as_str() > ld) {
+                    latest_date = Some(d.clone());
+                }
+            }
+        }
+
+        let text = if ordered.len() == 1 && ordered[0].0 == 0 {
+            ordered[0].1.text.clone()
+        } else {
+            ordered
+                .iter()
+                .map(|(depth, b)| {
+                    if !b.bullet {
+                        b.text.clone()
+                    } else if *depth == 0 {
+                        format!("- {}", b.text)
+                    } else {
+                        let dashes = "-".repeat((*depth + 1).min(4));
+                        format!("{dashes} {}", b.text)
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+
+        entries.push(RawEntry {
+            ref_str: outline_ref,
+            kind: "note",
+            style: None,
+            quote: None,
+            text: Some(text),
+            to: None,
+            bidirectional: false,
+            rel: None,
+            date: latest_date,
+            plan: None,
+            tr: None,
+            tags: all_tags,
+            by: None,
+        });
+    }
+
+    // Completed reading schedule days -> `read YYYY-MM-DD [plan "<name>"]`
+    for (plan_id, day_map) in completed_days {
+        let Some(plan) = plans.get(&plan_id) else {
+            continue;
+        };
+        let mut date_to_reading: HashMap<String, String> = HashMap::new();
+        for r in &plan.readings {
+            if let Some(ref rd) = r.date {
+                if let Some(nd) = normalize_date(Some(rd)) {
+                    date_to_reading.insert(nd, r.reading.clone());
+                }
+            } else if let (Some(day), Some(ref sd)) = (r.day, schedule_start_date.as_ref()) {
+                if let Some(dt) = add_days_iso(sd, day - 1) {
+                    date_to_reading.insert(dt, r.reading.clone());
+                }
+            }
+        }
+        for (dt, done) in day_map {
+            if !done {
+                continue;
+            }
+            if let Some(reading_str) = date_to_reading.get(&dt) {
+                for part in reading_str.split(|c| c == ';' || c == ',') {
+                    if let Some((canon_ref, _)) = normalize_external_ref(part) {
+                        entries.push(RawEntry {
+                            ref_str: canon_ref,
+                            kind: "read",
+                            style: None,
+                            quote: None,
+                            text: None,
+                            to: None,
+                            bidirectional: false,
+                            rel: None,
+                            date: Some(dt.clone()),
+                            plan: Some(plan.name.clone()),
+                            tr: default_tr.map(str::to_string),
+                            tags: Vec::new(),
+                            by: None,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    (entries, skipped, detected_title)
+}
+
 fn escape_quoted(s: &str) -> String {
     s.replace('\\', "\\\\").replace('"', "\\\"")
 }
@@ -1618,6 +2475,7 @@ fn entries_to_leaf_source(
             extra_tags: Vec::new(),
             tag_from_filename: false,
             dedupe: true,
+            ..Default::default()
         },
     )
     .source
@@ -1628,6 +2486,7 @@ pub fn import_to_leaf(content: &str, opts: &ImportOptions) -> ImportResult {
         None | Some("") | Some("auto") => detect_import_format(content, opts.filename.as_deref()),
         Some("md") => "markdown".into(),
         Some("yv") => "youversion".into(),
+        Some("route.bible") | Some("routebible") | Some("selah-vault") | Some("vault") | Some("jsonl") => "route-bible".into(),
         Some("readwise") => "csv".into(),
         Some("openbible") | Some("xrefs") => "tsk".into(),
         Some(other) => other.to_string(),
@@ -1675,6 +2534,7 @@ pub fn import_to_leaf(content: &str, opts: &ImportOptions) -> ImportResult {
                     extra_tags,
                     tag_from_filename: false,
                     dedupe: true,
+                    ..Default::default()
                 },
             )
             .source
@@ -1699,7 +2559,13 @@ pub fn import_to_leaf(content: &str, opts: &ImportOptions) -> ImportResult {
         };
     }
 
+    let mut detected_title: Option<String> = None;
     let (entries, skipped) = match fmt.as_str() {
+        "route-bible" => {
+            let (e, s, t) = import_route_bible(content, default_style, default_tr.as_deref(), &mut warnings);
+            detected_title = t;
+            (e, s)
+        }
         "csv" | "tsv" => import_csv(content, default_style, default_tr.as_deref(), &mut warnings),
         "tsk" => import_tsk(content, opts.min_votes, &mut warnings),
         "json" => import_json(content, default_style, default_tr.as_deref(), &mut warnings),
@@ -1725,7 +2591,7 @@ pub fn import_to_leaf(content: &str, opts: &ImportOptions) -> ImportResult {
         _ => import_markdown_or_text(content, default_style, default_tr.as_deref(), &mut warnings),
     };
 
-    let title = opts.title.clone().or_else(|| {
+    let title = opts.title.clone().or(detected_title).or_else(|| {
         opts.filename.as_deref().map(|f| {
             let base = f.rsplit(['/', '\\']).next().unwrap_or(f);
             format!("Imported from {base}")

@@ -4,6 +4,34 @@
   --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
+.font-newsreader {
+  --font-serif: "Newsreader", Georgia, "Times New Roman", serif;
+}
+
+.font-literata {
+  --font-serif: "Literata", Georgia, "Times New Roman", serif;
+}
+
+.font-sans {
+  --font-serif: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+.font-mono {
+  --font-serif: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.font-sans .prose-p,
+.font-sans .vbv-row {
+  font-size: 17.5px;
+  line-height: 1.78;
+}
+
+.font-mono .prose-p,
+.font-mono .vbv-row {
+  font-size: 15.5px;
+  line-height: 1.82;
+}
+
 .theme-paper {
   --bg: #fdfcfa;
   --subtle: #f5f3ee;
@@ -1550,10 +1578,23 @@ body,
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
 }
 
-.script-tabs,
+.script-tabs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+  min-width: 0;
+}
+
+.script-tabs::-webkit-scrollbar {
+  display: none;
+}
+
 .script-actions {
   display: flex;
   align-items: center;
@@ -1562,22 +1603,55 @@ body,
 }
 
 .tab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   border: none;
   background: transparent;
   color: var(--ink-soft);
   font-family: var(--font-ui);
   font-size: 12.5px;
   font-weight: 600;
-  padding: 6px 10px;
+  padding: 6px 9px;
   border-radius: 6px;
   cursor: pointer;
   white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .tab-btn.is-active {
   background: var(--bg);
   color: var(--ink);
   box-shadow: inset 0 0 0 1px var(--border);
+}
+
+.tab-count {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--ink-soft);
+  background: var(--subtle);
+  padding: 0 5px;
+  border-radius: 999px;
+  line-height: 1.5;
+}
+
+.order-select {
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  outline: none;
+}
+
+.order-select:focus {
+  border-color: var(--accent);
 }
 
 .script-body {
@@ -2039,9 +2113,14 @@ body,
   }
 
   .tab-btn {
-    min-height: 36px;
-    padding: 6px 10px;
-    font-size: 13px;
+    min-height: 34px;
+    padding: 5px 8px;
+    font-size: 12.5px;
+  }
+
+  .order-select {
+    height: 34px;
+    font-size: 14px;
   }
 
   .code-hl-layer,

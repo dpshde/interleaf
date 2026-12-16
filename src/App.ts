@@ -63,6 +63,8 @@ import {
   mergeDocuments,
   normalizeTag,
   type NoteArtifact,
+  orderDocument,
+  type OrderMode,
   parseDocument,
   parseQueryParts,
   passageTouchHistory,
@@ -84,6 +86,18 @@ type Panel = typeof Panel.Type;
 
 const ScriptTab = Schema.Literals(["source", "history", "ir", "spec"]);
 type ScriptTab = typeof ScriptTab.Type;
+
+const ReadingFont = Schema.Literals(["newsreader", "literata", "sans", "mono"]);
+type ReadingFont = typeof ReadingFont.Type;
+
+const OrderModeSchema = Schema.Literals([
+  "canonical",
+  "chronological",
+  "recent",
+  "date-added",
+  "date-modified",
+]);
+type OrderModeVal = typeof OrderModeSchema.Type;
 
 const OverlayLayer = Schema.Struct({
   id: Schema.String,
@@ -157,6 +171,8 @@ const Model = Schema.Struct({
   viewV11n: Schema.Literals(["eng", "org"]),
   layout: Schema.Literals(["paragraph", "vbv"]),
   theme: Schema.Literals(["paper", "ink"]),
+  font: ReadingFont,
+  orderMode: OrderModeSchema,
 });
 type Model = typeof Model.Type;
 
@@ -219,6 +235,7 @@ const Msg = UiSchema.TaggedEnum({
   EditorCompleteAccept: { index: Schema.Number },
   EditorCompleteClose: {},
   FormatSource: {},
+  ApplyOrder: { mode: OrderModeSchema },
   // Real .leaf file persistence, Git bundle history, importers & optional overlay layers
   ExportLeaf: {},
   ExportGitRepo: {},
@@ -243,6 +260,7 @@ const Msg = UiSchema.TaggedEnum({
   SetTranslation: { translation: Schema.Literals(["BSB", "KJV"]) },
   SetV11n: { v11n: Schema.Literals(["eng", "org"]) },
   SetLayout: { layout: Schema.Literals(["paragraph", "vbv"]) },
+  SetFont: { font: ReadingFont },
   ToggleTheme: {},
   Noop: {},
 });
@@ -659,6 +677,45 @@ function buildOmniEntries(model: Model): {
       },
     },
     {
+      match: ["font", "serif", "newsreader", "literata", "sans", "mono", "typeface"],
+      entry: {
+        id: "a:font",
+        kind: "action",
+        badge: "Font",
+        title: `Cycle reading font (current: ${model.font})`,
+        action: Msg.SetFont({
+          font:
+            model.font === "newsreader"
+              ? "literata"
+              : model.font === "literata"
+                ? "sans"
+                : model.font === "sans"
+                  ? "mono"
+                  : "newsreader",
+        }),
+      },
+    },
+    {
+      match: ["order", "sort", "canonical", "chronological", "recent", "date"],
+      entry: {
+        id: "a:order-canonical",
+        kind: "action",
+        badge: "Order",
+        title: "Reorder .leaf blocks canonically (Genesis → Revelation)",
+        action: Msg.ApplyOrder({ mode: "canonical" }),
+      },
+    },
+    {
+      match: ["order", "sort", "chronological", "recent", "modified", "added"],
+      entry: {
+        id: "a:order-recent",
+        kind: "action",
+        badge: "Order",
+        title: "Reorder .leaf blocks by most recently modified",
+        action: Msg.ApplyOrder({ mode: "date-modified" }),
+      },
+    },
+    {
       match: ["hebrew", "org", "v11n", "versification"],
       entry: {
         id: "a:v11n",
@@ -690,12 +747,12 @@ function buildOmniEntries(model: Model): {
       },
     },
     {
-      match: ["import", "open", "load", "file", "youversion", "logos", "obsidian", "csv", "tsk", "markdown", "layer"],
+      match: ["import", "open", "load", "file", "route.bible", "selah", "vault", "jsonl", "youversion", "logos", "obsidian", "csv", "tsk", "markdown", "layer"],
       entry: {
         id: "a:import",
         kind: "action",
         badge: "Action",
-        title: "Import study file (.leaf, Obsidian/MD, YouVersion, Logos, CSV, TSK, JSON)",
+        title: "Import study file (route.bible .jsonl, .leaf, Obsidian/MD, YouVersion, Logos, CSV, TSK, JSON)",
         action: Msg.ImportLeaf(),
       },
     },
@@ -1093,6 +1150,8 @@ function persistCmd(m: {
   readonly viewV11n: "eng" | "org";
   readonly layout: "paragraph" | "vbv";
   readonly theme: "paper" | "ink";
+  readonly font: ReadingFont;
+  readonly orderMode: OrderModeVal;
 }) {
   return SaveWorkspace.make({
     source: m.source,
@@ -1103,6 +1162,8 @@ function persistCmd(m: {
     viewV11n: m.viewV11n,
     layout: m.layout,
     theme: m.theme,
+    font: m.font,
+    orderMode: m.orderMode,
   });
 }
 
@@ -1169,6 +1230,8 @@ export const App = Html.component({
       viewV11n: saved?.viewV11n ?? "eng",
       layout: saved?.layout ?? "paragraph",
       theme: saved?.theme ?? "paper",
+      font: saved?.font ?? "newsreader",
+      orderMode: saved?.orderMode ?? "canonical",
     };
   },
 
@@ -1631,6 +1694,20 @@ export const App = Html.component({
         if (a._tag === "SetLayout") {
           return $.evolve({ layout: a.layout, openPanel: "none" }).run(persistCmd({ ...$.model, layout: a.layout }));
         }
+        if (a._tag === "SetFont") {
+          return $.evolve({ font: a.font, openPanel: "none" }).run(persistCmd({ ...$.model, font: a.font }));
+        }
+        if (a._tag === "ApplyOrder") {
+          const nextSource = orderDocument($.model.source, a.mode, $.model.commits);
+          const nextCommits = appendCommitIfChanged($.model.commits, `Order script: ${a.mode}`, nextSource, $.model.layers);
+          return $.evolve({
+            source: nextSource,
+            orderMode: a.mode,
+            commits: nextCommits,
+            openPanel: "script",
+            scriptTab: "source",
+          }).run(persistCmd({ ...$.model, source: nextSource, orderMode: a.mode, commits: nextCommits }));
+        }
         if (a._tag === "ToggleTheme") {
           const nextTheme = $.model.theme === "paper" ? "ink" : "paper";
           return $.evolve({ theme: nextTheme, openPanel: "none" }).run(persistCmd({ ...$.model, theme: nextTheme }));
@@ -1866,6 +1943,13 @@ export const App = Html.component({
           persistCmd({ ...$.model, source: nextSource, commits: nextCommits }),
         );
       },
+      ApplyOrder: ({ mode }) => {
+        const nextSource = orderDocument($.model.source, mode, $.model.commits);
+        const nextCommits = appendCommitIfChanged($.model.commits, `Order script: ${mode}`, nextSource, $.model.layers);
+        return $.evolve({ source: nextSource, orderMode: mode, commits: nextCommits }).run(
+          persistCmd({ ...$.model, source: nextSource, orderMode: mode, commits: nextCommits }),
+        );
+      },
       ExportLeaf: () =>
         $.run(ExportLeafFile.make({ filename: "interleaf-study.leaf", source: $.model.source })),
       ExportGitRepo: () => {
@@ -2070,6 +2154,8 @@ export const App = Html.component({
         $.evolve({ viewV11n: v11n, openPanel: "none" }).run(persistCmd({ ...$.model, viewV11n: v11n })),
       SetLayout: ({ layout }) =>
         $.evolve({ layout, openPanel: "none" }).run(persistCmd({ ...$.model, layout })),
+      SetFont: ({ font }) =>
+        $.evolve({ font }).run(persistCmd({ ...$.model, font })),
       ToggleTheme: () => {
         const nextTheme = $.model.theme === "paper" ? "ink" : "paper";
         return $.evolve({ theme: nextTheme, openPanel: "none" }).run(
@@ -2228,7 +2314,7 @@ export const App = Html.component({
     const nextChap = lastVisible ? nextLoadedChapter(lastVisible) : null;
     const isMultiVerseDrag = model.isDragging && model.selAnchor !== null && model.selAnchor !== model.selFocus;
 
-    return h.div.class("page", `theme-${model.theme}`, isMultiVerseDrag && "is-dragging").children(
+    return h.div.class("page", `theme-${model.theme}`, `font-${model.font}`, isMultiVerseDrag && "is-dragging").children(
       h.div.ref(ReaderTopRef).class("top-anchor"),
 
       // =====================================================================
@@ -2324,6 +2410,24 @@ export const App = Html.component({
                     .attr("type", "button")
                     .on("click", Msg.SetLayout({ layout: "vbv" }))
                     .children("Verse-by-Verse"),
+                ),
+                h.div.class("drop-inline").children(
+                  h.span.class("drop-label").children("Font"),
+                  ...(
+                    [
+                      ["newsreader", "Newsreader"],
+                      ["literata", "Literata"],
+                      ["sans", "Sans"],
+                      ["mono", "Mono"],
+                    ] as ReadonlyArray<[ReadingFont, string]>
+                  ).map(([fontId, label]) =>
+                    h.button
+                      .key(`f:${fontId}`)
+                      .class("drop-pill", model.font === fontId && "is-active")
+                      .attr("type", "button")
+                      .on("click", Msg.SetFont({ font: fontId }))
+                      .children(label),
+                  ),
                 ),
                 h.button
                   .class("drop-pill", chapterReadToday && "is-active")
@@ -3031,18 +3135,21 @@ export const App = Html.component({
                 h.div.class("script-tabs").children(
                   ...(
                     [
-                      ["source", "Script"],
-                      ["history", `History (${model.commits.length})`],
-                      ["ir", "Parsed JSON"],
-                      ["spec", "Agent Skill"],
-                    ] as ReadonlyArray<[ScriptTab, string]>
-                  ).map(([tab, label]) =>
+                      ["source", "Script", null],
+                      ["history", "History", model.commits.length],
+                      ["ir", "JSON", null],
+                      ["spec", "Skill", null],
+                    ] as ReadonlyArray<[ScriptTab, string, number | null]>
+                  ).map(([tab, label, count]) =>
                     h.button
                       .key(tab)
                       .class("tab-btn", model.scriptTab === tab && "is-active")
                       .attr("type", "button")
                       .on("click", Msg.SetScriptTab({ tab }))
-                      .children(label),
+                      .children(
+                        label,
+                        count !== null ? h.span.class("tab-count").children(String(count)) : null,
+                      ),
                   ),
                 ),
                 h.button
@@ -3052,27 +3159,40 @@ export const App = Html.component({
                   .on("click", Msg.ClosePanels())
                   .children(icon(h, I.close, 16)),
               ),
-              h.div.class("script-actions").children(
-                model.scriptTab === "source"
-                  ? h.button
+              model.scriptTab === "source"
+                ? h.div.class("script-actions").children(
+                    h.select
+                      .class("order-select")
+                      .attr("aria-label", "Order .leaf blocks")
+                      .attr("title", "Auto-order .leaf passage blocks")
+                      .value(model.orderMode)
+                      .on("change", ({ value }) => Msg.ApplyOrder({ mode: value as OrderModeVal }))
+                      .children(
+                        h.option.attr("value", "canonical").children("Order: Canonical"),
+                        h.option.attr("value", "chronological").children("Order: Chronological"),
+                        h.option.attr("value", "recent").children("Order: Recent"),
+                        h.option.attr("value", "date-added").children("Order: Date added"),
+                        h.option.attr("value", "date-modified").children("Order: Date modified"),
+                      ),
+                    h.button
                       .class("drop-pill")
                       .attr("type", "button")
                       .on("click", Msg.FormatSource())
-                      .children("Format")
-                  : null,
-                h.button
-                  .class("drop-pill")
-                  .attr("type", "button")
-                  .attr("title", "Import .leaf, Markdown/Obsidian, YouVersion, Logos, CSV, TSK, or JSON")
-                  .on("click", Msg.ImportLeaf())
-                  .children("Import"),
-                h.button
-                  .class("drop-pill")
-                  .attr("type", "button")
-                  .attr("title", "Download your entire study file as .leaf")
-                  .on("click", Msg.ExportLeaf())
-                  .children("Export .leaf"),
-              ),
+                      .children("Format"),
+                    h.button
+                      .class("drop-pill")
+                      .attr("type", "button")
+                      .attr("title", "Import route.bible (.jsonl), .leaf, Markdown/Obsidian, YouVersion, Logos, CSV, TSK, or JSON")
+                      .on("click", Msg.ImportLeaf())
+                      .children("Import"),
+                    h.button
+                      .class("drop-pill")
+                      .attr("type", "button")
+                      .attr("title", "Download your study file as .leaf")
+                      .on("click", Msg.ExportLeaf())
+                      .children("Export"),
+                  )
+                : null,
             ),
 
             model.pendingImport
