@@ -1,4 +1,4 @@
-use interleaf_core::{eng_max_verse, parse_document};
+use interleaf_core::{eng_max_verse, format_document, parse_document};
 use std::env;
 use std::fs;
 use std::process;
@@ -8,9 +8,10 @@ fn usage() {
     eprintln!(
         "interleaf v0.1.0 (tentative name) — Zero-dependency Bible study language CLI\n\n\
          Usage:\n  \
-           interleaf check <file.leaf>   Validate syntax, refs (1,189-ch v11n:eng), and strict blame\n  \
-           interleaf info  <file.leaf>   Print artifact, chain, rule, and blame summary\n  \
-           interleaf bench               Run 50-year lifelong archive benchmark (20,000 annotations)"
+           interleaf check <file.leaf>           Validate syntax, refs (1,189-ch v11n:eng), and strict blame\n  \
+           interleaf fmt [--write] <file.leaf>   Format canonically (prints to stdout, or overwrites with --write)\n  \
+           interleaf info <file.leaf>            Print artifact, chain, rule, and blame summary\n  \
+           interleaf bench                       Run 50-year lifelong archive benchmark (20,000 annotations)"
     );
 }
 
@@ -59,6 +60,31 @@ fn main() {
             }
             if !errs.is_empty() {
                 process::exit(1);
+            }
+        }
+        "fmt" => {
+            let write_in_place = args.iter().any(|a| a == "--write" || a == "-w");
+            let Some(path) = args.iter().skip(2).find(|a| !a.starts_with('-')) else {
+                eprintln!("Missing file path.");
+                usage();
+                process::exit(2);
+            };
+            let source = match fs::read_to_string(path) {
+                Ok(s) => s,
+                Err(e) => {
+                    eprintln!("Failed to read '{path}': {e}");
+                    process::exit(1);
+                }
+            };
+            let formatted = format_document(&source);
+            if write_in_place {
+                if let Err(e) = fs::write(path, &formatted) {
+                    eprintln!("Failed to write '{path}': {e}");
+                    process::exit(1);
+                }
+                println!("Formatted {path}");
+            } else {
+                print!("{formatted}");
             }
         }
         "bench" => {

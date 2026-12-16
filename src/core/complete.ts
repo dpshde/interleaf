@@ -6,7 +6,7 @@ import {
   type Translation,
 } from "./bible";
 import { MARK_STYLES, XREF_RELS } from "./parser";
-import { defaultStudyProvider, type StudyProvider } from "./provider";
+import { emptyStudyProvider, type StudyProvider } from "./provider";
 
 export interface CompletionItem {
   readonly label: string;
@@ -21,7 +21,7 @@ export function completeScript(
   source: string,
   cursor: number,
   activeTranslation: Translation,
-  provider: StudyProvider = defaultStudyProvider,
+  provider: StudyProvider = emptyStudyProvider,
 ): readonly CompletionItem[] {
   const before = source.slice(0, cursor);
   const lineStart = before.lastIndexOf("\n") + 1;
@@ -301,7 +301,7 @@ export function completeScript(
 export function completeQuery(
   query: string,
   cursor: number,
-  provider: StudyProvider = defaultStudyProvider,
+  provider: StudyProvider = emptyStudyProvider,
 ): readonly CompletionItem[] {
   const before = query.slice(0, cursor);
 
@@ -425,7 +425,7 @@ export function completeInlineVerseInput(
   cursor: number,
   verseRef: string,
   activeTranslation: Translation,
-  provider: StudyProvider = defaultStudyProvider,
+  provider: StudyProvider = emptyStudyProvider,
   context: InlineCompleteContext = {},
 ): readonly CompletionItem[] {
   const before = input.slice(0, cursor);

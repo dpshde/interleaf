@@ -94,6 +94,16 @@ export const CopyToClipboard = Command.make(
     }),
 );
 
+export const CaptureSelectedPhrase = Command.make(
+  "CaptureSelectedPhrase",
+  {},
+  () =>
+    Effect.sync(() => {
+      const text = globalThis.window?.getSelection?.()?.toString().trim() ?? "";
+      return text.length >= 3 && text.length <= 120 ? text : null;
+    }),
+);
+
 export const ImportLeafFile = Command.make(
   "ImportLeafFile",
   {},

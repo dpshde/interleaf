@@ -3,6 +3,7 @@ import { Command, Mount, UiSchema, type View } from "effect/ui";
 import { Html, HtmlCommand, HtmlKeyboard, HtmlSubscription } from "effect/ui/html";
 import SKILL_MD from "../skills/interleaf/SKILL.md?raw";
 import {
+  CaptureSelectedPhrase,
   CopyToClipboard,
   ExportLeafFile,
   ImportLeafFile,
@@ -17,20 +18,24 @@ import {
   displayVerseNumber,
   expandRefToVerses,
   humanRefLabel,
-  layoutForChapter,
-  LOADED_CHAPTERS,
-  nextLoadedChapter,
   parseRef,
-  prevLoadedChapter,
-  STRONGS_BY_CODE,
-  STRONGS_LEXICON,
   type Translation,
-  VERSE_BY_REF,
   type VerseEntry,
 } from "./core/bible";
 import {
+  demoStudyProvider,
+  layoutForChapter,
+  LOADED_CHAPTERS,
+  nextLoadedChapter,
+  prevLoadedChapter,
+  STRONGS_BY_CODE,
+  STRONGS_LEXICON,
+  VERSE_BY_REF,
+} from "./demo-provider";
+import {
   applyDiagnosticFix,
   applyGuiMarkToSource,
+  applyGuiPhraseMarkToSource,
   applyGuiReadToSource,
   applyInlineInputToSource,
   applyRuleToSource,
@@ -57,6 +62,7 @@ import {
   parseQueryParts,
   passageTouchHistory,
   type ReadArtifact,
+  updateNoteLinesInSource,
   verifyLineInSource,
   type XrefArtifact,
 } from "./core/lang";
@@ -80,10 +86,15 @@ const Model = Schema.Struct({
   currentChapter: Schema.String,
   openPanel: Panel,
   scriptTab: ScriptTab,
-  // Contiguous verse range drag-selection ("ROM.8.1" -> "ROM.8.4")
+  // Contiguous verse range drag-selection ("ROM.8.1" -> "ROM.8.4") & native phrase selection
   selAnchor: Schema.NullOr(Schema.String),
   selFocus: Schema.NullOr(Schema.String),
   isDragging: Schema.Boolean,
+  selectedPhrase: Schema.NullOr(Schema.String),
+  // In-place note editing inside Selection Dock
+  editingNoteStart: Schema.NullOr(Schema.Number),
+  editingNoteEnd: Schema.NullOr(Schema.Number),
+  editingNoteDraft: Schema.String,
   // Bear inline composer inside selection dock
   inlineDraft: Schema.String,
   inlineCursor: Schema.Number,
@@ -124,7 +135,14 @@ const Msg = UiSchema.TaggedEnum({
   SelectScopeRef: { ref: Schema.String },
   VersePointerEnter: { ref: Schema.String },
   DocumentPointerUp: {},
+  CapturedPhrase: { phrase: Schema.NullOr(Schema.String) },
+  ClearPhrase: {},
   ClearSelection: {},
+  // In-place note editing
+  StartEditNote: { startLine: Schema.Number, endLine: Schema.Number, text: Schema.String },
+  EditNoteInput: { value: Schema.String },
+  SaveEditNote: {},
+  CancelEditNote: {},
   // Inline Bear composer for the selected verse(s)
   InlineInput: { value: Schema.String, cursor: Schema.Number },
   InlineOpenSlash: {},
@@ -409,7 +427,7 @@ function buildOmniEntries(model: Model): {
   readonly resultCount: number;
 } {
   const doc = parseDocument(model.source);
-  const computedMarks = evaluateRules(doc, model.translation);
+  const computedMarks = evaluateRules(doc, model.translation, demoStudyProvider);
   const raw = model.omniInput.trim();
   const lower = raw.toLowerCase();
   const entries: OmniEntry[] = [];
@@ -612,7 +630,7 @@ function buildOmniEntries(model: Model): {
   }
 
   // Smart natural-language shorthand -> canonical declarative query lift!
-  const lifted = liftShorthandToQuery(raw);
+  const lifted = liftShorthandToQuery(raw, demoStudyProvider);
   if (lifted && !parsedRef) {
     entries.push({
       id: `lift:${lifted.query}`,
@@ -639,7 +657,7 @@ function buildOmniEntries(model: Model): {
           : "";
 
   if (effectiveQuery) {
-    const res = evaluateQuery(effectiveQuery, doc, computedMarks, model.translation);
+    const res = evaluateQuery(effectiveQuery, doc, computedMarks, model.translation, demoStudyProvider);
     if (!res.ok) return { entries, queryError: res.error ?? "Invalid query", isGrouped: false, resultCount: 0 };
     const singleTarget = res.target !== "artifacts";
     for (const item of res.items.slice(0, 24)) {
@@ -909,6 +927,10 @@ export const App = Html.component({
       selAnchor: null,
       selFocus: null,
       isDragging: false,
+      selectedPhrase: null,
+      editingNoteStart: null,
+      editingNoteEnd: null,
+      editingNoteDraft: "",
       inlineDraft: "",
       inlineCursor: 0,
       inlineCompleteOpen: false,
@@ -1074,23 +1096,17 @@ export const App = Html.component({
           return $.evolve({
             selFocus: ref,
             isDragging: false,
+            selectedPhrase: null,
+            editingNoteStart: null,
             openPanel: "none",
-          });
-        }
-        // Clicking the exact single already-selected verse toggles it off cleanly
-        if (!shift && $.model.selAnchor === ref && $.model.selFocus === ref) {
-          return $.evolve({
-            selAnchor: null,
-            selFocus: null,
-            isDragging: false,
-            inlineDraft: "",
-            inlineCompleteOpen: false,
           });
         }
         return $.evolve({
           selAnchor: ref,
           selFocus: ref,
           isDragging: true,
+          selectedPhrase: null,
+          editingNoteStart: null,
           openPanel: "none",
           inlineDraft: "",
           inlineCursor: 0,
@@ -1103,6 +1119,8 @@ export const App = Html.component({
           selAnchor: $.model.selAnchor === ref ? null : ref,
           selFocus: $.model.selAnchor === ref ? null : ref,
           isDragging: false,
+          selectedPhrase: null,
+          editingNoteStart: null,
           openPanel: "none",
           inlineDraft: "",
           inlineCursor: 0,
@@ -1111,34 +1129,80 @@ export const App = Html.component({
 
       VersePointerEnter: ({ ref }) => {
         if (!$.model.isDragging || !$.model.selAnchor) return $.model;
-        // Keep sequence within the same chapter cleanly
         const aChap = $.model.selAnchor.split(".").slice(0, 2).join(".");
         const rChap = ref.split(".").slice(0, 2).join(".");
         if (aChap !== rChap) return $.model;
-        return $.evolve({ selFocus: ref });
+        return $.evolve({ selFocus: ref, selectedPhrase: null });
       },
 
       DocumentPointerUp: () => {
         if (!$.model.isDragging) return $.model;
-        return $.evolve({ isDragging: false });
+        const singleVerse = $.model.selAnchor !== null && $.model.selAnchor === $.model.selFocus;
+        const step = $.evolve({ isDragging: false });
+        return singleVerse
+          ? step.run(CaptureSelectedPhrase.make().pipe(Command.map((phrase) => Msg.CapturedPhrase({ phrase }))))
+          : step;
       },
+
+      CapturedPhrase: ({ phrase }) => {
+        if (!phrase || !$.model.selAnchor || $.model.selAnchor !== $.model.selFocus) {
+          return $.evolve({ selectedPhrase: null });
+        }
+        const verseText = VERSE_BY_REF.get($.model.selAnchor)?.text[$.model.translation] ?? "";
+        const validSub = verseText.toLowerCase().includes(phrase.toLowerCase()) && phrase.length < verseText.length;
+        return $.evolve({ selectedPhrase: validSub ? phrase : null });
+      },
+
+      ClearPhrase: () => $.evolve({ selectedPhrase: null }),
 
       ClearSelection: () =>
         $.evolve({
           selAnchor: null,
           selFocus: null,
           isDragging: false,
+          selectedPhrase: null,
+          editingNoteStart: null,
+          editingNoteEnd: null,
+          editingNoteDraft: "",
           inlineDraft: "",
           inlineCompleteOpen: false,
         }),
 
+      StartEditNote: ({ startLine, endLine, text }) =>
+        $.evolve({
+          editingNoteStart: startLine,
+          editingNoteEnd: endLine,
+          editingNoteDraft: text,
+        }),
+
+      EditNoteInput: ({ value }) => $.evolve({ editingNoteDraft: value }),
+
+      SaveEditNote: () => {
+        if ($.model.editingNoteStart === null || $.model.editingNoteEnd === null) return $.model;
+        const nextSource = updateNoteLinesInSource(
+          $.model.source,
+          $.model.editingNoteStart,
+          $.model.editingNoteEnd,
+          $.model.editingNoteDraft,
+        );
+        return $.evolve({
+          source: nextSource,
+          editingNoteStart: null,
+          editingNoteEnd: null,
+          editingNoteDraft: "",
+        }).run(persistCmd({ ...$.model, source: nextSource }));
+      },
+
+      CancelEditNote: () =>
+        $.evolve({ editingNoteStart: null, editingNoteEnd: null, editingNoteDraft: "" }),
+
       InlineInput: ({ value, cursor }) => {
         const sel = activeSelection($.model);
         const doc = parseDocument($.model.source);
-        const computed = evaluateRules(doc, $.model.translation);
+        const computed = evaluateRules(doc, $.model.translation, demoStudyProvider);
         const ctx = { tags: extractAllTags(doc, computed), chains: doc.chains.map((c) => c.name) };
         const items = sel
-          ? completeInlineVerseInput(value, cursor, sel.canonical, $.model.translation, undefined, ctx)
+          ? completeInlineVerseInput(value, cursor, sel.canonical, $.model.translation, demoStudyProvider, ctx)
           : [];
         return $.evolve({
           inlineDraft: value,
@@ -1163,14 +1227,14 @@ export const App = Html.component({
         const sel = activeSelection($.model);
         if (!sel) return $.model;
         const doc = parseDocument($.model.source);
-        const computed = evaluateRules(doc, $.model.translation);
+        const computed = evaluateRules(doc, $.model.translation, demoStudyProvider);
         const ctx = { tags: extractAllTags(doc, computed), chains: doc.chains.map((c) => c.name) };
         const items = completeInlineVerseInput(
           $.model.inlineDraft,
           $.model.inlineCursor,
           sel.canonical,
           $.model.translation,
-          undefined,
+          demoStudyProvider,
           ctx,
         );
         if (items.length === 0) return $.model;
@@ -1183,14 +1247,14 @@ export const App = Html.component({
         const sel = activeSelection($.model);
         if (!sel) return $.model;
         const doc = parseDocument($.model.source);
-        const computed = evaluateRules(doc, $.model.translation);
+        const computed = evaluateRules(doc, $.model.translation, demoStudyProvider);
         const ctx = { tags: extractAllTags(doc, computed), chains: doc.chains.map((c) => c.name) };
         const items = completeInlineVerseInput(
           $.model.inlineDraft,
           $.model.inlineCursor,
           sel.canonical,
           $.model.translation,
-          undefined,
+          demoStudyProvider,
           ctx,
         );
         const picked = items[index] ?? items[0];
@@ -1200,7 +1264,14 @@ export const App = Html.component({
           picked.insertText +
           $.model.inlineDraft.slice(picked.replaceEnd);
         const nextCur = picked.replaceStart + picked.insertText.length;
-        const nextItems = completeInlineVerseInput(nextVal, nextCur, sel.canonical, $.model.translation, undefined, ctx);
+        const nextItems = completeInlineVerseInput(
+          nextVal,
+          nextCur,
+          sel.canonical,
+          $.model.translation,
+          demoStudyProvider,
+          ctx,
+        );
         const keepOpen =
           nextItems.length > 0 &&
           (picked.insertText.endsWith(" ") ||
@@ -1235,11 +1306,14 @@ export const App = Html.component({
       QuickMark: ({ style }) => {
         const sel = activeSelection($.model);
         if (!sel) return $.model;
-        const nextSource = applyGuiMarkToSource($.model.source, sel.canonical, style as MarkStyle, "human:dylan");
+        const nextSource = $.model.selectedPhrase
+          ? applyGuiPhraseMarkToSource($.model.source, sel.canonical, style as MarkStyle, $.model.selectedPhrase, "human:dylan")
+          : applyGuiMarkToSource($.model.source, sel.canonical, style as MarkStyle, "human:dylan");
         return $.evolve({
           source: nextSource,
           selAnchor: null,
           selFocus: null,
+          selectedPhrase: null,
           isDragging: false,
         }).run(persistCmd({ ...$.model, source: nextSource }));
       },
@@ -1253,7 +1327,7 @@ export const App = Html.component({
       // ⌘K Omnibox handlers
       OmniInput: ({ value, cursor }) => {
         const isQueryPrefix = /^(artifacts|marks|xrefs|notes|reads|verses|chains)\s+/i.test(value);
-        const ac = isQueryPrefix ? completeQuery(value, cursor) : [];
+        const ac = isQueryPrefix ? completeQuery(value, cursor, demoStudyProvider) : [];
         return $.evolve({
           omniInput: value,
           omniCursor: cursor,
@@ -1345,7 +1419,7 @@ export const App = Html.component({
       },
 
       OmniTabComplete: () => {
-        const items = completeQuery($.model.omniInput, $.model.omniCursor);
+        const items = completeQuery($.model.omniInput, $.model.omniCursor, demoStudyProvider);
         const picked = items[0];
         if (!picked) return $.model;
         const nextVal =
@@ -1357,7 +1431,8 @@ export const App = Html.component({
           omniInput: nextVal,
           omniCursor: nextCur,
           omniIndex: 0,
-          omniCompleteOpen: completeQuery(nextVal, nextCur).length > 0 && picked.insertText.endsWith(" "),
+          omniCompleteOpen:
+            completeQuery(nextVal, nextCur, demoStudyProvider).length > 0 && picked.insertText.endsWith(" "),
         }).run(
           HtmlCommand.focus(OmniInputRef, () => Msg.Noop()),
           HtmlCommand.select(OmniInputRef, () => Msg.Noop(), { start: nextCur, end: nextCur }),
@@ -1365,7 +1440,7 @@ export const App = Html.component({
       },
 
       OmniPickComplete: ({ index }) => {
-        const items = completeQuery($.model.omniInput, $.model.omniCursor);
+        const items = completeQuery($.model.omniInput, $.model.omniCursor, demoStudyProvider);
         const picked = items[index] ?? items[0];
         if (!picked) return $.evolve({ omniCompleteOpen: false });
         const nextVal =
@@ -1377,7 +1452,8 @@ export const App = Html.component({
           omniInput: nextVal,
           omniCursor: nextCur,
           omniIndex: 0,
-          omniCompleteOpen: completeQuery(nextVal, nextCur).length > 0 && picked.insertText.endsWith(" "),
+          omniCompleteOpen:
+            completeQuery(nextVal, nextCur, demoStudyProvider).length > 0 && picked.insertText.endsWith(" "),
         }).run(
           HtmlCommand.focus(OmniInputRef, () => Msg.Noop()),
           HtmlCommand.select(OmniInputRef, () => Msg.Noop(), { start: nextCur, end: nextCur }),
@@ -1488,7 +1564,7 @@ export const App = Html.component({
       SetScriptTab: ({ tab }) => $.evolve({ scriptTab: tab, copiedItem: null }),
 
       EditorInput: ({ value, cursor }) => {
-        const items = completeScript(value, cursor, $.model.translation);
+        const items = completeScript(value, cursor, $.model.translation, demoStudyProvider);
         return $.evolve({
           source: value,
           editorCursor: cursor,
@@ -1500,7 +1576,7 @@ export const App = Html.component({
       EditorCursorMoved: ({ cursor }) => $.evolve({ editorCursor: cursor }),
 
       EditorCompleteMove: ({ delta }) => {
-        const items = completeScript($.model.source, $.model.editorCursor, $.model.translation);
+        const items = completeScript($.model.source, $.model.editorCursor, $.model.translation, demoStudyProvider);
         if (items.length === 0) return $.model;
         return $.evolve({
           editorCompleteIndex: ($.model.editorCompleteIndex + delta + items.length) % items.length,
@@ -1508,7 +1584,7 @@ export const App = Html.component({
       },
 
       EditorCompleteAccept: ({ index }) => {
-        const items = completeScript($.model.source, $.model.editorCursor, $.model.translation);
+        const items = completeScript($.model.source, $.model.editorCursor, $.model.translation, demoStudyProvider);
         const picked = items[index] ?? items[0];
         if (!picked) return $.evolve({ editorCompleteOpen: false });
         const nextSource =
@@ -1567,7 +1643,7 @@ export const App = Html.component({
 
   view: (h, model) => {
     const doc = parseDocument(model.source);
-    const computedMarks = evaluateRules(doc, model.translation);
+    const computedMarks = evaluateRules(doc, model.translation, demoStudyProvider);
     const allMarks: readonly MarkArtifact[] = [
       ...doc.artifacts.filter((a): a is MarkArtifact => a.kind === "mark"),
       ...computedMarks,
@@ -1691,18 +1767,18 @@ export const App = Html.component({
             model.inlineCursor,
             sel.canonical,
             model.translation,
-            undefined,
+            demoStudyProvider,
             inlineCtx,
           )
         : [];
     const inlineIntent = detectInlineIntent(model.inlineDraft);
     const editorCompletions =
       model.openPanel === "script" && model.editorCompleteOpen
-        ? completeScript(model.source, model.editorCursor, model.translation)
+        ? completeScript(model.source, model.editorCursor, model.translation, demoStudyProvider)
         : [];
     const omniCompletions =
       model.openPanel === "omni" && model.omniCompleteOpen
-        ? completeQuery(model.omniInput, model.omniCursor)
+        ? completeQuery(model.omniInput, model.omniCursor, demoStudyProvider)
         : [];
     const omniData = model.openPanel === "omni" ? buildOmniEntries(model) : null;
 
@@ -1710,8 +1786,9 @@ export const App = Html.component({
     const lastVisible = model.visibleChapters[model.visibleChapters.length - 1];
     const prevChap = firstVisible ? prevLoadedChapter(firstVisible) : null;
     const nextChap = lastVisible ? nextLoadedChapter(lastVisible) : null;
+    const isMultiVerseDrag = model.isDragging && model.selAnchor !== null && model.selAnchor !== model.selFocus;
 
-    return h.div.class("page", `theme-${model.theme}`, model.isDragging && "is-dragging").children(
+    return h.div.class("page", `theme-${model.theme}`, isMultiVerseDrag && "is-dragging").children(
       h.div.ref(ReaderTopRef).class("top-anchor"),
 
       // =====================================================================
@@ -2251,18 +2328,28 @@ export const App = Html.component({
                   sel.verses.length > 1
                     ? h.span.class("dock-count").children(`${sel.verses.length} verses`)
                     : null,
+                  model.selectedPhrase
+                    ? h.button
+                        .class("dock-phrase-chip")
+                        .attr("type", "button")
+                        .attr("title", "Click a color dot to highlight this phrase, or click × to mark whole verse")
+                        .on("click", Msg.ClearPhrase())
+                        .children(`“${model.selectedPhrase.length > 34 ? `${model.selectedPhrase.slice(0, 34)}…` : model.selectedPhrase}” ×`)
+                    : null,
                 ),
                 h.div.class("dock-swatches").children(
                   ...SWATCHES.map((st) =>
                     h.button
                       .key(st)
-                      .class(`dot dot-${st}`, existingHumanMark?.style === st && "is-current")
+                      .class(`dot dot-${st}`, !model.selectedPhrase && existingHumanMark?.style === st && "is-current")
                       .attr("type", "button")
                       .attr(
                         "title",
-                        existingHumanMark?.style === st
-                          ? `Remove ${st} highlight from ${humanRefLabel(sel.canonical)}`
-                          : `Highlight ${humanRefLabel(sel.canonical)} (${st})`,
+                        model.selectedPhrase
+                          ? `Highlight phrase "${model.selectedPhrase}" (${st})`
+                          : existingHumanMark?.style === st
+                            ? `Remove ${st} highlight from ${humanRefLabel(sel.canonical)}`
+                            : `Highlight ${humanRefLabel(sel.canonical)} (${st})`,
                       )
                       .on("click", Msg.QuickMark({ style: st }))
                       .children(st === "underline" ? "U" : ""),
@@ -2364,10 +2451,43 @@ export const App = Html.component({
                       ),
                     ),
                     ...selNotes.map((n) =>
-                      h.div.key(n.id).class("d-item").children(
-                        renderInlineNote(h, n.text, n.tags),
-                        blamePill(h, n.blame, n.line, n.endLine),
-                      ),
+                      model.editingNoteStart === n.line
+                        ? h.form
+                            .key(`edit:${n.id}`)
+                            .class("note-edit-form")
+                            .on("submit", Msg.SaveEditNote())
+                            .children(
+                              h.textarea
+                                .class("note-edit-area")
+                                .attr("rows", String(Math.min(5, Math.max(2, n.text.split("\n").length))))
+                                .value(model.editingNoteDraft)
+                                .on("input", ({ value }) => Msg.EditNoteInput({ value }))
+                                .on(
+                                  "keydown",
+                                  ({ key, meta, ctrl }) => {
+                                    if (key === "Escape") return Msg.CancelEditNote();
+                                    if (key === "Enter" && (meta || ctrl)) return Msg.SaveEditNote();
+                                    return undefined;
+                                  },
+                                  { preventDefault: true },
+                                ),
+                              h.div.class("note-edit-actions").children(
+                                h.button.class("drop-pill is-active").attr("type", "submit").children("Save"),
+                                h.button
+                                  .class("drop-pill")
+                                  .attr("type", "button")
+                                  .on("click", Msg.CancelEditNote())
+                                  .children("Cancel"),
+                              ),
+                            )
+                        : h.div.key(n.id).class("d-item").children(
+                            h.span
+                              .class("editable-note")
+                              .attr("title", "Click to edit this note in place")
+                              .on("click", Msg.StartEditNote({ startLine: n.line, endLine: n.endLine, text: n.text }))
+                              .children(renderInlineNote(h, n.text, n.tags)),
+                            blamePill(h, n.blame, n.line, n.endLine),
+                          ),
                     ),
                     ...selXrefs.map((x) => {
                       const target = sel.verses.some((v) => expandRefToVerses(x.from).includes(v))

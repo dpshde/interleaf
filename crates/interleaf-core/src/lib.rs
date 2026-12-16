@@ -3,8 +3,8 @@ pub mod refs;
 pub mod v11n_eng;
 
 pub use parser::{
-    parse_actor, parse_document, validate_where_expr, ActorKind, Artifact, Blame, ChainDef,
-    Diagnostic, DocHeader, ParsedDocument, RuleDef,
+    format_document, parse_actor, parse_document, validate_where_expr, ActorKind, Artifact, Blame,
+    ChainDef, Diagnostic, DocHeader, ParsedDocument, RuleDef,
 };
 pub use refs::{lookup_book, parse_ref, BookMeta, ParsedRef, BOOKS};
 pub use v11n_eng::eng_max_verse;
@@ -121,9 +121,20 @@ mod tests {
         let rom8 = include_str!("../../../examples/romans-8-study.leaf");
         let doc1 = parse_document(rom8);
         assert!(doc1.diagnostics.is_empty(), "romans-8-study.leaf diags: {:?}", doc1.diagnostics);
+        let fmt1 = format_document(rom8);
+        assert_eq!(fmt1, format_document(&fmt1), "format_document must be idempotent");
 
         let chesed = include_str!("../../../examples/strongs-chesed.leaf");
         let doc2 = parse_document(chesed);
         assert!(doc2.diagnostics.is_empty(), "strongs-chesed.leaf diags: {:?}", doc2.diagnostics);
+        let fmt2 = format_document(chesed);
+        assert_eq!(fmt2, format_document(&fmt2), "multi-paragraph note: format must be idempotent");
+
+        // Non-canonical ref & redundant status stripped cleanly by format_document
+        let messy = "by human:dylan\nstatus verified\n@Rom 8:1-2\n  xref -> rom 5:1, jn 3:18\n";
+        let clean = format_document(messy);
+        assert!(clean.contains("@ROM.8.1-2"));
+        assert!(clean.contains("xref -> ROM.5.1, JHN.3.18"));
+        assert!(!clean.contains("status verified"));
     }
 }

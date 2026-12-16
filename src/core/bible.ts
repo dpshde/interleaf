@@ -1,4 +1,3 @@
-import corpusJson from "../data/corpus.json";
 import { engMaxVerse } from "./v11n-eng";
 
 export type Testament = "OT" | "NT";
@@ -148,47 +147,6 @@ for (const b of BOOKS) {
   }
 }
 
-export const STRONGS_LEXICON: readonly StrongsEntry[] = corpusJson.strongsLexicon;
-export const STRONGS_BY_CODE: ReadonlyMap<string, StrongsEntry> = new Map(
-  STRONGS_LEXICON.map((s) => [s.code, s]),
-);
-
-export const CORPUS_VERSES: readonly VerseEntry[] = corpusJson.verses as VerseEntry[];
-export const VERSE_BY_REF: ReadonlyMap<string, VerseEntry> = new Map(
-  CORPUS_VERSES.map((v) => [v.ref, v]),
-);
-
-export const LOADED_CHAPTERS: readonly string[] = Array.from(
-  new Set(CORPUS_VERSES.map((v) => `${v.book}.${v.chapter}`)),
-);
-
-const CHAPTER_LAYOUT = (corpusJson as unknown as { chapterLayout?: Record<string, ChapterBlock[]> })
-  .chapterLayout ?? {};
-
-export function versesInChapter(chapterRef: string): readonly VerseEntry[] {
-  const [book, chStr] = chapterRef.split(".");
-  const ch = Number(chStr);
-  return CORPUS_VERSES.filter((v) => v.book === book && v.chapter === ch);
-}
-
-export function layoutForChapter(chapterRef: string): readonly ChapterBlock[] {
-  const blocks = CHAPTER_LAYOUT[chapterRef];
-  if (blocks && blocks.length > 0) return blocks;
-  return [{ kind: "para", poetry: false, verses: versesInChapter(chapterRef).map((v) => v.ref) }];
-}
-
-export function nextLoadedChapter(chapterRef: string): string | null {
-  const idx = LOADED_CHAPTERS.indexOf(chapterRef);
-  if (idx === -1 || idx + 1 >= LOADED_CHAPTERS.length) return null;
-  return LOADED_CHAPTERS[idx + 1];
-}
-
-export function prevLoadedChapter(chapterRef: string): string | null {
-  const idx = LOADED_CHAPTERS.indexOf(chapterRef);
-  if (idx <= 0) return null;
-  return LOADED_CHAPTERS[idx - 1];
-}
-
 export function resolveBookCode(input: string): string | null {
   const cleaned = input.trim().toLowerCase().replace(/\.$/, "");
   return ALIAS_TO_CODE.get(cleaned) ?? ALIAS_TO_CODE.get(cleaned.replace(/\s+/g, "")) ?? null;
@@ -329,13 +287,20 @@ export function expandRefToVerses(
     const endCh = p.endChapter ?? p.chapter;
     const out: string[] = [];
     for (let ch = p.chapter; ch <= endCh; ch++) {
-      const loaded = versesInChapter(`${p.book}.${ch}`);
-      for (const v of loaded) out.push(v.ref);
+      const hi = maxVerse(p.book, ch);
+      for (let v = 1; v <= hi; v++) out.push(`${p.book}.${ch}.${v}`);
     }
     return out;
   }
 
-  return CORPUS_VERSES.filter((v) => v.book === p.book).map((v) => v.ref);
+  const book = BOOK_BY_CODE.get(p.book);
+  if (!book) return [];
+  const out: string[] = [];
+  for (let ch = 1; ch <= book.chapters; ch++) {
+    const hi = maxVerse(p.book, ch);
+    for (let v = 1; v <= hi; v++) out.push(`${p.book}.${ch}.${v}`);
+  }
+  return out;
 }
 
 export function refInScope(ref: string, scope: string): boolean {

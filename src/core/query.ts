@@ -14,7 +14,7 @@ import type {
   ParsedDocument,
   XrefRel,
 } from "./parser";
-import { defaultStudyProvider, type StudyProvider } from "./provider";
+import { emptyStudyProvider, type StudyProvider } from "./provider";
 
 interface EvalContext {
   readonly ref: string;
@@ -337,7 +337,7 @@ export function evalWhereExpression(
 export function evaluateRules(
   doc: ParsedDocument,
   activeTranslation: Translation,
-  provider: StudyProvider = defaultStudyProvider,
+  provider: StudyProvider = emptyStudyProvider,
 ): readonly MarkArtifact[] {
   const out: MarkArtifact[] = [];
   for (const rule of doc.rules) {
@@ -412,7 +412,7 @@ export function evaluateQuery(
   doc: ParsedDocument,
   computedMarks: readonly MarkArtifact[],
   activeTranslation: Translation,
-  provider: StudyProvider = defaultStudyProvider,
+  provider: StudyProvider = emptyStudyProvider,
 ): QueryResult {
   const q = rawQuery.trim();
   if (!q) return { ok: true, target: "artifacts", groupBy: null, items: [] };
@@ -659,7 +659,7 @@ export function composeQueryParts(
 
 export function liftShorthandToQuery(
   raw: string,
-  provider: StudyProvider = defaultStudyProvider,
+  provider: StudyProvider = emptyStudyProvider,
 ): { readonly label: string; readonly query: string } | null {
   const s = raw.trim();
   if (!s || /^(artifacts|marks|xrefs|notes|reads|verses|chains)\b/i.test(s)) return null;

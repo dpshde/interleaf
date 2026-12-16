@@ -865,3 +865,151 @@ pub fn parse_document(source: &str) -> ParsedDocument {
 
     ParsedDocument { header, artifacts, chains, rules, diagnostics: diags }
 }
+
+fn format_meta(meta: &Meta) -> String {
+    let mut parts = Vec::new();
+    if let Some(ref r) = meta.rel {
+        parts.push(format!("rel {r}"));
+    }
+    if let Some(ref p) = meta.plan {
+        parts.push(format!("plan \"{p}\""));
+    }
+    if let Some(ref b) = meta.by {
+        parts.push(format!("by {b}"));
+    }
+    if let Some(ref v) = meta.verified_by {
+        match meta.verified_date {
+            Some(ref d) => parts.push(format!("verified {v} {d}")),
+            None => parts.push(format!("verified {v}")),
+        }
+    }
+    if let Some(ref d) = meta.date {
+        parts.push(format!("date {d}"));
+    }
+    parts.join(", ")
+}
+
+/// Canonical, idempotent `.leaf` formatter (`interleaf fmt`).
+pub fn format_document(source: &str) -> String {
+    let lines: Vec<&str> = source.lines().collect();
+    let mut out: Vec<String> = Vec::new();
+    let mut in_note = false;
+    let mut note_indent = 0usize;
+
+    for (i, raw) in lines.iter().enumerate() {
+        let indent = raw.len() - raw.trim_start().len();
+        let trimmed = raw.trim();
+
+        if in_note {
+            if trimmed.is_empty() {
+                let mut next_indent = 0usize;
+                for later in &lines[i + 1..] {
+                    if !later.trim().is_empty() {
+                        next_indent = later.len() - later.trim_start().len();
+                        break;
+                    }
+                }
+                if next_indent > note_indent {
+                    out.push(String::new());
+                    continue;
+                }
+                in_note = false;
+                if out.last().is_some_and(|l| !l.is_empty()) {
+                    out.push(String::new());
+                }
+                continue;
+            }
+            if indent > note_indent {
+                out.push(format!("    {trimmed}"));
+                continue;
+            }
+            in_note = false;
+        }
+
+        if trimmed.is_empty() {
+            if out.last().is_some_and(|l| !l.is_empty()) {
+                out.push(String::new());
+            }
+            continue;
+        }
+        if trimmed.starts_with('#') {
+            out.push(trimmed.to_string());
+            continue;
+        }
+        if trimmed.starts_with("status ") {
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("translation ") {
+            out.push(format!("translation {}", rest.trim().to_ascii_uppercase()));
+            continue;
+        }
+        if ["title ", "v11n ", "by ", "date "].iter().any(|k| trimmed.starts_with(k)) {
+            let (k, v) = trimmed.split_once(' ').unwrap();
+            out.push(format!("{k} {}", v.trim()));
+            continue;
+        }
+        if let Some(raw_ref) = trimmed.strip_prefix('@') {
+            if out.last().is_some_and(|l| !l.is_empty()) {
+                out.push(String::new());
+            }
+            let canon = parse_ref(raw_ref).map(|p| p.canonical).unwrap_or_else(|| raw_ref.trim().to_string());
+            out.push(format!("@{canon}"));
+            continue;
+        }
+        if trimmed.starts_with("chain \"") || trimmed.starts_with("rule \"") {
+            let (body, meta, _) = split_trailing_bracket(trimmed);
+            if out.last().is_some_and(|l| !l.is_empty()) {
+                out.push(String::new());
+            }
+            let fm = meta.as_ref().map(format_meta).unwrap_or_default();
+            out.push(if fm.is_empty() { body.to_string() } else { format!("{body} [{fm}]") });
+            continue;
+        }
+        if trimmed.starts_with("note:") {
+            let (body, meta, _) = split_trailing_bracket(trimmed);
+            let fm = meta.as_ref().map(format_meta).unwrap_or_default();
+            out.push(if fm.is_empty() { format!("  {body}") } else { format!("  {body} [{fm}]") });
+            in_note = true;
+            note_indent = indent;
+            continue;
+        }
+        if trimmed.starts_with("xref ") {
+            let (body, meta, _) = split_trailing_bracket(trimmed);
+            if let Some(rest) = body.strip_prefix("xref ") {
+                let (arrow, targets) = if let Some(t) = rest.trim().strip_prefix("<->") {
+                    ("<->", t)
+                } else if let Some(t) = rest.trim().strip_prefix("->") {
+                    ("->", t)
+                } else {
+                    ("->", rest)
+                };
+                let canon_targets: Vec<String> = targets
+                    .split(',')
+                    .map(|t| parse_ref(t).map(|p| p.canonical).unwrap_or_else(|| t.trim().to_string()))
+                    .collect();
+                let fm = meta.as_ref().map(format_meta).unwrap_or_default();
+                let base = format!("  xref {arrow} {}", canon_targets.join(", "));
+                out.push(if fm.is_empty() { base } else { format!("{base} [{fm}]") });
+                continue;
+            }
+        }
+        if trimmed.contains("->") && !trimmed.starts_with("note ") && !trimmed.starts_with("where ") {
+            let chain_refs: Vec<String> = trimmed
+                .split("->")
+                .map(|t| parse_ref(t).map(|p| p.canonical).unwrap_or_else(|| t.trim().to_string()))
+                .collect();
+            out.push(format!("  {}", chain_refs.join(" -> ")));
+            continue;
+        }
+        let (body, meta, _) = split_trailing_bracket(trimmed);
+        let fm = meta.as_ref().map(format_meta).unwrap_or_default();
+        out.push(if fm.is_empty() { format!("  {body}") } else { format!("  {body} [{fm}]") });
+    }
+
+    while out.last().is_some_and(|l| l.is_empty()) {
+        out.pop();
+    }
+    let mut joined = out.join("\n");
+    joined.push('\n');
+    joined
+}

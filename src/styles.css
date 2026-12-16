@@ -571,6 +571,53 @@ body,
   border-radius: 4px;
 }
 
+.dock-phrase-chip {
+  border: none;
+  background: var(--hl-gold);
+  color: var(--ink);
+  font-family: var(--font-serif);
+  font-size: 12px;
+  font-style: italic;
+  padding: 2px 8px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.editable-note {
+  cursor: text;
+  border-radius: 4px;
+}
+
+.editable-note:hover {
+  background: var(--subtle);
+}
+
+.note-edit-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.note-edit-area {
+  width: 100%;
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  padding: 7px 9px;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  line-height: 1.5;
+  resize: vertical;
+  outline: none;
+}
+
+.note-edit-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .dock-swatches {
   display: flex;
   align-items: center;

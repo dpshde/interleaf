@@ -2,6 +2,7 @@ import fs from "fs";
 import { expandRefToVerses, humanRefLabel, parseRef } from "../src/core/bible";
 import {
   applyGuiMarkToSource,
+  applyGuiPhraseMarkToSource,
   applyGuiReadToSource,
   deleteLinesFromSource,
   evaluateQuery,
@@ -11,9 +12,11 @@ import {
   parseDocument,
   parseQueryParts,
   passageTouchHistory,
+  updateNoteLinesInSource,
   verifyLineInSource,
 } from "../src/core/lang";
 import { PRESETS } from "../src/core/presets";
+import { demoStudyProvider } from "../src/demo-provider";
 
 const vectors = JSON.parse(fs.readFileSync(new URL("../vectors/v0.1.json", import.meta.url), "utf8"));
 let checks = 0;
@@ -79,12 +82,12 @@ for (const d of vectors.documents) {
   assert(f1 === f2, `${d.id}: formatDocument not idempotent`);
 }
 
-// 3. Query & shorthand vectors (4 cases)
+// 3. Query & shorthand vectors
 const baseDoc = parseDocument(PRESETS[0].source);
-const baseRules = evaluateRules(baseDoc, "BSB");
+const baseRules = evaluateRules(baseDoc, "BSB", demoStudyProvider);
 for (const q of vectors.queries) {
   if (q.shorthand) {
-    const lifted = liftShorthandToQuery(q.shorthand);
+    const lifted = liftShorthandToQuery(q.shorthand, demoStudyProvider);
     assert(lifted?.query === q.expectLifted, `${q.id}: got ${lifted?.query}`);
     continue;
   }
@@ -92,7 +95,7 @@ for (const q of vectors.queries) {
     const parts = parseQueryParts(q.query);
     assert(JSON.stringify(parts.clauses) === JSON.stringify(q.expectClauses), `${q.id}: clauses=${JSON.stringify(parts.clauses)}`);
   }
-  const res = evaluateQuery(q.query, baseDoc, baseRules, "BSB");
+  const res = evaluateQuery(q.query, baseDoc, baseRules, "BSB", demoStudyProvider);
   assert(res.ok && res.items.length >= q.minHits, `${q.id}: ok=${res.ok} hits=${res.items.length}`);
 }
 
@@ -123,5 +126,15 @@ const readSrc2 = applyGuiReadToSource(readSrc, "PSA.23", "2026-12-15", null, "hu
 assert(readSrc2 === readSrc, "read log idempotent for same date");
 const touches = passageTouchHistory(parseDocument(readSrc), "PSA.23");
 assert(touches.length === 2 && touches[0].date === "2026-12-15", "touch history newest-first");
+
+// 6. In-place note edit + phrase highlight round-trip
+let editSrc = PRESETS[0].source;
+const origNote = parseDocument(editSrc).artifacts.find((a) => a.kind === "note" && a.ref === "ROM.8.1-2")!;
+editSrc = updateNoteLinesInSource(editSrc, origNote.line, origNote.endLine, "Updated insight on union with Christ");
+const updatedNote = parseDocument(editSrc).artifacts.find((a) => a.kind === "note" && a.ref === "ROM.8.1-2")!;
+assert(updatedNote.kind === "note" && updatedNote.text === "Updated insight on union with Christ" && updatedNote.tags.includes("#justification"), "in-place note edit preserves tags");
+
+editSrc = applyGuiPhraseMarkToSource(editSrc, "ROM.5.2", "pink", "hope of the glory of God", "human:dylan");
+assert(parseDocument(editSrc).artifacts.some((a) => a.kind === "mark" && a.ref === "ROM.5.2" && a.quote === "hope of the glory of God"), "phrase mark round-trip");
 
 console.log(`ALL CONFORMANCE VECTORS + ROUND-TRIP ASSERTIONS PASSED (${checks} checks).`);

@@ -5,6 +5,11 @@
   "type": "module",
   "description": "Agent-first, human-editable plain-text Bible study artifacts language, strict-blame engine, and Effect UI reader (tentative name).",
   "license": "MIT",
+  "exports": {
+    "./core": "./src/core/lang.ts",
+    "./bible": "./src/core/bible.ts",
+    "./highlight": "./src/core/highlight.ts"
+  },
   "scripts": {
     "sync:agentic": "node scripts/sync-agentic.mjs",
     "check:agentic": "node scripts/check-agentic.mjs",

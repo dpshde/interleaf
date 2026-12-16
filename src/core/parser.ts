@@ -1127,6 +1127,58 @@ export function applyGuiMarkToSource(
   return insertIntoRefBlock(source, ref, `  mark ${style}${meta}`);
 }
 
+export function applyGuiPhraseMarkToSource(
+  source: string,
+  ref: string,
+  style: MarkStyle,
+  phrase: string,
+  actor = "human:dylan",
+): string {
+  const cleanPhrase = phrase.trim().replace(/"/g, '\\"');
+  if (!cleanPhrase) return applyGuiMarkToSource(source, ref, style, actor);
+  const doc = parseDocument(source);
+  const needBy = doc.header.by !== actor;
+  const meta = needBy ? ` [by ${actor}]` : "";
+  return insertIntoRefBlock(source, ref, `  mark ${style} "${cleanPhrase}"${meta}`);
+}
+
+export function updateNoteLinesInSource(
+  source: string,
+  startLine: number,
+  endLine: number,
+  nextText: string,
+): string {
+  const cleaned = nextText.trim();
+  if (!cleaned) return deleteLinesFromSource(source, startLine, endLine);
+  const lines = source.split(/\r?\n/);
+  const sIdx = Math.max(0, startLine - 1);
+  const count = Math.max(1, endLine - startLine + 1);
+  const origHeader = lines[sIdx] ?? "";
+  const { body, meta } = extractTrailingBracket(origHeader.trim());
+  const fmtMeta = meta ? formatMeta(meta) : "";
+  const metaStr = fmtMeta ? ` [${fmtMeta}]` : "";
+
+  // Preserve existing #tags from the original note header
+  const existingTags: string[] = [];
+  const afterQuoteOrColon = body.startsWith("note:")
+    ? body.slice(5)
+    : body.replace(/^note\s+"(?:[^"\\]|\\.)*"/, "");
+  for (const tok of afterQuoteOrColon.split(/\s+/).filter((t) => t.startsWith("#"))) {
+    existingTags.push(tok);
+  }
+  const tagStr = existingTags.length > 0 ? ` ${existingTags.join(" ")}` : "";
+
+  let replacement: string[];
+  if (cleaned.includes('"') || cleaned.includes("\n")) {
+    const bodyLines = cleaned.split(/\r?\n/).map((l) => (l.trim() ? `    ${l.trim()}` : ""));
+    replacement = [`  note:${tagStr}${metaStr}`, ...bodyLines];
+  } else {
+    replacement = [`  note "${cleaned}"${tagStr}${metaStr}`];
+  }
+  lines.splice(sIdx, count, ...replacement);
+  return lines.join("\n");
+}
+
 export function deleteLinesFromSource(source: string, startLine: number, endLine = startLine): string {
   const lines = source.split(/\r?\n/);
   const sIdx = Math.max(0, startLine - 1);

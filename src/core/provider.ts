@@ -1,17 +1,9 @@
-import {
-  CORPUS_VERSES,
-  LOADED_CHAPTERS,
-  STRONGS_BY_CODE,
-  STRONGS_LEXICON,
-  type StrongsEntry,
-  VERSE_BY_REF,
-  type VerseEntry,
-  versesInChapter,
-} from "./bible";
+import { type StrongsEntry, type VerseEntry } from "./bible";
+import { engMaxVerse } from "./v11n-eng";
 
 /**
- * Pure pluggable data boundary between the language engine and any host client
- * (route.bible Web/iOS, Obsidian, CLI, MCP server, or this playground).
+ * Pure pluggable data boundary between the zero-data Interleaf core and any host client
+ * (route.bible Web/iOS, Obsidian, CLI, MCP server, or the demo showcase).
  */
 export interface StudyProvider {
   readonly verses: readonly VerseEntry[];
@@ -22,14 +14,11 @@ export interface StudyProvider {
   chapterVerseCount(book: string, chapter: number): number;
 }
 
-export const defaultStudyProvider: StudyProvider = {
-  verses: CORPUS_VERSES,
-  loadedChapters: LOADED_CHAPTERS,
-  strongsLexicon: STRONGS_LEXICON,
-  getVerse: (ref) => VERSE_BY_REF.get(ref),
-  lookupStrongs: (code) => STRONGS_BY_CODE.get(code.toUpperCase()),
-  chapterVerseCount: (book, chapter) => {
-    const list = versesInChapter(`${book}.${chapter}`);
-    return list.length > 0 ? list.length : 176;
-  },
+export const emptyStudyProvider: StudyProvider = {
+  verses: [],
+  loadedChapters: [],
+  strongsLexicon: [],
+  getVerse: () => undefined,
+  lookupStrongs: () => undefined,
+  chapterVerseCount: (book, chapter) => engMaxVerse(book, chapter) ?? 176,
 };
