@@ -1606,6 +1606,18 @@ body,
   padding: 6px 2px 0;
 }
 
+.xref-rec-row.is-in-note {
+  padding-top: 2px;
+}
+
+.xref-rec-row.is-in-note .xref-rec-btn {
+  background: var(--bg);
+}
+
+.xref-rec-row.is-in-note .xref-rec-btn:hover {
+  background: var(--accent-soft);
+}
+
 .xref-rec-label {
   font-family: var(--font-ui);
   font-size: 11px;

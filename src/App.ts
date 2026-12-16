@@ -4921,10 +4921,11 @@ export const App = Html.component({
         if (draftSuggestedXrefs.length >= 4) break;
       }
     }
-    const noteSuggestedXrefs: Array<{ anchorRef: string; targetRef: string }> = [];
+    const noteSuggestedByNoteId = new Map<string, Array<{ anchorRef: string; targetRef: string }>>();
     if (sel) {
       for (const n of selNotes) {
         const anchorRef = n.ref;
+        const recs: Array<{ anchorRef: string; targetRef: string }> = [];
         for (const targetRef of extractProseRefs(n.text)) {
           if (
             existingLinkedRefs.has(targetRef) ||
@@ -4935,10 +4936,10 @@ export const App = Html.component({
             continue;
           }
           seenSuggestedTargets.add(targetRef);
-          noteSuggestedXrefs.push({ anchorRef, targetRef });
-          if (noteSuggestedXrefs.length >= 6) break;
+          recs.push({ anchorRef, targetRef });
+          if (recs.length >= 6) break;
         }
-        if (noteSuggestedXrefs.length >= 6) break;
+        if (recs.length > 0) noteSuggestedByNoteId.set(n.id, recs);
       }
     }
     const isScriptSourceOpen = model.openPanel === "script" && model.scriptTab === "source";
@@ -6275,7 +6276,7 @@ export const App = Html.component({
                 : null,
 
               // Existing notes, cross-refs, chains, expandable touch history, AI proposals, and Strong's
-              selNotes.length > 0 || selXrefs.length > 0 || noteSuggestedXrefs.length > 0 || selRules.length > 0 || selChains.length > 0 || (model.touchHistoryOpen && selTouches.length > 0) || orderedSelStrongs.length > 0
+              selNotes.length > 0 || selXrefs.length > 0 || selRules.length > 0 || selChains.length > 0 || (model.touchHistoryOpen && selTouches.length > 0) || orderedSelStrongs.length > 0
                 ? h.div.class("dock-details").children(
                     model.touchHistoryOpen && selTouches.length > 0
                       ? h.div.class("touch-list").children(
@@ -6378,6 +6379,29 @@ export const App = Html.component({
                                     : h.div
                                         .class("dock-note-body")
                                         .children(...renderNoteRichLines(h, n.text, n.id)),
+                                  (noteSuggestedByNoteId.get(n.id)?.length ?? 0) > 0
+                                    ? h.div.class("xref-rec-row is-in-note").children(
+                                        h.span.class("xref-rec-label").children("Add xref"),
+                                        ...(noteSuggestedByNoteId.get(n.id) ?? []).map((rec) =>
+                                          h.button
+                                            .key(`nrec:${n.id}:${rec.targetRef}`)
+                                            .class("xref-rec-btn")
+                                            .attr("type", "button")
+                                            .attr(
+                                              "title",
+                                              `Add xref -> ${rec.targetRef} under @${rec.anchorRef}`,
+                                            )
+                                            .on(
+                                              "click",
+                                              Msg.QuickAddXref({
+                                                anchorRef: rec.anchorRef,
+                                                targetRef: rec.targetRef,
+                                              }),
+                                            )
+                                            .children(`+ → ${humanRefLabel(rec.targetRef)}`),
+                                        ),
+                                      )
+                                    : null,
                                   h.div.class("dock-note-foot", n.tags.length === 0 && "no-tags").children(
                                     n.tags.length > 0
                                       ? h.div.class("dock-note-tags").children(
@@ -6425,29 +6449,6 @@ export const App = Html.component({
                         blamePill(h, x.blame, x.line, x.endLine, x.sourceFile),
                       );
                     }),
-                    noteSuggestedXrefs.length > 0
-                      ? h.div.class("xref-rec-row").children(
-                          h.span.class("xref-rec-label").children("Add xref"),
-                          ...noteSuggestedXrefs.map((rec) =>
-                            h.button
-                              .key(`nrec:${rec.anchorRef}:${rec.targetRef}`)
-                              .class("xref-rec-btn")
-                              .attr("type", "button")
-                              .attr(
-                                "title",
-                                `Add xref -> ${rec.targetRef} under @${rec.anchorRef}`,
-                              )
-                              .on(
-                                "click",
-                                Msg.QuickAddXref({
-                                  anchorRef: rec.anchorRef,
-                                  targetRef: rec.targetRef,
-                                }),
-                              )
-                              .children(`+ → ${humanRefLabel(rec.targetRef)}`),
-                          ),
-                        )
-                      : null,
                     ...selRules.map((rm) =>
                       h.div.key(rm.id).class("d-item").children(
                         h.span.class("rule-label").children(
