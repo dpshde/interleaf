@@ -36,6 +36,16 @@ import {
   SetGitHubAutoSync,
   StartGitHubOAuth,
 } from "./storage";
+import {
+  applyShortcutOverride,
+  eventToShortcutCombo,
+  formatShortcutCombo,
+  parseShortcutCombo,
+  resolveShortcutCombo,
+  SHORTCUT_CATEGORIES,
+  SHORTCUT_COMMANDS,
+  type ShortcutId,
+} from "./core/shortcuts";
 import { computeLayersSignature, makeBlankLeafSource, sanitizeLayerFilename } from "./core/github-sync";
 import {
   BOOK_BY_CODE,
@@ -117,7 +127,7 @@ import { getStudyTools } from "./study-tools-loader";
 const SKILL_INSTALL_CURL =
   "mkdir -p ~/.agents/skills/interleaf && curl -fsSL https://raw.githubusercontent.com/dpshde/interleaf/main/skills/interleaf/SKILL.md -o ~/.agents/skills/interleaf/SKILL.md";
 
-const Panel = Schema.Literals(["none", "chapter", "display", "omni", "script"]);
+const Panel = Schema.Literals(["none", "chapter", "display", "omni", "script", "shortcuts"]);
 type Panel = typeof Panel.Type;
 
 const ScriptTab = Schema.Literals(["source", "history", "ir", "spec"]);
@@ -322,6 +332,8 @@ const Model = Schema.Struct({
   theme: Schema.Literals(["paper", "ink"]),
   font: ReadingFont,
   orderMode: OrderModeSchema,
+  keybindings: Schema.Record(Schema.String, Schema.String),
+  recordingShortcutId: Schema.NullOr(Schema.String),
   dataRev: Schema.Number,
   skillMd: Schema.NullOr(Schema.String),
 });
@@ -514,6 +526,10 @@ const Msg = UiSchema.TaggedEnum({
   SetFont: { font: ReadingFont },
   SetTheme: { theme: Schema.Literals(["paper", "ink"]) },
   ToggleTheme: {},
+  StartRecordShortcut: { id: Schema.String },
+  CancelRecordShortcut: {},
+  SetShortcutBinding: { id: Schema.String, combo: Schema.String },
+  ResetShortcuts: {},
   DataHydrated: {},
   SkillMdLoaded: { content: Schema.String },
   FormattedSource: { source: Schema.String },
@@ -1164,6 +1180,11 @@ interface OmniEntry {
   readonly kind: "jump" | "result" | "action" | "query";
   readonly badge: string;
   readonly tone?: "ai";
+  readonly section?: string;
+  readonly meta?: string;
+  readonly shortcut?: string;
+  readonly compact?: boolean;
+  readonly isVerse?: boolean;
   readonly title: string;
   readonly subtitle?: string;
   readonly groupKey?: string;
@@ -1172,6 +1193,37 @@ interface OmniEntry {
   readonly sourceLine?: number;
   readonly sourceFile?: string;
   readonly action: Msg;
+}
+
+function cleanStrongsGloss(gloss: string, fallback = ""): string {
+  const parts = gloss
+    .split(",")
+    .map((p) => p.trim())
+    .filter((p) => p.length > 0 && !/^v{2,}$/i.test(p));
+  return parts.length > 0 ? parts.join(", ") : fallback;
+}
+
+function makeKwicSnippet(text: string, spec: OmniHighlightSpec | null, maxChars = 116): string {
+  if (!spec || text.length <= maxChars) return text;
+  const lower = text.toLowerCase();
+  let matchIdx = -1;
+  for (const p of spec.phrases) {
+    const idx = lower.indexOf(p.toLowerCase());
+    if (idx !== -1 && (matchIdx === -1 || idx < matchIdx)) matchIdx = idx;
+  }
+  if (matchIdx === -1) {
+    for (const t of spec.terms) {
+      const idx = lower.indexOf(t.toLowerCase());
+      if (idx !== -1 && (matchIdx === -1 || idx < matchIdx)) matchIdx = idx;
+    }
+  }
+  if (matchIdx === -1 || matchIdx <= 42) return text;
+  let start = Math.max(0, matchIdx - 34);
+  if (start > 0) {
+    const nextSpace = text.indexOf(" ", start);
+    if (nextSpace !== -1 && nextSpace < matchIdx - 4) start = nextSpace + 1;
+  }
+  return `${start > 0 ? "…" : ""}${text.slice(start)}`;
 }
 
 const PRIMARY_FILE_NAME = "primary.leaf";
@@ -1412,10 +1464,16 @@ function buildOmniEntries(model: Model): {
   const entries: OmniEntry[] = [];
 
   const nextTr: Translation = model.translation === "BSB" ? "KJV" : "BSB";
+  const trKey = formatShortcutCombo(resolveShortcutCombo("translation", model.keybindings));
+  const scriptKey = formatShortcutCombo(resolveShortcutCombo("script", model.keybindings));
+  const shortcutsKey = formatShortcutCombo(resolveShortcutCombo("shortcuts", model.keybindings));
+  const themeKey = formatShortcutCombo(resolveShortcutCombo("theme", model.keybindings));
   const switchTrEntry: OmniEntry = {
     id: `a:${nextTr.toLowerCase()}`,
     kind: "action",
     badge: "Action",
+    section: "Actions",
+    shortcut: trKey || undefined,
     title: `Switch translation to ${nextTr}`,
     subtitle: `Currently reading ${model.translation}`,
     action: Msg.SetTranslation({ translation: nextTr }),
@@ -1424,6 +1482,8 @@ function buildOmniEntries(model: Model): {
     id: "a:script",
     kind: "action",
     badge: "Action",
+    section: "Actions",
+    shortcut: scriptKey || undefined,
     title: "Open study script",
     subtitle: "Plain-text .leaf notes, rules & blame",
     action: Msg.TogglePanel({ panel: "script" }),
@@ -1592,8 +1652,23 @@ function buildOmniEntries(model: Model): {
         id: "a:theme",
         kind: "action",
         badge: "Action",
+        section: "Actions",
+        shortcut: themeKey || undefined,
         title: `Switch to ${model.theme === "paper" ? "Dark" : "Light"} theme`,
         action: Msg.ToggleTheme(),
+      },
+    },
+    {
+      match: ["shortcut", "shortcuts", "hotkey", "hotkeys", "keybind", "keybinding", "keys", "keyboard", "?"],
+      entry: {
+        id: "a:shortcuts",
+        kind: "action",
+        badge: "Action",
+        section: "Actions",
+        shortcut: shortcutsKey || undefined,
+        title: "Keyboard shortcuts",
+        subtitle: "View & customize all built-in shortcuts",
+        action: Msg.TogglePanel({ panel: "shortcuts" }),
       },
     },
     {
@@ -1763,13 +1838,18 @@ function buildOmniEntries(model: Model): {
       const hitCount = tools
         ? tools.evaluateQuery(qStr, doc, computedMarks, model.translation, demoStudyProvider).items.length
         : 0;
-      const primaryGloss = s.gloss.split(",")[0]?.trim() ?? s.gloss;
+      const cleanedGloss = cleanStrongsGloss(s.gloss, s.translit);
+      const primaryGloss = cleanedGloss.split(",")[0]?.trim() || s.translit;
+      const countLabel = `${hitCount} ${hitCount === 1 ? "verse" : "verses"}`;
       entries.push({
         id: `strongs:${s.code}:${scopeLabel}`,
         kind: "query",
         badge: "Strong's",
+        section: "Strong's",
+        compact: true,
+        meta: countLabel,
         title: `${primaryGloss} · ${s.code} (${s.translit} — ${s.lemma})${scopeLabel ? ` in ${scopeLabel}` : ""}`,
-        subtitle: `${s.gloss} · ${hitCount} ${hitCount === 1 ? "verse" : "verses"} — search or pin as rule`,
+        subtitle: cleanedGloss !== primaryGloss ? cleanedGloss : undefined,
         action: Msg.OmniSetQuery({ query: qStr }),
       });
     }
@@ -1868,6 +1948,24 @@ function buildOmniEntries(model: Model): {
       };
     }
     const singleTarget = res.target !== "artifacts";
+    const queriedStrongsCodes = new Set(
+      Array.from(effectiveQuery.matchAll(/\b([GH]\d{1,5})\b/gi)).map((m) => m[1].toUpperCase()),
+    );
+    const hasStrongsFilter = isStrongs || queriedStrongsCodes.size > 0 || /\bstrongs\b/i.test(effectiveQuery);
+    const sectionForKind = (k: string): string =>
+      k === "verse"
+        ? "Verses"
+        : k === "note"
+          ? "Notes"
+          : k === "xref"
+            ? "Cross-references"
+            : k === "mark"
+              ? "Highlights"
+              : k === "read"
+                ? "Read log"
+                : k === "chain"
+                  ? "Chains"
+                  : "Results";
     for (const item of res.items.slice(0, 24)) {
       const prettyTitle =
         item.kind === "verse" || item.kind === "note" || item.kind === "read"
@@ -1877,15 +1975,25 @@ function buildOmniEntries(model: Model): {
             : item.kind === "mark"
               ? humanRefLabel(item.ref)
               : item.title;
+      const matchedStrongs =
+        item.kind === "verse"
+          ? hasStrongsFilter
+            ? (item.strongs ?? []).filter(
+                (c) => queriedStrongsCodes.size === 0 || queriedStrongsCodes.has(c.toUpperCase()),
+              )
+            : undefined
+          : item.strongs;
       entries.push({
         id: `res:${item.id}`,
         kind: "result",
+        section: sectionForKind(item.kind),
+        isVerse: item.kind === "verse",
         // Drop redundant VERSE/XREF badge when query already locks a single target!
         badge: singleTarget ? "" : item.kind,
         title: prettyTitle,
         subtitle: item.snippet,
         groupKey: res.groupBy ? item.groupKey : undefined,
-        strongs: item.strongs,
+        strongs: matchedStrongs && matchedStrongs.length > 0 ? matchedStrongs : undefined,
         blame: item.blame,
         sourceLine: item.sourceLine,
         sourceFile: item.sourceFile,
@@ -2556,6 +2664,7 @@ function persistCmd(m: {
   readonly theme: "paper" | "ink";
   readonly font: ReadingFont;
   readonly orderMode: OrderModeVal;
+  readonly keybindings?: Readonly<Record<string, string>>;
 }) {
   return SaveWorkspace.make({
     source: m.source,
@@ -2569,6 +2678,7 @@ function persistCmd(m: {
     theme: m.theme,
     font: m.font,
     orderMode: m.orderMode,
+    ...(m.keybindings && Object.keys(m.keybindings).length > 0 ? { keybindings: { ...m.keybindings } } : {}),
   });
 }
 
@@ -2826,6 +2936,8 @@ export const App = Html.component({
       theme: saved?.theme ?? "paper",
       font: startFont,
       orderMode: saved?.orderMode ?? "canonical",
+      keybindings: saved?.keybindings ? { ...saved.keybindings } : {},
+      recordingShortcutId: null,
       dataRev: 0,
       skillMd: null,
     };
@@ -2860,97 +2972,149 @@ export const App = Html.component({
     return cmds.length > 0 ? $.set(initialModel).run(...cmds) : $.set(initialModel);
   },
 
-  subscriptions: ({ model }) => [
-    HtmlSubscription.onDocument(
-      "keydown",
-      HtmlKeyboard.shortcuts([
-        {
-          key: "k",
-          mod: true,
-          whileTyping: true,
-          whileModal: true,
-          message: Msg.TogglePanel({ panel: "omni" }),
-        },
-        {
-          key: "/",
-          whileTyping: false,
-          message: Msg.TogglePanel({ panel: "omni" }),
-        },
-        {
-          key: "Escape",
-          whileTyping: model.xrefPreview !== null,
-          whileModal: true,
-          message:
-            model.xrefPreview !== null
-              ? Msg.CloseXrefPreview()
-              : model.openPanel !== "none"
-                ? Msg.ClosePanels()
-                : Msg.ClearSelection(),
-        },
-        ...(model.openPanel === "omni"
-          ? [
+  subscriptions: ({ model }) => {
+    const shortcutMessageFor = (id: ShortcutId): Msg => {
+      switch (id) {
+        case "omnibox":
+        case "omnibox_slash":
+          return Msg.TogglePanel({ panel: "omni" });
+        case "chapters":
+          return Msg.TogglePanel({ panel: "chapter" });
+        case "prev_chapter":
+          return Msg.PrependPrevChapter();
+        case "next_chapter":
+          return Msg.AppendNextChapter();
+        case "graph":
+          return Msg.OpenGraphView({ tab: "xrefs" });
+        case "script":
+          return Msg.TogglePanel({ panel: "script" });
+        case "display":
+          return Msg.TogglePanel({ panel: "display" });
+        case "shortcuts":
+          return Msg.TogglePanel({ panel: "shortcuts" });
+        case "translation":
+          return Msg.SetTranslation({ translation: model.translation === "BSB" ? "KJV" : "BSB" });
+        case "theme":
+          return Msg.ToggleTheme();
+        case "layout":
+          return Msg.SetLayout({ layout: model.layout === "paragraph" ? "vbv" : "paragraph" });
+        case "mark_read":
+          return Msg.MarkReadToday({ ref: model.currentChapter });
+      }
+    };
+
+    const userShortcuts: Array<HtmlKeyboard.Shortcut<Msg>> = [];
+    for (const cmd of SHORTCUT_COMMANDS) {
+      const combo = resolveShortcutCombo(cmd.id, model.keybindings);
+      const parsed = parseShortcutCombo(combo);
+      if (!parsed) continue;
+      const isLetter = /^[a-z]$/i.test(parsed.key);
+      userShortcuts.push({
+        key: parsed.key,
+        mod: parsed.mod || undefined,
+        alt: parsed.alt || undefined,
+        shift: isLetter ? parsed.shift : parsed.shift ? true : undefined,
+        whileTyping: cmd.whileTyping || parsed.mod || undefined,
+        whileModal: cmd.whileModal || parsed.mod || undefined,
+        message: shortcutMessageFor(cmd.id),
+      });
+    }
+
+    const recId = model.recordingShortcutId;
+    return [
+      recId !== null
+        ? HtmlSubscription.onDocument(
+            "keydown",
+            (ev) => {
+              if (ev.key === "Escape") return Msg.CancelRecordShortcut();
+              if (ev.key === "Backspace" || ev.key === "Delete") {
+                return Msg.SetShortcutBinding({ id: recId, combo: "" });
+              }
+              const combo = eventToShortcutCombo(ev);
+              return combo ? Msg.SetShortcutBinding({ id: recId, combo }) : undefined;
+            },
+            { preventDefault: true },
+          )
+        : HtmlSubscription.onDocument(
+            "keydown",
+            HtmlKeyboard.shortcuts([
+              ...userShortcuts,
               {
-                key: "Enter",
-                whileTyping: false,
+                key: "Escape",
+                whileTyping: model.xrefPreview !== null,
                 whileModal: true,
-                message: Msg.OmniConfirm(),
+                message:
+                  model.xrefPreview !== null
+                    ? Msg.CloseXrefPreview()
+                    : model.openPanel !== "none"
+                      ? Msg.ClosePanels()
+                      : Msg.ClearSelection(),
               },
-              {
-                key: "ArrowDown",
-                whileTyping: false,
-                whileModal: true,
-                message: Msg.OmniMove({ delta: 1 }),
-              },
-              {
-                key: "ArrowUp",
-                whileTyping: false,
-                whileModal: true,
-                message: Msg.OmniMove({ delta: -1 }),
-              },
-              ...(!model.omniInput.trim() && !model.filterPickerOpen
+              ...(model.openPanel === "omni"
                 ? [
                     {
-                      key: "ArrowRight",
+                      key: "Enter",
+                      whileTyping: false,
+                      whileModal: true,
+                      message: Msg.OmniConfirm(),
+                    },
+                    {
+                      key: "ArrowDown",
                       whileTyping: false,
                       whileModal: true,
                       message: Msg.OmniMove({ delta: 1 }),
                     },
                     {
-                      key: "ArrowLeft",
+                      key: "ArrowUp",
                       whileTyping: false,
                       whileModal: true,
                       message: Msg.OmniMove({ delta: -1 }),
                     },
+                    ...(!model.omniInput.trim() && !model.filterPickerOpen
+                      ? [
+                          {
+                            key: "ArrowRight",
+                            whileTyping: false,
+                            whileModal: true,
+                            message: Msg.OmniMove({ delta: 1 }),
+                          },
+                          {
+                            key: "ArrowLeft",
+                            whileTyping: false,
+                            whileModal: true,
+                            message: Msg.OmniMove({ delta: -1 }),
+                          },
+                        ]
+                      : []),
                   ]
                 : []),
-            ]
-          : []),
-      ]),
-      { preventDefault: true },
-    ),
-    HtmlSubscription.onDocument("pointerup", () => Msg.DocumentPointerUp()),
-    HtmlSubscription.onDocument("pointercancel", () => Msg.DocumentPointerUp()),
-    HtmlSubscription.onWindow("scroll", () => checkScrollPosition(model.currentChapter)),
-    ...(model.openPanel === "none" &&
-    model.selAnchor === null &&
-    model.xrefPreview === null &&
-    model.visibleChapters[0] &&
-    prevLoadedChapter(model.visibleChapters[0])
-      ? [Subscription.make("pull-prev-chapter", pullPrevChapterStream)]
-      : []),
-    ...(isGitHubConnected(model)
-      ? [
-          HtmlSubscription.onWindow("focus", () => Msg.GitHubBackgroundPull()),
-          HtmlSubscription.onVisibility((visible) =>
-            visible
-              ? Msg.GitHubBackgroundPull()
-              : model.ghAutoSync && model.ghStatus === "pending"
-                ? Msg.GitHubSyncNow()
-                : undefined,
+            ]),
+            { preventDefault: true },
           ),
-        ]
-      : []),
-  ],
+      HtmlSubscription.onDocument("pointerup", () => Msg.DocumentPointerUp()),
+      HtmlSubscription.onDocument("pointercancel", () => Msg.DocumentPointerUp()),
+      HtmlSubscription.onWindow("scroll", () => checkScrollPosition(model.currentChapter)),
+      ...(model.openPanel === "none" &&
+      model.selAnchor === null &&
+      model.xrefPreview === null &&
+      model.visibleChapters[0] &&
+      prevLoadedChapter(model.visibleChapters[0])
+        ? [Subscription.make("pull-prev-chapter", pullPrevChapterStream)]
+        : []),
+      ...(isGitHubConnected(model)
+        ? [
+            HtmlSubscription.onWindow("focus", () => Msg.GitHubBackgroundPull()),
+            HtmlSubscription.onVisibility((visible) =>
+              visible
+                ? Msg.GitHubBackgroundPull()
+                : model.ghAutoSync && model.ghStatus === "pending"
+                  ? Msg.GitHubSyncNow()
+                  : undefined,
+            ),
+          ]
+        : []),
+    ];
+  },
 
   update: ($, msg) =>
     Msg.match(msg, {
@@ -2958,6 +3122,7 @@ export const App = Html.component({
         const next: Panel = $.model.openPanel === panel ? "none" : panel;
         const step = $.evolve({
           openPanel: next,
+          recordingShortcutId: null,
           omniIndex: 0,
           omniCompleteOpen: false,
           filterPickerOpen: false,
@@ -2987,6 +3152,7 @@ export const App = Html.component({
       ClosePanels: () =>
         $.evolve({
           openPanel: "none",
+          recordingShortcutId: null,
           selAnchor: $.model.openPanel === "none" ? null : $.model.selAnchor,
           selFocus: $.model.openPanel === "none" ? null : $.model.selFocus,
           isDragging: false,
@@ -5014,6 +5180,23 @@ export const App = Html.component({
           persistCmd({ ...$.model, theme: nextTheme }),
         );
       },
+      StartRecordShortcut: ({ id }) =>
+        $.evolve({
+          recordingShortcutId: $.model.recordingShortcutId === id ? null : id,
+        }),
+      CancelRecordShortcut: () => $.evolve({ recordingShortcutId: null }),
+      SetShortcutBinding: ({ id, combo }) => {
+        const nextBindings = applyShortcutOverride($.model.keybindings, id as ShortcutId, combo);
+        return $.evolve({
+          keybindings: nextBindings,
+          recordingShortcutId: null,
+        }).run(persistCmd({ ...$.model, keybindings: nextBindings }));
+      },
+      ResetShortcuts: () =>
+        $.evolve({
+          keybindings: {},
+          recordingShortcutId: null,
+        }).run(persistCmd({ ...$.model, keybindings: {} })),
       DataHydrated: () => {
         const pending = $.model.pendingScrollRef;
         if (pending && VERSE_BY_REF.has(pending)) {
@@ -5364,6 +5547,13 @@ export const App = Html.component({
           .class("passage-btn", model.openPanel === "chapter" && "is-open")
           .attr("type", "button")
           .attr("aria-expanded", model.openPanel === "chapter" ? "true" : "false")
+          .attr(
+            "title",
+            (() => {
+              const k = formatShortcutCombo(resolveShortcutCombo("chapters", model.keybindings));
+              return k ? `Choose book & chapter (${k})` : "Choose book & chapter";
+            })(),
+          )
           .on("click", Msg.TogglePanel({ panel: "chapter" }))
           .children(
             humanRefLabel(model.currentChapter),
@@ -5372,18 +5562,29 @@ export const App = Html.component({
           ),
 
         h.div.class("nav-right").children(
-          h.button
-            .class("omni-trigger", model.openPanel === "omni" && "is-open")
-            .attr("type", "button")
-            .attr("title", "Jump to passage, search, #tag, Strong's, or query (⌘K)")
-            .on("click", Msg.TogglePanel({ panel: "omni" }))
-            .children(icon(h, I.search, 14), h.span.class("omni-kbd").children("⌘K")),
+          (() => {
+            const omniKey = formatShortcutCombo(resolveShortcutCombo("omnibox", model.keybindings)) || "⌘K";
+            return h.button
+              .class("omni-trigger", model.openPanel === "omni" && "is-open")
+              .attr("type", "button")
+              .attr("title", `Jump to passage, search, #tag, Strong's, or query (${omniKey})`)
+              .on("click", Msg.TogglePanel({ panel: "omni" }))
+              .children(icon(h, I.search, 14), h.span.class("omni-kbd").children(omniKey));
+          })(),
           h.button
             .class("nav-ico-btn nav-aa-btn", model.openPanel === "display" && "is-open")
             .attr("type", "button")
             .attr("aria-label", "Reading display settings")
             .attr("aria-expanded", model.openPanel === "display" ? "true" : "false")
-            .attr("title", "Translation, layout, margins, typeface & theme")
+            .attr(
+              "title",
+              (() => {
+                const k = formatShortcutCombo(resolveShortcutCombo("display", model.keybindings));
+                return k
+                  ? `Translation, layout, margins, typeface & theme (${k})`
+                  : "Translation, layout, margins, typeface & theme";
+              })(),
+            )
             .on("click", Msg.TogglePanel({ panel: "display" }))
             .children("Aa"),
           h.button
@@ -5392,11 +5593,15 @@ export const App = Html.component({
             .attr("aria-label", "Study script source and Git sync")
             .attr(
               "title",
-              suggestionCount > 0
-                ? `${suggestionCount} syntax suggestion${suggestionCount === 1 ? "" : "s"} in study script`
-                : isGitHubConnected(model)
-                  ? `GitHub sync (${model.ghOwner}/${model.ghRepo}) · ${model.ghStatus}`
-                  : "View or edit plain-text study script & Git sync",
+              (() => {
+                const k = formatShortcutCombo(resolveShortcutCombo("script", model.keybindings));
+                const suffix = k ? ` (${k})` : "";
+                return suggestionCount > 0
+                  ? `${suggestionCount} syntax suggestion${suggestionCount === 1 ? "" : "s"} in study script${suffix}`
+                  : isGitHubConnected(model)
+                    ? `GitHub sync (${model.ghOwner}/${model.ghRepo}) · ${model.ghStatus}${suffix}`
+                    : `View or edit plain-text study script & Git sync${suffix}`;
+              })(),
             )
             .on("click", Msg.TogglePanel({ panel: "script" }))
             .children(
@@ -5576,6 +5781,20 @@ export const App = Html.component({
                         : "Connect GitHub",
                     ),
                 ),
+                h.div.class("disp-row disp-sync-row").children(
+                  h.span.class("disp-lbl").children("Shortcuts"),
+                  h.button
+                    .class("disp-sync-btn")
+                    .attr("type", "button")
+                    .on("click", Msg.TogglePanel({ panel: "shortcuts" }))
+                    .children(
+                      "Customize",
+                      (() => {
+                        const k = formatShortcutCombo(resolveShortcutCombo("shortcuts", model.keybindings));
+                        return k ? h.span.class("disp-kbd").children(k) : null;
+                      })(),
+                    ),
+                ),
               )
           : null,
       ),
@@ -5583,6 +5802,91 @@ export const App = Html.component({
       // Transparent outside-click catcher for floating popovers (zero dimming of Scripture)
       model.openPanel === "chapter" || model.openPanel === "display"
         ? h.div.class("popover-backdrop").on("mousedown", Msg.ClosePanels())
+        : null,
+
+      // =====================================================================
+      // LAYER 1 — CUSTOMIZABLE KEYBOARD SHORTCUTS MODAL (`?`)
+      // =====================================================================
+      model.openPanel === "shortcuts"
+        ? (() => {
+            const hasOverrides = Object.keys(model.keybindings).length > 0;
+            return h.div
+              .class("omni-backdrop")
+              .on("mousedown", Msg.ClosePanels())
+              .children(
+                h.div
+                  .class("shortcuts-modal")
+                  .attr("role", "dialog")
+                  .attr("aria-label", "Keyboard shortcuts")
+                  .on("mousedown", Msg.Noop())
+                  .children(
+                    h.div.class("shortcuts-head").children(
+                      h.div.class("shortcuts-head-text").children(
+                        h.h2.class("shortcuts-title").children("Keyboard shortcuts"),
+                        h.span.class("shortcuts-sub").children(
+                          model.recordingShortcutId
+                            ? "Press a new key combination · Backspace to unbind · Esc to cancel"
+                            : "Click any keycap to rebind",
+                        ),
+                      ),
+                      h.div.class("shortcuts-head-actions").children(
+                        hasOverrides
+                          ? h.button
+                              .class("shortcuts-reset-btn")
+                              .attr("type", "button")
+                              .on("click", Msg.ResetShortcuts())
+                              .children("Reset defaults")
+                          : null,
+                        h.button
+                          .class("nav-ico-btn")
+                          .attr("type", "button")
+                          .attr("aria-label", "Close shortcuts")
+                          .on("click", Msg.ClosePanels())
+                          .children(icon(h, I.close, 16)),
+                      ),
+                    ),
+                    h.div.class("shortcuts-body").children(
+                      ...SHORTCUT_CATEGORIES.map((cat) => {
+                        const cmds = SHORTCUT_COMMANDS.filter((c) => c.category === cat);
+                        return h.div.key(`sc:${cat}`).class("shortcuts-group").children(
+                          h.div.class("shortcuts-group-lbl").children(cat),
+                          ...cmds.map((cmd) => {
+                            const activeCombo = resolveShortcutCombo(cmd.id, model.keybindings);
+                            const isRecording = model.recordingShortcutId === cmd.id;
+                            const isCustomized = Object.prototype.hasOwnProperty.call(model.keybindings, cmd.id);
+                            const formatted = formatShortcutCombo(activeCombo);
+                            return h.div
+                              .key(`sc:${cmd.id}`)
+                              .class("shortcut-row", isRecording && "is-recording")
+                              .children(
+                                h.div.class("shortcut-info").children(
+                                  h.span.class("shortcut-label").children(cmd.label),
+                                  h.span.class("shortcut-desc").children(cmd.description),
+                                ),
+                                h.button
+                                  .class(
+                                    "shortcut-key-btn",
+                                    isRecording && "is-recording",
+                                    !formatted && !isRecording && "is-unbound",
+                                    isCustomized && !isRecording && "is-custom",
+                                  )
+                                  .attr("type", "button")
+                                  .attr(
+                                    "title",
+                                    isRecording
+                                      ? "Press any key to assign, Backspace to clear, Esc to cancel"
+                                      : "Click to customize shortcut",
+                                  )
+                                  .on("click", Msg.StartRecordShortcut({ id: cmd.id }))
+                                  .children(isRecording ? "Press key…" : formatted || "Unbound"),
+                              );
+                          }),
+                        );
+                      }),
+                    ),
+                  ),
+              );
+          })()
         : null,
 
       // =====================================================================
@@ -5886,7 +6190,12 @@ export const App = Html.component({
                                       h.span
                                         .class("omni-badge", `kind-${entry.kind}`, entry.tone && `tone-${entry.tone}`)
                                         .children(entry.badge),
-                                      h.span.class("omni-cta-arrow").children(icon(h, I.arrow, 13)),
+                                      h.span.class("omni-cta-right").children(
+                                        entry.shortcut
+                                          ? h.kbd.class("omni-kbd-hint").children(entry.shortcut)
+                                          : null,
+                                        h.span.class("omni-cta-arrow").children(icon(h, I.arrow, 13)),
+                                      ),
                                     ),
                                     h.div.class("omni-cta-title").children(entry.title),
                                     entry.subtitle
@@ -6003,16 +6312,22 @@ export const App = Html.component({
                                           .children(...renderOmniText(h, hero.title, omniHighlightSpec, `ot:${hero.id}`)),
                                         hero.blame ? blamePill(h, hero.blame, hero.sourceLine, undefined, hero.sourceFile) : null,
                                       ),
-                                      hero.subtitle
+                                      hero.subtitle || hero.meta
                                         ? h.div
                                             .class("omni-hero-sub", hero.kind === "query" && "is-mono")
                                             .children(
-                                              ...renderOmniTextWithAtRefs(
-                                                h,
-                                                hero.subtitle,
-                                                omniHighlightSpec,
-                                                `osub:${hero.id}`,
-                                              ),
+                                              ...(hero.subtitle
+                                                ? renderOmniTextWithAtRefs(
+                                                    h,
+                                                    hero.isVerse
+                                                      ? makeKwicSnippet(hero.subtitle, omniHighlightSpec)
+                                                      : hero.subtitle,
+                                                    omniHighlightSpec,
+                                                    `osub:${hero.id}`,
+                                                  )
+                                                : []),
+                                              hero.subtitle && hero.meta ? h.text(" · ") : null,
+                                              hero.meta ? h.text(hero.meta) : null,
                                             )
                                         : null,
                                     ),
@@ -6024,75 +6339,126 @@ export const App = Html.component({
                               )
                             : null,
                           showList
-                            ? h.div.class("omni-list").children(
-                                omniData.resultCount > 0
-                                  ? h.div.class("omni-res-count").children(
-                                      `${omniData.resultCount} match${omniData.resultCount === 1 ? "" : "es"}`,
-                                    )
-                                  : null,
-                                !omniData.queryGuide && omniData.entries.length === 0
-                                  ? h.div.class("omni-empty").children(
-                                      "No matches. Try 'ps 51 1', 'grace in romans', 'unverified ai', or click + Filter.",
-                                    )
-                                  : null,
-                                ...listEntries.flatMap((entry, i) => {
-                                  const idx = i + listOffset;
-                                  const prevGroup = i > 0 ? listEntries[i - 1].groupKey : undefined;
-                                  const groupHeader =
-                                    omniData.isGrouped && entry.groupKey && entry.groupKey !== prevGroup
-                                      ? [h.div.key(`og:${entry.groupKey}:${idx}`).class("omni-group-head").children(entry.groupKey)]
-                                      : [];
-                                  return [
-                                    ...groupHeader,
-                                    h.div
-                                      .key(entry.id)
-                                      .ref(OmniRowRef.at(idx))
-                                      .class("omni-row", idx === model.omniIndex && "is-active")
-                                      .on("click", entry.action)
-                                      .children(
-                                        h.div.class("omni-row-main").children(
-                                          h.div.class("omni-row-top").children(
-                                            entry.badge
-                                              ? h.span
-                                                  .class("omni-badge", `kind-${entry.kind}`, entry.tone && `tone-${entry.tone}`)
-                                                  .children(entry.badge)
-                                              : null,
-                                            h.span
-                                              .class("omni-title")
-                                              .children(...renderOmniText(h, entry.title, omniHighlightSpec, `ot:${entry.id}`)),
-                                            entry.blame ? blamePill(h, entry.blame, entry.sourceLine, undefined, entry.sourceFile) : null,
-                                          ),
-                                          entry.subtitle
-                                            ? h.div
-                                                .class("omni-sub")
+                            ? (() => {
+                                const distinctSections = new Set(
+                                  listEntries.map((e) => e.section).filter((s): s is string => Boolean(s)),
+                                );
+                                const showAutoSections = !omniData.isGrouped && distinctSections.size > 1;
+                                const sectionCounts = new Map<string, number>();
+                                if (showAutoSections) {
+                                  for (const e of listEntries) {
+                                    if (!e.section) continue;
+                                    sectionCounts.set(e.section, (sectionCounts.get(e.section) ?? 0) + 1);
+                                  }
+                                }
+                                return h.div.class("omni-list").children(
+                                  omniData.resultCount > 0 && !showAutoSections
+                                    ? h.div.class("omni-res-count").children(
+                                        `${omniData.resultCount} match${omniData.resultCount === 1 ? "" : "es"}`,
+                                      )
+                                    : null,
+                                  !omniData.queryGuide && omniData.entries.length === 0
+                                    ? h.div.class("omni-empty").children(
+                                        "No matches. Try 'ps 51 1', 'grace in romans', 'unverified ai', or click + Filter.",
+                                      )
+                                    : null,
+                                  ...listEntries.flatMap((entry, i) => {
+                                    const idx = i + listOffset;
+                                    const prevGroup = i > 0 ? listEntries[i - 1].groupKey : undefined;
+                                    const prevSection = i > 0 ? listEntries[i - 1].section : undefined;
+                                    const groupHeader =
+                                      omniData.isGrouped && entry.groupKey && entry.groupKey !== prevGroup
+                                        ? [h.div.key(`og:${entry.groupKey}:${idx}`).class("omni-group-head").children(entry.groupKey)]
+                                        : showAutoSections && entry.section && entry.section !== prevSection
+                                          ? [
+                                              h.div
+                                                .key(`os:${entry.section}:${idx}`)
+                                                .class("omni-group-head")
                                                 .children(
-                                                  ...renderOmniTextWithAtRefs(
-                                                    h,
-                                                    entry.subtitle,
-                                                    omniHighlightSpec,
-                                                    `osub:${entry.id}`,
+                                                  entry.section,
+                                                  h.span.class("omni-group-count").children(
+                                                    String(
+                                                      entry.section === "Verses" && omniData.resultCount > (sectionCounts.get(entry.section) ?? 0)
+                                                        ? omniData.resultCount
+                                                        : (sectionCounts.get(entry.section) ?? 0),
+                                                    ),
                                                   ),
+                                                ),
+                                            ]
+                                          : [];
+
+                                    const snippetText =
+                                      entry.subtitle && entry.isVerse
+                                        ? makeKwicSnippet(entry.subtitle, omniHighlightSpec)
+                                        : entry.subtitle;
+
+                                    return [
+                                      ...groupHeader,
+                                      h.div
+                                        .key(entry.id)
+                                        .ref(OmniRowRef.at(idx))
+                                        .class(
+                                          "omni-row",
+                                          entry.compact && "is-compact",
+                                          entry.isVerse && "is-verse",
+                                          idx === model.omniIndex && "is-active",
+                                        )
+                                        .on("click", entry.action)
+                                        .children(
+                                          h.div.class("omni-row-main").children(
+                                            h.div.class("omni-row-top").children(
+                                              entry.badge && !entry.compact
+                                                ? h.span
+                                                    .class("omni-badge", `kind-${entry.kind}`, entry.tone && `tone-${entry.tone}`)
+                                                    .children(entry.badge)
+                                                : null,
+                                              h.span
+                                                .class("omni-title", entry.isVerse && "is-ref")
+                                                .children(...renderOmniText(h, entry.title, omniHighlightSpec, `ot:${entry.id}`)),
+                                              entry.blame ? blamePill(h, entry.blame, entry.sourceLine, undefined, entry.sourceFile) : null,
+                                            ),
+                                            snippetText && !entry.compact
+                                              ? h.div
+                                                  .class("omni-sub")
+                                                  .children(
+                                                    ...renderOmniTextWithAtRefs(
+                                                      h,
+                                                      snippetText,
+                                                      omniHighlightSpec,
+                                                      `osub:${entry.id}`,
+                                                    ),
+                                                  )
+                                              : null,
+                                            entry.strongs && entry.strongs.length > 0
+                                              ? h.div.class("omni-strongs").children(
+                                                  ...entry.strongs.slice(0, 3).map((code) => {
+                                                    const s = STRONGS_BY_CODE.get(code);
+                                                    return h.span
+                                                      .key(`os:${entry.id}:${code}`)
+                                                      .class("omni-strongs-pill")
+                                                      .children(s ? `${code} ${s.translit}` : code);
+                                                  }),
                                                 )
-                                            : null,
-                                          entry.strongs && entry.strongs.length > 0
-                                            ? h.div.class("omni-strongs").children(
-                                                ...entry.strongs.slice(0, 3).map((code) => {
-                                                  const s = STRONGS_BY_CODE.get(code);
-                                                  return h.span
-                                                    .key(`os:${entry.id}:${code}`)
-                                                    .class("omni-strongs-pill")
-                                                    .children(s ? `${code} ${s.translit}` : code);
-                                                }),
+                                              : null,
+                                          ),
+                                          entry.meta || entry.shortcut || idx === model.omniIndex
+                                            ? h.span.class("omni-row-right").children(
+                                                entry.meta
+                                                  ? h.span.class("omni-row-meta").children(entry.meta)
+                                                  : null,
+                                                entry.shortcut
+                                                  ? h.kbd.class("omni-kbd-hint").children(entry.shortcut)
+                                                  : null,
+                                                idx === model.omniIndex
+                                                  ? h.span.class("omni-enter").children(icon(h, I.arrow, 13))
+                                                  : null,
                                               )
                                             : null,
                                         ),
-                                        idx === model.omniIndex
-                                          ? h.span.class("omni-enter").children(icon(h, I.arrow, 13))
-                                          : null,
-                                      ),
-                                  ];
-                                }),
-                              )
+                                    ];
+                                  }),
+                                );
+                              })()
                             : null,
                         );
                       })()

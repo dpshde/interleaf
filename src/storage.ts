@@ -72,6 +72,7 @@ export interface SavedWorkspace {
   readonly theme: "paper" | "ink";
   readonly font?: SavedReadingFont;
   readonly orderMode?: SavedOrderMode;
+  readonly keybindings?: Readonly<Record<string, string>>;
 }
 
 export interface GitHubConnectionView {
@@ -259,6 +260,7 @@ export const SaveWorkspace = Command.make(
       theme: Schema.Literals(["paper", "ink"]),
       font: Schema.Literals(["newsreader", "literata", "sans", "mono"]),
       orderMode: Schema.Literals(["canonical", "chronological", "recent", "date-added", "date-modified"]),
+      keybindings: Schema.optional(Schema.Record(Schema.String, Schema.String)),
     },
   },
   (args) =>
