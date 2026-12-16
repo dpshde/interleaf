@@ -4,4 +4,11 @@ members = [
     "interleaf-core",
     "interleaf-import",
     "interleaf-cli",
+    "interleaf-wasm",
 ]
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true

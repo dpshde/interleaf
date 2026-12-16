@@ -1,0 +1,14 @@
+[package]
+name = "interleaf-wasm"
+version = "0.1.0"
+edition = "2024"
+description = "Zero-dependency WASM bridge exposing interleaf-core and interleaf-import to JavaScript/TypeScript hosts."
+license = "MIT"
+
+[lib]
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[dependencies]
+interleaf-core = { path = "../interleaf-core" }
+interleaf-import = { path = "../interleaf-import" }

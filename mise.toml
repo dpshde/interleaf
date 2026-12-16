@@ -21,6 +21,10 @@ run = "bun run build"
 description = "Build the zero-dependency release Rust CLI binary"
 run = "bun run build:cli"
 
+[tasks.wasm]
+description = "Build the zero-dependency WASM bridge (interleaf-wasm) for browser & JS hosts"
+run = "bun run build:wasm"
+
 [tasks.bench]
 description = "Run the 50-year lifelong study archive benchmark (20,000 annotations)"
 run = "cargo run --release --manifest-path crates/Cargo.toml -p interleaf-cli -- bench"

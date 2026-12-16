@@ -4,6 +4,7 @@ import {
   type Versification,
 } from "./bible";
 import { validateWhereExpression } from "./query";
+import { callWasm } from "./wasm-bridge";
 
 export type ActorKind = "human" | "source" | "ai" | "group" | "rule";
 export type BlameStatus = "verified" | "proposed";
@@ -981,104 +982,7 @@ function formatMeta(meta: ParsedMeta): string {
 }
 
 export function formatDocument(source: string): string {
-  const lines = source.split(/\r?\n/);
-  const out: string[] = [];
-  let inMultilineNote = false;
-  let noteIndent = 0;
-
-  for (let i = 0; i < lines.length; i++) {
-    const raw = lines[i];
-    const indentLen = (/^\s*/.exec(raw)?.[0] ?? "").length;
-    const trimmed = raw.trim();
-
-    if (inMultilineNote) {
-      if (!trimmed) {
-        let nextIndent = 0;
-        for (let k = i + 1; k < lines.length; k++) {
-          if (lines[k].trim()) {
-            nextIndent = (/^\s*/.exec(lines[k])?.[0] ?? "").length;
-            break;
-          }
-        }
-        if (nextIndent > noteIndent) {
-          out.push("");
-          continue;
-        }
-        inMultilineNote = false;
-        if (out.length > 0 && out[out.length - 1] !== "") out.push("");
-        continue;
-      }
-      if (indentLen > noteIndent) {
-        out.push(`    ${trimmed}`);
-        continue;
-      }
-      inMultilineNote = false;
-    }
-
-    if (!trimmed) {
-      if (out.length > 0 && out[out.length - 1] !== "") out.push("");
-      continue;
-    }
-    if (trimmed.startsWith("#")) {
-      out.push(trimmed);
-      continue;
-    }
-    if (/^(?:status|translation)\s+\S+$/.test(trimmed)) {
-      // Strip deprecated top-level status or file-level translation line on canonical format
-      continue;
-    }
-    if (/^(title|v11n|by|date)\s+/.test(trimmed)) {
-      const m = /^(\S+)\s+(.+)$/.exec(trimmed)!;
-      out.push(`${m[1]} ${m[2].trim()}`);
-      continue;
-    }
-    if (trimmed.startsWith("@")) {
-      const parsed = parseRef(trimmed.slice(1));
-      if (out.length > 0 && out[out.length - 1] !== "") out.push("");
-      out.push(`@${parsed ? parsed.canonical : trimmed.slice(1).trim()}`);
-      continue;
-    }
-    if (/^(chain|rule)\s+"/.test(trimmed)) {
-      const { body, meta } = extractTrailingBracket(trimmed);
-      if (out.length > 0 && out[out.length - 1] !== "") out.push("");
-      const fmtMeta = meta ? formatMeta(meta) : "";
-      out.push(fmtMeta ? `${body} [${fmtMeta}]` : body);
-      continue;
-    }
-    if (trimmed.startsWith("note:")) {
-      const { body, meta } = extractTrailingBracket(trimmed);
-      const fmtMeta = meta ? formatMeta(meta) : "";
-      out.push(fmtMeta ? `  ${body} [${fmtMeta}]` : `  ${body}`);
-      inMultilineNote = true;
-      noteIndent = indentLen;
-      continue;
-    }
-    if (trimmed.startsWith("xref ")) {
-      const { body, meta } = extractTrailingBracket(trimmed);
-      const xm = /^xref\s+(->|<->)\s+(.+)$/.exec(body);
-      if (xm) {
-        const canonTargets = xm[2]
-          .split(",")
-          .map((t) => parseRef(t.trim())?.canonical ?? t.trim())
-          .join(", ");
-        const fmtMeta = meta ? formatMeta(meta) : "";
-        out.push(`  xref ${xm[1]} ${canonTargets}${fmtMeta ? ` [${fmtMeta}]` : ""}`);
-        continue;
-      }
-    }
-    if (trimmed.includes("->") && !trimmed.startsWith("note ") && !trimmed.startsWith("where ")) {
-      const canonChain = trimmed
-        .split(/\s*->\s*/)
-        .map((t) => parseRef(t.trim())?.canonical ?? t.trim())
-        .join(" -> ");
-      out.push(`  ${canonChain}`);
-      continue;
-    }
-    const { body, meta } = extractTrailingBracket(trimmed);
-    const fmtMeta = meta ? formatMeta(meta) : "";
-    out.push(fmtMeta ? `  ${body} [${fmtMeta}]` : `  ${body}`);
-  }
-  return out.join("\n").trim() + "\n";
+  return callWasm("wasm_format_document", source);
 }
 
 // ---------------------------------------------------------------------------

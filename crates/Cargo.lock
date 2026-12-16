@@ -20,3 +20,11 @@ version = "0.1.0"
 dependencies = [
  "interleaf-core",
 ]
+
+[[package]]
+name = "interleaf-wasm"
+version = "0.1.0"
+dependencies = [
+ "interleaf-core",
+ "interleaf-import",
+]
