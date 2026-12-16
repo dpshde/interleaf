@@ -269,6 +269,21 @@ body,
   background: var(--guide);
 }
 
+.sync-dot {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ok);
+}
+
+.sync-dot.is-warn,
+.sync-dot.is-busy {
+  background: var(--guide);
+}
+
 /* ==========================================================================
    LAYER 0 — REAL PRINTED-BIBLE FLOWING PARAGRAPHS + WIDE MARGIN
    ========================================================================== */
@@ -3336,6 +3351,172 @@ body,
   font-family: var(--font-mono);
   font-size: 11px;
   color: var(--ink-soft);
+}
+
+.history-section-lbl {
+  font-family: var(--font-ui);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ink-faint);
+  padding: 6px 2px 2px;
+}
+
+/* Single-Repo GitHub Sync (Paper & Ink tokens, zero drop shadows) */
+.disp-sync-row {
+  padding-top: 8px;
+  margin-top: 4px;
+  border-top: 1px solid var(--border);
+}
+
+.disp-sync-btn {
+  border: 1px solid var(--border);
+  background: var(--subtle);
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 500;
+  padding: 4px 9px;
+  border-radius: 6px;
+  cursor: pointer;
+  max-width: 170px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.disp-sync-btn:hover {
+  background: var(--hover);
+}
+
+.sync-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 11px 14px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.sync-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.sync-card-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-ui);
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.sync-pill {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-soft);
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--subtle);
+}
+
+.sync-pill.is-ok {
+  color: var(--ok);
+  border-color: color-mix(in srgb, var(--ok) 35%, var(--border));
+}
+
+.sync-pill.is-warn {
+  color: var(--guide);
+  border-color: color-mix(in srgb, var(--guide) 40%, var(--border));
+}
+
+.sync-note {
+  font-family: var(--font-ui);
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--ink-soft);
+}
+
+.sync-connected,
+.sync-setup,
+.sync-token-form {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.sync-repo-meta {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.sync-repo-link {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--ink);
+  text-decoration: none;
+  border-bottom: 1px solid var(--border);
+}
+
+.sync-repo-link:hover {
+  color: var(--accent);
+  border-bottom-color: var(--accent);
+}
+
+.sync-branch-meta {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-faint);
+}
+
+.sync-actions-row,
+.sync-repo-list {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.sync-form-grid {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.sync-form-grid .import-tag-input {
+  flex: 1 1 140px;
+  min-width: 120px;
+}
+
+.sync-form-grid .sync-small-input {
+  flex: 0 1 115px;
+  min-width: 95px;
+}
+
+.sync-form-grid .sync-branch-input {
+  flex: 0 1 78px;
+  min-width: 66px;
+}
+
+.sync-error {
+  font-family: var(--font-ui);
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--guide);
+  padding: 6px 9px;
+  border: 1px solid color-mix(in srgb, var(--guide) 40%, var(--border));
+  border-radius: 6px;
+  background: var(--subtle);
 }
 
 

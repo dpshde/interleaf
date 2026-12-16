@@ -4,6 +4,135 @@ interface AssetsBinding {
 
 interface Env {
   ASSETS: AssetsBinding;
+  GITHUB_CLIENT_ID?: string;
+  GITHUB_CLIENT_SECRET?: string;
+  GITHUB_APP_SLUG?: string;
+}
+
+interface GitHubOAuthResponse {
+  access_token?: string;
+  refresh_token?: string;
+  expires_in?: number;
+  refresh_token_expires_in?: number;
+  token_type?: string;
+  scope?: string;
+  error?: string;
+  error_description?: string;
+}
+
+function noStoreJson(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": "no-store",
+      Pragma: "no-cache",
+    },
+  });
+}
+
+function isSameOriginPost(request: Request, url: URL): boolean {
+  const origin = request.headers.get("origin");
+  if (!origin) return true;
+  return origin === url.origin;
+}
+
+async function handleGitHubApi(request: Request, url: URL, env: Env): Promise<Response> {
+  if (url.pathname === "/api/github/config" && request.method === "GET") {
+    const oauthEnabled = Boolean(env.GITHUB_CLIENT_ID && env.GITHUB_CLIENT_SECRET);
+    return noStoreJson({
+      oauthEnabled,
+      clientId: oauthEnabled ? env.GITHUB_CLIENT_ID ?? null : null,
+      appSlug: oauthEnabled ? env.GITHUB_APP_SLUG ?? null : null,
+    });
+  }
+
+  if (request.method !== "POST") {
+    return noStoreJson({ error: "Method not allowed." }, 405);
+  }
+  if (!isSameOriginPost(request, url)) {
+    return noStoreJson({ error: "Cross-origin OAuth exchange is not allowed." }, 403);
+  }
+  if (!env.GITHUB_CLIENT_ID || !env.GITHUB_CLIENT_SECRET) {
+    return noStoreJson(
+      { error: "GitHub App OAuth is not configured on this server. Connect with a fine-grained GitHub token instead." },
+      503,
+    );
+  }
+
+  let payload: Record<string, unknown>;
+  try {
+    payload = (await request.json()) as Record<string, unknown>;
+  } catch {
+    return noStoreJson({ error: "Invalid JSON request body." }, 400);
+  }
+
+  const form = new URLSearchParams();
+  form.set("client_id", env.GITHUB_CLIENT_ID);
+  form.set("client_secret", env.GITHUB_CLIENT_SECRET);
+
+  if (url.pathname === "/api/github/oauth/exchange") {
+    const code = typeof payload.code === "string" ? payload.code.trim() : "";
+    if (!code) {
+      return noStoreJson({ error: "Missing OAuth authorization code." }, 400);
+    }
+    form.set("code", code);
+    if (typeof payload.redirectUri === "string" && payload.redirectUri.startsWith(url.origin)) {
+      form.set("redirect_uri", payload.redirectUri);
+    }
+  } else if (url.pathname === "/api/github/oauth/refresh") {
+    const refreshToken = typeof payload.refreshToken === "string" ? payload.refreshToken.trim() : "";
+    if (!refreshToken) {
+      return noStoreJson({ error: "Missing refresh token." }, 400);
+    }
+    form.set("grant_type", "refresh_token");
+    form.set("refresh_token", refreshToken);
+  } else {
+    return noStoreJson({ error: "Unknown GitHub auth endpoint." }, 404);
+  }
+
+  let ghRes: Response;
+  try {
+    ghRes = await fetch("https://github.com/login/oauth/access_token", {
+      method: "POST",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/x-www-form-urlencoded",
+        "User-Agent": "Interleaf-Sync",
+      },
+      body: form.toString(),
+    });
+  } catch {
+    return noStoreJson({ error: "Could not reach GitHub to complete sign-in. Check your connection and retry." }, 502);
+  }
+
+  let data: GitHubOAuthResponse;
+  try {
+    data = (await ghRes.json()) as GitHubOAuthResponse;
+  } catch {
+    return noStoreJson({ error: "GitHub returned an unexpected response during sign-in." }, 502);
+  }
+
+  if (!ghRes.ok || data.error || !data.access_token) {
+    const msg =
+      data.error_description ||
+      data.error ||
+      "GitHub rejected the sign-in request. Try connecting again.";
+    return noStoreJson({ error: msg }, 400);
+  }
+
+  const nowMs = Date.now();
+  return noStoreJson({
+    accessToken: data.access_token,
+    refreshToken: data.refresh_token ?? null,
+    expiresAt: typeof data.expires_in === "number" ? nowMs + data.expires_in * 1000 : null,
+    refreshTokenExpiresAt:
+      typeof data.refresh_token_expires_in === "number"
+        ? nowMs + data.refresh_token_expires_in * 1000
+        : null,
+    tokenType: data.token_type ?? "bearer",
+    scope: data.scope ?? "",
+  });
 }
 
 function notFoundMarkdown(pathname: string): string {
@@ -104,6 +233,11 @@ export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
     const accept = request.headers.get("accept") ?? "";
+
+    // Stateless Single-Repo GitHub App OAuth exchange & refresh (zero server DB or stored user data)
+    if (url.pathname.startsWith("/api/github/")) {
+      return handleGitHubApi(request, url, env);
+    }
 
     // Optional extra UI views (`/graph` and legacy `/preview/graph`) — serves the SPA shell cleanly
     if (EXTRA_VIEW_SPA_ROUTES.has(url.pathname)) {

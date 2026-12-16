@@ -57,7 +57,19 @@ Separated by change rate so the durable core stays small and finishable while br
   * Drag-to-select contiguous verse ranges + Bear-style floating Selection Dock (true 2-way highlight toggle/replace, inline WYSIWYG composer, 1-click AI `Verify` & delete, chain hops, Strong's lookup)
   * Infinite scroll across 32 consecutive BSB & KJV chapters (`Romans 1–16`, `Genesis 1–3`, `Psalms 23 & 50–52`, `Isaiah 52–54`, `John 1–3`, `Galatians 4–5`, `Revelation 12`)
   * `⌘K` Omnibox with `grab-bcv` instant jumper, natural shorthand lift (`grace in romans`, `unverified ai`), single-line active-clause token bar, searchable `+ Filter` picker, and 1-click **Highlight as Rule**
-  * Syntax-highlighted raw `.leaf` drawer with autocomplete, `Format`, auto-ordering (`canonical`, `chronological`, `recent`, `date-added`, `date-modified`), reading font picker (`Newsreader`, `Literata`, `Sans`, `Mono`), multi-format import (`route.bible` `.jsonl`, `.leaf`, Obsidian/Markdown, YouVersion, Logos, CSV, TSK, JSON) with choice to **merge into one file with `#tags`** or **mount as toggleable overlay layers**, `.leaf` export, local **Git commit history + restore**, and zero-dependency **full Git repository export (`.bundle`)** (`git clone interleaf-study.bundle my-study`) + `localStorage` persistence
+  * Syntax-highlighted raw `.leaf` drawer with autocomplete, `Format`, auto-ordering (`canonical`, `chronological`, `recent`, `date-added`, `date-modified`), reading font picker (`Newsreader`, `Literata`, `Sans`, `Mono`), multi-format import (`route.bible` `.jsonl`, `.leaf`, Obsidian/Markdown, YouVersion, Logos, CSV, TSK, JSON) with choice to **merge into one file with `#tags`** or **mount as toggleable overlay layers**, `.leaf` export, **Single-Repo GitHub Sync** (browser-direct `api.github.com` sync + `IndexedDB` offline cache + automatic 3-way semantic `.leaf` merge + stateless Worker OAuth), local **Git commit history + restore**, and zero-dependency **full Git repository export (`.bundle`)** (`git clone interleaf-study.bundle my-study`)
+
+### Optional 1-Click GitHub App OAuth (Zero Database)
+
+Fine-grained single-repo GitHub tokens (`Contents: Read & Write`) work out of the box with zero server configuration. To enable 1-click **Connect GitHub** installation on your deployed Cloudflare Worker, register a GitHub App with **only** repository permission **`Contents: Read and write`** (with *"Request user authorization (OAuth) during installation"* enabled and Callback URL set to `https://<your-domain>/`) and set three Cloudflare Worker secrets:
+
+```bash
+wrangler secret put GITHUB_CLIENT_ID
+wrangler secret put GITHUB_CLIENT_SECRET
+wrangler secret put GITHUB_APP_SLUG
+```
+
+Interleaf's Worker remains 100% stateless—it only exchanges and refreshes GitHub OAuth codes, while every `.leaf` read and commit goes directly from the reader's browser to their own private repository.
 
 ---
 

@@ -3,7 +3,17 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { expandRefToVerses, humanRefLabel, parseRef, readerHrefForRef, splitTextWithAtRefs } from "../src/core/bible";
+import {
+  decodeUtf8Base64,
+  encodeUtf8Base64,
+  type GitHubSyncConfig,
+  normalizeRepoSlug,
+  pullRemoteLeaf,
+  pushRemoteLeaf,
+} from "../src/core/github-sync";
 import { extractOmniHighlightSpec, splitOmniHighlight } from "../src/core/omniHighlight";
+import { mergeLeafForSync } from "../src/core/sync-merge";
+import workerHandler from "../worker/index";
 import {
   applyAllGuideFixes,
   applyGuideFix,
@@ -891,5 +901,249 @@ assert(
     "There is now no [condemnation].",
   "structured query extracts text ~ /.../ clause for highlighting",
 );
+
+// ---------------------------------------------------------------------------
+// Single-Repo GitHub Sync, 3-Way Semantic `.leaf` Merge, & Stateless Worker OAuth
+// ---------------------------------------------------------------------------
+{
+  // 1. UTF-8 Base64 round-trip with Greek, Hebrew, em-dashes, and >100 KB payload
+  const unicodeSample = `title "Romans 8 — πνεῦμα (G4151) & חֶסֶד (H2617)"\nv11n eng\nby human:dylan\n`;
+  assert(
+    decodeUtf8Base64(encodeUtf8Base64(unicodeSample)) === unicodeSample,
+    "encodeUtf8Base64/decodeUtf8Base64 preserves Greek, Hebrew, and em-dash UTF-8",
+  );
+  const largePayload = unicodeSample.repeat(1800); // > 130 KB
+  assert(
+    decodeUtf8Base64(encodeUtf8Base64(largePayload)) === largePayload,
+    "encodeUtf8Base64/decodeUtf8Base64 handles multi-chunk large .leaf files",
+  );
+
+  // 2. Repository slug normalization
+  const s1 = normalizeRepoSlug("https://github.com/dpshde/bible-study.git");
+  assert(s1?.owner === "dpshde" && s1?.repo === "bible-study", "normalizeRepoSlug parses HTTPS .git URLs");
+  const s2 = normalizeRepoSlug("git@github.com:dpshde/bible-study.git");
+  assert(s2?.owner === "dpshde" && s2?.repo === "bible-study", "normalizeRepoSlug parses SSH URLs");
+  assert(normalizeRepoSlug("not-a-slug") === null, "normalizeRepoSlug rejects malformed slugs");
+
+  // 3. 3-way semantic `.leaf` merge (concurrent additions + deletions + human verification preservation)
+  const baseLeaf = `title "Lifelong Study"
+v11n eng
+by human:dylan
+date 2026-12-16
+
+@ROM.8.1
+  mark blue "no condemnation" #justification
+  note "Old draft to delete on phone"
+  xref -> ISA.53.5 [rel fulfills, by ai:gemini-4-neon]
+
+@ROM.8.28
+  mark gold #providence
+`;
+  // Phone deletes old draft note & adds a new verse highlight on ROM.8.2
+  const phoneLeaf = `title "Lifelong Study"
+v11n eng
+by human:dylan
+date 2026-12-16
+
+@ROM.8.1
+  mark blue "no condemnation" #justification
+  xref -> ISA.53.5 [rel fulfills, by ai:gemini-4-neon]
+
+@ROM.8.2
+  mark green "Spirit of life" #spirit
+
+@ROM.8.28
+  mark gold #providence
+`;
+  // Laptop verifies the AI xref on ROM.8.1 & adds a margin note on ROM.8.28
+  const laptopLeaf = `title "Lifelong Study"
+v11n eng
+by human:dylan
+date 2026-12-16
+
+@ROM.8.1
+  mark blue "no condemnation" #justification
+  note "Old draft to delete on phone"
+  xref -> ISA.53.5 [rel fulfills, by ai:gemini-4-neon, verified human:dylan 2026-12-16]
+
+@ROM.8.28
+  mark gold #providence
+  note "Anchored to v. 29 conformity to Christ." #providence
+`;
+
+  const mergedRes = mergeLeafForSync(phoneLeaf, laptopLeaf, baseLeaf, formatDocument);
+  assert(mergedRes.strategy === "merged-3way", "divergent edits use 3-way semantic merge");
+  assert(
+    !mergedRes.merged.includes("Old draft to delete on phone"),
+    "3-way merge respects intentional local deletion instead of resurrecting deleted notes",
+  );
+  assert(
+    mergedRes.merged.includes('mark green "Spirit of life" #spirit'),
+    "3-way merge preserves concurrent phone highlight",
+  );
+  assert(
+    mergedRes.merged.includes("Anchored to v. 29 conformity to Christ."),
+    "3-way merge preserves concurrent laptop margin note",
+  );
+  assert(
+    mergedRes.merged.includes("verified human:dylan 2026-12-16"),
+    "3-way merge preserves human verification stamp on ai:* proposal",
+  );
+  assert(mergedRes.stats.respectedDeletions === 1, "3-way merge reports 1 respected deletion");
+
+  // Fast-forward remote when local matches base
+  const ffRemote = mergeLeafForSync(baseLeaf, laptopLeaf, baseLeaf, formatDocument);
+  assert(ffRemote.strategy === "fast-forward-remote" && ffRemote.changed, "unchanged local fast-forwards to remote");
+
+  // 4. Mocked browser-direct GitHub pull/push + 304 ETag + >1 MB blob fallback + 409 auto-merge + 401 refresh
+  const baseCfg: GitHubSyncConfig = {
+    mode: "app",
+    login: "dylan",
+    owner: "dylan",
+    repo: "bible-study",
+    branch: "main",
+    path: "study.leaf",
+    accessToken: "ghu_initial",
+    refreshToken: "ghr_valid",
+    expiresAt: Date.now() + 3600_000,
+    installationId: 42,
+    remoteSha: "sha_base",
+    etag: '"etag-1"',
+    lastSyncedAt: null,
+    baseSource: baseLeaf,
+  };
+
+  // 4a. 304 Not Modified (ETag costs 0 rate-limit)
+  const pull304 = await pullRemoteLeaf(baseCfg, {
+    fetchImpl: (async (_url: RequestInfo | URL, init?: RequestInit) => {
+      const hdrs = (init?.headers ?? {}) as Record<string, string>;
+      assert(hdrs["If-None-Match"] === '"etag-1"', "pullRemoteLeaf sends If-None-Match ETag header");
+      return new Response(null, { status: 304 });
+    }) as typeof fetch,
+  });
+  assert(pull304.status === "unchanged", "304 response resolves cleanly as unchanged");
+
+  // 4b. >1 MB Git Blobs API fallback
+  let hitBlobEndpoint = false;
+  const pullLarge = await pullRemoteLeaf(baseCfg, {
+    ignoreEtag: true,
+    fetchImpl: (async (url: RequestInfo | URL) => {
+      const u = String(url);
+      if (u.includes("/contents/")) {
+        return new Response(
+          JSON.stringify({ sha: "sha_large_999", content: "", encoding: "none", size: 2_500_000 }),
+          { status: 200, headers: { "Content-Type": "application/json", etag: '"etag-large"' } },
+        );
+      }
+      if (u.includes("/git/blobs/sha_large_999")) {
+        hitBlobEndpoint = true;
+        return new Response(laptopLeaf, { status: 200 });
+      }
+      return new Response("not found", { status: 404 });
+    }) as typeof fetch,
+  });
+  assert(hitBlobEndpoint && pullLarge.status === "pulled" && pullLarge.content === laptopLeaf, ">1 MB file falls back to /git/blobs/{sha}");
+
+  // 4c. 409 Conflict -> automatic pull + 3-way semantic merge + retry PUT
+  let putCalls = 0;
+  let lastPushedText = "";
+  const pushConflict = await pushRemoteLeaf(baseCfg, phoneLeaf, "Highlight ROM.8.2", {
+    formatFn: formatDocument,
+    fetchImpl: (async (url: RequestInfo | URL, init?: RequestInit) => {
+      const u = String(url);
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (method === "PUT" && u.includes("/contents/study.leaf")) {
+        putCalls++;
+        const body = JSON.parse(String(init?.body ?? "{}")) as { sha?: string; content?: string };
+        if (putCalls === 1) {
+          assert(body.sha === "sha_base", "first PUT sends stale base SHA");
+          return new Response(JSON.stringify({ message: "study.leaf does not match sha_base" }), { status: 409 });
+        }
+        assert(body.sha === "sha_remote_head", "retry PUT uses fresh remote SHA after merge");
+        lastPushedText = decodeUtf8Base64(body.content ?? "");
+        return new Response(
+          JSON.stringify({ content: { sha: "sha_merged_head" }, commit: { sha: "commit_merged_1" } }),
+          { status: 200 },
+        );
+      }
+      if (method === "GET" && u.includes("/contents/study.leaf")) {
+        return new Response(
+          JSON.stringify({ sha: "sha_remote_head", content: encodeUtf8Base64(laptopLeaf), encoding: "base64" }),
+          { status: 200 },
+        );
+      }
+      return new Response("unexpected", { status: 500 });
+    }) as typeof fetch,
+  });
+  assert(pushConflict.status === "merged" && putCalls === 2, "409 Conflict auto-merges and retries PUT once");
+  assert(
+    lastPushedText.includes("Spirit of life") &&
+      lastPushedText.includes("Anchored to v. 29") &&
+      !lastPushedText.includes("Old draft to delete"),
+    "409 auto-merged commit preserves both devices' edits and local deletion",
+  );
+
+  // 4d. Automatic 401 token refresh via stateless Worker /api/github/oauth/refresh
+  let refreshCalled = false;
+  const pullRefresh = await pullRemoteLeaf(baseCfg, {
+    ignoreEtag: true,
+    fetchImpl: (async (url: RequestInfo | URL, init?: RequestInit) => {
+      const u = String(url);
+      const hdrs = (init?.headers ?? {}) as Record<string, string>;
+      if (u === "/api/github/oauth/refresh") {
+        refreshCalled = true;
+        return new Response(
+          JSON.stringify({ accessToken: "ghu_refreshed", refreshToken: "ghr_next", expiresAt: Date.now() + 28800_000 }),
+          { status: 200 },
+        );
+      }
+      if (hdrs.Authorization === "Bearer ghu_initial") {
+        return new Response(JSON.stringify({ message: "Bad credentials" }), { status: 401 });
+      }
+      if (hdrs.Authorization === "Bearer ghu_refreshed") {
+        return new Response(
+          JSON.stringify({ sha: "sha_fresh", content: encodeUtf8Base64(laptopLeaf), encoding: "base64" }),
+          { status: 200 },
+        );
+      }
+      return new Response("unexpected", { status: 500 });
+    }) as typeof fetch,
+  });
+  assert(
+    refreshCalled && pullRefresh.status === "pulled" && pullRefresh.config.accessToken === "ghu_refreshed",
+    "401 on expiring GitHub App token transparently refreshes and retries",
+  );
+
+  // 5. Stateless Worker OAuth config & security checks
+  const dummyAssets = { fetch: async () => new Response("ok", { status: 200 }) };
+  const cfgOffRes = await workerHandler.fetch(new Request("https://interleaf.app/api/github/config"), {
+    ASSETS: dummyAssets,
+  });
+  const cfgOff = (await cfgOffRes.json()) as { oauthEnabled: boolean };
+  assert(cfgOff.oauthEnabled === false, "Worker /api/github/config reports oauthEnabled=false without secrets");
+  assert(cfgOffRes.headers.get("cache-control") === "no-store", "Worker /api/github/config sets Cache-Control: no-store");
+
+  const cfgOnRes = await workerHandler.fetch(new Request("https://interleaf.app/api/github/config"), {
+    ASSETS: dummyAssets,
+    GITHUB_CLIENT_ID: "Iv1.test",
+    GITHUB_CLIENT_SECRET: "secret_test",
+    GITHUB_APP_SLUG: "interleaf-sync",
+  });
+  const cfgOn = (await cfgOnRes.json()) as { oauthEnabled: boolean; appSlug: string | null };
+  assert(
+    cfgOn.oauthEnabled === true && cfgOn.appSlug === "interleaf-sync",
+    "Worker /api/github/config reports oauthEnabled=true and appSlug when configured",
+  );
+
+  const crossOriginRes = await workerHandler.fetch(
+    new Request("https://interleaf.app/api/github/oauth/exchange", {
+      method: "POST",
+      headers: { Origin: "https://evil.example", "Content-Type": "application/json" },
+      body: JSON.stringify({ code: "abc" }),
+    }),
+    { ASSETS: dummyAssets, GITHUB_CLIENT_ID: "Iv1.test", GITHUB_CLIENT_SECRET: "secret_test" },
+  );
+  assert(crossOriginRes.status === 403, "Worker rejects cross-origin OAuth token exchange with 403");
+}
 
 console.log(`ALL CONFORMANCE VECTORS + ROUND-TRIP ASSERTIONS PASSED (${checks} checks).`);

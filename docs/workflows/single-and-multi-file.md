@@ -48,11 +48,22 @@ interleaf merge studies/ --tag-from-file --order canonical --out all-in-one.leaf
 
 For example, notes from `romans-sermons.leaf` automatically gain `#romans-sermons` in the merged file.
 
-## Version Control & Portable Git Bundles
+## Version Control, GitHub Sync & Portable Git Bundles
 
 Because `.leaf` is line-oriented plain text, standard Git works out of the box—every highlight, edit, and human `verified` stamp produces a readable `git diff`.
 
-In the Web Reader, the **History** tab records local snapshots and lets you restore any earlier commit in one click. Whenever you want your full version history outside the browser—with zero lock-in to the web app—export a standard **Git v2 Bundle** (`interleaf-study.bundle`) and clone it anywhere:
+### Cross-Device Sync with Your Own GitHub Repository
+
+Open the **History** tab in the Web Reader (or **Aa → Git Sync** on mobile) to connect a single private repository in your own GitHub account (for example, `you/bible-study`):
+
+- **Zero Interleaf storage or lock-in:** Your browser talks directly to `api.github.com` over HTTPS. Interleaf stores no copy of your study on its servers—your `.leaf` file and full commit history live inside your own GitHub repository from day one.
+- **Instant offline-first open (`IndexedDB`):** Your study and full commit history cache locally in `IndexedDB` so opening Scripture on a phone in a church basement takes 0 ms. Background checks use conditional `ETag` (`304 Not Modified`) polling, and edits auto-commit cleanly in the background.
+- **Automatic 3-way semantic `.leaf` merge:** If you highlight verses offline on your phone while an AI agent or laptop commits to the same file, Interleaf resolves `409 Conflict` automatically—preserving concurrent additions, respecting intentional deletions, and keeping human `verified` provenance stamps without merge-conflict markers.
+- **50-year file scale:** Files larger than GitHub's 1 MB Contents API inline limit automatically stream via the Git Blobs API.
+
+### Portable Offline Git Bundles (`.bundle`)
+
+Even without connecting GitHub, the **History** tab records local snapshots in `IndexedDB` and lets you restore any earlier commit in one click. Export a standard **Git v2 Bundle** (`interleaf-study.bundle`) anytime and clone it anywhere:
 
 ```bash
 git clone interleaf-study.bundle my-study
@@ -60,4 +71,4 @@ cd my-study
 git log --stat
 ```
 
-The bundle is a genuine Git repository built natively in-browser with zero server dependencies, so you can push it to GitHub, GitLab, a private NAS, or keep it on an offline drive.
+The bundle is a genuine Git repository built natively in-browser with zero server dependencies, so you can push it to GitHub, GitLab, Codeberg, a private NAS, or keep it on an offline drive.
