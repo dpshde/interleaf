@@ -1713,29 +1713,35 @@ body,
   min-width: 0;
   padding: 11px 13px;
   border-radius: 10px;
-  border: 1px solid var(--border);
-  background: var(--subtle);
-  color: var(--ink);
+  border: 1px solid var(--accent);
+  background: var(--accent);
+  color: var(--bg);
   text-align: left;
   cursor: pointer;
   font-family: var(--font-ui);
-  transition: background 120ms ease, border-color 120ms ease;
+  transition: filter 120ms ease, box-shadow 120ms ease, transform 120ms ease;
+}
+
+.omni-cta-btn.tone-ai {
+  background: var(--ai);
+  border-color: var(--ai);
 }
 
 .omni-cta-btn:hover {
-  background: var(--hover);
-  border-color: var(--border-strong);
+  filter: brightness(1.06);
 }
 
 .omni-cta-btn.is-active {
-  background: var(--bg);
-  border-color: var(--accent);
-  box-shadow: inset 0 0 0 1px var(--accent-soft);
+  box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--accent);
 }
 
 .omni-cta-btn.tone-ai.is-active {
-  border-color: var(--ai);
-  box-shadow: inset 0 0 0 1px var(--ai-soft);
+  box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--ai);
+}
+
+.omni-cta-btn .omni-badge {
+  background: color-mix(in srgb, var(--bg) 18%, transparent);
+  color: var(--bg);
 }
 
 .omni-cta-top {
@@ -1749,28 +1755,21 @@ body,
 
 .omni-cta-arrow {
   display: inline-flex;
-  color: var(--ink-faint);
-  transition: color 120ms ease, transform 120ms ease;
+  color: var(--bg);
+  opacity: 0.78;
+  transition: opacity 120ms ease, transform 120ms ease;
 }
 
-.omni-cta-btn:hover .omni-cta-arrow {
-  color: var(--ink-soft);
-  transform: translateX(2px);
-}
-
+.omni-cta-btn:hover .omni-cta-arrow,
 .omni-cta-btn.is-active .omni-cta-arrow {
-  color: var(--accent);
+  opacity: 1;
   transform: translateX(2px);
-}
-
-.omni-cta-btn.tone-ai.is-active .omni-cta-arrow {
-  color: var(--ai);
 }
 
 .omni-cta-title {
   font-size: 13.5px;
   font-weight: 600;
-  color: var(--ink);
+  color: var(--bg);
   line-height: 1.3;
   max-width: 100%;
   white-space: nowrap;
@@ -1780,7 +1779,8 @@ body,
 
 .omni-cta-sub {
   font-size: 12px;
-  color: var(--ink-soft);
+  color: var(--bg);
+  opacity: 0.84;
   line-height: 1.35;
   max-width: 100%;
   white-space: nowrap;
@@ -1870,39 +1870,57 @@ body,
   gap: 12px;
   padding: 11px 13px;
   border-radius: 10px;
-  border: 1px solid var(--border-strong);
-  background: var(--bg);
-  color: var(--ink);
+  border: 1px solid var(--accent);
+  background: var(--accent);
+  color: var(--bg);
   text-align: left;
   cursor: pointer;
   font-family: var(--font-ui);
-  transition: border-color 120ms ease, background 120ms ease;
+  opacity: 0.9;
+  transition: filter 120ms ease, box-shadow 120ms ease, opacity 120ms ease;
+}
+
+.omni-hero.tone-ai {
+  background: var(--ai);
+  border-color: var(--ai);
 }
 
 .omni-hero:hover {
-  border-color: var(--accent);
+  opacity: 1;
+  filter: brightness(1.05);
 }
 
 .omni-hero.is-active {
-  border-color: var(--accent);
-  box-shadow: inset 0 0 0 1px var(--accent-soft);
+  opacity: 1;
+  box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--accent);
 }
 
 .omni-hero.tone-ai.is-active {
-  border-color: var(--ai);
-  box-shadow: inset 0 0 0 1px var(--ai-soft);
+  opacity: 1;
+  box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--ai);
 }
 
-.omni-hero-title {
+.omni-hero .omni-badge {
+  background: color-mix(in srgb, var(--bg) 18%, transparent);
+  color: var(--bg);
+}
+
+.omni-hero-title,
+.omni-hero .omni-match {
   font-size: 14.5px;
   font-weight: 600;
-  color: var(--ink);
+  color: var(--bg);
+}
+
+.omni-hero .omni-match {
+  font-weight: 700;
 }
 
 .omni-hero-sub {
   font-family: var(--font-serif);
   font-size: 14px;
-  color: var(--ink-soft);
+  color: var(--bg);
+  opacity: 0.86;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1921,24 +1939,16 @@ body,
   height: 28px;
   padding: 0 10px;
   border-radius: 7px;
-  border: 1px solid var(--border);
-  background: var(--subtle);
-  color: var(--ink-soft);
+  border: 1px solid transparent;
+  background: var(--bg);
+  color: var(--accent);
   font-family: var(--font-ui);
   font-size: 12px;
   font-weight: 600;
 }
 
-.omni-hero.is-active .omni-hero-cta {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--bg);
-}
-
-.omni-hero.tone-ai.is-active .omni-hero-cta {
-  background: var(--ai);
-  border-color: var(--ai);
-  color: var(--bg);
+.omni-hero.tone-ai .omni-hero-cta {
+  color: var(--ai);
 }
 
 .ql-sug-pill {
