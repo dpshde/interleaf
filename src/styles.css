@@ -1298,14 +1298,15 @@ body,
   background: rgba(18, 16, 14, 0.3);
   backdrop-filter: blur(4px);
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: center;
-  padding: min(12vh, 92px) 16px 24px;
+  padding: 24px 16px;
 }
 
 .omni-modal {
   width: 680px;
   max-width: 100%;
+  max-height: 100%;
   background: var(--bg);
   border: 1px solid var(--border-strong);
   border-radius: 12px;
