@@ -163,6 +163,10 @@ select:focus-visible,
   outline-offset: 2px;
 }
 
+html {
+  overscroll-behavior-y: contain;
+}
+
 html,
 body,
 #app {
@@ -338,24 +342,43 @@ body,
   max-width: 660px;
   margin: 0 auto;
   padding: 8px 24px 180px;
+  transform: translateY(var(--reader-pull, 0px));
+  transition: transform var(--dur-base) var(--ease);
+}
+
+.book-main.is-pulling {
+  transition: none;
 }
 
 .prev-chapter-wrap {
   display: flex;
   justify-content: center;
   margin-bottom: 14px;
+  transform: translateY(calc(var(--pull-y, 0px) * 0.35));
+  transition: transform var(--dur-base) var(--ease);
+}
+
+.book-main.is-pulling .prev-chapter-wrap {
+  transition: none;
 }
 
 .prev-chapter-btn {
-  border: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid transparent;
   background: transparent;
   color: var(--ink-faint);
   font-family: var(--font-ui);
   font-size: 12.5px;
   font-weight: 500;
   padding: 6px 12px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   cursor: pointer;
+  transition:
+    background var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease);
 }
 
 .prev-chapter-btn:hover {
@@ -363,36 +386,41 @@ body,
   color: var(--ink);
 }
 
-.chapter-section {
-  margin-bottom: 56px;
+.prev-chapter-arrow {
+  display: inline-block;
+  transition: transform var(--dur-fast) var(--ease);
 }
 
-.book-eyebrow {
-  display: inline-flex;
-  align-items: center;
-  border: none;
-  background: transparent;
-  padding: 0;
-  margin: 14px 0 0;
-  font-family: var(--font-ui);
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--ink-faint);
-  cursor: pointer;
+.prev-chapter-label-ready {
+  display: none;
 }
 
-.book-eyebrow:hover,
-.book-eyebrow.is-selected {
+.prev-chapter-wrap[data-pull-state="pulling"] .prev-chapter-btn {
+  background: var(--subtle);
+  border-color: var(--border);
+  color: var(--ink-soft);
+}
+
+.prev-chapter-wrap[data-pull-state="ready"] .prev-chapter-btn {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
   color: var(--accent);
 }
 
-.book-eyebrow-meta {
-  font-weight: 500;
-  letter-spacing: 0.02em;
-  text-transform: none;
-  color: var(--ink-soft);
+.prev-chapter-wrap[data-pull-state="ready"] .prev-chapter-arrow {
+  transform: translateY(-2px);
+}
+
+.prev-chapter-wrap[data-pull-state="ready"] .prev-chapter-label-idle {
+  display: none;
+}
+
+.prev-chapter-wrap[data-pull-state="ready"] .prev-chapter-label-ready {
+  display: inline;
+}
+
+.chapter-section {
+  margin-bottom: 56px;
 }
 
 .chapter-head-row {

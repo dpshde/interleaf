@@ -1,5 +1,5 @@
-import { Schema } from "effect";
-import { Command, type Component, UiSchema, type View } from "effect/ui";
+import { Effect, Queue, Schema, Stream } from "effect";
+import { Command, type Component, Subscription, UiSchema, type View } from "effect/ui";
 import { Html, HtmlCommand, HtmlKeyboard, HtmlSubscription } from "effect/ui/html";
 import {
   CaptureSelectedPhrase,
@@ -787,6 +787,178 @@ const CHAPTERS_BY_BOOK: ReadonlyArray<{
 })();
 
 let lastScrollCheckMs = 0;
+
+/**
+ * Pull-to-load previous chapter gesture (mobile pull-to-refresh + desktop top-edge wheel overscroll).
+ * Animates `.prev-chapter-wrap` and `.book-main` via CSS variables at 60fps without VDOM churn,
+ * and emits `Msg.PrependPrevChapter()` once released past threshold.
+ */
+const pullPrevChapterStream: Stream.Stream<Msg> = Stream.callback<Msg>(
+  Effect.fnUntraced(function* (queue) {
+    if (typeof window === "undefined" || typeof document === "undefined") return;
+
+    const PULL_READY_PX = 48;
+    const PULL_MAX_PX = 76;
+    const WHEEL_TRIGGER_PX = 150;
+    const COOLDOWN_MS = 750;
+
+    let touchActive = false;
+    let pulling = false;
+    let ready = false;
+    let startY = 0;
+    let startX = 0;
+    let wheelAccum = 0;
+    let wheelTimer: ReturnType<typeof setTimeout> | null = null;
+    let lastTriggerMs = 0;
+
+    const isInsideOverlayOrScrollable = (target: EventTarget | null): boolean => {
+      if (!(target instanceof Element)) return false;
+      return Boolean(
+        target.closest(
+          ".omni-backdrop, .omni-modal, .script-drawer, .popover-card, .passage-modal-backdrop, .passage-modal, .selection-dock, input, textarea, select",
+        ),
+      );
+    };
+
+    const setPullVisual = (pullPx: number, state: "idle" | "pulling" | "ready", dragging: boolean) => {
+      const wrap = document.querySelector<HTMLElement>(".prev-chapter-wrap");
+      const main = document.querySelector<HTMLElement>(".book-main");
+      if (wrap) {
+        wrap.dataset.pullState = state;
+        wrap.style.setProperty("--pull-y", `${pullPx.toFixed(1)}px`);
+      }
+      if (main) {
+        main.classList.toggle("is-pulling", dragging);
+        main.style.setProperty("--reader-pull", `${(pullPx * 0.45).toFixed(1)}px`);
+      }
+    };
+
+    const resetVisual = () => {
+      pulling = false;
+      ready = false;
+      setPullVisual(0, "idle", false);
+    };
+
+    const triggerPrev = () => {
+      const now = performance.now();
+      if (now - lastTriggerMs < COOLDOWN_MS) return;
+      lastTriggerMs = now;
+      Queue.offerUnsafe(queue, Msg.PrependPrevChapter());
+    };
+
+    const onTouchStart = (e: TouchEvent) => {
+      if (e.touches.length !== 1) return;
+      if (window.scrollY > 2) return;
+      if (isInsideOverlayOrScrollable(e.target)) return;
+      touchActive = true;
+      pulling = false;
+      ready = false;
+      startY = e.touches[0].clientY;
+      startX = e.touches[0].clientX;
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      if (!touchActive || e.touches.length !== 1) return;
+      const dy = e.touches[0].clientY - startY;
+      const dx = Math.abs(e.touches[0].clientX - startX);
+      if (!pulling) {
+        if (dy <= 4 || dx > dy || window.scrollY > 2) {
+          if (dy < -4 || dx > 12) touchActive = false;
+          return;
+        }
+        if (dy > 8) pulling = true;
+        else return;
+      }
+      if (dy <= 0) {
+        setPullVisual(0, "idle", true);
+        ready = false;
+        return;
+      }
+      if (e.cancelable) e.preventDefault();
+      const pull = Math.min(PULL_MAX_PX, Math.pow(dy, 0.82) * 1.45);
+      const nextReady = pull >= PULL_READY_PX;
+      if (nextReady && !ready && typeof navigator !== "undefined" && "vibrate" in navigator) {
+        try {
+          navigator.vibrate(10);
+        } catch {
+          // Ignore unsupported haptic calls
+        }
+      }
+      ready = nextReady;
+      setPullVisual(pull, ready ? "ready" : "pulling", true);
+    };
+
+    const onTouchEnd = () => {
+      if (!touchActive) return;
+      const shouldFire = pulling && ready;
+      touchActive = false;
+      resetVisual();
+      if (shouldFire) triggerPrev();
+    };
+
+    const onTouchCancel = () => {
+      if (!touchActive) return;
+      touchActive = false;
+      resetVisual();
+    };
+
+    const onWheel = (e: WheelEvent) => {
+      if (e.ctrlKey || e.metaKey) return;
+      if (window.scrollY > 1 || e.deltaY >= 0) {
+        if (wheelAccum > 0) {
+          wheelAccum = 0;
+          if (wheelTimer !== null) {
+            clearTimeout(wheelTimer);
+            wheelTimer = null;
+          }
+          resetVisual();
+        }
+        return;
+      }
+      if (isInsideOverlayOrScrollable(e.target)) return;
+      const now = performance.now();
+      if (now - lastTriggerMs < COOLDOWN_MS) return;
+
+      wheelAccum = Math.min(WHEEL_TRIGGER_PX * 1.2, wheelAccum + Math.min(48, -e.deltaY));
+      const ratio = Math.min(1, wheelAccum / WHEEL_TRIGGER_PX);
+      const pull = ratio * PULL_READY_PX;
+      setPullVisual(pull, ratio >= 1 ? "ready" : "pulling", false);
+
+      if (wheelTimer !== null) clearTimeout(wheelTimer);
+      if (wheelAccum >= WHEEL_TRIGGER_PX) {
+        wheelAccum = 0;
+        resetVisual();
+        triggerPrev();
+        return;
+      }
+      wheelTimer = setTimeout(() => {
+        wheelAccum = 0;
+        wheelTimer = null;
+        resetVisual();
+      }, 240);
+    };
+
+    yield* Effect.acquireRelease(
+      Effect.sync(() => {
+        window.addEventListener("touchstart", onTouchStart, { passive: true });
+        window.addEventListener("touchmove", onTouchMove, { passive: false });
+        window.addEventListener("touchend", onTouchEnd, { passive: true });
+        window.addEventListener("touchcancel", onTouchCancel, { passive: true });
+        window.addEventListener("wheel", onWheel, { passive: true });
+      }),
+      () =>
+        Effect.sync(() => {
+          window.removeEventListener("touchstart", onTouchStart);
+          window.removeEventListener("touchmove", onTouchMove);
+          window.removeEventListener("touchend", onTouchEnd);
+          window.removeEventListener("touchcancel", onTouchCancel);
+          window.removeEventListener("wheel", onWheel);
+          if (wheelTimer !== null) clearTimeout(wheelTimer);
+          resetVisual();
+        }),
+    );
+  }),
+);
 function checkScrollPosition(currentChapter: string): Msg | undefined {
   if (typeof window === "undefined" || typeof document === "undefined") return undefined;
   const now = performance.now();
@@ -2759,6 +2931,13 @@ export const App = Html.component({
     HtmlSubscription.onDocument("pointerup", () => Msg.DocumentPointerUp()),
     HtmlSubscription.onDocument("pointercancel", () => Msg.DocumentPointerUp()),
     HtmlSubscription.onWindow("scroll", () => checkScrollPosition(model.currentChapter)),
+    ...(model.openPanel === "none" &&
+    model.selAnchor === null &&
+    model.xrefPreview === null &&
+    model.visibleChapters[0] &&
+    prevLoadedChapter(model.visibleChapters[0])
+      ? [Subscription.make("pull-prev-chapter", pullPrevChapterStream)]
+      : []),
     ...(isGitHubConnected(model)
       ? [
           HtmlSubscription.onWindow("focus", () => Msg.GitHubBackgroundPull()),
@@ -4863,7 +5042,6 @@ export const App = Html.component({
       incomingXrefsByVerse,
       notesByVerse,
       chapterNotesByChapter,
-      bookNotesByBook,
       errorCount,
       queryCompleteCtx,
     } = ws;
@@ -5928,21 +6106,25 @@ export const App = Html.component({
       // =====================================================================
       h.main.class("book-main").children(
         prevChap
-          ? h.div.class("prev-chapter-wrap").children(
-              h.button
-                .class("prev-chapter-btn")
-                .attr("type", "button")
-                .on("click", Msg.PrependPrevChapter())
-                .children(`↑ ${humanRefLabel(prevChap)}`),
-            )
+          ? h.div
+              .class("prev-chapter-wrap")
+              .attr("data-pull-state", "idle")
+              .children(
+                h.button
+                  .class("prev-chapter-btn")
+                  .attr("type", "button")
+                  .attr("title", `Pull down at top or click to load ${humanRefLabel(prevChap)}`)
+                  .on("click", Msg.PrependPrevChapter())
+                  .children(
+                    h.span.class("prev-chapter-arrow").attr("aria-hidden", "true").children("↑"),
+                    h.span.class("prev-chapter-label-idle").children(humanRefLabel(prevChap)),
+                    h.span.class("prev-chapter-label-ready").children(`Release for ${humanRefLabel(prevChap)}`),
+                  ),
+              )
           : null,
 
-        ...model.visibleChapters.map((chapKey, chapIdx) => {
+        ...model.visibleChapters.map((chapKey) => {
           const blocks = layoutForChapter(chapKey);
-          const chapBookCode = chapKey.split(".")[0];
-          const prevChapBookCode = chapIdx > 0 ? model.visibleChapters[chapIdx - 1].split(".")[0] : null;
-          const showBookEyebrow = chapBookCode !== prevChapBookCode;
-          const chapBookNotes = bookNotesByBook.get(chapBookCode) ?? [];
           const chapReads = readsByChapter.get(chapKey) ?? [];
           const chapReadToday = chapReads.some((r) => r.date === todayIso);
           const chapNotes = chapterNotesByChapter.get(chapKey) ?? [];
@@ -5954,27 +6136,6 @@ export const App = Html.component({
             .class("chapter-section")
             .attr("data-chapter", chapKey)
             .children(
-              showBookEyebrow
-                ? h.button
-                    .class("book-eyebrow", sel?.canonical === chapBookCode && "is-selected")
-                    .attr("type", "button")
-                    .attr(
-                      "title",
-                      chapBookNotes.length > 0
-                        ? `View or edit book notes on ${BOOK_BY_CODE.get(chapBookCode)?.name ?? chapBookCode}`
-                        : `Add a book-level note on ${BOOK_BY_CODE.get(chapBookCode)?.name ?? chapBookCode}`,
-                    )
-                    .on("click", Msg.SelectScopeRef({ ref: chapBookCode }))
-                    .children(
-                      BOOK_BY_CODE.get(chapBookCode)?.name ?? chapBookCode,
-                      chapBookNotes.length > 0
-                        ? h.span.class("book-eyebrow-meta").children(
-                            ` · ${chapBookNotes.length} book ${chapBookNotes.length === 1 ? "note" : "notes"}`,
-                          )
-                        : null,
-                    )
-                : null,
-
               h.div.class("chapter-head-row").children(
                 h.h1
                   .class("chapter-heading", sel?.canonical === chapKey && "is-selected")
