@@ -9,9 +9,13 @@ It is designed around four durability rules:
 1. **Readable without software:** A `.leaf` file holding 50 years of Scripture study (~2–3 MB) must remain legible to human eyes in any plain-text viewer decades from now.
 2. **Structurally strict human–AI blame:** Every artifact carries unambiguous origin (`human:*`, `source:*`, `ai:*`, `group:*`). Illegal blame states are unrepresentable: an `ai:*` actor is **always** `proposed` until a `human:*` actor stamps `verified human:<id> [YYYY-MM-DD]`, preserving original AI attribution forever.
 3. **Translation & versification safety:** One `.leaf` file works across **any** Bible translation. Every coordinate anchors to a canonical Book–Chapter–Verse address (`ROM.8.1-4`, `ISA.52.13-53.12`) under a file-level versification (`v11n: eng` default, with the 1,189-chapter Protestant verse-count table embedded in every compliant parser). Translation is **never** a file-level lock; phrase-quoted marks (and optionally `read` entries) may carry an optional open-ended `[tr <CODE>]` tag (e.g. `[tr BSB]`, `[tr ESV]`, `[tr KJV]`) and degrade gracefully to verse-level when viewed in another translation.
-4. **Multi-client interoperability:** Any client (web, iOS, CLI, Obsidian, MCP server, `route.bible`) proves conformance against `vectors/v0.1.json`.
+4. **Layered durability & multi-client conformance:** This specification is split into **Part I (Core Data Format)** and **Part II (Optional Rules & Query Layer)**. Part I is the finishable, freeze-target storage contract—small enough to re-implement in a weekend decades from now. Part II is optional compute that may evolve or be omitted without ever invalidating a `.leaf` file. Every client (Rust CLI, Web/TS, iOS, Obsidian, MCP, `route.bible`) proves conformance against the self-contained `vectors/v0.1.json` suite.
 
 ---
+
+# Part I — Core Data Format (Durable Layer)
+
+A conformant **Core Reader/Writer** implements Sections 1–5 and Part I diagnostics. Data written to Part I MUST remain valid and human-readable without any query engine, rule evaluator, Bible text corpus, or external service.
 
 ## 1. Document Header
 
@@ -74,21 +78,32 @@ A top-level `@REF` anchors all indented statements beneath it until the next top
 * Allowed bracket keys: `by <actor>`, `verified human:<id> [YYYY-MM-DD]`, `rel <rel>`, `plan "<name>"`, `date YYYY-MM-DD`, `tr <CODE>` (open-ended `[A-Z0-9_-]{2,12}`, e.g. `tr BSB`, `tr ESV`, `tr KJV`; legacy `translation <CODE>` is normalized to `tr <CODE>` on `fmt`).
 * Unrecognized trailing tokens outside `#tags` and `[...]` MUST fail validation with `E018` (strict agent validate-and-repair contract).
 
-## 5. Chains & Declarative Rules
+## 5. Chains
 
 ```text
 chain "Seed of the Woman" [rel fulfills, by human:dylan]
   GEN.3.15 -> ISA.53.5 -> GAL.4.4 -> ROM.8.3 -> REV.12.9
+```
 
+* `chain` defaults to `rel see` unless `[rel ...]` is specified.
+
+---
+
+# Part II — Optional Rules & Query Layer
+
+Part II defines declarative computed layers (`rule`) and the query language. Clients that only read, edit, or archive `.leaf` files are NOT required to implement Part II; changes to Part II MUST NOT break Part I files.
+
+## 6. Declarative Rules (`rule`)
+
+```text
 rule "Hebrew Chesed (H2617)" [by human:dylan]
   where ref in OT and strongs = H2617
   mark pink #chesed
 ```
 
-* `chain` defaults to `rel see` unless `[rel ...]` is specified.
 * `rule` compiles deterministically to computed `mark` artifacts stamped `by rule:<slug>`, inheriting the rule's trust/verification state.
 
-## 6. Query Grammar (`where` Expressions)
+## 7. Query Grammar (`where` Expressions)
 
 ```text
 <verses|chapters|marks|xrefs|notes|reads|artifacts|chains> [where <expr>] [group by <field>] [order by <field> [asc|desc]] [limit <n>]
@@ -111,7 +126,11 @@ rule "Hebrew Chesed (H2617)" [by human:dylan]
 * **Strict validation:** Unknown fields, unknown `has` / `group by` / `order by` values, or illegal field-operator pairs MUST fail query validation (and emit `E016` inside `rule` `where` blocks) rather than silently evaluating to `false`.
 * **Corpus-free CLI mode (single-file or multi-file):** `chapters`, `marks`, `xrefs`, `notes`, `reads`, `chains`, and `artifacts` run without Bible text via the embedded 1,189-chapter `v11n: eng` table (`interleaf query <file-or-dir...> "<q>" [--json]`). Single-file with `#tags` is the default; multi-file composition and single-file collapse (`interleaf merge`) are opt-in and require no special syntax inside `.leaf` files.
 
-## 7. Diagnostic Codes
+---
+
+# Part III — Diagnostics & Conformance Contract
+
+## 8. Diagnostic Codes
 
 | Code | Severity | Meaning |
 |---|---|---|
@@ -129,3 +148,10 @@ rule "Hebrew Chesed (H2617)" [by human:dylan]
 | `W002` | warning | Deprecated file-level `translation` header (use per-statement `[tr <CODE>]`) |
 | `W003` | warning | Non-canonical reference (run `fmt`) |
 | `W005` | warning | Redundant `status` keyword (trust is derived from `by` + `verified`) |
+
+## 9. Conformance & Round-Trip Contract
+
+* **Self-contained vectors:** `vectors/v0.1.json` carries all canonical reference vectors, document/diagnostic vectors, and `queryFixture` + query vectors. No client test suite may rely on out-of-band fixtures to prove conformance.
+* **Formatter idempotence:** For every valid document `x`, `fmt(fmt(x)) == fmt(x)` MUST hold.
+* **Importers are non-normative:** Third-party format bridges (YouVersion, Logos, Obsidian, CSV, TSK, `route.bible`, JSON) emit valid Part I `.leaf` documents and are intentionally outside this specification so external schema churn never alters `.leaf`.
+
