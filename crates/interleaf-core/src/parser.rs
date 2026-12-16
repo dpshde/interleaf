@@ -1,5 +1,5 @@
 use crate::query::validate_where_expr as validate_query_where_expr;
-use crate::refs::{extract_inline_refs, parse_ref};
+use crate::refs::{extract_inline_refs, parse_ref_canonical};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ActorKind {
@@ -165,40 +165,39 @@ pub fn parse_actor(raw: &str) -> Option<(ActorKind, &str)> {
 }
 
 #[derive(Default)]
-struct Meta {
-    by: Option<String>,
-    deprecated_status: Option<String>,
-    verified_by: Option<String>,
-    verified_date: Option<String>,
-    rel: Option<String>,
-    date: Option<String>,
+struct Meta<'a> {
+    by: Option<&'a str>,
+    deprecated_status: Option<&'a str>,
+    verified_by: Option<&'a str>,
+    verified_date: Option<&'a str>,
+    rel: Option<&'a str>,
+    date: Option<&'a str>,
     plan: Option<String>,
     tr: Option<String>,
     invalid: Vec<String>,
 }
 
-fn split_meta_parts(raw: &str) -> Vec<&str> {
-    let mut parts = Vec::new();
+fn for_each_meta_part<'a>(raw: &'a str, mut f: impl FnMut(&'a str)) {
+    let bytes = raw.as_bytes();
     let mut in_quote = false;
-    let mut prev = ' ';
+    let mut prev = b' ';
     let mut start = 0;
-    for (i, ch) in raw.char_indices() {
-        if ch == '"' && prev != '\\' {
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b'"' && prev != b'\\' {
             in_quote = !in_quote;
-        } else if ch == ',' && !in_quote {
+        } else if b == b',' && !in_quote {
             let seg = raw[start..i].trim();
             if !seg.is_empty() {
-                parts.push(seg);
+                f(seg);
             }
             start = i + 1;
         }
-        prev = ch;
+        prev = b;
     }
     let tail = raw[start..].trim();
     if !tail.is_empty() {
-        parts.push(tail);
+        f(tail);
     }
-    parts
 }
 
 fn is_iso_date(raw: &str) -> bool {
@@ -212,7 +211,7 @@ fn is_iso_date(raw: &str) -> bool {
 }
 
 /// Strictly parses trailing `[...]` ONLY when brackets are outside quotes (catches `]` inside `"..."`!)
-fn split_trailing_bracket(line: &str) -> (&str, Option<Meta>, Option<&'static str>) {
+fn split_trailing_bracket<'a>(line: &'a str) -> (&'a str, Option<Meta<'a>>, Option<&'static str>) {
     let trimmed = line.trim_end();
     if !trimmed.ends_with(']') {
         return (trimmed.trim(), None, None);
@@ -246,36 +245,40 @@ fn split_trailing_bracket(line: &str) -> (&str, Option<Meta>, Option<&'static st
     };
     let inside = &trimmed[start + 1..trimmed.len() - 1];
     let mut meta = Meta::default();
-    for part in split_meta_parts(inside) {
+    for_each_meta_part(inside, |part| {
         if let Some(rest) = part.strip_prefix("plan ") {
             if let Some((plan_name, rem)) = parse_quoted_prefix(rest.trim()) {
                 if rem.is_empty() {
                     meta.plan = Some(plan_name);
-                    continue;
+                    return;
                 }
             }
         }
-        let toks: Vec<&str> = part.split_whitespace().collect();
-        match toks.as_slice() {
-            ["by", val] => meta.by = Some((*val).to_string()),
-            ["status", val] => meta.deprecated_status = Some((*val).to_string()),
-            ["verified", who] => meta.verified_by = Some((*who).to_string()),
-            ["verified", who, dt] => {
-                meta.verified_by = Some((*who).to_string());
-                meta.verified_date = Some((*dt).to_string());
+        let mut ws = part.split_whitespace();
+        let t0 = ws.next();
+        let t1 = ws.next();
+        let t2 = ws.next();
+        let t3 = ws.next();
+        match (t0, t1, t2, t3) {
+            (Some("by"), Some(val), None, None) => meta.by = Some(val),
+            (Some("status"), Some(val), None, None) => meta.deprecated_status = Some(val),
+            (Some("verified"), Some(who), None, None) => meta.verified_by = Some(who),
+            (Some("verified"), Some(who), Some(dt), None) => {
+                meta.verified_by = Some(who);
+                meta.verified_date = Some(dt);
             }
-            ["rel", val] => {
-                if RELS.contains(val) {
-                    meta.rel = Some((*val).to_string());
+            (Some("rel"), Some(val), None, None) => {
+                if RELS.contains(&val) {
+                    meta.rel = Some(val);
                 } else {
                     meta.invalid.push(format!("unknown rel '{val}'"));
                 }
             }
-            ["date", dt] => meta.date = Some((*dt).to_string()),
-            ["tr", code] | ["translation", code] => {
+            (Some("date"), Some(dt), None, None) => meta.date = Some(dt),
+            (Some("tr" | "translation"), Some(code), None, None) => {
                 let valid = (2..=12).contains(&code.len())
                     && code.as_bytes()[0].is_ascii_alphanumeric()
-                    && code.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+                    && code.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-');
                 if valid {
                     meta.tr = Some(code.to_ascii_uppercase());
                 } else {
@@ -284,37 +287,46 @@ fn split_trailing_bracket(line: &str) -> (&str, Option<Meta>, Option<&'static st
             }
             _ => meta.invalid.push(part.to_string()),
         }
-    }
+    });
     (trimmed[..start].trim(), Some(meta), None)
 }
 
+#[inline]
 fn strip_comment(line: &str) -> &str {
+    let bytes = line.as_bytes();
+    if !bytes.contains(&b'#') {
+        return line;
+    }
     let mut in_quote = false;
     let mut in_regex = false;
-    let mut prev = ' ';
-    for (i, ch) in line.char_indices() {
-        if ch == '"' && !in_regex && prev != '\\' {
+    let mut prev = b' ';
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b'"' && !in_regex && prev != b'\\' {
             in_quote = !in_quote;
-        } else if ch == '/' && !in_quote && prev != '\\' {
+        } else if b == b'/' && !in_quote && prev != b'\\' {
             in_regex = !in_regex;
-        } else if ch == '#' && !in_quote && !in_regex {
-            let next = line[i + 1..].chars().next();
-            if (i == 0 || prev.is_whitespace()) && matches!(next, None | Some(' ') | Some('\t') | Some('#')) {
+        } else if b == b'#' && !in_quote && !in_regex {
+            let next = bytes.get(i + 1).copied();
+            if (i == 0 || prev.is_ascii_whitespace()) && matches!(next, None | Some(b' ') | Some(b'\t') | Some(b'#')) {
                 return &line[..i];
             }
         }
-        prev = ch;
+        prev = b;
     }
     line
 }
 
 fn parse_tags_strict(raw: &str, line: usize, diags: &mut Vec<Diagnostic>) -> Vec<String> {
+    if raw.is_empty() {
+        return Vec::new();
+    }
     let mut tags = Vec::new();
     for tok in raw.split_whitespace() {
-        let valid_tag = tok.starts_with('#')
-            && tok.len() >= 2
-            && tok.as_bytes()[1].is_ascii_alphabetic()
-            && tok[2..].chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+        let b = tok.as_bytes();
+        let valid_tag = b.len() >= 2
+            && b[0] == b'#'
+            && b[1].is_ascii_alphabetic()
+            && b[2..].iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_' || *c == b'-');
         if valid_tag {
             tags.push(tok.to_string());
         } else {
@@ -330,12 +342,20 @@ fn parse_tags_strict(raw: &str, line: usize, diags: &mut Vec<Diagnostic>) -> Vec
 }
 
 fn parse_quoted_prefix(s: &str) -> Option<(String, &str)> {
-    if !s.starts_with('"') {
-        return None;
+    let rest = s.strip_prefix('"')?;
+    let bytes = rest.as_bytes();
+    // Fast path: no backslash escapes before closing quote -> single memcpy allocation
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b'\\' {
+            break;
+        }
+        if b == b'"' {
+            return Some((rest[..i].to_string(), rest[i + 1..].trim()));
+        }
     }
-    let mut out = String::new();
+    let mut out = String::with_capacity(rest.len().min(128));
     let mut escaped = false;
-    for (i, ch) in s[1..].char_indices() {
+    for (i, ch) in rest.char_indices() {
         if escaped {
             out.push(ch);
             escaped = false;
@@ -346,42 +366,43 @@ fn parse_quoted_prefix(s: &str) -> Option<(String, &str)> {
             continue;
         }
         if ch == '"' {
-            return Some((out, s[i + 2..].trim()));
+            return Some((out, rest[i + 1..].trim()));
         }
         out.push(ch);
     }
     None
 }
 
-fn resolve_blame(header: &DocHeader, meta: Option<&Meta>, line: usize, diags: &mut Vec<Diagnostic>) -> Blame {
-    let raw_by = meta
-        .and_then(|m| m.by.as_deref())
+fn resolve_blame(header: &DocHeader, meta: Option<&Meta<'_>>, line: usize, diags: &mut Vec<Diagnostic>) -> Blame {
+    let raw_by_str = meta
+        .and_then(|m| m.by)
         .or(header.by.as_deref())
-        .unwrap_or("human:unknown")
-        .to_string();
+        .unwrap_or("human:unknown");
+    let raw_by = raw_by_str.to_string();
 
-    let actor_kind = match parse_actor(&raw_by) {
+    let actor_kind = match parse_actor(raw_by_str) {
         Some((k, _)) => k,
         None => {
-            if meta.and_then(|m| m.by.as_ref()).is_some() {
-                diags.push(Diagnostic::new(line, "error", "E002", format!("Invalid actor '{raw_by}'")));
+            if meta.and_then(|m| m.by).is_some() {
+                diags.push(Diagnostic::new(line, "error", "E002", format!("Invalid actor '{raw_by_str}'")));
             }
             ActorKind::Human
         }
     };
 
-    let verified_by = meta.and_then(|m| m.verified_by.clone());
-    let verified_date = meta.and_then(|m| m.verified_date.clone());
+    let verified_by_str = meta.and_then(|m| m.verified_by);
+    let verified_by = verified_by_str.map(str::to_string);
+    let verified_date = meta.and_then(|m| m.verified_date).map(str::to_string);
 
-    if let Some(ref vb) = verified_by {
+    if let Some(vb) = verified_by_str {
         if !matches!(parse_actor(vb), Some((ActorKind::Human, _))) {
             diags.push(Diagnostic::new(line, "error", "E005", format!("Only human:<id> can verify (got '{vb}')")));
         }
     }
 
-    if let Some(st) = meta.and_then(|m| m.deprecated_status.as_deref()) {
+    if let Some(st) = meta.and_then(|m| m.deprecated_status) {
         if actor_kind == ActorKind::Ai && st == "verified" && verified_by.is_none() {
-            diags.push(Diagnostic::new(line, "error", "E003", format!("AI actor '{raw_by}' cannot claim 'status verified'")));
+            diags.push(Diagnostic::new(line, "error", "E003", format!("AI actor '{raw_by_str}' cannot claim 'status verified'")));
         } else {
             diags.push(Diagnostic::new(line, "warning", "W005", format!("Redundant 'status {st}'")));
         }
@@ -399,7 +420,7 @@ fn resolve_blame(header: &DocHeader, meta: Option<&Meta>, line: usize, diags: &m
         status,
         verified_by,
         verified_date,
-        date: meta.and_then(|m| m.date.clone()).or_else(|| header.date.clone()),
+        date: meta.and_then(|m| m.date).map(str::to_string).or_else(|| header.date.clone()),
     }
 }
 
@@ -415,7 +436,7 @@ pub fn parse_document(source: &str) -> ParsedDocument {
         by: None,
         date: None,
     };
-    let mut artifacts = Vec::new();
+    let mut artifacts = Vec::with_capacity(source.len() / 64);
     let mut chains = Vec::new();
     let mut rules = Vec::new();
     let mut diags = Vec::new();
@@ -435,6 +456,7 @@ pub fn parse_document(source: &str) -> ParsedDocument {
         lines: Vec<String>,
     }
 
+    let mut header_actor_kind = ActorKind::Human;
     let mut block: Option<Block> = None;
     let mut open_note: Option<OpenNote> = None;
 
@@ -571,8 +593,9 @@ pub fn parse_document(source: &str) -> ParsedDocument {
             } else if let Some(rest) = trimmed.strip_prefix("by ") {
                 let actor = rest.trim();
                 header.by = Some(actor.into());
-                if parse_actor(actor).is_none() {
-                    diags.push(Diagnostic::new(line_num, "error", "E002", format!("Invalid header actor '{actor}'")));
+                match parse_actor(actor) {
+                    Some((k, _)) => header_actor_kind = k,
+                    None => diags.push(Diagnostic::new(line_num, "error", "E002", format!("Invalid header actor '{actor}'"))),
                 }
                 continue;
             } else if let Some(rest) = trimmed.strip_prefix("status ") {
@@ -588,12 +611,12 @@ pub fn parse_document(source: &str) -> ParsedDocument {
                 header.date = Some(rest.trim().into());
                 continue;
             } else if let Some(raw_ref) = trimmed.strip_prefix('@') {
-                match parse_ref(raw_ref) {
-                    Some(p) => {
-                        if p.canonical != raw_ref.trim() {
+                match parse_ref_canonical(raw_ref) {
+                    Some(canon) => {
+                        if canon != raw_ref.trim() {
                             diags.push(Diagnostic::new(line_num, "warning", "W003", format!("Non-canonical ref '@{raw_ref}'")));
                         }
-                        block = Some(Block::Ref(p.canonical));
+                        block = Some(Block::Ref(canon));
                     }
                     None => diags.push(Diagnostic::new(line_num, "error", "E004", format!("Invalid ref '@{raw_ref}'"))),
                 }
@@ -604,7 +627,7 @@ pub fn parse_document(source: &str) -> ParsedDocument {
                     diags.push(Diagnostic::new(line_num, "error", "E017", e));
                 }
                 if let Some((name, _)) = parse_quoted_prefix(body) {
-                    let rel = meta.as_ref().and_then(|m| m.rel.clone()).unwrap_or_else(|| "see".into());
+                    let rel = meta.as_ref().and_then(|m| m.rel).unwrap_or("see").to_string();
                     let blame = resolve_blame(&header, meta.as_ref(), line_num, &mut diags);
                     block = Some(Block::Chain { name, line: line_num, rel, blame, refs: Vec::new() });
                     continue;
@@ -630,8 +653,8 @@ pub fn parse_document(source: &str) -> ParsedDocument {
             None => diags.push(Diagnostic::new(line_num, "error", "E010", "Indented outside block")),
             Some(Block::Chain { ref mut refs, .. }) => {
                 for seg in trimmed.split("->") {
-                    match parse_ref(seg) {
-                        Some(p) => refs.push(p.canonical),
+                    match parse_ref_canonical(seg) {
+                        Some(canon) => refs.push(canon),
                         None => diags.push(Diagnostic::new(line_num, "error", "E004", format!("Invalid chain ref '{seg}'"))),
                     }
                 }
@@ -669,7 +692,19 @@ pub fn parse_document(source: &str) -> ParsedDocument {
                     diags.push(Diagnostic::new(line_num, "error", "E017", e));
                     continue;
                 }
-                let blame = resolve_blame(&header, meta.as_ref(), line_num, &mut diags);
+                let blame = if meta.is_none() {
+                    let status = if header_actor_kind == ActorKind::Ai { "proposed" } else { "verified" };
+                    Blame {
+                        by: header.by.clone().unwrap_or_else(|| "human:unknown".to_string()),
+                        actor_kind: header_actor_kind.clone(),
+                        status,
+                        verified_by: None,
+                        verified_date: None,
+                        date: header.date.clone(),
+                    }
+                } else {
+                    resolve_blame(&header, meta.as_ref(), line_num, &mut diags)
+                };
 
                 if let Some(rest) = body.strip_prefix("mark ") {
                     let rest = rest.trim();
@@ -705,13 +740,13 @@ pub fn parse_document(source: &str) -> ParsedDocument {
                         diags.push(Diagnostic::new(line_num, "error", "E013", "Expected -> or <-> in xref"));
                         continue;
                     };
-                    let rel = meta.as_ref().and_then(|m| m.rel.clone()).unwrap_or_else(|| "see".into());
+                    let rel = meta.as_ref().and_then(|m| m.rel).unwrap_or("see").to_string();
                     for t in targets.split(',') {
-                        match parse_ref(t) {
-                            Some(p) => artifacts.push(Artifact::Xref {
+                        match parse_ref_canonical(t) {
+                            Some(canon) => artifacts.push(Artifact::Xref {
                                 line: line_num,
                                 from: anchor.clone(),
-                                to: p.canonical,
+                                to: canon,
                                 bidirectional: bidir,
                                 rel: rel.clone(),
                                 blame: blame.clone(),
@@ -877,7 +912,7 @@ pub fn format_document(source: &str) -> String {
             if out.last().is_some_and(|l| !l.is_empty()) {
                 out.push(String::new());
             }
-            let canon = parse_ref(raw_ref).map(|p| p.canonical).unwrap_or_else(|| raw_ref.trim().to_string());
+            let canon = parse_ref_canonical(raw_ref).unwrap_or_else(|| raw_ref.trim().to_string());
             out.push(format!("@{canon}"));
             continue;
         }
@@ -910,7 +945,7 @@ pub fn format_document(source: &str) -> String {
                 };
                 let canon_targets: Vec<String> = targets
                     .split(',')
-                    .map(|t| parse_ref(t).map(|p| p.canonical).unwrap_or_else(|| t.trim().to_string()))
+                    .map(|t| parse_ref_canonical(t).unwrap_or_else(|| t.trim().to_string()))
                     .collect();
                 let fm = meta.as_ref().map(format_meta).unwrap_or_default();
                 let base = format!("  xref {arrow} {}", canon_targets.join(", "));
@@ -921,7 +956,7 @@ pub fn format_document(source: &str) -> String {
         if trimmed.contains("->") && !trimmed.starts_with("note ") && !trimmed.starts_with("where ") {
             let chain_refs: Vec<String> = trimmed
                 .split("->")
-                .map(|t| parse_ref(t).map(|p| p.canonical).unwrap_or_else(|| t.trim().to_string()))
+                .map(|t| parse_ref_canonical(t).unwrap_or_else(|| t.trim().to_string()))
                 .collect();
             out.push(format!("  {}", chain_refs.join(" -> ")));
             continue;

@@ -3,9 +3,7 @@ import {
   parseRef,
   type Versification,
 } from "./bible";
-import { normalizeInlineInput } from "./guide";
 import { validateWhereExpression } from "./query";
-import { callWasm } from "./wasm-bridge";
 
 export type ActorKind = "human" | "source" | "ai" | "group" | "rule";
 export type BlameStatus = "verified" | "proposed";
@@ -1004,17 +1002,13 @@ function formatMeta(meta: ParsedMeta): string {
   return parts.join(", ");
 }
 
-export function formatDocument(source: string): string {
-  return callWasm("wasm_format_document", source);
-}
-
 // ---------------------------------------------------------------------------
 // True 2-Way GUI ↔ Source Mutations (Toggle/Replace/Delete + Verify)
 // ---------------------------------------------------------------------------
 
 const TODAY = "2026-12-15";
 
-function insertIntoRefBlock(source: string, ref: string, stmt: string): string {
+export function insertIntoRefBlock(source: string, ref: string, stmt: string): string {
   const lines = source.split(/\r?\n/);
   const blockHeader = `@${ref}`;
   for (let i = 0; i < lines.length; i++) {
@@ -1255,39 +1249,6 @@ export function passageTouchHistory(doc: ParsedDocument, ref: string): readonly 
   return touches.sort((a, b) => b.date.localeCompare(a.date));
 }
 
-export function applyInlineInputToSource(
-  source: string,
-  ref: string,
-  rawInput: string,
-  actor = "human:dylan",
-): string {
-  const trimmed = rawInput.trim();
-  if (!trimmed) return source;
-  const doc = parseDocument(source);
-  const needBy = doc.header.by !== actor;
-
-  const norm = normalizeInlineInput(trimmed);
-  if (!norm) return source;
-
-  if (norm.kind === "chain" && norm.chainName) {
-    return appendRefToChainInSource(source, norm.chainName, ref, actor);
-  }
-  if (norm.kind === "read" && norm.readDates && norm.readDates.length === 1 && !norm.readHasBy) {
-    return applyGuiReadToSource(source, ref, norm.readDates[0], norm.readPlan ?? null, actor);
-  }
-
-  const lines = norm.statement.split("\n");
-  let first = lines[0];
-  if (needBy && !/\bby\s+\S+/.test(first)) {
-    const bm = /\s*\[([^\]]+)\]\s*$/.exec(first);
-    first = bm
-      ? `${first.slice(0, bm.index)} [${bm[1].trim()}, by ${actor}]`
-      : `${first} [by ${actor}]`;
-  }
-  const indented = [`  ${first}`, ...lines.slice(1).map((l) => `    ${l.trim()}`)].join("\n");
-  return insertIntoRefBlock(source, ref, indented);
-}
-
 export function verifyLineInSource(
   source: string,
   lineNum: number,
@@ -1324,42 +1285,6 @@ export function applyRuleToSource(
   const doc = parseDocument(source);
   const meta = doc.header.by !== actor ? ` [by ${actor}]` : "";
   return `${source.trimEnd()}\n\nrule "${cleanName}"${meta}\n  where ${cleanWhere}\n  mark ${style}\n`;
-}
-
-export function applyDiagnosticFix(source: string, diag: Diagnostic): string {
-  const lines = source.split(/\r?\n/);
-  if (diag.fixKind === "add-header-by") {
-    return `by human:dylan\n${source}`;
-  }
-  if (diag.fixKind === "strip-status") {
-    const idx = Math.max(0, diag.line - 1);
-    const line = lines[idx] ?? "";
-    if (/^status\s+\S+$/.test(line.trim())) {
-      lines.splice(idx, 1);
-      return lines.join("\n");
-    }
-    const bm = /\s*\[([^\]]+)\]\s*$/.exec(line);
-    if (bm) {
-      const kept = bm[1]
-        .split(",")
-        .map((p) => p.trim())
-        .filter((p) => p && !/^status\s+/.test(p));
-      lines[idx] = kept.length > 0 ? `${line.slice(0, bm.index)} [${kept.join(", ")}]` : line.slice(0, bm.index);
-      return lines.join("\n");
-    }
-  }
-  if (diag.fixKind === "strip-translation") {
-    const idx = Math.max(0, diag.line - 1);
-    const line = lines[idx] ?? "";
-    if (/^translation\s+\S+$/.test(line.trim())) {
-      lines.splice(idx, 1);
-      return lines.join("\n");
-    }
-  }
-  if (diag.fixKind === "normalize-ref") {
-    return formatDocument(source);
-  }
-  return source;
 }
 
 export function extractAllTags(

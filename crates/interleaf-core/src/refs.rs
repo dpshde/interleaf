@@ -91,19 +91,161 @@ pub const BOOKS: &[BookMeta] = &[
     BookMeta { code: "REV", name: "Revelation", aliases: &["rev", "re", "revelation"], testament: "NT", section: "Apocalyptic", chapters: 22, order: 65 },
 ];
 
+#[inline]
+fn lookup_usfm_fast(code: &str) -> Option<&'static BookMeta> {
+    let idx = match code {
+        "GEN" => 0, "EXO" => 1, "LEV" => 2, "NUM" => 3, "DEU" => 4,
+        "JOS" => 5, "JDG" => 6, "RUT" => 7, "1SA" => 8, "2SA" => 9,
+        "1KI" => 10, "2KI" => 11, "1CH" => 12, "2CH" => 13, "EZR" => 14,
+        "NEH" => 15, "EST" => 16, "JOB" => 17, "PSA" => 18, "PRO" => 19,
+        "ECC" => 20, "SNG" => 21, "ISA" => 22, "JER" => 23, "LAM" => 24,
+        "EZK" => 25, "DAN" => 26, "HOS" => 27, "JOL" => 28, "AMO" => 29,
+        "OBA" => 30, "JON" => 31, "MIC" => 32, "NAM" => 33, "HAB" => 34,
+        "ZEP" => 35, "HAG" => 36, "ZEC" => 37, "MAL" => 38, "MAT" => 39,
+        "MRK" => 40, "LUK" => 41, "JHN" => 42, "ACT" => 43, "ROM" => 44,
+        "1CO" => 45, "2CO" => 46, "GAL" => 47, "EPH" => 48, "PHP" => 49,
+        "COL" => 50, "1TH" => 51, "2TH" => 52, "1TI" => 53, "2TI" => 54,
+        "TIT" => 55, "PHM" => 56, "HEB" => 57, "JAS" => 58, "1PE" => 59,
+        "2PE" => 60, "1JN" => 61, "2JN" => 62, "3JN" => 63, "JUD" => 64,
+        "REV" => 65,
+        _ => return None,
+    };
+    Some(&BOOKS[idx])
+}
+
+#[inline]
+fn eq_ignore_ascii_ws_case(a: &str, b: &str) -> bool {
+    let mut ia = a.bytes().filter(|c| !c.is_ascii_whitespace());
+    let mut ib = b.bytes().filter(|c| !c.is_ascii_whitespace());
+    loop {
+        match (ia.next(), ib.next()) {
+            (Some(x), Some(y)) => {
+                if !x.eq_ignore_ascii_case(&y) {
+                    return false;
+                }
+            }
+            (None, None) => return true,
+            _ => return false,
+        }
+    }
+}
+
 pub fn lookup_book(raw: &str) -> Option<&'static BookMeta> {
-    let trimmed = raw.trim().trim_end_matches('.').to_ascii_lowercase();
-    let compact: String = trimmed.chars().filter(|c| !c.is_whitespace()).collect();
+    let trimmed = raw.trim().trim_end_matches('.');
+    if trimmed.len() == 3 {
+        if let Some(hit) = lookup_usfm_fast(trimmed) {
+            return Some(hit);
+        }
+        let mut up = [0u8; 3];
+        let b = trimmed.as_bytes();
+        up[0] = b[0].to_ascii_uppercase();
+        up[1] = b[1].to_ascii_uppercase();
+        up[2] = b[2].to_ascii_uppercase();
+        if let Ok(s) = std::str::from_utf8(&up) {
+            if let Some(hit) = lookup_usfm_fast(s) {
+                return Some(hit);
+            }
+        }
+    }
     BOOKS.iter().find(|b| {
-        b.code.eq_ignore_ascii_case(&trimmed)
-            || b.name.eq_ignore_ascii_case(&trimmed)
-            || b.aliases.iter().any(|a| *a == trimmed || a.replace(' ', "") == compact)
+        b.code.eq_ignore_ascii_case(trimmed)
+            || b.name.eq_ignore_ascii_case(trimmed)
+            || b.aliases.iter().any(|a| eq_ignore_ascii_ws_case(a, trimmed))
     })
 }
 
-/// Pure, regex-free BCV reference parser supporting canonical (`ROM.8.1-4`, `ISA.52.13-53.12`)
-/// and tolerant human forms (`Rom 8:1-4`, `rom8:15`, `ps 51 1`, `Isa 52:13-53:12`).
-pub fn parse_ref(raw: &str) -> Option<ParsedRef> {
+#[inline]
+fn parse_u16_ascii(s: &str) -> Option<u16> {
+    let b = s.as_bytes();
+    if b.is_empty() || b.len() > 5 {
+        return None;
+    }
+    let mut val: u32 = 0;
+    for &c in b {
+        if !c.is_ascii_digit() {
+            return None;
+        }
+        val = val * 10 + (c - b'0') as u32;
+    }
+    u16::try_from(val).ok()
+}
+
+#[inline]
+fn parse_num_pair(part: &str) -> Option<(u16, Option<u16>)> {
+    let mut iter = part
+        .split(|c: char| c == '.' || c == ':' || c.is_ascii_whitespace())
+        .filter(|t| !t.is_empty());
+    let first = parse_u16_ascii(iter.next()?)?;
+    let second = match iter.next() {
+        Some(t) => Some(parse_u16_ascii(t)?),
+        None => None,
+    };
+    if iter.next().is_some() {
+        return None;
+    }
+    Some((first, second))
+}
+
+#[inline]
+fn push_u16(out: &mut String, mut n: u16) {
+    let mut buf = [0u8; 5];
+    let mut i = 5;
+    if n == 0 {
+        out.push('0');
+        return;
+    }
+    while n > 0 {
+        i -= 1;
+        buf[i] = b'0' + (n % 10) as u8;
+        n /= 10;
+    }
+    out.push_str(unsafe { std::str::from_utf8_unchecked(&buf[i..]) });
+}
+
+/// Fast canonical-only BCV reference parser used by `parser.rs` (avoids allocating `ParsedRef.book`).
+pub fn parse_ref_canonical(raw: &str) -> Option<String> {
+    parse_ref_parts(raw).map(|(book, ch, vs, end_ch, ve)| format_canonical(book.code, ch, vs, end_ch, ve))
+}
+
+#[inline]
+fn format_canonical(code: &str, ch: Option<u16>, vs: Option<u16>, end_ch: Option<u16>, ve: Option<u16>) -> String {
+    let Some(ch) = ch else {
+        return code.to_string();
+    };
+    let end_ch = end_ch.unwrap_or(ch);
+    let mut canonical = String::with_capacity(16);
+    canonical.push_str(code);
+    canonical.push('.');
+    push_u16(&mut canonical, ch);
+    match (vs, ve) {
+        (None, _) if end_ch != ch => {
+            canonical.push('-');
+            push_u16(&mut canonical, end_ch);
+        }
+        (None, _) => {}
+        (Some(sv), Some(ev)) if end_ch != ch => {
+            canonical.push('.');
+            push_u16(&mut canonical, sv);
+            canonical.push('-');
+            push_u16(&mut canonical, end_ch);
+            canonical.push('.');
+            push_u16(&mut canonical, ev);
+        }
+        (Some(sv), Some(ev)) if ev != sv => {
+            canonical.push('.');
+            push_u16(&mut canonical, sv);
+            canonical.push('-');
+            push_u16(&mut canonical, ev);
+        }
+        (Some(sv), _) => {
+            canonical.push('.');
+            push_u16(&mut canonical, sv);
+        }
+    }
+    canonical
+}
+
+fn parse_ref_parts(raw: &str) -> Option<(&'static BookMeta, Option<u16>, Option<u16>, Option<u16>, Option<u16>)> {
     let s = raw.trim();
     if s.is_empty() {
         return None;
@@ -126,35 +268,23 @@ pub fn parse_ref(raw: &str) -> Option<ParsedRef> {
     let book = lookup_book(book_raw)?;
 
     if num_part.is_empty() {
-        return Some(ParsedRef {
-            book: book.code.to_string(),
-            chapter: None,
-            verse_start: None,
-            end_chapter: None,
-            verse_end: None,
-            canonical: book.code.to_string(),
-        });
+        return Some((book, None, None, None, None));
     }
 
-    let norm = num_part.replace(['–', '—'], "-");
+    let owned_norm;
+    let norm: &str = if num_part.contains('–') || num_part.contains('—') {
+        owned_norm = num_part.replace(['–', '—'], "-");
+        &owned_norm
+    } else {
+        num_part
+    };
+
     let (lhs, rhs) = match norm.split_once('-') {
         Some((l, r)) => (l.trim(), Some(r.trim())),
-        None => (norm.as_str(), None),
+        None => (norm, None),
     };
 
-    let parse_pair = |part: &str| -> Option<(u16, Option<u16>)> {
-        let toks: Vec<&str> = part
-            .split(|c: char| c == '.' || c == ':' || c.is_whitespace())
-            .filter(|t| !t.is_empty())
-            .collect();
-        match toks.as_slice() {
-            [a] => Some((a.parse::<u16>().ok()?, None)),
-            [a, b] => Some((a.parse::<u16>().ok()?, Some(b.parse::<u16>().ok()?))),
-            _ => None,
-        }
-    };
-
-    let (ch, vs) = parse_pair(lhs)?;
+    let (ch, vs) = parse_num_pair(lhs)?;
     let max_start = eng_max_verse(book.code, ch)?;
     if let Some(v) = vs {
         if v == 0 || v > max_start {
@@ -164,7 +294,7 @@ pub fn parse_ref(raw: &str) -> Option<ParsedRef> {
 
     let (end_ch, ve) = match rhs {
         None => (ch, vs),
-        Some(r) => match parse_pair(r)? {
+        Some(r) => match parse_num_pair(r)? {
             (a, Some(b)) => {
                 let max_end = eng_max_verse(book.code, a)?;
                 if a < ch || b == 0 || b > max_end {
@@ -173,8 +303,8 @@ pub fn parse_ref(raw: &str) -> Option<ParsedRef> {
                 (a, Some(b))
             }
             (a, None) => {
-                if let Some(s) = vs {
-                    if a < s || a > max_start {
+                if let Some(s_v) = vs {
+                    if a < s_v || a > max_start {
                         return None;
                     }
                     (ch, Some(a))
@@ -188,20 +318,20 @@ pub fn parse_ref(raw: &str) -> Option<ParsedRef> {
         },
     };
 
-    let canonical = match (vs, ve) {
-        (None, _) if end_ch != ch => format!("{}.{}-{}", book.code, ch, end_ch),
-        (None, _) => format!("{}.{}", book.code, ch),
-        (Some(s), Some(e)) if end_ch != ch => format!("{}.{}.{}-{}.{}", book.code, ch, s, end_ch, e),
-        (Some(s), Some(e)) if e != s => format!("{}.{}.{}-{}", book.code, ch, s, e),
-        (Some(s), _) => format!("{}.{}.{}", book.code, ch, s),
-    };
+    Some((book, Some(ch), vs, Some(end_ch), ve))
+}
 
+/// Pure, regex-free BCV reference parser supporting canonical (`ROM.8.1-4`, `ISA.52.13-53.12`)
+/// and tolerant human forms (`Rom 8:1-4`, `rom8:15`, `ps 51 1`, `Isa 52:13-53:12`).
+pub fn parse_ref(raw: &str) -> Option<ParsedRef> {
+    let (book, chapter, verse_start, end_chapter, verse_end) = parse_ref_parts(raw)?;
+    let canonical = format_canonical(book.code, chapter, verse_start, end_chapter, verse_end);
     Some(ParsedRef {
         book: book.code.to_string(),
-        chapter: Some(ch),
-        verse_start: vs,
-        end_chapter: Some(end_ch),
-        verse_end: ve,
+        chapter,
+        verse_start,
+        end_chapter,
+        verse_end,
         canonical,
     })
 }
@@ -326,8 +456,8 @@ pub fn extract_inline_refs(text: &str) -> Vec<String> {
             break;
         };
         let raw = &after[..close];
-        if let Some(p) = parse_ref(raw) {
-            out.push(p.canonical);
+        if let Some(canon) = parse_ref_canonical(raw) {
+            out.push(canon);
         }
         rest = &after[close + 2..];
     }

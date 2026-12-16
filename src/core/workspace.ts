@@ -1,5 +1,5 @@
+import { formatDocument } from "./format";
 import {
-  formatDocument,
   parseDocument,
   type Artifact,
   type Blame,

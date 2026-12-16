@@ -22,8 +22,8 @@ interface InterleafWasmExports {
   wasm_import_to_leaf(ptr: number, len: number): number;
 }
 
-const encoder = new TextEncoder();
-const decoder = new TextDecoder();
+let encoder: TextEncoder | null = null;
+let decoder: TextDecoder | null = null;
 
 let instance: InterleafWasmExports | null = null;
 let initPromise: Promise<void> | null = null;
@@ -106,7 +106,9 @@ export type WasmFnName =
 
 export function callWasm(fn: WasmFnName, input: string): string {
   const ex = getExports();
-  const inBytes = encoder.encode(input);
+  const enc = (encoder ??= new TextEncoder());
+  const dec = (decoder ??= new TextDecoder());
+  const inBytes = enc.encode(input);
   const inPtr = inBytes.length > 0 ? ex.alloc(inBytes.length) : 0;
   if (inBytes.length > 0) {
     new Uint8Array(ex.memory.buffer, inPtr, inBytes.length).set(inBytes);
@@ -122,5 +124,5 @@ export function callWasm(fn: WasmFnName, input: string): string {
   // Copy out before freeing WASM memory
   const outCopy = new Uint8Array(ex.memory.buffer, outPtr, outLen).slice();
   ex.dealloc(outPtr, outLen);
-  return decoder.decode(outCopy);
+  return dec.decode(outCopy);
 }

@@ -1,14 +1,22 @@
-import { Effect, Queue, Schema, Stream } from "effect";
-import { Command, Mount, UiSchema, type View } from "effect/ui";
+import { Schema } from "effect";
+import { Command, type Component, UiSchema, type View } from "effect/ui";
 import { Html, HtmlCommand, HtmlKeyboard, HtmlSubscription } from "effect/ui/html";
-import SKILL_MD from "../skills/interleaf/SKILL.md?raw";
 import {
   CaptureSelectedPhrase,
+  CopySkillFromUrl,
   CopyToClipboard,
   ExportGitBundle,
   ExportLeafFile,
+  FormatWithWasm,
   ImportLeafFile,
+  ImportWithWasm,
+  LoadFontStyle,
+  LoadFullBsb,
+  LoadKjv,
+  LoadSkillMd,
+  LoadStudyTools,
   loadSavedWorkspace,
+  OrderWithWasm,
   SaveWorkspace,
 } from "./storage";
 import {
@@ -27,6 +35,9 @@ import {
 } from "./core/bible";
 import {
   demoStudyProvider,
+  getProviderRevision,
+  isFullBsbLoaded,
+  isKjvLoaded,
   layoutForChapter,
   LOADED_CHAPTERS,
   nextLoadedChapter,
@@ -36,60 +47,39 @@ import {
   VERSE_BY_REF,
 } from "./demo-provider";
 import {
-  applyAllGuideFixes,
-  applyDiagnosticFix,
-  applyGuideFix,
   applyGuiMarkToSource,
   applyGuiPhraseMarkToSource,
   applyGuiReadToSource,
-  applyInlineInputToSource,
   applyRuleToSource,
-  applyTagRules,
   type Blame,
   chainsContainingVerse,
-  combineDocumentsToSource,
-  completeInlineVerseInput,
-  completeQuery,
-  completeScript,
-  type CompletionItem,
-  composeQueryParts,
   deleteLinesFromSource,
-  detectInlineIntent,
-  evaluateQuery,
-  evaluateRules,
   extractAllTags,
   extractChapterScript,
-  extractQueryWhereExpr,
-  formatDocument,
-  guideDocumentDiagnostics,
-  type GuidedDiagnostic,
-  type GuidedQuery,
-  guideInlineInput,
-  guideQuery,
-  importToLeaf,
-  liftShorthandToQuery,
   type MarkArtifact,
   type MarkStyle,
-  mergeDocuments,
-  normalizeTag,
   type NoteArtifact,
-  orderDocument,
-  type OrderMode,
+  type ParsedDocument,
   parseDocument,
-  parseQueryParts,
   passageTouchHistory,
-  type QueryCompleteContext,
   type ReadArtifact,
-  type ScriptCompleteContext,
-  searchStrongsLexicon,
   spliceChapterScript,
-  tagFromFilename,
   updateNoteLinesInSource,
   verifyLineInSource,
   type XrefArtifact,
-} from "./core/lang";
-import { tokenizeInlineInput, tokenizeJson, tokenizeQueryInput, tokenizeScript } from "./core/highlight";
+} from "./core/parser";
+import { applyTagRules, evaluateRules } from "./core/query";
 import { PRESETS } from "./core/presets";
+import type {
+  CompletionItem,
+  GuidedDiagnostic,
+  GuidedQuery,
+  HighlightToken,
+  QueryCompleteContext,
+  ScriptCompleteContext,
+  StudyTools,
+} from "./study-tools-types";
+import { getStudyTools } from "./study-tools-loader";
 
 const SKILL_INSTALL_CURL =
   "mkdir -p ~/.agents/skills/interleaf && curl -fsSL https://raw.githubusercontent.com/dpshde/interleaf/main/skills/interleaf/SKILL.md -o ~/.agents/skills/interleaf/SKILL.md";
@@ -190,13 +180,15 @@ const Model = Schema.Struct({
   editorCompleteOpen: Schema.Boolean,
   editorCompleteIndex: Schema.Number,
   copiedItem: Schema.NullOr(Schema.Literals(["curl", "skill"])),
-  // Reading preferences
+  // Reading preferences & lazy hydration state
   translation: Schema.Literals(["BSB", "KJV"]),
   viewV11n: Schema.Literals(["eng", "org"]),
   layout: Schema.Literals(["paragraph", "vbv"]),
   theme: Schema.Literals(["paper", "ink"]),
   font: ReadingFont,
   orderMode: OrderModeSchema,
+  dataRev: Schema.Number,
+  skillMd: Schema.NullOr(Schema.String),
 });
 type Model = typeof Model.Type;
 
@@ -283,15 +275,21 @@ const Msg = UiSchema.TaggedEnum({
   FoldLayerIntoPrimary: { id: Schema.String },
   CopySkillCurl: {},
   CopySkillMd: {},
-  // Reading prefs
+  // Reading prefs & async lazy loaders
   SetTranslation: { translation: Schema.Literals(["BSB", "KJV"]) },
   SetV11n: { v11n: Schema.Literals(["eng", "org"]) },
   SetLayout: { layout: Schema.Literals(["paragraph", "vbv"]) },
   SetFont: { font: ReadingFont },
   ToggleTheme: {},
+  DataHydrated: {},
+  SkillMdLoaded: { content: Schema.String },
+  FormattedSource: { source: Schema.String },
+  OrderedSource: { source: Schema.String, mode: OrderModeSchema, openScript: Schema.Boolean },
+  ImportReady: { pending: PendingImport },
   Noop: {},
 });
 type Msg = typeof Msg.Type;
+type AppCmd = Command.Command<Msg | Component.Noop>;
 
 const InlineInputRef = Html.ref("DockInlineInput", "input");
 const OmniInputRef = Html.ref("OmniBoxInput", "input");
@@ -401,48 +399,28 @@ function buildFilterOptions(search: string, tags: readonly { tag: string; count:
 
 const SWATCHES: readonly MarkStyle[] = ["gold", "blue", "green", "pink", "underline"];
 
-// Native Effect UI Mount streams for seamless Infinite Scroll & active chapter tracking
-const InfiniteSentinelMount = Mount.makeStream(
-  "InfiniteSentinel",
-  { args: { lastChapter: Schema.String } },
-  (node: HTMLElement) =>
-    Stream.callback<boolean>((queue) =>
-      Effect.acquireRelease(
-        Effect.sync(() => {
-          const io = new IntersectionObserver(
-            (entries) => {
-              if (entries.some((e) => e.isIntersecting)) Queue.offerUnsafe(queue, true);
-            },
-            { rootMargin: "550px" },
-          );
-          io.observe(node);
-          return io;
-        }),
-        (io) => Effect.sync(() => io.disconnect()),
-      ),
-    ),
-);
+let lastScrollCheckMs = 0;
+function checkScrollPosition(currentChapter: string): Msg | undefined {
+  if (typeof window === "undefined" || typeof document === "undefined") return undefined;
+  const now = performance.now();
+  if (now - lastScrollCheckMs < 120) return undefined;
+  lastScrollCheckMs = now;
 
-const ChapterSpyMount = Mount.makeStream(
-  "ChapterSpy",
-  { args: { chapter: Schema.String } },
-  (node: HTMLElement, { chapter }) =>
-    Stream.callback<string>((queue) =>
-      Effect.acquireRelease(
-        Effect.sync(() => {
-          const io = new IntersectionObserver(
-            (entries) => {
-              if (entries.some((e) => e.isIntersecting)) Queue.offerUnsafe(queue, chapter);
-            },
-            { rootMargin: "-15% 0px -70% 0px", threshold: 0 },
-          );
-          io.observe(node);
-          return io;
-        }),
-        (io) => Effect.sync(() => io.disconnect()),
-      ),
-    ),
-);
+  const remaining = document.documentElement.scrollHeight - (window.scrollY + window.innerHeight);
+  if (remaining < 600) {
+    return Msg.AppendNextChapter();
+  }
+
+  const sections = document.querySelectorAll<HTMLElement>(".chapter-section[data-chapter]");
+  let active = currentChapter;
+  for (const el of sections) {
+    const rect = el.getBoundingClientRect();
+    if (rect.top <= window.innerHeight * 0.25 && rect.bottom > 60) {
+      active = el.dataset.chapter ?? active;
+    }
+  }
+  return active !== currentChapter ? Msg.ChapterEnteredView({ chapter: active }) : undefined;
+}
 
 function icon(h: Html.H<Msg>, d: string, size = 16) {
   return h.svg
@@ -494,8 +472,7 @@ function isUnverifiedAi(b: Blame): boolean {
 }
 
 function initialStreamFor(chapter: string): string[] {
-  const next = nextLoadedChapter(chapter);
-  return next ? [chapter, next] : [chapter];
+  return [chapter];
 }
 
 function activeSelection(model: Model): { readonly canonical: string; readonly verses: readonly string[]; readonly isChapterOrBook: boolean } | null {
@@ -532,20 +509,212 @@ function isPrimaryFile(sourceFile?: string): boolean {
   return !sourceFile || sourceFile === PRIMARY_FILE_NAME;
 }
 
-function composeWorkspaceDoc(
+interface DerivedWorkspace {
+  readonly primaryDoc: ParsedDocument;
+  readonly doc: ParsedDocument;
+  readonly computedMarks: readonly MarkArtifact[];
+  readonly allMarks: readonly MarkArtifact[];
+  readonly allXrefs: readonly XrefArtifact[];
+  readonly allNotes: readonly NoteArtifact[];
+  readonly allTags: readonly { readonly tag: string; readonly count: number }[];
+  readonly allPlans: readonly string[];
+  readonly marksByVerse: ReadonlyMap<string, MarkArtifact[]>;
+  readonly xrefsByVerse: ReadonlyMap<string, XrefArtifact[]>;
+  readonly notesByVerse: ReadonlyMap<string, NoteArtifact[]>;
+  readonly chapterNotesByChapter: ReadonlyMap<string, NoteArtifact[]>;
+  readonly bookNotesByBook: ReadonlyMap<string, NoteArtifact[]>;
+  readonly errorCount: number;
+  readonly queryCompleteCtx: QueryCompleteContext;
+}
+
+let cachedWsKey: {
+  source: string;
+  layers: readonly OverlayLayer[];
+  translation: Translation;
+  provRev: number;
+  hasTools: boolean;
+} | null = null;
+let cachedWsVal: DerivedWorkspace | null = null;
+
+function getDerivedWorkspace(
   source: string,
   layers: readonly OverlayLayer[],
-  translation: Translation = "BSB",
-) {
-  const active = layers.filter((l) => l.enabled);
-  const base =
-    active.length === 0
-      ? parseDocument(source)
-      : mergeDocuments([
+  translation: Translation,
+): DerivedWorkspace {
+  const provRev = getProviderRevision();
+  const tools = getStudyTools();
+  const hasTools = tools !== null;
+  if (
+    cachedWsVal &&
+    cachedWsKey &&
+    cachedWsKey.source === source &&
+    cachedWsKey.layers === layers &&
+    cachedWsKey.translation === translation &&
+    cachedWsKey.provRev === provRev &&
+    cachedWsKey.hasTools === hasTools
+  ) {
+    return cachedWsVal;
+  }
+
+  const primaryDoc = parseDocument(source);
+  const activeLayers = layers.filter((l) => l.enabled);
+  const baseDoc =
+    activeLayers.length > 0 && tools
+      ? tools.mergeDocuments([
           { name: PRIMARY_FILE_NAME, source },
-          ...active.map((l) => ({ name: l.name, source: l.source })),
-        ]);
-  return applyTagRules(base, translation, demoStudyProvider);
+          ...activeLayers.map((l) => ({ name: l.name, source: l.source })),
+        ])
+      : primaryDoc;
+  const doc = applyTagRules(baseDoc, translation, demoStudyProvider);
+  const computedMarks = evaluateRules(doc, translation, demoStudyProvider);
+  const allMarks: readonly MarkArtifact[] = [
+    ...doc.artifacts.filter((a): a is MarkArtifact => a.kind === "mark"),
+    ...computedMarks,
+  ];
+  const allXrefs = doc.artifacts.filter((a): a is XrefArtifact => a.kind === "xref");
+  const allNotes = doc.artifacts.filter((a): a is NoteArtifact => a.kind === "note");
+  const allTags = extractAllTags(doc, computedMarks);
+
+  const plansSet = new Set<string>();
+  const actorsSet = new Set<string>();
+  const datesSet = new Set<string>();
+  if (primaryDoc.header.by) actorsSet.add(primaryDoc.header.by);
+  for (const a of primaryDoc.artifacts) {
+    actorsSet.add(a.blame.by);
+    if (a.blame.verifiedBy) actorsSet.add(a.blame.verifiedBy);
+    if (a.kind === "read") {
+      datesSet.add(a.date);
+      if (a.plan) plansSet.add(a.plan);
+    }
+  }
+  const allPlans = Array.from(plansSet);
+
+  const marksByVerse = new Map<string, MarkArtifact[]>();
+  for (const m of allMarks) {
+    for (const vr of expandRefToVerses(m.ref)) {
+      const list = marksByVerse.get(vr) ?? [];
+      list.push(m);
+      marksByVerse.set(vr, list);
+    }
+  }
+
+  const xrefsByVerse = new Map<string, XrefArtifact[]>();
+  for (const x of allXrefs) {
+    for (const vr of expandRefToVerses(x.from)) {
+      const list = xrefsByVerse.get(vr) ?? [];
+      if (!list.some((item) => item.id === x.id)) list.push(x);
+      xrefsByVerse.set(vr, list);
+    }
+    if (x.bidirectional) {
+      for (const vr of expandRefToVerses(x.to)) {
+        const list = xrefsByVerse.get(vr) ?? [];
+        if (!list.some((item) => item.id === x.id)) list.push(x);
+        xrefsByVerse.set(vr, list);
+      }
+    }
+  }
+
+  const notesByVerse = new Map<string, NoteArtifact[]>();
+  const chapterNotesByChapter = new Map<string, NoteArtifact[]>();
+  const bookNotesByBook = new Map<string, NoteArtifact[]>();
+  for (const n of allNotes) {
+    const p = parseRef(n.ref);
+    if (p && p.chapter === null) {
+      const list = bookNotesByBook.get(p.book) ?? [];
+      list.push(n);
+      bookNotesByBook.set(p.book, list);
+      continue;
+    }
+    if (p && p.verseStart === null && (p.endChapter ?? p.chapter) === p.chapter) {
+      const chapKey = `${p.book}.${p.chapter}`;
+      const list = chapterNotesByChapter.get(chapKey) ?? [];
+      list.push(n);
+      chapterNotesByChapter.set(chapKey, list);
+      continue;
+    }
+    for (const vr of expandRefToVerses(n.ref)) {
+      const list = notesByVerse.get(vr) ?? [];
+      if (!list.some((item) => item.id === n.id)) list.push(n);
+      notesByVerse.set(vr, list);
+    }
+  }
+
+  const entitiesSet = new Set<string>();
+  for (const v of demoStudyProvider.verses) {
+    for (const e of v.entities) {
+      if (entitiesSet.size < 24) entitiesSet.add(e);
+    }
+    if (entitiesSet.size >= 24) break;
+  }
+
+  const queryCompleteCtx: QueryCompleteContext = {
+    actors: Array.from(actorsSet),
+    tags: allTags.map((t) => t.tag),
+    plans: allPlans,
+    dates: Array.from(datesSet).sort().reverse(),
+    entities: Array.from(entitiesSet),
+  };
+
+  const errorCount = primaryDoc.diagnostics.filter((d) => d.severity === "error").length;
+
+  cachedWsKey = { source, layers, translation, provRev, hasTools };
+  cachedWsVal = {
+    primaryDoc,
+    doc,
+    computedMarks,
+    allMarks,
+    allXrefs,
+    allNotes,
+    allTags,
+    allPlans,
+    marksByVerse,
+    xrefsByVerse,
+    notesByVerse,
+    chapterNotesByChapter,
+    bookNotesByBook,
+    errorCount,
+    queryCompleteCtx,
+  };
+  return cachedWsVal;
+}
+
+let cachedScriptTokSource = "";
+let cachedScriptTokTools: StudyTools | null = null;
+let cachedScriptTokens: ReadonlyArray<readonly HighlightToken[]> = [];
+
+function getCachedScriptTokens(text: string, tools: StudyTools | null): ReadonlyArray<readonly HighlightToken[]> {
+  if (text === cachedScriptTokSource && tools === cachedScriptTokTools) {
+    return cachedScriptTokens;
+  }
+  cachedScriptTokSource = text;
+  cachedScriptTokTools = tools;
+  cachedScriptTokens = tools
+    ? tools.tokenizeScript(text)
+    : text.split(/\r?\n/).map((line) => (line ? [{ kind: "plain" as const, text: line }] : []));
+  return cachedScriptTokens;
+}
+
+let cachedGuideKey = "";
+let cachedGuideVal: readonly GuidedDiagnostic[] = [];
+
+function getCachedGuidedDiagnostics(
+  source: string,
+  primaryDoc: ParsedDocument,
+  activeLine: number | undefined,
+  currentChapter: string,
+  todayIso: string,
+  tools: StudyTools | null,
+): readonly GuidedDiagnostic[] {
+  if (!tools || primaryDoc.diagnostics.length === 0) return [];
+  const key = `${source.length}:${activeLine ?? -1}:${currentChapter}:${todayIso}:${primaryDoc.diagnostics.length}:${source}`;
+  if (key === cachedGuideKey) return cachedGuideVal;
+  cachedGuideKey = key;
+  cachedGuideVal = tools.guideDocumentDiagnostics(source, primaryDoc.diagnostics, {
+    activeLine,
+    currentChapter,
+    todayIso,
+  });
+  return cachedGuideVal;
 }
 
 function buildOmniEntries(model: Model): {
@@ -554,8 +723,9 @@ function buildOmniEntries(model: Model): {
   readonly isGrouped: boolean;
   readonly resultCount: number;
 } {
-  const doc = composeWorkspaceDoc(model.source, model.layers, model.translation);
-  const computedMarks = evaluateRules(doc, model.translation, demoStudyProvider);
+  const ws = getDerivedWorkspace(model.source, model.layers, model.translation);
+  const { doc, computedMarks, allTags } = ws;
+  const tools = getStudyTools();
   const raw = model.omniInput.trim();
   const lower = raw.toLowerCase();
   const entries: OmniEntry[] = [];
@@ -833,13 +1003,15 @@ function buildOmniEntries(model: Model): {
         }
       }
     }
-    const strongsHits = searchStrongsLexicon(term, demoStudyProvider, 4);
+    const strongsHits = tools ? tools.searchStrongsLexicon(term, demoStudyProvider, 4) : [];
     for (const s of strongsHits) {
       const qStr = scopeClause
         ? `verses where ${scopeClause} and strongs = ${s.code}`
         : `verses where strongs = ${s.code}`;
       seenStrongsQueries.add(qStr);
-      const hitCount = evaluateQuery(qStr, doc, computedMarks, model.translation, demoStudyProvider).items.length;
+      const hitCount = tools
+        ? tools.evaluateQuery(qStr, doc, computedMarks, model.translation, demoStudyProvider).items.length
+        : 0;
       const primaryGloss = s.gloss.split(",")[0]?.trim() ?? s.gloss;
       entries.push({
         id: `strongs:${s.code}:${scopeLabel}`,
@@ -853,7 +1025,7 @@ function buildOmniEntries(model: Model): {
   }
 
   // Smart natural-language shorthand -> canonical declarative query lift!
-  const lifted = liftShorthandToQuery(raw, demoStudyProvider);
+  const lifted = tools ? tools.liftShorthandToQuery(raw, demoStudyProvider) : null;
   if (lifted && !parsedRef && !seenStrongsQueries.has(lifted.query)) {
     entries.push({
       id: `lift:${lifted.query}`,
@@ -875,13 +1047,13 @@ function buildOmniEntries(model: Model): {
           ? `verses where text ~ /${raw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/i`
           : "";
 
-  if (effectiveQuery) {
-    const res = evaluateQuery(effectiveQuery, doc, computedMarks, model.translation, demoStudyProvider);
+  if (effectiveQuery && tools) {
+    const res = tools.evaluateQuery(effectiveQuery, doc, computedMarks, model.translation, demoStudyProvider);
     if (!res.ok) {
-      const tags = extractAllTags(doc, computedMarks).map((t) => t.tag);
+      const tags = allTags.map((t) => t.tag);
       return {
         entries,
-        queryGuide: guideQuery(effectiveQuery, res.error ?? "", demoStudyProvider, { tags }),
+        queryGuide: tools.guideQuery(effectiveQuery, res.error ?? "", demoStudyProvider, { tags }),
         isGrouped: false,
         resultCount: 0,
       };
@@ -1191,39 +1363,6 @@ function blamePill(h: Html.H<Msg>, blame: Blame, line?: number, endLine?: number
   );
 }
 
-function buildQueryCompleteContext(source: string): QueryCompleteContext {
-  const doc = parseDocument(source);
-  const actors = new Set<string>();
-  const tags = new Set<string>();
-  const plans = new Set<string>();
-  const dates = new Set<string>();
-  if (doc.header.by) actors.add(doc.header.by);
-  for (const a of doc.artifacts) {
-    actors.add(a.blame.by);
-    if (a.blame.verifiedBy) actors.add(a.blame.verifiedBy);
-    if (a.kind === "mark" || a.kind === "note") {
-      for (const t of a.tags) tags.add(t);
-    }
-    if (a.kind === "read") {
-      dates.add(a.date);
-      if (a.plan) plans.add(a.plan);
-    }
-  }
-  const entities = new Set<string>();
-  for (const v of demoStudyProvider.verses) {
-    for (const e of v.entities) {
-      if (entities.size < 24) entities.add(e);
-    }
-  }
-  return {
-    actors: Array.from(actors),
-    tags: Array.from(tags),
-    plans: Array.from(plans),
-    dates: Array.from(dates).sort().reverse(),
-    entities: Array.from(entities),
-  };
-}
-
 function smartCaretAfterInsert(replaceStart: number, insertText: string): number {
   if (insertText.endsWith('""')) return replaceStart + insertText.length - 1;
   if (insertText.endsWith("//i")) return replaceStart + insertText.length - 2;
@@ -1322,36 +1461,46 @@ function persistCmd(m: {
   });
 }
 
+function fallbackNormalizeTag(raw: string): string | null {
+  const cleaned = raw
+    .trim()
+    .replace(/^#+/, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  if (!cleaned) return null;
+  return /^[a-z]/.test(cleaned) ? `#${cleaned}` : `#t-${cleaned}`;
+}
+
 function parseImportTags(raw: string): string[] {
+  const norm = getStudyTools()?.normalizeTag ?? fallbackNormalizeTag;
   const out: string[] = [];
   for (const part of raw.split(/[\s,]+/)) {
-    const t = normalizeTag(part);
+    const t = norm(part);
     if (t && !out.includes(t)) out.push(t);
   }
   return out;
 }
 
 function applyImportTags(p: { readonly filename: string; readonly leafSource: string; readonly tag: string }): string {
+  const tools = getStudyTools();
   const extraTags = parseImportTags(p.tag);
-  return extraTags.length > 0
-    ? combineDocumentsToSource([{ name: p.filename, source: p.leafSource }], {
+  return extraTags.length > 0 && tools
+    ? tools.combineDocumentsToSource([{ name: p.filename, source: p.leafSource }], {
         extraTags,
         dedupe: true,
       }).source
     : p.leafSource;
 }
 
-function buildScriptCompleteContext(source: string, currentChapter: string): ScriptCompleteContext {
-  const doc = parseDocument(source);
-  const tags = extractAllTags(doc, []);
-  const plans = Array.from(
-    new Set(
-      doc.artifacts
-        .filter((a): a is ReadArtifact => a.kind === "read" && Boolean(a.plan))
-        .map((a) => a.plan!),
-    ),
-  );
-  return { currentChapter, tags, plans };
+function buildScriptCompleteContext(
+  source: string,
+  layers: readonly OverlayLayer[],
+  translation: Translation,
+  currentChapter: string,
+): ScriptCompleteContext {
+  const ws = getDerivedWorkspace(source, layers, translation);
+  return { currentChapter, tags: ws.allTags, plans: ws.allPlans };
 }
 
 function getActiveEditorText(model: Model, precomputedSlice?: string): string {
@@ -1408,7 +1557,7 @@ export const App = Html.component({
   model: Model,
   message: Msg,
 }).make({
-  init: () => {
+  init: ($) => {
     const saved = loadSavedWorkspace();
     const urlRefParam =
       typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("ref") : null;
@@ -1420,6 +1569,8 @@ export const App = Html.component({
         : initialPreset.chapter);
     const startSource = saved?.source ?? initialPreset.source;
     const startLayers = saved?.layers ? [...saved.layers] : [];
+    const startTranslation = saved?.translation ?? "BSB";
+    const startFont = saved?.font ?? "newsreader";
     const startCommits =
       saved?.commits && saved.commits.length > 0
         ? [...saved.commits]
@@ -1432,7 +1583,8 @@ export const App = Html.component({
               layers: startLayers,
             },
           ];
-    return {
+
+    const initialModel: Model = {
       presetId: saved ? "saved" : initialPreset.id,
       source: startSource,
       layers: startLayers,
@@ -1468,16 +1620,34 @@ export const App = Html.component({
       editorCompleteOpen: false,
       editorCompleteIndex: 0,
       copiedItem: null,
-      translation: saved?.translation ?? "BSB",
+      translation: startTranslation,
       viewV11n: saved?.viewV11n ?? "eng",
       layout: saved?.layout ?? "paragraph",
       theme: saved?.theme ?? "paper",
-      font: saved?.font ?? "newsreader",
+      font: startFont,
       orderMode: saved?.orderMode ?? "canonical",
+      dataRev: 0,
+      skillMd: null,
     };
+
+    const cmds: AppCmd[] = [];
+    if (startChapter !== "ROM.8") {
+      cmds.push(LoadFullBsb.make().pipe(Command.map(() => Msg.DataHydrated())));
+    }
+    if (startTranslation === "KJV") {
+      cmds.push(LoadKjv.make().pipe(Command.map(() => Msg.DataHydrated())));
+    }
+    if (startLayers.length > 0 || urlTarget?.vStart) {
+      cmds.push(LoadStudyTools.make().pipe(Command.map(() => Msg.DataHydrated())));
+    }
+    if (startFont === "literata" || startFont === "mono") {
+      cmds.push(LoadFontStyle.make({ family: startFont }));
+    }
+
+    return cmds.length > 0 ? $.set(initialModel).run(...cmds) : $.set(initialModel);
   },
 
-  subscriptions: () => [
+  subscriptions: ({ model }) => [
     HtmlSubscription.onDocument(
       "keydown",
       HtmlKeyboard.shortcuts([
@@ -1503,6 +1673,7 @@ export const App = Html.component({
       { preventDefault: true },
     ),
     HtmlSubscription.onDocument("pointerup", () => Msg.DocumentPointerUp()),
+    HtmlSubscription.onWindow("scroll", () => checkScrollPosition(model.currentChapter)),
   ],
 
   update: ($, msg) =>
@@ -1516,13 +1687,25 @@ export const App = Html.component({
           filterPickerOpen: false,
           filterSearch: "",
         });
+        const cmds: AppCmd[] = [];
+        if (next === "chapter" && !isFullBsbLoaded()) {
+          cmds.push(LoadFullBsb.make().pipe(Command.map(() => Msg.DataHydrated())));
+        }
         if (next === "omni") {
-          return step.run(
+          if (!isFullBsbLoaded()) cmds.push(LoadFullBsb.make().pipe(Command.map(() => Msg.DataHydrated())));
+          if (!getStudyTools()) cmds.push(LoadStudyTools.make().pipe(Command.map(() => Msg.DataHydrated())));
+          cmds.push(
             HtmlCommand.focus(OmniInputRef, () => Msg.Noop()),
             HtmlCommand.select(OmniInputRef, () => Msg.Noop()),
           );
         }
-        return step;
+        if (next === "script") {
+          if (!getStudyTools()) cmds.push(LoadStudyTools.make().pipe(Command.map(() => Msg.DataHydrated())));
+          if ($.model.scriptTab === "spec" && $.model.skillMd === null) {
+            cmds.push(LoadSkillMd.make().pipe(Command.map((content) => Msg.SkillMdLoaded({ content }))));
+          }
+        }
+        return cmds.length > 0 ? step.run(...cmds) : step;
       },
 
       ClosePanels: () =>
@@ -1539,6 +1722,13 @@ export const App = Html.component({
 
       SelectChapter: ({ chapter }) => {
         const next = { ...$.model, currentChapter: chapter };
+        const cmds: AppCmd[] = [
+          HtmlCommand.scrollIntoView(ReaderTopRef, () => Msg.Noop()),
+          persistCmd(next),
+        ];
+        if (!isFullBsbLoaded() && chapter !== "ROM.8") {
+          cmds.push(LoadFullBsb.make().pipe(Command.map(() => Msg.DataHydrated())));
+        }
         return $.evolve({
           visibleChapters: initialStreamFor(chapter),
           currentChapter: chapter,
@@ -1547,13 +1737,23 @@ export const App = Html.component({
           selFocus: null,
           isDragging: false,
           inlineDraft: "",
-        }).run(HtmlCommand.scrollIntoView(ReaderTopRef, () => Msg.Noop()), persistCmd(next));
+        }).run(...cmds);
       },
 
       SelectPreset: ({ id }) => {
         const p = PRESETS.find((x) => x.id === id) ?? PRESETS[0];
         const hasErr = parseDocument(p.source).diagnostics.some((d) => d.severity === "error");
         const next = { ...$.model, source: p.source, currentChapter: p.chapter };
+        const cmds: AppCmd[] = [
+          HtmlCommand.scrollIntoView(ReaderTopRef, () => Msg.Noop()),
+          persistCmd(next),
+        ];
+        if (!isFullBsbLoaded() && p.chapter !== "ROM.8") {
+          cmds.push(LoadFullBsb.make().pipe(Command.map(() => Msg.DataHydrated())));
+        }
+        if (hasErr && !getStudyTools()) {
+          cmds.push(LoadStudyTools.make().pipe(Command.map(() => Msg.DataHydrated())));
+        }
         return $.evolve({
           presetId: p.id,
           source: p.source,
@@ -1564,12 +1764,21 @@ export const App = Html.component({
           isDragging: false,
           openPanel: hasErr ? "script" : "none",
           scriptTab: "source",
-        }).run(HtmlCommand.scrollIntoView(ReaderTopRef, () => Msg.Noop()), persistCmd(next));
+        }).run(...cmds);
       },
 
       JumpToRef: ({ ref }) => {
         const target = resolveLoadedChapterForRef(ref);
         if (!target) return $.model;
+        const cmds: AppCmd[] = [
+          HtmlCommand.scrollIntoView(ReaderTopRef, () => Msg.Noop()),
+        ];
+        if (!isFullBsbLoaded() && target.chap !== "ROM.8") {
+          cmds.push(LoadFullBsb.make().pipe(Command.map(() => Msg.DataHydrated())));
+        }
+        if (target.vStart && !getStudyTools()) {
+          cmds.push(LoadStudyTools.make().pipe(Command.map(() => Msg.DataHydrated())));
+        }
         return $.evolve({
           visibleChapters: initialStreamFor(target.chap),
           currentChapter: target.chap,
@@ -1583,7 +1792,7 @@ export const App = Html.component({
           inlineDraft: "",
           inlineCursor: 0,
           inlineCompleteOpen: false,
-        }).run(HtmlCommand.scrollIntoView(ReaderTopRef, () => Msg.Noop()));
+        }).run(...cmds);
       },
 
       // Infinite scroll: seamlessly append next chapter or prepend previous chapter
@@ -1592,9 +1801,12 @@ export const App = Html.component({
         if (!last) return $.model;
         const next = nextLoadedChapter(last);
         if (!next || $.model.visibleChapters.includes(next)) return $.model;
-        return $.evolve({
+        const step = $.evolve({
           visibleChapters: [...$.model.visibleChapters, next],
         });
+        return !isFullBsbLoaded()
+          ? step.run(LoadFullBsb.make().pipe(Command.map(() => Msg.DataHydrated())))
+          : step;
       },
 
       PrependPrevChapter: () => {
@@ -1602,10 +1814,13 @@ export const App = Html.component({
         if (!first) return $.model;
         const prev = prevLoadedChapter(first);
         if (!prev || $.model.visibleChapters.includes(prev)) return $.model;
-        return $.evolve({
+        const step = $.evolve({
           visibleChapters: [prev, ...$.model.visibleChapters],
           currentChapter: prev,
         });
+        return !isFullBsbLoaded()
+          ? step.run(LoadFullBsb.make().pipe(Command.map(() => Msg.DataHydrated())))
+          : step;
       },
 
       ChapterEnteredView: ({ chapter }) =>
@@ -1613,30 +1828,35 @@ export const App = Html.component({
 
       // Effortless drag-to-select multiple verses in sequence (plus Shift+Click!)
       VersePointerDown: ({ ref, shift }) => {
-        if (shift && $.model.selAnchor) {
-          return $.evolve({
-            selFocus: ref,
-            isDragging: false,
-            selectedPhrase: null,
-            editingNoteStart: null,
-            openPanel: "none",
-          });
-        }
-        return $.evolve({
-          selAnchor: ref,
-          selFocus: ref,
-          isDragging: true,
-          selectedPhrase: null,
-          editingNoteStart: null,
-          openPanel: "none",
-          inlineDraft: "",
-          inlineCursor: 0,
-          inlineCompleteOpen: false,
-        });
+        const step =
+          shift && $.model.selAnchor
+            ? $.evolve({
+                selFocus: ref,
+                isDragging: false,
+                selectedPhrase: null,
+                editingNoteStart: null,
+                openPanel: "none",
+              })
+            : $.evolve({
+                selAnchor: ref,
+                selFocus: ref,
+                isDragging: true,
+                selectedPhrase: null,
+                editingNoteStart: null,
+                openPanel: "none",
+                inlineDraft: "",
+                inlineCursor: 0,
+                inlineCompleteOpen: false,
+              });
+        return !getStudyTools()
+          ? step.run(LoadStudyTools.make().pipe(Command.map(() => Msg.DataHydrated())))
+          : step;
       },
 
-      SelectScopeRef: ({ ref }) =>
-        $.evolve({
+      SelectScopeRef: ({ ref }) => {
+        const cmds: AppCmd[] = [HtmlCommand.focus(InlineInputRef, () => Msg.Noop())];
+        if (!getStudyTools()) cmds.push(LoadStudyTools.make().pipe(Command.map(() => Msg.DataHydrated())));
+        return $.evolve({
           selAnchor: $.model.selAnchor === ref ? null : ref,
           selFocus: $.model.selAnchor === ref ? null : ref,
           isDragging: false,
@@ -1646,7 +1866,8 @@ export const App = Html.component({
           inlineDraft: "",
           inlineCursor: 0,
           inlineCompleteOpen: false,
-        }).run(HtmlCommand.focus(InlineInputRef, () => Msg.Noop())),
+        }).run(...cmds);
+      },
 
       VersePointerEnter: ({ ref }) => {
         if (!$.model.isDragging || !$.model.selAnchor) return $.model;
@@ -1722,19 +1943,13 @@ export const App = Html.component({
 
       InlineInput: ({ value, cursor }) => {
         const sel = activeSelection($.model);
-        const doc = parseDocument($.model.source);
-        const computed = evaluateRules(doc, $.model.translation, demoStudyProvider);
-        const plans = Array.from(
-          new Set(
-            doc.artifacts
-              .filter((a): a is ReadArtifact => a.kind === "read" && Boolean(a.plan))
-              .map((a) => a.plan!),
-          ),
-        );
-        const ctx = { tags: extractAllTags(doc, computed), chains: doc.chains.map((c) => c.name), plans };
-        const items = sel
-          ? completeInlineVerseInput(value, cursor, sel.canonical, $.model.translation, demoStudyProvider, ctx)
-          : [];
+        const tools = getStudyTools();
+        const ws = getDerivedWorkspace($.model.source, $.model.layers, $.model.translation);
+        const ctx = { tags: ws.allTags, chains: ws.doc.chains.map((c) => c.name), plans: ws.allPlans };
+        const items =
+          sel && tools
+            ? tools.completeInlineVerseInput(value, cursor, sel.canonical, $.model.translation, demoStudyProvider, ctx)
+            : [];
         return $.evolve({
           inlineDraft: value,
           inlineCursor: cursor,
@@ -1756,18 +1971,11 @@ export const App = Html.component({
 
       InlineCompleteMove: ({ delta }) => {
         const sel = activeSelection($.model);
-        if (!sel) return $.model;
-        const doc = parseDocument($.model.source);
-        const computed = evaluateRules(doc, $.model.translation, demoStudyProvider);
-        const plans = Array.from(
-          new Set(
-            doc.artifacts
-              .filter((a): a is ReadArtifact => a.kind === "read" && Boolean(a.plan))
-              .map((a) => a.plan!),
-          ),
-        );
-        const ctx = { tags: extractAllTags(doc, computed), chains: doc.chains.map((c) => c.name), plans };
-        const items = completeInlineVerseInput(
+        const tools = getStudyTools();
+        if (!sel || !tools) return $.model;
+        const ws = getDerivedWorkspace($.model.source, $.model.layers, $.model.translation);
+        const ctx = { tags: ws.allTags, chains: ws.doc.chains.map((c) => c.name), plans: ws.allPlans };
+        const items = tools.completeInlineVerseInput(
           $.model.inlineDraft,
           $.model.inlineCursor,
           sel.canonical,
@@ -1783,18 +1991,11 @@ export const App = Html.component({
 
       InlineCompleteAccept: ({ index }) => {
         const sel = activeSelection($.model);
-        if (!sel) return $.model;
-        const doc = parseDocument($.model.source);
-        const computed = evaluateRules(doc, $.model.translation, demoStudyProvider);
-        const plans = Array.from(
-          new Set(
-            doc.artifacts
-              .filter((a): a is ReadArtifact => a.kind === "read" && Boolean(a.plan))
-              .map((a) => a.plan!),
-          ),
-        );
-        const ctx = { tags: extractAllTags(doc, computed), chains: doc.chains.map((c) => c.name), plans };
-        const items = completeInlineVerseInput(
+        const tools = getStudyTools();
+        if (!sel || !tools) return $.model;
+        const ws = getDerivedWorkspace($.model.source, $.model.layers, $.model.translation);
+        const ctx = { tags: ws.allTags, chains: ws.doc.chains.map((c) => c.name), plans: ws.allPlans };
+        const items = tools.completeInlineVerseInput(
           $.model.inlineDraft,
           $.model.inlineCursor,
           sel.canonical,
@@ -1809,7 +2010,7 @@ export const App = Html.component({
           picked.insertText +
           $.model.inlineDraft.slice(picked.replaceEnd);
         const nextCur = picked.replaceStart + picked.insertText.length;
-        const nextItems = completeInlineVerseInput(
+        const nextItems = tools.completeInlineVerseInput(
           nextVal,
           nextCur,
           sel.canonical,
@@ -1838,8 +2039,12 @@ export const App = Html.component({
 
       SubmitInline: () => {
         const sel = activeSelection($.model);
-        if (!sel || !$.model.inlineDraft.trim()) return $.model;
-        const nextSource = applyInlineInputToSource($.model.source, sel.canonical, $.model.inlineDraft, "human:dylan");
+        const draft = $.model.inlineDraft.trim();
+        if (!sel || !draft) return $.model;
+        const tools = getStudyTools();
+        const nextSource = tools
+          ? tools.applyInlineInputToSource($.model.source, sel.canonical, draft, "human:dylan")
+          : `${$.model.source.trimEnd()}\n\n@${sel.canonical}\n  note "${draft.replace(/"/g, "'")}"\n`;
         return $.evolve({
           source: nextSource,
           inlineDraft: "",
@@ -1878,8 +2083,12 @@ export const App = Html.component({
 
       // ⌘K Omnibox handlers
       OmniInput: ({ value, cursor }) => {
-        const qCtx = buildQueryCompleteContext($.model.source);
-        const ac = value.trim() ? completeQuery(value, cursor, demoStudyProvider, qCtx) : [];
+        const tools = getStudyTools();
+        const ws = getDerivedWorkspace($.model.source, $.model.layers, $.model.translation);
+        const ac =
+          value.trim() && tools
+            ? tools.completeQuery(value, cursor, demoStudyProvider, ws.queryCompleteCtx)
+            : [];
         return $.evolve({
           omniInput: value,
           omniCursor: cursor,
@@ -1950,9 +2159,13 @@ export const App = Html.component({
           });
         }
         if (a._tag === "SetTranslation") {
-          return $.evolve({ translation: a.translation, openPanel: "none" }).run(
+          const cmds: AppCmd[] = [
             persistCmd({ ...$.model, translation: a.translation }),
-          );
+          ];
+          if (a.translation === "KJV" && !isKjvLoaded()) {
+            cmds.push(LoadKjv.make().pipe(Command.map(() => Msg.DataHydrated())));
+          }
+          return $.evolve({ translation: a.translation, openPanel: "none" }).run(...cmds);
         }
         if (a._tag === "SetV11n") {
           return $.evolve({ viewV11n: a.v11n, openPanel: "none" }).run(persistCmd({ ...$.model, viewV11n: a.v11n }));
@@ -1961,18 +2174,19 @@ export const App = Html.component({
           return $.evolve({ layout: a.layout, openPanel: "none" }).run(persistCmd({ ...$.model, layout: a.layout }));
         }
         if (a._tag === "SetFont") {
-          return $.evolve({ font: a.font, openPanel: "none" }).run(persistCmd({ ...$.model, font: a.font }));
+          const cmds: AppCmd[] = [persistCmd({ ...$.model, font: a.font })];
+          if (a.font === "literata" || a.font === "mono") cmds.push(LoadFontStyle.make({ family: a.font }));
+          return $.evolve({ font: a.font, openPanel: "none" }).run(...cmds);
         }
         if (a._tag === "ApplyOrder") {
-          const nextSource = orderDocument($.model.source, a.mode, $.model.commits);
-          const nextCommits = appendCommitIfChanged($.model.commits, `Order script: ${a.mode}`, nextSource, $.model.layers);
-          return $.evolve({
-            source: nextSource,
-            orderMode: a.mode,
-            commits: nextCommits,
-            openPanel: "script",
-            scriptTab: "source",
-          }).run(persistCmd({ ...$.model, source: nextSource, orderMode: a.mode, commits: nextCommits }));
+          return $.run(
+            OrderWithWasm.make({
+              source: $.model.source,
+              mode: a.mode,
+              commits: [...$.model.commits],
+              openScript: true,
+            }).pipe(Command.map((res) => Msg.OrderedSource(res))),
+          );
         }
         if (a._tag === "ToggleTheme") {
           const nextTheme = $.model.theme === "paper" ? "ink" : "paper";
@@ -1984,7 +2198,7 @@ export const App = Html.component({
           );
         }
         if (a._tag === "ExportGitRepo") {
-          const author = parseDocument($.model.source).header.by ?? "human:dylan";
+          const author = getDerivedWorkspace($.model.source, $.model.layers, $.model.translation).primaryDoc.header.by ?? "human:dylan";
           return $.evolve({ openPanel: "none" }).run(
             ExportGitBundle.make({
               filename: "interleaf-study.bundle",
@@ -2000,13 +2214,20 @@ export const App = Html.component({
             ImportLeafFile.make().pipe(Command.map((file) => Msg.LoadedLeafFile({ file }))),
           );
         }
-        if (a._tag === "TogglePanel") return $.evolve({ openPanel: a.panel });
+        if (a._tag === "TogglePanel") {
+          const step = $.evolve({ openPanel: a.panel });
+          return a.panel === "script" && !getStudyTools()
+            ? step.run(LoadStudyTools.make().pipe(Command.map(() => Msg.DataHydrated())))
+            : step;
+        }
         return $.model;
       },
 
       OmniTabComplete: ({ shift }) => {
-        const qCtx = buildQueryCompleteContext($.model.source);
-        const items = completeQuery($.model.omniInput, $.model.omniCursor, demoStudyProvider, qCtx);
+        const tools = getStudyTools();
+        if (!tools) return $.model;
+        const qCtx = getDerivedWorkspace($.model.source, $.model.layers, $.model.translation).queryCompleteCtx;
+        const items = tools.completeQuery($.model.omniInput, $.model.omniCursor, demoStudyProvider, qCtx);
         if (items.length === 0) return $.model;
         if (shift) {
           return $.evolve({
@@ -2019,7 +2240,7 @@ export const App = Html.component({
           picked.insertText +
           $.model.omniInput.slice(picked.replaceEnd);
         const nextCur = smartCaretAfterInsert(picked.replaceStart, picked.insertText);
-        const nextItems = completeQuery(nextVal, nextCur, demoStudyProvider, qCtx);
+        const nextItems = tools.completeQuery(nextVal, nextCur, demoStudyProvider, qCtx);
         return $.evolve({
           omniInput: nextVal,
           omniCursor: nextCur,
@@ -2033,8 +2254,10 @@ export const App = Html.component({
       },
 
       OmniPickComplete: ({ index }) => {
-        const qCtx = buildQueryCompleteContext($.model.source);
-        const items = completeQuery($.model.omniInput, $.model.omniCursor, demoStudyProvider, qCtx);
+        const tools = getStudyTools();
+        if (!tools) return $.model;
+        const qCtx = getDerivedWorkspace($.model.source, $.model.layers, $.model.translation).queryCompleteCtx;
+        const items = tools.completeQuery($.model.omniInput, $.model.omniCursor, demoStudyProvider, qCtx);
         const picked = items[index] ?? items[0];
         if (!picked) return $.evolve({ omniCompleteOpen: false });
         const nextVal =
@@ -2042,7 +2265,7 @@ export const App = Html.component({
           picked.insertText +
           $.model.omniInput.slice(picked.replaceEnd);
         const nextCur = smartCaretAfterInsert(picked.replaceStart, picked.insertText);
-        const nextItems = completeQuery(nextVal, nextCur, demoStudyProvider, qCtx);
+        const nextItems = tools.completeQuery(nextVal, nextCur, demoStudyProvider, qCtx);
         return $.evolve({
           omniInput: nextVal,
           omniCursor: nextCur,
@@ -2055,8 +2278,11 @@ export const App = Html.component({
         );
       },
 
-      OmniSetQuery: ({ query }) =>
-        $.evolve({
+      OmniSetQuery: ({ query }) => {
+        const cmds: AppCmd[] = [HtmlCommand.focus(OmniInputRef, () => Msg.Noop())];
+        if (!isFullBsbLoaded()) cmds.push(LoadFullBsb.make().pipe(Command.map(() => Msg.DataHydrated())));
+        if (!getStudyTools()) cmds.push(LoadStudyTools.make().pipe(Command.map(() => Msg.DataHydrated())));
+        return $.evolve({
           openPanel: "omni",
           omniInput: query,
           omniCursor: query.length,
@@ -2064,7 +2290,8 @@ export const App = Html.component({
           omniCompleteOpen: false,
           filterPickerOpen: false,
           filterSearch: "",
-        }).run(HtmlCommand.focus(OmniInputRef, () => Msg.Noop())),
+        }).run(...cmds);
+      },
 
       OmniToggleFilterPicker: () => {
         const nextOpen = !$.model.filterPickerOpen;
@@ -2078,10 +2305,12 @@ export const App = Html.component({
       OmniFilterSearch: ({ value }) => $.evolve({ filterSearch: value }),
 
       OmniCycleTarget: () => {
-        const parts = parseQueryParts($.model.omniInput);
+        const tools = getStudyTools();
+        if (!tools) return $.model;
+        const parts = tools.parseQueryParts($.model.omniInput);
         const curIdx = QUERY_TARGETS.indexOf(parts.target as (typeof QUERY_TARGETS)[number]);
         const nextTarget = QUERY_TARGETS[(curIdx + 1) % QUERY_TARGETS.length];
-        const next = composeQueryParts($.model.omniInput, { kind: "setTarget", target: nextTarget });
+        const next = tools.composeQueryParts($.model.omniInput, { kind: "setTarget", target: nextTarget });
         return $.evolve({
           omniInput: next,
           omniCursor: next.length,
@@ -2090,7 +2319,9 @@ export const App = Html.component({
       },
 
       OmniSetTarget: ({ target }) => {
-        const next = composeQueryParts($.model.omniInput, { kind: "setTarget", target });
+        const tools = getStudyTools();
+        if (!tools) return $.model;
+        const next = tools.composeQueryParts($.model.omniInput, { kind: "setTarget", target });
         return $.evolve({
           omniInput: next,
           omniCursor: next.length,
@@ -2101,7 +2332,9 @@ export const App = Html.component({
       },
 
       OmniToggleClause: ({ clause, defaultTarget }) => {
-        const next = composeQueryParts($.model.omniInput, {
+        const tools = getStudyTools();
+        if (!tools) return $.model;
+        const next = tools.composeQueryParts($.model.omniInput, {
           kind: "toggleClause",
           clause,
           defaultTarget: defaultTarget ?? undefined,
@@ -2116,7 +2349,9 @@ export const App = Html.component({
       },
 
       OmniSetGroupBy: ({ groupBy }) => {
-        const next = composeQueryParts($.model.omniInput, { kind: "setGroupBy", groupBy });
+        const tools = getStudyTools();
+        if (!tools) return $.model;
+        const next = tools.composeQueryParts($.model.omniInput, { kind: "setGroupBy", groupBy });
         return $.evolve({
           omniInput: next,
           omniCursor: next.length,
@@ -2127,7 +2362,8 @@ export const App = Html.component({
       },
 
       OmniPinAsRule: ({ style }) => {
-        const whereExpr = extractQueryWhereExpr($.model.omniInput);
+        const tools = getStudyTools();
+        const whereExpr = tools ? tools.extractQueryWhereExpr($.model.omniInput) : null;
         if (!whereExpr) return $.model;
         const label = whereExpr.length > 36 ? `${whereExpr.slice(0, 36)}…` : whereExpr;
         const nextSource = applyRuleToSource($.model.source, label, whereExpr, style as MarkStyle, "human:dylan");
@@ -2152,34 +2388,46 @@ export const App = Html.component({
       },
 
       ApplyFix: ({ line, code }) => {
+        const tools = getStudyTools();
+        if (!tools) return $.model;
         const doc = parseDocument($.model.source);
         const diag = doc.diagnostics.find((d) => d.line === line && d.code === code);
         if (!diag) return $.model;
-        const nextSource = applyDiagnosticFix($.model.source, diag);
+        if (diag.fixKind === "normalize-ref") {
+          return $.run(FormatWithWasm.make({ source: $.model.source }).pipe(Command.map((source) => Msg.FormattedSource({ source }))));
+        }
+        const nextSource = tools.applyDiagnosticFix($.model.source, diag);
         return $.evolve({ source: nextSource, chapterEditorDraft: null }).run(
           persistCmd({ ...$.model, source: nextSource }),
         );
       },
 
       ApplyGuideFix: ({ line, code, fixId }) => {
+        const tools = getStudyTools();
+        if (!tools) return $.model;
         const doc = parseDocument($.model.source);
-        const guided = guideDocumentDiagnostics($.model.source, doc.diagnostics, {
+        const guided = tools.guideDocumentDiagnostics($.model.source, doc.diagnostics, {
           currentChapter: $.model.currentChapter,
         });
         const item = guided.find((g) => g.line === line && g.code === code);
         const fix = item?.fixes.find((f) => f.id === fixId) ?? item?.fixes[0];
         if (!fix) return $.model;
-        const nextSource = applyGuideFix($.model.source, fix, formatDocument);
+        if (fix.kind === "format") {
+          return $.run(FormatWithWasm.make({ source: $.model.source }).pipe(Command.map((source) => Msg.FormattedSource({ source }))));
+        }
+        const nextSource = tools.applyGuideFix($.model.source, fix);
         return $.evolve({ source: nextSource, chapterEditorDraft: null }).run(
           persistCmd({ ...$.model, source: nextSource }),
         );
       },
 
       ApplyAllGuideFixes: () => {
+        const tools = getStudyTools();
+        if (!tools) return $.model;
         let nextSource = $.model.source;
         for (let pass = 0; pass < 3; pass++) {
           const doc = parseDocument(nextSource);
-          const guided = guideDocumentDiagnostics(nextSource, doc.diagnostics, {
+          const guided = tools.guideDocumentDiagnostics(nextSource, doc.diagnostics, {
             currentChapter: $.model.currentChapter,
           });
           let targetGuided: readonly GuidedDiagnostic[] = guided;
@@ -2192,7 +2440,7 @@ export const App = Html.component({
               targetGuided = guided.filter((g) => visibleFullLines.has(g.line));
             }
           }
-          const updated = applyAllGuideFixes(nextSource, targetGuided, formatDocument);
+          const updated = tools.applyAllGuideFixes(nextSource, targetGuided);
           if (updated === nextSource) break;
           nextSource = updated;
         }
@@ -2202,7 +2450,12 @@ export const App = Html.component({
         );
       },
 
-      SetScriptTab: ({ tab }) => $.evolve({ scriptTab: tab, copiedItem: null }),
+      SetScriptTab: ({ tab }) => {
+        const step = $.evolve({ scriptTab: tab, copiedItem: null });
+        return tab === "spec" && $.model.skillMd === null
+          ? step.run(LoadSkillMd.make().pipe(Command.map((content) => Msg.SkillMdLoaded({ content }))))
+          : step;
+      },
 
       SetScriptScope: ({ scope }) =>
         $.evolve({
@@ -2213,12 +2466,13 @@ export const App = Html.component({
         }),
 
       EditorInput: ({ value, cursor }) => {
+        const tools = getStudyTools();
         const nextSource =
           $.model.scriptScope === "chapter"
             ? spliceChapterScript($.model.source, $.model.currentChapter, value)
             : value;
-        const scriptCtx = buildScriptCompleteContext(nextSource, $.model.currentChapter);
-        const items = completeScript(value, cursor, $.model.translation, demoStudyProvider, scriptCtx);
+        const scriptCtx = buildScriptCompleteContext(nextSource, $.model.layers, $.model.translation, $.model.currentChapter);
+        const items = tools ? tools.completeScript(value, cursor, $.model.translation, demoStudyProvider, scriptCtx) : [];
         if ($.model.scriptScope === "chapter") {
           return $.evolve({
             source: nextSource,
@@ -2244,9 +2498,11 @@ export const App = Html.component({
       EditorCursorMoved: ({ cursor }) => $.evolve({ editorCursor: cursor }),
 
       EditorCompleteMove: ({ delta }) => {
+        const tools = getStudyTools();
+        if (!tools) return $.model;
         const activeText = getActiveEditorText($.model);
-        const scriptCtx = buildScriptCompleteContext($.model.source, $.model.currentChapter);
-        const items = completeScript(activeText, $.model.editorCursor, $.model.translation, demoStudyProvider, scriptCtx);
+        const scriptCtx = buildScriptCompleteContext($.model.source, $.model.layers, $.model.translation, $.model.currentChapter);
+        const items = tools.completeScript(activeText, $.model.editorCursor, $.model.translation, demoStudyProvider, scriptCtx);
         if (items.length === 0) return $.model;
         return $.evolve({
           editorCompleteIndex: ($.model.editorCompleteIndex + delta + items.length) % items.length,
@@ -2254,9 +2510,11 @@ export const App = Html.component({
       },
 
       EditorCompleteAccept: ({ index }) => {
+        const tools = getStudyTools();
+        if (!tools) return $.model;
         const activeText = getActiveEditorText($.model);
-        const scriptCtx = buildScriptCompleteContext($.model.source, $.model.currentChapter);
-        const items = completeScript(activeText, $.model.editorCursor, $.model.translation, demoStudyProvider, scriptCtx);
+        const scriptCtx = buildScriptCompleteContext($.model.source, $.model.layers, $.model.translation, $.model.currentChapter);
+        const items = tools.completeScript(activeText, $.model.editorCursor, $.model.translation, demoStudyProvider, scriptCtx);
         const picked = items[index] ?? items[0];
         if (!picked) return $.evolve({ editorCompleteOpen: false });
         const nextActiveText =
@@ -2268,8 +2526,8 @@ export const App = Html.component({
           $.model.scriptScope === "chapter"
             ? spliceChapterScript($.model.source, $.model.currentChapter, nextActiveText)
             : nextActiveText;
-        const nextCtx = buildScriptCompleteContext(nextSource, $.model.currentChapter);
-        const nextItems = completeScript(nextActiveText, nextCur, $.model.translation, demoStudyProvider, nextCtx);
+        const nextCtx = buildScriptCompleteContext(nextSource, $.model.layers, $.model.translation, $.model.currentChapter);
+        const nextItems = tools.completeScript(nextActiveText, nextCur, $.model.translation, demoStudyProvider, nextCtx);
         const keepOpen =
           nextItems.length > 0 &&
           (picked.insertText.endsWith(" ") ||
@@ -2307,24 +2565,42 @@ export const App = Html.component({
       },
 
       EditorCompleteClose: () => $.evolve({ editorCompleteOpen: false }),
-      FormatSource: () => {
-        const nextSource = formatDocument($.model.source);
+      FormatSource: () =>
+        $.run(
+          FormatWithWasm.make({ source: $.model.source }).pipe(
+            Command.map((source) => Msg.FormattedSource({ source })),
+          ),
+        ),
+      FormattedSource: ({ source: nextSource }) => {
         const nextCommits = appendCommitIfChanged($.model.commits, "Format canonically", nextSource, $.model.layers);
-        return $.evolve({ source: nextSource, commits: nextCommits }).run(
+        return $.evolve({ source: nextSource, chapterEditorDraft: null, commits: nextCommits }).run(
           persistCmd({ ...$.model, source: nextSource, commits: nextCommits }),
         );
       },
-      ApplyOrder: ({ mode }) => {
-        const nextSource = orderDocument($.model.source, mode, $.model.commits);
+      ApplyOrder: ({ mode }) =>
+        $.run(
+          OrderWithWasm.make({
+            source: $.model.source,
+            mode,
+            commits: [...$.model.commits],
+            openScript: false,
+          }).pipe(Command.map((res) => Msg.OrderedSource(res))),
+        ),
+      OrderedSource: ({ source: nextSource, mode, openScript }) => {
         const nextCommits = appendCommitIfChanged($.model.commits, `Order script: ${mode}`, nextSource, $.model.layers);
-        return $.evolve({ source: nextSource, orderMode: mode, commits: nextCommits }).run(
-          persistCmd({ ...$.model, source: nextSource, orderMode: mode, commits: nextCommits }),
-        );
+        return $.evolve({
+          source: nextSource,
+          chapterEditorDraft: null,
+          orderMode: mode,
+          commits: nextCommits,
+          openPanel: openScript ? "script" : $.model.openPanel,
+          scriptTab: openScript ? "source" : $.model.scriptTab,
+        }).run(persistCmd({ ...$.model, source: nextSource, orderMode: mode, commits: nextCommits }));
       },
       ExportLeaf: () =>
         $.run(ExportLeafFile.make({ filename: "interleaf-study.leaf", source: $.model.source })),
       ExportGitRepo: () => {
-        const author = parseDocument($.model.source).header.by ?? "human:dylan";
+        const author = getDerivedWorkspace($.model.source, $.model.layers, $.model.translation).primaryDoc.header.by ?? "human:dylan";
         return $.run(
           ExportGitBundle.make({
             filename: "interleaf-study.bundle",
@@ -2368,39 +2644,29 @@ export const App = Html.component({
         $.run(ImportLeafFile.make().pipe(Command.map((file) => Msg.LoadedLeafFile({ file })))),
       LoadedLeafFile: ({ file }) => {
         if (!file || !file.content.trim()) return $.model;
-        const imported = importToLeaf(file.content, { filename: file.filename });
-        const counts: string[] = [];
-        if (imported.importedMarks > 0) counts.push(`${imported.importedMarks} marks`);
-        if (imported.importedNotes > 0) counts.push(`${imported.importedNotes} notes`);
-        if (imported.importedXrefs > 0) counts.push(`${imported.importedXrefs} xrefs`);
-        if (imported.importedReads > 0) counts.push(`${imported.importedReads} reads`);
-        const summary = counts.length > 0 ? counts.join(" · ") : "0 artifacts detected";
-        const defaultTag =
-          imported.format === "leaf"
-            ? ""
-            : normalizeTag(imported.format) ?? tagFromFilename(file.filename) ?? "";
-        return $.evolve({
-          pendingImport: {
-            filename: file.filename,
-            format: imported.format,
-            leafSource: imported.source,
-            tag: defaultTag,
-            summary,
-            warningCount: imported.warnings.length,
-          },
+        return $.run(
+          ImportWithWasm.make({ filename: file.filename, content: file.content }).pipe(
+            Command.map((pending) => Msg.ImportReady({ pending })),
+          ),
+        );
+      },
+      ImportReady: ({ pending }) =>
+        $.evolve({
+          pendingImport: pending,
           openPanel: "script",
           scriptTab: "source",
-        });
-      },
+          dataRev: $.model.dataRev + 1,
+        }),
       SetImportTag: ({ tag }) =>
         $.model.pendingImport
           ? $.evolve({ pendingImport: { ...$.model.pendingImport, tag } })
           : $.model,
       CommitImportMerge: () => {
         const p = $.model.pendingImport;
-        if (!p) return $.model;
+        const tools = getStudyTools();
+        if (!p || !tools) return $.model;
         const importedTagged = applyImportTags(p);
-        const combined = combineDocumentsToSource(
+        const combined = tools.combineDocumentsToSource(
           [
             { name: PRIMARY_FILE_NAME, source: $.model.source },
             { name: p.filename, source: importedTagged },
@@ -2471,15 +2737,16 @@ export const App = Html.component({
       },
       FoldLayerIntoPrimary: ({ id }) => {
         const target = $.model.layers.find((l) => l.id === id);
-        if (!target) return $.model;
-        const layerTag = tagFromFilename(target.name);
+        const tools = getStudyTools();
+        if (!target || !tools) return $.model;
+        const layerTag = tools.tagFromFilename(target.name);
         const taggedLayer = layerTag
-          ? combineDocumentsToSource([{ name: target.name, source: target.source }], {
+          ? tools.combineDocumentsToSource([{ name: target.name, source: target.source }], {
               extraTags: [layerTag],
               dedupe: true,
             }).source
           : target.source;
-        const combined = combineDocumentsToSource(
+        const combined = tools.combineDocumentsToSource(
           [
             { name: PRIMARY_FILE_NAME, source: $.model.source },
             { name: target.name, source: taggedLayer },
@@ -2502,85 +2769,52 @@ export const App = Html.component({
       CopySkillCurl: () =>
         $.evolve({ copiedItem: "curl" }).run(CopyToClipboard.make({ text: SKILL_INSTALL_CURL })),
       CopySkillMd: () =>
-        $.evolve({ copiedItem: "skill" }).run(CopyToClipboard.make({ text: SKILL_MD })),
-      SetTranslation: ({ translation }) =>
-        $.evolve({ translation, openPanel: "none" }).run(persistCmd({ ...$.model, translation })),
+        $.evolve({ copiedItem: "skill" }).run(CopySkillFromUrl.make()),
+      SetTranslation: ({ translation }) => {
+        const cmds: AppCmd[] = [persistCmd({ ...$.model, translation })];
+        if (translation === "KJV" && !isKjvLoaded()) {
+          cmds.push(LoadKjv.make().pipe(Command.map(() => Msg.DataHydrated())));
+        }
+        return $.evolve({ translation, openPanel: "none" }).run(...cmds);
+      },
       SetV11n: ({ v11n }) =>
         $.evolve({ viewV11n: v11n, openPanel: "none" }).run(persistCmd({ ...$.model, viewV11n: v11n })),
       SetLayout: ({ layout }) =>
         $.evolve({ layout, openPanel: "none" }).run(persistCmd({ ...$.model, layout })),
-      SetFont: ({ font }) =>
-        $.evolve({ font }).run(persistCmd({ ...$.model, font })),
+      SetFont: ({ font }) => {
+        const cmds: AppCmd[] = [persistCmd({ ...$.model, font })];
+        if (font === "literata" || font === "mono") cmds.push(LoadFontStyle.make({ family: font }));
+        return $.evolve({ font }).run(...cmds);
+      },
       ToggleTheme: () => {
         const nextTheme = $.model.theme === "paper" ? "ink" : "paper";
         return $.evolve({ theme: nextTheme, openPanel: "none" }).run(
           persistCmd({ ...$.model, theme: nextTheme }),
         );
       },
+      DataHydrated: () => $.evolve({ dataRev: $.model.dataRev + 1 }),
+      SkillMdLoaded: ({ content }) => $.evolve({ skillMd: content }),
       Noop: () => $.model,
     }),
 
   view: (h, model) => {
-    const primaryDoc = parseDocument(model.source);
-    const doc = composeWorkspaceDoc(model.source, model.layers, model.translation);
-    const computedMarks = evaluateRules(doc, model.translation, demoStudyProvider);
-    const allMarks: readonly MarkArtifact[] = [
-      ...doc.artifacts.filter((a): a is MarkArtifact => a.kind === "mark"),
-      ...computedMarks,
-    ];
-    const allXrefs = doc.artifacts.filter((a): a is XrefArtifact => a.kind === "xref");
-    const allNotes = doc.artifacts.filter((a): a is NoteArtifact => a.kind === "note");
-    const allTags = extractAllTags(doc, computedMarks);
-
-    const marksByVerse = new Map<string, MarkArtifact[]>();
-    for (const m of allMarks) {
-      for (const vr of expandRefToVerses(m.ref)) {
-        const list = marksByVerse.get(vr) ?? [];
-        list.push(m);
-        marksByVerse.set(vr, list);
-      }
-    }
-
-    const xrefsByVerse = new Map<string, XrefArtifact[]>();
-    for (const x of allXrefs) {
-      for (const vr of expandRefToVerses(x.from)) {
-        const list = xrefsByVerse.get(vr) ?? [];
-        if (!list.some((item) => item.id === x.id)) list.push(x);
-        xrefsByVerse.set(vr, list);
-      }
-      if (x.bidirectional) {
-        for (const vr of expandRefToVerses(x.to)) {
-          const list = xrefsByVerse.get(vr) ?? [];
-          if (!list.some((item) => item.id === x.id)) list.push(x);
-          xrefsByVerse.set(vr, list);
-        }
-      }
-    }
-
-    const notesByVerse = new Map<string, NoteArtifact[]>();
-    const chapterNotesByChapter = new Map<string, NoteArtifact[]>();
-    const bookNotesByBook = new Map<string, NoteArtifact[]>();
-    for (const n of allNotes) {
-      const p = parseRef(n.ref);
-      if (p && p.chapter === null) {
-        const list = bookNotesByBook.get(p.book) ?? [];
-        list.push(n);
-        bookNotesByBook.set(p.book, list);
-        continue;
-      }
-      if (p && p.verseStart === null && (p.endChapter ?? p.chapter) === p.chapter) {
-        const chapKey = `${p.book}.${p.chapter}`;
-        const list = chapterNotesByChapter.get(chapKey) ?? [];
-        list.push(n);
-        chapterNotesByChapter.set(chapKey, list);
-        continue;
-      }
-      for (const vr of expandRefToVerses(n.ref)) {
-        const list = notesByVerse.get(vr) ?? [];
-        if (!list.some((item) => item.id === n.id)) list.push(n);
-        notesByVerse.set(vr, list);
-      }
-    }
+    const tools = getStudyTools();
+    const ws = getDerivedWorkspace(model.source, model.layers, model.translation);
+    const {
+      primaryDoc,
+      doc,
+      allXrefs,
+      allNotes,
+      allTags,
+      allPlans,
+      marksByVerse,
+      xrefsByVerse,
+      notesByVerse,
+      chapterNotesByChapter,
+      bookNotesByBook,
+      errorCount,
+      queryCompleteCtx,
+    } = ws;
 
     const currentBookCode = model.currentChapter.split(".")[0];
     const currentBookNotes = bookNotesByBook.get(currentBookCode) ?? [];
@@ -2638,17 +2872,10 @@ export const App = Html.component({
       }
     }
 
-    const allPlans = Array.from(
-      new Set(
-        doc.artifacts
-          .filter((a): a is ReadArtifact => a.kind === "read" && Boolean(a.plan))
-          .map((a) => a.plan!),
-      ),
-    );
     const inlineCtx = { tags: allTags, chains: doc.chains.map((c) => c.name), plans: allPlans };
     const inlineCompletions =
-      model.inlineCompleteOpen && sel
-        ? completeInlineVerseInput(
+      model.inlineCompleteOpen && sel && tools
+        ? tools.completeInlineVerseInput(
             model.inlineDraft,
             model.inlineCursor,
             sel.canonical,
@@ -2657,49 +2884,45 @@ export const App = Html.component({
             inlineCtx,
           )
         : [];
-    const inlineIntent = detectInlineIntent(model.inlineDraft);
+    const inlineIntent =
+      sel && model.inlineDraft.trim() && tools ? tools.detectInlineIntent(model.inlineDraft) : null;
     const inlineHint =
-      sel && inlineCompletions.length === 0 ? guideInlineInput(model.inlineDraft, todayIso) : null;
+      sel && inlineCompletions.length === 0 && model.inlineDraft.trim() && tools
+        ? tools.guideInlineInput(model.inlineDraft, todayIso)
+        : null;
+    const isScriptSourceOpen = model.openPanel === "script" && model.scriptTab === "source";
     const chapterSlice =
-      model.openPanel === "script" && model.scriptTab === "source" && model.scriptScope === "chapter"
+      isScriptSourceOpen && model.scriptScope === "chapter"
         ? extractChapterScript(model.source, model.currentChapter)
         : null;
-    const activeEditorText =
-      model.openPanel === "script" && model.scriptTab === "source"
-        ? getActiveEditorText(model, chapterSlice?.text)
-        : "";
-    const chapterLineMap =
-      model.openPanel === "script" && model.scriptTab === "source"
-        ? resolveChapterSliceLineMap(model, chapterSlice)
-        : null;
-    const activeSliceLine =
-      model.openPanel === "script" && model.scriptTab === "source"
-        ? activeEditorText.slice(0, model.editorCursor).split("\n").length
-        : undefined;
+    const activeEditorText = isScriptSourceOpen ? getActiveEditorText(model, chapterSlice?.text) : "";
+    const chapterLineMap = isScriptSourceOpen ? resolveChapterSliceLineMap(model, chapterSlice) : null;
+    const activeSliceLine = isScriptSourceOpen
+      ? activeEditorText.slice(0, model.editorCursor).split("\n").length
+      : undefined;
     const activeFullLine =
       activeSliceLine === undefined
         ? undefined
         : chapterLineMap !== null
           ? (chapterLineMap[activeSliceLine - 1] ?? undefined)
           : activeSliceLine;
-    const primaryGuided = guideDocumentDiagnostics(model.source, primaryDoc.diagnostics, {
-      activeLine: activeFullLine,
-      currentChapter: model.currentChapter,
-      todayIso,
-    });
-    const suggestionCount = primaryGuided.filter((g) => g.tone === "suggestion").length;
+    const primaryGuided = isScriptSourceOpen
+      ? getCachedGuidedDiagnostics(model.source, primaryDoc, activeFullLine, model.currentChapter, todayIso, tools)
+      : [];
+    const suggestionCount = isScriptSourceOpen
+      ? primaryGuided.filter((g) => g.tone === "suggestion").length
+      : errorCount;
     const editorCompletions =
-      model.openPanel === "script" && model.scriptTab === "source" && model.editorCompleteOpen
-        ? completeScript(activeEditorText, model.editorCursor, model.translation, demoStudyProvider, {
+      isScriptSourceOpen && model.editorCompleteOpen && tools
+        ? tools.completeScript(activeEditorText, model.editorCursor, model.translation, demoStudyProvider, {
             currentChapter: model.currentChapter,
             tags: allTags,
             plans: allPlans,
           })
         : [];
-    const queryCompleteCtx = model.openPanel === "omni" ? buildQueryCompleteContext(model.source) : undefined;
     const omniCompletions =
-      model.openPanel === "omni" && model.omniCompleteOpen && queryCompleteCtx
-        ? completeQuery(model.omniInput, model.omniCursor, demoStudyProvider, queryCompleteCtx)
+      model.openPanel === "omni" && model.omniCompleteOpen && tools
+        ? tools.completeQuery(model.omniInput, model.omniCursor, demoStudyProvider, queryCompleteCtx)
         : [];
     const omniData = model.openPanel === "omni" ? buildOmniEntries(model) : null;
 
@@ -2910,11 +3133,13 @@ export const App = Html.component({
                         .attr("aria-hidden", "true")
                         .children(
                           ...(model.omniInput
-                            ? tokenizeQueryInput(model.omniInput).map((tok, i) =>
-                                tok.kind === "plain"
-                                  ? h.text(tok.text)
-                                  : h.span.key(`oq:${i}`).class(`tok-${tok.kind}`).children(tok.text),
-                              )
+                            ? tools
+                              ? tools.tokenizeQueryInput(model.omniInput).map((tok, i) =>
+                                  tok.kind === "plain"
+                                    ? h.text(tok.text)
+                                    : h.span.key(`oq:${i}`).class(`tok-${tok.kind}`).children(tok.text),
+                                )
+                              : [h.text(model.omniInput)]
                             : []),
                         ),
                       h.input
@@ -2958,12 +3183,13 @@ export const App = Html.component({
 
                   // Old Growth Trim: Single-line active-clause token bar (zero 24-button pill wall!)
                   (() => {
-                    const parts = parseQueryParts(model.omniInput);
+                    if (!tools) return null;
+                    const parts = tools.parseQueryParts(model.omniInput);
                     const showTokenBar = parts.isStructured || model.filterPickerOpen;
                     const canPinRule =
                       parts.isStructured &&
                       parts.target === "verses" &&
-                      extractQueryWhereExpr(model.omniInput) !== null &&
+                      tools.extractQueryWhereExpr(model.omniInput) !== null &&
                       omniData.resultCount > 0;
                     if (!showTokenBar) return null;
                     return h.div.class("token-bar").children(
@@ -3193,11 +3419,7 @@ export const App = Html.component({
           return h.section
             .key(`sec:${chapKey}`)
             .class("chapter-section")
-            .onMount(
-              ChapterSpyMount({ chapter: chapKey }).pipe(
-                Mount.map((chapter) => Msg.ChapterEnteredView({ chapter })),
-              ),
-            )
+            .attr("data-chapter", chapKey)
             .children(
               h.h1
                 .class("chapter-heading", sel?.canonical === chapKey && "is-selected")
@@ -3307,17 +3529,18 @@ export const App = Html.component({
             );
         }),
 
-        // Infinite Scroll bottom sentinel (auto-loads next chapter via IntersectionObserver)
+        // Infinite Scroll bottom sentinel (loads next chapter on scroll or click)
         nextChap
           ? h.div
               .key(`sentinel:${lastVisible}`)
               .class("scroll-sentinel")
-              .onMount(
-                InfiniteSentinelMount({ lastChapter: lastVisible }).pipe(
-                  Mount.map(() => Msg.AppendNextChapter()),
-                ),
+              .children(
+                h.button
+                  .class("prev-chapter-btn")
+                  .attr("type", "button")
+                  .on("click", Msg.AppendNextChapter())
+                  .children(`Continue into ${humanRefLabel(nextChap)} ↓`),
               )
-              .children(h.span.class("sentinel-label").children(`Continuing into ${humanRefLabel(nextChap)}…`))
           : h.div.class("scroll-end").children("End of loaded passages · Press ⌘K to jump anywhere"),
       ),
 
@@ -3388,11 +3611,13 @@ export const App = Html.component({
                         .attr("aria-hidden", "true")
                         .children(
                           ...(model.inlineDraft
-                            ? tokenizeInlineInput(model.inlineDraft).map((tok, i) =>
-                                tok.kind === "plain"
-                                  ? h.text(tok.text)
-                                  : h.span.key(`iq:${i}`).class(`tok-${tok.kind}`).children(tok.text),
-                              )
+                            ? tools
+                              ? tools.tokenizeInlineInput(model.inlineDraft).map((tok, i) =>
+                                  tok.kind === "plain"
+                                    ? h.text(tok.text)
+                                    : h.span.key(`iq:${i}`).class(`tok-${tok.kind}`).children(tok.text),
+                                )
+                              : [h.text(model.inlineDraft)]
                             : []),
                         ),
                       h.input
@@ -3655,8 +3880,9 @@ export const App = Html.component({
               ? (() => {
                   const p = model.pendingImport;
                   const activeTags = parseImportTags(p.tag);
-                  const formatTag = p.format !== "leaf" ? normalizeTag(p.format) : null;
-                  const fileTag = tagFromFilename(p.filename);
+                  const formatTag =
+                    p.format !== "leaf" ? (tools?.normalizeTag ?? fallbackNormalizeTag)(p.format) : null;
+                  const fileTag = tools ? tools.tagFromFilename(p.filename) : fallbackNormalizeTag(p.filename.replace(/\.[^.]+$/, ""));
                   const suggestedTags: Array<{ label: string; value: string; title: string }> = [
                     { label: "No tag", value: "", title: "Omit import tag completely" },
                   ];
@@ -3790,7 +4016,7 @@ export const App = Html.component({
                             .filter((n) => n > 0),
                         )
                       : fullGuideLines;
-                  const tokenLines = tokenizeScript(activeEditorText);
+                  const tokenLines = getCachedScriptTokens(activeEditorText, tools);
                   const visibleGuided = (
                     origToSliceLine !== null
                       ? primaryGuided.filter((g) => origToSliceLine.has(g.line))
@@ -4037,7 +4263,7 @@ export const App = Html.component({
                       null,
                       2,
                     );
-                    const jToks = tokenizeJson(jsonStr);
+                    const jToks = tools ? tools.tokenizeJson(jsonStr) : [{ kind: "plain" as const, text: jsonStr }];
                     return h.div.class("drawer-panel-col").children(
                       h.div.class("drawer-caption").children(
                         "Structured JSON parsed from your .leaf file — the canonical data contract consumed by apps, iOS, and MCP.",
@@ -4077,7 +4303,7 @@ export const App = Html.component({
                     ),
                     h.pre
                       .class("script-pre skill-md-pre")
-                      .children(...renderTextWithAtRefs(h, SKILL_MD, "skill")),
+                      .children(...renderTextWithAtRefs(h, model.skillMd ?? "Loading SKILL.md…", "skill")),
                   ),
           )
         : null,

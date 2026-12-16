@@ -405,10 +405,62 @@ fs.writeFileSync(
 </svg>\n`,
 );
 
+// 9. Emit ultra-compact sharded data assets so initial reader load only ships Romans 8 BSB (~9 KB)
+const DATA_DIR = path.join(PUBLIC, "data");
+ensureDir(DATA_DIR);
+const fullCorpus = JSON.parse(fs.readFileSync(path.join(ROOT, "src/data/corpus.json"), "utf8"));
+const allChapterKeys = Array.from(new Set(fullCorpus.verses.map((v) => `${v.book}.${v.chapter}`)));
+const toCompactTuple = (v) => {
+  const row = [v.ref, v.text.BSB];
+  const ents = v.entities && v.entities.length > 0 ? v.entities : null;
+  const strs = v.strongs && v.strongs.length > 0 ? v.strongs : null;
+  if (ents || strs) row.push(ents ?? []);
+  if (strs) row.push(strs);
+  return row;
+};
+const seedVerses = [];
+const restVerses = [];
+const kjvMap = {};
+for (const v of fullCorpus.verses) {
+  kjvMap[v.ref] = v.text.KJV;
+  if (v.book === "ROM" && v.chapter === 8) seedVerses.push(toCompactTuple(v));
+  else restVerses.push(toCompactTuple(v));
+}
+const seedLayout = fullCorpus.chapterLayout?.["ROM.8"] ? { "ROM.8": fullCorpus.chapterLayout["ROM.8"] } : {};
+const restLayout = {};
+for (const [k, blocks] of Object.entries(fullCorpus.chapterLayout ?? {})) {
+  if (k !== "ROM.8") restLayout[k] = blocks;
+}
+fs.writeFileSync(
+  path.join(ROOT, "src/data/corpus-seed.json"),
+  JSON.stringify({
+    loadedChapters: allChapterKeys,
+    strongsLexicon: fullCorpus.strongsLexicon,
+    chapterLayout: seedLayout,
+    verses: seedVerses,
+  }),
+);
+fs.writeFileSync(
+  path.join(DATA_DIR, "corpus-bsb.json"),
+  JSON.stringify({ chapterLayout: restLayout, verses: restVerses }),
+);
+fs.writeFileSync(path.join(DATA_DIR, "corpus-kjv.json"), JSON.stringify(kjvMap));
+if (fs.existsSync(path.join(ROOT, "src/data/route-bible-suggestions.json"))) {
+  fs.copyFileSync(
+    path.join(ROOT, "src/data/route-bible-suggestions.json"),
+    path.join(DATA_DIR, "rb-suggestions.json"),
+  );
+}
+
 // 8. Cloudflare static headers for clean agent content-types & CORS
 fs.writeFileSync(
   path.join(PUBLIC, "_headers"),
   [
+    "/data/*.json",
+    "  Content-Type: application/json; charset=utf-8",
+    "  Cache-Control: public, max-age=3600",
+    "  Access-Control-Allow-Origin: *",
+    "",
     "/*.md",
     "  Content-Type: text/markdown; charset=utf-8",
     "  Access-Control-Allow-Origin: *",

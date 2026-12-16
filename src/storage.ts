@@ -1,8 +1,11 @@
 import { Effect, Schema } from "effect";
 import { Command, Component } from "effect/ui";
-import { buildGitBundle, type StudyCommitInput } from "./core/git-bundle";
+import type { StudyCommitInput } from "./core/git-bundle";
+import { loadFullBsbCorpus, loadKjvTranslation } from "./demo-provider";
+import { ensureFontStylesheet, ensureStudyTools, ensureWasmReady } from "./study-tools-loader";
 
 const STORAGE_KEY = "interleaf.workspace.v1";
+const MAX_SAVED_COMMITS = 25;
 
 export interface SavedOverlayLayer {
   readonly id: string;
@@ -47,6 +50,41 @@ export function loadSavedWorkspace(): Partial<SavedWorkspace> | null {
   }
 }
 
+// Debounced persistence (avoids synchronous JSON.stringify + disk writes on every keystroke)
+let pendingSavePayload: SavedWorkspace | null = null;
+let saveTimer: ReturnType<typeof setTimeout> | null = null;
+let flushListenerRegistered = false;
+
+function flushPendingSave(): void {
+  if (saveTimer !== null) {
+    clearTimeout(saveTimer);
+    saveTimer = null;
+  }
+  const payload = pendingSavePayload;
+  if (!payload) return;
+  pendingSavePayload = null;
+  try {
+    const trimmed: SavedWorkspace = {
+      ...payload,
+      commits: payload.commits ? payload.commits.slice(-MAX_SAVED_COMMITS) : undefined,
+    };
+    globalThis.localStorage?.setItem(STORAGE_KEY, JSON.stringify(trimmed));
+  } catch {
+    // Ignore private browsing / storage quota errors gracefully
+  }
+}
+
+function scheduleSave(payload: SavedWorkspace): void {
+  pendingSavePayload = payload;
+  if (typeof window !== "undefined" && !flushListenerRegistered) {
+    flushListenerRegistered = true;
+    window.addEventListener("pagehide", flushPendingSave);
+    window.addEventListener("beforeunload", flushPendingSave);
+  }
+  if (saveTimer !== null) clearTimeout(saveTimer);
+  saveTimer = setTimeout(flushPendingSave, 450);
+}
+
 const OverlayLayerSchema = Schema.Struct({
   id: Schema.String,
   name: Schema.String,
@@ -80,12 +118,107 @@ export const SaveWorkspace = Command.make(
   },
   (args) =>
     Effect.sync(() => {
-      try {
-        globalThis.localStorage?.setItem(STORAGE_KEY, JSON.stringify(args));
-      } catch {
-        // Ignore private browsing / storage quota errors gracefully
-      }
+      scheduleSave(args);
       return Component.noop;
+    }),
+);
+
+export const LoadFullBsb = Command.make("LoadFullBsb", {}, () =>
+  Effect.promise(() => loadFullBsbCorpus()),
+);
+
+export const LoadKjv = Command.make("LoadKjv", {}, () =>
+  Effect.promise(() => loadKjvTranslation()),
+);
+
+export const LoadStudyTools = Command.make("LoadStudyTools", {}, () =>
+  Effect.promise(() => ensureStudyTools().then(() => true)),
+);
+
+let cachedSkillMd: string | null = null;
+
+export const LoadSkillMd = Command.make("LoadSkillMd", {}, () =>
+  Effect.promise(async () => {
+    if (cachedSkillMd !== null) return cachedSkillMd;
+    try {
+      const resp = await fetch("/skills/interleaf/SKILL.md");
+      if (resp.ok) {
+        cachedSkillMd = await resp.text();
+        return cachedSkillMd;
+      }
+    } catch {
+      // Offline fallback below
+    }
+    return "# Interleaf Agent Skill\n\nFetch `/skills/interleaf/SKILL.md` for the full specification.";
+  }),
+);
+
+export const LoadFontStyle = Command.make(
+  "LoadFontStyle",
+  { args: { family: Schema.Literals(["mono", "literata"]) } },
+  ({ family }) =>
+    Effect.sync(() => {
+      ensureFontStylesheet(family);
+      return Component.noop;
+    }),
+);
+
+export const FormatWithWasm = Command.make(
+  "FormatWithWasm",
+  { args: { source: Schema.String } },
+  ({ source }) =>
+    Effect.promise(async () => {
+      const tools = await ensureWasmReady();
+      return tools.formatDocument(source);
+    }),
+);
+
+export const OrderWithWasm = Command.make(
+  "OrderWithWasm",
+  {
+    args: {
+      source: Schema.String,
+      mode: Schema.Literals(["canonical", "chronological", "recent", "date-added", "date-modified"]),
+      commits: Schema.Array(CommitSchema),
+      openScript: Schema.Boolean,
+    },
+  },
+  ({ source, mode, commits, openScript }) =>
+    Effect.promise(async () => {
+      const tools = await ensureWasmReady();
+      return {
+        source: tools.orderDocument(source, mode, commits),
+        mode,
+        openScript,
+      };
+    }),
+);
+
+export const ImportWithWasm = Command.make(
+  "ImportWithWasm",
+  { args: { filename: Schema.String, content: Schema.String } },
+  ({ filename, content }) =>
+    Effect.promise(async () => {
+      const tools = await ensureWasmReady();
+      const imported = tools.importToLeaf(content, { filename });
+      const counts: string[] = [];
+      if (imported.importedMarks > 0) counts.push(`${imported.importedMarks} marks`);
+      if (imported.importedNotes > 0) counts.push(`${imported.importedNotes} notes`);
+      if (imported.importedXrefs > 0) counts.push(`${imported.importedXrefs} xrefs`);
+      if (imported.importedReads > 0) counts.push(`${imported.importedReads} reads`);
+      const summary = counts.length > 0 ? counts.join(" · ") : "0 artifacts detected";
+      const defaultTag =
+        imported.format === "leaf"
+          ? ""
+          : tools.normalizeTag(imported.format) ?? tools.tagFromFilename(filename) ?? "";
+      return {
+        filename,
+        format: imported.format,
+        leafSource: imported.source,
+        tag: defaultTag,
+        summary,
+        warningCount: imported.warnings.length,
+      };
     }),
 );
 
@@ -120,6 +253,7 @@ export const ExportGitBundle = Command.make(
   },
   ({ filename, authorName, commits, currentSource, currentLayers }) =>
     Effect.promise(async () => {
+      const { buildGitBundle } = await import("./core/git-bundle");
       const cleanAuthor = authorName.replace(/^human:/, "").trim() || "Interleaf User";
       const authorEmail = `${cleanAuthor.toLowerCase().replace(/[^a-z0-9._-]+/g, "") || "study"}@interleaf.local`;
 
@@ -197,6 +331,31 @@ export const CopyToClipboard = Command.make(
     }),
 );
 
+export const CopySkillFromUrl = Command.make("CopySkillFromUrl", {}, () =>
+  Effect.promise(async () => {
+    let text = cachedSkillMd;
+    if (text === null) {
+      try {
+        const resp = await fetch("/skills/interleaf/SKILL.md");
+        if (resp.ok) {
+          text = await resp.text();
+          cachedSkillMd = text;
+        }
+      } catch {
+        // Ignore fetch errors
+      }
+    }
+    if (text) {
+      if (navigator.clipboard?.writeText) {
+        void navigator.clipboard.writeText(text).catch(() => fallbackCopy(text));
+      } else {
+        fallbackCopy(text);
+      }
+    }
+    return Component.noop;
+  }),
+);
+
 export const CaptureSelectedPhrase = Command.make(
   "CaptureSelectedPhrase",
   {},
@@ -221,7 +380,8 @@ export const ImportLeafFile = Command.make(
         new Promise((resolve) => {
           const input = document.createElement("input");
           input.type = "file";
-          input.accept = ".leaf,.jsonl,.ndjson,.md,.markdown,.txt,.csv,.tsv,.json,text/plain,text/markdown,text/csv,application/json,application/x-ndjson";
+          input.accept =
+            ".leaf,.jsonl,.ndjson,.md,.markdown,.txt,.csv,.tsv,.json,text/plain,text/markdown,text/csv,application/json,application/x-ndjson";
           input.onchange = () => {
             const file = input.files?.[0];
             if (!file) {

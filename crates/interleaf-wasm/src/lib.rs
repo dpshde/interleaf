@@ -56,8 +56,31 @@ fn write_output(s: &str) -> *mut u8 {
     out
 }
 
-fn json_escape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
+fn push_hex4(out: &mut String, v: u32) {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    out.push_str("\\u");
+    out.push(HEX[((v >> 12) & 0xf) as usize] as char);
+    out.push(HEX[((v >> 8) & 0xf) as usize] as char);
+    out.push(HEX[((v >> 4) & 0xf) as usize] as char);
+    out.push(HEX[(v & 0xf) as usize] as char);
+}
+
+fn push_usize(out: &mut String, mut n: usize) {
+    if n == 0 {
+        out.push('0');
+        return;
+    }
+    let mut buf = [0u8; 20];
+    let mut i = 20;
+    while n > 0 {
+        i -= 1;
+        buf[i] = b'0' + (n % 10) as u8;
+        n /= 10;
+    }
+    out.push_str(unsafe { std::str::from_utf8_unchecked(&buf[i..]) });
+}
+
+fn push_json_escaped(out: &mut String, s: &str) {
     out.push('"');
     for ch in s.chars() {
         match ch {
@@ -66,14 +89,11 @@ fn json_escape(s: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => {
-                out.push_str(&format!("\\u{:04x}", c as u32));
-            }
+            c if (c as u32) < 0x20 => push_hex4(out, c as u32),
             c => out.push(c),
         }
     }
     out.push('"');
-    out
 }
 
 #[unsafe(no_mangle)]
@@ -133,11 +153,15 @@ pub extern "C" fn wasm_normalize_external_ref(ptr: *const u8, len: usize) -> *mu
     let raw = read_input(ptr, len);
     match normalize_external_ref(raw) {
         Some((r, tr)) => {
-            let tr_json = match tr {
-                Some(t) => json_escape(&t),
-                None => "null".to_string(),
-            };
-            let out = format!("{{\"ref\":{},\"tr\":{}}}", json_escape(&r), tr_json);
+            let mut out = String::with_capacity(r.len() + 32);
+            out.push_str("{\"ref\":");
+            push_json_escaped(&mut out, &r);
+            out.push_str(",\"tr\":");
+            match tr {
+                Some(t) => push_json_escaped(&mut out, &t),
+                None => out.push_str("null"),
+            }
+            out.push('}');
             write_output(&out)
         }
         None => write_output("null"),
@@ -177,17 +201,28 @@ pub extern "C" fn wasm_import_to_leaf(ptr: *const u8, len: usize) -> *mut u8 {
     };
 
     let res = import_to_leaf(content, &opts);
-    let warnings_json: Vec<String> = res.warnings.iter().map(|w| json_escape(w)).collect();
-    let json = format!(
-        "{{\"format\":{},\"source\":{},\"importedMarks\":{},\"importedNotes\":{},\"importedXrefs\":{},\"importedReads\":{},\"skipped\":{},\"warnings\":[{}]}}",
-        json_escape(&res.format),
-        json_escape(&res.source),
-        res.imported_marks,
-        res.imported_notes,
-        res.imported_xrefs,
-        res.imported_reads,
-        res.skipped,
-        warnings_json.join(",")
-    );
+    let mut json = String::with_capacity(res.source.len() + 192);
+    json.push_str("{\"format\":");
+    push_json_escaped(&mut json, &res.format);
+    json.push_str(",\"source\":");
+    push_json_escaped(&mut json, &res.source);
+    json.push_str(",\"importedMarks\":");
+    push_usize(&mut json, res.imported_marks);
+    json.push_str(",\"importedNotes\":");
+    push_usize(&mut json, res.imported_notes);
+    json.push_str(",\"importedXrefs\":");
+    push_usize(&mut json, res.imported_xrefs);
+    json.push_str(",\"importedReads\":");
+    push_usize(&mut json, res.imported_reads);
+    json.push_str(",\"skipped\":");
+    push_usize(&mut json, res.skipped);
+    json.push_str(",\"warnings\":[");
+    for (i, w) in res.warnings.iter().enumerate() {
+        if i > 0 {
+            json.push(',');
+        }
+        push_json_escaped(&mut json, w);
+    }
+    json.push_str("]}");
     write_output(&json)
 }

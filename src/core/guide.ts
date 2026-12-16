@@ -5,7 +5,15 @@ import {
   parseRef,
   resolveBookCode,
 } from "./bible";
-import type { Diagnostic, MarkStyle, XrefRel } from "./parser";
+import {
+  appendRefToChainInSource,
+  applyGuiReadToSource,
+  insertIntoRefBlock,
+  parseDocument,
+  type Diagnostic,
+  type MarkStyle,
+  type XrefRel,
+} from "./parser";
 import { emptyStudyProvider, type StudyProvider } from "./provider";
 import {
   QUERY_TARGET_LIST,
@@ -794,6 +802,39 @@ export function guideInlineInput(rawInput: string, todayIso = defaultTodayIso())
     };
   }
   return null;
+}
+
+export function applyInlineInputToSource(
+  source: string,
+  ref: string,
+  rawInput: string,
+  actor = "human:dylan",
+): string {
+  const trimmed = rawInput.trim();
+  if (!trimmed) return source;
+  const doc = parseDocument(source);
+  const needBy = doc.header.by !== actor;
+
+  const norm = normalizeInlineInput(trimmed);
+  if (!norm) return source;
+
+  if (norm.kind === "chain" && norm.chainName) {
+    return appendRefToChainInSource(source, norm.chainName, ref, actor);
+  }
+  if (norm.kind === "read" && norm.readDates && norm.readDates.length === 1 && !norm.readHasBy) {
+    return applyGuiReadToSource(source, ref, norm.readDates[0], norm.readPlan ?? null, actor);
+  }
+
+  const lines = norm.statement.split("\n");
+  let first = lines[0];
+  if (needBy && !/\bby\s+\S+/.test(first)) {
+    const bm = /\s*\[([^\]]+)\]\s*$/.exec(first);
+    first = bm
+      ? `${first.slice(0, bm.index)} [${bm[1].trim()}, by ${actor}]`
+      : `${first} [by ${actor}]`;
+  }
+  const indented = [`  ${first}`, ...lines.slice(1).map((l) => `    ${l.trim()}`)].join("\n");
+  return insertIntoRefBlock(source, ref, indented);
 }
 
 // ---------------------------------------------------------------------------

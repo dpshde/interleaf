@@ -152,6 +152,10 @@ export function resolveBookCode(input: string): string | null {
   return ALIAS_TO_CODE.get(cleaned) ?? ALIAS_TO_CODE.get(cleaned.replace(/\s+/g, "")) ?? null;
 }
 
+const REF_CACHE_MAX = 512;
+const parseRefCache = new Map<string, ParsedRef | null>();
+const expandRefCache = new Map<string, readonly string[]>();
+
 /**
  * Tolerant grab-bcv-style parser supporting:
  * - Single & same-chapter ranges: `ROM.8.1-4`, `Rom 8:1-4`, `rom8:15`, `ps 51 1`
@@ -161,6 +165,16 @@ export function resolveBookCode(input: string): string | null {
 export function parseRef(raw: string): ParsedRef | null {
   const s = raw.trim();
   if (!s) return null;
+  const hit = parseRefCache.get(s);
+  if (hit !== undefined) return hit;
+
+  const res = parseRefUncached(s);
+  if (parseRefCache.size >= REF_CACHE_MAX) parseRefCache.clear();
+  parseRefCache.set(s, res);
+  return res;
+}
+
+function parseRefUncached(s: string): ParsedRef | null {
 
   const build = (
     code: string,
@@ -258,8 +272,20 @@ export function expandRefToVerses(
   ref: string,
   chapterVerseCount?: (book: string, chapter: number) => number,
 ): readonly string[] {
+  if (!chapterVerseCount) {
+    const cached = expandRefCache.get(ref);
+    if (cached !== undefined) return cached;
+  }
   const p = parseRef(ref);
   if (!p) return [];
+
+  const finish = (out: readonly string[]) => {
+    if (!chapterVerseCount) {
+      if (expandRefCache.size >= REF_CACHE_MAX) expandRefCache.clear();
+      expandRefCache.set(ref, out);
+    }
+    return out;
+  };
 
   const maxVerse = (book: string, ch: number): number => {
     if (chapterVerseCount) return chapterVerseCount(book, ch);
@@ -272,7 +298,7 @@ export function expandRefToVerses(
     if (endCh === p.chapter) {
       const out: string[] = [];
       for (let v = p.verseStart; v <= endV; v++) out.push(`${p.book}.${p.chapter}.${v}`);
-      return out;
+      return finish(out);
     }
     const out: string[] = [];
     for (let ch = p.chapter; ch <= endCh; ch++) {
@@ -280,7 +306,7 @@ export function expandRefToVerses(
       const hi = ch === endCh ? endV : maxVerse(p.book, ch);
       for (let v = lo; v <= hi; v++) out.push(`${p.book}.${ch}.${v}`);
     }
-    return out;
+    return finish(out);
   }
 
   if (p.chapter !== null) {
@@ -290,7 +316,7 @@ export function expandRefToVerses(
       const hi = maxVerse(p.book, ch);
       for (let v = 1; v <= hi; v++) out.push(`${p.book}.${ch}.${v}`);
     }
-    return out;
+    return finish(out);
   }
 
   const book = BOOK_BY_CODE.get(p.book);
@@ -300,7 +326,7 @@ export function expandRefToVerses(
     const hi = maxVerse(p.book, ch);
     for (let v = 1; v <= hi; v++) out.push(`${p.book}.${ch}.${v}`);
   }
-  return out;
+  return finish(out);
 }
 
 export function refInScope(ref: string, scope: string): boolean {

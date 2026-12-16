@@ -14,7 +14,7 @@
     "sync:agentic": "node scripts/sync-agentic.mjs",
     "sync:route-bible": "node scripts/sync-route-bible-suggestions.mjs",
     "check:agentic": "node scripts/check-agentic.mjs",
-    "build:wasm": "cargo build --release --target wasm32-unknown-unknown --manifest-path crates/Cargo.toml -p interleaf-wasm && cp crates/target/wasm32-unknown-unknown/release/interleaf_wasm.wasm src/core/interleaf_wasm.wasm",
+    "build:wasm": "cargo build --release --target wasm32-unknown-unknown --manifest-path crates/Cargo.toml -p interleaf-wasm && cp crates/target/wasm32-unknown-unknown/release/interleaf_wasm.wasm src/core/interleaf_wasm.wasm && (command -v wasm-opt >/dev/null 2>&1 && wasm-opt -Oz --all-features --strip-debug --strip-producers src/core/interleaf_wasm.wasm -o src/core/interleaf_wasm.wasm || true)",
     "dev": "bun run build:wasm && bun run sync:agentic && vite --host 0.0.0.0 --port 4179",
     "build": "bun run build:wasm && bun run sync:agentic && vite build",
     "preview": "vite preview --host 0.0.0.0 --port 4179",

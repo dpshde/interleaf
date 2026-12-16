@@ -41,9 +41,10 @@ import {
 } from "../src/core/lang";
 import { PRESETS } from "../src/core/presets";
 import { initInterleafWasm } from "../src/core/wasm-bridge";
-import { demoStudyProvider } from "../src/demo-provider";
+import { demoStudyProvider, hydrateDemoProviderFromDisk } from "../src/demo-provider";
 
 await initInterleafWasm();
+await hydrateDemoProviderFromDisk();
 
 const vectors = JSON.parse(fs.readFileSync(new URL("../vectors/v0.1.json", import.meta.url), "utf8"));
 let checks = 0;
