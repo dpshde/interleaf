@@ -711,18 +711,67 @@ body,
   background: var(--bg);
 }
 
-.composer-field {
+/* In-input live syntax highlighting (zero-drift CSS Grid 1 / 1 overlay) */
+.hl-input-stage {
+  display: grid;
   flex: 1;
   min-width: 0;
+  align-items: center;
+}
+
+.hl-input-underlay,
+.hl-input-raw {
+  grid-area: 1 / 1;
+  margin: 0;
+  padding: 0;
   border: none;
   outline: none;
   background: transparent;
+  white-space: pre;
+  overflow: hidden;
+  letter-spacing: 0;
+}
+
+.hl-input-underlay {
+  pointer-events: none;
   color: var(--ink);
+  user-select: none;
+}
+
+.hl-input-raw {
+  width: 100%;
+  color: transparent;
+  caret-color: var(--ink);
+}
+
+.hl-input-raw::selection {
+  background: var(--sel-tint);
+  color: transparent;
+}
+
+.omni-underlay,
+.omni-input {
+  font-family: var(--font-mono);
+  font-size: 14px;
+  line-height: 1.45;
+}
+
+.omni-input::placeholder {
   font-family: var(--font-ui);
-  font-size: 13.5px;
+  font-size: 14.5px;
+  color: var(--ink-faint);
+}
+
+.dock-underlay,
+.composer-field {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.45;
 }
 
 .composer-field::placeholder {
+  font-family: var(--font-ui);
+  font-size: 13.5px;
   color: var(--ink-faint);
 }
 
@@ -1211,19 +1260,6 @@ body,
   border-bottom: 1px solid var(--border);
   color: var(--ink-faint);
 }
-
-.omni-input {
-  flex: 1;
-  min-width: 0;
-  border: none;
-  outline: none;
-  background: transparent;
-  color: var(--ink);
-  font-family: var(--font-ui);
-  font-size: 15.5px;
-}
-
-.omni-input::placeholder { color: var(--ink-faint); }
 
 .omni-esc {
   font-family: var(--font-mono);

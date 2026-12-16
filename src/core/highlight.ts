@@ -138,6 +138,128 @@ export function tokenizeScript(source: string): ReadonlyArray<readonly Highlight
   return source.split(/\r?\n/).map(tokenizeScriptLine);
 }
 
+const QL_TARGETS = new Set(["verses", "marks", "xrefs", "notes", "reads", "artifacts", "chains", "chapters"]);
+const QL_KWS = new Set(["where", "group", "order", "limit", "asc", "desc"]);
+const QL_OPS = new Set(["and", "or", "not", "in"]);
+const QL_FIELDS = new Set([
+  "ref",
+  "from",
+  "to",
+  "links",
+  "strongs",
+  "has",
+  "text",
+  "entity",
+  "testament",
+  "section",
+  "book",
+  "by",
+  "actor",
+  "verified",
+  "trusted",
+  "style",
+  "tag",
+  "rel",
+  "plan",
+  "date",
+  "kind",
+]);
+
+const QL_RE =
+  /("(?:[^"\\]|\\.)*")|(\/(?:[^/\\]|\\.)+\/[gimsuy]*)|(\b(?:ai|human|source|group|rule):[A-Za-z0-9._*-]+\b)|(\b\d{4}-\d{2}-(?:\d{2}|\*)|\b\d{4}-\*)|(\b[GH]\d{1,5}\b)|(\b[1-3]?[A-Z]{2,3}\.\d+(?:\.\d+(?:-\d+(?:\.\d+)?)?)?\b)|(#[A-Za-z][A-Za-z0-9_-]*)|(!=|>=|<=|[=~<>()])|(\btext\[(?:BSB|KJV)\])|(\b[A-Za-z][A-Za-z0-9_-]*\b)/gi;
+
+/**
+ * Highlights live Omnibox QL queries (`verses where ref in ROM and strongs = G5485 group by book`)
+ * as well as `#tags`, Strong's codes, actors, and canonical refs.
+ */
+export function tokenizeQueryInput(input: string): readonly HighlightToken[] {
+  if (!input) return [];
+  const out: HighlightToken[] = [];
+  let last = 0;
+  let tokenIdx = 0;
+
+  for (const m of input.matchAll(QL_RE)) {
+    const idx = m.index ?? 0;
+    if (idx > last) out.push({ kind: "plain", text: input.slice(last, idx) });
+    const text = m[0];
+    let kind: TokenKind = "plain";
+
+    if (m[1]) kind = "string";
+    else if (m[2]) kind = "regex";
+    else if (m[3]) {
+      if (text.toLowerCase().startsWith("ai:")) kind = "blame-ai";
+      else if (text.toLowerCase().startsWith("human:")) kind = "blame-human";
+      else kind = "blame-source";
+    } else if (m[4]) kind = "date";
+    else if (m[5]) kind = "strongs";
+    else if (m[6]) kind = "ref";
+    else if (m[7]) kind = "tag";
+    else if (m[8]) kind = "op";
+    else if (m[9]) kind = "kw";
+    else if (m[10]) {
+      const lower = text.toLowerCase();
+      if (tokenIdx === 0 && QL_TARGETS.has(lower)) kind = "anchor";
+      else if (QL_KWS.has(lower)) kind = "header-kw";
+      else if (QL_OPS.has(lower)) kind = "op";
+      else if (QL_FIELDS.has(lower)) kind = "kw";
+      else if (STYLE_WORDS.has(lower)) kind = `style-${lower}` as TokenKind;
+      else if (
+        text === "OT" ||
+        text === "NT" ||
+        text === "BSB" ||
+        text === "KJV" ||
+        /^(ROM|GEN|PSA|ISA|JHN|GAL|REV|MAT|MRK|LUK|ACT|EPH|PHP|COL|HEB)$/i.test(text)
+      ) {
+        kind = "ref";
+      }
+    }
+
+    out.push({ kind, text });
+    last = idx + text.length;
+    tokenIdx++;
+  }
+
+  if (last < input.length) out.push({ kind: "plain", text: input.slice(last) });
+  return out;
+}
+
+/**
+ * Highlights live Passage Omnibox input (`/mark`, `mark blue "..."`, `-> ROM.5.1`, `#tag`, `[by ...]`, `read 2026-12-15`).
+ * Plain prose stays calm uncolored text except for inline `#tags` and `[[REF]]` links.
+ */
+export function tokenizeInlineInput(input: string): readonly HighlightToken[] {
+  if (!input) return [];
+  const trimmed = input.trimStart();
+  if (trimmed.startsWith("/")) {
+    const m = /^(\s*)(\/[a-z]*)(.*)$/i.exec(input);
+    if (m) {
+      const toks: HighlightToken[] = [];
+      if (m[1]) toks.push({ kind: "plain", text: m[1] });
+      toks.push({ kind: "anchor", text: m[2] });
+      if (m[3]) toks.push({ kind: "plain", text: m[3] });
+      return toks;
+    }
+  }
+  if (/^(mark|xref|note|read|chain|->|<->)\b/i.test(trimmed)) {
+    return tokenizeScriptLine(`  ${input}`).map((t, i) =>
+      i === 0 && t.text.startsWith("  ") ? { ...t, text: t.text.slice(2) } : t,
+    );
+  }
+  // Plain note prose: highlight only inline `#tags`, `[[REFs]]`, and trailing `[meta]`
+  const out: HighlightToken[] = [];
+  let last = 0;
+  for (const m of input.matchAll(/(\[\[[^\]]+\]\])|(#[A-Za-z][A-Za-z0-9_-]*)|(\[(?:by|rel|verified|plan|date)[^\]]*\])/g)) {
+    const idx = m.index ?? 0;
+    if (idx > last) out.push({ kind: "plain", text: input.slice(last, idx) });
+    if (m[1]) out.push({ kind: "ref", text: m[1] });
+    else if (m[2]) out.push({ kind: "tag", text: m[2] });
+    else if (m[3]) out.push(...tokenizeScriptLine(`  ${m[3]}`).map((t, i) => (i === 0 ? { ...t, text: t.text.trimStart() } : t)));
+    last = idx + m[0].length;
+  }
+  if (last < input.length) out.push({ kind: "plain", text: input.slice(last) });
+  return out;
+}
+
 export type JsonTokenKind = "plain" | "key" | "string" | "number" | "bool" | "null" | "punct";
 
 export interface JsonToken {

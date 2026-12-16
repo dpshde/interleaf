@@ -67,7 +67,7 @@ import {
   verifyLineInSource,
   type XrefArtifact,
 } from "./core/lang";
-import { tokenizeJson, tokenizeScript } from "./core/highlight";
+import { tokenizeInlineInput, tokenizeJson, tokenizeQueryInput, tokenizeScript } from "./core/highlight";
 import { PRESETS } from "./core/presets";
 
 const SKILL_INSTALL_CURL =
@@ -2013,29 +2013,44 @@ export const App = Html.component({
                 .children(
                   h.div.class("omni-head").children(
                     icon(h, I.search, 17),
-                    h.input
-                      .ref(OmniInputRef)
-                      .class("omni-input")
-                      .attr("type", "text")
-                      .attr("spellcheck", "false")
-                      .attr("placeholder", "Jump (rom8:15, ps 51), 'grace in romans', #tag, or query...")
-                      .value(model.omniInput)
-                      .on("input", ({ value, selectionStart }) =>
-                        Msg.OmniInput({ value, cursor: selectionStart ?? value.length }),
-                      )
-                      .on(
-                        "keydown",
-                        ({ key, shift, composing }) => {
-                          if (composing) return undefined;
-                          if (key === "ArrowDown") return Msg.OmniMove({ delta: 1 });
-                          if (key === "ArrowUp") return Msg.OmniMove({ delta: -1 });
-                          if (key === "Enter") return Msg.OmniConfirm();
-                          if (key === "Tab") return Msg.OmniTabComplete({ shift });
-                          if (key === "Escape") return Msg.ClosePanels();
-                          return undefined;
-                        },
-                        { preventDefault: true },
-                      ),
+                    h.div.class("hl-input-stage omni-input-stage").children(
+                      h.div
+                        .class("hl-input-underlay omni-underlay")
+                        .attr("aria-hidden", "true")
+                        .children(
+                          ...(model.omniInput
+                            ? tokenizeQueryInput(model.omniInput).map((tok, i) =>
+                                tok.kind === "plain"
+                                  ? h.text(tok.text)
+                                  : h.span.key(`oq:${i}`).class(`tok-${tok.kind}`).children(tok.text),
+                              )
+                            : []),
+                        ),
+                      h.input
+                        .ref(OmniInputRef)
+                        .class("omni-input hl-input-raw")
+                        .attr("type", "text")
+                        .attr("spellcheck", "false")
+                        .attr("autocomplete", "off")
+                        .attr("placeholder", "Jump (rom8:15, ps 51), 'grace in romans', #tag, or query...")
+                        .value(model.omniInput)
+                        .on("input", ({ value, selectionStart }) =>
+                          Msg.OmniInput({ value, cursor: selectionStart ?? value.length }),
+                        )
+                        .on(
+                          "keydown",
+                          ({ key, shift, composing }) => {
+                            if (composing) return undefined;
+                            if (key === "ArrowDown") return Msg.OmniMove({ delta: 1 });
+                            if (key === "ArrowUp") return Msg.OmniMove({ delta: -1 });
+                            if (key === "Enter") return Msg.OmniConfirm();
+                            if (key === "Tab") return Msg.OmniTabComplete({ shift });
+                            if (key === "Escape") return Msg.ClosePanels();
+                            return undefined;
+                          },
+                          { preventDefault: true },
+                        ),
+                    ),
                     h.button
                       .class("omni-mode-btn", model.filterPickerOpen && "is-active")
                       .attr("type", "button")
@@ -2428,34 +2443,49 @@ export const App = Html.component({
                   .class("dock-composer")
                   .on("submit", Msg.SubmitInline())
                   .children(
-                    h.input
-                      .ref(InlineInputRef)
-                      .class("composer-field")
-                      .attr("type", "text")
-                      .attr("spellcheck", "false")
-                      .attr("placeholder", "Write a note, or type / for commands…")
-                      .value(model.inlineDraft)
-                      .on("input", ({ value, selectionStart }) =>
-                        Msg.InlineInput({ value, cursor: selectionStart ?? value.length }),
-                      )
-                      .on(
-                        "keydown",
-                        ({ key, composing }) => {
-                          if (composing) return undefined;
-                          if (inlineCompletions.length > 0) {
-                            if (key === "ArrowDown") return Msg.InlineCompleteMove({ delta: 1 });
-                            if (key === "ArrowUp") return Msg.InlineCompleteMove({ delta: -1 });
-                            if (key === "Tab" || key === "Enter") {
-                              return Msg.InlineCompleteAccept({ index: model.inlineCompleteIndex });
+                    h.div.class("hl-input-stage dock-input-stage").children(
+                      h.div
+                        .class("hl-input-underlay dock-underlay")
+                        .attr("aria-hidden", "true")
+                        .children(
+                          ...(model.inlineDraft
+                            ? tokenizeInlineInput(model.inlineDraft).map((tok, i) =>
+                                tok.kind === "plain"
+                                  ? h.text(tok.text)
+                                  : h.span.key(`iq:${i}`).class(`tok-${tok.kind}`).children(tok.text),
+                              )
+                            : []),
+                        ),
+                      h.input
+                        .ref(InlineInputRef)
+                        .class("composer-field hl-input-raw")
+                        .attr("type", "text")
+                        .attr("spellcheck", "false")
+                        .attr("autocomplete", "off")
+                        .attr("placeholder", "Write a note, or type / for commands…")
+                        .value(model.inlineDraft)
+                        .on("input", ({ value, selectionStart }) =>
+                          Msg.InlineInput({ value, cursor: selectionStart ?? value.length }),
+                        )
+                        .on(
+                          "keydown",
+                          ({ key, composing }) => {
+                            if (composing) return undefined;
+                            if (inlineCompletions.length > 0) {
+                              if (key === "ArrowDown") return Msg.InlineCompleteMove({ delta: 1 });
+                              if (key === "ArrowUp") return Msg.InlineCompleteMove({ delta: -1 });
+                              if (key === "Tab" || key === "Enter") {
+                                return Msg.InlineCompleteAccept({ index: model.inlineCompleteIndex });
+                              }
+                              if (key === "Escape") return Msg.InlineCompleteClose();
+                            } else if (key === "Escape") {
+                              return Msg.ClearSelection();
                             }
-                            if (key === "Escape") return Msg.InlineCompleteClose();
-                          } else if (key === "Escape") {
-                            return Msg.ClearSelection();
-                          }
-                          return undefined;
-                        },
-                        { preventDefault: true },
-                      ),
+                            return undefined;
+                          },
+                          { preventDefault: true },
+                        ),
+                    ),
                     inlineIntent
                       ? h.span.class(`intent-pill intent-${inlineIntent}`).children(`↵ ${inlineIntent}`)
                       : h.button
