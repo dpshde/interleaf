@@ -2706,9 +2706,9 @@ export const App = Html.component({
         },
         {
           key: "Escape",
-          whileTyping: false,
+          whileTyping: model.xrefPreview !== null,
           whileModal: true,
-          message: Msg.ClosePanels(),
+          message: model.xrefPreview !== null ? Msg.CloseXrefPreview() : Msg.ClosePanels(),
         },
         ...(model.openPanel === "omni"
           ? [
@@ -5044,9 +5044,9 @@ export const App = Html.component({
       }
     }
     const activeXrefPreview = model.xrefPreview;
-    const renderPreviewPassage = (ref: string) => {
+    const renderPreviewPassage = (ref: string, roleLabel: string) => {
       const allVerses = expandRefToVerses(ref);
-      const maxVerses = 4;
+      const maxVerses = 6;
       const slice = allVerses.slice(0, maxVerses);
       const loaded = slice
         .map((vr) => VERSE_BY_REF.get(vr))
@@ -5055,20 +5055,50 @@ export const App = Html.component({
       const p = parseRef(ref);
       const chapKey = p ? `${p.book}.${p.chapter ?? 1}` : "";
       const isLoading = loaded.length === 0 && chapKey !== "" && !isChapterHydrated(chapKey);
-      return h.div.class("xc-passage").children(
-        h.div.class("xc-ref").children(humanRefLabel(ref)),
-        isLoading
-          ? h.p.class("xc-loading").children(`Loading ${humanRefLabel(ref)}…`)
-          : loaded.length > 0
-            ? h.p.class("xc-text").children(
-                ...loaded.flatMap((v, idx) => [
-                  ...(idx > 0 ? [h.text(" ")] : []),
-                  h.sup.class("xc-vnum").children(String(v.verse)),
-                  h.text(v.text[model.translation]),
-                ]),
-                ...(truncated ? [h.text(" …")] : []),
-              )
-            : h.p.class("xc-loading").children("Verse text unavailable."),
+
+      const firstV = loaded[0];
+      const lastV = loaded[loaded.length - 1];
+      const prevCtx =
+        firstV && firstV.verse > 1
+          ? VERSE_BY_REF.get(`${firstV.book}.${firstV.chapter}.${firstV.verse - 1}`)
+          : undefined;
+      const nextCtx = lastV
+        ? VERSE_BY_REF.get(`${lastV.book}.${lastV.chapter}.${lastV.verse + 1}`)
+        : undefined;
+
+      return h.article.class("xc-col").children(
+        h.header.class("xc-col-head").children(
+          h.span.class("xc-col-role").children(roleLabel),
+          h.h3.class("xc-col-ref").children(humanRefLabel(ref)),
+        ),
+        h.div.class("xc-col-body").children(
+          isLoading
+            ? h.p.class("xc-loading").children(`Loading ${humanRefLabel(ref)}…`)
+            : loaded.length > 0
+              ? h.div.class("xc-prose").children(
+                  prevCtx
+                    ? h.p.class("xc-ctx").children(
+                        h.sup.class("xc-vnum").children(String(prevCtx.verse)),
+                        h.text(prevCtx.text[model.translation]),
+                      )
+                    : null,
+                  h.p.class("xc-focus").children(
+                    ...loaded.flatMap((v, idx) => [
+                      ...(idx > 0 ? [h.text(" ")] : []),
+                      h.sup.class("xc-vnum is-focus").children(String(v.verse)),
+                      h.text(v.text[model.translation]),
+                    ]),
+                    ...(truncated ? [h.text(" …")] : []),
+                  ),
+                  nextCtx
+                    ? h.p.class("xc-ctx").children(
+                        h.sup.class("xc-vnum").children(String(nextCtx.verse)),
+                        h.text(nextCtx.text[model.translation]),
+                      )
+                    : null,
+                )
+              : h.p.class("xc-loading").children("Verse text unavailable."),
+        ),
       );
     };
 
@@ -6340,92 +6370,6 @@ export const App = Html.component({
                       )
                     : null,
               ),
-
-              // Whisper-quiet inline Xref Comparison Strip (compare both texts before choosing direction!)
-              activeXrefPreview
-                ? h.div.class("xref-compare-strip").children(
-                    h.div.class("qrs-top").children(
-                      h.div.class("qrs-title-wrap").children(
-                        h.span.class("qrs-kicker").children("Compare"),
-                        h.span.class("xc-sub").children(
-                          `${humanRefLabel(activeXrefPreview.anchorRef)} & ${humanRefLabel(activeXrefPreview.targetRef)}`,
-                        ),
-                      ),
-                      h.div.class("xc-head-actions").children(
-                        h.button
-                          .class("qrs-link")
-                          .attr("type", "button")
-                          .attr("title", `Jump to ${humanRefLabel(activeXrefPreview.targetRef)}`)
-                          .on("click", Msg.JumpToRef({ ref: activeXrefPreview.targetRef }))
-                          .children("Jump"),
-                        h.button
-                          .class("qrs-close")
-                          .attr("type", "button")
-                          .attr("aria-label", "Close comparison")
-                          .on("click", Msg.CloseXrefPreview())
-                          .children(icon(h, I.close, 13)),
-                      ),
-                    ),
-                    h.div.class("xc-verses").children(
-                      renderPreviewPassage(activeXrefPreview.anchorRef),
-                      renderPreviewPassage(activeXrefPreview.targetRef),
-                    ),
-                    h.div.class("xc-actions").children(
-                      h.button
-                        .class("xc-dir-btn")
-                        .attr("type", "button")
-                        .attr(
-                          "title",
-                          `Add incoming link: writes xref -> ${activeXrefPreview.anchorRef} under @${activeXrefPreview.targetRef}`,
-                        )
-                        .on(
-                          "click",
-                          Msg.QuickAddXref({
-                            anchorRef: activeXrefPreview.targetRef,
-                            targetRef: activeXrefPreview.anchorRef,
-                            bidirectional: false,
-                          }),
-                        )
-                        .children(
-                          `${humanRefLabel(activeXrefPreview.targetRef)} → ${humanRefLabel(activeXrefPreview.anchorRef)}`,
-                        ),
-                      h.button
-                        .class("xc-dir-btn")
-                        .attr("type", "button")
-                        .attr(
-                          "title",
-                          `Add outgoing link: writes xref -> ${activeXrefPreview.targetRef} under @${activeXrefPreview.anchorRef}`,
-                        )
-                        .on(
-                          "click",
-                          Msg.QuickAddXref({
-                            anchorRef: activeXrefPreview.anchorRef,
-                            targetRef: activeXrefPreview.targetRef,
-                            bidirectional: false,
-                          }),
-                        )
-                        .children(
-                          `${humanRefLabel(activeXrefPreview.anchorRef)} → ${humanRefLabel(activeXrefPreview.targetRef)}`,
-                        ),
-                      h.button
-                        .class("xc-dir-btn")
-                        .attr("type", "button")
-                        .attr(
-                          "title",
-                          `Add bidirectional link: writes xref <-> ${activeXrefPreview.targetRef} under @${activeXrefPreview.anchorRef}`,
-                        )
-                        .on(
-                          "click",
-                          Msg.QuickAddXref({
-                            anchorRef: activeXrefPreview.anchorRef,
-                            targetRef: activeXrefPreview.targetRef,
-                            bidirectional: true,
-                          }),
-                        )
-                        .children("↔ Bidirectional"),
-                    ),
-                  )
-                : null,
 
               // Whisper-quiet inline Quick Rule Strip (1-click Strong's or phrase highlight rules!)
               activeQuickRule && quickRuleInfo
@@ -7801,6 +7745,110 @@ export const App = Html.component({
                       .children(...renderTextWithAtRefs(h, model.skillMd ?? "Loading SKILL.md…", "skill")),
                   ),
           )
+        : null,
+
+      // =====================================================================
+      // LAYER 3 — FOCUSED PASSAGE COMPARISON MODAL (blur background, book measure)
+      // =====================================================================
+      activeXrefPreview
+        ? h.div
+            .class("xc-backdrop")
+            .on("mousedown", Msg.CloseXrefPreview())
+            .children(
+              h.div
+                .class("xc-modal")
+                .attr("role", "dialog")
+                .attr("aria-modal", "true")
+                .attr(
+                  "aria-label",
+                  `Compare ${humanRefLabel(activeXrefPreview.anchorRef)} and ${humanRefLabel(activeXrefPreview.targetRef)}`,
+                )
+                .on("mousedown", Msg.Noop())
+                .children(
+                  h.div.class("xc-modal-head").children(
+                    h.div.class("xc-modal-title-wrap").children(
+                      h.span.class("qrs-kicker").children("Compare passages"),
+                      h.span.class("xc-tr-badge").children(model.translation),
+                    ),
+                    h.div.class("xc-head-actions").children(
+                      h.button
+                        .class("xc-jump-btn")
+                        .attr("type", "button")
+                        .attr("title", `Navigate to ${humanRefLabel(activeXrefPreview.targetRef)}`)
+                        .on("click", Msg.JumpToRef({ ref: activeXrefPreview.targetRef }))
+                        .children(`Jump to ${humanRefLabel(activeXrefPreview.targetRef)} ↗`),
+                      h.kbd.class("xc-esc-kbd").children("ESC"),
+                      h.button
+                        .class("nav-ico-btn")
+                        .attr("type", "button")
+                        .attr("aria-label", "Close comparison")
+                        .on("click", Msg.CloseXrefPreview())
+                        .children(icon(h, I.close, 15)),
+                    ),
+                  ),
+                  h.div.class("xc-spread").children(
+                    renderPreviewPassage(activeXrefPreview.anchorRef, "Reading"),
+                    renderPreviewPassage(activeXrefPreview.targetRef, "Mentioned"),
+                  ),
+                  h.div.class("xc-modal-foot").children(
+                    h.span.class("xc-foot-label").children("Add cross-reference"),
+                    h.div.class("xc-actions").children(
+                      h.button
+                        .class("xc-dir-btn")
+                        .attr("type", "button")
+                        .attr(
+                          "title",
+                          `Add incoming link: writes xref -> ${activeXrefPreview.anchorRef} under @${activeXrefPreview.targetRef}`,
+                        )
+                        .on(
+                          "click",
+                          Msg.QuickAddXref({
+                            anchorRef: activeXrefPreview.targetRef,
+                            targetRef: activeXrefPreview.anchorRef,
+                            bidirectional: false,
+                          }),
+                        )
+                        .children(
+                          `${humanRefLabel(activeXrefPreview.targetRef)} → ${humanRefLabel(activeXrefPreview.anchorRef)}`,
+                        ),
+                      h.button
+                        .class("xc-dir-btn")
+                        .attr("type", "button")
+                        .attr(
+                          "title",
+                          `Add outgoing link: writes xref -> ${activeXrefPreview.targetRef} under @${activeXrefPreview.anchorRef}`,
+                        )
+                        .on(
+                          "click",
+                          Msg.QuickAddXref({
+                            anchorRef: activeXrefPreview.anchorRef,
+                            targetRef: activeXrefPreview.targetRef,
+                            bidirectional: false,
+                          }),
+                        )
+                        .children(
+                          `${humanRefLabel(activeXrefPreview.anchorRef)} → ${humanRefLabel(activeXrefPreview.targetRef)}`,
+                        ),
+                      h.button
+                        .class("xc-dir-btn")
+                        .attr("type", "button")
+                        .attr(
+                          "title",
+                          `Add bidirectional link: writes xref <-> ${activeXrefPreview.targetRef} under @${activeXrefPreview.anchorRef}`,
+                        )
+                        .on(
+                          "click",
+                          Msg.QuickAddXref({
+                            anchorRef: activeXrefPreview.anchorRef,
+                            targetRef: activeXrefPreview.targetRef,
+                            bidirectional: true,
+                          }),
+                        )
+                        .children("↔ Bidirectional"),
+                    ),
+                  ),
+                ),
+            )
         : null,
     );
   },
