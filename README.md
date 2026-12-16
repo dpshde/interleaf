@@ -64,9 +64,9 @@ Separated by change rate so the durable core stays small and finishable while br
 Fine-grained single-repo GitHub tokens (`Contents: Read & Write`) work out of the box with zero server configuration. To enable 1-click **Connect GitHub** installation on your deployed Cloudflare Worker, register a GitHub App with **only** repository permission **`Contents: Read and write`** (with *"Request user authorization (OAuth) during installation"* enabled and Callback URL set to `https://<your-domain>/`) and set three Cloudflare Worker secrets:
 
 ```bash
-wrangler secret put GITHUB_CLIENT_ID
-wrangler secret put GITHUB_CLIENT_SECRET
-wrangler secret put GITHUB_APP_SLUG
+bunx cf workers secrets update GITHUB_CLIENT_ID --worker interleaf --type secret_text --text "<client-id>"
+bunx cf workers secrets update GITHUB_CLIENT_SECRET --worker interleaf --type secret_text --text "<client-secret>"
+bunx cf workers secrets update GITHUB_APP_SLUG --worker interleaf --type secret_text --text "<app-slug>"
 ```
 
 Interleaf's Worker remains 100% stateless—it only exchanges and refreshes GitHub OAuth codes, while every `.leaf` read and commit goes directly from the reader's browser to their own private repository.

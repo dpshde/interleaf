@@ -284,24 +284,27 @@ export const HydrateVault = Command.make("HydrateVault", {}, () =>
   }),
 );
 
-export const StartGitHubOAuth = Command.make("StartGitHubOAuth", {}, () =>
-  Effect.promise<{ readonly error: string | null }>(async () => {
-    if (!cachedOAuthServerCfg.oauthEnabled) {
-      cachedOAuthServerCfg = await fetchGitHubOAuthConfig();
-    }
-    if (typeof window === "undefined") {
-      return { error: "Browser window is unavailable." };
-    }
-    const state = createOAuthState();
-    const connectUrl = buildGitHubConnectUrl(cachedOAuthServerCfg, window.location.origin, state);
-    if (!connectUrl) {
-      return {
-        error: "GitHub App OAuth is not configured on this server. Connect using a fine-grained GitHub token below.",
-      };
-    }
-    window.location.href = connectUrl;
-    return { error: null };
-  }),
+export const StartGitHubOAuth = Command.make(
+  "StartGitHubOAuth",
+  { args: { intent: Schema.Literals(["install", "signin"]) } },
+  ({ intent }) =>
+    Effect.promise<{ readonly error: string | null }>(async () => {
+      if (!cachedOAuthServerCfg.oauthEnabled) {
+        cachedOAuthServerCfg = await fetchGitHubOAuthConfig();
+      }
+      if (typeof window === "undefined") {
+        return { error: "Browser window is unavailable." };
+      }
+      const state = createOAuthState();
+      const connectUrl = buildGitHubConnectUrl(cachedOAuthServerCfg, window.location.origin, state, intent);
+      if (!connectUrl) {
+        return {
+          error: "GitHub App OAuth is not configured on this server. Connect using a fine-grained GitHub token below.",
+        };
+      }
+      window.location.href = connectUrl;
+      return { error: null };
+    }),
 );
 
 export interface OAuthCompleteResult {

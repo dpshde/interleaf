@@ -208,9 +208,14 @@ export function consumeOAuthState(receivedState: string | null): boolean {
   }
 }
 
-export function buildGitHubConnectUrl(serverCfg: GitHubOAuthServerConfig, origin: string, state: string): string | null {
+export function buildGitHubConnectUrl(
+  serverCfg: GitHubOAuthServerConfig,
+  origin: string,
+  state: string,
+  intent: "install" | "signin" = "install",
+): string | null {
   if (!serverCfg.oauthEnabled) return null;
-  if (serverCfg.appSlug) {
+  if (intent === "install" && serverCfg.appSlug) {
     return `https://github.com/apps/${encodeURIComponent(serverCfg.appSlug)}/installations/new?state=${encodeURIComponent(state)}`;
   }
   if (serverCfg.clientId) {

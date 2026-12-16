@@ -365,7 +365,7 @@ const Msg = UiSchema.TaggedEnum({
     oauthInstallationId: Schema.NullOr(Schema.Number),
     oauthError: Schema.NullOr(Schema.String),
   },
-  GitHubStartOAuth: {},
+  GitHubStartOAuth: { intent: Schema.Literals(["install", "signin"]) },
   GitHubOAuthFailed: { error: Schema.String },
   GitHubOAuthCompleted: {
     ok: Schema.Boolean,
@@ -3501,9 +3501,9 @@ export const App = Html.component({
           scriptTab: oauthError ? "history" : $.model.scriptTab,
         });
       },
-      GitHubStartOAuth: () =>
+      GitHubStartOAuth: ({ intent }) =>
         $.evolve({ ghStatus: "connecting", ghError: null }).run(
-          StartGitHubOAuth.make().pipe(
+          StartGitHubOAuth.make({ intent }).pipe(
             Command.map((res) => (res.error ? Msg.GitHubOAuthFailed({ error: res.error }) : Msg.Noop())),
           ),
         ),
@@ -5626,10 +5626,18 @@ export const App = Html.component({
                                     ? h.button
                                         .class("drop-pill is-active")
                                         .attr("type", "button")
-                                        .on("click", Msg.GitHubStartOAuth())
+                                        .on("click", Msg.GitHubStartOAuth({ intent: "install" }))
                                         .children(
                                           model.ghStatus === "connecting" ? "Opening GitHub…" : "Connect GitHub",
                                         )
+                                    : null,
+                                  model.ghOAuthEnabled
+                                    ? h.button
+                                        .class("drop-pill")
+                                        .attr("type", "button")
+                                        .attr("title", "Sign in on a second device if you already installed Interleaf on your repo")
+                                        .on("click", Msg.GitHubStartOAuth({ intent: "signin" }))
+                                        .children("Sign in (existing repo)")
                                     : null,
                                   h.a
                                     .class("drop-pill")
@@ -5643,7 +5651,7 @@ export const App = Html.component({
                                         .class("drop-pill")
                                         .attr("type", "button")
                                         .on("click", Msg.GitHubToggleTokenForm())
-                                        .children(model.ghTokenFormOpen ? "Hide token" : "Use fine-grained token")
+                                        .children(model.ghTokenFormOpen ? "Hide token" : "Use token")
                                     : h.a
                                         .class("drop-pill")
                                         .attr("href", "https://github.com/settings/personal-access-tokens/new")
