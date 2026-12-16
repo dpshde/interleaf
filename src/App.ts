@@ -61,6 +61,7 @@ import {
   parseDocument,
   parseQueryParts,
   passageTouchHistory,
+  type QueryCompleteContext,
   type ReadArtifact,
   updateNoteLinesInSource,
   verifyLineInSource,
@@ -105,6 +106,7 @@ const Model = Schema.Struct({
   omniCursor: Schema.Number,
   omniIndex: Schema.Number,
   omniCompleteOpen: Schema.Boolean,
+  omniCompleteIndex: Schema.Number,
   filterPickerOpen: Schema.Boolean,
   filterSearch: Schema.String,
   // Script drawer autocomplete
@@ -156,7 +158,7 @@ const Msg = UiSchema.TaggedEnum({
   OmniInput: { value: Schema.String, cursor: Schema.Number },
   OmniMove: { delta: Schema.Number },
   OmniConfirm: {},
-  OmniTabComplete: {},
+  OmniTabComplete: { shift: Schema.Boolean },
   OmniSetQuery: { query: Schema.String },
   OmniPickComplete: { index: Schema.Number },
   OmniToggleFilterPicker: {},
@@ -885,6 +887,45 @@ function blamePill(h: Html.H<Msg>, blame: Blame, line?: number, endLine?: number
   );
 }
 
+function buildQueryCompleteContext(source: string): QueryCompleteContext {
+  const doc = parseDocument(source);
+  const actors = new Set<string>();
+  const tags = new Set<string>();
+  const plans = new Set<string>();
+  const dates = new Set<string>();
+  if (doc.header.by) actors.add(doc.header.by);
+  for (const a of doc.artifacts) {
+    actors.add(a.blame.by);
+    if (a.blame.verifiedBy) actors.add(a.blame.verifiedBy);
+    if (a.kind === "mark" || a.kind === "note") {
+      for (const t of a.tags) tags.add(t);
+    }
+    if (a.kind === "read") {
+      dates.add(a.date);
+      if (a.plan) plans.add(a.plan);
+    }
+  }
+  const entities = new Set<string>();
+  for (const v of demoStudyProvider.verses) {
+    for (const e of v.entities) {
+      if (entities.size < 24) entities.add(e);
+    }
+  }
+  return {
+    actors: Array.from(actors),
+    tags: Array.from(tags),
+    plans: Array.from(plans),
+    dates: Array.from(dates).sort().reverse(),
+    entities: Array.from(entities),
+  };
+}
+
+function smartCaretAfterInsert(replaceStart: number, insertText: string): number {
+  if (insertText.endsWith('""')) return replaceStart + insertText.length - 1;
+  if (insertText.endsWith("//i")) return replaceStart + insertText.length - 2;
+  return replaceStart + insertText.length;
+}
+
 const initialPreset = PRESETS[0];
 
 function persistCmd(m: {
@@ -939,6 +980,7 @@ export const App = Html.component({
       omniCursor: 0,
       omniIndex: 0,
       omniCompleteOpen: false,
+      omniCompleteIndex: 0,
       filterPickerOpen: false,
       filterSearch: "",
       editorCursor: startSource.length,
@@ -1326,13 +1368,14 @@ export const App = Html.component({
 
       // ⌘K Omnibox handlers
       OmniInput: ({ value, cursor }) => {
-        const isQueryPrefix = /^(artifacts|marks|xrefs|notes|reads|verses|chains)\s+/i.test(value);
-        const ac = isQueryPrefix ? completeQuery(value, cursor, demoStudyProvider) : [];
+        const qCtx = buildQueryCompleteContext($.model.source);
+        const ac = value.trim() ? completeQuery(value, cursor, demoStudyProvider, qCtx) : [];
         return $.evolve({
           omniInput: value,
           omniCursor: cursor,
           omniIndex: 0,
           omniCompleteOpen: ac.length > 0,
+          omniCompleteIndex: 0,
         });
       },
 
@@ -1418,21 +1461,28 @@ export const App = Html.component({
         return $.model;
       },
 
-      OmniTabComplete: () => {
-        const items = completeQuery($.model.omniInput, $.model.omniCursor, demoStudyProvider);
-        const picked = items[0];
-        if (!picked) return $.model;
+      OmniTabComplete: ({ shift }) => {
+        const qCtx = buildQueryCompleteContext($.model.source);
+        const items = completeQuery($.model.omniInput, $.model.omniCursor, demoStudyProvider, qCtx);
+        if (items.length === 0) return $.model;
+        if (shift) {
+          return $.evolve({
+            omniCompleteIndex: ($.model.omniCompleteIndex + 1) % items.length,
+          });
+        }
+        const picked = items[$.model.omniCompleteIndex] ?? items[0];
         const nextVal =
           $.model.omniInput.slice(0, picked.replaceStart) +
           picked.insertText +
           $.model.omniInput.slice(picked.replaceEnd);
-        const nextCur = picked.replaceStart + picked.insertText.length;
+        const nextCur = smartCaretAfterInsert(picked.replaceStart, picked.insertText);
+        const nextItems = completeQuery(nextVal, nextCur, demoStudyProvider, qCtx);
         return $.evolve({
           omniInput: nextVal,
           omniCursor: nextCur,
           omniIndex: 0,
-          omniCompleteOpen:
-            completeQuery(nextVal, nextCur, demoStudyProvider).length > 0 && picked.insertText.endsWith(" "),
+          omniCompleteOpen: nextItems.length > 0,
+          omniCompleteIndex: 0,
         }).run(
           HtmlCommand.focus(OmniInputRef, () => Msg.Noop()),
           HtmlCommand.select(OmniInputRef, () => Msg.Noop(), { start: nextCur, end: nextCur }),
@@ -1440,20 +1490,22 @@ export const App = Html.component({
       },
 
       OmniPickComplete: ({ index }) => {
-        const items = completeQuery($.model.omniInput, $.model.omniCursor, demoStudyProvider);
+        const qCtx = buildQueryCompleteContext($.model.source);
+        const items = completeQuery($.model.omniInput, $.model.omniCursor, demoStudyProvider, qCtx);
         const picked = items[index] ?? items[0];
         if (!picked) return $.evolve({ omniCompleteOpen: false });
         const nextVal =
           $.model.omniInput.slice(0, picked.replaceStart) +
           picked.insertText +
           $.model.omniInput.slice(picked.replaceEnd);
-        const nextCur = picked.replaceStart + picked.insertText.length;
+        const nextCur = smartCaretAfterInsert(picked.replaceStart, picked.insertText);
+        const nextItems = completeQuery(nextVal, nextCur, demoStudyProvider, qCtx);
         return $.evolve({
           omniInput: nextVal,
           omniCursor: nextCur,
           omniIndex: 0,
-          omniCompleteOpen:
-            completeQuery(nextVal, nextCur, demoStudyProvider).length > 0 && picked.insertText.endsWith(" "),
+          omniCompleteOpen: nextItems.length > 0,
+          omniCompleteIndex: 0,
         }).run(
           HtmlCommand.focus(OmniInputRef, () => Msg.Noop()),
           HtmlCommand.select(OmniInputRef, () => Msg.Noop(), { start: nextCur, end: nextCur }),
@@ -1776,9 +1828,10 @@ export const App = Html.component({
       model.openPanel === "script" && model.editorCompleteOpen
         ? completeScript(model.source, model.editorCursor, model.translation, demoStudyProvider)
         : [];
+    const queryCompleteCtx = model.openPanel === "omni" ? buildQueryCompleteContext(model.source) : undefined;
     const omniCompletions =
-      model.openPanel === "omni" && model.omniCompleteOpen
-        ? completeQuery(model.omniInput, model.omniCursor, demoStudyProvider)
+      model.openPanel === "omni" && model.omniCompleteOpen && queryCompleteCtx
+        ? completeQuery(model.omniInput, model.omniCursor, demoStudyProvider, queryCompleteCtx)
         : [];
     const omniData = model.openPanel === "omni" ? buildOmniEntries(model) : null;
 
@@ -1972,12 +2025,12 @@ export const App = Html.component({
                       )
                       .on(
                         "keydown",
-                        ({ key, composing }) => {
+                        ({ key, shift, composing }) => {
                           if (composing) return undefined;
                           if (key === "ArrowDown") return Msg.OmniMove({ delta: 1 });
                           if (key === "ArrowUp") return Msg.OmniMove({ delta: -1 });
                           if (key === "Enter") return Msg.OmniConfirm();
-                          if (key === "Tab") return Msg.OmniTabComplete();
+                          if (key === "Tab") return Msg.OmniTabComplete({ shift });
                           if (key === "Escape") return Msg.ClosePanels();
                           return undefined;
                         },
@@ -2082,14 +2135,20 @@ export const App = Html.component({
 
                   omniCompletions.length > 0
                     ? h.div.class("omni-ac-strip").children(
-                        h.span.class("omni-ac-hint").children("Tab:"),
-                        ...omniCompletions.slice(0, 5).map((c, idx) =>
+                        h.span.class("omni-ac-hint").children("Tab ⇥"),
+                        ...omniCompletions.slice(0, 6).map((c, idx) =>
                           h.button
                             .key(`oac:${idx}:${c.label}`)
-                            .class("pick-chip")
+                            .class("ql-sug-pill", idx === model.omniCompleteIndex && "is-active")
                             .attr("type", "button")
+                            .attr("title", c.detail)
                             .on("mousedown", Msg.OmniPickComplete({ index: idx }), { preventDefault: true })
-                            .children(c.label),
+                            .children(
+                              h.span.class("ql-sug-lbl").children(c.label),
+                              idx === model.omniCompleteIndex
+                                ? h.span.class("ql-sug-det").children(c.detail)
+                                : null,
+                            ),
                         ),
                       )
                     : null,

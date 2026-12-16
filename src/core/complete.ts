@@ -298,29 +298,119 @@ export function completeScript(
   return [];
 }
 
+export interface QueryCompleteContext {
+  readonly tags?: readonly string[];
+  readonly actors?: readonly string[];
+  readonly plans?: readonly string[];
+  readonly dates?: readonly string[];
+  readonly entities?: readonly string[];
+}
+
+const TARGET_FIELDS: Readonly<Record<string, ReadonlyArray<{ readonly label: string; readonly insert: string; readonly detail: string }>>> = {
+  verses: [
+    { label: "ref in", insert: "ref in ", detail: "OT | NT | book | chapter | pericope" },
+    { label: "strongs =", insert: "strongs = ", detail: "Greek/Hebrew Strong's number (G5485, H2617)" },
+    { label: "has =", insert: "has = ", detail: "read | note | mark | xref | ai" },
+    { label: 'text ~ ""', insert: 'text ~ ""', detail: "case-insensitive substring match" },
+    { label: "text ~ //i", insert: "text ~ //i", detail: "regex on active translation" },
+    { label: "text[KJV] ~", insert: 'text[KJV] ~ ""', detail: "search specifically in KJV" },
+    { label: "entity =", insert: 'entity = "', detail: 'biblical entity ("Spirit", "David", "God")' },
+    { label: "testament =", insert: "testament = ", detail: "OT | NT" },
+    { label: "section =", insert: "section = ", detail: "Torah | Wisdom | Prophets | Gospels | Epistles" },
+    { label: "not ", insert: "not ", detail: "negate next condition" },
+  ],
+  xrefs: [
+    { label: "from in", insert: "from in ", detail: "source passage scope (NT, ROM, ROM.8)" },
+    { label: "to in", insert: "to in ", detail: "target passage scope (OT, ISA, PSA)" },
+    { label: "rel =", insert: "rel = ", detail: "quotes | alludes | fulfills | parallel | contrasts | see" },
+    { label: "by =", insert: "by = ", detail: "human:dylan | ai:* | source:tsk" },
+    { label: "verified =", insert: "verified = ", detail: "none | human:dylan" },
+    { label: "trusted =", insert: "trusted = ", detail: "true | false" },
+  ],
+  marks: [
+    { label: "style =", insert: "style = ", detail: "gold | blue | green | pink | purple | orange | underline" },
+    { label: "ref in", insert: "ref in ", detail: "OT | NT | ROM | PSA.51" },
+    { label: "tag =", insert: "tag = ", detail: "#justification | #chesed | #spirit" },
+    { label: "by =", insert: "by = ", detail: "human:dylan | ai:* | rule:*" },
+    { label: "verified =", insert: "verified = ", detail: "none | human:dylan" },
+    { label: "text ~", insert: 'text ~ ""', detail: "match highlighted verse or quote text" },
+  ],
+  notes: [
+    { label: "ref in", insert: "ref in ", detail: "OT | NT | ROM | ROM.8" },
+    { label: "tag =", insert: "tag = ", detail: "#justification | #overview | #intro" },
+    { label: 'text ~ ""', insert: 'text ~ ""', detail: "search note prose" },
+    { label: "by =", insert: "by = ", detail: "human:dylan | ai:* | human:pastor-mark" },
+    { label: "verified =", insert: "verified = ", detail: "none | human:dylan" },
+    { label: "date =", insert: "date = ", detail: "2026-* | 2026-12-15" },
+  ],
+  reads: [
+    { label: "ref in", insert: "ref in ", detail: "OT | NT | ROM | PSA" },
+    { label: "date =", insert: "date = ", detail: "2026-* | 2025-* | YYYY-MM-DD" },
+    { label: "plan =", insert: 'plan = "', detail: 'reading plan name (e.g. "Church 2026")' },
+    { label: "by =", insert: "by = ", detail: "human:dylan" },
+  ],
+  artifacts: [
+    { label: "by =", insert: "by = ", detail: "human:dylan | ai:* | source:tsk" },
+    { label: "verified =", insert: "verified = ", detail: "none | human:dylan" },
+    { label: "trusted =", insert: "trusted = ", detail: "true | false" },
+    { label: "ref in", insert: "ref in ", detail: "OT | NT | ROM | PSA.51" },
+    { label: "kind =", insert: "kind = ", detail: "mark | xref | note | read" },
+    { label: "tag =", insert: "tag = ", detail: "#justification | #chesed" },
+    { label: "date =", insert: "date = ", detail: "2026-* | YYYY-MM-DD" },
+  ],
+};
+
+const ALL_FIELDS = [
+  "ref",
+  "from",
+  "to",
+  "strongs",
+  "has",
+  "text",
+  "text[BSB]",
+  "text[KJV]",
+  "entity",
+  "testament",
+  "section",
+  "book",
+  "by",
+  "actor",
+  "verified",
+  "trusted",
+  "style",
+  "tag",
+  "rel",
+  "plan",
+  "date",
+  "kind",
+];
+
 export function completeQuery(
   query: string,
   cursor: number,
   provider: StudyProvider = emptyStudyProvider,
+  ctx: QueryCompleteContext = {},
 ): readonly CompletionItem[] {
   const before = query.slice(0, cursor);
 
-  const startM = /^([a-z]*)$/i.exec(before);
+  // 1. Target position (beginning of query, e.g. "v", "xr", "re", "ma")
+  const startM = /^([a-z]+)$/i.exec(before);
   if (startM) {
     const q = startM[1].toLowerCase();
-    return [
-      { label: "verses where ", detail: "search Scripture + Strong's + has" },
-      { label: "marks where ", detail: "filter static + computed marks" },
-      { label: "xrefs where ", detail: "filter cross-references (from/to/rel)" },
-      { label: "notes where ", detail: "filter margin notes & outlines" },
-      { label: "reads where ", detail: "filter actual reading dates & plans" },
-      { label: "artifacts where ", detail: "filter all marks, xrefs, notes & reads" },
-      { label: "chains", detail: "list named cross-reference chains" },
-    ]
-      .filter((t) => t.label.startsWith(q))
+    const targets = [
+      { label: "verses where", insertText: "verses where ", detail: "search Scripture text, Strong's & has" },
+      { label: "marks where", insertText: "marks where ", detail: "filter static + computed rule highlights" },
+      { label: "xrefs where", insertText: "xrefs where ", detail: "filter cross-references (from/to/rel)" },
+      { label: "notes where", insertText: "notes where ", detail: "filter margin notes & outlines" },
+      { label: "reads where", insertText: "reads where ", detail: "filter completed reading dates & plans" },
+      { label: "artifacts where", insertText: "artifacts where ", detail: "filter all marks, xrefs, notes & reads" },
+      { label: "chains", insertText: "chains", detail: "list named cross-reference chains" },
+    ];
+    return targets
+      .filter((t) => t.label.startsWith(q) && t.label.split(" ")[0] !== q)
       .map((t) => ({
-        label: t.label.trim(),
-        insertText: t.label,
+        label: t.label,
+        insertText: t.insertText,
         detail: t.detail,
         kind: "keyword" as const,
         replaceStart: 0,
@@ -328,73 +418,377 @@ export function completeQuery(
       }));
   }
 
-  const strongsM = /strongs\s*=\s*([A-Za-z0-9]*)$/i.exec(before);
-  if (strongsM) {
-    const q = strongsM[1].toLowerCase();
-    const repStart = cursor - strongsM[1].length;
-    return provider.strongsLexicon
-      .filter(
-        (s) =>
-          s.code.toLowerCase().includes(q) ||
-          s.translit.toLowerCase().includes(q) ||
-          s.gloss.toLowerCase().includes(q),
-      )
-      .slice(0, 7)
-      .map((s) => ({
-        label: `${s.code} · ${s.translit}`,
-        insertText: s.code,
-        detail: `${s.lemma} — ${s.gloss}`,
-        kind: "strongs" as const,
-        replaceStart: repStart,
-        replaceEnd: cursor,
-      }));
-  }
+  // Must start with a valid QL target to engage full grammar-aware completion
+  const targetM = /^(artifacts|marks|xrefs|notes|reads|verses|chains)\b/i.exec(before);
+  if (!targetM) return [];
+  const target = targetM[1].toLowerCase();
+  const afterTarget = before.slice(targetM[0].length);
 
-  const inM = /\bin\s+([A-Za-z0-9.]*)$/i.exec(before);
-  if (inM) {
-    const q = inM[1].toLowerCase();
-    const repStart = cursor - inM[1].length;
-    const scopes = ["OT", "NT", "Torah", "Wisdom", "Prophets", "Gospels", "Epistles", "ROM", "ROM.8", "PSA", "ISA", "GEN", "JHN", "GAL", "REV"];
-    return scopes
-      .filter((s) => s.toLowerCase().startsWith(q))
-      .slice(0, 8)
-      .map((s) => ({
-        label: s,
-        insertText: s,
-        detail: "scope",
-        kind: "ref" as const,
-        replaceStart: repStart,
-        replaceEnd: cursor,
-      }));
-  }
-
-  const fieldM = /(?:where|and|or)\s+([A-Za-z]*)$/i.exec(before);
-  if (fieldM) {
-    const q = fieldM[1].toLowerCase();
-    const repStart = cursor - fieldM[1].length;
+  // 2. Immediately after `<target> ` -> suggest `where ` or `group by `
+  const postTargetM = /^\s+([a-z]*)$/i.exec(afterTarget);
+  if (postTargetM) {
+    const q = postTargetM[1].toLowerCase();
+    const repStart = cursor - postTargetM[1].length;
     return [
-      { label: "by = ", detail: "human:dylan | ai:* | source:tsk" },
-      { label: "verified = none", detail: "unverified items" },
-      { label: "strongs = ", detail: "Greek/Hebrew Strong's number" },
-      { label: "has = ", detail: "read | note | mark | xref | ai" },
-      { label: 'plan = ""', detail: 'reading plan name (e.g. "Church 2026")' },
-      { label: "date = 2026-*", detail: "ISO date or year wildcard" },
-      { label: "ref in ", detail: "OT | NT | ROM | ISA.52.13-53.12" },
-      { label: "from in ", detail: "xref source scope" },
-      { label: "to in ", detail: "xref target scope" },
-      { label: "style = ", detail: "gold | blue | green | pink | underline" },
-      { label: 'text ~ ""', detail: "substring match on active translation" },
-      { label: "text ~ //i", detail: "regex on active translation" },
-      { label: "text[KJV] ~ //i", detail: "regex on KJV text" },
-      { label: 'entity = ""', detail: 'entity ("God", "Spirit", "David")' },
+      { label: "where", insertText: "where ", detail: "filter results with declarative conditions" },
+      { label: "group by", insertText: "group by ", detail: "group results by book, by, rel, plan, or date" },
     ]
+      .filter((c) => c.label.startsWith(q))
+      .map((c) => ({
+        label: c.label,
+        insertText: c.insertText,
+        detail: c.detail,
+        kind: "keyword" as const,
+        replaceStart: repStart,
+        replaceEnd: cursor,
+      }));
+  }
+
+  // 3. After `group by <prefix>`
+  const groupM = /\bgroup\s+by\s+([a-z]*)$/i.exec(before);
+  if (groupM) {
+    const q = groupM[1].toLowerCase();
+    const repStart = cursor - groupM[1].length;
+    return [
+      { label: "book", detail: "group by Bible book" },
+      { label: "chapter", detail: "group by chapter (ROM.8)" },
+      { label: "by", detail: "group by strict-blame author" },
+      { label: "style", detail: "group by highlight style" },
+      { label: "rel", detail: "group by xref relation" },
+      { label: "plan", detail: "group by reading plan" },
+      { label: "date", detail: "group by read date" },
+    ]
+      .filter((g) => g.label.startsWith(q))
+      .map((g) => ({
+        label: g.label,
+        insertText: g.label,
+        detail: g.detail,
+        kind: "keyword" as const,
+        replaceStart: repStart,
+        replaceEnd: cursor,
+      }));
+  }
+
+  // 4. Value position: `<field> <op> <partial-value>`
+  const valM = /([A-Za-z]+(?:\[(?:BSB|KJV)\])?)\s*(=|!=|~|\bin)\s*("?[^"\s()]*)$/i.exec(before);
+  if (valM) {
+    const field = valM[1].toLowerCase();
+    const op = valM[2].toLowerCase();
+    const rawVal = valM[3];
+    const q = rawVal.replace(/^"/, "").toLowerCase();
+    const repStart = cursor - rawVal.length;
+
+    if (field === "strongs") {
+      return provider.strongsLexicon
+        .filter(
+          (s) =>
+            s.code.toLowerCase().includes(q) ||
+            s.translit.toLowerCase().includes(q) ||
+            s.gloss.toLowerCase().includes(q),
+        )
+        .slice(0, 8)
+        .map((s) => ({
+          label: `${s.code} · ${s.translit}`,
+          insertText: `${s.code} `,
+          detail: `${s.lemma} — ${s.gloss}`,
+          kind: "strongs" as const,
+          replaceStart: repStart,
+          replaceEnd: cursor,
+        }));
+    }
+
+    if (op === "in" || field === "ref" || field === "from" || field === "to") {
+      const scopes: Array<{ label: string; insert: string; detail: string }> = [
+        { label: "OT", insert: "OT ", detail: "Old Testament" },
+        { label: "NT", insert: "NT ", detail: "New Testament" },
+        { label: "Torah", insert: "Torah ", detail: "Genesis–Deuteronomy" },
+        { label: "Wisdom", insert: "Wisdom ", detail: "Job–Song of Solomon" },
+        { label: "Prophets", insert: "Prophets ", detail: "Isaiah–Malachi" },
+        { label: "Gospels", insert: "Gospels ", detail: "Matthew–John" },
+        { label: "Epistles", insert: "Epistles ", detail: "Romans–Jude" },
+        ...provider.loadedChapters.slice(0, 12).map((ch) => ({
+          label: ch,
+          insert: `${ch} `,
+          detail: `${BOOK_BY_CODE.get(ch.split(".")[0])?.name ?? ch} ch. ${ch.split(".")[1]}`,
+        })),
+        ...BOOKS.map((b) => ({
+          label: b.code,
+          insert: `${b.code} `,
+          detail: `${b.name} (${b.testament})`,
+        })),
+      ];
+      const seen = new Set<string>();
+      return scopes
+        .filter((s) => {
+          if (seen.has(s.label)) return false;
+          const ok = s.label.toLowerCase().startsWith(q) || s.detail.toLowerCase().includes(q);
+          if (ok) seen.add(s.label);
+          return ok;
+        })
+        .slice(0, 8)
+        .map((s) => ({
+          label: s.label,
+          insertText: s.insert,
+          detail: s.detail,
+          kind: "ref" as const,
+          replaceStart: repStart,
+          replaceEnd: cursor,
+        }));
+    }
+
+    if (field === "has") {
+      return [
+        { label: "note", detail: "verses with a margin note" },
+        { label: "mark", detail: "verses with a highlight" },
+        { label: "xref", detail: "verses with a cross-reference" },
+        { label: "read", detail: "verses you actually read" },
+        { label: "ai", detail: "verses with an AI suggestion" },
+        { label: "unverified", detail: "verses with unverified AI items" },
+      ]
+        .filter((x) => x.label.startsWith(q))
+        .map((x) => ({
+          label: x.label,
+          insertText: `${x.label} `,
+          detail: x.detail,
+          kind: "keyword" as const,
+          replaceStart: repStart,
+          replaceEnd: cursor,
+        }));
+    }
+
+    if (field === "by") {
+      const defaults = ["human:dylan", "ai:*", "source:tsk", "human:pastor-mark", "rule:*"];
+      const actors = Array.from(new Set([...(ctx.actors ?? []), ...defaults]));
+      return actors
+        .filter((a) => a.toLowerCase().includes(q))
+        .slice(0, 8)
+        .map((a) => ({
+          label: a,
+          insertText: `${a} `,
+          detail: a.endsWith("*") ? "wildcard actor match" : "strict-blame actor",
+          kind: "actor" as const,
+          replaceStart: repStart,
+          replaceEnd: cursor,
+        }));
+    }
+
+    if (field === "verified") {
+      return [
+        { label: "none", detail: "unverified items" },
+        { label: "human:dylan", detail: "verified by human:dylan" },
+        { label: "human:*", detail: "verified by any human" },
+      ]
+        .filter((x) => x.label.toLowerCase().includes(q))
+        .map((x) => ({
+          label: x.label,
+          insertText: `${x.label} `,
+          detail: x.detail,
+          kind: "actor" as const,
+          replaceStart: repStart,
+          replaceEnd: cursor,
+        }));
+    }
+
+    if (field === "trusted") {
+      return (["true", "false"] as const)
+        .filter((v) => v.startsWith(q))
+        .map((v) => ({
+          label: v,
+          insertText: `${v} `,
+          detail: v === "true" ? "human, source, or verified AI" : "unverified AI proposals",
+          kind: "keyword" as const,
+          replaceStart: repStart,
+          replaceEnd: cursor,
+        }));
+    }
+
+    if (field === "style") {
+      return MARK_STYLES.filter((s) => s.startsWith(q)).map((s) => ({
+        label: s,
+        insertText: `${s} `,
+        detail: "mark style",
+        kind: "style" as const,
+        replaceStart: repStart,
+        replaceEnd: cursor,
+      }));
+    }
+
+    if (field === "rel") {
+      return XREF_RELS.filter((r) => r.startsWith(q)).map((r) => ({
+        label: r,
+        insertText: `${r} `,
+        detail: "xref relation",
+        kind: "keyword" as const,
+        replaceStart: repStart,
+        replaceEnd: cursor,
+      }));
+    }
+
+    if (field === "tag") {
+      return (ctx.tags ?? [])
+        .filter((t) => t.toLowerCase().includes(q))
+        .slice(0, 8)
+        .map((t) => ({
+          label: t,
+          insertText: `${t} `,
+          detail: "study tag",
+          kind: "keyword" as const,
+          replaceStart: repStart,
+          replaceEnd: cursor,
+        }));
+    }
+
+    if (field === "plan") {
+      const plans = Array.from(new Set([...(ctx.plans ?? []), "Church 2026"]));
+      return plans
+        .filter((p) => p.toLowerCase().includes(q))
+        .slice(0, 6)
+        .map((p) => ({
+          label: `"${p}"`,
+          insertText: `"${p}" `,
+          detail: "reading plan",
+          kind: "quote" as const,
+          replaceStart: repStart,
+          replaceEnd: cursor,
+        }));
+    }
+
+    if (field === "date") {
+      const dates = Array.from(new Set(["2026-*", "2025-*", ...(ctx.dates ?? [])]));
+      return dates
+        .filter((d) => d.toLowerCase().startsWith(q))
+        .slice(0, 7)
+        .map((d) => ({
+          label: d,
+          insertText: `${d} `,
+          detail: d.endsWith("*") ? "year wildcard" : "ISO date",
+          kind: "keyword" as const,
+          replaceStart: repStart,
+          replaceEnd: cursor,
+        }));
+    }
+
+    if (field === "entity") {
+      const ents = Array.from(new Set([...(ctx.entities ?? []), "God", "Spirit", "Jesus", "Christ", "David"]));
+      return ents
+        .filter((e) => e.toLowerCase().includes(q))
+        .slice(0, 8)
+        .map((e) => ({
+          label: `"${e}"`,
+          insertText: `"${e}" `,
+          detail: "biblical entity",
+          kind: "quote" as const,
+          replaceStart: repStart,
+          replaceEnd: cursor,
+        }));
+    }
+
+    if (field === "kind") {
+      return (["mark", "xref", "note", "read"] as const)
+        .filter((k) => k.startsWith(q))
+        .map((k) => ({
+          label: k,
+          insertText: `${k} `,
+          detail: "artifact kind",
+          kind: "keyword" as const,
+          replaceStart: repStart,
+          replaceEnd: cursor,
+        }));
+    }
+
+    if (field === "testament") {
+      return (["OT", "NT"] as const)
+        .filter((t) => t.toLowerCase().startsWith(q))
+        .map((t) => ({
+          label: t,
+          insertText: `${t} `,
+          detail: t === "OT" ? "Old Testament" : "New Testament",
+          kind: "ref" as const,
+          replaceStart: repStart,
+          replaceEnd: cursor,
+        }));
+    }
+
+    if (field === "section") {
+      return (["Torah", "History", "Wisdom", "Prophets", "Gospels", "Acts", "Epistles", "Apocalyptic"] as const)
+        .filter((s) => s.toLowerCase().startsWith(q))
+        .map((s) => ({
+          label: s,
+          insertText: `${s} `,
+          detail: "canon section",
+          kind: "ref" as const,
+          replaceStart: repStart,
+          replaceEnd: cursor,
+        }));
+    }
+
+    return [];
+  }
+
+  // 5. Operator position: immediately after `<known-field> ` (before typing an operator)
+  const opPosM = /\b([A-Za-z]+(?:\[(?:BSB|KJV)\])?)\s+$/.exec(before);
+  if (opPosM && ALL_FIELDS.some((f) => f.toLowerCase() === opPosM[1].toLowerCase())) {
+    const f = opPosM[1].toLowerCase();
+    const ops =
+      f === "ref" || f === "from" || f === "to"
+        ? [
+            { label: "in", insertText: "in ", detail: "inside book, chapter, testament, or pericope" },
+            { label: "!=", insertText: "!= ", detail: "outside scope" },
+          ]
+        : f.startsWith("text")
+          ? [
+              { label: '~ ""', insertText: '~ ""', detail: "case-insensitive substring match" },
+              { label: "~ //i", insertText: "~ //i", detail: "regex match" },
+            ]
+          : [
+              { label: "=", insertText: "= ", detail: "equals (supports * wildcard)" },
+              { label: "!=", insertText: "!= ", detail: "does not equal" },
+            ];
+    return ops.map((o) => ({
+      label: o.label,
+      insertText: o.insertText,
+      detail: o.detail,
+      kind: "keyword" as const,
+      replaceStart: cursor,
+      replaceEnd: cursor,
+    }));
+  }
+
+  // 6. Field position: right after `where `, `and `, `or `, `not `, or `(`
+  const fieldPosM = /(?:where|and|or|not|\()\s*([A-Za-z]*)$/i.exec(before);
+  if (fieldPosM) {
+    const q = fieldPosM[1].toLowerCase();
+    const repStart = cursor - fieldPosM[1].length;
+    const pool = TARGET_FIELDS[target] ?? TARGET_FIELDS.artifacts;
+    return pool
       .filter((f) => f.label.toLowerCase().startsWith(q))
       .slice(0, 8)
       .map((f) => ({
-        label: f.label.trim(),
-        insertText: f.label,
+        label: f.label,
+        insertText: f.insert,
         detail: f.detail,
         kind: "field" as const,
+        replaceStart: repStart,
+        replaceEnd: cursor,
+      }));
+  }
+
+  // 7. Combinator position: after a completed clause + space (e.g. `verses where ref in ROM `)
+  const combM = /\bwhere\s+.+\s+([a-z]*)$/i.exec(before);
+  if (combM && !/\bgroup\s+by\b/i.test(before)) {
+    const q = combM[1].toLowerCase();
+    const repStart = cursor - combM[1].length;
+    return [
+      { label: "and", insertText: "and ", detail: "combine another condition" },
+      { label: "or", insertText: "or ", detail: "match either condition" },
+      { label: "group by", insertText: "group by ", detail: "group results by book, by, rel, plan, or date" },
+    ]
+      .filter((c) => c.label.startsWith(q))
+      .map((c) => ({
+        label: c.label,
+        insertText: c.insertText,
+        detail: c.detail,
+        kind: "keyword" as const,
         replaceStart: repStart,
         replaceEnd: cursor,
       }));
