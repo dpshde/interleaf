@@ -123,6 +123,9 @@ const ChapterEditorDraft = Schema.Struct({
 const ReadingFont = Schema.Literals(["newsreader", "literata", "sans", "mono"]);
 type ReadingFont = typeof ReadingFont.Type;
 
+const MarginNotesMode = Schema.Literals(["markers", "preview"]);
+type MarginNotesMode = typeof MarginNotesMode.Type;
+
 const OrderModeSchema = Schema.Literals([
   "canonical",
   "chronological",
@@ -268,6 +271,8 @@ const Model = Schema.Struct({
   translation: Schema.Literals(["BSB", "KJV"]),
   viewV11n: Schema.Literals(["eng", "org"]),
   layout: Schema.Literals(["paragraph", "vbv"]),
+  marginNotes: MarginNotesMode,
+  toggledMarginRefs: Schema.Array(Schema.String),
   theme: Schema.Literals(["paper", "ink"]),
   font: ReadingFont,
   orderMode: OrderModeSchema,
@@ -423,6 +428,8 @@ const Msg = UiSchema.TaggedEnum({
   SetTranslation: { translation: Schema.Literals(["BSB", "KJV"]) },
   SetV11n: { v11n: Schema.Literals(["eng", "org"]) },
   SetLayout: { layout: Schema.Literals(["paragraph", "vbv"]) },
+  SetMarginNotes: { mode: MarginNotesMode },
+  ToggleMarginNote: { ref: Schema.String },
   SetFont: { font: ReadingFont },
   SetTheme: { theme: Schema.Literals(["paper", "ink"]) },
   ToggleTheme: {},
@@ -739,6 +746,8 @@ const I = {
     "M229.66,77.66l-128,128a8,8,0,0,1-11.32,0l-56-56a8,8,0,0,1,11.32-11.32L96,188.69,218.34,66.34a8,8,0,0,1,11.32,11.32Z",
   gitBranch:
     "M208,64a32,32,0,1,0-40,31v17a24,24,0,0,1-24,24H112a39.8,39.8,0,0,0-24,8V95a32,32,0,1,0-16,0v66a32,32,0,1,0,16,0V160a24,24,0,0,1,24-24h32a40,40,0,0,0,40-40V95A32,32,0,0,0,208,64ZM64,64A16,16,0,1,1,80,80,16,16,0,0,1,64,64ZM96,192a16,16,0,1,1-16-16A16,16,0,0,1,96,192ZM192,80a16,16,0,1,1,16-16A16,16,0,0,1,192,80Z",
+  note:
+    "M88,96a8,8,0,0,1,8-8h64a8,8,0,0,1,0,16H96A8,8,0,0,1,88,96Zm8,40h64a8,8,0,0,0,0-16H96a8,8,0,0,0,0,16Zm32,16H96a8,8,0,0,0,0,16h32a8,8,0,0,0,0-16ZM224,48V156.69A15.86,15.86,0,0,1,219.31,168L168,219.31A15.86,15.86,0,0,1,156.69,224H48a16,16,0,0,1-16-16V48A16,16,0,0,1,48,32H208A16,16,0,0,1,224,48ZM48,208H152V160a8,8,0,0,1,8-8h48V48H48Zm120-40v28.7L196.69,168Z",
 };
 
 const STRONGS_WORD_PATTERNS: Readonly<Record<string, RegExp>> = {
@@ -1181,6 +1190,21 @@ function buildOmniEntries(model: Model): {
         badge: "Action",
         title: `Switch layout to ${model.layout === "paragraph" ? "Verse-by-Verse (VBV)" : "Paragraphs"}`,
         action: Msg.SetLayout({ layout: model.layout === "paragraph" ? "vbv" : "paragraph" }),
+      },
+    },
+    {
+      match: ["margin", "sidenote", "notes", "preview", "markers", "collapse", "expand"],
+      entry: {
+        id: "a:margins",
+        kind: "action",
+        badge: "Action",
+        title:
+          model.marginNotes === "markers"
+            ? "Always preview margin notes"
+            : "Collapse margin notes to markers",
+        action: Msg.SetMarginNotes({
+          mode: model.marginNotes === "markers" ? "preview" : "markers",
+        }),
       },
     },
     {
@@ -1945,6 +1969,7 @@ function persistCmd(m: {
   readonly translation: "BSB" | "KJV";
   readonly viewV11n: "eng" | "org";
   readonly layout: "paragraph" | "vbv";
+  readonly marginNotes: MarginNotesMode;
   readonly theme: "paper" | "ink";
   readonly font: ReadingFont;
   readonly orderMode: OrderModeVal;
@@ -1957,6 +1982,7 @@ function persistCmd(m: {
     translation: m.translation,
     viewV11n: m.viewV11n,
     layout: m.layout,
+    marginNotes: m.marginNotes,
     theme: m.theme,
     font: m.font,
     orderMode: m.orderMode,
@@ -2145,6 +2171,8 @@ export const App = Html.component({
       translation: startTranslation,
       viewV11n: saved?.viewV11n ?? "eng",
       layout: saved?.layout ?? "paragraph",
+      marginNotes: saved?.marginNotes ?? "markers",
+      toggledMarginRefs: [],
       theme: saved?.theme ?? "paper",
       font: startFont,
       orderMode: saved?.orderMode ?? "canonical",
@@ -2754,6 +2782,13 @@ export const App = Html.component({
         }
         if (a._tag === "SetLayout") {
           return $.evolve({ layout: a.layout, openPanel: "none" }).run(persistCmd({ ...$.model, layout: a.layout }));
+        }
+        if (a._tag === "SetMarginNotes") {
+          return $.evolve({
+            marginNotes: a.mode,
+            toggledMarginRefs: [],
+            openPanel: "none",
+          }).run(persistCmd({ ...$.model, marginNotes: a.mode }));
         }
         if (a._tag === "SetFont") {
           const cmds: AppCmd[] = [persistCmd({ ...$.model, font: a.font })];
@@ -3865,6 +3900,17 @@ export const App = Html.component({
         $.evolve({ viewV11n: v11n }).run(persistCmd({ ...$.model, viewV11n: v11n })),
       SetLayout: ({ layout }) =>
         $.evolve({ layout }).run(persistCmd({ ...$.model, layout })),
+      SetMarginNotes: ({ mode }) =>
+        $.evolve({ marginNotes: mode, toggledMarginRefs: [] }).run(
+          persistCmd({ ...$.model, marginNotes: mode }),
+        ),
+      ToggleMarginNote: ({ ref }) => {
+        const has = $.model.toggledMarginRefs.includes(ref);
+        const next = has
+          ? $.model.toggledMarginRefs.filter((r) => r !== ref)
+          : [...$.model.toggledMarginRefs, ref];
+        return $.evolve({ toggledMarginRefs: next });
+      },
       SetFont: ({ font }) => {
         const cmds: AppCmd[] = [persistCmd({ ...$.model, font })];
         if (font === "literata" || font === "mono") cmds.push(LoadFontStyle.make({ family: font }));
@@ -3911,6 +3957,7 @@ export const App = Html.component({
 
     const sel = activeSelection(model);
     const selectedSet = new Set(sel?.verses ?? []);
+    const toggledMarginSet = new Set(model.toggledMarginRefs);
     const todayIso = new Date().toISOString().slice(0, 10);
     const readsByChapter = new Map<string, ReadArtifact[]>();
     for (const a of doc.artifacts) {
@@ -4056,7 +4103,7 @@ export const App = Html.component({
             .attr("type", "button")
             .attr("aria-label", "Reading display settings")
             .attr("aria-expanded", model.openPanel === "display" ? "true" : "false")
-            .attr("title", "Translation, layout, typeface & theme")
+            .attr("title", "Translation, layout, margins, typeface & theme")
             .on("click", Msg.TogglePanel({ panel: "display" }))
             .children("Aa"),
           h.button
@@ -4163,6 +4210,21 @@ export const App = Html.component({
                       .attr("type", "button")
                       .on("click", Msg.SetLayout({ layout: "vbv" }))
                       .children("Verses"),
+                  ),
+                ),
+                h.div.class("disp-row").children(
+                  h.span.class("disp-lbl").children("Margins"),
+                  h.div.class("seg-ctrl").children(
+                    h.button
+                      .class("seg-opt", model.marginNotes === "markers" && "is-active")
+                      .attr("type", "button")
+                      .on("click", Msg.SetMarginNotes({ mode: "markers" }))
+                      .children("Markers"),
+                    h.button
+                      .class("seg-opt", model.marginNotes === "preview" && "is-active")
+                      .attr("type", "button")
+                      .on("click", Msg.SetMarginNotes({ mode: "preview" }))
+                      .children("Preview"),
                   ),
                 ),
                 h.div.class("disp-row").children(
@@ -4836,8 +4898,16 @@ export const App = Html.component({
                   return h.h2.key(`h:${chapKey}:${bIdx}`).class("section-heading").children(block.text);
                 }
 
-                // Collect verified sidenotes for this paragraph (shown quietly in desktop wide margin!)
-                const paraSideNotes: Array<{ ref: string; verseLabel: string; note: NoteArtifact }> = [];
+                // Collect verified sidenotes for this paragraph, grouped by anchor verse
+                const paraSideNotes: Array<{
+                  ref: string;
+                  verseLabel: string;
+                  notes: NoteArtifact[];
+                }> = [];
+                const sideNotesByRef = new Map<
+                  string,
+                  { ref: string; verseLabel: string; notes: NoteArtifact[] }
+                >();
                 const seenNoteIds = new Set<string>();
                 for (const vr of block.verses) {
                   const v = VERSE_BY_REF.get(vr);
@@ -4847,11 +4917,17 @@ export const App = Html.component({
                     // Anchor sidenote on the first verse of its range
                     if (expandRefToVerses(n.ref)[0] !== vr) continue;
                     seenNoteIds.add(n.id);
-                    paraSideNotes.push({
-                      ref: vr,
-                      verseLabel: displayVerseNumber(v, model.viewV11n).label,
-                      note: n,
-                    });
+                    let group = sideNotesByRef.get(vr);
+                    if (!group) {
+                      group = {
+                        ref: vr,
+                        verseLabel: displayVerseNumber(v, model.viewV11n).label,
+                        notes: [],
+                      };
+                      sideNotesByRef.set(vr, group);
+                      paraSideNotes.push(group);
+                    }
+                    group.notes.push(n);
                   }
                 }
 
@@ -4902,16 +4978,65 @@ export const App = Html.component({
                     // Quiet wide-margin sidenotes (desktop only, never breaks Scripture flow!)
                     paraSideNotes.length > 0
                       ? h.aside.class("wide-margin").children(
-                          ...paraSideNotes.map(({ ref, verseLabel, note }) =>
-                            h.div
-                              .key(`sn:${note.id}`)
-                              .class("sidenote")
-                              .on("click", Msg.VersePointerDown({ ref, shift: false }))
+                          ...paraSideNotes.map(({ ref, verseLabel, notes }) => {
+                            const isToggled = toggledMarginSet.has(ref);
+                            const isExpanded =
+                              model.marginNotes === "preview" ? !isToggled : isToggled;
+                            const noteCountLabel =
+                              notes.length > 1 ? `${notes.length} notes` : "note";
+                            return h.div
+                              .key(`sn:${ref}`)
+                              .class("sidenote", isExpanded ? "is-open" : "is-collapsed")
                               .children(
-                                h.span.class("sn-num").children(verseLabel),
-                                renderInlineNote(h, note.text, note.tags, note.computedTags),
-                              ),
-                          ),
+                                h.button
+                                  .class("sidenote-toggle")
+                                  .attr("type", "button")
+                                  .attr("aria-expanded", isExpanded ? "true" : "false")
+                                  .attr(
+                                    "aria-label",
+                                    isExpanded
+                                      ? `Hide margin ${noteCountLabel} on verse ${verseLabel}`
+                                      : `Preview margin ${noteCountLabel} on verse ${verseLabel}`,
+                                  )
+                                  .attr(
+                                    "title",
+                                    isExpanded
+                                      ? `Hide ${noteCountLabel} on v. ${verseLabel}`
+                                      : `Preview ${noteCountLabel} on v. ${verseLabel}`,
+                                  )
+                                  .on("click", Msg.ToggleMarginNote({ ref }))
+                                  .children(
+                                    icon(h, I.note, 12),
+                                    h.span.class("sn-num").children(verseLabel),
+                                    notes.length > 1
+                                      ? h.span.class("sn-count").children(`· ${notes.length}`)
+                                      : null,
+                                    isExpanded
+                                      ? h.span.class("sn-hide-label").children("Hide")
+                                      : null,
+                                  ),
+                                isExpanded
+                                  ? h.div
+                                      .class("sidenote-body")
+                                      .on("click", Msg.VersePointerDown({ ref, shift: false }))
+                                      .children(
+                                        ...notes.map((note) =>
+                                          h.div
+                                            .key(`sn-item:${note.id}`)
+                                            .class("sidenote-item")
+                                            .children(
+                                              renderInlineNote(
+                                                h,
+                                                note.text,
+                                                note.tags,
+                                                note.computedTags,
+                                              ),
+                                            ),
+                                        ),
+                                      )
+                                  : null,
+                              );
+                          }),
                         )
                       : null,
                   );

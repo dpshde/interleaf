@@ -47,6 +47,7 @@ export interface SavedCommit {
 
 export type SavedReadingFont = "newsreader" | "literata" | "sans" | "mono";
 export type SavedOrderMode = "canonical" | "chronological" | "recent" | "date-added" | "date-modified";
+export type SavedMarginNotes = "markers" | "preview";
 
 export interface SavedWorkspace {
   readonly source: string;
@@ -56,6 +57,7 @@ export interface SavedWorkspace {
   readonly translation: "BSB" | "KJV";
   readonly viewV11n: "eng" | "org";
   readonly layout: "paragraph" | "vbv";
+  readonly marginNotes?: SavedMarginNotes;
   readonly theme: "paper" | "ink";
   readonly font?: SavedReadingFont;
   readonly orderMode?: SavedOrderMode;
@@ -209,6 +211,7 @@ export const SaveWorkspace = Command.make(
       translation: Schema.Literals(["BSB", "KJV"]),
       viewV11n: Schema.Literals(["eng", "org"]),
       layout: Schema.Literals(["paragraph", "vbv"]),
+      marginNotes: Schema.Literals(["markers", "preview"]),
       theme: Schema.Literals(["paper", "ink"]),
       font: Schema.Literals(["newsreader", "literata", "sans", "mono"]),
       orderMode: Schema.Literals(["canonical", "chronological", "recent", "date-added", "date-modified"]),
