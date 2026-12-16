@@ -1,0 +1,17 @@
+[package]
+name = "interleaf-core"
+version = "0.1.0"
+edition = "2024"
+description = "Zero-dependency Rust core & CLI for Interleaf (tentative name), an agent-first plain-text Bible study language."
+license = "MIT"
+
+[lib]
+name = "interleaf_core"
+path = "src/lib.rs"
+
+[[bin]]
+name = "interleaf"
+path = "src/main.rs"
+
+[dependencies]
+# Intentionally zero external crates (std-only calculator core)

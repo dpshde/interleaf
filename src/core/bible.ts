@@ -1,0 +1,442 @@
+import corpusJson from "../data/corpus.json";
+import { engMaxVerse } from "./v11n-eng";
+
+export type Testament = "OT" | "NT";
+export type Section =
+  | "Torah"
+  | "History"
+  | "Wisdom"
+  | "Prophets"
+  | "Gospels"
+  | "Acts"
+  | "Epistles"
+  | "Apocalyptic";
+
+export type Translation = "BSB" | "KJV";
+export type Versification = "eng" | "org" | "lxx";
+
+export interface BookMeta {
+  readonly code: string;
+  readonly name: string;
+  readonly aliases: readonly string[];
+  readonly testament: Testament;
+  readonly section: Section;
+  readonly chapters: number;
+  readonly order: number;
+}
+
+export interface VerseEntry {
+  readonly ref: string;
+  readonly book: string;
+  readonly chapter: number;
+  readonly verse: number;
+  readonly text: Record<Translation, string>;
+  readonly entities: readonly string[];
+  readonly strongs: readonly string[];
+}
+
+export interface StrongsEntry {
+  readonly code: string;
+  readonly lemma: string;
+  readonly translit: string;
+  readonly gloss: string;
+}
+
+export type ChapterBlock =
+  | { readonly kind: "heading"; readonly text: string }
+  | { readonly kind: "para"; readonly poetry: boolean; readonly verses: readonly string[] };
+
+export interface ParsedRef {
+  readonly book: string;
+  readonly chapter: number | null;
+  readonly verseStart: number | null;
+  readonly endChapter: number | null;
+  readonly verseEnd: number | null;
+  readonly canonical: string;
+}
+
+const RAW_BOOKS: ReadonlyArray<[string, string, string[], Testament, Section, number]> = [
+  ["GEN", "Genesis", ["gen", "ge", "gn", "genesis"], "OT", "Torah", 50],
+  ["EXO", "Exodus", ["exo", "ex", "exod", "exodus"], "OT", "Torah", 40],
+  ["LEV", "Leviticus", ["lev", "le", "lv", "leviticus"], "OT", "Torah", 27],
+  ["NUM", "Numbers", ["num", "nu", "nm", "numbers"], "OT", "Torah", 36],
+  ["DEU", "Deuteronomy", ["deu", "dt", "deut", "deuteronomy"], "OT", "Torah", 34],
+  ["JOS", "Joshua", ["jos", "josh", "joshua"], "OT", "History", 24],
+  ["JDG", "Judges", ["jdg", "judg", "judges"], "OT", "History", 21],
+  ["RUT", "Ruth", ["rut", "ru", "ruth"], "OT", "History", 4],
+  ["1SA", "1 Samuel", ["1sa", "1sam", "1 sam", "1 samuel"], "OT", "History", 31],
+  ["2SA", "2 Samuel", ["2sa", "2sam", "2 sam", "2 samuel"], "OT", "History", 24],
+  ["1KI", "1 Kings", ["1ki", "1kgs", "1 kings"], "OT", "History", 22],
+  ["2KI", "2 Kings", ["2ki", "2kgs", "2 kings"], "OT", "History", 25],
+  ["1CH", "1 Chronicles", ["1ch", "1chr", "1 chronicles"], "OT", "History", 29],
+  ["2CH", "2 Chronicles", ["2ch", "2chr", "2 chronicles"], "OT", "History", 36],
+  ["EZR", "Ezra", ["ezr", "ezra"], "OT", "History", 10],
+  ["NEH", "Nehemiah", ["neh", "nehemiah"], "OT", "History", 13],
+  ["EST", "Esther", ["est", "esther"], "OT", "History", 10],
+  ["JOB", "Job", ["job"], "OT", "Wisdom", 42],
+  ["PSA", "Psalms", ["psa", "ps", "pss", "psalm", "psalms"], "OT", "Wisdom", 150],
+  ["PRO", "Proverbs", ["pro", "pr", "prov", "proverbs"], "OT", "Wisdom", 31],
+  ["ECC", "Ecclesiastes", ["ecc", "eccl", "ecclesiastes"], "OT", "Wisdom", 12],
+  ["SNG", "Song of Solomon", ["sng", "song", "sos", "song of solomon"], "OT", "Wisdom", 8],
+  ["ISA", "Isaiah", ["isa", "is", "isaiah"], "OT", "Prophets", 66],
+  ["JER", "Jeremiah", ["jer", "je", "jeremiah"], "OT", "Prophets", 52],
+  ["LAM", "Lamentations", ["lam", "lamentations"], "OT", "Prophets", 5],
+  ["EZK", "Ezekiel", ["ezk", "ezek", "ezekiel"], "OT", "Prophets", 48],
+  ["DAN", "Daniel", ["dan", "da", "daniel"], "OT", "Prophets", 12],
+  ["HOS", "Hosea", ["hos", "hosea"], "OT", "Prophets", 14],
+  ["JOL", "Joel", ["jol", "joel"], "OT", "Prophets", 3],
+  ["AMO", "Amos", ["amo", "amos"], "OT", "Prophets", 9],
+  ["OBA", "Obadiah", ["oba", "obad", "obadiah"], "OT", "Prophets", 1],
+  ["JON", "Jonah", ["jon", "jonah"], "OT", "Prophets", 4],
+  ["MIC", "Micah", ["mic", "micah"], "OT", "Prophets", 7],
+  ["NAM", "Nahum", ["nam", "nah", "nahum"], "OT", "Prophets", 3],
+  ["HAB", "Habakkuk", ["hab", "habakkuk"], "OT", "Prophets", 3],
+  ["ZEP", "Zephaniah", ["zep", "zeph", "zephaniah"], "OT", "Prophets", 3],
+  ["HAG", "Haggai", ["hag", "haggai"], "OT", "Prophets", 2],
+  ["ZEC", "Zechariah", ["zec", "zech", "zechariah"], "OT", "Prophets", 14],
+  ["MAL", "Malachi", ["mal", "malachi"], "OT", "Prophets", 4],
+  ["MAT", "Matthew", ["mat", "mt", "matt", "matthew"], "NT", "Gospels", 28],
+  ["MRK", "Mark", ["mrk", "mk", "mark"], "NT", "Gospels", 16],
+  ["LUK", "Luke", ["luk", "lk", "luke"], "NT", "Gospels", 24],
+  ["JHN", "John", ["jhn", "jn", "john"], "NT", "Gospels", 21],
+  ["ACT", "Acts", ["act", "acts"], "NT", "Acts", 28],
+  ["ROM", "Romans", ["rom", "ro", "rm", "romans"], "NT", "Epistles", 16],
+  ["1CO", "1 Corinthians", ["1co", "1cor", "1 cor", "1 corinthians"], "NT", "Epistles", 16],
+  ["2CO", "2 Corinthians", ["2co", "2cor", "2 cor", "2 corinthians"], "NT", "Epistles", 13],
+  ["GAL", "Galatians", ["gal", "ga", "galatians"], "NT", "Epistles", 6],
+  ["EPH", "Ephesians", ["eph", "ephesians"], "NT", "Epistles", 6],
+  ["PHP", "Philippians", ["php", "phil", "philippians"], "NT", "Epistles", 4],
+  ["COL", "Colossians", ["col", "colossians"], "NT", "Epistles", 4],
+  ["1TH", "1 Thessalonians", ["1th", "1thess", "1 thessalonians"], "NT", "Epistles", 5],
+  ["2TH", "2 Thessalonians", ["2th", "2thess", "2 thessalonians"], "NT", "Epistles", 3],
+  ["1TI", "1 Timothy", ["1ti", "1tim", "1 timothy"], "NT", "Epistles", 6],
+  ["2TI", "2 Timothy", ["2ti", "2tim", "2 timothy"], "NT", "Epistles", 4],
+  ["TIT", "Titus", ["tit", "titus"], "NT", "Epistles", 3],
+  ["PHM", "Philemon", ["phm", "phlm", "philemon"], "NT", "Epistles", 1],
+  ["HEB", "Hebrews", ["heb", "hebrews"], "NT", "Epistles", 13],
+  ["JAS", "James", ["jas", "jam", "james"], "NT", "Epistles", 5],
+  ["1PE", "1 Peter", ["1pe", "1pet", "1 pet", "1 peter"], "NT", "Epistles", 5],
+  ["2PE", "2 Peter", ["2pe", "2pet", "2 pet", "2 peter"], "NT", "Epistles", 3],
+  ["1JN", "1 John", ["1jn", "1john", "1 john"], "NT", "Epistles", 5],
+  ["2JN", "2 John", ["2jn", "2john", "2 john"], "NT", "Epistles", 1],
+  ["3JN", "3 John", ["3jn", "3john", "3 john"], "NT", "Epistles", 1],
+  ["JUD", "Jude", ["jud", "jude"], "NT", "Epistles", 1],
+  ["REV", "Revelation", ["rev", "re", "revelation"], "NT", "Apocalyptic", 22],
+];
+
+export const BOOKS: readonly BookMeta[] = RAW_BOOKS.map(
+  ([code, name, aliases, testament, section, chapters], idx) => ({
+    code,
+    name,
+    aliases,
+    testament,
+    section,
+    chapters,
+    order: idx,
+  }),
+);
+
+export const BOOK_BY_CODE: ReadonlyMap<string, BookMeta> = new Map(BOOKS.map((b) => [b.code, b]));
+
+const ALIAS_TO_CODE = new Map<string, string>();
+for (const b of BOOKS) {
+  ALIAS_TO_CODE.set(b.code.toLowerCase(), b.code);
+  ALIAS_TO_CODE.set(b.name.toLowerCase(), b.code);
+  for (const a of b.aliases) {
+    ALIAS_TO_CODE.set(a.toLowerCase(), b.code);
+    ALIAS_TO_CODE.set(a.replace(/\s+/g, "").toLowerCase(), b.code);
+  }
+}
+
+export const STRONGS_LEXICON: readonly StrongsEntry[] = corpusJson.strongsLexicon;
+export const STRONGS_BY_CODE: ReadonlyMap<string, StrongsEntry> = new Map(
+  STRONGS_LEXICON.map((s) => [s.code, s]),
+);
+
+export const CORPUS_VERSES: readonly VerseEntry[] = corpusJson.verses as VerseEntry[];
+export const VERSE_BY_REF: ReadonlyMap<string, VerseEntry> = new Map(
+  CORPUS_VERSES.map((v) => [v.ref, v]),
+);
+
+export const LOADED_CHAPTERS: readonly string[] = Array.from(
+  new Set(CORPUS_VERSES.map((v) => `${v.book}.${v.chapter}`)),
+);
+
+const CHAPTER_LAYOUT = (corpusJson as unknown as { chapterLayout?: Record<string, ChapterBlock[]> })
+  .chapterLayout ?? {};
+
+export function versesInChapter(chapterRef: string): readonly VerseEntry[] {
+  const [book, chStr] = chapterRef.split(".");
+  const ch = Number(chStr);
+  return CORPUS_VERSES.filter((v) => v.book === book && v.chapter === ch);
+}
+
+export function layoutForChapter(chapterRef: string): readonly ChapterBlock[] {
+  const blocks = CHAPTER_LAYOUT[chapterRef];
+  if (blocks && blocks.length > 0) return blocks;
+  return [{ kind: "para", poetry: false, verses: versesInChapter(chapterRef).map((v) => v.ref) }];
+}
+
+export function nextLoadedChapter(chapterRef: string): string | null {
+  const idx = LOADED_CHAPTERS.indexOf(chapterRef);
+  if (idx === -1 || idx + 1 >= LOADED_CHAPTERS.length) return null;
+  return LOADED_CHAPTERS[idx + 1];
+}
+
+export function prevLoadedChapter(chapterRef: string): string | null {
+  const idx = LOADED_CHAPTERS.indexOf(chapterRef);
+  if (idx <= 0) return null;
+  return LOADED_CHAPTERS[idx - 1];
+}
+
+export function resolveBookCode(input: string): string | null {
+  const cleaned = input.trim().toLowerCase().replace(/\.$/, "");
+  return ALIAS_TO_CODE.get(cleaned) ?? ALIAS_TO_CODE.get(cleaned.replace(/\s+/g, "")) ?? null;
+}
+
+/**
+ * Tolerant grab-bcv-style parser supporting:
+ * - Single & same-chapter ranges: `ROM.8.1-4`, `Rom 8:1-4`, `rom8:15`, `ps 51 1`
+ * - Cross-chapter pericopes: `ISA.52.13-53.12`, `Isa 52:13-53:12`, `GEN.1.1-2.3`, `ROM.7.24-8.4`
+ * - Chapter ranges & books: `ROM.5-8`, `PSA.51`, `ROM`
+ */
+export function parseRef(raw: string): ParsedRef | null {
+  const s = raw.trim();
+  if (!s) return null;
+
+  const build = (
+    code: string,
+    chapter: number | null,
+    verseStart: number | null,
+    endChapter: number | null,
+    verseEnd: number | null,
+  ): ParsedRef | null => {
+    const book = BOOK_BY_CODE.get(code);
+    if (!book) return null;
+    if (chapter !== null && (chapter < 1 || chapter > book.chapters)) return null;
+    const ec = endChapter ?? chapter;
+    if (ec !== null && (ec < 1 || ec > book.chapters)) return null;
+    if (chapter !== null && ec !== null && ec < chapter) return null;
+    if (verseStart !== null && verseStart < 1) return null;
+    if (verseEnd !== null && verseEnd < 1) return null;
+    if (chapter !== null && ec === chapter && verseStart !== null && verseEnd !== null && verseEnd < verseStart) {
+      return null;
+    }
+
+    // Validate verse upper bounds against canonical 1,189-chapter v11n: eng table (corpus-free!)
+    if (chapter !== null && verseStart !== null) {
+      const maxStart = engMaxVerse(code, chapter);
+      if (maxStart === null || verseStart > maxStart) return null;
+    }
+    if (ec !== null && verseEnd !== null) {
+      const maxEnd = engMaxVerse(code, ec);
+      if (maxEnd === null || verseEnd > maxEnd) return null;
+    }
+
+    let canonical: string;
+    if (chapter === null) {
+      canonical = code;
+    } else if (verseStart === null) {
+      canonical = ec !== null && ec !== chapter ? `${code}.${chapter}-${ec}` : `${code}.${chapter}`;
+    } else if (ec !== null && ec !== chapter && verseEnd !== null) {
+      canonical = `${code}.${chapter}.${verseStart}-${ec}.${verseEnd}`;
+    } else if (verseEnd !== null && verseEnd !== verseStart) {
+      canonical = `${code}.${chapter}.${verseStart}-${verseEnd}`;
+    } else {
+      canonical = `${code}.${chapter}.${verseStart}`;
+    }
+    return { book: code, chapter, verseStart, endChapter: ec, verseEnd: verseEnd ?? verseStart, canonical };
+  };
+
+  // 1. Cross-chapter canonical or human form: "ISA.52.13-53.12" or "Isa 52:13-53:12"
+  const crossM =
+    /^([1-3]?\s*[A-Za-z]+(?:\s+of\s+[A-Za-z]+)?)[.\s]+(\d+)[:.](\d+)\s*[-–—]\s*(\d+)[:.](\d+)$/.exec(s);
+  if (crossM) {
+    const code = resolveBookCode(crossM[1]);
+    if (code) return build(code, Number(crossM[2]), Number(crossM[3]), Number(crossM[4]), Number(crossM[5]));
+  }
+
+  // 2. Canonical chapter range: "ROM.5-8"
+  const chapRangeM = /^([1-3]?[A-Za-z]+)\.(\d+)-(\d+)$/.exec(s);
+  if (chapRangeM) {
+    const code = resolveBookCode(chapRangeM[1]);
+    if (code) return build(code, Number(chapRangeM[2]), null, Number(chapRangeM[3]), null);
+  }
+
+  // 3. Canonical dot form: BOOK(.CH(.V(-V2)?)?)?
+  const dotM = /^([1-3]?[A-Za-z]+)(?:\.(\d+)(?:\.(\d+)(?:-(\d+))?)?)?$/.exec(s);
+  if (dotM) {
+    const code = resolveBookCode(dotM[1]);
+    if (code) {
+      const ch = dotM[2] ? Number(dotM[2]) : null;
+      const vs = dotM[3] ? Number(dotM[3]) : null;
+      const ve = dotM[4] ? Number(dotM[4]) : vs;
+      return build(code, ch, vs, ch, ve);
+    }
+  }
+
+  // 4. Compact or spaced grab-bcv form: "rom8", "rom8:15", "jn3 16", "ps 51:1-4", "1 cor 13 4"
+  const flexM =
+    /^([1-3]?\s*[A-Za-z]+(?:\s+of\s+[A-Za-z]+)?)\s*(\d+)(?:(?:\s*[:.\s]\s*)(\d+)(?:\s*[-–—]\s*(\d+))?)?$/.exec(
+      s,
+    );
+  if (flexM) {
+    const code = resolveBookCode(flexM[1]);
+    if (code) {
+      const ch = Number(flexM[2]);
+      const vs = flexM[3] ? Number(flexM[3]) : null;
+      const ve = flexM[4] ? Number(flexM[4]) : vs;
+      return build(code, ch, vs, ch, ve);
+    }
+  }
+
+  // 5. Bare book name
+  const bare = resolveBookCode(s);
+  if (bare) return build(bare, null, null, null, null);
+  return null;
+}
+
+export function expandRefToVerses(
+  ref: string,
+  chapterVerseCount?: (book: string, chapter: number) => number,
+): readonly string[] {
+  const p = parseRef(ref);
+  if (!p) return [];
+
+  const maxVerse = (book: string, ch: number): number => {
+    if (chapterVerseCount) return chapterVerseCount(book, ch);
+    return engMaxVerse(book, ch) ?? 176;
+  };
+
+  if (p.chapter !== null && p.verseStart !== null) {
+    const endCh = p.endChapter ?? p.chapter;
+    const endV = p.verseEnd ?? p.verseStart;
+    if (endCh === p.chapter) {
+      const out: string[] = [];
+      for (let v = p.verseStart; v <= endV; v++) out.push(`${p.book}.${p.chapter}.${v}`);
+      return out;
+    }
+    const out: string[] = [];
+    for (let ch = p.chapter; ch <= endCh; ch++) {
+      const lo = ch === p.chapter ? p.verseStart : 1;
+      const hi = ch === endCh ? endV : maxVerse(p.book, ch);
+      for (let v = lo; v <= hi; v++) out.push(`${p.book}.${ch}.${v}`);
+    }
+    return out;
+  }
+
+  if (p.chapter !== null) {
+    const endCh = p.endChapter ?? p.chapter;
+    const out: string[] = [];
+    for (let ch = p.chapter; ch <= endCh; ch++) {
+      const loaded = versesInChapter(`${p.book}.${ch}`);
+      for (const v of loaded) out.push(v.ref);
+    }
+    return out;
+  }
+
+  return CORPUS_VERSES.filter((v) => v.book === p.book).map((v) => v.ref);
+}
+
+export function refInScope(ref: string, scope: string): boolean {
+  const parsed = parseRef(ref);
+  if (!parsed) return false;
+  const book = BOOK_BY_CODE.get(parsed.book);
+  if (!book) return false;
+
+  const s = scope.trim();
+  const upper = s.toUpperCase();
+  if (upper === "OT" || upper === "NT") return book.testament === upper;
+  if (book.section.toLowerCase() === s.toLowerCase()) return true;
+
+  const target = parseRef(s);
+  if (!target) return false;
+  if (parsed.book !== target.book) return false;
+  if (target.chapter === null) return true;
+  if (parsed.chapter === null) return false;
+
+  const pStartCh = parsed.chapter;
+  const pEndCh = parsed.endChapter ?? pStartCh;
+  const tStartCh = target.chapter;
+  const tEndCh = target.endChapter ?? tStartCh;
+
+  if (pEndCh < tStartCh || pStartCh > tEndCh) return false;
+  if (target.verseStart === null) return true;
+  if (parsed.verseStart === null) return true;
+
+  const pStartPos = pStartCh * 1000 + parsed.verseStart;
+  const pEndPos = pEndCh * 1000 + (parsed.verseEnd ?? parsed.verseStart);
+  const tStartPos = tStartCh * 1000 + target.verseStart;
+  const tEndPos = tEndCh * 1000 + (target.verseEnd ?? target.verseStart);
+  return pStartPos <= tEndPos && pEndPos >= tStartPos;
+}
+
+export function humanRefLabel(ref: string): string {
+  const p = parseRef(ref);
+  if (!p) return ref;
+  const name = BOOK_BY_CODE.get(p.book)?.name ?? p.book;
+  if (p.chapter === null) return name;
+  const ec = p.endChapter ?? p.chapter;
+  if (p.verseStart === null) {
+    return ec !== p.chapter ? `${name} ${p.chapter}–${ec}` : `${name} ${p.chapter}`;
+  }
+  if (ec !== p.chapter && p.verseEnd !== null) {
+    return `${name} ${p.chapter}:${p.verseStart}–${ec}:${p.verseEnd}`;
+  }
+  if (p.verseEnd && p.verseEnd !== p.verseStart) {
+    return `${name} ${p.chapter}:${p.verseStart}–${p.verseEnd}`;
+  }
+  return `${name} ${p.chapter}:${p.verseStart}`;
+}
+
+export function buildVerseRange(
+  anchorRef: string,
+  focusRef: string,
+): { readonly canonical: string; readonly verses: readonly string[] } {
+  const a = parseRef(anchorRef);
+  const b = parseRef(focusRef);
+  if (!a || !b || a.book !== b.book || a.chapter === null || b.chapter === null || a.verseStart === null || b.verseStart === null) {
+    return { canonical: anchorRef, verses: [anchorRef] };
+  }
+  const aPos = a.chapter * 1000 + a.verseStart;
+  const bPos = b.chapter * 1000 + b.verseStart;
+  const start = aPos <= bPos ? a : b;
+  const end = aPos <= bPos ? b : a;
+  const canonical =
+    start.chapter === end.chapter
+      ? start.verseStart === end.verseStart
+        ? `${start.book}.${start.chapter}.${start.verseStart}`
+        : `${start.book}.${start.chapter}.${start.verseStart}-${end.verseStart}`
+      : `${start.book}.${start.chapter}.${start.verseStart}-${end.chapter}.${end.verseStart}`;
+  return { canonical, verses: expandRefToVerses(canonical) };
+}
+
+export function displayVerseNumber(
+  verse: VerseEntry,
+  viewV11n: Versification,
+): { readonly label: string; readonly shifted: boolean; readonly note?: string } {
+  if (viewV11n === "org" && verse.book === "PSA" && verse.chapter === 51) {
+    return {
+      label: `${verse.verse + 2}`,
+      shifted: true,
+      note: `Hebrew (org) v.${verse.verse + 2} = English (eng) v.${verse.verse} (superscription = vv. 1–2)`,
+    };
+  }
+  if (viewV11n === "lxx" && verse.book === "PSA" && verse.chapter === 51) {
+    return {
+      label: `${verse.verse + 2}`,
+      shifted: true,
+      note: `LXX Ps 50:${verse.verse + 2} = English Ps 51:${verse.verse}`,
+    };
+  }
+  return { label: `${verse.verse}`, shifted: false };
+}
+
+export function chapterDisplayTitle(chapterRef: string, viewV11n: Versification): string {
+  const [book, ch] = chapterRef.split(".");
+  const meta = BOOK_BY_CODE.get(book);
+  if (!meta) return chapterRef;
+  if (viewV11n === "lxx" && book === "PSA" && ch === "51") return "Psalms 50 (LXX) / 51 (eng)";
+  if (viewV11n === "org" && book === "PSA" && ch === "51") return "Psalms 51 (Hebrew org, +2 verse offset)";
+  return `${meta.name} ${ch}`;
+}

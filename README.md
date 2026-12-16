@@ -1,0 +1,77 @@
+# Interleaf *(tentative name)*
+
+**An agent-first, human-editable plain-text Bible study language, zero-dependency Rust core, and calm book-style Effect UI reader.**
+
+> **Note:** `Interleaf` (`.leaf`) is a tentative working name while the v0.1 spec matures.
+
+An entire 50-year lifelong Bible study—highlights, multi-line outlines, cross-reference webs, topical chains, Strong's inductive layers, and strict provenance separating your own notes from historical sources and AI drafts—fits cleanly in **one readable, git-friendly UTF-8 text file** (~2–3 MB).
+
+---
+
+## Example (`.leaf`)
+
+```text
+title "Romans 8 — Life in the Spirit"
+v11n eng
+translation BSB
+by human:dylan
+date 2026-12-15
+
+@ROM.8.1-2
+  mark blue "no condemnation" #justification
+  xref -> ROM.5.1, JHN.3.18 [rel parallel, by source:tsk]
+  xref -> ISA.53.5 [rel fulfills, by ai:gemini-4-neon]
+  note: #justification
+    - Forensic acquittal shifts Paul out of ch. 7's defeat into union with Christ.
+    - "No condemnation" (G2631) answers [[ROM.5.16]].
+
+@ISA.52.13-53.12
+  note "The Fourth Servant Song spans across the chapter break." #servant
+
+chain "Seed of the Woman" [rel fulfills]
+  GEN.3.15 -> ISA.53.5 -> GAL.4.4 -> ROM.8.3 -> REV.12.9
+
+rule "Spirit (G4151) in Romans 8" [by ai:gemini-4-neon]
+  where ref in ROM.8 and strongs = G4151
+  mark gold #pneuma
+```
+
+Notice the strict human–AI boundary: **`ai:*` artifacts are always `proposed`** until a human explicitly stamps `verified human:<id> YYYY-MM-DD`, which never erases the original `by ai:...` attribution.
+
+---
+
+## Repository Layout
+
+* **`SPEC.md`** — Formal v0.1 language specification & diagnostic codes.
+* **`vectors/v0.1.json`** — Multi-client conformance test suite (30 vectors across refs, cross-chapter spans, strict blame, multi-line `note:`, and queries).
+* **`crates/interleaf-core/`** — **Zero-external-crate (`std`-only) Rust core & CLI** (`interleaf check`, `interleaf fmt`, `interleaf bench`) with the embedded 1,189-chapter `v11n: eng` table (~537 KB binary; parses 20,000 annotations in ~70 ms).
+* **`editors/interleaf.tmLanguage.json`** — TextMate syntax grammar for VS Code, Shiki, Obsidian, and docs sites.
+* **`src/`** — **Interleaf Web App** built on **Effect UI (`effect/ui` Elm architecture)**:
+  * Flowing USFM book paragraphs + optional Verse-by-Verse (`VBV`) view
+  * Traditional inline paper-book highlights & wide-margin Tufte sidenotes
+  * Drag-to-select contiguous verse ranges + Bear-style floating Selection Dock (true 2-way highlight toggle/replace, inline WYSIWYG composer, 1-click AI `Verify` & delete, chain hops, Strong's lookup)
+  * Infinite scroll across 32 consecutive BSB & KJV chapters (`Romans 1–16`, `Genesis 1–3`, `Psalms 23 & 50–52`, `Isaiah 52–54`, `John 1–3`, `Galatians 4–5`, `Revelation 12`)
+  * `⌘K` Omnibox with `grab-bcv` instant jumper, natural shorthand lift (`grace in romans`, `unverified ai`), single-line active-clause token bar, searchable `+ Filter` picker, and 1-click **Highlight as Rule**
+  * Syntax-highlighted raw `.leaf` drawer with autocomplete, `Format`, and `.leaf` import/export + `localStorage` persistence
+
+---
+
+## Quickstart
+
+```bash
+# Install & run the Effect UI reader app
+bun install
+bun run dev
+
+# Run full verification (TypeScript + 30 conformance vectors + Rust tests + production build)
+bun run check
+
+# Build & run the zero-dependency Rust CLI
+bun run build:cli
+./crates/interleaf-core/target/release/interleaf check examples/romans-8-study.leaf
+./crates/interleaf-core/target/release/interleaf bench
+```
+
+## License
+
+MIT

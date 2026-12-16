@@ -1,0 +1,25 @@
+{
+  "name": "interleaf",
+  "version": "0.1.0",
+  "private": false,
+  "type": "module",
+  "description": "Agent-first, human-editable plain-text Bible study artifacts language, strict-blame engine, and Effect UI reader (tentative name).",
+  "license": "MIT",
+  "scripts": {
+    "dev": "vite --host 0.0.0.0 --port 4179",
+    "build": "vite build",
+    "preview": "vite preview --host 0.0.0.0 --port 4179",
+    "typecheck": "tsc --noEmit",
+    "test:vectors": "bun run scripts/verify-vectors.ts",
+    "test:rust": "cargo test --manifest-path crates/interleaf-core/Cargo.toml",
+    "build:cli": "cargo build --release --manifest-path crates/interleaf-core/Cargo.toml",
+    "check": "bun run typecheck && bun run test:vectors && bun run test:rust && bun run build"
+  },
+  "dependencies": {
+    "effect": "^4.2.1"
+  },
+  "devDependencies": {
+    "typescript": "^7.0.2",
+    "vite": "^8.4.4"
+  }
+}

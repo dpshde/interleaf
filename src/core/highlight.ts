@@ -1,0 +1,139 @@
+export type TokenKind =
+  | "plain"
+  | "comment"
+  | "header-kw"
+  | "anchor"
+  | "kw"
+  | "op"
+  | "ref"
+  | "strongs"
+  | "string"
+  | "regex"
+  | "tag"
+  | "style-gold"
+  | "style-blue"
+  | "style-green"
+  | "style-pink"
+  | "style-purple"
+  | "style-orange"
+  | "style-underline"
+  | "bracket"
+  | "blame-ai"
+  | "blame-human"
+  | "blame-source"
+  | "date";
+
+export interface HighlightToken {
+  readonly kind: TokenKind;
+  readonly text: string;
+}
+
+const STYLE_WORDS = new Set(["gold", "blue", "green", "pink", "purple", "orange", "underline"]);
+const HEADER_KWS = new Set(["title", "v11n", "translation", "by", "status", "date"]);
+const STMT_KWS = new Set(["mark", "xref", "note", "chain", "rule", "where", "rel", "verified"]);
+const QUERY_OPS = new Set(["in", "and", "or", "not", "group"]);
+
+// Single-pass deterministic regex tokenizer for syntax highlighting
+const MASTER_RE =
+  /("(?:[^"\\]|\\.)*")|(\/(?:[^/\\]|\\.)+\/[gimsuy]*)|(@[1-3]?[A-Za-z]+(?:\.\d+(?:\.\d+(?:-\d+(?:\.\d+)?)?)?)?|@[1-3]?\s*[A-Za-z]+\s+\d+(?::\d+(?:-\d+(?::\d+)?)?)?)|(\b(?:ai|human|source|group|rule):[A-Za-z0-9._-]+\b)|(\b\d{4}-\d{2}-\d{2}\b)|(\b[GH]\d{1,5}\b)|(\b[1-3]?[A-Z]{2,3}\.\d+(?:\.\d+(?:-\d+(?:\.\d+)?)?)?\b)|(#[A-Za-z][A-Za-z0-9_-]*)|(<->|->|!=|[=~])|(\[|\])|(\bnote:|\b[A-Za-z][A-Za-z0-9_-]*\b)/g;
+
+function splitComment(line: string): { code: string; comment: string } {
+  let inQuote = false;
+  let inRegex = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '"' && !inRegex && line[i - 1] !== "\\") inQuote = !inQuote;
+    else if (ch === "/" && !inQuote && line[i - 1] !== "\\") inRegex = !inRegex;
+    else if (ch === "#" && !inQuote && !inRegex) {
+      const prev = i === 0 ? " " : line[i - 1];
+      const next = line[i + 1] ?? "";
+      if ((i === 0 || /\s/.test(prev)) && (next === " " || next === "\t" || next === "" || next === "#")) {
+        return { code: line.slice(0, i), comment: line.slice(i) };
+      }
+    }
+  }
+  return { code: line, comment: "" };
+}
+
+export function tokenizeScriptLine(line: string): readonly HighlightToken[] {
+  const { code, comment } = splitComment(line);
+  const tokens: HighlightToken[] = [];
+  const isTopLevel = !/^\s+/.test(line);
+  let last = 0;
+  let firstWordSeen = false;
+  let prevKeyword = "";
+
+  for (const m of code.matchAll(MASTER_RE)) {
+    const idx = m.index ?? 0;
+    if (idx > last) {
+      tokens.push({ kind: "plain", text: code.slice(last, idx) });
+    }
+    const text = m[0];
+    let kind: TokenKind = "plain";
+
+    if (m[1]) {
+      kind = "string";
+    } else if (m[2]) {
+      kind = "regex";
+    } else if (m[3]) {
+      kind = "anchor";
+    } else if (m[4]) {
+      if (text.startsWith("ai:")) kind = "blame-ai";
+      else if (text.startsWith("human:")) kind = "blame-human";
+      else kind = "blame-source";
+    } else if (m[5]) {
+      kind = "date";
+    } else if (m[6]) {
+      kind = "strongs";
+    } else if (m[7]) {
+      kind = "ref";
+    } else if (m[8]) {
+      kind = "tag";
+    } else if (m[9]) {
+      kind = "op";
+    } else if (m[10]) {
+      kind = "bracket";
+    } else if (m[11]) {
+      const lower = text.toLowerCase();
+      if (lower === "note:") {
+        kind = "kw";
+        prevKeyword = "note";
+      } else if (!firstWordSeen && isTopLevel && HEADER_KWS.has(lower)) {
+        kind = "header-kw";
+        prevKeyword = lower;
+      } else if (STMT_KWS.has(lower) && (prevKeyword !== "status" || lower === "verified")) {
+        kind = lower === "verified" ? "blame-human" : "kw";
+        prevKeyword = lower;
+      } else if (lower === "by" || lower === "status") {
+        kind = "header-kw";
+        prevKeyword = lower;
+      } else if (prevKeyword === "status" && (lower === "proposed" || lower === "draft")) {
+        kind = "blame-ai";
+      } else if (prevKeyword === "status" && lower === "verified") {
+        kind = "blame-human";
+      } else if (prevKeyword === "mark" && STYLE_WORDS.has(lower)) {
+        kind = `style-${lower}` as TokenKind;
+      } else if (QUERY_OPS.has(lower)) {
+        kind = "op";
+      } else if (text === "BSB" || text === "KJV" || text === "OT" || text === "NT") {
+        kind = "ref";
+      }
+      firstWordSeen = true;
+    }
+
+    tokens.push({ kind, text });
+    last = idx + text.length;
+  }
+
+  if (last < code.length) {
+    tokens.push({ kind: "plain", text: code.slice(last) });
+  }
+  if (comment) {
+    tokens.push({ kind: "comment", text: comment });
+  }
+  return tokens;
+}
+
+export function tokenizeScript(source: string): ReadonlyArray<readonly HighlightToken[]> {
+  return source.split(/\r?\n/).map(tokenizeScriptLine);
+}

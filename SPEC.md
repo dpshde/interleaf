@@ -1,0 +1,114 @@
+# Interleaf Specification (v0.1 — Draft)
+
+> **Working name:** `Interleaf` (`.leaf`) is a **tentative** working name and may change before v1.0.
+
+Interleaf is an **agent-first, human-editable plain-text format** for lifelong Bible study artifacts: highlights (`mark`), cross-references (`xref`), margin notes and outlines (`note` / `note:`), ordered chains (`chain`), and declarative study layers (`rule` + `where`).
+
+It is designed around four durability rules:
+
+1. **Readable without software:** A `.leaf` file holding 50 years of Scripture study (~2–3 MB) must remain legible to human eyes in any plain-text viewer decades from now.
+2. **Structurally strict human–AI blame:** Every artifact carries unambiguous origin (`human:*`, `source:*`, `ai:*`, `group:*`). Illegal blame states are unrepresentable: an `ai:*` actor is **always** `proposed` until a `human:*` actor stamps `verified human:<id> [YYYY-MM-DD]`, preserving original AI attribution forever.
+3. **Translation & versification safety:** Every coordinate anchors to a canonical Book–Chapter–Verse address (`ROM.8.1-4`, `ISA.52.13-53.12`) under an explicit versification (`v11n: eng` default, with the 1,189-chapter Protestant verse-count table embedded directly in every compliant parser). Phrase quotes are translation-tagged refinements that degrade gracefully when switching translations.
+4. **Multi-client interoperability:** Any client (web, iOS, CLI, Obsidian, MCP server, `route.bible`) proves conformance against `vectors/v0.1.json`.
+
+---
+
+## 1. Document Header
+
+Top-level key-value directives (column 0). **`by` is mandatory (`E001`)**.
+
+```text
+title "Romans 8 — Life in the Spirit"
+v11n eng                      # eng (default) | org | lxx
+translation BSB               # translation context for phrase quotes
+by human:dylan                # required: human:<id> | source:<id> | ai:<model> | group:<id>
+date 2026-12-15               # optional ISO-8601 YYYY-MM-DD
+```
+
+* `status` is **not** part of v0.1 canonical syntax. Trust is derived purely from `by` + `verified`. Legacy `status verified` on an `ai:*` actor MUST fail validation with `E003`.
+
+## 2. Canonical References & Cross-Chapter Pericopes
+
+| Form | Canonical Example | Accepted Human Aliases |
+|---|---|---|
+| Book | `ROM` | `Romans`, `Rom` |
+| Chapter | `PSA.51` | `Ps 51`, `Psalms 51` |
+| Chapter range | `ROM.5-8` | `Rom 5-8` |
+| Single verse | `ROM.8.15` | `rom8:15`, `Rom 8:15`, `ps 51 1` |
+| Same-chapter range | `ROM.8.1-4` | `Rom 8:1-4` |
+| Cross-chapter pericope | `ISA.52.13-53.12` | `Isa 52:13-53:12`, `GEN.1.1-2.3` |
+
+* Compliant parsers MUST validate chapter and verse upper bounds against the canonical `v11n: eng` 1,189-chapter table without requiring Bible text to be loaded (e.g., `ROM.13.14` is valid; `ROM.13.15` fails with `E004`).
+
+## 3. Passage Blocks (`@REF`)
+
+A top-level `@REF` anchors all indented statements beneath it until the next top-level directive:
+
+```text
+@ROM.8.1-2
+  mark blue "no condemnation" #justification
+  xref -> ROM.5.1, JHN.3.18 [rel parallel, by source:tsk]
+  xref -> ISA.53.5 [rel fulfills, by ai:gemini-4-neon]
+  note: #justification
+    - Forensic acquittal shifts Paul out of ch. 7's defeat into union with Christ.
+    - "No condemnation" (G2631) answers [[ROM.5.16]].
+```
+
+### Statements Inside `@REF`
+* **`mark <style> ["phrase"] [#tag...] [meta]`**
+  * `<style>`: `gold | blue | green | pink | purple | orange | underline`
+* **`xref (->|<->) <REF>[, <REF>...] [meta]`**
+  * `->` directed; `<->` bidirectional.
+  * Optional `rel`: `quotes | alludes | fulfills | parallel | contrasts | see` (default `see`).
+* **`note "<single-line text>" [#tag...] [meta]`**
+  * Supports inline `[[REF]]` links.
+* **`note: [#tag...] [meta]`** (multi-line / outline block)
+  * Collects all lines indented deeper than `note:`, including blank lines followed by deeper-indented paragraphs. No quote escaping required.
+
+## 4. Strict Trailing Metadata (`[...]`) & Tags
+
+* Trailing metadata `[...]` MUST be lexed **outside** string quotes so `[bracketed text]` inside a note never triggers metadata parsing.
+* Allowed bracket keys: `by <actor>`, `verified human:<id> [YYYY-MM-DD]`, `rel <rel>`, `date YYYY-MM-DD`, `translation <CODE>`.
+* Unrecognized trailing tokens outside `#tags` and `[...]` MUST fail validation with `E018` (strict agent validate-and-repair contract).
+
+## 5. Chains & Declarative Rules
+
+```text
+chain "Seed of the Woman" [rel fulfills, by human:dylan]
+  GEN.3.15 -> ISA.53.5 -> GAL.4.4 -> ROM.8.3 -> REV.12.9
+
+rule "Hebrew Chesed (H2617)" [by human:dylan]
+  where ref in OT and strongs = H2617
+  mark pink #chesed
+```
+
+* `chain` defaults to `rel see` unless `[rel ...]` is specified.
+* `rule` compiles deterministically to computed `mark` artifacts stamped `by rule:<slug>`, inheriting the rule's trust/verification state.
+
+## 6. Query Grammar (`where` Expressions)
+
+```text
+<verses|marks|xrefs|notes|artifacts|chains> [where <expr>] [group by book|chapter|by|style|rel]
+```
+
+* **Precedence (lowest to highest):** `or` < `and` < `not` < `( ... )` / `<field> <op> <value>`
+* **Operators:** `=` (exact / `*` suffix wildcard), `!=`, `in` (scope containment: `OT`, `NT`, section, book, chapter, or pericope), `~` (substring string `"..."` or regex `/.../i` containment).
+* **Core fields:** `ref`, `from`, `to`, `book`, `testament`, `section`, `by`, `actor`, `verified`, `trusted`, `style`, `tag`, `rel`, `kind`, `has` (`note | mark | xref | ai`), `text`, `text[<TR>]`.
+* **Pluggable provider fields:** `strongs`, `entity` (extensible by any host client via `StudyProvider`).
+
+## 7. Diagnostic Codes
+
+| Code | Severity | Meaning |
+|---|---|---|
+| `E001` | error | Missing required top-level `by <actor>` header |
+| `E002` | error | Invalid actor format (expected `human:\|source:\|ai:\|group:<id>`) |
+| `E003` | error | AI actor attempted `status verified` without human verification |
+| `E004` | error | Invalid Bible reference or verse out of canonical `v11n: eng` bounds |
+| `E005` | error | Non-human actor listed in `verified` |
+| `E006` | error | Incomplete `rule` block (missing `where` or `mark`) |
+| `E007` | error | Unknown `v11n` identifier |
+| `E011`–`E016` | error | Malformed `mark`, `xref`, `note`, `where`, or unknown statement |
+| `E017` | error | Unmatched `]` or unterminated string quote |
+| `E018` | error | Unrecognized trailing token (only `#tags` and `[...]` allowed) |
+| `W003` | warning | Non-canonical reference (run `fmt`) |
+| `W005` | warning | Redundant `status` keyword (trust is derived from `by` + `verified`) |
