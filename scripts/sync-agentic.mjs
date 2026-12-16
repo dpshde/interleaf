@@ -418,12 +418,31 @@ fs.writeFileSync(
 );
 
 // 9. Emit ultra-compact sharded data assets so initial reader load only ships Romans 8 BSB (~9 KB)
+// while any of the 66 books loads in ~25ms via `/data/bsb/{BOOK}.json` and full-Bible search loads lazily.
 const DATA_DIR = path.join(PUBLIC, "data");
-ensureDir(DATA_DIR);
+const BSB_BOOKS_DIR = path.join(DATA_DIR, "bsb");
+const KJV_BOOKS_DIR = path.join(DATA_DIR, "kjv");
+ensureDir(BSB_BOOKS_DIR);
+ensureDir(KJV_BOOKS_DIR);
 const fullCorpus = JSON.parse(fs.readFileSync(path.join(ROOT, "src/data/corpus.json"), "utf8"));
-const allChapterKeys = Array.from(new Set(fullCorpus.verses.map((v) => `${v.book}.${v.chapter}`)));
-const toCompactTuple = (v) => {
-  const row = [v.ref, v.text.BSB];
+const normalizeVerse = (v) => {
+  if (Array.isArray(v)) {
+    const [ref, bsb, kjv, entities, strongs] = v;
+    const [book, chStr] = ref.split(".");
+    return { ref, book, chapter: Number(chStr), bsb, kjv, entities, strongs };
+  }
+  return {
+    ref: v.ref,
+    book: v.book,
+    chapter: v.chapter,
+    bsb: v.text.BSB,
+    kjv: v.text.KJV,
+    entities: v.entities,
+    strongs: v.strongs,
+  };
+};
+const toBsbTuple = (v) => {
+  const row = [v.ref, v.bsb];
   const ents = v.entities && v.entities.length > 0 ? v.entities : null;
   const strs = v.strongs && v.strongs.length > 0 ? v.strongs : null;
   if (ents || strs) row.push(ents ?? []);
@@ -433,28 +452,73 @@ const toCompactTuple = (v) => {
 const seedVerses = [];
 const restVerses = [];
 const kjvMap = {};
-for (const v of fullCorpus.verses) {
-  kjvMap[v.ref] = v.text.KJV;
-  if (v.book === "ROM" && v.chapter === 8) seedVerses.push(toCompactTuple(v));
-  else restVerses.push(toCompactTuple(v));
+const bsbByBook = new Map();
+const kjvByBook = new Map();
+for (const rawV of fullCorpus.verses) {
+  const v = normalizeVerse(rawV);
+  const tuple = toBsbTuple(v);
+  kjvMap[v.ref] = v.kjv;
+  let bookList = bsbByBook.get(v.book);
+  if (!bookList) {
+    bookList = [];
+    bsbByBook.set(v.book, bookList);
+  }
+  bookList.push(tuple);
+  let bookKjv = kjvByBook.get(v.book);
+  if (!bookKjv) {
+    bookKjv = {};
+    kjvByBook.set(v.book, bookKjv);
+  }
+  bookKjv[v.ref] = v.kjv;
+  if (v.book === "ROM" && v.chapter === 8) seedVerses.push(tuple);
+  else restVerses.push(tuple);
 }
 const seedLayout = fullCorpus.chapterLayout?.["ROM.8"] ? { "ROM.8": fullCorpus.chapterLayout["ROM.8"] } : {};
 const restLayout = {};
+const layoutByBook = new Map();
 for (const [k, blocks] of Object.entries(fullCorpus.chapterLayout ?? {})) {
   if (k !== "ROM.8") restLayout[k] = blocks;
+  const bk = k.split(".")[0];
+  let bm = layoutByBook.get(bk);
+  if (!bm) {
+    bm = {};
+    layoutByBook.set(bk, bm);
+  }
+  bm[k] = blocks;
+}
+const allHeadings = fullCorpus.chapterHeadings ?? {};
+const headingsByBook = new Map();
+for (const [k, hs] of Object.entries(allHeadings)) {
+  const bk = k.split(".")[0];
+  let bm = headingsByBook.get(bk);
+  if (!bm) {
+    bm = {};
+    headingsByBook.set(bk, bm);
+  }
+  bm[k] = hs;
 }
 fs.writeFileSync(
   path.join(ROOT, "src/data/corpus-seed.json"),
   JSON.stringify({
-    loadedChapters: allChapterKeys,
     strongsLexicon: fullCorpus.strongsLexicon,
     chapterLayout: seedLayout,
     verses: seedVerses,
   }),
 );
+for (const [book, verses] of bsbByBook) {
+  const payload = { verses };
+  const bl = layoutByBook.get(book);
+  if (bl) payload.chapterLayout = bl;
+  const bh = headingsByBook.get(book);
+  if (bh) payload.chapterHeadings = bh;
+  fs.writeFileSync(path.join(BSB_BOOKS_DIR, `${book}.json`), JSON.stringify(payload));
+}
+for (const [book, map] of kjvByBook) {
+  fs.writeFileSync(path.join(KJV_BOOKS_DIR, `${book}.json`), JSON.stringify(map));
+}
 fs.writeFileSync(
   path.join(DATA_DIR, "corpus-bsb.json"),
-  JSON.stringify({ chapterLayout: restLayout, verses: restVerses }),
+  JSON.stringify({ chapterLayout: restLayout, chapterHeadings: allHeadings, verses: restVerses }),
 );
 fs.writeFileSync(path.join(DATA_DIR, "corpus-kjv.json"), JSON.stringify(kjvMap));
 if (fs.existsSync(path.join(ROOT, "src/data/route-bible-suggestions.json"))) {
@@ -471,9 +535,9 @@ fs.writeFileSync(
     "/assets/*",
     "  Cache-Control: public, max-age=31536000, immutable",
     "",
-    "/data/*.json",
+    "/data/*",
     "  Content-Type: application/json; charset=utf-8",
-    "  Cache-Control: public, max-age=3600",
+    "  Cache-Control: public, max-age=86400",
     "  Access-Control-Allow-Origin: *",
     "",
     "/*.md",

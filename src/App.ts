@@ -18,6 +18,8 @@ import {
   HydrateVault,
   ImportLeafFile,
   ImportWithWasm,
+  LoadBookBsb,
+  LoadBookKjv,
   LoadFontStyle,
   LoadFullBsb,
   LoadKjv,
@@ -52,9 +54,12 @@ import {
 import {
   demoStudyProvider,
   getProviderRevision,
+  isBookBsbLoaded,
+  isBookKjvLoaded,
   isFullBsbLoaded,
   isKjvLoaded,
   layoutForChapter,
+  LOADED_CHAPTER_SET,
   LOADED_CHAPTERS,
   nextLoadedChapter,
   prevLoadedChapter,
@@ -226,6 +231,7 @@ const Model = Schema.Struct({
   // Infinite scroll stream of consecutive chapters
   visibleChapters: Schema.Array(Schema.String),
   currentChapter: Schema.String,
+  pendingScrollRef: Schema.NullOr(Schema.String),
   openPanel: Panel,
   scriptTab: ScriptTab,
   scriptScope: ScriptScope,
@@ -484,6 +490,7 @@ const OmniRowRef = Html.ref("OmniBoxRow", "div");
 const FilterSearchRef = Html.ref("OmniFilterSearchInput", "input");
 const ScriptEditorRef = Html.ref("ScriptSourceEditor", "textarea");
 const ReaderTopRef = Html.ref("ReaderTopAnchor", "div");
+const VerseRef = Html.ref("ReaderVerse", "span");
 
 const QUERY_TARGETS = ["verses", "marks", "xrefs", "notes", "reads", "artifacts", "chapters", "chains"] as const;
 const GROUP_BY_FIELDS = ["book", "by", "rel", "tag", "style", "date"] as const;
@@ -1139,7 +1146,7 @@ function buildOmniEntries(model: Model): {
   if (parsedRef) {
     if (parsedRef.chapter !== null) {
       const chapKey = `${parsedRef.book}.${parsedRef.chapter}`;
-      const isLoaded = LOADED_CHAPTERS.includes(chapKey);
+      const isLoaded = LOADED_CHAPTER_SET.has(chapKey);
       const firstVerse =
         parsedRef.verseStart !== null ? `${chapKey}.${parsedRef.verseStart}` : `${chapKey}.1`;
       const preview = VERSE_BY_REF.get(firstVerse)?.text[model.translation];
@@ -1151,8 +1158,8 @@ function buildOmniEntries(model: Model): {
         subtitle: preview
           ? preview
           : isLoaded
-            ? `Open ${humanRefLabel(chapKey)}`
-            : `Valid canonical ref (${parsedRef.canonical}) — outside 32-chapter demo slice`,
+            ? `Open ${humanRefLabel(parsedRef.canonical)} in reader`
+            : `Valid canonical ref (${parsedRef.canonical})`,
         action: Msg.JumpToRef({ ref: parsedRef.canonical }),
       });
     } else {
@@ -1662,16 +1669,16 @@ function resolveLoadedChapterForRef(
   const p = parseRef(ref.replace(/^@/, ""));
   if (!p) return null;
   if (p.chapter === null) {
-    const firstChap = LOADED_CHAPTERS.find((c) => c.startsWith(`${p.book}.`));
+    const firstChap = LOADED_CHAPTER_SET.has(`${p.book}.1`) ? `${p.book}.1` : null;
     return firstChap ? { chap: firstChap, vStart: null, vEnd: null } : null;
   }
   const chap = `${p.book}.${p.chapter}`;
-  if (!LOADED_CHAPTERS.includes(chap)) return null;
+  if (!LOADED_CHAPTER_SET.has(chap)) return null;
   const endChap = p.endChapter !== null ? `${p.book}.${p.endChapter}` : chap;
   const vStart = p.verseStart !== null ? `${chap}.${p.verseStart}` : null;
   const vEnd =
     p.verseEnd !== null
-      ? LOADED_CHAPTERS.includes(endChap)
+      ? LOADED_CHAPTER_SET.has(endChap)
         ? `${endChap}.${p.verseEnd}`
         : vStart
       : vStart;
@@ -1682,7 +1689,7 @@ function refLinkTitle(canon: string): string {
   const target = resolveLoadedChapterForRef(canon);
   return target
     ? `Open ${humanRefLabel(canon)} in reader`
-    : `${humanRefLabel(canon)} — outside bundled demo chapters`;
+    : `${humanRefLabel(canon)} — invalid chapter reference`;
 }
 
 function renderRefLink(
@@ -1692,11 +1699,13 @@ function renderRefLink(
   label: string,
   cls: string,
 ) {
+  const loaded = resolveLoadedChapterForRef(canon) !== null;
   return h.a
     .key(key)
-    .class(cls)
+    .class(cls, !loaded && "is-unloaded")
     .attr("href", readerHrefForRef(canon))
     .attr("title", refLinkTitle(canon))
+    .attr("draggable", "false")
     .on(
       "click",
       ({ meta, ctrl, shift, alt, button }) =>
@@ -1704,6 +1713,40 @@ function renderRefLink(
       { preventDefault: true },
     )
     .children(label);
+}
+
+function renderScriptStringToken(
+  h: Html.H<Msg>,
+  text: string,
+  keyPrefix: string,
+): Array<View.Content<Msg>> {
+  if (!text.includes("[[") && !text.includes("@")) return [h.text(text)];
+  const parts: Array<View.Content<Msg>> = [];
+  const re = /\[\[([^\]]+)\]\]/g;
+  let last = 0;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) !== null) {
+    const start = m.index;
+    if (start > last) {
+      parts.push(...renderTextWithAtRefs(h, text.slice(last, start), `${keyPrefix}:a:${last}`, "tok-anchor-link"));
+    }
+    const inner = m[1];
+    const parsed = parseRef(inner);
+    if (parsed) {
+      parts.push(
+        h.text("[["),
+        renderRefLink(h, `${keyPrefix}:w:${start}`, parsed.canonical, inner, "tok-ref-link"),
+        h.text("]]"),
+      );
+    } else {
+      parts.push(h.text(m[0]));
+    }
+    last = start + m[0].length;
+  }
+  if (last < text.length) {
+    parts.push(...renderTextWithAtRefs(h, text.slice(last), `${keyPrefix}:a:${last}`, "tok-anchor-link"));
+  }
+  return parts;
 }
 
 function renderTextWithAtRefs(
@@ -2032,15 +2075,39 @@ function renderLeafDiffBox(
                 h.span.class("leaf-diff-sign").children(dl.kind === "add" ? "+" : dl.kind === "del" ? "−" : " "),
                 h.span.class("leaf-diff-code").children(
                   ...(segs.length > 0
-                    ? segs.map((seg, si) =>
-                        h.span
+                    ? segs.map((seg, si) => {
+                        if (seg.tokenKind === "anchor" && seg.text.startsWith("@")) {
+                          const parsedAnchor = parseRef(seg.text.slice(1));
+                          if (parsedAnchor) {
+                            return renderRefLink(
+                              h,
+                              `${keyPrefix}s:${si}`,
+                              parsedAnchor.canonical,
+                              seg.text,
+                              `tok-anchor tok-anchor-link${seg.changed ? " leaf-diff-inline" : ""}`,
+                            );
+                          }
+                        }
+                        if (seg.tokenKind === "ref") {
+                          const parsedRef = parseRef(seg.text);
+                          if (parsedRef) {
+                            return renderRefLink(
+                              h,
+                              `${keyPrefix}s:${si}`,
+                              parsedRef.canonical,
+                              seg.text,
+                              `tok-ref tok-ref-link${seg.changed ? " leaf-diff-inline" : ""}`,
+                            );
+                          }
+                        }
+                        return h.span
                           .key(`${keyPrefix}s:${si}`)
                           .class(
                             seg.tokenKind !== "plain" ? `tok-${seg.tokenKind}` : "",
                             seg.changed && "leaf-diff-inline",
                           )
-                          .children(seg.text),
-                      )
+                          .children(seg.text);
+                      })
                     : [h.text(" ")]),
                 ),
               );
@@ -2168,6 +2235,64 @@ function resolveChapterSliceLineMap(
   return chapterSlice?.lineMap ?? null;
 }
 
+function loadBooksForChapters(chapters: readonly string[], translation: Translation): AppCmd[] {
+  const seen = new Set<string>();
+  const cmds: AppCmd[] = [];
+  for (const ch of chapters) {
+    const book = ch.split(".")[0];
+    if (!book || seen.has(book)) continue;
+    seen.add(book);
+    if (translation === "KJV") {
+      if (!isBookKjvLoaded(book)) {
+        cmds.push(LoadBookKjv.make({ book }).pipe(Command.map(() => Msg.DataHydrated())));
+      }
+    } else if (!isBookBsbLoaded(book)) {
+      if (book !== "ROM" || chapters.some((c) => c.startsWith("ROM.") && c !== "ROM.8")) {
+        cmds.push(LoadBookBsb.make({ book }).pipe(Command.map(() => Msg.DataHydrated())));
+      }
+    }
+  }
+  return cmds;
+}
+
+function buildJumpToRefTransition(model: Model, ref: string) {
+  const target = resolveLoadedChapterForRef(ref);
+  if (!target) return null;
+  const stream = initialStreamFor(target.chap);
+  const canScrollVerseNow = target.vStart !== null && VERSE_BY_REF.has(target.vStart);
+  const nextModel = { ...model, currentChapter: target.chap };
+  const cmds: AppCmd[] = [
+    canScrollVerseNow
+      ? HtmlCommand.scrollIntoView(VerseRef.at(target.vStart!), () => Msg.Noop(), { block: "center" })
+      : HtmlCommand.scrollIntoView(ReaderTopRef, () => Msg.Noop()),
+    persistCmd(nextModel),
+    ...loadBooksForChapters(stream, model.translation),
+  ];
+  if (target.vStart && !getStudyTools()) {
+    cmds.push(LoadStudyTools.make().pipe(Command.map(() => Msg.DataHydrated())));
+  }
+  return {
+    patch: {
+      visibleChapters: stream,
+      currentChapter: target.chap,
+      pendingScrollRef: target.vStart && !canScrollVerseNow ? target.vStart : null,
+      chapterEditorDraft: model.currentChapter === target.chap ? model.chapterEditorDraft : null,
+      openPanel: "none" as Panel,
+      omniInput: "",
+      omniCursor: 0,
+      omniIndex: 0,
+      selAnchor: target.vStart,
+      selFocus: target.vEnd,
+      isDragging: false,
+      inlineDraft: "",
+      inlineCursor: 0,
+      inlineCompleteOpen: false,
+      editorCompleteOpen: false,
+    },
+    cmds,
+  };
+}
+
 export const App = Html.component({
   name: "InterleafApp",
   model: Model,
@@ -2180,7 +2305,7 @@ export const App = Html.component({
     const urlTarget = urlRefParam ? resolveLoadedChapterForRef(urlRefParam) : null;
     const startChapter =
       urlTarget?.chap ??
-      (saved?.currentChapter && LOADED_CHAPTERS.includes(saved.currentChapter)
+      (saved?.currentChapter && LOADED_CHAPTER_SET.has(saved.currentChapter)
         ? saved.currentChapter
         : initialPreset.chapter);
     const startSource = saved?.source ?? initialPreset.source;
@@ -2210,6 +2335,7 @@ export const App = Html.component({
       pendingImport: null,
       visibleChapters: initialStreamFor(startChapter),
       currentChapter: startChapter,
+      pendingScrollRef: urlTarget?.vStart && !VERSE_BY_REF.has(urlTarget.vStart) ? urlTarget.vStart : null,
       openPanel: "none",
       scriptTab: "source",
       scriptScope: "chapter",
@@ -2290,12 +2416,10 @@ export const App = Html.component({
         ),
       ),
     ];
-    if (startChapter !== "ROM.8") {
-      cmds.push(LoadFullBsb.make().pipe(Command.map(() => Msg.DataHydrated())));
+    if (urlTarget?.vStart && VERSE_BY_REF.has(urlTarget.vStart)) {
+      cmds.push(HtmlCommand.scrollIntoView(VerseRef.at(urlTarget.vStart), () => Msg.Noop(), { block: "center" }));
     }
-    if (startTranslation === "KJV") {
-      cmds.push(LoadKjv.make().pipe(Command.map(() => Msg.DataHydrated())));
-    }
+    cmds.push(...loadBooksForChapters(initialModel.visibleChapters, startTranslation));
     if (startLayers.length > 0 || urlTarget?.vStart) {
       cmds.push(LoadStudyTools.make().pipe(Command.map(() => Msg.DataHydrated())));
     }
@@ -2397,11 +2521,11 @@ export const App = Html.component({
           filterSearch: "",
         });
         const cmds: AppCmd[] = [];
-        if (next === "chapter" && !isFullBsbLoaded()) {
-          cmds.push(LoadFullBsb.make().pipe(Command.map(() => Msg.DataHydrated())));
-        }
         if (next === "omni") {
           if (!isFullBsbLoaded()) cmds.push(LoadFullBsb.make().pipe(Command.map(() => Msg.DataHydrated())));
+          if ($.model.translation === "KJV" && !isKjvLoaded()) {
+            cmds.push(LoadKjv.make().pipe(Command.map(() => Msg.DataHydrated())));
+          }
           if (!getStudyTools()) cmds.push(LoadStudyTools.make().pipe(Command.map(() => Msg.DataHydrated())));
           cmds.push(
             HtmlCommand.focus(OmniInputRef, () => Msg.Noop()),
@@ -2430,17 +2554,17 @@ export const App = Html.component({
         }),
 
       SelectChapter: ({ chapter }) => {
+        const stream = initialStreamFor(chapter);
         const next = { ...$.model, currentChapter: chapter };
         const cmds: AppCmd[] = [
           HtmlCommand.scrollIntoView(ReaderTopRef, () => Msg.Noop()),
           persistCmd(next),
+          ...loadBooksForChapters(stream, $.model.translation),
         ];
-        if (!isFullBsbLoaded() && chapter !== "ROM.8") {
-          cmds.push(LoadFullBsb.make().pipe(Command.map(() => Msg.DataHydrated())));
-        }
         return $.evolve({
-          visibleChapters: initialStreamFor(chapter),
+          visibleChapters: stream,
           currentChapter: chapter,
+          pendingScrollRef: null,
           openPanel: "none",
           selAnchor: null,
           selFocus: null,
@@ -2452,22 +2576,22 @@ export const App = Html.component({
       SelectPreset: ({ id }) => {
         const p = PRESETS.find((x) => x.id === id) ?? PRESETS[0];
         const hasErr = parseDocument(p.source).diagnostics.some((d) => d.severity === "error");
+        const stream = initialStreamFor(p.chapter);
         const next = { ...$.model, source: p.source, currentChapter: p.chapter };
         const cmds: AppCmd[] = [
           HtmlCommand.scrollIntoView(ReaderTopRef, () => Msg.Noop()),
           persistCmd(next),
+          ...loadBooksForChapters(stream, $.model.translation),
         ];
-        if (!isFullBsbLoaded() && p.chapter !== "ROM.8") {
-          cmds.push(LoadFullBsb.make().pipe(Command.map(() => Msg.DataHydrated())));
-        }
         if (hasErr && !getStudyTools()) {
           cmds.push(LoadStudyTools.make().pipe(Command.map(() => Msg.DataHydrated())));
         }
         return $.evolve({
           presetId: p.id,
           source: p.source,
-          visibleChapters: initialStreamFor(p.chapter),
+          visibleChapters: stream,
           currentChapter: p.chapter,
+          pendingScrollRef: null,
           selAnchor: null,
           selFocus: null,
           isDragging: false,
@@ -2477,31 +2601,9 @@ export const App = Html.component({
       },
 
       JumpToRef: ({ ref }) => {
-        const target = resolveLoadedChapterForRef(ref);
-        if (!target) return $.model;
-        const cmds: AppCmd[] = [
-          HtmlCommand.scrollIntoView(ReaderTopRef, () => Msg.Noop()),
-        ];
-        if (!isFullBsbLoaded() && target.chap !== "ROM.8") {
-          cmds.push(LoadFullBsb.make().pipe(Command.map(() => Msg.DataHydrated())));
-        }
-        if (target.vStart && !getStudyTools()) {
-          cmds.push(LoadStudyTools.make().pipe(Command.map(() => Msg.DataHydrated())));
-        }
-        return $.evolve({
-          visibleChapters: initialStreamFor(target.chap),
-          currentChapter: target.chap,
-          openPanel: "none",
-          omniInput: "",
-          omniCursor: 0,
-          omniIndex: 0,
-          selAnchor: target.vStart,
-          selFocus: target.vEnd,
-          isDragging: false,
-          inlineDraft: "",
-          inlineCursor: 0,
-          inlineCompleteOpen: false,
-        }).run(...cmds);
+        const res = buildJumpToRefTransition($.model, ref);
+        if (!res) return $.model;
+        return $.evolve(res.patch).run(...res.cmds);
       },
 
       // Infinite scroll: seamlessly append next chapter or prepend previous chapter
@@ -2513,9 +2615,8 @@ export const App = Html.component({
         const step = $.evolve({
           visibleChapters: [...$.model.visibleChapters, next],
         });
-        return !isFullBsbLoaded()
-          ? step.run(LoadFullBsb.make().pipe(Command.map(() => Msg.DataHydrated())))
-          : step;
+        const cmds = loadBooksForChapters([next], $.model.translation);
+        return cmds.length > 0 ? step.run(...cmds) : step;
       },
 
       PrependPrevChapter: () => {
@@ -2527,9 +2628,8 @@ export const App = Html.component({
           visibleChapters: [prev, ...$.model.visibleChapters],
           currentChapter: prev,
         });
-        return !isFullBsbLoaded()
-          ? step.run(LoadFullBsb.make().pipe(Command.map(() => Msg.DataHydrated())))
-          : step;
+        const cmds = loadBooksForChapters([prev], $.model.translation);
+        return cmds.length > 0 ? step.run(...cmds) : step;
       },
 
       ChapterEnteredView: ({ chapter }) =>
@@ -2865,32 +2965,28 @@ export const App = Html.component({
         }
         const a = picked.action;
         if (a._tag === "SelectChapter") {
+          const stream = initialStreamFor(a.chapter);
+          const cmds: AppCmd[] = [
+            HtmlCommand.scrollIntoView(ReaderTopRef, () => Msg.Noop()),
+            persistCmd({ ...$.model, currentChapter: a.chapter }),
+            ...loadBooksForChapters(stream, $.model.translation),
+          ];
           return $.evolve({
-            visibleChapters: initialStreamFor(a.chapter),
+            visibleChapters: stream,
             currentChapter: a.chapter,
+            pendingScrollRef: null,
             openPanel: "none",
             omniInput: "",
             omniCursor: 0,
             omniIndex: 0,
             selAnchor: null,
             selFocus: null,
-          }).run(HtmlCommand.scrollIntoView(ReaderTopRef, () => Msg.Noop()));
+          }).run(...cmds);
         }
         if (a._tag === "JumpToRef") {
-          const target = resolveLoadedChapterForRef(a.ref);
-          if (!target) return $.model;
-          return $.evolve({
-            visibleChapters: initialStreamFor(target.chap),
-            currentChapter: target.chap,
-            openPanel: "none",
-            omniInput: "",
-            omniCursor: 0,
-            omniIndex: 0,
-            selAnchor: target.vStart,
-            selFocus: target.vEnd,
-            isDragging: false,
-            inlineDraft: "",
-          }).run(HtmlCommand.scrollIntoView(ReaderTopRef, () => Msg.Noop()));
+          const res = buildJumpToRefTransition($.model, a.ref);
+          if (!res) return $.model;
+          return $.evolve(res.patch).run(...res.cmds);
         }
         if (a._tag === "OmniSetQuery") {
           const cmds: AppCmd[] = [
@@ -2912,10 +3008,8 @@ export const App = Html.component({
         if (a._tag === "SetTranslation") {
           const cmds: AppCmd[] = [
             persistCmd({ ...$.model, translation: a.translation }),
+            ...(a.translation === "KJV" ? loadBooksForChapters($.model.visibleChapters, "KJV") : []),
           ];
-          if (a.translation === "KJV" && !isKjvLoaded()) {
-            cmds.push(LoadKjv.make().pipe(Command.map(() => Msg.DataHydrated())));
-          }
           return $.evolve({
             translation: a.translation,
             openPanel: "none",
@@ -4310,10 +4404,10 @@ export const App = Html.component({
           ghTokenDraft: "",
         }).run(DisconnectGitHub.make()),
       SetTranslation: ({ translation }) => {
-        const cmds: AppCmd[] = [persistCmd({ ...$.model, translation })];
-        if (translation === "KJV" && !isKjvLoaded()) {
-          cmds.push(LoadKjv.make().pipe(Command.map(() => Msg.DataHydrated())));
-        }
+        const cmds: AppCmd[] = [
+          persistCmd({ ...$.model, translation }),
+          ...(translation === "KJV" ? loadBooksForChapters($.model.visibleChapters, "KJV") : []),
+        ];
         return $.evolve({ translation }).run(...cmds);
       },
       SetV11n: ({ v11n }) =>
@@ -4351,7 +4445,15 @@ export const App = Html.component({
           persistCmd({ ...$.model, theme: nextTheme }),
         );
       },
-      DataHydrated: () => $.evolve({ dataRev: $.model.dataRev + 1 }),
+      DataHydrated: () => {
+        const pending = $.model.pendingScrollRef;
+        if (pending && VERSE_BY_REF.has(pending)) {
+          return $.evolve({ dataRev: $.model.dataRev + 1, pendingScrollRef: null }).run(
+            HtmlCommand.scrollIntoView(VerseRef.at(pending), () => Msg.Noop(), { block: "center" }),
+          );
+        }
+        return $.evolve({ dataRev: $.model.dataRev + 1 });
+      },
       SkillMdLoaded: ({ content }) => $.evolve({ skillMd: content }),
       Noop: () => $.model,
     }),
@@ -5397,6 +5499,7 @@ export const App = Html.component({
 
                         const node = h.span
                           .key(vr)
+                          .ref(VerseRef.at(vr))
                           .class("v-inline", isSelected && "is-selected")
                           .on("pointerdown", ({ shift }) => Msg.VersePointerDown({ ref: vr, shift }))
                           .on("pointerenter", () => Msg.VersePointerEnter({ ref: vr }))
@@ -6045,6 +6148,24 @@ export const App = Html.component({
                                                 "tok-anchor tok-anchor-link",
                                               );
                                             }
+                                          }
+                                          if (tok.kind === "ref") {
+                                            const parsedRef = parseRef(tok.text);
+                                            if (parsedRef) {
+                                              return renderRefLink(
+                                                h,
+                                                `t:${li}:${ti}`,
+                                                parsedRef.canonical,
+                                                tok.text,
+                                                "tok-ref tok-ref-link",
+                                              );
+                                            }
+                                          }
+                                          if (tok.kind === "string" && (tok.text.includes("[[") || tok.text.includes("@"))) {
+                                            return h.span
+                                              .key(`t:${li}:${ti}`)
+                                              .class("tok-string")
+                                              .children(...renderScriptStringToken(h, tok.text, `ts:${li}:${ti}`));
                                           }
                                           return h.span.key(`t:${li}:${ti}`).class(`tok-${tok.kind}`).children(tok.text);
                                         })

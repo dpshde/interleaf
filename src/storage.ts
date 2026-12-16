@@ -34,7 +34,7 @@ import {
   saveIdbWorkspace,
 } from "./core/idb-store";
 import { mergeLeafForSync } from "./core/sync-merge";
-import { loadFullBsbCorpus, loadKjvTranslation } from "./demo-provider";
+import { loadBookBsb, loadBookKjv, loadFullBsbCorpus, loadKjvTranslation } from "./demo-provider";
 import { ensureFontStylesheet, ensureStudyTools, ensureWasmReady } from "./study-tools-loader";
 
 const STORAGE_KEY = "interleaf.workspace.v1";
@@ -1408,6 +1408,18 @@ export const DisconnectGitHub = Command.make("DisconnectGitHub", {}, () =>
     await saveIdbGitHubConfig(null);
     return Component.noop;
   }),
+);
+
+export const LoadBookBsb = Command.make(
+  "LoadBookBsb",
+  { args: { book: Schema.String } },
+  ({ book }) => Effect.promise(() => loadBookBsb(book)),
+);
+
+export const LoadBookKjv = Command.make(
+  "LoadBookKjv",
+  { args: { book: Schema.String } },
+  ({ book }) => Effect.promise(() => loadBookKjv(book)),
 );
 
 export const LoadFullBsb = Command.make("LoadFullBsb", {}, () =>

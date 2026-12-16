@@ -558,6 +558,7 @@ body,
   display: inline;
   cursor: pointer;
   border-radius: 2px;
+  scroll-margin-top: 84px;
   transition: background 0.08s ease;
 }
 
@@ -2605,19 +2606,45 @@ body,
   caret-color: var(--ink);
 }
 
-.tok-anchor-link {
+.tok-anchor-link,
+.tok-ref-link {
   pointer-events: auto;
   cursor: pointer;
-  color: var(--syn-anchor);
-  font-weight: 700;
   text-decoration: none;
   border-radius: 2px;
 }
 
+.tok-anchor-link {
+  color: var(--syn-anchor);
+  font-weight: 700;
+}
+
+.tok-ref-link {
+  color: var(--syn-ref);
+  font-weight: 600;
+}
+
+.tok-string .tok-ref-link,
+.tok-string .tok-anchor-link {
+  font-weight: inherit;
+}
+
 .tok-anchor-link:hover,
-.tok-anchor-link:focus-visible {
+.tok-anchor-link:focus-visible,
+.tok-ref-link:hover,
+.tok-ref-link:focus-visible {
   text-decoration: underline;
   text-underline-offset: 2px;
+}
+
+.tok-anchor-link.is-unloaded,
+.tok-ref-link.is-unloaded {
+  cursor: default;
+}
+
+.tok-anchor-link.is-unloaded:hover,
+.tok-ref-link.is-unloaded:hover {
+  text-decoration-style: dotted;
 }
 
 .code-raw-layer::selection {

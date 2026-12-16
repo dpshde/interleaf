@@ -1,5 +1,6 @@
 import corpusSeed from "./data/corpus-seed.json";
 import {
+  BOOKS,
   expandRefToVerses,
   parseRef,
   type ChapterBlock,
@@ -15,11 +16,19 @@ import {
 import { engMaxVerse } from "./core/v11n-eng";
 
 type CompactVerseTuple = readonly [string, string, (readonly string[])?, (readonly string[])?];
+type CompactFullTuple = readonly [string, string, string, (readonly string[])?, (readonly string[])?];
+type ChapterHeadingList = ReadonlyArray<readonly [number, string]>;
 
 interface SeedCorpus {
-  readonly loadedChapters: readonly string[];
+  readonly loadedChapters?: readonly string[];
   readonly strongsLexicon: readonly StrongsEntry[];
   readonly chapterLayout: Record<string, ChapterBlock[]>;
+  readonly verses: readonly CompactVerseTuple[];
+}
+
+interface BsbShardPayload {
+  readonly chapterLayout?: Record<string, ChapterBlock[]>;
+  readonly chapterHeadings?: Record<string, ChapterHeadingList>;
   readonly verses: readonly CompactVerseTuple[];
 }
 
@@ -41,14 +50,30 @@ export const STRONGS_BY_CODE: ReadonlyMap<string, StrongsEntry> = new Map(
   STRONGS_LEXICON.map((s) => [s.code, s]),
 );
 
-export const LOADED_CHAPTERS: readonly string[] = SEED.loadedChapters;
+// Full 66-book Protestant canon (1,189 chapters) in canonical order
+export const LOADED_CHAPTERS: readonly string[] = BOOKS.flatMap((b) =>
+  Array.from({ length: b.chapters }, (_, i) => `${b.code}.${i + 1}`),
+);
+export const LOADED_CHAPTER_SET: ReadonlySet<string> = new Set(LOADED_CHAPTERS);
+const LOADED_CHAPTER_INDEX: ReadonlyMap<string, number> = new Map(
+  LOADED_CHAPTERS.map((ch, idx) => [ch, idx]),
+);
 
 const versesList: VerseEntry[] = [];
 export const CORPUS_VERSES: readonly VerseEntry[] = versesList;
 const verseByRef = new Map<string, VerseEntry>();
 export const VERSE_BY_REF: ReadonlyMap<string, VerseEntry> = verseByRef;
+const versesByChapter = new Map<string, VerseEntry[]>();
 const chapterLayout: Record<string, ChapterBlock[]> = { ...SEED.chapterLayout };
+const chapterHeadings: Record<string, ChapterHeadingList> = {};
+const generatedLayoutCache = new Map<string, ChapterBlock[]>();
 const hydratedChapters = new Set<string>();
+const loadedBsbBooks = new Set<string>();
+const loadedKjvBooks = new Set<string>();
+const pendingBsbBookPromises = new Map<string, Promise<boolean>>();
+const pendingKjvBookPromises = new Map<string, Promise<boolean>>();
+
+const POETRY_BOOKS = new Set(["PSA", "PRO", "SNG", "LAM"]);
 
 let providerRevision = 1;
 let fullBsbLoaded = false;
@@ -63,6 +88,23 @@ let rbEntities: SuggestedEntity[] = [];
 let rbReadingPlans: string[] = [];
 let rbCanonicalTopics: string[] = [];
 
+function indexVerseEntry(entry: VerseEntry): void {
+  versesList.push(entry);
+  verseByRef.set(entry.ref, entry);
+  const chapKey = `${entry.book}.${entry.chapter}`;
+  let list = versesByChapter.get(chapKey);
+  if (!list) {
+    list = [];
+    versesByChapter.set(chapKey, list);
+  }
+  list.push(entry);
+  if (list.length > 1 && list[list.length - 2].verse > entry.verse) {
+    list.sort((a, b) => a.verse - b.verse);
+  }
+  hydratedChapters.add(chapKey);
+  generatedLayoutCache.delete(chapKey);
+}
+
 function hydrateTuple(t: CompactVerseTuple, kjvText?: string): void {
   const [ref, bsb, entities, strongs] = t;
   if (verseByRef.has(ref)) return;
@@ -70,7 +112,7 @@ function hydrateTuple(t: CompactVerseTuple, kjvText?: string): void {
   const book = parts[0];
   const chapter = Number(parts[1]);
   const verse = Number(parts[2]);
-  const entry: VerseEntry = {
+  indexVerseEntry({
     ref,
     book,
     chapter,
@@ -78,10 +120,7 @@ function hydrateTuple(t: CompactVerseTuple, kjvText?: string): void {
     text: { BSB: bsb, KJV: kjvText ?? bsb },
     entities: entities ?? [],
     strongs: strongs ?? [],
-  };
-  versesList.push(entry);
-  verseByRef.set(ref, entry);
-  hydratedChapters.add(`${book}.${chapter}`);
+  });
 }
 
 function hydrateRbBundle(bundle: RouteBibleSuggestionBundle): void {
@@ -97,7 +136,7 @@ function hydrateRbBundle(bundle: RouteBibleSuggestionBundle): void {
   suggestionsLoaded = true;
 }
 
-// Hydrate initial seed (Romans 8 BSB — 8.4 KB raw / 3.1 KB gz) synchronously for instant first paint
+// Hydrate initial seed (Romans 8 BSB — ~8.4 KB raw / 3.1 KB gz) synchronously for instant first paint
 for (const t of SEED.verses) {
   hydrateTuple(t);
 }
@@ -106,7 +145,7 @@ const isBrowserRuntime = typeof window !== "undefined" && typeof document !== "u
 
 /**
  * Hydrates full corpus + route.bible suggestions from local disk in Node/Bun CLI & test runs
- * without bundling the 407 KB raw JSON datasets into the browser JS payload.
+ * without bundling the JSON datasets into the browser JS payload.
  */
 export async function hydrateDemoProviderFromDisk(): Promise<void> {
   if (isBrowserRuntime) return;
@@ -119,17 +158,37 @@ export async function hydrateDemoProviderFromDisk(): Promise<void> {
   const fullUrl = new URL(`${dataPrefix}corpus.json`, import.meta.url);
   if (fsMod.existsSync(fullUrl)) {
     const full = JSON.parse(fsMod.readFileSync(fullUrl, "utf8")) as {
-      verses: VerseEntry[];
+      verses: ReadonlyArray<VerseEntry | CompactFullTuple>;
       chapterLayout?: Record<string, ChapterBlock[]>;
+      chapterHeadings?: Record<string, ChapterHeadingList>;
     };
     versesList.length = 0;
     verseByRef.clear();
+    versesByChapter.clear();
+    generatedLayoutCache.clear();
     for (const v of full.verses) {
-      versesList.push(v);
-      verseByRef.set(v.ref, v);
-      hydratedChapters.add(`${v.book}.${v.chapter}`);
+      if (Array.isArray(v)) {
+        const [ref, bsb, kjv, entities, strongs] = v;
+        const parts = ref.split(".");
+        indexVerseEntry({
+          ref,
+          book: parts[0],
+          chapter: Number(parts[1]),
+          verse: Number(parts[2]),
+          text: { BSB: bsb, KJV: kjv },
+          entities: entities ?? [],
+          strongs: strongs ?? [],
+        });
+      } else {
+        indexVerseEntry(v as VerseEntry);
+      }
     }
     if (full.chapterLayout) Object.assign(chapterLayout, full.chapterLayout);
+    if (full.chapterHeadings) Object.assign(chapterHeadings, full.chapterHeadings);
+    for (const b of BOOKS) {
+      loadedBsbBooks.add(b.code);
+      loadedKjvBooks.add(b.code);
+    }
     fullBsbLoaded = true;
     kjvLoaded = true;
   }
@@ -148,6 +207,14 @@ export function isChapterHydrated(chapterRef: string): boolean {
   return hydratedChapters.has(chapterRef);
 }
 
+export function isBookBsbLoaded(book: string): boolean {
+  return fullBsbLoaded || loadedBsbBooks.has(book);
+}
+
+export function isBookKjvLoaded(book: string): boolean {
+  return kjvLoaded || loadedKjvBooks.has(book);
+}
+
 export function isFullBsbLoaded(): boolean {
   return fullBsbLoaded;
 }
@@ -160,15 +227,70 @@ export function isSuggestionsLoaded(): boolean {
   return suggestionsLoaded;
 }
 
+export function loadBookBsb(book: string): Promise<boolean> {
+  if (!isBrowserRuntime || fullBsbLoaded || loadedBsbBooks.has(book)) {
+    return Promise.resolve(false);
+  }
+  const existing = pendingBsbBookPromises.get(book);
+  if (existing) return existing;
+  const p = fetch(`/data/bsb/${book}.json`)
+    .then((r) => (r.ok ? (r.json() as Promise<BsbShardPayload>) : null))
+    .then((data) => {
+      if (!data) return false;
+      if (data.chapterLayout) Object.assign(chapterLayout, data.chapterLayout);
+      if (data.chapterHeadings) Object.assign(chapterHeadings, data.chapterHeadings);
+      for (const t of data.verses) hydrateTuple(t);
+      loadedBsbBooks.add(book);
+      providerRevision++;
+      return true;
+    })
+    .catch(() => false)
+    .finally(() => {
+      pendingBsbBookPromises.delete(book);
+    });
+  pendingBsbBookPromises.set(book, p);
+  return p;
+}
+
+export function loadBookKjv(book: string): Promise<boolean> {
+  if (!isBrowserRuntime || kjvLoaded || loadedKjvBooks.has(book)) {
+    return Promise.resolve(false);
+  }
+  const existing = pendingKjvBookPromises.get(book);
+  if (existing) return existing;
+  const p = Promise.all([
+    loadBookBsb(book),
+    fetch(`/data/kjv/${book}.json`).then((r) => (r.ok ? (r.json() as Promise<Record<string, string>>) : null)),
+  ])
+    .then(([, kjvMap]) => {
+      if (!kjvMap) return false;
+      for (const [ref, kjv] of Object.entries(kjvMap)) {
+        const entry = verseByRef.get(ref);
+        if (entry) (entry.text as { BSB: string; KJV: string }).KJV = kjv;
+      }
+      loadedKjvBooks.add(book);
+      providerRevision++;
+      return true;
+    })
+    .catch(() => false)
+    .finally(() => {
+      pendingKjvBookPromises.delete(book);
+    });
+  pendingKjvBookPromises.set(book, p);
+  return p;
+}
+
 export function loadFullBsbCorpus(): Promise<boolean> {
   if (fullBsbLoaded || !isBrowserRuntime) return Promise.resolve(false);
   if (fullBsbPromise) return fullBsbPromise;
   fullBsbPromise = fetch("/data/corpus-bsb.json")
-    .then((r) => (r.ok ? (r.json() as Promise<{ chapterLayout?: Record<string, ChapterBlock[]>; verses: CompactVerseTuple[] }>) : null))
+    .then((r) => (r.ok ? (r.json() as Promise<BsbShardPayload>) : null))
     .then((data) => {
       if (!data) return false;
       if (data.chapterLayout) Object.assign(chapterLayout, data.chapterLayout);
+      if (data.chapterHeadings) Object.assign(chapterHeadings, data.chapterHeadings);
       for (const t of data.verses) hydrateTuple(t);
+      for (const b of BOOKS) loadedBsbBooks.add(b.code);
       fullBsbLoaded = true;
       providerRevision++;
       return true;
@@ -193,6 +315,7 @@ export function loadKjvTranslation(): Promise<boolean> {
         const kjv = kjvMap[v.ref];
         if (kjv) (v.text as { BSB: string; KJV: string }).KJV = kjv;
       }
+      for (const b of BOOKS) loadedKjvBooks.add(b.code);
       kjvLoaded = true;
       providerRevision++;
       return true;
@@ -303,26 +426,63 @@ function sectionsForChapter(chapterRef: string): readonly PericopeSection[] {
 }
 
 export function versesInChapter(chapterRef: string): readonly VerseEntry[] {
-  const [book, chStr] = chapterRef.split(".");
-  const ch = Number(chStr);
-  return versesList.filter((v) => v.book === book && v.chapter === ch);
+  return versesByChapter.get(chapterRef) ?? [];
 }
 
 export function layoutForChapter(chapterRef: string): readonly ChapterBlock[] {
-  const blocks = chapterLayout[chapterRef];
-  if (blocks && blocks.length > 0) return blocks;
-  return [{ kind: "para", poetry: false, verses: versesInChapter(chapterRef).map((v) => v.ref) }];
+  const curated = chapterLayout[chapterRef];
+  if (curated && curated.length > 0) return curated;
+  const cached = generatedLayoutCache.get(chapterRef);
+  if (cached) return cached;
+
+  const verses = versesByChapter.get(chapterRef);
+  if (!verses || verses.length === 0) return [];
+
+  const [book, chStr] = chapterRef.split(".");
+  const chNum = Number(chStr);
+  const poetry = POETRY_BOOKS.has(book) || (book === "JOB" && chNum >= 3 && chNum <= 41);
+  const headings = chapterHeadings[chapterRef] ?? [];
+  const headingAtVerse = new Map<number, string[]>();
+  for (const [startV, title] of headings) {
+    const list = headingAtVerse.get(startV) ?? [];
+    list.push(title);
+    headingAtVerse.set(startV, list);
+  }
+
+  const blocks: ChapterBlock[] = [];
+  let para: string[] = [];
+  const maxParaLen = poetry ? 6 : 5;
+  const flush = () => {
+    if (para.length > 0) {
+      blocks.push({ kind: "para", poetry, verses: para });
+      para = [];
+    }
+  };
+
+  for (const v of verses) {
+    const hs = headingAtVerse.get(v.verse);
+    if (hs) {
+      flush();
+      for (const title of hs) blocks.push({ kind: "heading", text: title });
+    }
+    para.push(v.ref);
+    if (para.length >= maxParaLen) flush();
+  }
+  flush();
+
+  generatedLayoutCache.set(chapterRef, blocks);
+  return blocks;
 }
 
 export function nextLoadedChapter(chapterRef: string): string | null {
-  const idx = LOADED_CHAPTERS.indexOf(chapterRef);
-  if (idx === -1 || idx + 1 >= LOADED_CHAPTERS.length) return null;
+  const idx = LOADED_CHAPTER_INDEX.get(chapterRef);
+  if (idx === undefined || idx + 1 >= LOADED_CHAPTERS.length) return null;
   return LOADED_CHAPTERS[idx + 1];
 }
 
 export function prevLoadedChapter(chapterRef: string): string | null {
-  const idx = LOADED_CHAPTERS.indexOf(chapterRef);
-  if (idx <= 0) return null;
+  const idx = LOADED_CHAPTER_INDEX.get(chapterRef);
+  if (idx === undefined || idx <= 0) return null;
   return LOADED_CHAPTERS[idx - 1];
 }
 
