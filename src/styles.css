@@ -157,7 +157,7 @@ body,
 .top-nav {
   position: sticky;
   top: 0;
-  z-index: 30;
+  z-index: 35;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -250,6 +250,15 @@ body,
   color: var(--ink);
 }
 
+.nav-aa-btn {
+  width: auto;
+  padding: 0 9px;
+  font-family: var(--font-serif);
+  font-size: 14.5px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+}
+
 .guide-dot {
   position: absolute;
   top: 7px;
@@ -298,8 +307,44 @@ body,
   margin-bottom: 56px;
 }
 
+.book-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  border: none;
+  background: transparent;
+  padding: 0;
+  margin: 14px 0 0;
+  font-family: var(--font-ui);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-faint);
+  cursor: pointer;
+}
+
+.book-eyebrow:hover,
+.book-eyebrow.is-selected {
+  color: var(--accent);
+}
+
+.book-eyebrow-meta {
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  text-transform: none;
+  color: var(--ink-soft);
+}
+
+.chapter-head-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 10px 0 14px;
+}
+
 .chapter-heading {
-  margin: 22px 0 14px;
+  margin: 0;
   font-family: var(--font-serif);
   font-size: 36px;
   font-weight: 500;
@@ -318,6 +363,41 @@ body,
 
 .chapter-heading.is-selected {
   color: var(--accent);
+}
+
+.chapter-read-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-faint);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 500;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: color 0.12s ease, background 0.12s ease, border-color 0.12s ease;
+}
+
+.chapter-read-btn:hover {
+  background: var(--subtle);
+  border-color: var(--border);
+  color: var(--ink);
+}
+
+.chapter-read-btn.has-reads {
+  color: var(--ink-soft);
+}
+
+.chapter-read-btn.is-done {
+  background: var(--ok-soft);
+  color: var(--ok);
+  font-weight: 600;
 }
 
 .chap-ai-dot {
@@ -344,25 +424,6 @@ body,
   font-family: var(--font-ui);
   font-size: 13px;
   line-height: 1.55;
-  color: var(--ink-soft);
-}
-
-.book-notes-list {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding-left: 10px;
-  border-left: 2px solid var(--border);
-}
-
-.book-note-row {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px;
-  font-size: 12.5px;
-  line-height: 1.5;
   color: var(--ink-soft);
 }
 
@@ -1026,54 +1087,179 @@ body,
 }
 
 /* ==========================================================================
-   LAYER 1 — CHAPTER MENU & FLOATING ⌘K OMNIBOX
+   LAYER 1 — FLOATING SINGLE-JOB POPOVERS (NAVIGATION + DISPLAY) & ⌘K OMNIBOX
    ========================================================================== */
-.drop-sheet {
-  border-bottom: 1px solid var(--border);
-  background: var(--subtle);
+.popover-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 28;
+  background: transparent;
 }
 
-.drop-inner {
-  max-width: 660px;
-  margin: 0 auto;
-  padding: 14px 24px 18px;
+.popover-card {
+  position: absolute;
+  top: calc(100% + 2px);
+  z-index: 40;
+  background: var(--bg);
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.14);
+}
+
+.nav-popover {
+  left: 14px;
+  width: 344px;
+  max-width: calc(100vw - 28px);
+  overflow: hidden;
   display: flex;
   flex-direction: column;
-  gap: 14px;
 }
 
-.drop-group {
+.nav-pop-list {
+  max-height: min(62vh, 420px);
+  overflow-y: auto;
+  padding: 10px 12px;
   display: flex;
   flex-direction: column;
-  gap: 7px;
-}
-
-.drop-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
   gap: 10px;
 }
 
-.drop-inline {
+.nav-book-row {
   display: flex;
-  align-items: center;
-  gap: 6px;
+  flex-direction: column;
+  gap: 5px;
 }
 
-.drop-label {
+.nav-book-name {
   font-size: 11px;
   font-weight: 600;
+  letter-spacing: 0.04em;
   text-transform: uppercase;
-  letter-spacing: 0.05em;
   color: var(--ink-faint);
+  padding-left: 2px;
 }
 
-.drop-grid {
+.nav-chap-grid {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.nav-chap-btn {
+  position: relative;
+  height: 30px;
+  border: none;
+  background: transparent;
+  color: var(--ink-soft);
+  font-family: var(--font-ui);
+  font-variant-numeric: tabular-nums;
+  font-size: 12.5px;
+  font-weight: 500;
+  border-radius: 6px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.nav-chap-btn:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.nav-chap-btn.is-active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.nav-chap-btn.is-read::after {
+  content: "";
+  position: absolute;
+  bottom: 3px;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--ok);
+}
+
+.nav-pop-foot {
   display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  border: none;
+  border-top: 1px solid var(--border);
+  background: var(--subtle);
+  color: var(--ink-soft);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 500;
+  padding: 9px 13px;
+  cursor: pointer;
+}
+
+.nav-pop-foot:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.display-popover {
+  right: 24px;
+  width: 268px;
+  max-width: calc(100vw - 28px);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.disp-row {
+  display: grid;
+  grid-template-columns: 78px 1fr;
+  align-items: center;
+  gap: 10px;
+}
+
+.disp-lbl {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-soft);
+}
+
+.seg-ctrl {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  padding: 2px;
+  border-radius: 7px;
+  background: var(--subtle);
+  border: 1px solid var(--border);
+  gap: 2px;
+}
+
+.seg-opt {
+  border: none;
+  background: transparent;
+  color: var(--ink-soft);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 500;
+  height: 26px;
+  padding: 0 6px;
+  border-radius: 5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.seg-opt:hover {
+  color: var(--ink);
+}
+
+.seg-opt.is-active {
+  background: var(--bg);
+  color: var(--ink);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
 }
 
 .drop-pill,
@@ -2178,7 +2364,6 @@ body,
 
   .chapter-heading {
     font-size: 30px;
-    margin: 16px 0 12px;
   }
 
   .bible-para {
@@ -2186,15 +2371,26 @@ body,
     line-height: 1.76;
   }
 
-  /* Chapter & prefs sheet: scrollable, comfortable touch targets */
-  .drop-sheet {
-    max-height: 76dvh;
-    overflow-y: auto;
-    -webkit-overflow-scrolling: touch;
+  /* Compact mobile floating popovers */
+  .nav-popover {
+    left: 12px;
+    right: 12px;
+    width: auto;
   }
 
-  .drop-inner {
-    padding: 12px 16px 20px;
+  .display-popover {
+    right: 12px;
+    width: min(296px, calc(100vw - 24px));
+  }
+
+  .nav-chap-btn {
+    height: 36px;
+    font-size: 13.5px;
+  }
+
+  .seg-opt {
+    height: 32px;
+    font-size: 13px;
   }
 
   .drop-pill,

@@ -84,7 +84,7 @@ import { getStudyTools } from "./study-tools-loader";
 const SKILL_INSTALL_CURL =
   "mkdir -p ~/.agents/skills/interleaf && curl -fsSL https://raw.githubusercontent.com/dpshde/interleaf/main/skills/interleaf/SKILL.md -o ~/.agents/skills/interleaf/SKILL.md";
 
-const Panel = Schema.Literals(["none", "chapter", "omni", "script"]);
+const Panel = Schema.Literals(["none", "chapter", "display", "omni", "script"]);
 type Panel = typeof Panel.Type;
 
 const ScriptTab = Schema.Literals(["source", "history", "ir", "spec"]);
@@ -280,6 +280,7 @@ const Msg = UiSchema.TaggedEnum({
   SetV11n: { v11n: Schema.Literals(["eng", "org"]) },
   SetLayout: { layout: Schema.Literals(["paragraph", "vbv"]) },
   SetFont: { font: ReadingFont },
+  SetTheme: { theme: Schema.Literals(["paper", "ink"]) },
   ToggleTheme: {},
   DataHydrated: {},
   SkillMdLoaded: { content: Schema.String },
@@ -399,6 +400,25 @@ function buildFilterOptions(search: string, tags: readonly { tag: string; count:
 
 const SWATCHES: readonly MarkStyle[] = ["gold", "blue", "green", "pink", "underline"];
 
+const CHAPTERS_BY_BOOK: ReadonlyArray<{
+  readonly code: string;
+  readonly name: string;
+  readonly chapters: readonly { readonly ref: string; readonly num: number }[];
+}> = (() => {
+  const map = new Map<string, Array<{ ref: string; num: number }>>();
+  for (const ch of LOADED_CHAPTERS) {
+    const [code, numStr] = ch.split(".");
+    const list = map.get(code) ?? [];
+    list.push({ ref: ch, num: Number(numStr) });
+    map.set(code, list);
+  }
+  return Array.from(map.entries()).map(([code, chapters]) => ({
+    code,
+    name: BOOK_BY_CODE.get(code)?.name ?? code,
+    chapters,
+  }));
+})();
+
 let lastScrollCheckMs = 0;
 function checkScrollPosition(currentChapter: string): Msg | undefined {
   if (typeof window === "undefined" || typeof document === "undefined") return undefined;
@@ -448,6 +468,8 @@ const I = {
     "M221.66,133.66l-72,72a8,8,0,0,1-11.32-11.32L196.69,136H40a8,8,0,0,1,0-16H196.69L138.34,61.66a8,8,0,0,1,11.32-11.32l72,72A8,8,0,0,1,221.66,133.66Z",
   info:
     "M128,24A104,104,0,1,0,232,128,104.11,104.11,0,0,0,128,24Zm0,192a88,88,0,1,1,88-88A88.1,88.1,0,0,1,128,216Zm16-40a8,8,0,0,1-8,8,16,16,0,0,1-16-16V128a8,8,0,0,1,0-16,16,16,0,0,1,16,16v40A8,8,0,0,1,144,176ZM112,84a12,12,0,1,1,12,12A12,12,0,0,1,112,84Z",
+  check:
+    "M229.66,77.66l-128,128a8,8,0,0,1-11.32,0l-56-56a8,8,0,0,1,11.32-11.32L96,188.69,218.34,66.34a8,8,0,0,1,11.32,11.32Z",
 };
 
 const STRONGS_WORD_PATTERNS: Readonly<Record<string, RegExp>> = {
@@ -2775,19 +2797,28 @@ export const App = Html.component({
         if (translation === "KJV" && !isKjvLoaded()) {
           cmds.push(LoadKjv.make().pipe(Command.map(() => Msg.DataHydrated())));
         }
-        return $.evolve({ translation, openPanel: "none" }).run(...cmds);
+        return $.evolve({ translation }).run(...cmds);
       },
       SetV11n: ({ v11n }) =>
-        $.evolve({ viewV11n: v11n, openPanel: "none" }).run(persistCmd({ ...$.model, viewV11n: v11n })),
+        $.evolve({ viewV11n: v11n }).run(persistCmd({ ...$.model, viewV11n: v11n })),
       SetLayout: ({ layout }) =>
-        $.evolve({ layout, openPanel: "none" }).run(persistCmd({ ...$.model, layout })),
+        $.evolve({ layout }).run(persistCmd({ ...$.model, layout })),
       SetFont: ({ font }) => {
         const cmds: AppCmd[] = [persistCmd({ ...$.model, font })];
         if (font === "literata" || font === "mono") cmds.push(LoadFontStyle.make({ family: font }));
         return $.evolve({ font }).run(...cmds);
       },
+      SetTheme: ({ theme }) => {
+        if (typeof document !== "undefined") {
+          document.documentElement.classList.toggle("theme-ink", theme === "ink");
+        }
+        return $.evolve({ theme }).run(persistCmd({ ...$.model, theme }));
+      },
       ToggleTheme: () => {
         const nextTheme = $.model.theme === "paper" ? "ink" : "paper";
+        if (typeof document !== "undefined") {
+          document.documentElement.classList.toggle("theme-ink", nextTheme === "ink");
+        }
         return $.evolve({ theme: nextTheme, openPanel: "none" }).run(
           persistCmd({ ...$.model, theme: nextTheme }),
         );
@@ -2816,16 +2847,16 @@ export const App = Html.component({
       queryCompleteCtx,
     } = ws;
 
-    const currentBookCode = model.currentChapter.split(".")[0];
-    const currentBookNotes = bookNotesByBook.get(currentBookCode) ?? [];
-
     const sel = activeSelection(model);
     const selectedSet = new Set(sel?.verses ?? []);
     const todayIso = new Date().toISOString().slice(0, 10);
-    const chapterReads = doc.artifacts.filter(
-      (a): a is ReadArtifact => a.kind === "read" && a.ref === model.currentChapter,
-    );
-    const chapterReadToday = chapterReads.some((r) => r.date === todayIso);
+    const readsByChapter = new Map<string, ReadArtifact[]>();
+    for (const a of doc.artifacts) {
+      if (a.kind !== "read") continue;
+      const list = readsByChapter.get(a.ref) ?? [];
+      list.push(a);
+      readsByChapter.set(a.ref, list);
+    }
     const selTouches = sel ? summarizeTouchDates(passageTouchHistory(doc, sel.canonical)) : [];
 
     // Collect deduplicated notes, xrefs, chains, and Strong's across the selected ref/range!
@@ -2936,12 +2967,13 @@ export const App = Html.component({
       h.div.ref(ReaderTopRef).class("top-anchor"),
 
       // =====================================================================
-      // LAYER 0 — WHISPER-QUIET 3-CONTROL HEADER
+      // LAYER 0 — WHISPER-QUIET HEADER + FLOATING SINGLE-JOB POPOVERS
       // =====================================================================
       h.header.class("top-nav").children(
         h.button
           .class("passage-btn", model.openPanel === "chapter" && "is-open")
           .attr("type", "button")
+          .attr("aria-expanded", model.openPanel === "chapter" ? "true" : "false")
           .on("click", Msg.TogglePanel({ panel: "chapter" }))
           .children(
             humanRefLabel(model.currentChapter),
@@ -2956,6 +2988,14 @@ export const App = Html.component({
             .attr("title", "Jump to passage, search, #tag, Strong's, or query (⌘K)")
             .on("click", Msg.TogglePanel({ panel: "omni" }))
             .children(icon(h, I.search, 14), h.span.class("omni-kbd").children("⌘K")),
+          h.button
+            .class("nav-ico-btn nav-aa-btn", model.openPanel === "display" && "is-open")
+            .attr("type", "button")
+            .attr("aria-label", "Reading display settings")
+            .attr("aria-expanded", model.openPanel === "display" ? "true" : "false")
+            .attr("title", "Translation, layout, typeface & theme")
+            .on("click", Msg.TogglePanel({ panel: "display" }))
+            .children("Aa"),
           h.button
             .class("nav-ico-btn", model.openPanel === "script" && "is-open")
             .attr("type", "button")
@@ -2972,145 +3012,137 @@ export const App = Html.component({
               suggestionCount > 0 ? h.span.class("guide-dot") : null,
             ),
         ),
-      ),
 
-      // =====================================================================
-      // LAYER 1 — CHAPTER MENU
-      // =====================================================================
-      model.openPanel === "chapter"
-        ? h.div.class("drop-sheet").children(
-            h.div.class("drop-inner").children(
-              h.div.class("drop-group").children(
-                h.div.class("drop-label").children("Jump to Chapter"),
-                h.div.class("drop-grid").children(
-                  ...["GEN.1", "GEN.3", "PSA.23", "PSA.51", "ISA.53", "JHN.1", "JHN.3", "ROM.1", "ROM.5", "ROM.8", "ROM.12", "GAL.4", "REV.12"].map(
-                    (ch) =>
-                      h.button
-                        .key(ch)
-                        .class("drop-pill", model.currentChapter === ch && "is-active")
-                        .attr("type", "button")
-                        .on("click", Msg.SelectChapter({ chapter: ch }))
-                        .children(humanRefLabel(ch)),
+        // Compact floating Navigation Popover (Book + Chapter grid — never shoves Scripture down!)
+        model.openPanel === "chapter"
+          ? h.div
+              .class("popover-card nav-popover")
+              .attr("role", "dialog")
+              .attr("aria-label", "Choose passage")
+              .children(
+                h.div.class("nav-pop-list").children(
+                  ...CHAPTERS_BY_BOOK.map((bk) =>
+                    h.div.key(`bk:${bk.code}`).class("nav-book-row").children(
+                      h.span.class("nav-book-name").children(bk.name),
+                      h.div.class("nav-chap-grid").children(
+                        ...bk.chapters.map((ch) => {
+                          const isRead = (readsByChapter.get(ch.ref)?.length ?? 0) > 0;
+                          return h.button
+                            .key(ch.ref)
+                            .class(
+                              "nav-chap-btn",
+                              model.currentChapter === ch.ref && "is-active",
+                              isRead && "is-read",
+                            )
+                            .attr("type", "button")
+                            .attr("title", isRead ? `${humanRefLabel(ch.ref)} · read` : humanRefLabel(ch.ref))
+                            .on("click", Msg.SelectChapter({ chapter: ch.ref }))
+                            .children(String(ch.num));
+                        }),
+                      ),
+                    ),
                   ),
                 ),
-              ),
-              h.div.class("drop-row").children(
-                h.div.class("drop-inline").children(
-                  h.span.class("drop-label").children("Translation"),
-                  ...(["BSB", "KJV"] as const).map((tr) =>
+                h.button
+                  .class("nav-pop-foot")
+                  .attr("type", "button")
+                  .on("click", Msg.TogglePanel({ panel: "omni" }))
+                  .children(
+                    h.span.children("Jump to any verse or query"),
+                    h.span.class("omni-kbd").children("⌘K"),
+                  ),
+              )
+          : null,
+
+        // Compact floating Display Popover (4 clean segmented rows, live preview!)
+        model.openPanel === "display"
+          ? h.div
+              .class("popover-card display-popover")
+              .attr("role", "dialog")
+              .attr("aria-label", "Reading display settings")
+              .children(
+                h.div.class("disp-row").children(
+                  h.span.class("disp-lbl").children("Translation"),
+                  h.div.class("seg-ctrl").children(
+                    ...(["BSB", "KJV"] as const).map((tr) =>
+                      h.button
+                        .key(`tr:${tr}`)
+                        .class("seg-opt", model.translation === tr && "is-active")
+                        .attr("type", "button")
+                        .on("click", Msg.SetTranslation({ translation: tr }))
+                        .children(tr),
+                    ),
+                  ),
+                ),
+                h.div.class("disp-row").children(
+                  h.span.class("disp-lbl").children("Layout"),
+                  h.div.class("seg-ctrl").children(
                     h.button
-                      .key(tr)
-                      .class("drop-pill", model.translation === tr && "is-active")
+                      .class("seg-opt", model.layout === "paragraph" && "is-active")
                       .attr("type", "button")
-                      .on("click", Msg.SetTranslation({ translation: tr }))
-                      .children(tr),
+                      .on("click", Msg.SetLayout({ layout: "paragraph" }))
+                      .children("Prose"),
+                    h.button
+                      .class("seg-opt", model.layout === "vbv" && "is-active")
+                      .attr("type", "button")
+                      .on("click", Msg.SetLayout({ layout: "vbv" }))
+                      .children("Verses"),
+                  ),
+                ),
+                h.div.class("disp-row").children(
+                  h.span.class("disp-lbl").children("Typeface"),
+                  h.div.class("seg-ctrl").children(
+                    h.button
+                      .class("seg-opt", (model.font === "newsreader" || model.font === "literata") && "is-active")
+                      .attr("type", "button")
+                      .on("click", Msg.SetFont({ font: "newsreader" }))
+                      .children("Serif"),
+                    h.button
+                      .class("seg-opt", (model.font === "sans" || model.font === "mono") && "is-active")
+                      .attr("type", "button")
+                      .on("click", Msg.SetFont({ font: "sans" }))
+                      .children("Sans"),
+                  ),
+                ),
+                h.div.class("disp-row").children(
+                  h.span.class("disp-lbl").children("Theme"),
+                  h.div.class("seg-ctrl").children(
+                    h.button
+                      .class("seg-opt", model.theme === "paper" && "is-active")
+                      .attr("type", "button")
+                      .on("click", Msg.SetTheme({ theme: "paper" }))
+                      .children("Paper"),
+                    h.button
+                      .class("seg-opt", model.theme === "ink" && "is-active")
+                      .attr("type", "button")
+                      .on("click", Msg.SetTheme({ theme: "ink" }))
+                      .children("Ink"),
                   ),
                 ),
                 model.currentChapter === "PSA.51"
-                  ? h.div.class("drop-inline").children(
-                      h.span.class("drop-label").children("Numbering"),
-                      h.button
-                        .class("drop-pill", model.viewV11n === "eng" && "is-active")
-                        .attr("type", "button")
-                        .on("click", Msg.SetV11n({ v11n: "eng" }))
-                        .children("English"),
-                      h.button
-                        .class("drop-pill", model.viewV11n === "org" && "is-active")
-                        .attr("type", "button")
-                        .on("click", Msg.SetV11n({ v11n: "org" }))
-                        .children("Hebrew (+2)"),
-                    )
-                  : null,
-                h.div.class("drop-inline").children(
-                  h.span.class("drop-label").children("Layout"),
-                  h.button
-                    .class("drop-pill", model.layout === "paragraph" && "is-active")
-                    .attr("type", "button")
-                    .on("click", Msg.SetLayout({ layout: "paragraph" }))
-                    .children("Paragraphs"),
-                  h.button
-                    .class("drop-pill", model.layout === "vbv" && "is-active")
-                    .attr("type", "button")
-                    .on("click", Msg.SetLayout({ layout: "vbv" }))
-                    .children("Verse-by-Verse"),
-                ),
-                h.div.class("drop-inline").children(
-                  h.span.class("drop-label").children("Font"),
-                  ...(
-                    [
-                      ["newsreader", "Newsreader"],
-                      ["literata", "Literata"],
-                      ["sans", "Sans"],
-                      ["mono", "Mono"],
-                    ] as ReadonlyArray<[ReadingFont, string]>
-                  ).map(([fontId, label]) =>
-                    h.button
-                      .key(`f:${fontId}`)
-                      .class("drop-pill", model.font === fontId && "is-active")
-                      .attr("type", "button")
-                      .on("click", Msg.SetFont({ font: fontId }))
-                      .children(label),
-                  ),
-                ),
-                h.button
-                  .class("drop-pill", chapterReadToday && "is-active")
-                  .attr("type", "button")
-                  .attr(
-                    "title",
-                    chapterReads.length > 0
-                      ? `Dates read: ${chapterReads.map((r) => (r.plan ? `${r.date} (${r.plan})` : r.date)).join(", ")}`
-                      : `Log today (${todayIso}) as read for ${humanRefLabel(model.currentChapter)}`,
-                  )
-                  .on("click", Msg.MarkReadToday({ ref: model.currentChapter }))
-                  .children(
-                    chapterReadToday
-                      ? `Read today ✓ (${chapterReads.length}×)`
-                      : chapterReads.length > 0
-                        ? `Mark read (${chapterReads.length}×)`
-                        : "Mark read today",
-                  ),
-                h.button
-                  .class("drop-pill")
-                  .attr("type", "button")
-                  .on("click", Msg.ToggleTheme())
-                  .children(model.theme === "paper" ? "Dark mode" : "Light mode"),
-              ),
-              // Book-level notes for the current book (accessible from any chapter!)
-              h.div.class("drop-group").children(
-                h.div.class("drop-row").children(
-                  h.span.class("drop-label").children(`${BOOK_BY_CODE.get(currentBookCode)?.name ?? currentBookCode} Book Notes`),
-                  h.button
-                    .class("drop-pill")
-                    .attr("type", "button")
-                    .on("click", Msg.SelectScopeRef({ ref: currentBookCode }))
-                    .children(`+ Note on ${BOOK_BY_CODE.get(currentBookCode)?.name ?? currentBookCode}`),
-                ),
-                currentBookNotes.length > 0
-                  ? h.div.class("book-notes-list").children(
-                      ...currentBookNotes.map((bn) =>
-                        h.div.key(bn.id).class("book-note-row").children(
-                          renderInlineNote(h, bn.text, bn.tags, bn.computedTags),
-                          blamePill(h, bn.blame, bn.line, bn.endLine, bn.sourceFile),
-                        ),
+                  ? h.div.class("disp-row").children(
+                      h.span.class("disp-lbl").children("Numbering"),
+                      h.div.class("seg-ctrl").children(
+                        h.button
+                          .class("seg-opt", model.viewV11n === "eng" && "is-active")
+                          .attr("type", "button")
+                          .on("click", Msg.SetV11n({ v11n: "eng" }))
+                          .children("English"),
+                        h.button
+                          .class("seg-opt", model.viewV11n === "org" && "is-active")
+                          .attr("type", "button")
+                          .on("click", Msg.SetV11n({ v11n: "org" }))
+                          .children("Hebrew +2"),
                       ),
                     )
                   : null,
-              ),
-              h.div.class("drop-group").children(
-                h.div.class("drop-label").children("Study Files"),
-                h.div.class("drop-grid").children(
-                  ...PRESETS.map((p) =>
-                    h.button
-                      .key(p.id)
-                      .class("drop-pill", model.presetId === p.id && "is-active")
-                      .attr("type", "button")
-                      .on("click", Msg.SelectPreset({ id: p.id }))
-                      .children(p.label),
-                  ),
-                ),
-              ),
-            ),
-          )
+              )
+          : null,
+      ),
+
+      // Transparent outside-click catcher for floating popovers (zero dimming of Scripture)
+      model.openPanel === "chapter" || model.openPanel === "display"
+        ? h.div.class("popover-backdrop").on("mousedown", Msg.ClosePanels())
         : null,
 
       // =====================================================================
@@ -3410,8 +3442,14 @@ export const App = Html.component({
             )
           : null,
 
-        ...model.visibleChapters.map((chapKey) => {
+        ...model.visibleChapters.map((chapKey, chapIdx) => {
           const blocks = layoutForChapter(chapKey);
+          const chapBookCode = chapKey.split(".")[0];
+          const prevChapBookCode = chapIdx > 0 ? model.visibleChapters[chapIdx - 1].split(".")[0] : null;
+          const showBookEyebrow = chapBookCode !== prevChapBookCode;
+          const chapBookNotes = bookNotesByBook.get(chapBookCode) ?? [];
+          const chapReads = readsByChapter.get(chapKey) ?? [];
+          const chapReadToday = chapReads.some((r) => r.date === todayIso);
           const chapNotes = chapterNotesByChapter.get(chapKey) ?? [];
           const visibleChapNotes = chapNotes.filter((n) => !isUnverifiedAi(n.blame));
           const hasPendingChapAi = chapNotes.some((n) => isUnverifiedAi(n.blame));
@@ -3421,14 +3459,57 @@ export const App = Html.component({
             .class("chapter-section")
             .attr("data-chapter", chapKey)
             .children(
-              h.h1
-                .class("chapter-heading", sel?.canonical === chapKey && "is-selected")
-                .attr("title", `Click to add or view chapter notes & read dates on ${humanRefLabel(chapKey)}`)
-                .on("click", Msg.SelectScopeRef({ ref: chapKey }))
-                .children(
-                  chapterDisplayTitle(chapKey, model.viewV11n),
-                  hasPendingChapAi ? h.span.class("chap-ai-dot").children("·") : null,
-                ),
+              showBookEyebrow
+                ? h.button
+                    .class("book-eyebrow", sel?.canonical === chapBookCode && "is-selected")
+                    .attr("type", "button")
+                    .attr(
+                      "title",
+                      chapBookNotes.length > 0
+                        ? `View or edit book notes on ${BOOK_BY_CODE.get(chapBookCode)?.name ?? chapBookCode}`
+                        : `Add a book-level note on ${BOOK_BY_CODE.get(chapBookCode)?.name ?? chapBookCode}`,
+                    )
+                    .on("click", Msg.SelectScopeRef({ ref: chapBookCode }))
+                    .children(
+                      BOOK_BY_CODE.get(chapBookCode)?.name ?? chapBookCode,
+                      chapBookNotes.length > 0
+                        ? h.span.class("book-eyebrow-meta").children(
+                            ` · ${chapBookNotes.length} book ${chapBookNotes.length === 1 ? "note" : "notes"}`,
+                          )
+                        : null,
+                    )
+                : null,
+
+              h.div.class("chapter-head-row").children(
+                h.h1
+                  .class("chapter-heading", sel?.canonical === chapKey && "is-selected")
+                  .attr("title", `Click to add or view chapter notes & read dates on ${humanRefLabel(chapKey)}`)
+                  .on("click", Msg.SelectScopeRef({ ref: chapKey }))
+                  .children(
+                    chapterDisplayTitle(chapKey, model.viewV11n),
+                    hasPendingChapAi ? h.span.class("chap-ai-dot").children("·") : null,
+                  ),
+                h.button
+                  .class("chapter-read-btn", chapReadToday && "is-done", chapReads.length > 0 && "has-reads")
+                  .attr("type", "button")
+                  .attr(
+                    "title",
+                    chapReads.length > 0
+                      ? `Dates read: ${chapReads.map((r) => (r.plan ? `${r.date} (${r.plan})` : r.date)).join(", ")}`
+                      : `Log today (${todayIso}) as read for ${humanRefLabel(chapKey)}`,
+                  )
+                  .on("click", Msg.MarkReadToday({ ref: chapKey }))
+                  .children(
+                    icon(h, I.check, 12),
+                    chapReadToday
+                      ? chapReads.length > 1
+                        ? `Read · ${chapReads.length}×`
+                        : "Read"
+                      : chapReads.length > 0
+                        ? `Mark read · ${chapReads.length}×`
+                        : "Mark read",
+                  ),
+              ),
 
               visibleChapNotes.length > 0
                 ? h.div
@@ -3842,6 +3923,16 @@ export const App = Html.component({
                         .on("click", Msg.SetScriptScope({ scope: "all" }))
                         .children("All"),
                     ),
+                    h.select
+                      .class("order-select")
+                      .attr("aria-label", "Load sample study file")
+                      .attr("title", "Switch to a sample .leaf study file")
+                      .value(PRESETS.some((p) => p.id === model.presetId) ? model.presetId : "")
+                      .on("change", ({ value }) => (value ? Msg.SelectPreset({ id: value }) : undefined))
+                      .children(
+                        h.option.attr("value", "").children("Samples…"),
+                        ...PRESETS.map((p) => h.option.key(`pr:${p.id}`).attr("value", p.id).children(p.label)),
+                      ),
                     h.select
                       .class("order-select")
                       .attr("aria-label", "Order .leaf blocks")
