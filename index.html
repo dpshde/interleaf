@@ -3,16 +3,115 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Interleaf — Plain-Text Bible Study</title>
+    <title>Interleaf — Agent-First Plain-Text Bible Study Language & Reader</title>
+    <meta
+      name="description"
+      content="Interleaf (tentative name) is an agent-first, human-editable plain-text Bible study language (.leaf) with strict human/AI blame, a zero-dependency Rust core, Strong's rules, and a calm Effect UI reader."
+    />
+    <meta
+      name="keywords"
+      content="Interleaf, plain-text Bible study, Bible study language, .leaf format, strict AI blame, Strong's rules, Effect UI, Rust parser"
+    />
+    <meta name="is-agentic-site-type" content="documentation" />
+    <meta property="og:title" content="Interleaf — Plain-Text Bible Study Language & Reader" />
+    <meta
+      property="og:description"
+      content="Store a 50-year lifelong Bible study—highlights, cross-references, outlines, completed reading logs, and Strong's rules—in one readable plain-text .leaf file with strict human/AI blame."
+    />
+    <meta property="og:type" content="website" />
+    <link rel="alternate" type="text/markdown" href="/index.md" title="Markdown mirror" />
+    <link rel="describedby" href="/llms.txt" type="text/plain" title="LLM site index" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
       href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:ital,wght@0,400;0,500;0,600;1,400&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
       rel="stylesheet"
     />
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "SoftwareApplication",
+        "name": "Interleaf",
+        "applicationCategory": "ReferenceApplication",
+        "operatingSystem": "Web, macOS, Linux, iOS",
+        "description": "Agent-first, human-editable plain-text Bible study language (.leaf) with strict human/AI blame, zero-dependency Rust core, Strong's inductive rules, and Effect UI reader.",
+        "keywords": "Interleaf, plain-text Bible study, .leaf format, Bible cross-references, Strong's query language, strict AI blame",
+        "license": "https://opensource.org/licenses/MIT",
+        "codeRepository": "https://github.com/dpshde/interleaf",
+        "softwareVersion": "0.1.0",
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "USD"
+        }
+      }
+    </script>
   </head>
   <body>
-    <div id="app"></div>
+    <div id="app">
+      <!-- Prerendered semantic fallback for no-JS / fetch-only AI agents; replaced cleanly when Effect UI mounts -->
+      <main style="max-width:680px;margin:48px auto;padding:0 24px;font-family:Georgia,serif;color:#221f1c;line-height:1.7">
+        <h1>Interleaf <em>(tentative name)</em></h1>
+        <p>
+          An <strong>agent-first, human-editable plain-text Bible study language (<code>.leaf</code>)</strong>,
+          zero-dependency Rust core, and calm book-style Effect UI reader. Store a 50-year lifelong Bible study—highlights
+          (<code>mark</code>), cross-references (<code>xref</code>), multi-line outlines (<code>note:</code>), completed
+          reading logs (<code>read</code>), ordered chains (<code>chain</code>), and Strong's rules (<code>rule</code>)—in
+          one readable UTF-8 text file with strict structural human/AI blame.
+        </p>
+
+        <h2>Install Global Agent Skill</h2>
+        <pre><code class="language-bash">mkdir -p ~/.agents/skills/interleaf &amp;&amp; curl -fsSL https://raw.githubusercontent.com/dpshde/interleaf/main/skills/interleaf/SKILL.md -o ~/.agents/skills/interleaf/SKILL.md</code></pre>
+
+        <h2>Example (.leaf)</h2>
+        <pre><code class="language-interleaf">title "Romans 8 — Life in the Spirit"
+v11n eng
+translation BSB
+by human:dylan
+date 2026-12-15
+
+@ROM.8
+  read 2024-03-14, 2025-09-02
+  read 2026-12-15 [plan "Church 2026"]
+
+@ROM.8.1-2
+  mark blue "no condemnation" #justification
+  xref -&gt; ROM.5.1, JHN.3.18 [rel parallel, by source:tsk]
+  xref -&gt; ISA.53.5 [rel fulfills, by ai:gemini-4-neon]
+  note: #justification
+    - Forensic acquittal shifts Paul out of ch. 7's defeat into union with Christ.
+    - "No condemnation" (G2631 katakrima) answers [[ROM.5.16]].
+
+chain "Seed of the Woman" [rel fulfills]
+  GEN.3.15 -&gt; ISA.53.5 -&gt; GAL.4.4 -&gt; ROM.8.3 -&gt; REV.12.9
+
+rule "Spirit (G4151) in Romans 8" [by ai:gemini-4-neon]
+  where ref in ROM.8 and strongs = G4151
+  mark gold #pneuma</code></pre>
+
+        <h2>Strict Human–AI Blame</h2>
+        <ul>
+          <li>Every file requires a top-level <code>by &lt;actor&gt;</code> header (<code>human:</code>, <code>source:</code>, <code>ai:</code>, <code>group:</code>).</li>
+          <li><code>ai:*</code> artifacts are always <code>proposed</code> until a human stamps <code>verified human:&lt;id&gt; YYYY-MM-DD</code>, preserving original AI attribution forever.</li>
+          <li>All 1,189 Protestant <code>v11n: eng</code> chapter verse bounds are validated offline with zero external dependencies.</li>
+        </ul>
+
+        <h2>Documentation &amp; Agent Discovery</h2>
+        <nav aria-label="Interleaf documentation and agent resources">
+          <ul>
+            <li><a href="/llms.txt">llms.txt — Curated site index for AI agents</a></li>
+            <li><a href="/index.md">index.md — Markdown mirror of this page</a></li>
+            <li><a href="/SPEC.md">SPEC.md — Formal v0.1 language specification &amp; diagnostics (E001–E019)</a></li>
+            <li><a href="/skills/interleaf/SKILL.md">SKILL.md — Ready-to-install agent skill</a></li>
+            <li><a href="/.well-known/agent-skills/index.json">/.well-known/agent-skills/index.json — Agent Skills discovery index (SHA-256)</a></li>
+            <li><a href="/vectors/v0.1.json">vectors/v0.1.json — Multi-client conformance test vectors</a></li>
+            <li><a href="/editors/interleaf.tmLanguage.json">interleaf.tmLanguage.json — TextMate syntax grammar</a></li>
+            <li><a href="/examples/romans-8-study.leaf">examples/romans-8-study.leaf — Sample .leaf study file</a></li>
+            <li><a href="https://github.com/dpshde/interleaf">GitHub Repository (dpshde/interleaf)</a></li>
+          </ul>
+        </nav>
+      </main>
+    </div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

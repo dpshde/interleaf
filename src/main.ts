@@ -8,4 +8,6 @@ if (!root) {
   throw new Error("Missing #app mount container");
 }
 
+// Clear prerendered no-JS fallback before mounting the live Effect UI tree
+root.innerHTML = "";
 Effect.runFork(Layer.launch(BrowserHost.mount(App, {}, root)));

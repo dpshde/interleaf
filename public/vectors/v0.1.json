@@ -1,0 +1,151 @@
+{
+  "version": "0.1",
+  "description": "Language-agnostic conformance vectors for the trimmed v0.1 Bible study artifacts spec.",
+  "refs": [
+    { "input": "ROM.8.1", "canonical": "ROM.8.1", "label": "Romans 8:1", "verses": ["ROM.8.1"] },
+    { "input": "Rom 8:1-4", "canonical": "ROM.8.1-4", "label": "Romans 8:1–4", "verses": ["ROM.8.1", "ROM.8.2", "ROM.8.3", "ROM.8.4"] },
+    { "input": "rom8:15", "canonical": "ROM.8.15", "label": "Romans 8:15", "verses": ["ROM.8.15"] },
+    { "input": "ps 51 1", "canonical": "PSA.51.1", "label": "Psalms 51:1", "verses": ["PSA.51.1"] },
+    { "input": "ISA.52.13-53.12", "canonical": "ISA.52.13-53.12", "label": "Isaiah 52:13–53:12", "minVerses": 15 },
+    { "input": "Isa 52:13-53:12", "canonical": "ISA.52.13-53.12", "label": "Isaiah 52:13–53:12", "minVerses": 15 },
+    { "input": "GEN.1.1-2.3", "canonical": "GEN.1.1-2.3", "label": "Genesis 1:1–2:3", "minVerses": 34 },
+    { "input": "ROM.7.24-8.4", "canonical": "ROM.7.24-8.4", "label": "Romans 7:24–8:4", "minVerses": 6 },
+    { "input": "ROM.13.14", "canonical": "ROM.13.14", "label": "Romans 13:14", "verses": ["ROM.13.14"] },
+    { "input": "ROM.13.15", "invalid": true },
+    { "input": "ROM.99.1", "invalid": true },
+    { "input": "ROM.8.999", "invalid": true }
+  ],
+  "documents": [
+    {
+      "id": "strict-missing-by",
+      "source": "@ROM.8.1\n  mark gold\n",
+      "expectErrors": ["E001"]
+    },
+    {
+      "id": "strict-invalid-actor",
+      "source": "by dylan\n@ROM.8.1\n  mark gold\n",
+      "expectErrors": ["E002"]
+    },
+    {
+      "id": "strict-ai-cannot-self-verify-header",
+      "source": "by ai:gemini-4-neon\nstatus verified\n@ROM.8.1\n  mark blue\n",
+      "expectErrors": ["E003"]
+    },
+    {
+      "id": "strict-ai-cannot-self-verify-inline",
+      "source": "by human:dylan\n@ROM.8.1\n  xref -> ROM.5.1 [by ai:claude-sonnet-4, status verified]\n",
+      "expectErrors": ["E003"]
+    },
+    {
+      "id": "strict-only-human-can-verify",
+      "source": "by ai:gemini-4-neon\n@ROM.8.1\n  mark blue [verified ai:claude-sonnet-4]\n",
+      "expectErrors": ["E005"]
+    },
+    {
+      "id": "structural-ai-proposed-by-default",
+      "source": "by ai:claude-sonnet-4\n@ROM.8.1\n  mark blue \"no condemnation\"\n",
+      "expectErrors": [],
+      "expectFirstBlame": { "by": "ai:claude-sonnet-4", "status": "proposed", "verifiedBy": null }
+    },
+    {
+      "id": "structural-ai-verified-by-human",
+      "source": "by ai:claude-sonnet-4\n@ROM.8.1\n  mark blue \"no condemnation\" [verified human:dylan 2026-12-15]\n",
+      "expectErrors": [],
+      "expectFirstBlame": { "by": "ai:claude-sonnet-4", "status": "verified", "verifiedBy": "human:dylan" }
+    },
+    {
+      "id": "multiline-outline-note-with-quotes",
+      "source": "by human:dylan\n@ROM.8.1-2\n  note: #justification\n    - \"No condemnation\" answers [[ROM.5.16]].\n    - Union with Christ replaces defeat in ch. 7.\n",
+      "expectErrors": [],
+      "expectArtifacts": 1,
+      "expectInlineRefs": ["ROM.5.16"]
+    },
+    {
+      "id": "cross-chapter-pericope-block",
+      "source": "by human:dylan\n@ISA.52.13-53.12\n  note \"Fourth Servant Song\" #servant\n",
+      "expectErrors": [],
+      "expectArtifacts": 1,
+      "expectFirstRef": "ISA.52.13-53.12"
+    },
+    {
+      "id": "chain-default-rel-see",
+      "source": "by human:dylan\nchain \"Grace Thread\"\n  GEN.3.15 -> ISA.53.5 -> ROM.8.3\n",
+      "expectErrors": [],
+      "expectChainRel": "see",
+      "expectArtifacts": 2
+    },
+    {
+      "id": "chain-explicit-rel-fulfills",
+      "source": "by human:dylan\nchain \"Seed of the Woman\" [rel fulfills]\n  GEN.3.15 -> ISA.53.5 -> ROM.8.3\n",
+      "expectErrors": [],
+      "expectChainRel": "fulfills",
+      "expectArtifacts": 2
+    },
+    {
+      "id": "multiline-note-with-blank-paragraph-line",
+      "source": "by human:dylan\n@ROM.8.1\n  note: #study\n    First paragraph.\n\n    Second paragraph after blank line!\n",
+      "expectErrors": [],
+      "expectArtifacts": 1
+    },
+    {
+      "id": "strict-reject-stray-trailing-token",
+      "source": "by human:dylan\n@ROM.8.1\n  mark blue \"no condemnation\" stray_word #tag\n",
+      "expectErrors": ["E018"]
+    },
+    {
+      "id": "brackets-inside-quoted-note",
+      "source": "by human:dylan\n@ROM.8.1\n  note \"See [bracketed text] in the manuscript\"\n",
+      "expectErrors": [],
+      "expectArtifacts": 1
+    },
+    {
+      "id": "read-touch-log-and-plan",
+      "source": "by human:dylan\n@ROM.8\n  read 2024-03-14, 2025-09-02\n  read 2026-12-15 [plan \"Church 2026\"]\n",
+      "expectErrors": [],
+      "expectArtifacts": 3
+    },
+    {
+      "id": "read-invalid-date-rejected",
+      "source": "by human:dylan\n@ROM.8\n  read 2026-13-45\n",
+      "expectErrors": ["E019"]
+    }
+  ],
+  "queries": [
+    {
+      "id": "parens-or-preservation",
+      "query": "verses where (ref in ROM.8 or ref in PSA.51) and strongs = G4151",
+      "expectClauses": ["(ref in ROM.8 or ref in PSA.51)", "strongs = G4151"],
+      "minHits": 10
+    },
+    {
+      "id": "substring-tilde-operator",
+      "query": "verses where ref in ROM.8 and text ~ \"condemnation\"",
+      "minHits": 1
+    },
+    {
+      "id": "has-note-join",
+      "query": "verses where ref in ROM.8 and has = note",
+      "minHits": 1
+    },
+    {
+      "id": "reads-by-plan",
+      "query": "reads where plan = \"Church 2026\"",
+      "minHits": 1
+    },
+    {
+      "id": "reads-by-year-wildcard",
+      "query": "reads where date = 2026-*",
+      "minHits": 1
+    },
+    {
+      "id": "verses-has-read",
+      "query": "verses where ref in ROM.8 and has = read",
+      "minHits": 10
+    },
+    {
+      "id": "shorthand-lift-grace-romans",
+      "shorthand": "grace in romans",
+      "expectLifted": "verses where ref in ROM and strongs = G5485"
+    }
+  ]
+}
