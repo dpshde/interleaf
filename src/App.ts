@@ -16,6 +16,7 @@ import {
   LoadSkillMd,
   LoadStudyTools,
   loadSavedWorkspace,
+  NavigateToUrl,
   OrderWithWasm,
   SaveWorkspace,
 } from "./storage";
@@ -263,6 +264,7 @@ const Msg = UiSchema.TaggedEnum({
   // Real .leaf file persistence, Git bundle history, importers & optional overlay layers
   ExportLeaf: {},
   ExportGitRepo: {},
+  OpenGraphView: { tab: Schema.Literals(["xrefs", "history"]) },
   CommitDraftInput: { value: Schema.String },
   SaveCommitSnapshot: {},
   RestoreCommit: { id: Schema.String },
@@ -988,6 +990,28 @@ function buildOmniEntries(model: Model): {
         badge: "Action",
         title: "Import study file (route.bible .jsonl, .leaf, Obsidian/MD, YouVersion, Logos, CSV, TSK, JSON)",
         action: Msg.ImportLeaf(),
+      },
+    },
+    {
+      match: ["graph", "xref", "xrefs", "network", "canvas", "obsidian", "pele", "mermaid", "map", "visual"],
+      entry: {
+        id: "a:graph-xrefs",
+        kind: "action",
+        badge: "View",
+        title: "Open Graph View — Cross-References",
+        subtitle: "Optional extra view (/graph) · clickable nodes, pele.run Mermaid, JSON Canvas & DOT export",
+        action: Msg.OpenGraphView({ tab: "xrefs" }),
+      },
+    },
+    {
+      match: ["graph", "history", "git", "timeline", "diff", "version", "commits", "snapshot"],
+      entry: {
+        id: "a:graph-history",
+        kind: "action",
+        badge: "View",
+        title: "Open Graph View — Version History",
+        subtitle: "Optional extra view (/graph?tab=history) · clickable gitGraph commits & .leaf diffs",
+        action: Msg.OpenGraphView({ tab: "history" }),
       },
     },
     {
@@ -2284,6 +2308,13 @@ export const App = Html.component({
             }),
           );
         }
+        if (a._tag === "OpenGraphView") {
+          const url = a.tab === "history" ? "/graph?tab=history" : "/graph";
+          return $.evolve({ openPanel: "none" }).run(
+            persistCmd($.model),
+            NavigateToUrl.make({ url }),
+          );
+        }
         if (a._tag === "ImportLeaf") {
           return $.evolve({ openPanel: "none" }).run(
             ImportLeafFile.make().pipe(Command.map((file) => Msg.LoadedLeafFile({ file }))),
@@ -2685,6 +2716,10 @@ export const App = Html.component({
             currentLayers: [...$.model.layers],
           }),
         );
+      },
+      OpenGraphView: ({ tab }) => {
+        const url = tab === "history" ? "/graph?tab=history" : "/graph";
+        return $.run(persistCmd($.model), NavigateToUrl.make({ url }));
       },
       CommitDraftInput: ({ value }) => $.evolve({ commitDraft: value }),
       SaveCommitSnapshot: () => {
@@ -3963,6 +3998,12 @@ export const App = Html.component({
                         count !== null ? h.span.class("tab-count").children(String(count)) : null,
                       ),
                   ),
+                  h.a
+                    .class("tab-btn")
+                    .attr("href", "/graph")
+                    .attr("style", "text-decoration:none")
+                    .attr("title", "Open optional Graph View (cross-references & version history)")
+                    .children("Graph ↗"),
                 ),
                 h.button
                   .class("nav-ico-btn script-close-btn")
@@ -4383,6 +4424,12 @@ export const App = Html.component({
                             .attr("title", "Download your full Git commit history as a standard .bundle repo")
                             .on("click", Msg.ExportGitRepo())
                             .children("Export Git (.bundle)"),
+                          h.a
+                            .class("drop-pill")
+                            .attr("href", "/graph?tab=history")
+                            .attr("style", "text-decoration:none")
+                            .attr("title", "Open optional Version History graph view")
+                            .children("Graph View ↗"),
                         ),
                       ),
                       h.div.class("history-list").children(

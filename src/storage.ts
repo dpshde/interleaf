@@ -317,6 +317,18 @@ function fallbackCopy(text: string): void {
   ta.remove();
 }
 
+export const NavigateToUrl = Command.make(
+  "NavigateToUrl",
+  { args: { url: Schema.String } },
+  ({ url }) =>
+    Effect.sync(() => {
+      if (globalThis.window?.location) {
+        globalThis.window.location.href = url;
+      }
+      return Component.noop;
+    }),
+);
+
 export const CopyToClipboard = Command.make(
   "CopyToClipboard",
   { args: { text: Schema.String } },

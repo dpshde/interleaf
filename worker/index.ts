@@ -87,7 +87,7 @@ function resolveDocsMarkdownPath(pathname: string): string | null {
   return null;
 }
 
-const PREVIEW_SPA_ROUTES = new Set(["/preview/graph", "/preview/graph/"]);
+const EXTRA_VIEW_SPA_ROUTES = new Set(["/graph", "/graph/", "/preview/graph", "/preview/graph/"]);
 
 const MARKDOWN_ROUTES: Readonly<Record<string, string>> = {
   "/": "/index.md",
@@ -105,11 +105,11 @@ export default {
     const url = new URL(request.url);
     const accept = request.headers.get("accept") ?? "";
 
-    // Opt-in UI extension preview path (`/preview/graph`) — serves the SPA shell cleanly
-    if (PREVIEW_SPA_ROUTES.has(url.pathname)) {
+    // Optional extra UI views (`/graph` and legacy `/preview/graph`) — serves the SPA shell cleanly
+    if (EXTRA_VIEW_SPA_ROUTES.has(url.pathname)) {
       if (accept.includes("text/markdown")) {
         return new Response(
-          `# Interleaf Graph Preview (UI Extension)\n\nInteractive browser preview at \`/preview/graph\` visualizing \`.leaf\` cross-references (\`flowchart\`) and study version history (\`gitGraph\`) via \`pele\` (pele.run), with clickable node inspection and one-way Mermaid, JSON Canvas (\`.canvas\`), Graphviz (\`.dot\`), and Git (\`.bundle\`) exports.\n`,
+          `# Interleaf Graph View (Optional Extra View)\n\nInteractive browser view at \`/graph\` visualizing \`.leaf\` cross-references (\`flowchart\`) and study version history (\`gitGraph\`) via \`pele\` (pele.run), with clickable node inspection and one-way Mermaid, JSON Canvas (\`.canvas\`), Graphviz (\`.dot\`), and Git (\`.bundle\`) exports.\n`,
           {
             status: 200,
             headers: {

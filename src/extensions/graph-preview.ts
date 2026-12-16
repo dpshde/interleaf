@@ -557,7 +557,7 @@ export function mountGraphPreview(root: HTMLElement): void {
     const brand = el("div", "gp-brand");
     brand.append(
       el("span", "gp-brand-title", "Interleaf Graph"),
-      el("span", "gp-brand-badge", "preview · pele.run"),
+      el("span", "gp-brand-badge", "extra view · pele.run"),
     );
     left.append(back, brand);
 

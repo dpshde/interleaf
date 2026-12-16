@@ -9,8 +9,8 @@ if (!root) {
 }
 
 const pathname = window.location.pathname.replace(/\/+$/, "") || "/";
-if (pathname === "/preview/graph") {
-  document.title = "Interleaf — Graph Preview (UI Extension)";
+if (pathname === "/graph" || pathname === "/preview/graph") {
+  document.title = "Interleaf — Graph View";
   void import("./extensions/graph-preview").then(({ mountGraphPreview }) => {
     mountGraphPreview(root);
   });
