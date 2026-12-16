@@ -78,6 +78,12 @@
   box-sizing: border-box;
 }
 
+button,
+input,
+textarea {
+  touch-action: manipulation;
+}
+
 html,
 body,
 #app {
@@ -1271,6 +1277,10 @@ body,
   color: var(--ink-faint);
 }
 
+.omni-close-btn {
+  display: none;
+}
+
 .omni-ac-strip,
 .omni-tags {
   display: flex;
@@ -1333,11 +1343,13 @@ body,
 
 .omni-list {
   max-height: 54vh;
+  min-height: 0;
   overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
   padding: 6px;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 4px;
 }
 
 .omni-empty {
@@ -1348,6 +1360,7 @@ body,
 }
 
 .omni-row {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1499,17 +1512,26 @@ body,
 
 .script-head {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
+  flex-direction: column;
+  gap: 8px;
   padding: 10px 12px;
   border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.script-head-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 
 .script-tabs,
 .script-actions {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
+  flex-wrap: wrap;
 }
 
 .tab-btn {
@@ -1519,9 +1541,10 @@ body,
   font-family: var(--font-ui);
   font-size: 12.5px;
   font-weight: 600;
-  padding: 5px 9px;
+  padding: 6px 10px;
   border-radius: 6px;
   cursor: pointer;
+  white-space: nowrap;
 }
 
 .tab-btn.is-active {
@@ -1741,20 +1764,262 @@ body,
   white-space: nowrap;
 }
 
-@media (max-width: 640px) {
-  .top-nav,
-  .book-main,
-  .drop-inner {
-    padding-left: 18px;
-    padding-right: 18px;
+/* Render Passage Omnibox autocomplete in-flow so it NEVER covers dock header/close controls */
+.dock-composer-wrap .ac-list.ac-up {
+  position: static;
+  margin-top: 6px;
+  box-shadow: none;
+  border-color: var(--border);
+  max-height: 210px;
+  overflow-y: auto;
+}
+
+@media (max-width: 680px) {
+  .top-nav {
+    padding: max(10px, env(safe-area-inset-top)) 14px 8px;
+  }
+
+  .passage-btn {
+    min-height: 44px;
+    padding: 0 10px;
+    margin-left: -6px;
+    font-size: 15px;
+  }
+
+  .omni-trigger,
+  .nav-ico-btn {
+    min-width: 44px;
+    min-height: 44px;
+    height: 44px;
+    justify-content: center;
+  }
+
+  .omni-kbd {
+    display: none;
+  }
+
+  .book-main {
+    padding: 6px 18px 220px;
   }
 
   .chapter-heading {
     font-size: 30px;
+    margin: 16px 0 12px;
   }
 
   .bible-para {
     font-size: 18.5px;
     line-height: 1.76;
+  }
+
+  /* Chapter & prefs sheet: scrollable, comfortable touch targets */
+  .drop-sheet {
+    max-height: 76dvh;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .drop-inner {
+    padding: 12px 16px 20px;
+  }
+
+  .drop-pill,
+  .pick-chip {
+    min-height: 36px;
+    height: auto;
+    padding: 6px 11px;
+    font-size: 13px;
+  }
+
+  /* Flush mobile bottom sheet for Selection Dock (zero floating gap, safe-area aware) */
+  .selection-dock {
+    left: 0;
+    right: 0;
+    bottom: 0;
+    transform: none;
+    width: 100%;
+    max-width: 100%;
+    border-radius: 16px 16px 0 0;
+    border-left: none;
+    border-right: none;
+    border-bottom: none;
+    max-height: 72dvh;
+    overflow-y: auto;
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+
+  .dock-inner {
+    padding: 12px 14px 16px;
+  }
+
+  .dock-head {
+    min-height: 40px;
+  }
+
+  .dot {
+    width: 28px;
+    height: 28px;
+    font-size: 12px;
+  }
+
+  .dot-sm {
+    width: 24px;
+    height: 24px;
+    font-size: 11px;
+  }
+
+  .slash-btn {
+    width: 34px;
+    height: 34px;
+    font-size: 14px;
+  }
+
+  .dock-underlay,
+  .composer-field {
+    font-size: 16px;
+  }
+
+  .composer-field::placeholder {
+    font-size: 15px;
+  }
+
+  .dock-composer {
+    min-height: 44px;
+    padding: 6px 8px 6px 12px;
+  }
+
+  .ac-opt {
+    min-height: 42px;
+    padding: 8px 10px;
+  }
+
+  .del-btn,
+  .verify-btn {
+    min-height: 32px;
+    padding: 4px 9px;
+  }
+
+  /* Full-screen clean mobile Omnibox sheet (prevents clipping & iOS Safari zoom!) */
+  .omni-backdrop {
+    padding: 0;
+    align-items: stretch;
+  }
+
+  .omni-modal {
+    width: 100%;
+    max-width: 100%;
+    height: 100dvh;
+    border-radius: 0;
+    border: none;
+    padding-top: env(safe-area-inset-top);
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+
+  .omni-head {
+    padding: 10px 10px 10px 14px;
+    gap: 8px;
+  }
+
+  .omni-underlay,
+  .omni-input {
+    font-size: 16px;
+  }
+
+  .omni-input::placeholder {
+    font-size: 15px;
+  }
+
+  .omni-esc {
+    display: none;
+  }
+
+  .omni-close-btn {
+    display: inline-flex;
+  }
+
+  .omni-mode-btn {
+    min-height: 36px;
+    padding: 0 11px;
+    font-size: 12.5px;
+  }
+
+  .omni-ac-strip {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    padding: 8px 12px;
+  }
+
+  .omni-ac-hint {
+    display: none;
+  }
+
+  .ql-sug-pill {
+    min-height: 34px;
+    height: 34px;
+    padding: 0 11px;
+    font-size: 12.5px;
+  }
+
+  .omni-list {
+    flex: 1;
+    max-height: none;
+    padding: 6px 10px 24px;
+  }
+
+  .omni-row {
+    min-height: 48px;
+    padding: 10px 12px;
+  }
+
+  .token-bar {
+    padding: 8px 12px;
+  }
+
+  .tok-chip {
+    min-height: 32px;
+    height: 32px;
+    font-size: 12px;
+  }
+
+  .qb-pin {
+    margin-left: 0;
+    width: 100%;
+    padding: 4px 0 0;
+  }
+
+  .filter-search-input {
+    height: 40px;
+    font-size: 16px;
+  }
+
+  .filter-opt {
+    min-height: 42px;
+    padding: 8px 10px;
+  }
+
+  /* Full-screen Script Drawer on mobile (zero peeking sliver, zero clipped buttons!) */
+  .script-drawer {
+    width: 100vw;
+    max-width: 100vw;
+    border-left: none;
+    padding-top: env(safe-area-inset-top);
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+
+  .script-head {
+    padding: 8px 12px 10px;
+  }
+
+  .tab-btn {
+    min-height: 36px;
+    padding: 6px 10px;
+    font-size: 13px;
+  }
+
+  .code-hl-layer,
+  .code-raw-layer {
+    font-size: 14px;
+    padding: 14px 14px 64px;
   }
 }

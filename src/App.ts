@@ -2057,6 +2057,12 @@ export const App = Html.component({
                       .on("click", Msg.OmniToggleFilterPicker())
                       .children("+ Filter"),
                     h.span.class("omni-esc").children("ESC"),
+                    h.button
+                      .class("nav-ico-btn omni-close-btn")
+                      .attr("type", "button")
+                      .attr("aria-label", "Close search")
+                      .on("click", Msg.ClosePanels())
+                      .children(icon(h, I.close, 16)),
                   ),
 
                   // Old Growth Trim: Single-line active-clause token bar (zero 24-button pill wall!)
@@ -2625,21 +2631,29 @@ export const App = Html.component({
       model.openPanel === "script"
         ? h.aside.class("script-drawer").children(
             h.div.class("script-head").children(
-              h.div.class("script-tabs").children(
-                ...(
-                  [
-                    ["source", "Script"],
-                    ["ir", "Parsed JSON"],
-                    ["spec", "Agent Skill"],
-                  ] as ReadonlyArray<[ScriptTab, string]>
-                ).map(([tab, label]) =>
-                  h.button
-                    .key(tab)
-                    .class("tab-btn", model.scriptTab === tab && "is-active")
-                    .attr("type", "button")
-                    .on("click", Msg.SetScriptTab({ tab }))
-                    .children(label),
+              h.div.class("script-head-top").children(
+                h.div.class("script-tabs").children(
+                  ...(
+                    [
+                      ["source", "Script"],
+                      ["ir", "Parsed JSON"],
+                      ["spec", "Agent Skill"],
+                    ] as ReadonlyArray<[ScriptTab, string]>
+                  ).map(([tab, label]) =>
+                    h.button
+                      .key(tab)
+                      .class("tab-btn", model.scriptTab === tab && "is-active")
+                      .attr("type", "button")
+                      .on("click", Msg.SetScriptTab({ tab }))
+                      .children(label),
+                  ),
                 ),
+                h.button
+                  .class("nav-ico-btn script-close-btn")
+                  .attr("type", "button")
+                  .attr("aria-label", "Close script drawer")
+                  .on("click", Msg.ClosePanels())
+                  .children(icon(h, I.close, 16)),
               ),
               h.div.class("script-actions").children(
                 model.scriptTab === "source"
@@ -2661,12 +2675,6 @@ export const App = Html.component({
                   .attr("title", "Download your entire study file as .leaf")
                   .on("click", Msg.ExportLeaf())
                   .children("Export .leaf"),
-                h.button
-                  .class("nav-ico-btn")
-                  .attr("type", "button")
-                  .attr("aria-label", "Close script drawer")
-                  .on("click", Msg.ClosePanels())
-                  .children(icon(h, I.close, 15)),
               ),
             ),
 
