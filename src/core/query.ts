@@ -210,6 +210,7 @@ function evalComparison(field: string, op: "=" | "!=" | "in" | "~", rhs: Token, 
       if (want === "mark" || want === "highlight") return art.kind === "mark";
       if (want === "note") return art.kind === "note";
       if (want === "xref") return art.kind === "xref";
+      if (want === "read") return art.kind === "read";
       if (want === "ai") return art.blame.actorKind === "ai";
       if (want === "unverified") return art.blame.actorKind === "ai" && !art.blame.verifiedBy;
       return false;
@@ -252,6 +253,17 @@ function evalComparison(field: string, op: "=" | "!=" | "in" | "~", rhs: Token, 
   if (f === "rel") {
     if (a.kind !== "xref") return false;
     const eq = matchWildcard(a.rel, rhsStr);
+    return op === "!=" ? !eq : eq;
+  }
+  if (f === "plan") {
+    if (a.kind !== "read" || !a.plan) return op === "!=";
+    const eq = matchWildcard(a.plan, rhsStr);
+    return op === "!=" ? !eq : eq;
+  }
+  if (f === "date") {
+    const actual = a.kind === "read" ? a.date : a.blame.date ?? "";
+    if (!actual) return op === "!=";
+    const eq = matchWildcard(actual, rhsStr);
     return op === "!=" ? !eq : eq;
   }
   if (f === "kind") {
@@ -373,7 +385,7 @@ export function evaluateRules(
 }
 
 export interface QueryResultItem {
-  readonly kind: "mark" | "xref" | "note" | "verse" | "chain";
+  readonly kind: "mark" | "xref" | "note" | "read" | "verse" | "chain";
   readonly id: string;
   readonly ref: string;
   readonly toRef?: string;
@@ -406,13 +418,13 @@ export function evaluateQuery(
   if (!q) return { ok: true, target: "artifacts", groupBy: null, items: [] };
 
   const m =
-    /^(artifacts|marks|xrefs|notes|verses|chains)(?:\s+where\s+([\s\S]+?))?(?:\s+group\s+by\s+(\S+))?$/i.exec(
+    /^(artifacts|marks|xrefs|notes|reads|verses|chains)(?:\s+where\s+([\s\S]+?))?(?:\s+group\s+by\s+(\S+))?$/i.exec(
       q,
     );
   if (!m) {
     return {
       ok: false,
-      error: "Start a query with: verses | marks | xrefs | notes | artifacts | chains [where <expr>] [group by <field>]",
+      error: "Start a query with: verses | marks | xrefs | notes | reads | artifacts | chains [where <expr>] [group by <field>]",
       target: "unknown",
       groupBy: null,
       items: [],
@@ -424,7 +436,11 @@ export function evaluateQuery(
   const groupBy = m[3]?.toLowerCase() ?? null;
   const allArtifacts: readonly Artifact[] = [...doc.artifacts, ...computedMarks];
 
-  const groupKeyFor = (ref: string, blame?: Blame, extra?: { style?: string; rel?: string }): string => {
+  const groupKeyFor = (
+    ref: string,
+    blame?: Blame,
+    extra?: { style?: string; rel?: string; plan?: string | null; date?: string },
+  ): string => {
     if (!groupBy) return "All";
     const p = parseRef(ref);
     if (groupBy === "book") return p ? BOOK_BY_CODE.get(p.book)?.name ?? p.book : "Other";
@@ -432,6 +448,8 @@ export function evaluateQuery(
     if (groupBy === "by") return blame?.by ?? "unknown";
     if (groupBy === "style") return extra?.style ?? "none";
     if (groupBy === "rel") return extra?.rel ?? "none";
+    if (groupBy === "plan") return extra?.plan ?? "Unplanned";
+    if (groupBy === "date") return extra?.date ?? "Undated";
     return "All";
   };
 
@@ -482,6 +500,7 @@ export function evaluateQuery(
     if (target === "marks") return a.kind === "mark";
     if (target === "xrefs") return a.kind === "xref";
     if (target === "notes") return a.kind === "note";
+    if (target === "reads") return a.kind === "read";
     return true;
   });
 
@@ -527,6 +546,17 @@ export function evaluateQuery(
         rel: a.rel,
         blame: a.blame,
         groupKey: groupKeyFor(a.from, a.blame, { rel: a.rel }),
+        sourceLine: a.line,
+      });
+    } else if (a.kind === "read") {
+      items.push({
+        kind: "read",
+        id: a.id,
+        ref: a.ref,
+        title: a.ref,
+        snippet: a.plan ? `Read ${a.date} · plan "${a.plan}"` : `Read ${a.date}`,
+        blame: a.blame,
+        groupKey: groupKeyFor(a.ref, a.blame, { plan: a.plan, date: a.date }),
         sourceLine: a.line,
       });
     } else {
@@ -585,7 +615,7 @@ export interface ParsedQueryParts {
 export function parseQueryParts(rawQuery: string): ParsedQueryParts {
   const trimmed = rawQuery.trim();
   const m =
-    /^(artifacts|marks|xrefs|notes|verses|chains)(?:\s+where\s+([\s\S]+?))?(?:\s+group\s+by\s+(\S+))?$/i.exec(
+    /^(artifacts|marks|xrefs|notes|reads|verses|chains)(?:\s+where\s+([\s\S]+?))?(?:\s+group\s+by\s+(\S+))?$/i.exec(
       trimmed,
     );
   if (!m) return { isStructured: false, target: "verses", clauses: [], groupBy: null };
@@ -632,11 +662,18 @@ export function liftShorthandToQuery(
   provider: StudyProvider = defaultStudyProvider,
 ): { readonly label: string; readonly query: string } | null {
   const s = raw.trim();
-  if (!s || /^(artifacts|marks|xrefs|notes|verses|chains)\b/i.test(s)) return null;
+  if (!s || /^(artifacts|marks|xrefs|notes|reads|verses|chains)\b/i.test(s)) return null;
   const lower = s.toLowerCase();
 
   if (/\bunverified\b|\bai\s*(draft|proposed|suggestions?)\b/.test(lower)) {
     return { label: "Unverified AI suggestions", query: "artifacts where by = ai:* and verified = none" };
+  }
+  if (/\b(my\s+reads?|reading\s+log|read\s+history)\b/.test(lower)) {
+    return { label: "Reading history", query: "reads group by book" };
+  }
+  const yearRead = /^read\s+in\s+(\d{4})$/i.exec(s);
+  if (yearRead) {
+    return { label: `Passages read in ${yearRead[1]}`, query: `reads where date = ${yearRead[1]}-*` };
   }
   if (/\bnt\s*(->|to)\s*ot\b/.test(lower)) {
     return { label: "NT → OT cross-references", query: "xrefs where from in NT and to in OT" };
@@ -696,7 +733,7 @@ export function liftShorthandToQuery(
 
 export function extractQueryWhereExpr(rawQuery: string): string | null {
   const m =
-    /^(?:artifacts|marks|xrefs|notes|verses|chains)\s+where\s+([\s\S]+?)(?:\s+group\s+by\s+\S+)?$/i.exec(
+    /^(?:artifacts|marks|xrefs|notes|reads|verses|chains)\s+where\s+([\s\S]+?)(?:\s+group\s+by\s+\S+)?$/i.exec(
       rawQuery.trim(),
     );
   return m ? m[1].trim() : null;

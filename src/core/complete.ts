@@ -83,6 +83,7 @@ export function completeScript(
     const keys = [
       { label: "by ", detail: "actor (human:/source:/ai:)" },
       { label: "verified ", detail: "human:<id> YYYY-MM-DD" },
+      { label: 'plan ""', detail: 'optional plan context (e.g. plan "Church 2026")' },
       { label: "rel ", detail: "quotes | alludes | fulfills | parallel | contrasts" },
       { label: "date 2026-12-15", detail: "ISO date stamp" },
     ];
@@ -257,6 +258,7 @@ export function completeScript(
       { label: "xref <-> ", detail: "bidirectional cross-reference" },
       { label: 'note ""', detail: "single-line note" },
       { label: "note:\n    - ", detail: "multi-line outline note" },
+      { label: "read 2026-12-15", detail: "log date you actually read this passage" },
     ]
       .filter((c) => c.label.startsWith(q))
       .map((c) => ({
@@ -311,7 +313,8 @@ export function completeQuery(
       { label: "marks where ", detail: "filter static + computed marks" },
       { label: "xrefs where ", detail: "filter cross-references (from/to/rel)" },
       { label: "notes where ", detail: "filter margin notes & outlines" },
-      { label: "artifacts where ", detail: "filter all marks, xrefs & notes" },
+      { label: "reads where ", detail: "filter actual reading dates & plans" },
+      { label: "artifacts where ", detail: "filter all marks, xrefs, notes & reads" },
       { label: "chains", detail: "list named cross-reference chains" },
     ]
       .filter((t) => t.label.startsWith(q))
@@ -373,7 +376,9 @@ export function completeQuery(
       { label: "by = ", detail: "human:dylan | ai:* | source:tsk" },
       { label: "verified = none", detail: "unverified items" },
       { label: "strongs = ", detail: "Greek/Hebrew Strong's number" },
-      { label: "has = ", detail: "note | mark | xref | ai" },
+      { label: "has = ", detail: "read | note | mark | xref | ai" },
+      { label: 'plan = ""', detail: 'reading plan name (e.g. "Church 2026")' },
+      { label: "date = 2026-*", detail: "ISO date or year wildcard" },
       { label: "ref in ", detail: "OT | NT | ROM | ISA.52.13-53.12" },
       { label: "from in ", detail: "xref source scope" },
       { label: "to in ", detail: "xref target scope" },
@@ -403,7 +408,7 @@ export interface InlineCompleteContext {
   readonly chains?: readonly string[];
 }
 
-export type InlineIntent = "note" | "mark" | "xref" | "chain" | null;
+export type InlineIntent = "note" | "mark" | "xref" | "chain" | "read" | null;
 
 export function detectInlineIntent(input: string): InlineIntent {
   const t = input.trim();
@@ -411,6 +416,7 @@ export function detectInlineIntent(input: string): InlineIntent {
   if (/^mark\b/i.test(t)) return "mark";
   if (/^(xref\b|->|<->)/i.test(t)) return "xref";
   if (/^chain\b/i.test(t)) return "chain";
+  if (/^read\b/i.test(t)) return "read";
   return "note";
 }
 
@@ -475,6 +481,14 @@ export function completeInlineVerseInput(
         replaceEnd: cursor,
       },
       {
+        label: "/read",
+        insertText: "read 2026-12-15",
+        detail: "Log today as read (optionally add [plan \"...\"])",
+        kind: "keyword" as const,
+        replaceStart: 0,
+        replaceEnd: cursor,
+      },
+      {
         label: "/blame",
         insertText: "[by ",
         detail: "Attribute note/mark to another author or source",
@@ -524,7 +538,7 @@ export function completeInlineVerseInput(
 
   // 4. Only trigger structured syntax completions on explicit triggers (never hijack plain prose!)
   const hasExplicitTrigger =
-    /^(mark|xref|note)\b/i.test(before) ||
+    /^(mark|xref|note|read)\b/i.test(before) ||
     /(?:->|<->|\[\[|\[)/.test(before);
   if (!hasExplicitTrigger) return [];
 

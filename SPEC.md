@@ -64,11 +64,14 @@ A top-level `@REF` anchors all indented statements beneath it until the next top
   * Supports inline `[[REF]]` links.
 * **`note: [#tag...] [meta]`** (multi-line / outline block)
   * Collects all lines indented deeper than `note:`, including blank lines followed by deeper-indented paragraphs. No quote escaping required.
+* **`read <YYYY-MM-DD>[, <YYYY-MM-DD>...] [plan "<name>", meta]`** (reading touch log)
+  * Records **only dates the user actually read the passage**—never unread future schedule days.
+  * Optional `[plan "<name>"]` records which reading plan the completed read belonged to.
 
 ## 4. Strict Trailing Metadata (`[...]`) & Tags
 
 * Trailing metadata `[...]` MUST be lexed **outside** string quotes so `[bracketed text]` inside a note never triggers metadata parsing.
-* Allowed bracket keys: `by <actor>`, `verified human:<id> [YYYY-MM-DD]`, `rel <rel>`, `date YYYY-MM-DD`, `translation <CODE>`.
+* Allowed bracket keys: `by <actor>`, `verified human:<id> [YYYY-MM-DD]`, `rel <rel>`, `plan "<name>"`, `date YYYY-MM-DD`, `translation <CODE>`.
 * Unrecognized trailing tokens outside `#tags` and `[...]` MUST fail validation with `E018` (strict agent validate-and-repair contract).
 
 ## 5. Chains & Declarative Rules
@@ -88,12 +91,12 @@ rule "Hebrew Chesed (H2617)" [by human:dylan]
 ## 6. Query Grammar (`where` Expressions)
 
 ```text
-<verses|marks|xrefs|notes|artifacts|chains> [where <expr>] [group by book|chapter|by|style|rel]
+<verses|marks|xrefs|notes|reads|artifacts|chains> [where <expr>] [group by book|chapter|by|style|rel|plan|date]
 ```
 
 * **Precedence (lowest to highest):** `or` < `and` < `not` < `( ... )` / `<field> <op> <value>`
 * **Operators:** `=` (exact / `*` suffix wildcard), `!=`, `in` (scope containment: `OT`, `NT`, section, book, chapter, or pericope), `~` (substring string `"..."` or regex `/.../i` containment).
-* **Core fields:** `ref`, `from`, `to`, `book`, `testament`, `section`, `by`, `actor`, `verified`, `trusted`, `style`, `tag`, `rel`, `kind`, `has` (`note | mark | xref | ai`), `text`, `text[<TR>]`.
+* **Core fields:** `ref`, `from`, `to`, `book`, `testament`, `section`, `by`, `actor`, `verified`, `trusted`, `style`, `tag`, `rel`, `plan`, `date`, `kind`, `has` (`read | note | mark | xref | ai`), `text`, `text[<TR>]`.
 * **Pluggable provider fields:** `strongs`, `entity` (extensible by any host client via `StudyProvider`).
 
 ## 7. Diagnostic Codes
@@ -110,5 +113,6 @@ rule "Hebrew Chesed (H2617)" [by human:dylan]
 | `E011`–`E016` | error | Malformed `mark`, `xref`, `note`, `where`, or unknown statement |
 | `E017` | error | Unmatched `]` or unterminated string quote |
 | `E018` | error | Unrecognized trailing token (only `#tags` and `[...]` allowed) |
+| `E019` | error | Invalid or missing ISO `YYYY-MM-DD` date on `read` statement |
 | `W003` | warning | Non-canonical reference (run `fmt`) |
 | `W005` | warning | Redundant `status` keyword (trust is derived from `by` + `verified`) |

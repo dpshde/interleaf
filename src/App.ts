@@ -31,6 +31,7 @@ import {
 import {
   applyDiagnosticFix,
   applyGuiMarkToSource,
+  applyGuiReadToSource,
   applyInlineInputToSource,
   applyRuleToSource,
   type Blame,
@@ -54,6 +55,8 @@ import {
   type NoteArtifact,
   parseDocument,
   parseQueryParts,
+  passageTouchHistory,
+  type ReadArtifact,
   verifyLineInSource,
   type XrefArtifact,
 } from "./core/lang";
@@ -129,6 +132,7 @@ const Msg = UiSchema.TaggedEnum({
   InlineCompleteClose: {},
   SubmitInline: {},
   QuickMark: { style: Schema.String },
+  MarkReadToday: { ref: Schema.String },
   // ⌘K Omnibox
   OmniInput: { value: Schema.String, cursor: Schema.Number },
   OmniMove: { delta: Schema.Number },
@@ -176,7 +180,7 @@ const FilterSearchRef = Html.ref("OmniFilterSearchInput", "input");
 const ScriptEditorRef = Html.ref("ScriptSourceEditor", "textarea");
 const ReaderTopRef = Html.ref("ReaderTopAnchor", "div");
 
-const QUERY_TARGETS = ["verses", "marks", "xrefs", "notes", "artifacts"] as const;
+const QUERY_TARGETS = ["verses", "marks", "xrefs", "notes", "reads", "artifacts"] as const;
 
 interface FilterOption {
   readonly id: string;
@@ -194,7 +198,8 @@ function buildFilterOptions(search: string, tags: readonly { tag: string; count:
     { id: "t:marks", category: "Find", label: "Highlights (marks)", detail: "Your static + rule highlights", action: Msg.OmniSetTarget({ target: "marks" }) },
     { id: "t:xrefs", category: "Find", label: "Cross-references", detail: "Directed & bidirectional links", action: Msg.OmniSetTarget({ target: "xrefs" }) },
     { id: "t:notes", category: "Find", label: "Margin notes", detail: "Personal, pastor & AI notes", action: Msg.OmniSetTarget({ target: "notes" }) },
-    { id: "t:artifacts", category: "Find", label: "All artifacts", detail: "Marks, xrefs & notes", action: Msg.OmniSetTarget({ target: "artifacts" }) },
+    { id: "t:reads", category: "Find", label: "Reading history", detail: "Dates you actually read passages", action: Msg.OmniSetTarget({ target: "reads" }) },
+    { id: "t:artifacts", category: "Find", label: "All artifacts", detail: "Marks, xrefs, notes & reads", action: Msg.OmniSetTarget({ target: "artifacts" }) },
     // Scopes (OT/NT + sections + all 66 books)
     { id: "s:OT", category: "Scope", label: "Old Testament", detail: "ref in OT", action: Msg.OmniToggleClause({ clause: "ref in OT", defaultTarget: "verses" }) },
     { id: "s:NT", category: "Scope", label: "New Testament", detail: "ref in NT", action: Msg.OmniToggleClause({ clause: "ref in NT", defaultTarget: "verses" }) },
@@ -210,10 +215,14 @@ function buildFilterOptions(search: string, tags: readonly { tag: string; count:
     { id: "b:ai", category: "Blame", label: "Unverified AI", detail: "by = ai:* and verified = none", action: Msg.OmniToggleClause({ clause: "by = ai:* and verified = none", defaultTarget: "artifacts" }) },
     { id: "b:verified", category: "Blame", label: "Trusted / verified", detail: "trusted = true", action: Msg.OmniToggleClause({ clause: "trusted = true", defaultTarget: "artifacts" }) },
     { id: "b:tsk", category: "Blame", label: "Treasury of Scripture Knowledge", detail: "by = source:tsk", action: Msg.OmniToggleClause({ clause: "by = source:tsk", defaultTarget: "xrefs" }) },
-    // Cross-join & Xref filters
+    // Cross-join & Reading filters
+    { id: "h:read", category: "Has", label: "Has been read", detail: "has = read", action: Msg.OmniToggleClause({ clause: "has = read", defaultTarget: "verses" }) },
+    { id: "h:unread", category: "Has", label: "Not yet read", detail: "has != read", action: Msg.OmniToggleClause({ clause: "has != read", defaultTarget: "verses" }) },
     { id: "h:note", category: "Has", label: "Has margin note", detail: "has = note", action: Msg.OmniToggleClause({ clause: "has = note", defaultTarget: "verses" }) },
     { id: "h:mark", category: "Has", label: "Has highlight", detail: "has = mark", action: Msg.OmniToggleClause({ clause: "has = mark", defaultTarget: "verses" }) },
     { id: "h:ai", category: "Has", label: "Has AI suggestion", detail: "has = ai", action: Msg.OmniToggleClause({ clause: "has = ai", defaultTarget: "verses" }) },
+    { id: "r:2026", category: "Read", label: "Read in 2026", detail: "date = 2026-*", action: Msg.OmniToggleClause({ clause: "date = 2026-*", defaultTarget: "reads" }) },
+    { id: "r:plan", category: "Read", label: 'Plan: "Church 2026"', detail: 'plan = "Church 2026"', action: Msg.OmniToggleClause({ clause: 'plan = "Church 2026"', defaultTarget: "reads" }) },
     { id: "x:ntot", category: "Xref", label: "NT → OT links", detail: "from in NT and to in OT", action: Msg.OmniToggleClause({ clause: "from in NT and to in OT", defaultTarget: "xrefs" }) },
     { id: "x:otnt", category: "Xref", label: "OT → NT links", detail: "from in OT and to in NT", action: Msg.OmniToggleClause({ clause: "from in OT and to in NT", defaultTarget: "xrefs" }) },
     { id: "x:fulfills", category: "Xref", label: "Relation: fulfills", detail: "rel = fulfills", action: Msg.OmniToggleClause({ clause: "rel = fulfills", defaultTarget: "xrefs" }) },
@@ -609,7 +618,7 @@ function buildOmniEntries(model: Model): {
     });
   }
 
-  const isStructured = /^(artifacts|marks|xrefs|notes|verses|chains)\b/i.test(raw);
+  const isStructured = /^(artifacts|marks|xrefs|notes|reads|verses|chains)\b/i.test(raw);
   const isTag = raw.startsWith("#");
   const isStrongs = /^[GH]\d+$/i.test(raw);
 
@@ -629,7 +638,7 @@ function buildOmniEntries(model: Model): {
     const singleTarget = res.target !== "artifacts";
     for (const item of res.items.slice(0, 24)) {
       const prettyTitle =
-        item.kind === "verse" || item.kind === "note"
+        item.kind === "verse" || item.kind === "note" || item.kind === "read"
           ? humanRefLabel(item.ref)
           : item.kind === "xref" && item.toRef
             ? `${humanRefLabel(item.ref)} → ${humanRefLabel(item.toRef)}`
@@ -1218,9 +1227,15 @@ export const App = Html.component({
         }).run(persistCmd({ ...$.model, source: nextSource }));
       },
 
+      MarkReadToday: ({ ref }) => {
+        const today = new Date().toISOString().slice(0, 10);
+        const nextSource = applyGuiReadToSource($.model.source, ref, today, null, "human:dylan");
+        return $.evolve({ source: nextSource }).run(persistCmd({ ...$.model, source: nextSource }));
+      },
+
       // ⌘K Omnibox handlers
       OmniInput: ({ value, cursor }) => {
-        const isQueryPrefix = /^(artifacts|marks|xrefs|notes|verses|chains)\s+/i.test(value);
+        const isQueryPrefix = /^(artifacts|marks|xrefs|notes|reads|verses|chains)\s+/i.test(value);
         const ac = isQueryPrefix ? completeQuery(value, cursor) : [];
         return $.evolve({
           omniInput: value,
@@ -1581,6 +1596,12 @@ export const App = Html.component({
 
     const sel = activeSelection(model);
     const selectedSet = new Set(sel?.verses ?? []);
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const chapterReads = doc.artifacts.filter(
+      (a): a is ReadArtifact => a.kind === "read" && a.ref === model.currentChapter,
+    );
+    const chapterReadToday = chapterReads.some((r) => r.date === todayIso);
+    const selTouches = sel ? passageTouchHistory(doc, sel.canonical) : [];
 
     // Collect deduplicated notes, xrefs, chains, and Strong's across the selected verse sequence!
     const selNotes: NoteArtifact[] = [];
@@ -1743,6 +1764,23 @@ export const App = Html.component({
                     .on("click", Msg.SetLayout({ layout: "vbv" }))
                     .children("Verse-by-Verse"),
                 ),
+                h.button
+                  .class("drop-pill", chapterReadToday && "is-active")
+                  .attr("type", "button")
+                  .attr(
+                    "title",
+                    chapterReads.length > 0
+                      ? `Dates read: ${chapterReads.map((r) => (r.plan ? `${r.date} (${r.plan})` : r.date)).join(", ")}`
+                      : `Log today (${todayIso}) as read for ${humanRefLabel(model.currentChapter)}`,
+                  )
+                  .on("click", Msg.MarkReadToday({ ref: model.currentChapter }))
+                  .children(
+                    chapterReadToday
+                      ? `Read today ✓ (${chapterReads.length}×)`
+                      : chapterReads.length > 0
+                        ? `Mark read (${chapterReads.length}×)`
+                        : "Mark read today",
+                  ),
                 h.button
                   .class("drop-pill")
                   .attr("type", "button")
@@ -2204,9 +2242,20 @@ export const App = Html.component({
                 ),
               ),
 
-              // Existing notes, cross-refs, chains, AI proposals (Verify/Dismiss), and Strong's
-              selNotes.length > 0 || selXrefs.length > 0 || selRules.length > 0 || selChains.length > 0 || selStrongs.size > 0
+              // Existing notes, cross-refs, chains, touch history, AI proposals, and Strong's
+              selNotes.length > 0 || selXrefs.length > 0 || selRules.length > 0 || selChains.length > 0 || selTouches.length > 0 || selStrongs.size > 0
                 ? h.div.class("dock-details").children(
+                    selTouches.length > 0
+                      ? h.div.class("d-item touch-row").children(
+                          h.span.class("touch-lbl").children(`Touched ${selTouches.length}×`),
+                          h.span.class("touch-dates").children(
+                            selTouches
+                              .slice(0, 5)
+                              .map((t) => (t.plan ? `${t.date} (${t.plan})` : `${t.date} · ${t.kind}`))
+                              .join("  ·  "),
+                          ),
+                        )
+                      : null,
                     ...selChains.map((ch) =>
                       h.div.key(`ch:${ch.name}`).class("d-item chain-hop-row").children(
                         h.span.class("chain-hop-lbl").children(`Chain · ${ch.name}`),

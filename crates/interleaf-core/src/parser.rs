@@ -45,6 +45,13 @@ pub enum Artifact {
         tags: Vec<String>,
         blame: Blame,
     },
+    Read {
+        line: usize,
+        ref_str: String,
+        date: String,
+        plan: Option<String>,
+        blame: Blame,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -118,7 +125,42 @@ struct Meta {
     verified_date: Option<String>,
     rel: Option<String>,
     date: Option<String>,
+    plan: Option<String>,
     invalid: Vec<String>,
+}
+
+fn split_meta_parts(raw: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut in_quote = false;
+    let mut prev = ' ';
+    let mut start = 0;
+    for (i, ch) in raw.char_indices() {
+        if ch == '"' && prev != '\\' {
+            in_quote = !in_quote;
+        } else if ch == ',' && !in_quote {
+            let seg = raw[start..i].trim();
+            if !seg.is_empty() {
+                parts.push(seg);
+            }
+            start = i + 1;
+        }
+        prev = ch;
+    }
+    let tail = raw[start..].trim();
+    if !tail.is_empty() {
+        parts.push(tail);
+    }
+    parts
+}
+
+fn is_iso_date(raw: &str) -> bool {
+    let b = raw.trim().as_bytes();
+    if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
+        return false;
+    }
+    let Ok(mo) = raw[5..7].parse::<u8>() else { return false };
+    let Ok(dy) = raw[8..10].parse::<u8>() else { return false };
+    b[0..4].iter().all(u8::is_ascii_digit) && (1..=12).contains(&mo) && (1..=31).contains(&dy)
 }
 
 /// Strictly parses trailing `[...]` ONLY when brackets are outside quotes (catches `]` inside `"..."`!)
@@ -156,10 +198,14 @@ fn split_trailing_bracket(line: &str) -> (&str, Option<Meta>, Option<&'static st
     };
     let inside = &trimmed[start + 1..trimmed.len() - 1];
     let mut meta = Meta::default();
-    for raw_part in inside.split(',') {
-        let part = raw_part.trim();
-        if part.is_empty() {
-            continue;
+    for part in split_meta_parts(inside) {
+        if let Some(rest) = part.strip_prefix("plan ") {
+            if let Some((plan_name, rem)) = parse_quoted_prefix(rest.trim()) {
+                if rem.is_empty() {
+                    meta.plan = Some(plan_name);
+                    continue;
+                }
+            }
         }
         let toks: Vec<&str> = part.split_whitespace().collect();
         match toks.as_slice() {
@@ -781,6 +827,28 @@ pub fn parse_document(source: &str) -> ParsedDocument {
                             });
                         }
                         None => diags.push(Diagnostic { line: line_num, severity: "error", code: "E014", message: "Malformed note string".into() }),
+                    }
+                } else if let Some(rest) = body.strip_prefix("read ") {
+                    let dates: Vec<&str> = rest.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
+                    if dates.is_empty() {
+                        diags.push(Diagnostic { line: line_num, severity: "error", code: "E019", message: "Expected ISO date after 'read'".into() });
+                        continue;
+                    }
+                    let plan = meta.as_ref().and_then(|m| m.plan.clone());
+                    for dt in dates {
+                        if !is_iso_date(dt) {
+                            diags.push(Diagnostic { line: line_num, severity: "error", code: "E019", message: format!("Invalid read date '{dt}'") });
+                        } else {
+                            let mut rb = blame.clone();
+                            rb.date = Some(dt.to_string());
+                            artifacts.push(Artifact::Read {
+                                line: line_num,
+                                ref_str: anchor.clone(),
+                                date: dt.to_string(),
+                                plan: plan.clone(),
+                                blame: rb,
+                            });
+                        }
                     }
                 } else {
                     diags.push(Diagnostic { line: line_num, severity: "error", code: "E015", message: format!("Unknown statement '{body}'") });

@@ -79,7 +79,18 @@ export interface NoteArtifact {
   readonly blame: Blame;
 }
 
-export type Artifact = MarkArtifact | XrefArtifact | NoteArtifact;
+export interface ReadArtifact {
+  readonly kind: "read";
+  readonly id: string;
+  readonly line: number;
+  readonly endLine: number;
+  readonly ref: string;
+  readonly date: string;
+  readonly plan: string | null;
+  readonly blame: Blame;
+}
+
+export type Artifact = MarkArtifact | XrefArtifact | NoteArtifact | ReadArtifact;
 
 export interface ChainDef {
   readonly name: string;
@@ -138,13 +149,40 @@ interface ParsedMeta {
   verifiedDate?: string;
   rel?: XrefRel;
   date?: string;
+  plan?: string;
   translation?: Translation;
   invalidParts: string[];
 }
 
+function splitMetaParts(raw: string): string[] {
+  const parts: string[] = [];
+  let inQuote = false;
+  let start = 0;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (ch === '"' && raw[i - 1] !== "\\") inQuote = !inQuote;
+    else if (ch === "," && !inQuote) {
+      const seg = raw.slice(start, i).trim();
+      if (seg) parts.push(seg);
+      start = i + 1;
+    }
+  }
+  const tail = raw.slice(start).trim();
+  if (tail) parts.push(tail);
+  return parts;
+}
+
+function isIsoDate(raw: string): boolean {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw.trim());
+  if (!m) return false;
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  return mo >= 1 && mo <= 12 && d >= 1 && d <= 31;
+}
+
 function parseMetaBracket(raw: string): ParsedMeta {
   const out: ParsedMeta = { invalidParts: [] };
-  for (const part of raw.split(",").map((p) => p.trim()).filter(Boolean)) {
+  for (const part of splitMetaParts(raw)) {
     const byM = /^by\s+(\S+)$/.exec(part);
     if (byM) {
       out.by = byM[1];
@@ -170,6 +208,11 @@ function parseMetaBracket(raw: string): ParsedMeta {
     const dateM = /^date\s+(\d{4}-\d{2}-\d{2})$/.exec(part);
     if (dateM) {
       out.date = dateM[1];
+      continue;
+    }
+    const planM = /^plan\s+"([^"]+)"$/.exec(part);
+    if (planM) {
+      out.plan = planM[1];
       continue;
     }
     const trM = /^translation\s+(BSB|KJV)$/i.exec(part);
@@ -844,11 +887,52 @@ export function parseDocument(source: string): ParsedDocument {
       continue;
     }
 
+    // Reading touch log: `read YYYY-MM-DD[, YYYY-MM-DD...] [plan "Church 2026"]`
+    if (body.startsWith("read ")) {
+      const rawDates = body
+        .slice(5)
+        .split(",")
+        .map((d) => d.trim())
+        .filter(Boolean);
+      if (rawDates.length === 0) {
+        diagnostics.push({
+          line: lineNum,
+          severity: "error",
+          code: "E019",
+          message: "Expected one or more ISO dates after 'read' (e.g. read 2026-12-15).",
+        });
+        continue;
+      }
+      for (let di = 0; di < rawDates.length; di++) {
+        const dt = rawDates[di];
+        if (!isIsoDate(dt)) {
+          diagnostics.push({
+            line: lineNum,
+            severity: "error",
+            code: "E019",
+            message: `Invalid read date '${dt}'. Expected YYYY-MM-DD.`,
+          });
+        } else {
+          artifacts.push({
+            kind: "read",
+            id: `read:${lineNum}:${di}`,
+            line: lineNum,
+            endLine: lineNum,
+            ref: currentBlock.ref,
+            date: dt,
+            plan: meta?.plan ?? null,
+            blame: { ...blame, date: dt },
+          });
+        }
+      }
+      continue;
+    }
+
     diagnostics.push({
       line: lineNum,
       severity: "error",
       code: "E015",
-      message: `Unknown statement '${body}'. Inside @REF, use: mark, xref, note "...", or note:.`,
+      message: `Unknown statement '${body}'. Inside @REF, use: mark, xref, note "...", note:, or read.`,
     });
   }
 
@@ -871,6 +955,7 @@ export function parseDocument(source: string): ParsedDocument {
 function formatMeta(meta: ParsedMeta): string {
   const parts: string[] = [];
   if (meta.rel) parts.push(`rel ${meta.rel}`);
+  if (meta.plan) parts.push(`plan "${meta.plan}"`);
   if (meta.by) parts.push(`by ${meta.by}`);
   if (meta.verifiedBy) {
     parts.push(`verified ${meta.verifiedBy}${meta.verifiedDate ? ` ${meta.verifiedDate}` : ""}`);
@@ -1086,6 +1171,94 @@ export function appendRefToChainInSource(
   return `${source.trimEnd()}\n\nchain "${cleanName}"${meta}\n  ${ref}\n`;
 }
 
+export function applyGuiReadToSource(
+  source: string,
+  ref: string,
+  date = TODAY,
+  plan?: string | null,
+  actor = "human:dylan",
+): string {
+  const doc = parseDocument(source);
+  const existing = doc.artifacts.filter(
+    (a): a is ReadArtifact =>
+      a.kind === "read" &&
+      a.ref === ref &&
+      a.plan === (plan ?? null) &&
+      a.blame.by === actor,
+  );
+  // Idempotent: already marked read on this exact date under this plan
+  if (existing.some((r) => r.date === date)) return source;
+
+  // Compact: append onto an existing matching `read` line for this ref + plan!
+  if (existing.length > 0) {
+    const lines = source.split(/\r?\n/);
+    const idx = existing[existing.length - 1].line - 1;
+    const line = lines[idx];
+    if (line) {
+      const { body, meta } = extractTrailingBracket(line);
+      const fmtMeta = meta ? formatMeta(meta) : "";
+      lines[idx] = `  ${body}, ${date}${fmtMeta ? ` [${fmtMeta}]` : ""}`;
+      return lines.join("\n");
+    }
+  }
+
+  const metaParts: string[] = [];
+  if (plan) metaParts.push(`plan "${plan}"`);
+  if (doc.header.by !== actor) metaParts.push(`by ${actor}`);
+  const suffix = metaParts.length > 0 ? ` [${metaParts.join(", ")}]` : "";
+  return insertIntoRefBlock(source, ref, `  read ${date}${suffix}`);
+}
+
+export interface TouchEvent {
+  readonly date: string;
+  readonly kind: "read" | "mark" | "note" | "xref" | "verified";
+  readonly plan?: string | null;
+}
+
+/**
+ * Returns every date the user touched a passage (explicit `read` logs + dated annotations),
+ * sorted newest-first.
+ */
+export function passageTouchHistory(doc: ParsedDocument, ref: string): readonly TouchEvent[] {
+  const targetVerses = new Set(expandRefToVerses(ref));
+  const touches: TouchEvent[] = [];
+  const seen = new Set<string>();
+
+  const matchesRef = (aRef: string) => {
+    if (aRef === ref) return true;
+    return expandRefToVerses(aRef).some((v) => targetVerses.has(v));
+  };
+
+  for (const a of doc.artifacts) {
+    const aRef = a.kind === "xref" ? a.from : a.ref;
+    if (!matchesRef(aRef)) continue;
+    if (a.kind === "read") {
+      const key = `read:${a.date}:${a.plan ?? ""}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        touches.push({ date: a.date, kind: "read", plan: a.plan });
+      }
+      continue;
+    }
+    if (a.blame.verifiedDate) {
+      const key = `verified:${a.blame.verifiedDate}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        touches.push({ date: a.blame.verifiedDate, kind: "verified" });
+      }
+    }
+    if (a.blame.date && a.blame.actorKind === "human") {
+      const key = `${a.kind}:${a.blame.date}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        touches.push({ date: a.blame.date, kind: a.kind });
+      }
+    }
+  }
+
+  return touches.sort((a, b) => b.date.localeCompare(a.date));
+}
+
 export function applyInlineInputToSource(
   source: string,
   ref: string,
@@ -1100,6 +1273,19 @@ export function applyInlineInputToSource(
   const chainM = /^chain\s+"?([^"]+)"?$/i.exec(trimmed);
   if (chainM) {
     return appendRefToChainInSource(source, chainM[1], ref, actor);
+  }
+  if (/^read\s+/i.test(trimmed)) {
+    const { body, meta } = extractTrailingBracket(trimmed);
+    const dates = body
+      .slice(5)
+      .split(",")
+      .map((d) => d.trim())
+      .filter(Boolean);
+    if (dates.length === 1 && isIsoDate(dates[0]) && !meta?.by) {
+      return applyGuiReadToSource(source, ref, dates[0], meta?.plan ?? null, actor);
+    }
+    const suffix = needBy && !meta?.by ? ` [by ${actor}]` : "";
+    return insertIntoRefBlock(source, ref, `  ${trimmed}${suffix}`);
   }
   if (/^(mark|xref|note)\s+/i.test(trimmed)) {
     const hasBracket = /\[[^\]]+\]\s*$/.test(trimmed);

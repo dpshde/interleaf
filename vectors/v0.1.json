@@ -97,6 +97,17 @@
       "source": "by human:dylan\n@ROM.8.1\n  note \"See [bracketed text] in the manuscript\"\n",
       "expectErrors": [],
       "expectArtifacts": 1
+    },
+    {
+      "id": "read-touch-log-and-plan",
+      "source": "by human:dylan\n@ROM.8\n  read 2024-03-14, 2025-09-02\n  read 2026-12-15 [plan \"Church 2026\"]\n",
+      "expectErrors": [],
+      "expectArtifacts": 3
+    },
+    {
+      "id": "read-invalid-date-rejected",
+      "source": "by human:dylan\n@ROM.8\n  read 2026-13-45\n",
+      "expectErrors": ["E019"]
     }
   ],
   "queries": [
@@ -115,6 +126,21 @@
       "id": "has-note-join",
       "query": "verses where ref in ROM.8 and has = note",
       "minHits": 1
+    },
+    {
+      "id": "reads-by-plan",
+      "query": "reads where plan = \"Church 2026\"",
+      "minHits": 1
+    },
+    {
+      "id": "reads-by-year-wildcard",
+      "query": "reads where date = 2026-*",
+      "minHits": 1
+    },
+    {
+      "id": "verses-has-read",
+      "query": "verses where ref in ROM.8 and has = read",
+      "minHits": 10
     },
     {
       "id": "shorthand-lift-grace-romans",

@@ -2,6 +2,7 @@ import fs from "fs";
 import { expandRefToVerses, humanRefLabel, parseRef } from "../src/core/bible";
 import {
   applyGuiMarkToSource,
+  applyGuiReadToSource,
   deleteLinesFromSource,
   evaluateQuery,
   evaluateRules,
@@ -9,6 +10,7 @@ import {
   liftShorthandToQuery,
   parseDocument,
   parseQueryParts,
+  passageTouchHistory,
   verifyLineInSource,
 } from "../src/core/lang";
 import { PRESETS } from "../src/core/presets";
@@ -113,4 +115,13 @@ const verifiedSrc = verifyLineInSource(src, aiXref.line, "human:dylan");
 const verifiedArt = parseDocument(verifiedSrc).artifacts.find((a) => a.line === aiXref.line)!;
 assert(verifiedArt.blame.by === aiXref.blame.by && verifiedArt.blame.verifiedBy === "human:dylan" && verifiedArt.blame.status === "verified", "verify preserves AI origin");
 
-console.log(`ALL 25 CONFORMANCE VECTORS + ROUND-TRIP ASSERTIONS PASSED (${checks} checks).`);
+// 5. Idempotent & compact read-log round-trip + touch history aggregation
+let readSrc = "by human:dylan\n@PSA.23\n  read 2025-04-01\n";
+readSrc = applyGuiReadToSource(readSrc, "PSA.23", "2026-12-15", null, "human:dylan");
+assert(readSrc.includes("read 2025-04-01, 2026-12-15"), "appends date onto single compact read line");
+const readSrc2 = applyGuiReadToSource(readSrc, "PSA.23", "2026-12-15", null, "human:dylan");
+assert(readSrc2 === readSrc, "read log idempotent for same date");
+const touches = passageTouchHistory(parseDocument(readSrc), "PSA.23");
+assert(touches.length === 2 && touches[0].date === "2026-12-15", "touch history newest-first");
+
+console.log(`ALL CONFORMANCE VECTORS + ROUND-TRIP ASSERTIONS PASSED (${checks} checks).`);

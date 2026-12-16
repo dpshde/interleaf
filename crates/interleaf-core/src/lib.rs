@@ -93,6 +93,24 @@ mod tests {
     }
 
     #[test]
+    fn read_touch_log_and_plan_context() {
+        let doc = parse_document(
+            "by human:dylan\n@ROM.8\n  read 2024-03-14, 2025-09-02\n  read 2026-12-15 [plan \"Church 2026\"]\n",
+        );
+        assert!(doc.diagnostics.is_empty(), "diags: {:?}", doc.diagnostics);
+        assert_eq!(doc.artifacts.len(), 3);
+        if let Artifact::Read { date, plan, .. } = &doc.artifacts[2] {
+            assert_eq!(date, "2026-12-15");
+            assert_eq!(plan.as_deref(), Some("Church 2026"));
+        } else {
+            panic!("expected read artifact");
+        }
+
+        let bad = parse_document("by human:dylan\n@ROM.8\n  read 2026-13-45\n");
+        assert!(bad.diagnostics.iter().any(|d| d.code == "E019"));
+    }
+
+    #[test]
     fn examples_parse_cleanly() {
         let rom8 = include_str!("../../../examples/romans-8-study.leaf");
         let doc1 = parse_document(rom8);

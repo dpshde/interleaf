@@ -61,6 +61,7 @@ Anchor annotations under canonical Book–Chapter–Verse headers using USFM 3-l
   - `->` directed; `<->` bidirectional.
   - Allowed `rel` values: `quotes`, `alludes`, `fulfills`, `parallel`, `contrasts`, `see` (default `see`).
 - **`note "<text>" [#tag...] [meta]`** or **`note: [#tag...] [meta]`** (indent body 4 spaces; preferred whenever text contains quotes, bullets, or multiple paragraphs).
+- **`read <YYYY-MM-DD>[, <YYYY-MM-DD>...] [plan "<name>", meta]`** — log only dates the user *actually* read the passage (never pre-fill unread future reading plan days).
 - **No stray trailing tokens (`E018`):** Only `#tags` and trailing `[meta]` brackets may follow a statement. Brackets `[...]` inside double quotes are safe literal prose.
 
 ## 3. Chains & Declarative Rules
@@ -77,12 +78,12 @@ rule "Spirit (G4151) in Romans 8" [by ai:claude-sonnet-4]
 ## 4. Query Grammar (`where` Expressions)
 
 ```text
-<verses|marks|xrefs|notes|artifacts|chains> [where <expr>] [group by book|chapter|by|style|rel]
+<verses|marks|xrefs|notes|reads|artifacts|chains> [where <expr>] [group by book|chapter|by|style|rel|plan|date]
 ```
 
 - Precedence: `or` < `and` < `not` < `( ... )` / `<field> <op> <value>`
 - Operators: `=` (exact / `*` wildcard), `!=`, `in` (`OT`, `NT`, section, book, chapter, pericope), `~` (substring `"..."` or regex `/.../i`).
-- Fields: `ref`, `from`, `to`, `book`, `testament`, `section`, `by`, `actor`, `verified`, `trusted`, `style`, `tag`, `rel`, `kind`, `has` (`note | mark | xref | ai`), `text`, `text[KJV]`, `strongs`, `entity`.
+- Fields: `ref`, `from`, `to`, `book`, `testament`, `section`, `by`, `actor`, `verified`, `trusted`, `style`, `tag`, `rel`, `plan`, `date`, `kind`, `has` (`read | note | mark | xref | ai`), `text`, `text[KJV]`, `strongs`, `entity`.
 
 ## 5. Validate Before Delivering
 
