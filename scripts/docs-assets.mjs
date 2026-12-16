@@ -1316,5 +1316,37 @@ export const DOCS_JS = `(() => {
     window.addEventListener("scroll", updateSpy, { passive: true });
     updateSpy();
   }
+
+  // Warm the Reader HTML + entry JS/CSS into browser cache on hover/touch for instant Docs -> Reader handoff
+  let readerWarmed = false;
+  const warmReader = () => {
+    if (readerWarmed) return;
+    readerWarmed = true;
+    fetch("/", { credentials: "same-origin" })
+      .then((r) => (r.ok ? r.text() : ""))
+      .then((html) => {
+        if (!html) return;
+        const urls = new Set();
+        for (const m of html.matchAll(/(?:src|href)="(\\/assets\\/[^"]+)"/g)) urls.add(m[1]);
+        urls.forEach((u) => {
+          const link = document.createElement("link");
+          link.rel = u.endsWith(".js") ? "modulepreload" : "preload";
+          if (u.endsWith(".css")) link.as = "style";
+          link.href = u;
+          document.head.appendChild(link);
+        });
+      })
+      .catch(() => {});
+  };
+  document.querySelectorAll('a[href="/"]').forEach((a) => {
+    a.addEventListener("pointerenter", warmReader, { once: true, passive: true });
+    a.addEventListener("touchstart", warmReader, { once: true, passive: true });
+    a.addEventListener("focus", warmReader, { once: true });
+  });
+  if (document.readyState === "complete") {
+    setTimeout(warmReader, 150);
+  } else {
+    window.addEventListener("load", () => setTimeout(warmReader, 150), { once: true });
+  }
 })();
 `;

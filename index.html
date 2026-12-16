@@ -29,7 +29,24 @@
     <link
       href="https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,400..500;1,6..72,400..500&family=Plus+Jakarta+Sans:wght@500;600&display=swap"
       rel="stylesheet"
+      media="print"
+      onload="this.media='all'"
     />
+    <noscript>
+      <link
+        href="https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,400..500;1,6..72,400..500&family=Plus+Jakarta+Sans:wght@500;600&display=swap"
+        rel="stylesheet"
+      />
+    </noscript>
+    <style>
+      html,body{margin:0;background:#fdfcfa;color:#221f1c}
+      html.theme-ink,html.theme-ink body{background:#181716;color:#ece9e3}
+      html.js .nojs-fallback{display:none!important}
+    </style>
+    <script>
+      document.documentElement.classList.add("js");
+      try{var s=JSON.parse(localStorage.getItem("interleaf.workspace.v1")||"{}");if(s.theme==="ink")document.documentElement.classList.add("theme-ink");}catch(e){}
+    </script>
     <script type="application/ld+json">
       {
         "@context": "https://schema.org",
@@ -85,8 +102,8 @@
   </head>
   <body>
     <div id="app">
-      <!-- Prerendered semantic fallback for no-JS / fetch-only AI agents; replaced cleanly when Effect UI mounts -->
-      <main style="max-width:680px;margin:48px auto;padding:0 24px;font-family:Georgia,serif;color:#221f1c;line-height:1.7">
+      <!-- Prerendered semantic fallback for no-JS / fetch-only AI agents; hidden instantly for JS browsers -->
+      <main class="nojs-fallback" style="max-width:680px;margin:48px auto;padding:0 24px;font-family:Georgia,serif;color:#221f1c;line-height:1.7">
         <h1>Interleaf <em>(tentative name)</em></h1>
         <p>
           An <strong>agent-first, human-editable plain-text Bible study language (<code>.leaf</code>)</strong>,

@@ -558,8 +558,9 @@ function renderDocPageHtml(page, pages, groups, isIndex = false) {
     <link rel="describedby" href="/docs/llms-full.txt" type="text/plain" title="Full docs for LLMs" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600&display=swap" rel="stylesheet" />
+    <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600&display=swap" rel="stylesheet" media="print" onload="this.media='all'" />
     <link rel="stylesheet" href="/docs/docs.css" />
+    <script type="speculationrules">{"prerender":[{"urls":["/"],"eagerness":"moderate"}],"prefetch":[{"urls":["/"],"eagerness":"immediate"}]}</script>
   </head>
   <body>
     <header class="docs-nav">

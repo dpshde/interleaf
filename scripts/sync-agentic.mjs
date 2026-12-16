@@ -456,6 +456,9 @@ if (fs.existsSync(path.join(ROOT, "src/data/route-bible-suggestions.json"))) {
 fs.writeFileSync(
   path.join(PUBLIC, "_headers"),
   [
+    "/assets/*",
+    "  Cache-Control: public, max-age=31536000, immutable",
+    "",
     "/data/*.json",
     "  Content-Type: application/json; charset=utf-8",
     "  Cache-Control: public, max-age=3600",
