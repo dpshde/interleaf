@@ -11,8 +11,8 @@ if (!root) {
 const pathname = window.location.pathname.replace(/\/+$/, "") || "/";
 if (pathname === "/graph" || pathname === "/preview/graph") {
   document.title = "Interleaf — Graph View";
-  void import("./extensions/graph-preview").then(({ mountGraphPreview }) => {
-    mountGraphPreview(root);
+  void import("./extensions/graph-view").then(({ mountGraphView }) => {
+    mountGraphView(root);
   });
 } else {
   // Mount immediately on frame 0 — WASM, extra chapters, KJV, and syntax tools load strictly on demand

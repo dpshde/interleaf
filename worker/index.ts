@@ -109,7 +109,7 @@ export default {
     if (EXTRA_VIEW_SPA_ROUTES.has(url.pathname)) {
       if (accept.includes("text/markdown")) {
         return new Response(
-          `# Interleaf Graph View (Optional Extra View)\n\nInteractive browser view at \`/graph\` visualizing \`.leaf\` cross-references (\`flowchart\`) and study version history (\`gitGraph\`) via \`pele\` (pele.run), with clickable node inspection and one-way Mermaid, JSON Canvas (\`.canvas\`), Graphviz (\`.dot\`), and Git (\`.bundle\`) exports.\n`,
+          `# Interleaf Graph View (Optional Extra View)\n\nInteractive browser view at \`/graph\` visualizing \`.leaf\` cross-references (\`flowchart\`) and study version history (\`gitGraph\`) via \`pele\` (pele.run), with clickable node inspection and one-way Mermaid, JSON Canvas (\`.canvas\`), and Git (\`.bundle\`) exports.\n`,
           {
             status: 200,
             headers: {

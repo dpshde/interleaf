@@ -1004,7 +1004,7 @@ function buildOmniEntries(model: Model): {
         kind: "action",
         badge: "View",
         title: "Open Graph View — Cross-References",
-        subtitle: "Optional extra view (/graph) · clickable nodes, pele.run Mermaid, JSON Canvas & DOT export",
+        subtitle: "Optional extra view (/graph) · clickable nodes, pele.run Mermaid, JSON Canvas export",
         action: Msg.OpenGraphView({ tab: "xrefs" }),
       },
     },

@@ -50,6 +50,38 @@ export function loadSavedWorkspace(): Partial<SavedWorkspace> | null {
   }
 }
 
+function writeWorkspaceToStorage(payload: SavedWorkspace): void {
+  try {
+    const trimmed: SavedWorkspace = {
+      ...payload,
+      commits: payload.commits ? payload.commits.slice(-MAX_SAVED_COMMITS) : undefined,
+    };
+    globalThis.localStorage?.setItem(STORAGE_KEY, JSON.stringify(trimmed));
+  } catch {
+    // Ignore private browsing / storage quota errors gracefully
+  }
+}
+
+export function saveWorkspacePatch(
+  patch: Partial<SavedWorkspace>,
+  fallbackSource: string,
+  fallbackChapter: string,
+): Partial<SavedWorkspace> {
+  const existing = loadSavedWorkspace() ?? {};
+  const merged: SavedWorkspace = {
+    source: fallbackSource,
+    currentChapter: fallbackChapter,
+    translation: "BSB",
+    viewV11n: "eng",
+    layout: "paragraph",
+    theme: "paper",
+    ...existing,
+    ...patch,
+  };
+  writeWorkspaceToStorage(merged);
+  return merged;
+}
+
 // Debounced persistence (avoids synchronous JSON.stringify + disk writes on every keystroke)
 let pendingSavePayload: SavedWorkspace | null = null;
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -63,15 +95,7 @@ function flushPendingSave(): void {
   const payload = pendingSavePayload;
   if (!payload) return;
   pendingSavePayload = null;
-  try {
-    const trimmed: SavedWorkspace = {
-      ...payload,
-      commits: payload.commits ? payload.commits.slice(-MAX_SAVED_COMMITS) : undefined,
-    };
-    globalThis.localStorage?.setItem(STORAGE_KEY, JSON.stringify(trimmed));
-  } catch {
-    // Ignore private browsing / storage quota errors gracefully
-  }
+  writeWorkspaceToStorage(payload);
 }
 
 function scheduleSave(payload: SavedWorkspace): void {
@@ -222,20 +246,79 @@ export const ImportWithWasm = Command.make(
     }),
 );
 
+export function downloadBlobFile(filename: string, data: string | Uint8Array, mime: string): void {
+  let blobPart: BlobPart;
+  if (typeof data === "string") {
+    blobPart = data;
+  } else {
+    const copy = new Uint8Array(data.byteLength);
+    copy.set(data);
+    blobPart = copy;
+  }
+  const blob = new Blob([blobPart], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export async function exportGitBundleFile(args: {
+  readonly filename: string;
+  readonly authorName: string;
+  readonly commits: readonly SavedCommit[];
+  readonly currentSource: string;
+  readonly currentLayers: readonly SavedOverlayLayer[];
+}): Promise<number> {
+  const { buildGitBundle } = await import("./core/git-bundle");
+  const cleanAuthor = args.authorName.replace(/^human:/, "").trim() || "Interleaf User";
+  const authorEmail = `${cleanAuthor.toLowerCase().replace(/[^a-z0-9._-]+/g, "") || "study"}@interleaf.local`;
+
+  const toFiles = (src: string, layers: readonly SavedOverlayLayer[]) => [
+    { path: "study.leaf", content: src },
+    ...layers.map((l) => ({
+      path: l.name.endsWith(".leaf") ? l.name : `${l.name}.leaf`,
+      content: l.source,
+    })),
+  ];
+
+  const list: StudyCommitInput[] = args.commits.map((c) => ({
+    message: c.message,
+    timestampSec: c.timestampSec,
+    authorName: cleanAuthor,
+    authorEmail,
+    files: toFiles(c.source, c.layers),
+  }));
+
+  const last = args.commits[args.commits.length - 1];
+  const layersKey = (ls: readonly SavedOverlayLayer[]) =>
+    ls.map((l) => `${l.name}:${l.source}`).join("\0");
+  if (!last || last.source !== args.currentSource || layersKey(last.layers) !== layersKey(args.currentLayers)) {
+    list.push({
+      message: last ? "Working snapshot" : "Initial study snapshot",
+      timestampSec: Math.floor(Date.now() / 1000),
+      authorName: cleanAuthor,
+      authorEmail,
+      files: toFiles(args.currentSource, args.currentLayers),
+    });
+  }
+
+  const bundle = await buildGitBundle(list, "main");
+  const outName = args.filename.endsWith(".bundle") ? args.filename : `${args.filename}.bundle`;
+  downloadBlobFile(outName, bundle.bytes, "application/octet-stream");
+  return bundle.commitCount;
+}
+
 export const ExportLeafFile = Command.make(
   "ExportLeafFile",
   { args: { filename: Schema.String, source: Schema.String } },
   ({ filename, source }) =>
     Effect.sync(() => {
-      const blob = new Blob([source], { type: "text/plain;charset=utf-8" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = filename.endsWith(".leaf") ? filename : `${filename}.leaf`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      const outName = filename.endsWith(".leaf") ? filename : `${filename}.leaf`;
+      downloadBlobFile(outName, source, "text/plain;charset=utf-8");
       return Component.noop;
     }),
 );
@@ -251,53 +334,9 @@ export const ExportGitBundle = Command.make(
       currentLayers: Schema.Array(OverlayLayerSchema),
     },
   },
-  ({ filename, authorName, commits, currentSource, currentLayers }) =>
+  (args) =>
     Effect.promise(async () => {
-      const { buildGitBundle } = await import("./core/git-bundle");
-      const cleanAuthor = authorName.replace(/^human:/, "").trim() || "Interleaf User";
-      const authorEmail = `${cleanAuthor.toLowerCase().replace(/[^a-z0-9._-]+/g, "") || "study"}@interleaf.local`;
-
-      const toFiles = (src: string, layers: readonly SavedOverlayLayer[]) => [
-        { path: "study.leaf", content: src },
-        ...layers.map((l) => ({
-          path: l.name.endsWith(".leaf") ? l.name : `${l.name}.leaf`,
-          content: l.source,
-        })),
-      ];
-
-      const list: StudyCommitInput[] = commits.map((c) => ({
-        message: c.message,
-        timestampSec: c.timestampSec,
-        authorName: cleanAuthor,
-        authorEmail,
-        files: toFiles(c.source, c.layers),
-      }));
-
-      const last = commits[commits.length - 1];
-      const layersKey = (ls: readonly SavedOverlayLayer[]) =>
-        ls.map((l) => `${l.name}:${l.source}`).join("\0");
-      if (!last || last.source !== currentSource || layersKey(last.layers) !== layersKey(currentLayers)) {
-        list.push({
-          message: last ? "Working snapshot" : "Initial study snapshot",
-          timestampSec: Math.floor(Date.now() / 1000),
-          authorName: cleanAuthor,
-          authorEmail,
-          files: toFiles(currentSource, currentLayers),
-        });
-      }
-
-      const bundle = await buildGitBundle(list, "main");
-      const copy = new Uint8Array(bundle.bytes.byteLength);
-      copy.set(bundle.bytes);
-      const blob = new Blob([copy], { type: "application/octet-stream" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = filename.endsWith(".bundle") ? filename : `${filename}.bundle`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      await exportGitBundleFile(args);
       return Component.noop;
     }),
 );
@@ -317,11 +356,29 @@ function fallbackCopy(text: string): void {
   ta.remove();
 }
 
+export async function copyTextToClipboard(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fallback below
+  }
+  try {
+    fallbackCopy(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export const NavigateToUrl = Command.make(
   "NavigateToUrl",
   { args: { url: Schema.String } },
   ({ url }) =>
     Effect.sync(() => {
+      flushPendingSave();
       if (globalThis.window?.location) {
         globalThis.window.location.href = url;
       }
@@ -334,11 +391,7 @@ export const CopyToClipboard = Command.make(
   { args: { text: Schema.String } },
   ({ text }) =>
     Effect.sync(() => {
-      if (navigator.clipboard?.writeText) {
-        void navigator.clipboard.writeText(text).catch(() => fallbackCopy(text));
-      } else {
-        fallbackCopy(text);
-      }
+      void copyTextToClipboard(text);
       return Component.noop;
     }),
 );

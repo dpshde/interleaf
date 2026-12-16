@@ -21,10 +21,11 @@
     "deploy": "bun run build:wasm && bun run sync:agentic && cf deploy",
     "typecheck": "tsc --noEmit",
     "test:vectors": "bun run build:wasm && bun run scripts/verify-vectors.ts",
+    "test:graph": "bun run scripts/verify-graph.ts",
     "test:rust": "cargo test --manifest-path crates/Cargo.toml",
     "build:cli": "cargo build --release --manifest-path crates/Cargo.toml -p interleaf-cli",
     "check:core": "cargo test --manifest-path crates/Cargo.toml -p interleaf-core",
-    "check": "bun run typecheck && bun run test:vectors && bun run test:rust && bun run build && bun run check:agentic"
+    "check": "bun run typecheck && bun run test:vectors && bun run test:graph && bun run test:rust && bun run build && bun run check:agentic"
   },
   "dependencies": {
     "effect": "^4.2.1",
