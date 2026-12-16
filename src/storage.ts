@@ -65,15 +65,30 @@ export const ExportLeafFile = Command.make(
     }),
 );
 
+function fallbackCopy(text: string): void {
+  const ta = document.createElement("textarea");
+  ta.value = text;
+  ta.style.position = "fixed";
+  ta.style.opacity = "0";
+  document.body.appendChild(ta);
+  ta.select();
+  try {
+    document.execCommand("copy");
+  } catch {
+    // Ignore if browser blocks legacy copy
+  }
+  ta.remove();
+}
+
 export const CopyToClipboard = Command.make(
   "CopyToClipboard",
   { args: { text: Schema.String } },
   ({ text }) =>
     Effect.sync(() => {
-      try {
-        void navigator.clipboard?.writeText(text);
-      } catch {
-        // Ignore clipboard denial cleanly
+      if (navigator.clipboard?.writeText) {
+        void navigator.clipboard.writeText(text).catch(() => fallbackCopy(text));
+      } else {
+        fallbackCopy(text);
       }
       return Component.noop;
     }),
