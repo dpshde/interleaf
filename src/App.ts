@@ -3602,7 +3602,7 @@ export const App = Html.component({
         });
       },
       GitHubStartOAuth: ({ intent }) =>
-        $.evolve({ ghStatus: "connecting", ghError: null }).run(
+        $.evolve({ ghError: null }).run(
           StartGitHubOAuth.make({ intent }).pipe(
             Command.map((res) => (res.error ? Msg.GitHubOAuthFailed({ error: res.error }) : Msg.Noop())),
           ),
@@ -5648,6 +5648,7 @@ export const App = Html.component({
                     const showTokenForm =
                       !connected &&
                       model.ghStatus !== "picking_repo" &&
+                      model.ghStatus !== "connecting" &&
                       (!model.ghOAuthEnabled || model.ghTokenFormOpen);
 
                     return h.div.class("drawer-panel-col history-col").children(
@@ -5677,11 +5678,19 @@ export const App = Html.component({
                                 )
                                 .children(statusLabel),
                             )
+                          : model.ghStatus === "connecting"
+                            ? h.div.class("sync-bar-head").children(
+                                h.span.class("sync-micro-hint").children("Connecting to GitHub…"),
+                              )
                           : model.ghStatus === "picking_repo"
                             ? h.div.class("sync-setup").children(
-                                h.div.class("sync-note").children(
-                                  `Signed in as ${model.ghLogin ?? "GitHub"}. Choose the repository for your study file:`,
-                                ),
+                                model.ghRepos.length > 0
+                                  ? h.div.class("sync-note").children(
+                                      `Signed in as ${model.ghLogin ?? "GitHub"}. Choose the repository for your study file:`,
+                                    )
+                                  : h.div.class("sync-note").children(
+                                      `Signed in as ${model.ghLogin ?? "GitHub"}. Grant Interleaf access to one private repository on GitHub:`,
+                                    ),
                                 model.ghRepos.length > 0
                                   ? h.div.class("sync-repo-list").children(
                                       ...model.ghRepos.slice(0, 8).map((r) =>
@@ -5694,64 +5703,58 @@ export const App = Html.component({
                                       ),
                                     )
                                   : null,
-                                h.div.class("sync-form-grid").children(
-                                  h.input
-                                    .class("import-tag-input")
-                                    .attr("type", "text")
-                                    .attr("placeholder", "owner/bible-study")
-                                    .value(model.ghRepoDraft)
-                                    .on("input", ({ value }) => Msg.GitHubRepoDraftInput({ value })),
-                                  h.input
-                                    .class("import-tag-input sync-small-input")
-                                    .attr("type", "text")
-                                    .attr("placeholder", "study.leaf")
-                                    .value(model.ghPathDraft)
-                                    .on("input", ({ value }) => Msg.GitHubPathDraftInput({ value })),
-                                  h.button
-                                    .class("drop-pill is-active")
-                                    .attr("type", "button")
-                                    .on("click", Msg.GitHubConnectSubmit())
-                                    .children("Connect"),
-                                ),
-                              )
-                            : h.div.class("sync-setup").children(
-                                h.div.class("sync-actions-row").children(
-                                  model.ghOAuthEnabled
-                                    ? h.button
+                                model.ghRepos.length > 0
+                                  ? h.div.class("sync-form-grid").children(
+                                      h.input
+                                        .class("import-tag-input")
+                                        .attr("type", "text")
+                                        .attr("placeholder", "owner/bible-study")
+                                        .value(model.ghRepoDraft)
+                                        .on("input", ({ value }) => Msg.GitHubRepoDraftInput({ value })),
+                                      h.input
+                                        .class("import-tag-input sync-small-input")
+                                        .attr("type", "text")
+                                        .attr("placeholder", "study.leaf")
+                                        .value(model.ghPathDraft)
+                                        .on("input", ({ value }) => Msg.GitHubPathDraftInput({ value })),
+                                      h.button
+                                        .class("drop-pill is-active")
+                                        .attr("type", "button")
+                                        .on("click", Msg.GitHubConnectSubmit())
+                                        .children("Connect"),
+                                    )
+                                  : h.div.class("sync-actions-row").children(
+                                      h.button
                                         .class("drop-pill is-active")
                                         .attr("type", "button")
                                         .on("click", Msg.GitHubStartOAuth({ intent: "install" }))
-                                        .children(
-                                          model.ghStatus === "connecting" ? "Opening GitHub…" : "Connect GitHub",
-                                        )
-                                    : null,
+                                        .children("Choose repository on GitHub"),
+                                      h.a
+                                        .class("drop-pill")
+                                        .attr("href", "https://github.com/new?name=bible-study&visibility=private")
+                                        .attr("target", "_blank")
+                                        .attr("rel", "noreferrer")
+                                        .children("New private repo ↗"),
+                                      h.button
+                                        .class("sync-link-btn")
+                                        .attr("type", "button")
+                                        .on("click", Msg.GitHubDisconnect())
+                                        .children("Cancel"),
+                                    ),
+                              )
+                            : h.div.class("sync-setup").children(
+                                h.div.class("sync-bar-head").children(
+                                  h.span.class("sync-local-label").children(
+                                    icon(h, I.gitBranch, 13),
+                                    "Local only",
+                                  ),
                                   model.ghOAuthEnabled
                                     ? h.button
                                         .class("drop-pill")
                                         .attr("type", "button")
-                                        .attr("title", "Sign in on a second device if you already installed Interleaf")
                                         .on("click", Msg.GitHubStartOAuth({ intent: "signin" }))
-                                        .children("Sign in")
+                                        .children("Connect GitHub")
                                     : null,
-                                  h.a
-                                    .class("drop-pill")
-                                    .attr("href", "https://github.com/new?name=bible-study&visibility=private")
-                                    .attr("target", "_blank")
-                                    .attr("rel", "noreferrer")
-                                    .attr("style", "text-decoration:none")
-                                    .children("New repo ↗"),
-                                  model.ghOAuthEnabled
-                                    ? h.button
-                                        .class("sync-link-btn")
-                                        .attr("type", "button")
-                                        .on("click", Msg.GitHubToggleTokenForm())
-                                        .children(model.ghTokenFormOpen ? "Hide token" : "Token")
-                                    : h.a
-                                        .class("sync-link-btn")
-                                        .attr("href", "https://github.com/settings/personal-access-tokens/new")
-                                        .attr("target", "_blank")
-                                        .attr("rel", "noreferrer")
-                                        .children("Create token ↗"),
                                 ),
                                 showTokenForm
                                   ? h.div.class("sync-token-form").children(
@@ -5796,7 +5799,7 @@ export const App = Html.component({
                                           .class("drop-pill is-active")
                                           .attr("type", "button")
                                           .on("click", Msg.GitHubConnectSubmit())
-                                          .children(model.ghStatus === "connecting" ? "Connecting…" : "Connect"),
+                                          .children("Connect"),
                                       ),
                                     )
                                   : null,
@@ -5929,14 +5932,29 @@ export const App = Html.component({
                                 .children("Disconnect"),
                             )
                           : h.div.class("sync-micro-row").children(
-                              h.span.class("sync-micro-hint").children("Saved locally in IndexedDB"),
-                              h.span.class("sync-sep").children("·"),
                               h.button
                                 .class("sync-link-btn")
                                 .attr("type", "button")
                                 .attr("title", "Download your full Git history as a portable .bundle repo")
                                 .on("click", Msg.ExportGitRepo())
                                 .children("Export .bundle"),
+                              h.span.class("sync-sep").children("·"),
+                              h.a
+                                .class("sync-link-btn")
+                                .attr("href", "https://github.com/new?name=bible-study&visibility=private")
+                                .attr("target", "_blank")
+                                .attr("rel", "noreferrer")
+                                .children("New GitHub repo ↗"),
+                              model.ghOAuthEnabled
+                                ? h.span.class("sync-sep").children("·")
+                                : null,
+                              model.ghOAuthEnabled
+                                ? h.button
+                                    .class("sync-link-btn")
+                                    .attr("type", "button")
+                                    .on("click", Msg.GitHubToggleTokenForm())
+                                    .children(model.ghTokenFormOpen ? "Hide token" : "Use token")
+                                : null,
                             ),
 
                         model.ghError
