@@ -3,6 +3,7 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { expandRefToVerses, humanRefLabel, parseRef, readerHrefForRef, splitTextWithAtRefs } from "../src/core/bible";
+import { extractOmniHighlightSpec, splitOmniHighlight } from "../src/core/omniHighlight";
 import {
   applyAllGuideFixes,
   applyGuideFix,
@@ -838,6 +839,57 @@ const phraseBeforeQuoteAc = completeScript("by human:dylan\n@ROM.8.1\n  mark blu
 assert(
   phraseBeforeQuoteAc.some((c) => c.label.includes("no condemnation") && c.insertText.startsWith('"')),
   "typing `mark blue ` immediately suggests quoted phrases from the verse",
+);
+
+// 16. Omnibox verbatim & near-verbatim suggestion highlighting
+function fmtHl(text: string, query: string): string {
+  return splitOmniHighlight(text, extractOmniHighlightSpec(query))
+    .map((s) => (s.match ? `[${s.text}]` : s.text))
+    .join("");
+}
+
+assert(
+  fmtHl("Therefore there is now no condemnation for those in Christ.", "no condemnation") ===
+    "Therefore there is now [no condemnation] for those in Christ.",
+  "verbatim multi-word phrase bolds exact phrase including space",
+);
+assert(
+  fmtHl("Switch layout to Verse-by-Verse (VBV)", "verse by verse") ===
+    "Switch layout to [Verse-by-Verse] (VBV)",
+  "verbatim phrase matches across hyphens",
+);
+assert(
+  fmtHl("Forgive us our debts, as we also have forgiven our debtors.", "forgiving") ===
+    "[Forgive] us our debts, as we also have [forgiven] our debtors.",
+  "near-verbatim stem matches inflections (forgiving -> Forgive / forgiven)",
+);
+assert(
+  fmtHl("Because of the LORD's loving devotion we are not consumed.", "love") ===
+    "Because of the LORD's [loving] devotion we are not consumed.",
+  "near-verbatim stem matches love -> loving",
+);
+assert(
+  fmtHl("Through faith into this grace in which we stand.", "grace in romans") ===
+    "Through faith into this [grace] in which we stand.",
+  "shorthand `grace in romans` bolds grace without bolding stopword `in`",
+);
+assert(
+  fmtHl("Romans 5:2", "grace in romans") === "[Romans] 5:2",
+  "shorthand `grace in romans` bolds scope word Romans in title",
+);
+assert(
+  fmtHl("He is righteous and His righteousness endures.", "righeous") ===
+    "He is [righteous] and His righteousness endures.",
+  "1-edit typo on >=5 char word matches near-verbatim",
+);
+assert(
+  fmtHl("No sin in the son of God.", "sin") === "No [sin] in the son of God.",
+  "short words do not fuzzy-match unrelated words like sin/son",
+);
+assert(
+  fmtHl("There is now no condemnation.", "verses where text ~ /condemn/i") ===
+    "There is now no [condemnation].",
+  "structured query extracts text ~ /.../ clause for highlighting",
 );
 
 console.log(`ALL CONFORMANCE VECTORS + ROUND-TRIP ASSERTIONS PASSED (${checks} checks).`);

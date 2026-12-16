@@ -69,6 +69,11 @@ import {
   type XrefArtifact,
 } from "./core/parser";
 import { applyTagRules, evaluateRules } from "./core/query";
+import {
+  extractOmniHighlightSpec,
+  type OmniHighlightSpec,
+  splitOmniHighlight,
+} from "./core/omniHighlight";
 import { PRESETS } from "./core/presets";
 import type {
   CompletionItem,
@@ -1276,6 +1281,42 @@ function renderTextWithAtRefs(
     seg.kind === "text"
       ? h.text(seg.text)
       : renderRefLink(h, `${keyPrefix}:${i}:${seg.canonical}`, seg.canonical, seg.text, cls),
+  );
+}
+
+function renderOmniText(
+  h: Html.H<Msg>,
+  text: string,
+  spec: OmniHighlightSpec | null,
+  keyPrefix: string,
+): Array<View.Content<Msg>> {
+  if (!spec || (spec.phrases.length === 0 && spec.terms.length === 0)) {
+    return [h.text(text)];
+  }
+  const segs = splitOmniHighlight(text, spec);
+  if (segs.length === 1 && !segs[0].match) return [h.text(text)];
+  return segs.map((seg, i) =>
+    seg.match
+      ? h.strong.key(`${keyPrefix}:m:${i}`).class("omni-match").children(seg.text)
+      : h.text(seg.text),
+  );
+}
+
+function renderOmniTextWithAtRefs(
+  h: Html.H<Msg>,
+  text: string,
+  spec: OmniHighlightSpec | null,
+  keyPrefix: string,
+  cls = "at-ref-link",
+): Array<View.Content<Msg>> {
+  const segs = splitTextWithAtRefs(text);
+  if (segs.length === 1 && segs[0].kind === "text") {
+    return renderOmniText(h, text, spec, keyPrefix);
+  }
+  return segs.flatMap<View.Content<Msg>>((seg, i) =>
+    seg.kind === "text"
+      ? renderOmniText(h, seg.text, spec, `${keyPrefix}:t:${i}`)
+      : [renderRefLink(h, `${keyPrefix}:${i}:${seg.canonical}`, seg.canonical, seg.text, cls)],
   );
 }
 
@@ -2968,6 +3009,7 @@ export const App = Html.component({
         ? tools.completeQuery(model.omniInput, model.omniCursor, demoStudyProvider, queryCompleteCtx)
         : [];
     const omniData = model.openPanel === "omni" ? buildOmniEntries(model) : null;
+    const omniHighlightSpec = model.openPanel === "omni" ? extractOmniHighlightSpec(model.omniInput) : null;
 
     const firstVisible = model.visibleChapters[0];
     const lastVisible = model.visibleChapters[model.visibleChapters.length - 1];
@@ -3409,13 +3451,22 @@ export const App = Html.component({
                                     entry.badge
                                       ? h.span.class(`omni-badge kind-${entry.kind}`).children(entry.badge)
                                       : null,
-                                    h.span.class("omni-title").children(entry.title),
+                                    h.span
+                                      .class("omni-title")
+                                      .children(...renderOmniText(h, entry.title, omniHighlightSpec, `ot:${entry.id}`)),
                                     entry.blame ? blamePill(h, entry.blame, entry.sourceLine, undefined, entry.sourceFile) : null,
                                   ),
                                   entry.subtitle
                                     ? h.div
                                         .class("omni-sub")
-                                        .children(...renderTextWithAtRefs(h, entry.subtitle, `osub:${entry.id}`))
+                                        .children(
+                                          ...renderOmniTextWithAtRefs(
+                                            h,
+                                            entry.subtitle,
+                                            omniHighlightSpec,
+                                            `osub:${entry.id}`,
+                                          ),
+                                        )
                                     : null,
                                   entry.strongs && entry.strongs.length > 0
                                     ? h.div.class("omni-strongs").children(

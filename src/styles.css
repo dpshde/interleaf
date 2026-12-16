@@ -1735,7 +1735,12 @@ body,
 
 .omni-title {
   font-size: 13.5px;
-  font-weight: 600;
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.omni-match {
+  font-weight: 700;
   color: var(--ink);
 }
 
