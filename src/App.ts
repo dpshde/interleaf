@@ -4434,15 +4434,7 @@ export const App = Html.component({
                           .attr("type", "button")
                           .attr("title", c.detail)
                           .on("mousedown", Msg.OmniPickComplete({ index: idx }), { preventDefault: true })
-                          .children(
-                            h.span.class("ql-sug-lbl").children(c.label),
-                            idx === model.omniCompleteIndex
-                              ? h.span.class("ql-sug-det").children(c.detail)
-                              : null,
-                            idx === model.omniCompleteIndex
-                              ? h.span.class("ql-sug-tab").children("Tab ⇥")
-                              : null,
-                          ),
+                          .children(h.span.class("ql-sug-lbl").children(c.label)),
                       ),
                       canPinRule
                         ? h.div.class("qb-pin").children(
@@ -4457,6 +4449,18 @@ export const App = Html.component({
                                 .children(st === "underline" ? "U" : ""),
                             ),
                           )
+                        : null,
+                      hasCompletions
+                        ? (() => {
+                            const activeComp = omniCompletions[model.omniCompleteIndex] ?? omniCompletions[0];
+                            if (!activeComp) return null;
+                            return h.div.class("tok-ac-detail").children(
+                              h.span.class("tok-ac-desc").children(activeComp.detail),
+                              h.span
+                                .class("ql-sug-tab")
+                                .children(omniCompletions.length > 1 ? "← → · Tab ⇥" : "Tab ⇥"),
+                            );
+                          })()
                         : null,
                     );
                   })(),
