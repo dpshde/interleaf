@@ -146,3 +146,4 @@ Use the 5-token radius scale—no ad-hoc `3px`/`5px`/`7px`/`9px` drift on new co
 - **Don't** hardcode `#ffffff`, `#000000`, or raw `rgba(...)` shadows outside the token block.
 - **Don't** ship controls that shift sibling widths or wrap rows when selection changes.
 - **Don't** nest `<button>` inside `<button>` (use `div[role="button"]` on container rows that hold inline action buttons like `Verify`).
+- **Don't** combine an accent `border-left` stripe with `border-radius` on cards or boxes—use a uniform 1px border (or a square/unrounded rule on margin callouts only).
