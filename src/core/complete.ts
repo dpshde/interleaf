@@ -74,7 +74,7 @@ function suggestTags(
 
   // 1. User's existing study tags first (keeps personal taxonomy consistent)
   for (const t of userTags) {
-    pushTag(t.tag, `used ${t.count}× in study`);
+    pushTag(t.tag, t.count > 0 ? `used ${t.count}× in study` : "tag in your study");
   }
 
   // 2. Passage-specific route.bible topics for the anchored ref
@@ -884,6 +884,15 @@ export function completeQuery(
 ): readonly CompletionItem[] {
   const before = query.slice(0, cursor);
 
+  // 0. Bare `#tag` prefix at start of omnibox (`#`, `#pn`, `#chesed`)
+  const bareTagM = /^(#[A-Za-z0-9_-]*)$/.exec(before);
+  if (bareTagM) {
+    const userTags = (ctx.tags ?? []).map((tag) => ({ tag, count: 0 }));
+    const hits = suggestTags(bareTagM[1], 0, cursor, null, provider, userTags, false);
+    if (hits.length === 1 && hits[0].label.toLowerCase() === bareTagM[1].toLowerCase()) return [];
+    return hits;
+  }
+
   // 1. Target position (beginning of query, e.g. "v", "xr", "re", "ma")
   const startM = /^([a-z]+)$/i.exec(before);
   if (startM) {
@@ -1243,7 +1252,7 @@ export function completeQuery(
     }
 
     if (field === "tag") {
-      const userTags = (ctx.tags ?? []).map((tag) => ({ tag, count: 1 }));
+      const userTags = (ctx.tags ?? []).map((tag) => ({ tag, count: 0 }));
       return suggestTags(rawVal, repStart, cursor, null, provider, userTags, true);
     }
 
@@ -1339,6 +1348,19 @@ export function completeQuery(
       kind: "keyword" as const,
       replaceStart: cursor,
       replaceEnd: cursor,
+    }));
+  }
+
+  // 5b. Inline `#tag` shorthand in `where` clause position (`artifacts where #`, `verses where ref in ROM and #pn`)
+  const whereTagM = /(?:^|.*\b(?:where|and|or|not)\s+|.*\(\s*)(#[A-Za-z0-9_-]*)$/i.exec(before);
+  if (whereTagM) {
+    const rawTag = whereTagM[1];
+    const repStart = cursor - rawTag.length;
+    const userTags = (ctx.tags ?? []).map((tag) => ({ tag, count: 0 }));
+    return suggestTags(rawTag, repStart, cursor, null, provider, userTags, true).map((item) => ({
+      ...item,
+      label: `tag = ${item.label}`,
+      insertText: `tag = ${item.insertText}`,
     }));
   }
 

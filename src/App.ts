@@ -1345,10 +1345,50 @@ function buildOmniEntries(model: Model): {
     });
   }
 
+  // Instant `#tag` suggestions when typing `#` or a partial tag (e.g. `#`, `#pn`, `#ch`)
+  let hasExactTag = false;
+  if (isTag) {
+    const bare = lower.slice(1);
+    const exact = allTags.find((t) => t.tag.toLowerCase() === lower);
+    hasExactTag = Boolean(exact);
+    if (!hasExactTag) {
+      const seenTags = new Set<string>();
+      for (const t of allTags) {
+        if (bare && !t.tag.toLowerCase().includes(bare)) continue;
+        seenTags.add(t.tag.toLowerCase());
+        entries.push({
+          id: `tag:${t.tag}`,
+          kind: "query",
+          badge: "Tag",
+          title: t.tag,
+          subtitle: `${t.count} ${t.count === 1 ? "artifact" : "artifacts"} in study · artifacts where tag = ${t.tag}`,
+          action: Msg.OmniSetQuery({ query: `artifacts where tag = ${t.tag}` }),
+        });
+      }
+      for (const topic of demoStudyProvider.canonicalTopics ?? []) {
+        if (entries.length >= 8) break;
+        const low = topic.toLowerCase();
+        if (seenTags.has(low)) continue;
+        if (bare && !low.includes(bare)) continue;
+        seenTags.add(low);
+        entries.push({
+          id: `topic:${topic}`,
+          kind: "query",
+          badge: "Topic",
+          title: topic,
+          subtitle: `Bible study topic · artifacts where tag = ${topic}`,
+          action: Msg.OmniSetQuery({ query: `artifacts where tag = ${topic}` }),
+        });
+      }
+    }
+  }
+
   const effectiveQuery = isStructured
     ? raw
     : isTag
-      ? `artifacts where tag = ${raw}`
+      ? hasExactTag
+        ? `artifacts where tag = ${raw}`
+        : ""
       : isStrongs
         ? `verses where strongs = ${raw.toUpperCase()}`
         : !parsedRef

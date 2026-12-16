@@ -2476,6 +2476,20 @@ export function guideQuery(
     };
   }
 
+  // 2c. Bare `#tag` shorthand inside `where` (e.g. `artifacts where #pneuma` -> `artifacts where tag = #pneuma`)
+  const bareWhereTagM = /(^|\b(?:where|and|or|not)\s+|\(\s*)(#[A-Za-z][A-Za-z0-9_-]*)(?=\s|$|\))/i.exec(q);
+  if (bareWhereTagM) {
+    const fixed = q.replace(
+      /(^|\b(?:where|and|or|not)\s+|\(\s*)(#[A-Za-z][A-Za-z0-9_-]*)(?=\s|$|\))/gi,
+      "$1tag = $2",
+    );
+    return {
+      tone: "suggestion",
+      message: `Use 'tag = ${bareWhereTagM[2]}' to filter by tag.`,
+      chips: [{ label: fixed, query: fixed }],
+    };
+  }
+
   // 3. Mid-typing right after `<field>` (expecting operator)
   const opMissM = /Expected operator .* after '([^']+)'/i.exec(error);
   if (opMissM) {
