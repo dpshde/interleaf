@@ -137,3 +137,37 @@ export function tokenizeScriptLine(line: string): readonly HighlightToken[] {
 export function tokenizeScript(source: string): ReadonlyArray<readonly HighlightToken[]> {
   return source.split(/\r?\n/).map(tokenizeScriptLine);
 }
+
+export type JsonTokenKind = "plain" | "key" | "string" | "number" | "bool" | "null" | "punct";
+
+export interface JsonToken {
+  readonly kind: JsonTokenKind;
+  readonly text: string;
+}
+
+const JSON_RE =
+  /("(?:[^"\\]|\\.)*")(\s*:)?|(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)|\b(true|false)\b|\b(null)\b|([{}[\],:])/g;
+
+export function tokenizeJson(json: string): readonly JsonToken[] {
+  const out: JsonToken[] = [];
+  let last = 0;
+  for (const m of json.matchAll(JSON_RE)) {
+    const idx = m.index ?? 0;
+    if (idx > last) out.push({ kind: "plain", text: json.slice(last, idx) });
+    if (m[1]) {
+      out.push({ kind: m[2] ? "key" : "string", text: m[1] });
+      if (m[2]) out.push({ kind: "punct", text: m[2] });
+    } else if (m[3]) {
+      out.push({ kind: "number", text: m[3] });
+    } else if (m[4]) {
+      out.push({ kind: "bool", text: m[4] });
+    } else if (m[5]) {
+      out.push({ kind: "null", text: m[5] });
+    } else if (m[6]) {
+      out.push({ kind: "punct", text: m[6] });
+    }
+    last = idx + m[0].length;
+  }
+  if (last < json.length) out.push({ kind: "plain", text: json.slice(last) });
+  return out;
+}

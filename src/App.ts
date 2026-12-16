@@ -50,7 +50,7 @@ import {
   verifyLineInSource,
   type XrefArtifact,
 } from "./core/lang";
-import { tokenizeScript } from "./core/highlight";
+import { tokenizeJson, tokenizeScript } from "./core/highlight";
 import { AGENT_SPEC_SUMMARY, PRESETS } from "./core/presets";
 
 const Panel = Schema.Literals(["none", "chapter", "omni", "script"]);
@@ -2267,7 +2267,7 @@ export const App = Html.component({
                 ...(
                   [
                     ["source", "Script"],
-                    ["ir", "IR"],
+                    ["ir", "Parsed JSON"],
                     ["spec", "Agent Spec"],
                   ] as ReadonlyArray<[ScriptTab, string]>
                 ).map(([tab, label]) =>
@@ -2396,14 +2396,32 @@ export const App = Html.component({
                   );
                 })()
               : model.scriptTab === "ir"
-                ? h.pre.class("script-pre").children(
-                    JSON.stringify(
+                ? (() => {
+                    const jsonStr = JSON.stringify(
                       { header: doc.header, artifacts: doc.artifacts, chains: doc.chains, rules: doc.rules },
                       null,
                       2,
+                    );
+                    const jToks = tokenizeJson(jsonStr);
+                    return h.div.class("drawer-panel-col").children(
+                      h.div.class("drawer-caption").children(
+                        "Structured JSON parsed from your .leaf file — the canonical data contract consumed by apps, iOS, and MCP.",
+                      ),
+                      h.pre.class("script-pre json-pre").children(
+                        ...jToks.map((tok, i) =>
+                          tok.kind === "plain"
+                            ? h.text(tok.text)
+                            : h.span.key(`jt:${i}`).class(`jtok-${tok.kind}`).children(tok.text),
+                        ),
+                      ),
+                    );
+                  })()
+                : h.div.class("drawer-panel-col").children(
+                    h.div.class("drawer-caption").children(
+                      "Compact grammar reference (~350 tokens) designed to drop straight into an AI agent prompt or MCP tool description.",
                     ),
-                  )
-                : h.pre.class("script-pre").children(AGENT_SPEC_SUMMARY),
+                    h.pre.class("script-pre").children(AGENT_SPEC_SUMMARY),
+                  ),
           )
         : null,
     );
