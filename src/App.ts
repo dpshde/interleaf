@@ -6148,11 +6148,12 @@ export const App = Html.component({
                               .children(icon(h, I.history, 13), "Reset")
                           : null,
                         h.button
-                          .class("nav-ico-btn")
+                          .class("ico-pill")
                           .attr("type", "button")
                           .attr("aria-label", "Close shortcuts")
+                          .attr("title", "Close shortcuts (Esc)")
                           .on("click", Msg.ClosePanels())
-                          .children(icon(h, I.close, 16)),
+                          .children(icon(h, I.close, 15)),
                       ),
                     ),
                     h.div.class("shortcuts-body").children(
@@ -6638,7 +6639,6 @@ export const App = Html.component({
                         const heroVerb =
                           hero?.ctaLabel ??
                           (hero?.kind === "jump" ? "Go" : hero?.kind === "query" ? "Run" : "Open");
-                        const heroIcon: IconName = hero?.icon ?? (hero?.kind === "jump" ? "book" : hero?.kind === "query" ? "play" : "arrow");
                         const showList =
                           listEntries.length > 0 ||
                           omniData.resultCount > 0 ||
@@ -6692,8 +6692,8 @@ export const App = Html.component({
                                     h.span.class("omni-hero-right").children(
                                       hero.shortcut ? h.kbd.class("omni-kbd-hint").children(hero.shortcut) : null,
                                       h.span.class("omni-hero-cta").children(
-                                        icon(h, I[heroIcon], 13),
                                         heroVerb,
+                                        icon(h, I.arrow, 12),
                                       ),
                                     ),
                                   ),
@@ -7148,11 +7148,11 @@ export const App = Html.component({
                               .attr("title", `Open ${humanRefLabel(activeXrefPreview.targetRef)} in reader`)
                               .on("click", Msg.JumpToRef({ ref: activeXrefPreview.targetRef }))
                               .children(humanRefLabel(activeXrefPreview.targetRef), icon(h, I.arrowUpRight, 12)),
-                            h.kbd.class("xc-esc-kbd").children("ESC"),
                             h.button
-                              .class("nav-ico-btn")
+                              .class("ico-pill")
                               .attr("type", "button")
                               .attr("aria-label", "Close comparison")
+                              .attr("title", "Close comparison (Esc)")
                               .on("click", Msg.CloseXrefPreview())
                               .children(icon(h, I.close, 15)),
                           ),
@@ -7292,11 +7292,11 @@ export const App = Html.component({
                                   .children(st === "underline" ? "U" : ""),
                               ),
                             ),
-                            h.kbd.class("xc-esc-kbd").children("ESC"),
                             h.button
-                              .class("nav-ico-btn")
+                              .class("ico-pill")
                               .attr("type", "button")
                               .attr("aria-label", "Close passage modal")
+                              .attr("title", "Close passage modal (Esc)")
                               .on("click", Msg.ClearSelection())
                               .children(icon(h, I.close, 15)),
                           ),
