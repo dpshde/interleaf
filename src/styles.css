@@ -3288,6 +3288,7 @@ body,
   min-width: 120px;
   height: 28px;
   padding: 0 8px;
+  box-sizing: border-box;
   border-radius: 6px;
   border: 1px solid var(--border-strong);
   background: var(--bg);
@@ -3295,6 +3296,11 @@ body,
   font-family: var(--font-mono);
   font-size: 12px;
   outline: none;
+}
+
+.import-tag-section .import-tag-input {
+  flex: 0 0 auto;
+  width: 100%;
 }
 
 .import-tag-input:focus {
