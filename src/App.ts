@@ -1012,6 +1012,7 @@ interface DerivedWorkspace {
   readonly allPlans: readonly string[];
   readonly marksByVerse: ReadonlyMap<string, MarkArtifact[]>;
   readonly xrefsByVerse: ReadonlyMap<string, XrefArtifact[]>;
+  readonly incomingXrefsByVerse: ReadonlyMap<string, XrefArtifact[]>;
   readonly notesByVerse: ReadonlyMap<string, NoteArtifact[]>;
   readonly chapterNotesByChapter: ReadonlyMap<string, NoteArtifact[]>;
   readonly bookNotesByBook: ReadonlyMap<string, NoteArtifact[]>;
@@ -1091,6 +1092,7 @@ function getDerivedWorkspace(
   }
 
   const xrefsByVerse = new Map<string, XrefArtifact[]>();
+  const incomingXrefsByVerse = new Map<string, XrefArtifact[]>();
   for (const x of allXrefs) {
     for (const vr of expandRefToVerses(x.from)) {
       const list = xrefsByVerse.get(vr) ?? [];
@@ -1102,6 +1104,12 @@ function getDerivedWorkspace(
         const list = xrefsByVerse.get(vr) ?? [];
         if (!list.some((item) => item.id === x.id)) list.push(x);
         xrefsByVerse.set(vr, list);
+      }
+    } else {
+      for (const vr of expandRefToVerses(x.to)) {
+        const list = incomingXrefsByVerse.get(vr) ?? [];
+        if (!list.some((item) => item.id === x.id)) list.push(x);
+        incomingXrefsByVerse.set(vr, list);
       }
     }
   }
@@ -1161,6 +1169,7 @@ function getDerivedWorkspace(
     allPlans,
     marksByVerse,
     xrefsByVerse,
+    incomingXrefsByVerse,
     notesByVerse,
     chapterNotesByChapter,
     bookNotesByBook,
@@ -4811,6 +4820,7 @@ export const App = Html.component({
       allPlans,
       marksByVerse,
       xrefsByVerse,
+      incomingXrefsByVerse,
       notesByVerse,
       chapterNotesByChapter,
       bookNotesByBook,
@@ -4831,9 +4841,10 @@ export const App = Html.component({
     }
     const selTouches = sel ? summarizeTouchDates(passageTouchHistory(doc, sel.canonical)) : [];
 
-    // Collect deduplicated notes, xrefs, chains, and Strong's across the selected ref/range!
+    // Collect deduplicated notes, xrefs, incoming backlinks, chains, and Strong's across the selected ref/range!
     const selNotes: NoteArtifact[] = [];
     const selXrefs: XrefArtifact[] = [];
+    const selIncomingXrefs: XrefArtifact[] = [];
     const selStrongs = new Set<string>();
     const selRules: MarkArtifact[] = [];
     const selChains: Array<{ name: string; prev: string | null; next: string | null }> = [];
@@ -4853,7 +4864,11 @@ export const App = Html.component({
           if (n.ref === sel.canonical) selNotes.push(n);
         }
         for (const x of allXrefs) {
-          if (x.from === sel.canonical || (x.bidirectional && x.to === sel.canonical)) selXrefs.push(x);
+          if (x.from === sel.canonical || (x.bidirectional && x.to === sel.canonical)) {
+            selXrefs.push(x);
+          } else if (!x.bidirectional && x.to === sel.canonical) {
+            selIncomingXrefs.push(x);
+          }
         }
       }
       for (const vr of sel.verses) {
@@ -4862,6 +4877,11 @@ export const App = Html.component({
         }
         for (const x of xrefsByVerse.get(vr) ?? []) {
           if (!selXrefs.some((y) => y.id === x.id)) selXrefs.push(x);
+        }
+        for (const x of incomingXrefsByVerse.get(vr) ?? []) {
+          if (!selXrefs.some((y) => y.id === x.id) && !selIncomingXrefs.some((y) => y.id === x.id)) {
+            selIncomingXrefs.push(x);
+          }
         }
         for (const m of marksByVerse.get(vr) ?? []) {
           if (m.ruleName && !selRules.some((r) => r.line === m.line && r.ruleName === m.ruleName)) {
@@ -4932,6 +4952,10 @@ export const App = Html.component({
       existingLinkedRefs.add(x.from);
       existingLinkedRefs.add(x.to);
     }
+    for (const x of selIncomingXrefs) {
+      existingLinkedRefs.add(x.from);
+      existingLinkedRefs.add(x.to);
+    }
     for (const n of selNotes) {
       for (const r of n.inlineRefs) existingLinkedRefs.add(r);
     }
@@ -4984,6 +5008,59 @@ export const App = Html.component({
         if (recs.length > 0) noteSuggestedByNoteId.set(n.id, recs);
       }
     }
+    const renderXrefRecPill = (
+      key: string,
+      rec: { readonly anchorRef: string; readonly targetRef: string },
+    ) => {
+      const targetLabel = humanRefLabel(rec.targetRef);
+      const anchorLabel = humanRefLabel(rec.anchorRef);
+      return h.span.key(key).class("xref-rec-pill").children(
+        h.span.class("xref-rec-ref").children(targetLabel),
+        h.button
+          .class("xref-rec-dir")
+          .attr("type", "button")
+          .attr("aria-label", `Add incoming xref from ${targetLabel} to ${anchorLabel}`)
+          .attr("title", `Add incoming: ${targetLabel} → ${anchorLabel} (saved under @${rec.targetRef})`)
+          .on(
+            "click",
+            Msg.QuickAddXref({
+              anchorRef: rec.targetRef,
+              targetRef: rec.anchorRef,
+              bidirectional: false,
+            }),
+          )
+          .children("←"),
+        h.button
+          .class("xref-rec-dir")
+          .attr("type", "button")
+          .attr("aria-label", `Add outgoing xref from ${anchorLabel} to ${targetLabel}`)
+          .attr("title", `Add outgoing: ${anchorLabel} → ${targetLabel} (saved under @${rec.anchorRef})`)
+          .on(
+            "click",
+            Msg.QuickAddXref({
+              anchorRef: rec.anchorRef,
+              targetRef: rec.targetRef,
+              bidirectional: false,
+            }),
+          )
+          .children("→"),
+        h.button
+          .class("xref-rec-dir")
+          .attr("type", "button")
+          .attr("aria-label", `Add bidirectional xref between ${anchorLabel} and ${targetLabel}`)
+          .attr("title", `Add bidirectional: ${anchorLabel} ↔ ${targetLabel} (saved under @${rec.anchorRef})`)
+          .on(
+            "click",
+            Msg.QuickAddXref({
+              anchorRef: rec.anchorRef,
+              targetRef: rec.targetRef,
+              bidirectional: true,
+            }),
+          )
+          .children("↔"),
+      );
+    };
+
     const isScriptSourceOpen = model.openPanel === "script" && model.scriptTab === "source";
     const chapterSlice =
       isScriptSourceOpen && model.scriptScope === "chapter"
@@ -6221,38 +6298,9 @@ export const App = Html.component({
                   : draftSuggestedXrefs.length > 0
                     ? h.div.class("xref-rec-row is-composer").children(
                         h.span.class("xref-rec-label").children("Add xref"),
-                        ...draftSuggestedXrefs.map((rec) => {
-                          const label = humanRefLabel(rec.targetRef);
-                          return h.span.key(`drec:${rec.targetRef}`).class("xref-rec-pill").children(
-                            h.button
-                              .class("xref-rec-main")
-                              .attr("type", "button")
-                              .attr("title", `Add directed xref -> ${rec.targetRef} under @${rec.anchorRef}`)
-                              .on(
-                                "click",
-                                Msg.QuickAddXref({
-                                  anchorRef: rec.anchorRef,
-                                  targetRef: rec.targetRef,
-                                  bidirectional: false,
-                                }),
-                              )
-                              .children(`→ ${label}`),
-                            h.button
-                              .class("xref-rec-bi")
-                              .attr("type", "button")
-                              .attr("aria-label", `Add bidirectional xref to ${label}`)
-                              .attr("title", `Add bidirectional xref <-> ${rec.targetRef} under @${rec.anchorRef}`)
-                              .on(
-                                "click",
-                                Msg.QuickAddXref({
-                                  anchorRef: rec.anchorRef,
-                                  targetRef: rec.targetRef,
-                                  bidirectional: true,
-                                }),
-                              )
-                              .children("↔"),
-                          );
-                        }),
+                        ...draftSuggestedXrefs.map((rec) =>
+                          renderXrefRecPill(`drec:${rec.targetRef}`, rec),
+                        ),
                       )
                     : null,
               ),
@@ -6356,8 +6404,8 @@ export const App = Html.component({
                   )
                 : null,
 
-              // Existing notes, cross-refs, chains, expandable touch history, AI proposals, and Strong's
-              selNotes.length > 0 || selXrefs.length > 0 || selRules.length > 0 || selChains.length > 0 || (model.touchHistoryOpen && selTouches.length > 0) || orderedSelStrongs.length > 0
+              // Existing notes, cross-refs, incoming backlinks, chains, expandable touch history, AI proposals, and Strong's
+              selNotes.length > 0 || selXrefs.length > 0 || selIncomingXrefs.length > 0 || selRules.length > 0 || selChains.length > 0 || (model.touchHistoryOpen && selTouches.length > 0) || orderedSelStrongs.length > 0
                 ? h.div.class("dock-details").children(
                     model.touchHistoryOpen && selTouches.length > 0
                       ? h.div.class("touch-list").children(
@@ -6463,38 +6511,9 @@ export const App = Html.component({
                                   (noteSuggestedByNoteId.get(n.id)?.length ?? 0) > 0
                                     ? h.div.class("xref-rec-row is-in-note").children(
                                         h.span.class("xref-rec-label").children("Add xref"),
-                                        ...(noteSuggestedByNoteId.get(n.id) ?? []).map((rec) => {
-                                          const label = humanRefLabel(rec.targetRef);
-                                          return h.span.key(`nrec:${n.id}:${rec.targetRef}`).class("xref-rec-pill").children(
-                                            h.button
-                                              .class("xref-rec-main")
-                                              .attr("type", "button")
-                                              .attr("title", `Add directed xref -> ${rec.targetRef} under @${rec.anchorRef}`)
-                                              .on(
-                                                "click",
-                                                Msg.QuickAddXref({
-                                                  anchorRef: rec.anchorRef,
-                                                  targetRef: rec.targetRef,
-                                                  bidirectional: false,
-                                                }),
-                                              )
-                                              .children(`→ ${label}`),
-                                            h.button
-                                              .class("xref-rec-bi")
-                                              .attr("type", "button")
-                                              .attr("aria-label", `Add bidirectional xref to ${label}`)
-                                              .attr("title", `Add bidirectional xref <-> ${rec.targetRef} under @${rec.anchorRef}`)
-                                              .on(
-                                                "click",
-                                                Msg.QuickAddXref({
-                                                  anchorRef: rec.anchorRef,
-                                                  targetRef: rec.targetRef,
-                                                  bidirectional: true,
-                                                }),
-                                              )
-                                              .children("↔"),
-                                          );
-                                        }),
+                                        ...(noteSuggestedByNoteId.get(n.id) ?? []).map((rec) =>
+                                          renderXrefRecPill(`nrec:${n.id}:${rec.targetRef}`, rec),
+                                        ),
                                       )
                                     : null,
                                   h.div.class("dock-note-foot", n.tags.length === 0 && "no-tags").children(
@@ -6551,6 +6570,17 @@ export const App = Html.component({
                         blamePill(h, x.blame, x.line, x.endLine, x.sourceFile),
                       );
                     }),
+                    ...selIncomingXrefs.map((x) =>
+                      h.div.key(`in:${x.id}`).class("d-item").children(
+                        h.button
+                          .class("qm-xref is-incoming")
+                          .attr("type", "button")
+                          .attr("title", `Incoming link from @${x.from}`)
+                          .on("click", Msg.JumpToRef({ ref: x.from }))
+                          .children(`← ${humanRefLabel(x.from)} · ${x.rel}`),
+                        blamePill(h, x.blame, x.line, x.endLine, x.sourceFile),
+                      ),
+                    ),
                     ...selRules.map((rm) =>
                       h.div.key(rm.id).class("d-item").children(
                         h.span.class("rule-label").children(
