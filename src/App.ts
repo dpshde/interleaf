@@ -20,6 +20,8 @@ import {
   expandRefToVerses,
   humanRefLabel,
   parseRef,
+  readerHrefForRef,
+  splitTextWithAtRefs,
   type Translation,
   type VerseEntry,
 } from "./core/bible";
@@ -34,12 +36,15 @@ import {
   VERSE_BY_REF,
 } from "./demo-provider";
 import {
+  applyAllGuideFixes,
   applyDiagnosticFix,
+  applyGuideFix,
   applyGuiMarkToSource,
   applyGuiPhraseMarkToSource,
   applyGuiReadToSource,
   applyInlineInputToSource,
   applyRuleToSource,
+  applyTagRules,
   type Blame,
   chainsContainingVerse,
   combineDocumentsToSource,
@@ -50,12 +55,17 @@ import {
   composeQueryParts,
   deleteLinesFromSource,
   detectInlineIntent,
-  type Diagnostic,
   evaluateQuery,
   evaluateRules,
   extractAllTags,
+  extractChapterScript,
   extractQueryWhereExpr,
   formatDocument,
+  guideDocumentDiagnostics,
+  type GuidedDiagnostic,
+  type GuidedQuery,
+  guideInlineInput,
+  guideQuery,
   importToLeaf,
   liftShorthandToQuery,
   type MarkArtifact,
@@ -70,6 +80,9 @@ import {
   passageTouchHistory,
   type QueryCompleteContext,
   type ReadArtifact,
+  type ScriptCompleteContext,
+  searchStrongsLexicon,
+  spliceChapterScript,
   tagFromFilename,
   updateNoteLinesInSource,
   verifyLineInSource,
@@ -86,6 +99,15 @@ type Panel = typeof Panel.Type;
 
 const ScriptTab = Schema.Literals(["source", "history", "ir", "spec"]);
 type ScriptTab = typeof ScriptTab.Type;
+
+const ScriptScope = Schema.Literals(["chapter", "all"]);
+type ScriptScope = typeof ScriptScope.Type;
+
+const ChapterEditorDraft = Schema.Struct({
+  chapter: Schema.String,
+  sourceSnapshot: Schema.String,
+  text: Schema.String,
+});
 
 const ReadingFont = Schema.Literals(["newsreader", "literata", "sans", "mono"]);
 type ReadingFont = typeof ReadingFont.Type;
@@ -138,6 +160,8 @@ const Model = Schema.Struct({
   currentChapter: Schema.String,
   openPanel: Panel,
   scriptTab: ScriptTab,
+  scriptScope: ScriptScope,
+  chapterEditorDraft: Schema.NullOr(ChapterEditorDraft),
   // Contiguous verse range drag-selection ("ROM.8.1" -> "ROM.8.4") & native phrase selection
   selAnchor: Schema.NullOr(Schema.String),
   selFocus: Schema.NullOr(Schema.String),
@@ -223,12 +247,15 @@ const Msg = UiSchema.TaggedEnum({
   OmniToggleClause: { clause: Schema.String, defaultTarget: Schema.NullOr(Schema.String) },
   OmniSetGroupBy: { groupBy: Schema.NullOr(Schema.String) },
   OmniPinAsRule: { style: Schema.String },
-  // Strict blame verification, deletion & fixes
+  // Strict blame verification, deletion & gentle syntax fixes
   VerifyLine: { line: Schema.Number },
   DeleteLines: { startLine: Schema.Number, endLine: Schema.Number },
   ApplyFix: { line: Schema.Number, code: Schema.String },
+  ApplyGuideFix: { line: Schema.Number, code: Schema.String, fixId: Schema.String },
+  ApplyAllGuideFixes: {},
   // Layer 2 Script drawer
   SetScriptTab: { tab: ScriptTab },
+  SetScriptScope: { scope: ScriptScope },
   EditorInput: { value: Schema.String, cursor: Schema.Number },
   EditorCursorMoved: { cursor: Schema.Number },
   EditorCompleteMove: { delta: Schema.Number },
@@ -441,6 +468,8 @@ const I = {
     "M205.66,194.34a8,8,0,0,1-11.32,11.32L128,139.31,61.66,205.66a8,8,0,0,1-11.32-11.32L116.69,128,50.34,61.66A8,8,0,0,1,61.66,50.34L128,116.69l66.34-66.35a8,8,0,0,1,11.32,11.32L139.31,128Z",
   arrow:
     "M221.66,133.66l-72,72a8,8,0,0,1-11.32-11.32L196.69,136H40a8,8,0,0,1,0-16H196.69L138.34,61.66a8,8,0,0,1,11.32-11.32l72,72A8,8,0,0,1,221.66,133.66Z",
+  info:
+    "M128,24A104,104,0,1,0,232,128,104.11,104.11,0,0,0,128,24Zm0,192a88,88,0,1,1,88-88A88.1,88.1,0,0,1,128,216Zm16-40a8,8,0,0,1-8,8,16,16,0,0,1-16-16V128a8,8,0,0,1,0-16,16,16,0,0,1,16,16v40A8,8,0,0,1,144,176ZM112,84a12,12,0,1,1,12,12A12,12,0,0,1,112,84Z",
 };
 
 const STRONGS_WORD_PATTERNS: Readonly<Record<string, RegExp>> = {
@@ -503,22 +532,29 @@ function isPrimaryFile(sourceFile?: string): boolean {
   return !sourceFile || sourceFile === PRIMARY_FILE_NAME;
 }
 
-function composeWorkspaceDoc(source: string, layers: readonly OverlayLayer[]) {
+function composeWorkspaceDoc(
+  source: string,
+  layers: readonly OverlayLayer[],
+  translation: Translation = "BSB",
+) {
   const active = layers.filter((l) => l.enabled);
-  if (active.length === 0) return parseDocument(source);
-  return mergeDocuments([
-    { name: PRIMARY_FILE_NAME, source },
-    ...active.map((l) => ({ name: l.name, source: l.source })),
-  ]);
+  const base =
+    active.length === 0
+      ? parseDocument(source)
+      : mergeDocuments([
+          { name: PRIMARY_FILE_NAME, source },
+          ...active.map((l) => ({ name: l.name, source: l.source })),
+        ]);
+  return applyTagRules(base, translation, demoStudyProvider);
 }
 
 function buildOmniEntries(model: Model): {
   readonly entries: readonly OmniEntry[];
-  readonly queryError: string | null;
+  readonly queryGuide: GuidedQuery | null;
   readonly isGrouped: boolean;
   readonly resultCount: number;
 } {
-  const doc = composeWorkspaceDoc(model.source, model.layers);
+  const doc = composeWorkspaceDoc(model.source, model.layers, model.translation);
   const computedMarks = evaluateRules(doc, model.translation, demoStudyProvider);
   const raw = model.omniInput.trim();
   const lower = raw.toLowerCase();
@@ -577,7 +613,7 @@ function buildOmniEntries(model: Model): {
         action: Msg.TogglePanel({ panel: "script" }),
       },
     );
-    return { entries, queryError: null, isGrouped: false, resultCount: 0 };
+    return { entries, queryGuide: null, isGrouped: false, resultCount: 0 };
   }
 
   const parsedRef = parseRef(raw);
@@ -771,9 +807,54 @@ function buildOmniEntries(model: Model): {
     if (a.match.some((k) => k.includes(lower) || lower.includes(k))) entries.push(a.entry);
   }
 
+  const isStructured = /^(artifacts|marks|xrefs|notes|reads|verses|chapters|chains)\b/i.test(raw);
+  const isTag = raw.startsWith("#");
+  const isStrongs = /^[GH]\d+$/i.test(raw);
+
+  // Instant Strong's autosuggest results by English gloss, transliteration, lemma, or code
+  // so users never have to memorize Strong's numbers (e.g. typing "spirit", "agape", "love in romans").
+  const seenStrongsQueries = new Set<string>();
+  if (!isStructured && !isTag && !parsedRef && raw.length >= 2) {
+    const inScopeM = /^(.+?)\s+in\s+(.+)$/i.exec(raw);
+    const term = (inScopeM ? inScopeM[1] : raw).trim();
+    const scopeRaw = inScopeM ? inScopeM[2].trim() : null;
+    let scopeClause: string | null = null;
+    let scopeLabel = "";
+    if (scopeRaw) {
+      const up = scopeRaw.toUpperCase();
+      if (up === "OT" || up === "NT") {
+        scopeClause = `ref in ${up}`;
+        scopeLabel = up;
+      } else {
+        const sp = parseRef(scopeRaw);
+        if (sp) {
+          scopeClause = `ref in ${sp.canonical}`;
+          scopeLabel = sp.canonical;
+        }
+      }
+    }
+    const strongsHits = searchStrongsLexicon(term, demoStudyProvider, 4);
+    for (const s of strongsHits) {
+      const qStr = scopeClause
+        ? `verses where ${scopeClause} and strongs = ${s.code}`
+        : `verses where strongs = ${s.code}`;
+      seenStrongsQueries.add(qStr);
+      const hitCount = evaluateQuery(qStr, doc, computedMarks, model.translation, demoStudyProvider).items.length;
+      const primaryGloss = s.gloss.split(",")[0]?.trim() ?? s.gloss;
+      entries.push({
+        id: `strongs:${s.code}:${scopeLabel}`,
+        kind: "query",
+        badge: "Strong's",
+        title: `${primaryGloss} · ${s.code} (${s.translit} — ${s.lemma})${scopeLabel ? ` in ${scopeLabel}` : ""}`,
+        subtitle: `${s.gloss} · ${hitCount} ${hitCount === 1 ? "verse" : "verses"} — search or pin as rule`,
+        action: Msg.OmniSetQuery({ query: qStr }),
+      });
+    }
+  }
+
   // Smart natural-language shorthand -> canonical declarative query lift!
   const lifted = liftShorthandToQuery(raw, demoStudyProvider);
-  if (lifted && !parsedRef) {
+  if (lifted && !parsedRef && !seenStrongsQueries.has(lifted.query)) {
     entries.push({
       id: `lift:${lifted.query}`,
       kind: "query",
@@ -783,10 +864,6 @@ function buildOmniEntries(model: Model): {
       action: Msg.OmniSetQuery({ query: lifted.query }),
     });
   }
-
-  const isStructured = /^(artifacts|marks|xrefs|notes|reads|verses|chapters|chains)\b/i.test(raw);
-  const isTag = raw.startsWith("#");
-  const isStrongs = /^[GH]\d+$/i.test(raw);
 
   const effectiveQuery = isStructured
     ? raw
@@ -800,7 +877,15 @@ function buildOmniEntries(model: Model): {
 
   if (effectiveQuery) {
     const res = evaluateQuery(effectiveQuery, doc, computedMarks, model.translation, demoStudyProvider);
-    if (!res.ok) return { entries, queryError: res.error ?? "Invalid query", isGrouped: false, resultCount: 0 };
+    if (!res.ok) {
+      const tags = extractAllTags(doc, computedMarks).map((t) => t.tag);
+      return {
+        entries,
+        queryGuide: guideQuery(effectiveQuery, res.error ?? "", demoStudyProvider, { tags }),
+        isGrouped: false,
+        resultCount: 0,
+      };
+    }
     const singleTarget = res.target !== "artifacts";
     for (const item of res.items.slice(0, 24)) {
       const prettyTitle =
@@ -826,10 +911,10 @@ function buildOmniEntries(model: Model): {
         action: Msg.JumpToRef({ ref: item.ref }),
       });
     }
-    return { entries, queryError: null, isGrouped: res.groupBy !== null, resultCount: res.items.length };
+    return { entries, queryGuide: null, isGrouped: res.groupBy !== null, resultCount: res.items.length };
   }
 
-  return { entries, queryError: null, isGrouped: false, resultCount: 0 };
+  return { entries, queryGuide: null, isGrouped: false, resultCount: 0 };
 }
 
 interface TextSpan {
@@ -934,36 +1019,106 @@ function renderInlineVerseText(
   return h.span.children(...children);
 }
 
-function renderInlineNote(h: Html.H<Msg>, text: string, tags: readonly string[]) {
+function resolveLoadedChapterForRef(
+  ref: string,
+): { chap: string; vStart: string | null; vEnd: string | null } | null {
+  const p = parseRef(ref.replace(/^@/, ""));
+  if (!p) return null;
+  if (p.chapter === null) {
+    const firstChap = LOADED_CHAPTERS.find((c) => c.startsWith(`${p.book}.`));
+    return firstChap ? { chap: firstChap, vStart: null, vEnd: null } : null;
+  }
+  const chap = `${p.book}.${p.chapter}`;
+  if (!LOADED_CHAPTERS.includes(chap)) return null;
+  const endChap = p.endChapter !== null ? `${p.book}.${p.endChapter}` : chap;
+  const vStart = p.verseStart !== null ? `${chap}.${p.verseStart}` : null;
+  const vEnd =
+    p.verseEnd !== null
+      ? LOADED_CHAPTERS.includes(endChap)
+        ? `${endChap}.${p.verseEnd}`
+        : vStart
+      : vStart;
+  return { chap, vStart, vEnd };
+}
+
+function refLinkTitle(canon: string): string {
+  const target = resolveLoadedChapterForRef(canon);
+  return target
+    ? `Open ${humanRefLabel(canon)} in reader`
+    : `${humanRefLabel(canon)} — outside bundled demo chapters`;
+}
+
+function renderRefLink(
+  h: Html.H<Msg>,
+  key: string,
+  canon: string,
+  label: string,
+  cls: string,
+) {
+  return h.a
+    .key(key)
+    .class(cls)
+    .attr("href", readerHrefForRef(canon))
+    .attr("title", refLinkTitle(canon))
+    .on(
+      "click",
+      ({ meta, ctrl, shift, alt, button }) =>
+        meta || ctrl || shift || alt || button !== 0 ? undefined : Msg.JumpToRef({ ref: canon }),
+      { preventDefault: true },
+    )
+    .children(label);
+}
+
+function renderTextWithAtRefs(
+  h: Html.H<Msg>,
+  text: string,
+  keyPrefix: string,
+  cls = "at-ref-link",
+): Array<View.Content<Msg>> {
+  const segs = splitTextWithAtRefs(text);
+  if (segs.length === 1 && segs[0].kind === "text") return [h.text(text)];
+  return segs.map((seg, i) =>
+    seg.kind === "text"
+      ? h.text(seg.text)
+      : renderRefLink(h, `${keyPrefix}:${i}:${seg.canonical}`, seg.canonical, seg.text, cls),
+  );
+}
+
+function renderInlineNote(
+  h: Html.H<Msg>,
+  text: string,
+  tags: readonly string[],
+  computedTags?: readonly string[],
+) {
   const parts: Array<View.Content<Msg>> = [];
   let last = 0;
   for (const m of text.matchAll(/\[\[([^\]]+)\]\]/g)) {
     const start = m.index ?? 0;
-    if (start > last) parts.push(h.text(text.slice(last, start)));
+    if (start > last) {
+      parts.push(...renderTextWithAtRefs(h, text.slice(last, start), `ir:${last}`, "ref-inline"));
+    }
     const parsed = parseRef(m[1]);
     const canon = parsed?.canonical ?? m[1];
-    parts.push(
-      h.button
-        .key(`ir:${start}:${canon}`)
-        .class("ref-inline")
-        .attr("type", "button")
-        .on("click", Msg.JumpToRef({ ref: canon }))
-        .children(humanRefLabel(canon)),
-    );
+    parts.push(renderRefLink(h, `ir:${start}:${canon}`, canon, humanRefLabel(canon), "ref-inline"));
     last = start + m[0].length;
   }
-  if (last < text.length) parts.push(h.text(text.slice(last)));
+  if (last < text.length) {
+    parts.push(...renderTextWithAtRefs(h, text.slice(last), `ir:${last}`, "ref-inline"));
+  }
 
+  const computedSet = new Set((computedTags ?? []).map((t) => t.toLowerCase()));
   return h.span.class("note-text").children(
     ...parts,
-    ...tags.map((t) =>
-      h.button
+    ...tags.map((t) => {
+      const isAuto = computedSet.has(t.toLowerCase());
+      return h.button
         .key(`tg:${t}`)
-        .class("tag-inline")
+        .class("tag-inline", isAuto && "is-auto")
         .attr("type", "button")
+        .attr("title", isAuto ? `Auto-tagged by rule · click to query ${t}` : `Click to query ${t}`)
         .on("click", Msg.OmniSetQuery({ query: `artifacts where tag = ${t}` }))
-        .children(t),
-    ),
+        .children(t);
+    }),
   );
 }
 
@@ -1167,6 +1322,87 @@ function persistCmd(m: {
   });
 }
 
+function parseImportTags(raw: string): string[] {
+  const out: string[] = [];
+  for (const part of raw.split(/[\s,]+/)) {
+    const t = normalizeTag(part);
+    if (t && !out.includes(t)) out.push(t);
+  }
+  return out;
+}
+
+function applyImportTags(p: { readonly filename: string; readonly leafSource: string; readonly tag: string }): string {
+  const extraTags = parseImportTags(p.tag);
+  return extraTags.length > 0
+    ? combineDocumentsToSource([{ name: p.filename, source: p.leafSource }], {
+        extraTags,
+        dedupe: true,
+      }).source
+    : p.leafSource;
+}
+
+function buildScriptCompleteContext(source: string, currentChapter: string): ScriptCompleteContext {
+  const doc = parseDocument(source);
+  const tags = extractAllTags(doc, []);
+  const plans = Array.from(
+    new Set(
+      doc.artifacts
+        .filter((a): a is ReadArtifact => a.kind === "read" && Boolean(a.plan))
+        .map((a) => a.plan!),
+    ),
+  );
+  return { currentChapter, tags, plans };
+}
+
+function getActiveEditorText(model: Model, precomputedSlice?: string): string {
+  if (model.scriptScope === "all") return model.source;
+  if (
+    model.chapterEditorDraft &&
+    model.chapterEditorDraft.chapter === model.currentChapter &&
+    model.chapterEditorDraft.sourceSnapshot === model.source
+  ) {
+    return model.chapterEditorDraft.text;
+  }
+  return precomputedSlice ?? extractChapterScript(model.source, model.currentChapter).text;
+}
+
+function resolveChapterSliceLineMap(
+  model: Model,
+  chapterSlice: { readonly lineMap: readonly (number | null)[] } | null,
+): readonly (number | null)[] | null {
+  if (model.scriptScope !== "chapter") return null;
+  if (
+    model.chapterEditorDraft &&
+    model.chapterEditorDraft.chapter === model.currentChapter &&
+    model.chapterEditorDraft.sourceSnapshot === model.source
+  ) {
+    const draftLines = model.chapterEditorDraft.text.replace(/\r\n/g, "\n").split("\n");
+    let firstNonEmpty = 0;
+    while (firstNonEmpty < draftLines.length && draftLines[firstNonEmpty].trim() === "") firstNonEmpty++;
+    let lastNonEmpty = draftLines.length - 1;
+    while (lastNonEmpty >= firstNonEmpty && draftLines[lastNonEmpty].trim() === "") lastNonEmpty--;
+    const trimmedLines = draftLines.slice(firstNonEmpty, lastNonEmpty + 1);
+    if (trimmedLines.length > 0) {
+      const fullLines = model.source.replace(/\r\n/g, "\n").split("\n");
+      for (let i = 0; i <= fullLines.length - trimmedLines.length; i++) {
+        let match = true;
+        for (let j = 0; j < trimmedLines.length; j++) {
+          if (fullLines[i + j] !== trimmedLines[j]) {
+            match = false;
+            break;
+          }
+        }
+        if (match) {
+          return draftLines.map((_, idx) =>
+            idx >= firstNonEmpty && idx <= lastNonEmpty ? i + (idx - firstNonEmpty) + 1 : null,
+          );
+        }
+      }
+    }
+  }
+  return chapterSlice?.lineMap ?? null;
+}
+
 export const App = Html.component({
   name: "InterleafApp",
   model: Model,
@@ -1174,10 +1410,14 @@ export const App = Html.component({
 }).make({
   init: () => {
     const saved = loadSavedWorkspace();
+    const urlRefParam =
+      typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("ref") : null;
+    const urlTarget = urlRefParam ? resolveLoadedChapterForRef(urlRefParam) : null;
     const startChapter =
-      saved?.currentChapter && LOADED_CHAPTERS.includes(saved.currentChapter)
+      urlTarget?.chap ??
+      (saved?.currentChapter && LOADED_CHAPTERS.includes(saved.currentChapter)
         ? saved.currentChapter
-        : initialPreset.chapter;
+        : initialPreset.chapter);
     const startSource = saved?.source ?? initialPreset.source;
     const startLayers = saved?.layers ? [...saved.layers] : [];
     const startCommits =
@@ -1203,8 +1443,10 @@ export const App = Html.component({
       currentChapter: startChapter,
       openPanel: "none",
       scriptTab: "source",
-      selAnchor: null,
-      selFocus: null,
+      scriptScope: "chapter",
+      chapterEditorDraft: null,
+      selAnchor: urlTarget?.vStart ?? null,
+      selFocus: urlTarget?.vEnd ?? null,
       isDragging: false,
       selectedPhrase: null,
       editingNoteStart: null,
@@ -1326,21 +1568,17 @@ export const App = Html.component({
       },
 
       JumpToRef: ({ ref }) => {
-        const p = parseRef(ref);
-        if (!p || p.chapter === null) return $.model;
-        const chap = `${p.book}.${p.chapter}`;
-        if (!LOADED_CHAPTERS.includes(chap)) return $.model;
-        const vStart = p.verseStart !== null ? `${chap}.${p.verseStart}` : null;
-        const vEnd = p.verseEnd !== null ? `${chap}.${p.verseEnd}` : vStart;
+        const target = resolveLoadedChapterForRef(ref);
+        if (!target) return $.model;
         return $.evolve({
-          visibleChapters: initialStreamFor(chap),
-          currentChapter: chap,
+          visibleChapters: initialStreamFor(target.chap),
+          currentChapter: target.chap,
           openPanel: "none",
           omniInput: "",
           omniCursor: 0,
           omniIndex: 0,
-          selAnchor: vStart,
-          selFocus: vEnd,
+          selAnchor: target.vStart,
+          selFocus: target.vEnd,
           isDragging: false,
           inlineDraft: "",
           inlineCursor: 0,
@@ -1486,7 +1724,14 @@ export const App = Html.component({
         const sel = activeSelection($.model);
         const doc = parseDocument($.model.source);
         const computed = evaluateRules(doc, $.model.translation, demoStudyProvider);
-        const ctx = { tags: extractAllTags(doc, computed), chains: doc.chains.map((c) => c.name) };
+        const plans = Array.from(
+          new Set(
+            doc.artifacts
+              .filter((a): a is ReadArtifact => a.kind === "read" && Boolean(a.plan))
+              .map((a) => a.plan!),
+          ),
+        );
+        const ctx = { tags: extractAllTags(doc, computed), chains: doc.chains.map((c) => c.name), plans };
         const items = sel
           ? completeInlineVerseInput(value, cursor, sel.canonical, $.model.translation, demoStudyProvider, ctx)
           : [];
@@ -1514,7 +1759,14 @@ export const App = Html.component({
         if (!sel) return $.model;
         const doc = parseDocument($.model.source);
         const computed = evaluateRules(doc, $.model.translation, demoStudyProvider);
-        const ctx = { tags: extractAllTags(doc, computed), chains: doc.chains.map((c) => c.name) };
+        const plans = Array.from(
+          new Set(
+            doc.artifacts
+              .filter((a): a is ReadArtifact => a.kind === "read" && Boolean(a.plan))
+              .map((a) => a.plan!),
+          ),
+        );
+        const ctx = { tags: extractAllTags(doc, computed), chains: doc.chains.map((c) => c.name), plans };
         const items = completeInlineVerseInput(
           $.model.inlineDraft,
           $.model.inlineCursor,
@@ -1534,7 +1786,14 @@ export const App = Html.component({
         if (!sel) return $.model;
         const doc = parseDocument($.model.source);
         const computed = evaluateRules(doc, $.model.translation, demoStudyProvider);
-        const ctx = { tags: extractAllTags(doc, computed), chains: doc.chains.map((c) => c.name) };
+        const plans = Array.from(
+          new Set(
+            doc.artifacts
+              .filter((a): a is ReadArtifact => a.kind === "read" && Boolean(a.plan))
+              .map((a) => a.plan!),
+          ),
+        );
+        const ctx = { tags: extractAllTags(doc, computed), chains: doc.chains.map((c) => c.name), plans };
         const items = completeInlineVerseInput(
           $.model.inlineDraft,
           $.model.inlineCursor,
@@ -1639,9 +1898,20 @@ export const App = Html.component({
       },
 
       OmniConfirm: () => {
-        const { entries } = buildOmniEntries($.model);
+        const { entries, queryGuide } = buildOmniEntries($.model);
         const picked = entries[$.model.omniIndex] ?? entries[0];
-        if (!picked) return $.model;
+        if (!picked) {
+          const topChip = queryGuide?.chips[0];
+          if (topChip) {
+            return $.evolve({
+              omniInput: topChip.query,
+              omniCursor: topChip.query.length,
+              omniIndex: 0,
+              omniCompleteOpen: false,
+            }).run(HtmlCommand.focus(OmniInputRef, () => Msg.Noop()));
+          }
+          return $.model;
+        }
         const a = picked.action;
         if (a._tag === "SelectChapter") {
           return $.evolve({
@@ -1656,21 +1926,17 @@ export const App = Html.component({
           }).run(HtmlCommand.scrollIntoView(ReaderTopRef, () => Msg.Noop()));
         }
         if (a._tag === "JumpToRef") {
-          const p = parseRef(a.ref);
-          if (!p || p.chapter === null) return $.model;
-          const chap = `${p.book}.${p.chapter}`;
-          if (!LOADED_CHAPTERS.includes(chap)) return $.model;
-          const vStart = p.verseStart !== null ? `${chap}.${p.verseStart}` : null;
-          const vEnd = p.verseEnd !== null ? `${chap}.${p.verseEnd}` : vStart;
+          const target = resolveLoadedChapterForRef(a.ref);
+          if (!target) return $.model;
           return $.evolve({
-            visibleChapters: initialStreamFor(chap),
-            currentChapter: chap,
+            visibleChapters: initialStreamFor(target.chap),
+            currentChapter: target.chap,
             openPanel: "none",
             omniInput: "",
             omniCursor: 0,
             omniIndex: 0,
-            selAnchor: vStart,
-            selFocus: vEnd,
+            selAnchor: target.vStart,
+            selFocus: target.vEnd,
             isDragging: false,
             inlineDraft: "",
           }).run(HtmlCommand.scrollIntoView(ReaderTopRef, () => Msg.Noop()));
@@ -1890,15 +2156,85 @@ export const App = Html.component({
         const diag = doc.diagnostics.find((d) => d.line === line && d.code === code);
         if (!diag) return $.model;
         const nextSource = applyDiagnosticFix($.model.source, diag);
-        return $.evolve({ source: nextSource }).run(persistCmd({ ...$.model, source: nextSource }));
+        return $.evolve({ source: nextSource, chapterEditorDraft: null }).run(
+          persistCmd({ ...$.model, source: nextSource }),
+        );
+      },
+
+      ApplyGuideFix: ({ line, code, fixId }) => {
+        const doc = parseDocument($.model.source);
+        const guided = guideDocumentDiagnostics($.model.source, doc.diagnostics, {
+          currentChapter: $.model.currentChapter,
+        });
+        const item = guided.find((g) => g.line === line && g.code === code);
+        const fix = item?.fixes.find((f) => f.id === fixId) ?? item?.fixes[0];
+        if (!fix) return $.model;
+        const nextSource = applyGuideFix($.model.source, fix, formatDocument);
+        return $.evolve({ source: nextSource, chapterEditorDraft: null }).run(
+          persistCmd({ ...$.model, source: nextSource }),
+        );
+      },
+
+      ApplyAllGuideFixes: () => {
+        let nextSource = $.model.source;
+        for (let pass = 0; pass < 3; pass++) {
+          const doc = parseDocument(nextSource);
+          const guided = guideDocumentDiagnostics(nextSource, doc.diagnostics, {
+            currentChapter: $.model.currentChapter,
+          });
+          let targetGuided: readonly GuidedDiagnostic[] = guided;
+          if ($.model.scriptScope === "chapter") {
+            const slice = extractChapterScript(nextSource, $.model.currentChapter);
+            const lineMap =
+              pass === 0 ? resolveChapterSliceLineMap($.model, slice) : slice.lineMap;
+            if (lineMap) {
+              const visibleFullLines = new Set(lineMap.filter((n): n is number => n !== null));
+              targetGuided = guided.filter((g) => visibleFullLines.has(g.line));
+            }
+          }
+          const updated = applyAllGuideFixes(nextSource, targetGuided, formatDocument);
+          if (updated === nextSource) break;
+          nextSource = updated;
+        }
+        if (nextSource === $.model.source) return $.model;
+        return $.evolve({ source: nextSource, chapterEditorDraft: null }).run(
+          persistCmd({ ...$.model, source: nextSource }),
+        );
       },
 
       SetScriptTab: ({ tab }) => $.evolve({ scriptTab: tab, copiedItem: null }),
 
+      SetScriptScope: ({ scope }) =>
+        $.evolve({
+          scriptScope: scope,
+          chapterEditorDraft: null,
+          editorCompleteOpen: false,
+          editorCompleteIndex: 0,
+        }),
+
       EditorInput: ({ value, cursor }) => {
-        const items = completeScript(value, cursor, $.model.translation, demoStudyProvider);
+        const nextSource =
+          $.model.scriptScope === "chapter"
+            ? spliceChapterScript($.model.source, $.model.currentChapter, value)
+            : value;
+        const scriptCtx = buildScriptCompleteContext(nextSource, $.model.currentChapter);
+        const items = completeScript(value, cursor, $.model.translation, demoStudyProvider, scriptCtx);
+        if ($.model.scriptScope === "chapter") {
+          return $.evolve({
+            source: nextSource,
+            chapterEditorDraft: {
+              chapter: $.model.currentChapter,
+              sourceSnapshot: nextSource,
+              text: value,
+            },
+            editorCursor: cursor,
+            editorCompleteOpen: items.length > 0,
+            editorCompleteIndex: 0,
+          }).run(persistCmd({ ...$.model, source: nextSource }));
+        }
         return $.evolve({
           source: value,
+          chapterEditorDraft: null,
           editorCursor: cursor,
           editorCompleteOpen: items.length > 0,
           editorCompleteIndex: 0,
@@ -1908,7 +2244,9 @@ export const App = Html.component({
       EditorCursorMoved: ({ cursor }) => $.evolve({ editorCursor: cursor }),
 
       EditorCompleteMove: ({ delta }) => {
-        const items = completeScript($.model.source, $.model.editorCursor, $.model.translation, demoStudyProvider);
+        const activeText = getActiveEditorText($.model);
+        const scriptCtx = buildScriptCompleteContext($.model.source, $.model.currentChapter);
+        const items = completeScript(activeText, $.model.editorCursor, $.model.translation, demoStudyProvider, scriptCtx);
         if (items.length === 0) return $.model;
         return $.evolve({
           editorCompleteIndex: ($.model.editorCompleteIndex + delta + items.length) % items.length,
@@ -1916,22 +2254,55 @@ export const App = Html.component({
       },
 
       EditorCompleteAccept: ({ index }) => {
-        const items = completeScript($.model.source, $.model.editorCursor, $.model.translation, demoStudyProvider);
+        const activeText = getActiveEditorText($.model);
+        const scriptCtx = buildScriptCompleteContext($.model.source, $.model.currentChapter);
+        const items = completeScript(activeText, $.model.editorCursor, $.model.translation, demoStudyProvider, scriptCtx);
         const picked = items[index] ?? items[0];
         if (!picked) return $.evolve({ editorCompleteOpen: false });
-        const nextSource =
-          $.model.source.slice(0, picked.replaceStart) +
+        const nextActiveText =
+          activeText.slice(0, picked.replaceStart) +
           picked.insertText +
-          $.model.source.slice(picked.replaceEnd);
-        const nextCur = picked.replaceStart + picked.insertText.length;
+          activeText.slice(picked.replaceEnd);
+        const nextCur = smartCaretAfterInsert(picked.replaceStart, picked.insertText);
+        const nextSource =
+          $.model.scriptScope === "chapter"
+            ? spliceChapterScript($.model.source, $.model.currentChapter, nextActiveText)
+            : nextActiveText;
+        const nextCtx = buildScriptCompleteContext(nextSource, $.model.currentChapter);
+        const nextItems = completeScript(nextActiveText, nextCur, $.model.translation, demoStudyProvider, nextCtx);
+        const keepOpen =
+          nextItems.length > 0 &&
+          (picked.insertText.endsWith(" ") ||
+            picked.insertText.endsWith("#") ||
+            picked.insertText.endsWith('"') ||
+            picked.insertText.endsWith("["));
+        if ($.model.scriptScope === "chapter") {
+          return $.evolve({
+            source: nextSource,
+            chapterEditorDraft: {
+              chapter: $.model.currentChapter,
+              sourceSnapshot: nextSource,
+              text: nextActiveText,
+            },
+            editorCursor: nextCur,
+            editorCompleteOpen: keepOpen,
+            editorCompleteIndex: 0,
+          }).run(
+            HtmlCommand.focus(ScriptEditorRef, () => Msg.Noop()),
+            HtmlCommand.select(ScriptEditorRef, () => Msg.Noop(), { start: nextCur, end: nextCur }),
+            persistCmd({ ...$.model, source: nextSource }),
+          );
+        }
         return $.evolve({
-          source: nextSource,
+          source: nextActiveText,
+          chapterEditorDraft: null,
           editorCursor: nextCur,
-          editorCompleteOpen: false,
+          editorCompleteOpen: keepOpen,
           editorCompleteIndex: 0,
         }).run(
           HtmlCommand.focus(ScriptEditorRef, () => Msg.Noop()),
           HtmlCommand.select(ScriptEditorRef, () => Msg.Noop(), { start: nextCur, end: nextCur }),
+          persistCmd({ ...$.model, source: nextActiveText }),
         );
       },
 
@@ -2005,7 +2376,9 @@ export const App = Html.component({
         if (imported.importedReads > 0) counts.push(`${imported.importedReads} reads`);
         const summary = counts.length > 0 ? counts.join(" · ") : "0 artifacts detected";
         const defaultTag =
-          imported.format === "leaf" ? "" : tagFromFilename(file.filename) ?? `#${imported.format}`;
+          imported.format === "leaf"
+            ? ""
+            : normalizeTag(imported.format) ?? tagFromFilename(file.filename) ?? "";
         return $.evolve({
           pendingImport: {
             filename: file.filename,
@@ -2026,13 +2399,7 @@ export const App = Html.component({
       CommitImportMerge: () => {
         const p = $.model.pendingImport;
         if (!p) return $.model;
-        const extraTag = normalizeTag(p.tag);
-        const importedTagged = extraTag
-          ? combineDocumentsToSource([{ name: p.filename, source: p.leafSource }], {
-              extraTags: [extraTag],
-              dedupe: true,
-            }).source
-          : p.leafSource;
+        const importedTagged = applyImportTags(p);
         const combined = combineDocumentsToSource(
           [
             { name: PRIMARY_FILE_NAME, source: $.model.source },
@@ -2056,13 +2423,7 @@ export const App = Html.component({
       CommitImportLayer: () => {
         const p = $.model.pendingImport;
         if (!p) return $.model;
-        const extraTag = normalizeTag(p.tag);
-        const layerSource = extraTag
-          ? combineDocumentsToSource([{ name: p.filename, source: p.leafSource }], {
-              extraTags: [extraTag],
-              dedupe: true,
-            }).source
-          : p.leafSource;
+        const layerSource = applyImportTags(p);
         const layerName = p.filename.endsWith(".leaf") ? p.filename : `${p.filename.replace(/\.[^.]+$/, "")}.leaf`;
         const nextLayers = [
           ...$.model.layers.filter((l) => l.name !== layerName),
@@ -2083,13 +2444,7 @@ export const App = Html.component({
       CommitImportReplace: () => {
         const p = $.model.pendingImport;
         if (!p) return $.model;
-        const extraTag = normalizeTag(p.tag);
-        const nextSource = extraTag
-          ? combineDocumentsToSource([{ name: p.filename, source: p.leafSource }], {
-              extraTags: [extraTag],
-              dedupe: true,
-            }).source
-          : p.leafSource;
+        const nextSource = applyImportTags(p);
         const hasErr = parseDocument(nextSource).diagnostics.some((d) => d.severity === "error");
         const nextCommits = appendCommitIfChanged(
           $.model.commits,
@@ -2167,7 +2522,7 @@ export const App = Html.component({
 
   view: (h, model) => {
     const primaryDoc = parseDocument(model.source);
-    const doc = composeWorkspaceDoc(model.source, model.layers);
+    const doc = composeWorkspaceDoc(model.source, model.layers, model.translation);
     const computedMarks = evaluateRules(doc, model.translation, demoStudyProvider);
     const allMarks: readonly MarkArtifact[] = [
       ...doc.artifacts.filter((a): a is MarkArtifact => a.kind === "mark"),
@@ -2176,7 +2531,6 @@ export const App = Html.component({
     const allXrefs = doc.artifacts.filter((a): a is XrefArtifact => a.kind === "xref");
     const allNotes = doc.artifacts.filter((a): a is NoteArtifact => a.kind === "note");
     const allTags = extractAllTags(doc, computedMarks);
-    const errorCount = primaryDoc.diagnostics.filter((d) => d.severity === "error").length;
 
     const marksByVerse = new Map<string, MarkArtifact[]>();
     for (const m of allMarks) {
@@ -2284,7 +2638,14 @@ export const App = Html.component({
       }
     }
 
-    const inlineCtx = { tags: allTags, chains: doc.chains.map((c) => c.name) };
+    const allPlans = Array.from(
+      new Set(
+        doc.artifacts
+          .filter((a): a is ReadArtifact => a.kind === "read" && Boolean(a.plan))
+          .map((a) => a.plan!),
+      ),
+    );
+    const inlineCtx = { tags: allTags, chains: doc.chains.map((c) => c.name), plans: allPlans };
     const inlineCompletions =
       model.inlineCompleteOpen && sel
         ? completeInlineVerseInput(
@@ -2297,9 +2658,43 @@ export const App = Html.component({
           )
         : [];
     const inlineIntent = detectInlineIntent(model.inlineDraft);
+    const inlineHint =
+      sel && inlineCompletions.length === 0 ? guideInlineInput(model.inlineDraft, todayIso) : null;
+    const chapterSlice =
+      model.openPanel === "script" && model.scriptTab === "source" && model.scriptScope === "chapter"
+        ? extractChapterScript(model.source, model.currentChapter)
+        : null;
+    const activeEditorText =
+      model.openPanel === "script" && model.scriptTab === "source"
+        ? getActiveEditorText(model, chapterSlice?.text)
+        : "";
+    const chapterLineMap =
+      model.openPanel === "script" && model.scriptTab === "source"
+        ? resolveChapterSliceLineMap(model, chapterSlice)
+        : null;
+    const activeSliceLine =
+      model.openPanel === "script" && model.scriptTab === "source"
+        ? activeEditorText.slice(0, model.editorCursor).split("\n").length
+        : undefined;
+    const activeFullLine =
+      activeSliceLine === undefined
+        ? undefined
+        : chapterLineMap !== null
+          ? (chapterLineMap[activeSliceLine - 1] ?? undefined)
+          : activeSliceLine;
+    const primaryGuided = guideDocumentDiagnostics(model.source, primaryDoc.diagnostics, {
+      activeLine: activeFullLine,
+      currentChapter: model.currentChapter,
+      todayIso,
+    });
+    const suggestionCount = primaryGuided.filter((g) => g.tone === "suggestion").length;
     const editorCompletions =
-      model.openPanel === "script" && model.editorCompleteOpen
-        ? completeScript(model.source, model.editorCursor, model.translation, demoStudyProvider)
+      model.openPanel === "script" && model.scriptTab === "source" && model.editorCompleteOpen
+        ? completeScript(activeEditorText, model.editorCursor, model.translation, demoStudyProvider, {
+            currentChapter: model.currentChapter,
+            tags: allTags,
+            plans: allPlans,
+          })
         : [];
     const queryCompleteCtx = model.openPanel === "omni" ? buildQueryCompleteContext(model.source) : undefined;
     const omniCompletions =
@@ -2339,14 +2734,19 @@ export const App = Html.component({
             .on("click", Msg.TogglePanel({ panel: "omni" }))
             .children(icon(h, I.search, 14), h.span.class("omni-kbd").children("⌘K")),
           h.button
-            .class("nav-ico-btn", (model.openPanel === "script" || errorCount > 0) && "is-open")
+            .class("nav-ico-btn", model.openPanel === "script" && "is-open")
             .attr("type", "button")
             .attr("aria-label", "Study script source")
-            .attr("title", "View or edit plain-text study script")
+            .attr(
+              "title",
+              suggestionCount > 0
+                ? `${suggestionCount} syntax suggestion${suggestionCount === 1 ? "" : "s"} in study script`
+                : "View or edit plain-text study script",
+            )
             .on("click", Msg.TogglePanel({ panel: "script" }))
             .children(
               icon(h, I.code, 17),
-              errorCount > 0 ? h.span.class("err-dot") : null,
+              suggestionCount > 0 ? h.span.class("guide-dot") : null,
             ),
         ),
       ),
@@ -2466,7 +2866,7 @@ export const App = Html.component({
                   ? h.div.class("book-notes-list").children(
                       ...currentBookNotes.map((bn) =>
                         h.div.key(bn.id).class("book-note-row").children(
-                          renderInlineNote(h, bn.text, bn.tags),
+                          renderInlineNote(h, bn.text, bn.tags, bn.computedTags),
                           blamePill(h, bn.blame, bn.line, bn.endLine, bn.sourceFile),
                         ),
                       ),
@@ -2678,15 +3078,44 @@ export const App = Html.component({
                       )
                     : null,
 
-                  omniData.queryError
-                    ? h.div.class("omni-err").children(omniData.queryError)
-                    : h.div.class("omni-list").children(
+                  omniData.queryGuide
+                    ? h.div.class("omni-guide", omniData.queryGuide.tone === "typing" && "is-typing").children(
+                        h.div.class("omni-guide-head").children(
+                          icon(h, I.info, 15),
+                          h.span.class("omni-guide-msg").children(omniData.queryGuide.message),
+                        ),
+                        omniData.queryGuide.chips.length > 0 || omniData.queryGuide.showFilterTip
+                          ? h.div.class("omni-guide-chips").children(
+                              ...omniData.queryGuide.chips.map((chip, ci) =>
+                                h.button
+                                  .key(`qgc:${ci}:${chip.query}`)
+                                  .class("omni-guide-chip", ci === 0 && "is-primary")
+                                  .attr("type", "button")
+                                  .attr("title", `Use query: ${chip.query}`)
+                                  .on("click", Msg.OmniSetQuery({ query: chip.query }))
+                                  .children(chip.label),
+                              ),
+                              omniData.queryGuide.showFilterTip
+                                ? h.button
+                                    .key("qgc:filter")
+                                    .class("omni-guide-chip is-filter")
+                                    .attr("type", "button")
+                                    .on("click", Msg.OmniToggleFilterPicker())
+                                    .children("+ Filter builder")
+                                : null,
+                            )
+                          : null,
+                      )
+                    : null,
+
+                  !omniData.queryGuide || omniData.entries.length > 0
+                    ? h.div.class("omni-list").children(
                         omniData.resultCount > 0
                           ? h.div.class("omni-res-count").children(
                               `${omniData.resultCount} match${omniData.resultCount === 1 ? "" : "es"}`,
                             )
                           : null,
-                        omniData.entries.length === 0
+                        !omniData.queryGuide && omniData.entries.length === 0
                           ? h.div.class("omni-empty").children(
                               "No matches. Try 'ps 51 1', 'grace in romans', 'unverified ai', or click + Filter.",
                             )
@@ -2712,7 +3141,11 @@ export const App = Html.component({
                                     h.span.class("omni-title").children(entry.title),
                                     entry.blame ? blamePill(h, entry.blame, entry.sourceLine, undefined, entry.sourceFile) : null,
                                   ),
-                                  entry.subtitle ? h.div.class("omni-sub").children(entry.subtitle) : null,
+                                  entry.subtitle
+                                    ? h.div
+                                        .class("omni-sub")
+                                        .children(...renderTextWithAtRefs(h, entry.subtitle, `osub:${entry.id}`))
+                                    : null,
                                   entry.strongs && entry.strongs.length > 0
                                     ? h.div.class("omni-strongs").children(
                                         ...entry.strongs.slice(0, 3).map((code) => {
@@ -2731,7 +3164,8 @@ export const App = Html.component({
                               ),
                           ];
                         }),
-                      ),
+                      )
+                    : null,
                 ),
             )
         : null,
@@ -2780,7 +3214,7 @@ export const App = Html.component({
                     .on("click", Msg.SelectScopeRef({ ref: chapKey }))
                     .children(
                       ...visibleChapNotes.map((cn) =>
-                        h.div.key(cn.id).class("chapter-note-item").children(renderInlineNote(h, cn.text, cn.tags)),
+                        h.div.key(cn.id).class("chapter-note-item").children(renderInlineNote(h, cn.text, cn.tags, cn.computedTags)),
                       ),
                     )
                 : null,
@@ -2863,7 +3297,7 @@ export const App = Html.component({
                               .on("click", Msg.VersePointerDown({ ref, shift: false }))
                               .children(
                                 h.span.class("sn-num").children(verseLabel),
-                                renderInlineNote(h, note.text, note.tags),
+                                renderInlineNote(h, note.text, note.tags, note.computedTags),
                               ),
                           ),
                         )
@@ -3007,6 +3441,14 @@ export const App = Html.component({
                   (i) => Msg.InlineCompleteAccept({ index: i }),
                   "ac-up",
                 ),
+                inlineHint
+                  ? h.div.class("dock-guide-hint").children(
+                      h.span.class("dock-guide-text").children(inlineHint.text),
+                      inlineHint.preview
+                        ? h.code.class("dock-guide-code").children(inlineHint.preview)
+                        : null,
+                    )
+                  : null,
               ),
 
               // Existing notes, cross-refs, chains, expandable touch history, AI proposals, and Strong's
@@ -3079,8 +3521,8 @@ export const App = Html.component({
                                   .class("editable-note")
                                   .attr("title", "Click to edit this note in place")
                                   .on("click", Msg.StartEditNote({ startLine: n.line, endLine: n.endLine, text: n.text }))
-                                  .children(renderInlineNote(h, n.text, n.tags))
-                              : h.span.class("readonly-note").children(renderInlineNote(h, n.text, n.tags)),
+                                  .children(renderInlineNote(h, n.text, n.tags, n.computedTags))
+                              : h.span.class("readonly-note").children(renderInlineNote(h, n.text, n.tags, n.computedTags)),
                             blamePill(h, n.blame, n.line, n.endLine, n.sourceFile),
                           ),
                     ),
@@ -3161,6 +3603,20 @@ export const App = Html.component({
               ),
               model.scriptTab === "source"
                 ? h.div.class("script-actions").children(
+                    h.div.class("scope-seg").attr("role", "group").attr("aria-label", "Script scope").children(
+                      h.button
+                        .class("scope-seg-btn", model.scriptScope === "chapter" && "is-active")
+                        .attr("type", "button")
+                        .attr("title", `Show only ${humanRefLabel(model.currentChapter)} blocks`)
+                        .on("click", Msg.SetScriptScope({ scope: "chapter" }))
+                        .children(humanRefLabel(model.currentChapter)),
+                      h.button
+                        .class("scope-seg-btn", model.scriptScope === "all" && "is-active")
+                        .attr("type", "button")
+                        .attr("title", "Show the entire .leaf file (header, all chapters, chains & rules)")
+                        .on("click", Msg.SetScriptScope({ scope: "all" }))
+                        .children("All"),
+                    ),
                     h.select
                       .class("order-select")
                       .attr("aria-label", "Order .leaf blocks")
@@ -3196,45 +3652,93 @@ export const App = Html.component({
             ),
 
             model.pendingImport
-              ? h.div.class("import-bar").children(
-                  h.div.class("import-bar-head").children(
-                    h.span.class("import-bar-title").children(
-                      `${model.pendingImport.filename} `,
-                      h.span.class("import-fmt-pill").children(model.pendingImport.format),
+              ? (() => {
+                  const p = model.pendingImport;
+                  const activeTags = parseImportTags(p.tag);
+                  const formatTag = p.format !== "leaf" ? normalizeTag(p.format) : null;
+                  const fileTag = tagFromFilename(p.filename);
+                  const suggestedTags: Array<{ label: string; value: string; title: string }> = [
+                    { label: "No tag", value: "", title: "Omit import tag completely" },
+                  ];
+                  const seen = new Set<string>();
+                  const pushChoice = (tag: string | null, title: string) => {
+                    if (!tag || seen.has(tag)) return;
+                    seen.add(tag);
+                    suggestedTags.push({ label: tag, value: tag, title });
+                  };
+                  pushChoice(formatTag, `Tag with source format (${formatTag})`);
+                  pushChoice(fileTag, `Tag from filename (${fileTag})`);
+                  for (const { tag } of allTags.slice(0, 4)) {
+                    pushChoice(tag, `Tag with existing study tag (${tag})`);
+                  }
+                  return h.div.class("import-bar").children(
+                    h.div.class("import-bar-head").children(
+                      h.span.class("import-bar-title").children(
+                        `${p.filename} `,
+                        h.span.class("import-fmt-pill").children(p.format),
+                      ),
+                      h.span.class("import-bar-meta").children(p.summary),
                     ),
-                    h.span.class("import-bar-meta").children(model.pendingImport.summary),
-                  ),
-                  h.div.class("import-bar-controls").children(
-                    h.input
-                      .class("import-tag-input")
-                      .attr("type", "text")
-                      .attr("value", model.pendingImport.tag)
-                      .attr("placeholder", "Optional #tag (e.g. #youversion)")
-                      .on("input", ({ value }) => Msg.SetImportTag({ tag: value })),
-                    h.button
-                      .class("drop-pill is-active")
-                      .attr("type", "button")
-                      .attr("title", "Merge into your single .leaf file with optional #tag")
-                      .on("click", Msg.CommitImportMerge())
-                      .children("Merge into file"),
-                    h.button
-                      .class("drop-pill")
-                      .attr("type", "button")
-                      .attr("title", "Keep separate as a toggleable overlay layer")
-                      .on("click", Msg.CommitImportLayer())
-                      .children("Mount layer"),
-                    h.button
-                      .class("drop-pill")
-                      .attr("type", "button")
-                      .on("click", Msg.CommitImportReplace())
-                      .children("Replace"),
-                    h.button
-                      .class("drop-pill")
-                      .attr("type", "button")
-                      .on("click", Msg.CancelImport())
-                      .children("Cancel"),
-                  ),
-                )
+                    h.div.class("import-tag-section").children(
+                      h.div
+                        .class("import-tag-presets")
+                        .attr("role", "group")
+                        .attr("aria-label", "Import tag options")
+                        .children(
+                          h.span.class("import-tag-lbl").children("Tag"),
+                          ...suggestedTags.map((opt) => {
+                            const isSelected =
+                              opt.value === ""
+                                ? activeTags.length === 0
+                                : activeTags.length === 1 && activeTags[0] === opt.value;
+                            return h.button
+                              .key(`itp:${opt.label}`)
+                              .class("import-tag-chip", isSelected && "is-active")
+                              .attr("type", "button")
+                              .attr("title", opt.title)
+                              .on("click", Msg.SetImportTag({ tag: opt.value }))
+                              .children(opt.label);
+                          }),
+                        ),
+                      h.input
+                        .class("import-tag-input")
+                        .attr("type", "text")
+                        .attr("aria-label", "Import tag (leave blank to omit)")
+                        .attr("placeholder", "No tag — or type #custom-tag to rename/add")
+                        .value(p.tag)
+                        .on("input", ({ value }) => Msg.SetImportTag({ tag: value })),
+                    ),
+                    h.div.class("import-bar-controls").children(
+                      h.button
+                        .class("drop-pill is-active")
+                        .attr("type", "button")
+                        .attr(
+                          "title",
+                          activeTags.length > 0
+                            ? `Merge into your .leaf file tagged ${activeTags.join(" ")}`
+                            : "Merge into your .leaf file without adding a tag",
+                        )
+                        .on("click", Msg.CommitImportMerge())
+                        .children("Merge into file"),
+                      h.button
+                        .class("drop-pill")
+                        .attr("type", "button")
+                        .attr("title", "Keep separate as a toggleable overlay layer")
+                        .on("click", Msg.CommitImportLayer())
+                        .children("Mount layer"),
+                      h.button
+                        .class("drop-pill")
+                        .attr("type", "button")
+                        .on("click", Msg.CommitImportReplace())
+                        .children("Replace"),
+                      h.button
+                        .class("drop-pill")
+                        .attr("type", "button")
+                        .on("click", Msg.CancelImport())
+                        .children("Cancel"),
+                    ),
+                  );
+                })()
               : null,
 
             model.layers.length > 0
@@ -3267,87 +3771,196 @@ export const App = Html.component({
 
             model.scriptTab === "source"
               ? (() => {
-                  const errorLines = new Set(
-                    primaryDoc.diagnostics.filter((d) => d.severity === "error").map((d) => d.line),
+                  const fullGuideLines = new Set(
+                    primaryGuided.filter((g) => g.tone === "suggestion").map((g) => g.line),
                   );
-                  const tokenLines = tokenizeScript(model.source);
+                  const origToSliceLine =
+                    chapterLineMap !== null
+                      ? new Map(
+                          chapterLineMap
+                            .map((origLine, idx) => (origLine !== null ? ([origLine, idx + 1] as const) : null))
+                            .filter((entry): entry is readonly [number, number] => entry !== null),
+                        )
+                      : null;
+                  const guideLines =
+                    origToSliceLine !== null
+                      ? new Set(
+                          Array.from(fullGuideLines)
+                            .map((orig) => origToSliceLine.get(orig) ?? -1)
+                            .filter((n) => n > 0),
+                        )
+                      : fullGuideLines;
+                  const tokenLines = tokenizeScript(activeEditorText);
+                  const visibleGuided = (
+                    origToSliceLine !== null
+                      ? primaryGuided.filter((g) => origToSliceLine.has(g.line))
+                      : primaryGuided
+                  ).filter(
+                    (g) => !(editorCompletions.length > 0 && g.tone === "typing" && g.line === activeFullLine),
+                  );
+                  const otherCount =
+                    origToSliceLine !== null
+                      ? primaryGuided.filter((g) => !origToSliceLine.has(g.line)).length
+                      : 0;
+                  const fixableCount = visibleGuided.filter(
+                    (g) => g.tone !== "typing" && g.fixes.length > 0,
+                  ).length;
+
                   return h.div.class("script-body").children(
-                    h.div.class("code-scroll").children(
-                      h.div.class("code-stage").children(
-                        h.pre
-                          .class("code-hl-layer")
-                          .attr("aria-hidden", "true")
-                          .children(
-                            ...tokenLines.flatMap((lineToks, li) => {
-                              const lineNum = li + 1;
-                              const row = h.span
-                                .key(`ln:${li}`)
-                                .class("code-line", errorLines.has(lineNum) && "has-err")
-                                .children(
-                                  ...(lineToks.length > 0
-                                    ? lineToks.map((tok, ti) =>
-                                        tok.kind === "plain"
-                                          ? h.text(tok.text)
-                                          : h.span.key(`t:${li}:${ti}`).class(`tok-${tok.kind}`).children(tok.text),
-                                      )
-                                    : [h.text("")]),
-                                );
-                              return li < tokenLines.length - 1 ? [row, h.text("\n")] : [row, h.text("\n")];
-                            }),
-                          ),
-                        h.textarea
-                          .ref(ScriptEditorRef)
-                          .class("code-raw-layer")
-                          .attr("spellcheck", "false")
-                          .attr("autocomplete", "off")
-                          .attr("autocapitalize", "off")
-                          .value(model.source)
-                          .on("input", ({ value, selectionStart }) =>
-                            Msg.EditorInput({ value, cursor: selectionStart ?? value.length }),
-                          )
-                          .on("selectionchange", ({ selectionStart }) =>
-                            selectionStart !== null ? Msg.EditorCursorMoved({ cursor: selectionStart }) : undefined,
-                          )
-                          .on(
-                            "keydown",
-                            ({ key, composing }) => {
-                              if (composing) return undefined;
-                              if (editorCompletions.length > 0) {
-                                if (key === "ArrowDown") return Msg.EditorCompleteMove({ delta: 1 });
-                                if (key === "ArrowUp") return Msg.EditorCompleteMove({ delta: -1 });
-                                if (key === "Tab" || key === "Enter") {
-                                  return Msg.EditorCompleteAccept({ index: model.editorCompleteIndex });
+                    h.div.class("code-editor-wrap").children(
+                      h.div.class("code-scroll").children(
+                        h.div.class("code-stage").children(
+                          h.pre
+                            .class("code-hl-layer")
+                            .children(
+                              ...tokenLines.flatMap((lineToks, li) => {
+                                const lineNum = li + 1;
+                                const row = h.span
+                                  .key(`ln:${li}`)
+                                  .class("code-line", guideLines.has(lineNum) && "has-guide")
+                                  .children(
+                                    ...(lineToks.length > 0
+                                      ? lineToks.map((tok, ti) => {
+                                          if (tok.kind === "plain") return h.text(tok.text);
+                                          if (tok.kind === "anchor" && tok.text.startsWith("@")) {
+                                            const parsedAnchor = parseRef(tok.text.slice(1));
+                                            if (parsedAnchor) {
+                                              return renderRefLink(
+                                                h,
+                                                `t:${li}:${ti}`,
+                                                parsedAnchor.canonical,
+                                                tok.text,
+                                                "tok-anchor tok-anchor-link",
+                                              );
+                                            }
+                                          }
+                                          return h.span.key(`t:${li}:${ti}`).class(`tok-${tok.kind}`).children(tok.text);
+                                        })
+                                      : [h.text("")]),
+                                  );
+                                return li < tokenLines.length - 1 ? [row, h.text("\n")] : [row, h.text("\n")];
+                              }),
+                            ),
+                          h.textarea
+                            .ref(ScriptEditorRef)
+                            .class("code-raw-layer")
+                            .attr("spellcheck", "false")
+                            .attr("autocomplete", "off")
+                            .attr("autocapitalize", "off")
+                            .attr(
+                              "placeholder",
+                              model.scriptScope === "chapter"
+                                ? `No annotations in ${humanRefLabel(model.currentChapter)} yet — type @${model.currentChapter}.1 or switch to All`
+                                : undefined,
+                            )
+                            .value(activeEditorText)
+                            .on("input", ({ value, selectionStart }) =>
+                              Msg.EditorInput({ value, cursor: selectionStart ?? value.length }),
+                            )
+                            .on("selectionchange", ({ selectionStart }) =>
+                              selectionStart !== null ? Msg.EditorCursorMoved({ cursor: selectionStart }) : undefined,
+                            )
+                            .on(
+                              "keydown",
+                              ({ key, composing }) => {
+                                if (composing) return undefined;
+                                if (editorCompletions.length > 0) {
+                                  if (key === "ArrowDown") return Msg.EditorCompleteMove({ delta: 1 });
+                                  if (key === "ArrowUp") return Msg.EditorCompleteMove({ delta: -1 });
+                                  if (key === "Tab" || key === "Enter") {
+                                    return Msg.EditorCompleteAccept({ index: model.editorCompleteIndex });
+                                  }
+                                  if (key === "Escape") return Msg.EditorCompleteClose();
                                 }
-                                if (key === "Escape") return Msg.EditorCompleteClose();
-                              }
-                              return undefined;
-                            },
-                            { preventDefault: true },
-                          ),
+                                return undefined;
+                              },
+                              { preventDefault: true },
+                            ),
+                        ),
+                      ),
+                      renderAcList(
+                        h,
+                        editorCompletions,
+                        model.editorCompleteIndex,
+                        (i) => Msg.EditorCompleteAccept({ index: i }),
+                        "ac-bottom",
                       ),
                     ),
-                    renderAcList(
-                      h,
-                      editorCompletions,
-                      model.editorCompleteIndex,
-                      (i) => Msg.EditorCompleteAccept({ index: i }),
-                      "ac-bottom",
-                    ),
-                    doc.diagnostics.length > 0
-                      ? h.div.class("diags").children(
-                          ...doc.diagnostics.map((d: Diagnostic, i) =>
-                            h.div.key(`dg:${i}:${d.line}`).class("diag-item").children(
-                              h.span.class("diag-code").children(`${d.code} L${d.line}`),
-                              h.span.class("diag-msg").children(d.message),
-                              d.fixLabel
-                                ? h.button
-                                    .class("fix-btn")
-                                    .attr("type", "button")
-                                    .on("click", Msg.ApplyFix({ line: d.line, code: d.code }))
-                                    .children(d.fixLabel)
-                                : null,
+                    visibleGuided.length > 0 || otherCount > 0
+                      ? h.div.class("guide-tray").children(
+                          h.div.class("guide-tray-head").children(
+                            h.span.class("guide-tray-title").children(
+                              icon(h, I.info, 13),
+                              visibleGuided.every((g) => g.tone === "typing") && otherCount === 0
+                                ? "Writing guide"
+                                : "Syntax suggestions",
                             ),
+                            fixableCount >= 2
+                              ? h.button
+                                  .class("guide-fix-btn is-all")
+                                  .attr("type", "button")
+                                  .on("click", Msg.ApplyAllGuideFixes())
+                                  .children(`Apply all (${fixableCount})`)
+                              : null,
                           ),
+                          ...visibleGuided.map((g: GuidedDiagnostic, i) => {
+                            const displayLine = origToSliceLine?.get(g.line) ?? g.line;
+                            const preview = g.fixes[0]?.preview ?? g.example;
+                            return h.div
+                              .key(`gd:${i}:${g.line}:${g.code}`)
+                              .class(
+                                "guide-item",
+                                g.tone === "typing" && "is-typing",
+                                g.tone === "style" && "is-style",
+                              )
+                              .children(
+                                h.div.class("guide-item-main").children(
+                                  h.div.class("guide-item-top").children(
+                                    h.span
+                                      .class("guide-line-pill")
+                                      .attr("title", `Line ${displayLine} (${g.code})`)
+                                      .children(`L${displayLine}`),
+                                    h.span
+                                      .class("guide-msg")
+                                      .children(...renderTextWithAtRefs(h, g.message, `gdm:${i}:${g.line}`)),
+                                  ),
+                                  preview
+                                    ? h.code.class("guide-preview").children(`→ ${preview}`)
+                                    : null,
+                                ),
+                                g.fixes.length > 0
+                                  ? h.div.class("guide-actions").children(
+                                      ...g.fixes.map((fix) =>
+                                        h.button
+                                          .key(fix.id)
+                                          .class("guide-fix-btn")
+                                          .attr("type", "button")
+                                          .on(
+                                            "click",
+                                            Msg.ApplyGuideFix({ line: g.line, code: g.code, fixId: fix.id }),
+                                          )
+                                          .children(fix.label),
+                                      ),
+                                    )
+                                  : null,
+                              );
+                          }),
+                          otherCount > 0
+                            ? h.div.key("gd:other").class("guide-item is-style").children(
+                                h.div.class("guide-item-main").children(
+                                  h.span.class("guide-msg").children(
+                                    `${otherCount} suggestion${otherCount === 1 ? "" : "s"} elsewhere in this file`,
+                                  ),
+                                ),
+                                h.div.class("guide-actions").children(
+                                  h.button
+                                    .class("guide-fix-btn")
+                                    .attr("type", "button")
+                                    .on("click", Msg.SetScriptScope({ scope: "all" }))
+                                    .children("View All"),
+                                ),
+                              )
+                            : null,
                         )
                       : null,
                   );
@@ -3443,6 +4056,11 @@ export const App = Html.component({
                       h.div.class("skill-install-head").children(
                         h.span.class("skill-install-title").children("Install globally into ~/.agents/skills/interleaf"),
                         h.div.class("skill-install-btns").children(
+                          h.a
+                            .class("drop-pill")
+                            .attr("href", "/docs")
+                            .attr("style", "text-decoration:none")
+                            .children("Docs ↗"),
                           h.button
                             .class("drop-pill", model.copiedItem === "curl" && "is-active")
                             .attr("type", "button")
@@ -3457,7 +4075,9 @@ export const App = Html.component({
                       ),
                       h.pre.class("skill-curl-pre").children(SKILL_INSTALL_CURL),
                     ),
-                    h.pre.class("script-pre skill-md-pre").children(SKILL_MD),
+                    h.pre
+                      .class("script-pre skill-md-pre")
+                      .children(...renderTextWithAtRefs(h, SKILL_MD, "skill")),
                   ),
           )
         : null,

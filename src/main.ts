@@ -9,7 +9,14 @@ if (!root) {
   throw new Error("Missing #app mount container");
 }
 
-void initInterleafWasm().then(() => {
+void initInterleafWasm().then(async () => {
+  const pathname = window.location.pathname.replace(/\/+$/, "") || "/";
+  if (pathname === "/preview/graph") {
+    document.title = "Interleaf — Graph Preview (UI Extension)";
+    const { mountGraphPreview } = await import("./extensions/graph-preview");
+    mountGraphPreview(root);
+    return;
+  }
   // Clear prerendered no-JS fallback before mounting the live Effect UI tree
   root.innerHTML = "";
   Effect.runFork(Layer.launch(BrowserHost.mount(App, {}, root)));

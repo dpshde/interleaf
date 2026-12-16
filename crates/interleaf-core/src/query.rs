@@ -1716,7 +1716,63 @@ fn sort_items(items: &mut [QueryResultItem], order_by: &QueryOrderBy) {
     });
 }
 
+/// Deterministically evaluates `rule` blocks with `tag #...` actions against existing
+/// `Note` and `Mark` artifacts in rule declaration order (corpus-free).
+pub fn apply_tag_rules(doc: &ParsedDocument) -> ParsedDocument {
+    let has_tag_rules = doc.rules.iter().any(|r| !r.apply_tags.is_empty());
+    if !has_tag_rules {
+        return doc.clone();
+    }
+
+    let mut current = doc.clone();
+    for rule in &doc.rules {
+        if rule.apply_tags.is_empty() {
+            continue;
+        }
+        let Ok(ast) = parse_where_ast(&rule.where_expr) else {
+            continue;
+        };
+        let snapshot = current.clone();
+        let mut next_artifacts = Vec::with_capacity(snapshot.artifacts.len());
+        for a in &snapshot.artifacts {
+            let mut updated = a.clone();
+            match &mut updated {
+                Artifact::Note { ref_str, tags, computed_tags, .. }
+                | Artifact::Mark { ref_str, tags, computed_tags, .. } => {
+                    let ctx = EvalCtx {
+                        ref_str: ref_str.as_str(),
+                        from: None,
+                        to: None,
+                        artifact: Some(a),
+                        chain: None,
+                        doc: &snapshot,
+                    };
+                    if eval_ast(&ast, &ctx) {
+                        for t in &rule.apply_tags {
+                            if !tags.iter().any(|x| x.eq_ignore_ascii_case(t)) {
+                                tags.push(t.clone());
+                                computed_tags.push(t.clone());
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+            next_artifacts.push(updated);
+        }
+        current.artifacts = next_artifacts;
+    }
+    current
+}
+
 pub fn evaluate_query(raw_query: &str, doc: &ParsedDocument) -> QueryResult {
+    let owned_doc;
+    let doc = if doc.rules.iter().any(|r| !r.apply_tags.is_empty()) {
+        owned_doc = apply_tag_rules(doc);
+        &owned_doc
+    } else {
+        doc
+    };
     let parsed = match parse_top_level_query(raw_query) {
         Ok(p) => p,
         Err(e) => {
@@ -1920,7 +1976,7 @@ pub fn evaluate_query(raw_query: &str, doc: &ParsedDocument) -> QueryResult {
                 continue;
             }
             match a {
-                Artifact::Mark { line, ref_str, style, quote, tr, tags, blame, source_file } => {
+                Artifact::Mark { line, ref_str, style, quote, tr, tags, blame, source_file, .. } => {
                     let group_key = group_key_for(
                         gb,
                         ref_str,

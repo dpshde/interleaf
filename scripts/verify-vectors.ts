@@ -2,17 +2,29 @@ import { execFileSync } from "child_process";
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { expandRefToVerses, humanRefLabel, parseRef } from "../src/core/bible";
+import { expandRefToVerses, humanRefLabel, parseRef, readerHrefForRef, splitTextWithAtRefs } from "../src/core/bible";
 import {
+  applyAllGuideFixes,
+  applyGuideFix,
   applyGuiMarkToSource,
   applyGuiPhraseMarkToSource,
   applyGuiReadToSource,
+  applyInlineInputToSource,
+  applyTagRules,
   buildGitBundle,
   combineDocumentsToSource,
+  completeInlineVerseInput,
+  completeQuery,
+  completeScript,
   deleteLinesFromSource,
+  detectInlineIntent,
   evaluateQuery,
   evaluateRules,
+  extractChapterScript,
   formatDocument,
+  guideDocumentDiagnostics,
+  guideInlineInput,
+  guideQuery,
   importToLeaf,
   liftShorthandToQuery,
   mergeDocuments,
@@ -20,6 +32,10 @@ import {
   parseDocument,
   parseQueryParts,
   passageTouchHistory,
+  searchStrongsLexicon,
+  spliceChapterScript,
+  tokenizeInlineInput,
+  tokenizeScriptLine,
   updateNoteLinesInSource,
   verifyLineInSource,
 } from "../src/core/lang";
@@ -434,6 +450,393 @@ assert(
   ordModified.indexOf("@ROM.8.1") > ordModified.indexOf("@PSA.23.1") &&
     ordModified.indexOf("@ROM.8.1") > ordModified.indexOf("@GEN.1.1"),
   "date-modified places untouched older ROM.8.1 last",
+);
+
+// 11. Deterministic auto-tag rules on notes & highlights
+const tagRuleSrc = `by human:dylan
+@ROM.8.1
+  mark blue "no condemnation"
+  note "Forensic acquittal and covenant union with Christ."
+@ROM.8.15
+  note "Cry of adoption: Abba, Father."
+rule "Tag covenant notes"
+  where kind = note and text ~ /covenant/i
+  tag #covenant #gospel
+rule "Tag Romans 8 highlights"
+  where kind = mark and ref in ROM.8
+  tag #romans-8
+`;
+const rawTagDoc = parseDocument(tagRuleSrc);
+assert(rawTagDoc.diagnostics.length === 0, "tag rule doc parses cleanly");
+assert(rawTagDoc.rules.length === 2 && rawTagDoc.rules[0].style === null, "tag-only rule has style=null");
+assert(evaluateRules(rawTagDoc, "BSB", demoStudyProvider).length === 0, "tag-only rule emits no floating marks");
+const taggedDoc = applyTagRules(rawTagDoc, "BSB", demoStudyProvider);
+const n1 = taggedDoc.artifacts.find((a) => a.kind === "note" && a.ref === "ROM.8.1")!;
+const n2 = taggedDoc.artifacts.find((a) => a.kind === "note" && a.ref === "ROM.8.15")!;
+const m1 = taggedDoc.artifacts.find((a) => a.kind === "mark" && a.ref === "ROM.8.1")!;
+assert(
+  n1.kind === "note" &&
+    n1.tags.includes("#covenant") &&
+    n1.tags.includes("#gospel") &&
+    (n1.computedTags?.includes("#covenant") ?? false),
+  "auto-tag rule tags matching note and tracks computedTags",
+);
+assert(n2.kind === "note" && !n2.tags.includes("#covenant"), "auto-tag rule does not tag non-matching note");
+assert(m1.kind === "mark" && m1.tags.includes("#romans-8"), "auto-tag rule tags matching mark");
+const qAuto = evaluateQuery("notes where tag = #covenant", rawTagDoc, [], "BSB", demoStudyProvider);
+assert(qAuto.ok && qAuto.items.length === 1 && qAuto.items[0].ref === "ROM.8.1", "evaluateQuery evaluates tag rules automatically");
+// Formatting & combining never bake computed tags back into source lines
+const reorderedTag = orderDocument(tagRuleSrc, "canonical");
+assert(reorderedTag.includes("  tag #covenant #gospel"), "orderDocument preserves rule tag lines");
+assert(!reorderedTag.includes('note "Forensic acquittal and covenant union with Christ." #covenant'), "derived tags are not baked into authored note lines");
+
+// 12. Strong's rules on notes + diacritic-insensitive Strong's autosuggest search
+const strongsNoteRuleSrc = `by human:dylan
+@ROM.8.1-2
+  note "Life in the Spirit replaces condemnation."
+@GEN.1.1
+  note "Creation opening."
+rule "Auto-tag Pneuma notes"
+  where kind = note and strongs = G4151
+  tag #pneuma
+`;
+const strongsTagged = applyTagRules(parseDocument(strongsNoteRuleSrc), "BSB", demoStudyProvider);
+const sn1 = strongsTagged.artifacts.find((a) => a.kind === "note" && a.ref === "ROM.8.1-2")!;
+const sn2 = strongsTagged.artifacts.find((a) => a.kind === "note" && a.ref === "GEN.1.1")!;
+assert(sn1.kind === "note" && sn1.tags.includes("#pneuma"), "Strong's auto-tag rule matches note via verse range G4151");
+assert(sn2.kind === "note" && !sn2.tags.includes("#pneuma"), "Strong's auto-tag rule skips unrelated note");
+
+const spiritHits = searchStrongsLexicon("spirit", demoStudyProvider);
+assert(spiritHits.some((s) => s.code === "G4151") && spiritHits.some((s) => s.code === "H7307"), "searchStrongsLexicon('spirit') finds both Greek G4151 and Hebrew H7307");
+assert(searchStrongsLexicon("agape", demoStudyProvider)[0]?.code === "G26", "diacritic-insensitive 'agape' matches G26 agapē");
+assert(searchStrongsLexicon("mercy", demoStudyProvider)[0]?.code === "H2617", "English gloss 'mercy' matches H2617 chesed");
+const qComp = completeQuery("verses where strongs in (G4151, spirit", "verses where strongs in (G4151, spirit".length, demoStudyProvider);
+assert(qComp.some((c) => c.insertText === "H7307"), "completeQuery suggests Strong's codes inside `strongs in (...)` by English word");
+const sComp = completeScript('by human:dylan\nrule "Love"\n  where strongs = agap', 'by human:dylan\nrule "Love"\n  where strongs = agap'.length, "BSB", demoStudyProvider);
+assert(sComp[0]?.insertText === "G26", "completeScript suggests Strong's code G26 when typing 'agap'");
+
+// 13. Chapter-scoped script slice/splice round-trips & @Ref linkification
+const preset0 = PRESETS[0].source;
+const rom8Slice = extractChapterScript(preset0, "ROM.8");
+assert(rom8Slice.blockCount === 4, "extractChapterScript extracts all 4 ROM.8 blocks");
+assert(
+  rom8Slice.text.includes("@ROM.8.1-2") &&
+    !rom8Slice.text.includes("@PSA.51.1") &&
+    !/^chain /m.test(rom8Slice.text) &&
+    !/^rule /m.test(rom8Slice.text),
+  "extractChapterScript isolates current chapter without header/other chapters/chains/rules",
+);
+const fullLines0 = preset0.replace(/\r\n/g, "\n").split("\n");
+const sliceLines0 = rom8Slice.text.split("\n");
+assert(
+  rom8Slice.lineMap.length === sliceLines0.length &&
+    rom8Slice.lineMap.every((orig, idx) => orig === null || fullLines0[orig - 1] === sliceLines0[idx]),
+  "extractChapterScript lineMap maps every non-separator line back to exact full-file line",
+);
+
+const isa52Slice = extractChapterScript(preset0, "ISA.52");
+const isa53Slice = extractChapterScript(preset0, "ISA.53");
+assert(
+  isa52Slice.text.includes("@ISA.52.13-53.12") && isa53Slice.text.includes("@ISA.52.13-53.12"),
+  "extractChapterScript matches cross-chapter pericopes on both start and end chapters",
+);
+
+const splicedRom8 = spliceChapterScript(
+  preset0,
+  "ROM.8",
+  `${rom8Slice.text}\n\n@ROM.8.38-39\n  mark gold "neither death nor life" #assurance`,
+);
+assert(
+  splicedRom8.includes("@ROM.8.38-39") &&
+    splicedRom8.includes("@PSA.51.1") &&
+    splicedRom8.includes('title "Romans 8') &&
+    splicedRom8.includes('chain "Seed of the Woman"') &&
+    splicedRom8.includes('rule "Spirit (G4151) in Romans 8"') &&
+    parseDocument(splicedRom8).diagnostics.every((d) => d.severity !== "error"),
+  "spliceChapterScript adds new chapter block while preserving header, other chapters, chains & rules",
+);
+
+const emptyGen1 = extractChapterScript(preset0, "GEN.1");
+assert(emptyGen1.text === "" && emptyGen1.blockCount === 0, "extractChapterScript returns empty slice for unannotated chapter");
+const splicedGen1 = spliceChapterScript(preset0, "GEN.1", '@GEN.1.1\n  note "In the beginning."');
+assert(
+  extractChapterScript(splicedGen1, "GEN.1").text.includes("@GEN.1.1") &&
+    splicedGen1.includes("@ROM.8.1-2") &&
+    splicedGen1.includes('rule "Spirit (G4151) in Romans 8"'),
+  "spliceChapterScript inserts into previously empty chapter without disturbing rest of file",
+);
+
+const clearedRom8 = spliceChapterScript(preset0, "ROM.8", "");
+assert(
+  !clearedRom8.includes("@ROM.8.1-2") &&
+    clearedRom8.includes("@ROM\n") &&
+    clearedRom8.includes("@PSA.51.1") &&
+    clearedRom8.includes('title "Romans 8'),
+  "spliceChapterScript clearing current chapter preserves book block, header, and other chapters",
+);
+
+const atRefSegs = splitTextWithAtRefs(
+  "See @ROM.8.1, @ISA.52.13-53.12, @ROM.5-8, @ROM, @Romans 8:1-2, @Ps 51:1-4, @Song of Solomon 2:1, and @1 Cor 13:4-7 (not study@interleaf.local or @is)",
+);
+const linkedRefs = atRefSegs.filter((s) => s.kind === "at-ref").map((s) => s.canonical);
+assert(
+  linkedRefs.join(",") === "ROM.8.1,ISA.52.13-53.12,ROM.5-8,ROM,ROM.8.1-2,PSA.51.1-4,SNG.2.1,1CO.13.4-7",
+  "splitTextWithAtRefs links canonical, range, book, and spaced human @Refs while ignoring emails & lowercase prose",
+);
+assert(readerHrefForRef("@ROM.8.1-2") === "/?ref=ROM.8.1-2", "readerHrefForRef formats canonical reader deep-link");
+assert(
+  tokenizeScriptLine("@ROM.5-8").some((t) => t.kind === "anchor" && t.text === "@ROM.5-8"),
+  "tokenizeScriptLine shares AT_REF_PATTERN and highlights chapter-range anchors",
+);
+const inlineAtToks = tokenizeInlineInput("Compare @Romans 8:1-2 and @GEN.1.1 with user@rom.com or @dylan");
+assert(
+  inlineAtToks.filter((t) => t.kind === "anchor").map((t) => t.text).join(",") === "@Romans 8:1-2,@GEN.1.1",
+  "tokenizeInlineInput highlights valid @Refs in plain notes and ignores emails/@mentions",
+);
+const withLeadingComment = spliceChapterScript(preset0, "ROM.8", `# Chapter 8 notes\n${rom8Slice.text}`);
+assert(
+  extractChapterScript(withLeadingComment, "ROM.8").text.startsWith("# Chapter 8 notes\n@ROM.8"),
+  "leading # comment attached above an @Ref survives chapter extract/splice round-trip",
+);
+
+// 14. Gentle syntax guidance, 1-click repairs, forgiving Selection Dock & query coach
+// First verify cascade suppression: broken anchor does NOT flood child lines with E010 errors
+const brokenAnchorDraft = `by human:dylan
+@ROM.13.15
+  mark gold
+  note "Great verse"
+`;
+const brokenAnchorGuided = guideDocumentDiagnostics(
+  brokenAnchorDraft,
+  parseDocument(brokenAnchorDraft).diagnostics,
+  { currentChapter: "ROM.13", todayIso: "2026-12-16" },
+);
+assert(
+  brokenAnchorGuided.length === 1 && brokenAnchorGuided[0].code === "E004",
+  `broken anchor suppresses cascading E010 child notices (got ${brokenAnchorGuided.map((g) => g.code).join(",")})`,
+);
+
+const messyDraft = `by dylan
+@ROM.8.1
+  mark yellow "no condemnation" justification
+  xref Rom 5:1
+  God's grace removes condemnation #gospel
+  - First point about union with Christ
+  - Second point about life in the Spirit
+  read today
+
+Romans 8:2
+  mark blue
+
+@ROM.13.15
+  note Unquoted thought about love
+
+@Romns 8:28
+  mark gold
+
+rule "Spirit"
+  where stongs = G4151
+  mark gold
+`;
+const messyDoc = parseDocument(messyDraft);
+const messyGuided = guideDocumentDiagnostics(messyDraft, messyDoc.diagnostics, {
+  currentChapter: "ROM.8",
+  todayIso: "2026-12-16",
+});
+assert(
+  messyGuided.some((g) => g.code === "E015" && g.fixes[0]?.label.includes("Wrap 2 bullets")),
+  "contiguous bare bullets collapse into one gentle note: wrap suggestion",
+);
+assert(
+  messyGuided.some((g) => g.code === "E009" && g.fixes[0]?.label === "Add @ → @ROM.8.2"),
+  "unprefixed 'Romans 8:2' suggests adding '@'",
+);
+assert(
+  messyGuided.some((g) => g.code === "E004" && g.fixes[0]?.label === "Use @ROM.13.14"),
+  "out-of-bounds verse suggests clamping to Romans 13's max verse (14)",
+);
+assert(
+  messyGuided.some((g) => g.code === "E004" && g.fixes[0]?.label === "Use @ROM.8.28"),
+  "fuzzy book typo '@Romns 8:28' suggests '@ROM.8.28'",
+);
+assert(
+  messyGuided.some((g) => g.code === "E016" && g.fixes[0]?.label === "Use strongs"),
+  "where field typo 'stongs' suggests 'strongs'",
+);
+
+// Apply all suggestions cleanly (up to 3 converging passes, matching ApplyAllGuideFixes in UI)
+let repairedDraft = messyDraft;
+for (let pass = 0; pass < 3; pass++) {
+  const passGuided = guideDocumentDiagnostics(repairedDraft, parseDocument(repairedDraft).diagnostics, {
+    currentChapter: "ROM.8",
+    todayIso: "2026-12-16",
+  });
+  const next = applyAllGuideFixes(repairedDraft, passGuided, formatDocument);
+  if (next === repairedDraft) break;
+  repairedDraft = next;
+}
+const repairedDoc = parseDocument(repairedDraft);
+assert(
+  repairedDoc.diagnostics.filter((d) => d.severity === "error").length === 0,
+  `applyAllGuideFixes repaired messy draft to 0 errors (remaining: ${repairedDoc.diagnostics.map((d) => `${d.code}:${d.message}`).join("; ")})`,
+);
+assert(
+  repairedDraft.includes("by human:dylan") &&
+    repairedDraft.includes("@ROM.8.1") &&
+    repairedDraft.includes("@ROM.8.2") &&
+    repairedDraft.includes('mark gold "no condemnation" #justification') &&
+    repairedDraft.includes("xref -> ROM.5.1") &&
+    repairedDraft.includes("read 2026-12-16") &&
+    repairedDraft.includes("@ROM.13.14") &&
+    repairedDraft.includes("@ROM.8.28") &&
+    repairedDraft.includes("where strongs = G4151"),
+  "repaired draft contains clean canonical syntax across all repaired lines",
+);
+
+// Mid-typing awareness: actively typing `  mark` stays in gentle `typing` tone
+const typingSrc = "by human:dylan\n@ROM.8.1\n  mark\n";
+const typingGuided = guideDocumentDiagnostics(typingSrc, parseDocument(typingSrc).diagnostics, {
+  activeLine: 3,
+  todayIso: "2026-12-16",
+});
+assert(typingGuided.length === 1 && typingGuided[0].tone === "typing", "mid-typing 'mark' stays calm typing guide");
+const singleFixed = applyGuideFix(typingSrc, typingGuided[0].fixes[0], formatDocument);
+assert(
+  parseDocument(singleFixed).diagnostics.filter((d) => d.severity === "error").length === 0,
+  "applying typing guide quick-insert produces valid .leaf",
+);
+
+// Forgiving Selection Dock: natural prose & casual syntax never produce errors
+assert(detectInlineIntent("Mark of a true believer is peace") === "note", "prose starting with 'Mark' stays a note");
+assert(detectInlineIntent("Read this aloud in small group") === "note", "prose starting with 'Read' stays a note");
+assert(detectInlineIntent('mark yellow "no condemnation"') === "mark", "casual color alias detected as mark");
+assert(
+  guideInlineInput('mark yellow "no condemnation"')?.preview === 'mark gold "no condemnation"',
+  "guideInlineInput previews canonical mark style",
+);
+let dockSrc = "by human:dylan\n\n@ROM.8.1\n  mark blue\n";
+dockSrc = applyInlineInputToSource(dockSrc, "ROM.8.1", "Mark of a true believer is peace #spirit", "human:dylan");
+dockSrc = applyInlineInputToSource(dockSrc, "ROM.8.1", "Read this aloud on Sunday", "human:dylan");
+dockSrc = applyInlineInputToSource(dockSrc, "ROM.8.1", "note Paul shifts from defeat to freedom #gospel", "human:dylan");
+dockSrc = applyInlineInputToSource(dockSrc, "ROM.8.1", 'mark yellow "no condemnation', "human:dylan");
+dockSrc = applyInlineInputToSource(dockSrc, "ROM.8.1", "xref Rom 5:1", "human:dylan");
+dockSrc = applyInlineInputToSource(dockSrc, "ROM.8.1", "read today", "human:dylan");
+const dockDoc = parseDocument(dockSrc);
+assert(
+  dockDoc.diagnostics.filter((d) => d.severity === "error").length === 0,
+  `forgiving Selection Dock inputs always emit 0 errors (got: ${dockDoc.diagnostics.map((d) => d.code).join(",")})`,
+);
+assert(
+  dockDoc.artifacts.filter((a) => a.kind === "note").length === 3 &&
+    dockDoc.artifacts.some((a) => a.kind === "mark" && a.style === "gold" && a.quote === "no condemnation") &&
+    dockDoc.artifacts.some((a) => a.kind === "xref" && a.to === "ROM.5.1") &&
+    dockDoc.artifacts.some((a) => a.kind === "read"),
+  "forgiving Selection Dock creates valid notes, marks, xrefs, and reads",
+);
+
+// Gentle Omnibox Query Coach
+const qTyping = guideQuery("notes where", "Expected filter expression after 'where'.", demoStudyProvider, {
+  tags: ["#justification"],
+});
+assert(qTyping.tone === "typing" && qTyping.chips.length >= 3, "partial 'notes where' shows typing guide with starter chips");
+for (const [badQ, expectChip] of [
+  ["notes romans 8", "notes where ref in ROM.8"],
+  ["verses where stongs = G4151", "verses where strongs = G4151"],
+  ["verses where ref ~ ROM", "verses where ref in ROM"],
+  ["verses where has = notes", "verses where has = note"],
+  ["notes where author = human:dylan", "notes where by = human:dylan"],
+] as const) {
+  const errRes = evaluateQuery(badQ, baseDoc, baseRules, "BSB", demoStudyProvider);
+  assert(!errRes.ok, `query '${badQ}' fails strict validation`);
+  const gq = guideQuery(badQ, errRes.error ?? "", demoStudyProvider);
+  assert(
+    gq.chips.some((c) => c.query === expectChip),
+    `guideQuery('${badQ}') suggests '${expectChip}' (got: ${gq.chips.map((c) => c.query).join(", ")})`,
+  );
+  const fixedRes = evaluateQuery(expectChip, baseDoc, baseRules, "BSB", demoStudyProvider);
+  assert(fixedRes.ok, `suggested query '${expectChip}' evaluates cleanly`);
+}
+
+// 15. route.bible dataset-powered syntax autocomplete (TSK xrefs, pericopes, topics, entities, plans, grab-bcv)
+const xrefAc = completeScript("by human:dylan\n@ROM.8.1\n  xref -> ", "by human:dylan\n@ROM.8.1\n  xref -> ".length, "BSB", demoStudyProvider);
+assert(
+  xrefAc.some((c) => c.insertText === "JHN.3.18-19") && xrefAc.some((c) => c.insertText === "ROM.5.1"),
+  `xref -> inside @ROM.8.1 suggests route.bible TSK xrefs (got: ${xrefAc.map((c) => c.label).join(", ")})`,
+);
+
+const chainAc = completeScript('by human:dylan\nchain "Seed"\n  GEN.3.15 -> ', 'by human:dylan\nchain "Seed"\n  GEN.3.15 -> '.length, "BSB", demoStudyProvider);
+assert(
+  chainAc[0]?.insertText === "ROM.16.20",
+  `chain hop after GEN.3.15 -> leads with voted TSK xref ROM.16.20 (got: ${chainAc[0]?.label})`,
+);
+
+const echoAc = completeScript("by human:dylan\n@ROM.8\n  xref -> ", "by human:dylan\n@ROM.8\n  xref -> ".length, "BSB", demoStudyProvider);
+assert(
+  echoAc[0]?.insertText === "GEN.50.20",
+  `chapter-level @ROM.8 xref -> leads with route.bible OT/NT echo GEN.50.20 (got: ${echoAc[0]?.label})`,
+);
+
+const dockXrefAc = completeInlineVerseInput("-> ", 3, "ROM.8.1", "BSB", demoStudyProvider);
+assert(
+  dockXrefAc.some((c) => c.insertText === "JHN.3.18-19"),
+  "Selection Dock `-> ` suggests route.bible TSK cross-references for the selected verse",
+);
+
+const anchorPericopeAc = completeScript("by human:dylan\n@", "by human:dylan\n@".length, "BSB", demoStudyProvider, {
+  currentChapter: "ROM.8",
+});
+assert(
+  anchorPericopeAc.some((c) => c.insertText === "ROM.8.1-11" && c.detail.includes("Flesh vs. Spirit")) &&
+    anchorPericopeAc.some((c) => c.insertText === "ROM.8.28"),
+  "typing `@` in Romans 8 suggests route.bible pericope sections & chapter key verse",
+);
+
+const rangePericopeAc = completeScript("by human:dylan\n@ROM.8.1-", "by human:dylan\n@ROM.8.1-".length, "BSB", demoStudyProvider);
+assert(
+  rangePericopeAc[0]?.insertText === "ROM.8.1-11",
+  "progressive range `@ROM.8.1-` suggests matching pericope ROM.8.1-11 first",
+);
+
+const verseProgAc = completeScript("by human:dylan\n@Rom 8:1", "by human:dylan\n@Rom 8:1".length, "BSB", demoStudyProvider);
+assert(
+  verseProgAc.some((c) => c.insertText === "ROM.8.1" && c.detail.toLowerCase().includes("no condemnation")),
+  "grab-bcv progressive `@Rom 8:1` normalizes to canonical ROM.8.1 with BSB text preview",
+);
+
+const tagScriptAc = completeScript('by human:dylan\n@ROM.8.1\n  mark blue "no condemnation" #', 'by human:dylan\n@ROM.8.1\n  mark blue "no condemnation" #'.length, "BSB", demoStudyProvider);
+assert(
+  tagScriptAc.some((c) => c.label === "#condemnation") && tagScriptAc.some((c) => c.label === "#grace"),
+  `typing # inside @ROM.8.1 suggests passage-specific route.bible topics (got: ${tagScriptAc.map((c) => c.label).join(", ")})`,
+);
+
+const dockTagAc = completeInlineVerseInput("Pierced for our sins #at", "Pierced for our sins #at".length, "ISA.53.5", "BSB", demoStudyProvider);
+assert(
+  dockTagAc.some((c) => c.label === "#atonement"),
+  "Selection Dock `#at` on ISA.53.5 suggests #atonement from route.bible topics",
+);
+
+const entScriptAc = completeScript('by human:dylan\nrule "David"\n  where entity = dav', 'by human:dylan\nrule "David"\n  where entity = dav'.length, "BSB", demoStudyProvider);
+assert(
+  entScriptAc[0]?.insertText === '"David"' && entScriptAc[0]?.detail.includes("person"),
+  "where `entity = dav` suggests David with route.bible entity metadata",
+);
+
+const entQueryAc = completeQuery("verses where entity = jer", "verses where entity = jer".length, demoStudyProvider);
+assert(
+  entQueryAc.some((c) => c.label === '"Jerusalem"' && c.detail.includes("place")),
+  "query `entity = jer` suggests Jerusalem with route.bible place metadata",
+);
+
+const planBracketAc = completeScript('by human:dylan\n@ROM.8\n  read 2026-12-16 [plan "', 'by human:dylan\n@ROM.8\n  read 2026-12-16 [plan "'.length, "BSB", demoStudyProvider);
+assert(
+  planBracketAc.some((c) => c.label === '"The Bible in a Year"'),
+  "[plan autocomplete suggests route.bible reading plans",
+);
+
+const phraseBeforeQuoteAc = completeScript("by human:dylan\n@ROM.8.1\n  mark blue ", "by human:dylan\n@ROM.8.1\n  mark blue ".length, "BSB", demoStudyProvider);
+assert(
+  phraseBeforeQuoteAc.some((c) => c.label.includes("no condemnation") && c.insertText.startsWith('"')),
+  "typing `mark blue ` immediately suggests quoted phrases from the verse",
 );
 
 console.log(`ALL CONFORMANCE VECTORS + ROUND-TRIP ASSERTIONS PASSED (${checks} checks).`);

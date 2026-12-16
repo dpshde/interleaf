@@ -134,6 +134,17 @@
       "expectErrors": [],
       "expectWarnings": ["W002"],
       "expectArtifacts": 1
+    },
+    {
+      "id": "rule-auto-tag-notes",
+      "source": "by human:dylan\n@ROM.8.1\n  note \"Covenant acquittal in Christ.\"\nrule \"Tag covenant notes\"\n  where kind = note and text ~ /covenant/i\n  tag #covenant #promise\n",
+      "expectErrors": [],
+      "expectArtifacts": 1
+    },
+    {
+      "id": "rule-tag-rejects-invalid-token",
+      "source": "by human:dylan\nrule \"Bad tag\"\n  where kind = note\n  tag not_a_tag\n",
+      "expectErrors": ["E018"]
     }
   ],
   "queries": [

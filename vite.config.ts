@@ -3,23 +3,105 @@ import path from "path";
 import { cloudflare } from "@cloudflare/vite-plugin";
 import { defineConfig, type Plugin } from "vite";
 
+const STATIC_MIME: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".js": "application/javascript; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".md": "text/markdown; charset=utf-8",
+  ".txt": "text/plain; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".xml": "application/xml; charset=utf-8",
+  ".leaf": "text/plain; charset=utf-8",
+};
+
 function markdownNegotiation(): Plugin {
   const middleware = (
     req: { url?: string; headers?: Record<string, string | string[] | undefined> },
-    res: { setHeader: (k: string, v: string) => void; end: (b: string) => void },
+    res: { setHeader: (k: string, v: string) => void; end: (b: string | Buffer) => void },
     next: () => void,
   ) => {
     const accept = String(req.headers?.accept ?? "");
-    const urlPath = (req.url ?? "/").split("?")[0];
-    if ((urlPath === "/" || urlPath === "/index.html") && accept.includes("text/markdown")) {
-      const mdPath = path.resolve(process.cwd(), "public/index.md");
-      if (fs.existsSync(mdPath)) {
-        res.setHeader("Content-Type", "text/markdown; charset=utf-8");
-        res.setHeader("Vary", "Accept");
-        res.end(fs.readFileSync(mdPath, "utf8"));
+    const rawUrl = req.url ?? "/";
+    const [urlPath, queryString = ""] = rawUrl.split("?");
+    const clean = urlPath.replace(/\/+$/, "") || "/";
+
+    // Dev/preview support for `/docs/search.json?q=...`
+    if (clean === "/docs/search.json" && queryString) {
+      const params = new URLSearchParams(queryString);
+      const q = (params.get("q") ?? "").trim().toLowerCase();
+      const idxPath = path.resolve(process.cwd(), "public/docs/search.json");
+      if (q && fs.existsSync(idxPath)) {
+        const entries = JSON.parse(fs.readFileSync(idxPath, "utf8")) as Array<{
+          url: string;
+          markdown: string;
+          page: string;
+          heading: string;
+          text: string;
+        }>;
+        const terms = q.split(/\s+/).filter(Boolean);
+        const matches = entries
+          .filter((e) => {
+            const hay = `${e.page} ${e.heading} ${e.text}`.toLowerCase();
+            return terms.every((t) => hay.includes(t));
+          })
+          .slice(0, 20)
+          .map(({ url, markdown, page, heading, text }) => ({ url, markdown, page, heading, text }));
+        res.setHeader("Content-Type", "application/json; charset=utf-8");
+        res.end(JSON.stringify(matches));
         return;
       }
     }
+
+    // Markdown content negotiation for `/`, `/docs/*`, `/about`, `/contact`, `/privacy`
+    if (accept.includes("text/markdown")) {
+      let mdRel: string | null = null;
+      if (clean === "/" || clean === "/index.html") {
+        mdRel = "public/index.md";
+      } else if (clean === "/docs") {
+        mdRel = "public/docs/index.md";
+      } else if (clean === "/about" || clean === "/contact" || clean === "/privacy") {
+        mdRel = `public${clean}.md`;
+      } else if (clean.startsWith("/docs/") && !/\.[a-z0-9]+$/i.test(clean)) {
+        mdRel = `public${clean}.md`;
+      }
+      if (mdRel) {
+        const mdPath = path.resolve(process.cwd(), mdRel);
+        if (fs.existsSync(mdPath)) {
+          res.setHeader("Content-Type", "text/markdown; charset=utf-8");
+          res.setHeader("Vary", "Accept");
+          res.end(fs.readFileSync(mdPath, "utf8"));
+          return;
+        }
+      }
+    }
+
+    // Serve static docs & trust pages directly from public/ before Cloudflare SPA fallback
+    if (
+      clean === "/docs" ||
+      clean.startsWith("/docs/") ||
+      clean === "/about" ||
+      clean === "/contact" ||
+      clean === "/privacy"
+    ) {
+      const rel = clean.replace(/^\//, "");
+      const directFile = path.resolve(process.cwd(), "public", rel);
+      const indexFile = path.resolve(process.cwd(), "public", rel, "index.html");
+      const target =
+        fs.existsSync(directFile) && fs.statSync(directFile).isFile()
+          ? directFile
+          : fs.existsSync(indexFile)
+            ? indexFile
+            : null;
+      if (target) {
+        const ext = path.extname(target).toLowerCase();
+        res.setHeader("Content-Type", STATIC_MIME[ext] ?? "application/octet-stream");
+        res.setHeader("Vary", "Accept");
+        res.end(fs.readFileSync(target));
+        return;
+      }
+    }
+
     next();
   };
 
@@ -35,7 +117,7 @@ function markdownNegotiation(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [cloudflare(), markdownNegotiation()],
+  plugins: [markdownNegotiation(), cloudflare()],
   server: {
     host: "0.0.0.0",
     port: 4179,

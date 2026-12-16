@@ -1,3 +1,5 @@
+import { AT_REF_PATTERN, parseRef } from "./bible";
+
 export type TokenKind =
   | "plain"
   | "comment"
@@ -30,12 +32,14 @@ export interface HighlightToken {
 
 const STYLE_WORDS = new Set(["gold", "blue", "green", "pink", "purple", "orange", "underline"]);
 const HEADER_KWS = new Set(["title", "v11n", "by", "status", "date"]);
-const STMT_KWS = new Set(["mark", "xref", "note", "read", "chain", "rule", "where", "rel", "plan", "tr", "verified"]);
+const STMT_KWS = new Set(["mark", "xref", "note", "read", "chain", "rule", "where", "tag", "rel", "plan", "tr", "verified"]);
 const QUERY_OPS = new Set(["in", "and", "or", "not", "group"]);
 
 // Single-pass deterministic regex tokenizer for syntax highlighting
-const MASTER_RE =
-  /("(?:[^"\\]|\\.)*")|(\/(?:[^/\\]|\\.)+\/[gimsuy]*)|(@[1-3]?[A-Za-z]+(?:\.\d+(?:\.\d+(?:-\d+(?:\.\d+)?)?)?)?|@[1-3]?\s*[A-Za-z]+\s+\d+(?::\d+(?:-\d+(?::\d+)?)?)?)|(\b(?:ai|human|source|group|rule):[A-Za-z0-9._-]+\b)|(\b\d{4}-\d{2}-\d{2}\b)|(\b[GH]\d{1,5}\b)|(\b[1-3]?[A-Z]{2,3}\.\d+(?:\.\d+(?:-\d+(?:\.\d+)?)?)?\b)|(#[A-Za-z][A-Za-z0-9_-]*)|(<->|->|!=|[=~])|(\[|\])|(\bnote:|\b[A-Za-z][A-Za-z0-9_-]*\b)/g;
+const MASTER_RE = new RegExp(
+  `("(?:[^"\\\\]|\\\\.)*")|(\\/(?:[^/\\\\]|\\\\.)+\\/[gimsuy]*)|(${AT_REF_PATTERN})|(\\b(?:ai|human|source|group|rule):[A-Za-z0-9._-]+\\b)|(\\b\\d{4}-\\d{2}-\\d{2}\\b)|(\\b[GH]\\d{1,5}\\b)|(\\b[1-3]?[A-Z]{2,3}\\.\\d+(?:\\.\\d+(?:-\\d+(?:\\.\\d+)?)?)?\\b)|(#[A-Za-z][A-Za-z0-9_-]*)|(<->|->|!=|[=~])|(\\[|\\])|(\\bnote:|\\b[A-Za-z][A-Za-z0-9_-]*\\b)`,
+  "g",
+);
 
 function splitComment(line: string): { code: string; comment: string } {
   let inQuote = false;
@@ -240,20 +244,38 @@ export function tokenizeInlineInput(input: string): readonly HighlightToken[] {
       return toks;
     }
   }
-  if (/^(mark|xref|note|read|chain|->|<->)\b/i.test(trimmed)) {
+  const isStructuredCmd =
+    /^(?:->|<->)(?:\s|$)/.test(trimmed) ||
+    /^(?:xref|chain)(?:\s|$)/i.test(trimmed) ||
+    /^mark(?:\s+(?:gold|blue|green|pink|purple|orange|underline|yellow|red|violet|teal|")|$)/i.test(trimmed) ||
+    /^read(?:\s+(?:\d|today|yesterday)|$)/i.test(trimmed) ||
+    /^note(?::|\s+"|$)/i.test(trimmed);
+  if (isStructuredCmd) {
     return tokenizeScriptLine(`  ${input}`).map((t, i) =>
       i === 0 && t.text.startsWith("  ") ? { ...t, text: t.text.slice(2) } : t,
     );
   }
-  // Plain note prose: highlight only inline `#tags`, `[[REFs]]`, and trailing `[meta]`
+  // Plain note prose: highlight only inline `#tags`, `[[REFs]]`, `@Refs`, and trailing `[meta]`
+  const inlineRe = new RegExp(
+    `(\\[\\[[^\\]]+\\]\\])|(${AT_REF_PATTERN})|(#[A-Za-z][A-Za-z0-9_-]*)|(\\[(?:by|rel|verified|plan|date)[^\\]]*\\])`,
+    "g",
+  );
   const out: HighlightToken[] = [];
   let last = 0;
-  for (const m of input.matchAll(/(\[\[[^\]]+\]\])|(#[A-Za-z][A-Za-z0-9_-]*)|(\[(?:by|rel|verified|plan|date)[^\]]*\])/g)) {
+  for (const m of input.matchAll(inlineRe)) {
     const idx = m.index ?? 0;
+    if (m[2]) {
+      // Skip emails and invalid `@word` tokens in plain note prose
+      if (idx > 0 && /[A-Za-z0-9._%+-]/.test(input[idx - 1])) continue;
+      const rawRef = m[2].slice(1);
+      const parsed = parseRef(rawRef);
+      if (!parsed || (parsed.chapter === null && !/^[1-3]?[A-Z]{2,3}$/.test(rawRef))) continue;
+    }
     if (idx > last) out.push({ kind: "plain", text: input.slice(last, idx) });
     if (m[1]) out.push({ kind: "ref", text: m[1] });
-    else if (m[2]) out.push({ kind: "tag", text: m[2] });
-    else if (m[3]) out.push(...tokenizeScriptLine(`  ${m[3]}`).map((t, i) => (i === 0 ? { ...t, text: t.text.trimStart() } : t)));
+    else if (m[2]) out.push({ kind: "anchor", text: m[2] });
+    else if (m[3]) out.push({ kind: "tag", text: m[3] });
+    else if (m[4]) out.push(...tokenizeScriptLine(`  ${m[4]}`).map((t, i) => (i === 0 ? { ...t, text: t.text.trimStart() } : t)));
     last = idx + m[0].length;
   }
   if (last < input.length) out.push({ kind: "plain", text: input.slice(last) });

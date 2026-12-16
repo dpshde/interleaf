@@ -462,13 +462,22 @@ pub fn combine_documents_to_source(
         }
 
         for r in &doc.rules {
-            let key = format!("{}|{}|{}|{}", r.name, r.where_expr, r.style, r.blame.by);
+            let key = format!(
+                "{}|{}|{}|{}|{}",
+                r.name,
+                r.where_expr,
+                r.style.as_deref().unwrap_or(""),
+                r.apply_tags.join(","),
+                r.blame.by
+            );
             if opts.dedupe && !seen_rules.insert(key) {
                 skipped_duplicates += 1;
                 continue;
             }
             let mut rc = r.clone();
-            rc.tags = merge_tags(&r.tags, &per_file_tags);
+            if rc.style.is_some() {
+                rc.tags = merge_tags(&r.tags, &per_file_tags);
+            }
             rules.push(rc);
             added += 1;
         }
@@ -682,15 +691,20 @@ pub fn combine_documents_to_source(
             None,
             true,
         );
-        let t = if r.tags.is_empty() {
-            String::new()
-        } else {
-            format!(" {}", r.tags.join(" "))
-        };
         lines.push(String::new());
         lines.push(format!("rule \"{}\"{meta}", escape_quoted(&r.name)));
         lines.push(format!("  where {}", r.where_expr));
-        lines.push(format!("  mark {}{t}", r.style));
+        if let Some(ref st) = r.style {
+            let t = if r.tags.is_empty() {
+                String::new()
+            } else {
+                format!(" {}", r.tags.join(" "))
+            };
+            lines.push(format!("  mark {st}{t}"));
+        }
+        if !r.apply_tags.is_empty() {
+            lines.push(format!("  tag {}", r.apply_tags.join(" ")));
+        }
     }
 
     CombineResult {

@@ -29,6 +29,7 @@ pub enum Artifact {
         quote: Option<String>,
         tr: Option<String>,
         tags: Vec<String>,
+        computed_tags: Vec<String>,
         blame: Blame,
         source_file: Option<String>,
     },
@@ -49,6 +50,7 @@ pub enum Artifact {
         text: String,
         inline_refs: Vec<String>,
         tags: Vec<String>,
+        computed_tags: Vec<String>,
         blame: Blame,
         source_file: Option<String>,
     },
@@ -98,8 +100,9 @@ pub struct RuleDef {
     pub name: String,
     pub line: usize,
     pub where_expr: String,
-    pub style: String,
+    pub style: Option<String>,
     pub tags: Vec<String>,
+    pub apply_tags: Vec<String>,
     pub blame: Blame,
     pub source_file: Option<String>,
 }
@@ -420,7 +423,7 @@ pub fn parse_document(source: &str) -> ParsedDocument {
     enum Block {
         Ref(String),
         Chain { name: String, line: usize, rel: String, blame: Blame, refs: Vec<String> },
-        Rule { name: String, line: usize, blame: Blame, where_expr: String, style: Option<String>, tags: Vec<String> },
+        Rule { name: String, line: usize, blame: Blame, where_expr: String, style: Option<String>, tags: Vec<String>, apply_tags: Vec<String> },
     }
     struct OpenNote {
         ref_str: String,
@@ -449,6 +452,7 @@ pub fn parse_document(source: &str) -> ParsedDocument {
                     text,
                     inline_refs,
                     tags: n.tags,
+                    computed_tags: Vec::new(),
                     blame: n.blame,
                     source_file: None,
                 });
@@ -485,14 +489,14 @@ pub fn parse_document(source: &str) -> ParsedDocument {
                         chs.push(ChainDef { name, line, refs, rel, blame, source_file: None });
                     }
                 }
-                Block::Rule { name, line, blame, where_expr, style, tags } => {
-                    if where_expr.is_empty() || style.is_none() {
-                        ds.push(Diagnostic::new(line, "error", "E006", "Rule requires where + mark"));
+                Block::Rule { name, line, blame, where_expr, style, tags, apply_tags } => {
+                    if where_expr.is_empty() || (style.is_none() && apply_tags.is_empty()) {
+                        ds.push(Diagnostic::new(line, "error", "E006", "Rule requires where + mark or tag"));
                     } else {
                         if let Err(e) = validate_where_expr(&where_expr) {
                             ds.push(Diagnostic::new(line, "error", "E016", format!("Invalid where: {e}")));
                         }
-                        rls.push(RuleDef { name, line, where_expr, style: style.unwrap(), tags, blame, source_file: None });
+                        rls.push(RuleDef { name, line, where_expr, style, tags, apply_tags, blame, source_file: None });
                     }
                 }
             }
@@ -612,7 +616,7 @@ pub fn parse_document(source: &str) -> ParsedDocument {
                 }
                 if let Some((name, _)) = parse_quoted_prefix(body) {
                     let blame = resolve_blame(&header, meta.as_ref(), line_num, &mut diags);
-                    block = Some(Block::Rule { name, line: line_num, blame, where_expr: String::new(), style: None, tags: Vec::new() });
+                    block = Some(Block::Rule { name, line: line_num, blame, where_expr: String::new(), style: None, tags: Vec::new(), apply_tags: Vec::new() });
                     continue;
                 }
             }
@@ -632,7 +636,7 @@ pub fn parse_document(source: &str) -> ParsedDocument {
                     }
                 }
             }
-            Some(Block::Rule { ref mut where_expr, ref mut style, ref mut tags, .. }) => {
+            Some(Block::Rule { ref mut where_expr, ref mut style, ref mut tags, ref mut apply_tags, .. }) => {
                 if let Some(w) = trimmed.strip_prefix("where ") {
                     *where_expr = w.trim().to_string();
                 } else if let Some(m) = trimmed.strip_prefix("mark ") {
@@ -644,8 +648,19 @@ pub fn parse_document(source: &str) -> ParsedDocument {
                     } else {
                         diags.push(Diagnostic::new(line_num, "error", "E011", format!("Unknown style '{st}'")));
                     }
+                } else if let Some(t_rest) = trimmed.strip_prefix("tag ") {
+                    let parsed_tags = parse_tags_strict(t_rest, line_num, &mut diags);
+                    if parsed_tags.is_empty() {
+                        diags.push(Diagnostic::new(line_num, "error", "E012", "Expected at least one #tag after 'tag' in rule"));
+                    } else {
+                        for t in parsed_tags {
+                            if !apply_tags.contains(&t) {
+                                apply_tags.push(t);
+                            }
+                        }
+                    }
                 } else {
-                    diags.push(Diagnostic::new(line_num, "error", "E012", "Expected where or mark in rule"));
+                    diags.push(Diagnostic::new(line_num, "error", "E012", "Expected where, mark, or tag in rule"));
                 }
             }
             Some(Block::Ref(ref anchor)) => {
@@ -679,7 +694,7 @@ pub fn parse_document(source: &str) -> ParsedDocument {
                     };
                     let tags = parse_tags_strict(tag_str, line_num, &mut diags);
                     let tr = meta.as_ref().and_then(|m| m.tr.clone());
-                    artifacts.push(Artifact::Mark { line: line_num, ref_str: anchor.clone(), style: st.into(), quote, tr, tags, blame, source_file: None });
+                    artifacts.push(Artifact::Mark { line: line_num, ref_str: anchor.clone(), style: st.into(), quote, tr, tags, computed_tags: Vec::new(), blame, source_file: None });
                 } else if let Some(rest) = body.strip_prefix("xref ") {
                     let rest = rest.trim();
                     let (bidir, targets) = if let Some(t) = rest.strip_prefix("<->") {
@@ -729,6 +744,7 @@ pub fn parse_document(source: &str) -> ParsedDocument {
                                 text,
                                 inline_refs,
                                 tags,
+                                computed_tags: Vec::new(),
                                 blame,
                                 source_file: None,
                             });

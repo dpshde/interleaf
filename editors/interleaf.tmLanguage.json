@@ -68,7 +68,7 @@
       "name": "entity.name.tag.interleaf"
     },
     "keywords": {
-      "match": "\\b(mark|xref|note:|note|read|chain|rule|where|gold|blue|green|pink|purple|orange|underline)\\b",
+      "match": "\\b(mark|xref|note:|note|read|chain|rule|where|tag|gold|blue|green|pink|purple|orange|underline)\\b",
       "name": "keyword.control.interleaf"
     },
     "operators": {

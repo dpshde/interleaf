@@ -11,8 +11,8 @@ pub use parser::{
     ChainDef, Diagnostic, DocHeader, ParsedDocument, RuleDef,
 };
 pub use query::{
-    evaluate_query, parse_top_level_query, parse_where_ast, QueryOrderBy, QueryResult,
-    QueryResultItem,
+    apply_tag_rules, evaluate_query, parse_top_level_query, parse_where_ast, QueryOrderBy,
+    QueryResult, QueryResultItem,
 };
 pub use refs::{
     classify_ref_scope, compare_canonical_ref, extract_inline_refs, human_ref_label, lookup_book,
@@ -324,6 +324,55 @@ chain "Seed of the Woman" [rel fulfills, by human:dylan]
         let chrono = order_document(unordered, OrderMode::Chronological);
         assert!(chrono.find("@GEN.1.1").unwrap() < chrono.find("@PSA.23.1").unwrap());
         assert!(chrono.find("@PSA.23.1").unwrap() < chrono.find("@ROM.8.1").unwrap());
+    }
+
+    #[test]
+    fn deterministic_auto_tag_rules_on_notes_and_marks() {
+        let src = r#"by human:dylan
+
+@ROM.8.1
+  mark blue "no condemnation"
+  note "Forensic acquittal and covenant union with Christ."
+
+@ROM.8.15
+  note "Cry of adoption: Abba, Father."
+
+rule "Tag covenant notes"
+  where kind = note and text ~ /covenant/i
+  tag #covenant #gospel
+
+rule "Tag Romans 8 marks"
+  where kind = mark and ref in ROM.8
+  tag #romans-8
+"#;
+        let doc = parse_document(src);
+        assert!(doc.diagnostics.is_empty(), "diags: {:?}", doc.diagnostics);
+        assert_eq!(doc.rules.len(), 2);
+        assert!(doc.rules[0].style.is_none());
+
+        let tagged = apply_tag_rules(&doc);
+        assert!(tagged.artifacts.iter().any(|a| matches!(
+            a,
+            Artifact::Note { ref_str, tags, computed_tags, .. }
+                if ref_str == "ROM.8.1" && tags.contains(&"#covenant".into()) && computed_tags.contains(&"#covenant".into())
+        )));
+        assert!(tagged.artifacts.iter().any(|a| matches!(
+            a,
+            Artifact::Note { ref_str, tags, .. }
+                if ref_str == "ROM.8.15" && !tags.contains(&"#covenant".into())
+        )));
+        assert!(tagged.artifacts.iter().any(|a| matches!(
+            a,
+            Artifact::Mark { ref_str, tags, .. }
+                if ref_str == "ROM.8.1" && tags.contains(&"#romans-8".into())
+        )));
+
+        let q = evaluate_query("notes where tag = #covenant", &doc);
+        assert!(q.ok && q.items.len() == 1 && q.items[0].ref_str == "ROM.8.1");
+
+        let reordered = order_document(src, OrderMode::Canonical);
+        assert!(reordered.contains("  tag #covenant #gospel"));
+        assert!(!reordered.contains("with Christ.\" #covenant"));
     }
 
     fn expand_parsed_ref(p: &ParsedRef) -> Vec<String> {

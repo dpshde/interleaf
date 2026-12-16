@@ -99,9 +99,15 @@ Part II defines declarative computed layers (`rule`) and the query language. Cli
 rule "Hebrew Chesed (H2617)" [by human:dylan]
   where ref in OT and strongs = H2617
   mark pink #chesed
+
+rule "Auto-tag covenant notes" [by human:dylan]
+  where kind = note and text ~ /covenant/i
+  tag #covenant
 ```
 
-* `rule` compiles deterministically to computed `mark` artifacts stamped `by rule:<slug>`, inheriting the rule's trust/verification state.
+* **`mark <style> [#tag...]`** compiles deterministically to computed `mark` artifacts stamped `by rule:<slug>`, inheriting the rule's trust/verification state.
+* **`tag <#tag...>`** evaluates deterministically against existing `note` and `mark` artifacts in rule declaration order, attaching computed `#tags` without mutating the source `.leaf` file or creating bare-verse tags.
+* A `rule` block MUST include `where <expr>` plus at least one `mark` or `tag` line (`E006`).
 
 ## 7. Query Grammar (`where` Expressions)
 
@@ -139,7 +145,7 @@ rule "Hebrew Chesed (H2617)" [by human:dylan]
 | `E003` | error | AI actor attempted `status verified` without human verification |
 | `E004` | error | Invalid Bible reference or verse out of canonical `v11n: eng` bounds |
 | `E005` | error | Non-human actor listed in `verified` |
-| `E006` | error | Incomplete `rule` block (missing `where` or `mark`) |
+| `E006` | error | Incomplete `rule` block (missing `where`, or missing both `mark` and `tag`) |
 | `E007` | error | Unknown `v11n` identifier |
 | `E011`–`E016` | error | Malformed `mark`, `xref`, `note`, `where`, or unknown statement |
 | `E017` | error | Unmatched `]` or unterminated string quote |

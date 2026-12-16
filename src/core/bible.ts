@@ -405,3 +405,45 @@ export function chapterDisplayTitle(chapterRef: string, viewV11n: Versification)
   if (viewV11n === "org" && book === "PSA" && ch === "51") return "Psalms 51 (Hebrew org, +2 verse offset)";
   return `${meta.name} ${ch}`;
 }
+
+export function readerHrefForRef(ref: string): string {
+  const parsed = parseRef(ref.replace(/^@/, ""));
+  const canon = parsed?.canonical ?? ref.replace(/^@/, "");
+  return `/?ref=${encodeURIComponent(canon)}`;
+}
+
+export type AtRefSegment =
+  | { readonly kind: "text"; readonly text: string }
+  | { readonly kind: "at-ref"; readonly text: string; readonly canonical: string };
+
+/** Shared `@Ref` source pattern (reused by both inline `@Ref` linkifying and `.leaf` syntax highlighting). */
+export const AT_REF_PATTERN =
+  "@[1-3]?\\s*[A-Za-z]+(?:\\s+of\\s+[A-Za-z]+)?\\s+\\d+(?::\\d+(?:-\\d+(?::\\d+)?)?|-\\d+)?|@[1-3]?[A-Za-z]+(?:\\.\\d+(?:\\.\\d+(?:-\\d+(?:\\.\\d+)?)?|-\\d+)?)?";
+
+const AT_REF_RE = new RegExp(`(?:${AT_REF_PATTERN})`, "g");
+
+export function splitTextWithAtRefs(text: string): readonly AtRefSegment[] {
+  if (!text.includes("@")) return [{ kind: "text", text }];
+  const out: AtRefSegment[] = [];
+  let last = 0;
+
+  for (const m of text.matchAll(AT_REF_RE)) {
+    const start = m.index ?? 0;
+    // Skip email addresses and mid-identifier `@`
+    if (start > 0 && /[A-Za-z0-9._%+-]/.test(text[start - 1])) continue;
+
+    const rawRef = m[0].slice(1);
+    const parsed = parseRef(rawRef);
+    if (!parsed) continue;
+    // Avoid false positives on lowercase prose like `@is` or `@am`; allow bare book refs only when uppercase USFM (e.g. `@ROM`, `@1CO`)
+    if (parsed.chapter === null && !/^[1-3]?[A-Z]{2,3}$/.test(rawRef)) continue;
+
+    if (start > last) out.push({ kind: "text", text: text.slice(last, start) });
+    out.push({ kind: "at-ref", text: m[0], canonical: parsed.canonical });
+    last = start + m[0].length;
+  }
+
+  if (last === 0) return [{ kind: "text", text }];
+  if (last < text.length) out.push({ kind: "text", text: text.slice(last) });
+  return out;
+}

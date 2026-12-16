@@ -69,6 +69,38 @@ readDist("vectors/v0.1.json");
 readDist("editors/interleaf.tmLanguage.json");
 readDist("examples/romans-8-study.leaf");
 
+// 2b. Verify Interleaf Docs static site, Markdown mirrors, llms-full.txt, and search.json
+const docsHome = readDist("docs/index.html");
+assert(docsHome.includes("<h1") && docsHome.includes('href="/docs/docs.css"'), "docs/index.html missing heading or stylesheet");
+assert(docsHome.includes('rel="alternate" type="text/markdown"'), "docs/index.html missing markdown alternate link");
+readDist("docs/docs.css");
+readDist("docs/docs.js");
+const docsLlmsFull = readDist("docs/llms-full.txt");
+assert(docsLlmsFull.includes("# What's Interleaf") && docsLlmsFull.includes("# Query Language"), "docs/llms-full.txt incomplete");
+const docsSearch = JSON.parse(readDist("docs/search.json"));
+assert(Array.isArray(docsSearch) && docsSearch.length >= 25, "docs/search.json should index all doc sections");
+for (const slug of [
+  "what-is-interleaf",
+  "quickstart",
+  "language/document-structure",
+  "language/references",
+  "language/annotations",
+  "language/provenance",
+  "query/rules",
+  "query/queries",
+  "workflows/single-and-multi-file",
+  "workflows/importing",
+  "automate/cli",
+  "automate/agents",
+  "reference/cli",
+  "reference/diagnostics",
+  "reference/conformance",
+]) {
+  const dHtml = readDist(`docs/${slug}/index.html`);
+  const dMd = readDist(`docs/${slug}.md`);
+  assert(dHtml.includes("<article") && dMd.includes("canonical_url:"), `docs/${slug} HTML or Markdown mirror malformed`);
+}
+
 // 3. Verify /.well-known/agent-skills/index.json schema + exact SHA-256 digest match!
 const skillsIdx = JSON.parse(readDist(".well-known/agent-skills/index.json"));
 assert(

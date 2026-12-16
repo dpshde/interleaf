@@ -72,6 +72,10 @@ chain "Seed of the Woman" [rel fulfills, by ai:claude-sonnet-4]
 rule "Spirit (G4151) in Romans 8" [by ai:claude-sonnet-4]
   where ref in ROM.8 and strongs = G4151
   mark gold #pneuma
+
+rule "Auto-tag covenant notes" [by human:dylan]
+  where kind = note and text ~ /covenant/i
+  tag #covenant
 ```
 
 ## 4. Query Grammar (`where` Expressions)

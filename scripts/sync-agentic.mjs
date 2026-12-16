@@ -1,6 +1,7 @@
 import crypto from "crypto";
 import fs from "fs";
 import path from "path";
+import { buildDocs } from "./build-docs.mjs";
 
 const ROOT = process.cwd();
 const PUBLIC = path.join(ROOT, "public");
@@ -25,6 +26,9 @@ copyFile("examples/romans-8-study.leaf", "examples/romans-8-study.leaf");
 copyFile("examples/strongs-chesed.leaf", "examples/strongs-chesed.leaf");
 const skillBytes = copyFile("skills/interleaf/SKILL.md", "skills/interleaf/SKILL.md");
 copyFile("skills/interleaf/SKILL.md", ".well-known/agent-skills/interleaf/SKILL.md");
+
+// 1b. Build static Interleaf Docs (/docs/*, .md mirrors, llms-full.txt, search.json)
+const builtDocs = buildDocs();
 
 // 2. Compute exact SHA-256 digest for RFC / agentskills.io discovery 0.2.0
 const digest = `sha256:${crypto.createHash("sha256").update(skillBytes).digest("hex")}`;
@@ -60,6 +64,9 @@ const SITE_ORIGIN = (process.env.INTERLEAF_ORIGIN || "https://interleaf.dpshade.
 const pages = [
   "/",
   "/index.md",
+  "/docs",
+  ...builtDocs.slugs.map((s) => `/docs/${s}`),
+  "/docs/llms-full.txt",
   "/about",
   "/contact",
   "/privacy",
@@ -94,6 +101,9 @@ Interleaf stores a lifelong Bible study—highlights, cross-references, chains, 
 
 ## Documentation & Spec
 
+- [Interleaf Docs](/docs): Complete language, rules, query, CLI, and workflow documentation (append \`.md\` to any page or send \`Accept: text/markdown\`)
+- [Full Docs for LLMs (llms-full.txt)](/docs/llms-full.txt): Every documentation page concatenated into one plain-text Markdown file
+- [Docs Search Index (search.json)](/docs/search.json): Structured section index (supports \`?q=<terms>\` filtering)
 - [Homepage (Markdown mirror)](/index.md): Overview, quickstart, syntax example, and CLI usage
 - [Formal Specification v0.1](/SPEC.md): Complete grammar, canonical refs (1,189-chapter v11n:eng), strict blame rules, queries, and diagnostic codes (E001-E019)
 - [Agent Skill (SKILL.md)](/skills/interleaf/SKILL.md): Ready-to-install agent skill for authoring and validating .leaf files
@@ -184,6 +194,8 @@ interleaf bench
 
 ## Canonical Resources
 
+* [Interleaf Documentation](/docs)
+* [Full Docs for LLMs (llms-full.txt)](/docs/llms-full.txt)
 * [Formal Specification (SPEC.md)](/SPEC.md)
 * [Agent Skill (SKILL.md)](/skills/interleaf/SKILL.md)
 * [Agent Skills Discovery Index](/.well-known/agent-skills/index.json)
@@ -229,6 +241,7 @@ function renderTrustHtml({ slug, title, description, bodyHtml }) {
     <main>
       <header>
         <a href="/">← Interleaf Reader</a>
+        <a href="/docs">Docs</a>
         <a href="/about"${slug === "about" ? ' class="active"' : ""}>About</a>
         <a href="/contact"${slug === "contact" ? ' class="active"' : ""}>Contact</a>
         <a href="/privacy"${slug === "privacy" ? ' class="active"' : ""}>Privacy</a>
@@ -398,6 +411,22 @@ fs.writeFileSync(
   [
     "/*.md",
     "  Content-Type: text/markdown; charset=utf-8",
+    "  Access-Control-Allow-Origin: *",
+    "",
+    "/docs/*.md",
+    "  Content-Type: text/markdown; charset=utf-8",
+    "  Access-Control-Allow-Origin: *",
+    "",
+    "/docs/*/*.md",
+    "  Content-Type: text/markdown; charset=utf-8",
+    "  Access-Control-Allow-Origin: *",
+    "",
+    "/docs/llms-full.txt",
+    "  Content-Type: text/plain; charset=utf-8",
+    "  Access-Control-Allow-Origin: *",
+    "",
+    "/docs/search.json",
+    "  Content-Type: application/json; charset=utf-8",
     "  Access-Control-Allow-Origin: *",
     "",
     "/llms.txt",

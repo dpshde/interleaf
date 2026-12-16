@@ -3,6 +3,7 @@ import {
   parseRef,
   type Versification,
 } from "./bible";
+import { normalizeInlineInput } from "./guide";
 import { validateWhereExpression } from "./query";
 import { callWasm } from "./wasm-bridge";
 
@@ -50,6 +51,7 @@ export interface MarkArtifact {
   readonly quote: string | null;
   readonly tr: string | null;
   readonly tags: readonly string[];
+  readonly computedTags?: readonly string[];
   readonly blame: Blame;
   readonly sourceFile?: string;
   readonly ruleName?: string;
@@ -79,6 +81,7 @@ export interface NoteArtifact {
   readonly outlineLines?: readonly string[];
   readonly inlineRefs: readonly string[];
   readonly tags: readonly string[];
+  readonly computedTags?: readonly string[];
   readonly blame: Blame;
   readonly sourceFile?: string;
 }
@@ -113,8 +116,9 @@ export interface RuleDef {
   readonly line: number;
   readonly endLine: number;
   readonly whereExpr: string;
-  readonly style: MarkStyle;
+  readonly style: MarkStyle | null;
   readonly tags: readonly string[];
+  readonly applyTags: readonly string[];
   readonly blame: Blame;
   readonly sourceFile?: string;
 }
@@ -425,6 +429,7 @@ export function parseDocument(source: string): ParsedDocument {
         whereExpr: string;
         style: MarkStyle | null;
         tags: string[];
+        applyTags: string[];
       }
     | null = null;
 
@@ -504,12 +509,12 @@ export function parseDocument(source: string): ParsedDocument {
         }
       }
     } else if (currentBlock.kind === "rule") {
-      if (!currentBlock.whereExpr || !currentBlock.style) {
+      if (!currentBlock.whereExpr || (!currentBlock.style && currentBlock.applyTags.length === 0)) {
         diagnostics.push({
           line: currentBlock.line,
           severity: "error",
           code: "E006",
-          message: `Rule "${currentBlock.name}" requires both a 'where ...' line and a 'mark <style>' line.`,
+          message: `Rule "${currentBlock.name}" requires 'where ...' plus a 'mark <style>' or 'tag #...' line.`,
         });
       } else {
         rules.push({
@@ -519,6 +524,7 @@ export function parseDocument(source: string): ParsedDocument {
           whereExpr: currentBlock.whereExpr,
           style: currentBlock.style,
           tags: currentBlock.tags,
+          applyTags: currentBlock.applyTags,
           blame: currentBlock.blame,
         });
       }
@@ -694,6 +700,7 @@ export function parseDocument(source: string): ParsedDocument {
           whereExpr: "",
           style: null,
           tags: [],
+          applyTags: [],
         };
         continue;
       }
@@ -768,11 +775,27 @@ export function parseDocument(source: string): ParsedDocument {
         }
         continue;
       }
+      if (trimmed.startsWith("tag ")) {
+        const parsedTags = parseTagsStrict(trimmed.slice(4), lineNum, diagnostics);
+        if (parsedTags.length === 0) {
+          diagnostics.push({
+            line: lineNum,
+            severity: "error",
+            code: "E012",
+            message: `Inside rule "${currentBlock.name}", expected at least one #tag after 'tag'.`,
+          });
+        } else {
+          for (const t of parsedTags) {
+            if (!currentBlock.applyTags.includes(t)) currentBlock.applyTags.push(t);
+          }
+        }
+        continue;
+      }
       diagnostics.push({
         line: lineNum,
         severity: "error",
         code: "E012",
-        message: `Inside rule "${currentBlock.name}", expected 'where <expr>' or 'mark <style>'.`,
+        message: `Inside rule "${currentBlock.name}", expected 'where <expr>', 'mark <style>', or 'tag #...'.`,
       });
       continue;
     }
@@ -1243,50 +1266,26 @@ export function applyInlineInputToSource(
   const doc = parseDocument(source);
   const needBy = doc.header.by !== actor;
 
-  const chainM = /^chain\s+"?([^"]+)"?$/i.exec(trimmed);
-  if (chainM) {
-    return appendRefToChainInSource(source, chainM[1], ref, actor);
+  const norm = normalizeInlineInput(trimmed);
+  if (!norm) return source;
+
+  if (norm.kind === "chain" && norm.chainName) {
+    return appendRefToChainInSource(source, norm.chainName, ref, actor);
   }
-  if (/^read\s+/i.test(trimmed)) {
-    const { body, meta } = extractTrailingBracket(trimmed);
-    const dates = body
-      .slice(5)
-      .split(",")
-      .map((d) => d.trim())
-      .filter(Boolean);
-    if (dates.length === 1 && isIsoDate(dates[0]) && !meta?.by) {
-      return applyGuiReadToSource(source, ref, dates[0], meta?.plan ?? null, actor);
-    }
-    const suffix = needBy && !meta?.by ? ` [by ${actor}]` : "";
-    return insertIntoRefBlock(source, ref, `  ${trimmed}${suffix}`);
+  if (norm.kind === "read" && norm.readDates && norm.readDates.length === 1 && !norm.readHasBy) {
+    return applyGuiReadToSource(source, ref, norm.readDates[0], norm.readPlan ?? null, actor);
   }
-  if (/^(mark|xref|note)\s+/i.test(trimmed)) {
-    const hasBracket = /\[[^\]]+\]\s*$/.test(trimmed);
-    const suffix = needBy && !hasBracket ? ` [by ${actor}]` : "";
-    return insertIntoRefBlock(source, ref, `  ${trimmed}${suffix}`);
+
+  const lines = norm.statement.split("\n");
+  let first = lines[0];
+  if (needBy && !/\bby\s+\S+/.test(first)) {
+    const bm = /\s*\[([^\]]+)\]\s*$/.exec(first);
+    first = bm
+      ? `${first.slice(0, bm.index)} [${bm[1].trim()}, by ${actor}]`
+      : `${first} [by ${actor}]`;
   }
-  if (/^(->|<->)\s+/.test(trimmed)) {
-    const hasBracket = /\[[^\]]+\]\s*$/.test(trimmed);
-    const suffix = needBy && !hasBracket ? ` [by ${actor}]` : "";
-    return insertIntoRefBlock(source, ref, `  xref ${trimmed}${suffix}`);
-  }
-  const tags: string[] = [];
-  const cleanText = trimmed
-    .replace(/(?:^|\s)(#[a-zA-Z0-9_-]+)(?=\s|$)/g, (_, tag) => {
-      tags.push(tag);
-      return "";
-    })
-    .trim();
-  const tagStr = tags.length > 0 ? ` ${tags.join(" ")}` : "";
-  const meta = needBy ? ` [by ${actor}]` : "";
-  if (cleanText.includes('"') || cleanText.includes("\n")) {
-    const bodyLines = cleanText
-      .split(/\r?\n/)
-      .map((l) => `    ${l.trim()}`)
-      .join("\n");
-    return insertIntoRefBlock(source, ref, `  note:${tagStr}${meta}\n${bodyLines}`);
-  }
-  return insertIntoRefBlock(source, ref, `  note "${cleanText || trimmed}"${tagStr}${meta}`);
+  const indented = [`  ${first}`, ...lines.slice(1).map((l) => `    ${l.trim()}`)].join("\n");
+  return insertIntoRefBlock(source, ref, indented);
 }
 
 export function verifyLineInSource(
@@ -1394,4 +1393,171 @@ export function chainsContainingVerse(
     }
   }
   return out;
+}
+
+interface TopLevelSegment {
+  readonly kind: "header" | "anchor" | "other";
+  readonly startLine: number;
+  readonly endLine: number;
+  readonly matchesChapter: boolean;
+}
+
+function anchorMatchesChapter(rawAnchor: string, chapterRef: string): boolean {
+  const [chapBook, chapNumStr] = chapterRef.split(".");
+  const chapNum = Number(chapNumStr);
+  if (!chapBook || !Number.isFinite(chapNum)) return false;
+  const parsed = parseRef(rawAnchor);
+  if (!parsed || parsed.book !== chapBook || parsed.chapter === null) return false;
+  const endChap = parsed.endChapter ?? parsed.chapter;
+  return chapNum >= parsed.chapter && chapNum <= endChap;
+}
+
+function partitionTopLevelSegments(lines: readonly string[], chapterRef: string): TopLevelSegment[] {
+  const segments: TopLevelSegment[] = [];
+  const isBlockStart = (line: string) =>
+    line.startsWith("@") || /^chain\s+/i.test(line) || /^rule\s+/i.test(line);
+
+  let i = 0;
+  // Leading header (title, v11n, by, status, date, comments) before the first @/chain/rule block
+  const headerStart = i;
+  while (i < lines.length && !isBlockStart(lines[i])) {
+    i++;
+  }
+  // If contiguous `#` comments immediately precede the first block (no blank line), attach them to that block
+  if (i < lines.length && isBlockStart(lines[i])) {
+    while (i > headerStart && lines[i - 1].startsWith("#")) {
+      i--;
+    }
+  }
+  let headerEnd = i;
+  while (headerEnd > headerStart && lines[headerEnd - 1].trim() === "") headerEnd--;
+  if (headerEnd > headerStart) {
+    segments.push({ kind: "header", startLine: headerStart, endLine: headerEnd, matchesChapter: false });
+  }
+
+  while (i < lines.length) {
+    if (lines[i].trim() === "") {
+      i++;
+      continue;
+    }
+    const start = i;
+    // Attach contiguous leading `#` comment lines directly above an `@Ref` anchor to that anchor block
+    let anchorIdx: number | null = null;
+    if (lines[i].startsWith("@")) {
+      anchorIdx = i;
+    } else if (lines[i].startsWith("#")) {
+      let c = i;
+      while (c < lines.length && lines[c].startsWith("#")) c++;
+      if (c < lines.length && lines[c].startsWith("@")) {
+        anchorIdx = c;
+      }
+    }
+
+    i = (anchorIdx ?? start) + 1;
+    while (i < lines.length) {
+      const cur = lines[i];
+      if (cur.trim() !== "" && !/^\s/.test(cur)) break;
+      i++;
+    }
+    let end = i;
+    while (end > start && lines[end - 1].trim() === "") end--;
+
+    if (anchorIdx !== null) {
+      const rawAnchor = lines[anchorIdx].slice(1).split(/\s+#/)[0].trim();
+      segments.push({
+        kind: "anchor",
+        startLine: start,
+        endLine: end,
+        matchesChapter: anchorMatchesChapter(rawAnchor, chapterRef),
+      });
+    } else {
+      segments.push({
+        kind: "other",
+        startLine: start,
+        endLine: end,
+        matchesChapter: false,
+      });
+    }
+  }
+  return segments;
+}
+
+export interface ChapterScriptSlice {
+  readonly text: string;
+  /** Maps 1-based line numbers in `text` back to 1-based line numbers in the full source. */
+  readonly lineMap: readonly (number | null)[];
+  readonly blockCount: number;
+}
+
+/**
+ * Extracts only the `@REF` blocks belonging to `chapterRef` (e.g. `"ROM.8"`) from a full `.leaf` document.
+ */
+export function extractChapterScript(source: string, chapterRef: string): ChapterScriptSlice {
+  const lines = source.replace(/\r\n/g, "\n").split("\n");
+  const segments = partitionTopLevelSegments(lines, chapterRef);
+  const matched = segments.filter((s) => s.matchesChapter);
+  if (matched.length === 0) {
+    return { text: "", lineMap: [], blockCount: 0 };
+  }
+
+  const outLines: string[] = [];
+  const lineMap: Array<number | null> = [];
+  matched.forEach((seg, idx) => {
+    if (idx > 0) {
+      outLines.push("");
+      lineMap.push(null);
+    }
+    for (let li = seg.startLine; li < seg.endLine; li++) {
+      outLines.push(lines[li]);
+      lineMap.push(li + 1);
+    }
+  });
+  return { text: outLines.join("\n"), lineMap, blockCount: matched.length };
+}
+
+/**
+ * Splices edited chapter-scoped `.leaf` text back into the full `.leaf` document
+ * without disturbing the header, other chapters, chains, or rules.
+ */
+export function spliceChapterScript(
+  fullSource: string,
+  chapterRef: string,
+  editedChapterText: string,
+): string {
+  const lines = fullSource.replace(/\r\n/g, "\n").split("\n");
+  const segments = partitionTopLevelSegments(lines, chapterRef);
+  const segText = (seg: TopLevelSegment) => lines.slice(seg.startLine, seg.endLine).join("\n");
+
+  const firstMatchIdx = segments.findIndex((s) => s.matchesChapter);
+  let before: TopLevelSegment[];
+  let after: TopLevelSegment[];
+
+  if (firstMatchIdx !== -1) {
+    before = segments.slice(0, firstMatchIdx).filter((s) => !s.matchesChapter);
+    after = segments.slice(firstMatchIdx).filter((s) => !s.matchesChapter);
+  } else {
+    let lastAnchorIdx = -1;
+    for (let k = segments.length - 1; k >= 0; k--) {
+      if (segments[k].kind === "anchor") {
+        lastAnchorIdx = k;
+        break;
+      }
+    }
+    const insertIdx =
+      lastAnchorIdx !== -1
+        ? lastAnchorIdx + 1
+        : segments[0]?.kind === "header"
+          ? 1
+          : 0;
+    before = segments.slice(0, insertIdx);
+    after = segments.slice(insertIdx);
+  }
+
+  const editedTrimmed = editedChapterText.replace(/\r\n/g, "\n").trim();
+  const parts: string[] = [];
+  for (const s of before) parts.push(segText(s));
+  if (editedTrimmed) parts.push(editedTrimmed);
+  for (const s of after) parts.push(segText(s));
+
+  return parts.length > 0 ? `${parts.join("\n\n")}\n` : "";
 }

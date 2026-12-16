@@ -5,6 +5,7 @@ import {
   humanRefLabel,
   parseRef,
   refInScope,
+  type StrongsEntry,
   type Translation,
   type VerseEntry,
 } from "./bible";
@@ -642,7 +643,12 @@ function evalComparison(field: string, op: CompareOp, rhs: RhsValue, ctx: EvalCo
           : ctx.artifact?.kind === "mark"
             ? ctx.artifact.quote ?? ""
             : "";
-      haystack = `${verseText} ${artifactText}`.trim();
+      haystack =
+        !textTrMatch && ctx.artifact?.kind === "note"
+          ? artifactText
+          : !textTrMatch && ctx.artifact?.kind === "mark" && artifactText
+            ? artifactText
+            : `${verseText} ${artifactText}`.trim();
     }
     return matchScalarOp(haystack, op, rhs);
   }
@@ -809,6 +815,7 @@ export function evaluateRules(
 ): readonly MarkArtifact[] {
   const out: MarkArtifact[] = [];
   for (const rule of doc.rules) {
+    if (!rule.style) continue;
     const parsed = parseWhereAst(rule.whereExpr);
     if (!parsed.ok) continue;
 
@@ -855,6 +862,58 @@ export function evaluateRules(
     }
   }
   return out;
+}
+
+/**
+ * Deterministically evaluates `rule` blocks with `tag #...` actions against existing
+ * `note` and `mark` artifacts (single pass in rule declaration order). Computed tags are
+ * appended to `tags` (deduplicated) and recorded in `computedTags` so callers and UI can
+ * distinguish rule-derived tags from human-authored tags while keeping `.leaf` files pure.
+ */
+export function applyTagRules(
+  doc: ParsedDocument,
+  activeTranslation: Translation = "BSB",
+  provider: StudyProvider = emptyStudyProvider,
+): ParsedDocument {
+  const tagRules = doc.rules.filter((r) => r.applyTags.length > 0);
+  if (tagRules.length === 0) return doc;
+
+  let artifacts: Artifact[] = [...doc.artifacts];
+  for (const rule of tagRules) {
+    const parsed = parseWhereAst(rule.whereExpr);
+    if (!parsed.ok) continue;
+
+    artifacts = artifacts.map((a) => {
+      if (a.kind !== "note" && a.kind !== "mark") return a;
+      const matched = evalWhereAst(parsed.ast, {
+        ref: a.ref,
+        verse: provider.getVerse(a.ref),
+        artifact: a,
+        activeTranslation,
+        docArtifacts: artifacts,
+        docChains: doc.chains,
+        provider,
+      });
+      if (!matched) return a;
+
+      const existingLower = new Set(a.tags.map((t) => t.toLowerCase()));
+      const added: string[] = [];
+      for (const t of rule.applyTags) {
+        if (!existingLower.has(t.toLowerCase())) {
+          existingLower.add(t.toLowerCase());
+          added.push(t);
+        }
+      }
+      if (added.length === 0) return a;
+      return {
+        ...a,
+        tags: [...a.tags, ...added],
+        computedTags: [...(a.computedTags ?? []), ...added],
+      };
+    });
+  }
+
+  return { ...doc, artifacts };
 }
 
 export interface QueryResultItem {
@@ -1121,7 +1180,10 @@ export function evaluateQuery(
     };
   }
   const whereAst = parsedWhere.ast;
-  const allArtifacts: readonly Artifact[] = [...doc.artifacts, ...computedMarks];
+  const effectiveDoc = doc.rules.some((r) => r.applyTags.length > 0)
+    ? applyTagRules(doc, activeTranslation, provider)
+    : doc;
+  const allArtifacts: readonly Artifact[] = [...effectiveDoc.artifacts, ...computedMarks];
 
   const groupKeyFor = (
     ref: string,
@@ -1495,6 +1557,50 @@ export function composeQueryParts(
   return out;
 }
 
+function foldDiacritics(raw: string): string {
+  return raw
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase();
+}
+
+/**
+ * Searches Strong's lexicon by English gloss, transliteration (diacritic-insensitive, e.g.
+ * `agape` matches `agapē`), original Greek/Hebrew lemma, or Strong's code (`G4151`, `H2617`).
+ * Ranks exact/prefix matches first so users never need to memorize Strong's numbers.
+ */
+export function searchStrongsLexicon(
+  query: string,
+  provider: StudyProvider = emptyStudyProvider,
+  limit = 6,
+): readonly StrongsEntry[] {
+  const q = foldDiacritics(query.trim());
+  if (!q) return provider.strongsLexicon.slice(0, limit);
+
+  const scored: Array<{ entry: StrongsEntry; score: number }> = [];
+  for (const entry of provider.strongsLexicon) {
+    const code = entry.code.toLowerCase();
+    const translit = foldDiacritics(entry.translit);
+    const lemma = foldDiacritics(entry.lemma);
+    const gloss = foldDiacritics(entry.gloss);
+    const glossWords = gloss.split(/[^a-z0-9]+/).filter(Boolean);
+
+    let score = 0;
+    if (code === q || translit === q || glossWords.includes(q)) score = 100;
+    else if (glossWords.some((w) => w.startsWith(q))) score = 85;
+    else if (translit.startsWith(q)) score = 80;
+    else if (code.startsWith(q)) score = 75;
+    else if (lemma.startsWith(q)) score = 70;
+    else if (gloss.includes(q)) score = 55;
+    else if (translit.includes(q) || code.includes(q) || lemma.includes(q)) score = 45;
+
+    if (score > 0) scored.push({ entry, score });
+  }
+
+  scored.sort((a, b) => b.score - a.score || a.entry.code.localeCompare(b.entry.code));
+  return scored.slice(0, limit).map((x) => x.entry);
+}
+
 export function liftShorthandToQuery(
   raw: string,
   provider: StudyProvider = emptyStudyProvider,
@@ -1568,15 +1674,11 @@ export function liftShorthandToQuery(
     }
   }
 
-  const matchedStrongs = provider.strongsLexicon.find(
-    (entry) =>
-      entry.translit.toLowerCase() === term ||
-      entry.gloss.toLowerCase().split(/,\s*/).some((g) => g === term),
-  );
-  if (matchedStrongs) {
+  const matchedStrongs = searchStrongsLexicon(term, provider, 1)[0];
+  if (matchedStrongs && term.length >= 2) {
     const clauses = [...(scopeClause ? [scopeClause] : []), `strongs = ${matchedStrongs.code}`];
     return {
-      label: `${matchedStrongs.code} ${matchedStrongs.translit}${scopeLabel ? ` in ${scopeLabel}` : ""}`,
+      label: `${matchedStrongs.gloss.split(",")[0].trim()} · ${matchedStrongs.code} (${matchedStrongs.translit})${scopeLabel ? ` in ${scopeLabel}` : ""}`,
       query: `verses where ${clauses.join(" and ")}`,
     };
   }

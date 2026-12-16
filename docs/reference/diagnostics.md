@@ -1,0 +1,82 @@
+---
+title: "Diagnostics"
+description: "Complete reference for Interleaf v0.1 error codes (E001–E019) and warnings (W002–W005), with failing examples and fixes."
+section: "Reference"
+order: 14
+reference: "diagnostics"
+---
+
+# Diagnostics
+
+Interleaf parsers enforce a strict validate-and-repair contract: structural errors (`E001`–`E019`) always fail validation with a line number and code, while non-fatal normalization hints (`W002`–`W005`) warn and are fixed automatically by `interleaf fmt`.
+
+## Error Codes (`E001`–`E019`)
+
+| Code | Meaning | Fix |
+| --- | --- | --- |
+| `E001` | Missing required top-level `by <actor>` header | Add `by human:<id>`, `by source:<id>`, `by ai:<model>`, or `by group:<id>` at top of file |
+| `E002` | Invalid actor format | Use one of the four valid prefixes (`human:`, `source:`, `ai:`, `group:`) with a non-empty slug |
+| `E003` | AI actor attempted `status verified` without human verification | Remove `status verified`; leave AI artifacts `proposed` until a human stamps `verified human:<id> YYYY-MM-DD` |
+| `E004` | Invalid Bible reference or verse out of canonical `v11n: eng` bounds | Fix book code, reversed range, or out-of-bounds chapter/verse (e.g. `ROM.13.15` exceeds Romans 13's 14 verses) |
+| `E005` | Non-human actor listed in `verified` | Only `human:<id>` actors may verify an artifact (`verified human:dylan 2026-12-16`) |
+| `E006` | Incomplete `rule` block | Include both a `where <expr>` line and at least one `mark` or `tag` line inside `rule` |
+| `E007` | Unknown `v11n` identifier | Use `eng` (default), `org`, or `lxx` |
+| `E011` | Malformed `mark` statement | Use `mark <style> ["phrase"] [#tag...] [meta]` with a valid style (`gold`, `blue`, `green`, `pink`, `purple`, `orange`, `underline`) |
+| `E012` | Malformed `xref` statement | Use `xref (->|<->) <REF>[, <REF>...] [meta]` with valid canonical target references |
+| `E013` | Malformed `note` / `note:` statement | Quote single-line notes (`note "..."`) or use indented multi-line `note:` blocks |
+| `E014` | Malformed `chain` block | Provide a quoted chain title and `REF -> REF` hop sequence |
+| `E015` | Unknown statement inside block or top level | Check indentation and statement keyword (`mark`, `xref`, `note`, `note:`, `read`, `chain`, `rule`) |
+| `E016` | Invalid `where` query expression inside a `rule` block | Check field names, operators, parentheses, and value types against [Query Language](/docs/query/queries) |
+| `E017` | Unmatched `]` bracket or unterminated string quote | Close every `"..."` string and `[...]` metadata block |
+| `E018` | Unrecognized trailing token | Only `#tags` and trailing `[metadata]` brackets are permitted after a statement body |
+| `E019` | Invalid or missing ISO `YYYY-MM-DD` date on `read` statement | Pass one or more valid ISO calendar dates (`read 2026-12-16`) |
+
+## Warning Codes (`W002`–`W005`)
+
+| Code | Meaning | Automatic `fmt` Fix |
+| --- | --- | --- |
+| `W002` | Deprecated file-level `translation` header | Stripped by `interleaf fmt`; use per-statement `[tr <CODE>]` instead |
+| `W003` | Non-canonical reference alias (such as `Rom 8:1-4`) | Rewritten to canonical USFM form (`ROM.8.1-4`) |
+| `W005` | Redundant `status` keyword (`status proposed` or `status verified` on human/source) | Stripped by `interleaf fmt` (trust is derived from `by` + `verified`) |
+
+## Common Mistakes and Fixes
+
+### Forged AI Verification (`E003` / `E005`)
+
+```interleaf
+# Fails E003 — AI actors cannot carry status verified
+@ROM.8.1
+  note "Forensic acquittal." [by ai:claude-sonnet-4, status verified]
+
+# Valid — AI draft stays proposed until human verification
+@ROM.8.1
+  note "Forensic acquittal." [by ai:claude-sonnet-4]
+
+# Valid — human verified while preserving original AI attribution
+@ROM.8.1
+  note "Forensic acquittal." [by ai:claude-sonnet-4, verified human:dylan 2026-12-16]
+```
+
+### Out-of-Bounds Verse Reference (`E004`)
+
+```interleaf
+# Fails E004 — Romans 13 only has 14 verses in v11n: eng
+@ROM.13.15
+  mark gold
+
+# Valid
+@ROM.13.14
+  mark gold
+```
+
+### Stray Trailing Token (`E018`)
+
+```interleaf
+# Fails E018 — unquoted words after phrase are not a #tag or [meta]
+@ROM.8.1
+  mark blue "no condemnation" justification
+
+# Valid — prefix tags with #
+@ROM.8.1
+  mark blue "no condemnation" #justification
+```

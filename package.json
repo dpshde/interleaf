@@ -12,6 +12,7 @@
   },
   "scripts": {
     "sync:agentic": "node scripts/sync-agentic.mjs",
+    "sync:route-bible": "node scripts/sync-route-bible-suggestions.mjs",
     "check:agentic": "node scripts/check-agentic.mjs",
     "build:wasm": "cargo build --release --target wasm32-unknown-unknown --manifest-path crates/Cargo.toml -p interleaf-wasm && cp crates/target/wasm32-unknown-unknown/release/interleaf_wasm.wasm src/core/interleaf_wasm.wasm",
     "dev": "bun run build:wasm && bun run sync:agentic && vite --host 0.0.0.0 --port 4179",
@@ -26,7 +27,8 @@
     "check": "bun run typecheck && bun run test:vectors && bun run test:rust && bun run build && bun run check:agentic"
   },
   "dependencies": {
-    "effect": "^4.2.1"
+    "effect": "^4.2.1",
+    "pele": "^1.13.0"
   },
   "devDependencies": {
     "@cloudflare/vite-plugin": "^2.0.3",

@@ -7,5 +7,6 @@ export * from "./workspace";
 export * from "./importers";
 export * from "./git-bundle";
 export * from "./complete";
+export * from "./guide";
 export * from "./highlight";
 export { initInterleafWasm } from "./wasm-bridge";

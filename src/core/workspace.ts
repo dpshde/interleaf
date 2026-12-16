@@ -411,8 +411,8 @@ export function combineDocumentsToSource(
     }
 
     for (const r of doc.rules) {
-      const tags = mergeTags(r.tags, perFileTags);
-      const key = `${r.name}|${r.whereExpr}|${r.style}|${r.blame.by}`;
+      const tags = r.style ? mergeTags(r.tags, perFileTags) : r.tags;
+      const key = `${r.name}|${r.whereExpr}|${r.style ?? ""}|${r.applyTags.join(",")}|${r.blame.by}`;
       if (dedupe && seenRules.has(key)) {
         skippedDuplicates++;
         continue;
@@ -504,11 +504,16 @@ export function combineDocumentsToSource(
 
   for (const r of rules) {
     const meta = buildMetaParts(r.blame, headerBy, headerDate);
-    const tagStr = r.tags.length > 0 ? ` ${r.tags.join(" ")}` : "";
     lines.push("");
     lines.push(`rule "${escapeQuoted(r.name)}"${meta}`);
     lines.push(`  where ${r.whereExpr}`);
-    lines.push(`  mark ${r.style}${tagStr}`);
+    if (r.style) {
+      const tagStr = r.tags.length > 0 ? ` ${r.tags.join(" ")}` : "";
+      lines.push(`  mark ${r.style}${tagStr}`);
+    }
+    if (r.applyTags.length > 0) {
+      lines.push(`  tag ${r.applyTags.join(" ")}`);
+    }
   }
 
   return {

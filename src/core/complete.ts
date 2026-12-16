@@ -2,11 +2,15 @@ import {
   BOOK_BY_CODE,
   BOOKS,
   expandRefToVerses,
+  humanRefLabel,
   parseRef,
+  resolveBookCode,
   type Translation,
 } from "./bible";
+import { normalizeInlineInput } from "./guide";
 import { MARK_STYLES, XREF_RELS } from "./parser";
 import { emptyStudyProvider, type StudyProvider } from "./provider";
+import { searchStrongsLexicon } from "./query";
 
 export interface CompletionItem {
   readonly label: string;
@@ -17,8 +21,397 @@ export interface CompletionItem {
   readonly replaceEnd: number;
 }
 
+export interface ScriptCompleteContext {
+  readonly currentChapter?: string;
+  readonly tags?: readonly { readonly tag: string; readonly count: number }[];
+  readonly plans?: readonly string[];
+}
+
 function primaryEnglishGloss(gloss: string): string {
   return gloss.split(",")[0]?.trim() || gloss;
+}
+
+function truncateText(text: string, maxLen = 54): string {
+  const clean = text.replace(/\s+/g, " ").trim();
+  if (clean.length <= maxLen) return clean;
+  const cut = clean.slice(0, maxLen - 1);
+  const sp = cut.lastIndexOf(" ");
+  return `${(sp > 24 ? cut.slice(0, sp) : cut).replace(/[,;:\s]+$/, "")}…`;
+}
+
+function suggestTags(
+  rawPrefix: string,
+  replaceStart: number,
+  cursor: number,
+  currentRef: string | null,
+  provider: StudyProvider,
+  userTags: readonly { readonly tag: string; readonly count: number }[] = [],
+  appendSpace = true,
+): CompletionItem[] {
+  const cleanPrefix = rawPrefix.startsWith("#") ? rawPrefix.toLowerCase() : `#${rawPrefix.toLowerCase()}`;
+  const bare = cleanPrefix.slice(1);
+  const suffix = appendSpace ? " " : "";
+  const seen = new Set<string>();
+  const prefixHits: CompletionItem[] = [];
+  const containsHits: CompletionItem[] = [];
+
+  const pushTag = (tag: string, detail: string) => {
+    const low = tag.toLowerCase();
+    if (seen.has(low)) return;
+    if (bare && !low.includes(bare)) return;
+    seen.add(low);
+    const item: CompletionItem = {
+      label: tag,
+      insertText: `${tag}${suffix}`,
+      detail,
+      kind: "keyword",
+      replaceStart,
+      replaceEnd: cursor,
+    };
+    if (!bare || low.startsWith(cleanPrefix)) prefixHits.push(item);
+    else containsHits.push(item);
+  };
+
+  // 1. User's existing study tags first (keeps personal taxonomy consistent)
+  for (const t of userTags) {
+    pushTag(t.tag, `used ${t.count}× in study`);
+  }
+
+  // 2. Passage-specific route.bible topics for the anchored ref
+  if (currentRef && provider.suggestTopicsForRef) {
+    const refLabel = humanRefLabel(currentRef);
+    for (const tag of provider.suggestTopicsForRef(currentRef)) {
+      pushTag(tag, `topic for ${refLabel}`);
+    }
+  }
+
+  // 3. Curated canonical Bible study topics from route.bible
+  for (const tag of provider.canonicalTopics ?? []) {
+    pushTag(tag, "Bible study topic");
+  }
+
+  return [...prefixHits, ...containsHits].slice(0, 8);
+}
+
+function suggestEntities(
+  rawVal: string,
+  replaceStart: number,
+  cursor: number,
+  provider: StudyProvider,
+  extraNames: readonly string[] = [],
+  appendSpace = true,
+): CompletionItem[] {
+  const q = rawVal.replace(/^"/, "").toLowerCase();
+  const suffix = appendSpace ? " " : "";
+  const seen = new Set<string>();
+  const prefixHits: CompletionItem[] = [];
+  const containsHits: CompletionItem[] = [];
+
+  const pushEntity = (name: string, detail: string) => {
+    const low = name.toLowerCase();
+    if (seen.has(low)) return;
+    const matchName = !q || low.includes(q);
+    const matchDetail = q.length >= 2 && detail.toLowerCase().includes(q);
+    if (!matchName && !matchDetail) return;
+    seen.add(low);
+    const item: CompletionItem = {
+      label: `"${name}"`,
+      insertText: `"${name}"${suffix}`,
+      detail,
+      kind: "quote",
+      replaceStart,
+      replaceEnd: cursor,
+    };
+    if (!q || low.startsWith(q)) prefixHits.push(item);
+    else containsHits.push(item);
+  };
+
+  // 1. Rich route.bible entities (people, places, groups with descriptions)
+  for (const e of provider.entities ?? []) {
+    const detail = e.description ? `${e.kind} · ${e.description}` : `${e.kind} · biblical entity`;
+    pushEntity(e.name, detail);
+  }
+
+  // 2. Any extra corpus/workspace entities not already covered
+  for (const name of extraNames) {
+    pushEntity(name, "biblical entity");
+  }
+
+  return [...prefixHits, ...containsHits].slice(0, 8);
+}
+
+function suggestPlans(
+  rawVal: string,
+  replaceStart: number,
+  cursor: number,
+  provider: StudyProvider,
+  userPlans: readonly string[] = [],
+  appendSpace = false,
+): CompletionItem[] {
+  const q = rawVal.replace(/^"/, "").toLowerCase();
+  const suffix = appendSpace ? " " : "";
+  const seen = new Set<string>();
+  const out: CompletionItem[] = [];
+
+  const pushPlan = (name: string, detail: string) => {
+    const low = name.toLowerCase();
+    if (seen.has(low)) return;
+    if (q && !low.includes(q)) return;
+    seen.add(low);
+    out.push({
+      label: `"${name}"`,
+      insertText: `"${name}"${suffix}`,
+      detail,
+      kind: "quote",
+      replaceStart,
+      replaceEnd: cursor,
+    });
+  };
+
+  for (const p of userPlans) pushPlan(p, "reading plan in file");
+  for (const p of provider.readingPlans ?? []) pushPlan(p, "route.bible reading plan");
+  pushPlan("Church 2026", "reading plan");
+  return out.slice(0, 6);
+}
+
+function matchesRefFilter(canonical: string, q: string): boolean {
+  if (!q) return true;
+  const low = q.toLowerCase().trim();
+  if (canonical.toLowerCase().startsWith(low)) return true;
+  const label = humanRefLabel(canonical).toLowerCase();
+  if (label.startsWith(low) || label.includes(low)) return true;
+  const code = canonical.split(".")[0];
+  const book = BOOK_BY_CODE.get(code);
+  if (book?.aliases.some((a) => a.startsWith(low))) return true;
+  return false;
+}
+
+/**
+ * Progressive grab-bcv + route.bible dataset reference autocomplete.
+ * Surfaces voted TSK/OpenBible cross-refs, chapter pericope outlines, key verses,
+ * and valid v11n-bounded verse/range completions across all 66 books & 1,189 chapters.
+ */
+function suggestRefs(
+  rawQuery: string,
+  replaceStart: number,
+  cursor: number,
+  mode: "anchor" | "xref" | "chain" | "scope",
+  opts: {
+    readonly currentRef: string | null;
+    readonly chainPrevRef: string | null;
+    readonly currentChapter?: string;
+    readonly activeTranslation: Translation;
+    readonly provider: StudyProvider;
+    readonly appendSpace?: boolean;
+  },
+): CompletionItem[] {
+  const { provider, activeTranslation, appendSpace = false } = opts;
+  const suffix = appendSpace ? " " : "";
+  const trimmed = rawQuery.trimStart();
+  const q = trimmed.toLowerCase();
+  const items: CompletionItem[] = [];
+  const seen = new Set<string>();
+
+  const pushRef = (canonical: string, detail: string, labelOverride?: string) => {
+    if (seen.has(canonical)) return;
+    seen.add(canonical);
+    items.push({
+      label: labelOverride ?? canonical,
+      insertText: `${canonical}${suffix}`,
+      detail,
+      kind: "ref",
+      replaceStart,
+      replaceEnd: cursor,
+    });
+  };
+
+  // 1. Context-first route.bible cross-references for `xref -> `, `-> `, `[[`, and `chain` hops
+  if (mode === "xref" || mode === "chain") {
+    const sourceRef = mode === "chain" ? opts.chainPrevRef : opts.currentRef;
+    if (sourceRef && provider.suggestXrefs) {
+      for (const x of provider.suggestXrefs(sourceRef)) {
+        if (!matchesRefFilter(x.ref, q)) continue;
+        const label = humanRefLabel(x.ref);
+        const loadedV = provider.getVerse(x.ref.split("-")[0]);
+        const srcTag =
+          x.source === "OT/NT echo"
+            ? "OT/NT echo"
+            : x.votes
+              ? `TSK xref · ${x.votes}`
+              : "TSK xref";
+        const detail = loadedV
+          ? `${label} (${srcTag}) — "${truncateText(loadedV.text[activeTranslation], 34)}"`
+          : `${label} · ${srcTag}`;
+        pushRef(x.ref, detail);
+        if (items.length >= 6) break;
+      }
+    }
+  }
+
+  // 2. Empty `@` anchor inside a chapter -> suggest real pericope sections & chapter key verse
+  if (mode === "anchor" && !q && opts.currentChapter) {
+    const chap = opts.currentChapter;
+    for (const sec of provider.sectionsForChapter?.(chap) ?? []) {
+      pushRef(sec.ref, `${sec.title} · ${humanRefLabel(sec.ref)}`);
+    }
+    const keyV = provider.keyVerseForChapter?.(chap);
+    if (keyV) {
+      const v = provider.getVerse(keyV);
+      pushRef(
+        keyV,
+        v
+          ? `Key verse · "${truncateText(v.text[activeTranslation], 40)}"`
+          : `Key verse · ${humanRefLabel(keyV)}`,
+      );
+    }
+    if (items.length > 0) return items.slice(0, 8);
+  }
+
+  // 3a. Progressive verse-range completion (`ROM.8.1-` or `Rom 8:1-`)
+  const rangeM = /^([1-3]?\s*[A-Za-z]+(?:\s+of\s+[A-Za-z]+)?)[.\s]+(\d+)[:.](\d+)\s*-\s*(\d*)$/.exec(trimmed);
+  if (rangeM) {
+    const bookCode = resolveBookCode(rangeM[1]);
+    const ch = Number(rangeM[2]);
+    const startV = Number(rangeM[3]);
+    const endPref = rangeM[4] ?? "";
+    const book = bookCode ? BOOK_BY_CODE.get(bookCode) : undefined;
+    if (book && ch >= 1 && ch <= book.chapters) {
+      const maxV = provider.chapterVerseCount(book.code, ch);
+      if (startV >= 1 && startV <= maxV) {
+        const chapKey = `${book.code}.${ch}`;
+        // Matching pericope section starting at startV first (e.g. ROM.8.1-11 "Flesh vs. Spirit")
+        for (const sec of provider.sectionsForChapter?.(chapKey) ?? []) {
+          const secM = new RegExp(`^${book.code}\\.${ch}\\.${startV}-(\\d+)$`).exec(sec.ref);
+          if (secM && (!endPref || secM[1].startsWith(endPref))) {
+            pushRef(sec.ref, `${sec.title} · ${humanRefLabel(sec.ref)}`);
+          }
+        }
+        for (let endV = startV + 1; endV <= maxV && items.length < 8; endV++) {
+          if (endPref && !String(endV).startsWith(endPref)) continue;
+          const canon = `${chapKey}.${startV}-${endV}`;
+          pushRef(canon, humanRefLabel(canon));
+        }
+        if (items.length > 0) return items.slice(0, 8);
+      }
+    }
+  }
+
+  // 3b. Progressive verse-in-chapter completion (`ROM.8.`, `ROM.8.1`, `Rom 8:`, `Rom 8:1`)
+  const verseM = /^([1-3]?\s*[A-Za-z]+(?:\s+of\s+[A-Za-z]+)?)[.\s]+(\d+)\s*[:.]\s*(\d*)$/.exec(trimmed);
+  if (verseM) {
+    const bookCode = resolveBookCode(verseM[1]);
+    const ch = Number(verseM[2]);
+    const vPref = verseM[3] ?? "";
+    const book = bookCode ? BOOK_BY_CODE.get(bookCode) : undefined;
+    if (book && ch >= 1 && ch <= book.chapters) {
+      const chapKey = `${book.code}.${ch}`;
+      const maxV = provider.chapterVerseCount(book.code, ch);
+      // Include matching pericope sections for this chapter
+      for (const sec of provider.sectionsForChapter?.(chapKey) ?? []) {
+        const secStart = sec.ref.split(".")[2]?.split("-")[0] ?? "";
+        if (!vPref || secStart.startsWith(vPref)) {
+          pushRef(sec.ref, `${sec.title} · ${humanRefLabel(sec.ref)}`);
+        }
+        if (items.length >= 4) break;
+      }
+      for (let v = 1; v <= maxV && items.length < 8; v++) {
+        if (vPref && !String(v).startsWith(vPref)) continue;
+        const canon = `${chapKey}.${v}`;
+        const entry = provider.getVerse(canon);
+        pushRef(
+          canon,
+          entry
+            ? `"${truncateText(entry.text[activeTranslation], 48)}"`
+            : `${humanRefLabel(canon)} (of ${maxV})`,
+        );
+      }
+      if (items.length > 0) return items.slice(0, 8);
+    }
+  }
+
+  // 3c. Progressive chapter-in-book completion (`ROM.`, `ROM.8`, `Rom 8`, `Isa 5`)
+  const chapM = /^([1-3]?\s*[A-Za-z]+(?:\s+of\s+[A-Za-z]+)?)(?:[.\s]+(\d*))$/.exec(trimmed);
+  if (chapM) {
+    const bookCode = resolveBookCode(chapM[1]);
+    const chPref = chapM[2] ?? "";
+    const book = bookCode ? BOOK_BY_CODE.get(bookCode) : undefined;
+    if (book) {
+      // Exact chapter typed (e.g. `ROM.8` or `Rom 8`) -> surface its pericopes & key verse first
+      if (chPref && Number(chPref) >= 1 && Number(chPref) <= book.chapters) {
+        const chapKey = `${book.code}.${Number(chPref)}`;
+        for (const sec of provider.sectionsForChapter?.(chapKey) ?? []) {
+          pushRef(sec.ref, `${sec.title} · ${humanRefLabel(sec.ref)}`);
+          if (items.length >= 4) break;
+        }
+        const keyV = provider.keyVerseForChapter?.(chapKey);
+        if (keyV) {
+          const entry = provider.getVerse(keyV);
+          pushRef(
+            keyV,
+            entry
+              ? `Key verse · "${truncateText(entry.text[activeTranslation], 38)}"`
+              : `Key verse · ${humanRefLabel(keyV)}`,
+          );
+        }
+        const firstCanon = `${chapKey}.1`;
+        const firstEntry = provider.getVerse(firstCanon);
+        pushRef(
+          firstCanon,
+          firstEntry
+            ? `"${truncateText(firstEntry.text[activeTranslation], 48)}"`
+            : `${book.name} ${Number(chPref)}:1`,
+        );
+      }
+      for (let ch = 1; ch <= book.chapters && items.length < 8; ch++) {
+        if (chPref && !String(ch).startsWith(chPref)) continue;
+        const chapKey = `${book.code}.${ch}`;
+        const maxV = provider.chapterVerseCount(book.code, ch);
+        const canon = mode === "scope" ? chapKey : `${chapKey}.1`;
+        pushRef(canon, `${book.name} ch. ${ch} (${maxV} vv.)`);
+      }
+      if (items.length > 0) return items.slice(0, 8);
+    }
+  }
+
+  // 3d. Loaded chapters & pericope sections matching query
+  for (const chap of provider.loadedChapters) {
+    if (items.length >= 8) break;
+    const book = BOOK_BY_CODE.get(chap.split(".")[0]);
+    const matches =
+      !q ||
+      chap.toLowerCase().startsWith(q) ||
+      book?.name.toLowerCase().startsWith(q) ||
+      book?.code.toLowerCase().startsWith(q) ||
+      book?.aliases.some((a) => a.startsWith(q));
+    if (!matches) continue;
+
+    // When filtering a specific book/chapter, surface its first pericope section if available
+    if (q) {
+      const secs = provider.sectionsForChapter?.(chap) ?? [];
+      if (secs.length > 0 && items.length < 7) {
+        pushRef(secs[0].ref, `${secs[0].title} · ${humanRefLabel(secs[0].ref)}`);
+      }
+    }
+    const canon = mode === "scope" ? chap : `${chap}.1`;
+    pushRef(canon, `${book?.name ?? chap} ch. ${chap.split(".")[1]}`);
+  }
+
+  // 3e. All 66 canonical books (codes, full names, and grab-bcv aliases like `ps`, `jn`, `1 cor`)
+  if (q.length >= 1) {
+    for (const b of BOOKS) {
+      if (items.length >= 8) break;
+      const hit =
+        b.code.toLowerCase().startsWith(q) ||
+        b.name.toLowerCase().startsWith(q) ||
+        b.aliases.some((a) => a.startsWith(q));
+      if (hit && !items.some((x) => x.label.startsWith(`${b.code}.`) || x.label === b.code)) {
+        const canon = mode === "scope" ? b.code : `${b.code}.1.1`;
+        pushRef(canon, `${b.name} (${b.testament} · ${b.chapters} ch.)`);
+      }
+    }
+  }
+
+  return items.slice(0, 8);
 }
 
 export function completeScript(
@@ -26,20 +419,30 @@ export function completeScript(
   cursor: number,
   activeTranslation: Translation,
   provider: StudyProvider = emptyStudyProvider,
+  context: ScriptCompleteContext = {},
 ): readonly CompletionItem[] {
   const before = source.slice(0, cursor);
   const lineStart = before.lastIndexOf("\n") + 1;
   const lineText = before.slice(lineStart);
 
   let currentRef: string | null = null;
+  let inRuleBlock = false;
+  let inChainBlock = false;
   const prevLines = before.slice(0, lineStart).split("\n");
   for (let i = prevLines.length - 1; i >= 0; i--) {
     const t = prevLines[i].trim();
     if (t.startsWith("@")) {
-      currentRef = parseRef(t.slice(1))?.canonical ?? null;
+      currentRef = parseRef(t.slice(1).split(/\s+#/)[0])?.canonical ?? null;
       break;
     }
-    if (/^(chain|rule)\s+"/.test(t)) break;
+    if (/^rule\s+"/.test(t)) {
+      inRuleBlock = true;
+      break;
+    }
+    if (/^chain\s+"/.test(t)) {
+      inChainBlock = true;
+      break;
+    }
   }
 
   // 1. Inside [ ... ] metadata bracket (no redundant `status` keyword!)
@@ -84,11 +487,17 @@ export function completeScript(
       }));
     }
 
+    const planM = /^plan\s+("?[^"]*)$/.exec(seg);
+    if (planM) {
+      const repStart = cursor - planM[1].length;
+      return suggestPlans(planM[1], repStart, cursor, provider, context.plans ?? [], false);
+    }
+
     const keys = [
       { label: "by ", detail: "actor (human:/source:/ai:)" },
       { label: "verified ", detail: "human:<id> YYYY-MM-DD" },
       { label: "tr ", detail: "optional translation code (BSB, ESV, KJV...)" },
-      { label: 'plan ""', detail: 'optional plan context (e.g. plan "Church 2026")' },
+      { label: 'plan "', detail: 'optional plan context (e.g. plan "The Bible in a Year")' },
       { label: "rel ", detail: "quotes | alludes | fulfills | parallel | contrasts" },
       { label: "date 2026-12-15", detail: "ISO date stamp" },
     ];
@@ -104,27 +513,30 @@ export function completeScript(
       }));
   }
 
-  // 2. Strong's completion
-  const strongsM = /strongs\s*=\s*([A-Za-z0-9]*)$/i.exec(lineText);
+  // 2. Strong's completion (supports `strongs = <word>`, `strongs != <word>`, and `strongs in (..., <word>`)
+  const strongsM =
+    /(?:strongs\s*(?:=|!=)\s*([^\s,)]*)|strongs\s+(?:not\s+)?in\s*\((?:[^)]*,\s*)?([^\s,)]*))$/i.exec(
+      lineText,
+    );
   if (strongsM) {
-    const q = strongsM[1].toLowerCase();
-    const repStart = cursor - strongsM[1].length;
-    return provider.strongsLexicon
-      .filter(
-        (s) =>
-          s.code.toLowerCase().includes(q) ||
-          s.translit.toLowerCase().includes(q) ||
-          s.gloss.toLowerCase().includes(q),
-      )
-      .slice(0, 8)
-      .map((s) => ({
-        label: `${primaryEnglishGloss(s.gloss)} · ${s.code}`,
-        insertText: s.code,
-        detail: `${s.translit} (${s.lemma}) — ${s.gloss}`,
-        kind: "strongs" as const,
-        replaceStart: repStart,
-        replaceEnd: cursor,
-      }));
+    const rawQ = strongsM[1] ?? strongsM[2] ?? "";
+    const repStart = cursor - rawQ.length;
+    return searchStrongsLexicon(rawQ, provider, 8).map((s) => ({
+      label: `${primaryEnglishGloss(s.gloss)} · ${s.code}`,
+      insertText: s.code,
+      detail: `${s.translit} (${s.lemma}) — ${s.gloss}`,
+      kind: "strongs" as const,
+      replaceStart: repStart,
+      replaceEnd: cursor,
+    }));
+  }
+
+  // 2b. Biblical entity completion inside `where`: `entity = <word>` / `entity = "<word>`
+  const entityM = /entity\s*(?:=|!=)\s*("?[^"\s,)]*)$/i.exec(lineText);
+  if (entityM) {
+    const rawQ = entityM[1];
+    const repStart = cursor - rawQ.length;
+    return suggestEntities(rawQ, repStart, cursor, provider, [], false);
   }
 
   // 3. `where ` query field completion
@@ -135,7 +547,7 @@ export function completeScript(
     const fields = [
       { label: "ref in ", detail: "OT | NT | ROM | ISA.52.13-53.12" },
       { label: "strongs = ", detail: "Strong's code (G5485, H2617...)" },
-      { label: "entity = ", detail: 'Entity ("God", "Spirit", "David")' },
+      { label: "entity = ", detail: 'Biblical person or place ("David", "Jerusalem", "Paul")' },
       { label: 'text ~ ""', detail: "Substring match on active translation" },
       { label: "text ~ //i", detail: "Regex on active translation" },
       { label: "has = ", detail: "note | mark | xref | ai" },
@@ -152,49 +564,70 @@ export function completeScript(
       }));
   }
 
-  // 4. Bible ref completion
-  const refTrigger = /(?:@|(?:->|<->|,)\s+|\[\[|\bin\s+)([1-3]?[A-Za-z0-9.]*)$/.exec(lineText);
-  if (refTrigger) {
-    const q = refTrigger[1].toLowerCase();
-    const repStart = cursor - refTrigger[1].length;
-    const items: CompletionItem[] = [];
-    for (const chap of provider.loadedChapters) {
-      const book = BOOK_BY_CODE.get(chap.split(".")[0]);
-      if (
-        chap.toLowerCase().startsWith(q) ||
-        book?.name.toLowerCase().startsWith(q) ||
-        book?.code.toLowerCase().startsWith(q)
-      ) {
-        items.push({
-          label: `${chap}.1`,
-          insertText: `${chap}.1`,
-          detail: `${book?.name ?? chap} ch. ${chap.split(".")[1]}`,
-          kind: "ref",
-          replaceStart: repStart,
-          replaceEnd: cursor,
-        });
-      }
-      if (items.length >= 8) break;
+  // 3b. Contextual `#tag` completion on statement lines (never inside `# comment` lines!)
+  if (!/^\s*#/.test(lineText)) {
+    const tagM = /\s(#[A-Za-z0-9_-]*)$/.exec(lineText);
+    if (tagM) {
+      const repStart = cursor - tagM[1].length;
+      return suggestTags(tagM[1], repStart, cursor, currentRef, provider, context.tags ?? [], true);
     }
-    if (q.length >= 1) {
-      for (const b of BOOKS) {
-        if (items.length >= 8) break;
-        if (
-          (b.code.toLowerCase().startsWith(q) || b.name.toLowerCase().startsWith(q)) &&
-          !items.some((x) => x.label.startsWith(`${b.code}.`))
-        ) {
-          items.push({
-            label: `${b.code}.1.1`,
-            insertText: `${b.code}.1.1`,
-            detail: `${b.name} (${b.testament} · ${b.section})`,
-            kind: "ref",
-            replaceStart: repStart,
-            replaceEnd: cursor,
-          });
-        }
-      }
+  }
+
+  // 4a. Top-level `@` anchor completion (pericopes + key verse + grab-bcv progressive refs!)
+  const anchorM = /^@([1-3]?[A-Za-z0-9.:-]*(?:\s+[A-Za-z0-9.:-]*){0,3})$/.exec(lineText);
+  if (anchorM) {
+    const repStart = cursor - anchorM[1].length;
+    return suggestRefs(anchorM[1], repStart, cursor, "anchor", {
+      currentRef,
+      chainPrevRef: null,
+      currentChapter: context.currentChapter,
+      activeTranslation,
+      provider,
+    });
+  }
+
+  // 4b. Chain hop completion (`GEN.3.15 -> ...`) -> route.bible xrefs from the previous hop!
+  if (inChainBlock) {
+    const chainHopM = /^(?:\s+(?:.+?\s*->\s*)*)([1-3]?[A-Za-z0-9.:-]*(?:\s+[A-Za-z0-9.:-]*){0,2})$/.exec(lineText);
+    if (chainHopM && /^\s+/.test(lineText)) {
+      const beforeFrag = lineText.slice(0, lineText.length - chainHopM[1].length);
+      const prevHopM = /([1-3]?[A-Za-z]+\.\d+(?:\.\d+(?:-\d+(?:\.\d+)?)?)?)\s*->\s*$/.exec(beforeFrag);
+      const chainPrevRef = prevHopM ? parseRef(prevHopM[1])?.canonical ?? null : null;
+      const repStart = cursor - chainHopM[1].length;
+      return suggestRefs(chainHopM[1], repStart, cursor, "chain", {
+        currentRef,
+        chainPrevRef,
+        currentChapter: context.currentChapter,
+        activeTranslation,
+        provider,
+      });
     }
-    return items.slice(0, 8);
+  }
+
+  // 4c. Cross-reference & inline link completion (`xref -> `, `-> `, `<-> `, `[[`, `, `)
+  const xrefTrigger = /(?:(?:->|<->|,)\s+|\[\[)([1-3]?[A-Za-z0-9.:-]*(?:\s+[A-Za-z0-9.:-]*){0,2})$/.exec(lineText);
+  if (xrefTrigger) {
+    const repStart = cursor - xrefTrigger[1].length;
+    return suggestRefs(xrefTrigger[1], repStart, cursor, "xref", {
+      currentRef,
+      chainPrevRef: null,
+      currentChapter: context.currentChapter,
+      activeTranslation,
+      provider,
+    });
+  }
+
+  // 4d. Scope ref completion inside `where ref in ...`
+  const scopeTrigger = /\bin\s+([1-3]?[A-Za-z0-9.:-]*)$/.exec(lineText);
+  if (scopeTrigger) {
+    const repStart = cursor - scopeTrigger[1].length;
+    return suggestRefs(scopeTrigger[1], repStart, cursor, "scope", {
+      currentRef,
+      chainPrevRef: null,
+      currentChapter: context.currentChapter,
+      activeTranslation,
+      provider,
+    });
   }
 
   // 5. After `mark ` -> styles or verse phrase quotes
@@ -212,6 +645,29 @@ export function completeScript(
     }));
   }
 
+  // 5b. Immediately after `mark <style> ` (even before opening quote!) -> suggest real verse phrases
+  const markAfterStyleM = /^\s+mark\s+(gold|blue|green|pink|purple|orange|underline)\s+$/.exec(lineText);
+  if (markAfterStyleM && currentRef) {
+    const firstVerse = expandRefToVerses(currentRef, provider.chapterVerseCount)[0];
+    const verse = provider.getVerse(firstVerse);
+    if (verse) {
+      const phrases = verse.text[activeTranslation]
+        .split(/[,;:.!?—]+/)
+        .map((c) => c.trim())
+        .filter((c) => c.length >= 6 && c.length <= 72)
+        .slice(0, 5)
+        .map((c) => ({
+          label: `"${c}"`,
+          insertText: `"${c}" `,
+          detail: `${activeTranslation} phrase from ${humanRefLabel(firstVerse)}`,
+          kind: "quote" as const,
+          replaceStart: cursor,
+          replaceEnd: cursor,
+        }));
+      if (phrases.length > 0) return phrases;
+    }
+  }
+
   const markQuoteM = /^\s+mark\s+\S+\s+"([^"]*)$/.exec(lineText);
   if (markQuoteM && currentRef) {
     const firstVerse = expandRefToVerses(currentRef, provider.chapterVerseCount)[0];
@@ -222,12 +678,12 @@ export function completeScript(
       return verse.text[activeTranslation]
         .split(/[,;:.!?—]+/)
         .map((c) => c.trim())
-        .filter((c) => c.length >= 6 && c.length <= 48 && c.toLowerCase().includes(q))
+        .filter((c) => c.length >= 6 && c.length <= 72 && c.toLowerCase().includes(q))
         .slice(0, 6)
         .map((c) => ({
           label: `"${c}"`,
           insertText: `${c}"`,
-          detail: `${activeTranslation} phrase from ${firstVerse}`,
+          detail: `${activeTranslation} phrase from ${humanRefLabel(firstVerse)}`,
           kind: "quote" as const,
           replaceStart: repStart,
           replaceEnd: cursor,
@@ -252,14 +708,38 @@ export function completeScript(
       }));
   }
 
-  // 7. Indented statement keywords inside @REF
+  // 7. Indented statement keywords inside @REF or rule
   const indentKw = /^\s+([a-z]*)$/.exec(lineText);
-  if (indentKw && currentRef) {
+  if (indentKw && inRuleBlock) {
     const q = indentKw[1].toLowerCase();
     const repStart = cursor - indentKw[1].length;
     return [
+      { label: "where ", detail: "filter verses, notes, or marks (supports strongs = )" },
+      { label: "mark gold #", detail: "highlight matching verses with style + optional #tag" },
+      { label: "tag #", detail: "auto-tag matching notes or marks without adding a highlight" },
+    ]
+      .filter((c) => c.label.startsWith(q))
+      .map((c) => ({
+        label: c.label.trim(),
+        insertText: c.label,
+        detail: c.detail,
+        kind: "keyword" as const,
+        replaceStart: repStart,
+        replaceEnd: cursor,
+      }));
+  }
+  if (indentKw && currentRef) {
+    const q = indentKw[1].toLowerCase();
+    const repStart = cursor - indentKw[1].length;
+    const topXref = provider.suggestXrefs?.(currentRef)?.[0];
+    return [
       { label: "mark ", detail: 'mark <style> ["phrase"] [#tag]' },
-      { label: "xref -> ", detail: "directed cross-reference" },
+      {
+        label: "xref -> ",
+        detail: topXref
+          ? `directed cross-reference (e.g. ${topXref.ref} · ${humanRefLabel(topXref.ref)})`
+          : "directed cross-reference",
+      },
       { label: "xref <-> ", detail: "bidirectional cross-reference" },
       { label: 'note ""', detail: "single-line note" },
       { label: "note:\n    - ", detail: "multi-line outline note" },
@@ -281,10 +761,11 @@ export function completeScript(
   if (topKw && topKw[1].length > 0) {
     const q = topKw[1].toLowerCase();
     const repStart = cursor - topKw[1].length;
+    const defaultAnchor = context.currentChapter ? `@${context.currentChapter}.1` : "@ROM.8.1";
     return [
-      { label: "@ROM.8.1", detail: "anchor a verse or cross-chapter range" },
+      { label: defaultAnchor, detail: "anchor a verse, pericope, or cross-chapter range" },
       { label: 'chain ""', detail: "ordered cross-reference chain" },
-      { label: 'rule ""', detail: "declarative Strong's / pattern highlight rule" },
+      { label: 'rule ""', detail: "declarative highlight or auto-tag rule" },
       { label: "by human:dylan", detail: "strict-blame document actor" },
       { label: "v11n eng", detail: "versification (eng | org | lxx)" },
     ]
@@ -310,7 +791,9 @@ export interface QueryCompleteContext {
   readonly entities?: readonly string[];
 }
 
-const TARGET_FIELDS: Readonly<Record<string, ReadonlyArray<{ readonly label: string; readonly insert: string; readonly detail: string }>>> = {
+const TARGET_FIELDS: Readonly<
+  Record<string, ReadonlyArray<{ readonly label: string; readonly insert: string; readonly detail: string }>>
+> = {
   verses: [
     { label: "ref in", insert: "ref in ", detail: "OT | NT | book | chapter | pericope" },
     { label: "strongs =", insert: "strongs = ", detail: "Greek/Hebrew Strong's number (G5485, H2617)" },
@@ -318,7 +801,7 @@ const TARGET_FIELDS: Readonly<Record<string, ReadonlyArray<{ readonly label: str
     { label: 'text ~ ""', insert: 'text ~ ""', detail: "case-insensitive substring match" },
     { label: "text ~ //i", insert: "text ~ //i", detail: "regex on active translation" },
     { label: "text[KJV] ~", insert: 'text[KJV] ~ ""', detail: "search specifically in KJV" },
-    { label: "entity =", insert: 'entity = "', detail: 'biblical entity ("Spirit", "David", "God")' },
+    { label: "entity =", insert: 'entity = "', detail: 'biblical person or place ("David", "Jerusalem")' },
     { label: "testament =", insert: "testament = ", detail: "OT | NT" },
     { label: "section =", insert: "section = ", detail: "Torah | Wisdom | Prophets | Gospels | Epistles" },
     { label: "not ", insert: "not ", detail: "negate next condition" },
@@ -351,7 +834,7 @@ const TARGET_FIELDS: Readonly<Record<string, ReadonlyArray<{ readonly label: str
   reads: [
     { label: "ref in", insert: "ref in ", detail: "OT | NT | ROM | PSA" },
     { label: "date =", insert: "date = ", detail: "2026-* | 2025-* | YYYY-MM-DD" },
-    { label: "plan =", insert: 'plan = "', detail: 'reading plan name (e.g. "Church 2026")' },
+    { label: "plan =", insert: 'plan = "', detail: 'reading plan name (e.g. "The Bible in a Year")' },
     { label: "tr =", insert: "tr = ", detail: "BSB | KJV | ESV (translation read)" },
     { label: "by =", insert: "by = ", detail: "human:dylan" },
   ],
@@ -479,6 +962,21 @@ export function completeQuery(
       }));
   }
 
+  // 4a. Strong's list value position: `strongs in (G4151, <partial>`
+  const strongsInM = /strongs\s+(?:not\s+)?in\s*\((?:[^)]*,\s*)?([^\s,)]*)$/i.exec(before);
+  if (strongsInM) {
+    const rawVal = strongsInM[1];
+    const repStart = cursor - rawVal.length;
+    return searchStrongsLexicon(rawVal, provider, 8).map((s) => ({
+      label: `${primaryEnglishGloss(s.gloss)} · ${s.code}`,
+      insertText: s.code,
+      detail: `${s.translit} (${s.lemma}) — ${s.gloss}`,
+      kind: "strongs" as const,
+      replaceStart: repStart,
+      replaceEnd: cursor,
+    }));
+  }
+
   // 4. Value position: `<field> <op> <partial-value>`
   const valM = /([A-Za-z]+(?:\[(?:BSB|KJV)\])?)\s*(=|!=|~|\bin)\s*("?[^"\s()]*)$/i.exec(before);
   if (valM) {
@@ -489,25 +987,29 @@ export function completeQuery(
     const repStart = cursor - rawVal.length;
 
     if (field === "strongs") {
-      return provider.strongsLexicon
-        .filter(
-          (s) =>
-            s.code.toLowerCase().includes(q) ||
-            s.translit.toLowerCase().includes(q) ||
-            s.gloss.toLowerCase().includes(q),
-        )
-        .slice(0, 8)
-        .map((s) => ({
-          label: `${primaryEnglishGloss(s.gloss)} · ${s.code}`,
-          insertText: `${s.code} `,
-          detail: `${s.translit} (${s.lemma}) — ${s.gloss}`,
-          kind: "strongs" as const,
-          replaceStart: repStart,
-          replaceEnd: cursor,
-        }));
+      return searchStrongsLexicon(q, provider, 8).map((s) => ({
+        label: `${primaryEnglishGloss(s.gloss)} · ${s.code}`,
+        insertText: `${s.code} `,
+        detail: `${s.translit} (${s.lemma}) — ${s.gloss}`,
+        kind: "strongs" as const,
+        replaceStart: repStart,
+        replaceEnd: cursor,
+      }));
     }
 
     if (op === "in" || field === "ref" || field === "from" || field === "to") {
+      // Progressive grab-bcv + pericope completion when typing a dotted/numbered chapter or verse scope!
+      if (/[.:0-9]/.test(rawVal)) {
+        const prog = suggestRefs(rawVal, repStart, cursor, "scope", {
+          currentRef: null,
+          chainPrevRef: null,
+          activeTranslation: "BSB",
+          provider,
+          appendSpace: true,
+        });
+        if (prog.length > 0) return prog;
+      }
+
       const scopes: Array<{ label: string; insert: string; detail: string }> = [
         { label: "OT", insert: "OT ", detail: "Old Testament" },
         { label: "NT", insert: "NT ", detail: "New Testament" },
@@ -635,32 +1137,12 @@ export function completeQuery(
     }
 
     if (field === "tag") {
-      return (ctx.tags ?? [])
-        .filter((t) => t.toLowerCase().includes(q))
-        .slice(0, 8)
-        .map((t) => ({
-          label: t,
-          insertText: `${t} `,
-          detail: "study tag",
-          kind: "keyword" as const,
-          replaceStart: repStart,
-          replaceEnd: cursor,
-        }));
+      const userTags = (ctx.tags ?? []).map((tag) => ({ tag, count: 1 }));
+      return suggestTags(rawVal, repStart, cursor, null, provider, userTags, true);
     }
 
     if (field === "plan") {
-      const plans = Array.from(new Set([...(ctx.plans ?? []), "Church 2026"]));
-      return plans
-        .filter((p) => p.toLowerCase().includes(q))
-        .slice(0, 6)
-        .map((p) => ({
-          label: `"${p}"`,
-          insertText: `"${p}" `,
-          detail: "reading plan",
-          kind: "quote" as const,
-          replaceStart: repStart,
-          replaceEnd: cursor,
-        }));
+      return suggestPlans(rawVal, repStart, cursor, provider, ctx.plans ?? [], true);
     }
 
     if (field === "date") {
@@ -679,18 +1161,8 @@ export function completeQuery(
     }
 
     if (field === "entity") {
-      const ents = Array.from(new Set([...(ctx.entities ?? []), "God", "Spirit", "Jesus", "Christ", "David"]));
-      return ents
-        .filter((e) => e.toLowerCase().includes(q))
-        .slice(0, 8)
-        .map((e) => ({
-          label: `"${e}"`,
-          insertText: `"${e}" `,
-          detail: "biblical entity",
-          kind: "quote" as const,
-          replaceStart: repStart,
-          replaceEnd: cursor,
-        }));
+      const fallback = Array.from(new Set([...(ctx.entities ?? []), "God", "Spirit", "Jesus", "Christ", "David"]));
+      return suggestEntities(rawVal, repStart, cursor, provider, fallback, true);
     }
 
     if (field === "kind") {
@@ -810,6 +1282,7 @@ export function completeQuery(
 export interface InlineCompleteContext {
   readonly tags?: readonly { readonly tag: string; readonly count: number }[];
   readonly chains?: readonly string[];
+  readonly plans?: readonly string[];
 }
 
 export type InlineIntent = "note" | "mark" | "xref" | "chain" | "read" | null;
@@ -817,11 +1290,12 @@ export type InlineIntent = "note" | "mark" | "xref" | "chain" | "read" | null;
 export function detectInlineIntent(input: string): InlineIntent {
   const t = input.trim();
   if (!t || t.startsWith("/")) return null;
-  if (/^mark\b/i.test(t)) return "mark";
-  if (/^(xref\b|->|<->)/i.test(t)) return "xref";
-  if (/^chain\b/i.test(t)) return "chain";
-  if (/^read\b/i.test(t)) return "read";
-  return "note";
+  if (/^mark$/i.test(t)) return "mark";
+  if (/^(?:xref|->|<->)$/i.test(t)) return "xref";
+  if (/^chain$/i.test(t)) return "chain";
+  if (/^read$/i.test(t)) return "read";
+  const norm = normalizeInlineInput(t);
+  return norm ? norm.kind : "note";
 }
 
 export function completeInlineVerseInput(
@@ -844,6 +1318,14 @@ export function completeInlineVerseInput(
       ?.text[activeTranslation].split(/[,;:.!?—]+/)
       .map((c) => c.trim())
       .find((c) => c.length >= 6 && c.length <= 36);
+    const topXrefs = provider.suggestXrefs?.(verseRef) ?? [];
+    const topTopics = provider.suggestTopicsForRef?.(verseRef) ?? [];
+    const tagPreview =
+      topTopics.length > 0
+        ? topTopics.slice(0, 3).join(", ")
+        : context.tags && context.tags.length > 0
+          ? context.tags.slice(0, 3).map((t) => t.tag).join(", ")
+          : null;
 
     return [
       {
@@ -857,7 +1339,10 @@ export function completeInlineVerseInput(
       {
         label: "/xref",
         insertText: "-> ",
-        detail: "Link a cross-reference with grab-bcv autocomplete",
+        detail:
+          topXrefs.length > 0
+            ? `Link cross-ref (e.g. ${topXrefs.slice(0, 2).map((x) => x.ref).join(", ")})`
+            : "Link a cross-reference with grab-bcv autocomplete",
         kind: "ref" as const,
         replaceStart: 0,
         replaceEnd: cursor,
@@ -865,10 +1350,7 @@ export function completeInlineVerseInput(
       {
         label: "/tag",
         insertText: "#",
-        detail:
-          context.tags && context.tags.length > 0
-            ? `Reuse #tag (${context.tags.slice(0, 3).map((t) => t.tag).join(", ")})`
-            : "Add a #tag to this note",
+        detail: tagPreview ? `Add #tag (${tagPreview})` : "Add a #tag to this note",
         kind: "keyword" as const,
         replaceStart: 0,
         replaceEnd: cursor,
@@ -903,22 +1385,11 @@ export function completeInlineVerseInput(
     ].filter((c) => c.label.slice(1).startsWith(q));
   }
 
-  // 2. `#tag` autocomplete anywhere in the input (reuses existing study tags!)
+  // 2. `#tag` autocomplete anywhere in the input (reuses study tags + passage-specific route.bible topics!)
   const tagM = /(?:^|\s)(#[A-Za-z0-9_-]*)$/.exec(before);
-  if (tagM && context.tags && context.tags.length > 0) {
-    const prefix = tagM[1].toLowerCase();
+  if (tagM) {
     const repStart = cursor - tagM[1].length;
-    const matches = context.tags
-      .filter((t) => t.tag.toLowerCase().startsWith(prefix))
-      .slice(0, 6)
-      .map((t) => ({
-        label: t.tag,
-        insertText: `${t.tag} `,
-        detail: `used ${t.count}× in study`,
-        kind: "keyword" as const,
-        replaceStart: repStart,
-        replaceEnd: cursor,
-      }));
+    const matches = suggestTags(tagM[1], repStart, cursor, verseRef, provider, context.tags ?? [], true);
     if (matches.length > 0) return matches;
   }
 
@@ -948,7 +1419,14 @@ export function completeInlineVerseInput(
 
   const synthetic = `@${verseRef}\n  ${input}`;
   const offset = verseRef.length + 4;
-  return completeScript(synthetic, offset + cursor, activeTranslation, provider).map((item) => ({
+  const parsedChap = parseRef(verseRef);
+  const currentChapter =
+    parsedChap && parsedChap.chapter !== null ? `${parsedChap.book}.${parsedChap.chapter}` : undefined;
+  return completeScript(synthetic, offset + cursor, activeTranslation, provider, {
+    currentChapter,
+    tags: context.tags,
+    plans: context.plans,
+  }).map((item) => ({
     ...item,
     replaceStart: Math.max(0, item.replaceStart - offset),
     replaceEnd: Math.max(0, item.replaceEnd - offset),
