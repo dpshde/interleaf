@@ -1063,14 +1063,15 @@ export function applyGuiMarkToSource(
 }
 
 /**
- * Adds a directed `xref -> <targetRef>` under `@<anchorRef>` if one does not
- * already link those two references.
+ * Adds a directed (`->`) or bidirectional (`<->`) `xref` under `@<anchorRef>`
+ * if one does not already link those two references.
  */
 export function applyGuiXrefToSource(
   source: string,
   anchorRef: string,
   targetRef: string,
   actor = "human:dylan",
+  bidirectional = false,
 ): string {
   const doc = parseDocument(source);
   const exists = doc.artifacts.some(
@@ -1082,7 +1083,8 @@ export function applyGuiXrefToSource(
   if (exists) return source;
   const needBy = doc.header.by !== actor;
   const meta = needBy ? ` [by ${actor}]` : "";
-  return insertIntoRefBlock(source, anchorRef, `  xref -> ${targetRef}${meta}`);
+  const arrow = bidirectional ? "<->" : "->";
+  return insertIntoRefBlock(source, anchorRef, `  xref ${arrow} ${targetRef}${meta}`);
 }
 
 export function applyGuiPhraseMarkToSource(

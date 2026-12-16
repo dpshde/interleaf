@@ -333,6 +333,7 @@ const Msg = UiSchema.TaggedEnum({
   ChapterEnteredView: { chapter: Schema.String },
   // Drag-to-select multiple verses in sequence (or click chapter/book heading)
   VersePointerDown: { ref: Schema.String, shift: Schema.Boolean },
+  OpenVerseDock: { ref: Schema.String },
   SelectScopeRef: { ref: Schema.String },
   VersePointerEnter: { ref: Schema.String },
   DocumentPointerUp: {},
@@ -353,7 +354,11 @@ const Msg = UiSchema.TaggedEnum({
   InlineCompleteClose: {},
   SubmitInline: {},
   QuickMark: { style: Schema.String },
-  QuickAddXref: { anchorRef: Schema.String, targetRef: Schema.String },
+  QuickAddXref: {
+    anchorRef: Schema.String,
+    targetRef: Schema.String,
+    bidirectional: Schema.Boolean,
+  },
   OpenQuickRule: {
     mode: QuickRuleMode,
     strongsCode: Schema.NullOr(Schema.String),
@@ -2718,6 +2723,7 @@ export const App = Html.component({
       { preventDefault: true },
     ),
     HtmlSubscription.onDocument("pointerup", () => Msg.DocumentPointerUp()),
+    HtmlSubscription.onDocument("pointercancel", () => Msg.DocumentPointerUp()),
     HtmlSubscription.onWindow("scroll", () => checkScrollPosition(model.currentChapter)),
     ...(isGitHubConnected(model)
       ? [
@@ -2883,6 +2889,24 @@ export const App = Html.component({
                 inlineCursor: 0,
                 inlineCompleteOpen: false,
               });
+        return !getStudyTools()
+          ? step.run(LoadStudyTools.make().pipe(Command.map(() => Msg.DataHydrated())))
+          : step;
+      },
+
+      OpenVerseDock: ({ ref }) => {
+        const step = $.evolve({
+          selAnchor: ref,
+          selFocus: ref,
+          isDragging: false,
+          selectedPhrase: null,
+          editingNoteStart: null,
+          quickRule: null,
+          openPanel: "none",
+          inlineDraft: "",
+          inlineCursor: 0,
+          inlineCompleteOpen: false,
+        });
         return !getStudyTools()
           ? step.run(LoadStudyTools.make().pipe(Command.map(() => Msg.DataHydrated())))
           : step;
@@ -3128,8 +3152,14 @@ export const App = Html.component({
         }).run(...persistSourceCmds($.model, nextModel, nextRev));
       },
 
-      QuickAddXref: ({ anchorRef, targetRef }) => {
-        const nextSource = applyGuiXrefToSource($.model.source, anchorRef, targetRef, "human:dylan");
+      QuickAddXref: ({ anchorRef, targetRef, bidirectional }) => {
+        const nextSource = applyGuiXrefToSource(
+          $.model.source,
+          anchorRef,
+          targetRef,
+          "human:dylan",
+          bidirectional,
+        );
         if (nextSource === $.model.source) return $.model;
         const nextRev = $.model.syncEditRev + 1;
         const nextModel = { ...$.model, source: nextSource, presetId: "saved", syncEditRev: nextRev };
@@ -5905,7 +5935,13 @@ export const App = Html.component({
                                 hasVerifiedMargin && "has-note",
                                 hasPendingAi && "has-ai",
                               )
-                              .attr("title", numDisp.note ?? humanRefLabel(vr))
+                              .attr(
+                                "title",
+                                numDisp.note ??
+                                  (hasVerifiedMargin
+                                    ? `${humanRefLabel(vr)} — click to view notes & cross-references`
+                                    : humanRefLabel(vr)),
+                              )
                               .children(numDisp.label),
                             renderInlineVerseText(h, v, model.translation, staticMarks, ruleMarks),
                           );
@@ -5923,58 +5959,77 @@ export const App = Html.component({
                               model.marginNotes === "preview" ? !isToggled : isToggled;
                             const noteCountLabel =
                               notes.length > 1 ? `${notes.length} notes` : "note";
-                            return h.div
-                              .key(`sn:${ref}`)
-                              .class("sidenote", isExpanded ? "is-open" : "is-collapsed")
-                              .children(
-                                h.button
-                                  .class("sidenote-toggle")
-                                  .attr("type", "button")
-                                  .attr("aria-expanded", isExpanded ? "true" : "false")
-                                  .attr(
-                                    "aria-label",
-                                    isExpanded
-                                      ? `Hide margin ${noteCountLabel} on verse ${verseLabel}`
-                                      : `Preview margin ${noteCountLabel} on verse ${verseLabel}`,
-                                  )
-                                  .attr(
-                                    "title",
-                                    isExpanded
-                                      ? `Hide ${noteCountLabel} on v. ${verseLabel}`
-                                      : `Preview ${noteCountLabel} on v. ${verseLabel}`,
-                                  )
-                                  .on("click", Msg.ToggleMarginNote({ ref }))
-                                  .children(
-                                    icon(h, I.note, 12),
-                                    h.span.class("sn-num").children(verseLabel),
-                                    notes.length > 1
-                                      ? h.span.class("sn-count").children(`· ${notes.length}`)
-                                      : null,
-                                    isExpanded
-                                      ? h.span.class("sn-hide-label").children("Hide")
-                                      : null,
-                                  ),
-                                isExpanded
-                                  ? h.div
-                                      .class("sidenote-body")
-                                      .on("click", Msg.VersePointerDown({ ref, shift: false }))
-                                      .children(
-                                        ...notes.map((note) =>
-                                          h.div
-                                            .key(`sn-item:${note.id}`)
-                                            .class("sidenote-item")
-                                            .children(
-                                              renderInlineNote(
-                                                h,
-                                                note.text,
-                                                note.tags,
-                                                note.computedTags,
-                                              ),
-                                            ),
-                                        ),
+                              return h.div
+                                .key(`sn:${ref}`)
+                                .class("sidenote", isExpanded ? "is-open" : "is-collapsed")
+                                .children(
+                                  h.div.class("sidenote-head").children(
+                                    h.button
+                                      .class("sidenote-toggle")
+                                      .attr("type", "button")
+                                      .attr("aria-expanded", isExpanded ? "true" : "false")
+                                      .attr(
+                                        "aria-label",
+                                        isExpanded
+                                          ? `Hide margin ${noteCountLabel} on verse ${verseLabel}`
+                                          : `Preview margin ${noteCountLabel} on verse ${verseLabel}`,
                                       )
-                                  : null,
-                              );
+                                      .attr(
+                                        "title",
+                                        isExpanded
+                                          ? `Hide ${noteCountLabel} preview on v. ${verseLabel}`
+                                          : `Preview ${noteCountLabel} on v. ${verseLabel}`,
+                                      )
+                                      .on("click", Msg.ToggleMarginNote({ ref }))
+                                      .children(
+                                        icon(h, I.note, 12),
+                                        h.span.class("sn-num").children(verseLabel),
+                                        notes.length > 1
+                                          ? h.span.class("sn-count").children(`· ${notes.length}`)
+                                          : null,
+                                        isExpanded
+                                          ? h.span.class("sn-hide-label").children("Hide")
+                                          : null,
+                                      ),
+                                    h.button
+                                      .class("sn-open-btn")
+                                      .attr("type", "button")
+                                      .attr("title", `Open full ${noteCountLabel} popup for v. ${verseLabel}`)
+                                      .on("click", Msg.OpenVerseDock({ ref }))
+                                      .children("Open"),
+                                  ),
+                                  isExpanded
+                                    ? h.div
+                                        .class("sidenote-body")
+                                        .attr("role", "button")
+                                        .attr("tabindex", "0")
+                                        .attr("title", `Click to open full ${noteCountLabel} popup for v. ${verseLabel}`)
+                                        .on("click", Msg.OpenVerseDock({ ref }))
+                                        .on(
+                                          "keydown",
+                                          ({ key }) =>
+                                            key === "Enter" || key === " "
+                                              ? Msg.OpenVerseDock({ ref })
+                                              : undefined,
+                                          { preventDefault: true },
+                                        )
+                                        .children(
+                                          ...notes.map((note) =>
+                                            h.div
+                                              .key(`sn-item:${note.id}`)
+                                              .class("sidenote-item")
+                                              .children(
+                                                renderInlineNote(
+                                                  h,
+                                                  note.text,
+                                                  note.tags,
+                                                  note.computedTags,
+                                                ),
+                                              ),
+                                          ),
+                                        )
+                                    : null,
+                                );
                           }),
                         )
                       : null,
@@ -6154,24 +6209,38 @@ export const App = Html.component({
                   : draftSuggestedXrefs.length > 0
                     ? h.div.class("xref-rec-row is-composer").children(
                         h.span.class("xref-rec-label").children("Add xref"),
-                        ...draftSuggestedXrefs.map((rec) =>
-                          h.button
-                            .key(`drec:${rec.targetRef}`)
-                            .class("xref-rec-btn")
-                            .attr("type", "button")
-                            .attr(
-                              "title",
-                              `Add xref -> ${rec.targetRef} under @${rec.anchorRef}`,
-                            )
-                            .on(
-                              "click",
-                              Msg.QuickAddXref({
-                                anchorRef: rec.anchorRef,
-                                targetRef: rec.targetRef,
-                              }),
-                            )
-                            .children(`+ → ${humanRefLabel(rec.targetRef)}`),
-                        ),
+                        ...draftSuggestedXrefs.map((rec) => {
+                          const label = humanRefLabel(rec.targetRef);
+                          return h.span.key(`drec:${rec.targetRef}`).class("xref-rec-pill").children(
+                            h.button
+                              .class("xref-rec-main")
+                              .attr("type", "button")
+                              .attr("title", `Add directed xref -> ${rec.targetRef} under @${rec.anchorRef}`)
+                              .on(
+                                "click",
+                                Msg.QuickAddXref({
+                                  anchorRef: rec.anchorRef,
+                                  targetRef: rec.targetRef,
+                                  bidirectional: false,
+                                }),
+                              )
+                              .children(`→ ${label}`),
+                            h.button
+                              .class("xref-rec-bi")
+                              .attr("type", "button")
+                              .attr("aria-label", `Add bidirectional xref to ${label}`)
+                              .attr("title", `Add bidirectional xref <-> ${rec.targetRef} under @${rec.anchorRef}`)
+                              .on(
+                                "click",
+                                Msg.QuickAddXref({
+                                  anchorRef: rec.anchorRef,
+                                  targetRef: rec.targetRef,
+                                  bidirectional: true,
+                                }),
+                              )
+                              .children("↔"),
+                          );
+                        }),
                       )
                     : null,
               ),
@@ -6382,24 +6451,38 @@ export const App = Html.component({
                                   (noteSuggestedByNoteId.get(n.id)?.length ?? 0) > 0
                                     ? h.div.class("xref-rec-row is-in-note").children(
                                         h.span.class("xref-rec-label").children("Add xref"),
-                                        ...(noteSuggestedByNoteId.get(n.id) ?? []).map((rec) =>
-                                          h.button
-                                            .key(`nrec:${n.id}:${rec.targetRef}`)
-                                            .class("xref-rec-btn")
-                                            .attr("type", "button")
-                                            .attr(
-                                              "title",
-                                              `Add xref -> ${rec.targetRef} under @${rec.anchorRef}`,
-                                            )
-                                            .on(
-                                              "click",
-                                              Msg.QuickAddXref({
-                                                anchorRef: rec.anchorRef,
-                                                targetRef: rec.targetRef,
-                                              }),
-                                            )
-                                            .children(`+ → ${humanRefLabel(rec.targetRef)}`),
-                                        ),
+                                        ...(noteSuggestedByNoteId.get(n.id) ?? []).map((rec) => {
+                                          const label = humanRefLabel(rec.targetRef);
+                                          return h.span.key(`nrec:${n.id}:${rec.targetRef}`).class("xref-rec-pill").children(
+                                            h.button
+                                              .class("xref-rec-main")
+                                              .attr("type", "button")
+                                              .attr("title", `Add directed xref -> ${rec.targetRef} under @${rec.anchorRef}`)
+                                              .on(
+                                                "click",
+                                                Msg.QuickAddXref({
+                                                  anchorRef: rec.anchorRef,
+                                                  targetRef: rec.targetRef,
+                                                  bidirectional: false,
+                                                }),
+                                              )
+                                              .children(`→ ${label}`),
+                                            h.button
+                                              .class("xref-rec-bi")
+                                              .attr("type", "button")
+                                              .attr("aria-label", `Add bidirectional xref to ${label}`)
+                                              .attr("title", `Add bidirectional xref <-> ${rec.targetRef} under @${rec.anchorRef}`)
+                                              .on(
+                                                "click",
+                                                Msg.QuickAddXref({
+                                                  anchorRef: rec.anchorRef,
+                                                  targetRef: rec.targetRef,
+                                                  bidirectional: true,
+                                                }),
+                                              )
+                                              .children("↔"),
+                                          );
+                                        }),
                                       )
                                     : null,
                                   h.div.class("dock-note-foot", n.tags.length === 0 && "no-tags").children(
