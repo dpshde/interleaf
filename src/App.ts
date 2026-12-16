@@ -1801,28 +1801,67 @@ function renderOmniTextWithAtRefs(
   );
 }
 
+function renderNoteInlineSegments(
+  h: Html.H<Msg>,
+  text: string,
+  keyPrefix: string,
+): Array<View.Content<Msg>> {
+  const parts: Array<View.Content<Msg>> = [];
+  let last = 0;
+  for (const m of text.matchAll(/\[\[([^\]]+)\]\]/g)) {
+    const start = m.index ?? 0;
+    if (start > last) {
+      parts.push(...renderTextWithAtRefs(h, text.slice(last, start), `${keyPrefix}:${last}`, "ref-inline"));
+    }
+    const parsed = parseRef(m[1]);
+    const canon = parsed?.canonical ?? m[1];
+    parts.push(renderRefLink(h, `${keyPrefix}:${start}:${canon}`, canon, humanRefLabel(canon), "ref-inline"));
+    last = start + m[0].length;
+  }
+  if (last < text.length) {
+    parts.push(...renderTextWithAtRefs(h, text.slice(last), `${keyPrefix}:${last}`, "ref-inline"));
+  }
+  return parts;
+}
+
+function renderNoteRichLines(
+  h: Html.H<Msg>,
+  text: string,
+  keyPrefix: string,
+): Array<View.Content<Msg>> {
+  const rawLines = text.replace(/\r\n/g, "\n").split("\n");
+  const out: Array<View.Content<Msg>> = [];
+  for (let i = 0; i < rawLines.length; i++) {
+    const line = rawLines[i];
+    if (!line.trim()) continue;
+    const multiDash = line.match(/^\s*(-{1,3})\s+(.*)$/);
+    if (multiDash) {
+      const leadingSpaces = line.length - line.trimStart().length;
+      const dashCount = multiDash[1].length;
+      const level = Math.min(3, dashCount > 1 ? dashCount : Math.floor(leadingSpaces / 2) + 1);
+      const marker = level === 1 ? "•" : level === 2 ? "◦" : "▪";
+      out.push(
+        h.div.key(`${keyPrefix}:b:${i}`).class(`note-bullet lvl-${level}`).children(
+          h.span.class("note-bullet-dot").attr("aria-hidden", "true").children(marker),
+          h.span.class("note-bullet-text").children(...renderNoteInlineSegments(h, multiDash[2], `${keyPrefix}:l:${i}`)),
+        ),
+      );
+    } else {
+      out.push(
+        h.p.key(`${keyPrefix}:p:${i}`).class("note-para").children(...renderNoteInlineSegments(h, line, `${keyPrefix}:l:${i}`)),
+      );
+    }
+  }
+  return out;
+}
+
 function renderInlineNote(
   h: Html.H<Msg>,
   text: string,
   tags: readonly string[],
   computedTags?: readonly string[],
 ) {
-  const parts: Array<View.Content<Msg>> = [];
-  let last = 0;
-  for (const m of text.matchAll(/\[\[([^\]]+)\]\]/g)) {
-    const start = m.index ?? 0;
-    if (start > last) {
-      parts.push(...renderTextWithAtRefs(h, text.slice(last, start), `ir:${last}`, "ref-inline"));
-    }
-    const parsed = parseRef(m[1]);
-    const canon = parsed?.canonical ?? m[1];
-    parts.push(renderRefLink(h, `ir:${start}:${canon}`, canon, humanRefLabel(canon), "ref-inline"));
-    last = start + m[0].length;
-  }
-  if (last < text.length) {
-    parts.push(...renderTextWithAtRefs(h, text.slice(last), `ir:${last}`, "ref-inline"));
-  }
-
+  const parts = renderNoteInlineSegments(h, text, "ir");
   const computedSet = new Set((computedTags ?? []).map((t) => t.toLowerCase()));
   return h.span.class("note-text").children(
     ...parts,
@@ -5775,47 +5814,110 @@ export const App = Html.component({
                         ),
                       ),
                     ),
-                    ...selNotes.map((n) =>
-                      model.editingNoteStart === n.line
-                        ? h.form
-                            .key(`edit:${n.id}`)
-                            .class("note-edit-form")
-                            .on("submit", Msg.SaveEditNote())
-                            .children(
-                              h.textarea
-                                .class("note-edit-area")
-                                .attr("rows", String(Math.min(5, Math.max(2, n.text.split("\n").length))))
-                                .value(model.editingNoteDraft)
-                                .on("input", ({ value }) => Msg.EditNoteInput({ value }))
-                                .on(
-                                  "keydown",
-                                  ({ key, meta, ctrl }) => {
-                                    if (key === "Escape") return Msg.CancelEditNote();
-                                    if (key === "Enter" && (meta || ctrl)) return Msg.SaveEditNote();
-                                    return undefined;
-                                  },
-                                  { preventDefault: true },
-                                ),
-                              h.div.class("note-edit-actions").children(
-                                h.button.class("drop-pill is-active").attr("type", "submit").children("Save"),
-                                h.button
-                                  .class("drop-pill")
-                                  .attr("type", "button")
-                                  .on("click", Msg.CancelEditNote())
-                                  .children("Cancel"),
-                              ),
-                            )
-                        : h.div.key(n.id).class("d-item").children(
-                            isPrimaryFile(n.sourceFile)
-                              ? h.span
-                                  .class("editable-note")
-                                  .attr("title", "Click to edit this note in place")
-                                  .on("click", Msg.StartEditNote({ startLine: n.line, endLine: n.endLine, text: n.text }))
-                                  .children(renderInlineNote(h, n.text, n.tags, n.computedTags))
-                              : h.span.class("readonly-note").children(renderInlineNote(h, n.text, n.tags, n.computedTags)),
-                            blamePill(h, n.blame, n.line, n.endLine, n.sourceFile),
+                    selNotes.length > 0
+                      ? h.div.class("dock-notes-section").children(
+                          h.div.class("dock-section-head").children(
+                            icon(h, I.note, 12),
+                            selNotes.length === 1 ? "Note" : `Notes · ${selNotes.length}`,
                           ),
-                    ),
+                          h.div.class("dock-notes-list").children(
+                            ...selNotes.map((n) => {
+                              const canEdit = isPrimaryFile(n.sourceFile);
+                              const pendingAi = isUnverifiedAi(n.blame);
+                              const computedSet = new Set((n.computedTags ?? []).map((t) => t.toLowerCase()));
+                              if (model.editingNoteStart === n.line) {
+                                return h.form
+                                  .key(`edit:${n.id}`)
+                                  .class("dock-note is-editing note-edit-form")
+                                  .on("submit", Msg.SaveEditNote())
+                                  .children(
+                                    h.textarea
+                                      .class("note-edit-area")
+                                      .attr("rows", String(Math.min(6, Math.max(2, n.text.split("\n").length))))
+                                      .value(model.editingNoteDraft)
+                                      .on("input", ({ value }) => Msg.EditNoteInput({ value }))
+                                      .on(
+                                        "keydown",
+                                        ({ key, meta, ctrl }) => {
+                                          if (key === "Escape") return Msg.CancelEditNote();
+                                          if (key === "Enter" && (meta || ctrl)) return Msg.SaveEditNote();
+                                          return undefined;
+                                        },
+                                        { preventDefault: true },
+                                      ),
+                                    h.div.class("note-edit-actions").children(
+                                      h.button.class("drop-pill is-active").attr("type", "submit").children("Save"),
+                                      h.button
+                                        .class("drop-pill")
+                                        .attr("type", "button")
+                                        .on("click", Msg.CancelEditNote())
+                                        .children("Cancel"),
+                                      h.span.class("note-edit-hint").children("⌘↵ to save · Esc to cancel"),
+                                    ),
+                                  );
+                              }
+                              return h.article
+                                .key(n.id)
+                                .class(
+                                  "dock-note",
+                                  canEdit && "is-editable",
+                                  pendingAi && "is-ai",
+                                  !pendingAi && n.blame.verifiedBy && "is-verified",
+                                )
+                                .children(
+                                  canEdit
+                                    ? h.div
+                                        .class("dock-note-body is-editable")
+                                        .attr("role", "button")
+                                        .attr("tabindex", "0")
+                                        .attr("title", "Click to edit note")
+                                        .on("click", Msg.StartEditNote({ startLine: n.line, endLine: n.endLine, text: n.text }))
+                                        .on(
+                                          "keydown",
+                                          ({ key }) =>
+                                            key === "Enter" || key === " "
+                                              ? Msg.StartEditNote({ startLine: n.line, endLine: n.endLine, text: n.text })
+                                              : undefined,
+                                          { preventDefault: true },
+                                        )
+                                        .children(...renderNoteRichLines(h, n.text, n.id))
+                                    : h.div
+                                        .class("dock-note-body")
+                                        .children(...renderNoteRichLines(h, n.text, n.id)),
+                                  h.div.class("dock-note-foot", n.tags.length === 0 && "no-tags").children(
+                                    n.tags.length > 0
+                                      ? h.div.class("dock-note-tags").children(
+                                          ...n.tags.map((t) => {
+                                            const isAuto = computedSet.has(t.toLowerCase());
+                                            return h.button
+                                              .key(`ntg:${t}`)
+                                              .class("dock-note-tag", isAuto && "is-auto")
+                                              .attr("type", "button")
+                                              .attr(
+                                                "title",
+                                                isAuto ? `Auto-tagged by rule · click to query ${t}` : `Click to query ${t}`,
+                                              )
+                                              .on("click", Msg.OmniSetQuery({ query: `artifacts where tag = ${t}` }))
+                                              .children(t);
+                                          }),
+                                        )
+                                      : null,
+                                    h.div.class("dock-note-meta").children(
+                                      canEdit
+                                        ? h.button
+                                            .class("dock-note-edit-btn")
+                                            .attr("type", "button")
+                                            .on("click", Msg.StartEditNote({ startLine: n.line, endLine: n.endLine, text: n.text }))
+                                            .children("Edit")
+                                        : null,
+                                      blamePill(h, n.blame, n.line, n.endLine, n.sourceFile),
+                                    ),
+                                  ),
+                                );
+                            }),
+                          ),
+                        )
+                      : null,
                     ...selXrefs.map((x) => {
                       const target = sel.verses.some((v) => expandRefToVerses(x.from).includes(v))
                         ? x.to

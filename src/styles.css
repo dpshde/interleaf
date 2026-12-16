@@ -835,27 +835,39 @@ body,
 .note-edit-form {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
 }
 
 .note-edit-area {
   width: 100%;
-  border: 1px solid var(--accent);
-  border-radius: 6px;
-  padding: 7px 9px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  padding: 8px 10px;
   background: var(--bg);
   color: var(--ink);
-  font-family: var(--font-ui);
-  font-size: 13px;
-  line-height: 1.5;
+  font-family: var(--font-serif);
+  font-size: 14.5px;
+  line-height: 1.55;
   resize: vertical;
   outline: none;
+  transition: border-color var(--dur-fast) var(--ease);
+}
+
+.note-edit-area:focus {
+  border-color: var(--accent);
 }
 
 .note-edit-actions {
   display: flex;
   align-items: center;
   gap: 6px;
+}
+
+.note-edit-hint {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--ink-faint);
 }
 
 .dock-swatches {
@@ -1102,11 +1114,202 @@ body,
 .dock-details {
   display: flex;
   flex-direction: column;
-  gap: 7px;
-  max-height: 28vh;
+  gap: 9px;
+  max-height: 34vh;
   overflow-y: auto;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+/* Editorial Study Note Cards inside Selection Dock */
+.dock-notes-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.dock-section-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-family: var(--font-ui);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.dock-notes-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.dock-note {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px 12px 8px;
+  background: var(--subtle);
+  border: 1px solid var(--border);
+  border-left: 2.5px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
+}
+
+.dock-note.is-editable:hover {
+  border-color: var(--border-strong);
+  border-left-color: var(--accent);
+}
+
+.dock-note.is-ai {
+  border-left-color: var(--ai);
+}
+
+.dock-note.is-verified {
+  border-left-color: var(--ok);
+}
+
+.dock-note.is-editing {
+  background: var(--bg);
+  border-color: var(--border-strong);
+  border-left-color: var(--accent);
+  padding: 10px 11px;
+}
+
+.dock-note-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-family: var(--font-serif);
+  font-size: 14.5px;
+  line-height: 1.56;
+  color: var(--ink);
+  border-radius: var(--radius-xs);
+}
+
+.dock-note-body.is-editable {
+  cursor: text;
+}
+
+.dock-note-body.is-editable:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+.dock-note-body .ref-inline {
+  font-family: var(--font-serif);
+  font-size: inherit;
+  font-weight: 600;
+}
+
+.note-para {
+  margin: 0;
+}
+
+.note-bullet {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+}
+
+.note-bullet.lvl-2 {
+  padding-left: 16px;
+}
+
+.note-bullet.lvl-3 {
+  padding-left: 32px;
+}
+
+.note-bullet-dot {
+  color: var(--ink-faint);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  line-height: 1;
+  flex-shrink: 0;
+  user-select: none;
+}
+
+.note-bullet-text {
+  min-width: 0;
+  flex: 1;
+}
+
+.dock-note-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 10px;
   padding-top: 6px;
   border-top: 1px solid var(--border);
+}
+
+.dock-note-foot.no-tags {
+  justify-content: flex-end;
+}
+
+.dock-note-tags {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.dock-note-tag {
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--accent);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1.3;
+  padding: 2px 6px;
+  border-radius: var(--radius-xs);
+  cursor: pointer;
+  transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
+}
+
+.dock-note-tag:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.dock-note-tag:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.dock-note-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.dock-note-edit-btn {
+  border: none;
+  background: transparent;
+  color: var(--ink-faint);
+  font-family: var(--font-ui);
+  font-size: 11px;
+  font-weight: 500;
+  padding: 2px 6px;
+  border-radius: var(--radius-xs);
+  cursor: pointer;
+  transition: color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
+}
+
+.dock-note-edit-btn:hover {
+  color: var(--ink);
+  background: var(--hover);
+}
+
+.dock-note-edit-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .d-item {
@@ -3039,6 +3242,14 @@ body,
 
   .dock-inner {
     padding: 12px 14px 16px;
+  }
+
+  .note-edit-area {
+    font-size: 16px;
+  }
+
+  .note-edit-hint {
+    display: none;
   }
 
   .dock-head {
