@@ -788,7 +788,9 @@ function renderInlineVerseText(
       .attr(
         "title",
         translationFallbackMark
-          ? `Anchored in ${translationFallbackMark.translation}: "${translationFallbackMark.quote}"`
+          ? translationFallbackMark.tr
+            ? `Anchored in ${translationFallbackMark.tr}: "${translationFallbackMark.quote}"`
+            : `Phrase: "${translationFallbackMark.quote}"`
           : undefined,
       )
       .children(...children);
@@ -1384,7 +1386,14 @@ export const App = Html.component({
         const sel = activeSelection($.model);
         if (!sel) return $.model;
         const nextSource = $.model.selectedPhrase
-          ? applyGuiPhraseMarkToSource($.model.source, sel.canonical, style as MarkStyle, $.model.selectedPhrase, "human:dylan")
+          ? applyGuiPhraseMarkToSource(
+              $.model.source,
+              sel.canonical,
+              style as MarkStyle,
+              $.model.selectedPhrase,
+              "human:dylan",
+              $.model.translation,
+            )
           : applyGuiMarkToSource($.model.source, sel.canonical, style as MarkStyle, "human:dylan");
         return $.evolve({
           source: nextSource,

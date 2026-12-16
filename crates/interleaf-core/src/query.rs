@@ -1,0 +1,2137 @@
+use crate::parser::{ActorKind, Artifact, Blame, ChainDef, ParsedDocument};
+use crate::refs::{
+    classify_ref_scope, compare_canonical_ref, human_ref_label, lookup_book, parse_ref,
+    ref_in_scope, ref_overlaps, BOOKS,
+};
+use crate::v11n_eng::eng_max_verse;
+use std::cmp::Ordering;
+
+pub const QUERY_TARGETS: &[&str] = &[
+    "verses",
+    "chapters",
+    "marks",
+    "xrefs",
+    "notes",
+    "reads",
+    "artifacts",
+    "chains",
+];
+
+pub const VALID_GROUP_BY: &[&str] = &[
+    "book",
+    "chapter",
+    "testament",
+    "section",
+    "by",
+    "actor",
+    "verified",
+    "trusted",
+    "style",
+    "rel",
+    "plan",
+    "tr",
+    "date",
+    "tag",
+    "kind",
+];
+
+pub const VALID_ORDER_BY: &[&str] = &["ref", "date", "by", "book", "kind", "line", "title"];
+
+const REF_FIELDS: &[&str] = &["ref", "from", "to", "links"];
+const RANGE_FIELDS: &[&str] = &["date", "ref", "from", "to"];
+const KNOWN_SCALAR_FIELDS: &[&str] = &[
+    "ref",
+    "from",
+    "to",
+    "links",
+    "scope",
+    "book",
+    "testament",
+    "section",
+    "by",
+    "actor",
+    "verified",
+    "trusted",
+    "style",
+    "tag",
+    "rel",
+    "plan",
+    "tr",
+    "date",
+    "kind",
+    "has",
+    "bidirectional",
+    "text",
+    "strongs",
+    "entity",
+];
+const HAS_VALUES: &[&str] = &[
+    "any",
+    "artifact",
+    "mark",
+    "highlight",
+    "note",
+    "xref",
+    "read",
+    "ai",
+    "unverified",
+    "backlink",
+    "chain",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompareOp {
+    Eq,
+    Ne,
+    In,
+    NotIn,
+    Match,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+}
+
+impl CompareOp {
+    fn as_str(&self) -> &'static str {
+        match self {
+            CompareOp::Eq => "=",
+            CompareOp::Ne => "!=",
+            CompareOp::In => "in",
+            CompareOp::NotIn => "not in",
+            CompareOp::Match => "~",
+            CompareOp::Lt => "<",
+            CompareOp::Le => "<=",
+            CompareOp::Gt => ">",
+            CompareOp::Ge => ">=",
+        }
+    }
+}
+
+// ---------- Zero-dependency linear-time Thompson NFA regex engine ----------
+
+#[derive(Debug, Clone)]
+enum CharMatcher {
+    Any,
+    Literal(char),
+    Digit,
+    Word,
+    Space,
+    Class { negated: bool, items: Vec<ClassItem> },
+}
+
+#[derive(Debug, Clone)]
+enum ClassItem {
+    Single(char),
+    Range(char, char),
+    Digit,
+    Word,
+    Space,
+}
+
+impl CharMatcher {
+    fn matches(&self, ch: char, ci: bool) -> bool {
+        let eq = |a: char, b: char| {
+            if ci {
+                a.to_ascii_lowercase() == b.to_ascii_lowercase()
+            } else {
+                a == b
+            }
+        };
+        match self {
+            CharMatcher::Any => ch != '\n',
+            CharMatcher::Literal(c) => eq(ch, *c),
+            CharMatcher::Digit => ch.is_ascii_digit(),
+            CharMatcher::Word => ch.is_ascii_alphanumeric() || ch == '_',
+            CharMatcher::Space => ch.is_whitespace(),
+            CharMatcher::Class { negated, items } => {
+                let c_cmp = if ci { ch.to_ascii_lowercase() } else { ch };
+                let hit = items.iter().any(|it| match it {
+                    ClassItem::Single(x) => eq(ch, *x),
+                    ClassItem::Range(a, b) => {
+                        let lo = if ci { a.to_ascii_lowercase() } else { *a };
+                        let hi = if ci { b.to_ascii_lowercase() } else { *b };
+                        c_cmp >= lo && c_cmp <= hi
+                    }
+                    ClassItem::Digit => ch.is_ascii_digit(),
+                    ClassItem::Word => ch.is_ascii_alphanumeric() || ch == '_',
+                    ClassItem::Space => ch.is_whitespace(),
+                });
+                if *negated { !hit } else { hit }
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+enum NfaState {
+    Match,
+    Split(usize, usize),
+    Jump(usize),
+    Char(CharMatcher, usize),
+    StartAnchor(usize),
+    EndAnchor(usize),
+    WordBoundary(usize),
+}
+
+#[derive(Debug, Clone)]
+pub struct SimpleRegex {
+    states: Vec<NfaState>,
+    start: usize,
+    case_insensitive: bool,
+}
+
+#[derive(Debug, Clone)]
+enum ReNode {
+    Empty,
+    Atom(CharMatcher),
+    StartAnchor,
+    EndAnchor,
+    WordBoundary,
+    Seq(Vec<ReNode>),
+    Alt(Vec<ReNode>),
+    Star(Box<ReNode>),
+    Plus(Box<ReNode>),
+    Opt(Box<ReNode>),
+}
+
+impl SimpleRegex {
+    pub fn compile(pattern: &str, flags: &str) -> Result<Self, String> {
+        let chars: Vec<char> = pattern.chars().collect();
+        let mut pos = 0;
+        let node = Self::parse_alt(&chars, &mut pos)?;
+        if pos < chars.len() {
+            return Err(format!("Unexpected '{}' in regex", chars[pos]));
+        }
+        let mut states = Vec::new();
+        let (start, end) = Self::emit(&node, &mut states);
+        let match_id = states.len();
+        states.push(NfaState::Match);
+        Self::patch(&mut states, end, match_id);
+        Ok(Self {
+            states,
+            start,
+            case_insensitive: flags.contains('i'),
+        })
+    }
+
+    fn parse_alt(chars: &[char], pos: &mut usize) -> Result<ReNode, String> {
+        let mut branches = vec![Self::parse_seq(chars, pos)?];
+        while *pos < chars.len() && chars[*pos] == '|' {
+            *pos += 1;
+            branches.push(Self::parse_seq(chars, pos)?);
+        }
+        if branches.len() == 1 {
+            Ok(branches.remove(0))
+        } else {
+            Ok(ReNode::Alt(branches))
+        }
+    }
+
+    fn parse_seq(chars: &[char], pos: &mut usize) -> Result<ReNode, String> {
+        let mut items = Vec::new();
+        while *pos < chars.len() && !matches!(chars[*pos], ')' | '|') {
+            let mut atom = Self::parse_atom(chars, pos)?;
+            while *pos < chars.len() && matches!(chars[*pos], '*' | '+' | '?') {
+                let q = chars[*pos];
+                *pos += 1;
+                atom = match q {
+                    '*' => ReNode::Star(Box::new(atom)),
+                    '+' => ReNode::Plus(Box::new(atom)),
+                    '?' => ReNode::Opt(Box::new(atom)),
+                    _ => unreachable!(),
+                };
+            }
+            items.push(atom);
+        }
+        if items.is_empty() {
+            Ok(ReNode::Empty)
+        } else if items.len() == 1 {
+            Ok(items.remove(0))
+        } else {
+            Ok(ReNode::Seq(items))
+        }
+    }
+
+    fn parse_atom(chars: &[char], pos: &mut usize) -> Result<ReNode, String> {
+        match chars[*pos] {
+            '(' => {
+                *pos += 1;
+                if *pos + 1 < chars.len() && chars[*pos] == '?' && chars[*pos + 1] == ':' {
+                    *pos += 2;
+                }
+                let inner = Self::parse_alt(chars, pos)?;
+                if *pos >= chars.len() || chars[*pos] != ')' {
+                    return Err("Unclosed '(' in regex".into());
+                }
+                *pos += 1;
+                Ok(inner)
+            }
+            '[' => {
+                *pos += 1;
+                let negated = if *pos < chars.len() && chars[*pos] == '^' {
+                    *pos += 1;
+                    true
+                } else {
+                    false
+                };
+                let mut items = Vec::new();
+                while *pos < chars.len() && chars[*pos] != ']' {
+                    if chars[*pos] == '\\' && *pos + 1 < chars.len() {
+                        *pos += 1;
+                        let esc = chars[*pos];
+                        *pos += 1;
+                        match esc {
+                            'd' => items.push(ClassItem::Digit),
+                            'w' => items.push(ClassItem::Word),
+                            's' => items.push(ClassItem::Space),
+                            c => items.push(ClassItem::Single(c)),
+                        }
+                    } else {
+                        let start_c = chars[*pos];
+                        *pos += 1;
+                        if *pos + 1 < chars.len() && chars[*pos] == '-' && chars[*pos + 1] != ']' {
+                            *pos += 1;
+                            let end_c = chars[*pos];
+                            *pos += 1;
+                            items.push(ClassItem::Range(start_c, end_c));
+                        } else {
+                            items.push(ClassItem::Single(start_c));
+                        }
+                    }
+                }
+                if *pos >= chars.len() || chars[*pos] != ']' {
+                    return Err("Unclosed '[' in regex".into());
+                }
+                *pos += 1;
+                Ok(ReNode::Atom(CharMatcher::Class { negated, items }))
+            }
+            '\\' => {
+                *pos += 1;
+                if *pos >= chars.len() {
+                    return Err("Trailing '\\' in regex".into());
+                }
+                let esc = chars[*pos];
+                *pos += 1;
+                match esc {
+                    'd' => Ok(ReNode::Atom(CharMatcher::Digit)),
+                    'w' => Ok(ReNode::Atom(CharMatcher::Word)),
+                    's' => Ok(ReNode::Atom(CharMatcher::Space)),
+                    'b' => Ok(ReNode::WordBoundary),
+                    'n' => Ok(ReNode::Atom(CharMatcher::Literal('\n'))),
+                    't' => Ok(ReNode::Atom(CharMatcher::Literal('\t'))),
+                    c => Ok(ReNode::Atom(CharMatcher::Literal(c))),
+                }
+            }
+            '.' => {
+                *pos += 1;
+                Ok(ReNode::Atom(CharMatcher::Any))
+            }
+            '^' => {
+                *pos += 1;
+                Ok(ReNode::StartAnchor)
+            }
+            '$' => {
+                *pos += 1;
+                Ok(ReNode::EndAnchor)
+            }
+            '*' | '+' | '?' => Err(format!("Unexpected quantifier '{}' in regex", chars[*pos])),
+            c => {
+                *pos += 1;
+                Ok(ReNode::Atom(CharMatcher::Literal(c)))
+            }
+        }
+    }
+
+    fn emit(node: &ReNode, states: &mut Vec<NfaState>) -> (usize, Vec<usize>) {
+        const PLACEHOLDER: usize = usize::MAX;
+        match node {
+            ReNode::Empty => {
+                let id = states.len();
+                states.push(NfaState::Jump(PLACEHOLDER));
+                (id, vec![id])
+            }
+            ReNode::Atom(m) => {
+                let id = states.len();
+                states.push(NfaState::Char(m.clone(), PLACEHOLDER));
+                (id, vec![id])
+            }
+            ReNode::StartAnchor => {
+                let id = states.len();
+                states.push(NfaState::StartAnchor(PLACEHOLDER));
+                (id, vec![id])
+            }
+            ReNode::EndAnchor => {
+                let id = states.len();
+                states.push(NfaState::EndAnchor(PLACEHOLDER));
+                (id, vec![id])
+            }
+            ReNode::WordBoundary => {
+                let id = states.len();
+                states.push(NfaState::WordBoundary(PLACEHOLDER));
+                (id, vec![id])
+            }
+            ReNode::Seq(items) => {
+                let mut iter = items.iter();
+                let (start, mut exits) = Self::emit(iter.next().unwrap(), states);
+                for item in iter {
+                    let (s2, e2) = Self::emit(item, states);
+                    Self::patch(states, exits, s2);
+                    exits = e2;
+                }
+                (start, exits)
+            }
+            ReNode::Alt(branches) => {
+                let mut iter = branches.iter();
+                let (mut cur_start, mut exits) = Self::emit(iter.next().unwrap(), states);
+                for b in iter {
+                    let (b_start, mut b_exits) = Self::emit(b, states);
+                    let split = states.len();
+                    states.push(NfaState::Split(cur_start, b_start));
+                    cur_start = split;
+                    exits.append(&mut b_exits);
+                }
+                (cur_start, exits)
+            }
+            ReNode::Star(inner) => {
+                let (s, e) = Self::emit(inner, states);
+                let split = states.len();
+                states.push(NfaState::Split(s, PLACEHOLDER));
+                Self::patch(states, e, split);
+                (split, vec![split])
+            }
+            ReNode::Plus(inner) => {
+                let (s, e) = Self::emit(inner, states);
+                let split = states.len();
+                states.push(NfaState::Split(s, PLACEHOLDER));
+                Self::patch(states, e, split);
+                (s, vec![split])
+            }
+            ReNode::Opt(inner) => {
+                let (s, mut e) = Self::emit(inner, states);
+                let split = states.len();
+                states.push(NfaState::Split(s, PLACEHOLDER));
+                e.push(split);
+                (split, e)
+            }
+        }
+    }
+
+    fn patch(states: &mut [NfaState], exits: Vec<usize>, target: usize) {
+        const PLACEHOLDER: usize = usize::MAX;
+        for id in exits {
+            match &mut states[id] {
+                NfaState::Jump(t)
+                | NfaState::Char(_, t)
+                | NfaState::StartAnchor(t)
+                | NfaState::EndAnchor(t)
+                | NfaState::WordBoundary(t) => {
+                    if *t == PLACEHOLDER {
+                        *t = target;
+                    }
+                }
+                NfaState::Split(a, b) => {
+                    if *a == PLACEHOLDER {
+                        *a = target;
+                    }
+                    if *b == PLACEHOLDER {
+                        *b = target;
+                    }
+                }
+                NfaState::Match => {}
+            }
+        }
+    }
+
+    pub fn is_match(&self, haystack: &str) -> bool {
+        let chars: Vec<char> = haystack.chars().collect();
+        let is_word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+
+        for start_idx in 0..=chars.len() {
+            let mut active = Vec::new();
+            let mut visited = vec![false; self.states.len()];
+            self.add_state(self.start, start_idx, &chars, &is_word, &mut active, &mut visited);
+            if active.iter().any(|&s| matches!(self.states[s], NfaState::Match)) {
+                return true;
+            }
+            let mut idx = start_idx;
+            while idx < chars.len() && !active.is_empty() {
+                let ch = chars[idx];
+                let mut next = Vec::new();
+                let mut next_visited = vec![false; self.states.len()];
+                for &s in &active {
+                    if let NfaState::Char(ref m, target) = self.states[s] {
+                        if m.matches(ch, self.case_insensitive) {
+                            self.add_state(target, idx + 1, &chars, &is_word, &mut next, &mut next_visited);
+                        }
+                    }
+                }
+                if next.iter().any(|&s| matches!(self.states[s], NfaState::Match)) {
+                    return true;
+                }
+                active = next;
+                idx += 1;
+            }
+        }
+        false
+    }
+
+    fn add_state(
+        &self,
+        id: usize,
+        pos: usize,
+        chars: &[char],
+        is_word: &impl Fn(char) -> bool,
+        out: &mut Vec<usize>,
+        visited: &mut [bool],
+    ) {
+        if id >= self.states.len() || visited[id] {
+            return;
+        }
+        visited[id] = true;
+        match self.states[id] {
+            NfaState::Jump(t) => self.add_state(t, pos, chars, is_word, out, visited),
+            NfaState::Split(a, b) => {
+                self.add_state(a, pos, chars, is_word, out, visited);
+                self.add_state(b, pos, chars, is_word, out, visited);
+            }
+            NfaState::StartAnchor(t) => {
+                if pos == 0 {
+                    self.add_state(t, pos, chars, is_word, out, visited);
+                }
+            }
+            NfaState::EndAnchor(t) => {
+                if pos == chars.len() {
+                    self.add_state(t, pos, chars, is_word, out, visited);
+                }
+            }
+            NfaState::WordBoundary(t) => {
+                let left_w = pos > 0 && is_word(chars[pos - 1]);
+                let right_w = pos < chars.len() && is_word(chars[pos]);
+                if left_w != right_w {
+                    self.add_state(t, pos, chars, is_word, out, visited);
+                }
+            }
+            NfaState::Char(_, _) | NfaState::Match => out.push(id),
+        }
+    }
+}
+
+// ---------- Where Expression Lexer, Parser & Validator ----------
+
+#[derive(Debug, Clone)]
+enum Token {
+    LParen,
+    RParen,
+    Comma,
+    And,
+    Or,
+    Not,
+    Op(CompareOp),
+    Regex { pattern: String, flags: String },
+    Str(String),
+    Ident(String),
+}
+
+#[derive(Debug, Clone)]
+pub enum RhsValue {
+    Scalar(String),
+    Regex { pattern: String, flags: String, re: SimpleRegex },
+    List(Vec<String>),
+}
+
+#[derive(Debug, Clone)]
+pub enum WhereAst {
+    True,
+    Or(Box<WhereAst>, Box<WhereAst>),
+    And(Box<WhereAst>, Box<WhereAst>),
+    Not(Box<WhereAst>),
+    Cmp { field: String, op: CompareOp, rhs: RhsValue },
+}
+
+fn is_text_field(field: &str) -> bool {
+    let f = field.to_ascii_lowercase();
+    if f == "text" {
+        return true;
+    }
+    if let Some(rest) = f.strip_prefix("text[") {
+        if let Some(code) = rest.strip_suffix(']') {
+            return (2..=12).contains(&code.len())
+                && code.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+        }
+    }
+    false
+}
+
+fn is_known_field(field: &str) -> bool {
+    let f = field.to_ascii_lowercase();
+    KNOWN_SCALAR_FIELDS.contains(&f.as_str()) || is_text_field(field)
+}
+
+fn tokenize_expr(expr: &str) -> Result<Vec<Token>, String> {
+    let mut toks = Vec::new();
+    let chars: Vec<char> = expr.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i].is_whitespace() {
+            i += 1;
+            continue;
+        }
+        match chars[i] {
+            '(' => {
+                toks.push(Token::LParen);
+                i += 1;
+            }
+            ')' => {
+                toks.push(Token::RParen);
+                i += 1;
+            }
+            ',' => {
+                toks.push(Token::Comma);
+                i += 1;
+            }
+            '!' if i + 1 < chars.len() && chars[i + 1] == '=' => {
+                toks.push(Token::Op(CompareOp::Ne));
+                i += 2;
+            }
+            '<' if i + 1 < chars.len() && chars[i + 1] == '=' => {
+                toks.push(Token::Op(CompareOp::Le));
+                i += 2;
+            }
+            '>' if i + 1 < chars.len() && chars[i + 1] == '=' => {
+                toks.push(Token::Op(CompareOp::Ge));
+                i += 2;
+            }
+            '=' => {
+                toks.push(Token::Op(CompareOp::Eq));
+                i += 1;
+            }
+            '~' => {
+                toks.push(Token::Op(CompareOp::Match));
+                i += 1;
+            }
+            '<' => {
+                toks.push(Token::Op(CompareOp::Lt));
+                i += 1;
+            }
+            '>' => {
+                toks.push(Token::Op(CompareOp::Gt));
+                i += 1;
+            }
+            '"' => {
+                i += 1;
+                let mut val = String::new();
+                let mut closed = false;
+                while i < chars.len() {
+                    if chars[i] == '\\' && i + 1 < chars.len() {
+                        val.push(chars[i + 1]);
+                        i += 2;
+                    } else if chars[i] == '"' {
+                        closed = true;
+                        i += 1;
+                        break;
+                    } else {
+                        val.push(chars[i]);
+                        i += 1;
+                    }
+                }
+                if !closed {
+                    return Err("Unterminated string literal in where expression".into());
+                }
+                toks.push(Token::Str(val));
+            }
+            '/' => {
+                i += 1;
+                let mut pat = String::new();
+                let mut closed = false;
+                while i < chars.len() {
+                    if chars[i] == '\\' && i + 1 < chars.len() {
+                        pat.push('\\');
+                        pat.push(chars[i + 1]);
+                        i += 2;
+                    } else if chars[i] == '/' {
+                        closed = true;
+                        i += 1;
+                        break;
+                    } else {
+                        pat.push(chars[i]);
+                        i += 1;
+                    }
+                }
+                if !closed {
+                    return Err("Unterminated regex literal in where expression".into());
+                }
+                let mut flags = String::new();
+                while i < chars.len() && matches!(chars[i], 'g' | 'i' | 'm' | 's' | 'u' | 'y') {
+                    flags.push(chars[i]);
+                    i += 1;
+                }
+                toks.push(Token::Regex { pattern: pat, flags });
+            }
+            '!' => {
+                return Err("Unexpected '!' in where expression (use '!=' or 'not')".into());
+            }
+            _ => {
+                let start = i;
+                while i < chars.len()
+                    && !chars[i].is_whitespace()
+                    && !matches!(chars[i], '(' | ')' | ',' | '=' | '~' | '!' | '<' | '>')
+                {
+                    i += 1;
+                }
+                let word: String = chars[start..i].iter().collect();
+                match word.to_ascii_lowercase().as_str() {
+                    "and" => toks.push(Token::And),
+                    "or" => toks.push(Token::Or),
+                    "not" => toks.push(Token::Not),
+                    "in" => toks.push(Token::Op(CompareOp::In)),
+                    _ => toks.push(Token::Ident(word)),
+                }
+            }
+        }
+    }
+    Ok(toks)
+}
+
+fn validate_comparison(field: &str, op: CompareOp, rhs: &RhsValue) -> Result<(), String> {
+    let f = field.to_ascii_lowercase();
+    if !is_known_field(field) {
+        return Err(format!(
+            "Unknown query field '{field}'. Valid fields: ref, from, to, links, scope, book, testament, section, by, actor, verified, trusted, style, tag, rel, plan, tr, date, kind, has, bidirectional, text, text[<TR>], strongs, entity."
+        ));
+    }
+    if let RhsValue::Regex { pattern, flags, .. } = rhs {
+        if op != CompareOp::Match {
+            return Err(format!(
+                "Regex literal '/{pattern}/{flags}' can only be used with '~' (got '{}')",
+                op.as_str()
+            ));
+        }
+    }
+    if matches!(op, CompareOp::Lt | CompareOp::Le | CompareOp::Gt | CompareOp::Ge)
+        && !RANGE_FIELDS.contains(&f.as_str())
+    {
+        return Err(format!(
+            "Range operator '{}' is only supported on date, ref, from, or to (got '{field}')",
+            op.as_str()
+        ));
+    }
+    if matches!(rhs, RhsValue::List(_)) && !matches!(op, CompareOp::In | CompareOp::NotIn) {
+        return Err(format!(
+            "Value list '(...)' requires 'in' or 'not in' (got '{}')",
+            op.as_str()
+        ));
+    }
+    if matches!(op, CompareOp::In | CompareOp::NotIn)
+        && !matches!(rhs, RhsValue::List(_))
+        && !REF_FIELDS.contains(&f.as_str())
+    {
+        return Err(format!(
+            "Operator '{}' on '{field}' expects a parenthesized list, e.g. {field} {} (a, b)",
+            op.as_str(),
+            op.as_str()
+        ));
+    }
+    if op == CompareOp::Match && REF_FIELDS.contains(&f.as_str()) {
+        return Err(format!(
+            "Operator '~' is not supported on '{field}'. Use 'in' for scope matching or '=' for exact reference matching."
+        ));
+    }
+    if f == "has" && op != CompareOp::Match {
+        let vals: Vec<&str> = match rhs {
+            RhsValue::List(vs) => vs.iter().map(String::as_str).collect(),
+            RhsValue::Scalar(s) => vec![s.as_str()],
+            RhsValue::Regex { .. } => Vec::new(),
+        };
+        for v in vals {
+            if !HAS_VALUES.contains(&v.to_ascii_lowercase().as_str()) {
+                return Err(format!(
+                    "Unknown 'has' value '{v}'. Expected: any, mark, note, xref, read, ai, unverified, backlink, chain."
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn parse_where_ast(expr: &str) -> Result<WhereAst, String> {
+    let trimmed = expr.trim();
+    if trimmed.is_empty() {
+        return Ok(WhereAst::True);
+    }
+    let toks = tokenize_expr(trimmed)?;
+    let mut pos = 0;
+
+    fn parse_or(t: &[Token], p: &mut usize) -> Result<WhereAst, String> {
+        let mut left = parse_and(t, p)?;
+        while matches!(t.get(*p), Some(Token::Or)) {
+            *p += 1;
+            let right = parse_and(t, p)?;
+            left = WhereAst::Or(Box::new(left), Box::new(right));
+        }
+        Ok(left)
+    }
+
+    fn parse_and(t: &[Token], p: &mut usize) -> Result<WhereAst, String> {
+        let mut left = parse_unary(t, p)?;
+        while matches!(t.get(*p), Some(Token::And)) {
+            *p += 1;
+            let right = parse_unary(t, p)?;
+            left = WhereAst::And(Box::new(left), Box::new(right));
+        }
+        Ok(left)
+    }
+
+    fn parse_list(t: &[Token], p: &mut usize) -> Result<RhsValue, String> {
+        *p += 1; // consume '('
+        if matches!(t.get(*p), Some(Token::RParen)) {
+            return Err("Empty value list '()' is not allowed".into());
+        }
+        let mut vals = Vec::new();
+        while *p < t.len() {
+            match t.get(*p) {
+                Some(Token::Ident(s)) | Some(Token::Str(s)) => {
+                    vals.push(s.clone());
+                    *p += 1;
+                }
+                _ => return Err("Expected value inside '(...)' list".into()),
+            }
+            match t.get(*p) {
+                Some(Token::Comma) => *p += 1,
+                Some(Token::RParen) => {
+                    *p += 1;
+                    return Ok(RhsValue::List(vals));
+                }
+                _ => return Err("Expected ',' or ')' in value list".into()),
+            }
+        }
+        Err("Expected closing ')' for value list".into())
+    }
+
+    fn parse_unary(t: &[Token], p: &mut usize) -> Result<WhereAst, String> {
+        if matches!(t.get(*p), Some(Token::Not)) {
+            *p += 1;
+            return Ok(WhereAst::Not(Box::new(parse_unary(t, p)?)));
+        }
+        if matches!(t.get(*p), Some(Token::LParen)) {
+            *p += 1;
+            let inner = parse_or(t, p)?;
+            if !matches!(t.get(*p), Some(Token::RParen)) {
+                return Err("Missing closing ')'".into());
+            }
+            *p += 1;
+            return Ok(inner);
+        }
+
+        let field = match t.get(*p) {
+            Some(Token::Ident(s)) => {
+                *p += 1;
+                s.clone()
+            }
+            _ => return Err("Expected field identifier".into()),
+        };
+
+        let op = match (t.get(*p), t.get(*p + 1)) {
+            (Some(Token::Not), Some(Token::Op(CompareOp::In))) => {
+                *p += 2;
+                CompareOp::NotIn
+            }
+            (Some(Token::Op(o)), _) => {
+                *p += 1;
+                *o
+            }
+            _ => return Err(format!("Expected operator (=, !=, in, not in, ~, <, <=, >, >=) after '{field}'")),
+        };
+
+        let rhs = match t.get(*p) {
+            Some(Token::LParen) => parse_list(t, p)?,
+            Some(Token::Regex { pattern, flags }) => {
+                *p += 1;
+                let re = SimpleRegex::compile(pattern, flags)?;
+                RhsValue::Regex {
+                    pattern: pattern.clone(),
+                    flags: flags.clone(),
+                    re,
+                }
+            }
+            Some(Token::Str(s)) | Some(Token::Ident(s)) => {
+                *p += 1;
+                RhsValue::Scalar(s.clone())
+            }
+            _ => return Err(format!("Expected comparison value after '{field} {}'", op.as_str())),
+        };
+
+        validate_comparison(&field, op, &rhs)?;
+        Ok(WhereAst::Cmp { field, op, rhs })
+    }
+
+    let ast = parse_or(&toks, &mut pos)?;
+    if pos < toks.len() {
+        return Err(format!("Unexpected trailing tokens at position {pos}"));
+    }
+    Ok(ast)
+}
+
+pub fn validate_where_expr(expr: &str) -> Result<(), String> {
+    if expr.trim().is_empty() {
+        return Err("Empty where expression".into());
+    }
+    parse_where_ast(expr).map(|_| ())
+}
+
+// ---------- Top-level Query Parser & Evaluator ----------
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueryOrderBy {
+    pub field: String,
+    pub descending: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct ParsedTopLevelQuery {
+    pub target: String,
+    pub where_expr: String,
+    pub group_by: Option<String>,
+    pub order_by: Option<QueryOrderBy>,
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Clone)]
+pub struct QueryResultItem {
+    pub kind: String,
+    pub id: String,
+    pub ref_str: String,
+    pub to_ref: Option<String>,
+    pub title: String,
+    pub snippet: String,
+    pub style: Option<String>,
+    pub rel: Option<String>,
+    pub blame: Option<Blame>,
+    pub date: Option<String>,
+    pub group_key: String,
+    pub source_line: Option<usize>,
+}
+
+#[derive(Debug, Clone)]
+pub struct QueryResult {
+    pub ok: bool,
+    pub error: Option<String>,
+    pub target: String,
+    pub group_by: Option<String>,
+    pub order_by: Option<QueryOrderBy>,
+    pub limit: Option<usize>,
+    pub total_before_limit: usize,
+    pub items: Vec<QueryResultItem>,
+}
+
+fn match_keyword_ci(rest: &str, kw: &str) -> Option<usize> {
+    if rest.len() < kw.len() {
+        return None;
+    }
+    if !rest[..kw.len()].eq_ignore_ascii_case(kw) {
+        return None;
+    }
+    let after = rest[kw.len()..].chars().next();
+    if after.is_none() || after.unwrap().is_whitespace() {
+        Some(kw.len())
+    } else {
+        None
+    }
+}
+
+fn match_two_word_ci(rest: &str, w1: &str, w2: &str) -> Option<usize> {
+    let l1 = match_keyword_ci(rest, w1)?;
+    let after1 = &rest[l1..];
+    let ws = after1.len() - after1.trim_start().len();
+    if ws == 0 {
+        return None;
+    }
+    let l2 = match_keyword_ci(&after1[ws..], w2)?;
+    Some(l1 + ws + l2)
+}
+
+pub fn parse_top_level_query(raw: &str) -> Result<ParsedTopLevelQuery, String> {
+    let q = raw.trim();
+    if q.is_empty() {
+        return Err("Empty query".into());
+    }
+    let (target_raw, rest) = match q.find(char::is_whitespace) {
+        Some(i) => (&q[..i], q[i..].trim()),
+        None => (q, ""),
+    };
+    let target = target_raw.to_ascii_lowercase();
+    if !QUERY_TARGETS.contains(&target.as_str()) {
+        return Err(format!(
+            "Unknown query target '{target_raw}'. Expected: {}.",
+            QUERY_TARGETS.join(" | ")
+        ));
+    }
+    if rest.is_empty() {
+        return Ok(ParsedTopLevelQuery {
+            target,
+            where_expr: String::new(),
+            group_by: None,
+            order_by: None,
+            limit: None,
+        });
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Clause {
+        Where,
+        GroupBy,
+        OrderBy,
+        Limit,
+    }
+    let mut markers: Vec<(Clause, usize, usize)> = Vec::new();
+    let bytes = rest.as_bytes();
+    let mut i = 0;
+    let mut depth = 0usize;
+    let mut in_quote = false;
+    let mut in_regex = false;
+    let mut prev = ' ';
+
+    while i < rest.len() {
+        let ch = rest[i..].chars().next().unwrap();
+        let clen = ch.len_utf8();
+        if ch == '"' && !in_regex && prev != '\\' {
+            in_quote = !in_quote;
+            prev = ch;
+            i += clen;
+            continue;
+        }
+        if ch == '/' && !in_quote && prev != '\\' {
+            in_regex = !in_regex;
+            prev = ch;
+            i += clen;
+            continue;
+        }
+        if in_quote || in_regex {
+            prev = ch;
+            i += clen;
+            continue;
+        }
+        if ch == '(' {
+            depth += 1;
+            prev = ch;
+            i += clen;
+            continue;
+        }
+        if ch == ')' {
+            depth = depth.saturating_sub(1);
+            prev = ch;
+            i += clen;
+            continue;
+        }
+        if depth == 0 && (i == 0 || bytes[i - 1].is_ascii_whitespace()) {
+            let tail = &rest[i..];
+            if let Some(len) = match_keyword_ci(tail, "where") {
+                markers.push((Clause::Where, i, i + len));
+                i += len;
+                prev = 'e';
+                continue;
+            }
+            if let Some(len) = match_two_word_ci(tail, "group", "by") {
+                markers.push((Clause::GroupBy, i, i + len));
+                i += len;
+                prev = 'y';
+                continue;
+            }
+            if let Some(len) = match_two_word_ci(tail, "order", "by") {
+                markers.push((Clause::OrderBy, i, i + len));
+                i += len;
+                prev = 'y';
+                continue;
+            }
+            if let Some(len) = match_keyword_ci(tail, "limit") {
+                markers.push((Clause::Limit, i, i + len));
+                i += len;
+                prev = 't';
+                continue;
+            }
+        }
+        prev = ch;
+        i += clen;
+    }
+
+    if markers.is_empty() || markers[0].1 > 0 {
+        let bad = if markers.is_empty() {
+            rest
+        } else {
+            rest[..markers[0].1].trim()
+        };
+        return Err(format!(
+            "Unexpected tokens '{bad}' after '{target}'. Expected where, group by, order by, or limit."
+        ));
+    }
+
+    let mut where_expr = String::new();
+    let mut group_by = None;
+    let mut order_by = None;
+    let mut limit = None;
+    let mut seen = Vec::new();
+
+    for idx in 0..markers.len() {
+        let (kind, _, body_start) = markers[idx];
+        if seen.contains(&kind) {
+            return Err("Duplicate query clause".into());
+        }
+        seen.push(kind);
+        let end = if idx + 1 < markers.len() {
+            markers[idx + 1].1
+        } else {
+            rest.len()
+        };
+        let body = rest[body_start..end].trim();
+        match kind {
+            Clause::Where => {
+                if body.is_empty() {
+                    return Err("Expected filter expression after 'where'.".into());
+                }
+                where_expr = body.to_string();
+            }
+            Clause::GroupBy => {
+                let f = body.to_ascii_lowercase();
+                if f.is_empty() || f.contains(char::is_whitespace) {
+                    return Err(format!("Expected a single field after 'group by' (got '{body}')."));
+                }
+                if !VALID_GROUP_BY.contains(&f.as_str()) {
+                    return Err(format!(
+                        "Unknown 'group by' field '{body}'. Valid fields: {}.",
+                        VALID_GROUP_BY.join(", ")
+                    ));
+                }
+                group_by = Some(f);
+            }
+            Clause::OrderBy => {
+                let parts: Vec<&str> = body.split_whitespace().collect();
+                if parts.is_empty() || parts.len() > 2 {
+                    return Err(format!("Expected 'order by <field> [asc|desc]' (got '{body}')."));
+                }
+                let f = parts[0].to_ascii_lowercase();
+                if !VALID_ORDER_BY.contains(&f.as_str()) {
+                    return Err(format!(
+                        "Unknown 'order by' field '{}'. Valid fields: {}.",
+                        parts[0],
+                        VALID_ORDER_BY.join(", ")
+                    ));
+                }
+                let descending = match parts.get(1).map(|s| s.to_ascii_lowercase()).as_deref() {
+                    None | Some("asc") => false,
+                    Some("desc") => true,
+                    Some(other) => {
+                        return Err(format!(
+                            "Invalid sort direction '{other}'. Expected 'asc' or 'desc'."
+                        ))
+                    }
+                };
+                order_by = Some(QueryOrderBy { field: f, descending });
+            }
+            Clause::Limit => {
+                let n = body
+                    .parse::<usize>()
+                    .map_err(|_| format!("Expected a positive integer after 'limit' (got '{body}')."))?;
+                if n == 0 {
+                    return Err("'limit' must be at least 1 (got 0).".into());
+                }
+                limit = Some(n);
+            }
+        }
+    }
+
+    Ok(ParsedTopLevelQuery {
+        target,
+        where_expr,
+        group_by,
+        order_by,
+        limit,
+    })
+}
+
+struct EvalCtx<'a> {
+    ref_str: &'a str,
+    from: Option<&'a str>,
+    to: Option<&'a str>,
+    artifact: Option<&'a Artifact>,
+    chain: Option<&'a ChainDef>,
+    doc: &'a ParsedDocument,
+}
+
+fn match_wildcard(actual: &str, expected: &str) -> bool {
+    if let Some(prefix) = expected.strip_suffix('*') {
+        actual.to_ascii_lowercase().starts_with(&prefix.to_ascii_lowercase())
+    } else {
+        actual.eq_ignore_ascii_case(expected)
+    }
+}
+
+fn match_scalar_op(actual: &str, op: CompareOp, rhs: &RhsValue) -> bool {
+    match op {
+        CompareOp::Match => match rhs {
+            RhsValue::Regex { re, .. } => re.is_match(actual),
+            RhsValue::Scalar(s) => actual.to_ascii_lowercase().contains(&s.to_ascii_lowercase()),
+            RhsValue::List(_) => false,
+        },
+        CompareOp::In | CompareOp::NotIn => {
+            let hit = match rhs {
+                RhsValue::List(vs) => vs.iter().any(|v| match_wildcard(actual, v)),
+                RhsValue::Scalar(s) => match_wildcard(actual, s),
+                RhsValue::Regex { .. } => false,
+            };
+            if op == CompareOp::NotIn { !hit } else { hit }
+        }
+        CompareOp::Eq | CompareOp::Ne => {
+            let eq = match rhs {
+                RhsValue::Scalar(s) => match_wildcard(actual, s),
+                _ => false,
+            };
+            if op == CompareOp::Ne { !eq } else { eq }
+        }
+        _ => false,
+    }
+}
+
+fn match_set_op<F>(actuals: &[String], op: CompareOp, rhs: &RhsValue, norm: F) -> bool
+where
+    F: Fn(&str) -> String,
+{
+    match op {
+        CompareOp::Match => match rhs {
+            RhsValue::Regex { re, .. } => actuals.iter().any(|v| re.is_match(v)),
+            RhsValue::Scalar(s) => {
+                let needle = s.to_ascii_lowercase();
+                actuals.iter().any(|v| v.to_ascii_lowercase().contains(&needle))
+            }
+            RhsValue::List(_) => false,
+        },
+        CompareOp::In | CompareOp::NotIn => {
+            let vals: Vec<String> = match rhs {
+                RhsValue::List(vs) => vs.iter().map(|s| norm(s)).collect(),
+                RhsValue::Scalar(s) => vec![norm(s)],
+                RhsValue::Regex { .. } => Vec::new(),
+            };
+            let hit = actuals.iter().any(|a| vals.iter().any(|v| match_wildcard(a, v)));
+            if op == CompareOp::NotIn { !hit } else { hit }
+        }
+        CompareOp::Eq | CompareOp::Ne => {
+            let hit = match rhs {
+                RhsValue::Scalar(s) => {
+                    let exp = norm(s);
+                    actuals.iter().any(|a| match_wildcard(a, &exp))
+                }
+                _ => false,
+            };
+            if op == CompareOp::Ne { !hit } else { hit }
+        }
+        _ => false,
+    }
+}
+
+fn ref_equals_canonical(actual: &str, expected: &str) -> bool {
+    if expected.ends_with('*') {
+        let canon = parse_ref(actual).map(|p| p.canonical).unwrap_or_else(|| actual.to_string());
+        return match_wildcard(&canon, expected);
+    }
+    match (parse_ref(actual), parse_ref(expected)) {
+        (Some(a), Some(b)) => a.canonical == b.canonical,
+        _ => actual.eq_ignore_ascii_case(expected),
+    }
+}
+
+fn eval_ref_list(refs: &[String], op: CompareOp, rhs: &RhsValue) -> bool {
+    if refs.is_empty() {
+        return matches!(op, CompareOp::Ne | CompareOp::NotIn);
+    }
+    match op {
+        CompareOp::In | CompareOp::NotIn => {
+            let scopes: Vec<&str> = match rhs {
+                RhsValue::List(vs) => vs.iter().map(String::as_str).collect(),
+                RhsValue::Scalar(s) => vec![s.as_str()],
+                RhsValue::Regex { .. } => Vec::new(),
+            };
+            let hit = refs.iter().any(|r| scopes.iter().any(|s| ref_in_scope(r, s)));
+            if op == CompareOp::NotIn { !hit } else { hit }
+        }
+        CompareOp::Eq | CompareOp::Ne => {
+            let hit = match rhs {
+                RhsValue::Scalar(s) => refs.iter().any(|r| ref_equals_canonical(r, s)),
+                _ => false,
+            };
+            if op == CompareOp::Ne { !hit } else { hit }
+        }
+        CompareOp::Lt | CompareOp::Le | CompareOp::Gt | CompareOp::Ge => {
+            let RhsValue::Scalar(s) = rhs else { return false };
+            if parse_ref(s).is_none() {
+                return false;
+            }
+            refs.iter().any(|r| {
+                if parse_ref(r).is_none() {
+                    return false;
+                }
+                match (op, compare_canonical_ref(r, s)) {
+                    (CompareOp::Lt, Ordering::Less) => true,
+                    (CompareOp::Le, Ordering::Less | Ordering::Equal) => true,
+                    (CompareOp::Gt, Ordering::Greater) => true,
+                    (CompareOp::Ge, Ordering::Greater | Ordering::Equal) => true,
+                    _ => false,
+                }
+            })
+        }
+        CompareOp::Match => false,
+    }
+}
+
+fn compare_date(actual: &str, op: CompareOp, rhs: &RhsValue) -> bool {
+    if actual.is_empty() {
+        return matches!(op, CompareOp::Ne | CompareOp::NotIn);
+    }
+    match op {
+        CompareOp::Lt | CompareOp::Le | CompareOp::Gt | CompareOp::Ge => {
+            let RhsValue::Scalar(s) = rhs else { return false };
+            match (op, actual.cmp(s.as_str())) {
+                (CompareOp::Lt, Ordering::Less) => true,
+                (CompareOp::Le, Ordering::Less | Ordering::Equal) => true,
+                (CompareOp::Gt, Ordering::Greater) => true,
+                (CompareOp::Ge, Ordering::Greater | Ordering::Equal) => true,
+                _ => false,
+            }
+        }
+        _ => match_scalar_op(actual, op, rhs),
+    }
+}
+
+fn actor_kind_str(kind: &ActorKind) -> &'static str {
+    match kind {
+        ActorKind::Human => "human",
+        ActorKind::Source => "source",
+        ActorKind::Ai => "ai",
+        ActorKind::Group => "group",
+        ActorKind::Rule => "rule",
+    }
+}
+
+fn eval_has_value(want: &str, ctx: &EvalCtx<'_>) -> bool {
+    let w = want.to_ascii_lowercase();
+    if w == "chain" {
+        return ctx.doc.chains.iter().any(|c| c.refs.iter().any(|r| ref_overlaps(ctx.ref_str, r)));
+    }
+    if w == "backlink" {
+        let from_arts = ctx.doc.artifacts.iter().any(|art| match art {
+            Artifact::Xref { from, to, bidirectional, .. } => {
+                ref_overlaps(ctx.ref_str, to) || (*bidirectional && ref_overlaps(ctx.ref_str, from))
+            }
+            Artifact::Note { inline_refs, .. } => {
+                inline_refs.iter().any(|r| ref_overlaps(ctx.ref_str, r))
+            }
+            _ => false,
+        });
+        if from_arts {
+            return true;
+        }
+        return ctx.doc.chains.iter().any(|c| c.refs.iter().any(|r| ref_overlaps(ctx.ref_str, r)));
+    }
+    ctx.doc.artifacts.iter().any(|art| {
+        let touches = match art {
+            Artifact::Xref { from, to, bidirectional, .. } => {
+                ref_overlaps(ctx.ref_str, from) || (*bidirectional && ref_overlaps(ctx.ref_str, to))
+            }
+            Artifact::Mark { ref_str, .. }
+            | Artifact::Note { ref_str, .. }
+            | Artifact::Read { ref_str, .. } => ref_overlaps(ctx.ref_str, ref_str),
+        };
+        if !touches {
+            return false;
+        }
+        match w.as_str() {
+            "any" | "artifact" => true,
+            "mark" | "highlight" => matches!(art, Artifact::Mark { .. }),
+            "note" => matches!(art, Artifact::Note { .. }),
+            "xref" => matches!(art, Artifact::Xref { .. }),
+            "read" => matches!(art, Artifact::Read { .. }),
+            "ai" => artifact_blame(art).actor_kind == ActorKind::Ai,
+            "unverified" => {
+                let b = artifact_blame(art);
+                b.actor_kind == ActorKind::Ai && b.verified_by.is_none()
+            }
+            _ => false,
+        }
+    })
+}
+
+fn linked_refs_for_ctx(ctx: &EvalCtx<'_>) -> Vec<String> {
+    if let Some(c) = ctx.chain {
+        return c.refs.clone();
+    }
+    if let Some(a) = ctx.artifact {
+        return match a {
+            Artifact::Note { inline_refs, .. } => inline_refs.clone(),
+            Artifact::Xref { from, to, bidirectional, .. } => {
+                if *bidirectional {
+                    vec![to.clone(), from.clone()]
+                } else {
+                    vec![to.clone()]
+                }
+            }
+            _ => Vec::new(),
+        };
+    }
+    let mut out = Vec::new();
+    for art in &ctx.doc.artifacts {
+        match art {
+            Artifact::Xref { from, to, bidirectional, .. } => {
+                if ref_overlaps(ctx.ref_str, from) {
+                    out.push(to.clone());
+                }
+                if *bidirectional && ref_overlaps(ctx.ref_str, to) {
+                    out.push(from.clone());
+                }
+            }
+            Artifact::Note { ref_str, inline_refs, .. } => {
+                if ref_overlaps(ctx.ref_str, ref_str) {
+                    out.extend(inline_refs.iter().cloned());
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn artifact_blame(a: &Artifact) -> &Blame {
+    match a {
+        Artifact::Mark { blame, .. }
+        | Artifact::Xref { blame, .. }
+        | Artifact::Note { blame, .. }
+        | Artifact::Read { blame, .. } => blame,
+    }
+}
+
+fn eval_cmp(field: &str, op: CompareOp, rhs: &RhsValue, ctx: &EvalCtx<'_>) -> bool {
+    let f = field.to_ascii_lowercase();
+    if is_text_field(&f) {
+        let is_tr_specific = f != "text";
+        let haystack = if is_tr_specific {
+            ""
+        } else if let Some(c) = ctx.chain {
+            c.name.as_str()
+        } else {
+            match ctx.artifact {
+                Some(Artifact::Note { text, .. }) => text.as_str(),
+                Some(Artifact::Mark { quote: Some(q), .. }) => q.as_str(),
+                _ => "",
+            }
+        };
+        return match_scalar_op(haystack, op, rhs);
+    }
+
+    match f.as_str() {
+        "ref" => {
+            let refs = if let Some(c) = ctx.chain {
+                c.refs.clone()
+            } else if !ctx.ref_str.is_empty() {
+                vec![ctx.ref_str.to_string()]
+            } else {
+                Vec::new()
+            };
+            eval_ref_list(&refs, op, rhs)
+        }
+        "from" => {
+            let refs = if let Some(fr) = ctx.from {
+                vec![fr.to_string()]
+            } else if !ctx.ref_str.is_empty() {
+                vec![ctx.ref_str.to_string()]
+            } else {
+                Vec::new()
+            };
+            eval_ref_list(&refs, op, rhs)
+        }
+        "to" => {
+            let refs = ctx.to.map(|t| vec![t.to_string()]).unwrap_or_default();
+            eval_ref_list(&refs, op, rhs)
+        }
+        "links" => eval_ref_list(&linked_refs_for_ctx(ctx), op, rhs),
+        "scope" => {
+            let scopes: Vec<String> = if let Some(c) = ctx.chain {
+                c.refs
+                    .iter()
+                    .map(|r| classify_ref_scope(r).to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            } else {
+                let s = classify_ref_scope(ctx.ref_str);
+                if s.is_empty() { Vec::new() } else { vec![s.to_string()] }
+            };
+            match_set_op(&scopes, op, rhs, |s| s.to_string())
+        }
+        "book" | "testament" | "section" => {
+            let refs: Vec<&str> = if let Some(c) = ctx.chain {
+                c.refs.iter().map(String::as_str).collect()
+            } else {
+                vec![ctx.ref_str]
+            };
+            let mut actuals = Vec::new();
+            for r in refs {
+                if let Some(p) = parse_ref(r) {
+                    if let Some(b) = lookup_book(&p.book) {
+                        actuals.push(match f.as_str() {
+                            "book" => b.code.to_string(),
+                            "testament" => b.testament.to_string(),
+                            _ => b.section.to_string(),
+                        });
+                    }
+                }
+            }
+            if actuals.is_empty() {
+                return matches!(op, CompareOp::Ne | CompareOp::NotIn);
+            }
+            match_set_op(&actuals, op, rhs, |s| s.to_string())
+        }
+        "has" => match op {
+            CompareOp::In | CompareOp::NotIn => {
+                let hit = match rhs {
+                    RhsValue::List(vs) => vs.iter().any(|v| eval_has_value(v, ctx)),
+                    RhsValue::Scalar(s) => eval_has_value(s, ctx),
+                    RhsValue::Regex { .. } => false,
+                };
+                if op == CompareOp::NotIn { !hit } else { hit }
+            }
+            CompareOp::Eq | CompareOp::Ne => {
+                let hit = match rhs {
+                    RhsValue::Scalar(s) => eval_has_value(s, ctx),
+                    _ => false,
+                };
+                if op == CompareOp::Ne { !hit } else { hit }
+            }
+            _ => false,
+        },
+        "strongs" | "entity" => matches!(op, CompareOp::Ne | CompareOp::NotIn),
+        _ => {
+            let Some(blame) = ctx.artifact.map(artifact_blame).or_else(|| ctx.chain.map(|c| &c.blame)) else {
+                return matches!(op, CompareOp::Ne | CompareOp::NotIn);
+            };
+            match f.as_str() {
+                "by" => match_scalar_op(&blame.by, op, rhs),
+                "actor" => match_scalar_op(actor_kind_str(&blame.actor_kind), op, rhs),
+                "verified" => {
+                    let actual = blame.verified_by.as_deref().unwrap_or("none");
+                    match_scalar_op(actual, op, rhs)
+                }
+                "trusted" => {
+                    let actual = if blame.status == "verified" { "true" } else { "false" };
+                    match_scalar_op(actual, op, rhs)
+                }
+                "date" => {
+                    let actual = match ctx.artifact {
+                        Some(Artifact::Read { date, .. }) => date.as_str(),
+                        _ => blame.date.as_deref().unwrap_or(""),
+                    };
+                    compare_date(actual, op, rhs)
+                }
+                "kind" => {
+                    let actual = if ctx.chain.is_some() {
+                        "chain"
+                    } else {
+                        match ctx.artifact {
+                            Some(Artifact::Mark { .. }) => "mark",
+                            Some(Artifact::Xref { .. }) => "xref",
+                            Some(Artifact::Note { .. }) => "note",
+                            Some(Artifact::Read { .. }) => "read",
+                            None => "",
+                        }
+                    };
+                    match_scalar_op(actual, op, rhs)
+                }
+                "rel" => {
+                    let actual = if let Some(c) = ctx.chain {
+                        c.rel.as_str()
+                    } else if let Some(Artifact::Xref { rel, .. }) = ctx.artifact {
+                        rel.as_str()
+                    } else {
+                        ""
+                    };
+                    if actual.is_empty() {
+                        return matches!(op, CompareOp::Ne | CompareOp::NotIn);
+                    }
+                    match_scalar_op(actual, op, rhs)
+                }
+                "style" => match ctx.artifact {
+                    Some(Artifact::Mark { style, .. }) => match_scalar_op(style, op, rhs),
+                    _ => matches!(op, CompareOp::Ne | CompareOp::NotIn),
+                },
+                "tag" => {
+                    let tags: &[String] = match ctx.artifact {
+                        Some(Artifact::Mark { tags, .. }) | Some(Artifact::Note { tags, .. }) => tags,
+                        _ => &[],
+                    };
+                    match_set_op(tags, op, rhs, |v| {
+                        if v.starts_with('#') {
+                            v.to_ascii_lowercase()
+                        } else {
+                            format!("#{}", v.to_ascii_lowercase())
+                        }
+                    })
+                }
+                "plan" => match ctx.artifact {
+                    Some(Artifact::Read { plan: Some(p), .. }) => match_scalar_op(p, op, rhs),
+                    _ => matches!(op, CompareOp::Ne | CompareOp::NotIn),
+                },
+                "tr" => match ctx.artifact {
+                    Some(Artifact::Mark { tr: Some(t), .. }) | Some(Artifact::Read { tr: Some(t), .. }) => {
+                        match_scalar_op(t, op, rhs)
+                    }
+                    _ => matches!(op, CompareOp::Ne | CompareOp::NotIn),
+                },
+                "bidirectional" => match ctx.artifact {
+                    Some(Artifact::Xref { bidirectional, .. }) => {
+                        match_scalar_op(if *bidirectional { "true" } else { "false" }, op, rhs)
+                    }
+                    _ => matches!(op, CompareOp::Ne | CompareOp::NotIn),
+                },
+                _ => false,
+            }
+        }
+    }
+}
+
+fn eval_ast(ast: &WhereAst, ctx: &EvalCtx<'_>) -> bool {
+    match ast {
+        WhereAst::True => true,
+        WhereAst::Or(l, r) => eval_ast(l, ctx) || eval_ast(r, ctx),
+        WhereAst::And(l, r) => eval_ast(l, ctx) && eval_ast(r, ctx),
+        WhereAst::Not(inner) => !eval_ast(inner, ctx),
+        WhereAst::Cmp { field, op, rhs } => eval_cmp(field, *op, rhs, ctx),
+    }
+}
+
+fn group_key_for(
+    group_by: Option<&str>,
+    ref_str: &str,
+    blame: Option<&Blame>,
+    style: Option<&str>,
+    rel: Option<&str>,
+    plan: Option<&str>,
+    tr: Option<&str>,
+    date: Option<&str>,
+    first_tag: Option<&str>,
+    kind: &str,
+) -> String {
+    let Some(gb) = group_by else {
+        return "All".to_string();
+    };
+    let parsed = parse_ref(ref_str);
+    let book = parsed.as_ref().and_then(|p| lookup_book(&p.book));
+    match gb {
+        "book" => book
+            .map(|b| b.name.to_string())
+            .or_else(|| parsed.map(|p| p.book))
+            .unwrap_or_else(|| "Other".into()),
+        "chapter" => match parsed {
+            Some(p) if p.chapter.is_some() => format!("{}.{}", p.book, p.chapter.unwrap()),
+            _ => ref_str.to_string(),
+        },
+        "testament" => book.map(|b| b.testament.to_string()).unwrap_or_else(|| "Other".into()),
+        "section" => book.map(|b| b.section.to_string()).unwrap_or_else(|| "Other".into()),
+        "by" => blame.map(|b| b.by.clone()).unwrap_or_else(|| "unknown".into()),
+        "actor" => blame
+            .map(|b| actor_kind_str(&b.actor_kind).to_string())
+            .unwrap_or_else(|| "unknown".into()),
+        "verified" => blame
+            .and_then(|b| b.verified_by.clone())
+            .unwrap_or_else(|| "Unverified".into()),
+        "trusted" => match blame {
+            Some(b) if b.status == "verified" => "Trusted".into(),
+            Some(_) => "Proposed".into(),
+            None => "Unknown".into(),
+        },
+        "style" => style.unwrap_or("none").into(),
+        "rel" => rel.unwrap_or("none").into(),
+        "plan" => plan.unwrap_or("Unplanned").into(),
+        "tr" => tr.unwrap_or("Any").into(),
+        "date" => date
+            .or_else(|| blame.and_then(|b| b.date.as_deref()))
+            .unwrap_or("Undated")
+            .into(),
+        "tag" => first_tag.unwrap_or("Untagged").into(),
+        "kind" => kind.into(),
+        _ => "All".into(),
+    }
+}
+
+fn sort_items(items: &mut [QueryResultItem], order_by: &QueryOrderBy) {
+    items.sort_by(|a, b| {
+        let ord = match order_by.field.as_str() {
+            "ref" => compare_canonical_ref(&a.ref_str, &b.ref_str),
+            "book" => {
+                let oa = parse_ref(&a.ref_str)
+                    .and_then(|p| lookup_book(&p.book))
+                    .map(|m| m.order)
+                    .unwrap_or(999);
+                let ob = parse_ref(&b.ref_str)
+                    .and_then(|p| lookup_book(&p.book))
+                    .map(|m| m.order)
+                    .unwrap_or(999);
+                oa.cmp(&ob).then_with(|| compare_canonical_ref(&a.ref_str, &b.ref_str))
+            }
+            "date" => {
+                let da = a.date.as_deref().or_else(|| a.blame.as_ref().and_then(|x| x.date.as_deref())).unwrap_or("");
+                let db = b.date.as_deref().or_else(|| b.blame.as_ref().and_then(|x| x.date.as_deref())).unwrap_or("");
+                return match (da.is_empty(), db.is_empty()) {
+                    (true, true) => Ordering::Equal,
+                    (true, false) => Ordering::Greater, // undated always last
+                    (false, true) => Ordering::Less,
+                    (false, false) => {
+                        let c = da.cmp(db);
+                        if order_by.descending { c.reverse() } else { c }
+                    }
+                };
+            }
+            "by" => {
+                let ba = a.blame.as_ref().map(|x| x.by.as_str()).unwrap_or("");
+                let bb = b.blame.as_ref().map(|x| x.by.as_str()).unwrap_or("");
+                ba.cmp(bb)
+            }
+            "kind" => a.kind.cmp(&b.kind),
+            "line" => a.source_line.unwrap_or(usize::MAX).cmp(&b.source_line.unwrap_or(usize::MAX)),
+            "title" => a.title.cmp(&b.title),
+            _ => Ordering::Equal,
+        };
+        if order_by.descending { ord.reverse() } else { ord }
+    });
+}
+
+pub fn evaluate_query(raw_query: &str, doc: &ParsedDocument) -> QueryResult {
+    let parsed = match parse_top_level_query(raw_query) {
+        Ok(p) => p,
+        Err(e) => {
+            return QueryResult {
+                ok: false,
+                error: Some(e),
+                target: "unknown".into(),
+                group_by: None,
+                order_by: None,
+                limit: None,
+                total_before_limit: 0,
+                items: Vec::new(),
+            };
+        }
+    };
+
+    let ast = match parse_where_ast(&parsed.where_expr) {
+        Ok(a) => a,
+        Err(e) => {
+            return QueryResult {
+                ok: false,
+                error: Some(e),
+                target: parsed.target,
+                group_by: parsed.group_by,
+                order_by: parsed.order_by,
+                limit: parsed.limit,
+                total_before_limit: 0,
+                items: Vec::new(),
+            };
+        }
+    };
+
+    if parsed.target == "verses" {
+        return QueryResult {
+            ok: false,
+            error: Some(
+                "Target 'verses' requires a loaded Bible corpus (use 'chapters', 'artifacts', 'notes', 'marks', 'xrefs', 'reads', or 'chains' in corpus-free CLI mode).".into(),
+            ),
+            target: parsed.target,
+            group_by: parsed.group_by,
+            order_by: parsed.order_by,
+            limit: parsed.limit,
+            total_before_limit: 0,
+            items: Vec::new(),
+        };
+    }
+
+    let gb = parsed.group_by.as_deref();
+    let mut items = Vec::new();
+
+    if parsed.target == "chapters" {
+        for book in BOOKS {
+            for ch in 1..=book.chapters {
+                let chap_ref = format!("{}.{}", book.code, ch);
+                let ctx = EvalCtx {
+                    ref_str: &chap_ref,
+                    from: None,
+                    to: None,
+                    artifact: None,
+                    chain: None,
+                    doc,
+                };
+                if !eval_ast(&ast, &ctx) {
+                    continue;
+                }
+                let mut reads = 0usize;
+                let mut notes = 0usize;
+                let mut marks = 0usize;
+                let mut xrefs = 0usize;
+                let mut latest_date = String::new();
+                for a in &doc.artifacts {
+                    let touches = match a {
+                        Artifact::Xref { from, to, bidirectional, .. } => {
+                            ref_overlaps(&chap_ref, from) || (*bidirectional && ref_overlaps(&chap_ref, to))
+                        }
+                        Artifact::Mark { ref_str, .. }
+                        | Artifact::Note { ref_str, .. }
+                        | Artifact::Read { ref_str, .. } => ref_overlaps(&chap_ref, ref_str),
+                    };
+                    if !touches {
+                        continue;
+                    }
+                    match a {
+                        Artifact::Read { date, .. } => {
+                            reads += 1;
+                            if date.as_str() > latest_date.as_str() {
+                                latest_date = date.clone();
+                            }
+                        }
+                        Artifact::Note { .. } => notes += 1,
+                        Artifact::Mark { .. } => marks += 1,
+                        Artifact::Xref { .. } => xrefs += 1,
+                    }
+                }
+                let vv = eng_max_verse(book.code, ch).unwrap_or(0);
+                let mut parts = vec![format!("{vv} vv")];
+                if reads > 0 {
+                    parts.push(format!("{reads} {}", if reads == 1 { "read" } else { "reads" }));
+                }
+                if notes > 0 {
+                    parts.push(format!("{notes} {}", if notes == 1 { "note" } else { "notes" }));
+                }
+                if marks > 0 {
+                    parts.push(format!("{marks} {}", if marks == 1 { "mark" } else { "marks" }));
+                }
+                if xrefs > 0 {
+                    parts.push(format!("{xrefs} {}", if xrefs == 1 { "xref" } else { "xrefs" }));
+                }
+                if reads == 0 && notes == 0 && marks == 0 && xrefs == 0 {
+                    parts.push("unread".into());
+                }
+                let date_opt = if latest_date.is_empty() { None } else { Some(latest_date) };
+                let group_key = group_key_for(gb, &chap_ref, None, None, None, None, None, date_opt.as_deref(), None, "chapter");
+                items.push(QueryResultItem {
+                    kind: "chapter".into(),
+                    id: format!("ch:{chap_ref}"),
+                    title: human_ref_label(&chap_ref),
+                    ref_str: chap_ref,
+                    to_ref: None,
+                    snippet: parts.join(" · "),
+                    style: None,
+                    rel: None,
+                    blame: None,
+                    date: date_opt,
+                    group_key,
+                    source_line: None,
+                });
+            }
+        }
+    } else if parsed.target == "chains" {
+        for c in &doc.chains {
+            let first = c.refs.first().map(String::as_str).unwrap_or("");
+            let ctx = EvalCtx {
+                ref_str: first,
+                from: None,
+                to: None,
+                artifact: None,
+                chain: Some(c),
+                doc,
+            };
+            if !eval_ast(&ast, &ctx) {
+                continue;
+            }
+            let group_key = group_key_for(
+                gb,
+                first,
+                Some(&c.blame),
+                None,
+                Some(&c.rel),
+                None,
+                None,
+                c.blame.date.as_deref(),
+                None,
+                "chain",
+            );
+            items.push(QueryResultItem {
+                kind: "chain".into(),
+                id: format!("c:{}", c.line),
+                ref_str: first.to_string(),
+                to_ref: None,
+                title: c.name.clone(),
+                snippet: c.refs.join(" -> "),
+                style: None,
+                rel: Some(c.rel.clone()),
+                blame: Some(c.blame.clone()),
+                date: c.blame.date.clone(),
+                group_key,
+                source_line: Some(c.line),
+            });
+        }
+    } else {
+        for (idx, a) in doc.artifacts.iter().enumerate() {
+            let keep = match parsed.target.as_str() {
+                "marks" => matches!(a, Artifact::Mark { .. }),
+                "xrefs" => matches!(a, Artifact::Xref { .. }),
+                "notes" => matches!(a, Artifact::Note { .. }),
+                "reads" => matches!(a, Artifact::Read { .. }),
+                _ => true,
+            };
+            if !keep {
+                continue;
+            }
+            let (ref_str, from, to) = match a {
+                Artifact::Xref { from, to, .. } => (from.as_str(), Some(from.as_str()), Some(to.as_str())),
+                Artifact::Mark { ref_str, .. }
+                | Artifact::Note { ref_str, .. }
+                | Artifact::Read { ref_str, .. } => (ref_str.as_str(), None, None),
+            };
+            let ctx = EvalCtx {
+                ref_str,
+                from,
+                to,
+                artifact: Some(a),
+                chain: None,
+                doc,
+            };
+            if !eval_ast(&ast, &ctx) {
+                continue;
+            }
+            match a {
+                Artifact::Mark { line, ref_str, style, quote, tr, tags, blame } => {
+                    let group_key = group_key_for(
+                        gb,
+                        ref_str,
+                        Some(blame),
+                        Some(style),
+                        None,
+                        None,
+                        tr.as_deref(),
+                        blame.date.as_deref(),
+                        tags.first().map(String::as_str),
+                        "mark",
+                    );
+                    items.push(QueryResultItem {
+                        kind: "mark".into(),
+                        id: format!("m:{line}:{idx}"),
+                        ref_str: ref_str.clone(),
+                        to_ref: None,
+                        title: ref_str.clone(),
+                        snippet: quote
+                            .as_ref()
+                            .map(|q| format!("\"{q}\""))
+                            .unwrap_or_else(|| format!("mark {style}")),
+                        style: Some(style.clone()),
+                        rel: None,
+                        blame: Some(blame.clone()),
+                        date: blame.date.clone(),
+                        group_key,
+                        source_line: Some(*line),
+                    });
+                }
+                Artifact::Xref { line, from, to, bidirectional, rel, blame } => {
+                    let group_key = group_key_for(
+                        gb,
+                        from,
+                        Some(blame),
+                        None,
+                        Some(rel),
+                        None,
+                        None,
+                        blame.date.as_deref(),
+                        None,
+                        "xref",
+                    );
+                    items.push(QueryResultItem {
+                        kind: "xref".into(),
+                        id: format!("x:{line}:{idx}"),
+                        ref_str: from.clone(),
+                        to_ref: Some(to.clone()),
+                        title: format!("{from} {} {to}", if *bidirectional { "<->" } else { "->" }),
+                        snippet: format!("rel {rel}"),
+                        style: None,
+                        rel: Some(rel.clone()),
+                        blame: Some(blame.clone()),
+                        date: blame.date.clone(),
+                        group_key,
+                        source_line: Some(*line),
+                    });
+                }
+                Artifact::Note { line, ref_str, text, tags, blame, .. } => {
+                    let group_key = group_key_for(
+                        gb,
+                        ref_str,
+                        Some(blame),
+                        None,
+                        None,
+                        None,
+                        None,
+                        blame.date.as_deref(),
+                        tags.first().map(String::as_str),
+                        "note",
+                    );
+                    items.push(QueryResultItem {
+                        kind: "note".into(),
+                        id: format!("n:{line}:{idx}"),
+                        ref_str: ref_str.clone(),
+                        to_ref: None,
+                        title: ref_str.clone(),
+                        snippet: text.clone(),
+                        style: None,
+                        rel: None,
+                        blame: Some(blame.clone()),
+                        date: blame.date.clone(),
+                        group_key,
+                        source_line: Some(*line),
+                    });
+                }
+                Artifact::Read { line, ref_str, date, plan, tr, blame } => {
+                    let group_key = group_key_for(
+                        gb,
+                        ref_str,
+                        Some(blame),
+                        None,
+                        None,
+                        plan.as_deref(),
+                        tr.as_deref(),
+                        Some(date),
+                        None,
+                        "read",
+                    );
+                    items.push(QueryResultItem {
+                        kind: "read".into(),
+                        id: format!("r:{line}:{idx}"),
+                        ref_str: ref_str.clone(),
+                        to_ref: None,
+                        title: ref_str.clone(),
+                        snippet: match plan {
+                            Some(p) => format!("Read {date} · plan \"{p}\""),
+                            None => format!("Read {date}"),
+                        },
+                        style: None,
+                        rel: None,
+                        blame: Some(blame.clone()),
+                        date: Some(date.clone()),
+                        group_key,
+                        source_line: Some(*line),
+                    });
+                }
+            }
+        }
+    }
+
+    if let Some(ref ob) = parsed.order_by {
+        sort_items(&mut items, ob);
+    }
+    let total_before_limit = items.len();
+    if let Some(lim) = parsed.limit {
+        items.truncate(lim);
+    }
+
+    QueryResult {
+        ok: true,
+        error: None,
+        target: parsed.target,
+        group_by: parsed.group_by,
+        order_by: parsed.order_by,
+        limit: parsed.limit,
+        total_before_limit,
+        items,
+    }
+}
+
+// ---------- Zero-dependency JSON formatting ----------
+
+fn json_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn json_opt_str(v: Option<&str>) -> String {
+    match v {
+        Some(s) => json_escape(s),
+        None => "null".into(),
+    }
+}
+
+impl QueryResult {
+    pub fn to_json(&self) -> String {
+        let mut out = String::new();
+        out.push_str("{\n");
+        out.push_str(&format!("  \"ok\": {},\n", self.ok));
+        if let Some(ref err) = self.error {
+            out.push_str(&format!("  \"error\": {},\n", json_escape(err)));
+        }
+        out.push_str(&format!("  \"target\": {},\n", json_escape(&self.target)));
+        out.push_str(&format!("  \"groupBy\": {},\n", json_opt_str(self.group_by.as_deref())));
+        match &self.order_by {
+            Some(ob) => out.push_str(&format!(
+                "  \"orderBy\": {{ \"field\": {}, \"direction\": {} }},\n",
+                json_escape(&ob.field),
+                json_escape(if ob.descending { "desc" } else { "asc" })
+            )),
+            None => out.push_str("  \"orderBy\": null,\n"),
+        }
+        match self.limit {
+            Some(n) => out.push_str(&format!("  \"limit\": {n},\n")),
+            None => out.push_str("  \"limit\": null,\n"),
+        }
+        out.push_str(&format!("  \"total\": {},\n", self.total_before_limit));
+        out.push_str(&format!("  \"count\": {},\n", self.items.len()));
+        out.push_str("  \"items\": [");
+        if !self.items.is_empty() {
+            out.push('\n');
+            for (idx, it) in self.items.iter().enumerate() {
+                out.push_str("    {\n");
+                out.push_str(&format!("      \"kind\": {},\n", json_escape(&it.kind)));
+                out.push_str(&format!("      \"ref\": {},\n", json_escape(&it.ref_str)));
+                if let Some(ref to) = it.to_ref {
+                    out.push_str(&format!("      \"toRef\": {},\n", json_escape(to)));
+                }
+                out.push_str(&format!("      \"title\": {},\n", json_escape(&it.title)));
+                out.push_str(&format!("      \"snippet\": {},\n", json_escape(&it.snippet)));
+                if let Some(ref st) = it.style {
+                    out.push_str(&format!("      \"style\": {},\n", json_escape(st)));
+                }
+                if let Some(ref rel) = it.rel {
+                    out.push_str(&format!("      \"rel\": {},\n", json_escape(rel)));
+                }
+                if let Some(ref dt) = it.date {
+                    out.push_str(&format!("      \"date\": {},\n", json_escape(dt)));
+                }
+                if let Some(ref b) = it.blame {
+                    out.push_str(&format!(
+                        "      \"blame\": {{ \"by\": {}, \"status\": {}, \"verifiedBy\": {} }},\n",
+                        json_escape(&b.by),
+                        json_escape(b.status),
+                        json_opt_str(b.verified_by.as_deref())
+                    ));
+                }
+                out.push_str(&format!("      \"groupKey\": {},\n", json_escape(&it.group_key)));
+                match it.source_line {
+                    Some(ln) => out.push_str(&format!("      \"line\": {ln}\n")),
+                    None => out.push_str("      \"line\": null\n"),
+                }
+                out.push_str(if idx + 1 < self.items.len() { "    },\n" } else { "    }\n" });
+            }
+            out.push_str("  ");
+        }
+        out.push_str("]\n}");
+        out
+    }
+}

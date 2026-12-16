@@ -1,9 +1,9 @@
 import {
   expandRefToVerses,
   parseRef,
-  type Translation,
   type Versification,
 } from "./bible";
+import { validateWhereExpression } from "./query";
 
 export type ActorKind = "human" | "source" | "ai" | "group" | "rule";
 export type BlameStatus = "verified" | "proposed";
@@ -47,7 +47,7 @@ export interface MarkArtifact {
   readonly ref: string;
   readonly style: MarkStyle;
   readonly quote: string | null;
-  readonly translation: Translation;
+  readonly tr: string | null;
   readonly tags: readonly string[];
   readonly blame: Blame;
   readonly ruleName?: string;
@@ -87,6 +87,7 @@ export interface ReadArtifact {
   readonly ref: string;
   readonly date: string;
   readonly plan: string | null;
+  readonly tr: string | null;
   readonly blame: Blame;
 }
 
@@ -117,13 +118,12 @@ export interface Diagnostic {
   readonly code: string;
   readonly message: string;
   readonly fixLabel?: string;
-  readonly fixKind?: "add-header-by" | "strip-status" | "normalize-ref";
+  readonly fixKind?: "add-header-by" | "strip-status" | "strip-translation" | "normalize-ref";
 }
 
 export interface DocHeader {
   readonly title: string | null;
   readonly v11n: Versification;
-  readonly translation: Translation;
   readonly by: string | null;
   readonly date: string | null;
 }
@@ -150,7 +150,7 @@ interface ParsedMeta {
   rel?: XrefRel;
   date?: string;
   plan?: string;
-  translation?: Translation;
+  tr?: string;
   invalidParts: string[];
 }
 
@@ -215,9 +215,9 @@ function parseMetaBracket(raw: string): ParsedMeta {
       out.plan = planM[1];
       continue;
     }
-    const trM = /^translation\s+(BSB|KJV)$/i.exec(part);
+    const trM = /^(?:tr|translation)\s+([A-Za-z0-9][A-Za-z0-9_-]{1,11})$/i.exec(part);
     if (trM) {
-      out.translation = trM[1].toUpperCase() as Translation;
+      out.tr = trM[1].toUpperCase();
       continue;
     }
     out.invalidParts.push(part);
@@ -402,7 +402,6 @@ export function parseDocument(source: string): ParsedDocument {
 
   let title: string | null = null;
   let v11n: Versification = "eng";
-  let translation: Translation = "BSB";
   let headerBy: string | null = null;
   let headerDate: string | null = null;
 
@@ -433,7 +432,7 @@ export function parseDocument(source: string): ParsedDocument {
       }
     | null = null;
 
-  const getHeader = (): DocHeader => ({ title, v11n, translation, by: headerBy, date: headerDate });
+  const getHeader = (): DocHeader => ({ title, v11n, by: headerBy, date: headerDate });
 
   const flushNote = () => {
     if (!openNote) return;
@@ -579,16 +578,14 @@ export function parseDocument(source: string): ParsedDocument {
       }
       const trM = /^translation\s+(\S+)$/.exec(trimmed);
       if (trM) {
-        const up = trM[1].toUpperCase();
-        if (up === "BSB" || up === "KJV") translation = up;
-        else {
-          diagnostics.push({
-            line: lineNum,
-            severity: "warning",
-            code: "W002",
-            message: `Translation '${trM[1]}' is not loaded in this playground (loaded: BSB, KJV).`,
-          });
-        }
+        diagnostics.push({
+          line: lineNum,
+          severity: "warning",
+          code: "W002",
+          message: `File-level 'translation ${trM[1]}' is deprecated — Interleaf files are translation-agnostic. Use per-statement [tr ${trM[1].toUpperCase()}] on phrase marks or reads instead.`,
+          fixLabel: "Remove file-level translation",
+          fixKind: "strip-translation",
+        });
         continue;
       }
       const byM = /^by\s+(\S+)$/.exec(trimmed);
@@ -734,7 +731,17 @@ export function parseDocument(source: string): ParsedDocument {
     if (currentBlock.kind === "rule") {
       currentBlock.endLine = lineNum;
       if (trimmed.startsWith("where ")) {
-        currentBlock.whereExpr = trimmed.slice(6).trim();
+        const expr = trimmed.slice(6).trim();
+        const check = validateWhereExpression(expr);
+        if (!check.ok) {
+          diagnostics.push({
+            line: lineNum,
+            severity: "error",
+            code: "E016",
+            message: `Invalid where expression: ${check.error}`,
+          });
+        }
+        currentBlock.whereExpr = expr;
         continue;
       }
       if (trimmed.startsWith("mark ")) {
@@ -798,7 +805,7 @@ export function parseDocument(source: string): ParsedDocument {
         ref: currentBlock.ref,
         style: m[1] as MarkStyle,
         quote: m[2] ?? null,
-        translation: meta?.translation ?? translation,
+        tr: meta?.tr ?? null,
         tags,
         blame,
       });
@@ -921,6 +928,7 @@ export function parseDocument(source: string): ParsedDocument {
             ref: currentBlock.ref,
             date: dt,
             plan: meta?.plan ?? null,
+            tr: meta?.tr ?? null,
             blame: { ...blame, date: dt },
           });
         }
@@ -961,7 +969,7 @@ function formatMeta(meta: ParsedMeta): string {
     parts.push(`verified ${meta.verifiedBy}${meta.verifiedDate ? ` ${meta.verifiedDate}` : ""}`);
   }
   if (meta.date) parts.push(`date ${meta.date}`);
-  if (meta.translation) parts.push(`translation ${meta.translation}`);
+  if (meta.tr) parts.push(`tr ${meta.tr}`);
   return parts.join(", ");
 }
 
@@ -1008,14 +1016,13 @@ export function formatDocument(source: string): string {
       out.push(trimmed);
       continue;
     }
-    if (/^status\s+\S+$/.test(trimmed)) {
-      // Strip redundant top-level status line on canonical format
+    if (/^(?:status|translation)\s+\S+$/.test(trimmed)) {
+      // Strip deprecated top-level status or file-level translation line on canonical format
       continue;
     }
-    if (/^(title|v11n|translation|by|date)\s+/.test(trimmed)) {
+    if (/^(title|v11n|by|date)\s+/.test(trimmed)) {
       const m = /^(\S+)\s+(.+)$/.exec(trimmed)!;
-      const val = m[1] === "translation" ? m[2].trim().toUpperCase() : m[2].trim();
-      out.push(`${m[1]} ${val}`);
+      out.push(`${m[1]} ${m[2].trim()}`);
       continue;
     }
     if (trimmed.startsWith("@")) {
@@ -1133,12 +1140,15 @@ export function applyGuiPhraseMarkToSource(
   style: MarkStyle,
   phrase: string,
   actor = "human:dylan",
+  tr?: string | null,
 ): string {
   const cleanPhrase = phrase.trim().replace(/"/g, '\\"');
   if (!cleanPhrase) return applyGuiMarkToSource(source, ref, style, actor);
   const doc = parseDocument(source);
-  const needBy = doc.header.by !== actor;
-  const meta = needBy ? ` [by ${actor}]` : "";
+  const metaParts: string[] = [];
+  if (doc.header.by !== actor) metaParts.push(`by ${actor}`);
+  if (tr && /^[A-Za-z0-9][A-Za-z0-9_-]{1,11}$/.test(tr)) metaParts.push(`tr ${tr.toUpperCase()}`);
+  const meta = metaParts.length > 0 ? ` [${metaParts.join(", ")}]` : "";
   return insertIntoRefBlock(source, ref, `  mark ${style} "${cleanPhrase}"${meta}`);
 }
 
@@ -1425,6 +1435,14 @@ export function applyDiagnosticFix(source: string, diag: Diagnostic): string {
         .map((p) => p.trim())
         .filter((p) => p && !/^status\s+/.test(p));
       lines[idx] = kept.length > 0 ? `${line.slice(0, bm.index)} [${kept.join(", ")}]` : line.slice(0, bm.index);
+      return lines.join("\n");
+    }
+  }
+  if (diag.fixKind === "strip-translation") {
+    const idx = Math.max(0, diag.line - 1);
+    const line = lines[idx] ?? "";
+    if (/^translation\s+\S+$/.test(line.trim())) {
+      lines.splice(idx, 1);
       return lines.join("\n");
     }
   }

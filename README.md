@@ -13,12 +13,11 @@ An entire 50-year lifelong Bible study—highlights, multi-line outlines, cross-
 ```text
 title "Romans 8 — Life in the Spirit"
 v11n eng
-translation BSB
 by human:dylan
 date 2026-12-15
 
 @ROM.8.1-2
-  mark blue "no condemnation" #justification
+  mark blue "no condemnation" #justification [tr BSB]
   xref -> ROM.5.1, JHN.3.18 [rel parallel, by source:tsk]
   xref -> ISA.53.5 [rel fulfills, by ai:gemini-4-neon]
   note: #justification
@@ -43,8 +42,8 @@ Notice the strict human–AI boundary: **`ai:*` artifacts are always `proposed`*
 ## Repository Layout
 
 * **`SPEC.md`** — Formal v0.1 language specification & diagnostic codes.
-* **`vectors/v0.1.json`** — Multi-client conformance test suite (30 vectors across refs, cross-chapter spans, strict blame, multi-line `note:`, and queries).
-* **`crates/interleaf-core/`** — **Zero-external-crate (`std`-only) Rust core & CLI** (`interleaf check`, `interleaf fmt`, `interleaf bench`) with the embedded 1,189-chapter `v11n: eng` table (~537 KB binary; parses 20,000 annotations in ~70 ms).
+* **`vectors/v0.1.json`** — Multi-client conformance test suite (62 vectors across refs, cross-chapter spans, strict blame, multi-line `note:`, read logs, per-statement `[tr]`, and positive + negative queries).
+* **`crates/interleaf-core/`** — **Zero-external-crate (`std`-only) Rust core & CLI** (`interleaf check`, `interleaf fmt`, `interleaf info`, `interleaf query`, `interleaf bench`) with the embedded 1,189-chapter `v11n: eng` table (~537 KB binary; parses 20,000 annotations in ~70 ms).
 * **`editors/interleaf.tmLanguage.json`** — TextMate syntax grammar for VS Code, Shiki, Obsidian, and docs sites.
 * **`src/`** — **Interleaf Web App** built on **Effect UI (`effect/ui` Elm architecture)**:
   * Flowing USFM book paragraphs + optional Verse-by-Verse (`VBV`) view
@@ -79,6 +78,7 @@ bun run check
 # Build & run the zero-dependency Rust CLI
 bun run build:cli
 ./crates/interleaf-core/target/release/interleaf check examples/romans-8-study.leaf
+./crates/interleaf-core/target/release/interleaf query examples/romans-8-study.leaf 'artifacts where by = ai:* and verified = none'
 ./crates/interleaf-core/target/release/interleaf bench
 ```
 

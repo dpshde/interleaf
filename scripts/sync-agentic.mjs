@@ -133,7 +133,6 @@ mkdir -p ~/.agents/skills/interleaf && curl -fsSL https://raw.githubusercontent.
 \`\`\`interleaf
 title "Romans 8 — Life in the Spirit"
 v11n eng
-translation BSB
 by human:dylan
 date 2026-12-15
 
@@ -166,10 +165,11 @@ rule "Spirit (G4151) in Romans 8" [by ai:gemini-4-neon]
 * \`ai:*\` artifacts are **always** \`proposed\` until a human stamps \`verified human:<id> YYYY-MM-DD\`—preserving original AI attribution forever.
 * Attempting \`status verified\` on an \`ai:*\` actor fails validation (\`E003\`).
 
-## CLI Validation
+## CLI Validation & Queries
 
 \`\`\`bash
 interleaf check examples/romans-8-study.leaf
+interleaf query examples/romans-8-study.leaf 'artifacts where by = ai:* and verified = none' --json
 interleaf bench
 \`\`\`
 

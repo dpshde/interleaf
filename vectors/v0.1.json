@@ -115,6 +115,24 @@
       "expectErrors": [],
       "expectArtifacts": 2,
       "expectFirstRef": "ROM"
+    },
+    {
+      "id": "strict-rule-unknown-where-field",
+      "source": "by human:dylan\nrule \"Typo\"\n  where stongs = G4151\n  mark gold\n",
+      "expectErrors": ["E016"]
+    },
+    {
+      "id": "per-statement-tr-open-code",
+      "source": "by human:dylan\n@PSA.51.1\n  mark pink \"loving devotion\" #chesed [tr BSB]\n  mark gold \"lovingkindness\" #chesed [tr KJV]\n  read 2026-12-15 [tr ESV]\n",
+      "expectErrors": [],
+      "expectArtifacts": 3
+    },
+    {
+      "id": "deprecated-header-translation-warns",
+      "source": "translation BSB\nby human:dylan\n@ROM.8.1\n  mark gold [translation KJV]\n",
+      "expectErrors": [],
+      "expectWarnings": ["W002"],
+      "expectArtifacts": 1
     }
   ],
   "queries": [
@@ -153,6 +171,129 @@
       "id": "shorthand-lift-grace-romans",
       "shorthand": "grace in romans",
       "expectLifted": "verses where ref in ROM and strongs = G5485"
+    },
+    {
+      "id": "shorthand-lift-unread-romans",
+      "shorthand": "unread chapters in romans",
+      "expectLifted": "chapters where ref in ROM and has != read"
+    },
+    {
+      "id": "shorthand-lift-backlinks",
+      "shorthand": "backlinks isa 53",
+      "expectLifted": "artifacts where links in ISA.53"
+    },
+    {
+      "id": "exact-ref-eq-vs-in",
+      "query": "notes where ref = ROM.8",
+      "exactHits": 1,
+      "expectFirstRef": "ROM.8"
+    },
+    {
+      "id": "date-range-order-limit",
+      "query": "reads where date >= 2025-01-01 and date <= 2026-12-31 order by date desc limit 1",
+      "exactHits": 1,
+      "expectFirstDate": "2026-12-15"
+    },
+    {
+      "id": "value-list-tag-in",
+      "query": "notes where tag in (#intro, #overview)",
+      "exactHits": 2
+    },
+    {
+      "id": "infix-not-in-scope",
+      "query": "notes where ref not in NT",
+      "minHits": 2
+    },
+    {
+      "id": "links-inline-ref-backlink",
+      "query": "notes where links in ROM.5.16",
+      "exactHits": 1,
+      "expectFirstRef": "ROM.8.1-2"
+    },
+    {
+      "id": "bidirectional-xref-links",
+      "query": "xrefs where links in ROM.8.15",
+      "minHits": 1
+    },
+    {
+      "id": "chains-where-match",
+      "query": "chains where ref in ISA.53 and rel = fulfills",
+      "exactHits": 1
+    },
+    {
+      "id": "chains-where-miss",
+      "query": "chains where ref in MAT",
+      "exactHits": 0
+    },
+    {
+      "id": "chapters-unread-romans",
+      "query": "chapters where ref in ROM and has != read",
+      "exactHits": 15
+    },
+    {
+      "id": "chapters-read-romans",
+      "query": "chapters where ref in ROM and has = read",
+      "exactHits": 1,
+      "expectFirstRef": "ROM.8"
+    },
+    {
+      "id": "group-by-date-on-notes",
+      "query": "notes group by date",
+      "minHits": 1,
+      "expectFirstGroupKey": "2026-12-15"
+    },
+    {
+      "id": "group-by-tag-on-notes",
+      "query": "notes where tag = #justification group by tag",
+      "exactHits": 1,
+      "expectFirstGroupKey": "#justification"
+    },
+    {
+      "id": "plan-substring-tilde",
+      "query": "reads where plan ~ \"Church\"",
+      "exactHits": 1
+    },
+    {
+      "id": "marks-by-tr",
+      "query": "marks where tr = BSB",
+      "exactHits": 1,
+      "expectFirstRef": "PSA.51.1"
+    },
+    {
+      "id": "marks-group-by-tr",
+      "query": "marks where tr = BSB group by tr",
+      "exactHits": 1,
+      "expectFirstGroupKey": "BSB"
+    },
+    {
+      "id": "err-unknown-field",
+      "query": "verses where stongs = G4151",
+      "expectError": true
+    },
+    {
+      "id": "err-invalid-range-op",
+      "query": "marks where style >= gold",
+      "expectError": true
+    },
+    {
+      "id": "err-invalid-group-by",
+      "query": "notes group by bogus",
+      "expectError": true
+    },
+    {
+      "id": "err-invalid-order-by",
+      "query": "notes order by bogus desc",
+      "expectError": true
+    },
+    {
+      "id": "err-chains-bad-where",
+      "query": "chains where bogus = 1",
+      "expectError": true
+    },
+    {
+      "id": "err-invalid-has-value",
+      "query": "verses where has = bogus",
+      "expectError": true
     }
   ]
 }

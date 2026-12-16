@@ -1,6 +1,8 @@
 import {
   BOOK_BY_CODE,
+  BOOKS,
   expandRefToVerses,
+  humanRefLabel,
   parseRef,
   refInScope,
   type Translation,
@@ -9,30 +11,140 @@ import {
 import type {
   Artifact,
   Blame,
+  ChainDef,
   MarkArtifact,
   MarkStyle,
   ParsedDocument,
   XrefRel,
 } from "./parser";
 import { emptyStudyProvider, type StudyProvider } from "./provider";
+import { ENG_VERSE_COUNTS } from "./v11n-eng";
 
-interface EvalContext {
+export interface EvalContext {
   readonly ref: string;
   readonly from?: string;
   readonly to?: string;
   readonly verse?: VerseEntry;
   readonly artifact?: Artifact;
+  readonly chain?: ChainDef;
   readonly activeTranslation: Translation;
   readonly docArtifacts?: readonly Artifact[];
+  readonly docChains?: readonly ChainDef[];
   readonly provider: StudyProvider;
 }
 
+export const QUERY_TARGET_LIST = [
+  "verses",
+  "chapters",
+  "marks",
+  "xrefs",
+  "notes",
+  "reads",
+  "artifacts",
+  "chains",
+] as const;
+
+export type QueryTarget = (typeof QUERY_TARGET_LIST)[number];
+
+export const VALID_GROUP_BY_FIELDS = new Set([
+  "book",
+  "chapter",
+  "testament",
+  "section",
+  "by",
+  "actor",
+  "verified",
+  "trusted",
+  "style",
+  "rel",
+  "plan",
+  "tr",
+  "date",
+  "tag",
+  "kind",
+]);
+
+export const VALID_ORDER_BY_FIELDS = new Set([
+  "ref",
+  "date",
+  "by",
+  "book",
+  "kind",
+  "line",
+  "title",
+]);
+
+const REF_FIELDS = new Set(["ref", "from", "to", "links"]);
+const RANGE_FIELDS = new Set(["date", "ref", "from", "to"]);
+const KNOWN_SCALAR_FIELDS = new Set([
+  "ref",
+  "from",
+  "to",
+  "links",
+  "scope",
+  "book",
+  "testament",
+  "section",
+  "by",
+  "actor",
+  "verified",
+  "trusted",
+  "style",
+  "tag",
+  "rel",
+  "plan",
+  "tr",
+  "date",
+  "kind",
+  "has",
+  "bidirectional",
+  "text",
+  "strongs",
+  "entity",
+]);
+
+const HAS_VALUES = new Set([
+  "any",
+  "artifact",
+  "mark",
+  "highlight",
+  "note",
+  "xref",
+  "read",
+  "ai",
+  "unverified",
+  "backlink",
+  "chain",
+]);
+
+type CompareOp = "=" | "!=" | "in" | "not in" | "~" | "<" | "<=" | ">" | ">=";
+
 type Token =
-  | { type: "lparen" | "rparen" | "and" | "or" | "not" }
-  | { type: "op"; value: "=" | "!=" | "in" | "~" }
-  | { type: "regex"; pattern: string; flags: string }
-  | { type: "string"; value: string }
-  | { type: "ident"; value: string };
+  | { readonly type: "lparen" | "rparen" | "comma" | "and" | "or" | "not" }
+  | { readonly type: "op"; readonly value: "=" | "!=" | "in" | "~" | "<" | "<=" | ">" | ">=" }
+  | { readonly type: "regex"; readonly pattern: string; readonly flags: string }
+  | { readonly type: "string"; readonly value: string }
+  | { readonly type: "ident"; readonly value: string };
+
+type RhsValue =
+  | { readonly kind: "scalar"; readonly value: string; readonly isString: boolean }
+  | { readonly kind: "regex"; readonly pattern: string; readonly flags: string; readonly re: RegExp }
+  | { readonly kind: "list"; readonly values: readonly string[] };
+
+export type WhereAst =
+  | { readonly kind: "true" }
+  | { readonly kind: "or"; readonly left: WhereAst; readonly right: WhereAst }
+  | { readonly kind: "and"; readonly left: WhereAst; readonly right: WhereAst }
+  | { readonly kind: "not"; readonly expr: WhereAst }
+  | { readonly kind: "cmp"; readonly field: string; readonly op: CompareOp; readonly rhs: RhsValue };
+
+function isTextField(field: string): boolean {
+  return field.toLowerCase() === "text" || /^text\[[a-z0-9_-]{2,12}\]$/i.test(field);
+}
+
+function isKnownField(field: string): boolean {
+  return KNOWN_SCALAR_FIELDS.has(field.toLowerCase()) || isTextField(field);
+}
 
 function tokenizeExpr(expr: string): Token[] {
   const tokens: Token[] = [];
@@ -52,45 +164,71 @@ function tokenizeExpr(expr: string): Token[] {
       i++;
       continue;
     }
+    if (expr[i] === ",") {
+      tokens.push({ type: "comma" });
+      i++;
+      continue;
+    }
     if (expr[i] === "!" && expr[i + 1] === "=") {
       tokens.push({ type: "op", value: "!=" });
       i += 2;
       continue;
     }
-    if (expr[i] === "=" || expr[i] === "~") {
-      tokens.push({ type: "op", value: expr[i] as "=" | "~" });
+    if (expr[i] === "<" && expr[i + 1] === "=") {
+      tokens.push({ type: "op", value: "<=" });
+      i += 2;
+      continue;
+    }
+    if (expr[i] === ">" && expr[i + 1] === "=") {
+      tokens.push({ type: "op", value: ">=" });
+      i += 2;
+      continue;
+    }
+    if (expr[i] === "=" || expr[i] === "~" || expr[i] === "<" || expr[i] === ">") {
+      tokens.push({ type: "op", value: expr[i] as "=" | "~" | "<" | ">" });
       i++;
       continue;
     }
     if (expr[i] === '"') {
       let j = i + 1;
       let val = "";
-      while (j < expr.length && expr[j] !== '"') {
+      let closed = false;
+      while (j < expr.length) {
         if (expr[j] === "\\" && j + 1 < expr.length) {
           val += expr[j + 1];
           j += 2;
+        } else if (expr[j] === '"') {
+          closed = true;
+          j++;
+          break;
         } else {
           val += expr[j];
           j++;
         }
       }
+      if (!closed) throw new Error("Unterminated string literal in where expression");
       tokens.push({ type: "string", value: val });
-      i = j + 1;
+      i = j;
       continue;
     }
     if (expr[i] === "/") {
       let j = i + 1;
       let pat = "";
-      while (j < expr.length && expr[j] !== "/") {
+      let closed = false;
+      while (j < expr.length) {
         if (expr[j] === "\\" && j + 1 < expr.length) {
           pat += "\\" + expr[j + 1];
           j += 2;
+        } else if (expr[j] === "/") {
+          closed = true;
+          j++;
+          break;
         } else {
           pat += expr[j];
           j++;
         }
       }
-      j++;
+      if (!closed) throw new Error("Unterminated regex literal in where expression");
       let flags = "";
       while (j < expr.length && /[gimsuy]/.test(expr[j])) {
         flags += expr[j];
@@ -101,7 +239,10 @@ function tokenizeExpr(expr: string): Token[] {
       continue;
     }
     let j = i;
-    while (j < expr.length && !/[\s()=~!]/.test(expr[j])) j++;
+    while (j < expr.length && !/[\s(),=~!<>]/.test(expr[j])) j++;
+    if (j === i) {
+      throw new Error(`Unexpected character '${expr[i]}' in where expression`);
+    }
     const word = expr.slice(i, j);
     const lower = word.toLowerCase();
     if (lower === "and") tokens.push({ type: "and" });
@@ -114,6 +255,171 @@ function tokenizeExpr(expr: string): Token[] {
   return tokens;
 }
 
+function validateComparison(field: string, op: CompareOp, rhs: RhsValue): void {
+  const f = field.toLowerCase();
+  if (!isKnownField(field)) {
+    throw new Error(
+      `Unknown query field '${field}'. Valid fields: ref, from, to, links, scope, book, testament, section, by, actor, verified, trusted, style, tag, rel, plan, tr, date, kind, has, bidirectional, text, text[<TR>], strongs, entity.`,
+    );
+  }
+  if (rhs.kind === "regex" && op !== "~") {
+    throw new Error(`Regex literal '/${rhs.pattern}/${rhs.flags}' can only be used with '~' (got '${op}')`);
+  }
+  if ((op === "<" || op === "<=" || op === ">" || op === ">=") && !RANGE_FIELDS.has(f)) {
+    throw new Error(`Range operator '${op}' is only supported on date, ref, from, or to (got '${field}')`);
+  }
+  if (rhs.kind === "list" && op !== "in" && op !== "not in") {
+    throw new Error(`Value list '(...)' requires 'in' or 'not in' (got '${op}')`);
+  }
+  if ((op === "in" || op === "not in") && rhs.kind !== "list" && !REF_FIELDS.has(f)) {
+    throw new Error(`Operator '${op}' on '${field}' expects a parenthesized list, e.g. ${field} ${op} (a, b)`);
+  }
+  if (op === "~" && REF_FIELDS.has(f)) {
+    throw new Error(`Operator '~' is not supported on '${field}'. Use 'in' for scope matching or '=' for exact reference matching.`);
+  }
+  if (f === "has") {
+    const vals = rhs.kind === "list" ? rhs.values : rhs.kind === "scalar" ? [rhs.value] : [];
+    for (const v of vals) {
+      if (!HAS_VALUES.has(v.toLowerCase()) && op !== "~") {
+        throw new Error(
+          `Unknown 'has' value '${v}'. Expected: any, mark, note, xref, read, ai, unverified, backlink, chain.`,
+        );
+      }
+    }
+  }
+}
+
+export function parseWhereAst(
+  expr: string,
+): { readonly ok: true; readonly ast: WhereAst } | { readonly ok: false; readonly error: string } {
+  const trimmed = expr.trim();
+  if (!trimmed) return { ok: true, ast: { kind: "true" } };
+
+  try {
+    const tokens = tokenizeExpr(trimmed);
+    let pos = 0;
+
+    function parseOr(): WhereAst {
+      let left = parseAnd();
+      while (tokens[pos]?.type === "or") {
+        pos++;
+        const right = parseAnd();
+        left = { kind: "or", left, right };
+      }
+      return left;
+    }
+
+    function parseAnd(): WhereAst {
+      let left = parseUnary();
+      while (tokens[pos]?.type === "and") {
+        pos++;
+        const right = parseUnary();
+        left = { kind: "and", left, right };
+      }
+      return left;
+    }
+
+    function parseList(): RhsValue {
+      // Consumes '(' already seen at tokens[pos]
+      pos++;
+      const values: string[] = [];
+      if (tokens[pos]?.type === "rparen") {
+        throw new Error("Empty value list '()' is not allowed");
+      }
+      while (pos < tokens.length) {
+        const tok = tokens[pos++];
+        if (!tok || (tok.type !== "ident" && tok.type !== "string")) {
+          throw new Error("Expected value inside '(...)' list");
+        }
+        values.push(tok.value);
+        if (tokens[pos]?.type === "comma") {
+          pos++;
+          continue;
+        }
+        if (tokens[pos]?.type === "rparen") {
+          pos++;
+          return { kind: "list", values };
+        }
+        throw new Error("Expected ',' or ')' in value list");
+      }
+      throw new Error("Expected closing ')' for value list");
+    }
+
+    function parseUnary(): WhereAst {
+      if (tokens[pos]?.type === "not") {
+        pos++;
+        return { kind: "not", expr: parseUnary() };
+      }
+      if (tokens[pos]?.type === "lparen") {
+        pos++;
+        const inner = parseOr();
+        if (tokens[pos]?.type !== "rparen") throw new Error("Expected closing ')'");
+        pos++;
+        return inner;
+      }
+
+      const lhs = tokens[pos++];
+      if (!lhs || lhs.type !== "ident") {
+        throw new Error(`Expected field name near position ${pos}`);
+      }
+
+      let op: CompareOp;
+      const next = tokens[pos];
+      if (next?.type === "not" && tokens[pos + 1]?.type === "op" && (tokens[pos + 1] as { value: string }).value === "in") {
+        pos += 2;
+        op = "not in";
+      } else if (next?.type === "op") {
+        pos++;
+        op = next.value;
+      } else {
+        throw new Error(`Expected operator (=, !=, in, not in, ~, <, <=, >, >=) after '${lhs.value}'`);
+      }
+
+      let rhs: RhsValue;
+      const rhsTok = tokens[pos];
+      if (!rhsTok) {
+        throw new Error(`Expected value after '${lhs.value} ${op}'`);
+      }
+      if (rhsTok.type === "lparen") {
+        rhs = parseList();
+      } else if (rhsTok.type === "regex") {
+        pos++;
+        let re: RegExp;
+        try {
+          re = new RegExp(rhsTok.pattern, rhsTok.flags);
+        } catch (err) {
+          throw new Error(`Invalid regex '/${rhsTok.pattern}/${rhsTok.flags}': ${err instanceof Error ? err.message : String(err)}`);
+        }
+        rhs = { kind: "regex", pattern: rhsTok.pattern, flags: rhsTok.flags, re };
+      } else if (rhsTok.type === "string" || rhsTok.type === "ident") {
+        pos++;
+        rhs = { kind: "scalar", value: rhsTok.value, isString: rhsTok.type === "string" };
+      } else {
+        throw new Error(`Expected value after '${lhs.value} ${op}'`);
+      }
+
+      validateComparison(lhs.value, op, rhs);
+      return { kind: "cmp", field: lhs.value, op, rhs };
+    }
+
+    const ast = parseOr();
+    if (pos < tokens.length) {
+      return { ok: false, error: `Unexpected token near '${JSON.stringify(tokens[pos])}'` };
+    }
+    return { ok: true, ast };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+export function validateWhereExpression(
+  expr: string,
+): { readonly ok: true } | { readonly ok: false; readonly error: string } {
+  if (!expr.trim()) return { ok: false, error: "Empty where expression" };
+  const parsed = parseWhereAst(expr);
+  return parsed.ok ? { ok: true } : parsed;
+}
+
 function matchWildcard(actual: string, expected: string): boolean {
   if (expected.endsWith("*")) {
     return actual.toLowerCase().startsWith(expected.slice(0, -1).toLowerCase());
@@ -121,217 +427,371 @@ function matchWildcard(actual: string, expected: string): boolean {
   return actual.toLowerCase() === expected.toLowerCase();
 }
 
-function evalComparison(field: string, op: "=" | "!=" | "in" | "~", rhs: Token, ctx: EvalContext): boolean {
-  const f = field.toLowerCase();
-  const rhsStr =
-    rhs.type === "string" || rhs.type === "ident"
-      ? rhs.value
-      : rhs.type === "regex"
-        ? rhs.pattern
-        : "";
+function matchScalarOp(actual: string, op: CompareOp, rhs: RhsValue): boolean {
+  if (op === "~") {
+    if (rhs.kind === "regex") return rhs.re.test(actual);
+    if (rhs.kind === "scalar") return actual.toLowerCase().includes(rhs.value.toLowerCase());
+    return false;
+  }
+  if (op === "in" || op === "not in") {
+    const vals = rhs.kind === "list" ? rhs.values : rhs.kind === "scalar" ? [rhs.value] : [];
+    const hit = vals.some((v) => matchWildcard(actual, v));
+    return op === "not in" ? !hit : hit;
+  }
+  if (rhs.kind !== "scalar") return false;
+  const eq = matchWildcard(actual, rhs.value);
+  return op === "!=" ? !eq : eq;
+}
 
-  const textTrMatch = /^text\[(bsb|kjv)\]$/i.exec(field);
-  if (f === "text" || textTrMatch) {
-    const tr: Translation = textTrMatch
-      ? (textTrMatch[1].toUpperCase() as Translation)
-      : ctx.activeTranslation;
-    const expanded = expandRefToVerses(ctx.ref, ctx.provider.chapterVerseCount);
-    const verseText =
-      ctx.verse?.text[tr] ??
-      expanded
-        .map((r) => ctx.provider.getVerse(r)?.text[tr] ?? "")
-        .filter(Boolean)
-        .join(" ");
-    const artifactText =
-      ctx.artifact?.kind === "note"
-        ? ctx.artifact.text
-        : ctx.artifact?.kind === "mark"
-          ? ctx.artifact.quote ?? ""
-          : "";
-    const haystack = `${verseText} ${artifactText}`.trim();
-    if (rhs.type === "regex") {
-      try {
-        return new RegExp(rhs.pattern, rhs.flags).test(haystack);
-      } catch {
+function matchSetOp(actualValues: readonly string[], op: CompareOp, rhs: RhsValue, normalize?: (v: string) => string): boolean {
+  const norm = normalize ?? ((v: string) => v);
+  if (op === "~") {
+    if (rhs.kind === "regex") return actualValues.some((v) => rhs.re.test(v));
+    if (rhs.kind === "scalar") {
+      const needle = rhs.value.toLowerCase();
+      return actualValues.some((v) => v.toLowerCase().includes(needle));
+    }
+    return false;
+  }
+  if (op === "in" || op === "not in") {
+    const vals = (rhs.kind === "list" ? rhs.values : rhs.kind === "scalar" ? [rhs.value] : []).map(norm);
+    const hit = actualValues.some((a) => vals.some((v) => matchWildcard(a, v)));
+    return op === "not in" ? !hit : hit;
+  }
+  if (rhs.kind !== "scalar") return false;
+  const expected = norm(rhs.value);
+  const hit = actualValues.some((a) => matchWildcard(a, expected));
+  return op === "!=" ? !hit : hit;
+}
+
+export function canonicalRefOrderKey(ref: string): readonly [number, number, number, number, number] {
+  const p = parseRef(ref);
+  if (!p) return [999, 0, 0, 0, 0];
+  const book = BOOK_BY_CODE.get(p.book);
+  return [
+    book?.order ?? 999,
+    p.chapter ?? 0,
+    p.verseStart ?? 0,
+    p.endChapter ?? p.chapter ?? 0,
+    p.verseEnd ?? p.verseStart ?? 0,
+  ];
+}
+
+export function compareCanonicalRef(a: string, b: string): number {
+  const ka = canonicalRefOrderKey(a);
+  const kb = canonicalRefOrderKey(b);
+  for (let i = 0; i < ka.length; i++) {
+    if (ka[i] !== kb[i]) return ka[i] - kb[i];
+  }
+  return a.localeCompare(b);
+}
+
+function classifyRefScope(ref: string): "book" | "chapter" | "verse" | "range" | "" {
+  const p = parseRef(ref);
+  if (!p) return "";
+  if (p.chapter === null) return "book";
+  if (p.verseStart === null) return p.endChapter !== null && p.endChapter !== p.chapter ? "range" : "chapter";
+  if ((p.endChapter !== null && p.endChapter !== p.chapter) || (p.verseEnd !== null && p.verseEnd !== p.verseStart)) {
+    return "range";
+  }
+  return "verse";
+}
+
+function refEqualsCanonical(actualRef: string, expectedRaw: string): boolean {
+  if (expectedRaw.endsWith("*")) {
+    const p = parseRef(actualRef);
+    return matchWildcard(p?.canonical ?? actualRef, expectedRaw);
+  }
+  const pa = parseRef(actualRef);
+  const pb = parseRef(expectedRaw);
+  if (pa && pb) return pa.canonical === pb.canonical;
+  return actualRef.toUpperCase() === expectedRaw.toUpperCase();
+}
+
+function evalRefListComparison(refs: readonly string[], op: CompareOp, rhs: RhsValue): boolean {
+  if (refs.length === 0) {
+    return op === "!=" || op === "not in";
+  }
+  if (op === "in" || op === "not in") {
+    const scopes = rhs.kind === "list" ? rhs.values : rhs.kind === "scalar" ? [rhs.value] : [];
+    const hit = refs.some((r) => scopes.some((s) => refInScope(r, s)));
+    return op === "not in" ? !hit : hit;
+  }
+  if (rhs.kind !== "scalar") return false;
+  if (op === "=" || op === "!=") {
+    const hit = refs.some((r) => refEqualsCanonical(r, rhs.value));
+    return op === "!=" ? !hit : hit;
+  }
+  if (op === "<" || op === "<=" || op === ">" || op === ">=") {
+    if (!parseRef(rhs.value)) return false;
+    return refs.some((r) => {
+      if (!parseRef(r)) return false;
+      const cmp = compareCanonicalRef(r, rhs.value);
+      if (op === "<") return cmp < 0;
+      if (op === "<=") return cmp <= 0;
+      if (op === ">") return cmp > 0;
+      return cmp >= 0;
+    });
+  }
+  return false;
+}
+
+function compareDate(actual: string, op: CompareOp, rhs: RhsValue): boolean {
+  if (!actual) return op === "!=" || op === "not in";
+  if (op === "<" || op === "<=" || op === ">" || op === ">=") {
+    if (rhs.kind !== "scalar") return false;
+    const cmp = actual.localeCompare(rhs.value);
+    if (op === "<") return cmp < 0;
+    if (op === "<=") return cmp <= 0;
+    if (op === ">") return cmp > 0;
+    return cmp >= 0;
+  }
+  return matchScalarOp(actual, op, rhs);
+}
+
+function refOverlaps(a: string, b: string): boolean {
+  return refInScope(a, b) || refInScope(b, a);
+}
+
+function evalHasValue(want: string, ctx: EvalContext): boolean {
+  const w = want.toLowerCase();
+  if (w === "chain") {
+    return (ctx.docChains ?? []).some((c) => c.refs.some((r) => refOverlaps(ctx.ref, r)));
+  }
+  if (w === "backlink") {
+    const fromArtifacts = (ctx.docArtifacts ?? []).some((art) => {
+      if (art.kind === "xref") {
+        if (refOverlaps(ctx.ref, art.to)) return true;
+        if (art.bidirectional && refOverlaps(ctx.ref, art.from)) return true;
         return false;
       }
+      if (art.kind === "note") {
+        return art.inlineRefs.some((r) => refOverlaps(ctx.ref, r));
+      }
+      return false;
+    });
+    if (fromArtifacts) return true;
+    return (ctx.docChains ?? []).some((c) => c.refs.some((r) => refOverlaps(ctx.ref, r)));
+  }
+  if (!ctx.docArtifacts) return false;
+  return ctx.docArtifacts.some((art) => {
+    const touches =
+      art.kind === "xref"
+        ? refOverlaps(ctx.ref, art.from) || (art.bidirectional && refOverlaps(ctx.ref, art.to))
+        : refOverlaps(ctx.ref, art.ref);
+    if (!touches) return false;
+    if (w === "any" || w === "artifact") return true;
+    if (w === "mark" || w === "highlight") return art.kind === "mark";
+    if (w === "note") return art.kind === "note";
+    if (w === "xref") return art.kind === "xref";
+    if (w === "read") return art.kind === "read";
+    if (w === "ai") return art.blame.actorKind === "ai";
+    if (w === "unverified") return art.blame.actorKind === "ai" && !art.blame.verifiedBy;
+    return false;
+  });
+}
+
+function linkedRefsForContext(ctx: EvalContext): readonly string[] {
+  if (ctx.chain) return ctx.chain.refs;
+  const a = ctx.artifact;
+  if (a) {
+    if (a.kind === "note") return a.inlineRefs;
+    if (a.kind === "xref") return a.bidirectional ? [a.to, a.from] : [a.to];
+    return [];
+  }
+  // For verse / chapter targets, collect refs linked from or to this scope
+  const out: string[] = [];
+  for (const art of ctx.docArtifacts ?? []) {
+    if (art.kind === "xref") {
+      if (refOverlaps(ctx.ref, art.from)) out.push(art.to);
+      if (art.bidirectional && refOverlaps(ctx.ref, art.to)) out.push(art.from);
+    } else if (art.kind === "note" && refOverlaps(ctx.ref, art.ref)) {
+      out.push(...art.inlineRefs);
     }
-    // `~` means substring/regex containment; `=` means exact equality
-    if (op === "~") return haystack.toLowerCase().includes(rhsStr.toLowerCase());
-    const eq = haystack.toLowerCase() === rhsStr.toLowerCase();
-    return op === "!=" ? !eq : eq;
+  }
+  return out;
+}
+
+function evalComparison(field: string, op: CompareOp, rhs: RhsValue, ctx: EvalContext): boolean {
+  const f = field.toLowerCase();
+
+  const textTrMatch = /^text\[([a-z0-9_-]{2,12})\]$/i.exec(field);
+  if (f === "text" || textTrMatch) {
+    let haystack: string;
+    if (ctx.chain) {
+      haystack = textTrMatch ? "" : ctx.chain.name;
+    } else {
+      const tr = (textTrMatch ? textTrMatch[1].toUpperCase() : ctx.activeTranslation) as Translation;
+      let verseText = "";
+      if (ctx.verse) {
+        verseText = ctx.verse.text[tr] ?? "";
+      } else if (ctx.provider.verses.length > 0) {
+        const expanded = expandRefToVerses(ctx.ref, ctx.provider.chapterVerseCount);
+        verseText = expanded
+          .map((r) => ctx.provider.getVerse(r)?.text[tr] ?? "")
+          .filter(Boolean)
+          .join(" ");
+      }
+      const artifactText = textTrMatch
+        ? ""
+        : ctx.artifact?.kind === "note"
+          ? ctx.artifact.text
+          : ctx.artifact?.kind === "mark"
+            ? ctx.artifact.quote ?? ""
+            : "";
+      haystack = `${verseText} ${artifactText}`.trim();
+    }
+    return matchScalarOp(haystack, op, rhs);
   }
 
-  if (f === "ref" || f === "from" || f === "to") {
-    const targetRef = f === "from" ? ctx.from ?? ctx.ref : f === "to" ? ctx.to ?? "" : ctx.ref;
-    if (!targetRef) return false;
-    const inside = refInScope(targetRef, rhsStr);
-    return op === "!=" ? !inside : inside;
+  if (f === "ref") {
+    const refs = ctx.chain ? ctx.chain.refs : ctx.ref ? [ctx.ref] : [];
+    return evalRefListComparison(refs, op, rhs);
+  }
+  if (f === "from") {
+    const refs = ctx.from ? [ctx.from] : ctx.ref ? [ctx.ref] : [];
+    return evalRefListComparison(refs, op, rhs);
+  }
+  if (f === "to") {
+    const refs = ctx.to ? [ctx.to] : [];
+    return evalRefListComparison(refs, op, rhs);
+  }
+  if (f === "links") {
+    return evalRefListComparison(linkedRefsForContext(ctx), op, rhs);
+  }
+
+  if (f === "scope") {
+    const scopes = ctx.chain
+      ? ctx.chain.refs.map(classifyRefScope).filter(Boolean)
+      : [classifyRefScope(ctx.ref)].filter(Boolean);
+    return matchSetOp(scopes, op, rhs);
   }
 
   if (f === "testament" || f === "book" || f === "section") {
-    const p = parseRef(ctx.ref);
-    const book = p ? BOOK_BY_CODE.get(p.book) : undefined;
-    if (!book) return false;
-    const actual = f === "testament" ? book.testament : f === "book" ? book.code : book.section;
-    const eq = matchWildcard(actual, rhsStr);
-    return op === "!=" ? !eq : eq;
+    const refList = ctx.chain ? ctx.chain.refs : [ctx.ref];
+    const actuals: string[] = [];
+    for (const r of refList) {
+      const p = parseRef(r);
+      const book = p ? BOOK_BY_CODE.get(p.book) : undefined;
+      if (!book) continue;
+      actuals.push(f === "testament" ? book.testament : f === "book" ? book.code : book.section);
+    }
+    if (actuals.length === 0) return op === "!=" || op === "not in";
+    return matchSetOp(actuals, op, rhs);
   }
 
   if (f === "strongs") {
     const codes = ctx.verse
       ? ctx.verse.strongs
-      : expandRefToVerses(ctx.ref, ctx.provider.chapterVerseCount).flatMap(
-          (r) => ctx.provider.getVerse(r)?.strongs ?? [],
-        );
-    const has = codes.some((c) => c.toUpperCase() === rhsStr.toUpperCase());
-    return op === "!=" ? !has : has;
+      : ctx.provider.verses.length > 0
+        ? expandRefToVerses(ctx.ref, ctx.provider.chapterVerseCount).flatMap(
+            (r) => ctx.provider.getVerse(r)?.strongs ?? [],
+          )
+        : [];
+    return matchSetOp(codes, op, rhs, (v) => v.toUpperCase());
   }
 
   if (f === "entity") {
     const ents = ctx.verse
       ? ctx.verse.entities
-      : expandRefToVerses(ctx.ref, ctx.provider.chapterVerseCount).flatMap(
-          (r) => ctx.provider.getVerse(r)?.entities ?? [],
-        );
-    const has = ents.some((e) => e.toLowerCase() === rhsStr.toLowerCase());
-    return op === "!=" ? !has : has;
+      : ctx.provider.verses.length > 0
+        ? expandRefToVerses(ctx.ref, ctx.provider.chapterVerseCount).flatMap(
+            (r) => ctx.provider.getVerse(r)?.entities ?? [],
+          )
+        : [];
+    return matchSetOp(ents, op, rhs);
   }
 
-  if (f === "has" && ctx.docArtifacts) {
-    const want = rhsStr.toLowerCase();
-    const matches = ctx.docArtifacts.some((art) => {
-      const refs =
-        art.kind === "xref"
-          ? expandRefToVerses(art.from, ctx.provider.chapterVerseCount)
-          : expandRefToVerses(art.ref, ctx.provider.chapterVerseCount);
-      if (!refs.includes(ctx.ref)) return false;
-      if (want === "any" || want === "artifact") return true;
-      if (want === "mark" || want === "highlight") return art.kind === "mark";
-      if (want === "note") return art.kind === "note";
-      if (want === "xref") return art.kind === "xref";
-      if (want === "read") return art.kind === "read";
-      if (want === "ai") return art.blame.actorKind === "ai";
-      if (want === "unverified") return art.blame.actorKind === "ai" && !art.blame.verifiedBy;
-      return false;
-    });
-    return op === "!=" ? !matches : matches;
+  if (f === "has") {
+    if (op === "in" || op === "not in") {
+      const vals = rhs.kind === "list" ? rhs.values : rhs.kind === "scalar" ? [rhs.value] : [];
+      const hit = vals.some((v) => evalHasValue(v, ctx));
+      return op === "not in" ? !hit : hit;
+    }
+    if (rhs.kind !== "scalar") return false;
+    const hit = evalHasValue(rhs.value, ctx);
+    return op === "!=" ? !hit : hit;
+  }
+
+  const blame: Blame | undefined = ctx.artifact?.blame ?? ctx.chain?.blame;
+  if (!blame) {
+    return op === "!=" || op === "not in";
+  }
+
+  if (f === "by") return matchScalarOp(blame.by, op, rhs);
+  if (f === "actor") return matchScalarOp(blame.actorKind, op, rhs);
+  if (f === "verified") {
+    const actual = blame.verifiedBy ?? "none";
+    return matchScalarOp(actual, op, rhs);
+  }
+  if (f === "trusted") {
+    const actual = blame.status === "verified" ? "true" : "false";
+    return matchScalarOp(actual, op, rhs);
+  }
+  if (f === "date") {
+    const actual = ctx.artifact?.kind === "read" ? ctx.artifact.date : blame.date ?? "";
+    return compareDate(actual, op, rhs);
+  }
+  if (f === "kind") {
+    const actual = ctx.chain ? "chain" : ctx.artifact?.kind ?? "";
+    return matchScalarOp(actual, op, rhs);
+  }
+  if (f === "rel") {
+    const actual = ctx.chain ? ctx.chain.rel : ctx.artifact?.kind === "xref" ? ctx.artifact.rel : "";
+    if (!actual) return op === "!=" || op === "not in";
+    return matchScalarOp(actual, op, rhs);
   }
 
   const a = ctx.artifact;
-  if (!a) return false;
+  if (!a) return op === "!=" || op === "not in";
 
-  if (f === "by") {
-    const eq = matchWildcard(a.blame.by, rhsStr);
-    return op === "!=" ? !eq : eq;
-  }
-  if (f === "actor") {
-    const eq = matchWildcard(a.blame.actorKind, rhsStr);
-    return op === "!=" ? !eq : eq;
-  }
-  if (f === "verified") {
-    const actual = a.blame.verifiedBy ?? "none";
-    const eq = rhsStr.toLowerCase() === "none" ? actual === "none" : matchWildcard(actual, rhsStr);
-    return op === "!=" ? !eq : eq;
-  }
-  if (f === "trusted") {
-    const isTrusted = a.blame.status === "verified";
-    const want = rhsStr.toLowerCase() === "true";
-    return op === "!=" ? isTrusted !== want : isTrusted === want;
-  }
   if (f === "style") {
-    if (a.kind !== "mark") return false;
-    const eq = matchWildcard(a.style, rhsStr);
-    return op === "!=" ? !eq : eq;
+    if (a.kind !== "mark") return op === "!=" || op === "not in";
+    return matchScalarOp(a.style, op, rhs);
   }
   if (f === "tag") {
     const tags = a.kind === "mark" || a.kind === "note" ? a.tags : [];
-    const want = rhsStr.startsWith("#") ? rhsStr.toLowerCase() : `#${rhsStr.toLowerCase()}`;
-    const has = tags.some((t) => t.toLowerCase() === want);
-    return op === "!=" ? !has : has;
-  }
-  if (f === "rel") {
-    if (a.kind !== "xref") return false;
-    const eq = matchWildcard(a.rel, rhsStr);
-    return op === "!=" ? !eq : eq;
+    const normTag = (v: string) => (v.startsWith("#") ? v.toLowerCase() : `#${v.toLowerCase()}`);
+    return matchSetOp(tags, op, rhs, normTag);
   }
   if (f === "plan") {
-    if (a.kind !== "read" || !a.plan) return op === "!=";
-    const eq = matchWildcard(a.plan, rhsStr);
-    return op === "!=" ? !eq : eq;
+    if (a.kind !== "read" || !a.plan) return op === "!=" || op === "not in";
+    return matchScalarOp(a.plan, op, rhs);
   }
-  if (f === "date") {
-    const actual = a.kind === "read" ? a.date : a.blame.date ?? "";
-    if (!actual) return op === "!=";
-    const eq = matchWildcard(actual, rhsStr);
-    return op === "!=" ? !eq : eq;
+  if (f === "tr") {
+    const actual = a.kind === "mark" || a.kind === "read" ? a.tr : null;
+    if (!actual) return op === "!=" || op === "not in";
+    return matchScalarOp(actual, op, rhs);
   }
-  if (f === "kind") {
-    const eq = matchWildcard(a.kind, rhsStr);
-    return op === "!=" ? !eq : eq;
+  if (f === "bidirectional") {
+    if (a.kind !== "xref") return op === "!=" || op === "not in";
+    return matchScalarOp(a.bidirectional ? "true" : "false", op, rhs);
   }
   return false;
+}
+
+export function evalWhereAst(ast: WhereAst, ctx: EvalContext): boolean {
+  switch (ast.kind) {
+    case "true":
+      return true;
+    case "or":
+      return evalWhereAst(ast.left, ctx) || evalWhereAst(ast.right, ctx);
+    case "and":
+      return evalWhereAst(ast.left, ctx) && evalWhereAst(ast.right, ctx);
+    case "not":
+      return !evalWhereAst(ast.expr, ctx);
+    case "cmp":
+      return evalComparison(ast.field, ast.op, ast.rhs, ctx);
+  }
 }
 
 export function evalWhereExpression(
   expr: string,
   ctx: EvalContext,
-): { ok: true; value: boolean } | { ok: false; error: string } {
-  const trimmed = expr.trim();
-  if (!trimmed) return { ok: true, value: true };
-  const tokens = tokenizeExpr(trimmed);
-  let pos = 0;
-
-  function parseOr(): boolean {
-    let left = parseAnd();
-    while (tokens[pos]?.type === "or") {
-      pos++;
-      const right = parseAnd();
-      left = left || right;
-    }
-    return left;
-  }
-
-  function parseAnd(): boolean {
-    let left = parseUnary();
-    while (tokens[pos]?.type === "and") {
-      pos++;
-      const right = parseUnary();
-      left = left && right;
-    }
-    return left;
-  }
-
-  function parseUnary(): boolean {
-    if (tokens[pos]?.type === "not") {
-      pos++;
-      return !parseUnary();
-    }
-    if (tokens[pos]?.type === "lparen") {
-      pos++;
-      const val = parseOr();
-      if (tokens[pos]?.type !== "rparen") throw new Error("Expected closing ')'");
-      pos++;
-      return val;
-    }
-    const lhs = tokens[pos++];
-    if (!lhs || lhs.type !== "ident") throw new Error(`Expected field name near position ${pos}`);
-    const opTok = tokens[pos++];
-    if (!opTok || opTok.type !== "op") throw new Error(`Expected operator (=, !=, in, ~) after '${lhs.value}'`);
-    const rhs = tokens[pos++];
-    if (!rhs || (rhs.type !== "ident" && rhs.type !== "string" && rhs.type !== "regex")) {
-      throw new Error(`Expected value after '${lhs.value} ${opTok.value}'`);
-    }
-    return evalComparison(lhs.value, opTok.value, rhs, ctx);
-  }
-
-  try {
-    const value = parseOr();
-    if (pos < tokens.length) return { ok: false, error: `Unexpected token near '${JSON.stringify(tokens[pos])}'` };
-    return { ok: true, value };
-  } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : String(err) };
-  }
+): { readonly ok: true; readonly value: boolean } | { readonly ok: false; readonly error: string } {
+  const parsed = parseWhereAst(expr);
+  if (!parsed.ok) return parsed;
+  return { ok: true, value: evalWhereAst(parsed.ast, ctx) };
 }
 
 export function evaluateRules(
@@ -341,20 +801,24 @@ export function evaluateRules(
 ): readonly MarkArtifact[] {
   const out: MarkArtifact[] = [];
   for (const rule of doc.rules) {
+    const parsed = parseWhereAst(rule.whereExpr);
+    if (!parsed.ok) continue;
+
     const ruleSlug = rule.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
     const strongsMentioned = Array.from(rule.whereExpr.matchAll(/\b([GH]\d+)\b/gi)).map((m) =>
       m[1].toUpperCase(),
     );
 
     for (const verse of provider.verses) {
-      const res = evalWhereExpression(rule.whereExpr, {
+      const matched = evalWhereAst(parsed.ast, {
         ref: verse.ref,
         verse,
         activeTranslation,
         docArtifacts: doc.artifacts,
+        docChains: doc.chains,
         provider,
       });
-      if (res.ok && res.value) {
+      if (matched) {
         const matchedStrongs = strongsMentioned.filter((code) => verse.strongs.includes(code));
         out.push({
           kind: "mark",
@@ -364,7 +828,7 @@ export function evaluateRules(
           ref: verse.ref,
           style: rule.style,
           quote: null,
-          translation: activeTranslation,
+          tr: null,
           tags: rule.tags,
           blame: {
             by: `rule:${ruleSlug || "unnamed"}`,
@@ -385,7 +849,7 @@ export function evaluateRules(
 }
 
 export interface QueryResultItem {
-  readonly kind: "mark" | "xref" | "note" | "read" | "verse" | "chain";
+  readonly kind: "mark" | "xref" | "note" | "read" | "verse" | "chapter" | "chain";
   readonly id: string;
   readonly ref: string;
   readonly toRef?: string;
@@ -394,9 +858,15 @@ export interface QueryResultItem {
   readonly style?: MarkStyle;
   readonly rel?: XrefRel;
   readonly blame?: Blame;
+  readonly date?: string;
   readonly strongs?: readonly string[];
   readonly groupKey: string;
   readonly sourceLine?: number;
+}
+
+export interface QueryOrderBy {
+  readonly field: string;
+  readonly direction: "asc" | "desc";
 }
 
 export interface QueryResult {
@@ -404,7 +874,202 @@ export interface QueryResult {
   readonly error?: string;
   readonly target: string;
   readonly groupBy: string | null;
+  readonly orderBy?: QueryOrderBy | null;
+  readonly limit?: number | null;
+  readonly totalBeforeLimit?: number;
   readonly items: readonly QueryResultItem[];
+}
+
+interface ParsedTopLevelQuery {
+  readonly target: QueryTarget;
+  readonly whereExpr: string;
+  readonly groupBy: string | null;
+  readonly orderBy: QueryOrderBy | null;
+  readonly limit: number | null;
+}
+
+/**
+ * Quote-, regex-, and paren-aware top-level query splitter for:
+ * `<target> [where <expr>] [group by <field>] [order by <field> [asc|desc]] [limit <n>]`
+ */
+function parseTopLevelQuery(
+  rawQuery: string,
+): { readonly ok: true; readonly parsed: ParsedTopLevelQuery } | { readonly ok: false; readonly error: string } {
+  const q = rawQuery.trim();
+  const targetM = /^([a-z]+)(?:\s+([\s\S]*))?$/i.exec(q);
+  if (!targetM) {
+    return {
+      ok: false,
+      error:
+        "Start a query with: verses | chapters | marks | xrefs | notes | reads | artifacts | chains [where <expr>] [group by <field>] [order by <field> [asc|desc]] [limit <n>]",
+    };
+  }
+  const targetLower = targetM[1].toLowerCase();
+  if (!(QUERY_TARGET_LIST as readonly string[]).includes(targetLower)) {
+    return {
+      ok: false,
+      error: `Unknown query target '${targetM[1]}'. Expected: ${QUERY_TARGET_LIST.join(" | ")}.`,
+    };
+  }
+  const target = targetLower as QueryTarget;
+  const rest = (targetM[2] ?? "").trim();
+  if (!rest) {
+    return { ok: true, parsed: { target, whereExpr: "", groupBy: null, orderBy: null, limit: null } };
+  }
+
+  type ClauseKind = "where" | "group by" | "order by" | "limit";
+  const markers: Array<{ kind: ClauseKind; start: number; bodyStart: number }> = [];
+
+  let depth = 0;
+  let inQuote = false;
+  let inRegex = false;
+  for (let i = 0; i < rest.length; i++) {
+    const ch = rest[i];
+    if (ch === '"' && !inRegex && rest[i - 1] !== "\\") {
+      inQuote = !inQuote;
+      continue;
+    }
+    if (ch === "/" && !inQuote && rest[i - 1] !== "\\") {
+      inRegex = !inRegex;
+      continue;
+    }
+    if (inQuote || inRegex) continue;
+    if (ch === "(") {
+      depth++;
+      continue;
+    }
+    if (ch === ")") {
+      depth = Math.max(0, depth - 1);
+      continue;
+    }
+    if (depth !== 0) continue;
+
+    // Must be at start of rest or preceded by whitespace
+    if (i > 0 && !/\s/.test(rest[i - 1])) continue;
+
+    const tail = rest.slice(i);
+    let m: RegExpExecArray | null;
+    if ((m = /^where(?=\s|$)/i.exec(tail))) {
+      markers.push({ kind: "where", start: i, bodyStart: i + m[0].length });
+      i += m[0].length - 1;
+    } else if ((m = /^group\s+by(?=\s|$)/i.exec(tail))) {
+      markers.push({ kind: "group by", start: i, bodyStart: i + m[0].length });
+      i += m[0].length - 1;
+    } else if ((m = /^order\s+by(?=\s|$)/i.exec(tail))) {
+      markers.push({ kind: "order by", start: i, bodyStart: i + m[0].length });
+      i += m[0].length - 1;
+    } else if ((m = /^limit(?=\s|$)/i.exec(tail))) {
+      markers.push({ kind: "limit", start: i, bodyStart: i + m[0].length });
+      i += m[0].length - 1;
+    }
+  }
+
+  if (markers.length === 0 || markers[0].start > 0) {
+    const unexpected = markers.length === 0 ? rest : rest.slice(0, markers[0].start).trim();
+    return {
+      ok: false,
+      error: `Unexpected tokens '${unexpected}' after '${target}'. Expected where, group by, order by, or limit.`,
+    };
+  }
+
+  let whereExpr = "";
+  let groupBy: string | null = null;
+  let orderBy: QueryOrderBy | null = null;
+  let limit: number | null = null;
+  const seen = new Set<ClauseKind>();
+
+  for (let idx = 0; idx < markers.length; idx++) {
+    const cur = markers[idx];
+    if (seen.has(cur.kind)) {
+      return { ok: false, error: `Duplicate '${cur.kind}' clause.` };
+    }
+    seen.add(cur.kind);
+    const end = idx + 1 < markers.length ? markers[idx + 1].start : rest.length;
+    const body = rest.slice(cur.bodyStart, end).trim();
+
+    if (cur.kind === "where") {
+      if (!body) return { ok: false, error: "Expected filter expression after 'where'." };
+      whereExpr = body;
+    } else if (cur.kind === "group by") {
+      const f = body.toLowerCase();
+      if (!f || /\s/.test(f)) {
+        return { ok: false, error: `Expected a single field after 'group by' (got '${body}').` };
+      }
+      if (!VALID_GROUP_BY_FIELDS.has(f)) {
+        return {
+          ok: false,
+          error: `Unknown 'group by' field '${body}'. Valid fields: ${Array.from(VALID_GROUP_BY_FIELDS).join(", ")}.`,
+        };
+      }
+      groupBy = f;
+    } else if (cur.kind === "order by") {
+      const parts = body.split(/\s+/).filter(Boolean);
+      if (parts.length < 1 || parts.length > 2) {
+        return { ok: false, error: `Expected 'order by <field> [asc|desc]' (got '${body}').` };
+      }
+      const field = parts[0].toLowerCase();
+      if (!VALID_ORDER_BY_FIELDS.has(field)) {
+        return {
+          ok: false,
+          error: `Unknown 'order by' field '${parts[0]}'. Valid fields: ${Array.from(VALID_ORDER_BY_FIELDS).join(", ")}.`,
+        };
+      }
+      const dirRaw = parts[1]?.toLowerCase() ?? "asc";
+      if (dirRaw !== "asc" && dirRaw !== "desc") {
+        return { ok: false, error: `Invalid sort direction '${parts[1]}'. Expected 'asc' or 'desc'.` };
+      }
+      orderBy = { field, direction: dirRaw };
+    } else if (cur.kind === "limit") {
+      if (!/^\d+$/.test(body)) {
+        return { ok: false, error: `Expected a positive integer after 'limit' (got '${body}').` };
+      }
+      const n = Number(body);
+      if (n < 1) {
+        return { ok: false, error: `'limit' must be at least 1 (got ${n}).` };
+      }
+      limit = n;
+    }
+  }
+
+  return { ok: true, parsed: { target, whereExpr, groupBy, orderBy, limit } };
+}
+
+function sortResultItems(items: QueryResultItem[], orderBy: QueryOrderBy): void {
+  const dir = orderBy.direction === "desc" ? -1 : 1;
+  items.sort((a, b) => {
+    switch (orderBy.field) {
+      case "ref":
+        return compareCanonicalRef(a.ref, b.ref) * dir;
+      case "book": {
+        const pa = parseRef(a.ref);
+        const pb = parseRef(b.ref);
+        const oa = pa ? BOOK_BY_CODE.get(pa.book)?.order ?? 999 : 999;
+        const ob = pb ? BOOK_BY_CODE.get(pb.book)?.order ?? 999 : 999;
+        return oa !== ob ? (oa - ob) * dir : compareCanonicalRef(a.ref, b.ref) * dir;
+      }
+      case "date": {
+        const da = a.date ?? a.blame?.date ?? "";
+        const db = b.date ?? b.blame?.date ?? "";
+        if (!da && !db) return 0;
+        if (!da) return 1; // undated always last
+        if (!db) return -1;
+        return da.localeCompare(db) * dir;
+      }
+      case "by":
+        return (a.blame?.by ?? "").localeCompare(b.blame?.by ?? "") * dir;
+      case "kind":
+        return a.kind.localeCompare(b.kind) * dir;
+      case "line": {
+        const la = a.sourceLine ?? Number.MAX_SAFE_INTEGER;
+        const lb = b.sourceLine ?? Number.MAX_SAFE_INTEGER;
+        return (la - lb) * dir;
+      }
+      case "title":
+        return a.title.localeCompare(b.title) * dir;
+      default:
+        return 0;
+    }
+  });
 }
 
 export function evaluateQuery(
@@ -415,57 +1080,91 @@ export function evaluateQuery(
   provider: StudyProvider = emptyStudyProvider,
 ): QueryResult {
   const q = rawQuery.trim();
-  if (!q) return { ok: true, target: "artifacts", groupBy: null, items: [] };
+  if (!q) return { ok: true, target: "artifacts", groupBy: null, orderBy: null, limit: null, items: [] };
 
-  const m =
-    /^(artifacts|marks|xrefs|notes|reads|verses|chains)(?:\s+where\s+([\s\S]+?))?(?:\s+group\s+by\s+(\S+))?$/i.exec(
-      q,
-    );
-  if (!m) {
+  const top = parseTopLevelQuery(q);
+  if (!top.ok) {
     return {
       ok: false,
-      error: "Start a query with: verses | marks | xrefs | notes | reads | artifacts | chains [where <expr>] [group by <field>]",
+      error: top.error,
       target: "unknown",
       groupBy: null,
+      orderBy: null,
+      limit: null,
       items: [],
     };
   }
 
-  const target = m[1].toLowerCase();
-  const whereExpr = (m[2] ?? "").trim();
-  const groupBy = m[3]?.toLowerCase() ?? null;
+  const { target, whereExpr, groupBy, orderBy, limit } = top.parsed;
+  const parsedWhere = parseWhereAst(whereExpr);
+  if (!parsedWhere.ok) {
+    return {
+      ok: false,
+      error: parsedWhere.error,
+      target,
+      groupBy,
+      orderBy,
+      limit,
+      items: [],
+    };
+  }
+  const whereAst = parsedWhere.ast;
   const allArtifacts: readonly Artifact[] = [...doc.artifacts, ...computedMarks];
 
   const groupKeyFor = (
     ref: string,
     blame?: Blame,
-    extra?: { style?: string; rel?: string; plan?: string | null; date?: string },
+    extra?: {
+      style?: string;
+      rel?: string;
+      plan?: string | null;
+      tr?: string | null;
+      date?: string;
+      tags?: readonly string[];
+      kind?: string;
+    },
   ): string => {
     if (!groupBy) return "All";
     const p = parseRef(ref);
-    if (groupBy === "book") return p ? BOOK_BY_CODE.get(p.book)?.name ?? p.book : "Other";
+    const book = p ? BOOK_BY_CODE.get(p.book) : undefined;
+    if (groupBy === "book") return book?.name ?? p?.book ?? "Other";
     if (groupBy === "chapter") return p && p.chapter ? `${p.book}.${p.chapter}` : ref;
+    if (groupBy === "testament") return book?.testament ?? "Other";
+    if (groupBy === "section") return book?.section ?? "Other";
     if (groupBy === "by") return blame?.by ?? "unknown";
+    if (groupBy === "actor") return blame?.actorKind ?? "unknown";
+    if (groupBy === "verified") return blame?.verifiedBy ?? "Unverified";
+    if (groupBy === "trusted") return blame ? (blame.status === "verified" ? "Trusted" : "Proposed") : "Unknown";
     if (groupBy === "style") return extra?.style ?? "none";
     if (groupBy === "rel") return extra?.rel ?? "none";
     if (groupBy === "plan") return extra?.plan ?? "Unplanned";
-    if (groupBy === "date") return extra?.date ?? "Undated";
+    if (groupBy === "tr") return extra?.tr ?? "Any";
+    if (groupBy === "date") return extra?.date ?? blame?.date ?? "Undated";
+    if (groupBy === "tag") return extra?.tags?.[0] ?? "Untagged";
+    if (groupBy === "kind") return extra?.kind ?? target;
     return "All";
+  };
+
+  const finalize = (items: QueryResultItem[]): QueryResult => {
+    if (orderBy) sortResultItems(items, orderBy);
+    const totalBeforeLimit = items.length;
+    const sliced = limit !== null ? items.slice(0, limit) : items;
+    return { ok: true, target, groupBy, orderBy, limit, totalBeforeLimit, items: sliced };
   };
 
   const items: QueryResultItem[] = [];
 
   if (target === "verses") {
     for (const v of provider.verses) {
-      const res = evalWhereExpression(whereExpr, {
+      const matched = evalWhereAst(whereAst, {
         ref: v.ref,
         verse: v,
         activeTranslation,
         docArtifacts: allArtifacts,
+        docChains: doc.chains,
         provider,
       });
-      if (!res.ok) return { ok: false, error: res.error, target, groupBy, items: [] };
-      if (res.value) {
+      if (matched) {
         items.push({
           kind: "verse",
           id: `v:${v.ref}`,
@@ -473,27 +1172,97 @@ export function evaluateQuery(
           title: v.ref,
           snippet: v.text[activeTranslation],
           strongs: v.strongs,
-          groupKey: groupKeyFor(v.ref),
+          groupKey: groupKeyFor(v.ref, undefined, { kind: "verse" }),
         });
       }
     }
-    return { ok: true, target, groupBy, items };
+    return finalize(items);
+  }
+
+  if (target === "chapters") {
+    for (const book of BOOKS) {
+      const counts = ENG_VERSE_COUNTS[book.code] ?? [];
+      for (let ch = 1; ch <= counts.length; ch++) {
+        const chapRef = `${book.code}.${ch}`;
+        const matched = evalWhereAst(whereAst, {
+          ref: chapRef,
+          activeTranslation,
+          docArtifacts: allArtifacts,
+          docChains: doc.chains,
+          provider,
+        });
+        if (!matched) continue;
+
+        let reads = 0;
+        let notes = 0;
+        let marks = 0;
+        let xrefs = 0;
+        let latestDate = "";
+        for (const a of allArtifacts) {
+          const touches =
+            a.kind === "xref"
+              ? refOverlaps(chapRef, a.from) || (a.bidirectional && refOverlaps(chapRef, a.to))
+              : refOverlaps(chapRef, a.ref);
+          if (!touches) continue;
+          if (a.kind === "read") {
+            reads++;
+            if (a.date > latestDate) latestDate = a.date;
+          } else if (a.kind === "note") {
+            notes++;
+          } else if (a.kind === "mark") {
+            marks++;
+          } else if (a.kind === "xref") {
+            xrefs++;
+          }
+        }
+
+        const parts = [`${counts[ch - 1]} vv`];
+        if (reads > 0) parts.push(`${reads} ${reads === 1 ? "read" : "reads"}`);
+        if (notes > 0) parts.push(`${notes} ${notes === 1 ? "note" : "notes"}`);
+        if (marks > 0) parts.push(`${marks} ${marks === 1 ? "mark" : "marks"}`);
+        if (xrefs > 0) parts.push(`${xrefs} ${xrefs === 1 ? "xref" : "xrefs"}`);
+        if (reads === 0 && notes === 0 && marks === 0 && xrefs === 0) parts.push("unread");
+
+        items.push({
+          kind: "chapter",
+          id: `ch:${chapRef}`,
+          ref: chapRef,
+          title: humanRefLabel(chapRef),
+          snippet: parts.join(" · "),
+          date: latestDate || undefined,
+          groupKey: groupKeyFor(chapRef, undefined, { date: latestDate || undefined, kind: "chapter" }),
+        });
+      }
+    }
+    return finalize(items);
   }
 
   if (target === "chains") {
     for (const c of doc.chains) {
+      const firstRef = c.refs[0] ?? "";
+      const matched = evalWhereAst(whereAst, {
+        ref: firstRef,
+        chain: c,
+        activeTranslation,
+        docArtifacts: allArtifacts,
+        docChains: doc.chains,
+        provider,
+      });
+      if (!matched) continue;
       items.push({
         kind: "chain",
         id: `c:${c.line}`,
-        ref: c.refs[0] ?? "GEN.3.15",
+        ref: firstRef || "GEN.3.15",
         title: c.name,
         snippet: c.refs.join(" -> "),
+        rel: c.rel,
         blame: c.blame,
-        groupKey: groupKeyFor(c.refs[0] ?? "", c.blame),
+        date: c.blame.date ?? undefined,
+        groupKey: groupKeyFor(firstRef, c.blame, { rel: c.rel, date: c.blame.date ?? undefined, kind: "chain" }),
         sourceLine: c.line,
       });
     }
-    return { ok: true, target, groupBy, items };
+    return finalize(items);
   }
 
   const pool = allArtifacts.filter((a) => {
@@ -506,7 +1275,7 @@ export function evaluateQuery(
 
   for (const a of pool) {
     const ref = a.kind === "xref" ? a.from : a.ref;
-    const res = evalWhereExpression(whereExpr, {
+    const matched = evalWhereAst(whereAst, {
       ref,
       from: a.kind === "xref" ? a.from : undefined,
       to: a.kind === "xref" ? a.to : undefined,
@@ -514,10 +1283,10 @@ export function evaluateQuery(
       artifact: a,
       activeTranslation,
       docArtifacts: allArtifacts,
+      docChains: doc.chains,
       provider,
     });
-    if (!res.ok) return { ok: false, error: res.error, target, groupBy, items: [] };
-    if (!res.value) continue;
+    if (!matched) continue;
 
     if (a.kind === "mark") {
       const firstVerse = expandRefToVerses(a.ref, provider.chapterVerseCount)[0];
@@ -527,11 +1296,18 @@ export function evaluateQuery(
         id: a.id,
         ref: a.ref,
         title: a.ruleName ? `${a.ref} (${a.ruleName})` : a.ref,
-        snippet: a.quote ? `"${a.quote}" — ${vText}` : vText,
+        snippet: a.quote ? (vText ? `"${a.quote}" — ${vText}` : `"${a.quote}"`) : vText,
         style: a.style,
         blame: a.blame,
+        date: a.blame.date ?? undefined,
         strongs: a.matchedStrongs,
-        groupKey: groupKeyFor(a.ref, a.blame, { style: a.style }),
+        groupKey: groupKeyFor(a.ref, a.blame, {
+          style: a.style,
+          tr: a.tr,
+          tags: a.tags,
+          date: a.blame.date ?? undefined,
+          kind: "mark",
+        }),
         sourceLine: a.line,
       });
     } else if (a.kind === "xref") {
@@ -545,7 +1321,12 @@ export function evaluateQuery(
         snippet: targetVerse ? targetVerse.text[activeTranslation] : a.to,
         rel: a.rel,
         blame: a.blame,
-        groupKey: groupKeyFor(a.from, a.blame, { rel: a.rel }),
+        date: a.blame.date ?? undefined,
+        groupKey: groupKeyFor(a.from, a.blame, {
+          rel: a.rel,
+          date: a.blame.date ?? undefined,
+          kind: "xref",
+        }),
         sourceLine: a.line,
       });
     } else if (a.kind === "read") {
@@ -556,7 +1337,8 @@ export function evaluateQuery(
         title: a.ref,
         snippet: a.plan ? `Read ${a.date} · plan "${a.plan}"` : `Read ${a.date}`,
         blame: a.blame,
-        groupKey: groupKeyFor(a.ref, a.blame, { plan: a.plan, date: a.date }),
+        date: a.date,
+        groupKey: groupKeyFor(a.ref, a.blame, { plan: a.plan, tr: a.tr, date: a.date, kind: "read" }),
         sourceLine: a.line,
       });
     } else {
@@ -567,13 +1349,18 @@ export function evaluateQuery(
         title: a.ref,
         snippet: a.text,
         blame: a.blame,
-        groupKey: groupKeyFor(a.ref, a.blame),
+        date: a.blame.date ?? undefined,
+        groupKey: groupKeyFor(a.ref, a.blame, {
+          tags: a.tags,
+          date: a.blame.date ?? undefined,
+          kind: "note",
+        }),
         sourceLine: a.line,
       });
     }
   }
 
-  return { ok: true, target, groupBy, items };
+  return finalize(items);
 }
 
 /**
@@ -610,21 +1397,35 @@ export interface ParsedQueryParts {
   readonly target: string;
   readonly clauses: readonly string[];
   readonly groupBy: string | null;
+  readonly orderBy?: QueryOrderBy | null;
+  readonly limit?: number | null;
 }
 
 export function parseQueryParts(rawQuery: string): ParsedQueryParts {
   const trimmed = rawQuery.trim();
-  const m =
-    /^(artifacts|marks|xrefs|notes|reads|verses|chains)(?:\s+where\s+([\s\S]+?))?(?:\s+group\s+by\s+(\S+))?$/i.exec(
-      trimmed,
-    );
-  if (!m) return { isStructured: false, target: "verses", clauses: [], groupBy: null };
-  const whereStr = m[2]?.trim() ?? "";
+  const top = parseTopLevelQuery(trimmed);
+  if (!top.ok) {
+    // Graceful partial parse for in-progress UI typing like `verses where `
+    const loose =
+      /^(artifacts|marks|xrefs|notes|reads|verses|chapters|chains)(?:\s+where\s+([\s\S]+?))?(?:\s+group\s+by\s+(\S+))?$/i.exec(
+        trimmed,
+      );
+    if (!loose) return { isStructured: false, target: "verses", clauses: [], groupBy: null };
+    const whereStr = loose[2]?.trim() ?? "";
+    return {
+      isStructured: true,
+      target: loose[1].toLowerCase(),
+      clauses: whereStr ? splitTopLevelAnd(whereStr) : [],
+      groupBy: loose[3]?.toLowerCase() ?? null,
+    };
+  }
   return {
     isStructured: true,
-    target: m[1].toLowerCase(),
-    clauses: whereStr ? splitTopLevelAnd(whereStr) : [],
-    groupBy: m[3]?.toLowerCase() ?? null,
+    target: top.parsed.target,
+    clauses: top.parsed.whereExpr ? splitTopLevelAnd(top.parsed.whereExpr) : [],
+    groupBy: top.parsed.groupBy,
+    orderBy: top.parsed.orderBy,
+    limit: top.parsed.limit,
   };
 }
 
@@ -654,6 +1455,10 @@ export function composeQueryParts(
   let out = target;
   if (clauses.length > 0) out += ` where ${clauses.join(" and ")}`;
   if (groupBy) out += ` group by ${groupBy}`;
+  if (parts.orderBy) {
+    out += ` order by ${parts.orderBy.field}${parts.orderBy.direction === "desc" ? " desc" : ""}`;
+  }
+  if (parts.limit) out += ` limit ${parts.limit}`;
   return out;
 }
 
@@ -662,14 +1467,36 @@ export function liftShorthandToQuery(
   provider: StudyProvider = emptyStudyProvider,
 ): { readonly label: string; readonly query: string } | null {
   const s = raw.trim();
-  if (!s || /^(artifacts|marks|xrefs|notes|reads|verses|chains)\b/i.test(s)) return null;
+  if (!s || /^(artifacts|marks|xrefs|notes|reads|verses|chapters|chains)\b/i.test(s)) return null;
   const lower = s.toLowerCase();
 
   if (/\bunverified\b|\bai\s*(draft|proposed|suggestions?)\b/.test(lower)) {
     return { label: "Unverified AI suggestions", query: "artifacts where by = ai:* and verified = none" };
   }
   if (/\b(my\s+reads?|reading\s+log|read\s+history)\b/.test(lower)) {
-    return { label: "Reading history", query: "reads group by book" };
+    return { label: "Reading history", query: "reads order by date desc" };
+  }
+  const unreadM = /^unread(?:\s+chapters)?\s+in\s+(.+)$/i.exec(s);
+  if (unreadM) {
+    const scopeRaw = unreadM[1].trim();
+    const up = scopeRaw.toUpperCase();
+    const scope = up === "OT" || up === "NT" ? up : parseRef(scopeRaw)?.canonical ?? null;
+    if (scope) {
+      return {
+        label: `Unread chapters in ${scope}`,
+        query: `chapters where ref in ${scope} and has != read`,
+      };
+    }
+  }
+  const backlinksM = /^(?:backlinks|links\s+to)\s+(.+)$/i.exec(s);
+  if (backlinksM) {
+    const p = parseRef(backlinksM[1].trim());
+    if (p) {
+      return {
+        label: `Artifacts linking to ${p.canonical}`,
+        query: `artifacts where links in ${p.canonical}`,
+      };
+    }
   }
   const yearRead = /^read\s+in\s+(\d{4})$/i.exec(s);
   if (yearRead) {
@@ -732,8 +1559,10 @@ export function liftShorthandToQuery(
 }
 
 export function extractQueryWhereExpr(rawQuery: string): string | null {
+  const top = parseTopLevelQuery(rawQuery.trim());
+  if (top.ok) return top.parsed.whereExpr || null;
   const m =
-    /^(?:artifacts|marks|xrefs|notes|reads|verses|chains)\s+where\s+([\s\S]+?)(?:\s+group\s+by\s+\S+)?$/i.exec(
+    /^(?:artifacts|marks|xrefs|notes|reads|verses|chapters|chains)\s+where\s+([\s\S]+?)(?:\s+(?:group\s+by|order\s+by|limit)\b[\s\S]*)?$/i.exec(
       rawQuery.trim(),
     );
   return m ? m[1].trim() : null;

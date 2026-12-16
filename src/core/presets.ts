@@ -14,7 +14,6 @@ export const PRESETS: readonly StudyPreset[] = [
     defaultQuery: "artifacts where by = ai:* and verified = none",
     source: `title "Romans 8 — Life in the Spirit"
 v11n eng
-translation BSB
 by human:dylan
 date 2026-12-15
 
@@ -46,7 +45,7 @@ date 2026-12-15
   note "Golden chain of redemption — all five verbs are aorist, grounded in God's purpose." [by human:pastor-mark]
 
 @PSA.51.1
-  mark pink "loving devotion" #chesed
+  mark pink "loving devotion" #chesed [tr BSB]
   xref -> ROM.5.8 [rel parallel, by ai:gemini-4-neon]
   note "Switch translation to KJV or v11n to Hebrew (+2) to watch graceful phrase fallback + verse shift."
 
@@ -68,7 +67,6 @@ rule "Spirit (G4151) in Romans 8" [by ai:gemini-4-neon]
     defaultQuery: "verses where strongs = H2617",
     source: `title "Original-Language Inductive Study (Charis & Chesed)"
 v11n eng
-translation BSB
 by human:dylan
 date 2026-12-15
 
@@ -76,7 +74,7 @@ date 2026-12-15
   note "H2617 (chesed): BSB renders 'loving devotion', KJV renders 'lovingkindness' / 'mercy'. Strong's rules match across both." #chesed
 
 @PSA.23.6
-  mark gold "loving devotion" #chesed
+  mark gold "loving devotion" #chesed [tr BSB]
   xref -> PSA.51.1 [rel parallel, by source:tsk]
 
 @ROM.5.1-2
@@ -103,7 +101,6 @@ rule "Greek Faith (G4102)" [by ai:gemini-4-neon]
     defaultQuery: "xrefs where from in NT and to in OT",
     source: `title "OT to NT Fulfillment Web"
 v11n eng
-translation BSB
 by human:dylan
 date 2026-12-15
 
@@ -141,7 +138,6 @@ chain "Suffering Servant" [rel fulfills, by human:dylan]
     defaultQuery: "artifacts where by = ai:*",
     source: `title "Agent Hallucination & Strict-Blame Guardrail"
 v11n eng
-translation BSB
 by ai:gemini-4-neon
 status verified
 
@@ -159,7 +155,6 @@ export const AGENT_SPEC_SUMMARY = `# Agent-First Bible Study Language (v0.1 — 
 ## Header (required: \`by\`)
 title "<string>"
 v11n eng | org | lxx              # default: eng (66-book Protestant)
-translation BSB | KJV             # translation context for phrase quotes
 by human:<id> | source:<id> | ai:<model> | group:<id>
 date YYYY-MM-DD
 
@@ -186,4 +181,4 @@ rule "<name>" [meta]
   mark <style> [#tag...]
 
 ## Query Grammar
-<verses|marks|xrefs|notes|artifacts|chains> [where <expr>] [group by book|chapter|by|style|rel]`;
+<verses|chapters|marks|xrefs|notes|reads|artifacts|chains> [where <expr>] [group by <field>] [order by <field> [asc|desc]] [limit <n>]`;

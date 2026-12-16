@@ -29,8 +29,8 @@ export interface HighlightToken {
 }
 
 const STYLE_WORDS = new Set(["gold", "blue", "green", "pink", "purple", "orange", "underline"]);
-const HEADER_KWS = new Set(["title", "v11n", "translation", "by", "status", "date"]);
-const STMT_KWS = new Set(["mark", "xref", "note", "read", "chain", "rule", "where", "rel", "plan", "verified"]);
+const HEADER_KWS = new Set(["title", "v11n", "by", "status", "date"]);
+const STMT_KWS = new Set(["mark", "xref", "note", "read", "chain", "rule", "where", "rel", "plan", "tr", "verified"]);
 const QUERY_OPS = new Set(["in", "and", "or", "not", "group"]);
 
 // Single-pass deterministic regex tokenizer for syntax highlighting

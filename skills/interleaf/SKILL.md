@@ -19,7 +19,6 @@ Every `.leaf` file MUST start with a top-level `by <actor>` header (`E001`).
 ```text
 title "Romans 8 — Life in the Spirit"
 v11n eng
-translation BSB
 by ai:claude-sonnet-4
 date 2026-12-15
 ```
@@ -56,7 +55,7 @@ Anchor annotations under canonical Book–Chapter–Verse headers using USFM 3-l
 
 - **`mark <style> ["exact phrase"] [#tag...] [meta]`**
   - Allowed styles: `gold`, `blue`, `green`, `pink`, `purple`, `orange`, `underline`.
-  - Phrase quotes are anchored to the document's `translation` (e.g., `BSB`, `KJV`) and degrade cleanly to verse-level on other translations.
+  - Files are translation-agnostic (never put `translation` in the header). Optional `[tr <CODE>]` (any translation code like `BSB`, `ESV`, `KJV`) records which wording a phrase quote or `read` entry came from; quotes degrade cleanly to verse-level on other translations.
 - **`xref (->|<->) <REF>[, <REF>...] [meta]`**
   - `->` directed; `<->` bidirectional.
   - Allowed `rel` values: `quotes`, `alludes`, `fulfills`, `parallel`, `contrasts`, `see` (default `see`).
@@ -78,19 +77,24 @@ rule "Spirit (G4151) in Romans 8" [by ai:claude-sonnet-4]
 ## 4. Query Grammar (`where` Expressions)
 
 ```text
-<verses|marks|xrefs|notes|reads|artifacts|chains> [where <expr>] [group by book|chapter|by|style|rel|plan|date]
+<verses|chapters|marks|xrefs|notes|reads|artifacts|chains> [where <expr>] [group by <field>] [order by <field> [asc|desc]] [limit <n>]
 ```
 
 - Precedence: `or` < `and` < `not` < `( ... )` / `<field> <op> <value>`
-- Operators: `=` (exact / `*` wildcard), `!=`, `in` (`OT`, `NT`, section, book, chapter, pericope), `~` (substring `"..."` or regex `/.../i`).
-- Fields: `ref`, `from`, `to`, `book`, `testament`, `section`, `by`, `actor`, `verified`, `trusted`, `style`, `tag`, `rel`, `plan`, `date`, `kind`, `has` (`read | note | mark | xref | ai`), `text`, `text[KJV]`, `strongs`, `entity`.
+- Operators: `=` / `!=` (exact ref or `*` suffix wildcard), `in` / `not in` (scope `OT`/`NT`/section/ref or list `(a, b)`), `~` (substring `"..."` or regex `/.../i`), `<` / `<=` / `>` / `>=` (on `date`, `ref`, `from`, `to`).
+- Fields: `ref`, `from`, `to`, `links`, `scope`, `book`, `testament`, `section`, `by`, `actor`, `verified`, `trusted`, `style`, `tag`, `rel`, `plan`, `tr`, `date`, `kind`, `bidirectional`, `has` (`any | mark | note | xref | read | ai | unverified | backlink | chain`), `text`, `text[KJV]`, `strongs`, `entity`.
+- `group by`: `book | chapter | testament | section | by | actor | verified | trusted | style | rel | plan | tr | date | tag | kind`.
+- `order by`: `ref | date | by | book | kind | line | title` (`asc` | `desc`).
+- Unknown fields or invalid operator/field pairs fail validation (`E016` inside `rule` blocks).
 
-## 5. Validate Before Delivering
+## 5. Validate & Query Before Delivering
 
-Whenever `interleaf` CLI is available, validate generated `.leaf` files before handing them to the user:
+Whenever `interleaf` CLI is available, validate or query `.leaf` files directly:
 
 ```bash
 interleaf check path/to/study.leaf
+interleaf query path/to/study.leaf 'artifacts where by = ai:* and verified = none' --json
+interleaf query path/to/study.leaf 'chapters where ref in ROM and has != read'
 ```
 
-Fix any `E001`–`E018` diagnostics before finishing.
+Fix any `E001`–`E019` diagnostics before finishing.

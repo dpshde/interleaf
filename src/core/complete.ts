@@ -87,6 +87,7 @@ export function completeScript(
     const keys = [
       { label: "by ", detail: "actor (human:/source:/ai:)" },
       { label: "verified ", detail: "human:<id> YYYY-MM-DD" },
+      { label: "tr ", detail: "optional translation code (BSB, ESV, KJV...)" },
       { label: 'plan ""', detail: 'optional plan context (e.g. plan "Church 2026")' },
       { label: "rel ", detail: "quotes | alludes | fulfills | parallel | contrasts" },
       { label: "date 2026-12-15", detail: "ISO date stamp" },
@@ -285,7 +286,6 @@ export function completeScript(
       { label: 'chain ""', detail: "ordered cross-reference chain" },
       { label: 'rule ""', detail: "declarative Strong's / pattern highlight rule" },
       { label: "by human:dylan", detail: "strict-blame document actor" },
-      { label: "translation BSB", detail: "translation context (BSB | KJV)" },
       { label: "v11n eng", detail: "versification (eng | org | lxx)" },
     ]
       .filter((t) => t.label.toLowerCase().startsWith(q))
@@ -335,6 +335,7 @@ const TARGET_FIELDS: Readonly<Record<string, ReadonlyArray<{ readonly label: str
     { label: "style =", insert: "style = ", detail: "gold | blue | green | pink | purple | orange | underline" },
     { label: "ref in", insert: "ref in ", detail: "OT | NT | ROM | PSA.51" },
     { label: "tag =", insert: "tag = ", detail: "#justification | #chesed | #spirit" },
+    { label: "tr =", insert: "tr = ", detail: "BSB | KJV | ESV (source translation of quote)" },
     { label: "by =", insert: "by = ", detail: "human:dylan | ai:* | rule:*" },
     { label: "verified =", insert: "verified = ", detail: "none | human:dylan" },
     { label: "text ~", insert: 'text ~ ""', detail: "match highlighted verse or quote text" },
@@ -351,6 +352,7 @@ const TARGET_FIELDS: Readonly<Record<string, ReadonlyArray<{ readonly label: str
     { label: "ref in", insert: "ref in ", detail: "OT | NT | ROM | PSA" },
     { label: "date =", insert: "date = ", detail: "2026-* | 2025-* | YYYY-MM-DD" },
     { label: "plan =", insert: 'plan = "', detail: 'reading plan name (e.g. "Church 2026")' },
+    { label: "tr =", insert: "tr = ", detail: "BSB | KJV | ESV (translation read)" },
     { label: "by =", insert: "by = ", detail: "human:dylan" },
   ],
   artifacts: [
@@ -385,6 +387,7 @@ const ALL_FIELDS = [
   "tag",
   "rel",
   "plan",
+  "tr",
   "date",
   "kind",
 ];

@@ -1,6 +1,5 @@
 title "Original-Language Inductive Study (Charis & Chesed)"
 v11n eng
-translation BSB
 by human:dylan
 date 2026-12-15
 
@@ -11,7 +10,7 @@ date 2026-12-15
     Strong's rules match identically across both translations.
 
 @PSA.23.6
-  mark gold "loving devotion" #chesed
+  mark gold "loving devotion" #chesed [tr BSB]
   xref -> PSA.51.1 [rel parallel, by source:tsk]
 
 rule "Hebrew Chesed (H2617)"

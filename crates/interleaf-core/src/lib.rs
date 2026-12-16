@@ -1,4 +1,5 @@
 pub mod parser;
+pub mod query;
 pub mod refs;
 pub mod v11n_eng;
 
@@ -6,7 +7,14 @@ pub use parser::{
     format_document, parse_actor, parse_document, validate_where_expr, ActorKind, Artifact, Blame,
     ChainDef, Diagnostic, DocHeader, ParsedDocument, RuleDef,
 };
-pub use refs::{lookup_book, parse_ref, BookMeta, ParsedRef, BOOKS};
+pub use query::{
+    evaluate_query, parse_top_level_query, parse_where_ast, QueryOrderBy, QueryResult,
+    QueryResultItem,
+};
+pub use refs::{
+    classify_ref_scope, compare_canonical_ref, extract_inline_refs, human_ref_label, lookup_book,
+    parse_ref, ref_in_scope, ref_overlaps, BookMeta, ParsedRef, BOOKS,
+};
 pub use v11n_eng::eng_max_verse;
 
 #[cfg(test)]
@@ -88,8 +96,117 @@ mod tests {
     fn where_expression_validation() {
         assert!(validate_where_expr("(ref in ROM.8 or ref in PSA.51) and strongs = G4151").is_ok());
         assert!(validate_where_expr(r"ref in ROM and text ~ /grace\/peace/i").is_ok());
+        assert!(validate_where_expr("date >= 2026-01-01 and date <= 2026-12-31").is_ok());
+        assert!(validate_where_expr("tag in (#justification, #adoption) and ref not in OT").is_ok());
+        assert!(validate_where_expr("links in ISA.53 and scope = chapter").is_ok());
         assert!(validate_where_expr("ref in ROM and text ~ /grace").is_err());
         assert!(validate_where_expr("ref in ROM and strongs =").is_err());
+        // Strict unknown field & operator rejection
+        assert!(validate_where_expr("stongs = G4151").is_err());
+        assert!(validate_where_expr("style >= gold").is_err());
+        assert!(validate_where_expr("ref ~ /ROM/").is_err());
+        assert!(validate_where_expr("tag = (#a, #b)").is_err());
+        assert!(validate_where_expr("has = bogus").is_err());
+    }
+
+    #[test]
+    fn query_engine_parity_and_features() {
+        let src = r#"title "Query Test"
+v11n eng
+by human:dylan
+date 2026-12-15
+
+@ROM
+  note "Book intro" #intro
+
+@ROM.8
+  read 2024-03-14, 2025-09-02
+  read 2026-12-15 [plan "Church 2026", tr ESV]
+  note "Chapter overview" #overview
+
+@ROM.8.1-2
+  mark blue "no condemnation" #justification [tr BSB]
+  xref -> ISA.53.5 [rel fulfills, by ai:gemini-4-neon]
+  note: #justification
+    - Answers [[ROM.5.16]].
+
+@ROM.8.15-17
+  xref <-> GAL.4.6 [rel quotes, by ai:claude-sonnet-4, verified human:dylan 2026-12-15]
+
+chain "Seed of the Woman" [rel fulfills, by human:dylan]
+  GEN.3.15 -> ISA.53.5 -> GAL.4.4 -> ROM.8.3 -> REV.12.9
+"#;
+        let doc = parse_document(src);
+        assert!(doc.diagnostics.is_empty(), "diags: {:?}", doc.diagnostics);
+
+        // Exact ref = vs ref in
+        let exact = evaluate_query("notes where ref = ROM.8", &doc);
+        assert!(exact.ok && exact.items.len() == 1 && exact.items[0].ref_str == "ROM.8");
+        let in_ch = evaluate_query("notes where ref in ROM.8", &doc);
+        assert!(in_ch.ok && in_ch.items.len() == 2);
+
+        // Date range + order by + limit
+        let ranged = evaluate_query("reads where date >= 2025-01-01 and date <= 2026-12-31 order by date desc limit 1", &doc);
+        assert!(ranged.ok && ranged.items.len() == 1 && ranged.total_before_limit == 2);
+        assert_eq!(ranged.items[0].date.as_deref(), Some("2026-12-15"));
+
+        // Value lists & not in & tag wildcard & regex
+        let tagged = evaluate_query("notes where tag in (#intro, #overview)", &doc);
+        assert!(tagged.ok && tagged.items.len() == 2);
+        let not_in = evaluate_query("notes where tag not in (#intro, #overview)", &doc);
+        assert!(not_in.ok && not_in.items.len() == 1);
+        let plan_sub = evaluate_query("reads where plan ~ \"Church\"", &doc);
+        assert!(plan_sub.ok && plan_sub.items.len() == 1);
+        let rx = evaluate_query("notes where text ~ /intro|overview/i", &doc);
+        assert!(rx.ok && rx.items.len() == 2);
+
+        // Backlinks & inlineRefs & bidirectional <->
+        let link_rom5 = evaluate_query("notes where links in ROM.5.16", &doc);
+        assert!(link_rom5.ok && link_rom5.items.len() == 1 && link_rom5.items[0].ref_str == "ROM.8.1-2");
+        let link_rom8 = evaluate_query("xrefs where links in ROM.8.15", &doc);
+        assert!(link_rom8.ok && link_rom8.items.len() == 1); // via <-> bidirectional
+        let bidir = evaluate_query("xrefs where bidirectional = true", &doc);
+        assert!(bidir.ok && bidir.items.len() == 1);
+
+        // chains where filtering actually runs!
+        let chain_hit = evaluate_query("chains where ref in ISA.53 and rel = fulfills", &doc);
+        assert!(chain_hit.ok && chain_hit.items.len() == 1);
+        let chain_miss = evaluate_query("chains where ref in MAT", &doc);
+        assert!(chain_miss.ok && chain_miss.items.is_empty());
+        let chain_bad = evaluate_query("chains where bogus = 1", &doc);
+        assert!(!chain_bad.ok);
+
+        // group by date on notes (fixed bug) & group by tag & invalid group by error
+        let gb_date = evaluate_query("notes group by date", &doc);
+        assert!(gb_date.ok && gb_date.items.iter().all(|i| i.group_key == "2026-12-15"));
+        let gb_tag = evaluate_query("notes group by tag", &doc);
+        assert!(gb_tag.ok && gb_tag.items.iter().any(|i| i.group_key == "#justification"));
+        assert!(!evaluate_query("notes group by bogus", &doc).ok);
+
+        // chapters target (1,189-chapter v11n:eng, zero Bible text required!)
+        let unread_rom = evaluate_query("chapters where ref in ROM and has != read", &doc);
+        assert!(unread_rom.ok && unread_rom.items.len() == 15); // 16 chapters minus ROM.8
+        let read_rom = evaluate_query("chapters where ref in ROM and has = read", &doc);
+        assert!(read_rom.ok && read_rom.items.len() == 1 && read_rom.items[0].ref_str == "ROM.8");
+        let backlinked_ch = evaluate_query("chapters where ref in GAL.4 and has = xref", &doc);
+        assert!(backlinked_ch.ok && backlinked_ch.items.len() == 1); // via <-> bidirectional
+
+        // Per-statement [tr <CODE>] queries & grouping
+        let tr_bsb = evaluate_query("marks where tr = BSB", &doc);
+        assert!(tr_bsb.ok && tr_bsb.items.len() == 1);
+        let tr_esv = evaluate_query("reads where tr = ESV group by tr", &doc);
+        assert!(tr_esv.ok && tr_esv.items.len() == 1 && tr_esv.items[0].group_key == "ESV");
+
+        // Deprecated file-level translation warns W002 and strips on fmt
+        let legacy = "translation BSB\nby human:dylan\n@ROM.8.1\n  mark gold [translation KJV]\n";
+        let legacy_doc = parse_document(legacy);
+        assert!(legacy_doc.diagnostics.iter().any(|d| d.code == "W002"));
+        let formatted_legacy = format_document(legacy);
+        assert!(!formatted_legacy.contains("translation BSB"));
+        assert!(formatted_legacy.contains("[tr KJV]"));
+
+        // verses target honestly reports corpus-free limitation
+        assert!(!evaluate_query("verses where ref in ROM.8", &doc).ok);
     }
 
     #[test]

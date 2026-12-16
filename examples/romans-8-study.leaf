@@ -1,6 +1,5 @@
 title "Romans 8 — Life in the Spirit"
 v11n eng
-translation BSB
 by human:dylan
 date 2026-12-15
 
@@ -14,7 +13,7 @@ date 2026-12-15
 
 @ROM.8.1-2
   mark blue "no condemnation" #justification
-  mark gold "law of the Spirit of life" #spirit
+  mark gold "law of the Spirit of life" #spirit [tr BSB]
   xref -> ROM.5.1, JHN.3.18 [rel parallel, by source:tsk]
   xref -> ISA.53.5 [rel fulfills, by ai:gemini-4-neon]
   note: #justification

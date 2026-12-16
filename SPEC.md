@@ -8,7 +8,7 @@ It is designed around four durability rules:
 
 1. **Readable without software:** A `.leaf` file holding 50 years of Scripture study (~2–3 MB) must remain legible to human eyes in any plain-text viewer decades from now.
 2. **Structurally strict human–AI blame:** Every artifact carries unambiguous origin (`human:*`, `source:*`, `ai:*`, `group:*`). Illegal blame states are unrepresentable: an `ai:*` actor is **always** `proposed` until a `human:*` actor stamps `verified human:<id> [YYYY-MM-DD]`, preserving original AI attribution forever.
-3. **Translation & versification safety:** Every coordinate anchors to a canonical Book–Chapter–Verse address (`ROM.8.1-4`, `ISA.52.13-53.12`) under an explicit versification (`v11n: eng` default, with the 1,189-chapter Protestant verse-count table embedded directly in every compliant parser). Phrase quotes are translation-tagged refinements that degrade gracefully when switching translations.
+3. **Translation & versification safety:** One `.leaf` file works across **any** Bible translation. Every coordinate anchors to a canonical Book–Chapter–Verse address (`ROM.8.1-4`, `ISA.52.13-53.12`) under a file-level versification (`v11n: eng` default, with the 1,189-chapter Protestant verse-count table embedded in every compliant parser). Translation is **never** a file-level lock; phrase-quoted marks (and optionally `read` entries) may carry an optional open-ended `[tr <CODE>]` tag (e.g. `[tr BSB]`, `[tr ESV]`, `[tr KJV]`) and degrade gracefully to verse-level when viewed in another translation.
 4. **Multi-client interoperability:** Any client (web, iOS, CLI, Obsidian, MCP server, `route.bible`) proves conformance against `vectors/v0.1.json`.
 
 ---
@@ -20,12 +20,12 @@ Top-level key-value directives (column 0). **`by` is mandatory (`E001`)**.
 ```text
 title "Romans 8 — Life in the Spirit"
 v11n eng                      # eng (default) | org | lxx
-translation BSB               # translation context for phrase quotes
 by human:dylan                # required: human:<id> | source:<id> | ai:<model> | group:<id>
 date 2026-12-15               # optional ISO-8601 YYYY-MM-DD
 ```
 
 * `status` is **not** part of v0.1 canonical syntax. Trust is derived purely from `by` + `verified`. Legacy `status verified` on an `ai:*` actor MUST fail validation with `E003`.
+* Top-level `translation` is **not** part of canonical syntax (files are translation-agnostic across a lifetime). Legacy top-level `translation <CODE>` emits `W002` and is stripped by `fmt`; tag phrase marks or reads locally with `[tr <CODE>]` instead.
 
 ## 2. Canonical References & Cross-Chapter Pericopes
 
@@ -71,7 +71,7 @@ A top-level `@REF` anchors all indented statements beneath it until the next top
 ## 4. Strict Trailing Metadata (`[...]`) & Tags
 
 * Trailing metadata `[...]` MUST be lexed **outside** string quotes so `[bracketed text]` inside a note never triggers metadata parsing.
-* Allowed bracket keys: `by <actor>`, `verified human:<id> [YYYY-MM-DD]`, `rel <rel>`, `plan "<name>"`, `date YYYY-MM-DD`, `translation <CODE>`.
+* Allowed bracket keys: `by <actor>`, `verified human:<id> [YYYY-MM-DD]`, `rel <rel>`, `plan "<name>"`, `date YYYY-MM-DD`, `tr <CODE>` (open-ended `[A-Z0-9_-]{2,12}`, e.g. `tr BSB`, `tr ESV`, `tr KJV`; legacy `translation <CODE>` is normalized to `tr <CODE>` on `fmt`).
 * Unrecognized trailing tokens outside `#tags` and `[...]` MUST fail validation with `E018` (strict agent validate-and-repair contract).
 
 ## 5. Chains & Declarative Rules
@@ -91,13 +91,25 @@ rule "Hebrew Chesed (H2617)" [by human:dylan]
 ## 6. Query Grammar (`where` Expressions)
 
 ```text
-<verses|marks|xrefs|notes|reads|artifacts|chains> [where <expr>] [group by book|chapter|by|style|rel|plan|date]
+<verses|chapters|marks|xrefs|notes|reads|artifacts|chains> [where <expr>] [group by <field>] [order by <field> [asc|desc]] [limit <n>]
 ```
 
 * **Precedence (lowest to highest):** `or` < `and` < `not` < `( ... )` / `<field> <op> <value>`
-* **Operators:** `=` (exact / `*` suffix wildcard), `!=`, `in` (scope containment: `OT`, `NT`, section, book, chapter, or pericope), `~` (substring string `"..."` or regex `/.../i` containment).
-* **Core fields:** `ref`, `from`, `to`, `book`, `testament`, `section`, `by`, `actor`, `verified`, `trusted`, `style`, `tag`, `rel`, `plan`, `date`, `kind`, `has` (`read | note | mark | xref | ai`), `text`, `text[<TR>]`.
+* **Operators:**
+  * `=` / `!=` — exact canonical ref match on `ref`/`from`/`to`/`links`; exact or `*` suffix wildcard match on strings (`by = ai:*`, `date = 2026-*`, `tag = #just*`).
+  * `in` / `not in` — scope containment/overlap on `ref`/`from`/`to`/`links` (`OT`, `NT`, section, book, chapter, or pericope), or parenthesized value lists `(a, b, ...)` on any field (`tag in (#justification, #adoption)`, `book not in (ROM, GAL)`).
+  * `~` — case-insensitive substring `"..."` or regex `/.../i` containment on `text`, `text[<TR>]`, and string fields (`plan ~ "Church"`, `tag ~ "just"`).
+  * `<`, `<=`, `>`, `>=` — lexicographical ISO date range (`date >= 2026-01-01 and date <= 2026-03-31`) or canonical Scripture order (`ref >= ROM.8.1 and ref <= ROM.8.17`).
+* **Core fields:**
+  * Location & graph: `ref`, `from`, `to`, `links` (inline `[[REF]]` note links, `xref` targets + bidirectional `<->` endpoints, and `chain` hops), `scope` (`book | chapter | verse | range`), `book`, `testament`, `section`.
+  * Provenance & artifact: `by`, `actor`, `verified`, `trusted`, `style`, `tag`, `rel`, `plan`, `tr`, `date`, `kind`, `bidirectional`.
+  * Content & joins: `text`, `text[<TR>]`, `has` (`any | artifact | mark | highlight | note | xref | read | ai | unverified | backlink | chain`).
 * **Pluggable provider fields:** `strongs`, `entity` (extensible by any host client via `StudyProvider`).
+* **Grouping & sorting:**
+  * `group by`: `book | chapter | testament | section | by | actor | verified | trusted | style | rel | plan | tr | date | tag | kind`.
+  * `order by`: `ref | date | by | book | kind | line | title` (`asc` default or `desc`); `limit <n>` requires `n >= 1`.
+* **Strict validation:** Unknown fields, unknown `has` / `group by` / `order by` values, or illegal field-operator pairs MUST fail query validation (and emit `E016` inside `rule` `where` blocks) rather than silently evaluating to `false`.
+* **Corpus-free CLI mode:** `chapters`, `marks`, `xrefs`, `notes`, `reads`, `chains`, and `artifacts` run without Bible text via the embedded 1,189-chapter `v11n: eng` table (`interleaf query <file.leaf> "<q>" [--json]`).
 
 ## 7. Diagnostic Codes
 
@@ -114,5 +126,6 @@ rule "Hebrew Chesed (H2617)" [by human:dylan]
 | `E017` | error | Unmatched `]` or unterminated string quote |
 | `E018` | error | Unrecognized trailing token (only `#tags` and `[...]` allowed) |
 | `E019` | error | Invalid or missing ISO `YYYY-MM-DD` date on `read` statement |
+| `W002` | warning | Deprecated file-level `translation` header (use per-statement `[tr <CODE>]`) |
 | `W003` | warning | Non-canonical reference (run `fmt`) |
 | `W005` | warning | Redundant `status` keyword (trust is derived from `by` + `verified`) |

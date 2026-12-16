@@ -49,11 +49,17 @@ for (const r of vectors.refs) {
 for (const d of vectors.documents) {
   const doc = parseDocument(d.source);
   const errs = doc.diagnostics.filter((x) => x.severity === "error").map((x) => x.code);
+  const warns = doc.diagnostics.filter((x) => x.severity === "warning").map((x) => x.code);
   if (d.expectErrors.length === 0) {
     assert(errs.length === 0, `${d.id}: unexpected errors [${errs.join(",")}]`);
   } else {
     for (const code of d.expectErrors) {
       assert(errs.includes(code), `${d.id}: expected error ${code}, got [${errs.join(",")}]`);
+    }
+  }
+  if (d.expectWarnings) {
+    for (const code of d.expectWarnings) {
+      assert(warns.includes(code), `${d.id}: expected warning ${code}, got [${warns.join(",")}]`);
     }
   }
   if (d.expectFirstBlame) {
@@ -96,7 +102,26 @@ for (const q of vectors.queries) {
     assert(JSON.stringify(parts.clauses) === JSON.stringify(q.expectClauses), `${q.id}: clauses=${JSON.stringify(parts.clauses)}`);
   }
   const res = evaluateQuery(q.query, baseDoc, baseRules, "BSB", demoStudyProvider);
-  assert(res.ok && res.items.length >= q.minHits, `${q.id}: ok=${res.ok} hits=${res.items.length}`);
+  if (q.expectError) {
+    assert(!res.ok, `${q.id}: expected query error, got ok=true (${res.items.length} hits)`);
+    continue;
+  }
+  assert(res.ok, `${q.id}: unexpected error: ${res.error}`);
+  if (q.minHits !== undefined) {
+    assert(res.items.length >= q.minHits, `${q.id}: expected >=${q.minHits} hits, got ${res.items.length}`);
+  }
+  if (q.exactHits !== undefined) {
+    assert(res.items.length === q.exactHits, `${q.id}: expected exact ${q.exactHits} hits, got ${res.items.length}`);
+  }
+  if (q.expectFirstRef !== undefined) {
+    assert(res.items[0]?.ref === q.expectFirstRef, `${q.id}: first ref=${res.items[0]?.ref}`);
+  }
+  if (q.expectFirstDate !== undefined) {
+    assert(res.items[0]?.date === q.expectFirstDate, `${q.id}: first date=${res.items[0]?.date}`);
+  }
+  if (q.expectFirstGroupKey !== undefined) {
+    assert(res.items[0]?.groupKey === q.expectFirstGroupKey, `${q.id}: first groupKey=${res.items[0]?.groupKey}`);
+  }
 }
 
 // 4. True 2-way GUI round-trip: toggle/replace mark + delete multi-line note + verify AI
@@ -134,7 +159,12 @@ editSrc = updateNoteLinesInSource(editSrc, origNote.line, origNote.endLine, "Upd
 const updatedNote = parseDocument(editSrc).artifacts.find((a) => a.kind === "note" && a.ref === "ROM.8.1-2")!;
 assert(updatedNote.kind === "note" && updatedNote.text === "Updated insight on union with Christ" && updatedNote.tags.includes("#justification"), "in-place note edit preserves tags");
 
-editSrc = applyGuiPhraseMarkToSource(editSrc, "ROM.5.2", "pink", "hope of the glory of God", "human:dylan");
-assert(parseDocument(editSrc).artifacts.some((a) => a.kind === "mark" && a.ref === "ROM.5.2" && a.quote === "hope of the glory of God"), "phrase mark round-trip");
+editSrc = applyGuiPhraseMarkToSource(editSrc, "ROM.5.2", "pink", "hope of the glory of God", "human:dylan", "BSB");
+assert(
+  parseDocument(editSrc).artifacts.some(
+    (a) => a.kind === "mark" && a.ref === "ROM.5.2" && a.quote === "hope of the glory of God" && a.tr === "BSB",
+  ),
+  "phrase mark round-trip stamps [tr BSB]",
+);
 
 console.log(`ALL CONFORMANCE VECTORS + ROUND-TRIP ASSERTIONS PASSED (${checks} checks).`);

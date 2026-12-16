@@ -1,4 +1,5 @@
-use crate::refs::parse_ref;
+use crate::query::validate_where_expr as validate_query_where_expr;
+use crate::refs::{extract_inline_refs, parse_ref};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ActorKind {
@@ -26,6 +27,7 @@ pub enum Artifact {
         ref_str: String,
         style: String,
         quote: Option<String>,
+        tr: Option<String>,
         tags: Vec<String>,
         blame: Blame,
     },
@@ -42,6 +44,7 @@ pub enum Artifact {
         end_line: usize,
         ref_str: String,
         text: String,
+        inline_refs: Vec<String>,
         tags: Vec<String>,
         blame: Blame,
     },
@@ -50,6 +53,7 @@ pub enum Artifact {
         ref_str: String,
         date: String,
         plan: Option<String>,
+        tr: Option<String>,
         blame: Blame,
     },
 }
@@ -84,7 +88,6 @@ pub struct Diagnostic {
 pub struct DocHeader {
     pub title: Option<String>,
     pub v11n: String,
-    pub translation: String,
     pub by: Option<String>,
     pub date: Option<String>,
 }
@@ -126,6 +129,7 @@ struct Meta {
     rel: Option<String>,
     date: Option<String>,
     plan: Option<String>,
+    tr: Option<String>,
     invalid: Vec<String>,
 }
 
@@ -224,6 +228,16 @@ fn split_trailing_bracket(line: &str) -> (&str, Option<Meta>, Option<&'static st
                 }
             }
             ["date", dt] => meta.date = Some((*dt).to_string()),
+            ["tr", code] | ["translation", code] => {
+                let valid = (2..=12).contains(&code.len())
+                    && code.as_bytes()[0].is_ascii_alphanumeric()
+                    && code.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+                if valid {
+                    meta.tr = Some(code.to_ascii_uppercase());
+                } else {
+                    meta.invalid.push(format!("invalid tr '{code}'"));
+                }
+            }
             _ => meta.invalid.push(part.to_string()),
         }
     }
@@ -365,165 +379,15 @@ fn resolve_blame(header: &DocHeader, meta: Option<&Meta>, line: usize, diags: &m
     }
 }
 
-/// Recursive-descent validator for `where` expressions (checks exact precedence & syntax)
+/// Strict recursive-descent validator for `where` expressions (delegates to `query::validate_where_expr`)
 pub fn validate_where_expr(expr: &str) -> Result<(), String> {
-    #[derive(Debug, PartialEq)]
-    enum Tok {
-        LParen,
-        RParen,
-        And,
-        Or,
-        Not,
-        Op,
-        Val,
-    }
-
-    let mut toks = Vec::new();
-    let chars: Vec<char> = expr.chars().collect();
-    let mut i = 0;
-    while i < chars.len() {
-        if chars[i].is_whitespace() {
-            i += 1;
-            continue;
-        }
-        match chars[i] {
-            '(' => {
-                toks.push(Tok::LParen);
-                i += 1;
-            }
-            ')' => {
-                toks.push(Tok::RParen);
-                i += 1;
-            }
-            '=' | '~' => {
-                toks.push(Tok::Op);
-                i += 1;
-            }
-            '!' if i + 1 < chars.len() && chars[i + 1] == '=' => {
-                toks.push(Tok::Op);
-                i += 2;
-            }
-            '"' => {
-                i += 1;
-                let mut closed = false;
-                while i < chars.len() {
-                    if chars[i] == '\\' {
-                        i += 2;
-                        continue;
-                    }
-                    if chars[i] == '"' {
-                        closed = true;
-                        i += 1;
-                        break;
-                    }
-                    i += 1;
-                }
-                if !closed {
-                    return Err("Unterminated string literal in where expression".into());
-                }
-                toks.push(Tok::Val);
-            }
-            '/' => {
-                i += 1;
-                let mut closed = false;
-                while i < chars.len() {
-                    if chars[i] == '\\' {
-                        i += 2;
-                        continue;
-                    }
-                    if chars[i] == '/' {
-                        closed = true;
-                        i += 1;
-                        while i < chars.len() && matches!(chars[i], 'g' | 'i' | 'm' | 's' | 'u' | 'y') {
-                            i += 1;
-                        }
-                        break;
-                    }
-                    i += 1;
-                }
-                if !closed {
-                    return Err("Unterminated regex literal in where expression".into());
-                }
-                toks.push(Tok::Val);
-            }
-            _ => {
-                let start = i;
-                while i < chars.len() && !chars[i].is_whitespace() && !matches!(chars[i], '(' | ')' | '=' | '~' | '!') {
-                    i += 1;
-                }
-                let word: String = chars[start..i].iter().collect();
-                match word.to_ascii_lowercase().as_str() {
-                    "and" => toks.push(Tok::And),
-                    "or" => toks.push(Tok::Or),
-                    "not" => toks.push(Tok::Not),
-                    "in" => toks.push(Tok::Op),
-                    _ => toks.push(Tok::Val),
-                }
-            }
-        }
-    }
-
-    fn parse_or(t: &[Tok], p: &mut usize) -> Result<(), String> {
-        parse_and(t, p)?;
-        while t.get(*p) == Some(&Tok::Or) {
-            *p += 1;
-            parse_and(t, p)?;
-        }
-        Ok(())
-    }
-    fn parse_and(t: &[Tok], p: &mut usize) -> Result<(), String> {
-        parse_unary(t, p)?;
-        while t.get(*p) == Some(&Tok::And) {
-            *p += 1;
-            parse_unary(t, p)?;
-        }
-        Ok(())
-    }
-    fn parse_unary(t: &[Tok], p: &mut usize) -> Result<(), String> {
-        if t.get(*p) == Some(&Tok::Not) {
-            *p += 1;
-            return parse_unary(t, p);
-        }
-        if t.get(*p) == Some(&Tok::LParen) {
-            *p += 1;
-            parse_or(t, p)?;
-            if t.get(*p) != Some(&Tok::RParen) {
-                return Err("Missing closing ')'".into());
-            }
-            *p += 1;
-            return Ok(());
-        }
-        if t.get(*p) != Some(&Tok::Val) {
-            return Err("Expected field identifier".into());
-        }
-        *p += 1;
-        if t.get(*p) != Some(&Tok::Op) {
-            return Err("Expected operator (=, !=, in, ~)".into());
-        }
-        *p += 1;
-        if t.get(*p) != Some(&Tok::Val) {
-            return Err("Expected comparison value".into());
-        }
-        *p += 1;
-        Ok(())
-    }
-
-    if toks.is_empty() {
-        return Err("Empty where expression".into());
-    }
-    let mut pos = 0;
-    parse_or(&toks, &mut pos)?;
-    if pos < toks.len() {
-        return Err(format!("Unexpected trailing tokens at position {pos}"));
-    }
-    Ok(())
+    validate_query_where_expr(expr)
 }
 
 pub fn parse_document(source: &str) -> ParsedDocument {
     let mut header = DocHeader {
         title: None,
         v11n: "eng".into(),
-        translation: "BSB".into(),
         by: None,
         date: None,
     };
@@ -555,11 +419,14 @@ pub fn parse_document(source: &str) -> ParsedDocument {
             if n.lines.is_empty() {
                 ds.push(Diagnostic { line: n.line, severity: "warning", code: "W006", message: "Empty note: block".into() });
             } else {
+                let text = n.lines.join("\n");
+                let inline_refs = extract_inline_refs(&text);
                 arts.push(Artifact::Note {
                     line: n.line,
                     end_line: n.end_line,
                     ref_str: n.ref_str,
-                    text: n.lines.join("\n"),
+                    text,
+                    inline_refs,
                     tags: n.tags,
                     blame: n.blame,
                 });
@@ -663,7 +530,15 @@ pub fn parse_document(source: &str) -> ParsedDocument {
                 }
                 continue;
             } else if let Some(rest) = trimmed.strip_prefix("translation ") {
-                header.translation = rest.trim().to_ascii_uppercase();
+                let code = rest.trim().to_ascii_uppercase();
+                diags.push(Diagnostic {
+                    line: line_num,
+                    severity: "warning",
+                    code: "W002",
+                    message: format!(
+                        "File-level 'translation {code}' is deprecated — Interleaf files are translation-agnostic; use per-statement [tr {code}] instead"
+                    ),
+                });
                 continue;
             } else if let Some(rest) = trimmed.strip_prefix("by ") {
                 let actor = rest.trim();
@@ -777,7 +652,8 @@ pub fn parse_document(source: &str) -> ParsedDocument {
                         (None, after_style)
                     };
                     let tags = parse_tags_strict(tag_str, line_num, &mut diags);
-                    artifacts.push(Artifact::Mark { line: line_num, ref_str: anchor.clone(), style: st.into(), quote, tags, blame });
+                    let tr = meta.as_ref().and_then(|m| m.tr.clone());
+                    artifacts.push(Artifact::Mark { line: line_num, ref_str: anchor.clone(), style: st.into(), quote, tr, tags, blame });
                 } else if let Some(rest) = body.strip_prefix("xref ") {
                     let rest = rest.trim();
                     let (bidir, targets) = if let Some(t) = rest.strip_prefix("<->") {
@@ -817,11 +693,13 @@ pub fn parse_document(source: &str) -> ParsedDocument {
                     match parse_quoted_prefix(rest.trim()) {
                         Some((text, tag_str)) => {
                             let tags = parse_tags_strict(tag_str, line_num, &mut diags);
+                            let inline_refs = extract_inline_refs(&text);
                             artifacts.push(Artifact::Note {
                                 line: line_num,
                                 end_line: line_num,
                                 ref_str: anchor.clone(),
                                 text,
+                                inline_refs,
                                 tags,
                                 blame,
                             });
@@ -835,6 +713,7 @@ pub fn parse_document(source: &str) -> ParsedDocument {
                         continue;
                     }
                     let plan = meta.as_ref().and_then(|m| m.plan.clone());
+                    let tr = meta.as_ref().and_then(|m| m.tr.clone());
                     for dt in dates {
                         if !is_iso_date(dt) {
                             diags.push(Diagnostic { line: line_num, severity: "error", code: "E019", message: format!("Invalid read date '{dt}'") });
@@ -846,6 +725,7 @@ pub fn parse_document(source: &str) -> ParsedDocument {
                                 ref_str: anchor.clone(),
                                 date: dt.to_string(),
                                 plan: plan.clone(),
+                                tr: tr.clone(),
                                 blame: rb,
                             });
                         }
@@ -885,6 +765,9 @@ fn format_meta(meta: &Meta) -> String {
     }
     if let Some(ref d) = meta.date {
         parts.push(format!("date {d}"));
+    }
+    if let Some(ref tr) = meta.tr {
+        parts.push(format!("tr {tr}"));
     }
     parts.join(", ")
 }
@@ -936,11 +819,7 @@ pub fn format_document(source: &str) -> String {
             out.push(trimmed.to_string());
             continue;
         }
-        if trimmed.starts_with("status ") {
-            continue;
-        }
-        if let Some(rest) = trimmed.strip_prefix("translation ") {
-            out.push(format!("translation {}", rest.trim().to_ascii_uppercase()));
+        if trimmed.starts_with("status ") || trimmed.starts_with("translation ") {
             continue;
         }
         if ["title ", "v11n ", "by ", "date "].iter().any(|k| trimmed.starts_with(k)) {
