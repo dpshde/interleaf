@@ -17,6 +17,10 @@ export interface CompletionItem {
   readonly replaceEnd: number;
 }
 
+function primaryEnglishGloss(gloss: string): string {
+  return gloss.split(",")[0]?.trim() || gloss;
+}
+
 export function completeScript(
   source: string,
   cursor: number,
@@ -113,9 +117,9 @@ export function completeScript(
       )
       .slice(0, 8)
       .map((s) => ({
-        label: `${s.code} · ${s.translit}`,
+        label: `${primaryEnglishGloss(s.gloss)} · ${s.code}`,
         insertText: s.code,
-        detail: `${s.lemma} — ${s.gloss}`,
+        detail: `${s.translit} (${s.lemma}) — ${s.gloss}`,
         kind: "strongs" as const,
         replaceStart: repStart,
         replaceEnd: cursor,
@@ -488,9 +492,9 @@ export function completeQuery(
         )
         .slice(0, 8)
         .map((s) => ({
-          label: `${s.code} · ${s.translit}`,
+          label: `${primaryEnglishGloss(s.gloss)} · ${s.code}`,
           insertText: `${s.code} `,
-          detail: `${s.lemma} — ${s.gloss}`,
+          detail: `${s.translit} (${s.lemma}) — ${s.gloss}`,
           kind: "strongs" as const,
           replaceStart: repStart,
           replaceEnd: cursor,

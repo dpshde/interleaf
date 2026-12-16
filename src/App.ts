@@ -252,14 +252,17 @@ function buildFilterOptions(search: string, tags: readonly { tag: string; count:
     { id: "g:book", category: "Group", label: "Group by Book", detail: "group by book", action: Msg.OmniSetGroupBy({ groupBy: "book" }) },
     { id: "g:by", category: "Group", label: "Group by Author", detail: "group by by", action: Msg.OmniSetGroupBy({ groupBy: "by" }) },
     { id: "g:rel", category: "Group", label: "Group by Relation", detail: "group by rel", action: Msg.OmniSetGroupBy({ groupBy: "rel" }) },
-    // All Strong's lexicon entries (searchable by code, translit, OR English gloss!)
-    ...STRONGS_LEXICON.map((s) => ({
-      id: `st:${s.code}`,
-      category: "Strong's",
-      label: `${s.code} · ${s.translit} (${s.lemma})`,
-      detail: s.gloss,
-      action: Msg.OmniToggleClause({ clause: `strongs = ${s.code}`, defaultTarget: "verses" }),
-    })),
+    // All Strong's lexicon entries — English gloss first, then Strong's code!
+    ...STRONGS_LEXICON.map((s) => {
+      const english = s.gloss.split(",")[0]?.trim() || s.gloss;
+      return {
+        id: `st:${s.code}`,
+        category: "Strong's",
+        label: `${english} · ${s.code}`,
+        detail: `${s.translit} (${s.lemma}) — ${s.gloss}`,
+        action: Msg.OmniToggleClause({ clause: `strongs = ${s.code}`, defaultTarget: "verses" }),
+      };
+    }),
     // All active #tags
     ...tags.map(({ tag }) => ({
       id: `tg:${tag}`,
@@ -467,7 +470,7 @@ function buildOmniEntries(model: Model): {
         id: "q:chesed",
         kind: "query",
         badge: "Strong's",
-        title: "H2617 · chesed (steadfast love / mercy)",
+        title: "steadfast love · H2617 (chesed)",
         subtitle: "verses where strongs = H2617",
         action: Msg.OmniSetQuery({ query: "verses where strongs = H2617" }),
       },
