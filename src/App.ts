@@ -1,7 +1,14 @@
 import { Effect, Queue, Schema, Stream } from "effect";
 import { Command, Mount, UiSchema, type View } from "effect/ui";
 import { Html, HtmlCommand, HtmlKeyboard, HtmlSubscription } from "effect/ui/html";
-import { ExportLeafFile, ImportLeafFile, loadSavedWorkspace, SaveWorkspace } from "./storage";
+import SKILL_MD from "../skills/interleaf/SKILL.md?raw";
+import {
+  CopyToClipboard,
+  ExportLeafFile,
+  ImportLeafFile,
+  loadSavedWorkspace,
+  SaveWorkspace,
+} from "./storage";
 import {
   BOOK_BY_CODE,
   BOOKS,
@@ -51,7 +58,10 @@ import {
   type XrefArtifact,
 } from "./core/lang";
 import { tokenizeJson, tokenizeScript } from "./core/highlight";
-import { AGENT_SPEC_SUMMARY, PRESETS } from "./core/presets";
+import { PRESETS } from "./core/presets";
+
+const SKILL_INSTALL_CURL =
+  "mkdir -p ~/.agents/skills/interleaf && curl -fsSL https://raw.githubusercontent.com/dpshde/interleaf/main/skills/interleaf/SKILL.md -o ~/.agents/skills/interleaf/SKILL.md";
 
 const Panel = Schema.Literals(["none", "chapter", "omni", "script"]);
 type Panel = typeof Panel.Type;
@@ -87,6 +97,7 @@ const Model = Schema.Struct({
   editorCursor: Schema.Number,
   editorCompleteOpen: Schema.Boolean,
   editorCompleteIndex: Schema.Number,
+  copiedItem: Schema.NullOr(Schema.Literals(["curl", "skill"])),
   // Reading preferences
   translation: Schema.Literals(["BSB", "KJV"]),
   viewV11n: Schema.Literals(["eng", "org"]),
@@ -148,6 +159,8 @@ const Msg = UiSchema.TaggedEnum({
   ExportLeaf: {},
   ImportLeaf: {},
   LoadedLeafFile: { content: Schema.NullOr(Schema.String) },
+  CopySkillCurl: {},
+  CopySkillMd: {},
   // Reading prefs
   SetTranslation: { translation: Schema.Literals(["BSB", "KJV"]) },
   SetV11n: { v11n: Schema.Literals(["eng", "org"]) },
@@ -894,6 +907,7 @@ export const App = Html.component({
       editorCursor: startSource.length,
       editorCompleteOpen: false,
       editorCompleteIndex: 0,
+      copiedItem: null,
       translation: saved?.translation ?? "BSB",
       viewV11n: saved?.viewV11n ?? "eng",
       layout: saved?.layout ?? "paragraph",
@@ -1439,7 +1453,7 @@ export const App = Html.component({
         return $.evolve({ source: nextSource }).run(persistCmd({ ...$.model, source: nextSource }));
       },
 
-      SetScriptTab: ({ tab }) => $.evolve({ scriptTab: tab }),
+      SetScriptTab: ({ tab }) => $.evolve({ scriptTab: tab, copiedItem: null }),
 
       EditorInput: ({ value, cursor }) => {
         const items = completeScript(value, cursor, $.model.translation);
@@ -1500,6 +1514,10 @@ export const App = Html.component({
           scriptTab: "source",
         }).run(persistCmd({ ...$.model, source: content }));
       },
+      CopySkillCurl: () =>
+        $.evolve({ copiedItem: "curl" }).run(CopyToClipboard.make({ text: SKILL_INSTALL_CURL })),
+      CopySkillMd: () =>
+        $.evolve({ copiedItem: "skill" }).run(CopyToClipboard.make({ text: SKILL_MD })),
       SetTranslation: ({ translation }) =>
         $.evolve({ translation, openPanel: "none" }).run(persistCmd({ ...$.model, translation })),
       SetV11n: ({ v11n }) =>
@@ -2268,7 +2286,7 @@ export const App = Html.component({
                   [
                     ["source", "Script"],
                     ["ir", "Parsed JSON"],
-                    ["spec", "Agent Spec"],
+                    ["spec", "Agent Skill"],
                   ] as ReadonlyArray<[ScriptTab, string]>
                 ).map(([tab, label]) =>
                   h.button
@@ -2417,10 +2435,25 @@ export const App = Html.component({
                     );
                   })()
                 : h.div.class("drawer-panel-col").children(
-                    h.div.class("drawer-caption").children(
-                      "Compact grammar reference (~350 tokens) designed to drop straight into an AI agent prompt or MCP tool description.",
+                    h.div.class("skill-install-box").children(
+                      h.div.class("skill-install-head").children(
+                        h.span.class("skill-install-title").children("Install globally into ~/.agents/skills/interleaf"),
+                        h.div.class("skill-install-btns").children(
+                          h.button
+                            .class("drop-pill", model.copiedItem === "curl" && "is-active")
+                            .attr("type", "button")
+                            .on("click", Msg.CopySkillCurl())
+                            .children(model.copiedItem === "curl" ? "Copied curl ✓" : "Copy curl"),
+                          h.button
+                            .class("drop-pill", model.copiedItem === "skill" && "is-active")
+                            .attr("type", "button")
+                            .on("click", Msg.CopySkillMd())
+                            .children(model.copiedItem === "skill" ? "Copied SKILL.md ✓" : "Copy SKILL.md"),
+                        ),
+                      ),
+                      h.pre.class("skill-curl-pre").children(SKILL_INSTALL_CURL),
                     ),
-                    h.pre.class("script-pre").children(AGENT_SPEC_SUMMARY),
+                    h.pre.class("script-pre skill-md-pre").children(SKILL_MD),
                   ),
           )
         : null,

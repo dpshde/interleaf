@@ -56,6 +56,16 @@ Notice the strict human–AI boundary: **`ai:*` artifacts are always `proposed`*
 
 ---
 
+## Install Agent Skill
+
+Install the official Interleaf skill into your global `~/.agents/skills/` directory with one command:
+
+```bash
+mkdir -p ~/.agents/skills/interleaf && curl -fsSL https://raw.githubusercontent.com/dpshde/interleaf/main/skills/interleaf/SKILL.md -o ~/.agents/skills/interleaf/SKILL.md
+```
+
+---
+
 ## Quickstart
 
 ```bash

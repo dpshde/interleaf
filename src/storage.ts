@@ -65,6 +65,20 @@ export const ExportLeafFile = Command.make(
     }),
 );
 
+export const CopyToClipboard = Command.make(
+  "CopyToClipboard",
+  { args: { text: Schema.String } },
+  ({ text }) =>
+    Effect.sync(() => {
+      try {
+        void navigator.clipboard?.writeText(text);
+      } catch {
+        // Ignore clipboard denial cleanly
+      }
+      return Component.noop;
+    }),
+);
+
 export const ImportLeafFile = Command.make(
   "ImportLeafFile",
   {},
