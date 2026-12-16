@@ -235,6 +235,10 @@ const QuickRuleDraftSchema = Schema.Struct({
   scope: QuickRuleScope,
 });
 type QuickRuleDraft = typeof QuickRuleDraftSchema.Type;
+const XrefPreviewSchema = Schema.Struct({
+  anchorRef: Schema.String,
+  targetRef: Schema.String,
+});
 
 const Model = Schema.Struct({
   presetId: Schema.String,
@@ -264,6 +268,7 @@ const Model = Schema.Struct({
   editingNoteDraft: Schema.String,
   touchHistoryOpen: Schema.Boolean,
   quickRule: Schema.NullOr(QuickRuleDraftSchema),
+  xrefPreview: Schema.NullOr(XrefPreviewSchema),
   // Bear inline composer inside selection dock
   inlineDraft: Schema.String,
   inlineCursor: Schema.Number,
@@ -360,6 +365,8 @@ const Msg = UiSchema.TaggedEnum({
     targetRef: Schema.String,
     bidirectional: Schema.Boolean,
   },
+  OpenXrefPreview: { anchorRef: Schema.String, targetRef: Schema.String },
+  CloseXrefPreview: {},
   OpenQuickRule: {
     mode: QuickRuleMode,
     strongsCode: Schema.NullOr(Schema.String),
@@ -2598,6 +2605,7 @@ export const App = Html.component({
       editingNoteDraft: "",
       touchHistoryOpen: false,
       quickRule: null,
+      xrefPreview: null,
       inlineDraft: "",
       inlineCursor: 0,
       inlineCompleteOpen: false,
@@ -2896,6 +2904,7 @@ export const App = Html.component({
                 selectedPhrase: null,
                 editingNoteStart: null,
                 quickRule: null,
+                xrefPreview: null,
                 openPanel: "none",
               })
             : $.evolve({
@@ -2905,6 +2914,7 @@ export const App = Html.component({
                 selectedPhrase: null,
                 editingNoteStart: null,
                 quickRule: null,
+                xrefPreview: null,
                 openPanel: "none",
                 inlineDraft: "",
                 inlineCursor: 0,
@@ -2923,6 +2933,7 @@ export const App = Html.component({
           selectedPhrase: null,
           editingNoteStart: null,
           quickRule: null,
+          xrefPreview: null,
           openPanel: "none",
           inlineDraft: "",
           inlineCursor: 0,
@@ -2943,6 +2954,7 @@ export const App = Html.component({
           selectedPhrase: null,
           editingNoteStart: null,
           quickRule: null,
+          xrefPreview: null,
           openPanel: "none",
           inlineDraft: "",
           inlineCursor: 0,
@@ -2989,6 +3001,7 @@ export const App = Html.component({
           editingNoteDraft: "",
           touchHistoryOpen: false,
           quickRule: null,
+          xrefPreview: null,
           inlineDraft: "",
           inlineCompleteOpen: false,
         }),
@@ -3167,6 +3180,7 @@ export const App = Html.component({
           selFocus: null,
           selectedPhrase: null,
           quickRule: null,
+          xrefPreview: null,
           isDragging: false,
           syncEditRev: nextRev,
           ghStatus: nextSyncStatusAfterEdit($.model, nextSource),
@@ -3187,10 +3201,30 @@ export const App = Html.component({
         return $.evolve({
           source: nextSource,
           presetId: "saved",
+          xrefPreview: null,
           syncEditRev: nextRev,
           ghStatus: nextSyncStatusAfterEdit($.model, nextSource),
         }).run(...persistSourceCmds($.model, nextModel, nextRev));
       },
+
+      OpenXrefPreview: ({ anchorRef, targetRef }) => {
+        const cur = $.model.xrefPreview;
+        const isSame = cur !== null && cur.anchorRef === anchorRef && cur.targetRef === targetRef;
+        if (isSame) return $.evolve({ xrefPreview: null });
+        const step = $.evolve({
+          xrefPreview: { anchorRef, targetRef },
+          quickRule: null,
+        });
+        const chapters: string[] = [];
+        for (const ref of [anchorRef, targetRef]) {
+          const p = parseRef(ref);
+          if (p) chapters.push(`${p.book}.${p.chapter ?? 1}`);
+        }
+        const cmds = loadBooksForChapters(chapters, $.model.translation);
+        return cmds.length > 0 ? step.run(...cmds) : step;
+      },
+
+      CloseXrefPreview: () => $.evolve({ xrefPreview: null }),
 
       OpenQuickRule: ({ mode, strongsCode, phrase }) => {
         const cur = $.model.quickRule;
@@ -3208,6 +3242,7 @@ export const App = Html.component({
                 phrase,
                 scope: cur?.scope ?? "all",
               },
+          xrefPreview: isSame ? $.model.xrefPreview : null,
         });
         return !isSame && !isFullBsbLoaded()
           ? step.run(LoadFullBsb.make().pipe(Command.map(() => Msg.DataHydrated())))
@@ -5008,57 +5043,58 @@ export const App = Html.component({
         if (recs.length > 0) noteSuggestedByNoteId.set(n.id, recs);
       }
     }
+    const activeXrefPreview = model.xrefPreview;
+    const renderPreviewPassage = (ref: string) => {
+      const allVerses = expandRefToVerses(ref);
+      const maxVerses = 4;
+      const slice = allVerses.slice(0, maxVerses);
+      const loaded = slice
+        .map((vr) => VERSE_BY_REF.get(vr))
+        .filter((v): v is VerseEntry => v !== undefined);
+      const truncated = allVerses.length > maxVerses;
+      const p = parseRef(ref);
+      const chapKey = p ? `${p.book}.${p.chapter ?? 1}` : "";
+      const isLoading = loaded.length === 0 && chapKey !== "" && !isChapterHydrated(chapKey);
+      return h.div.class("xc-passage").children(
+        h.div.class("xc-ref").children(humanRefLabel(ref)),
+        isLoading
+          ? h.p.class("xc-loading").children(`Loading ${humanRefLabel(ref)}…`)
+          : loaded.length > 0
+            ? h.p.class("xc-text").children(
+                ...loaded.flatMap((v, idx) => [
+                  ...(idx > 0 ? [h.text(" ")] : []),
+                  h.sup.class("xc-vnum").children(String(v.verse)),
+                  h.text(v.text[model.translation]),
+                ]),
+                ...(truncated ? [h.text(" …")] : []),
+              )
+            : h.p.class("xc-loading").children("Verse text unavailable."),
+      );
+    };
+
     const renderXrefRecPill = (
       key: string,
       rec: { readonly anchorRef: string; readonly targetRef: string },
     ) => {
       const targetLabel = humanRefLabel(rec.targetRef);
-      const anchorLabel = humanRefLabel(rec.anchorRef);
-      return h.span.key(key).class("xref-rec-pill").children(
-        h.span.class("xref-rec-ref").children(targetLabel),
-        h.button
-          .class("xref-rec-dir")
-          .attr("type", "button")
-          .attr("aria-label", `Add incoming xref from ${targetLabel} to ${anchorLabel}`)
-          .attr("title", `Add incoming: ${targetLabel} → ${anchorLabel} (saved under @${rec.targetRef})`)
-          .on(
-            "click",
-            Msg.QuickAddXref({
-              anchorRef: rec.targetRef,
-              targetRef: rec.anchorRef,
-              bidirectional: false,
-            }),
-          )
-          .children("←"),
-        h.button
-          .class("xref-rec-dir")
-          .attr("type", "button")
-          .attr("aria-label", `Add outgoing xref from ${anchorLabel} to ${targetLabel}`)
-          .attr("title", `Add outgoing: ${anchorLabel} → ${targetLabel} (saved under @${rec.anchorRef})`)
-          .on(
-            "click",
-            Msg.QuickAddXref({
-              anchorRef: rec.anchorRef,
-              targetRef: rec.targetRef,
-              bidirectional: false,
-            }),
-          )
-          .children("→"),
-        h.button
-          .class("xref-rec-dir")
-          .attr("type", "button")
-          .attr("aria-label", `Add bidirectional xref between ${anchorLabel} and ${targetLabel}`)
-          .attr("title", `Add bidirectional: ${anchorLabel} ↔ ${targetLabel} (saved under @${rec.anchorRef})`)
-          .on(
-            "click",
-            Msg.QuickAddXref({
-              anchorRef: rec.anchorRef,
-              targetRef: rec.targetRef,
-              bidirectional: true,
-            }),
-          )
-          .children("↔"),
-      );
+      const isOpen =
+        activeXrefPreview !== null &&
+        activeXrefPreview.anchorRef === rec.anchorRef &&
+        activeXrefPreview.targetRef === rec.targetRef;
+      return h.button
+        .key(key)
+        .class("xref-rec-btn", isOpen && "is-open")
+        .attr("type", "button")
+        .attr("aria-expanded", isOpen ? "true" : "false")
+        .attr("title", `Compare ${humanRefLabel(rec.anchorRef)} and ${targetLabel} to add cross-reference`)
+        .on(
+          "click",
+          Msg.OpenXrefPreview({
+            anchorRef: rec.anchorRef,
+            targetRef: rec.targetRef,
+          }),
+        )
+        .children(targetLabel);
     };
 
     const isScriptSourceOpen = model.openPanel === "script" && model.scriptTab === "source";
@@ -6304,6 +6340,92 @@ export const App = Html.component({
                       )
                     : null,
               ),
+
+              // Whisper-quiet inline Xref Comparison Strip (compare both texts before choosing direction!)
+              activeXrefPreview
+                ? h.div.class("xref-compare-strip").children(
+                    h.div.class("qrs-top").children(
+                      h.div.class("qrs-title-wrap").children(
+                        h.span.class("qrs-kicker").children("Compare"),
+                        h.span.class("xc-sub").children(
+                          `${humanRefLabel(activeXrefPreview.anchorRef)} & ${humanRefLabel(activeXrefPreview.targetRef)}`,
+                        ),
+                      ),
+                      h.div.class("xc-head-actions").children(
+                        h.button
+                          .class("qrs-link")
+                          .attr("type", "button")
+                          .attr("title", `Jump to ${humanRefLabel(activeXrefPreview.targetRef)}`)
+                          .on("click", Msg.JumpToRef({ ref: activeXrefPreview.targetRef }))
+                          .children("Jump"),
+                        h.button
+                          .class("qrs-close")
+                          .attr("type", "button")
+                          .attr("aria-label", "Close comparison")
+                          .on("click", Msg.CloseXrefPreview())
+                          .children(icon(h, I.close, 13)),
+                      ),
+                    ),
+                    h.div.class("xc-verses").children(
+                      renderPreviewPassage(activeXrefPreview.anchorRef),
+                      renderPreviewPassage(activeXrefPreview.targetRef),
+                    ),
+                    h.div.class("xc-actions").children(
+                      h.button
+                        .class("xc-dir-btn")
+                        .attr("type", "button")
+                        .attr(
+                          "title",
+                          `Add incoming link: writes xref -> ${activeXrefPreview.anchorRef} under @${activeXrefPreview.targetRef}`,
+                        )
+                        .on(
+                          "click",
+                          Msg.QuickAddXref({
+                            anchorRef: activeXrefPreview.targetRef,
+                            targetRef: activeXrefPreview.anchorRef,
+                            bidirectional: false,
+                          }),
+                        )
+                        .children(
+                          `${humanRefLabel(activeXrefPreview.targetRef)} → ${humanRefLabel(activeXrefPreview.anchorRef)}`,
+                        ),
+                      h.button
+                        .class("xc-dir-btn")
+                        .attr("type", "button")
+                        .attr(
+                          "title",
+                          `Add outgoing link: writes xref -> ${activeXrefPreview.targetRef} under @${activeXrefPreview.anchorRef}`,
+                        )
+                        .on(
+                          "click",
+                          Msg.QuickAddXref({
+                            anchorRef: activeXrefPreview.anchorRef,
+                            targetRef: activeXrefPreview.targetRef,
+                            bidirectional: false,
+                          }),
+                        )
+                        .children(
+                          `${humanRefLabel(activeXrefPreview.anchorRef)} → ${humanRefLabel(activeXrefPreview.targetRef)}`,
+                        ),
+                      h.button
+                        .class("xc-dir-btn")
+                        .attr("type", "button")
+                        .attr(
+                          "title",
+                          `Add bidirectional link: writes xref <-> ${activeXrefPreview.targetRef} under @${activeXrefPreview.anchorRef}`,
+                        )
+                        .on(
+                          "click",
+                          Msg.QuickAddXref({
+                            anchorRef: activeXrefPreview.anchorRef,
+                            targetRef: activeXrefPreview.targetRef,
+                            bidirectional: true,
+                          }),
+                        )
+                        .children("↔ Bidirectional"),
+                    ),
+                  )
+                : null,
 
               // Whisper-quiet inline Quick Rule Strip (1-click Strong's or phrase highlight rules!)
               activeQuickRule && quickRuleInfo
