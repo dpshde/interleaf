@@ -2605,24 +2605,23 @@ body,
 }
 
 .omni-cta-btn.is-active {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--bg);
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
+  color: var(--ink);
 }
 
 .omni-cta-btn.tone-ai.is-active {
-  background: var(--ai);
-  border-color: var(--ai);
-  color: var(--bg);
+  background: var(--ai-soft);
+  border-color: color-mix(in srgb, var(--ai) 42%, var(--border));
+  color: var(--ink);
 }
 
 .omni-cta-btn.is-active:hover {
-  filter: brightness(1.04);
+  border-color: color-mix(in srgb, var(--accent) 60%, var(--border));
 }
 
-.omni-cta-btn.is-active .omni-badge {
-  background: color-mix(in srgb, var(--bg) 20%, transparent);
-  color: var(--bg);
+.omni-cta-btn.tone-ai.is-active:hover {
+  border-color: color-mix(in srgb, var(--ai) 60%, var(--border));
 }
 
 .omni-cta-top {
@@ -2646,8 +2645,12 @@ body,
 }
 
 .omni-cta-btn.is-active .omni-cta-arrow {
-  color: var(--bg);
+  color: var(--accent);
   transform: translateX(2px);
+}
+
+.omni-cta-btn.tone-ai.is-active .omni-cta-arrow {
+  color: var(--ai);
 }
 
 .omni-cta-title {
@@ -2661,10 +2664,6 @@ body,
   text-overflow: ellipsis;
 }
 
-.omni-cta-btn.is-active .omni-cta-title {
-  color: var(--bg);
-}
-
 .omni-cta-sub {
   font-size: 12px;
   color: var(--ink-soft);
@@ -2673,11 +2672,6 @@ body,
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-
-.omni-cta-btn.is-active .omni-cta-sub {
-  color: var(--bg);
-  opacity: 0.86;
 }
 
 .omni-cta-sub.is-mono {
@@ -2776,31 +2770,21 @@ body,
 }
 
 .omni-hero.is-active {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--bg);
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
+  color: var(--ink);
 }
 
 .omni-hero.tone-ai.is-active {
-  background: var(--ai);
-  border-color: var(--ai);
-  color: var(--bg);
-}
-
-.omni-hero.is-active .omni-badge {
-  background: color-mix(in srgb, var(--bg) 20%, transparent);
-  color: var(--bg);
+  background: var(--ai-soft);
+  border-color: color-mix(in srgb, var(--ai) 42%, var(--border));
+  color: var(--ink);
 }
 
 .omni-hero-title {
   font-size: 14.5px;
   font-weight: 600;
   color: var(--ink);
-}
-
-.omni-hero.is-active .omni-hero-title,
-.omni-hero.is-active .omni-match {
-  color: var(--bg);
 }
 
 .omni-hero-sub {
@@ -2810,11 +2794,6 @@ body,
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-
-.omni-hero.is-active .omni-hero-sub {
-  color: var(--bg);
-  opacity: 0.86;
 }
 
 .omni-hero-sub.is-mono {
@@ -2840,11 +2819,12 @@ body,
 
 .omni-hero.is-active .omni-hero-cta {
   background: var(--bg);
-  border-color: transparent;
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
   color: var(--accent);
 }
 
 .omni-hero.tone-ai.is-active .omni-hero-cta {
+  border-color: color-mix(in srgb, var(--ai) 42%, var(--border));
   color: var(--ai);
 }
 

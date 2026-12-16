@@ -132,7 +132,7 @@ Use the 5-token radius scale—no ad-hoc `3px`/`5px`/`7px`/`9px` drift on new co
 
 ### Omnibox (`⌘K`)
 - **Separate by condition:** Empty open shows a compact above-the-fold launcher (Quick Actions 2×2 grid, serif Passage jump chips, Topics & Strong's). Active search promotes **at most one** decisive top-hit CTA above the dense flat results list.
-- **Active-only inversion:** Resting Quick Action and Hero CTA cards sit on calm Paper/Ink surfaces (`--subtle` / `--bg`). **Only the currently active card** inverts to `var(--accent)` (or `var(--ai)` for AI provenance) with `var(--bg)` text and a translucent inverted badge.
+- **Calm active selection:** Resting Quick Action and Hero CTA cards sit on calm Paper/Ink surfaces (`--subtle` / `--bg`). The currently active card uses a soft tinted wash (`--accent-soft` or `--ai-soft`) with a tinted border and primary `--ink` text—never a loud full-saturation inverted block.
 - **Unified query bar:** Committed tokens (`[verses ▾]`, inline enum `<select>` chips, `group:`), inline completions, and rule-pin swatches live in **one** `.token-bar` strip—never stacked double-bordered bars.
 - **Zero-shift suggestions:** Completion pills keep invariant width and weight; the active completion's description and `← → · Tab ⇥` hint render in a fixed-height `18px` line below (`.tok-ac-detail`).
 - **Enum controls:** Render query targets, `group by`, and known enum `where` clauses as real inline `<select>` controls with `+ New …` / `+ Custom …` entry on open enums.
