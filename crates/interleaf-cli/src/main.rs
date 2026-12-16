@@ -1,7 +1,8 @@
+use interleaf_import::{import_to_leaf, ImportOptions};
 use interleaf_core::{
     collect_leaf_paths, combine_documents_to_source, eng_max_verse, evaluate_query,
-    format_document, import_to_leaf, merge_documents, order_document, parse_document,
-    CombineOptions, ImportOptions, LeafSourceFile, OrderMode,
+    format_document, merge_documents, order_document, parse_document,
+    CombineOptions, LeafSourceFile, OrderMode,
 };
 use std::env;
 use std::fs;

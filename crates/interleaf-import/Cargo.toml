@@ -1,0 +1,13 @@
+[package]
+name = "interleaf-import"
+version = "0.1.0"
+edition = "2024"
+description = "Zero-dependency third-party Bible study importers (YouVersion, Logos, Obsidian/Markdown, CSV, TSK, route.bible, JSON) emitting Part I .leaf files."
+license = "MIT"
+
+[lib]
+name = "interleaf_import"
+path = "src/lib.rs"
+
+[dependencies]
+interleaf-core = { path = "../interleaf-core" }

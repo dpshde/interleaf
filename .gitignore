@@ -3,6 +3,7 @@ dist/
 .cloudflare/
 public/
 target/
+crates/target/
 crates/*/target/
 .DS_Store
 *.log

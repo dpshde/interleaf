@@ -5,6 +5,10 @@
 description = "Run the local Effect UI reader dev server (port 4179)"
 run = "bun run dev"
 
+[tasks."check:core"]
+description = "Verify only the zero-dependency Rust core & conformance vectors (no Node/Vite/Cloudflare)"
+run = "cargo test --manifest-path crates/Cargo.toml -p interleaf-core"
+
 [tasks.check]
 description = "Verify TypeScript, conformance vectors, Rust tests, production build, and agentic checks"
 run = "bun run check"
@@ -19,7 +23,7 @@ run = "bun run build:cli"
 
 [tasks.bench]
 description = "Run the 50-year lifelong study archive benchmark (20,000 annotations)"
-run = "cargo run --release --manifest-path crates/interleaf-core/Cargo.toml -- bench"
+run = "cargo run --release --manifest-path crates/Cargo.toml -p interleaf-cli -- bench"
 
 [tasks.deploy]
 description = "Build and deploy Interleaf to Cloudflare Workers"

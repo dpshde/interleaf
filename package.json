@@ -19,8 +19,9 @@
     "deploy": "bun run sync:agentic && cf deploy",
     "typecheck": "tsc --noEmit",
     "test:vectors": "bun run scripts/verify-vectors.ts",
-    "test:rust": "cargo test --manifest-path crates/interleaf-core/Cargo.toml",
-    "build:cli": "cargo build --release --manifest-path crates/interleaf-core/Cargo.toml",
+    "test:rust": "cargo test --manifest-path crates/Cargo.toml",
+    "build:cli": "cargo build --release --manifest-path crates/Cargo.toml -p interleaf-cli",
+    "check:core": "cargo test --manifest-path crates/Cargo.toml -p interleaf-core",
     "check": "bun run typecheck && bun run test:vectors && bun run test:rust && bun run build && bun run check:agentic"
   },
   "dependencies": {

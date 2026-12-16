@@ -1,0 +1,7 @@
+[workspace]
+resolver = "2"
+members = [
+    "interleaf-core",
+    "interleaf-import",
+    "interleaf-cli",
+]
