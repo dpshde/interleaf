@@ -2328,6 +2328,44 @@ export const App = Html.component({
           whileModal: true,
           message: Msg.ClosePanels(),
         },
+        ...(model.openPanel === "omni"
+          ? [
+              {
+                key: "Enter",
+                whileTyping: false,
+                whileModal: true,
+                message: Msg.OmniConfirm(),
+              },
+              {
+                key: "ArrowDown",
+                whileTyping: false,
+                whileModal: true,
+                message: Msg.OmniMove({ delta: 1 }),
+              },
+              {
+                key: "ArrowUp",
+                whileTyping: false,
+                whileModal: true,
+                message: Msg.OmniMove({ delta: -1 }),
+              },
+              ...(!model.omniInput.trim() && !model.filterPickerOpen
+                ? [
+                    {
+                      key: "ArrowRight",
+                      whileTyping: false,
+                      whileModal: true,
+                      message: Msg.OmniMove({ delta: 1 }),
+                    },
+                    {
+                      key: "ArrowLeft",
+                      whileTyping: false,
+                      whileModal: true,
+                      message: Msg.OmniMove({ delta: -1 }),
+                    },
+                  ]
+                : []),
+            ]
+          : []),
       ]),
       { preventDefault: true },
     ),
@@ -2855,12 +2893,21 @@ export const App = Html.component({
           }).run(HtmlCommand.scrollIntoView(ReaderTopRef, () => Msg.Noop()));
         }
         if (a._tag === "OmniSetQuery") {
+          const cmds: AppCmd[] = [
+            HtmlCommand.focus(OmniInputRef, () => Msg.Noop()),
+            HtmlCommand.select(OmniInputRef, () => Msg.Noop(), { start: a.query.length, end: a.query.length }),
+          ];
+          if (!isFullBsbLoaded()) cmds.push(LoadFullBsb.make().pipe(Command.map(() => Msg.DataHydrated())));
+          if (!getStudyTools()) cmds.push(LoadStudyTools.make().pipe(Command.map(() => Msg.DataHydrated())));
           return $.evolve({
+            openPanel: "omni",
             omniInput: a.query,
             omniCursor: a.query.length,
             omniIndex: 0,
             omniCompleteOpen: false,
-          });
+            filterPickerOpen: false,
+            filterSearch: "",
+          }).run(...cmds);
         }
         if (a._tag === "SetTranslation") {
           const cmds: AppCmd[] = [
@@ -2869,28 +2916,65 @@ export const App = Html.component({
           if (a.translation === "KJV" && !isKjvLoaded()) {
             cmds.push(LoadKjv.make().pipe(Command.map(() => Msg.DataHydrated())));
           }
-          return $.evolve({ translation: a.translation, openPanel: "none" }).run(...cmds);
+          return $.evolve({
+            translation: a.translation,
+            openPanel: "none",
+            omniInput: "",
+            omniCursor: 0,
+            omniIndex: 0,
+            omniCompleteOpen: false,
+          }).run(...cmds);
         }
         if (a._tag === "SetV11n") {
-          return $.evolve({ viewV11n: a.v11n, openPanel: "none" }).run(persistCmd({ ...$.model, viewV11n: a.v11n }));
+          return $.evolve({
+            viewV11n: a.v11n,
+            openPanel: "none",
+            omniInput: "",
+            omniCursor: 0,
+            omniIndex: 0,
+            omniCompleteOpen: false,
+          }).run(persistCmd({ ...$.model, viewV11n: a.v11n }));
         }
         if (a._tag === "SetLayout") {
-          return $.evolve({ layout: a.layout, openPanel: "none" }).run(persistCmd({ ...$.model, layout: a.layout }));
+          return $.evolve({
+            layout: a.layout,
+            openPanel: "none",
+            omniInput: "",
+            omniCursor: 0,
+            omniIndex: 0,
+            omniCompleteOpen: false,
+          }).run(persistCmd({ ...$.model, layout: a.layout }));
         }
         if (a._tag === "SetMarginNotes") {
           return $.evolve({
             marginNotes: a.mode,
             toggledMarginRefs: [],
             openPanel: "none",
+            omniInput: "",
+            omniCursor: 0,
+            omniIndex: 0,
+            omniCompleteOpen: false,
           }).run(persistCmd({ ...$.model, marginNotes: a.mode }));
         }
         if (a._tag === "SetFont") {
           const cmds: AppCmd[] = [persistCmd({ ...$.model, font: a.font })];
           if (a.font === "literata" || a.font === "mono") cmds.push(LoadFontStyle.make({ family: a.font }));
-          return $.evolve({ font: a.font, openPanel: "none" }).run(...cmds);
+          return $.evolve({
+            font: a.font,
+            openPanel: "none",
+            omniInput: "",
+            omniCursor: 0,
+            omniIndex: 0,
+            omniCompleteOpen: false,
+          }).run(...cmds);
         }
         if (a._tag === "ApplyOrder") {
-          return $.run(
+          return $.evolve({
+            omniInput: "",
+            omniCursor: 0,
+            omniIndex: 0,
+            omniCompleteOpen: false,
+          }).run(
             OrderWithWasm.make({
               source: $.model.source,
               mode: a.mode,
@@ -2901,16 +2985,35 @@ export const App = Html.component({
         }
         if (a._tag === "ToggleTheme") {
           const nextTheme = $.model.theme === "paper" ? "ink" : "paper";
-          return $.evolve({ theme: nextTheme, openPanel: "none" }).run(persistCmd({ ...$.model, theme: nextTheme }));
+          return $.evolve({
+            theme: nextTheme,
+            openPanel: "none",
+            omniInput: "",
+            omniCursor: 0,
+            omniIndex: 0,
+            omniCompleteOpen: false,
+          }).run(persistCmd({ ...$.model, theme: nextTheme }));
         }
         if (a._tag === "ExportLeaf") {
-          return $.evolve({ openPanel: "none" }).run(
+          return $.evolve({
+            openPanel: "none",
+            omniInput: "",
+            omniCursor: 0,
+            omniIndex: 0,
+            omniCompleteOpen: false,
+          }).run(
             ExportLeafFile.make({ filename: "interleaf-study.leaf", source: $.model.source }),
           );
         }
         if (a._tag === "ExportGitRepo") {
           const author = getDerivedWorkspace($.model.source, $.model.layers, $.model.translation).primaryDoc.header.by ?? "human:dylan";
-          return $.evolve({ openPanel: "none" }).run(
+          return $.evolve({
+            openPanel: "none",
+            omniInput: "",
+            omniCursor: 0,
+            omniIndex: 0,
+            omniCompleteOpen: false,
+          }).run(
             ExportGitBundle.make({
               filename: "interleaf-study.bundle",
               authorName: author,
@@ -2922,21 +3025,101 @@ export const App = Html.component({
         }
         if (a._tag === "OpenGraphView") {
           const url = a.tab === "history" ? "/graph?tab=history" : "/graph";
-          return $.evolve({ openPanel: "none" }).run(
+          return $.evolve({
+            openPanel: "none",
+            omniInput: "",
+            omniCursor: 0,
+            omniIndex: 0,
+            omniCompleteOpen: false,
+          }).run(
             persistCmd($.model),
             NavigateToUrl.make({ url }),
           );
         }
         if (a._tag === "ImportLeaf") {
-          return $.evolve({ openPanel: "none" }).run(
+          return $.evolve({
+            openPanel: "none",
+            omniInput: "",
+            omniCursor: 0,
+            omniIndex: 0,
+            omniCompleteOpen: false,
+          }).run(
             ImportLeafFile.make().pipe(Command.map((file) => Msg.LoadedLeafFile({ file }))),
           );
         }
+        if (a._tag === "OpenSyncPanel") {
+          const cmds: AppCmd[] = [];
+          if (!getStudyTools()) cmds.push(LoadStudyTools.make().pipe(Command.map(() => Msg.DataHydrated())));
+          const step = $.evolve({
+            openPanel: "script",
+            scriptTab: "history",
+            ghError: null,
+            omniInput: "",
+            omniCursor: 0,
+            omniIndex: 0,
+            omniCompleteOpen: false,
+          });
+          return cmds.length > 0 ? step.run(...cmds) : step;
+        }
+        if (a._tag === "GitHubSyncNow") {
+          const base = $.evolve({
+            openPanel: "none",
+            omniInput: "",
+            omniCursor: 0,
+            omniIndex: 0,
+            omniCompleteOpen: false,
+          });
+          if (!isGitHubConnected($.model)) return base;
+          if ($.model.ghAutoSync && $.model.ghStatus === "pending") {
+            return $.evolve({
+              openPanel: "none",
+              ghStatus: "syncing",
+              ghError: null,
+              omniInput: "",
+              omniCursor: 0,
+              omniIndex: 0,
+              omniCompleteOpen: false,
+            }).run(
+              PushGitHubStudy.make({
+                localSource: $.model.source,
+                layers: [...$.model.layers],
+                message: "Sync study.leaf",
+              }).pipe(Command.map(mapSyncOutcome)),
+            );
+          }
+          lastBackgroundPullAt = Date.now();
+          return $.evolve({
+            openPanel: "none",
+            ghStatus: "syncing",
+            ghError: null,
+            omniInput: "",
+            omniCursor: 0,
+            omniIndex: 0,
+            omniCompleteOpen: false,
+          }).run(
+            PullGitHubStudy.make({
+              localSource: $.model.source,
+              localLayers: [...$.model.layers],
+              ignoreEtag: true,
+            }).pipe(Command.map(mapSyncOutcome)),
+          );
+        }
         if (a._tag === "TogglePanel") {
-          const step = $.evolve({ openPanel: a.panel });
-          return a.panel === "script" && !getStudyTools()
-            ? step.run(LoadStudyTools.make().pipe(Command.map(() => Msg.DataHydrated())))
-            : step;
+          const cmds: AppCmd[] = [];
+          if (a.panel === "script") {
+            if (!getStudyTools()) cmds.push(LoadStudyTools.make().pipe(Command.map(() => Msg.DataHydrated())));
+            if ($.model.scriptTab === "spec" && $.model.skillMd === null) {
+              cmds.push(LoadSkillMd.make().pipe(Command.map((content) => Msg.SkillMdLoaded({ content }))));
+            }
+          }
+          const step = $.evolve({
+            openPanel: a.panel,
+            omniInput: "",
+            omniCursor: 0,
+            omniIndex: 0,
+            omniCompleteOpen: false,
+          });
+          return cmds.length > 0 ? step.run(...cmds) : step;
         }
         return $.model;
       },
@@ -4589,6 +4772,17 @@ export const App = Html.component({
                             if (key === "ArrowDown") return Msg.OmniMove({ delta: 1 });
                             if (key === "ArrowUp") return Msg.OmniMove({ delta: -1 });
                             if (
+                              omniData.isEmpty &&
+                              !model.filterPickerOpen &&
+                              !shift &&
+                              !ctrl &&
+                              !alt &&
+                              !meta
+                            ) {
+                              if (key === "ArrowRight") return Msg.OmniMove({ delta: 1 });
+                              if (key === "ArrowLeft") return Msg.OmniMove({ delta: -1 });
+                            }
+                            if (
                               omniCompletions.length > 1 &&
                               !shift &&
                               !ctrl &&
@@ -4602,7 +4796,15 @@ export const App = Html.component({
                                 return Msg.OmniCompleteMove({ delta: -1 });
                               }
                             }
-                            if (key === "Enter") return Msg.OmniConfirm();
+                            if (key === "Enter") {
+                              if (
+                                omniCompletions.length > 0 &&
+                                (model.omniCompleteIndex > 0 || omniData.entries.length === 0)
+                              ) {
+                                return Msg.OmniTabComplete({ shift: false });
+                              }
+                              return Msg.OmniConfirm();
+                            }
                             if (key === "Tab") return Msg.OmniTabComplete({ shift });
                             if (key === "Escape") return Msg.ClosePanels();
                             return undefined;
@@ -4778,8 +4980,11 @@ export const App = Html.component({
                             .on("input", ({ value }) => Msg.OmniFilterSearch({ value }))
                             .on(
                               "keydown",
-                              ({ key }) =>
-                                key === "Escape" ? Msg.OmniToggleFilterPicker() : undefined,
+                              ({ key }) => {
+                                if (key === "Escape") return Msg.OmniToggleFilterPicker();
+                                if (key === "Enter") return filterOpts[0]?.action;
+                                return undefined;
+                              },
                               { preventDefault: true },
                             ),
                           h.div.class("filter-opts").children(
