@@ -1,0 +1,162 @@
+import fs from "fs";
+import path from "path";
+
+const ROOT = process.cwd();
+const SRC_DIR = path.join(ROOT, "assets", "pwa");
+const PUBLIC_DIR = path.join(ROOT, "public");
+
+fs.mkdirSync(PUBLIC_DIR, { recursive: true });
+
+// 1. Copy raster PNG & ICO PWA icons into public/
+if (fs.existsSync(SRC_DIR)) {
+  for (const name of fs.readdirSync(SRC_DIR)) {
+    if (name.startsWith(".")) continue;
+    fs.copyFileSync(path.join(SRC_DIR, name), path.join(PUBLIC_DIR, name));
+  }
+}
+
+// 2. Emit Web App Manifest (/manifest.webmanifest)
+const manifest = {
+  id: "/",
+  name: "Interleaf",
+  short_name: "Interleaf",
+  description: "A lifelong digital Bible in one plain-text .leaf file you own outright.",
+  start_url: "/",
+  scope: "/",
+  display: "standalone",
+  display_override: ["standalone", "minimal-ui"],
+  orientation: "any",
+  background_color: "#faf8f1",
+  theme_color: "#faf8f1",
+  categories: ["books", "education", "productivity"],
+  icons: [
+    { src: "/favicon.svg", sizes: "any", type: "image/svg+xml", purpose: "any" },
+    { src: "/icon-192.png", sizes: "192x192", type: "image/png", purpose: "any" },
+    { src: "/icon-512.png", sizes: "512x512", type: "image/png", purpose: "any" },
+    { src: "/icon-maskable-512.png", sizes: "512x512", type: "image/png", purpose: "maskable" },
+  ],
+  shortcuts: [
+    {
+      name: "Open Reader",
+      short_name: "Reader",
+      url: "/",
+      icons: [{ src: "/icon-192.png", sizes: "192x192", type: "image/png" }],
+    },
+    {
+      name: "Graph View",
+      short_name: "Graph",
+      url: "/graph",
+      icons: [{ src: "/icon-192.png", sizes: "192x192", type: "image/png" }],
+    },
+  ],
+};
+
+fs.writeFileSync(
+  path.join(PUBLIC_DIR, "manifest.webmanifest"),
+  `${JSON.stringify(manifest, null, 2)}\n`,
+);
+
+// 3. Emit zero-dependency offline-capable Service Worker (/sw.js)
+const swJs = `const CACHE_NAME = "interleaf-pwa-v1";
+const PRECACHE_URLS = [
+  "/",
+  "/manifest.webmanifest",
+  "/favicon.svg",
+  "/favicon-32.png",
+  "/apple-touch-icon.png",
+  "/icon-192.png",
+  "/icon-512.png",
+];
+
+self.addEventListener("install", (event) => {
+  event.waitUntil(
+    caches
+      .open(CACHE_NAME)
+      .then((cache) => cache.addAll(PRECACHE_URLS).catch(() => undefined))
+      .then(() => self.skipWaiting()),
+  );
+});
+
+self.addEventListener("activate", (event) => {
+  event.waitUntil(
+    caches
+      .keys()
+      .then((keys) =>
+        Promise.all(
+          keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)),
+        ),
+      )
+      .then(() => self.clients.claim()),
+  );
+});
+
+self.addEventListener("fetch", (event) => {
+  const req = event.request;
+  if (req.method !== "GET") return;
+
+  const url = new URL(req.url);
+  if (url.origin !== self.location.origin) return;
+
+  // Never cache live auth, sync, API, or OAuth endpoints
+  if (
+    url.pathname.startsWith("/api/") ||
+    url.pathname.startsWith("/oauth/") ||
+    url.pathname.startsWith("/v1/") ||
+    url.pathname.startsWith("/v2/") ||
+    url.pathname.startsWith("/ws")
+  ) {
+    return;
+  }
+
+  // Navigation requests: network-first with cached app shell fallback for offline reading
+  if (req.mode === "navigate") {
+    event.respondWith(
+      fetch(req)
+        .then((res) => {
+          if (res.ok) {
+            const copy = res.clone();
+            caches.open(CACHE_NAME).then((c) => c.put(req, copy)).catch(() => undefined);
+          }
+          return res;
+        })
+        .catch(async () => {
+          const cached = await caches.match(req);
+          if (cached) return cached;
+          return (await caches.match("/")) || Response.error();
+        }),
+    );
+    return;
+  }
+
+  // Static assets, WASM, Bible corpus JSON & fonts: stale-while-revalidate
+  if (
+    url.pathname.startsWith("/assets/") ||
+    url.pathname.startsWith("/bible/") ||
+    url.pathname.endsWith(".wasm") ||
+    url.pathname.endsWith(".svg") ||
+    url.pathname.endsWith(".png") ||
+    url.pathname.endsWith(".ico") ||
+    url.pathname.endsWith(".css") ||
+    url.pathname.endsWith(".js") ||
+    url.pathname.endsWith(".webmanifest")
+  ) {
+    event.respondWith(
+      caches.open(CACHE_NAME).then(async (cache) => {
+        const cached = await cache.match(req);
+        const network = fetch(req)
+          .then((res) => {
+            if (res.ok) {
+              cache.put(req, res.clone()).catch(() => undefined);
+            }
+            return res;
+          })
+          .catch(() => cached || Response.error());
+        return cached || network;
+      }),
+    );
+  }
+});
+`;
+
+fs.writeFileSync(path.join(PUBLIC_DIR, "sw.js"), swJs);
+console.log("Synced Interleaf PWA assets (manifest.webmanifest, sw.js, PNG/ICO icons) into public/");

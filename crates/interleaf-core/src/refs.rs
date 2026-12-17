@@ -272,18 +272,8 @@ fn format_canonical(code: &str, ch: Option<u16>, vs: Option<u16>, end_ch: Option
     canonical
 }
 
-fn parse_ref_parts(raw: &str) -> Option<(&'static BookMeta, Option<u16>, Option<u16>, Option<u16>, Option<u16>)> {
-    let s = raw.trim();
-    if s.is_empty() {
-        return None;
-    }
-
+fn split_book_and_nums(s: &str) -> Option<(&'static BookMeta, &str)> {
     let bytes = s.as_bytes();
-    // Handle exact bare book names first (including "Psalm 151", "S3Y", "PS2")
-    if let Some(book) = lookup_book(s) {
-        return Some((book, None, None, None, None));
-    }
-
     // Handle 3-char USFM codes containing internal/trailing digits (S3Y, PS2) cleanly
     let mut split_at = bytes.len();
     if bytes.len() > 3
@@ -308,6 +298,21 @@ fn parse_ref_parts(raw: &str) -> Option<(&'static BookMeta, Option<u16>, Option<
     let book_raw = s[..split_at].trim().trim_end_matches('.');
     let num_part = s[split_at..].trim().trim_start_matches('.').trim();
     let book = lookup_book(book_raw)?;
+    Some((book, num_part))
+}
+
+fn parse_ref_parts(raw: &str) -> Option<(&'static BookMeta, Option<u16>, Option<u16>, Option<u16>, Option<u16>)> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+
+    // Handle exact bare book names first (including "Psalm 151", "S3Y", "PS2")
+    if let Some(book) = lookup_book(s) {
+        return Some((book, None, None, None, None));
+    }
+
+    let (book, num_part) = split_book_and_nums(s)?;
 
     if num_part.is_empty() {
         return Some((book, None, None, None, None));
@@ -336,10 +341,34 @@ fn parse_ref_parts(raw: &str) -> Option<(&'static BookMeta, Option<u16>, Option<
 
     let (end_ch, ve) = match rhs {
         None => (ch, vs),
+        Some(r) if r.bytes().any(|b| b.is_ascii_alphabetic()) => {
+            // Repeated same-book OSIS/human range: "JHN.3.16-JHN.4.2", "JON.3-JON.4", "1CO.12.31-1CO.13.4"
+            let (end_book, r_nums) = split_book_and_nums(r)?;
+            if end_book.code != book.code || r_nums.is_empty() {
+                return None;
+            }
+            let (a, b) = parse_num_pair(r_nums)?;
+            match (vs, b) {
+                (Some(s_v), Some(e_v)) => {
+                    let max_end = eng_max_verse(book.code, a)?;
+                    if a < ch || (a == ch && e_v < s_v) || e_v == 0 || e_v > max_end {
+                        return None;
+                    }
+                    (a, Some(e_v))
+                }
+                (None, None) => {
+                    if a < ch || a > book.chapters {
+                        return None;
+                    }
+                    (a, None)
+                }
+                _ => return None,
+            }
+        }
         Some(r) => match parse_num_pair(r)? {
             (a, Some(b)) => {
                 let max_end = eng_max_verse(book.code, a)?;
-                if a < ch || b == 0 || b > max_end {
+                if a < ch || (a == ch && b < vs.unwrap_or(0)) || b == 0 || b > max_end {
                     return None;
                 }
                 (a, Some(b))

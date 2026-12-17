@@ -775,7 +775,7 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
                 <div class="il-port-head-actions">
                   <input
                     type="file"
-                    accept=".json,.csv,.tsv,.md,.markdown,.jsonl,.txt,.leaf"
+                    accept=".json,.csv,.tsv,.md,.markdown,.html,.htm,.jsonl,.txt,.leaf"
                     hidden
                     data-import-file-input
                   />

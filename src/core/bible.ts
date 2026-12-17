@@ -256,6 +256,26 @@ function parseRefUncached(s: string): ParsedRef | null {
   const bareEarly = resolveBookCode(s);
   if (bareEarly) return build(bareEarly, null, null, null, null);
 
+  // 0b. Repeated same-book OSIS/human range: "JHN.3.16-JHN.4.2", "JON.3-JON.4", "1CO.12.31-1CO.13.4", "JHN.3.16-JHN.3.18"
+  const repBookM =
+    /^([1-4]?\s*[A-Za-z][A-Za-z0-9]*(?:\s+[A-Za-z]+){0,5})[.\s]+(\d+(?:[:.]\d+)?)\s*[-–—]\s*([1-4]?\s*[A-Za-z][A-Za-z0-9]*(?:\s+[A-Za-z]+){0,5})[.\s]+(\d+(?:[:.]\d+)?)$/.exec(
+      s,
+    );
+  if (repBookM) {
+    const startCode = resolveBookCode(repBookM[1]);
+    const endCode = resolveBookCode(repBookM[3]);
+    if (!startCode || startCode !== endCode) return null;
+    const lhs = repBookM[2].split(/[:.]/).map(Number);
+    const rhs = repBookM[4].split(/[:.]/).map(Number);
+    if (lhs.length === 2 && rhs.length === 2) {
+      return build(startCode, lhs[0], lhs[1], rhs[0], rhs[1]);
+    }
+    if (lhs.length === 1 && rhs.length === 1) {
+      return build(startCode, lhs[0], null, rhs[0], null);
+    }
+    return null;
+  }
+
   // 1. Cross-chapter canonical or human form: "ISA.52.13-53.12", "Isa 52:13-53:12", "1 Maccabees 1:1-2:10"
   const crossM =
     /^([1-4]?\s*[A-Za-z][A-Za-z0-9]*(?:\s+[A-Za-z]+){0,5})[.\s]+(\d+)[:.](\d+)\s*[-–—]\s*(\d+)[:.](\d+)$/.exec(s);

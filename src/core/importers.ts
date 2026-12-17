@@ -12,6 +12,7 @@ export type ImportFormat =
   | "route-bible"
   | "markdown"
   | "obsidian"
+  | "html"
   | "csv"
   | "tsv"
   | "youversion"

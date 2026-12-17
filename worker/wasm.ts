@@ -21,6 +21,9 @@ interface WorkerWasmExports {
   wasm_evaluate_query(ptr: number, len: number): number;
   wasm_combine_documents(ptr: number, len: number): number;
   wasm_export_markdown(ptr: number, len: number): number;
+  wasm_export_html(ptr: number, len: number): number;
+  wasm_export_csv(ptr: number, len: number): number;
+  wasm_export_json(ptr: number, len: number): number;
   wasm_import_to_leaf(ptr: number, len: number): number;
 }
 
@@ -32,6 +35,9 @@ type WorkerWasmFn =
   | "wasm_evaluate_query"
   | "wasm_combine_documents"
   | "wasm_export_markdown"
+  | "wasm_export_html"
+  | "wasm_export_csv"
+  | "wasm_export_json"
   | "wasm_import_to_leaf";
 
 const enc = new TextEncoder();
@@ -214,6 +220,21 @@ export function exportMarkdownWasm(source: string, wikilinks = false): string {
       options: { wikilinks, includeRules: true, includeFrontmatter: true },
     }),
   );
+}
+
+export function exportHtmlWasm(source: string, includeRules = true): string {
+  return callWorkerWasm(
+    "wasm_export_html",
+    JSON.stringify({ source, options: { includeRules } }),
+  );
+}
+
+export function exportCsvWasm(source: string): string {
+  return callWorkerWasm("wasm_export_csv", source);
+}
+
+export function exportJsonWasm(source: string): string {
+  return callWorkerWasm("wasm_export_json", source);
 }
 
 export interface WorkerImportResult {

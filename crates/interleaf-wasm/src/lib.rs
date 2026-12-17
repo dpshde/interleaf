@@ -5,9 +5,9 @@ use interleaf_core::{
     validate_where_expr, CombineOptions, CommitHistorySnapshot, LeafSourceFile, OrderMode,
 };
 use interleaf_import::{
-    detect_import_format, export_to_markdown, export_to_obsidian_vault, import_to_leaf,
-    map_color_to_style, normalize_date, normalize_external_ref, ExportMarkdownOptions,
-    ImportOptions,
+    detect_import_format, export_to_csv, export_to_html, export_to_json, export_to_markdown,
+    export_to_obsidian_vault, import_to_leaf, map_color_to_style, normalize_date,
+    normalize_external_ref, ExportMarkdownOptions, ImportOptions,
 };
 use std::alloc::{alloc as std_alloc, dealloc as std_dealloc, Layout};
 use std::cell::Cell;
@@ -458,5 +458,35 @@ pub extern "C" fn wasm_export_obsidian(ptr: *const u8, len: usize) -> *mut u8 {
     json.push_str(",\"artifactCount\":");
     push_usize(&mut json, res.artifact_count);
     json.push('}');
+    write_output(&json)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_export_html(ptr: *const u8, len: usize) -> *mut u8 {
+    let raw = read_input(ptr, len);
+    let Ok(val) = parse_json(raw) else {
+        return write_output("");
+    };
+    let src = val.get("source").and_then(JsonVal::as_str).unwrap_or("");
+    let include_rules = val
+        .get("options")
+        .and_then(|o| o.get("includeRules"))
+        .and_then(JsonVal::as_bool)
+        .unwrap_or(true);
+    let html = export_to_html(src, include_rules);
+    write_output(&html)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_export_csv(ptr: *const u8, len: usize) -> *mut u8 {
+    let src = read_input(ptr, len);
+    let csv = export_to_csv(src);
+    write_output(&csv)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_export_json(ptr: *const u8, len: usize) -> *mut u8 {
+    let src = read_input(ptr, len);
+    let json = export_to_json(src);
     write_output(&json)
 }

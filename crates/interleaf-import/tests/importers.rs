@@ -3,8 +3,8 @@ use interleaf_core::{
     ParsedDocument,
 };
 use interleaf_import::{
-    export_to_markdown, export_to_obsidian_vault, import_to_leaf, normalize_date,
-    ExportMarkdownOptions, ImportOptions,
+    export_to_csv, export_to_html, export_to_json, export_to_markdown, export_to_obsidian_vault,
+    import_to_leaf, normalize_date, ExportMarkdownOptions, ImportOptions,
 };
 
 #[test]
@@ -589,4 +589,185 @@ rule "Promise highlights" [by human:coauthor, date 2026-07-04]
     assert!(imported.source.contains("date 2025-09-02"), "mark explicit date normalized:\n{}", imported.source);
     assert!(imported.source.contains("date 2026-01-15"), "note explicit date normalized:\n{}", imported.source);
     assert!(imported.source.contains("read 2026-12-15"), "read explicit date normalized:\n{}", imported.source);
+}
+
+#[test]
+fn html_olive_tree_readwise_import_and_html_csv_json_exports() {
+    // 1. Logos Print/Export Web Page (.html) & HTML entity decoding
+    let logos_html = r#"<!doctype html>
+<html>
+<head><title>Logos Notes</title><style>.hidden { color: red; }</style></head>
+<body>
+  <script>alert("ignore me")</script>
+  <h1>Romans Study &mdash; Logos</h1>
+  <h2><a href="https://ref.ly/Rom8.1-2">Romans 8:1&ndash;2</a></h2>
+  <blockquote>&ldquo;no condemnation&rdquo;</blockquote>
+  <p>Forensic acquittal &amp; union with Christ.</p>
+  <h3><a href="https://ref.ly/Ps23.1"></a></h3>
+  <ul><li>The LORD is my shepherd #trust</li></ul>
+</body>
+</html>"#;
+    let html_res = import_to_leaf(
+        logos_html,
+        &ImportOptions {
+            filename: Some("logos-notes.html".into()),
+            by: Some("human:dylan".into()),
+            ..Default::default()
+        },
+    );
+    assert_eq!(html_res.format, "html");
+    assert_eq!(html_res.imported_marks, 1, "html_res:\n{}", html_res.source);
+    assert_eq!(html_res.imported_notes, 2, "html_res:\n{}", html_res.source);
+    assert!(html_res.source.contains("@ROM.8.1-2"));
+    assert!(html_res.source.contains("no condemnation"));
+    assert!(html_res.source.contains("Forensic acquittal & union with Christ."));
+    assert!(html_res.source.contains("@PSA.23.1") && html_res.source.contains("#trust"));
+    assert!(!html_res.source.contains("alert("));
+    assert!(!html_res.source.contains(".hidden"));
+    assert!(parse_document(&html_res.source).diagnostics.iter().all(|d| d.severity != "error"));
+
+    // Explicit `--from logos` on HTML input also strips HTML cleanly
+    let logos_explicit = import_to_leaf(
+        logos_html,
+        &ImportOptions {
+            format: Some("logos".into()),
+            ..Default::default()
+        },
+    );
+    assert_eq!(logos_explicit.imported_marks, 1);
+    assert_eq!(logos_explicit.imported_notes, 2);
+
+    // 2. Olive Tree official CSV export (Category -> tag, Annotation Type = Bookmark, Date Created)
+    let olive_csv = "Reference,Verse Text,Note Text,Annotation Type,Highlight Color,Tags,Category,Date Created\n\
+\"John 3:16\",\"For God so loved the world\",\"Gospel summary\",\"Highlight\",\"Blue\",\"gospel\",\"Sermons\",\"Dec 15, 2026\"\n\
+\"Psalm 23:1\",\"\",\"\",\"Bookmark\",\"\",\"\",\"Devotional\",\"2026-12-10\"\n";
+    let olive_res = import_to_leaf(
+        olive_csv,
+        &ImportOptions {
+            format: Some("olive-tree".into()),
+            filename: Some("olive-tree-notes.csv".into()),
+            ..Default::default()
+        },
+    );
+    assert_eq!(olive_res.format, "csv");
+    assert_eq!(olive_res.imported_marks, 2, "olive:\n{}", olive_res.source);
+    assert_eq!(olive_res.imported_notes, 1, "olive:\n{}", olive_res.source);
+    assert!(olive_res.source.contains("@JHN.3.16"));
+    assert!(olive_res.source.contains("#sermons") && olive_res.source.contains("#gospel"));
+    assert!(olive_res.source.contains("date 2026-12-15"));
+    assert!(olive_res.source.contains("@PSA.23.1") && olive_res.source.contains("#bookmark") && olive_res.source.contains("#devotional"));
+    assert!(parse_document(&olive_res.source).diagnostics.iter().all(|d| d.severity != "error"));
+
+    // 3. Readwise CSV export (numeric Kindle Location, Bible ref inside Note/Highlight, tr in Book Title)
+    let readwise_csv = "Highlight,Book Title,Book Author,Note,Location,Color,Tags,Highlighted Date\n\
+\"There is therefore now no condemnation for those who are in Christ Jesus.\",\"The Holy Bible (ESV)\",\"Crossway\",\"Romans 8:1 — core promise\",412,yellow,justification,2026-11-05T10:00:00Z\n";
+    let rw_res = import_to_leaf(
+        readwise_csv,
+        &ImportOptions {
+            format: Some("readwise".into()),
+            filename: Some("readwise-data.csv".into()),
+            ..Default::default()
+        },
+    );
+    assert_eq!(rw_res.format, "csv");
+    assert_eq!(rw_res.imported_marks, 1, "readwise:\n{}", rw_res.source);
+    assert_eq!(rw_res.imported_notes, 1, "readwise:\n{}", rw_res.source);
+    assert!(rw_res.source.contains("@ROM.8.1"));
+    assert!(rw_res.source.contains("tr ESV"));
+    assert!(rw_res.source.contains("#justification"));
+    assert!(parse_document(&rw_res.source).diagnostics.iter().all(|d| d.severity != "error"));
+
+    // 4. Self-contained printable HTML export + XSS safety + re-importability
+    let rich_leaf = r#"title "Heirloom <Study> & Notes"
+v11n eng
+by human:dylan
+date 2026-12-17
+
+@ROM.8
+  read 2026-12-15 [plan "Church 2026", tr BSB]
+
+@ROM.8.1-2
+  mark blue "no condemnation" #justification [tr BSB]
+  xref <-> ISA.53.5 [rel fulfills, by ai:gemini-4-neon, verified human:dylan 2026-12-16]
+  xref -> GAL.5.16 [rel parallel, by ai:claude-sonnet-4]
+  note: #justification
+    - Forensic acquittal in Christ, answering [[ROM.5.16]].
+    - Safe escaping: <script>alert(1)</script> & quotes.
+
+chain "Seed of the Woman" [rel fulfills]
+  GEN.3.15 -> ISA.53.5 -> ROM.8.3
+
+rule "Grace highlights"
+  where text ~ "grace"
+  mark gold
+  tag #grace
+"#;
+    let html_out = export_to_html(rich_leaf, true);
+    assert!(html_out.starts_with("<!doctype html>"));
+    assert!(html_out.contains("@media print"));
+    assert!(html_out.contains("window.print()"));
+    assert!(html_out.contains("Heirloom &lt;Study&gt; &amp; Notes"));
+    assert!(!html_out.contains("<script>alert(1)</script>"), "must escape raw HTML inside notes");
+    assert!(html_out.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+    assert!(html_out.contains("class=\"prov prov-verified\""));
+    assert!(html_out.contains("class=\"prov prov-ai\""));
+    assert!(html_out.contains("https://route.bible/rom.5.16"));
+    assert!(html_out.contains("Seed of the Woman"));
+    assert!(html_out.contains("Grace highlights"));
+
+    // Re-importing Interleaf archival HTML produces valid .leaf with no errors
+    let html_back = import_to_leaf(
+        &html_out,
+        &ImportOptions {
+            filename: Some("study.html".into()),
+            ..Default::default()
+        },
+    );
+    assert_eq!(html_back.format, "html");
+    assert!(html_back.imported_marks >= 1 && html_back.imported_notes >= 1);
+    assert!(parse_document(&html_back.source).diagnostics.iter().all(|d| d.severity != "error"));
+
+    // 5. CSV export + round-trip re-import (preserving marks, notes, bidirectional xrefs, reads & verified blame)
+    let csv_out = export_to_csv(rich_leaf);
+    assert!(csv_out.starts_with("Reference,Kind,Style,Quote,Note,Xref,Rel,Tags,Translation,Date,Plan,By,Verified,VerifiedDate\n"));
+    assert!(csv_out.contains("ROM.8.1-2,mark,blue,no condemnation"));
+    assert!(
+        csv_out.contains("ROM.8.1-2,xref,,,,<-> ISA.53.5,fulfills,,,2026-12-17,,ai:gemini-4-neon,human:dylan,2026-12-16"),
+        "csv_out:\n{csv_out}"
+    );
+    assert!(csv_out.contains("ROM.8,read,,,,,,,BSB,2026-12-15,Church 2026,human:dylan,,"));
+
+    let csv_back = import_to_leaf(
+        &csv_out,
+        &ImportOptions {
+            format: Some("csv".into()),
+            by: Some("human:dylan".into()),
+            ..Default::default()
+        },
+    );
+    let csv_doc = parse_document(&csv_back.source);
+    assert!(csv_doc.diagnostics.iter().all(|d| d.severity != "error"), "csv back:\n{}", csv_back.source);
+    assert_eq!(csv_back.imported_marks, 1);
+    assert_eq!(csv_back.imported_notes, 1);
+    assert_eq!(csv_back.imported_xrefs, 2);
+    assert_eq!(csv_back.imported_reads, 1);
+    assert!(
+        csv_back.source.contains("xref <-> ISA.53.5 [rel fulfills, by ai:gemini-4-neon, verified human:dylan 2026-12-16"),
+        "csv_back:\n{}",
+        csv_back.source
+    );
+
+    // 6. JSON export + round-trip re-import
+    let json_out = export_to_json(rich_leaf);
+    assert!(json_out.contains("\"header\"") && json_out.contains("\"artifacts\""));
+    let json_back = import_to_leaf(
+        &json_out,
+        &ImportOptions {
+            format: Some("json".into()),
+            by: Some("human:dylan".into()),
+            ..Default::default()
+        },
+    );
+    assert!(parse_document(&json_back.source).diagnostics.iter().all(|d| d.severity != "error"));
+    assert!(json_back.source.contains("verified human:dylan 2026-12-16"), "json_back:\n{}", json_back.source);
 }

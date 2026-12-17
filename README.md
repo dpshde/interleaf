@@ -45,7 +45,7 @@ Separated by change rate so the durable core stays small and finishable while br
 * **`vectors/v0.1.json`** — Self-contained, language-agnostic conformance test suite (62 vectors + `queryFixture` across refs, cross-chapter spans, strict blame, multi-line `note:`, read logs, per-statement `[tr]`, and positive + negative queries), verified by both Rust (`cargo test`) and TypeScript (`bun run test:vectors`).
 * **`crates/`** — **Zero-external-crate (`std`-only) Rust workspace:**
   * **`crates/interleaf-core/`** — Pure format engine (`v11n: eng` 1,189-chapter table, canonical refs, parser, strict blame, formatter, workspace merge/order, and corpus-free query engine). Zero external crates.
-  * **`crates/interleaf-import/`** — Consumable third-party bridges: multi-format importers (`route.bible` Selah Vault v2 `.jsonl` + `/v2/bootstrap`, Markdown/Obsidian, CSV/TSV/Readwise, YouVersion, Logos, TSK/OpenBible, JSON) and clean Markdown / Obsidian vault exporters.
+  * **`crates/interleaf-import/`** — Consumable third-party bridges: multi-format importers (`route.bible` Selah Vault v2 `.jsonl` + `/v2/bootstrap`, Markdown/Obsidian, HTML for Logos/AndBible, Olive Tree & Readwise CSV/TSV, YouVersion, TSK/OpenBible, JSON, and `stdin`/clipboard text) and zero-dependency Markdown, Obsidian vault, self-contained printable HTML, RFC 4180 CSV, and JSON exporters.
   * **`crates/interleaf-cli/`** — Thin standalone `interleaf` binary (`check`, `fmt`, `info`, `query`, `merge`, `import`, `export`, `sync`, `bench`).
   * **`crates/interleaf-wasm/`** — Zero-dep WASM bridge running the **single-source-of-truth Rust engine** in both the browser and the Cloudflare Worker / SQLite Durable Object (`parse_document`, `format_document`, `merge_leaf_for_sync`, `order_document`, `combine_documents`, `validate_where`, `evaluate_query`, importers, and Markdown/Obsidian exporters—zero duplicate TS engine).
 * **`worker/`** — Cloudflare Worker + **SQLite Durable Object (`UserLeafDO`)** running `interleaf_wasm.wasm` + donated optional `route.bible` auth layer (`DB`: `selah-vault-auth`) exposing the minimal public **`/v1/leaf`** API (`GET`/`PATCH`/`PUT`, `ETag`/`304`, `?q=` queries, `interleaf-poke-v1` Hibernatable WebSocket pokes), **OpenAPI 3.1 (`/openapi.json`)**, **Streamable HTTP MCP (`/mcp`)**, Personal Access Tokens, RFC 9728 / stateless RFC 7591 OAuth 2.1 + PKCE, and strict `leaf:propose` provenance enforcement.
@@ -177,17 +177,21 @@ bun run build:cli
 ./crates/target/release/interleaf check examples/romans-8-study.leaf
 ./crates/target/release/interleaf query examples/ 'artifacts where by = ai:* and verified = none group by file'
 
-# Import from route.bible (.jsonl), YouVersion, Logos, Obsidian/Markdown, CSV/Readwise, TSK/OpenBible, or JSON
+# Import from route.bible (.jsonl), Logos (.html/.txt), Olive Tree/Readwise (.csv), YouVersion, Obsidian/Markdown, TSK, JSON, or stdin (-)
 # Merge directly into ONE master file with a #tag:
 ./crates/target/release/interleaf import route-bible-vault-2026-12-15.jsonl --into study.leaf
-./crates/target/release/interleaf import export.json --tag #youversion --into study.leaf
+./crates/target/release/interleaf import logos-notes.html --tag #logos --into study.leaf
+pbpaste | ./crates/target/release/interleaf import - --tag #youversion --into study.leaf
 # Or emit a standalone overlay layer:
 ./crates/target/release/interleaf import cross_references.txt --from tsk --min-votes 20 --out tsk.leaf
 # Or collapse multiple .leaf files into one canonical file tagged by filename:
 ./crates/target/release/interleaf merge examples/ --tag-from-file --out all-in-one.leaf
 
-# Export clean Markdown (.md) or an Obsidian vault (Index.md, Books/, Chains/), or two-way local sync:
+# Export Markdown (.md), printable heirloom HTML (.html), CSV (.csv), JSON (.json), Obsidian vault, or two-way local sync:
 ./crates/target/release/interleaf export examples/romans-8-study.leaf --out study.md
+./crates/target/release/interleaf export examples/romans-8-study.leaf --format html --out study.html
+./crates/target/release/interleaf export examples/romans-8-study.leaf --format csv --out study.csv
+./crates/target/release/interleaf export examples/romans-8-study.leaf --format json --out study.json
 ./crates/target/release/interleaf export examples/romans-8-study.leaf --format obsidian --out ./obsidian-vault
 ./crates/target/release/interleaf sync study.leaf ./obsidian-vault
 

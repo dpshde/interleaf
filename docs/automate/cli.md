@@ -108,13 +108,16 @@ interleaf query personal.leaf tsk.leaf 'xrefs where ref in ROM.8 group by file'
 interleaf query study.leaf 'reads where date = 2026-*' --count
 ```
 
-### Merge Layers, Import Exports & Sync Obsidian
+### Merge Layers, Import, Export & Sync Obsidian
 
-Collapse multiple `.leaf` files into one canonical file, import exports from `route.bible`, Obsidian, YouVersion, Logos, CSV, or TSK, or run two-way Obsidian vault sync:
+Collapse multiple `.leaf` files into one canonical file, import exports from `route.bible`, Obsidian, Logos `.html`/`.txt`, Olive Tree `.csv`, Readwise, YouVersion, or `stdin` (`-`), export to Markdown, Obsidian, printable HTML, CSV, or JSON, or run two-way Obsidian vault sync:
 
 ```bash
 interleaf merge personal.leaf sermons.leaf --tag-from-file --out master.leaf
 interleaf import route-bible-vault.jsonl --into master.leaf
+pbpaste | interleaf import - --into master.leaf
+interleaf export master.leaf --format html --out bible-study.html
+interleaf export master.leaf --format csv --out bible-study.csv
 interleaf sync master.leaf ~/Vault/Bible/
 ```
 

@@ -250,27 +250,33 @@ function renderTrustHtml({ slug, title, description, bodyHtml }) {
     <meta property="og:type" content="website" />
     <meta property="og:url" content="${canonical}" />
     <meta property="og:image" content="${SITE_ORIGIN}/og.svg" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <meta name="theme-color" content="#faf8f1" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png" />
+    <link rel="shortcut icon" href="/favicon.ico" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
     <link rel="canonical" href="${canonical}" />
     <link rel="alternate" type="text/markdown" href="/${slug}.md" title="Markdown mirror" />
     <style>
-      body { margin: 0; background: #fdfcfa; color: #221f1c; font-family: Georgia, "Times New Roman", serif; line-height: 1.75; }
+      body { margin: 0; background: #faf8f1; color: #1a1a1a; font-family: Georgia, "Times New Roman", serif; line-height: 1.75; }
       main { max-width: 680px; margin: 0 auto; padding: 36px 24px 80px; }
-      header { display: flex; gap: 16px; align-items: center; margin-bottom: 32px; font-family: -apple-system, BlinkMacSystemFont, sans-serif; font-size: 13.5px; }
-      header a { color: #6c665d; text-decoration: none; font-weight: 600; }
-      header a:hover, header a.active { color: #b8423e; }
+      header { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; margin-bottom: 32px; font-family: -apple-system, BlinkMacSystemFont, sans-serif; font-size: 13.5px; }
+      header a { color: #5c5851; text-decoration: none; font-weight: 600; display: inline-flex; align-items: center; gap: 8px; }
+      header a:hover, header a.active { color: #c33d29; }
+      .trust-mark { width: 20px; height: 20px; border-radius: 4px; background: #c33d29; color: #f8f6e7; display: inline-grid; place-items: center; flex-shrink: 0; }
       h1 { font-size: 34px; font-weight: 500; margin: 0 0 16px; letter-spacing: -0.02em; }
       h2 { font-size: 20px; font-weight: 600; margin: 28px 0 10px; font-family: -apple-system, BlinkMacSystemFont, sans-serif; }
       p, li { font-size: 18px; color: #2d2925; }
-      a { color: #b8423e; }
-      code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.88em; background: #f5f3ee; padding: 1px 5px; border-radius: 4px; }
-      footer { margin-top: 48px; padding-top: 16px; border-top: 1px solid #e8e3d9; font-family: -apple-system, BlinkMacSystemFont, sans-serif; font-size: 13px; color: #6c665d; display: flex; gap: 16px; flex-wrap: wrap; }
+      a { color: #c33d29; }
+      code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.88em; background: #f2ede2; padding: 1px 5px; border-radius: 4px; }
+      footer { margin-top: 48px; padding-top: 16px; border-top: 1px solid rgba(26,26,26,0.13); font-family: -apple-system, BlinkMacSystemFont, sans-serif; font-size: 13px; color: #5c5851; display: flex; gap: 16px; flex-wrap: wrap; }
     </style>
   </head>
   <body>
     <main>
       <header>
-        <a href="/">← Interleaf Reader</a>
+        <a href="/"><span class="trust-mark" aria-hidden="true"><svg viewBox="0 0 32 32" width="16" height="16" fill="none"><rect x="4.5" y="4.5" width="23" height="23" stroke="currentColor" stroke-width="1.9"/><line x1="16" y1="4.5" x2="16" y2="27.5" stroke="currentColor" stroke-width="1.35" opacity="0.78"/><line x1="4.5" y1="16" x2="27.5" y2="16" stroke="currentColor" stroke-width="1.35" opacity="0.78"/><line x1="4.5" y1="4.5" x2="27.5" y2="27.5" stroke="currentColor" stroke-width="1.2" opacity="0.62"/><line x1="27.5" y1="4.5" x2="4.5" y2="27.5" stroke="currentColor" stroke-width="1.2" opacity="0.62"/></svg></span>Interleaf Reader</a>
         <a href="/docs">Docs</a>
         <a href="/about"${slug === "about" ? ' class="active"' : ""}>About</a>
         <a href="/contact"${slug === "contact" ? ' class="active"' : ""}>Contact</a>

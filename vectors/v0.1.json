@@ -26,7 +26,12 @@
     { "input": "4MA.1.1", "canonical": "4MA.1.1", "label": "4 Maccabees 1:1", "verses": ["4MA.1.1"] },
     { "input": "DAG.13.1-64", "canonical": "DAG.13.1-64", "label": "Daniel (Greek) 13:1–64", "minVerses": 64 },
     { "input": "TOB.15.1", "invalid": true },
-    { "input": "WIS.1.17", "invalid": true }
+    { "input": "WIS.1.17", "invalid": true },
+    { "input": "JHN.3.16-JHN.4.2", "canonical": "JHN.3.16-4.2", "label": "John 3:16–4:2", "minVerses": 23 },
+    { "input": "1CO.12.31-1CO.13.4", "canonical": "1CO.12.31-13.4", "label": "1 Corinthians 12:31–13:4", "minVerses": 5 },
+    { "input": "JON.3-JON.4", "canonical": "JON.3-4", "label": "Jonah 3–4", "minVerses": 21 },
+    { "input": "JHN.3.16-JHN.3.18", "canonical": "JHN.3.16-18", "label": "John 3:16–18", "verses": ["JHN.3.16", "JHN.3.17", "JHN.3.18"] },
+    { "input": "GEN.50.26-EXO.1.1", "invalid": true }
   ],
   "documents": [
     {

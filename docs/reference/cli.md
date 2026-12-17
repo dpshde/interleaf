@@ -150,13 +150,13 @@ Collapse multiple `.leaf` files or directories into one canonical `.leaf` file.
 interleaf merge studies/ --tag-from-file --order canonical --out master.leaf
 ```
 
-### `interleaf import <path...> [options]`
+### `interleaf import <path... | -> [options]`
 
-Convert third-party Bible study exports into valid Part I `.leaf` documents.
+Convert third-party Bible study exports (or clipboard/piped text via `-`) into valid Part I `.leaf` documents.
 
 | Flag | Values / Default | Description |
 | --- | --- | --- |
-| `--from`, `-f <fmt>` | `auto` (default), `route-bible`, `markdown`, `obsidian`, `csv`, `tsv`, `youversion`, `logos`, `tsk`, `json`, `leaf` | Source format parser |
+| `--from`, `-f <fmt>` | `auto` (default), `route-bible`, `markdown`, `obsidian`, `html`, `csv`, `tsv`, `olive-tree`, `readwise`, `youversion`, `logos`, `tsk`, `json`, `leaf` | Source format parser |
 | `--by <actor>` | `human:dylan` (`source:tsk` for `tsk`) | Author or source actor for imported artifacts |
 | `--title "<title>"` | string | Document title |
 | `--style <style>` | `gold`, `blue`, `green`, `pink`, `purple`, `orange`, `underline` | Default highlight style when the source omits a color |
@@ -169,23 +169,28 @@ Convert third-party Bible study exports into valid Part I `.leaf` documents.
 
 ```bash
 interleaf import route-bible-vault.jsonl --into study.leaf
+interleaf import logos-notes.html --tag #logos --into study.leaf
+pbpaste | interleaf import - --into study.leaf
 interleaf import cross_references.txt --from tsk --min-votes 20 --out tsk.leaf
 ```
 
 ### `interleaf export <path...> [options]`
 
-Export one or more `.leaf` files into clean Markdown or a multi-file Obsidian vault (`Index.md`, `Books/<Book>.md`, `Chains/<Chain>.md`) while keeping strict human–AI provenance visible.
+Export one or more `.leaf` files into clean Markdown, a multi-file Obsidian vault (`Index.md`, `Books/<Book>.md`, `Chains/<Chain>.md`), self-contained printable HTML, RFC 4180 CSV, or structured JSON while keeping strict human–AI provenance visible.
 
 | Flag | Values / Default | Description |
 | --- | --- | --- |
-| `--format`, `-f <fmt>` | `markdown` (default), `obsidian` | Single Markdown file or structured Obsidian vault folder |
+| `--format`, `-f <fmt>` | `markdown` (default), `obsidian`, `html`, `csv`, `json` | Target output format |
 | `--obsidian` | flag | Shorthand for `--format obsidian --wikilinks` |
 | `--wikilinks` | flag | Emit Obsidian `[[REF]]` wikilinks in single-file Markdown output |
-| `--no-frontmatter` | flag | Omit YAML frontmatter |
-| `--out`, `-o <path>` | file or directory | Output `.md` file (default `stdout`) or vault directory (required for `obsidian`) |
+| `--no-frontmatter` | flag | Omit YAML frontmatter in Markdown/Obsidian output |
+| `--out`, `-o <path>` | file or directory | Output file (default `stdout`) or vault directory (required for `obsidian`) |
 
 ```bash
 interleaf export study.leaf --out study.md
+interleaf export study.leaf --format html --out study.html
+interleaf export study.leaf --format csv --out study.csv
+interleaf export study.leaf --format json --out study.json
 interleaf export study.leaf --format obsidian --out ./vault
 ```
 

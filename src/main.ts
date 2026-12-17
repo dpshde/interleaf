@@ -6,6 +6,39 @@ import "./styles.css";
 
 const READER_TITLE = "Interleaf — Plain-Text Bible Study Language & Reader";
 
+function syncPwaThemeChrome(): void {
+  const isInk = document.documentElement.classList.contains("theme-ink");
+  const bgColor = isInk ? "#1b1a18" : "#faf8f1";
+  const themeMeta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+  if (themeMeta && themeMeta.content !== bgColor) {
+    themeMeta.content = bgColor;
+  }
+  const statusMeta = document.querySelector<HTMLMetaElement>(
+    'meta[name="apple-mobile-web-app-status-bar-style"]',
+  );
+  if (statusMeta) {
+    statusMeta.content = isInk ? "black-translucent" : "default";
+  }
+}
+
+function registerPwaServiceWorker(): void {
+  if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) return;
+  const host = window.location.hostname;
+  if (host === "localhost" || host === "127.0.0.1" || host === "0.0.0.0") return;
+  window.addEventListener("load", () => {
+    void navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(() => {
+      // Ignore restricted or private browsing contexts
+    });
+  });
+}
+
+syncPwaThemeChrome();
+new MutationObserver(syncPwaThemeChrome).observe(document.documentElement, {
+  attributes: true,
+  attributeFilter: ["class"],
+});
+registerPwaServiceWorker();
+
 function readSavedReaderTheme(): "paper" | "ink" {
   try {
     const raw = window.localStorage.getItem("interleaf.workspace.v1");

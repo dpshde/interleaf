@@ -45,7 +45,13 @@ export {
   type JsonToken,
 } from "./core/highlight";
 export { importToLeaf } from "./core/importers";
-export { exportToMarkdown, exportToObsidianVault } from "./core/exporters";
+export {
+  exportToCsv,
+  exportToHtml,
+  exportToJson,
+  exportToMarkdown,
+  exportToObsidianVault,
+} from "./core/exporters";
 export {
   composeQueryParts,
   countStrongsVerses,

@@ -38,7 +38,7 @@ import {
   type AccountSyncStatus,
   type ColdBackupStatus,
 } from "./core/account-sync";
-import { exportToMarkdown } from "./core/exporters";
+import { exportToCsv, exportToHtml, exportToJson, exportToMarkdown } from "./core/exporters";
 import {
   loadCachedRemoteSnapshot,
   loadIdbVault,
@@ -206,6 +206,41 @@ export function ensureFileDropBridge(): void {
       () => {
         // Ignore unreadable dropped files
       },
+    );
+  });
+
+  // Auto-parse clipboard pastes (⌘V / Ctrl+V) outside editable fields when they look like Bible study exports
+  window.addEventListener("paste", (ev) => {
+    const active = document.activeElement as HTMLElement | null;
+    if (
+      active &&
+      (active.tagName === "INPUT" ||
+        active.tagName === "TEXTAREA" ||
+        active.tagName === "SELECT" ||
+        active.isContentEditable)
+    ) {
+      return;
+    }
+    const html = ev.clipboardData?.getData("text/html")?.trim() ?? "";
+    const text = ev.clipboardData?.getData("text/plain")?.trim() ?? "";
+    const payload = text || html;
+    if (!payload || payload.length < 6) return;
+    const looksLikeStudy =
+      /^@[1-3]?[A-Z]{2,3}\.\d+/m.test(payload) ||
+      /\b(?:[1-3]\s+)?[A-Za-z]{2,15}\s+\d{1,3}:\d{1,3}\b/.test(payload) ||
+      /\b[1-3]?[A-Z]{2,3}\.\d{1,3}\.\d{1,3}\b/.test(payload) ||
+      /^\s*[\[{]/.test(payload) ||
+      /^Reference,|^Highlight,|^From Verse\t/i.test(payload);
+    if (!looksLikeStudy) return;
+    ev.preventDefault();
+    const useHtml = Boolean(html && !text.includes("@") && !/^\s*[\[{]/.test(text) && /ref\.ly\/|logosres:|<blockquote|<h[1-6]/i.test(html));
+    document.dispatchEvent(
+      new CustomEvent("interleaf:drop-file", {
+        detail: {
+          filename: useHtml ? "pasted-study.html" : "pasted-study.txt",
+          content: useHtml ? html : text,
+        },
+      }),
     );
   });
 }
@@ -1679,31 +1714,164 @@ export const OrderWithWasm = Command.make(
     }),
 );
 
+export interface ImportWasmOutcome {
+  readonly ok: boolean;
+  readonly filename: string;
+  readonly format: string;
+  readonly leafSource: string;
+  readonly tag: string;
+  readonly summary: string;
+  readonly warningCount: number;
+  readonly warnings: readonly string[];
+  readonly error: string | null;
+  readonly hint: string | null;
+}
+
+function detectBinaryFileKind(filename: string, content: string): string | null {
+  const ext = filename.toLowerCase().match(/\.([a-z0-9]+)$/)?.[1] ?? "";
+  if (content.startsWith("%PDF-") || ext === "pdf") {
+    return "PDF documents cannot be imported directly. Export your highlights or notes as plain text, Markdown (.md), CSV, or .leaf first.";
+  }
+  if (content.startsWith("SQLite format 3") || ext === "sqlite" || ext === "db" || ext === "sqlite3") {
+    return "SQLite database files cannot be imported directly. Export your notes from Logos, Accordance, or Bible software as CSV, JSON, Markdown, or plain text first.";
+  }
+  if (content.startsWith("PK\u0003\u0004") || ext === "docx" || ext === "xlsx" || ext === "zip" || ext === "epub") {
+    return `Archive or Office files (.${ext || "zip"}) cannot be imported directly. Export plain text, Markdown (.md), CSV, or .leaf instead.`;
+  }
+  if (["png", "jpg", "jpeg", "gif", "webp", "heic", "mp3", "mp4", "mov", "wasm"].includes(ext)) {
+    return `Binary .${ext} files are not supported. Interleaf imports plain-text Bible study files.`;
+  }
+  const sample = content.slice(0, 4096);
+  if (sample.includes("\u0000")) {
+    return "This looks like a binary file rather than plain text. Export your notes as .leaf, Markdown (.md), CSV, JSON, or plain text.";
+  }
+  return null;
+}
+
+function importSupportHint(filename: string, format: string): string {
+  const ext = filename.toLowerCase().match(/\.([a-z0-9]+)$/)?.[1] ?? "";
+  if (ext === "csv" || ext === "tsv" || format === "csv" || format === "tsv") {
+    return "For CSV/TSV files (Olive Tree, Readwise, AndBible, or spreadsheets), include a Reference, Verse, or Passage column alongside Note or Highlight columns.";
+  }
+  if (ext === "html" || ext === "htm" || format === "html") {
+    return "For HTML files (Logos Print/Export Web Page or AndBible Study Pads), include recognizable Bible references beside your highlights or notes.";
+  }
+  if (ext === "json" || ext === "jsonl" || ext === "ndjson" || format === "json" || format === "route-bible") {
+    return "For JSON/JSONL files, export from route.bible, YouVersion, Logos, or include objects with verse references and note/highlight fields.";
+  }
+  if (ext === "md" || ext === "markdown" || format === "markdown" || format === "obsidian") {
+    return "For Markdown/Obsidian files, include recognizable Bible references (e.g. Romans 8:1, [[ROM.8.1]], or @ROM.8.1) beside your notes.";
+  }
+  if (ext === "leaf" || format === "leaf") {
+    return "In .leaf files, start each block with a canonical anchor like @ROM.8.1 followed by indented mark, note, xref, or read lines.";
+  }
+  return "Supported formats: Interleaf (.leaf), route.bible (.leaf, .jsonl), Obsidian/Markdown (.md), HTML (.html), Olive Tree/Readwise CSV, YouVersion, Logos, TSK, and JSON.";
+}
+
 export const ImportWithWasm = Command.make(
   "ImportWithWasm",
   { args: { filename: Schema.String, content: Schema.String } },
   ({ filename, content }) =>
-    Effect.promise(async () => {
-      const tools = await ensureWasmReady();
-      const imported = tools.importToLeaf(content, { filename });
-      const counts: string[] = [];
-      if (imported.importedMarks > 0) counts.push(`${imported.importedMarks} marks`);
-      if (imported.importedNotes > 0) counts.push(`${imported.importedNotes} notes`);
-      if (imported.importedXrefs > 0) counts.push(`${imported.importedXrefs} xrefs`);
-      if (imported.importedReads > 0) counts.push(`${imported.importedReads} reads`);
-      const summary = counts.length > 0 ? counts.join(" · ") : "0 artifacts detected";
-      const defaultTag =
-        imported.format === "leaf"
-          ? ""
-          : tools.normalizeTag(imported.format) ?? tools.tagFromFilename(filename) ?? "";
-      return {
-        filename,
-        format: imported.format,
-        leafSource: imported.source,
-        tag: defaultTag,
-        summary,
-        warningCount: imported.warnings.length,
-      };
+    Effect.promise<ImportWasmOutcome>(async () => {
+      const trimmed = content.trim();
+      if (!trimmed) {
+        return {
+          ok: false,
+          filename,
+          format: "empty",
+          leafSource: "",
+          tag: "",
+          summary: "Empty file",
+          warningCount: 0,
+          warnings: [],
+          error: `"${filename}" is empty.`,
+          hint: "Choose a file containing Bible highlights, notes, cross-references, or reading logs.",
+        };
+      }
+      const binaryMsg = detectBinaryFileKind(filename, content);
+      if (binaryMsg) {
+        return {
+          ok: false,
+          filename,
+          format: "unsupported",
+          leafSource: "",
+          tag: "",
+          summary: "Unsupported binary file",
+          warningCount: 0,
+          warnings: [],
+          error: `Could not import "${filename}".`,
+          hint: binaryMsg,
+        };
+      }
+      try {
+        const tools = await ensureWasmReady();
+        const imported = tools.importToLeaf(content, { filename });
+        const totalArtifacts =
+          imported.importedMarks +
+          imported.importedNotes +
+          imported.importedXrefs +
+          imported.importedReads;
+        const counts: string[] = [];
+        if (imported.importedMarks > 0) counts.push(`${imported.importedMarks} marks`);
+        if (imported.importedNotes > 0) counts.push(`${imported.importedNotes} notes`);
+        if (imported.importedXrefs > 0) counts.push(`${imported.importedXrefs} xrefs`);
+        if (imported.importedReads > 0) counts.push(`${imported.importedReads} reads`);
+
+        // A valid .leaf file may contain only rules, chains, or header directives
+        const hasLeafStructures =
+          imported.format === "leaf" &&
+          /^\s*(rule\b|chain\b|@[1-3]?[A-Z]{2,3}\.\d+)/m.test(imported.source);
+
+        if (totalArtifacts === 0 && !hasLeafStructures) {
+          const firstWarning = imported.warnings[0] ?? null;
+          return {
+            ok: false,
+            filename,
+            format: imported.format,
+            leafSource: "",
+            tag: "",
+            summary: "0 artifacts detected",
+            warningCount: imported.warnings.length,
+            warnings: imported.warnings.slice(0, 3),
+            error: firstWarning
+              ? `No study artifacts could be imported from "${filename}" (${firstWarning}).`
+              : `No recognizable Bible references, highlights, or notes were found in "${filename}" (detected as ${imported.format}).`,
+            hint: importSupportHint(filename, imported.format),
+          };
+        }
+
+        const summary = counts.length > 0 ? counts.join(" · ") : "Valid .leaf rules/chains";
+        const defaultTag =
+          imported.format === "leaf"
+            ? ""
+            : tools.normalizeTag(imported.format) ?? tools.tagFromFilename(filename) ?? "";
+        return {
+          ok: true,
+          filename,
+          format: imported.format,
+          leafSource: imported.source,
+          tag: defaultTag,
+          summary,
+          warningCount: imported.warnings.length,
+          warnings: imported.warnings.slice(0, 3),
+          error: null,
+          hint: null,
+        };
+      } catch (err) {
+        const reason = err instanceof Error ? err.message : String(err);
+        return {
+          ok: false,
+          filename,
+          format: "error",
+          leafSource: "",
+          tag: "",
+          summary: "Parse failed",
+          warningCount: 0,
+          warnings: [],
+          error: `Could not parse "${filename}": ${reason}`,
+          hint: importSupportHint(filename, "auto"),
+        };
+      }
     }),
 );
 
@@ -1802,6 +1970,42 @@ export const ExportMarkdownFile = Command.make(
       });
       const outName = filename.endsWith(".md") ? filename : `${filename}.md`;
       downloadBlobFile(outName, md, "text/markdown;charset=utf-8");
+      return Component.noop;
+    }),
+);
+
+export const ExportHtmlFile = Command.make(
+  "ExportHtmlFile",
+  { args: { filename: Schema.String, source: Schema.String } },
+  ({ filename, source }) =>
+    Effect.sync(() => {
+      const html = exportToHtml(source, { includeRules: true });
+      const outName = filename.endsWith(".html") ? filename : `${filename}.html`;
+      downloadBlobFile(outName, html, "text/html;charset=utf-8");
+      return Component.noop;
+    }),
+);
+
+export const ExportCsvFile = Command.make(
+  "ExportCsvFile",
+  { args: { filename: Schema.String, source: Schema.String } },
+  ({ filename, source }) =>
+    Effect.sync(() => {
+      const csv = exportToCsv(source);
+      const outName = filename.endsWith(".csv") ? filename : `${filename}.csv`;
+      downloadBlobFile(outName, csv, "text/csv;charset=utf-8");
+      return Component.noop;
+    }),
+);
+
+export const ExportJsonFile = Command.make(
+  "ExportJsonFile",
+  { args: { filename: Schema.String, source: Schema.String } },
+  ({ filename, source }) =>
+    Effect.sync(() => {
+      const json = exportToJson(source);
+      const outName = filename.endsWith(".json") ? filename : `${filename}.json`;
+      downloadBlobFile(outName, json, "application/json;charset=utf-8");
       return Component.noop;
     }),
 );
@@ -2127,6 +2331,25 @@ export const NavigateToUrl = Command.make(
     }),
 );
 
+export const AnimatePrevChapter = Command.make(
+  "AnimatePrevChapter",
+  { args: { chapter: Schema.String } },
+  ({ chapter }) =>
+    Effect.sync(() => {
+      if (typeof window !== "undefined" && typeof document !== "undefined") {
+        window.requestAnimationFrame(() => {
+          const el = document.querySelector<HTMLElement>(`.chapter-section[data-chapter="${chapter}"]`);
+          if (el) {
+            el.classList.add("is-pull-entered");
+            window.setTimeout(() => el.classList.remove("is-pull-entered"), 340);
+          }
+          window.scrollTo({ top: 0, behavior: "smooth" });
+        });
+      }
+      return Component.noop;
+    }),
+);
+
 export const CopyToClipboard = Command.make(
   "CopyToClipboard",
   { args: { text: Schema.String } },
@@ -2186,8 +2409,6 @@ export const ImportLeafFile = Command.make(
         new Promise((resolve) => {
           const input = document.createElement("input");
           input.type = "file";
-          input.accept =
-            ".leaf,.jsonl,.ndjson,.md,.markdown,.txt,.csv,.tsv,.json,text/plain,text/markdown,text/csv,application/json,application/x-ndjson";
           input.onchange = () => {
             const file = input.files?.[0];
             if (!file) {
@@ -2196,7 +2417,7 @@ export const ImportLeafFile = Command.make(
             }
             file.text().then(
               (content) => resolve({ filename: file.name, content }),
-              () => resolve(null),
+              () => resolve({ filename: file.name, content: "\u0000" }),
             );
           };
           input.oncancel = () => resolve(null);

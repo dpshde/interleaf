@@ -245,3 +245,29 @@ export function exportToObsidianVault(
     ),
   };
 }
+
+/**
+ * Exports a `.leaf` study file to a single self-contained, zero-dependency archival HTML5
+ * document with clean book typography and `@media print` styling for saving as PDF or printing.
+ */
+export function exportToHtml(
+  source: string,
+  options: { readonly includeRules?: boolean } = {},
+): string {
+  return callWasm("wasm_export_html", JSON.stringify({ source, options }));
+}
+
+/**
+ * Exports all direct `.leaf` artifacts to RFC 4180 CSV for spreadsheets, Airtable,
+ * Notion, Anki, and round-trip re-import.
+ */
+export function exportToCsv(source: string): string {
+  return callWasm("wasm_export_csv", source);
+}
+
+/**
+ * Exports the parsed `.leaf` document IR as structured JSON (symmetric with `import --from json`).
+ */
+export function exportToJson(source: string): string {
+  return callWasm("wasm_export_json", source);
+}

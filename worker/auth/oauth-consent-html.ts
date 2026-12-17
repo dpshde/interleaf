@@ -295,6 +295,10 @@ export function renderOAuthConsentHtml(input: {
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="light dark">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png">
+  <link rel="shortcut icon" href="/favicon.ico">
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
   <meta name="referrer" content="no-referrer">
   <title>${input.valid ? `Connect ${escHtml(clientName)}` : "Connection error"} · ${escHtml(input.brand)}</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">

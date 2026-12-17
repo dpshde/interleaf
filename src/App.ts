@@ -3,6 +3,7 @@ import { Command, type Component, Subscription, UiSchema, type View } from "effe
 import { Html, HtmlCommand, HtmlKeyboard, HtmlSubscription } from "effect/ui/html";
 import {
   type AccountEvent,
+  AnimatePrevChapter,
   CaptureSelectedPhrase,
   CompleteGitHubOAuth,
   ConnectGitHubOAuthRepo,
@@ -15,7 +16,10 @@ import {
   DisconnectGitHub,
   EnableColdBackupOAuthRepo,
   EnableColdBackupToken,
+  ExportCsvFile,
   ExportGitBundle,
+  ExportHtmlFile,
+  ExportJsonFile,
   ExportLeafFile,
   ExportMarkdownFile,
   FetchGitHubCommitDiff,
@@ -192,12 +196,24 @@ const StudyCommit = Schema.Struct({
 type StudyCommit = typeof StudyCommit.Type;
 
 const PendingImport = Schema.Struct({
+  ok: Schema.Boolean,
   filename: Schema.String,
   format: Schema.String,
   leafSource: Schema.String,
   tag: Schema.String,
   summary: Schema.String,
   warningCount: Schema.Number,
+  warnings: Schema.Array(Schema.String),
+  error: Schema.NullOr(Schema.String),
+  hint: Schema.NullOr(Schema.String),
+});
+
+const ImportErrorState = Schema.Struct({
+  filename: Schema.String,
+  format: Schema.String,
+  error: Schema.String,
+  hint: Schema.String,
+  warnings: Schema.Array(Schema.String),
 });
 
 const GitHubSyncStatus = Schema.Literals([
@@ -276,6 +292,10 @@ const Model = Schema.Struct({
   commitDraft: Schema.String,
   expandedCommitId: Schema.NullOr(Schema.String),
   pendingImport: Schema.NullOr(PendingImport),
+  importError: Schema.NullOr(ImportErrorState),
+  pasteImportOpen: Schema.Boolean,
+  pasteImportDraft: Schema.String,
+  exportMenuOpen: Schema.Boolean,
   // Infinite scroll stream of consecutive chapters
   visibleChapters: Schema.Array(Schema.String),
   currentChapter: Schema.String,
@@ -488,6 +508,9 @@ const Msg = UiSchema.TaggedEnum({
   // Real .leaf file persistence, clean Markdown/Obsidian export & folder sync, Git bundle history
   ExportLeaf: {},
   ExportMarkdown: { wikilinks: Schema.Boolean },
+  ExportHtml: {},
+  ExportCsv: {},
+  ExportJson: {},
   ExportGitRepo: {},
   ObsidianLinkFolder: {},
   ObsidianSyncNow: {},
@@ -505,6 +528,9 @@ const Msg = UiSchema.TaggedEnum({
   },
   ToggleGitHubSection: {},
   ToggleExportsSection: {},
+  ToggleExportMenu: {},
+  CloseExportMenu: {},
+  DismissImportError: {},
   ColdBackupAction: { action: Schema.Literals(["backup", "pull"]) },
   ColdBackupDisconnect: {},
   ColdBackupDone: {
@@ -557,6 +583,10 @@ const Msg = UiSchema.TaggedEnum({
   SaveCommitSnapshot: {},
   RestoreCommit: { id: Schema.String },
   ImportLeaf: {},
+  OpenPasteImport: {},
+  ClosePasteImport: {},
+  PasteImportInput: { value: Schema.String },
+  SubmitPasteImport: {},
   LoadedLeafFile: {
     file: Schema.NullOr(Schema.Struct({ filename: Schema.String, content: Schema.String })),
   },
@@ -1036,8 +1066,8 @@ const pullPrevChapterStream: Stream.Stream<Msg> = Stream.callback<Msg>(
   Effect.fnUntraced(function* (queue) {
     if (typeof window === "undefined" || typeof document === "undefined") return;
 
-    const PULL_READY_PX = 48;
-    const PULL_MAX_PX = 76;
+    const PULL_READY_PX = 40;
+    const PULL_MAX_PX = 68;
     const WHEEL_TRIGGER_PX = 150;
     const COOLDOWN_MS = 750;
 
@@ -1114,7 +1144,7 @@ const pullPrevChapterStream: Stream.Stream<Msg> = Stream.callback<Msg>(
         return;
       }
       if (e.cancelable) e.preventDefault();
-      const pull = Math.min(PULL_MAX_PX, Math.pow(dy, 0.82) * 1.45);
+      const pull = Math.min(PULL_MAX_PX, Math.pow(dy, 0.84) * 1.45);
       const nextReady = pull >= PULL_READY_PX;
       if (nextReady && !ready && typeof navigator !== "undefined" && "vibrate" in navigator) {
         try {
@@ -1265,6 +1295,64 @@ function icon(h: Html.H<Msg>, d: string, size = 16) {
     .children(h.path.attrs({ d }));
 }
 
+function interleafBrandIcon(h: Html.H<Msg>, size = 18) {
+  return h.svg
+    .class("ico")
+    .attrs({
+      viewBox: "0 0 32 32",
+      width: String(size),
+      height: String(size),
+      fill: "none",
+      "aria-hidden": "true",
+    })
+    .children(
+      h.rect.attrs({
+        x: "4.5",
+        y: "4.5",
+        width: "23",
+        height: "23",
+        stroke: "currentColor",
+        "stroke-width": "1.9",
+      }),
+      h.line.attrs({
+        x1: "16",
+        y1: "4.5",
+        x2: "16",
+        y2: "27.5",
+        stroke: "currentColor",
+        "stroke-width": "1.35",
+        opacity: "0.78",
+      }),
+      h.line.attrs({
+        x1: "4.5",
+        y1: "16",
+        x2: "27.5",
+        y2: "16",
+        stroke: "currentColor",
+        "stroke-width": "1.35",
+        opacity: "0.78",
+      }),
+      h.line.attrs({
+        x1: "4.5",
+        y1: "4.5",
+        x2: "27.5",
+        y2: "27.5",
+        stroke: "currentColor",
+        "stroke-width": "1.2",
+        opacity: "0.62",
+      }),
+      h.line.attrs({
+        x1: "27.5",
+        y1: "4.5",
+        x2: "4.5",
+        y2: "27.5",
+        stroke: "currentColor",
+        "stroke-width": "1.2",
+        opacity: "0.62",
+      }),
+    );
+}
+
 function bookOpenIcon(h: Html.H<Msg>, size = 16) {
   return h.svg
     .class("ico")
@@ -1396,8 +1484,23 @@ function isUnverifiedAi(b: Blame): boolean {
   return (b.actorKind === "ai" || b.status === "proposed") && !b.verifiedBy;
 }
 
-function initialStreamFor(chapter: string): string[] {
-  return [chapter];
+const MAX_INITIAL_SPAN_CHAPTERS = 5;
+
+function initialStreamFor(chapter: string, endChapter?: string | null): string[] {
+  const out = [chapter];
+  if (!endChapter || endChapter === chapter) return out;
+  let cur: string | null = chapter;
+  while (cur && cur !== endChapter && out.length < MAX_INITIAL_SPAN_CHAPTERS) {
+    cur = nextLoadedChapter(cur);
+    if (cur) out.push(cur);
+  }
+  return out;
+}
+
+function parseUrlTranslationParam(params: URLSearchParams): Translation | null {
+  const raw = (params.get("v") ?? params.get("tr") ?? "").trim().toUpperCase();
+  if (raw === "BSB" || raw === "KJV") return raw;
+  return null;
 }
 
 function activeSelection(model: Model): { readonly canonical: string; readonly verses: readonly string[]; readonly isChapterOrBook: boolean } | null {
@@ -2514,6 +2617,48 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
       },
     },
     {
+      match: ["html", "print", "pdf", "book", "heirloom", "family", "export", "download"],
+      entry: {
+        id: "a:export-html",
+        kind: "action",
+        badge: "",
+        icon: "download",
+        ctaLabel: "Export",
+        section: "Actions",
+        title: "Export printable HTML (.html)",
+        subtitle: "Self-contained book layout — opens in any browser and prints cleanly to PDF",
+        action: Msg.ExportHtml(),
+      },
+    },
+    {
+      match: ["csv", "spreadsheet", "excel", "sheets", "anki", "table", "export", "download"],
+      entry: {
+        id: "a:export-csv",
+        kind: "action",
+        badge: "",
+        icon: "download",
+        ctaLabel: "Export",
+        section: "Actions",
+        title: "Export spreadsheet (.csv)",
+        subtitle: "Highlights, notes, cross-references & reads for Excel, Sheets, and Anki",
+        action: Msg.ExportCsv(),
+      },
+    },
+    {
+      match: ["json", "ir", "data", "script", "export", "download"],
+      entry: {
+        id: "a:export-json",
+        kind: "action",
+        badge: "",
+        icon: "download",
+        ctaLabel: "Export",
+        section: "Actions",
+        title: "Export structured JSON (.json)",
+        subtitle: "Parsed document IR for scripts, tools, and round-trip import",
+        action: Msg.ExportJson(),
+      },
+    },
+    {
       match: ["obsidian", "folder", "vault", "sync", "local", "markdown", "disk"],
       entry: model.obsFolderName
         ? {
@@ -2581,7 +2726,7 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
       },
     },
     {
-      match: ["import", "open", "load", "file", "route.bible", "selah", "vault", "jsonl", "youversion", "logos", "obsidian", "csv", "tsk", "markdown", "layer"],
+      match: ["import", "open", "load", "file", "route.bible", "selah", "vault", "jsonl", "youversion", "logos", "olive", "readwise", "html", "obsidian", "csv", "tsk", "markdown", "layer"],
       entry: {
         id: "a:import",
         kind: "action",
@@ -2590,8 +2735,22 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
         ctaLabel: "Import",
         section: "Actions",
         title: "Import study file",
-        subtitle: "route.bible (.jsonl), .leaf, Obsidian/MD, YouVersion, Logos, CSV, TSK, JSON",
+        subtitle: "route.bible, .leaf, Obsidian/MD, HTML, Olive Tree/Readwise CSV, Logos, YouVersion, TSK, JSON",
         action: Msg.ImportLeaf(),
+      },
+    },
+    {
+      match: ["paste", "clipboard", "import", "youversion", "biblegateway", "esv", "accordance", "logos", "text"],
+      entry: {
+        id: "a:paste-import",
+        kind: "action",
+        badge: "",
+        icon: "upload",
+        ctaLabel: "Paste",
+        section: "Actions",
+        title: "Paste text to import",
+        subtitle: "Paste notes or highlights from YouVersion, Bible Gateway, ESV.org, Accordance, or Logos",
+        action: Msg.OpenPasteImport(),
       },
     },
     {
@@ -2628,18 +2787,21 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
       entry: openScriptEntry,
     },
   ];
-  let actionHits = 0;
-  const maxActionHits = lower.length <= 1 ? 4 : 8;
-  for (const a of actions) {
-    if (a.match.some((k) => k.includes(lower) || lower.includes(k))) {
-      entries.push(a.entry);
-      if (++actionHits >= maxActionHits) break;
-    }
-  }
-
   const isStructured = /^(artifacts|marks|xrefs|notes|reads|verses|chapters|chains)\b/i.test(raw);
   const isTag = raw.startsWith("#");
   const isStrongs = /^[GH]\d+$/i.test(raw);
+
+  // Never match app commands when the user is querying #tags, @refs, Strong's codes, BCV refs, or structured QL
+  if (!isStructured && !isTag && !isAtRef && !isStrongs && !parsedRef) {
+    let actionHits = 0;
+    const maxActionHits = lower.length <= 1 ? 4 : 8;
+    for (const a of actions) {
+      if (a.match.some((k) => k.includes(lower) || lower.includes(k))) {
+        entries.push(a.entry);
+        if (++actionHits >= maxActionHits) break;
+      }
+    }
+  }
 
   // Instant Strong's autosuggest results by English gloss, transliteration, lemma, or code
   // so users never have to memorize Strong's numbers (e.g. typing "spirit", "agape", "love in romans").
@@ -2722,12 +2884,13 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
         entries.push({
           id: `tag:${t.tag}`,
           kind: "query",
-          badge: "Tag",
+          badge: "",
           icon: "tag",
           ctaLabel: "Filter",
           section: "Tags",
+          compact: true,
+          meta: `${t.count} ${t.count === 1 ? "artifact" : "artifacts"}`,
           title: t.tag,
-          subtitle: `${t.count} ${t.count === 1 ? "artifact" : "artifacts"} in study · artifacts where tag = ${t.tag}`,
           action: Msg.OmniSetQuery({ query: `artifacts where tag = ${t.tag}` }),
         });
       }
@@ -2740,12 +2903,13 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
         entries.push({
           id: `topic:${topic}`,
           kind: "query",
-          badge: "Topic",
+          badge: "",
           icon: "tag",
           ctaLabel: "Filter",
           section: "Topics",
+          compact: true,
+          meta: "topic",
           title: topic,
-          subtitle: `Bible study topic · artifacts where tag = ${topic}`,
           action: Msg.OmniSetQuery({ query: `artifacts where tag = ${topic}` }),
         });
       }
@@ -3034,24 +3198,25 @@ function renderInlineVerseText(
 
 function resolveLoadedChapterForRef(
   ref: string,
-): { chap: string; vStart: string | null; vEnd: string | null } | null {
+): { chap: string; endChap: string; vStart: string | null; vEnd: string | null } | null {
   const p = parseRef(ref.replace(/^@/, ""));
   if (!p) return null;
   if (p.chapter === null) {
     const firstChap = LOADED_CHAPTER_SET.has(`${p.book}.1`) ? `${p.book}.1` : null;
-    return firstChap ? { chap: firstChap, vStart: null, vEnd: null } : null;
+    return firstChap ? { chap: firstChap, endChap: firstChap, vStart: null, vEnd: null } : null;
   }
   const chap = `${p.book}.${p.chapter}`;
   if (!LOADED_CHAPTER_SET.has(chap)) return null;
-  const endChap = p.endChapter !== null ? `${p.book}.${p.endChapter}` : chap;
+  const rawEndChap = p.endChapter !== null ? `${p.book}.${p.endChapter}` : chap;
+  const endChap = LOADED_CHAPTER_SET.has(rawEndChap) ? rawEndChap : chap;
   const vStart = p.verseStart !== null ? `${chap}.${p.verseStart}` : null;
   const vEnd =
     p.verseEnd !== null
-      ? LOADED_CHAPTER_SET.has(endChap)
-        ? `${endChap}.${p.verseEnd}`
+      ? LOADED_CHAPTER_SET.has(rawEndChap)
+        ? `${rawEndChap}.${p.verseEnd}`
         : vStart
       : vStart;
-  return { chap, vStart, vEnd };
+  return { chap, endChap, vStart, vEnd };
 }
 
 function refLinkTitle(canon: string): string {
@@ -3407,6 +3572,20 @@ function renderOmniPreviewPane(
       verseText = VERSE_BY_REF.get(verseRef)?.text[model.translation] ?? null;
     } else if (active.subtitle) {
       noteText = active.subtitle;
+    }
+  } else if (active.id.startsWith("tag:")) {
+    const tagLower = active.title.toLowerCase();
+    const tagged = doc.artifacts.filter(
+      (a) => (a.kind === "mark" || a.kind === "note") && a.tags.some((t) => t.toLowerCase() === tagLower),
+    );
+    kicker = `PREVIEW · ${active.title.toUpperCase()} · ${tagged.length} ARTIFACT${tagged.length === 1 ? "" : "S"}`;
+    const sample = tagged[0];
+    if (sample) {
+      codeLines = extractOmniLeafBlock(model.source, sample.line, tools, 3);
+      verseRef = firstVerseOfRef(artifactRef(sample));
+      verseText = VERSE_BY_REF.get(verseRef)?.text[model.translation] ?? null;
+    } else {
+      secondaryText = `Filter study artifacts tagged ${active.title}.`;
     }
   } else if (active.kind === "query") {
     kicker = active.section ? `PREVIEW · ${active.section.toUpperCase()}` : "PREVIEW · QUERY";
@@ -4052,7 +4231,7 @@ function loadBooksForChapters(chapters: readonly string[], translation: Translat
 function buildJumpToRefTransition(model: Model, ref: string) {
   const target = resolveLoadedChapterForRef(ref);
   if (!target) return null;
-  const stream = initialStreamFor(target.chap);
+  const stream = initialStreamFor(target.chap, target.endChap);
   const canScrollVerseNow = target.vStart !== null && VERSE_BY_REF.has(target.vStart);
   const nextHistory =
     model.openPanel === "omni" ? pushOmniHistory(model.omniHistory, model.omniInput) : [...model.omniHistory];
@@ -4099,17 +4278,19 @@ export const App = Html.component({
 }).make({
   init: ($) => {
     const saved = loadSavedWorkspace();
-    const urlRefParam =
-      typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("ref") : null;
+    const urlParams = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
+    const urlRefParam = urlParams?.get("ref") ?? null;
     const urlTarget = urlRefParam ? resolveLoadedChapterForRef(urlRefParam) : null;
+    const urlTranslation = urlParams ? parseUrlTranslationParam(urlParams) : null;
     const startChapter =
       urlTarget?.chap ??
       (saved?.currentChapter && LOADED_CHAPTER_SET.has(saved.currentChapter)
         ? saved.currentChapter
         : initialPreset.chapter);
+    const startEndChapter = urlTarget?.endChap ?? startChapter;
     const startSource = saved?.source ?? initialPreset.source;
     const startLayers = saved?.layers ? [...saved.layers] : [];
-    const startTranslation = saved?.translation ?? "BSB";
+    const startTranslation = urlTranslation ?? saved?.translation ?? "BSB";
     const startFont = saved?.font ?? "newsreader";
     const startCommits =
       saved?.commits && saved.commits.length > 0
@@ -4132,7 +4313,11 @@ export const App = Html.component({
       commitDraft: "",
       expandedCommitId: null,
       pendingImport: null,
-      visibleChapters: initialStreamFor(startChapter),
+      importError: null,
+      pasteImportOpen: false,
+      pasteImportDraft: "",
+      exportMenuOpen: false,
+      visibleChapters: initialStreamFor(startChapter, startEndChapter),
       currentChapter: startChapter,
       navElevated: false,
       navShowTitle: false,
@@ -4344,11 +4529,13 @@ export const App = Html.component({
                 whileTyping: model.xrefPreview !== null,
                 whileModal: true,
                 message:
-                  model.xrefPreview !== null
-                    ? Msg.CloseXrefPreview()
-                    : model.openPanel !== "none"
-                      ? Msg.ClosePanels()
-                      : Msg.ClearSelection(),
+                  model.exportMenuOpen
+                    ? Msg.CloseExportMenu()
+                    : model.xrefPreview !== null
+                      ? Msg.CloseXrefPreview()
+                      : model.openPanel !== "none"
+                        ? Msg.ClosePanels()
+                        : Msg.ClearSelection(),
               },
               ...(model.openPanel === "omni"
                 ? [
@@ -4646,6 +4833,21 @@ export const App = Html.component({
           }),
         );
       }
+      if (a._tag === "ExportHtml") {
+        return $.evolve(clearOmni).run(
+          ExportHtmlFile.make({ filename: "interleaf-study.html", source: $.model.source }),
+        );
+      }
+      if (a._tag === "ExportCsv") {
+        return $.evolve(clearOmni).run(
+          ExportCsvFile.make({ filename: "interleaf-study.csv", source: $.model.source }),
+        );
+      }
+      if (a._tag === "ExportJson") {
+        return $.evolve(clearOmni).run(
+          ExportJsonFile.make({ filename: "interleaf-study.json", source: $.model.source }),
+        );
+      }
       if (a._tag === "ObsidianLinkFolder") {
         return $.evolve({
           ...clearOmni,
@@ -4692,6 +4894,17 @@ export const App = Html.component({
         return $.evolve(clearOmni).run(
           ImportLeafFile.make().pipe(Command.map((file) => Msg.LoadedLeafFile({ file }))),
         );
+      }
+      if (a._tag === "OpenPasteImport") {
+        return $.evolve({
+          ...clearOmni,
+          openPanel: "script",
+          scriptTab: "source",
+          pasteImportOpen: true,
+          importError: null,
+          pendingImport: null,
+          exportMenuOpen: false,
+        });
       }
       if (a._tag === "OpenSyncPanel") {
         const cmds: AppCmd[] = [];
@@ -4791,6 +5004,7 @@ export const App = Html.component({
           filterPickerOpen: false,
           filterSearch: "",
           editorCompleteOpen: false,
+          exportMenuOpen: false,
         });
         return historyChanged ? step.run(persistCmd({ ...$.model, omniHistory: nextHistory })) : step;
       },
@@ -4879,8 +5093,11 @@ export const App = Html.component({
           visibleChapters: [prev, ...$.model.visibleChapters],
           currentChapter: prev,
         });
-        const cmds = loadBooksForChapters([prev], $.model.translation);
-        return cmds.length > 0 ? step.run(...cmds) : step;
+        const cmds: AppCmd[] = [
+          ...loadBooksForChapters([prev], $.model.translation),
+          AnimatePrevChapter.make({ chapter: prev }),
+        ];
+        return step.run(...cmds);
       },
 
       ChapterEnteredView: ({ chapter }) =>
@@ -5687,7 +5904,7 @@ export const App = Html.component({
       },
 
       SetScriptTab: ({ tab }) => {
-        const step = $.evolve({ scriptTab: tab, copiedItem: null });
+        const step = $.evolve({ scriptTab: tab, copiedItem: null, exportMenuOpen: false });
         return tab === "spec" && $.model.skillMd === null
           ? step.run(LoadSkillMd.make().pipe(Command.map((content) => Msg.SkillMdLoaded({ content }))))
           : step;
@@ -5889,14 +6106,28 @@ export const App = Html.component({
         }).run(...persistSourceCmds($.model, nextModel, nextRev));
       },
       ExportLeaf: () =>
-        $.run(ExportLeafFile.make({ filename: "interleaf-study.leaf", source: $.model.source })),
+        $.evolve({ exportMenuOpen: false }).run(
+          ExportLeafFile.make({ filename: "interleaf-study.leaf", source: $.model.source }),
+        ),
       ExportMarkdown: ({ wikilinks }) =>
-        $.run(
+        $.evolve({ exportMenuOpen: false }).run(
           ExportMarkdownFile.make({
             filename: wikilinks ? "interleaf-obsidian.md" : "interleaf-study.md",
             source: $.model.source,
             wikilinks,
           }),
+        ),
+      ExportHtml: () =>
+        $.evolve({ exportMenuOpen: false }).run(
+          ExportHtmlFile.make({ filename: "interleaf-study.html", source: $.model.source }),
+        ),
+      ExportCsv: () =>
+        $.evolve({ exportMenuOpen: false }).run(
+          ExportCsvFile.make({ filename: "interleaf-study.csv", source: $.model.source }),
+        ),
+      ExportJson: () =>
+        $.evolve({ exportMenuOpen: false }).run(
+          ExportJsonFile.make({ filename: "interleaf-study.json", source: $.model.source }),
         ),
       ObsidianLinkFolder: () =>
         $.evolve({ obsSyncing: true, obsError: null }).run(
@@ -5971,6 +6202,9 @@ export const App = Html.component({
       },
       ToggleGitHubSection: () => $.evolve({ ghSectionOpen: !$.model.ghSectionOpen, coldBackupError: null, ghError: null }),
       ToggleExportsSection: () => $.evolve({ exportsSectionOpen: !$.model.exportsSectionOpen }),
+      ToggleExportMenu: () => $.evolve({ exportMenuOpen: !$.model.exportMenuOpen }),
+      CloseExportMenu: () => $.evolve({ exportMenuOpen: false }),
+      DismissImportError: () => $.evolve({ importError: null }),
       ColdBackupAction: ({ action }) =>
         $.evolve({ coldBackupBusy: true, coldBackupError: null }).run(
           RunColdBackupAction.make({ action }).pipe(
@@ -6167,7 +6401,7 @@ export const App = Html.component({
       },
       ExportGitRepo: () => {
         const author = activeHumanActor($.model);
-        return $.run(
+        return $.evolve({ exportMenuOpen: false }).run(
           ExportGitBundle.make({
             filename: "interleaf-study.bundle",
             authorName: author,
@@ -6238,9 +6472,54 @@ export const App = Html.component({
         }).run(...persistSourceCmds($.model, nextModel, nextRev));
       },
       ImportLeaf: () =>
-        $.run(ImportLeafFile.make().pipe(Command.map((file) => Msg.LoadedLeafFile({ file })))),
+        $.evolve({ exportMenuOpen: false, pasteImportOpen: false }).run(
+          ImportLeafFile.make().pipe(Command.map((file) => Msg.LoadedLeafFile({ file }))),
+        ),
+      OpenPasteImport: () =>
+        $.evolve({
+          openPanel: "script",
+          scriptTab: "source",
+          pasteImportOpen: !$.model.pasteImportOpen,
+          exportMenuOpen: false,
+          importError: null,
+        }),
+      ClosePasteImport: () => $.evolve({ pasteImportOpen: false, pasteImportDraft: "" }),
+      PasteImportInput: ({ value }) => $.evolve({ pasteImportDraft: value }),
+      SubmitPasteImport: () => {
+        const raw = $.model.pasteImportDraft;
+        if (!raw.trim()) {
+          return $.evolve({
+            importError: {
+              filename: "pasted-study.txt",
+              format: "empty",
+              error: "Nothing to import yet.",
+              hint: "Paste highlights, margin notes, HTML, CSV, or plain text with Bible references (e.g. Romans 8:1-2).",
+              warnings: [],
+            },
+          });
+        }
+        return $.evolve({ pasteImportOpen: false }).run(
+          ImportWithWasm.make({ filename: "pasted-study.txt", content: raw }).pipe(
+            Command.map((pending) => Msg.ImportReady({ pending })),
+          ),
+        );
+      },
       LoadedLeafFile: ({ file }) => {
-        if (!file || !file.content.trim()) return $.model;
+        if (!file) return $.model;
+        if (!file.content.trim()) {
+          return $.evolve({
+            pendingImport: null,
+            importError: {
+              filename: file.filename,
+              format: "empty",
+              error: `"${file.filename}" is empty.`,
+              hint: "Choose a file containing Bible highlights, notes, cross-references, or reading logs.",
+              warnings: [],
+            },
+            openPanel: "script",
+            scriptTab: "source",
+          });
+        }
         return $.run(
           ImportWithWasm.make({ filename: file.filename, content: file.content }).pipe(
             Command.map((pending) => Msg.ImportReady({ pending })),
@@ -6248,12 +6527,30 @@ export const App = Html.component({
         );
       },
       ImportReady: ({ pending }) =>
-        $.evolve({
-          pendingImport: pending,
-          openPanel: "script",
-          scriptTab: "source",
-          dataRev: $.model.dataRev + 1,
-        }),
+        pending.ok
+          ? $.evolve({
+              pendingImport: pending,
+              importError: null,
+              pasteImportOpen: false,
+              pasteImportDraft: "",
+              openPanel: "script",
+              scriptTab: "source",
+              dataRev: $.model.dataRev + 1,
+            })
+          : $.evolve({
+              pendingImport: null,
+              importError: {
+                filename: pending.filename,
+                format: pending.format,
+                error: pending.error ?? `Could not import "${pending.filename}".`,
+                hint:
+                  pending.hint ??
+                  "Supported formats: .leaf, route.bible (.leaf, .jsonl), Obsidian/Markdown (.md), HTML (.html), Olive Tree/Readwise CSV, YouVersion, Logos, TSK, and JSON.",
+                warnings: [...pending.warnings],
+              },
+              openPanel: "script",
+              scriptTab: "source",
+            }),
       SetImportTag: ({ tag }) =>
         $.model.pendingImport
           ? $.evolve({ pendingImport: { ...$.model.pendingImport, tag } })
@@ -6283,6 +6580,10 @@ export const App = Html.component({
           commits: nextCommits,
           presetId: "saved",
           pendingImport: null,
+          importError: null,
+          pasteImportOpen: false,
+          pasteImportDraft: "",
+          exportMenuOpen: false,
           syncEditRev: nextRev,
           ghStatus: nextSyncStatusAfterEdit($.model, combined),
         }).run(...persistSourceCmds($.model, nextModel, nextRev));
@@ -6310,6 +6611,10 @@ export const App = Html.component({
           layers: nextLayers,
           commits: nextCommits,
           pendingImport: null,
+          importError: null,
+          pasteImportOpen: false,
+          pasteImportDraft: "",
+          exportMenuOpen: false,
           syncEditRev: nextRev,
           ghStatus: nextSyncStatusAfterEdit($.model, $.model.source, nextLayers),
         }).run(...persistSourceCmds($.model, nextModel, nextRev));
@@ -6332,6 +6637,10 @@ export const App = Html.component({
           commits: nextCommits,
           presetId: "saved",
           pendingImport: null,
+          importError: null,
+          pasteImportOpen: false,
+          pasteImportDraft: "",
+          exportMenuOpen: false,
           openPanel: hasErr ? "script" : "none",
           syncEditRev: nextRev,
           ghStatus: nextSyncStatusAfterEdit($.model, nextSource),
@@ -7420,7 +7729,15 @@ export const App = Html.component({
     const nextChap = lastVisible ? nextLoadedChapter(lastVisible) : null;
     const isMultiVerseDrag = model.isDragging && model.selAnchor !== null && model.selAnchor !== model.selFocus;
 
-    return h.div.class("page", `theme-${model.theme}`, `font-${model.font}`, isMultiVerseDrag && "is-dragging").children(
+    return h.div
+      .class(
+        "page",
+        `theme-${model.theme}`,
+        `font-${model.font}`,
+        model.openPanel === "script" && "is-script-open",
+        isMultiVerseDrag && "is-dragging",
+      )
+      .children(
       h.div.ref(ReaderTopRef).class("top-anchor"),
 
       // =====================================================================
@@ -7433,29 +7750,37 @@ export const App = Html.component({
           model.navShowTitle && "has-running-title",
         )
         .children(
-          h.button
-            .class("passage-btn", model.openPanel === "chapter" && "is-open")
-            .attr("type", "button")
-            .attr("aria-label", `Choose book and chapter (currently ${humanRefLabel(model.currentChapter)})`)
-            .attr("aria-expanded", model.openPanel === "chapter" ? "true" : "false")
-            .attr(
-              "title",
-              (() => {
-                const k = formatShortcutCombo(resolveShortcutCombo("chapters", model.keybindings));
-                const cur = humanRefLabel(model.currentChapter);
-                return k ? `Choose book & chapter — ${cur} (${k})` : `Choose book & chapter — ${cur}`;
-              })(),
-            )
-            .on("click", Msg.TogglePanel({ panel: "chapter" }))
-            .children(
-              bookOpenIcon(h, 16),
-              h.span
-                .class("passage-running-wrap")
-                .attr("aria-hidden", model.navShowTitle ? "false" : "true")
-                .children(
-                  h.span.class("passage-running-title").children(humanRefLabel(model.currentChapter)),
-                ),
-            ),
+          h.div.class("nav-left").children(
+            h.a
+              .class("nav-brand-link")
+              .attr("href", "/landing")
+              .attr("aria-label", "Interleaf overview")
+              .attr("title", "Interleaf")
+              .children(h.span.class("nav-brand-mark").children(interleafBrandIcon(h, 17))),
+            h.button
+              .class("passage-btn", model.openPanel === "chapter" && "is-open")
+              .attr("type", "button")
+              .attr("aria-label", `Choose book and chapter (currently ${humanRefLabel(model.currentChapter)})`)
+              .attr("aria-expanded", model.openPanel === "chapter" ? "true" : "false")
+              .attr(
+                "title",
+                (() => {
+                  const k = formatShortcutCombo(resolveShortcutCombo("chapters", model.keybindings));
+                  const cur = humanRefLabel(model.currentChapter);
+                  return k ? `Choose book & chapter — ${cur} (${k})` : `Choose book & chapter — ${cur}`;
+                })(),
+              )
+              .on("click", Msg.TogglePanel({ panel: "chapter" }))
+              .children(
+                bookOpenIcon(h, 16),
+                h.span
+                  .class("passage-running-wrap")
+                  .attr("aria-hidden", model.navShowTitle ? "false" : "true")
+                  .children(
+                    h.span.class("passage-running-title").children(humanRefLabel(model.currentChapter)),
+                  ),
+              ),
+          ),
 
           h.div.class("nav-right").children(
             (() => {
@@ -7485,8 +7810,9 @@ export const App = Html.component({
               .on("click", Msg.TogglePanel({ panel: "display" }))
               .children("Aa"),
             h.button
-              .class("nav-ico-btn", model.openPanel === "script" && "is-open")
+              .class("nav-ico-btn nav-script-btn", model.openPanel === "script" && "is-open")
               .attr("type", "button")
+              .attr("aria-pressed", model.openPanel === "script" ? "true" : "false")
               .attr("aria-label", "Study script source and sync")
               .attr(
                 "title",
@@ -7889,39 +8215,45 @@ export const App = Html.component({
                           { preventDefault: true },
                         ),
                     ),
-                    h.button
-                      .class("omni-mode-btn", model.filterPickerOpen && "is-active")
-                      .attr("type", "button")
-                      .attr("aria-label", "Toggle filter builder")
-                      .attr("title", "Add query filter (book, Strong's, blame, #tag, group)")
-                      .on("click", Msg.OmniToggleFilterPicker())
-                      .children(icon(h, I.filter, 13), h.span.class("omni-mode-lbl").children("Filter")),
-                    h.button
-                      .class("omni-esc")
-                      .attr("type", "button")
-                      .attr("aria-label", "Close search")
-                      .on("click", Msg.ClosePanels())
-                      .children("ESC"),
-                    h.button
-                      .class("nav-ico-btn omni-close-btn")
-                      .attr("type", "button")
-                      .attr("aria-label", "Close search")
-                      .on("click", Msg.ClosePanels())
-                      .children(icon(h, I.close, 16)),
+                    h.div.class("omni-head-actions").children(
+                      h.button
+                        .class("omni-head-btn omni-mode-btn", model.filterPickerOpen && "is-active")
+                        .attr("type", "button")
+                        .attr("aria-label", "Toggle filter builder")
+                        .attr("aria-pressed", model.filterPickerOpen ? "true" : "false")
+                        .attr("title", "Filter query (book, Strong's, blame, #tag, group)")
+                        .on("click", Msg.OmniToggleFilterPicker())
+                        .children(icon(h, I.filter, 15)),
+                      h.button
+                        .class("omni-head-btn omni-esc")
+                        .attr("type", "button")
+                        .attr("aria-label", "Close search")
+                        .on("click", Msg.ClosePanels())
+                        .children("ESC"),
+                      h.button
+                        .class("omni-head-btn omni-close-btn")
+                        .attr("type", "button")
+                        .attr("aria-label", "Close search")
+                        .on("click", Msg.ClosePanels())
+                        .children(icon(h, I.close, 15)),
+                    ),
                   ),
 
-                  // Unified query builder bar: committed tokens + inline next-step completions + rule pin
+                  // Unified single-row query token bar (committed tokens + compact rule pin; inline completions only mid-clause)
                   (() => {
                     const parts = tools ? tools.parseQueryParts(model.omniInput) : null;
                     const hasTokens = Boolean(parts?.isStructured);
-                    const hasCompletions = omniCompletions.length > 0;
+                    const isBareTagInput = /^#[A-Za-z0-9_-]*$/.test(model.omniInput.trim());
+                    const isCompletedQuery = hasTokens && omniData.resultCount > 0 && !/\s$/.test(model.omniInput);
+                    const showCompletions =
+                      omniCompletions.length > 0 && !isBareTagInput && !isCompletedQuery;
                     const canPinRule =
                       Boolean(parts?.isStructured) &&
                       parts?.target === "verses" &&
                       tools !== null &&
                       tools.extractQueryWhereExpr(model.omniInput) !== null &&
                       omniData.resultCount > 0;
-                    if (!hasTokens && !hasCompletions) return null;
+                    if (!hasTokens && !showCompletions) return null;
                     return h.div.class("token-bar").children(
                       parts && hasTokens
                         ? h.select
@@ -8070,43 +8402,36 @@ export const App = Html.component({
                             );
                           })()
                         : null,
-                      hasTokens && hasCompletions
+                      hasTokens && showCompletions
                         ? h.span.class("tok-sep").attr("aria-hidden", "true").children("›")
                         : null,
-                      ...omniCompletions.slice(0, 6).map((c, idx) =>
-                        h.button
-                          .key(`oac:${idx}:${c.label}`)
-                          .class("ql-sug-pill", idx === model.omniCompleteIndex && "is-active")
-                          .attr("type", "button")
-                          .attr("title", c.detail)
-                          .on("mousedown", Msg.OmniPickComplete({ index: idx }), { preventDefault: true })
-                          .children(h.span.class("ql-sug-lbl").children(c.label)),
-                      ),
-                      canPinRule
-                        ? h.div.class("qb-pin").children(
-                            h.span.class("qb-pin-lbl").children(`Highlight ${omniData.resultCount} as rule:`),
-                            ...SWATCHES.map((st) =>
-                              h.button
-                                .key(`pin:${st}`)
-                                .class(`dot dot-sm dot-${st}`)
-                                .attr("type", "button")
-                                .attr("title", `Save query as a live '${st}' highlight rule`)
-                                .on("click", Msg.OmniPinAsRule({ style: st }))
-                                .children(st === "underline" ? "U" : ""),
-                            ),
+                      ...(showCompletions
+                        ? omniCompletions.slice(0, 5).map((c, idx) =>
+                            h.button
+                              .key(`oac:${idx}:${c.label}`)
+                              .class("ql-sug-pill", idx === model.omniCompleteIndex && "is-active")
+                              .attr("type", "button")
+                              .attr("title", c.detail)
+                              .on("mousedown", Msg.OmniPickComplete({ index: idx }), { preventDefault: true })
+                              .children(h.span.class("ql-sug-lbl").children(c.label)),
                           )
-                        : null,
-                      hasCompletions
-                        ? (() => {
-                            const activeComp = omniCompletions[model.omniCompleteIndex] ?? omniCompletions[0];
-                            if (!activeComp) return null;
-                            return h.div.class("tok-ac-detail").children(
-                              h.span.class("tok-ac-desc").children(activeComp.detail),
-                              h.span
-                                .class("ql-sug-tab")
-                                .children(omniCompletions.length > 1 ? "← → · Tab ⇥" : "Tab ⇥"),
-                            );
-                          })()
+                        : []),
+                      canPinRule
+                        ? h.div
+                            .class("qb-pin")
+                            .attr("title", `Highlight all ${omniData.resultCount} matches as a live rule`)
+                            .children(
+                              h.span.class("qb-pin-lbl").children("Rule"),
+                              ...SWATCHES.map((st) =>
+                                h.button
+                                  .key(`pin:${st}`)
+                                  .class(`dot dot-sm dot-${st}`)
+                                  .attr("type", "button")
+                                  .attr("title", `Save query as a live '${st}' highlight rule`)
+                                  .on("click", Msg.OmniPinAsRule({ style: st }))
+                                  .children(st === "underline" ? "U" : ""),
+                              ),
+                            )
                         : null,
                     );
                   })(),
@@ -8303,9 +8628,6 @@ export const App = Html.component({
                                 const hero = hasHeroCta ? omniData.entries[0] : null;
                                 const listEntries = hasHeroCta ? omniData.entries.slice(1) : omniData.entries;
                                 const listOffset = hasHeroCta ? 1 : 0;
-                                const heroVerb =
-                                  hero?.ctaLabel ??
-                                  (hero?.kind === "jump" ? "Go" : hero?.kind === "query" ? "Run" : "Open");
                                 const showList =
                                   listEntries.length > 0 ||
                                   omniData.resultCount > 0 ||
@@ -8325,8 +8647,8 @@ export const App = Html.component({
                                               h.div.class("omni-row-top").children(
                                                 hero.icon
                                                   ? h.span
-                                                      .class("omni-ico-wrap", hero.tone && `tone-${hero.tone}`)
-                                                      .children(icon(h, I[hero.icon], 14))
+                                                      .class("omni-action-ico", hero.tone && `tone-${hero.tone}`)
+                                                      .children(icon(h, I[hero.icon], 15))
                                                   : null,
                                                 hero.badge
                                                   ? h.span
@@ -8364,13 +8686,14 @@ export const App = Html.component({
                                                     )
                                                 : null,
                                             ),
-                                            h.span.class("omni-hero-right").children(
-                                              hero.shortcut ? h.kbd.class("omni-kbd-hint").children(hero.shortcut) : null,
-                                              h.span.class("omni-hero-cta").children(
-                                                heroVerb,
-                                                icon(h, I.arrow, 12),
-                                              ),
-                                            ),
+                                            hero.shortcut || model.omniIndex === 0
+                                              ? h.span.class("omni-hero-right").children(
+                                                  hero.shortcut ? h.kbd.class("omni-kbd-hint").children(hero.shortcut) : null,
+                                                  model.omniIndex === 0
+                                                    ? h.span.class("omni-enter").children(icon(h, I.arrow, 13))
+                                                    : null,
+                                                )
+                                              : null,
                                           ),
                                       )
                                     : null,
@@ -8536,7 +8859,7 @@ export const App = Html.component({
             h.div.class("file-drop-card").children(
               h.div.class("file-drop-title").children("Drop to read locally"),
               h.div.class("file-drop-sub").children(
-                "Supports Logos, YouVersion, route.bible, Obsidian/Markdown, CSV, TSK, and .leaf — zero accounts required.",
+                "Supports Logos (.html/.txt), Olive Tree (.csv), YouVersion, route.bible, Obsidian/Markdown, CSV, TSK, and .leaf — zero accounts required.",
               ),
             ),
           )
@@ -9579,12 +9902,130 @@ export const App = Html.component({
                     .attr("title", "Open optional Graph View (cross-references & version history)")
                     .children("Graph", icon(h, I.arrowUpRight, 12)),
                 ),
-                h.button
-                  .class("nav-ico-btn script-close-btn")
-                  .attr("type", "button")
-                  .attr("aria-label", "Close script drawer")
-                  .on("click", Msg.ClosePanels())
-                  .children(icon(h, I.close, 16)),
+                h.div.class("script-head-actions").children(
+                  h.button
+                    .class("script-head-btn")
+                    .attr("type", "button")
+                    .attr("aria-label", "Import study file")
+                    .attr("title", "Import .leaf, route.bible, Obsidian/MD, HTML, Olive Tree/Readwise CSV, YouVersion, Logos, TSK, or JSON (or press ⌘V to paste)")
+                    .on("click", Msg.ImportLeaf())
+                    .children(icon(h, I.upload, 13), h.span.children("Import")),
+                  h.div.class("export-menu-wrap").children(
+                    h.button
+                      .class("script-head-btn", model.exportMenuOpen && "is-active")
+                      .attr("type", "button")
+                      .attr("aria-haspopup", "menu")
+                      .attr("aria-expanded", model.exportMenuOpen ? "true" : "false")
+                      .attr("aria-label", "Export study file")
+                      .attr("title", "Choose export format")
+                      .on("click", Msg.ToggleExportMenu())
+                      .children(
+                        icon(h, I.download, 13),
+                        h.span.children("Export"),
+                        icon(h, I.caret, 10),
+                      ),
+                    model.exportMenuOpen
+                      ? h.div
+                          .class("export-menu-backdrop")
+                          .on("click", Msg.CloseExportMenu())
+                      : null,
+                    model.exportMenuOpen
+                      ? h.div.class("export-menu").attr("role", "menu").children(
+                          h.div.class("export-menu-head").children("Export format"),
+                          h.button
+                            .class("export-menu-item")
+                            .attr("type", "button")
+                            .attr("role", "menuitem")
+                            .on("click", Msg.ExportLeaf())
+                            .children(
+                              h.span.class("export-menu-top").children(
+                                h.span.class("export-menu-name").children("Interleaf study"),
+                                h.span.class("export-menu-ext").children(".leaf"),
+                              ),
+                              h.span.class("export-menu-desc").children("Canonical plain-text archive (lossless)"),
+                            ),
+                          h.button
+                            .class("export-menu-item")
+                            .attr("type", "button")
+                            .attr("role", "menuitem")
+                            .on("click", Msg.ExportHtml())
+                            .children(
+                              h.span.class("export-menu-top").children(
+                                h.span.class("export-menu-name").children("Printable HTML"),
+                                h.span.class("export-menu-ext").children(".html"),
+                              ),
+                              h.span.class("export-menu-desc").children("Self-contained book layout (prints to paper or PDF)"),
+                            ),
+                          h.button
+                            .class("export-menu-item")
+                            .attr("type", "button")
+                            .attr("role", "menuitem")
+                            .on("click", Msg.ExportMarkdown({ wikilinks: false }))
+                            .children(
+                              h.span.class("export-menu-top").children(
+                                h.span.class("export-menu-name").children("Markdown"),
+                                h.span.class("export-menu-ext").children(".md"),
+                              ),
+                              h.span.class("export-menu-desc").children("Clean notes, highlights & cross-references"),
+                            ),
+                          h.button
+                            .class("export-menu-item")
+                            .attr("type", "button")
+                            .attr("role", "menuitem")
+                            .on("click", Msg.ExportMarkdown({ wikilinks: true }))
+                            .children(
+                              h.span.class("export-menu-top").children(
+                                h.span.class("export-menu-name").children("Obsidian Markdown"),
+                                h.span.class("export-menu-ext").children("[[md]]"),
+                              ),
+                              h.span.class("export-menu-desc").children("With [[wikilinks]] & YAML frontmatter"),
+                            ),
+                          h.button
+                            .class("export-menu-item")
+                            .attr("type", "button")
+                            .attr("role", "menuitem")
+                            .on("click", Msg.ExportCsv())
+                            .children(
+                              h.span.class("export-menu-top").children(
+                                h.span.class("export-menu-name").children("Spreadsheet CSV"),
+                                h.span.class("export-menu-ext").children(".csv"),
+                              ),
+                              h.span.class("export-menu-desc").children("For Excel, Numbers, Google Sheets & Anki"),
+                            ),
+                          h.button
+                            .class("export-menu-item")
+                            .attr("type", "button")
+                            .attr("role", "menuitem")
+                            .on("click", Msg.ExportJson())
+                            .children(
+                              h.span.class("export-menu-top").children(
+                                h.span.class("export-menu-name").children("Structured JSON"),
+                                h.span.class("export-menu-ext").children(".json"),
+                              ),
+                              h.span.class("export-menu-desc").children("Parsed document IR for scripts & agents"),
+                            ),
+                          h.button
+                            .class("export-menu-item")
+                            .attr("type", "button")
+                            .attr("role", "menuitem")
+                            .on("click", Msg.ExportGitRepo())
+                            .children(
+                              h.span.class("export-menu-top").children(
+                                h.span.class("export-menu-name").children("Git repository"),
+                                h.span.class("export-menu-ext").children(".bundle"),
+                              ),
+                              h.span.class("export-menu-desc").children("Full offline commit history (git clone)"),
+                            ),
+                        )
+                      : null,
+                  ),
+                  h.button
+                    .class("nav-ico-btn script-close-btn")
+                    .attr("type", "button")
+                    .attr("aria-label", "Close script drawer")
+                    .on("click", Msg.ClosePanels())
+                    .children(icon(h, I.close, 16)),
+                ),
               ),
               model.scriptTab === "source"
                 ? h.div.class("script-actions").children(
@@ -9639,29 +10080,91 @@ export const App = Html.component({
                       .attr("title", "Format .leaf script canonically")
                       .on("click", Msg.FormatSource())
                       .children(icon(h, I.sparkles, 14)),
-                    h.button
-                      .class("ico-pill")
-                      .attr("type", "button")
-                      .attr("aria-label", "Import study file")
-                      .attr("title", "Import route.bible (.jsonl), .leaf, Markdown/Obsidian, YouVersion, Logos, CSV, TSK, or JSON")
-                      .on("click", Msg.ImportLeaf())
-                      .children(icon(h, I.upload, 14)),
-                    h.button
-                      .class("ico-pill")
-                      .attr("type", "button")
-                      .attr("aria-label", "Export study file")
-                      .attr("title", "Export study file (.leaf)")
-                      .on("click", Msg.ExportLeaf())
-                      .children(icon(h, I.download, 14)),
-                    h.button
-                      .class("drop-pill")
-                      .attr("type", "button")
-                      .attr("title", "Download clean Markdown (.md)")
-                      .on("click", Msg.ExportMarkdown({ wikilinks: false }))
-                      .children(".md"),
                   )
                 : null,
             ),
+
+            model.pasteImportOpen
+              ? h.div.class("import-bar paste-import-bar").children(
+                  h.div.class("import-bar-head").children(
+                    h.span.class("import-bar-title").children("Paste study text"),
+                    h.span.class("import-bar-meta").children("Auto-detects text, Markdown, HTML, CSV, JSON & .leaf"),
+                  ),
+                  h.textarea
+                    .class("paste-import-input")
+                    .attr("rows", "5")
+                    .attr("aria-label", "Paste highlights or notes to import")
+                    .attr(
+                      "placeholder",
+                      "Paste highlights or notes from YouVersion, Bible Gateway, ESV.org, Accordance, Logos, or Markdown…",
+                    )
+                    .value(model.pasteImportDraft)
+                    .on("input", ({ value }) => Msg.PasteImportInput({ value })),
+                  h.div.class("import-bar-controls").children(
+                    h.button
+                      .class("drop-pill is-active")
+                      .attr("type", "button")
+                      .on("click", Msg.SubmitPasteImport())
+                      .children("Preview import"),
+                    h.button
+                      .class("drop-pill")
+                      .attr("type", "button")
+                      .on("click", Msg.ImportLeaf())
+                      .children("Choose file…"),
+                    h.button
+                      .class("drop-pill")
+                      .attr("type", "button")
+                      .on("click", Msg.ClosePasteImport())
+                      .children("Cancel"),
+                  ),
+                )
+              : null,
+
+            model.importError
+              ? h.div.class("import-error-bar").attr("role", "alert").children(
+                  h.div.class("import-bar-head").children(
+                    h.span.class("import-error-title").children(
+                      icon(h, I.info, 14),
+                      h.span.children("Import could not be parsed"),
+                    ),
+                    h.span.class("import-fmt-pill is-err").children(model.importError.format),
+                  ),
+                  h.div.class("import-error-msg").children(model.importError.error),
+                  h.div.class("import-error-hint").children(model.importError.hint),
+                  (() => {
+                    const extraWarnings = model.importError.warnings.filter(
+                      (w) => !model.importError!.error.includes(w),
+                    );
+                    return extraWarnings.length > 0
+                      ? h.div.class("import-error-warns").children(
+                          ...extraWarnings.map((w, i) =>
+                            h.div.key(`iew:${i}`).class("import-error-warn-line").children(w),
+                          ),
+                        )
+                      : null;
+                  })(),
+                  h.div.class("import-error-formats").children(
+                    "Supported: .leaf · route.bible (.leaf, .jsonl) · Obsidian/Markdown (.md) · HTML (.html) · Olive Tree/Readwise CSV · YouVersion · Logos · TSK · JSON",
+                  ),
+                  h.div.class("import-bar-controls").children(
+                    h.button
+                      .class("drop-pill is-active")
+                      .attr("type", "button")
+                      .on("click", Msg.ImportLeaf())
+                      .children("Try another file"),
+                    h.button
+                      .class("drop-pill")
+                      .attr("type", "button")
+                      .on("click", Msg.OpenPasteImport())
+                      .children("Paste text"),
+                    h.button
+                      .class("drop-pill")
+                      .attr("type", "button")
+                      .on("click", Msg.DismissImportError())
+                      .children("Dismiss"),
+                  ),
+                )
+              : null,
 
             model.pendingImport
               ? (() => {
@@ -10303,45 +10806,19 @@ export const App = Html.component({
                             : null,
                         ),
 
-                        // 2. Quiet collapsed disclosure for Exports, Folder & Snapshots
-                        h.div.class("exports-disclosure-card").children(
+                        // 2. Quiet collapsed disclosure for Folder & Snapshots (full-row clickable)
+                        h.div.class("exports-disclosure-card", model.exportsSectionOpen && "is-open").children(
                           h.button
-                            .class("gh-disclosure-btn")
+                            .class("exports-disclosure-btn")
                             .attr("type", "button")
                             .attr("aria-expanded", model.exportsSectionOpen ? "true" : "false")
                             .on("click", Msg.ToggleExportsSection())
                             .children(
-                              h.span.children("Export"),
+                              h.span.class("exports-disclosure-lbl").children("Folder & snapshots"),
                               h.span.class("gh-disclosure-caret").children(model.exportsSectionOpen ? "▾" : "▸"),
                             ),
                           model.exportsSectionOpen
                             ? h.div.class("exports-disclosure-body").children(
-                                h.div.class("local-export-strip").children(
-                                  h.button
-                                    .class("drop-pill")
-                                    .attr("type", "button")
-                                    .attr("title", "Download canonical .leaf study file")
-                                    .on("click", Msg.ExportLeaf())
-                                    .children(".leaf"),
-                                  h.button
-                                    .class("drop-pill")
-                                    .attr("type", "button")
-                                    .attr("title", "Download Markdown (.md)")
-                                    .on("click", Msg.ExportMarkdown({ wikilinks: false }))
-                                    .children(".md"),
-                                  h.button
-                                    .class("drop-pill")
-                                    .attr("type", "button")
-                                    .attr("title", "Download Obsidian Markdown with [[wikilinks]]")
-                                    .on("click", Msg.ExportMarkdown({ wikilinks: true }))
-                                    .children("Obsidian"),
-                                  h.button
-                                    .class("drop-pill")
-                                    .attr("type", "button")
-                                    .attr("title", "Download Git repository (.bundle)")
-                                    .on("click", Msg.ExportGitRepo())
-                                    .children(".bundle"),
-                                ),
                                 h.div.class("obsidian-bridge-row").children(
                                   model.obsFolderName
                                     ? h.div.class("sync-bar-head").children(

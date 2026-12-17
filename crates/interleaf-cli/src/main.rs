@@ -1,6 +1,6 @@
 use interleaf_import::{
-    export_to_markdown, export_to_obsidian_vault, import_to_leaf, ExportMarkdownOptions,
-    ImportOptions,
+    export_to_csv, export_to_html, export_to_json, export_to_markdown, export_to_obsidian_vault,
+    import_to_leaf, ExportMarkdownOptions, ImportOptions,
 };
 use interleaf_core::{
     collect_leaf_paths, combine_documents_to_source, eng_max_verse, evaluate_query,
@@ -9,6 +9,7 @@ use interleaf_core::{
 };
 use std::env;
 use std::fs;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process;
 use std::time::Instant;
@@ -22,8 +23,8 @@ fn usage() {
            interleaf info <path...>                              Print artifact, chain, rule, and blame summary\n  \
            interleaf query <path...> \"<q>\" [--json] [--count]    Query 1+ .leaf files or directories\n  \
            interleaf merge <path...> [options]                   Collapse multiple .leaf files into one canonical file\n  \
-           interleaf import <path...> [options]                  Import route.bible (.jsonl), Markdown/Obsidian, CSV/TSV, YouVersion, Logos, TSK, JSON\n  \
-           interleaf export <path...> [options]                  Export clean Markdown (.md) or Obsidian vault folder (Index.md, Books/, Chains/)\n  \
+           interleaf import <path... | -> [options]              Import route.bible (.jsonl), Markdown/Obsidian, HTML, Olive Tree/Readwise CSV, YouVersion, Logos, TSK, JSON (use - for stdin)\n  \
+           interleaf export <path...> [options]                  Export Markdown (.md), Obsidian vault, printable HTML (.html), CSV (.csv), or JSON (.json)\n  \
            interleaf sync <study.leaf> <vault-dir>               Two-way local sync between a .leaf file and an Obsidian/Markdown folder\n  \
            interleaf bench                                       Run 50-year lifelong archive benchmark (20,000 annotations)\n\n\
          Merge options:\n  \
@@ -35,7 +36,7 @@ fn usage() {
            --order <mode>          canonical | chronological | recent | date-added | date-modified\n  \
            --out <file.leaf>       Write output to file (default: stdout)\n\n\
          Import options:\n  \
-           --from <fmt>            auto (default) | route-bible | markdown | obsidian | csv | tsv | youversion | logos | tsk | json | leaf\n  \
+           --from <fmt>            auto (default) | route-bible | markdown | obsidian | html | csv | tsv | olive-tree | readwise | youversion | logos | tsk | json | leaf\n  \
            --by <actor>            Author/source actor (default: human:reader, or source:tsk for tsk)\n  \
            --title \"<title>\"       Document title\n  \
            --style <style>         Default highlight style (gold|blue|green|pink|purple|orange|underline)\n  \
@@ -46,10 +47,10 @@ fn usage() {
            --into <master.leaf>    Merge imported entries directly into an existing single .leaf file\n  \
            --out <file.leaf>       Write standalone .leaf layer to file (default: stdout)\n\n\
          Export options:\n  \
-           --format <fmt>          markdown (default, single .md) | obsidian (vault folder with Index.md, Books/, Chains/)\n  \
+           --format <fmt>          markdown (default, single .md) | obsidian (vault folder) | html (printable standalone .html) | csv (RFC 4180) | json (document IR)\n  \
            --wikilinks             Emit Obsidian [[REF]] wikilinks in single-file Markdown\n  \
            --no-frontmatter        Omit YAML frontmatter\n  \
-           --out <path>            Output file (.md) or directory (required for --format obsidian)"
+           --out <path>            Output file (.md/.html/.csv/.json) or directory (required for --format obsidian)"
     );
 }
 
@@ -106,7 +107,7 @@ fn walk_import_dir(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
                 .and_then(|s| s.to_str())
                 .map(|s| s.to_ascii_lowercase())
                 .unwrap_or_default();
-            if matches!(ext.as_str(), "md" | "markdown" | "txt" | "csv" | "tsv" | "json" | "jsonl" | "ndjson" | "leaf") {
+            if matches!(ext.as_str(), "md" | "markdown" | "html" | "htm" | "txt" | "csv" | "tsv" | "json" | "jsonl" | "ndjson" | "leaf") {
                 out.push(path);
             }
         }
@@ -508,19 +509,41 @@ fn main() {
                 i += 1;
             }
             if inputs.is_empty() {
-                eprintln!("Usage: interleaf import <path...> [--from auto|markdown|obsidian|csv|tsv|youversion|logos|tsk|json|leaf] [--tag #tag] [--into master.leaf | --out layer.leaf]");
+                eprintln!("Usage: interleaf import <path... | -> [--from auto|route-bible|markdown|obsidian|html|csv|tsv|olive-tree|readwise|youversion|logos|tsk|json|leaf] [--tag #tag] [--into master.leaf | --out layer.leaf]");
                 process::exit(2);
             }
-            let paths = match collect_import_paths(&inputs) {
-                Ok(p) if !p.is_empty() => p,
-                Ok(_) => {
-                    eprintln!("No supported files found to import.");
+            let use_stdin = inputs.len() == 1 && inputs[0] == "-";
+            let loaded_inputs: Vec<(String, String)> = if use_stdin {
+                let mut buf = String::new();
+                if let Err(e) = io::stdin().read_to_string(&mut buf) {
+                    eprintln!("Failed to read stdin: {e}");
                     process::exit(1);
                 }
-                Err(e) => {
-                    eprintln!("{e}");
-                    process::exit(1);
+                vec![("stdin.txt".to_string(), buf)]
+            } else {
+                let paths = match collect_import_paths(&inputs) {
+                    Ok(p) if !p.is_empty() => p,
+                    Ok(_) => {
+                        eprintln!("No supported files found to import.");
+                        process::exit(1);
+                    }
+                    Err(e) => {
+                        eprintln!("{e}");
+                        process::exit(1);
+                    }
+                };
+                let mut pairs = Vec::with_capacity(paths.len());
+                for p in &paths {
+                    let raw = match fs::read_to_string(p) {
+                        Ok(s) => s,
+                        Err(e) => {
+                            eprintln!("Failed to read '{}': {e}", p.display());
+                            process::exit(1);
+                        }
+                    };
+                    pairs.push((p.to_string_lossy().to_string(), raw));
                 }
+                pairs
             };
 
             let mut imported_layers: Vec<LeafSourceFile> = Vec::new();
@@ -530,27 +553,20 @@ fn main() {
             let mut total_reads = 0usize;
             let mut total_skipped = 0usize;
 
-            for p in &paths {
-                let raw = match fs::read_to_string(p) {
-                    Ok(s) => s,
-                    Err(e) => {
-                        eprintln!("Failed to read '{}': {e}", p.display());
-                        process::exit(1);
-                    }
-                };
+            for (name, raw) in &loaded_inputs {
                 let mut file_opts = opts.clone();
-                file_opts.filename = Some(p.to_string_lossy().to_string());
-                let res = import_to_leaf(&raw, &file_opts);
+                file_opts.filename = Some(name.clone());
+                let res = import_to_leaf(raw, &file_opts);
                 total_marks += res.imported_marks;
                 total_notes += res.imported_notes;
                 total_xrefs += res.imported_xrefs;
                 total_reads += res.imported_reads;
                 total_skipped += res.skipped;
                 for w in &res.warnings {
-                    eprintln!("  warn [{}]: {w}", p.display());
+                    eprintln!("  warn [{name}]: {w}");
                 }
                 imported_layers.push(LeafSourceFile {
-                    name: p.to_string_lossy().to_string(),
+                    name: name.clone(),
                     source: res.source,
                 });
             }
@@ -609,14 +625,14 @@ fn main() {
                     process::exit(1);
                 }
                 eprintln!(
-                    "Imported {} file(s) -> {dest} (marks={total_marks} notes={total_notes} xrefs={total_xrefs} reads={total_reads} skipped={total_skipped})",
-                    paths.len()
+                    "Imported {} source(s) -> {dest} (marks={total_marks} notes={total_notes} xrefs={total_xrefs} reads={total_reads} skipped={total_skipped})",
+                    loaded_inputs.len()
                 );
             } else {
                 print!("{final_source}");
                 eprintln!(
-                    "Imported {} file(s) (marks={total_marks} notes={total_notes} xrefs={total_xrefs} reads={total_reads} skipped={total_skipped})",
-                    paths.len()
+                    "Imported {} source(s) (marks={total_marks} notes={total_notes} xrefs={total_xrefs} reads={total_reads} skipped={total_skipped})",
+                    loaded_inputs.len()
                 );
             }
         }
@@ -651,7 +667,7 @@ fn main() {
                 i += 1;
             }
             if inputs.is_empty() {
-                eprintln!("Usage: interleaf export <path...> [--format markdown|obsidian] [--wikilinks] [--out <file.md | dir/>]");
+                eprintln!("Usage: interleaf export <path...> [--format markdown|obsidian|html|csv|json] [--wikilinks] [--out <file | dir/>]");
                 process::exit(2);
             }
             let files = match load_leaf_sources(&inputs) {
@@ -667,53 +683,96 @@ fn main() {
                 combine_documents_to_source(&files, &CombineOptions { dedupe: true, ..Default::default() }).source
             };
 
-            if format == "obsidian" {
-                let Some(dest_dir) = out_path else {
-                    eprintln!("Obsidian vault export requires --out <vault-dir>.");
-                    process::exit(2);
-                };
-                let opts = ExportMarkdownOptions {
-                    wikilinks: true,
-                    include_rules: true,
-                    include_frontmatter,
-                };
-                let vault = export_to_obsidian_vault(&source, &opts);
-                let root = Path::new(&dest_dir);
-                for f in &vault.files {
-                    let full = root.join(&f.path);
-                    if let Some(parent) = full.parent() {
-                        if let Err(e) = fs::create_dir_all(parent) {
-                            eprintln!("Failed to create '{}': {e}", parent.display());
+            match format.as_str() {
+                "obsidian" => {
+                    let Some(dest_dir) = out_path else {
+                        eprintln!("Obsidian vault export requires --out <vault-dir>.");
+                        process::exit(2);
+                    };
+                    let opts = ExportMarkdownOptions {
+                        wikilinks: true,
+                        include_rules: true,
+                        include_frontmatter,
+                    };
+                    let vault = export_to_obsidian_vault(&source, &opts);
+                    let root = Path::new(&dest_dir);
+                    for f in &vault.files {
+                        let full = root.join(&f.path);
+                        if let Some(parent) = full.parent() {
+                            if let Err(e) = fs::create_dir_all(parent) {
+                                eprintln!("Failed to create '{}': {e}", parent.display());
+                                process::exit(1);
+                            }
+                        }
+                        if let Err(e) = fs::write(&full, &f.content) {
+                            eprintln!("Failed to write '{}': {e}", full.display());
                             process::exit(1);
                         }
                     }
-                    if let Err(e) = fs::write(&full, &f.content) {
-                        eprintln!("Failed to write '{}': {e}", full.display());
-                        process::exit(1);
+                    eprintln!(
+                        "Exported Obsidian vault -> {dest_dir} ({} files, {} books, {} chains, {} artifacts)",
+                        vault.files.len(),
+                        vault.book_count,
+                        vault.chain_count,
+                        vault.artifact_count
+                    );
+                }
+                "html" | "htm" => {
+                    let html = export_to_html(&source, true);
+                    if let Some(dest) = out_path {
+                        if let Err(e) = fs::write(&dest, &html) {
+                            eprintln!("Failed to write '{dest}': {e}");
+                            process::exit(1);
+                        }
+                        eprintln!("Exported archival HTML -> {dest}");
+                    } else {
+                        print!("{html}");
                     }
                 }
-                eprintln!(
-                    "Exported Obsidian vault -> {dest_dir} ({} files, {} books, {} chains, {} artifacts)",
-                    vault.files.len(),
-                    vault.book_count,
-                    vault.chain_count,
-                    vault.artifact_count
-                );
-            } else {
-                let opts = ExportMarkdownOptions {
-                    wikilinks,
-                    include_rules: true,
-                    include_frontmatter,
-                };
-                let md = export_to_markdown(&source, &opts);
-                if let Some(dest) = out_path {
-                    if let Err(e) = fs::write(&dest, &md) {
-                        eprintln!("Failed to write '{dest}': {e}");
-                        process::exit(1);
+                "csv" => {
+                    let csv = export_to_csv(&source);
+                    if let Some(dest) = out_path {
+                        if let Err(e) = fs::write(&dest, &csv) {
+                            eprintln!("Failed to write '{dest}': {e}");
+                            process::exit(1);
+                        }
+                        eprintln!("Exported CSV -> {dest}");
+                    } else {
+                        print!("{csv}");
                     }
-                    eprintln!("Exported Markdown -> {dest}");
-                } else {
-                    print!("{md}");
+                }
+                "json" => {
+                    let json = export_to_json(&source);
+                    if let Some(dest) = out_path {
+                        if let Err(e) = fs::write(&dest, &json) {
+                            eprintln!("Failed to write '{dest}': {e}");
+                            process::exit(1);
+                        }
+                        eprintln!("Exported JSON -> {dest}");
+                    } else {
+                        print!("{json}");
+                    }
+                }
+                "markdown" | "md" => {
+                    let opts = ExportMarkdownOptions {
+                        wikilinks,
+                        include_rules: true,
+                        include_frontmatter,
+                    };
+                    let md = export_to_markdown(&source, &opts);
+                    if let Some(dest) = out_path {
+                        if let Err(e) = fs::write(&dest, &md) {
+                            eprintln!("Failed to write '{dest}': {e}");
+                            process::exit(1);
+                        }
+                        eprintln!("Exported Markdown -> {dest}");
+                    } else {
+                        print!("{md}");
+                    }
+                }
+                other => {
+                    eprintln!("Unknown --format '{other}'. Expected: markdown, obsidian, html, csv, json.");
+                    process::exit(2);
                 }
             }
         }

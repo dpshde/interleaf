@@ -11,7 +11,8 @@
     "./highlight": "./src/core/highlight.ts"
   },
   "scripts": {
-    "sync:agentic": "node scripts/sync-agentic.mjs",
+    "sync:agentic": "node scripts/sync-agentic.mjs && node scripts/sync-pwa.mjs",
+    "sync:pwa": "node scripts/sync-pwa.mjs",
     "sync:route-bible": "node scripts/sync-route-bible-suggestions.mjs",
     "check:agentic": "node scripts/check-agentic.mjs",
     "build:wasm": "cargo build --release --target wasm32-unknown-unknown --manifest-path crates/Cargo.toml -p interleaf-wasm && cp crates/target/wasm32-unknown-unknown/release/interleaf_wasm.wasm src/core/interleaf_wasm.wasm && (command -v wasm-opt >/dev/null 2>&1 && wasm-opt -Oz --all-features --strip-debug --strip-producers src/core/interleaf_wasm.wasm -o src/core/interleaf_wasm.wasm || true)",

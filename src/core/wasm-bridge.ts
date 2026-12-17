@@ -29,6 +29,9 @@ interface InterleafWasmExports {
   wasm_import_to_leaf(ptr: number, len: number): number;
   wasm_export_markdown(ptr: number, len: number): number;
   wasm_export_obsidian(ptr: number, len: number): number;
+  wasm_export_html(ptr: number, len: number): number;
+  wasm_export_csv(ptr: number, len: number): number;
+  wasm_export_json(ptr: number, len: number): number;
 }
 
 let encoder: TextEncoder | null = null;
@@ -120,7 +123,10 @@ export type WasmFnName =
   | "wasm_normalize_external_ref"
   | "wasm_import_to_leaf"
   | "wasm_export_markdown"
-  | "wasm_export_obsidian";
+  | "wasm_export_obsidian"
+  | "wasm_export_html"
+  | "wasm_export_csv"
+  | "wasm_export_json";
 
 export function callWasm(fn: WasmFnName, input: string): string {
   const ex = getExports();

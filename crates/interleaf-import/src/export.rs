@@ -1090,3 +1090,720 @@ pub fn export_to_obsidian_vault(
         artifact_count: doc.artifacts.len(),
     }
 }
+
+fn escape_html(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 16);
+    for ch in s.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn render_inline_html(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len() + 32);
+    let mut rest = raw;
+    while let Some(open) = rest.find("[[") {
+        out.push_str(&escape_html(&rest[..open]));
+        let after = &rest[open + 2..];
+        if let Some(close) = after.find("]]") {
+            let inner = after[..close].trim();
+            if let Some((canon, _)) = crate::normalize_external_ref(inner) {
+                let label = human_ref_label(&canon);
+                if let Some(url) = route_bible_url(&canon) {
+                    out.push_str(&format!(
+                        "<a class=\"ref-link\" href=\"{}\">{}</a>",
+                        escape_html(&url),
+                        escape_html(&label)
+                    ));
+                } else {
+                    out.push_str(&escape_html(&label));
+                }
+            } else {
+                out.push_str(&escape_html(&rest[open..open + 2 + close + 2]));
+            }
+            rest = &after[close + 2..];
+        } else {
+            out.push_str(&escape_html(&rest[open..]));
+            return out;
+        }
+    }
+    out.push_str(&escape_html(rest));
+    out
+}
+
+fn render_note_body_html(out: &mut String, text: &str) {
+    let mut in_list = false;
+    let mut para_buf: Vec<String> = Vec::new();
+
+    let flush_para = |buf: &mut Vec<String>, dst: &mut String| {
+        if buf.is_empty() {
+            return;
+        }
+        dst.push_str("<p>");
+        for (i, line) in buf.iter().enumerate() {
+            if i > 0 {
+                dst.push_str("<br>");
+            }
+            dst.push_str(&render_inline_html(line));
+        }
+        dst.push_str("</p>\n");
+        buf.clear();
+    };
+
+    for raw_line in text.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() {
+            flush_para(&mut para_buf, out);
+            if in_list {
+                out.push_str("</ul>\n");
+                in_list = false;
+            }
+            continue;
+        }
+
+        // Handle `- item`, `* item`, and legacy `-- item` / `--- item` outline bullets
+        let bullet_text: Option<&str> = if let Some(b) = trimmed.strip_prefix("- ").or_else(|| trimmed.strip_prefix("* ")) {
+            Some(b.trim())
+        } else {
+            let dashes = trimmed.bytes().take_while(|&b| b == b'-').count();
+            if (2..=6).contains(&dashes) {
+                trimmed[dashes..].strip_prefix(' ').map(str::trim)
+            } else {
+                None
+            }
+        };
+
+        if let Some(item) = bullet_text {
+            flush_para(&mut para_buf, out);
+            if !in_list {
+                out.push_str("<ul class=\"note-list\">\n");
+                in_list = true;
+            }
+            out.push_str(&format!("<li>{}</li>\n", render_inline_html(item)));
+        } else {
+            if in_list {
+                out.push_str("</ul>\n");
+                in_list = false;
+            }
+            para_buf.push(trimmed.to_string());
+        }
+    }
+    flush_para(&mut para_buf, out);
+    if in_list {
+        out.push_str("</ul>\n");
+    }
+}
+
+fn render_provenance_badge_html(
+    blame: &Blame,
+    header_by: Option<&str>,
+    header_date: Option<&str>,
+    include_date: bool,
+) -> Option<String> {
+    let label = format_blame_note(blame, header_by, header_date, include_date)?;
+    let cls = if blame.by.starts_with("ai:") {
+        if blame.verified_by.is_some() {
+            "prov prov-verified"
+        } else {
+            "prov prov-ai"
+        }
+    } else {
+        "prov"
+    };
+    Some(format!("<span class=\"{cls}\">{}</span>", escape_html(&label)))
+}
+
+fn style_class_safe(style: &str) -> &'static str {
+    match style {
+        "gold" => "gold",
+        "blue" => "blue",
+        "green" => "green",
+        "pink" => "pink",
+        "purple" => "purple",
+        "orange" => "orange",
+        "underline" => "underline",
+        _ => "gold",
+    }
+}
+
+/// Exports a `.leaf` document into a single self-contained, zero-dependency HTML5 file
+/// with book typography and `@media print` rules for saving as PDF or printing and binding.
+pub fn export_to_html(source: &str, include_rules: bool) -> String {
+    let doc = parse_document(source);
+    let sections = collect_sections(&doc);
+    let by_book = group_refs_by_book(&sections);
+    let total_passages: usize = by_book.values().map(|(_, _, refs)| refs.len()).sum();
+    let has_rules = include_rules && !doc.rules.is_empty();
+    let title = doc
+        .header
+        .title
+        .clone()
+        .unwrap_or_else(|| "Bible Study".to_string());
+
+    let mut meta_parts: Vec<String> = Vec::new();
+    if let Some(ref by) = doc.header.by {
+        meta_parts.push(by.clone());
+    }
+    meta_parts.push(format!("v11n {}", doc.header.v11n));
+    if let Some(ref date) = doc.header.date {
+        meta_parts.push(date.clone());
+    }
+    if !by_book.is_empty() {
+        meta_parts.push(format!(
+            "{} {}",
+            by_book.len(),
+            if by_book.len() == 1 { "book" } else { "books" }
+        ));
+    }
+    if total_passages > 0 {
+        meta_parts.push(format!(
+            "{total_passages} {}",
+            if total_passages == 1 { "passage" } else { "passages" }
+        ));
+    }
+    if !doc.chains.is_empty() {
+        meta_parts.push(format!(
+            "{} {}",
+            doc.chains.len(),
+            if doc.chains.len() == 1 { "chain" } else { "chains" }
+        ));
+    }
+    if has_rules {
+        meta_parts.push(format!(
+            "{} {}",
+            doc.rules.len(),
+            if doc.rules.len() == 1 { "rule" } else { "rules" }
+        ));
+    }
+
+    let mut out = String::with_capacity(source.len() * 2 + 4096);
+    out.push_str("<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n");
+    out.push_str("<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n");
+    out.push_str("<meta name=\"generator\" content=\"Interleaf (.leaf)\">\n");
+    out.push_str("<link rel=\"icon\" type=\"image/svg+xml\" href=\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32' fill='none'%3E%3Crect width='32' height='32' rx='5' fill='%23c33d29'/%3E%3Crect x='4.5' y='4.5' width='23' height='23' stroke='%23f8f6e7' stroke-width='1.6'/%3E%3Cline x1='16' y1='4.5' x2='16' y2='27.5' stroke='%23f8f6e7' stroke-width='1.2' opacity='.72'/%3E%3Cline x1='4.5' y1='16' x2='27.5' y2='16' stroke='%23f8f6e7' stroke-width='1.2' opacity='.72'/%3E%3Cline x1='4.5' y1='4.5' x2='27.5' y2='27.5' stroke='%23f8f6e7' stroke-width='1.1' opacity='.6'/%3E%3Cline x1='27.5' y1='4.5' x2='4.5' y2='27.5' stroke='%23f8f6e7' stroke-width='1.1' opacity='.6'/%3E%3C/svg%3E\">\n");
+    out.push_str(&format!("<title>{}</title>\n", escape_html(&title)));
+    out.push_str(
+        "<style>\n\
+:root{--bg:#faf8f1;--subtle:#f2ede2;--ink:#1a1a1a;--soft:#5c5851;--rule:rgba(26,26,26,.14);--accent:#c33d29;--accent-ink:#9d2b1b;--ai:#683ea1;--ai-soft:rgba(104,62,161,.1);--ok:#1d6840;--ok-soft:rgba(29,104,64,.1);--hl-gold:rgba(195,140,41,.22);--hl-blue:rgba(84,148,224,.24);--hl-green:rgba(56,142,92,.22);--hl-pink:rgba(209,88,128,.22);--hl-purple:rgba(130,88,196,.22);--hl-orange:rgba(214,118,52,.22);}\n\
+*{box-sizing:border-box;}\n\
+html{background:var(--bg);color:var(--ink);font-family:\"Newsreader\",\"Literata\",\"Iowan Old Style\",Georgia,serif;font-size:17px;line-height:1.62;-webkit-font-smoothing:antialiased;}\n\
+body{margin:0 auto;max-width:44rem;padding:2.5rem 1.5rem 4rem;}\n\
+a{color:var(--accent-ink);text-decoration:none;border-bottom:1px solid rgba(157,43,27,.28);}\n\
+a:hover{border-bottom-color:var(--accent);}\n\
+.doc-head{border-bottom:1.5px solid var(--accent);padding-bottom:1.1rem;margin-bottom:1.75rem;display:flex;justify-content:space-between;align-items:flex-end;gap:1rem;flex-wrap:wrap;}\n\
+.doc-head h1{margin:0 0 .35rem;font-size:2rem;line-height:1.15;letter-spacing:-.02em;font-weight:700;}\n\
+.doc-meta{margin:0;font-family:ui-monospace,\"JetBrains Mono\",Menlo,monospace;font-size:.78rem;color:var(--soft);font-variant-numeric:tabular-nums;}\n\
+.print-btn{font-family:-apple-system,BlinkMacSystemFont,\"Source Sans 3\",sans-serif;font-size:.82rem;font-weight:600;padding:.45rem .85rem;border:1px solid rgba(26,26,26,.24);border-radius:4px;background:#fffefa;color:var(--ink);cursor:pointer;white-space:nowrap;}\n\
+.print-btn:hover{border-color:var(--accent);color:var(--accent-ink);}\n\
+.toc{margin:0 0 2rem;padding:.9rem 1.1rem;background:var(--subtle);border:1px solid var(--rule);border-radius:4px;font-family:-apple-system,BlinkMacSystemFont,\"Source Sans 3\",sans-serif;font-size:.86rem;}\n\
+.toc-title{margin:0 0 .45rem;font-size:.74rem;text-transform:uppercase;letter-spacing:.08em;color:var(--soft);font-weight:600;}\n\
+.toc ul{margin:0;padding-left:1.15rem;columns:2;column-gap:1.5rem;}\n\
+.toc li{margin:.15rem 0;break-inside:avoid;}\n\
+.book{margin-top:2.2rem;}\n\
+.book h2,.section-h2{margin:0 0 1rem;padding-bottom:.35rem;border-bottom:1px solid var(--rule);font-size:1.35rem;letter-spacing:-.01em;}\n\
+.passage{margin:0 0 1.45rem;padding-bottom:1.1rem;border-bottom:1px solid var(--rule);break-inside:avoid;}\n\
+.passage:last-child{border-bottom:none;}\n\
+.passage h3{margin:0 0 .55rem;font-size:1.05rem;font-weight:700;}\n\
+.hl{margin:.45rem 0 .75rem;padding:.5rem .85rem;border-left:3px solid var(--accent);background:var(--subtle);}\n\
+.hl mark,.hl-whole mark{background:var(--hl-gold);color:inherit;padding:.08em .22em;border-radius:2px;-webkit-box-decoration-break:clone;box-decoration-break:clone;}\n\
+.hl-blue mark{background:var(--hl-blue);}.hl-green mark{background:var(--hl-green);}.hl-pink mark{background:var(--hl-pink);}.hl-purple mark{background:var(--hl-purple);}.hl-orange mark{background:var(--hl-orange);}\n\
+.hl-underline mark{background:transparent;border-bottom:1.5px solid var(--ink);border-radius:0;padding:0;}\n\
+.hl footer,.meta-line,.note-foot{margin-top:.35rem;font-family:ui-monospace,\"JetBrains Mono\",Menlo,monospace;font-size:.75rem;color:var(--soft);font-variant-numeric:tabular-nums;}\n\
+.hl-whole{margin:.4rem 0 .65rem;font-size:.92rem;}\n\
+.note{margin:.55rem 0 .75rem;}\n\
+.note p{margin:.35rem 0;}\n\
+.note-list{margin:.35rem 0;padding-left:1.3rem;}\n\
+.note-list li{margin:.2rem 0;}\n\
+.tag{display:inline-block;font-family:ui-monospace,\"JetBrains Mono\",Menlo,monospace;font-size:.74rem;color:var(--accent-ink);margin-right:.35rem;}\n\
+.prov{display:inline-block;font-family:ui-monospace,\"JetBrains Mono\",Menlo,monospace;font-size:.73rem;color:var(--soft);}\n\
+.prov-ai{color:var(--ai);background:var(--ai-soft);padding:.05rem .35rem;border-radius:3px;}\n\
+.prov-verified{color:var(--ok);background:var(--ok-soft);padding:.05rem .35rem;border-radius:3px;}\n\
+.meta-row{margin:.45rem 0;font-size:.9rem;}\n\
+.meta-row ul{margin:.25rem 0 0;padding-left:1.25rem;}\n\
+.chain-item{margin:0 0 1.1rem;break-inside:avoid;}\n\
+.chain-item h3{margin:0 0 .25rem;font-size:1.02rem;}\n\
+.rule-list{padding-left:1.25rem;font-size:.9rem;}\n\
+.rule-list code{font-family:ui-monospace,\"JetBrains Mono\",Menlo,monospace;font-size:.82rem;background:var(--subtle);padding:.08rem .3rem;border-radius:3px;}\n\
+.colophon{margin-top:3rem;padding-top:1rem;border-top:1px solid var(--rule);font-family:ui-monospace,\"JetBrains Mono\",Menlo,monospace;font-size:.74rem;color:var(--soft);}\n\
+@page{margin:18mm 16mm;}\n\
+@media (max-width:600px){.toc ul{columns:1;}}\n\
+@media print{html{background:#fff;color:#111;font-size:11pt;line-height:1.5;}body{max-width:none;padding:0;}.no-print{display:none!important;}a{color:#111;border-bottom:none;}.hl,.hl mark,.hl-whole mark,.prov-ai,.prov-verified{-webkit-print-color-adjust:exact;print-color-adjust:exact;}.toc{background:#fff;}h2,h3{break-after:avoid;}}\n\
+</style>\n</head>\n<body>\n",
+    );
+
+    // Header
+    out.push_str("<header class=\"doc-head\">\n<div>\n");
+    out.push_str(&format!("<h1>{}</h1>\n", escape_html(&title)));
+    if !meta_parts.is_empty() {
+        out.push_str(&format!(
+            "<p class=\"doc-meta\">{}</p>\n",
+            escape_html(&meta_parts.join(" · "))
+        ));
+    }
+    out.push_str("</div>\n<button type=\"button\" class=\"print-btn no-print\" onclick=\"window.print()\">Print / Save PDF</button>\n</header>\n");
+
+    // Table of contents
+    let show_toc = by_book.len() >= 2 || total_passages >= 4 || !doc.chains.is_empty() || has_rules;
+    if show_toc {
+        out.push_str("<nav class=\"toc\" aria-label=\"Table of contents\">\n<p class=\"toc-title\">Contents</p>\n<ul>\n");
+        for (_, (_, book_name, refs)) in &by_book {
+            let slug = gfm_slug(book_name);
+            out.push_str(&format!(
+                "<li><a href=\"#{}\">{}</a> <span class=\"doc-meta\">({})</span></li>\n",
+                escape_html(&slug),
+                escape_html(book_name),
+                refs.len()
+            ));
+        }
+        if !doc.chains.is_empty() {
+            out.push_str(&format!(
+                "<li><a href=\"#chains\">Chains</a> <span class=\"doc-meta\">({})</span></li>\n",
+                doc.chains.len()
+            ));
+        }
+        if has_rules {
+            out.push_str(&format!(
+                "<li><a href=\"#rules\">Rules</a> <span class=\"doc-meta\">({})</span></li>\n",
+                doc.rules.len()
+            ));
+        }
+        out.push_str("</ul>\n</nav>\n");
+    }
+
+    // Books & passages
+    let header_by = doc.header.by.as_deref();
+    let header_date = doc.header.date.as_deref();
+    for (_, (_, book_name, refs)) in &by_book {
+        let slug = gfm_slug(book_name);
+        out.push_str(&format!(
+            "<section class=\"book\" id=\"{}\">\n<h2>{}</h2>\n",
+            escape_html(&slug),
+            escape_html(book_name)
+        ));
+        for r in refs {
+            let Some(sec) = sections.get(r) else { continue };
+            let label = human_ref_label(r);
+            let rslug = gfm_slug(&label);
+            out.push_str(&format!("<article class=\"passage\" id=\"{}\">\n", escape_html(&rslug)));
+            if let Some(url) = route_bible_url(r) {
+                out.push_str(&format!(
+                    "<h3><a href=\"{}\">{}</a></h3>\n",
+                    escape_html(&url),
+                    escape_html(&label)
+                ));
+            } else {
+                out.push_str(&format!("<h3>{}</h3>\n", escape_html(&label)));
+            }
+
+            // Highlights
+            for (style, quote, tr, tags, blame) in &sec.marks {
+                let st = style_class_safe(style);
+                let mut foot: Vec<String> = Vec::new();
+                foot.push(format!("Highlight: {}", escape_html(st)));
+                if let Some(t) = tr {
+                    foot.push(escape_html(t));
+                }
+                if !tags.is_empty() {
+                    let t_html: Vec<String> = tags
+                        .iter()
+                        .map(|t| format!("<span class=\"tag\">{}</span>", escape_html(t)))
+                        .collect();
+                    foot.push(t_html.join(" "));
+                }
+                if let Some(badge) = render_provenance_badge_html(blame, header_by, header_date, true) {
+                    foot.push(badge);
+                }
+                if let Some(q) = quote {
+                    out.push_str(&format!(
+                        "<blockquote class=\"hl hl-{st}\"><mark>{}</mark><footer>— {}</footer></blockquote>\n",
+                        escape_html(q),
+                        foot.join(" · ")
+                    ));
+                } else {
+                    out.push_str(&format!(
+                        "<p class=\"hl-whole hl-{st}\"><mark>Highlight</mark> <span class=\"meta-line\">({})</span></p>\n",
+                        foot.join(" · ")
+                    ));
+                }
+            }
+
+            // Margin notes
+            for (text, tags, blame) in &sec.notes {
+                out.push_str("<div class=\"note\">\n");
+                render_note_body_html(&mut out, text);
+                let mut foot: Vec<String> = Vec::new();
+                if !tags.is_empty() {
+                    let t_html: Vec<String> = tags
+                        .iter()
+                        .filter(|t| !text.contains(t.as_str()))
+                        .map(|t| format!("<span class=\"tag\">{}</span>", escape_html(t)))
+                        .collect();
+                    if !t_html.is_empty() {
+                        foot.push(t_html.join(" "));
+                    }
+                }
+                if let Some(badge) = render_provenance_badge_html(blame, header_by, header_date, true) {
+                    foot.push(badge);
+                }
+                if !foot.is_empty() {
+                    out.push_str(&format!("<div class=\"note-foot\">{}</div>\n", foot.join(" · ")));
+                }
+                out.push_str("</div>\n");
+            }
+
+            // Cross-references
+            if !sec.xrefs.is_empty() {
+                out.push_str("<div class=\"meta-row\"><strong>Cross-references:</strong>");
+                if sec.xrefs.len() == 1 {
+                    let (to, bidir, rel, blame) = sec.xrefs[0];
+                    let arrow = if bidir { "↔" } else { "→" };
+                    let to_label = human_ref_label(to);
+                    let to_html = match route_bible_url(to) {
+                        Some(u) => format!("<a href=\"{}\">{}</a>", escape_html(&u), escape_html(&to_label)),
+                        None => escape_html(&to_label),
+                    };
+                    let mut det = Vec::new();
+                    if rel != "see" {
+                        det.push(escape_html(rel));
+                    }
+                    if let Some(badge) = render_provenance_badge_html(blame, header_by, header_date, true) {
+                        det.push(badge);
+                    }
+                    if det.is_empty() {
+                        out.push_str(&format!(" {arrow} {to_html}</div>\n"));
+                    } else {
+                        out.push_str(&format!(" {arrow} {to_html} <span class=\"meta-line\">({})</span></div>\n", det.join(" · ")));
+                    }
+                } else {
+                    out.push_str("<ul>\n");
+                    for (to, bidir, rel, blame) in &sec.xrefs {
+                        let arrow = if *bidir { "↔" } else { "→" };
+                        let to_label = human_ref_label(to);
+                        let to_html = match route_bible_url(to) {
+                            Some(u) => format!("<a href=\"{}\">{}</a>", escape_html(&u), escape_html(&to_label)),
+                            None => escape_html(&to_label),
+                        };
+                        let mut det = Vec::new();
+                        if *rel != "see" {
+                            det.push(escape_html(rel));
+                        }
+                        if let Some(badge) = render_provenance_badge_html(blame, header_by, header_date, true) {
+                            det.push(badge);
+                        }
+                        if det.is_empty() {
+                            out.push_str(&format!("<li>{arrow} {to_html}</li>\n"));
+                        } else {
+                            out.push_str(&format!("<li>{arrow} {to_html} <span class=\"meta-line\">({})</span></li>\n", det.join(" · ")));
+                        }
+                    }
+                    out.push_str("</ul></div>\n");
+                }
+            }
+
+            // Reading log
+            if !sec.reads.is_empty() {
+                let mut parts = Vec::new();
+                for (dt, plan, tr, blame) in &sec.reads {
+                    let mut det = Vec::new();
+                    if let Some(p) = plan {
+                        det.push(format!("plan &quot;{}&quot;", escape_html(p)));
+                    }
+                    if let Some(t) = tr {
+                        det.push(escape_html(t));
+                    }
+                    if let Some(badge) = render_provenance_badge_html(blame, header_by, header_date, false) {
+                        det.push(badge);
+                    }
+                    if det.is_empty() {
+                        parts.push(escape_html(dt));
+                    } else {
+                        parts.push(format!("{} <span class=\"meta-line\">({})</span>", escape_html(dt), det.join(" · ")));
+                    }
+                }
+                out.push_str(&format!(
+                    "<div class=\"meta-row\"><strong>Read:</strong> {}</div>\n",
+                    parts.join(", ")
+                ));
+            }
+
+            out.push_str("</article>\n");
+        }
+        out.push_str("</section>\n");
+    }
+
+    // Chains
+    if !doc.chains.is_empty() {
+        out.push_str("<section class=\"book\" id=\"chains\">\n<h2 class=\"section-h2\">Chains</h2>\n");
+        for c in &doc.chains {
+            let hops: Vec<String> = c
+                .refs
+                .iter()
+                .map(|r| {
+                    let lbl = human_ref_label(r);
+                    match route_bible_url(r) {
+                        Some(u) => format!("<a href=\"{}\">{}</a>", escape_html(&u), escape_html(&lbl)),
+                        None => escape_html(&lbl),
+                    }
+                })
+                .collect();
+            let mut det = Vec::new();
+            if c.rel != "see" {
+                det.push(escape_html(&c.rel));
+            }
+            if let Some(badge) = render_provenance_badge_html(&c.blame, header_by, header_date, true) {
+                det.push(badge);
+            }
+            out.push_str("<div class=\"chain-item\">\n");
+            out.push_str(&format!("<h3>{}</h3>\n", escape_html(&c.name)));
+            if det.is_empty() {
+                out.push_str(&format!("<p>{}</p>\n", hops.join(" → ")));
+            } else {
+                out.push_str(&format!(
+                    "<p>{} <span class=\"meta-line\">({})</span></p>\n",
+                    hops.join(" → "),
+                    det.join(" · ")
+                ));
+            }
+            out.push_str("</div>\n");
+        }
+        out.push_str("</section>\n");
+    }
+
+    // Rules
+    if has_rules {
+        out.push_str("<section class=\"book\" id=\"rules\">\n<h2 class=\"section-h2\">Rules</h2>\n<ul class=\"rule-list\">\n");
+        for r in &doc.rules {
+            out.push_str(&format!("<li><strong>{}</strong>", escape_html(&r.name)));
+            if let Some(badge) = render_provenance_badge_html(&r.blame, header_by, header_date, true) {
+                out.push_str(&format!(" {badge}"));
+            }
+            out.push_str(&format!(": <code>where {}</code>", escape_html(&r.where_expr)));
+            if let Some(ref st) = r.style {
+                out.push_str(&format!(" → mark <code>{}</code>", escape_html(st)));
+                for t in &r.tags {
+                    out.push_str(&format!(" <span class=\"tag\">{}</span>", escape_html(t)));
+                }
+            }
+            if !r.apply_tags.is_empty() {
+                out.push_str(" → tag");
+                for t in &r.apply_tags {
+                    out.push_str(&format!(" <span class=\"tag\">{}</span>", escape_html(t)));
+                }
+            }
+            out.push_str("</li>\n");
+        }
+        out.push_str("</ul>\n</section>\n");
+    }
+
+    out.push_str("<footer class=\"colophon\">Interleaf (.leaf) · Self-contained archival HTML — opens in any browser, prints cleanly to paper or PDF.</footer>\n</body>\n</html>\n");
+    out
+}
+
+fn push_csv_cell(out: &mut String, val: &str) {
+    let needs_quote = val.contains(',') || val.contains('"') || val.contains('\n') || val.contains('\r');
+    if !needs_quote {
+        out.push_str(val);
+        return;
+    }
+    out.push('"');
+    for ch in val.chars() {
+        if ch == '"' {
+            out.push_str("\"\"");
+        } else {
+            out.push(ch);
+        }
+    }
+    out.push('"');
+}
+
+fn push_csv_row(out: &mut String, cells: &[&str]) {
+    for (i, cell) in cells.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        push_csv_cell(out, cell);
+    }
+    out.push('\n');
+}
+
+/// Exports all non-chain-derived `.leaf` artifacts into RFC 4180 CSV for spreadsheets,
+/// Airtable, Notion, Anki, and round-trip re-import.
+pub fn export_to_csv(source: &str) -> String {
+    let doc = parse_document(source);
+    let mut rows: Vec<(String, u8, [String; 14])> = Vec::new();
+
+    for a in &doc.artifacts {
+        match a {
+            Artifact::Mark {
+                ref_str,
+                style,
+                quote,
+                tr,
+                tags,
+                blame,
+                ..
+            } => {
+                rows.push((
+                    ref_str.clone(),
+                    0,
+                    [
+                        ref_str.clone(),
+                        "mark".into(),
+                        style.clone(),
+                        quote.clone().unwrap_or_default(),
+                        String::new(),
+                        String::new(),
+                        String::new(),
+                        tags.join(" "),
+                        tr.clone().unwrap_or_default(),
+                        blame.date.clone().unwrap_or_default(),
+                        String::new(),
+                        blame.by.clone(),
+                        blame.verified_by.clone().unwrap_or_default(),
+                        blame.verified_date.clone().unwrap_or_default(),
+                    ],
+                ));
+            }
+            Artifact::Note {
+                ref_str,
+                text,
+                tags,
+                blame,
+                ..
+            } => {
+                rows.push((
+                    ref_str.clone(),
+                    1,
+                    [
+                        ref_str.clone(),
+                        "note".into(),
+                        String::new(),
+                        String::new(),
+                        text.clone(),
+                        String::new(),
+                        String::new(),
+                        tags.join(" "),
+                        String::new(),
+                        blame.date.clone().unwrap_or_default(),
+                        String::new(),
+                        blame.by.clone(),
+                        blame.verified_by.clone().unwrap_or_default(),
+                        blame.verified_date.clone().unwrap_or_default(),
+                    ],
+                ));
+            }
+            Artifact::Xref {
+                from,
+                to,
+                bidirectional,
+                rel,
+                blame,
+                from_chain,
+                ..
+            } => {
+                if *from_chain {
+                    continue;
+                }
+                let target = if *bidirectional {
+                    format!("<-> {to}")
+                } else {
+                    to.clone()
+                };
+                rows.push((
+                    from.clone(),
+                    2,
+                    [
+                        from.clone(),
+                        "xref".into(),
+                        String::new(),
+                        String::new(),
+                        String::new(),
+                        target,
+                        rel.clone(),
+                        String::new(),
+                        String::new(),
+                        blame.date.clone().unwrap_or_default(),
+                        String::new(),
+                        blame.by.clone(),
+                        blame.verified_by.clone().unwrap_or_default(),
+                        blame.verified_date.clone().unwrap_or_default(),
+                    ],
+                ));
+            }
+            Artifact::Read {
+                ref_str,
+                date,
+                plan,
+                tr,
+                blame,
+                ..
+            } => {
+                rows.push((
+                    ref_str.clone(),
+                    3,
+                    [
+                        ref_str.clone(),
+                        "read".into(),
+                        String::new(),
+                        String::new(),
+                        String::new(),
+                        String::new(),
+                        String::new(),
+                        String::new(),
+                        tr.clone().unwrap_or_default(),
+                        date.clone(),
+                        plan.clone().unwrap_or_default(),
+                        blame.by.clone(),
+                        blame.verified_by.clone().unwrap_or_default(),
+                        blame.verified_date.clone().unwrap_or_default(),
+                    ],
+                ));
+            }
+        }
+    }
+
+    rows.sort_by(|a, b| compare_canonical_ref(&a.0, &b.0).then_with(|| a.1.cmp(&b.1)));
+
+    let mut out = String::with_capacity(rows.len() * 96 + 128);
+    push_csv_row(
+        &mut out,
+        &[
+            "Reference",
+            "Kind",
+            "Style",
+            "Quote",
+            "Note",
+            "Xref",
+            "Rel",
+            "Tags",
+            "Translation",
+            "Date",
+            "Plan",
+            "By",
+            "Verified",
+            "VerifiedDate",
+        ],
+    );
+    for (_, _, r) in &rows {
+        let refs: [&str; 14] = [
+            &r[0], &r[1], &r[2], &r[3], &r[4], &r[5], &r[6], &r[7], &r[8], &r[9], &r[10], &r[11],
+            &r[12], &r[13],
+        ];
+        push_csv_row(&mut out, &refs);
+    }
+    out
+}
+
+/// Exports the parsed `.leaf` document IR as structured JSON (symmetric with `import --from json`).
+pub fn export_to_json(source: &str) -> String {
+    let mut json = parse_document(source).to_json();
+    json.push('\n');
+    json
+}
