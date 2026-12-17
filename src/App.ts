@@ -709,9 +709,11 @@ const shellHandlers: AppHandlerMap<ShellMsgTag> = {
   // Effortless drag-to-select multiple verses in sequence (plus Shift+Click!)
   OpenShareModal: ($, { scope: optScope, query: optQuery }) => {
     const scope: ShareScopeKind = optScope ?? "full";
+    const defaultQuery = `artifacts where ref in ${$.model.currentChapter}`;
+    const nextQuery = optQuery !== undefined && optQuery.trim() ? optQuery : defaultQuery;
     const effectiveQ =
       scope === "query"
-        ? (optQuery ?? "")
+        ? nextQuery
         : scope === "chapter"
           ? $.model.currentChapter
           : scope === "book"
@@ -725,7 +727,7 @@ const shellHandlers: AppHandlerMap<ShellMsgTag> = {
       exportMenuOpen: false,
       shareModalOpen: true,
       shareScope: scope,
-      shareQuery: optQuery ?? "",
+      shareQuery: nextQuery,
       shareTitle: nextTitle,
       shareReqSeq: nextSeq,
       shareBuilding: true,
@@ -749,9 +751,13 @@ const shellHandlers: AppHandlerMap<ShellMsgTag> = {
   },
   CloseShareModal: ($) => $.evolve({ shareModalOpen: false, shareCopied: false }),
   SetShareScope: ($, { scope }) => {
+    const nextQuery =
+      scope === "query" && !$.model.shareQuery.trim()
+        ? `artifacts where ref in ${$.model.currentChapter}`
+        : $.model.shareQuery;
     const effectiveQ =
       scope === "query"
-        ? $.model.shareQuery
+        ? nextQuery
         : scope === "chapter"
           ? $.model.currentChapter
           : scope === "book"
@@ -762,6 +768,7 @@ const shellHandlers: AppHandlerMap<ShellMsgTag> = {
     const nextSeq = $.model.shareReqSeq + 1;
     return $.evolve({
       shareScope: scope,
+      shareQuery: nextQuery,
       shareTitle: nextTitle,
       shareReqSeq: nextSeq,
       shareBuilding: true,

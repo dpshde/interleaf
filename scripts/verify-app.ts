@@ -187,6 +187,16 @@ assert(blanked.model.presetId === "saved" && blanked.model.layers.length === 0, 
 
 const shared = step(blanked.model, { _tag: "OpenShareModal", scope: "chapter" });
 assert(shared.model.shareModalOpen && shared.model.shareScope === "chapter" && shared.model.shareBuilding, "OpenShareModal opens & starts build");
+assert(
+  shared.model.shareQuery === `artifacts where ref in ${blanked.model.currentChapter}`,
+  "OpenShareModal preloads shareQuery with the current chapter query",
+);
+const sharedQueryTab = step(shared.model, { _tag: "SetShareScope", scope: "query" });
+assert(
+  sharedQueryTab.model.shareScope === "query" &&
+    sharedQueryTab.model.shareQuery === `artifacts where ref in ${blanked.model.currentChapter}`,
+  "Switching to Query tab keeps the preloaded chapter query",
+);
 const closedShare = step(shared.model, { _tag: "CloseShareModal" });
 assert(!closedShare.model.shareModalOpen, "CloseShareModal closes modal");
 
