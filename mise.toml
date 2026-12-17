@@ -60,7 +60,13 @@ run = "bun run scripts/verify-vectors.ts"
 
 [tasks."check:graph"]
 description = "Verify Graph View cross-reference and Git history projections"
+depends = ["wasm"]
 run = "bun run scripts/verify-graph.ts"
+
+[tasks."check:v11n"]
+description = "Verify single-source-of-truth WASM versification (no src/core/v11n-eng.ts, MAT 12 = 50, CLI WASM synced)"
+depends = ["wasm"]
+run = "bun run scripts/verify-v11n.ts"
 
 [tasks."check:agentic"]
 description = "Verify built /docs, /openapi.json, llms.txt, sitemap.xml, and SKILL.md SHA-256 digest"
@@ -73,8 +79,8 @@ depends = ["wasm"]
 run = "bun run scripts/verify-user-leaf.ts"
 
 [tasks.check]
-description = "Verify TypeScript, conformance vectors, Graph View, Rust tests, production build, and agentic checks"
-depends = ["typecheck", "check:vectors", "check:graph", "check:rust", "check:agentic"]
+description = "Verify TypeScript, conformance vectors, versification, Graph View, Rust tests, production build, and agentic checks"
+depends = ["typecheck", "check:vectors", "check:v11n", "check:graph", "check:rust", "check:agentic"]
 
 [tasks."check:all"]
 description = "Full gate across Web, Rust, WASM, /v1/leaf + /mcp API, and Go CLI/TUI/MCP"
