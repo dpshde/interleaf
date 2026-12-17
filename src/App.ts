@@ -262,6 +262,8 @@ const Model = Schema.Struct({
   // Infinite scroll stream of consecutive chapters
   visibleChapters: Schema.Array(Schema.String),
   currentChapter: Schema.String,
+  navElevated: Schema.Boolean,
+  navShowTitle: Schema.Boolean,
   pendingScrollRef: Schema.NullOr(Schema.String),
   openPanel: Panel,
   scriptTab: ScriptTab,
@@ -350,6 +352,11 @@ const Msg = UiSchema.TaggedEnum({
   AppendNextChapter: {},
   PrependPrevChapter: {},
   ChapterEnteredView: { chapter: Schema.String },
+  ScrollViewportChanged: {
+    chapter: Schema.String,
+    elevated: Schema.Boolean,
+    showTitle: Schema.Boolean,
+  },
   // Drag-to-select multiple verses in sequence (or click chapter/book heading)
   VersePointerDown: { ref: Schema.String, shift: Schema.Boolean },
   OpenVerseDock: { ref: Schema.String },
@@ -978,8 +985,49 @@ const pullPrevChapterStream: Stream.Stream<Msg> = Stream.callback<Msg>(
     );
   }),
 );
-function checkScrollPosition(currentChapter: string): Msg | undefined {
+function checkScrollPosition(
+  currentChapter: string,
+  navElevated: boolean,
+  navShowTitle: boolean,
+): Msg | undefined {
   if (typeof window === "undefined" || typeof document === "undefined") return undefined;
+
+  const elevated = window.scrollY > 6;
+  const sections = document.querySelectorAll<HTMLElement>(".chapter-section[data-chapter]");
+  let active = currentChapter;
+  let activeSectionEl: HTMLElement | null = null;
+  for (const el of sections) {
+    const rect = el.getBoundingClientRect();
+    if (rect.top <= window.innerHeight * 0.25 && rect.bottom > 60) {
+      active = el.dataset.chapter ?? active;
+      activeSectionEl = el;
+    } else if (!activeSectionEl && el.dataset.chapter === active) {
+      activeSectionEl = el;
+    }
+  }
+  if (!activeSectionEl) {
+    for (const el of sections) {
+      if (el.dataset.chapter === active) {
+        activeSectionEl = el;
+        break;
+      }
+    }
+  }
+
+  const navEl = document.querySelector<HTMLElement>(".top-nav");
+  const navBottom = navEl ? navEl.getBoundingClientRect().bottom : 56;
+  const activeHeading = activeSectionEl?.querySelector<HTMLElement>(".chapter-heading");
+  const showTitle = activeHeading
+    ? (() => {
+        const hRect = activeHeading.getBoundingClientRect();
+        return hRect.bottom <= navBottom + 4 || hRect.top >= window.innerHeight;
+      })()
+    : elevated;
+
+  if (active !== currentChapter || elevated !== navElevated || showTitle !== navShowTitle) {
+    return Msg.ScrollViewportChanged({ chapter: active, elevated, showTitle });
+  }
+
   const now = performance.now();
   if (now - lastScrollCheckMs < 120) return undefined;
   lastScrollCheckMs = now;
@@ -988,16 +1036,7 @@ function checkScrollPosition(currentChapter: string): Msg | undefined {
   if (remaining < 600) {
     return Msg.AppendNextChapter();
   }
-
-  const sections = document.querySelectorAll<HTMLElement>(".chapter-section[data-chapter]");
-  let active = currentChapter;
-  for (const el of sections) {
-    const rect = el.getBoundingClientRect();
-    if (rect.top <= window.innerHeight * 0.25 && rect.bottom > 60) {
-      active = el.dataset.chapter ?? active;
-    }
-  }
-  return active !== currentChapter ? Msg.ChapterEnteredView({ chapter: active }) : undefined;
+  return undefined;
 }
 
 function icon(h: Html.H<Msg>, d: string, size = 16) {
@@ -1011,6 +1050,27 @@ function icon(h: Html.H<Msg>, d: string, size = 16) {
       "aria-hidden": "true",
     })
     .children(h.path.attrs({ d }));
+}
+
+function bookOpenIcon(h: Html.H<Msg>, size = 16) {
+  return h.svg
+    .class("ico")
+    .attrs({
+      viewBox: "0 0 256 256",
+      width: String(size),
+      height: String(size),
+      fill: "none",
+      stroke: "currentColor",
+      "stroke-width": "18",
+      "stroke-linecap": "round",
+      "stroke-linejoin": "round",
+      "aria-hidden": "true",
+    })
+    .children(
+      h.path.attrs({
+        d: "M128,84a28,28,0,0,0-28-28H32a8,8,0,0,0-8,8V184a8,8,0,0,0,8,8H100a28,28,0,0,1,28,28V84a28,28,0,0,1,28-28h68a8,8,0,0,1,8,8V184a8,8,0,0,1-8,8H156a28,28,0,0,0-28,28",
+      }),
+    );
 }
 
 const I = {
@@ -3111,6 +3171,8 @@ function buildJumpToRefTransition(model: Model, ref: string) {
     patch: {
       visibleChapters: stream,
       currentChapter: target.chap,
+      navElevated: false,
+      navShowTitle: false,
       pendingScrollRef: target.vStart && !canScrollVerseNow ? target.vStart : null,
       chapterEditorDraft: model.currentChapter === target.chap ? model.chapterEditorDraft : null,
       openPanel: "none" as Panel,
@@ -3172,6 +3234,8 @@ export const App = Html.component({
       pendingImport: null,
       visibleChapters: initialStreamFor(startChapter),
       currentChapter: startChapter,
+      navElevated: false,
+      navShowTitle: false,
       pendingScrollRef: urlTarget?.vStart && !VERSE_BY_REF.has(urlTarget.vStart) ? urlTarget.vStart : null,
       openPanel: "none",
       scriptTab: "source",
@@ -3393,7 +3457,9 @@ export const App = Html.component({
           ),
       HtmlSubscription.onDocument("pointerup", () => Msg.DocumentPointerUp()),
       HtmlSubscription.onDocument("pointercancel", () => Msg.DocumentPointerUp()),
-      HtmlSubscription.onWindow("scroll", () => checkScrollPosition(model.currentChapter)),
+      HtmlSubscription.onWindow("scroll", () =>
+        checkScrollPosition(model.currentChapter, model.navElevated, model.navShowTitle),
+      ),
       ...(model.openPanel === "none" &&
       model.selAnchor === null &&
       model.xrefPreview === null &&
@@ -3437,6 +3503,8 @@ export const App = Html.component({
           ...clearOmni,
           visibleChapters: stream,
           currentChapter: a.chapter,
+          navElevated: false,
+          navShowTitle: false,
           pendingScrollRef: null,
           omniHistory: nextHistory,
           selAnchor: null,
@@ -3713,6 +3781,8 @@ export const App = Html.component({
         return $.evolve({
           visibleChapters: stream,
           currentChapter: chapter,
+          navElevated: false,
+          navShowTitle: false,
           pendingScrollRef: null,
           omniHistory: nextHistory,
           openPanel: "none",
@@ -3741,6 +3811,8 @@ export const App = Html.component({
           source: p.source,
           visibleChapters: stream,
           currentChapter: p.chapter,
+          navElevated: false,
+          navShowTitle: false,
           pendingScrollRef: null,
           selAnchor: null,
           selFocus: null,
@@ -3784,6 +3856,17 @@ export const App = Html.component({
 
       ChapterEnteredView: ({ chapter }) =>
         $.model.currentChapter === chapter ? $.model : $.evolve({ currentChapter: chapter }),
+
+      ScrollViewportChanged: ({ chapter, elevated, showTitle }) =>
+        $.model.currentChapter === chapter &&
+        $.model.navElevated === elevated &&
+        $.model.navShowTitle === showTitle
+          ? $.model
+          : $.evolve({
+              currentChapter: chapter,
+              navElevated: elevated,
+              navShowTitle: showTitle,
+            }),
 
       // Effortless drag-to-select multiple verses in sequence (plus Shift+Click!)
       VersePointerDown: ({ ref, shift }) => {
@@ -5532,6 +5615,7 @@ export const App = Html.component({
       incomingXrefsByVerse,
       notesByVerse,
       chapterNotesByChapter,
+      bookNotesByBook,
       errorCount,
       queryCompleteCtx,
     } = ws;
@@ -5849,51 +5933,67 @@ export const App = Html.component({
       // =====================================================================
       // LAYER 0 — WHISPER-QUIET HEADER + FLOATING SINGLE-JOB POPOVERS
       // =====================================================================
-      h.header.class("top-nav").children(
-        h.button
-          .class("passage-btn", model.openPanel === "chapter" && "is-open")
-          .attr("type", "button")
-          .attr("aria-expanded", model.openPanel === "chapter" ? "true" : "false")
-          .attr(
-            "title",
-            (() => {
-              const k = formatShortcutCombo(resolveShortcutCombo("chapters", model.keybindings));
-              return k ? `Choose book & chapter (${k})` : "Choose book & chapter";
-            })(),
-          )
-          .on("click", Msg.TogglePanel({ panel: "chapter" }))
-          .children(
-            humanRefLabel(model.currentChapter),
-            h.span.class("tr-hint").children(model.translation),
-            icon(h, I.caret, 12),
-          ),
-
-        h.div.class("nav-right").children(
-          (() => {
-            const omniKey = formatShortcutCombo(resolveShortcutCombo("omnibox", model.keybindings)) || "⌘K";
-            return h.button
-              .class("omni-trigger", model.openPanel === "omni" && "is-open")
-              .attr("type", "button")
-              .attr("title", `Jump to passage, search, #tag, Strong's, or query (${omniKey})`)
-              .on("click", Msg.TogglePanel({ panel: "omni" }))
-              .children(icon(h, I.search, 14), h.span.class("omni-kbd").children(omniKey));
-          })(),
+      h.header
+        .class(
+          "top-nav",
+          model.navElevated && "is-elevated",
+          model.navShowTitle && "has-running-title",
+        )
+        .children(
           h.button
-            .class("nav-ico-btn nav-aa-btn", model.openPanel === "display" && "is-open")
+            .class("passage-btn", model.openPanel === "chapter" && "is-open")
             .attr("type", "button")
-            .attr("aria-label", "Reading display settings")
-            .attr("aria-expanded", model.openPanel === "display" ? "true" : "false")
+            .attr("aria-label", `Choose book and chapter (currently ${humanRefLabel(model.currentChapter)})`)
+            .attr("aria-expanded", model.openPanel === "chapter" ? "true" : "false")
             .attr(
               "title",
               (() => {
-                const k = formatShortcutCombo(resolveShortcutCombo("display", model.keybindings));
-                return k
-                  ? `Translation, layout, margins, typeface & theme (${k})`
-                  : "Translation, layout, margins, typeface & theme";
+                const k = formatShortcutCombo(resolveShortcutCombo("chapters", model.keybindings));
+                const cur = humanRefLabel(model.currentChapter);
+                return k ? `Choose book & chapter — ${cur} (${k})` : `Choose book & chapter — ${cur}`;
               })(),
             )
-            .on("click", Msg.TogglePanel({ panel: "display" }))
-            .children("Aa"),
+            .on("click", Msg.TogglePanel({ panel: "chapter" }))
+            .children(
+              bookOpenIcon(h, 16),
+              h.span
+                .class("passage-running-wrap")
+                .attr("aria-hidden", model.navShowTitle ? "false" : "true")
+                .children(
+                  h.span.class("passage-running-title").children(humanRefLabel(model.currentChapter)),
+                ),
+              icon(h, I.caret, 12),
+            ),
+
+          h.div.class("nav-right").children(
+            (() => {
+              const omniKey = formatShortcutCombo(resolveShortcutCombo("omnibox", model.keybindings)) || "⌘K";
+              return h.button
+                .class("omni-trigger", model.openPanel === "omni" && "is-open")
+                .attr("type", "button")
+                .attr("title", `Jump to passage, search, #tag, Strong's, or query (${omniKey})`)
+                .on("click", Msg.TogglePanel({ panel: "omni" }))
+                .children(icon(h, I.search, 14), h.span.class("omni-kbd").children(omniKey));
+            })(),
+            h.button
+              .class("nav-ico-btn nav-aa-btn", model.openPanel === "display" && "is-open")
+              .attr("type", "button")
+              .attr("aria-label", `Reading display settings (${model.translation})`)
+              .attr("aria-expanded", model.openPanel === "display" ? "true" : "false")
+              .attr(
+                "title",
+                (() => {
+                  const k = formatShortcutCombo(resolveShortcutCombo("display", model.keybindings));
+                  return k
+                    ? `Translation (${model.translation}), layout, margins, typeface & theme (${k})`
+                    : `Translation (${model.translation}), layout, margins, typeface & theme`;
+                })(),
+              )
+              .on("click", Msg.TogglePanel({ panel: "display" }))
+              .children(
+                h.span.class("nav-aa-glyph").children("Aa"),
+                h.span.class("tr-hint").children(model.translation),
+              ),
           h.button
             .class("nav-ico-btn", model.openPanel === "script" && "is-open")
             .attr("type", "button")
@@ -6855,8 +6955,14 @@ export const App = Html.component({
               )
           : null,
 
-        ...model.visibleChapters.map((chapKey) => {
+        ...model.visibleChapters.map((chapKey, chapIdx) => {
           const blocks = layoutForChapter(chapKey);
+          const chapBookCode = chapKey.split(".")[0];
+          const prevChapBookCode = chapIdx > 0 ? model.visibleChapters[chapIdx - 1].split(".")[0] : null;
+          const isFirstChapOfBook = chapBookCode !== prevChapBookCode;
+          const isNewBookBreak = chapIdx > 0 && isFirstChapOfBook;
+          const chapBookNotes = bookNotesByBook.get(chapBookCode) ?? [];
+          const visibleBookNotes = chapBookNotes.filter((n) => !isUnverifiedAi(n.blame));
           const chapReads = readsByChapter.get(chapKey) ?? [];
           const chapReadToday = chapReads.some((r) => r.date === todayIso);
           const chapNotes = chapterNotesByChapter.get(chapKey) ?? [];
@@ -6865,7 +6971,7 @@ export const App = Html.component({
 
           return h.section
             .key(`sec:${chapKey}`)
-            .class("chapter-section")
+            .class("chapter-section", isNewBookBreak && "is-new-book")
             .attr("data-chapter", chapKey)
             .children(
               h.div.class("chapter-head-row").children(
@@ -6877,26 +6983,42 @@ export const App = Html.component({
                     chapterDisplayTitle(chapKey, model.viewV11n),
                     hasPendingChapAi ? h.span.class("chap-ai-dot").children("·") : null,
                   ),
-                h.button
-                  .class("chapter-read-btn", chapReadToday && "is-done", chapReads.length > 0 && "has-reads")
-                  .attr("type", "button")
-                  .attr(
-                    "title",
-                    chapReads.length > 0
-                      ? `Dates read: ${chapReads.map((r) => (r.plan ? `${r.date} (${r.plan})` : r.date)).join(", ")}`
-                      : `Log today (${todayIso}) as read for ${humanRefLabel(chapKey)}`,
-                  )
-                  .on("click", Msg.MarkReadToday({ ref: chapKey }))
-                  .children(
-                    icon(h, I.check, 12),
-                    chapReadToday
-                      ? chapReads.length > 1
-                        ? `Read · ${chapReads.length}×`
-                        : "Read"
-                      : chapReads.length > 0
-                        ? `Mark read · ${chapReads.length}×`
-                        : "Mark read",
-                  ),
+                h.div.class("chapter-head-actions").children(
+                  isFirstChapOfBook && visibleBookNotes.length > 0
+                    ? h.button
+                        .class("chapter-meta-btn", sel?.canonical === chapBookCode && "is-selected")
+                        .attr("type", "button")
+                        .attr(
+                          "title",
+                          `View or edit book notes on ${BOOK_BY_CODE.get(chapBookCode)?.name ?? chapBookCode}`,
+                        )
+                        .on("click", Msg.SelectScopeRef({ ref: chapBookCode }))
+                        .children(
+                          icon(h, I.note, 12),
+                          `${visibleBookNotes.length} book ${visibleBookNotes.length === 1 ? "note" : "notes"}`,
+                        )
+                    : null,
+                  h.button
+                    .class("chapter-read-btn", chapReadToday && "is-done", chapReads.length > 0 && "has-reads")
+                    .attr("type", "button")
+                    .attr(
+                      "title",
+                      chapReads.length > 0
+                        ? `Dates read: ${chapReads.map((r) => (r.plan ? `${r.date} (${r.plan})` : r.date)).join(", ")}`
+                        : `Log today (${todayIso}) as read for ${humanRefLabel(chapKey)}`,
+                    )
+                    .on("click", Msg.MarkReadToday({ ref: chapKey }))
+                    .children(
+                      icon(h, I.check, 12),
+                      chapReadToday
+                        ? chapReads.length > 1
+                          ? `Read · ${chapReads.length}×`
+                          : "Read"
+                        : chapReads.length > 0
+                          ? `Mark read · ${chapReads.length}×`
+                          : "Mark read",
+                    ),
+                ),
               ),
 
               visibleChapNotes.length > 0
@@ -7225,6 +7347,42 @@ export const App = Html.component({
                         h.div.class("xc-modal-head study-modal-head").children(
                           h.span.class("dock-ref").children(
                             h.span.class("study-modal-ref").children(humanRefLabel(sel.canonical)),
+                            ...(() => {
+                              if (!sel.isChapterOrBook) return [];
+                              const scopeParsed = parseRef(sel.canonical);
+                              if (!scopeParsed) return [];
+                              const scopeBook = scopeParsed.book;
+                              const scopeBookName = BOOK_BY_CODE.get(scopeBook)?.name ?? scopeBook;
+                              const scopeBookNoteCount = (bookNotesByBook.get(scopeBook) ?? []).length;
+                              if (scopeParsed.chapter !== null) {
+                                return [
+                                  h.button
+                                    .class("dock-scope-btn")
+                                    .attr("type", "button")
+                                    .attr("title", `Switch to book-level notes for ${scopeBookName}`)
+                                    .on("click", Msg.SelectScopeRef({ ref: scopeBook }))
+                                    .children(
+                                      scopeBookNoteCount > 0
+                                        ? `Book · ${scopeBookNoteCount}`
+                                        : "Book notes",
+                                    ),
+                                ];
+                              }
+                              const curChapMatchesBook = model.currentChapter.startsWith(`${scopeBook}.`);
+                              return [
+                                h.span.class("dock-count").children("Book"),
+                                ...(curChapMatchesBook
+                                  ? [
+                                      h.button
+                                        .class("dock-scope-btn")
+                                        .attr("type", "button")
+                                        .attr("title", `Back to ${humanRefLabel(model.currentChapter)}`)
+                                        .on("click", Msg.SelectScopeRef({ ref: model.currentChapter }))
+                                        .children(`← ${humanRefLabel(model.currentChapter)}`),
+                                    ]
+                                  : []),
+                              ];
+                            })(),
                             sel.verses.length > 1
                               ? h.span.class("dock-count").children(`${sel.verses.length} verses`)
                               : null,
