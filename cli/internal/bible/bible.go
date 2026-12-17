@@ -752,6 +752,11 @@ func ParsePassage(raw string) (PassageTarget, bool) {
 	}, true
 }
 
+// AllVerses returns all 31,086 embedded BSB verses in canonical order.
+func AllVerses() []Verse {
+	return ensureLoaded().ordered
+}
+
 // SearchVerses performs fast case-insensitive multi-term search across all
 // 31,086 BSB verses, prioritizing exact phrase matches ahead of all-token matches.
 func SearchVerses(query string, limit int) []Verse {

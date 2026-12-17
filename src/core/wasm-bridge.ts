@@ -16,6 +16,8 @@ interface InterleafWasmExports {
   wasm_parse_document(ptr: number, len: number): number;
   wasm_merge_documents(ptr: number, len: number): number;
   wasm_validate_where(ptr: number, len: number): number;
+  wasm_lift_query(ptr: number, len: number): number;
+  wasm_load_corpus(ptr: number, len: number): number;
   wasm_evaluate_query(ptr: number, len: number): number;
   wasm_merge_leaf_for_sync(ptr: number, len: number): number;
   wasm_format_document(ptr: number, len: number): number;
@@ -112,6 +114,8 @@ export type WasmFnName =
   | "wasm_parse_document"
   | "wasm_merge_documents"
   | "wasm_validate_where"
+  | "wasm_lift_query"
+  | "wasm_load_corpus"
   | "wasm_evaluate_query"
   | "wasm_merge_leaf_for_sync"
   | "wasm_format_document"

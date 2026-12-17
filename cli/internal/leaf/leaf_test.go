@@ -110,6 +110,22 @@ func TestEvaluateQueryAndMarkdown(t *testing.T) {
 		t.Fatalf("unexpected reads query: %+v", q3)
 	}
 
+	// Offline BSB corpus `verses` queries + targetless `ref in X contains "..."` + whole-word `word`
+	q4 := EvaluateQuery(doc, `ref in Rom 8 contains "condemnation"`)
+	if !q4.OK || q4.Target != "verses" || q4.Count < 1 || q4.Raw[0].Ref != "ROM.8.1" {
+		t.Fatalf("unexpected targetless verses contains query: %+v", q4)
+	}
+
+	q5 := EvaluateQuery(doc, `verses where ref in "Pauline Epistles" and word = "sin" and ref in ROM.8`)
+	if !q5.OK || q5.Target != "verses" || q5.Count < 1 {
+		t.Fatalf("unexpected Pauline Epistles word query: %+v", q5)
+	}
+	for _, item := range q5.Raw {
+		if !strings.HasPrefix(item.Ref, "ROM.8.") {
+			t.Fatalf("expected ROM.8.* verse, got %s", item.Ref)
+		}
+	}
+
 	md := ExportMarkdown(doc, true)
 	if !strings.Contains(md, "[[GEN.50.20") || !strings.Contains(md, "ai:study-agent · proposed") {
 		t.Fatalf("unexpected markdown export:\n%s", md)

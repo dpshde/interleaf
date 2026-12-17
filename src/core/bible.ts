@@ -385,6 +385,77 @@ export function expandRefToVerses(
   return finish(out);
 }
 
+const SECTION_ALIAS_SET = new Set([
+  "torah",
+  "pentateuch",
+  "law",
+  "history",
+  "wisdom",
+  "poetry",
+  "poetic",
+  "prophets",
+  "major prophets",
+  "minor prophets",
+  "gospels",
+  "acts",
+  "epistles",
+  "pauline epistles",
+  "pauline",
+  "general epistles",
+  "catholic epistles",
+  "apocalyptic",
+  "deuterocanon",
+  "apocrypha",
+]);
+
+const MAJOR_PROPHETS = new Set(["ISA", "JER", "LAM", "EZK", "DAN"]);
+const PAULINE_EPISTLES = new Set([
+  "ROM",
+  "1CO",
+  "2CO",
+  "GAL",
+  "EPH",
+  "PHP",
+  "COL",
+  "1TH",
+  "2TH",
+  "1TI",
+  "2TI",
+  "TIT",
+  "PHM",
+]);
+
+export function isValidSectionName(s: string): boolean {
+  const t = s.trim().toLowerCase();
+  return t.length > 0 && SECTION_ALIAS_SET.has(t);
+}
+
+export function bookSections(book: BookMeta): readonly string[] {
+  const out: string[] = [book.section];
+  if (book.section === "Torah") {
+    out.push("Pentateuch", "Law");
+  } else if (book.section === "Wisdom") {
+    out.push("Poetry", "Poetic");
+  } else if (book.section === "Prophets") {
+    out.push(MAJOR_PROPHETS.has(book.code) ? "Major Prophets" : "Minor Prophets");
+  } else if (book.section === "Epistles") {
+    if (PAULINE_EPISTLES.has(book.code)) {
+      out.push("Pauline Epistles", "Pauline");
+    } else {
+      out.push("General Epistles", "Catholic Epistles");
+    }
+  } else if (book.section === "Deuterocanon") {
+    out.push("Apocrypha");
+  }
+  return out;
+}
+
+export function bookMatchesSection(book: BookMeta, section: string): boolean {
+  const low = section.trim().toLowerCase();
+  if (!low) return false;
+  return bookSections(book).some((sec) => sec.toLowerCase() === low);
+}
+
 export function refInScope(ref: string, scope: string): boolean {
   const parsed = parseRef(ref);
   if (!parsed) return false;
@@ -394,7 +465,7 @@ export function refInScope(ref: string, scope: string): boolean {
   const s = scope.trim();
   const upper = s.toUpperCase();
   if (upper === "OT" || upper === "NT" || upper === "DC") return book.testament === upper;
-  if (book.section.toLowerCase() === s.toLowerCase()) return true;
+  if (bookMatchesSection(book, s)) return true;
 
   const target = parseRef(s);
   if (!target) return false;

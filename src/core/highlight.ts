@@ -152,15 +152,17 @@ export function tokenizeScript(source: string): ReadonlyArray<readonly Highlight
 
 const QL_TARGETS = new Set(["verses", "marks", "xrefs", "notes", "reads", "artifacts", "chains", "chapters"]);
 const QL_KWS = new Set(["where", "group", "order", "limit", "asc", "desc"]);
-const QL_OPS = new Set(["and", "or", "not", "in"]);
+const QL_OPS = new Set(["and", "or", "not", "in", "contains"]);
 const QL_FIELDS = new Set([
   "ref",
   "from",
   "to",
   "links",
+  "scope",
   "strongs",
   "has",
   "text",
+  "word",
   "entity",
   "testament",
   "section",
@@ -173,12 +175,15 @@ const QL_FIELDS = new Set([
   "tag",
   "rel",
   "plan",
+  "tr",
   "date",
   "kind",
+  "file",
+  "bidirectional",
 ]);
 
 const QL_RE =
-  /("(?:[^"\\]|\\.)*")|(\/(?:[^/\\]|\\.)+\/[gimsuy]*)|(\b(?:ai|human|source|group|rule):[A-Za-z0-9._*-]+\b)|(\b\d{4}-\d{2}-(?:\d{2}|\*)|\b\d{4}-\*)|(\b[GH]\d{1,5}\b)|(\b(?:[1-4]?[A-Z]{2,3}|S3Y|PS2)\.\d+(?:\.\d+(?:-\d+(?:\.\d+)?)?)?\b)|(#[A-Za-z][A-Za-z0-9_-]*)|(<->|->|--|!=|>=|<=|[=~<>()])|(\btext\[(?:BSB|KJV)\])|(\b[A-Za-z][A-Za-z0-9_-]*\b)/gi;
+  /("(?:[^"\\]|\\.)*")|(\/(?:[^/\\]|\\.)+\/[gimsuy]*)|(\b(?:ai|human|source|group|rule):[A-Za-z0-9._*-]+\b)|(\b\d{4}-\d{2}-(?:\d{2}|\*)|\b\d{4}-\*)|(\b[GH]\d{1,5}\b)|(\b(?:[1-4]?[A-Z]{2,3}|S3Y|PS2)\.\d+(?:\.\d+(?:-\d+(?:\.\d+)?)?)?\b)|(#[A-Za-z][A-Za-z0-9_-]*)|(<->|->|--|!=|!~|>=|<=|[=~<>()])|(\b(?:text|word)\[[A-Za-z0-9_-]{2,12}\])|(\b[A-Za-z][A-Za-z0-9_-]*\b)/gi;
 
 /**
  * Highlights live Omnibox QL queries (`verses where ref in ROM and strongs = G5485 group by book`)

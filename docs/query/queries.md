@@ -26,7 +26,7 @@ Interleaf includes a declarative query language that runs identically in the `le
 | `reads` | Completed reading log entries (`read`) | Yes |
 | `chains` | Ordered `chain` blocks | Yes |
 | `chapters` | Any of the 1,189 `v11n: eng` chapters (including unread chapters!) | Yes |
-| `verses` | Verses from the loaded Bible text / `StudyProvider` | Requires corpus |
+| `verses` | Verses from the loaded Bible text / `StudyProvider` (or `leaf` CLI's embedded BSB corpus) | Uses loaded or embedded corpus |
 
 Because the 1,189-chapter `v11n: eng` table is embedded in `interleaf-core`, queries like finding unread chapters in the Gospels work offline with zero Bible text loaded:
 
@@ -34,23 +34,25 @@ Because the 1,189-chapter `v11n: eng` table is embedded in `interleaf-core`, que
 chapters where ref in (MAT, MRK, LUK, JHN) and has no read
 ```
 
+You can also omit the target and `where` for quick interactive searches across `⌘K`, `leaf query`, TUI, and MCP — Interleaf infers the target deterministically (`ref in ROM.8 contains "condemnation"` runs on `verses`; `NT -> OT` runs on `xrefs`; `by = ai:*` runs on `artifacts`).
+
 ## Operators & Precedence
 
 Operator precedence from lowest to highest:
 
 1. `or`
-2. `and`
+2. `and` (and implicit `and` before prefix `[not] contains`)
 3. `not`
-4. Parentheses `( ... )`, `has` predicates, arrow predicates, and atomic comparisons `<field> <op> <value>`
+4. Parentheses `( ... )`, `has` predicates, `contains` predicates, arrow predicates, and atomic comparisons `<field> <op> <value>`
 
 | Operator / Predicate | Meaning | Examples |
 | --- | --- | --- |
-| `=` / `!=` | Exact match, or trailing `*` wildcard on strings | `by = ai:*`, `tag = #just*`, `date = 2026-*`, `ref = ROM.8.1` |
-| `in` / `not in` | Scripture scope containment/overlap, or parenthesized list `(a, b, ...)` | `ref in ROM.8`, `ref in OT`, `tag in (#justification, #adoption)`, `book not in (ROM, GAL)` |
-| `~` | Case-insensitive substring `"..."` or regex `/.../i` | `text ~ "condemnation"`, `text ~ /covenant/i`, `plan ~ "Church"` |
+| `=` / `!=` | Exact match, trailing `*` wildcard, or `none` for missing optional fields | `by = ai:*`, `tag = #just*`, `date = 2026-*`, `ref = ROM.8.1`, `plan = none` |
+| `in` / `not in` | Scripture scope containment/overlap (including human refs & sections), or parenthesized list `(a, b, ...)` | `ref in ROM.8`, `ref in Rom 8`, `ref in "Pauline Epistles"`, `tag in (#justification, #adoption)`, `book not in (ROM, GAL)` |
+| `contains` / `not contains`, `~` / `!~` | Case-insensitive Unicode substring `"..."` or regex `/.../i` (and negation); prefix `[not] contains` defaults to `text` | `ref in ROM.8 contains "condemnation"`, `text contains "grace"`, `text !~ /sin/i`, `notes where not contains "draft"`, `plan contains "Church"` |
 | `<`, `<=`, `>`, `>=` | ISO date range or canonical Scripture order | `date >= 2026-01-01 and date <= 2026-03-31`, `ref >= ROM.8.1 and ref <= ROM.8.17` |
-| `has` / `has no` | Existence join across study artifacts (`not has <kind>` also works) | `has note`, `has (note, mark)`, `has no read`, `not has read` |
-| `->`, `<->`, `--` | Cross-reference arrows: directed (inclusive of `<->`), strictly bidirectional, or undirected either-way | `NT -> OT`, `ROM.8 -> ISA.53`, `-> ISA.53`, `GAL.4 <-> ROM.8`, `ROM.8 -- *` |
+| `has` / `has no` | Existence join across study artifacts or artifact metadata (`not has <kind>` also works) | `has note`, `has (note, mark)`, `has no read`, `notes where has no tag`, `marks where has no quote` |
+| `->`, `<->`, `--` | Cross-reference arrows: directed (inclusive of `<->`), strictly bidirectional, or undirected either-way | `NT -> OT`, `Rom 8 -> Isa 53`, `"Pauline Epistles" -> OT`, `-> ISA.53`, `GAL.4 <-> ROM.8`, `ROM.8 -- *` |
 
 ## Query Fields
 
@@ -58,14 +60,14 @@ Operator precedence from lowest to highest:
 
 | Field | Values / Behavior |
 | --- | --- |
-| `ref` | Anchored canonical reference (`ROM.8.1-4`, `ISA.52.13-53.12`); supports `=`, `!=`, `in`, `not in`, `<`, `<=`, `>`, `>=` |
+| `ref` | Anchored canonical reference (`ROM.8.1-4`, `ISA.52.13-53.12`) or human alias (`Rom 8`, `1 John 4`); supports `=`, `!=`, `in`, `not in`, `<`, `<=`, `>`, `>=` |
 | `from` | Source passage of an `xref` or `chain` |
 | `to` | Target passage(s) of an `xref` or `chain` |
 | `links` | All linked passages: inline `[[REF]]` note links, `xref` targets, bidirectional `<->` endpoints, and `chain` hops |
 | `scope` | `book`, `chapter`, `verse`, `range` |
-| `book` | 3-letter USFM code (`GEN`, `PSA`, `ROM`, `REV`, ...) |
-| `testament` | `OT` or `NT` |
-| `section` | Canonical section (`Pentateuch`, `History`, `Poetry`, `Major Prophets`, `Minor Prophets`, `Gospels`, `Acts`, `Pauline Epistles`, `General Epistles`, `Apocalyptic`) |
+| `book` | 3-letter USFM code (`GEN`, `PSA`, `ROM`, `REV`, ...) or book name (`Romans`, `1 John`) |
+| `testament` | `OT`, `NT`, or `DC` |
+| `section` | Primary section (`Torah`, `History`, `Wisdom`, `Prophets`, `Gospels`, `Acts`, `Epistles`, `Apocalyptic`, `Deuterocanon`) or traditional alias (`Pentateuch`, `Law`, `Poetry`, `Major Prophets`, `Minor Prophets`, `Pauline Epistles`, `General Epistles`, `Apocrypha`) |
 
 ### Provenance & Artifact Fields
 
@@ -78,10 +80,10 @@ Operator precedence from lowest to highest:
 | `kind` | `mark`, `note`, `xref`, `read`, `chain` |
 | `style` | `gold`, `blue`, `green`, `pink`, `purple`, `orange`, `underline` |
 | `tag` | Any `#tag` on the artifact (including deterministic tags from `rule` blocks) |
-| `rel` | `quotes`, `alludes`, `fulfills`, `parallel`, `contrasts`, `see` |
-| `plan` | Reading plan name on `read` entries (`plan ~ "Church"`) |
-| `tr` | Local translation tag (`BSB`, `ESV`, `KJV`, ...) |
-| `date` | ISO-8601 `YYYY-MM-DD` date |
+| `rel` | `quotes`, `alludes`, `fulfills`, `parallel`, `contrasts`, `see` (or `none`) |
+| `plan` | Reading plan name on `read` entries (`plan contains "Church"`, `plan = none`) |
+| `tr` | Local translation tag (`BSB`, `ESV`, `KJV`, ..., or `none`) |
+| `date` | ISO-8601 `YYYY-MM-DD` date, wildcard (`2026-*`), or `none` |
 | `file` | Source filename when querying multiple `.leaf` files or a directory |
 | `bidirectional` | `true` or `false` (for `<->` cross-references) |
 
@@ -89,9 +91,10 @@ Operator precedence from lowest to highest:
 
 | Field | Values / Behavior |
 | --- | --- |
-| `text` | Note body, quoted highlight phrase, chain title, or verse text (on `verses`) |
-| `text[<TR>]` | Translation-specific verse text when a multi-translation provider is loaded (e.g. `text[KJV] ~ "charity"`) |
-| `has` | Prefix predicate (`has <kind>`, `has no <kind>`, `has (<k1>, <k2>)`): `any`, `artifact`, `mark`, `highlight`, `note`, `xref`, `read`, `ai`, `unverified`, `backlink`, `chain` |
+| `text` | Note body, quoted highlight phrase, chain title, or verse text (on `verses`). Default subject for prefix `contains "..."` / `not contains "..."` |
+| `text[<TR>]` | Translation-specific verse text when a multi-translation provider is loaded (e.g. `text[KJV] contains "charity"`) |
+| `word` / `word[<TR>]` | Whole-word tokenized text matching without substring false positives (`word = "sin"` never matches *sing* or *basin*; supports `word = sin*` and `word in (faith, works)`) |
+| `has` | Prefix predicate (`has <kind>`, `has no <kind>`, `has (<k1>, <k2>)`): `any`, `artifact`, `mark`, `highlight`, `note`, `xref`, `read`, `ai`, `unverified`, `backlink`, `chain`, `tag`, `quote`, `plan`, `date`, `tr` |
 | `strongs` | Greek/Hebrew Strong's code (`G4151`, `H2617`), supplied by a host `StudyProvider` |
 | `entity` | Named biblical person, place, or concept supplied by a host `StudyProvider` |
 
@@ -103,13 +106,26 @@ Operator precedence from lowest to highest:
 
 ## Strict Query Validation
 
-Interleaf never silently evaluates a typo to `false`. Unknown field names, invalid `has` / `group by` / `order by` values, or illegal field-operator combinations (such as `date ~ "2026"` instead of `date = 2026-*`) fail immediately with a clear diagnostic (`E016` inside `rule` blocks).
+Interleaf never silently evaluates a typo to `false`. Unknown field names, out-of-bounds references (`ref in ROM.99`), invalid enum/date/Strong's values (`style = yellow`, `date = 2026-99-99`, `section = Bogus`), unknown `has` / `group by` / `order by` values, or illegal field-operator combinations (such as `date ~ "2026"` instead of `date = 2026-*`) fail immediately with a clear diagnostic (`E016` inside `rule` blocks).
 
 ## Practical Examples
 
 ```query
+# Search text within a passage scope using natural English `contains`
+verses where ref in Rom 8 contains "condemnation"
+
+# Targetless shorthand works directly in ⌘K, leaf query, TUI, and MCP
+ref in "Pauline Epistles" contains "adoption"
+
+# Match whole words cleanly (matches "sin", never "sing" or "basin")
+verses where ref in ROM.8 and word = "sin"
+
 # Audit every unverified AI proposal across all files
 artifacts where by = ai:* and verified = none group by file
+
+# Find untagged notes or reads without a plan
+notes where has no tag
+reads where plan = none
 
 # Find all notes in Romans tagged #justification or #adoption
 notes where ref in ROM and tag in (#justification, #adoption) order by ref asc
@@ -118,7 +134,7 @@ notes where ref in ROM and tag in (#justification, #adoption) order by ref asc
 artifacts where links in ISA.53
 
 # Find chapters read in 2026 under a specific reading plan
-reads where date >= 2026-01-01 and plan ~ "Church" order by date desc
+reads where date >= 2026-01-01 and plan contains "Church" order by date desc
 
 # Find every NT → OT cross-reference (inclusive of bidirectional <-> links)
 xrefs where NT -> OT and rel = fulfills
@@ -130,5 +146,5 @@ xrefs where ROM.8 -- *
 verses where ref in ROM.8 and has note
 
 # Compare wording across translations (when BSB and KJV are loaded)
-verses where ref in ROM.8 and strongs = G4151 and text[KJV] ~ "Spirit"
+verses where ref in ROM.8 and strongs = G4151 and text[KJV] contains "Spirit"
 ```

@@ -11,12 +11,13 @@ pub use parser::{
     ChainDef, Diagnostic, DocHeader, ParsedDocument, RuleDef,
 };
 pub use query::{
-    apply_tag_rules, evaluate_query, parse_top_level_query, parse_where_ast, QueryOrderBy,
-    QueryResult, QueryResultItem,
+    apply_tag_rules, evaluate_query, evaluate_query_with_corpus, lift_query, parse_top_level_query,
+    parse_where_ast, CorpusVerse, QueryOrderBy, QueryResult, QueryResultItem,
 };
 pub use refs::{
-    classify_ref_scope, compare_canonical_ref, extract_inline_refs, human_ref_label, lookup_book,
-    parse_ref, ref_in_scope, ref_overlaps, BookMeta, ParsedRef, BOOKS,
+    book_matches_section, book_sections, classify_ref_scope, compare_canonical_ref,
+    extract_inline_refs, human_ref_label, is_valid_section_name, lookup_book, parse_ref,
+    ref_in_scope, ref_overlaps, BookMeta, ParsedRef, BOOKS,
 };
 pub use v11n_eng::{eng_book_verse_counts, eng_max_verse};
 pub use workspace::{
@@ -862,5 +863,103 @@ rule "Tag Romans 8 marks"
             }
         }
         assert!(ran_queries >= 23, "expected at least 23 Rust query vectors, ran {}", ran_queries);
+    }
+
+    #[test]
+    fn upgraded_ql_contains_word_sections_validation_and_corpus() {
+        let src = r#"by human:dylan
+
+@ROM.8.1
+  mark gold "no condemnation" #justification
+  mark blue
+  note "Forensic acquittal and Ἀγάπη in Christ." #justification
+  note "Untagged plain note about sin."
+  xref -> ISA.53.5 [rel fulfills]
+
+@ROM.8.2
+  note "Singing praise in the basin."
+
+@HEB.11.1
+  note "Faith is the assurance of things hoped for."
+
+@PSA.51.1
+  read 2026-12-15 [plan "Church 2026"]
+  read 2026-12-16
+"#;
+        let doc = parse_document(src);
+        assert!(doc.diagnostics.is_empty(), "unexpected diagnostics: {:?}", doc.diagnostics);
+
+        // 1. contains / not contains / !~ / prefix contains / implicit `and` after `ref in`
+        assert_eq!(evaluate_query(r#"notes where ref in ROM.8 contains "acquittal""#, &doc).items.len(), 1);
+        assert_eq!(evaluate_query(r#"notes where ref in Rom 8 contains "acquittal""#, &doc).items.len(), 1);
+        assert_eq!(evaluate_query(r#"notes where ref in ROM.8 and text contains "acquittal""#, &doc).items.len(), 1);
+        assert_eq!(evaluate_query(r#"notes where ref in ROM.8 not contains "acquittal""#, &doc).items.len(), 2);
+        assert_eq!(evaluate_query(r#"notes where ref in ROM.8 and text !~ "acquittal""#, &doc).items.len(), 2);
+        assert_eq!(evaluate_query(r#"notes where contains "ἀγάπη""#, &doc).items.len(), 1);
+        assert_eq!(evaluate_query(r#"notes where contains /ἀγάπη/i"#, &doc).items.len(), 1);
+        assert_eq!(evaluate_query(r#"notes where text ~ /\w{9,}/"#, &doc).items.len(), 2); // acquittal + assurance
+
+        // 2. Whole-word `word` vs substring `contains`
+        assert_eq!(evaluate_query(r#"notes where ref in ROM.8 contains "sin""#, &doc).items.len(), 2); // sin + Singing + basin
+        assert_eq!(evaluate_query(r#"notes where ref in ROM.8 and word = "sin""#, &doc).items.len(), 1); // only "sin."
+        assert_eq!(evaluate_query(r#"notes where ref in ROM.8 and word = sin*"#, &doc).items.len(), 2); // sin + Singing (not basin!)
+        assert_eq!(evaluate_query(r#"notes where word in (faith, acquittal)"#, &doc).items.len(), 2);
+
+        // 3. Traditional section aliases & sub-sections (both quoted and unquoted)
+        assert_eq!(evaluate_query(r#"notes where section = "Pauline Epistles""#, &doc).items.len(), 3);
+        assert_eq!(evaluate_query(r#"notes where section = Pauline Epistles"#, &doc).items.len(), 3);
+        assert_eq!(evaluate_query(r#"notes where section = "General Epistles""#, &doc).items.len(), 1);
+        assert_eq!(evaluate_query(r#"notes where ref in "Pauline Epistles""#, &doc).items.len(), 3);
+        assert_eq!(evaluate_query(r#"reads where ref in Poetry"#, &doc).items.len(), 2);
+        assert_eq!(evaluate_query(r#"xrefs where "Pauline Epistles" -> "Major Prophets""#, &doc).items.len(), 1);
+        assert_eq!(evaluate_query(r#"xrefs where rom 8 -> isa 53"#, &doc).items.len(), 1);
+
+        // 4. Missing / empty metadata (`has no tag`, `has no quote`, `has no plan`, `= none`)
+        assert_eq!(evaluate_query("notes where ref in ROM.8.1 and has no tag", &doc).items.len(), 1);
+        assert_eq!(evaluate_query("notes where ref in ROM.8.1 and has tag", &doc).items.len(), 1);
+        assert_eq!(evaluate_query("marks where has no quote", &doc).items.len(), 1);
+        assert_eq!(evaluate_query("marks where has quote", &doc).items.len(), 1);
+        assert_eq!(evaluate_query("reads where has no plan", &doc).items.len(), 1);
+        assert_eq!(evaluate_query("reads where plan = none", &doc).items.len(), 1);
+        assert_eq!(evaluate_query("reads where plan != none", &doc).items.len(), 1);
+
+        // 5. Strict E016 validation rejects typos, out-of-bounds refs, invalid dates, bad enums
+        for bad in [
+            "ref in ROM.99",
+            "ref = ROM.13.15",
+            "ref in Narnia",
+            "style = yellow",
+            "kind = notes",
+            "rel = echoes",
+            "testament = APOC",
+            "scope = verses",
+            "trusted = yes",
+            "book = ROMS",
+            "section = \"Fake Section\"",
+            "date ~ \"2026\"",
+            "date = 2026-99-99",
+            "strongs = grace",
+        ] {
+            assert!(validate_where_expr(bad).is_err(), "expected E016 rejection for `{bad}`");
+        }
+
+        // 6. Shared targetless query lifting & optional corpus evaluation
+        assert_eq!(
+            lift_query(r#"ref in ROM.8 contains "condemnation""#).as_deref(),
+            Some(r#"verses where ref in ROM.8 contains "condemnation""#)
+        );
+        assert_eq!(lift_query("NT -> OT").as_deref(), Some("xrefs where NT -> OT"));
+        assert_eq!(lift_query("by = ai:*").as_deref(), Some("artifacts where by = ai:*"));
+        assert_eq!(lift_query("grace in romans"), None);
+
+        let corpus = vec![
+            CorpusVerse { ref_str: "ROM.8.1".into(), text: "Therefore there is now no condemnation for those who are in Christ Jesus.".into() },
+            CorpusVerse { ref_str: "ROM.8.2".into(), text: "The law of the Spirit of life has set you free from the law of sin and death.".into() },
+            CorpusVerse { ref_str: "PSA.98.1".into(), text: "Sing to the LORD a new song.".into() },
+        ];
+        let v1 = evaluate_query_with_corpus(r#"ref in Rom 8 contains "condemnation""#, &doc, Some(&corpus));
+        assert!(v1.ok && v1.target == "verses" && v1.items.len() == 1 && v1.items[0].ref_str == "ROM.8.1");
+        let v2 = evaluate_query_with_corpus(r#"verses where word = "sin""#, &doc, Some(&corpus));
+        assert!(v2.ok && v2.items.len() == 1 && v2.items[0].ref_str == "ROM.8.2");
     }
 }

@@ -797,7 +797,8 @@ for (const [badQ, expectChip] of [
   ["verses where has notes", "verses where has note"],
   ["verses where has = notes", "verses where has note"],
   ["chapters where has not read", "chapters where has no read"],
-  ["xrefs where rom 8 -> isa 53", "xrefs where ROM.8 -> ISA.53"],
+  ['reads where date ~ "2026"', "reads where date = 2026-*"],
+  ["marks where style = yellow", "marks where style = gold"],
   ["notes where author = human:dylan", "notes where by = human:dylan"],
 ] as const) {
   const errRes = evaluateQuery(badQ, baseDoc, baseRules, "BSB", demoStudyProvider);
@@ -810,6 +811,26 @@ for (const [badQ, expectChip] of [
   const fixedRes = evaluateQuery(expectChip, baseDoc, baseRules, "BSB", demoStudyProvider);
   assert(fixedRes.ok, `suggested query '${expectChip}' evaluates cleanly`);
 }
+// Unquoted human multi-token refs & arrows now succeed natively!
+const nativeArrow = evaluateQuery("xrefs where rom 8 -> isa 53", baseDoc, baseRules, "BSB", demoStudyProvider);
+assert(nativeArrow.ok && nativeArrow.items.length === 1, "xrefs where rom 8 -> isa 53 works natively");
+const nativeContains = evaluateQuery('ref in Rom 8 contains "condemnation"', baseDoc, baseRules, "BSB", demoStudyProvider);
+assert(
+  nativeContains.ok && nativeContains.target === "verses" && nativeContains.items.length >= 1,
+  `targetless 'ref in Rom 8 contains "condemnation"' evaluates directly as verses query`,
+);
+const wordVsSubstr = evaluateQuery('verses where ref in ROM.8 and word = "sin"', baseDoc, baseRules, "BSB", demoStudyProvider);
+const substrSin = evaluateQuery('verses where ref in ROM.8 contains "sin"', baseDoc, baseRules, "BSB", demoStudyProvider);
+assert(
+  wordVsSubstr.ok && substrSin.ok && wordVsSubstr.items.length >= 1 && wordVsSubstr.items.length <= substrSin.items.length,
+  "whole-word `word = \"sin\"` matches cleanly without substring false positives",
+);
+const paulineNotes = evaluateQuery('notes where section = "Pauline Epistles"', baseDoc, baseRules, "BSB", demoStudyProvider);
+assert(paulineNotes.ok && paulineNotes.items.length >= 4, "section = \"Pauline Epistles\" matches Romans notes");
+const untaggedNotes = evaluateQuery("notes where has no tag", baseDoc, baseRules, "BSB", demoStudyProvider);
+assert(untaggedNotes.ok && untaggedNotes.items.length >= 2, "notes where has no tag finds untagged notes");
+const unplannedReads = evaluateQuery("reads where plan = none", baseDoc, baseRules, "BSB", demoStudyProvider);
+assert(unplannedReads.ok && unplannedReads.items.length === 2, "reads where plan = none finds unplanned reads");
 
 // Canonical `has` & arrow query autocompletion
 const hasSpaceAc = completeQuery("verses where has ", "verses where has ".length, demoStudyProvider);
@@ -995,6 +1016,16 @@ assert(
   fmtHl("There is now no condemnation.", "verses where text ~ /condemn/i") ===
     "There is now no [condemnation].",
   "structured query extracts text ~ /.../ clause for highlighting",
+);
+assert(
+  fmtHl("There is now no condemnation.", 'ref in ROM.8 contains "condemnation"') ===
+    "There is now no [condemnation].",
+  "targetless `ref in ROM.8 contains \"condemnation\"` highlights matched text",
+);
+assert(
+  fmtHl("Set free from the law of sin and death.", 'verses where word = "sin"') ===
+    "Set free from the law of [sin] and death.",
+  "structured `word = \"sin\"` extracts word token for highlighting",
 );
 
 // ---------------------------------------------------------------------------

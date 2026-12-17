@@ -9,7 +9,10 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
+
+	"github.com/dpshde/interleaf/cli/internal/bible"
 )
 
 // Blame records strict authorship and human verification provenance.
@@ -505,9 +508,47 @@ func MergeForSync(local, remote string, base *string) (SyncMergeResult, error) {
 	return res, nil
 }
 
+var corpusLoadOnce sync.Once
+
+func ensureWasmCorpusLoaded() {
+	corpusLoadOnce.Do(func() {
+		verses := bible.AllVerses()
+		var sb strings.Builder
+		sb.Grow(len(verses) * 140)
+		for _, v := range verses {
+			sb.WriteString(v.Ref)
+			sb.WriteByte('\t')
+			sb.WriteString(v.Text)
+			sb.WriteByte('\n')
+		}
+		_, _ = callWasm("wasm_load_corpus", sb.String())
+	})
+}
+
+// LiftQuery lifts a targetless or `all` Part II query (e.g. `ref in ROM.8 contains "condemnation"`,
+// `NT -> OT`, `by = ai:*`) into a full canonical query using Rust/WASM's single source of truth.
+func LiftQuery(expr string) (string, bool) {
+	trimmed := strings.TrimSpace(expr)
+	if trimmed == "" {
+		return "", false
+	}
+	lifted, err := callWasm("wasm_lift_query", trimmed)
+	if err != nil || strings.TrimSpace(lifted) == "" {
+		return "", false
+	}
+	return lifted, true
+}
+
 // EvaluateQueryRaw runs Rust's full Part II query engine on a single source or multi-file set.
 func EvaluateQueryRaw(source string, files []SourceFile, expr string) (RawQueryResult, string, error) {
-	q := normalizeQueryShorthand(expr)
+	q := strings.TrimSpace(expr)
+	if lifted, ok := LiftQuery(q); ok {
+		q = lifted
+	}
+	lowerQ := strings.ToLower(q)
+	if lowerQ == "verses" || strings.HasPrefix(lowerQ, "verses ") || strings.HasPrefix(lowerQ, "verses\t") {
+		ensureWasmCorpusLoaded()
+	}
 	var payload []byte
 	var err error
 	if len(files) > 0 {
@@ -556,6 +597,19 @@ func EvaluateQuery(doc *Document, expr string) QueryResult {
 		}
 	}
 
+	if rawRes.Target == "verses" || rawRes.Target == "chapters" || rawRes.Target == "chains" {
+		return QueryResult{
+			OK:      true,
+			Query:   expr,
+			Count:   len(rawRes.Items),
+			Total:   rawRes.Total,
+			Target:  rawRes.Target,
+			GroupBy: rawRes.GroupBy,
+			Items:   []Artifact{},
+			Raw:     rawRes.Items,
+		}
+	}
+
 	// Map Rust QueryResultItems back to full Artifacts (preserving doc IDs when possible).
 	usedDoc := make([]bool, len(doc.Artifacts))
 	usedRe := make([]bool, len(reDoc.Artifacts))
@@ -581,32 +635,6 @@ func EvaluateQuery(doc *Document, expr string) QueryResult {
 		GroupBy: rawRes.GroupBy,
 		Items:   items,
 		Raw:     rawRes.Items,
-	}
-}
-
-func normalizeQueryShorthand(expr string) string {
-	trimmed := strings.TrimSpace(expr)
-	if trimmed == "" {
-		return trimmed
-	}
-	fields := strings.Fields(trimmed)
-	first := strings.ToLower(fields[0])
-	switch first {
-	case "all":
-		return "artifacts" + trimmed[len(fields[0]):]
-	case "artifacts", "marks", "notes", "xrefs", "reads", "chains", "chapters", "verses":
-		return trimmed
-	case "where":
-		return "artifacts " + trimmed
-	default:
-		if strings.Contains(strings.ToLower(trimmed), " in ") ||
-			strings.Contains(trimmed, "=") ||
-			strings.Contains(trimmed, "~") ||
-			strings.Contains(trimmed, "->") ||
-			strings.Contains(trimmed, "--") {
-			return "artifacts where " + trimmed
-		}
-		return trimmed
 	}
 }
 

@@ -1,11 +1,14 @@
 import {
   BOOK_BY_CODE,
   BOOKS,
+  bookSections,
   CATHOLIC_DC_CODES,
   expandRefToVerses,
   humanRefLabel,
+  isValidSectionName,
   parseRef,
   refInScope,
+  resolveBookCode,
   type StrongsEntry,
   type Translation,
   type VerseEntry,
@@ -104,6 +107,7 @@ const KNOWN_SCALAR_FIELDS = new Set([
   "has",
   "bidirectional",
   "text",
+  "word",
   "strongs",
   "entity",
 ]);
@@ -120,14 +124,27 @@ const HAS_VALUES = new Set([
   "unverified",
   "backlink",
   "chain",
+  "tag",
+  "quote",
+  "plan",
+  "date",
+  "tr",
 ]);
 
-type CompareOp = "=" | "!=" | "in" | "not in" | "~" | "<" | "<=" | ">" | ">=";
+const STYLE_VALUES = new Set(["gold", "blue", "green", "pink", "purple", "orange", "underline"]);
+const REL_VALUES = new Set(["quotes", "alludes", "fulfills", "parallel", "contrasts", "see", "none"]);
+const KIND_VALUES = new Set(["mark", "note", "xref", "read", "chain"]);
+const SCOPE_VALUES = new Set(["book", "chapter", "verse", "range"]);
+const TESTAMENT_VALUES = new Set(["ot", "nt", "dc"]);
+const ACTOR_VALUES = new Set(["human", "source", "ai", "group", "rule"]);
+const BOOL_VALUES = new Set(["true", "false"]);
+
+type CompareOp = "=" | "!=" | "in" | "not in" | "~" | "!~" | "<" | "<=" | ">" | ">=";
 type ArrowKind = "->" | "<->" | "--";
 
 type Token =
-  | { readonly type: "lparen" | "rparen" | "comma" | "and" | "or" | "not" }
-  | { readonly type: "op"; readonly value: "=" | "!=" | "in" | "~" | "<" | "<=" | ">" | ">=" }
+  | { readonly type: "lparen" | "rparen" | "comma" | "and" | "or" | "not" | "contains" }
+  | { readonly type: "op"; readonly value: "=" | "!=" | "in" | "~" | "!~" | "<" | "<=" | ">" | ">=" }
   | { readonly type: "arrow"; readonly value: ArrowKind }
   | { readonly type: "regex"; readonly pattern: string; readonly flags: string }
   | { readonly type: "string"; readonly value: string }
@@ -149,8 +166,12 @@ function isTextField(field: string): boolean {
   return field.toLowerCase() === "text" || /^text\[[a-z0-9_-]{2,12}\]$/i.test(field);
 }
 
+function isWordField(field: string): boolean {
+  return field.toLowerCase() === "word" || /^word\[[a-z0-9_-]{2,12}\]$/i.test(field);
+}
+
 function isKnownField(field: string): boolean {
-  return KNOWN_SCALAR_FIELDS.has(field.toLowerCase()) || isTextField(field);
+  return KNOWN_SCALAR_FIELDS.has(field.toLowerCase()) || isTextField(field) || isWordField(field);
 }
 
 function tokenizeExpr(expr: string): Token[] {
@@ -178,6 +199,11 @@ function tokenizeExpr(expr: string): Token[] {
     }
     if (expr[i] === "!" && expr[i + 1] === "=") {
       tokens.push({ type: "op", value: "!=" });
+      i += 2;
+      continue;
+    }
+    if (expr[i] === "!" && expr[i + 1] === "~") {
+      tokens.push({ type: "op", value: "!~" });
       i += 2;
       continue;
     }
@@ -277,21 +303,60 @@ function tokenizeExpr(expr: string): Token[] {
     else if (lower === "or") tokens.push({ type: "or" });
     else if (lower === "not") tokens.push({ type: "not" });
     else if (lower === "in") tokens.push({ type: "op", value: "in" });
+    else if (lower === "contains") tokens.push({ type: "contains" });
     else tokens.push({ type: "ident", value: word });
     i = j;
   }
   return tokens;
 }
 
+function isValidIsoDateValue(s: string, allowWildcard: boolean): boolean {
+  const t = s.trim();
+  if (!t) return false;
+  if (allowWildcard && t.toLowerCase() === "none") return true;
+  if (allowWildcard && t.endsWith("*")) {
+    const prefix = t.slice(0, -1);
+    return prefix.length >= 1 && prefix.length <= 10 && /^\d[\d-]*$/.test(prefix);
+  }
+  const parts = t.split("-");
+  if (parts.length === 1) return /^\d{4}$/.test(parts[0]);
+  if (parts.length === 2) {
+    const mo = Number(parts[1]);
+    return /^\d{4}$/.test(parts[0]) && /^\d{2}$/.test(parts[1]) && mo >= 1 && mo <= 12;
+  }
+  if (parts.length === 3) {
+    const mo = Number(parts[1]);
+    const dy = Number(parts[2]);
+    return (
+      /^\d{4}$/.test(parts[0]) &&
+      /^\d{2}$/.test(parts[1]) &&
+      /^\d{2}$/.test(parts[2]) &&
+      mo >= 1 &&
+      mo <= 12 &&
+      dy >= 1 &&
+      dy <= 31
+    );
+  }
+  return false;
+}
+
+function isValidStrongsAtom(s: string): boolean {
+  return /^[GH](?:\d{1,5}|\d{0,5}\*)$/i.test(s.trim());
+}
+
+function rhsScalarValues(rhs: RhsValue): readonly string[] {
+  return rhs.kind === "list" ? rhs.values : rhs.kind === "scalar" ? [rhs.value] : [];
+}
+
 function validateComparison(field: string, op: CompareOp, rhs: RhsValue): void {
   const f = field.toLowerCase();
   if (!isKnownField(field)) {
     throw new Error(
-      `Unknown query field '${field}'. Valid fields: ref, from, to, links, scope, book, testament, section, by, actor, verified, trusted, style, tag, rel, plan, tr, date, kind, has, bidirectional, text, text[<TR>], strongs, entity.`,
+      `Unknown query field '${field}'. Valid fields: ref, from, to, links, scope, book, testament, section, by, actor, verified, trusted, style, tag, rel, plan, tr, date, kind, has, bidirectional, text, text[<TR>], word, word[<TR>], strongs, entity.`,
     );
   }
-  if (rhs.kind === "regex" && op !== "~") {
-    throw new Error(`Regex literal '/${rhs.pattern}/${rhs.flags}' can only be used with '~' (got '${op}')`);
+  if (rhs.kind === "regex" && op !== "~" && op !== "!~") {
+    throw new Error(`Regex literal '/${rhs.pattern}/${rhs.flags}' can only be used with '~', '!~', or 'contains' (got '${op}')`);
   }
   if ((op === "<" || op === "<=" || op === ">" || op === ">=") && !RANGE_FIELDS.has(f)) {
     throw new Error(`Range operator '${op}' is only supported on date, ref, from, or to (got '${field}')`);
@@ -302,19 +367,121 @@ function validateComparison(field: string, op: CompareOp, rhs: RhsValue): void {
   if ((op === "in" || op === "not in") && rhs.kind !== "list" && !REF_FIELDS.has(f)) {
     throw new Error(`Operator '${op}' on '${field}' expects a parenthesized list, e.g. ${field} ${op} (a, b)`);
   }
-  if (op === "~" && REF_FIELDS.has(f)) {
-    throw new Error(`Operator '~' is not supported on '${field}'. Use 'in' for scope matching or '=' for exact reference matching.`);
+  if (REF_FIELDS.has(f)) {
+    if (op === "~" || op === "!~") {
+      throw new Error(
+        `Operator '${op}' is not supported on '${field}'. Use 'in' for scope matching or 'ref in <scope> contains "..."' to search text within a scope.`,
+      );
+    }
+    for (const v of rhsScalarValues(rhs)) {
+      if (op === "in" || op === "not in") {
+        if (!isValidScopeAtom(v)) {
+          throw new Error(
+            `Unknown passage scope '${v}' on '${field}'. Expected OT, NT, DC, a section, or a Bible reference (e.g. ROM.8, ISA.53).`,
+          );
+        }
+      } else if (op === "=" || op === "!=") {
+        const isWild = v.endsWith("*") && v.length >= 2;
+        if (!isWild && !parseRef(v)) {
+          throw new Error(
+            `Invalid Bible reference '${v}' on '${field}'. Expected a canonical reference (e.g. ROM.8.1) or use '${field} in' for scopes.`,
+          );
+        }
+      } else if (!parseRef(v)) {
+        throw new Error(`Invalid Bible reference '${v}' in range comparison on '${field}'.`);
+      }
+    }
   }
   if (f === "has") {
-    if (op === "~") {
+    if (op === "~" || op === "!~") {
       throw new Error("Operator '~' is not supported on 'has'. Use 'has note' or 'has no read'.");
     }
-    const vals = rhs.kind === "list" ? rhs.values : rhs.kind === "scalar" ? [rhs.value] : [];
-    for (const v of vals) {
+    for (const v of rhsScalarValues(rhs)) {
       if (!HAS_VALUES.has(v.toLowerCase())) {
         throw new Error(
-          `Unknown 'has' value '${v}'. Expected: any, mark, note, xref, read, ai, unverified, backlink, chain.`,
+          `Unknown 'has' value '${v}'. Expected: any, mark, note, xref, read, ai, unverified, backlink, chain, tag, quote, plan, date, tr.`,
         );
+      }
+    }
+  }
+  if (f === "date") {
+    if (op === "~" || op === "!~") {
+      throw new Error(`Operator '${op}' is not supported on 'date'. Use 'date = 2026-*' or range operators ('>=', '<=').`);
+    }
+    const allowWild = op === "=" || op === "!=" || op === "in" || op === "not in";
+    for (const v of rhsScalarValues(rhs)) {
+      if (!isValidIsoDateValue(v, allowWild)) {
+        throw new Error(`Invalid date '${v}'. Expected ISO YYYY-MM-DD, a wildcard like 2026-*, or 'none'.`);
+      }
+    }
+  }
+  if (
+    f === "style" ||
+    f === "rel" ||
+    f === "kind" ||
+    f === "scope" ||
+    f === "testament" ||
+    f === "actor" ||
+    f === "trusted" ||
+    f === "bidirectional"
+  ) {
+    if (op === "~" || op === "!~") {
+      throw new Error(`Operator '${op}' is not supported on '${field}'. Use '=' or 'in'.`);
+    }
+    const allowed =
+      f === "style"
+        ? STYLE_VALUES
+        : f === "rel"
+          ? REL_VALUES
+          : f === "kind"
+            ? KIND_VALUES
+            : f === "scope"
+              ? SCOPE_VALUES
+              : f === "testament"
+                ? TESTAMENT_VALUES
+                : f === "actor"
+                  ? ACTOR_VALUES
+                  : BOOL_VALUES;
+    for (const v of rhsScalarValues(rhs)) {
+      if (v.endsWith("*")) continue;
+      if (!allowed.has(v.toLowerCase())) {
+        throw new Error(`Unknown '${field}' value '${v}'. Expected: ${Array.from(allowed).join(", ")}.`);
+      }
+    }
+  }
+  if (f === "book") {
+    if (op === "~" || op === "!~") {
+      throw new Error(`Operator '${op}' is not supported on 'book'. Use '=' or 'in' (e.g. book = ROM).`);
+    }
+    for (const v of rhsScalarValues(rhs)) {
+      if (v.endsWith("*")) continue;
+      if (!resolveBookCode(v)) {
+        throw new Error(`Unknown book '${v}'. Expected a USFM book code or book name (e.g. ROM, PSA, Genesis).`);
+      }
+    }
+  }
+  if (f === "section" && op !== "~" && op !== "!~") {
+    for (const v of rhsScalarValues(rhs)) {
+      if (v.endsWith("*")) continue;
+      if (!isValidSectionName(v)) {
+        throw new Error(
+          `Unknown section '${v}'. Expected: Torah (Pentateuch), History, Wisdom (Poetry), Prophets (Major/Minor Prophets), Gospels, Acts, Epistles (Pauline/General Epistles), Apocalyptic, or Deuterocanon.`,
+        );
+      }
+    }
+  }
+  if (f === "strongs" && op !== "~" && op !== "!~") {
+    for (const v of rhsScalarValues(rhs)) {
+      if (!isValidStrongsAtom(v)) {
+        throw new Error(`Invalid Strong's code '${v}'. Expected a Greek or Hebrew code like G4151 or H2617.`);
+      }
+    }
+  }
+  if (f === "tr" && op !== "~" && op !== "!~") {
+    for (const v of rhsScalarValues(rhs)) {
+      if (v.endsWith("*") || v.toLowerCase() === "none") continue;
+      if (!/^[A-Za-z0-9_-]{2,12}$/.test(v)) {
+        throw new Error(`Invalid translation code '${v}' on 'tr'. Expected a 2–12 character code like BSB, ESV, KJV, or 'none'.`);
       }
     }
   }
@@ -325,7 +492,7 @@ function isValidScopeAtom(s: string): boolean {
   if (!trimmed) return false;
   const up = trimmed.toUpperCase();
   if (up === "OT" || up === "NT" || up === "DC") return true;
-  if (BOOKS.some((b) => b.section.toLowerCase() === trimmed.toLowerCase())) return true;
+  if (isValidSectionName(trimmed)) return true;
   return parseRef(trimmed) !== null;
 }
 
@@ -415,15 +582,48 @@ export function parseWhereAst(
 
     function parseAnd(): WhereAst {
       let left = parseUnary();
-      while (tokens[pos]?.type === "and") {
-        pos++;
-        const right = parseUnary();
-        left = { kind: "and", left, right };
+      while (true) {
+        if (tokens[pos]?.type === "and") {
+          pos++;
+          const right = parseUnary();
+          left = { kind: "and", left, right };
+        } else if (
+          tokens[pos]?.type === "contains" ||
+          (tokens[pos]?.type === "not" && tokens[pos + 1]?.type === "contains")
+        ) {
+          const right = parseUnary();
+          left = { kind: "and", left, right };
+        } else {
+          break;
+        }
       }
       return left;
     }
 
-    function parseList(): RhsValue {
+    function parseMultiIdentMatch(maxLen: number, pred: (cand: string) => boolean): string | null {
+      const idents: string[] = [];
+      let k = pos;
+      while (idents.length < maxLen) {
+        const tk = tokens[k];
+        if (tk?.type === "ident" && tk.value.toLowerCase() !== "has") {
+          idents.push(tk.value);
+          k++;
+        } else {
+          break;
+        }
+      }
+      if (idents.length < 2) return null;
+      for (let len = idents.length; len >= 2; len--) {
+        const joined = idents.slice(0, len).join(" ");
+        if (pred(joined)) {
+          pos += len;
+          return joined;
+        }
+      }
+      return null;
+    }
+
+    function parseList(allowMultiIdent = false): RhsValue {
       // Consumes '(' already seen at tokens[pos]
       pos++;
       const values: string[] = [];
@@ -435,7 +635,15 @@ export function parseWhereAst(
         if (!tok || (tok.type !== "ident" && tok.type !== "string")) {
           throw new Error("Expected value inside '(...)' list");
         }
-        values.push(tok.value);
+        if (tok.type === "ident" && allowMultiIdent) {
+          const parts = [tok.value];
+          while (tokens[pos]?.type === "ident") {
+            parts.push((tokens[pos++] as { type: "ident"; value: string }).value);
+          }
+          values.push(parts.join(" "));
+        } else {
+          values.push(tok.value);
+        }
         if (tokens[pos]?.type === "comma") {
           pos++;
           continue;
@@ -449,13 +657,17 @@ export function parseWhereAst(
       throw new Error("Expected closing ')' for value list");
     }
 
-    function parseRhsValue(context: string): RhsValue {
+    function parseRhsForField(field: string, op: CompareOp, context: string): RhsValue {
+      const f = field.toLowerCase();
+      const isRef = REF_FIELDS.has(f);
+      const isSection = f === "section";
+      const isBook = f === "book";
       const rhsTok = tokens[pos];
       if (!rhsTok) {
         throw new Error(`Expected value after '${context}'`);
       }
       if (rhsTok.type === "lparen") {
-        return parseList();
+        return parseList(isRef || isSection || isBook);
       }
       if (rhsTok.type === "regex") {
         pos++;
@@ -467,9 +679,24 @@ export function parseWhereAst(
         }
         return { kind: "regex", pattern: rhsTok.pattern, flags: rhsTok.flags, re };
       }
-      if (rhsTok.type === "string" || rhsTok.type === "ident") {
+      if (rhsTok.type === "string") {
         pos++;
-        return { kind: "scalar", value: rhsTok.value, isString: rhsTok.type === "string" };
+        return { kind: "scalar", value: rhsTok.value, isString: true };
+      }
+      if (rhsTok.type === "ident") {
+        if (isRef) {
+          const requireRef = op !== "in" && op !== "not in";
+          const joined = parseMultiIdentMatch(5, (cand) => (requireRef ? parseRef(cand) !== null : isValidScopeAtom(cand)));
+          if (joined) return { kind: "scalar", value: joined, isString: false };
+        } else if (isSection) {
+          const joined = parseMultiIdentMatch(3, isValidSectionName);
+          if (joined) return { kind: "scalar", value: joined, isString: false };
+        } else if (isBook) {
+          const joined = parseMultiIdentMatch(4, (cand) => resolveBookCode(cand) !== null);
+          if (joined) return { kind: "scalar", value: joined, isString: false };
+        }
+        pos++;
+        return { kind: "scalar", value: rhsTok.value, isString: false };
       }
       throw new Error(`Expected value after '${context}'`);
     }
@@ -480,15 +707,21 @@ export function parseWhereAst(
         throw new Error(`Expected a passage scope after '${arrow}' (e.g. OT, ISA.53, or *)`);
       }
       if (tok.type === "lparen") {
-        return parseList();
+        return parseList(true);
       }
       if (tok.type === "ident" && tok.value === "*") {
         pos++;
         return null;
       }
-      if (tok.type === "string" || tok.type === "ident") {
+      if (tok.type === "string") {
         pos++;
-        return { kind: "scalar", value: tok.value, isString: tok.type === "string" };
+        return { kind: "scalar", value: tok.value, isString: true };
+      }
+      if (tok.type === "ident") {
+        const joined = parseMultiIdentMatch(5, isValidScopeAtom);
+        if (joined) return { kind: "scalar", value: joined, isString: false };
+        pos++;
+        return { kind: "scalar", value: tok.value, isString: false };
       }
       throw new Error(`Expected a passage scope after '${arrow}' (e.g. OT, ISA.53, or *)`);
     }
@@ -498,8 +731,15 @@ export function parseWhereAst(
       if (tokens[k]?.type === "rparen") return false;
       while (k < tokens.length) {
         const tk = tokens[k];
-        if (!tk || (tk.type !== "ident" && tk.type !== "string")) return false;
-        k++;
+        if (!tk) return false;
+        if (tk.type === "string") {
+          k++;
+        } else if (tk.type === "ident") {
+          k++;
+          while (tokens[k]?.type === "ident") k++;
+        } else {
+          return false;
+        }
         if (tokens[k]?.type === "comma") {
           k++;
           continue;
@@ -517,6 +757,13 @@ export function parseWhereAst(
         pos++;
         return { kind: "not", expr: parseUnary() };
       }
+      // Prefix `contains "..."` / `contains /.../` predicate (defaults LHS to `text`)
+      if (tokens[pos]?.type === "contains") {
+        pos++;
+        const rhs = parseRhsForField("text", "~", "contains");
+        validateComparison("text", "~", rhs);
+        return { kind: "cmp", field: "text", op: "~", rhs };
+      }
       // Leading arrow shorthand: `-> ISA.53`, `<-> ROM.8`, `-- ISA.53`
       const curTok = tokens[pos];
       if (curTok?.type === "arrow") {
@@ -526,7 +773,7 @@ export function parseWhereAst(
       }
       if (curTok?.type === "lparen") {
         if (isParenScopeListBeforeArrow(pos)) {
-          const lhsList = parseList();
+          const lhsList = parseList(true);
           const arrowTok = tokens[pos++];
           if (arrowTok?.type !== "arrow") throw new Error("Expected arrow operator");
           const rhs = parseArrowRhs(arrowTok.value);
@@ -545,6 +792,22 @@ export function parseWhereAst(
         pos += 2;
         const rhs = parseArrowRhs(arrowTok.value);
         return buildArrowAst({ kind: "scalar", value: curTok.value, isString: true }, arrowTok.value, rhs);
+      }
+
+      // Unquoted multi-token scope on LHS of arrow: `rom 8 -> isa 53`, `Pauline Epistles -> OT`
+      if (curTok?.type === "ident") {
+        let k = pos;
+        const parts: string[] = [];
+        while (parts.length < 5 && tokens[k]?.type === "ident") {
+          parts.push((tokens[k] as { type: "ident"; value: string }).value);
+          k++;
+        }
+        if (parts.length >= 2 && tokens[k]?.type === "arrow") {
+          const arrowTok = tokens[k] as { type: "arrow"; value: ArrowKind };
+          pos = k + 1;
+          const rhs = parseArrowRhs(arrowTok.value);
+          return buildArrowAst({ kind: "scalar", value: parts.join(" "), isString: false }, arrowTok.value, rhs);
+        }
       }
 
       const lhs = tokens[pos++];
@@ -570,17 +833,25 @@ export function parseWhereAst(
         if (next?.type === "not" && tokens[pos + 1]?.type === "op" && (tokens[pos + 1] as { value: string }).value === "in") {
           pos += 2;
           op = "not in";
-          rhs = parseRhsValue("has not in");
+          rhs = parseRhsForField("has", op, "has not in");
+        } else if (next?.type === "not" && tokens[pos + 1]?.type === "contains") {
+          pos += 2;
+          op = "!~";
+          rhs = parseRhsForField("has", op, "has not contains");
+        } else if (next?.type === "contains") {
+          pos++;
+          op = "~";
+          rhs = parseRhsForField("has", op, "has contains");
         } else if (next?.type === "op") {
           pos++;
           op = next.value;
-          rhs = parseRhsValue(`has ${op}`);
+          rhs = parseRhsForField("has", op, `has ${op}`);
         } else if (next?.type === "ident" && next.value.toLowerCase() === "no") {
           pos++;
           const negTok = tokens[pos];
           if (negTok?.type === "lparen") {
             op = "not in";
-            rhs = parseList();
+            rhs = parseList(false);
           } else if (negTok?.type === "string" || negTok?.type === "ident") {
             pos++;
             op = "!=";
@@ -590,7 +861,7 @@ export function parseWhereAst(
           }
         } else if (next?.type === "lparen") {
           op = "in";
-          rhs = parseList();
+          rhs = parseList(false);
         } else if (next?.type === "string" || next?.type === "ident") {
           pos++;
           op = "=";
@@ -607,14 +878,24 @@ export function parseWhereAst(
       if (next?.type === "not" && tokens[pos + 1]?.type === "op" && (tokens[pos + 1] as { value: string }).value === "in") {
         pos += 2;
         op = "not in";
+      } else if (
+        next?.type === "not" &&
+        (tokens[pos + 1]?.type === "contains" ||
+          (tokens[pos + 1]?.type === "op" && (tokens[pos + 1] as { value: string }).value === "~"))
+      ) {
+        pos += 2;
+        op = "!~";
+      } else if (next?.type === "contains") {
+        pos++;
+        op = "~";
       } else if (next?.type === "op") {
         pos++;
         op = next.value;
       } else {
-        throw new Error(`Expected operator (=, !=, in, not in, ~, <, <=, >, >=) after '${lhs.value}'`);
+        throw new Error(`Expected operator (=, !=, in, not in, ~, !~, contains, not contains, <, <=, >, >=) after '${lhs.value}'`);
       }
 
-      const rhs = parseRhsValue(`${lhs.value} ${op}`);
+      const rhs = parseRhsForField(lhs.value, op, `${lhs.value} ${op}`);
       validateComparison(lhs.value, op, rhs);
       return { kind: "cmp", field: lhs.value, op, rhs };
     }
@@ -637,6 +918,11 @@ export function validateWhereExpression(
   return err ? { ok: false, error: err } : { ok: true };
 }
 
+function extractWords(text: string): string[] {
+  const m = text.match(/[\p{L}\p{N}]+/gu);
+  return m ? m.map((w) => w.toLowerCase()) : [];
+}
+
 function matchWildcard(actual: string, expected: string): boolean {
   if (expected.endsWith("*")) {
     return actual.toLowerCase().startsWith(expected.slice(0, -1).toLowerCase());
@@ -645,10 +931,11 @@ function matchWildcard(actual: string, expected: string): boolean {
 }
 
 function matchScalarOp(actual: string, op: CompareOp, rhs: RhsValue): boolean {
-  if (op === "~") {
-    if (rhs.kind === "regex") return rhs.re.test(actual);
-    if (rhs.kind === "scalar") return actual.toLowerCase().includes(rhs.value.toLowerCase());
-    return false;
+  if (op === "~" || op === "!~") {
+    let hit = false;
+    if (rhs.kind === "regex") hit = rhs.re.test(actual);
+    else if (rhs.kind === "scalar") hit = actual.toLowerCase().includes(rhs.value.toLowerCase());
+    return op === "!~" ? !hit : hit;
   }
   if (op === "in" || op === "not in") {
     const vals = rhs.kind === "list" ? rhs.values : rhs.kind === "scalar" ? [rhs.value] : [];
@@ -660,15 +947,28 @@ function matchScalarOp(actual: string, op: CompareOp, rhs: RhsValue): boolean {
   return op === "!=" ? !eq : eq;
 }
 
+function matchNullableScalar(actual: string | null | undefined, op: CompareOp, rhs: RhsValue): boolean {
+  if (actual) return matchScalarOp(actual, op, rhs);
+  const asksNone =
+    rhs.kind === "scalar"
+      ? rhs.value.toLowerCase() === "none"
+      : rhs.kind === "list"
+        ? rhs.values.some((v) => v.toLowerCase() === "none")
+        : false;
+  if (asksNone) return op === "=" || op === "in";
+  return op === "!=" || op === "not in" || op === "!~";
+}
+
 function matchSetOp(actualValues: readonly string[], op: CompareOp, rhs: RhsValue, normalize?: (v: string) => string): boolean {
   const norm = normalize ?? ((v: string) => v);
-  if (op === "~") {
-    if (rhs.kind === "regex") return actualValues.some((v) => rhs.re.test(v));
-    if (rhs.kind === "scalar") {
+  if (op === "~" || op === "!~") {
+    let hit = false;
+    if (rhs.kind === "regex") hit = actualValues.some((v) => rhs.re.test(v));
+    else if (rhs.kind === "scalar") {
       const needle = rhs.value.toLowerCase();
-      return actualValues.some((v) => v.toLowerCase().includes(needle));
+      hit = actualValues.some((v) => v.toLowerCase().includes(needle));
     }
-    return false;
+    return op === "!~" ? !hit : hit;
   }
   if (op === "in" || op === "not in") {
     const vals = (rhs.kind === "list" ? rhs.values : rhs.kind === "scalar" ? [rhs.value] : []).map(norm);
@@ -754,7 +1054,7 @@ function evalRefListComparison(refs: readonly string[], op: CompareOp, rhs: RhsV
 }
 
 function compareDate(actual: string, op: CompareOp, rhs: RhsValue): boolean {
-  if (!actual) return op === "!=" || op === "not in";
+  if (!actual) return matchNullableScalar(null, op, rhs);
   if (op === "<" || op === "<=" || op === ">" || op === ">=") {
     if (rhs.kind !== "scalar") return false;
     const cmp = actual.localeCompare(rhs.value);
@@ -770,8 +1070,28 @@ function refOverlaps(a: string, b: string): boolean {
   return refInScope(a, b) || refInScope(b, a);
 }
 
+function artifactHasMetadata(art: Artifact, field: string): boolean {
+  if (field === "tag") return (art.kind === "mark" || art.kind === "note") && art.tags.length > 0;
+  if (field === "quote") return art.kind === "mark" && Boolean(art.quote);
+  if (field === "plan") return art.kind === "read" && Boolean(art.plan);
+  if (field === "date") return art.kind === "read" ? Boolean(art.date) : Boolean(art.blame.date);
+  if (field === "tr") return (art.kind === "mark" || art.kind === "read") && Boolean(art.tr);
+  return false;
+}
+
 function evalHasValue(want: string, ctx: EvalContext): boolean {
   const w = want.toLowerCase();
+  if (w === "tag" || w === "quote" || w === "plan" || w === "date" || w === "tr") {
+    if (ctx.artifact) return artifactHasMetadata(ctx.artifact, w);
+    if (ctx.chain) return w === "date" && Boolean(ctx.chain.blame.date);
+    return (ctx.docArtifacts ?? []).some((art) => {
+      const touches =
+        art.kind === "xref"
+          ? refOverlaps(ctx.ref, art.from) || (art.bidirectional && refOverlaps(ctx.ref, art.to))
+          : refOverlaps(ctx.ref, art.ref);
+      return touches && artifactHasMetadata(art, w);
+    });
+  }
   if (w === "chain") {
     return (ctx.docChains ?? []).some((c) => c.refs.some((r) => refOverlaps(ctx.ref, r)));
   }
@@ -829,41 +1149,48 @@ function linkedRefsForContext(ctx: EvalContext): readonly string[] {
   return out;
 }
 
+function haystackForTextField(field: string, trMatch: RegExpExecArray | null, ctx: EvalContext): string {
+  if (ctx.chain) {
+    return trMatch ? "" : ctx.chain.name;
+  }
+  const tr = (trMatch ? trMatch[1].toUpperCase() : ctx.activeTranslation) as Translation;
+  let verseText = "";
+  if (ctx.verse) {
+    verseText = ctx.verse.text[tr] ?? "";
+  } else if (ctx.provider.verses.length > 0) {
+    const expanded = expandRefToVerses(ctx.ref, ctx.provider.chapterVerseCount);
+    verseText = expanded
+      .map((r) => ctx.provider.getVerse(r)?.text[tr] ?? "")
+      .filter(Boolean)
+      .join(" ");
+  }
+  const artifactText = trMatch
+    ? ""
+    : ctx.artifact?.kind === "note"
+      ? ctx.artifact.text
+      : ctx.artifact?.kind === "mark"
+        ? ctx.artifact.quote ?? ""
+        : "";
+  void field;
+  return !trMatch && ctx.artifact?.kind === "note"
+    ? artifactText
+    : !trMatch && ctx.artifact?.kind === "mark" && artifactText
+      ? artifactText
+      : `${verseText} ${artifactText}`.trim();
+}
+
 function evalComparison(field: string, op: CompareOp, rhs: RhsValue, ctx: EvalContext): boolean {
   const f = field.toLowerCase();
 
   const textTrMatch = /^text\[([a-z0-9_-]{2,12})\]$/i.exec(field);
   if (f === "text" || textTrMatch) {
-    let haystack: string;
-    if (ctx.chain) {
-      haystack = textTrMatch ? "" : ctx.chain.name;
-    } else {
-      const tr = (textTrMatch ? textTrMatch[1].toUpperCase() : ctx.activeTranslation) as Translation;
-      let verseText = "";
-      if (ctx.verse) {
-        verseText = ctx.verse.text[tr] ?? "";
-      } else if (ctx.provider.verses.length > 0) {
-        const expanded = expandRefToVerses(ctx.ref, ctx.provider.chapterVerseCount);
-        verseText = expanded
-          .map((r) => ctx.provider.getVerse(r)?.text[tr] ?? "")
-          .filter(Boolean)
-          .join(" ");
-      }
-      const artifactText = textTrMatch
-        ? ""
-        : ctx.artifact?.kind === "note"
-          ? ctx.artifact.text
-          : ctx.artifact?.kind === "mark"
-            ? ctx.artifact.quote ?? ""
-            : "";
-      haystack =
-        !textTrMatch && ctx.artifact?.kind === "note"
-          ? artifactText
-          : !textTrMatch && ctx.artifact?.kind === "mark" && artifactText
-            ? artifactText
-            : `${verseText} ${artifactText}`.trim();
-    }
+    const haystack = haystackForTextField(field, textTrMatch, ctx);
     return matchScalarOp(haystack, op, rhs);
+  }
+  const wordTrMatch = /^word\[([a-z0-9_-]{2,12})\]$/i.exec(field);
+  if (f === "word" || wordTrMatch) {
+    const haystack = haystackForTextField(field, wordTrMatch, ctx);
+    return matchSetOp(extractWords(haystack), op, rhs, (v) => v.toLowerCase());
   }
 
   if (f === "ref") {
@@ -896,9 +1223,14 @@ function evalComparison(field: string, op: CompareOp, rhs: RhsValue, ctx: EvalCo
       const p = parseRef(r);
       const book = p ? BOOK_BY_CODE.get(p.book) : undefined;
       if (!book) continue;
-      actuals.push(f === "testament" ? book.testament : f === "book" ? book.code : book.section);
+      if (f === "testament") actuals.push(book.testament);
+      else if (f === "book") actuals.push(book.code);
+      else actuals.push(...bookSections(book));
     }
-    if (actuals.length === 0) return op === "!=" || op === "not in";
+    if (actuals.length === 0) return op === "!=" || op === "not in" || op === "!~";
+    if (f === "book") {
+      return matchSetOp(actuals, op, rhs, (v) => (v.endsWith("*") ? v : resolveBookCode(v) ?? v));
+    }
     return matchSetOp(actuals, op, rhs);
   }
 
@@ -959,21 +1291,19 @@ function evalComparison(field: string, op: CompareOp, rhs: RhsValue, ctx: EvalCo
     return matchScalarOp(actual, op, rhs);
   }
   if (f === "file") {
-    const actual = ctx.chain?.sourceFile ?? ctx.artifact?.sourceFile ?? "";
-    if (!actual) return op === "!=" || op === "not in";
-    return matchScalarOp(actual, op, rhs);
+    const actual = ctx.chain?.sourceFile ?? ctx.artifact?.sourceFile ?? null;
+    return matchNullableScalar(actual, op, rhs);
   }
   if (f === "rel") {
-    const actual = ctx.chain ? ctx.chain.rel : ctx.artifact?.kind === "xref" ? ctx.artifact.rel : "";
-    if (!actual) return op === "!=" || op === "not in";
-    return matchScalarOp(actual, op, rhs);
+    const actual = ctx.chain ? ctx.chain.rel : ctx.artifact?.kind === "xref" ? ctx.artifact.rel : null;
+    return matchNullableScalar(actual, op, rhs);
   }
 
   const a = ctx.artifact;
-  if (!a) return op === "!=" || op === "not in";
+  if (!a) return op === "!=" || op === "not in" || op === "!~";
 
   if (f === "style") {
-    if (a.kind !== "mark") return op === "!=" || op === "not in";
+    if (a.kind !== "mark") return op === "!=" || op === "not in" || op === "!~";
     return matchScalarOp(a.style, op, rhs);
   }
   if (f === "tag") {
@@ -982,16 +1312,15 @@ function evalComparison(field: string, op: CompareOp, rhs: RhsValue, ctx: EvalCo
     return matchSetOp(tags, op, rhs, normTag);
   }
   if (f === "plan") {
-    if (a.kind !== "read" || !a.plan) return op === "!=" || op === "not in";
-    return matchScalarOp(a.plan, op, rhs);
+    const actual = a.kind === "read" ? a.plan : null;
+    return matchNullableScalar(actual, op, rhs);
   }
   if (f === "tr") {
     const actual = a.kind === "mark" || a.kind === "read" ? a.tr : null;
-    if (!actual) return op === "!=" || op === "not in";
-    return matchScalarOp(actual, op, rhs);
+    return matchNullableScalar(actual, op, rhs);
   }
   if (f === "bidirectional") {
-    if (a.kind !== "xref") return op === "!=" || op === "not in";
+    if (a.kind !== "xref") return op === "!=" || op === "not in" || op === "!~";
     return matchScalarOp(a.bidirectional ? "true" : "false", op, rhs);
   }
   return false;
@@ -1058,7 +1387,10 @@ export function evaluateRules(
     const strongsMentioned = Array.from(rule.whereExpr.matchAll(/\b([GH]\d+)\b/gi)).map((m) =>
       m[1].toUpperCase(),
     );
-    const textMatch = /\btext(?:\[[A-Za-z0-9_-]+\])?\s*~\s*"([^"]+)"/.exec(rule.whereExpr);
+    const textMatch =
+      /(?:^|\b(?:and|or)\s+|\(\s*)(?:(?:text(?:\[[A-Za-z0-9_-]+\])?\s*(?:~|contains)|contains|word(?:\[[A-Za-z0-9_-]+\])?\s*=)\s*"([^"]+)")/i.exec(
+        rule.whereExpr,
+      ) ?? /\btext(?:\[[A-Za-z0-9_-]+\])?\s*(?:~|contains)\s*"([^"]+)"/i.exec(rule.whereExpr);
     const rulePhraseQuote = strongsMentioned.length === 0 && textMatch ? textMatch[1] : null;
     const cacheable = idx !== null && !astDependsOnDoc(parsed.ast);
     const cacheKey = cacheable ? `${activeTranslation}\0${rule.whereExpr}` : "";
@@ -1620,6 +1952,47 @@ export function warmSearchIndexes(
   getIndexedStrongsLexicon(provider);
 }
 
+/**
+ * Lifts a targetless or `all` query (e.g. `ref in ROM.8 contains "condemnation"`, `NT -> OT`,
+ * `by = ai:* and verified = none`) into a full canonical Part II query via the single-source-of-truth
+ * Rust/WASM engine. Returns `null` for plain prose or invalid expressions.
+ */
+export function liftTargetlessQuery(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const lifted = callWasm("wasm_lift_query", trimmed);
+  return lifted ? lifted : null;
+}
+
+/**
+ * Heuristic detector for in-progress or complete targetless Part II queries in `⌘K` Omnibox
+ * (e.g. `ref in ROM.8 contains "`, `word = "sin"`, `NT -> OT`, `has note`, `by = ai:*`),
+ * so typing a targetless query routes to structured query evaluation & Query Coach rather than
+ * literal BSB verse-text search.
+ */
+export function looksLikeTargetlessQuery(raw: string): boolean {
+  const s = raw.trim();
+  if (!s) return false;
+  if (/^(?:where|all)\s+/i.test(s)) return true;
+  if (/(?:<->|->|--)/.test(s)) return true;
+  if (/^(?:not\s+)?contains\s+["/]/i.test(s)) return true;
+  if (
+    /^(?:not\s+)?has\s+(?:no(?:\s|$)|\(|(?:any|artifact|mark|highlight|note|xref|read|ai|unverified|backlink|chain|tag|quote|plan|date|tr)\b)/i.test(
+      s,
+    )
+  ) {
+    return true;
+  }
+  if (
+    /^(?:ref|from|to|links|scope|book|testament|section|by|actor|verified|trusted|style|tag|rel|plan|tr|date|kind|file|bidirectional|text(?:\[[A-Za-z0-9_-]{2,12}\])?|word(?:\[[A-Za-z0-9_-]{2,12}\])?|strongs|entity)\s*(?:!=|!~|<=|>=|=|~|<|>|\b(?:in|not\s+in|contains|not\s+contains)\b)/i.test(
+      s,
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export function evaluateQuery(
   rawQuery: string,
   doc: ParsedDocument,
@@ -1630,7 +2003,13 @@ export function evaluateQuery(
   const q = rawQuery.trim();
   if (!q) return { ok: true, target: "artifacts", groupBy: null, orderBy: null, limit: null, items: [] };
 
-  const top = parseTopLevelQuery(q);
+  let top = parseTopLevelQuery(q);
+  if (!top.ok) {
+    const lifted = liftTargetlessQuery(q);
+    if (lifted && lifted !== q) {
+      top = parseTopLevelQuery(lifted);
+    }
+  }
   if (!top.ok) {
     return {
       ok: false,
@@ -1971,11 +2350,26 @@ function splitTopLevelAnd(expr: string): string[] {
     else if (!inQuote && !inRegex) {
       if (ch === "(") depth++;
       else if (ch === ")") depth = Math.max(0, depth - 1);
-      else if (depth === 0 && /^\s+and\s+/i.test(expr.slice(i))) {
-        const matchLen = /^\s+and\s+/i.exec(expr.slice(i))![0].length;
-        parts.push(expr.slice(start, i).trim());
-        i += matchLen - 1;
-        start = i + 1;
+      else if (depth === 0) {
+        const tail = expr.slice(i);
+        const andM = /^\s+and\s+/i.exec(tail);
+        if (andM) {
+          parts.push(expr.slice(start, i).trim());
+          i += andM[0].length - 1;
+          start = i + 1;
+          continue;
+        }
+        const impContainsM = /^\s+(?:not\s+)?contains(?=\s|$)/i.exec(tail);
+        if (impContainsM) {
+          const prevChunk = expr.slice(start, i).trim();
+          // Only split as an implicit `and` if the preceding chunk is already a complete clause (not a lone field name like `text`)
+          if (prevChunk && !isKnownField(prevChunk)) {
+            parts.push(prevChunk);
+            const wsLen = /^\s+/.exec(tail)![0].length;
+            start = i + wsLen;
+            i = start;
+          }
+        }
       }
     }
   }
@@ -1995,7 +2389,13 @@ export interface ParsedQueryParts {
 
 export function parseQueryParts(rawQuery: string): ParsedQueryParts {
   const trimmed = rawQuery.trim();
-  const top = parseTopLevelQuery(trimmed);
+  let top = parseTopLevelQuery(trimmed);
+  if (!top.ok) {
+    const lifted = liftTargetlessQuery(trimmed);
+    if (lifted && lifted !== trimmed) {
+      top = parseTopLevelQuery(lifted);
+    }
+  }
   if (!top.ok) {
     // Graceful partial parse for in-progress UI typing like `verses where `
     const loose =
@@ -2317,7 +2717,7 @@ export function matchStrongsForPhrase(
 function valueMentionsDeuterocanon(val: string): boolean {
   const t = val.trim();
   const up = t.toUpperCase();
-  if (up === "DC" || up === "DEUTEROCANON") return true;
+  if (up === "DC" || up === "DEUTEROCANON" || up === "APOCRYPHA") return true;
   const p = parseRef(t);
   return Boolean(p && BOOK_BY_CODE.get(p.book)?.testament === "DC");
 }

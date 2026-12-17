@@ -227,19 +227,31 @@ export function extractOmniHighlightSpec(omniInput: string): OmniHighlightSpec {
   const phrases: string[] = [];
   const terms: string[] = [];
 
-  const isStructured = /^(artifacts|marks|xrefs|notes|reads|verses|chapters|chains)\b/i.test(raw);
+  const isStructured =
+    /^(artifacts|marks|xrefs|notes|reads|verses|chapters|chains|where|all)\b/i.test(raw) ||
+    /^(?:not\s+)?(?:contains|has)\b/i.test(raw) ||
+    /^(?:ref|from|to|links|text(?:\[[A-Za-z0-9_-]+\])?|word(?:\[[A-Za-z0-9_-]+\])?|strongs|tag|by|style|rel|plan|date|kind|section|book|testament|entity)\s*(?:!=|!~|<=|>=|=|~|<|>|\b(?:in|not\s+in|contains|not\s+contains)\b)/i.test(
+      raw,
+    );
   if (isStructured) {
-    for (const m of raw.matchAll(/text\s*~\s*\/((?:\\.|[^/])+)\//gi)) {
+    for (const m of raw.matchAll(/(?:\btext(?:\[[A-Za-z0-9_-]+\])?\s*(?:~|contains)|\bcontains)\s*\/((?:\\.|[^/])+)\//gi)) {
       const cleaned = m[1].replace(/\\([.*+?^${}()|[\]\\/])/g, "$1").trim();
       const toks = extractWordTokens(cleaned);
       if (toks.length >= 2) phrases.push(cleaned);
       addTokensToTerms(toks, terms);
     }
-    for (const m of raw.matchAll(/text\s*~\s*"([^"]+)"/gi)) {
+    for (const m of raw.matchAll(/(?:\btext(?:\[[A-Za-z0-9_-]+\])?\s*(?:~|contains)|\bcontains)\s*"([^"]+)"/gi)) {
       const cleaned = m[1].trim();
       const toks = extractWordTokens(cleaned);
       if (toks.length >= 2) phrases.push(cleaned);
       addTokensToTerms(toks, terms);
+    }
+    for (const m of raw.matchAll(/\bword(?:\[[A-Za-z0-9_-]+\])?\s*=\s*(?:"([^"]+)"|([A-Za-z0-9_*]+))/gi)) {
+      const cleaned = (m[1] ?? m[2] ?? "").replace(/\*+$/, "").trim();
+      if (cleaned) addTokensToTerms(extractWordTokens(cleaned), terms);
+    }
+    for (const m of raw.matchAll(/\bword(?:\[[A-Za-z0-9_-]+\])?\s+in\s*\(([^)]+)\)/gi)) {
+      addTokensToTerms(extractWordTokens(m[1].replace(/["*]/g, " ")), terms);
     }
     for (const m of raw.matchAll(/tag\s*=\s*(#?[\w-]+)/gi)) {
       const n = normalizeWord(m[1]);

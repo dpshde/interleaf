@@ -579,11 +579,13 @@ export function completeScript(
     const repStart = cursor - whereM[1].length;
     const fields = [
       { label: "ref in ", detail: "OT | NT | ROM | ISA.52.13-53.12" },
+      { label: 'contains ""', detail: "Case-insensitive substring or regex match" },
+      { label: "word = ", detail: 'Whole-word match (e.g. word = "sin", word = faith*)' },
       { label: "strongs = ", detail: "Strong's code (G5485, H2617...)" },
       { label: "entity = ", detail: 'Biblical person or place ("David", "Jerusalem", "Paul")' },
       { label: 'text ~ ""', detail: "Substring match on active translation" },
       { label: "text ~ //i", detail: "Regex on active translation" },
-      { label: "has ", detail: "note | mark | xref | read | ai | no …" },
+      { label: "has ", detail: "note | mark | xref | read | tag | quote | ai | no …" },
     ];
     return fields
       .filter((f) => f.label.toLowerCase().startsWith(prefix))
@@ -836,6 +838,11 @@ const HAS_COMPLETION_VALUES: ReadonlyArray<{ readonly label: string; readonly de
   { label: "unverified", detail: "passages with unverified AI artifacts" },
   { label: "backlink", detail: "passages linked from another passage" },
   { label: "chain", detail: "passages in a chain" },
+  { label: "tag", detail: "artifacts or passages carrying a #tag" },
+  { label: "quote", detail: "phrase-quoted highlights" },
+  { label: "plan", detail: "reads belonging to a reading plan" },
+  { label: "date", detail: "artifacts carrying a date" },
+  { label: "tr", detail: "artifacts carrying a [tr <CODE>] tag" },
   { label: "any", detail: "passages with any study artifact" },
 ];
 
@@ -844,6 +851,11 @@ const HAS_NEGATED_COMPLETION_VALUES: ReadonlyArray<{ readonly label: string; rea
   { label: "note", detail: "passages without a margin note" },
   { label: "mark", detail: "passages without a highlight" },
   { label: "xref", detail: "passages without a cross-reference" },
+  { label: "tag", detail: "untagged notes or marks" },
+  { label: "quote", detail: "whole-verse marks without a quoted phrase" },
+  { label: "plan", detail: "reads without a reading plan" },
+  { label: "date", detail: "undated artifacts" },
+  { label: "tr", detail: "artifacts without a translation tag" },
   { label: "ai", detail: "passages without AI suggestions" },
   { label: "unverified", detail: "passages without unverified AI artifacts" },
   { label: "backlink", detail: "passages with no backlinks" },
@@ -856,14 +868,16 @@ const TARGET_FIELDS: Readonly<
 > = {
   verses: [
     { label: "ref in", insert: "ref in ", detail: "OT | NT | book | chapter | pericope" },
+    { label: 'contains ""', insert: 'contains ""', detail: "case-insensitive substring or regex match" },
+    { label: "word =", insert: 'word = "', detail: 'whole-word match ("sin", faith*)' },
     { label: "strongs =", insert: "strongs = ", detail: "Greek/Hebrew Strong's number (G5485, H2617)" },
-    { label: "has", insert: "has ", detail: "note | mark | xref | read | ai | no …" },
+    { label: "has", insert: "has ", detail: "note | mark | xref | read | tag | ai | no …" },
     { label: 'text ~ ""', insert: 'text ~ ""', detail: "case-insensitive substring match" },
     { label: "text ~ //i", insert: "text ~ //i", detail: "regex on active translation" },
     { label: "text[KJV] ~", insert: 'text[KJV] ~ ""', detail: "search specifically in KJV" },
     { label: "entity =", insert: 'entity = "', detail: 'biblical person or place ("David", "Jerusalem")' },
     { label: "testament =", insert: "testament = ", detail: "OT | NT" },
-    { label: "section =", insert: "section = ", detail: "Torah | Wisdom | Prophets | Gospels | Epistles" },
+    { label: "section =", insert: "section = ", detail: "Torah | Wisdom | Prophets | Gospels | Pauline Epistles" },
     { label: "not ", insert: "not ", detail: "negate next condition" },
   ],
   chapters: [
@@ -931,6 +945,9 @@ const ALL_FIELDS = [
   "text",
   "text[BSB]",
   "text[KJV]",
+  "word",
+  "word[BSB]",
+  "word[KJV]",
   "entity",
   "testament",
   "section",
@@ -1548,11 +1565,29 @@ export function completeQuery(
     }
 
     if (field === "section") {
-      return (["Torah", "History", "Wisdom", "Prophets", "Gospels", "Acts", "Epistles", "Apocalyptic", "Deuterocanon"] as const)
+      return (
+        [
+          "Torah",
+          "Pentateuch",
+          "History",
+          "Wisdom",
+          "Poetry",
+          "Prophets",
+          "Major Prophets",
+          "Minor Prophets",
+          "Gospels",
+          "Acts",
+          "Epistles",
+          "Pauline Epistles",
+          "General Epistles",
+          "Apocalyptic",
+          "Deuterocanon",
+        ] as const
+      )
         .filter((s) => s.toLowerCase().startsWith(q))
         .map((s) => ({
           label: s,
-          insertText: `${s} `,
+          insertText: s.includes(" ") ? `"${s}" ` : `${s} `,
           detail: "canon section",
           kind: "ref" as const,
           replaceStart: repStart,

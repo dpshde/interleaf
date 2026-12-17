@@ -367,7 +367,7 @@ func cmdQuery(g globalOpts, args []string) error {
 		enc.SetIndent("", "  ")
 		return enc.Encode(res)
 	}
-	if res.GroupBy != nil && len(res.Raw) > 0 {
+	if (res.GroupBy != nil || res.Target == "verses" || res.Target == "chapters" || res.Target == "chains") && len(res.Raw) > 0 {
 		printRawQueryItems(leaf.RawQueryResult{
 			OK:      true,
 			Target:  res.Target,

@@ -115,28 +115,29 @@ rule "Auto-tag covenant notes" [by human:dylan]
 <verses|chapters|marks|xrefs|notes|reads|artifacts|chains> [where <expr>] [group by <field>] [order by <field> [asc|desc]] [limit <n>]
 ```
 
-* **Precedence (lowest to highest):** `or` < `and` < `not` < `( ... )` / `<field> <op> <value>` / `has` predicate / arrow predicate
+* **Precedence (lowest to highest):** `or` < `and` (and implicit `and` before prefix `[not] contains`) < `not` < `( ... )` / `<field> <op> <value>` / `has` predicate / `contains` predicate / arrow predicate
 * **Operators & predicates:**
-  * `=` / `!=` — exact canonical ref match on `ref`/`from`/`to`/`links`; exact or `*` suffix wildcard match on strings (`by = ai:*`, `date = 2026-*`, `tag = #just*`).
-  * `in` / `not in` — scope containment/overlap on `ref`/`from`/`to`/`links` (`OT`, `NT`, `DC`, section, book, chapter, or pericope), or parenthesized value lists `(a, b, ...)` on any field (`tag in (#justification, #adoption)`, `book not in (ROM, GAL)`).
-  * `~` — case-insensitive substring `"..."` or regex `/.../i` containment on `text`, `text[<TR>]`, and string fields (`plan ~ "Church"`, `tag ~ "just"`).
+  * `=` / `!=` — exact canonical ref match on `ref`/`from`/`to`/`links`; exact or `*` suffix wildcard match on strings (`by = ai:*`, `date = 2026-*`, `tag = #just*`); `none` matches missing optional fields (`verified = none`, `plan = none`, `tr = none`, `date = none`).
+  * `in` / `not in` — scope containment/overlap on `ref`/`from`/`to`/`links` (`OT`, `NT`, `DC`, section or traditional alias, book, chapter, or pericope, including unquoted human refs like `ref in Rom 8` and `ref in 1 John 4`), or parenthesized value lists `(a, b, ...)` on any field (`tag in (#justification, #adoption)`, `book not in (ROM, GAL)`).
+  * `contains` / `not contains` and `~` / `!~` — case-insensitive Unicode substring `"..."` or regex `/.../i` match (and negation) on `text`, `text[<TR>]`, and string fields (`text contains "condemnation"`, `text !~ /sin/i`, `plan contains "Church"`). Prefix `[not] contains "..."` defaults its subject to `text` and attaches directly after a preceding clause (`ref in ROM.8 contains "condemnation"`).
   * `<`, `<=`, `>`, `>=` — lexicographical ISO date range (`date >= 2026-01-01 and date <= 2026-03-31`) or canonical Scripture order (`ref >= ROM.8.1 and ref <= ROM.8.17`).
-  * **Existence predicate (`has`):** `has <kind>`, `has (<k1>, <k2>)`, `has no <kind>`, `has no (<k1>, <k2>)`, and `not has <kind>` (`verses where has note`, `chapters where ref in ROM and has no read`). Legacy `has =`/`!=`/`in`/`not in` aliases remain accepted.
+  * **Existence predicate (`has`):** `has <kind>`, `has (<k1>, <k2>)`, `has no <kind>`, `has no (<k1>, <k2>)`, and `not has <kind>` (`verses where has note`, `chapters where ref in ROM and has no read`, `notes where has no tag`, `marks where has no quote`, `reads where has no plan`). Legacy `has =`/`!=`/`in`/`not in` aliases remain accepted.
   * **Cross-reference arrows (`->`, `<->`, `--`):**
-    * `A -> B` — directed link from `A` to `B` (inclusive of bidirectional `<->`; supports wildcard `*`, lists `(ISA, PSA)`, and leading shorthand `-> ISA.53`).
+    * `A -> B` — directed link from `A` to `B` (inclusive of bidirectional `<->`; supports wildcard `*`, lists `(ISA, PSA)`, human refs `Rom 8 -> Isa 53`, sections `"Pauline Epistles" -> OT`, and leading shorthand `-> ISA.53`).
     * `A <-> B` — strictly bidirectional (`<->`) link connecting `A` and `B` in either order (`ROM.8 <-> *`, `* <-> *`).
     * `A -- B` — undirected link connecting `A` and `B` in either direction, whether `->` or `<->` (`ROM.8 -- *` includes outgoing, incoming, bidirectional, and internal links).
     * Strictly one-way `->` (excluding `<->`) composes cleanly via `A -> B and not (A <-> B)`. Legacy `from`/`to` comparisons remain accepted.
+* **Targetless shorthand:** Standalone `where` expressions (such as `ref in ROM.8 contains "condemnation"`, `NT -> OT`, `style = gold`, or `by = ai:*`) lift deterministically to `xrefs`, `marks`, `reads`, `verses`, `chapters`, or `artifacts` across Web `⌘K`, CLI, TUI, and MCP.
 * **Core fields:**
-  * Location & graph: `ref`, `from`, `to`, `links` (inline `[[REF]]` note links, `xref` targets + bidirectional `<->` endpoints, and `chain` hops), `scope` (`book | chapter | verse | range`), `book`, `testament`, `section`.
+  * Location & graph: `ref`, `from`, `to`, `links` (inline `[[REF]]` note links, `xref` targets + bidirectional `<->` endpoints, and `chain` hops), `scope` (`book | chapter | verse | range`), `book` (USFM code or book name), `testament` (`OT | NT | DC`), `section` (`Torah` / `Pentateuch`, `History`, `Wisdom` / `Poetry`, `Prophets` / `Major Prophets` / `Minor Prophets`, `Gospels`, `Acts`, `Epistles` / `Pauline Epistles` / `General Epistles`, `Apocalyptic`, `Deuterocanon` / `Apocrypha`).
   * Provenance & artifact: `by`, `actor`, `verified`, `trusted`, `style`, `tag`, `rel`, `plan`, `tr`, `date`, `kind`, `file` (populated in multi-file queries), `bidirectional`.
-  * Content & joins: `text`, `text[<TR>]`, `has` (`any | artifact | mark | highlight | note | xref | read | ai | unverified | backlink | chain`).
+  * Content & joins: `text`, `text[<TR>]`, `word` / `word[<TR>]` (whole-word tokenized matching with `=`, `!=`, `in`, and `*` prefix wildcards — e.g. `word = "sin"` without matching *sing* or *basin*), `has` (`any | artifact | mark | highlight | note | xref | read | ai | unverified | backlink | chain | tag | quote | plan | date | tr`).
 * **Pluggable provider fields:** `strongs`, `entity` (extensible by any host client via `StudyProvider`).
 * **Grouping & sorting:**
   * `group by`: `book | chapter | testament | section | by | actor | verified | trusted | style | rel | plan | tr | date | tag | kind | file`.
   * `order by`: `ref | date | by | book | kind | line | title | file` (`asc` default or `desc`); `limit <n>` requires `n >= 1`.
-* **Strict validation:** Unknown fields, unknown `has` / `group by` / `order by` values, or illegal field-operator pairs MUST fail query validation (and emit `E016` inside `rule` `where` blocks) rather than silently evaluating to `false`.
-* **Corpus-free CLI mode (single-file or multi-file):** `chapters`, `marks`, `xrefs`, `notes`, `reads`, `chains`, and `artifacts` run without Bible text via the embedded 1,189-chapter `v11n: eng` table (`interleaf query <file-or-dir...> "<q>" [--json]`). Single-file with `#tags` is the default; multi-file composition and single-file collapse (`interleaf merge`) are opt-in and require no special syntax inside `.leaf` files.
+* **Strict validation:** Unknown fields, out-of-bounds references, invalid `has` / enum / `date` / `strongs` / `group by` / `order by` values, or illegal field-operator pairs (such as `date ~ "2026"` or `ref ~ ROM`) MUST fail query validation (and emit `E016` inside `rule` `where` blocks) rather than silently evaluating to `false`.
+* **Offline & corpus-free CLI mode (single-file or multi-file):** `chapters`, `marks`, `xrefs`, `notes`, `reads`, `chains`, and `artifacts` run without Bible text via the embedded 1,189-chapter `v11n: eng` table; the `leaf` CLI/TUI/MCP also evaluates `verses` queries offline against its embedded BSB corpus (`leaf query [file-or-dir...] "<q>" [--json]`). Single-file with `#tags` is the default; multi-file composition and single-file collapse (`leaf merge`) are opt-in and require no special syntax inside `.leaf` files.
 
 ---
 

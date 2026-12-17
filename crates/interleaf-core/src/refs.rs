@@ -407,6 +407,88 @@ pub fn parse_ref(raw: &str) -> Option<ParsedRef> {
     })
 }
 
+pub fn is_valid_section_name(s: &str) -> bool {
+    let t = s.trim();
+    if t.is_empty() {
+        return false;
+    }
+    if BOOKS.iter().any(|b| b.section.eq_ignore_ascii_case(t)) {
+        return true;
+    }
+    matches!(
+        t.to_ascii_lowercase().as_str(),
+        "pentateuch"
+            | "law"
+            | "poetry"
+            | "poetic"
+            | "major prophets"
+            | "minor prophets"
+            | "pauline epistles"
+            | "pauline"
+            | "general epistles"
+            | "catholic epistles"
+            | "apocrypha"
+    )
+}
+
+pub fn book_sections(book: &BookMeta) -> Vec<&'static str> {
+    let mut out = vec![book.section];
+    match book.section {
+        "Torah" => {
+            out.push("Pentateuch");
+            out.push("Law");
+        }
+        "Wisdom" => {
+            out.push("Poetry");
+            out.push("Poetic");
+        }
+        "Prophets" => {
+            if matches!(book.code, "ISA" | "JER" | "LAM" | "EZK" | "DAN") {
+                out.push("Major Prophets");
+            } else {
+                out.push("Minor Prophets");
+            }
+        }
+        "Epistles" => {
+            if matches!(
+                book.code,
+                "ROM"
+                    | "1CO"
+                    | "2CO"
+                    | "GAL"
+                    | "EPH"
+                    | "PHP"
+                    | "COL"
+                    | "1TH"
+                    | "2TH"
+                    | "1TI"
+                    | "2TI"
+                    | "TIT"
+                    | "PHM"
+            ) {
+                out.push("Pauline Epistles");
+                out.push("Pauline");
+            } else {
+                out.push("General Epistles");
+                out.push("Catholic Epistles");
+            }
+        }
+        "Deuterocanon" => {
+            out.push("Apocrypha");
+        }
+        _ => {}
+    }
+    out
+}
+
+pub fn book_matches_section(book: &BookMeta, section: &str) -> bool {
+    let s = section.trim();
+    if s.is_empty() {
+        return false;
+    }
+    book_sections(book).iter().any(|sec| sec.eq_ignore_ascii_case(s))
+}
+
 pub fn ref_in_scope(ref_str: &str, scope: &str) -> bool {
     let Some(parsed) = parse_ref(ref_str) else {
         return false;
@@ -419,7 +501,7 @@ pub fn ref_in_scope(ref_str: &str, scope: &str) -> bool {
     if s.eq_ignore_ascii_case("OT") || s.eq_ignore_ascii_case("NT") || s.eq_ignore_ascii_case("DC") {
         return book.testament.eq_ignore_ascii_case(s);
     }
-    if book.section.eq_ignore_ascii_case(s) {
+    if book_matches_section(book, s) {
         return true;
     }
 

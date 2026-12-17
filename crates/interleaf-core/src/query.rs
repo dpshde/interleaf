@@ -1,7 +1,7 @@
 use crate::parser::{ActorKind, Artifact, Blame, ChainDef, ParsedDocument};
 use crate::refs::{
-    classify_ref_scope, compare_canonical_ref, human_ref_label, is_catholic_dc_book, lookup_book,
-    parse_ref, ref_in_scope, ref_overlaps, BOOKS,
+    book_sections, classify_ref_scope, compare_canonical_ref, human_ref_label, is_catholic_dc_book,
+    is_valid_section_name, lookup_book, parse_ref, ref_in_scope, ref_overlaps, BOOKS,
 };
 use crate::v11n_eng::eng_max_verse;
 use std::cmp::Ordering;
@@ -64,6 +64,7 @@ const KNOWN_SCALAR_FIELDS: &[&str] = &[
     "has",
     "bidirectional",
     "text",
+    "word",
     "strongs",
     "entity",
 ];
@@ -79,7 +80,19 @@ const HAS_VALUES: &[&str] = &[
     "unverified",
     "backlink",
     "chain",
+    "tag",
+    "quote",
+    "plan",
+    "date",
+    "tr",
 ];
+const STYLE_VALUES: &[&str] = &["gold", "blue", "green", "pink", "purple", "orange", "underline"];
+const REL_VALUES: &[&str] = &["quotes", "alludes", "fulfills", "parallel", "contrasts", "see", "none"];
+const KIND_VALUES: &[&str] = &["mark", "note", "xref", "read", "chain"];
+const SCOPE_VALUES: &[&str] = &["book", "chapter", "verse", "range"];
+const TESTAMENT_VALUES: &[&str] = &["ot", "nt", "dc"];
+const ACTOR_VALUES: &[&str] = &["human", "source", "ai", "group", "rule"];
+const BOOL_VALUES: &[&str] = &["true", "false"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CompareOp {
@@ -88,6 +101,7 @@ pub enum CompareOp {
     In,
     NotIn,
     Match,
+    NotMatch,
     Lt,
     Le,
     Gt,
@@ -102,6 +116,7 @@ impl CompareOp {
             CompareOp::In => "in",
             CompareOp::NotIn => "not in",
             CompareOp::Match => "~",
+            CompareOp::NotMatch => "!~",
             CompareOp::Lt => "<",
             CompareOp::Le => "<=",
             CompareOp::Gt => ">",
@@ -117,8 +132,11 @@ enum CharMatcher {
     Any,
     Literal(char),
     Digit,
+    NonDigit,
     Word,
+    NonWord,
     Space,
+    NonSpace,
     Class { negated: bool, items: Vec<ClassItem> },
 }
 
@@ -127,37 +145,58 @@ enum ClassItem {
     Single(char),
     Range(char, char),
     Digit,
+    NonDigit,
     Word,
+    NonWord,
     Space,
+    NonSpace,
+}
+
+fn char_eq_ci(a: char, b: char, ci: bool) -> bool {
+    if !ci || a == b {
+        return a == b;
+    }
+    if a.is_ascii() && b.is_ascii() {
+        return a.eq_ignore_ascii_case(&b);
+    }
+    a.to_lowercase().eq(b.to_lowercase())
+}
+
+fn char_lower_first(c: char) -> char {
+    if c.is_ascii() {
+        c.to_ascii_lowercase()
+    } else {
+        c.to_lowercase().next().unwrap_or(c)
+    }
 }
 
 impl CharMatcher {
     fn matches(&self, ch: char, ci: bool) -> bool {
-        let eq = |a: char, b: char| {
-            if ci {
-                a.to_ascii_lowercase() == b.to_ascii_lowercase()
-            } else {
-                a == b
-            }
-        };
+        let is_word = ch.is_alphanumeric() || ch == '_';
         match self {
             CharMatcher::Any => ch != '\n',
-            CharMatcher::Literal(c) => eq(ch, *c),
+            CharMatcher::Literal(c) => char_eq_ci(ch, *c, ci),
             CharMatcher::Digit => ch.is_ascii_digit(),
-            CharMatcher::Word => ch.is_ascii_alphanumeric() || ch == '_',
+            CharMatcher::NonDigit => !ch.is_ascii_digit(),
+            CharMatcher::Word => is_word,
+            CharMatcher::NonWord => !is_word,
             CharMatcher::Space => ch.is_whitespace(),
+            CharMatcher::NonSpace => !ch.is_whitespace(),
             CharMatcher::Class { negated, items } => {
-                let c_cmp = if ci { ch.to_ascii_lowercase() } else { ch };
+                let c_cmp = if ci { char_lower_first(ch) } else { ch };
                 let hit = items.iter().any(|it| match it {
-                    ClassItem::Single(x) => eq(ch, *x),
+                    ClassItem::Single(x) => char_eq_ci(ch, *x, ci),
                     ClassItem::Range(a, b) => {
-                        let lo = if ci { a.to_ascii_lowercase() } else { *a };
-                        let hi = if ci { b.to_ascii_lowercase() } else { *b };
+                        let lo = if ci { char_lower_first(*a) } else { *a };
+                        let hi = if ci { char_lower_first(*b) } else { *b };
                         c_cmp >= lo && c_cmp <= hi
                     }
                     ClassItem::Digit => ch.is_ascii_digit(),
-                    ClassItem::Word => ch.is_ascii_alphanumeric() || ch == '_',
+                    ClassItem::NonDigit => !ch.is_ascii_digit(),
+                    ClassItem::Word => is_word,
+                    ClassItem::NonWord => !is_word,
                     ClassItem::Space => ch.is_whitespace(),
+                    ClassItem::NonSpace => !ch.is_whitespace(),
                 });
                 if *negated { !hit } else { hit }
             }
@@ -174,6 +213,7 @@ enum NfaState {
     StartAnchor(usize),
     EndAnchor(usize),
     WordBoundary(usize),
+    NotWordBoundary(usize),
 }
 
 #[derive(Debug, Clone)]
@@ -190,6 +230,7 @@ enum ReNode {
     StartAnchor,
     EndAnchor,
     WordBoundary,
+    NotWordBoundary,
     Seq(Vec<ReNode>),
     Alt(Vec<ReNode>),
     Star(Box<ReNode>),
@@ -234,15 +275,53 @@ impl SimpleRegex {
         let mut items = Vec::new();
         while *pos < chars.len() && !matches!(chars[*pos], ')' | '|') {
             let mut atom = Self::parse_atom(chars, pos)?;
-            while *pos < chars.len() && matches!(chars[*pos], '*' | '+' | '?') {
-                let q = chars[*pos];
-                *pos += 1;
-                atom = match q {
-                    '*' => ReNode::Star(Box::new(atom)),
-                    '+' => ReNode::Plus(Box::new(atom)),
-                    '?' => ReNode::Opt(Box::new(atom)),
-                    _ => unreachable!(),
-                };
+            loop {
+                if *pos < chars.len() && matches!(chars[*pos], '*' | '+' | '?') {
+                    let q = chars[*pos];
+                    *pos += 1;
+                    // Optional non-greedy suffix (e.g. `*?`, `+?`, `??`) — NFA checks match existence
+                    if *pos < chars.len() && chars[*pos] == '?' {
+                        *pos += 1;
+                    }
+                    atom = match q {
+                        '*' => ReNode::Star(Box::new(atom)),
+                        '+' => ReNode::Plus(Box::new(atom)),
+                        '?' => ReNode::Opt(Box::new(atom)),
+                        _ => unreachable!(),
+                    };
+                } else if *pos < chars.len() && chars[*pos] == '{' {
+                    if let Some((min_n, max_opt, next_pos)) = Self::try_parse_brace_quantifier(chars, *pos)? {
+                        *pos = next_pos;
+                        if *pos < chars.len() && chars[*pos] == '?' {
+                            *pos += 1;
+                        }
+                        let mut expanded = Vec::new();
+                        for _ in 0..min_n {
+                            expanded.push(atom.clone());
+                        }
+                        match max_opt {
+                            Some(max_n) => {
+                                for _ in min_n..max_n {
+                                    expanded.push(ReNode::Opt(Box::new(atom.clone())));
+                                }
+                            }
+                            None => {
+                                expanded.push(ReNode::Star(Box::new(atom.clone())));
+                            }
+                        }
+                        atom = if expanded.is_empty() {
+                            ReNode::Empty
+                        } else if expanded.len() == 1 {
+                            expanded.remove(0)
+                        } else {
+                            ReNode::Seq(expanded)
+                        };
+                    } else {
+                        break;
+                    }
+                } else {
+                    break;
+                }
             }
             items.push(atom);
         }
@@ -253,6 +332,50 @@ impl SimpleRegex {
         } else {
             Ok(ReNode::Seq(items))
         }
+    }
+
+    fn try_parse_brace_quantifier(chars: &[char], start: usize) -> Result<Option<(usize, Option<usize>, usize)>, String> {
+        let mut p = start + 1;
+        let min_start = p;
+        while p < chars.len() && chars[p].is_ascii_digit() {
+            p += 1;
+        }
+        if p == min_start || p >= chars.len() {
+            return Ok(None);
+        }
+        let min_str: String = chars[min_start..p].iter().collect();
+        let min_n: usize = min_str.parse().map_err(|_| "Invalid regex quantifier".to_string())?;
+        let max_opt = if chars[p] == '}' {
+            p += 1;
+            Some(min_n)
+        } else if chars[p] == ',' {
+            p += 1;
+            if p < chars.len() && chars[p] == '}' {
+                p += 1;
+                None
+            } else {
+                let max_start = p;
+                while p < chars.len() && chars[p].is_ascii_digit() {
+                    p += 1;
+                }
+                if p == max_start || p >= chars.len() || chars[p] != '}' {
+                    return Ok(None);
+                }
+                let max_str: String = chars[max_start..p].iter().collect();
+                let max_n: usize = max_str.parse().map_err(|_| "Invalid regex quantifier".to_string())?;
+                p += 1;
+                if max_n < min_n {
+                    return Err(format!("Invalid regex quantifier {{{min_n},{max_n}}}"));
+                }
+                Some(max_n)
+            }
+        } else {
+            return Ok(None);
+        };
+        if min_n > 64 || max_opt.is_some_and(|m| m > 64) {
+            return Err("Regex repetition bound exceeds 64".into());
+        }
+        Ok(Some((min_n, max_opt, p)))
     }
 
     fn parse_atom(chars: &[char], pos: &mut usize) -> Result<ReNode, String> {
@@ -285,8 +408,11 @@ impl SimpleRegex {
                         *pos += 1;
                         match esc {
                             'd' => items.push(ClassItem::Digit),
+                            'D' => items.push(ClassItem::NonDigit),
                             'w' => items.push(ClassItem::Word),
+                            'W' => items.push(ClassItem::NonWord),
                             's' => items.push(ClassItem::Space),
+                            'S' => items.push(ClassItem::NonSpace),
                             c => items.push(ClassItem::Single(c)),
                         }
                     } else {
@@ -317,9 +443,13 @@ impl SimpleRegex {
                 *pos += 1;
                 match esc {
                     'd' => Ok(ReNode::Atom(CharMatcher::Digit)),
+                    'D' => Ok(ReNode::Atom(CharMatcher::NonDigit)),
                     'w' => Ok(ReNode::Atom(CharMatcher::Word)),
+                    'W' => Ok(ReNode::Atom(CharMatcher::NonWord)),
                     's' => Ok(ReNode::Atom(CharMatcher::Space)),
+                    'S' => Ok(ReNode::Atom(CharMatcher::NonSpace)),
                     'b' => Ok(ReNode::WordBoundary),
+                    'B' => Ok(ReNode::NotWordBoundary),
                     'n' => Ok(ReNode::Atom(CharMatcher::Literal('\n'))),
                     't' => Ok(ReNode::Atom(CharMatcher::Literal('\t'))),
                     c => Ok(ReNode::Atom(CharMatcher::Literal(c))),
@@ -371,6 +501,11 @@ impl SimpleRegex {
             ReNode::WordBoundary => {
                 let id = states.len();
                 states.push(NfaState::WordBoundary(PLACEHOLDER));
+                (id, vec![id])
+            }
+            ReNode::NotWordBoundary => {
+                let id = states.len();
+                states.push(NfaState::NotWordBoundary(PLACEHOLDER));
                 (id, vec![id])
             }
             ReNode::Seq(items) => {
@@ -427,7 +562,8 @@ impl SimpleRegex {
                 | NfaState::Char(_, t)
                 | NfaState::StartAnchor(t)
                 | NfaState::EndAnchor(t)
-                | NfaState::WordBoundary(t) => {
+                | NfaState::WordBoundary(t)
+                | NfaState::NotWordBoundary(t) => {
                     if *t == PLACEHOLDER {
                         *t = target;
                     }
@@ -447,7 +583,7 @@ impl SimpleRegex {
 
     pub fn is_match(&self, haystack: &str) -> bool {
         let chars: Vec<char> = haystack.chars().collect();
-        let is_word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        let is_word = |c: char| c.is_alphanumeric() || c == '_';
 
         for start_idx in 0..=chars.len() {
             let mut active = Vec::new();
@@ -514,6 +650,13 @@ impl SimpleRegex {
                     self.add_state(t, pos, chars, is_word, out, visited);
                 }
             }
+            NfaState::NotWordBoundary(t) => {
+                let left_w = pos > 0 && is_word(chars[pos - 1]);
+                let right_w = pos < chars.len() && is_word(chars[pos]);
+                if left_w == right_w {
+                    self.add_state(t, pos, chars, is_word, out, visited);
+                }
+            }
             NfaState::Char(_, _) | NfaState::Match => out.push(id),
         }
     }
@@ -546,6 +689,7 @@ enum Token {
     And,
     Or,
     Not,
+    Contains,
     Op(CompareOp),
     Arrow(ArrowKind),
     Regex { pattern: String, flags: String },
@@ -569,12 +713,13 @@ pub enum WhereAst {
     Cmp { field: String, op: CompareOp, rhs: RhsValue },
 }
 
-fn is_text_field(field: &str) -> bool {
+fn is_tr_qualified_field(field: &str, base: &str) -> bool {
     let f = field.to_ascii_lowercase();
-    if f == "text" {
+    if f == base {
         return true;
     }
-    if let Some(rest) = f.strip_prefix("text[") {
+    let prefix = format!("{base}[");
+    if let Some(rest) = f.strip_prefix(&prefix) {
         if let Some(code) = rest.strip_suffix(']') {
             return (2..=12).contains(&code.len())
                 && code.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
@@ -583,9 +728,17 @@ fn is_text_field(field: &str) -> bool {
     false
 }
 
+fn is_text_field(field: &str) -> bool {
+    is_tr_qualified_field(field, "text")
+}
+
+fn is_word_field(field: &str) -> bool {
+    is_tr_qualified_field(field, "word")
+}
+
 fn is_known_field(field: &str) -> bool {
     let f = field.to_ascii_lowercase();
-    KNOWN_SCALAR_FIELDS.contains(&f.as_str()) || is_text_field(field)
+    KNOWN_SCALAR_FIELDS.contains(&f.as_str()) || is_text_field(field) || is_word_field(field)
 }
 
 fn tokenize_expr(expr: &str) -> Result<Vec<Token>, String> {
@@ -612,6 +765,10 @@ fn tokenize_expr(expr: &str) -> Result<Vec<Token>, String> {
             }
             '!' if i + 1 < chars.len() && chars[i + 1] == '=' => {
                 toks.push(Token::Op(CompareOp::Ne));
+                i += 2;
+            }
+            '!' if i + 1 < chars.len() && chars[i + 1] == '~' => {
+                toks.push(Token::Op(CompareOp::NotMatch));
                 i += 2;
             }
             '<' if i + 2 < chars.len() && chars[i + 1] == '-' && chars[i + 2] == '>' => {
@@ -701,7 +858,7 @@ fn tokenize_expr(expr: &str) -> Result<Vec<Token>, String> {
                 toks.push(Token::Regex { pattern: pat, flags });
             }
             '!' => {
-                return Err("Unexpected '!' in where expression (use '!=' or 'not')".into());
+                return Err("Unexpected '!' in where expression (use '!=', '!~', or 'not')".into());
             }
             _ => {
                 let start = i;
@@ -720,6 +877,7 @@ fn tokenize_expr(expr: &str) -> Result<Vec<Token>, String> {
                     "or" => toks.push(Token::Or),
                     "not" => toks.push(Token::Not),
                     "in" => toks.push(Token::Op(CompareOp::In)),
+                    "contains" => toks.push(Token::Contains),
                     _ => toks.push(Token::Ident(word)),
                 }
             }
@@ -728,17 +886,79 @@ fn tokenize_expr(expr: &str) -> Result<Vec<Token>, String> {
     Ok(toks)
 }
 
+fn is_valid_iso_date_value(s: &str, allow_wildcard: bool) -> bool {
+    let t = s.trim();
+    if t.is_empty() {
+        return false;
+    }
+    if allow_wildcard && t.eq_ignore_ascii_case("none") {
+        return true;
+    }
+    if allow_wildcard && t.ends_with('*') {
+        let prefix = &t[..t.len() - 1];
+        if prefix.is_empty() || prefix.len() > 10 {
+            return false;
+        }
+        return prefix.chars().all(|c| c.is_ascii_digit() || c == '-')
+            && prefix.chars().next().is_some_and(|c| c.is_ascii_digit());
+    }
+    let parts: Vec<&str> = t.split('-').collect();
+    match parts.as_slice() {
+        [y] => y.len() == 4 && y.chars().all(|c| c.is_ascii_digit()),
+        [y, m] => {
+            y.len() == 4
+                && y.chars().all(|c| c.is_ascii_digit())
+                && m.len() == 2
+                && m.parse::<u8>().is_ok_and(|mo| (1..=12).contains(&mo))
+        }
+        [y, m, d] => {
+            y.len() == 4
+                && y.chars().all(|c| c.is_ascii_digit())
+                && m.len() == 2
+                && m.parse::<u8>().is_ok_and(|mo| (1..=12).contains(&mo))
+                && d.len() == 2
+                && d.parse::<u8>().is_ok_and(|dy| (1..=31).contains(&dy))
+        }
+        _ => false,
+    }
+}
+
+fn is_valid_strongs_atom(s: &str) -> bool {
+    let t = s.trim();
+    let bytes = t.as_bytes();
+    if bytes.len() < 2 {
+        return false;
+    }
+    if !matches!(bytes[0], b'G' | b'g' | b'H' | b'h') {
+        return false;
+    }
+    let rest = &t[1..];
+    if let Some(prefix) = rest.strip_suffix('*') {
+        prefix.len() <= 5 && prefix.chars().all(|c| c.is_ascii_digit())
+    } else {
+        (1..=5).contains(&rest.len()) && rest.chars().all(|c| c.is_ascii_digit())
+    }
+}
+
+fn rhs_scalar_values(rhs: &RhsValue) -> Vec<&str> {
+    match rhs {
+        RhsValue::List(vs) => vs.iter().map(String::as_str).collect(),
+        RhsValue::Scalar(s) => vec![s.as_str()],
+        RhsValue::Regex { .. } => Vec::new(),
+    }
+}
+
 fn validate_comparison(field: &str, op: CompareOp, rhs: &RhsValue) -> Result<(), String> {
     let f = field.to_ascii_lowercase();
     if !is_known_field(field) {
         return Err(format!(
-            "Unknown query field '{field}'. Valid fields: ref, from, to, links, scope, book, testament, section, by, actor, verified, trusted, style, tag, rel, plan, tr, date, kind, has, bidirectional, text, text[<TR>], strongs, entity."
+            "Unknown query field '{field}'. Valid fields: ref, from, to, links, scope, book, testament, section, by, actor, verified, trusted, style, tag, rel, plan, tr, date, kind, has, bidirectional, text, text[<TR>], word, word[<TR>], strongs, entity."
         ));
     }
     if let RhsValue::Regex { pattern, flags, .. } = rhs {
-        if op != CompareOp::Match {
+        if !matches!(op, CompareOp::Match | CompareOp::NotMatch) {
             return Err(format!(
-                "Regex literal '/{pattern}/{flags}' can only be used with '~' (got '{}')",
+                "Regex literal '/{pattern}/{flags}' can only be used with '~', '!~', or 'contains' (got '{}')",
                 op.as_str()
             ));
         }
@@ -767,24 +987,143 @@ fn validate_comparison(field: &str, op: CompareOp, rhs: &RhsValue) -> Result<(),
             op.as_str()
         ));
     }
-    if op == CompareOp::Match && REF_FIELDS.contains(&f.as_str()) {
-        return Err(format!(
-            "Operator '~' is not supported on '{field}'. Use 'in' for scope matching or '=' for exact reference matching."
-        ));
+    if REF_FIELDS.contains(&f.as_str()) {
+        if matches!(op, CompareOp::Match | CompareOp::NotMatch) {
+            return Err(format!(
+                "Operator '{}' is not supported on '{field}'. Use 'in' for scope matching or 'ref in <scope> contains \"...\"' to search text within a scope.",
+                op.as_str()
+            ));
+        }
+        let vals = rhs_scalar_values(rhs);
+        for v in vals {
+            if matches!(op, CompareOp::In | CompareOp::NotIn) {
+                if !is_valid_scope_atom(v) {
+                    return Err(format!(
+                        "Unknown passage scope '{v}' on '{field}'. Expected OT, NT, DC, a section, or a Bible reference (e.g. ROM.8, ISA.53)."
+                    ));
+                }
+            } else if matches!(op, CompareOp::Eq | CompareOp::Ne) {
+                let is_wild = v.ends_with('*') && v.len() >= 2;
+                if !is_wild && parse_ref(v).is_none() {
+                    return Err(format!(
+                        "Invalid Bible reference '{v}' on '{field}'. Expected a canonical reference (e.g. ROM.8.1) or use '{field} in' for scopes."
+                    ));
+                }
+            } else if parse_ref(v).is_none() {
+                return Err(format!(
+                    "Invalid Bible reference '{v}' in range comparison on '{field}'."
+                ));
+            }
+        }
     }
     if f == "has" {
-        if op == CompareOp::Match {
+        if matches!(op, CompareOp::Match | CompareOp::NotMatch) {
             return Err("Operator '~' is not supported on 'has'. Use 'has note' or 'has no read'.".into());
         }
-        let vals: Vec<&str> = match rhs {
-            RhsValue::List(vs) => vs.iter().map(String::as_str).collect(),
-            RhsValue::Scalar(s) => vec![s.as_str()],
-            RhsValue::Regex { .. } => Vec::new(),
-        };
-        for v in vals {
+        for v in rhs_scalar_values(rhs) {
             if !HAS_VALUES.contains(&v.to_ascii_lowercase().as_str()) {
                 return Err(format!(
-                    "Unknown 'has' value '{v}'. Expected: any, mark, note, xref, read, ai, unverified, backlink, chain."
+                    "Unknown 'has' value '{v}'. Expected: any, mark, note, xref, read, ai, unverified, backlink, chain, tag, quote, plan, date, tr."
+                ));
+            }
+        }
+    }
+    if f == "date" {
+        if matches!(op, CompareOp::Match | CompareOp::NotMatch) {
+            return Err(format!(
+                "Operator '{}' is not supported on 'date'. Use 'date = 2026-*' or range operators ('>=', '<=').",
+                op.as_str()
+            ));
+        }
+        let allow_wild = matches!(op, CompareOp::Eq | CompareOp::Ne | CompareOp::In | CompareOp::NotIn);
+        for v in rhs_scalar_values(rhs) {
+            if !is_valid_iso_date_value(v, allow_wild) {
+                return Err(format!(
+                    "Invalid date '{v}'. Expected ISO YYYY-MM-DD, a wildcard like 2026-*, or 'none'."
+                ));
+            }
+        }
+    }
+    if matches!(
+        f.as_str(),
+        "style" | "rel" | "kind" | "scope" | "testament" | "actor" | "trusted" | "bidirectional"
+    ) {
+        if matches!(op, CompareOp::Match | CompareOp::NotMatch) {
+            return Err(format!(
+                "Operator '{}' is not supported on '{field}'. Use '=' or 'in'.",
+                op.as_str()
+            ));
+        }
+        let allowed: &[&str] = match f.as_str() {
+            "style" => STYLE_VALUES,
+            "rel" => REL_VALUES,
+            "kind" => KIND_VALUES,
+            "scope" => SCOPE_VALUES,
+            "testament" => TESTAMENT_VALUES,
+            "actor" => ACTOR_VALUES,
+            _ => BOOL_VALUES,
+        };
+        for v in rhs_scalar_values(rhs) {
+            if v.ends_with('*') {
+                continue;
+            }
+            if !allowed.contains(&v.to_ascii_lowercase().as_str()) {
+                return Err(format!(
+                    "Unknown '{field}' value '{v}'. Expected: {}.",
+                    allowed.join(", ")
+                ));
+            }
+        }
+    }
+    if f == "book" {
+        if matches!(op, CompareOp::Match | CompareOp::NotMatch) {
+            return Err(format!(
+                "Operator '{}' is not supported on 'book'. Use '=' or 'in' (e.g. book = ROM).",
+                op.as_str()
+            ));
+        }
+        for v in rhs_scalar_values(rhs) {
+            if v.ends_with('*') {
+                continue;
+            }
+            if lookup_book(v).is_none() {
+                return Err(format!(
+                    "Unknown book '{v}'. Expected a USFM book code or book name (e.g. ROM, PSA, Genesis)."
+                ));
+            }
+        }
+    }
+    if f == "section" && !matches!(op, CompareOp::Match | CompareOp::NotMatch) {
+        for v in rhs_scalar_values(rhs) {
+            if v.ends_with('*') {
+                continue;
+            }
+            if !is_valid_section_name(v) {
+                return Err(format!(
+                    "Unknown section '{v}'. Expected: Torah (Pentateuch), History, Wisdom (Poetry), Prophets (Major/Minor Prophets), Gospels, Acts, Epistles (Pauline/General Epistles), Apocalyptic, or Deuterocanon."
+                ));
+            }
+        }
+    }
+    if f == "strongs" && !matches!(op, CompareOp::Match | CompareOp::NotMatch) {
+        for v in rhs_scalar_values(rhs) {
+            if !is_valid_strongs_atom(v) {
+                return Err(format!(
+                    "Invalid Strong's code '{v}'. Expected a Greek or Hebrew code like G4151 or H2617."
+                ));
+            }
+        }
+    }
+    if f == "tr" && !matches!(op, CompareOp::Match | CompareOp::NotMatch) {
+        for v in rhs_scalar_values(rhs) {
+            if v.ends_with('*') || v.eq_ignore_ascii_case("none") {
+                continue;
+            }
+            let valid = (2..=12).contains(&v.len())
+                && v.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+            if !valid {
+                return Err(format!(
+                    "Invalid translation code '{v}' on 'tr'. Expected a 2–12 character code like BSB, ESV, KJV, or 'none'."
                 ));
             }
         }
@@ -801,7 +1140,7 @@ fn is_valid_scope_atom(s: &str) -> bool {
     if matches!(up.as_str(), "OT" | "NT" | "DC") {
         return true;
     }
-    if BOOKS.iter().any(|b| b.section.eq_ignore_ascii_case(trimmed)) {
+    if is_valid_section_name(trimmed) {
         return true;
     }
     parse_ref(trimmed).is_some()
@@ -911,15 +1250,52 @@ pub fn parse_where_ast(expr: &str) -> Result<WhereAst, String> {
 
     fn parse_and(t: &[Token], p: &mut usize) -> Result<WhereAst, String> {
         let mut left = parse_unary(t, p)?;
-        while matches!(t.get(*p), Some(Token::And)) {
-            *p += 1;
-            let right = parse_unary(t, p)?;
-            left = WhereAst::And(Box::new(left), Box::new(right));
+        loop {
+            if matches!(t.get(*p), Some(Token::And)) {
+                *p += 1;
+                let right = parse_unary(t, p)?;
+                left = WhereAst::And(Box::new(left), Box::new(right));
+            } else if matches!(t.get(*p), Some(Token::Contains))
+                || (matches!(t.get(*p), Some(Token::Not)) && matches!(t.get(*p + 1), Some(Token::Contains)))
+            {
+                let right = parse_unary(t, p)?;
+                left = WhereAst::And(Box::new(left), Box::new(right));
+            } else {
+                break;
+            }
         }
         Ok(left)
     }
 
-    fn parse_list(t: &[Token], p: &mut usize) -> Result<RhsValue, String> {
+    fn parse_multi_ident_match<F>(t: &[Token], p: &mut usize, max_len: usize, pred: F) -> Option<String>
+    where
+        F: Fn(&str) -> bool,
+    {
+        let mut idents: Vec<&str> = Vec::new();
+        let mut k = *p;
+        while idents.len() < max_len {
+            match t.get(k) {
+                Some(Token::Ident(s)) if !s.eq_ignore_ascii_case("has") => {
+                    idents.push(s.as_str());
+                    k += 1;
+                }
+                _ => break,
+            }
+        }
+        if idents.len() < 2 {
+            return None;
+        }
+        for len in (2..=idents.len()).rev() {
+            let joined = idents[..len].join(" ");
+            if pred(&joined) {
+                *p += len;
+                return Some(joined);
+            }
+        }
+        None
+    }
+
+    fn parse_list(t: &[Token], p: &mut usize, allow_multi_ident: bool) -> Result<RhsValue, String> {
         *p += 1; // consume '('
         if matches!(t.get(*p), Some(Token::RParen)) {
             return Err("Empty value list '()' is not allowed".into());
@@ -927,9 +1303,20 @@ pub fn parse_where_ast(expr: &str) -> Result<WhereAst, String> {
         let mut vals = Vec::new();
         while *p < t.len() {
             match t.get(*p) {
-                Some(Token::Ident(s)) | Some(Token::Str(s)) => {
+                Some(Token::Str(s)) => {
                     vals.push(s.clone());
                     *p += 1;
+                }
+                Some(Token::Ident(s)) => {
+                    let mut parts = vec![s.clone()];
+                    *p += 1;
+                    if allow_multi_ident {
+                        while let Some(Token::Ident(next_s)) = t.get(*p) {
+                            parts.push(next_s.clone());
+                            *p += 1;
+                        }
+                    }
+                    vals.push(parts.join(" "));
                 }
                 _ => return Err("Expected value inside '(...)' list".into()),
             }
@@ -945,9 +1332,19 @@ pub fn parse_where_ast(expr: &str) -> Result<WhereAst, String> {
         Err("Expected closing ')' for value list".into())
     }
 
-    fn parse_rhs_value(t: &[Token], p: &mut usize, context: &str) -> Result<RhsValue, String> {
+    fn parse_rhs_for_field(
+        t: &[Token],
+        p: &mut usize,
+        field: &str,
+        op: CompareOp,
+        context: &str,
+    ) -> Result<RhsValue, String> {
+        let f = field.to_ascii_lowercase();
+        let is_ref = REF_FIELDS.contains(&f.as_str());
+        let is_section = f == "section";
+        let is_book = f == "book";
         match t.get(*p) {
-            Some(Token::LParen) => parse_list(t, p),
+            Some(Token::LParen) => parse_list(t, p, is_ref || is_section || is_book),
             Some(Token::Regex { pattern, flags }) => {
                 *p += 1;
                 let re = SimpleRegex::compile(pattern, flags)?;
@@ -957,9 +1354,34 @@ pub fn parse_where_ast(expr: &str) -> Result<WhereAst, String> {
                     re,
                 })
             }
-            Some(Token::Str(s)) | Some(Token::Ident(s)) => {
+            Some(Token::Str(s)) => {
                 *p += 1;
                 Ok(RhsValue::Scalar(s.clone()))
+            }
+            Some(Token::Ident(s)) => {
+                if is_ref {
+                    let require_ref = !matches!(op, CompareOp::In | CompareOp::NotIn);
+                    if let Some(joined) = parse_multi_ident_match(t, p, 5, |cand| {
+                        if require_ref {
+                            parse_ref(cand).is_some()
+                        } else {
+                            is_valid_scope_atom(cand)
+                        }
+                    }) {
+                        return Ok(RhsValue::Scalar(joined));
+                    }
+                } else if is_section {
+                    if let Some(joined) = parse_multi_ident_match(t, p, 3, is_valid_section_name) {
+                        return Ok(RhsValue::Scalar(joined));
+                    }
+                } else if is_book {
+                    if let Some(joined) = parse_multi_ident_match(t, p, 4, |cand| lookup_book(cand).is_some()) {
+                        return Ok(RhsValue::Scalar(joined));
+                    }
+                }
+                let val = s.clone();
+                *p += 1;
+                Ok(RhsValue::Scalar(val))
             }
             _ => Err(format!("Expected comparison value after '{context}'")),
         }
@@ -967,14 +1389,22 @@ pub fn parse_where_ast(expr: &str) -> Result<WhereAst, String> {
 
     fn parse_arrow_rhs(t: &[Token], p: &mut usize, arrow: ArrowKind) -> Result<Option<RhsValue>, String> {
         match t.get(*p) {
-            Some(Token::LParen) => Ok(Some(parse_list(t, p)?)),
+            Some(Token::LParen) => Ok(Some(parse_list(t, p, true)?)),
             Some(Token::Ident(s)) if s == "*" => {
                 *p += 1;
                 Ok(None)
             }
-            Some(Token::Str(s)) | Some(Token::Ident(s)) => {
+            Some(Token::Str(s)) => {
                 *p += 1;
                 Ok(Some(RhsValue::Scalar(s.clone())))
+            }
+            Some(Token::Ident(s)) => {
+                if let Some(joined) = parse_multi_ident_match(t, p, 5, is_valid_scope_atom) {
+                    return Ok(Some(RhsValue::Scalar(joined)));
+                }
+                let val = s.clone();
+                *p += 1;
+                Ok(Some(RhsValue::Scalar(val)))
             }
             _ => Err(format!(
                 "Expected a passage scope after '{}' (e.g. OT, ISA.53, or *)",
@@ -990,7 +1420,13 @@ pub fn parse_where_ast(expr: &str) -> Result<WhereAst, String> {
         }
         loop {
             match t.get(k) {
-                Some(Token::Ident(_)) | Some(Token::Str(_)) => k += 1,
+                Some(Token::Str(_)) => k += 1,
+                Some(Token::Ident(_)) => {
+                    k += 1;
+                    while matches!(t.get(k), Some(Token::Ident(_))) {
+                        k += 1;
+                    }
+                }
                 _ => return false,
             }
             match t.get(k) {
@@ -1009,6 +1445,17 @@ pub fn parse_where_ast(expr: &str) -> Result<WhereAst, String> {
             *p += 1;
             return Ok(WhereAst::Not(Box::new(parse_unary(t, p)?)));
         }
+        // Prefix `contains "..."` / `contains /.../` predicate (defaults LHS to `text`)
+        if matches!(t.get(*p), Some(Token::Contains)) {
+            *p += 1;
+            let rhs = parse_rhs_for_field(t, p, "text", CompareOp::Match, "contains")?;
+            validate_comparison("text", CompareOp::Match, &rhs)?;
+            return Ok(WhereAst::Cmp {
+                field: "text".into(),
+                op: CompareOp::Match,
+                rhs,
+            });
+        }
         // Leading arrow shorthand: `-> ISA.53`, `<-> ROM.8`, `-- ISA.53`
         if let Some(Token::Arrow(arrow)) = t.get(*p) {
             let arrow = *arrow;
@@ -1019,7 +1466,7 @@ pub fn parse_where_ast(expr: &str) -> Result<WhereAst, String> {
         if matches!(t.get(*p), Some(Token::LParen)) {
             // Support parenthesized scope list on LHS of arrow: `(ROM, GAL) -> OT`
             if is_paren_scope_list_before_arrow(t, *p) {
-                let lhs = parse_list(t, p)?;
+                let lhs = parse_list(t, p, true)?;
                 let arrow = match t.get(*p) {
                     Some(Token::Arrow(a)) => {
                         let a = *a;
@@ -1051,6 +1498,30 @@ pub fn parse_where_ast(expr: &str) -> Result<WhereAst, String> {
             }
         }
 
+        // Unquoted multi-token scope on LHS of arrow: `rom 8 -> isa 53`, `Pauline Epistles -> OT`
+        if matches!(t.get(*p), Some(Token::Ident(_))) {
+            let mut k = *p;
+            let mut parts: Vec<&str> = Vec::new();
+            while parts.len() < 5 {
+                match t.get(k) {
+                    Some(Token::Ident(s)) => {
+                        parts.push(s.as_str());
+                        k += 1;
+                    }
+                    _ => break,
+                }
+            }
+            if parts.len() >= 2 {
+                if let Some(Token::Arrow(arrow)) = t.get(k) {
+                    let arrow = *arrow;
+                    let lhs_val = parts.join(" ");
+                    *p = k + 1;
+                    let rhs = parse_arrow_rhs(t, p, arrow)?;
+                    return build_arrow_ast(Some(RhsValue::Scalar(lhs_val)), arrow, rhs);
+                }
+            }
+        }
+
         let field = match t.get(*p) {
             Some(Token::Ident(s)) => {
                 *p += 1;
@@ -1077,19 +1548,29 @@ pub fn parse_where_ast(expr: &str) -> Result<WhereAst, String> {
             let (op, rhs) = match (t.get(*p), t.get(*p + 1)) {
                 (Some(Token::Not), Some(Token::Op(CompareOp::In))) => {
                     *p += 2;
-                    let r = parse_rhs_value(t, p, "has not in")?;
+                    let r = parse_rhs_for_field(t, p, "has", CompareOp::NotIn, "has not in")?;
                     (CompareOp::NotIn, r)
+                }
+                (Some(Token::Not), Some(Token::Contains)) => {
+                    *p += 2;
+                    let r = parse_rhs_for_field(t, p, "has", CompareOp::NotMatch, "has not contains")?;
+                    (CompareOp::NotMatch, r)
+                }
+                (Some(Token::Contains), _) => {
+                    *p += 1;
+                    let r = parse_rhs_for_field(t, p, "has", CompareOp::Match, "has contains")?;
+                    (CompareOp::Match, r)
                 }
                 (Some(Token::Op(o)), _) => {
                     let op = *o;
                     *p += 1;
-                    let r = parse_rhs_value(t, p, &format!("has {}", op.as_str()))?;
+                    let r = parse_rhs_for_field(t, p, "has", op, &format!("has {}", op.as_str()))?;
                     (op, r)
                 }
                 (Some(Token::Ident(s)), _) if s.eq_ignore_ascii_case("no") => {
                     *p += 1;
                     match t.get(*p) {
-                        Some(Token::LParen) => (CompareOp::NotIn, parse_list(t, p)?),
+                        Some(Token::LParen) => (CompareOp::NotIn, parse_list(t, p, false)?),
                         Some(Token::Str(v)) | Some(Token::Ident(v)) => {
                             let v = v.clone();
                             *p += 1;
@@ -1098,7 +1579,7 @@ pub fn parse_where_ast(expr: &str) -> Result<WhereAst, String> {
                         _ => return Err("Expected a value after 'has no' (e.g. has no read, has no note)".into()),
                     }
                 }
-                (Some(Token::LParen), _) => (CompareOp::In, parse_list(t, p)?),
+                (Some(Token::LParen), _) => (CompareOp::In, parse_list(t, p, false)?),
                 (Some(Token::Str(v)) | Some(Token::Ident(v)), _) => {
                     let v = v.clone();
                     *p += 1;
@@ -1115,14 +1596,23 @@ pub fn parse_where_ast(expr: &str) -> Result<WhereAst, String> {
                 *p += 2;
                 CompareOp::NotIn
             }
+            (Some(Token::Not), Some(Token::Contains))
+            | (Some(Token::Not), Some(Token::Op(CompareOp::Match))) => {
+                *p += 2;
+                CompareOp::NotMatch
+            }
+            (Some(Token::Contains), _) => {
+                *p += 1;
+                CompareOp::Match
+            }
             (Some(Token::Op(o)), _) => {
                 *p += 1;
                 *o
             }
-            _ => return Err(format!("Expected operator (=, !=, in, not in, ~, <, <=, >, >=) after '{field}'")),
+            _ => return Err(format!("Expected operator (=, !=, in, not in, ~, !~, contains, not contains, <, <=, >, >=) after '{field}'")),
         };
 
-        let rhs = parse_rhs_value(t, p, &format!("{field} {}", op.as_str()))?;
+        let rhs = parse_rhs_for_field(t, p, &field, op, &format!("{field} {}", op.as_str()))?;
         validate_comparison(&field, op, &rhs)?;
         Ok(WhereAst::Cmp { field, op, rhs })
     }
@@ -1411,30 +1901,232 @@ pub fn parse_top_level_query(raw: &str) -> Result<ParsedTopLevelQuery, String> {
     })
 }
 
+fn ast_collect_hints(ast: &WhereAst, out: &mut TargetHints) {
+    match ast {
+        WhereAst::True => {}
+        WhereAst::Or(a, b) | WhereAst::And(a, b) => {
+            ast_collect_hints(a, out);
+            ast_collect_hints(b, out);
+        }
+        WhereAst::Not(inner) => {
+            if let WhereAst::Cmp { field, rhs, .. } = inner.as_ref() {
+                if field.eq_ignore_ascii_case("has") {
+                    for v in rhs_scalar_values(rhs) {
+                        if v.eq_ignore_ascii_case("read") {
+                            out.has_no_read = true;
+                        }
+                    }
+                }
+            }
+            ast_collect_hints(inner, out);
+        }
+        WhereAst::Cmp { field, op, rhs } => {
+            let f = field.to_ascii_lowercase();
+            if matches!(f.as_str(), "from" | "to" | "rel" | "bidirectional") {
+                out.is_xref = true;
+            }
+            if f == "style" {
+                out.is_mark = true;
+            }
+            if f == "plan" {
+                out.is_read = true;
+            }
+            if f == "strongs"
+                || f == "entity"
+                || is_text_field(&f)
+                || is_word_field(&f)
+            {
+                out.has_verse_text_field = true;
+            }
+            if matches!(
+                f.as_str(),
+                "by" | "actor" | "verified" | "trusted" | "style" | "tag" | "rel" | "plan" | "tr" | "date" | "kind" | "file" | "bidirectional"
+            ) {
+                out.has_artifact_only_field = true;
+            }
+            if f == "has" && matches!(op, CompareOp::Ne | CompareOp::NotIn) {
+                for v in rhs_scalar_values(rhs) {
+                    if v.eq_ignore_ascii_case("read") {
+                        out.has_no_read = true;
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct TargetHints {
+    is_xref: bool,
+    is_mark: bool,
+    is_read: bool,
+    has_verse_text_field: bool,
+    has_artifact_only_field: bool,
+    has_no_read: bool,
+}
+
+fn split_trailing_clauses(raw: &str) -> (&str, &str) {
+    let bytes = raw.as_bytes();
+    let mut i = 0;
+    let mut depth = 0usize;
+    let mut in_quote = false;
+    let mut in_regex = false;
+    let mut prev = ' ';
+    while i < raw.len() {
+        let ch = raw[i..].chars().next().unwrap();
+        let clen = ch.len_utf8();
+        if ch == '"' && !in_regex && prev != '\\' {
+            in_quote = !in_quote;
+            prev = ch;
+            i += clen;
+            continue;
+        }
+        if ch == '/' && !in_quote && prev != '\\' {
+            in_regex = !in_regex;
+            prev = ch;
+            i += clen;
+            continue;
+        }
+        if in_quote || in_regex {
+            prev = ch;
+            i += clen;
+            continue;
+        }
+        if ch == '(' {
+            depth += 1;
+            prev = ch;
+            i += clen;
+            continue;
+        }
+        if ch == ')' {
+            depth = depth.saturating_sub(1);
+            prev = ch;
+            i += clen;
+            continue;
+        }
+        if depth == 0 && i > 0 && bytes[i - 1].is_ascii_whitespace() {
+            let tail = &raw[i..];
+            if match_two_word_ci(tail, "group", "by").is_some()
+                || match_two_word_ci(tail, "order", "by").is_some()
+                || match_keyword_ci(tail, "limit").is_some()
+            {
+                return (raw[..i].trim(), &raw[i..]);
+            }
+        }
+        prev = ch;
+        i += clen;
+    }
+    (raw.trim(), "")
+}
+
+/// Lifts a targetless or `all` query (e.g. `ref in ROM.8 contains "condemnation"`, `NT -> OT`,
+/// `by = ai:* and verified = none`, `where tag = #grace`) into a full canonical Part II query.
+/// Returns `None` if the input is not a valid query or standalone `where` expression.
+pub fn lift_query(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let (first_raw, rest) = match trimmed.find(char::is_whitespace) {
+        Some(i) => (&trimmed[..i], trimmed[i..].trim()),
+        None => (trimmed, ""),
+    };
+    let first = first_raw.to_ascii_lowercase();
+    if QUERY_TARGETS.contains(&first.as_str()) {
+        return Some(trimmed.to_string());
+    }
+    if first == "all" {
+        return Some(if rest.is_empty() {
+            "artifacts".to_string()
+        } else {
+            format!("artifacts {rest}")
+        });
+    }
+    let expr_src = if first == "where" { rest } else { trimmed };
+    if expr_src.is_empty() {
+        return None;
+    }
+    let (where_part, trailing) = split_trailing_clauses(expr_src);
+    if where_part.is_empty() {
+        return None;
+    }
+    let ast = parse_where_ast(where_part).ok()?;
+    let mut hints = TargetHints::default();
+    ast_collect_hints(&ast, &mut hints);
+    let target = if hints.is_xref {
+        "xrefs"
+    } else if hints.is_mark {
+        "marks"
+    } else if hints.is_read {
+        "reads"
+    } else if hints.has_verse_text_field && !hints.has_artifact_only_field {
+        "verses"
+    } else if hints.has_no_read && !hints.has_artifact_only_field {
+        "chapters"
+    } else {
+        "artifacts"
+    };
+    if trailing.is_empty() {
+        Some(format!("{target} where {where_part}"))
+    } else {
+        Some(format!("{target} where {where_part} {trailing}"))
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct CorpusVerse {
+    pub ref_str: String,
+    pub text: String,
+}
+
 struct EvalCtx<'a> {
     ref_str: &'a str,
     from: Option<&'a str>,
     to: Option<&'a str>,
+    verse_text: Option<&'a str>,
     artifact: Option<&'a Artifact>,
     chain: Option<&'a ChainDef>,
     doc: &'a ParsedDocument,
 }
 
+fn extract_words(text: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut cur = String::new();
+    for ch in text.chars() {
+        if ch.is_alphanumeric() {
+            for lc in ch.to_lowercase() {
+                cur.push(lc);
+            }
+        } else if !cur.is_empty() {
+            words.push(std::mem::take(&mut cur));
+        }
+    }
+    if !cur.is_empty() {
+        words.push(cur);
+    }
+    words
+}
+
 fn match_wildcard(actual: &str, expected: &str) -> bool {
     if let Some(prefix) = expected.strip_suffix('*') {
-        actual.to_ascii_lowercase().starts_with(&prefix.to_ascii_lowercase())
-    } else {
+        actual.to_lowercase().starts_with(&prefix.to_lowercase())
+    } else if actual.is_ascii() && expected.is_ascii() {
         actual.eq_ignore_ascii_case(expected)
+    } else {
+        actual.to_lowercase() == expected.to_lowercase()
     }
 }
 
 fn match_scalar_op(actual: &str, op: CompareOp, rhs: &RhsValue) -> bool {
     match op {
-        CompareOp::Match => match rhs {
-            RhsValue::Regex { re, .. } => re.is_match(actual),
-            RhsValue::Scalar(s) => actual.to_ascii_lowercase().contains(&s.to_ascii_lowercase()),
-            RhsValue::List(_) => false,
-        },
+        CompareOp::Match | CompareOp::NotMatch => {
+            let hit = match rhs {
+                RhsValue::Regex { re, .. } => re.is_match(actual),
+                RhsValue::Scalar(s) => actual.to_lowercase().contains(&s.to_lowercase()),
+                RhsValue::List(_) => false,
+            };
+            if op == CompareOp::NotMatch { !hit } else { hit }
+        }
         CompareOp::In | CompareOp::NotIn => {
             let hit = match rhs {
                 RhsValue::List(vs) => vs.iter().any(|v| match_wildcard(actual, v)),
@@ -1454,19 +2146,40 @@ fn match_scalar_op(actual: &str, op: CompareOp, rhs: &RhsValue) -> bool {
     }
 }
 
+fn match_nullable_scalar(actual: Option<&str>, op: CompareOp, rhs: &RhsValue) -> bool {
+    match actual {
+        Some(v) if !v.is_empty() => match_scalar_op(v, op, rhs),
+        _ => {
+            let asks_none = match rhs {
+                RhsValue::Scalar(s) => s.eq_ignore_ascii_case("none"),
+                RhsValue::List(vs) => vs.iter().any(|v| v.eq_ignore_ascii_case("none")),
+                RhsValue::Regex { .. } => false,
+            };
+            if asks_none {
+                matches!(op, CompareOp::Eq | CompareOp::In)
+            } else {
+                matches!(op, CompareOp::Ne | CompareOp::NotIn | CompareOp::NotMatch)
+            }
+        }
+    }
+}
+
 fn match_set_op<F>(actuals: &[String], op: CompareOp, rhs: &RhsValue, norm: F) -> bool
 where
     F: Fn(&str) -> String,
 {
     match op {
-        CompareOp::Match => match rhs {
-            RhsValue::Regex { re, .. } => actuals.iter().any(|v| re.is_match(v)),
-            RhsValue::Scalar(s) => {
-                let needle = s.to_ascii_lowercase();
-                actuals.iter().any(|v| v.to_ascii_lowercase().contains(&needle))
-            }
-            RhsValue::List(_) => false,
-        },
+        CompareOp::Match | CompareOp::NotMatch => {
+            let hit = match rhs {
+                RhsValue::Regex { re, .. } => actuals.iter().any(|v| re.is_match(v)),
+                RhsValue::Scalar(s) => {
+                    let needle = s.to_lowercase();
+                    actuals.iter().any(|v| v.to_lowercase().contains(&needle))
+                }
+                RhsValue::List(_) => false,
+            };
+            if op == CompareOp::NotMatch { !hit } else { hit }
+        }
         CompareOp::In | CompareOp::NotIn => {
             let vals: Vec<String> = match rhs {
                 RhsValue::List(vs) => vs.iter().map(|s| norm(s)).collect(),
@@ -1540,13 +2253,13 @@ fn eval_ref_list(refs: &[String], op: CompareOp, rhs: &RhsValue) -> bool {
                 }
             })
         }
-        CompareOp::Match => false,
+        CompareOp::Match | CompareOp::NotMatch => false,
     }
 }
 
 fn compare_date(actual: &str, op: CompareOp, rhs: &RhsValue) -> bool {
     if actual.is_empty() {
-        return matches!(op, CompareOp::Ne | CompareOp::NotIn);
+        return match_nullable_scalar(None, op, rhs);
     }
     match op {
         CompareOp::Lt | CompareOp::Le | CompareOp::Gt | CompareOp::Ge => {
@@ -1573,8 +2286,41 @@ fn actor_kind_str(kind: &ActorKind) -> &'static str {
     }
 }
 
+fn artifact_has_metadata(art: &Artifact, field: &str) -> bool {
+    match field {
+        "tag" => matches!(art, Artifact::Mark { tags, .. } | Artifact::Note { tags, .. } if !tags.is_empty()),
+        "quote" => matches!(art, Artifact::Mark { quote: Some(q), .. } if !q.is_empty()),
+        "plan" => matches!(art, Artifact::Read { plan: Some(p), .. } if !p.is_empty()),
+        "date" => match art {
+            Artifact::Read { date, .. } => !date.is_empty(),
+            _ => artifact_blame(art).date.as_deref().is_some_and(|d| !d.is_empty()),
+        },
+        "tr" => matches!(art, Artifact::Mark { tr: Some(t), .. } | Artifact::Read { tr: Some(t), .. } if !t.is_empty()),
+        _ => false,
+    }
+}
+
 fn eval_has_value(want: &str, ctx: &EvalCtx<'_>) -> bool {
     let w = want.to_ascii_lowercase();
+    if matches!(w.as_str(), "tag" | "quote" | "plan" | "date" | "tr") {
+        if let Some(a) = ctx.artifact {
+            return artifact_has_metadata(a, &w);
+        }
+        if let Some(c) = ctx.chain {
+            return w == "date" && c.blame.date.as_deref().is_some_and(|d| !d.is_empty());
+        }
+        return ctx.doc.artifacts.iter().any(|art| {
+            let touches = match art {
+                Artifact::Xref { from, to, bidirectional, .. } => {
+                    ref_overlaps(ctx.ref_str, from) || (*bidirectional && ref_overlaps(ctx.ref_str, to))
+                }
+                Artifact::Mark { ref_str, .. }
+                | Artifact::Note { ref_str, .. }
+                | Artifact::Read { ref_str, .. } => ref_overlaps(ctx.ref_str, ref_str),
+            };
+            touches && artifact_has_metadata(art, &w)
+        });
+    }
     if w == "chain" {
         return ctx.doc.chains.iter().any(|c| c.refs.iter().any(|r| ref_overlaps(ctx.ref_str, r)));
     }
@@ -1669,22 +2415,38 @@ fn artifact_blame(a: &Artifact) -> &Blame {
     }
 }
 
+fn haystack_for_text_field<'a>(field_lower: &str, base: &str, ctx: &EvalCtx<'a>) -> &'a str {
+    let tr_spec = field_lower
+        .strip_prefix(&format!("{base}["))
+        .and_then(|rest| rest.strip_suffix(']'));
+    if let Some(tr_code) = tr_spec {
+        if tr_code.eq_ignore_ascii_case("bsb") {
+            return ctx.verse_text.unwrap_or("");
+        }
+        return "";
+    }
+    if let Some(c) = ctx.chain {
+        return c.name.as_str();
+    }
+    match ctx.artifact {
+        Some(Artifact::Note { text, .. }) => text.as_str(),
+        Some(Artifact::Mark { quote: Some(q), .. }) => q.as_str(),
+        Some(Artifact::Mark { quote: None, .. }) => ctx.verse_text.unwrap_or(""),
+        None => ctx.verse_text.unwrap_or(""),
+        _ => "",
+    }
+}
+
 fn eval_cmp(field: &str, op: CompareOp, rhs: &RhsValue, ctx: &EvalCtx<'_>) -> bool {
     let f = field.to_ascii_lowercase();
     if is_text_field(&f) {
-        let is_tr_specific = f != "text";
-        let haystack = if is_tr_specific {
-            ""
-        } else if let Some(c) = ctx.chain {
-            c.name.as_str()
-        } else {
-            match ctx.artifact {
-                Some(Artifact::Note { text, .. }) => text.as_str(),
-                Some(Artifact::Mark { quote: Some(q), .. }) => q.as_str(),
-                _ => "",
-            }
-        };
+        let haystack = haystack_for_text_field(&f, "text", ctx);
         return match_scalar_op(haystack, op, rhs);
+    }
+    if is_word_field(&f) {
+        let haystack = haystack_for_text_field(&f, "word", ctx);
+        let words = extract_words(haystack);
+        return match_set_op(&words, op, rhs, |s| s.to_lowercase());
     }
 
     match f.as_str() {
@@ -1736,18 +2498,32 @@ fn eval_cmp(field: &str, op: CompareOp, rhs: &RhsValue, ctx: &EvalCtx<'_>) -> bo
             for r in refs {
                 if let Some(p) = parse_ref(r) {
                     if let Some(b) = lookup_book(&p.book) {
-                        actuals.push(match f.as_str() {
-                            "book" => b.code.to_string(),
-                            "testament" => b.testament.to_string(),
-                            _ => b.section.to_string(),
-                        });
+                        match f.as_str() {
+                            "book" => actuals.push(b.code.to_string()),
+                            "testament" => actuals.push(b.testament.to_string()),
+                            _ => {
+                                for sec in book_sections(b) {
+                                    actuals.push(sec.to_string());
+                                }
+                            }
+                        }
                     }
                 }
             }
             if actuals.is_empty() {
-                return matches!(op, CompareOp::Ne | CompareOp::NotIn);
+                return matches!(op, CompareOp::Ne | CompareOp::NotIn | CompareOp::NotMatch);
             }
-            match_set_op(&actuals, op, rhs, |s| s.to_string())
+            if f == "book" {
+                match_set_op(&actuals, op, rhs, |s| {
+                    if s.ends_with('*') {
+                        s.to_string()
+                    } else {
+                        lookup_book(s).map(|b| b.code.to_string()).unwrap_or_else(|| s.to_string())
+                    }
+                })
+            } else {
+                match_set_op(&actuals, op, rhs, |s| s.to_string())
+            }
         }
         "has" => match op {
             CompareOp::In | CompareOp::NotIn => {
@@ -1808,29 +2584,22 @@ fn eval_cmp(field: &str, op: CompareOp, rhs: &RhsValue, ctx: &EvalCtx<'_>) -> bo
                     let actual = ctx
                         .chain
                         .and_then(|c| c.source_file.as_deref())
-                        .or_else(|| ctx.artifact.and_then(Artifact::source_file))
-                        .unwrap_or("");
-                    if actual.is_empty() {
-                        return matches!(op, CompareOp::Ne | CompareOp::NotIn);
-                    }
-                    match_scalar_op(actual, op, rhs)
+                        .or_else(|| ctx.artifact.and_then(Artifact::source_file));
+                    match_nullable_scalar(actual, op, rhs)
                 }
                 "rel" => {
                     let actual = if let Some(c) = ctx.chain {
-                        c.rel.as_str()
+                        Some(c.rel.as_str())
                     } else if let Some(Artifact::Xref { rel, .. }) = ctx.artifact {
-                        rel.as_str()
+                        Some(rel.as_str())
                     } else {
-                        ""
+                        None
                     };
-                    if actual.is_empty() {
-                        return matches!(op, CompareOp::Ne | CompareOp::NotIn);
-                    }
-                    match_scalar_op(actual, op, rhs)
+                    match_nullable_scalar(actual, op, rhs)
                 }
                 "style" => match ctx.artifact {
                     Some(Artifact::Mark { style, .. }) => match_scalar_op(style, op, rhs),
-                    _ => matches!(op, CompareOp::Ne | CompareOp::NotIn),
+                    _ => matches!(op, CompareOp::Ne | CompareOp::NotIn | CompareOp::NotMatch),
                 },
                 "tag" => {
                     let tags: &[String] = match ctx.artifact {
@@ -1839,27 +2608,27 @@ fn eval_cmp(field: &str, op: CompareOp, rhs: &RhsValue, ctx: &EvalCtx<'_>) -> bo
                     };
                     match_set_op(tags, op, rhs, |v| {
                         if v.starts_with('#') {
-                            v.to_ascii_lowercase()
+                            v.to_lowercase()
                         } else {
-                            format!("#{}", v.to_ascii_lowercase())
+                            format!("#{}", v.to_lowercase())
                         }
                     })
                 }
                 "plan" => match ctx.artifact {
-                    Some(Artifact::Read { plan: Some(p), .. }) => match_scalar_op(p, op, rhs),
-                    _ => matches!(op, CompareOp::Ne | CompareOp::NotIn),
+                    Some(Artifact::Read { plan, .. }) => match_nullable_scalar(plan.as_deref(), op, rhs),
+                    _ => match_nullable_scalar(None, op, rhs),
                 },
                 "tr" => match ctx.artifact {
-                    Some(Artifact::Mark { tr: Some(t), .. }) | Some(Artifact::Read { tr: Some(t), .. }) => {
-                        match_scalar_op(t, op, rhs)
+                    Some(Artifact::Mark { tr, .. }) | Some(Artifact::Read { tr, .. }) => {
+                        match_nullable_scalar(tr.as_deref(), op, rhs)
                     }
-                    _ => matches!(op, CompareOp::Ne | CompareOp::NotIn),
+                    _ => match_nullable_scalar(None, op, rhs),
                 },
                 "bidirectional" => match ctx.artifact {
                     Some(Artifact::Xref { bidirectional, .. }) => {
                         match_scalar_op(if *bidirectional { "true" } else { "false" }, op, rhs)
                     }
-                    _ => matches!(op, CompareOp::Ne | CompareOp::NotIn),
+                    _ => matches!(op, CompareOp::Ne | CompareOp::NotIn | CompareOp::NotMatch),
                 },
                 _ => false,
             }
@@ -2003,6 +2772,7 @@ pub fn apply_tag_rules(doc: &ParsedDocument) -> ParsedDocument {
                         ref_str: ref_str.as_str(),
                         from: None,
                         to: None,
+                        verse_text: None,
                         artifact: Some(a),
                         chain: None,
                         doc: &snapshot,
@@ -2026,6 +2796,14 @@ pub fn apply_tag_rules(doc: &ParsedDocument) -> ParsedDocument {
 }
 
 pub fn evaluate_query(raw_query: &str, doc: &ParsedDocument) -> QueryResult {
+    evaluate_query_with_corpus(raw_query, doc, None)
+}
+
+pub fn evaluate_query_with_corpus(
+    raw_query: &str,
+    doc: &ParsedDocument,
+    corpus: Option<&[CorpusVerse]>,
+) -> QueryResult {
     let owned_doc;
     let doc = if doc.rules.iter().any(|r| !r.apply_tags.is_empty()) {
         owned_doc = apply_tag_rules(doc);
@@ -2033,7 +2811,17 @@ pub fn evaluate_query(raw_query: &str, doc: &ParsedDocument) -> QueryResult {
     } else {
         doc
     };
-    let parsed = match parse_top_level_query(raw_query) {
+    let effective_query = match parse_top_level_query(raw_query) {
+        Ok(p) => Ok(p),
+        Err(orig_err) => {
+            if let Some(lifted) = lift_query(raw_query) {
+                parse_top_level_query(&lifted)
+            } else {
+                Err(orig_err)
+            }
+        }
+    };
+    let parsed = match effective_query {
         Ok(p) => p,
         Err(e) => {
             return QueryResult {
@@ -2065,27 +2853,79 @@ pub fn evaluate_query(raw_query: &str, doc: &ParsedDocument) -> QueryResult {
         }
     };
 
+    let gb = parsed.group_by.as_deref();
+    let mut items = Vec::new();
+
     if parsed.target == "verses" {
+        let Some(verses) = corpus else {
+            return QueryResult {
+                ok: false,
+                error: Some(
+                    "Target 'verses' requires a loaded Bible corpus (use 'chapters', 'artifacts', 'notes', 'marks', 'xrefs', 'reads', or 'chains' in corpus-free CLI mode).".into(),
+                ),
+                target: parsed.target,
+                group_by: parsed.group_by,
+                order_by: parsed.order_by,
+                limit: parsed.limit,
+                total_before_limit: 0,
+                items: Vec::new(),
+            };
+        };
+        for v in verses {
+            let ctx = EvalCtx {
+                ref_str: &v.ref_str,
+                from: None,
+                to: None,
+                verse_text: Some(&v.text),
+                artifact: None,
+                chain: None,
+                doc,
+            };
+            if !eval_ast(&ast, &ctx) {
+                continue;
+            }
+            let group_key = group_key_for(gb, &v.ref_str, None, None, None, None, None, None, None, "verse", None);
+            items.push(QueryResultItem {
+                kind: "verse".into(),
+                id: format!("v:{}", v.ref_str),
+                ref_str: v.ref_str.clone(),
+                to_ref: None,
+                title: human_ref_label(&v.ref_str),
+                snippet: v.text.clone(),
+                style: None,
+                rel: None,
+                blame: None,
+                date: None,
+                group_key,
+                source_line: None,
+                source_file: None,
+            });
+        }
+        if let Some(ref ob) = parsed.order_by {
+            sort_items(&mut items, ob);
+        }
+        let total_before_limit = items.len();
+        if let Some(lim) = parsed.limit {
+            items.truncate(lim);
+        }
         return QueryResult {
-            ok: false,
-            error: Some(
-                "Target 'verses' requires a loaded Bible corpus (use 'chapters', 'artifacts', 'notes', 'marks', 'xrefs', 'reads', or 'chains' in corpus-free CLI mode).".into(),
-            ),
+            ok: true,
+            error: None,
             target: parsed.target,
             group_by: parsed.group_by,
             order_by: parsed.order_by,
             limit: parsed.limit,
-            total_before_limit: 0,
-            items: Vec::new(),
+            total_before_limit,
+            items,
         };
     }
 
-    let gb = parsed.group_by.as_deref();
-    let mut items = Vec::new();
-
 fn value_mentions_deuterocanon(val: &str) -> bool {
     let t = val.trim();
-    if t.eq_ignore_ascii_case("DC") || t.eq_ignore_ascii_case("Deuterocanon") {
+    if t.eq_ignore_ascii_case("DC")
+        || t.eq_ignore_ascii_case("Deuterocanon")
+        || t.eq_ignore_ascii_case("Apocrypha")
+    {
         return true;
     }
     if let Some(p) = parse_ref(t) {
@@ -2137,6 +2977,7 @@ fn ast_mentions_deuterocanon(ast: &WhereAst) -> bool {
                     ref_str: &chap_ref,
                     from: None,
                     to: None,
+                    verse_text: None,
                     artifact: None,
                     chain: None,
                     doc,
@@ -2216,6 +3057,7 @@ fn ast_mentions_deuterocanon(ast: &WhereAst) -> bool {
                 ref_str: first,
                 from: None,
                 to: None,
+                verse_text: None,
                 artifact: None,
                 chain: Some(c),
                 doc,
@@ -2274,6 +3116,7 @@ fn ast_mentions_deuterocanon(ast: &WhereAst) -> bool {
                 ref_str,
                 from,
                 to,
+                verse_text: None,
                 artifact: Some(a),
                 chain: None,
                 doc,

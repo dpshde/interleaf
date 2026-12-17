@@ -114,6 +114,7 @@ const QUERY_KNOWN_FIELDS = [
   "has",
   "bidirectional",
   "text",
+  "word",
   "strongs",
   "entity",
 ] as const;
@@ -135,13 +136,11 @@ const QUERY_FIELD_SYNONYMS: Readonly<Record<string, string>> = {
   verses: "ref",
   chapter: "ref",
   scripture: "ref",
-  word: "text",
-  words: "text",
+  words: "word",
   body: "text",
   content: "text",
   phrase: "text",
   quote: "text",
-  contains: "text",
   note: "text",
   notes: "text",
   relation: "rel",
@@ -179,6 +178,14 @@ const QUERY_HAS_SYNONYMS: Readonly<Record<string, string>> = {
   chains: "chain",
   backlinks: "backlink",
   proposed: "unverified",
+  tags: "tag",
+  tagged: "tag",
+  quotes: "quote",
+  quoted: "quote",
+  plans: "plan",
+  dates: "date",
+  dated: "date",
+  translation: "tr",
 };
 
 const QUERY_HAS_VALUES = [
@@ -193,6 +200,11 @@ const QUERY_HAS_VALUES = [
   "unverified",
   "backlink",
   "chain",
+  "tag",
+  "quote",
+  "plan",
+  "date",
+  "tr",
 ] as const;
 
 const MONTHS: Readonly<Record<string, number>> = {
@@ -916,20 +928,28 @@ const QUERY_NAMED_SCOPES: Readonly<Record<string, string>> = {
   nt: "NT",
   dc: "DC",
   deuterocanon: "Deuterocanon",
+  apocrypha: "Apocrypha",
   torah: "Torah",
+  pentateuch: "Pentateuch",
+  law: "Law",
   history: "History",
   wisdom: "Wisdom",
+  poetry: "Poetry",
   prophets: "Prophets",
+  "major prophets": "Major Prophets",
+  "minor prophets": "Minor Prophets",
   gospels: "Gospels",
   acts: "Acts",
   epistles: "Epistles",
+  "pauline epistles": "Pauline Epistles",
+  pauline: "Pauline Epistles",
+  "general epistles": "General Epistles",
   apocalyptic: "Apocalyptic",
 };
 
-const QUERY_STATUS_ENUM = new Set(["proposed", "accepted", "verified", "rejected"]);
-const QUERY_KIND_ENUM = new Set(["mark", "xref", "note", "read"]);
+const QUERY_KIND_ENUM = new Set(["mark", "xref", "note", "read", "chain"]);
 const QUERY_STYLE_SET = new Set<string>(STYLES);
-const QUERY_XREF_REL_SET = new Set<string>(["parallel", "quotes", "alludes", "fulfills", "contrasts", "explains", "echoes", "types"]);
+const QUERY_XREF_REL_SET = new Set<string>(RELS);
 
 export interface NormalizedRefQuery {
   readonly query: string;
@@ -1051,7 +1071,7 @@ export function normalizeQueryClauses(
 
   // 3. Field clauses with omitted operator or shorthand value
   const next = working.replace(
-    /(^|\b(?:where|and|or|not)\s+|\(\s*)(ref|from|to|links|strongs|text(?:\[(?:BSB|KJV)\])?|tag|by|verified|has|style|rel|status|trusted|kind|testament|section|plan)\s+(?:(not\s+in|in|!=|=|~)\s+)?([^\s()"=<>!~][^()"=<>!~]*?|"[^"]*")(?=\s+(?:and|or|group\s+by|order\s+by|limit)\b|\s*\)|$)/gi,
+    /(^|\b(?:where|and|or|not)\s+|\(\s*)(ref|from|to|links|strongs|text(?:\[[A-Za-z0-9_-]{2,12}\])?|word(?:\[[A-Za-z0-9_-]{2,12}\])?|tag|by|verified|has|style|rel|trusted|kind|testament|section|plan)\s+(?:(not\s+in|not\s+contains|contains|in|!=|!~|=|~)\s+)?([^\s()"=<>!~][^()"=<>!~]*?|"[^"]*")(?=\s+(?:and|or|contains|not\s+contains|group\s+by|order\s+by|limit)\b|\s*\)|$)/gi,
     (full, prefix: string, rawField: string, rawOp: string | undefined, rawVal: string) => {
       const valTrim = rawVal.trim();
       if (!valTrim) return full;
@@ -1110,8 +1130,13 @@ export function normalizeQueryClauses(
         }
       } else if (field.startsWith("text")) {
         if (opLow) return full;
-        nextOp = "~";
+        nextOp = "contains";
         nextVal = valTrim.startsWith('"') || valTrim.startsWith("/") ? valTrim : `"${valTrim}"`;
+        label = nextVal;
+      } else if (field.startsWith("word")) {
+        if (opLow) return full;
+        nextOp = "=";
+        nextVal = valTrim;
         label = nextVal;
       } else if (field === "tag") {
         if (opLow && valTrim.startsWith("#")) return full;
@@ -1144,12 +1169,6 @@ export function normalizeQueryClauses(
       } else if (field === "rel") {
         if (opLow) return full;
         if (!QUERY_XREF_REL_SET.has(valLow)) return full;
-        nextOp = "=";
-        nextVal = valLow;
-        label = valLow;
-      } else if (field === "status") {
-        if (opLow) return full;
-        if (!QUERY_STATUS_ENUM.has(valLow)) return full;
         nextOp = "=";
         nextVal = valLow;
         label = valLow;
@@ -2811,21 +2830,28 @@ export function guideQuery(
           ]
         : fLow.startsWith("text")
           ? [
-              { label: `${rawField} ~ "grace"`, query: `${baseQ} ~ "grace"` },
+              { label: `${rawField} contains "grace"`, query: `${baseQ} contains "grace"` },
               { label: `${rawField} ~ "Spirit"`, query: `${baseQ} ~ "Spirit"` },
             ]
-          : [
-              { label: `${rawField} =`, query: `${baseQ} = ` },
-              { label: `${rawField} !=`, query: `${baseQ} != ` },
-            ];
+          : fLow.startsWith("word")
+            ? [
+                { label: `${rawField} = "sin"`, query: `${baseQ} = "sin"` },
+                { label: `${rawField} = faith*`, query: `${baseQ} = faith*` },
+              ]
+            : [
+                { label: `${rawField} =`, query: `${baseQ} = ` },
+                { label: `${rawField} !=`, query: `${baseQ} != ` },
+              ];
     return {
       tone: "typing",
       message:
         fLow === "ref" || fLow === "from" || fLow === "to"
           ? `Add 'in' to match a book or chapter (e.g. ${rawField} in ROM.8), or '=' for one exact verse.`
           : fLow.startsWith("text")
-            ? `Use '~' to search text — e.g. ${rawField} ~ "grace".`
-            : `Add an operator like '=' or '!=' after '${rawField}'.`,
+            ? `Use 'contains' or '~' to search text — e.g. ${rawField} contains "grace".`
+            : fLow.startsWith("word")
+              ? `Use '=' or 'in' for whole-word search — e.g. ${rawField} = "sin" or ${rawField} in (faith, works).`
+              : `Add an operator like '=' or '!=' after '${rawField}'.`,
       chips: opChips,
     };
   }
@@ -3012,16 +3038,39 @@ export function guideQuery(
     };
   }
 
-  // 10. Operator mismatches (`ref ~`, `style >=`, `style in gold`, unknown `has` value)
-  const tildeRefM = /Operator '~' is not supported on '(ref|from|to|links)'/i.exec(error);
+  // 10. Operator mismatches (`ref ~`, `date ~`, `style >=`, `style in gold`, unknown `has`/`style` value)
+  const tildeRefM = /Operator '(?:~|!~)' is not supported on '(ref|from|to|links)'/i.exec(error);
   if (tildeRefM) {
     const field = tildeRefM[1];
-    const fixed = q.replace(new RegExp(`\\b${field}\\s*~\\s*`, "i"), `${field} in `);
+    const fixed = q.replace(new RegExp(`\\b${field}\\s*(?:!~|~|not\\s+contains|contains)\\s*`, "i"), `${field} in `);
     return {
       tone: "suggestion",
       message: `Use '${field} in' for books, chapters, and passage ranges.`,
       chips: [{ label: fixed, query: fixed }],
     };
+  }
+
+  if (/Operator '(?:~|!~)' is not supported on 'date'/i.test(error)) {
+    const fixed = q.replace(/\bdate\s*(?:~|contains)\s*"?(\d{4}(?:-\d{2})?)"?/i, "date = $1-*");
+    return {
+      tone: "suggestion",
+      message: "Use '=' with a wildcard (e.g. date = 2026-*) or range operators ('>=', '<=') on dates.",
+      chips: [{ label: fixed, query: fixed }],
+    };
+  }
+
+  const badStyleM = /Unknown 'style' value '([^']+)'/i.exec(error);
+  if (badStyleM) {
+    const bad = badStyleM[1];
+    const mapped = STYLE_ALIASES[bad.toLowerCase()];
+    if (mapped) {
+      const fixed = q.replace(new RegExp(`\\b${bad.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i"), mapped);
+      return {
+        tone: "suggestion",
+        message: `Use '${mapped}' instead of '${bad}' for highlight style.`,
+        chips: [{ label: fixed, query: fixed }],
+      };
+    }
   }
 
   const rangeOpM = /Range operator '([^']+)' is only supported on date, ref, from, or to \(got '([^']+)'\)/i.exec(error);

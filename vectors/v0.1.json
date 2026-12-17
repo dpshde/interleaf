@@ -442,6 +442,74 @@
       "id": "err-dangling-arrow",
       "query": "xrefs where ROM.8 <->",
       "expectError": true
+    },
+    {
+      "id": "contains-after-ref-in",
+      "query": "verses where ref in ROM.8 contains \"condemnation\"",
+      "minHits": 1
+    },
+    {
+      "id": "contains-human-ref-and-prefix",
+      "query": "notes where ref in Rom 8 contains \"acquittal\"",
+      "exactHits": 1,
+      "expectFirstRef": "ROM.8.1-2"
+    },
+    {
+      "id": "contains-not-contains-and-not-tilde",
+      "query": "notes where ref in ROM.8 not contains \"acquittal\" and text !~ \"Gethsemane\"",
+      "exactHits": 2
+    },
+    {
+      "id": "whole-word-matching",
+      "query": "notes where ref in ROM.8 and word = \"aorist\"",
+      "exactHits": 1,
+      "expectFirstRef": "ROM.8.28-30"
+    },
+    {
+      "id": "section-pauline-epistles-alias",
+      "query": "notes where section = \"Pauline Epistles\"",
+      "exactHits": 5
+    },
+    {
+      "id": "section-major-prophets-arrow",
+      "query": "xrefs where \"Pauline Epistles\" -> \"Major Prophets\"",
+      "exactHits": 1,
+      "expectFirstRef": "ROM.8.1-2"
+    },
+    {
+      "id": "has-no-tag-on-notes",
+      "query": "notes where has no tag",
+      "exactHits": 3
+    },
+    {
+      "id": "plan-none-on-reads",
+      "query": "reads where plan = none",
+      "exactHits": 2
+    },
+    {
+      "id": "err-out-of-bounds-ref-scope",
+      "query": "notes where ref in ROM.99",
+      "expectError": true
+    },
+    {
+      "id": "err-invalid-style-enum",
+      "query": "marks where style = yellow",
+      "expectError": true
+    },
+    {
+      "id": "err-invalid-date-tilde",
+      "query": "reads where date ~ \"2026\"",
+      "expectError": true
+    },
+    {
+      "id": "err-invalid-date-calendar",
+      "query": "reads where date = 2026-99-99",
+      "expectError": true
+    },
+    {
+      "id": "err-invalid-section-name",
+      "query": "notes where section = \"Bogus Section\"",
+      "expectError": true
     }
   ]
 }

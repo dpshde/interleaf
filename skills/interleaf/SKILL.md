@@ -84,12 +84,12 @@ rule "Auto-tag covenant notes" [by human:dylan]
 <verses|chapters|marks|xrefs|notes|reads|artifacts|chains> [where <expr>] [group by <field>] [order by <field> [asc|desc]] [limit <n>]
 ```
 
-- Precedence: `or` < `and` < `not` < `( ... )` / `<field> <op> <value>` / `has` predicate / arrow predicate
-- Operators & predicates: `=` / `!=` (exact ref or `*` suffix wildcard), `in` / `not in` (scope `OT`/`NT`/`DC`/section/ref or list `(a, b)`), `~` (substring `"..."` or regex `/.../i`), `<` / `<=` / `>` / `>=` (on `date`, `ref`, `from`, `to`), `has <kind>` / `has no <kind>` / `has (<k1>, <k2>)` (existence joins; legacy `has =`/`!=` accepted), and xref arrows `A -> B` (directed, inclusive of `<->`), `A <-> B` (strictly bidirectional), `A -- B` (undirected either-way; `*` wildcard and leading `-> B` supported).
-- Fields: `ref`, `from`, `to`, `links`, `scope`, `book`, `testament`, `section`, `by`, `actor`, `verified`, `trusted`, `style`, `tag`, `rel`, `plan`, `tr`, `date`, `kind`, `file` (multi-file queries), `bidirectional`, `has` (`any | mark | note | xref | read | ai | unverified | backlink | chain`), `text`, `text[KJV]`, `strongs`, `entity`.
+- Precedence: `or` < `and` (and implicit `and` before prefix `[not] contains`) < `not` < `( ... )` / `<field> <op> <value>` / `has` predicate / `contains` predicate / arrow predicate
+- Operators & predicates: `=` / `!=` (exact ref, `*` suffix wildcard, or `none` for missing optional fields), `in` / `not in` (scope `OT`/`NT`/`DC`/section/ref — including unquoted human refs like `ref in Rom 8` — or list `(a, b)`), `contains` / `not contains` and `~` / `!~` (Unicode case-insensitive substring `"..."` or regex `/.../i`; prefix `[not] contains` defaults to `text`, e.g. `ref in ROM.8 contains "condemnation"`), `<` / `<=` / `>` / `>=` (on `date`, `ref`, `from`, `to`), `has <kind>` / `has no <kind>` / `has (<k1>, <k2>)`, and xref arrows `A -> B`, `A <-> B`, `A -- B`.
+- Fields: `ref`, `from`, `to`, `links`, `scope`, `book`, `testament`, `section` (primary sections + `Pentateuch`, `Poetry`, `Major Prophets`, `Minor Prophets`, `Pauline Epistles`, `General Epistles`, `Apocrypha`), `by`, `actor`, `verified`, `trusted`, `style`, `tag`, `rel`, `plan`, `tr`, `date`, `kind`, `file` (multi-file queries), `bidirectional`, `has` (`any | mark | note | xref | read | ai | unverified | backlink | chain | tag | quote | plan | date | tr`), `text`, `text[KJV]`, `word`, `word[KJV]`, `strongs`, `entity`.
 - `group by`: `book | chapter | testament | section | by | actor | verified | trusted | style | rel | plan | tr | date | tag | kind | file`.
 - `order by`: `ref | date | by | book | kind | line | title | file` (`asc` | `desc`).
-- Unknown fields or invalid operator/field pairs fail validation (`E016` inside `rule` blocks).
+- Unknown fields, out-of-bounds references, or invalid enum/date/operator pairs fail validation (`E016` inside `rule` blocks).
 
 ## 5. Validate, Query, Merge, & Import Before Delivering
 

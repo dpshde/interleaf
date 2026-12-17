@@ -899,7 +899,12 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
       },
     },
   ];
-  const isStructured = /^(artifacts|marks|xrefs|notes|reads|verses|chapters|chains)\b/i.test(raw);
+  const isStructuredTarget = /^(artifacts|marks|xrefs|notes|reads|verses|chapters|chains)\b/i.test(raw);
+  const liftedTargetless = !isStructuredTarget && tools ? tools.liftTargetlessQuery(raw) : null;
+  const isStructured =
+    isStructuredTarget ||
+    Boolean(liftedTargetless) ||
+    Boolean(!isStructuredTarget && tools && tools.looksLikeTargetlessQuery(raw));
   const isTag = raw.startsWith("#");
   const isStrongs = /^[GH]\d+$/i.test(raw);
 
@@ -1047,7 +1052,7 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
   }
 
   const effectiveQuery = isStructured
-    ? raw
+    ? (liftedTargetless ?? raw)
     : isTag
       ? hasExactTag
         ? `artifacts where tag = ${raw}`

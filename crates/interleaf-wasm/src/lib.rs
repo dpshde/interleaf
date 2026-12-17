@@ -1,10 +1,11 @@
 use interleaf_core::json::{parse_json, JsonVal};
 use interleaf_core::{
-    canonicalize_document, combine_documents_to_source, eng_book_verse_counts, evaluate_query,
-    format_document, merge_documents, merge_leaf_for_sync, order_document_with_history,
-    parse_actor, parse_document, serialize_document, validate_where_expr, ActorKind, Artifact,
-    Blame, ChainDef, CombineOptions, CommitHistorySnapshot, DocHeader, LeafSourceFile, OrderMode,
-    ParsedDocument, RuleDef, BOOKS,
+    canonicalize_document, combine_documents_to_source, eng_book_verse_counts,
+    evaluate_query_with_corpus, format_document, lift_query, merge_documents, merge_leaf_for_sync,
+    order_document_with_history, parse_actor, parse_document, serialize_document,
+    validate_where_expr, ActorKind, Artifact, Blame, ChainDef, CombineOptions,
+    CommitHistorySnapshot, CorpusVerse, DocHeader, LeafSourceFile, OrderMode, ParsedDocument,
+    RuleDef, BOOKS,
 };
 use interleaf_import::{
     detect_import_format, export_to_csv, export_to_html, export_to_json, export_to_markdown,
@@ -12,10 +13,11 @@ use interleaf_import::{
     normalize_external_ref, ExportMarkdownOptions, ImportOptions,
 };
 use std::alloc::{alloc as std_alloc, dealloc as std_dealloc, Layout};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 thread_local! {
     static LAST_LEN: Cell<usize> = const { Cell::new(0) };
+    static CORPUS: RefCell<Vec<CorpusVerse>> = const { RefCell::new(Vec::new()) };
 }
 
 #[unsafe(no_mangle)]
@@ -155,6 +157,39 @@ pub extern "C" fn wasm_validate_where(ptr: *const u8, len: usize) -> *mut u8 {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn wasm_lift_query(ptr: *const u8, len: usize) -> *mut u8 {
+    let raw = read_input(ptr, len);
+    match lift_query(raw) {
+        Some(q) => write_output(&q),
+        None => write_output(""),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_load_corpus(ptr: *const u8, len: usize) -> *mut u8 {
+    let raw = read_input(ptr, len);
+    let mut verses = Vec::new();
+    for line in raw.lines() {
+        if let Some((ref_str, text)) = line.split_once('\t') {
+            let r = ref_str.trim();
+            if !r.is_empty() {
+                verses.push(CorpusVerse {
+                    ref_str: r.to_string(),
+                    text: text.to_string(),
+                });
+            }
+        }
+    }
+    let count = verses.len();
+    CORPUS.with(|c| {
+        *c.borrow_mut() = verses;
+    });
+    let mut out = String::new();
+    push_usize(&mut out, count);
+    write_output(&out)
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn wasm_evaluate_query(ptr: *const u8, len: usize) -> *mut u8 {
     let raw = read_input(ptr, len);
     let Ok(val) = parse_json(raw) else {
@@ -174,7 +209,11 @@ pub extern "C" fn wasm_evaluate_query(ptr: *const u8, len: usize) -> *mut u8 {
         let src = val.get("source").and_then(JsonVal::as_str).unwrap_or("");
         parse_document(src)
     };
-    let res = evaluate_query(query, &doc);
+    let res = CORPUS.with(|c| {
+        let borrowed = c.borrow();
+        let corpus_opt = if borrowed.is_empty() { None } else { Some(borrowed.as_slice()) };
+        evaluate_query_with_corpus(query, &doc, corpus_opt)
+    });
     write_output(&res.to_json())
 }
 

@@ -218,12 +218,17 @@ func (m *Model) rebuildOmniItems() {
 		}
 
 		// 2. Match .leaf artifacts (Part II query or substring/tag)
+		var structuredVerseHits []leaf.RawQueryItem
 		if m.doc != nil {
 			var leafMatches []leaf.Artifact
 			if looksLikeLeafQuery(q) {
 				res := leaf.EvaluateQuery(m.doc, q)
 				if res.OK {
-					leafMatches = res.Items
+					if res.Target == "verses" {
+						structuredVerseHits = res.Raw
+					} else {
+						leafMatches = res.Items
+					}
 				} else {
 					leafMatches = filterSubstring(m.doc.VisibleArtifacts(), q)
 				}
@@ -277,8 +282,36 @@ func (m *Model) rebuildOmniItems() {
 			}
 		}
 
-		// 3. Full-Bible BSB verse search (31,086 verses offline)
-		if len(q) >= 2 {
+		// 3. Full-Bible BSB verse search (31,086 verses offline — structured QL or plain text)
+		if len(structuredVerseHits) > 0 {
+			for i := 0; i < len(structuredVerseHits) && i < 15; i++ {
+				vh := structuredVerseHits[i]
+				pt, ok := bible.ParsePassage(vh.Ref)
+				bk, ch, vn := m.book, m.chapter, 1
+				if ok {
+					bk, ch = pt.Book, pt.Chapter
+					if pt.VerseStart > 0 {
+						vn = pt.VerseStart
+					}
+				}
+				var pulledPtr *bible.PulledPassage
+				if pp, pok := bible.LookupPassage(vh.Ref); pok {
+					pulledPtr = &pp
+				}
+				items = append(items, omniItem{
+					kind:      omniBibleHit,
+					category:  "SCRIPTURE (BSB)",
+					title:     leaf.HumanRef(vh.Ref),
+					subtitle:  vh.Snippet,
+					badge:     vh.Ref,
+					book:      bk,
+					chapter:   ch,
+					verse:     vn,
+					targetRef: vh.Ref,
+					pulled:    pulledPtr,
+				})
+			}
+		} else if len(q) >= 2 {
 			verseHits := bible.SearchVerses(q, 10)
 			for _, vh := range verseHits {
 				var pulledPtr *bible.PulledPassage
@@ -566,14 +599,23 @@ func (m Model) renderOmniboxPreview(w, h int) string {
 }
 
 func looksLikeLeafQuery(q string) bool {
+	if _, ok := leaf.LiftQuery(q); ok {
+		return true
+	}
 	lower := strings.ToLower(strings.TrimSpace(q))
 	return strings.HasPrefix(lower, "all ") ||
+		strings.HasPrefix(lower, "artifacts ") ||
+		strings.HasPrefix(lower, "verses ") ||
+		strings.HasPrefix(lower, "chapters ") ||
+		strings.HasPrefix(lower, "chains ") ||
 		strings.HasPrefix(lower, "marks ") ||
 		strings.HasPrefix(lower, "notes ") ||
 		strings.HasPrefix(lower, "xrefs ") ||
 		strings.HasPrefix(lower, "reads ") ||
 		strings.HasPrefix(lower, "where ") ||
 		strings.Contains(lower, " where ") ||
+		strings.Contains(lower, " contains ") ||
 		strings.Contains(lower, " = ") ||
-		strings.Contains(lower, " ~ ")
+		strings.Contains(lower, " ~ ") ||
+		strings.Contains(lower, " !~ ")
 }

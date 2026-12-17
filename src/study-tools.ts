@@ -58,6 +58,8 @@ export {
   evaluateQuery,
   extractQueryWhereExpr,
   liftShorthandToQuery,
+  liftTargetlessQuery,
+  looksLikeTargetlessQuery,
   matchStrongsForPhrase,
   parseQueryParts,
   searchStrongsLexicon,

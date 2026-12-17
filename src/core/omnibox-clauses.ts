@@ -32,9 +32,13 @@ export const QUERY_HAS_VALUES = [
   "unverified",
   "backlink",
   "chain",
+  "tag",
+  "quote",
+  "plan",
+  "date",
+  "tr",
   "any",
 ] as const;
-export const QUERY_STATUS_VALUES = ["proposed", "accepted", "verified", "rejected"] as const;
 export const QUERY_SCOPE_VALUES = [
   "OT",
   "NT",
@@ -42,8 +46,12 @@ export const QUERY_SCOPE_VALUES = [
   "Torah",
   "Wisdom",
   "Prophets",
+  "Major Prophets",
+  "Minor Prophets",
   "Gospels",
   "Epistles",
+  "Pauline Epistles",
+  "General Epistles",
 ] as const;
 export const CUSTOM_ENUM_SENTINEL = "__interleaf_custom__";
 
@@ -193,8 +201,6 @@ export function parseEnumClause(
 
   if (field === "style" && op !== "in") {
     rawOptions = MARK_STYLES.map((s) => ({ value: s, label: s }));
-  } else if (field === "status" && op !== "in") {
-    rawOptions = QUERY_STATUS_VALUES.map((v) => ({ value: v, label: v }));
   } else if (field === "trusted" && op !== "in") {
     rawOptions = [
       { value: "true", label: "true" },
