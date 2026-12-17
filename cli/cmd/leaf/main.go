@@ -20,6 +20,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/dpshde/interleaf/cli/internal/auth"
+	"github.com/dpshde/interleaf/cli/internal/bible"
 	"github.com/dpshde/interleaf/cli/internal/client"
 	"github.com/dpshde/interleaf/cli/internal/leaf"
 	"github.com/dpshde/interleaf/cli/internal/mcp"
@@ -107,6 +108,8 @@ doneGlobal:
 	switch cmd {
 	case "tui", "open":
 		return cmdTUI(g, args)
+	case "passage", "verse", "text":
+		return cmdPassage(args)
 	case "read", "cat":
 		return cmdRead(g, args)
 	case "query", "q":
@@ -141,6 +144,9 @@ doneGlobal:
 		printUsage()
 		return nil
 	default:
+		if _, ok := bible.LookupPassage(strings.Join(rest, " ")); ok {
+			return cmdTUI(g, rest)
+		}
 		return fmt.Errorf("unknown command %q (run 'leaf --help')", cmd)
 	}
 }
@@ -190,14 +196,21 @@ func openStore(g globalOpts, positionalFile string) (store.Store, error) {
 
 func cmdTUI(g globalOpts, args []string) error {
 	posFile := ""
-	if len(args) > 0 && strings.HasSuffix(strings.ToLower(args[0]), ".leaf") {
-		posFile = args[0]
+	rest := args
+	if len(rest) > 0 && strings.HasSuffix(strings.ToLower(rest[0]), ".leaf") {
+		posFile = rest[0]
+		rest = rest[1:]
 	}
 	st, err := openStore(g, posFile)
 	if err != nil {
 		return err
 	}
 	m := tui.New(st)
+	if len(rest) > 0 {
+		if pt, ok := bible.ParsePassage(strings.Join(rest, " ")); ok {
+			m.SetInitialPassage(pt)
+		}
+	}
 	p := tea.NewProgram(m, tea.WithAltScreen())
 	_, err = p.Run()
 	return err
@@ -802,6 +815,34 @@ func cmdLogout() error {
 	return nil
 }
 
+func cmdPassage(args []string) error {
+	fs := flag.NewFlagSet("passage", flag.ContinueOnError)
+	asJSON := fs.Bool("json", false, "Output structured passage JSON")
+	plain := fs.Bool("plain", false, "Output inline plain text without header")
+	if err := parseFlexFlags(fs, args); err != nil {
+		return err
+	}
+	if fs.NArg() == 0 {
+		return errors.New(`usage: leaf passage "<ref>" [--plain|--json] (e.g. leaf passage "Romans 8:28-30" or leaf passage isa 52:13-53:12)`)
+	}
+	query := strings.Join(fs.Args(), " ")
+	pp, ok := bible.LookupPassage(query)
+	if !ok {
+		return fmt.Errorf("unknown passage %q (try e.g. 'Romans 8:28-30', 'jn 3:16', 'isa 52:13-53:12', or 'ps 23')", query)
+	}
+	if *asJSON {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(pp)
+	}
+	if *plain {
+		fmt.Println(pp.InlineText())
+		return nil
+	}
+	fmt.Println(pp.FormattedBlock())
+	return nil
+}
+
 func cmdMCP(g globalOpts, args []string) error {
 	fs := flag.NewFlagSet("mcp", flag.ContinueOnError)
 	fileFlag := fs.String("file", g.file, "Use a specific local .leaf file (100% offline)")
@@ -880,7 +921,8 @@ func printUsage() {
 	fmt.Print(`leaf — Interleaf CLI and Bubbletea TUI (local .leaf files & remote /v1/leaf)
 
 Usage:
-  leaf [file.leaf]                      Open interactive TUI (auto-detects local .leaf or remote)
+  leaf [file.leaf] [passage]            Open interactive TUI (optionally at e.g. 'rom 8' or 'isa 53:5')
+  leaf passage <REF> [--plain|--json]   Pull offline BSB text for any verse, range, chapter, or span
   leaf read [file.leaf] [--canonical|--json|--md [--wikilinks]]
   leaf query "<expr>" [--json|--count]  Run Part II query (local or /v1/leaf?q=)
   leaf info | check [file.leaf]         Summary counts, provenance, and diagnostics

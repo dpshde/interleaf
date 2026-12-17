@@ -192,7 +192,7 @@ var (
 	reActor = regexp.MustCompile(`^(human|ai|source):[a-zA-Z0-9._-]+$`)
 	reDate  = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
 	reTag   = regexp.MustCompile(`^#[a-zA-Z0-9][a-zA-Z0-9/_:-]*$`)
-	reRef   = regexp.MustCompile(`^[1-3]?[A-Z]{2,3}(\.\d+(\.\d+(-\d+)?)?)?(-[1-3]?[A-Z]{2,3}(\.\d+(\.\d+)?)?)?$`)
+	reRef   = regexp.MustCompile(`^[1-3]?[A-Z]{2,3}(\.\d+(\.\d+(-\d+)?)?)?(-([1-3]?[A-Z]{2,3}\.)?\d+(\.\d+)?)?$`)
 )
 
 // NormalizeRef upper-cases and trims an OSIS ref (e.g. "jhn.3.16" -> "JHN.3.16").

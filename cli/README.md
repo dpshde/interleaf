@@ -16,8 +16,15 @@ CGO_ENABLED=0 go build -o leaf ./cmd/leaf
 ### Local `.leaf` file (zero account required)
 
 ```bash
-# Open an existing or new local .leaf file in the Bubbletea TUI
+# Open an existing or new local .leaf file in the Interleaved Reader TUI
 ./leaf study.leaf
+./leaf study.leaf isa 53:5
+./leaf ps 23
+
+# Pull offline BSB text for any verse, range, or cross-chapter passage
+./leaf passage "Romans 8:28-30"
+./leaf passage isa 52:13-53:12
+./leaf verse jn 3:16 --plain
 
 # Add annotations directly from your shell
 ./leaf -f study.leaf mark ROM.8.28 gold "all things work together for good" --tag providence
@@ -67,12 +74,18 @@ Exposes 7 tools (`leaf_summary`, `leaf_read`, `leaf_query`, `leaf_validate`, `le
 
 ## TUI Keys
 
-- `1`–`8` / `Tab`: switch views (`All`, `Marks`, `Notes`, `Xrefs`, `Reads`, `Proposed`, `Chains`, `Source`)
-- `/`: instant filter or Part II query (`notes where ref in ROM.8 and status = proposed`)
-- `n` / `m` / `r`: quick-add margin note, highlight, or chapter read
+- `j` / `k` or `↑` / `↓`: step verse-by-verse (Scripture page) or entry-by-entry (Margin Leaf)
+- `[` / `]` or `,` / `.`: turn to previous or next Bible chapter across all 66 books (offline BSB)
+- `Tab` or `←` / `→`: switch focus between Printed Scripture (left) and Interleaved Margin Leaf (right)
+- `/` or `p` or `Ctrl+K`: Sumi-capped Omnibox & Passage Pull — pull full BSB text for any verse or passage (`jn 3:16`, `rom 8:28-30`, `isa 52:13-53:12`, `ps 23`), copy text (`Ctrl+Y`), annotate directly (`Ctrl+N` note / `Ctrl+B` mark / `Ctrl+X` xref), search all 31,086 BSB verses, or run `.leaf` queries
+- `V` or `J` / `K`: select a multi-verse passage span for notes, highlights, cross-references, or text copy
+- `y`: pull & copy BSB text of the focused verse, selected verse range, or focused cross-reference target
+- `Enter` / `Backspace`: follow cross-reference or `[[REF]]` wikilink / jump back in passage history
+- `n` / `m` / `x` / `r`: multi-line Composer for any verse or passage (edit `Passage` to pull live BSB text for any reference; `Ctrl+Y` inserts verse text into Phrase/Note)
 - `v`: stamp human verification on an AI-proposed artifact (preserves original `by ai:*` attribution)
 - `d`: delete focused artifact (`y/N`)
+- `f` or `1`–`7`: filter Margin Leaf (`All`, `Marks`, `Notes`, `Xrefs`, `Reads`, `Proposed`, `Chains`)
+- `s`: cycle Matte Sumi Ink raw `.leaf` pane (`Split` → `Full` → `Hidden`)
 - `e`: open in `$EDITOR` (reloads local file or commits remote `PUT /v1/leaf` with `If-Match`)
-- `s`: toggle syntax-highlighted raw `.leaf` source view
-- `R`: manual refresh (`304 Not Modified` on remote)
-- `?` / `q`: help / quit
+- `t` / `R`: toggle `Paper` ↔ `Ink` theme / manual refresh (`304 Not Modified` on remote)
+- `?` / `q`: keyboard reference / quit

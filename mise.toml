@@ -106,6 +106,10 @@ dir = "cli"
 env = { CGO_ENABLED = "0" }
 run = "go vet ./... && go test -count=1 ./..."
 
+[tasks."tui:sync-bible"]
+description = "Pack embedded offline BSB corpus (cli/internal/bible/bsb.dat.gz) from src/data/corpus.json"
+run = "node scripts/sync-cli-bible.mjs"
+
 [tasks."tui:build"]
 description = "Build the zero-CGo Go CLI, Bubbletea TUI & MCP binary into cli/bin/leaf"
 dir = "cli"
