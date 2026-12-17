@@ -1157,7 +1157,7 @@ export function renderRawTopPill(h: Html.H<Msg>, model: Model, needsCanonicalFor
       ),
       scopeOpen
         ? h.div
-            .class("popover-card raw-menu-popover is-scope")
+            .class("raw-sub-pill is-scope")
             .attr("role", "menu")
             .attr("aria-label", "Script scope")
             .children(
@@ -1171,23 +1171,18 @@ export function renderRawTopPill(h: Html.H<Msg>, model: Model, needsCanonicalFor
                 const active = model.scriptScope === item.scope;
                 return h.button
                   .key(`scp:${item.scope}`)
-                  .class("raw-menu-opt", active && "is-active")
+                  .class("raw-sub-opt", active && "is-active")
                   .attr("type", "button")
                   .attr("role", "menuitemradio")
                   .attr("aria-checked", active ? "true" : "false")
                   .on("click", Msg.SetScriptScope({ scope: item.scope }))
-                  .children(
-                    h.span.class("raw-menu-lbl").children(item.label),
-                    h.span.class("raw-menu-mark").attr("aria-hidden", "true").children(
-                      active ? icon(h, I.check, 14) : null,
-                    ),
-                  );
+                  .children(h.span.class("raw-pill-lbl").children(item.label));
               }),
             )
         : null,
       orderOpen
         ? h.div
-            .class("popover-card raw-menu-popover is-order")
+            .class("raw-sub-pill is-order")
             .attr("role", "menu")
             .attr("aria-label", "Order .leaf blocks")
             .children(
@@ -1203,21 +1198,17 @@ export function renderRawTopPill(h: Html.H<Msg>, model: Model, needsCanonicalFor
                   : group.descTitle;
                 return h.button
                   .key(`ord:${group.key}`)
-                  .class("raw-menu-opt", active && "is-active")
+                  .class("raw-sub-opt", active && "is-active")
                   .attr("type", "button")
                   .attr("role", "menuitemradio")
                   .attr("aria-checked", active ? "true" : "false")
                   .attr("title", title)
                   .on("click", Msg.ApplyOrder({ mode: targetMode }))
                   .children(
-                    h.span.class("raw-menu-lbl").children(group.label),
-                    h.span.class("raw-menu-mark").attr("aria-hidden", "true").children(
-                      active
-                        ? group.ascMode
-                          ? icon(h, isAsc ? I.arrowUp : I.arrowDown, 13)
-                          : icon(h, I.check, 14)
-                        : null,
-                    ),
+                    h.span.class("raw-pill-lbl").children(group.label),
+                    active && group.ascMode
+                      ? icon(h, isAsc ? I.arrowUp : I.arrowDown, 12)
+                      : null,
                   );
               }),
             )
