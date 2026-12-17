@@ -100,6 +100,11 @@ assert(docsHome.includes("<h1") && docsHome.includes('href="/docs/docs.css"'), "
 assert(docsHome.includes('rel="alternate" type="text/markdown"'), "docs/index.html missing markdown alternate link");
 readDist("docs/docs.css");
 readDist("docs/docs.js");
+const docsPages = JSON.parse(readDist("docs/pages.json"));
+assert(
+  Array.isArray(docsPages.order) && docsPages.order.length >= 15 && Boolean(docsPages.pages?.["what-is-interleaf"]?.html),
+  "docs/pages.json bundle incomplete",
+);
 const docsLlmsFull = readDist("docs/llms-full.txt");
 assert(
   docsLlmsFull.includes("# What's Interleaf") &&

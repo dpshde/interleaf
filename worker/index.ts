@@ -684,7 +684,7 @@ export default {
           headers: {
             "Content-Type": "application/json; charset=utf-8",
             "Access-Control-Allow-Origin": "*",
-            "Cache-Control": "public, max-age=300",
+            "Cache-Control": "public, max-age=300, stale-while-revalidate=86400",
           },
         });
       }
@@ -700,11 +700,24 @@ export default {
         headers.set("Content-Type", "text/markdown; charset=utf-8");
         headers.set("Vary", "Accept");
         headers.set("Access-Control-Allow-Origin", "*");
+        headers.set("Cache-Control", "public, max-age=300, stale-while-revalidate=86400");
         return new Response(mdRes.body, { status: mdRes.status, headers });
       }
     }
 
-    const res = await env.ASSETS.fetch(request);
+    // Avoid `307` trailing-slash round-trips on `/docs` and `/docs/<slug>` HTML paths by
+    // resolving directly to the trailing-slash asset URL before invoking `env.ASSETS.fetch`.
+    const isDocsHtmlPath =
+      isRead &&
+      (url.pathname === "/docs" ||
+        (url.pathname.startsWith("/docs/") &&
+          !url.pathname.endsWith("/") &&
+          !/\.[a-z0-9]+$/i.test(url.pathname)));
+    const assetRequest = isDocsHtmlPath
+      ? new Request(new URL(`${url.pathname}/${url.search}`, url.origin), request)
+      : request;
+
+    const res = await env.ASSETS.fetch(assetRequest);
 
     if (res.status === 404) {
       if (accept.includes("text/markdown")) {
@@ -732,11 +745,19 @@ export default {
     if (mdTarget) {
       const headers = new Headers(res.headers);
       headers.set("Vary", "Accept");
+      if (url.pathname === "/docs" || url.pathname.startsWith("/docs/")) {
+        headers.set("Cache-Control", "public, max-age=60, s-maxage=3600, stale-while-revalidate=86400");
+      }
       if (url.pathname === "/" || url.pathname === "/index.html") {
         headers.append("Link", '</openapi.json>; rel="service-desc"; type="application/openapi+json"');
         headers.append("Link", '</.well-known/oauth-protected-resource>; rel="oauth-protected-resource"');
         headers.append("Link", '</.well-known/agent-skills/index.json>; rel="agent-skills"');
       }
+      return withPageSecurityHeaders(request, new Response(res.body, { status: res.status, headers }));
+    }
+    if (url.pathname === "/docs/search.json" && res.ok) {
+      const headers = new Headers(res.headers);
+      headers.set("Cache-Control", "public, max-age=300, stale-while-revalidate=86400");
       return withPageSecurityHeaders(request, new Response(res.body, { status: res.status, headers }));
     }
     return withPageSecurityHeaders(request, res);

@@ -1,7 +1,7 @@
 // Shared CSS & lightweight client enhancement JS for Interleaf Docs.
-// Visual grammar: Rex Docs layout, typography scale, edge-gradient surfaces,
-// tree-branch sidebar sub-TOC, and native <dialog> ⌘K search — rendered in
-// Interleaf's Paper (#fdfcfa) and Ink (#181716) semantic tokens.
+// Visual grammar: Rex Docs layout, typography scale, Matte Sumi Ink code blocks,
+// tree-branch sidebar sub-TOC with gliding active rail, instant in-memory router,
+// and swift GPU-composited animations in Interleaf Paper/Ink semantic tokens.
 
 export const DOCS_CSS = `/* Interleaf Docs — Uncut Washi Sheet brand & Paper/Ink semantic tokens */
 :root {
@@ -10,6 +10,13 @@ export const DOCS_CSS = `/* Interleaf Docs — Uncut Washi Sheet brand & Paper/I
   --font-sans: "Source Sans 3", -apple-system, BlinkMacSystemFont, "Helvetica Neue", Helvetica, Arial, sans-serif;
   --font-serif: "Newsreader", Georgia, "Times New Roman", serif;
   --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace;
+
+  /* Swift, immediate paper-fold motion (DESIGN.md §6) */
+  --ease-swift: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-out: cubic-bezier(0.2, 0, 0, 1);
+  --dur-instant: 75ms;
+  --dur-swift: 120ms;
+  --dur-smooth: 150ms;
 
   /* Typographic scale */
   --text-title: 1.9rem;
@@ -160,6 +167,32 @@ h1, h2, h3 {
   text-wrap: balance;
 }
 
+/* Subtle architectural fallback progress hairline (only shown on slow uncached fetches) */
+.docs-progress {
+  position: fixed;
+  top: 0;
+  inset-inline: 0;
+  height: 2px;
+  z-index: 110;
+  background: var(--color-accent);
+  transform-origin: left center;
+  transform: scaleX(0);
+  opacity: 0;
+  pointer-events: none;
+  transition: transform 180ms var(--ease-swift), opacity 120ms var(--ease-out);
+  will-change: transform, opacity;
+}
+
+.docs-progress.is-loading {
+  opacity: 1;
+  transform: scaleX(0.72);
+}
+
+.docs-progress.is-done {
+  opacity: 0;
+  transform: scaleX(1);
+}
+
 /* =========================================================================
    TOP NAVIGATION BAR (Frosted translucent bar, Rex geometry)
    ========================================================================= */
@@ -174,7 +207,7 @@ h1, h2, h3 {
   justify-content: space-between;
   padding-inline: calc(71px + max(0px, 50% - 60rem));
   letter-spacing: -0.01em;
-  background: color-mix(in srgb, var(--color-paper) 82%, transparent);
+  background: color-mix(in srgb, var(--color-paper) 84%, transparent);
   -webkit-backdrop-filter: blur(16px) saturate(1.4);
   backdrop-filter: blur(16px) saturate(1.4);
   box-shadow: 0 0.5px 0 var(--color-rule);
@@ -196,11 +229,15 @@ h1, h2, h3 {
   letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--color-ink);
-  transition: opacity 0.12s;
+  transition: opacity var(--dur-instant) var(--ease-out), transform var(--dur-instant) var(--ease-out);
 }
 
 .brand-link:hover {
   opacity: 0.82;
+}
+
+.brand-link:active {
+  transform: scale(0.985);
 }
 
 .brand-mark {
@@ -236,7 +273,7 @@ h1, h2, h3 {
 
 .docs-links a {
   color: var(--color-soft);
-  transition: color 0.12s;
+  transition: color var(--dur-instant) var(--ease-out);
 }
 
 .docs-links a:hover,
@@ -262,13 +299,21 @@ h1, h2, h3 {
   padding: 0 14px;
   font-size: 13px;
   font-weight: 600;
-  transition: background-color 0.12s, border-color 0.12s;
+  white-space: nowrap;
+  transition:
+    background-color var(--dur-instant) var(--ease-out),
+    border-color var(--dur-instant) var(--ease-out),
+    transform var(--dur-instant) var(--ease-out);
 }
 
 .docs-links a.nav-cta:hover {
   background: var(--color-accent-deep);
   border-color: var(--color-accent-deep);
   color: #f8f6e7;
+}
+
+.docs-links a.nav-cta:active {
+  transform: scale(0.98);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -290,14 +335,19 @@ h1, h2, h3 {
   border-radius: 9999px;
   cursor: pointer;
   color: var(--color-ink);
+  transition: background-color var(--dur-instant) var(--ease-out), transform var(--dur-instant) var(--ease-out);
 }
 
 .menu-toggle:hover {
   background: var(--color-wash);
 }
 
+.menu-toggle:active {
+  transform: scale(0.92);
+}
+
 .menu-toggle path {
-  transition: transform 0.18s ease, opacity 0.18s ease;
+  transition: transform var(--dur-smooth) var(--ease-swift), opacity var(--dur-swift) var(--ease-out);
   transform-origin: center;
 }
 
@@ -350,7 +400,7 @@ h1, h2, h3 {
     overflow-y: auto;
     scrollbar-width: none;
     padding: 2.5rem 0.5rem 3rem 1rem;
-    contain: layout;
+    contain: layout style;
   }
   .sidebar::-webkit-scrollbar {
     display: none;
@@ -383,13 +433,21 @@ h1, h2, h3 {
   cursor: pointer;
   border: 1px solid var(--color-rule);
   background: var(--color-surface);
-  transition: border-color 0.12s, color 0.12s, background-color 0.12s;
+  transition:
+    border-color var(--dur-instant) var(--ease-out),
+    color var(--dur-instant) var(--ease-out),
+    background-color var(--dur-instant) var(--ease-out),
+    transform var(--dur-instant) var(--ease-out);
 }
 
 .search-trigger:hover {
   border-color: var(--color-faint);
   color: var(--color-ink);
   background: var(--color-paper-soft);
+}
+
+.search-trigger:active {
+  transform: scale(0.985);
 }
 
 .search-trigger:focus-visible {
@@ -403,6 +461,11 @@ h1, h2, h3 {
   height: 0.875rem;
   flex-shrink: 0;
   color: var(--color-muted);
+  transition: color var(--dur-instant) var(--ease-out);
+}
+
+.search-trigger:hover svg {
+  color: var(--color-ink);
 }
 
 .search-trigger kbd {
@@ -412,7 +475,7 @@ h1, h2, h3 {
   color: var(--color-muted);
 }
 
-/* Sidebar navigation groups + tree-branch active page TOC */
+/* Sidebar navigation groups + animated tree-branch active page TOC */
 .sidebar-nav {
   display: flex;
   flex-direction: column;
@@ -438,7 +501,7 @@ h1, h2, h3 {
   display: block;
   padding-block: 0.27rem;
   color: var(--color-soft);
-  transition: color 0.1s;
+  transition: color var(--dur-instant) var(--ease-out), transform var(--dur-instant) var(--ease-out);
 }
 
 .nav-link:hover,
@@ -447,7 +510,50 @@ h1, h2, h3 {
 }
 
 .nav-link[aria-current="page"] {
-  font-weight: 500;
+  font-weight: 600;
+}
+
+.branch-wrap {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows var(--dur-smooth) var(--ease-swift),
+    opacity var(--dur-swift) var(--ease-out);
+}
+
+.branch-wrap.is-open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+.branch-inner {
+  position: relative;
+  overflow: hidden;
+  min-height: 0;
+}
+
+.branch-rail {
+  position: absolute;
+  left: calc(0.32em - 0.5px);
+  top: 0;
+  width: 2px;
+  height: 1px;
+  border-radius: 1px;
+  background: var(--color-accent);
+  transform-origin: top center;
+  transform: translate3d(0, 0, 0) scaleY(0);
+  opacity: 0;
+  pointer-events: none;
+  z-index: 2;
+  transition:
+    transform var(--dur-swift) var(--ease-swift),
+    opacity var(--dur-swift) var(--ease-out);
+  will-change: transform, opacity;
+}
+
+.branch-rail.is-ready {
+  opacity: 1;
 }
 
 .branch-list {
@@ -500,7 +606,7 @@ h1, h2, h3 {
 }
 
 /* =========================================================================
-   MOBILE MENU SHEET
+   MOBILE MENU SHEET (Smooth composited reveal)
    ========================================================================= */
 .mobile-menu {
   position: fixed;
@@ -509,11 +615,26 @@ h1, h2, h3 {
   background: var(--color-paper);
   overflow-y: auto;
   padding: 1.25rem 1.5rem 3.5rem;
-  display: none;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translate3d(0, -8px, 0);
+  transition:
+    opacity var(--dur-swift) var(--ease-out),
+    transform var(--dur-smooth) var(--ease-swift),
+    visibility 0s linear var(--dur-smooth);
+  will-change: transform, opacity;
 }
 
 .mobile-menu.is-open {
-  display: block;
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transform: translate3d(0, 0, 0);
+  transition:
+    opacity var(--dur-swift) var(--ease-out),
+    transform var(--dur-smooth) var(--ease-swift),
+    visibility 0s linear 0s;
 }
 
 .mobile-menu .mobile-top-links {
@@ -528,6 +649,7 @@ h1, h2, h3 {
 
 .mobile-menu .mobile-top-links a {
   color: var(--color-soft);
+  transition: color var(--dur-instant) var(--ease-out);
 }
 
 .mobile-menu .mobile-top-links a:hover {
@@ -535,8 +657,65 @@ h1, h2, h3 {
 }
 
 /* =========================================================================
-   ARTICLE CONTENT (Exact Rex proportions, subtle borders, wide tables)
+   ARTICLE CONTENT + SWIFT PAGE-TURN ANIMATIONS
    ========================================================================= */
+@keyframes doc-enter-fwd {
+  from {
+    opacity: 0.01;
+    transform: translate3d(6px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes doc-enter-back {
+  from {
+    opacity: 0.01;
+    transform: translate3d(-6px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes doc-enter-up {
+  from {
+    opacity: 0.01;
+    transform: translate3d(0, 5px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.doc-anim-fwd {
+  animation: doc-enter-fwd 135ms var(--ease-swift) both;
+}
+
+.doc-anim-back {
+  animation: doc-enter-back 135ms var(--ease-swift) both;
+}
+
+.doc-anim-up {
+  animation: doc-enter-up 135ms var(--ease-swift) both;
+}
+
+@keyframes doc-heading-flash {
+  0% {
+    color: var(--color-accent);
+  }
+  35% {
+    color: var(--color-accent);
+  }
+  100% {
+    color: var(--color-ink);
+  }
+}
+
 .article {
   color: var(--color-soft);
   font-size: var(--text-body);
@@ -603,7 +782,7 @@ h1, h2, h3 {
   text-decoration: underline;
   text-decoration-color: var(--color-faint);
   text-underline-offset: 0.2em;
-  transition: text-decoration-color 0.1s;
+  transition: text-decoration-color var(--dur-instant) var(--ease-out), color var(--dur-instant) var(--ease-out);
 }
 
 .article a:hover {
@@ -619,7 +798,11 @@ h1, h2, h3 {
   color: var(--color-muted);
   text-decoration: none;
   opacity: 0;
-  transition: opacity 0.1s, color 0.1s;
+  transform: translate3d(-2px, 0, 0);
+  transition:
+    opacity var(--dur-instant) var(--ease-out),
+    color var(--dur-instant) var(--ease-out),
+    transform var(--dur-swift) var(--ease-swift);
 }
 
 .article .heading-link svg {
@@ -634,18 +817,19 @@ h1, h2, h3 {
 .article :where(h2, h3):hover .heading-link,
 .article .heading-link:focus-visible {
   opacity: 1;
+  transform: translate3d(0, 0, 0);
 }
 
 @media (hover: none) {
   .article .heading-link {
     color: var(--color-faint);
     opacity: 1;
+    transform: none;
   }
 }
 
 .article .heading-flash {
-  color: var(--color-accent);
-  transition: color 0.45s ease;
+  animation: doc-heading-flash 420ms var(--ease-swift);
 }
 
 .article :where(ul, ol) {
@@ -736,13 +920,21 @@ h1, h2, h3 {
   display: grid;
   place-items: center;
   cursor: pointer;
-  transition: color 0.12s, background-color 0.12s, border-color 0.12s;
+  transition:
+    color var(--dur-instant) var(--ease-out),
+    background-color var(--dur-instant) var(--ease-out),
+    border-color var(--dur-instant) var(--ease-out),
+    transform var(--dur-instant) var(--ease-out);
 }
 
 .article .copy-code:hover {
   color: var(--code-ink);
   background: rgba(242, 237, 226, 0.14);
   border-color: rgba(242, 237, 226, 0.3);
+}
+
+.article .copy-code:active {
+  transform: scale(0.92);
 }
 
 .article .copy-code:focus-visible {
@@ -752,19 +944,44 @@ h1, h2, h3 {
   color: var(--code-ink);
 }
 
+.article .copy-code[data-copied] {
+  border-color: rgba(108, 208, 154, 0.45);
+  background: rgba(108, 208, 154, 0.12);
+}
+
 .article .copy-code svg {
   width: 0.95rem;
   height: 0.95rem;
 }
 
-.article .copy-code .copy-done,
+.article .copy-code .copy-idle,
+.article .copy-code .copy-done {
+  transform-box: fill-box;
+  transform-origin: center;
+  transition:
+    opacity var(--dur-swift) var(--ease-out),
+    transform var(--dur-swift) var(--ease-swift);
+}
+
+.article .copy-code .copy-idle {
+  opacity: 1;
+  transform: scale(1);
+}
+
+.article .copy-code .copy-done {
+  opacity: 0;
+  transform: scale(0.65);
+  color: var(--syn-ok);
+}
+
 .article .copy-code[data-copied] .copy-idle {
-  display: none;
+  opacity: 0;
+  transform: scale(0.65);
 }
 
 .article .copy-code[data-copied] .copy-done {
-  display: inline;
-  color: var(--syn-ok);
+  opacity: 1;
+  transform: scale(1);
 }
 
 /* Syntax token spans (Matte Sumi Ink ground) */
@@ -852,11 +1069,20 @@ h1, h2, h3 {
   text-decoration: none;
   padding: 0.65rem 0.85rem;
   border-radius: var(--radius-panel);
-  transition: background-color 0.1s;
+  border: 1px solid transparent;
+  transition:
+    background-color var(--dur-instant) var(--ease-out),
+    border-color var(--dur-instant) var(--ease-out),
+    transform var(--dur-instant) var(--ease-out);
 }
 
 .pager-link:hover {
   background: var(--color-wash);
+  border-color: var(--color-rule);
+}
+
+.pager-link:active {
+  transform: scale(0.99);
 }
 
 .pager-link.is-next {
@@ -873,6 +1099,15 @@ h1, h2, h3 {
   font-size: var(--text-nav);
   font-weight: 500;
   color: var(--color-ink);
+  transition: transform var(--dur-swift) var(--ease-swift);
+}
+
+.pager-link:hover .pager-title {
+  transform: translate3d(-2px, 0, 0);
+}
+
+.pager-link.is-next:hover .pager-title {
+  transform: translate3d(2px, 0, 0);
 }
 
 .doc-footer {
@@ -897,7 +1132,7 @@ h1, h2, h3 {
 .doc-footer a {
   color: var(--color-muted);
   text-decoration: none;
-  transition: color 0.1s;
+  transition: color var(--dur-instant) var(--ease-out);
 }
 
 .doc-footer a:hover {
@@ -905,8 +1140,40 @@ h1, h2, h3 {
 }
 
 /* =========================================================================
-   SEARCH DIALOG (Native <dialog>, crisp paper geometry)
+   SEARCH DIALOG (Native <dialog>, swift open/close animations)
    ========================================================================= */
+@keyframes dialog-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -6px, 0) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes dialog-out {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(0, -4px, 0) scale(0.988);
+  }
+}
+
+@keyframes backdrop-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes backdrop-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
 dialog.search-dialog {
   --panel: var(--color-surface);
   --hover: color-mix(in srgb, var(--color-accent) 9%, var(--panel));
@@ -921,12 +1188,30 @@ dialog.search-dialog {
   box-shadow: var(--shadow-search);
   overflow: hidden;
   padding: 0;
+  will-change: transform, opacity;
+}
+
+dialog.search-dialog[open] {
+  animation: dialog-in 125ms var(--ease-swift) both;
+}
+
+dialog.search-dialog[data-closing="true"] {
+  animation: dialog-out 90ms var(--ease-out) both;
+  pointer-events: none;
 }
 
 dialog.search-dialog::backdrop {
   background: rgba(24, 23, 22, 0.22);
   -webkit-backdrop-filter: blur(2px);
   backdrop-filter: blur(2px);
+}
+
+dialog.search-dialog[open]::backdrop {
+  animation: backdrop-in 120ms var(--ease-out) both;
+}
+
+dialog.search-dialog[data-closing="true"]::backdrop {
+  animation: backdrop-out 90ms var(--ease-out) both;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -975,8 +1260,8 @@ dialog.search-dialog::backdrop {
   font-size: 0.85rem;
   color: var(--color-muted);
   padding: 0.2rem 0.45rem;
-  border-radius: 0.4rem;
-  transition: color 0.1s, background-color 0.1s;
+  border-radius: 4px;
+  transition: color var(--dur-instant) var(--ease-out), background-color var(--dur-instant) var(--ease-out);
 }
 
 .search-esc:hover {
@@ -1009,7 +1294,7 @@ dialog.search-dialog::backdrop {
   gap: 0.75rem;
   padding: 0.625rem 0.75rem;
   border-radius: 4px;
-  transition: background-color 0.08s;
+  transition: background-color 60ms var(--ease-out);
 }
 
 .search-item[aria-selected="true"] a,
@@ -1058,12 +1343,17 @@ dialog.search-dialog::backdrop {
   font-size: 0.85rem;
   color: var(--color-muted);
   opacity: 0;
+  transform: translate3d(-3px, 0, 0);
   flex-shrink: 0;
   padding-top: 0.1rem;
+  transition:
+    opacity var(--dur-instant) var(--ease-out),
+    transform var(--dur-swift) var(--ease-swift);
 }
 
 .search-item[aria-selected="true"] .search-enter {
   opacity: 1;
+  transform: translate3d(0, 0, 0);
 }
 
 .search-foot {
@@ -1082,8 +1372,14 @@ button:focus-visible {
   outline-offset: 2px;
 }
 
-.docs-links a.nav-cta:focus-visible {
+.docs-links a.nav-cta:focus-visible,
+.pager-link:focus-visible {
   outline: none;
+  border-color: var(--color-focus);
+  box-shadow: inset 0 0 0 1px var(--color-focus);
+}
+
+.docs-links a.nav-cta:focus-visible {
   border-color: var(--color-ink);
   box-shadow: inset 0 0 0 1px var(--color-ink);
 }
@@ -1108,18 +1404,35 @@ export const DOCS_JS = `(() => {
   const closeBtn = document.getElementById("docs-search-close");
   const menuBtn = document.getElementById("docs-menu-toggle");
   const mobileMenu = document.getElementById("docs-mobile-menu");
+  const articleEl = document.getElementById("docs-article");
+  const pagerSlot = document.getElementById("docs-pager-slot");
+  const progressBar = document.getElementById("docs-progress");
+  const sidebarEl = document.querySelector(".sidebar");
+  const reducedMotionMq = window.matchMedia("(prefers-reduced-motion: reduce)");
 
-  let indexPromise = null;
+  const siteOrigin = (document.body.dataset.siteOrigin || window.location.origin).replace(/\\/+$/, "");
+  let currentSlug = document.body.dataset.docSlug || "what-is-interleaf";
+  let defaultSlug = "what-is-interleaf";
+
+  // Preloaded in-memory caches (zero network wait after initial load)
+  let pagesData = null;
+  let pagesPromise = null;
+  let searchEntries = null;
+  let searchPromise = null;
+
   let activeIdx = 0;
   let rendered = [];
+  let closingTimer = null;
+  let navSeq = 0;
 
-  function loadIndex() {
-    if (!indexPromise) {
-      indexPromise = fetch("/docs/search.json")
-        .then((r) => (r.ok ? r.json() : []))
-        .catch(() => []);
-    }
-    return indexPromise;
+  // Scroll-spy state (cached heading positions + rAF, zero layout thrash)
+  let spySections = [];
+  let spyRail = null;
+  let spyTicking = false;
+  let activeSpySection = null;
+
+  function prefersReducedMotion() {
+    return reducedMotionMq.matches;
   }
 
   function escapeHtml(s) {
@@ -1130,6 +1443,420 @@ export const DOCS_JS = `(() => {
       .replace(/"/g, "&quot;");
   }
 
+  function loadPages() {
+    if (pagesData) return Promise.resolve(pagesData);
+    if (!pagesPromise) {
+      pagesPromise = fetch("/docs/pages.json", { credentials: "same-origin" })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          if (data && data.pages) {
+            pagesData = data;
+            if (data.defaultSlug) defaultSlug = data.defaultSlug;
+          }
+          return pagesData;
+        })
+        .catch(() => null);
+    }
+    return pagesPromise;
+  }
+
+  function normalizeSearch(raw) {
+    if (!Array.isArray(raw)) return [];
+    return raw.map((e) => ({
+      e,
+      p: (e.page || "").toLowerCase(),
+      h: (e.heading || "").toLowerCase(),
+      t: (e.text || "").toLowerCase(),
+    }));
+  }
+
+  function loadIndex() {
+    if (searchEntries) return Promise.resolve(searchEntries);
+    if (!searchPromise) {
+      searchPromise = fetch("/docs/search.json", { credentials: "same-origin" })
+        .then((r) => (r.ok ? r.json() : []))
+        .then((raw) => {
+          searchEntries = normalizeSearch(raw);
+          return searchEntries;
+        })
+        .catch(() => []);
+    }
+    return searchPromise;
+  }
+
+  // Eagerly warm both bundles right after HTML parse so navigation & ⌘K are 0ms
+  loadPages();
+  loadIndex();
+
+  // =========================================================================
+  // INSTANT SOFT ROUTER (< 16ms navigation across all /docs/* pages)
+  // =========================================================================
+  function parseDocsUrl(href) {
+    if (!href) return null;
+    let url;
+    try {
+      url = new URL(href, window.location.href);
+    } catch {
+      return null;
+    }
+    if (url.origin !== window.location.origin) return null;
+    const clean = url.pathname.replace(/\\/+$/, "");
+    if (clean === "/docs") {
+      return { slug: defaultSlug, hash: url.hash, url };
+    }
+    if (!clean.startsWith("/docs/")) return null;
+    const rest = clean.slice(6);
+    if (!rest || /\\.[a-z0-9]+$/i.test(rest)) return null;
+    return { slug: rest, hash: url.hash, url };
+  }
+
+  function renderPagerHtml(page) {
+    if (!page.prev && !page.next) return "";
+    const prevHtml = page.prev
+      ? '<a class="pager-link" href="/docs/' +
+        escapeHtml(page.prev.slug) +
+        '"><span class="pager-label">Previous</span><span class="pager-title">' +
+        escapeHtml(page.prev.title) +
+        "</span></a>"
+      : "";
+    const nextHtml = page.next
+      ? '<a class="pager-link is-next" href="/docs/' +
+        escapeHtml(page.next.slug) +
+        '"><span class="pager-label">Next</span><span class="pager-title">' +
+        escapeHtml(page.next.title) +
+        "</span></a>"
+      : "";
+    return '<nav class="doc-pager" aria-label="Pagination">' + prevHtml + nextHtml + "</nav>";
+  }
+
+  function buildBranchWrap(slug, headings) {
+    if (!headings || !headings.length) return null;
+    const href = "/docs/" + slug;
+    const wrap = document.createElement("div");
+    wrap.className = "branch-wrap";
+    wrap.setAttribute("data-branch-slug", slug);
+    wrap.innerHTML =
+      '<div class="branch-inner"><span class="branch-rail" aria-hidden="true"></span><ul class="branch-list">' +
+      headings
+        .map(
+          (h) =>
+            '<li class="branch"><a href="' +
+            escapeHtml(href + "#" + h.id) +
+            '" class="nav-link">' +
+            escapeHtml(h.text) +
+            "</a></li>",
+        )
+        .join("") +
+      "</ul></div>";
+    return wrap;
+  }
+
+  function syncSidebar(page) {
+    // Update desktop & mobile active links
+    document.querySelectorAll('.sidebar-nav a[aria-current="page"]').forEach((a) => {
+      a.removeAttribute("aria-current");
+    });
+    document.querySelectorAll('li[data-nav-slug="' + page.slug + '"] > a.nav-link').forEach((a) => {
+      a.setAttribute("aria-current", "page");
+    });
+
+    if (!sidebarEl) return;
+
+    // Collapse outgoing branch accordions smoothly
+    sidebarEl.querySelectorAll(".branch-wrap").forEach((wrap) => {
+      const parentLi = wrap.closest("li[data-nav-slug]");
+      if (parentLi && parentLi.getAttribute("data-nav-slug") === page.slug) return;
+      wrap.classList.remove("is-open");
+      setTimeout(() => {
+        if (!wrap.classList.contains("is-open") && wrap.parentNode) wrap.remove();
+      }, prefersReducedMotion() ? 0 : 170);
+    });
+
+    // Expand incoming branch accordion
+    const activeLi = sidebarEl.querySelector('li[data-nav-slug="' + page.slug + '"]');
+    if (activeLi) {
+      let existing = activeLi.querySelector(".branch-wrap");
+      if (!existing && page.headings && page.headings.length) {
+        existing = buildBranchWrap(page.slug, page.headings);
+        if (existing) {
+          activeLi.appendChild(existing);
+          if (prefersReducedMotion()) {
+            existing.classList.add("is-open");
+          } else {
+            // Double rAF guarantees initial 0fr frame before transitioning to 1fr
+            requestAnimationFrame(() => {
+              requestAnimationFrame(() => {
+                if (existing && existing.isConnected) {
+                  existing.classList.add("is-open");
+                  setTimeout(refreshSpyLayout, 160);
+                }
+              });
+            });
+          }
+        }
+      } else if (existing) {
+        existing.classList.add("is-open");
+      }
+
+      // Gently ensure active item stays visible in sidebar without jumping
+      const rect = activeLi.getBoundingClientRect();
+      const sRect = sidebarEl.getBoundingClientRect();
+      if (rect.top < sRect.top + 36 || rect.bottom > sRect.bottom - 36) {
+        activeLi.scrollIntoView({ block: "nearest", behavior: prefersReducedMotion() ? "instant" : "smooth" });
+      }
+    }
+  }
+
+  function flashHeading(el) {
+    if (!el) return;
+    el.classList.remove("heading-flash");
+    void el.offsetWidth;
+    el.classList.add("heading-flash");
+  }
+
+  function scrollToHash(hash, smooth) {
+    if (!hash || hash === "#") return false;
+    let id = hash.slice(1);
+    try {
+      id = decodeURIComponent(id);
+    } catch {
+      // Keep raw id
+    }
+    const target = document.getElementById(id);
+    if (!target) return false;
+    const navOffset = 80;
+    const top = Math.max(0, target.getBoundingClientRect().top + window.scrollY - navOffset);
+    window.scrollTo({ top, behavior: smooth && !prefersReducedMotion() ? "smooth" : "instant" });
+    flashHeading(target);
+    return true;
+  }
+
+  function applyPage(page, opts) {
+    const prevSlug = currentSlug;
+    currentSlug = page.slug;
+    document.body.dataset.docSlug = page.slug;
+
+    // Direction based on doc reading order
+    let animClass = "doc-anim-up";
+    if (pagesData && Array.isArray(pagesData.order)) {
+      const fromIdx = pagesData.order.indexOf(prevSlug);
+      const toIdx = pagesData.order.indexOf(page.slug);
+      if (fromIdx !== -1 && toIdx !== -1 && fromIdx !== toIdx) {
+        animClass = toIdx > fromIdx ? "doc-anim-fwd" : "doc-anim-back";
+      }
+    }
+
+    // Swap article content + swift directional enter
+    if (articleEl) {
+      articleEl.className = "article" + (page.reference ? " reference-page " + page.reference : "");
+      articleEl.innerHTML = page.html;
+      if (!prefersReducedMotion()) {
+        void articleEl.offsetWidth;
+        articleEl.classList.add(animClass);
+      }
+    }
+
+    if (pagerSlot) {
+      pagerSlot.innerHTML = renderPagerHtml(page);
+    }
+
+    // Sync document metadata & footer links
+    const fullTitle = page.title + " · Interleaf Docs";
+    document.title = fullTitle;
+    const descMeta = document.querySelector('meta[name="description"]');
+    if (descMeta && page.description) descMeta.setAttribute("content", page.description);
+    const canon = document.querySelector('link[rel="canonical"]');
+    if (canon) canon.setAttribute("href", siteOrigin + "/docs/" + page.slug);
+    const mdHref = "/docs/" + page.slug + ".md";
+    const altMd = document.querySelector('link[rel="alternate"][type="text/markdown"]');
+    if (altMd) altMd.setAttribute("href", mdHref);
+    const mdFooter = document.querySelector("[data-doc-md]");
+    if (mdFooter) mdFooter.setAttribute("href", mdHref);
+    const editFooter = document.querySelector("[data-doc-edit]");
+    if (editFooter) {
+      editFooter.setAttribute("href", "https://github.com/dpshde/interleaf/blob/main/docs/" + page.slug + ".md");
+    }
+
+    // Sync sidebar + sub-TOC
+    syncSidebar(page);
+
+    // Close mobile menu immediately if open
+    if (mobileMenu && mobileMenu.classList.contains("is-open")) {
+      mobileMenu.classList.remove("is-open");
+      if (menuBtn) menuBtn.setAttribute("aria-expanded", "false");
+      document.body.style.overflow = "";
+    }
+
+    // Scroll position: instant jump on cross-page nav (never slow-scrolling old page height)
+    if (opts.hash) {
+      if (!scrollToHash(opts.hash, false)) {
+        window.scrollTo({ top: 0, behavior: "instant" });
+      }
+    } else if (!opts.preserveScroll) {
+      window.scrollTo({ top: 0, behavior: "instant" });
+    }
+
+    rebuildSpy();
+  }
+
+  function showProgressDelayed() {
+    if (!progressBar) return () => {};
+    let shown = false;
+    const timer = setTimeout(() => {
+      shown = true;
+      progressBar.classList.remove("is-done");
+      progressBar.classList.add("is-loading");
+    }, 60);
+    return () => {
+      clearTimeout(timer);
+      if (shown) {
+        progressBar.classList.remove("is-loading");
+        progressBar.classList.add("is-done");
+        setTimeout(() => progressBar.classList.remove("is-done"), 180);
+      }
+    };
+  }
+
+  function navigateTo(href, { push = true } = {}) {
+    const parsed = parseDocsUrl(href);
+    if (!parsed) {
+      window.location.href = href;
+      return;
+    }
+
+    // Same-page hash navigation
+    if (parsed.slug === currentSlug) {
+      const targetUrl = "/docs/" + parsed.slug + parsed.hash;
+      if (push && window.location.pathname + window.location.hash !== targetUrl) {
+        history.pushState({ slug: parsed.slug }, "", targetUrl);
+      }
+      if (parsed.hash) {
+        scrollToHash(parsed.hash, true);
+      } else {
+        window.scrollTo({ top: 0, behavior: prefersReducedMotion() ? "instant" : "smooth" });
+      }
+      if (mobileMenu && mobileMenu.classList.contains("is-open")) {
+        mobileMenu.classList.remove("is-open");
+        if (menuBtn) menuBtn.setAttribute("aria-expanded", "false");
+        document.body.style.overflow = "";
+      }
+      return;
+    }
+
+    // Fast synchronous path when pages.json is already in memory (0ms wait!)
+    if (pagesData && pagesData.pages[parsed.slug]) {
+      const targetUrl = "/docs/" + parsed.slug + parsed.hash;
+      if (push) history.pushState({ slug: parsed.slug }, "", targetUrl);
+      applyPage(pagesData.pages[parsed.slug], { hash: parsed.hash, preserveScroll: false });
+      return;
+    }
+
+    // First-50ms edge case: await in-flight pages.json before falling back
+    const seq = ++navSeq;
+    const stopProgress = showProgressDelayed();
+    loadPages().then((bundle) => {
+      stopProgress();
+      if (seq !== navSeq) return;
+      const page = bundle && bundle.pages && bundle.pages[parsed.slug];
+      if (!page) {
+        window.location.href = href;
+        return;
+      }
+      const targetUrl = "/docs/" + parsed.slug + parsed.hash;
+      if (push) history.pushState({ slug: parsed.slug }, "", targetUrl);
+      applyPage(page, { hash: parsed.hash, preserveScroll: false });
+    });
+  }
+
+  window.addEventListener("popstate", () => {
+    const parsed = parseDocsUrl(window.location.href);
+    if (!parsed) return;
+    if (parsed.slug === currentSlug) {
+      if (parsed.hash) scrollToHash(parsed.hash, false);
+      return;
+    }
+    navigateTo(window.location.href, { push: false });
+  });
+
+  // =========================================================================
+  // ZERO-THRASH 120FPS SCROLL-SPY + GLIDING VERMILION BRANCH RAIL
+  // =========================================================================
+  function moveBranchRail(linkEl) {
+    if (!spyRail || !linkEl) return;
+    const li = linkEl.closest(".branch");
+    if (!li) return;
+    const top = li.offsetTop + 4;
+    const height = Math.max(14, li.offsetHeight - 8);
+    if (!spyRail.classList.contains("is-ready")) {
+      spyRail.style.transition = "none";
+      spyRail.style.transform = "translate3d(0, " + top + "px, 0) scaleY(" + height + ")";
+      void spyRail.offsetHeight;
+      spyRail.style.transition = "";
+      spyRail.classList.add("is-ready");
+      return;
+    }
+    spyRail.style.transform = "translate3d(0, " + top + "px, 0) scaleY(" + height + ")";
+  }
+
+  function refreshSpyLayout() {
+    for (const s of spySections) {
+      s.top = s.el.getBoundingClientRect().top + window.scrollY;
+    }
+    if (activeSpySection) {
+      moveBranchRail(activeSpySection.a);
+    }
+  }
+
+  function updateSpyNow() {
+    spyTicking = false;
+    if (!spySections.length) return;
+    const y = window.scrollY + 112;
+    let current = spySections[0];
+    for (let i = 0; i < spySections.length; i++) {
+      if (spySections[i].top <= y) current = spySections[i];
+      else break;
+    }
+    if (current !== activeSpySection) {
+      if (activeSpySection) activeSpySection.a.classList.remove("is-active");
+      current.a.classList.add("is-active");
+      activeSpySection = current;
+      moveBranchRail(current.a);
+    }
+  }
+
+  function onScrollSpy() {
+    if (!spyTicking) {
+      spyTicking = true;
+      requestAnimationFrame(updateSpyNow);
+    }
+  }
+
+  function rebuildSpy() {
+    spySections = [];
+    activeSpySection = null;
+    const activeWrap = sidebarEl
+      ? sidebarEl.querySelector('.branch-wrap[data-branch-slug="' + currentSlug + '"]')
+      : null;
+    spyRail = activeWrap ? activeWrap.querySelector(".branch-rail") : null;
+    const links = activeWrap ? Array.from(activeWrap.querySelectorAll(".branch .nav-link")) : [];
+    for (const a of links) {
+      const href = a.getAttribute("href") || "";
+      const hash = href.split("#")[1];
+      const el = hash ? document.getElementById(hash) : null;
+      if (el) {
+        spySections.push({ a, el, top: el.getBoundingClientRect().top + window.scrollY });
+      }
+    }
+    updateSpyNow();
+  }
+
+  window.addEventListener("scroll", onScrollSpy, { passive: true });
+  window.addEventListener("resize", () => requestAnimationFrame(refreshSpyLayout), { passive: true });
+  rebuildSpy();
+
+  // =========================================================================
+  // INSTANT ⌘K SEARCH (< 2ms keystroke latency, smooth open/close)
+  // =========================================================================
   function highlightText(text, terms) {
     let out = escapeHtml(text);
     for (const term of terms) {
@@ -1155,19 +1882,17 @@ export const DOCS_JS = `(() => {
     return highlightText(slice, terms);
   }
 
-  function scoreEntry(entry, terms, raw) {
-    const page = (entry.page || "").toLowerCase();
-    const heading = (entry.heading || "").toLowerCase();
-    const text = (entry.text || "").toLowerCase();
+  function scoreNormalized(item, terms, raw) {
     let score = 0;
-    for (const t of terms) {
+    for (let i = 0; i < terms.length; i++) {
+      const t = terms[i];
       let matched = false;
-      if (page.includes(t)) { score += page === t ? 40 : 18; matched = true; }
-      if (heading.includes(t)) { score += heading === t ? 32 : 14; matched = true; }
-      if (text.includes(t)) { score += 5; matched = true; }
+      if (item.p.includes(t)) { score += item.p === t ? 40 : 18; matched = true; }
+      if (item.h.includes(t)) { score += item.h === t ? 32 : 14; matched = true; }
+      if (item.t.includes(t)) { score += 5; matched = true; }
       if (!matched) return 0;
     }
-    if (page.includes(raw) || heading.includes(raw)) score += 12;
+    if (item.p.includes(raw) || item.h.includes(raw)) score += 12;
     return score;
   }
 
@@ -1175,17 +1900,17 @@ export const DOCS_JS = `(() => {
     if (!rendered.length) return;
     activeIdx = (idx + rendered.length) % rendered.length;
     const items = list.querySelectorAll(".search-item");
-    items.forEach((el, i) => {
-      el.setAttribute("aria-selected", i === activeIdx ? "true" : "false");
-      if (i === activeIdx) el.scrollIntoView({ block: "nearest" });
-    });
+    for (let i = 0; i < items.length; i++) {
+      const selected = i === activeIdx;
+      items[i].setAttribute("aria-selected", selected ? "true" : "false");
+      if (selected) items[i].scrollIntoView({ block: "nearest" });
+    }
   }
 
-  async function renderResults(query) {
+  function paintResults(data, query) {
     const q = query.trim().toLowerCase();
-    const data = await loadIndex();
     if (!q) {
-      rendered = data.filter((e) => !e.heading).slice(0, 8);
+      rendered = data.filter((x) => !x.e.heading).slice(0, 8).map((x) => x.e);
       activeIdx = 0;
       list.innerHTML = rendered
         .map((e, i) => {
@@ -1208,12 +1933,13 @@ export const DOCS_JS = `(() => {
     }
 
     const terms = q.split(/\\s+/).filter(Boolean);
-    rendered = data
-      .map((entry) => ({ entry, score: scoreEntry(entry, terms, q) }))
-      .filter((x) => x.score > 0)
-      .sort((a, b) => b.score - a.score)
-      .slice(0, 14)
-      .map((x) => x.entry);
+    const scored = [];
+    for (let i = 0; i < data.length; i++) {
+      const score = scoreNormalized(data[i], terms, q);
+      if (score > 0) scored.push({ entry: data[i].e, score });
+    }
+    scored.sort((a, b) => b.score - a.score);
+    rendered = scored.slice(0, 14).map((x) => x.entry);
 
     if (!rendered.length) {
       list.innerHTML = '<li class="search-empty">No matching sections for "' + escapeHtml(query.trim()) + '".</li>';
@@ -1242,11 +1968,27 @@ export const DOCS_JS = `(() => {
       .join("");
   }
 
+  function renderResults(query) {
+    if (searchEntries) {
+      paintResults(searchEntries, query);
+      return;
+    }
+    loadIndex().then((data) => {
+      if (input) paintResults(data, input.value);
+    });
+  }
+
   function openSearch() {
     if (!dialog) return;
+    if (closingTimer) {
+      clearTimeout(closingTimer);
+      closingTimer = null;
+    }
+    dialog.removeAttribute("data-closing");
     if (mobileMenu && mobileMenu.classList.contains("is-open")) {
       mobileMenu.classList.remove("is-open");
       if (menuBtn) menuBtn.setAttribute("aria-expanded", "false");
+      document.body.style.overflow = "";
     }
     if (!dialog.open) dialog.showModal();
     input.focus();
@@ -1254,15 +1996,36 @@ export const DOCS_JS = `(() => {
     renderResults(input.value);
   }
 
-  function closeSearch() {
-    if (dialog && dialog.open) dialog.close();
+  function closeSearch(immediate) {
+    if (!dialog || !dialog.open) return;
+    if (closingTimer) {
+      clearTimeout(closingTimer);
+      closingTimer = null;
+    }
+    if (immediate || prefersReducedMotion()) {
+      dialog.removeAttribute("data-closing");
+      dialog.close();
+      return;
+    }
+    dialog.setAttribute("data-closing", "true");
+    closingTimer = setTimeout(() => {
+      closingTimer = null;
+      dialog.removeAttribute("data-closing");
+      if (dialog.open) dialog.close();
+    }, 90);
   }
 
   triggers.forEach((btn) => btn.addEventListener("click", openSearch));
-  if (closeBtn) closeBtn.addEventListener("click", closeSearch);
+  if (closeBtn) closeBtn.addEventListener("click", () => closeSearch(false));
   if (dialog) {
     dialog.addEventListener("click", (e) => {
-      if (e.target === dialog) closeSearch();
+      if (e.target === dialog) closeSearch(false);
+    });
+    dialog.addEventListener("cancel", (e) => {
+      if (!prefersReducedMotion()) {
+        e.preventDefault();
+        closeSearch(false);
+      }
     });
   }
   if (input) {
@@ -1277,8 +2040,8 @@ export const DOCS_JS = `(() => {
       } else if (e.key === "Enter" && rendered[activeIdx]) {
         e.preventDefault();
         const target = rendered[activeIdx].path || rendered[activeIdx].url;
-        closeSearch();
-        window.location.href = target;
+        closeSearch(true);
+        navigateTo(target);
       }
     });
   }
@@ -1286,7 +2049,7 @@ export const DOCS_JS = `(() => {
   document.addEventListener("keydown", (e) => {
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
       e.preventDefault();
-      if (dialog && dialog.open) closeSearch();
+      if (dialog && dialog.open) closeSearch(false);
       else openSearch();
     } else if (e.key === "/" && !e.metaKey && !e.ctrlKey && !e.altKey) {
       const tag = document.activeElement && document.activeElement.tagName;
@@ -1304,66 +2067,69 @@ export const DOCS_JS = `(() => {
       menuBtn.setAttribute("aria-expanded", open ? "true" : "false");
       document.body.style.overflow = open ? "hidden" : "";
     });
-    mobileMenu.querySelectorAll("a").forEach((a) => {
-      a.addEventListener("click", () => {
-        mobileMenu.classList.remove("is-open");
-        menuBtn.setAttribute("aria-expanded", "false");
-        document.body.style.overflow = "";
-      });
-    });
   }
 
-  // Copy code buttons
-  document.querySelectorAll(".copy-code").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const pre = btn.parentElement && btn.parentElement.querySelector("pre");
+  // =========================================================================
+  // DELEGATED CLICK HANDLER (Copy code, heading anchors, instant doc links)
+  // =========================================================================
+  document.addEventListener("click", (e) => {
+    const target = e.target;
+    if (!(target instanceof Element)) return;
+
+    // 1. Copy code button
+    const copyBtn = target.closest(".copy-code");
+    if (copyBtn) {
+      const pre = copyBtn.parentElement && copyBtn.parentElement.querySelector("pre");
       if (!pre) return;
-      try {
-        await navigator.clipboard.writeText(pre.innerText.replace(/\\n$/, ""));
-        btn.setAttribute("data-copied", "true");
-        setTimeout(() => btn.removeAttribute("data-copied"), 1500);
-      } catch {
-        // Clipboard unavailable
+      if (navigator.clipboard) {
+        navigator.clipboard
+          .writeText(pre.innerText.replace(/\\n$/, ""))
+          .then(() => {
+            copyBtn.setAttribute("data-copied", "true");
+            clearTimeout(copyBtn._copyTimer);
+            copyBtn._copyTimer = setTimeout(() => copyBtn.removeAttribute("data-copied"), 1500);
+          })
+          .catch(() => {});
       }
-    });
+      return;
+    }
+
+    // 2. Heading anchor copy + accent pulse
+    const headingLink = target.closest(".heading-link");
+    if (headingLink) {
+      const href = headingLink.getAttribute("href");
+      if (href) {
+        const fullUrl = new URL(href, window.location.href).toString();
+        if (navigator.clipboard) navigator.clipboard.writeText(fullUrl).catch(() => {});
+        flashHeading(headingLink.parentElement);
+      }
+      return;
+    }
+
+    // 3. Instant soft navigation for internal /docs/* links
+    if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    const anchor = target.closest("a[href]");
+    if (!anchor) return;
+    if (anchor.hasAttribute("download") || (anchor.target && anchor.target !== "_self")) return;
+    const href = anchor.getAttribute("href");
+    if (!href || href.startsWith("#")) return;
+
+    const parsed = parseDocsUrl(href);
+    if (!parsed) {
+      if (mobileMenu && mobileMenu.contains(anchor)) {
+        mobileMenu.classList.remove("is-open");
+        if (menuBtn) menuBtn.setAttribute("aria-expanded", "false");
+        document.body.style.overflow = "";
+      }
+      return;
+    }
+
+    e.preventDefault();
+    if (dialog && dialog.open && dialog.contains(anchor)) {
+      closeSearch(true);
+    }
+    navigateTo(href);
   });
-
-  // Heading anchor copy + accent pulse
-  document.querySelectorAll(".heading-link").forEach((link) => {
-    link.addEventListener("click", () => {
-      const heading = link.parentElement;
-      const fullUrl = new URL(link.getAttribute("href"), window.location.href).toString();
-      if (navigator.clipboard) navigator.clipboard.writeText(fullUrl).catch(() => {});
-      if (heading) {
-        heading.classList.add("heading-flash");
-        setTimeout(() => heading.classList.remove("heading-flash"), 500);
-      }
-    });
-  });
-
-  // Scroll-spy for sidebar tree-branch sub-TOC
-  const branchLinks = Array.from(document.querySelectorAll(".sidebar .branch .nav-link"));
-  if (branchLinks.length) {
-    const sections = branchLinks
-      .map((a) => {
-        const hash = a.getAttribute("href").split("#")[1];
-        const el = hash ? document.getElementById(hash) : null;
-        return el ? { a, el } : null;
-      })
-      .filter(Boolean);
-
-    const updateSpy = () => {
-      const y = window.scrollY + 110;
-      let current = sections[0];
-      for (const s of sections) {
-        if (s.el.offsetTop <= y) current = s;
-      }
-      sections.forEach((s) => s.a.classList.toggle("is-active", s === current));
-    };
-
-    window.addEventListener("scroll", updateSpy, { passive: true });
-    updateSpy();
-  }
 
   // Warm the Reader HTML + entry JS/CSS into browser cache on hover/touch for instant Docs -> Reader handoff
   let readerWarmed = false;

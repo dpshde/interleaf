@@ -43,6 +43,12 @@ export default defineConfig(({ mode }) => ({
         "!/sitemap.xml",
         "!/llms.txt",
         "!/SPEC.md",
+        "!/docs/docs.css",
+        "!/docs/docs.js",
+        "!/docs/pages.json",
+        "!/docs/llms-full.txt",
+        "!/docs/*.md",
+        "!/docs/*/*.md",
       ],
     },
     exports: {

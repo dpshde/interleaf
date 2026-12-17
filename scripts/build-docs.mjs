@@ -487,6 +487,28 @@ function buildNavGroups(pages) {
   return groups;
 }
 
+function minifyCss(css) {
+  return css
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/\r?\n/g, " ")
+    .replace(/\s{2,}/g, " ")
+    .replace(/\s*([{};,])\s*/g, "$1")
+    .replace(/;}/g, "}")
+    .trim();
+}
+
+const MINIFIED_DOCS_CSS = minifyCss(DOCS_CSS);
+
+function renderBranchHtml(slug, href, headings) {
+  if (!headings || headings.length === 0) return "";
+  return `<div class="branch-wrap is-open" data-branch-slug="${escapeHtml(slug)}"><div class="branch-inner"><span class="branch-rail" aria-hidden="true"></span><ul class="branch-list">${headings
+    .map(
+      (h) =>
+        `<li class="branch"><a href="${href}#${h.id}" class="nav-link">${escapeHtml(h.text)}</a></li>`,
+    )
+    .join("")}</ul></div></div>`;
+}
+
 function renderSidebarNav(groups, activePage, includeBranches = true) {
   return groups
     .map((group) => {
@@ -494,17 +516,9 @@ function renderSidebarNav(groups, activePage, includeBranches = true) {
       const items = group.pages
         .map((p) => {
           const isCurrent = p.slug === activePage.slug;
-          const href = p.slug === "what-is-interleaf" ? "/docs/what-is-interleaf" : `/docs/${p.slug}`;
-          let branchHtml = "";
-          if (includeBranches && isCurrent && p.headings.length > 0) {
-            branchHtml = `<ul class="branch-list">${p.headings
-              .map(
-                (h) =>
-                  `<li class="branch"><a href="${href}#${h.id}" class="nav-link">${escapeHtml(h.text)}</a></li>`,
-              )
-              .join("")}</ul>`;
-          }
-          return `<li><a href="${href}"${isCurrent ? ' aria-current="page"' : ""} class="nav-link">${escapeHtml(p.title)}</a>${branchHtml}</li>`;
+          const href = `/docs/${p.slug}`;
+          const branchHtml = includeBranches && isCurrent ? renderBranchHtml(p.slug, href, p.headings) : "";
+          return `<li data-nav-slug="${escapeHtml(p.slug)}"><a href="${href}"${isCurrent ? ' aria-current="page"' : ""} class="nav-link">${escapeHtml(p.title)}</a>${branchHtml}</li>`;
         })
         .join("");
       return `<div class="nav-group">${heading}<ul>${items}</ul></div>`;
@@ -553,7 +567,6 @@ function renderDocPageHtml(page, pages, groups, isIndex = false) {
     <meta property="og:image:height" content="630" />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:image" content="${SITE_ORIGIN}/og.png" />
-    <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:title" content="${escapeHtml(fullTitle)}" />
     <meta name="twitter:description" content="${escapeHtml(page.description)}" />
     <link rel="manifest" href="/manifest.webmanifest" />
@@ -571,10 +584,12 @@ function renderDocPageHtml(page, pages, groups, isIndex = false) {
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Puritan:wght@700&family=Source+Sans+3:wght@400;500;600;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'" />
-    <link rel="stylesheet" href="/docs/docs.css" />
-    <script type="speculationrules">{"prerender":[{"urls":["/"],"eagerness":"moderate"}],"prefetch":[{"urls":["/"],"eagerness":"immediate"}]}</script>
+    <style id="docs-inline-css">${MINIFIED_DOCS_CSS}</style>
+    <link rel="prefetch" href="/docs/docs.css" as="style" />
+    <script type="speculationrules">{"prerender":[{"urls":["/"],"eagerness":"moderate"}],"prefetch":[{"urls":["/"],"eagerness":"immediate"},{"where":{"href_matches":"/docs/*"},"eagerness":"moderate"}]}</script>
   </head>
-  <body>
+  <body data-doc-slug="${escapeHtml(page.slug)}" data-site-origin="${escapeHtml(SITE_ORIGIN)}">
+    <div id="docs-progress" class="docs-progress" aria-hidden="true"></div>
     <header class="docs-nav">
       <a href="/docs" class="brand-link">
         <span class="brand-mark">${BRAND_ICON_SVG}</span>
@@ -626,19 +641,19 @@ function renderDocPageHtml(page, pages, groups, isIndex = false) {
         </nav>
       </aside>
 
-      <main>
-        <article class="article${page.reference ? ` reference-page ${escapeHtml(page.reference)}` : ""}">
+      <main id="docs-main">
+        <article id="docs-article" class="article${page.reference ? ` reference-page ${escapeHtml(page.reference)}` : ""}">
           ${page.html}
         </article>
-        ${pagerHtml}
+        <div id="docs-pager-slot">${pagerHtml}</div>
         <footer class="doc-footer">
           <span>Interleaf v0.1 · MIT · DPS Labs</span>
           <div class="doc-footer-links">
-            <a href="${mdHref}">View as Markdown</a>
+            <a href="${mdHref}" data-doc-md>View as Markdown</a>
             <a href="/openapi.json">openapi.json</a>
             <a href="/docs/llms-full.txt">llms-full.txt</a>
             <a href="/skills/interleaf/SKILL.md">SKILL.md</a>
-            <a href="https://github.com/dpshde/interleaf/blob/main/docs/${page.slug}.md" target="_blank" rel="noopener noreferrer">Edit page</a>
+            <a href="https://github.com/dpshde/interleaf/blob/main/docs/${page.slug}.md" target="_blank" rel="noopener noreferrer" data-doc-edit>Edit page</a>
           </div>
         </footer>
       </main>
@@ -740,9 +755,31 @@ export function buildDocs() {
     fs.writeFileSync(path.join(DOCS_OUT, "index.md"), renderMarkdownMirror(landing));
   }
 
-  // Emit /docs/llms-full.txt and /docs/search.json
+  // Emit /docs/llms-full.txt, /docs/search.json, and /docs/pages.json (instant client router bundle)
+  const pagesBundle = {
+    defaultSlug: landing ? landing.slug : pages[0]?.slug || "what-is-interleaf",
+    order: pages.map((p) => p.slug),
+    pages: Object.fromEntries(
+      pages.map((p, i) => [
+        p.slug,
+        {
+          slug: p.slug,
+          title: p.title,
+          description: p.description,
+          section: p.section,
+          reference: p.reference,
+          html: p.html,
+          headings: p.headings,
+          prev: i > 0 ? { slug: pages[i - 1].slug, title: pages[i - 1].title } : null,
+          next: i < pages.length - 1 ? { slug: pages[i + 1].slug, title: pages[i + 1].title } : null,
+        },
+      ]),
+    ),
+  };
+
   fs.writeFileSync(path.join(DOCS_OUT, "llms-full.txt"), llmsFullParts.join("\n\n") + "\n");
   fs.writeFileSync(path.join(DOCS_OUT, "search.json"), JSON.stringify(searchEntries));
+  fs.writeFileSync(path.join(DOCS_OUT, "pages.json"), JSON.stringify(pagesBundle));
 
   console.log(`Built Interleaf docs into public/docs/ (${pages.length} pages, ${searchEntries.length} search sections)`);
   return {
