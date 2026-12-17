@@ -201,6 +201,22 @@ const backToRaw = step(controlsOverRaw, { _tag: "SetViewMode", mode: "raw" }).mo
 assert(backToRaw.viewMode === "raw" && backToRaw.openPanel === "none", "SetViewMode(raw) closes Controls popover");
 const orderOpen = step(backToRaw, { _tag: "TogglePanel", panel: "order" }).model;
 assert(orderOpen.openPanel === "order" && orderOpen.viewMode === "raw", "TogglePanel(order) opens Raw order popover");
+const scopeOpen = step(orderOpen, { _tag: "TogglePanel", panel: "scope" }).model;
+assert(scopeOpen.openPanel === "scope" && scopeOpen.viewMode === "raw", "TogglePanel(scope) opens Raw scope popover");
+const bookScoped = step(scopeOpen, { _tag: "SetScriptScope", scope: "book" }).model;
+assert(
+  bookScoped.scriptScope === "book" && bookScoped.openPanel === "none",
+  "SetScriptScope(book) sets book scope and closes scope popover",
+);
+const bookEdited = step(bookScoped, {
+  _tag: "EditorInput",
+  value: '@ROM\n  note "Book-level study note"\n',
+  cursor: 34,
+}).model;
+assert(
+  bookEdited.source.includes("Book-level study note") && bookEdited.source.includes("@PSA.51.1"),
+  "Editing inside book scope splices cleanly without disturbing other books",
+);
 const orderedRecent = step(orderOpen, { _tag: "ApplyOrder", mode: "recent" }).model;
 assert(
   orderedRecent.orderMode === "recent" && orderedRecent.openPanel === "none",
@@ -214,6 +230,12 @@ const orderedChrono = step(orderedRecent, { _tag: "ApplyOrder", mode: "chronolog
 assert(
   orderedChrono.orderMode === "chronological" && orderedChrono.source !== orderedRecent.source,
   "ApplyOrder synchronously reorders source between recent and chronological",
+);
+const formattedCanon = step(orderedChrono, { _tag: "FormatSource" }).model;
+assert(
+  formattedCanon.orderMode === "canonical" &&
+    formattedCanon.source.indexOf("@PSA.51.1") < formattedCanon.source.indexOf("@ROM.8"),
+  "FormatSource formats and sorts canonically and resets orderMode to canonical",
 );
 const backToReader = step(orderOpen, { _tag: "SetViewMode", mode: "reader" }).model;
 assert(backToReader.viewMode === "reader" && backToReader.openPanel === "none", "SetViewMode(reader) returns to Reader and closes order popover");
@@ -252,6 +274,7 @@ assert(ssr.html.includes("float-pill") && ssr.html.includes("raw-fab"), "SSR HTM
 
 // Exercise every slice view function headless without throwing
 const rawOpenModel = step(booted.model, { _tag: "SetViewMode", mode: "raw" }).model;
+const rawScopeOpenModel = step(rawOpenModel, { _tag: "TogglePanel", panel: "scope" }).model;
 const rawOrderOpenModel = step(rawOpenModel, { _tag: "TogglePanel", panel: "order" }).model;
 const omniOpenModel = step(booted.model, { _tag: "TogglePanel", panel: "omni" }).model;
 const passageOpenModel = step(booted.model, { _tag: "OpenVerseDock", ref: "ROM.8.1" }).model;
@@ -262,6 +285,7 @@ const scriptIrModel = step(scriptSourceModel, { _tag: "SetScriptTab", tab: "ir" 
 const scriptSpecModel = step(scriptSourceModel, { _tag: "SetScriptTab", tab: "spec" }).model;
 for (const [label, vm] of [
   ["raw-mode", rawOpenModel],
+  ["raw-scope-popover", rawScopeOpenModel],
   ["raw-order-popover", rawOrderOpenModel],
   ["omnibox", omniOpenModel],
   ["passage-modal", passageOpenModel],

@@ -601,7 +601,7 @@ const shellHandlers: AppHandlerMap<ShellMsgTag> = {
     }
     return $.evolve({
       viewMode: "reader",
-      openPanel: $.model.openPanel === "order" ? ("none" as const) : $.model.openPanel,
+      openPanel: $.model.openPanel === "order" || $.model.openPanel === "scope" ? ("none" as const) : $.model.openPanel,
       chapterPickerBook: null,
       editorCompleteOpen: false,
       editorCompleteIndex: 0,
@@ -1418,7 +1418,7 @@ export const App = AppDef.make({
       model.selAnchor === null &&
       model.openPanel !== "omni" &&
       model.openPanel !== "shortcuts"
-        ? renderRawTopPill(h, model)
+        ? renderRawTopPill(h, model, scriptState.needsCanonicalFormat)
         : null,
 
       // =====================================================================
@@ -1782,6 +1782,7 @@ export const App = AppDef.make({
       model.openPanel === "chapter" ||
       model.openPanel === "display" ||
       model.openPanel === "script" ||
+      model.openPanel === "scope" ||
       model.openPanel === "order"
         ? h.div.class("popover-backdrop").on("mousedown", Msg.ClosePanels())
         : null,

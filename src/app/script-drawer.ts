@@ -16,16 +16,18 @@ import {
   LoadStudyTools,
   OrderWithWasm,
 } from "../storage";
-import { humanRefLabel, parseRef, type Translation } from "../core/bible";
+import { BOOK_BY_CODE, humanRefLabel, parseRef, type Translation } from "../core/bible";
 import { formatDocument } from "../core/format";
 import { sanitizeLayerFilename } from "../core/github-sync";
-import { orderDocument } from "../core/workspace";
+import { canonicalizeDocument, orderDocument } from "../core/workspace";
 import { demoStudyProvider } from "../demo-provider";
 import {
   deleteLinesFromSource,
+  extractBookScript,
   extractChapterScript,
   type ParsedDocument,
   parseDocument,
+  spliceBookScript,
   spliceChapterScript,
   verifyLineInSource,
 } from "../core/parser";
@@ -61,6 +63,7 @@ import {
   renderRefLink,
   renderTextWithAtRefs,
   ScriptEditorRef,
+  type ScriptScope,
   type ScriptTab,
   smartCaretAfterInsert,
   type StudyCommit,
@@ -69,17 +72,96 @@ import {
 const SKILL_INSTALL_CURL =
   "mkdir -p ~/.agents/skills/interleaf && curl -fsSL https://raw.githubusercontent.com/dpshde/interleaf/main/skills/interleaf/SKILL.md -o ~/.agents/skills/interleaf/SKILL.md";
 
-const ORDER_OPTIONS: ReadonlyArray<{
-  readonly mode: OrderModeVal;
+type SortGroupKey = "canonical" | "date" | "edited";
+
+interface SortGroupSpec {
+  readonly key: SortGroupKey;
   readonly label: string;
-  readonly hint: string;
-}> = [
-  { mode: "canonical", label: "Canonical", hint: "Genesis → Rev" },
-  { mode: "recent", label: "Recent", hint: "Newest date" },
-  { mode: "chronological", label: "Chronological", hint: "Oldest date" },
-  { mode: "date-modified", label: "Date modified", hint: "Last edited" },
-  { mode: "date-added", label: "Date added", hint: "First added" },
+  readonly descMode: OrderModeVal;
+  readonly ascMode?: OrderModeVal;
+  readonly descTitle: string;
+  readonly ascTitle?: string;
+}
+
+const SORT_GROUPS: readonly SortGroupSpec[] = [
+  {
+    key: "canonical",
+    label: "Canonical",
+    descMode: "canonical",
+    descTitle: "Sort in Bible order (Genesis → Revelation)",
+  },
+  {
+    key: "date",
+    label: "Date",
+    descMode: "recent",
+    ascMode: "chronological",
+    descTitle: "Newest date first — click again for oldest",
+    ascTitle: "Oldest date first — click again for newest",
+  },
+  {
+    key: "edited",
+    label: "Edited",
+    descMode: "date-modified",
+    ascMode: "date-added",
+    descTitle: "Last edited first — click again for first added",
+    ascTitle: "First added first — click again for last edited",
+  },
 ];
+
+function nextOrderForGroup(group: SortGroupSpec, current: OrderModeVal): OrderModeVal {
+  if (!group.ascMode) return group.descMode;
+  if (current === group.descMode) return group.ascMode;
+  return group.descMode;
+}
+
+function currentBookCode(chapterRef: string): string {
+  return chapterRef.split(".")[0]?.trim().toUpperCase() ?? "";
+}
+
+function currentBookName(chapterRef: string): string {
+  const code = currentBookCode(chapterRef);
+  return BOOK_BY_CODE.get(code)?.name ?? (code || "Book");
+}
+
+function scopeDraftKey(scope: ScriptScope, currentChapter: string): string {
+  return scope === "book" ? `book:${currentBookCode(currentChapter)}` : `chap:${currentChapter}`;
+}
+
+function extractScopedScript(source: string, scope: ScriptScope, currentChapter: string) {
+  return scope === "book"
+    ? extractBookScript(source, currentChapter)
+    : extractChapterScript(source, currentChapter);
+}
+
+function spliceScopedScript(source: string, scope: ScriptScope, currentChapter: string, value: string): string {
+  return scope === "book"
+    ? spliceBookScript(source, currentChapter, value)
+    : spliceChapterScript(source, currentChapter, value);
+}
+
+let cachedFmtSource = "";
+let cachedFmtHasErrors = false;
+let cachedNeedsFormat = false;
+
+function computeNeedsCanonicalFormat(source: string, hasErrors: boolean): boolean {
+  if (source === cachedFmtSource && hasErrors === cachedFmtHasErrors) {
+    return cachedNeedsFormat;
+  }
+  const norm = (s: string) => s.replace(/\r\n/g, "\n").trim();
+  let dirty = false;
+  if (norm(source).length > 0) {
+    try {
+      const target = hasErrors ? formatDocument(source) : canonicalizeDocument(source);
+      dirty = norm(source) !== norm(target);
+    } catch {
+      dirty = false;
+    }
+  }
+  cachedFmtSource = source;
+  cachedFmtHasErrors = hasErrors;
+  cachedNeedsFormat = dirty;
+  return dirty;
+}
 
 function buildOrderHistorySnapshots(
   commits: readonly StudyCommit[],
@@ -217,24 +299,26 @@ function buildScriptCompleteContext(
 
 function getActiveEditorText(model: Model, precomputedSlice?: string): string {
   if (model.scriptScope === "all") return model.source;
+  const key = scopeDraftKey(model.scriptScope, model.currentChapter);
   if (
     model.chapterEditorDraft &&
-    model.chapterEditorDraft.chapter === model.currentChapter &&
+    model.chapterEditorDraft.chapter === key &&
     model.chapterEditorDraft.sourceSnapshot === model.source
   ) {
     return model.chapterEditorDraft.text;
   }
-  return precomputedSlice ?? extractChapterScript(model.source, model.currentChapter).text;
+  return precomputedSlice ?? extractScopedScript(model.source, model.scriptScope, model.currentChapter).text;
 }
 
 function resolveChapterSliceLineMap(
   model: Model,
   chapterSlice: { readonly lineMap: readonly (number | null)[] } | null,
 ): readonly (number | null)[] | null {
-  if (model.scriptScope !== "chapter") return null;
+  if (model.scriptScope === "all") return null;
+  const key = scopeDraftKey(model.scriptScope, model.currentChapter);
   if (
     model.chapterEditorDraft &&
-    model.chapterEditorDraft.chapter === model.currentChapter &&
+    model.chapterEditorDraft.chapter === key &&
     model.chapterEditorDraft.sourceSnapshot === model.source
   ) {
     const draftLines = model.chapterEditorDraft.text.replace(/\r\n/g, "\n").split("\n");
@@ -325,8 +409,8 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
         currentChapter: $.model.currentChapter,
       });
       let targetGuided: readonly GuidedDiagnostic[] = guided;
-      if ($.model.scriptScope === "chapter") {
-        const slice = extractChapterScript(nextSource, $.model.currentChapter);
+      if ($.model.scriptScope !== "all") {
+        const slice = extractScopedScript(nextSource, $.model.scriptScope, $.model.currentChapter);
         const lineMap =
           pass === 0 ? resolveChapterSliceLineMap($.model, slice) : slice.lineMap;
         if (lineMap) {
@@ -369,16 +453,17 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
   SetScriptScope: ($, { scope }) =>
     $.evolve({
       scriptScope: scope,
+      openPanel: $.model.openPanel === "scope" ? ("none" as const) : $.model.openPanel,
       chapterEditorDraft: null,
       editorCompleteOpen: false,
       editorCompleteIndex: 0,
     }),
   EditorInput: ($, { value, cursor }) => {
     const tools = getStudyTools();
-    const nextSource =
-      $.model.scriptScope === "chapter"
-        ? spliceChapterScript($.model.source, $.model.currentChapter, value)
-        : value;
+    const isScoped = $.model.scriptScope !== "all";
+    const nextSource = isScoped
+      ? spliceScopedScript($.model.source, $.model.scriptScope, $.model.currentChapter, value)
+      : value;
     const scriptCtx = buildScriptCompleteContext(
       nextSource,
       $.model.layers,
@@ -389,12 +474,12 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
     const items = tools ? tools.completeScript(value, cursor, $.model.translation, demoStudyProvider, scriptCtx) : [];
     const nextRev = $.model.syncEditRev + 1;
     const nextModel = { ...$.model, source: nextSource, presetId: "saved", syncEditRev: nextRev };
-    if ($.model.scriptScope === "chapter") {
+    if (isScoped) {
       return $.evolve({
         source: nextSource,
         presetId: "saved",
         chapterEditorDraft: {
-          chapter: $.model.currentChapter,
+          chapter: scopeDraftKey($.model.scriptScope, $.model.currentChapter),
           sourceSnapshot: nextSource,
           text: value,
         },
@@ -453,10 +538,10 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       picked.insertText +
       activeText.slice(picked.replaceEnd);
     const nextCur = smartCaretAfterInsert(picked.replaceStart, picked.insertText);
-    const nextSource =
-      $.model.scriptScope === "chapter"
-        ? spliceChapterScript($.model.source, $.model.currentChapter, nextActiveText)
-        : nextActiveText;
+    const isScoped = $.model.scriptScope !== "all";
+    const nextSource = isScoped
+      ? spliceScopedScript($.model.source, $.model.scriptScope, $.model.currentChapter, nextActiveText)
+      : nextActiveText;
     const nextCtx = buildScriptCompleteContext(
       nextSource,
       $.model.layers,
@@ -472,13 +557,13 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
         picked.insertText.endsWith('"') ||
         picked.insertText.endsWith("["));
     const nextRev = $.model.syncEditRev + 1;
-    if ($.model.scriptScope === "chapter") {
+    if (isScoped) {
       const nextModel = { ...$.model, source: nextSource, presetId: "saved", syncEditRev: nextRev };
       return $.evolve({
         source: nextSource,
         presetId: "saved",
         chapterEditorDraft: {
-          chapter: $.model.currentChapter,
+          chapter: scopeDraftKey($.model.scriptScope, $.model.currentChapter),
           sourceSnapshot: nextSource,
           text: nextActiveText,
         },
@@ -514,18 +599,29 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
   EditorCompleteClose: ($) => $.evolve({ editorCompleteOpen: false }),
   FormatSource: ($) => {
     try {
-      const nextSource = formatDocument($.model.source);
-      const nextCommits = appendCommitIfChanged($.model.commits, "Format canonically", nextSource, $.model.layers);
-      const nextRev = $.model.syncEditRev + 1;
-      const nextModel = { ...$.model, source: nextSource, commits: nextCommits, presetId: "saved", syncEditRev: nextRev };
-      return $.evolve({
+      const hasErrors = parseDocument($.model.source).diagnostics.some((d) => d.severity === "error");
+      const nextSource = hasErrors ? formatDocument($.model.source) : canonicalizeDocument($.model.source);
+      const nextOrderMode = hasErrors ? $.model.orderMode : ("canonical" as const);
+      const nextOpenPanel =
+        $.model.openPanel === "order" || $.model.openPanel === "scope" ? ("none" as const) : $.model.openPanel;
+      const nextModel = {
+        ...$.model,
         source: nextSource,
+        orderMode: nextOrderMode,
         presetId: "saved",
         chapterEditorDraft: null,
-        commits: nextCommits,
-        syncEditRev: nextRev,
-        ghStatus: nextSyncStatusAfterEdit($.model, nextSource),
-      }).run(...persistSourceCmds($.model, nextModel, nextRev));
+        openPanel: nextOpenPanel,
+      };
+      return $.evolve({
+        source: nextSource,
+        orderMode: nextOrderMode,
+        presetId: "saved",
+        chapterEditorDraft: null,
+        openPanel: nextOpenPanel,
+      }).run(
+        persistCmd(nextModel),
+        HtmlCommand.scrollIntoView(RawTopRef, () => Msg.Noop()),
+      );
     } catch {
       return $.run(
         FormatWithWasm.make({ source: $.model.source }).pipe(
@@ -535,17 +631,25 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
     }
   },
   FormattedSource: ($, { source: nextSource }) => {
-    const nextCommits = appendCommitIfChanged($.model.commits, "Format canonically", nextSource, $.model.layers);
-    const nextRev = $.model.syncEditRev + 1;
-    const nextModel = { ...$.model, source: nextSource, commits: nextCommits, presetId: "saved", syncEditRev: nextRev };
-    return $.evolve({
+    const nextOrderMode = parseDocument(nextSource).diagnostics.some((d) => d.severity === "error")
+      ? $.model.orderMode
+      : ("canonical" as const);
+    const nextModel = {
+      ...$.model,
       source: nextSource,
+      orderMode: nextOrderMode,
       presetId: "saved",
       chapterEditorDraft: null,
-      commits: nextCommits,
-      syncEditRev: nextRev,
-      ghStatus: nextSyncStatusAfterEdit($.model, nextSource),
-    }).run(...persistSourceCmds($.model, nextModel, nextRev));
+    };
+    return $.evolve({
+      source: nextSource,
+      orderMode: nextOrderMode,
+      presetId: "saved",
+      chapterEditorDraft: null,
+    }).run(
+      persistCmd(nextModel),
+      HtmlCommand.scrollIntoView(RawTopRef, () => Msg.Noop()),
+    );
   },
   ApplyOrder: ($, { mode }) => {
     const fromOmni = $.model.openPanel === "omni";
@@ -553,8 +657,8 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
     try {
       const nextSource = orderDocument($.model.source, mode, history);
       const shouldExpandAll =
-        $.model.scriptScope === "chapter" &&
-        countRefBlocks(extractChapterScript(nextSource, $.model.currentChapter).text) < 2;
+        $.model.scriptScope !== "all" &&
+        countRefBlocks(extractScopedScript(nextSource, $.model.scriptScope, $.model.currentChapter).text) < 2;
       const nextScope = shouldExpandAll ? ("all" as const) : $.model.scriptScope;
       const nextOpenPanel = fromOmni || $.model.openPanel === "order" ? ("none" as const) : $.model.openPanel;
       const nextViewMode = fromOmni ? ("raw" as const) : $.model.viewMode;
@@ -597,8 +701,8 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
   },
   OrderedSource: ($, { source: nextSource, mode, openScript }) => {
     const shouldExpandAll =
-      $.model.scriptScope === "chapter" &&
-      countRefBlocks(extractChapterScript(nextSource, $.model.currentChapter).text) < 2;
+      $.model.scriptScope !== "all" &&
+      countRefBlocks(extractScopedScript(nextSource, $.model.scriptScope, $.model.currentChapter).text) < 2;
     const nextScope = shouldExpandAll ? ("all" as const) : $.model.scriptScope;
     const nextOpenPanel = openScript || $.model.openPanel === "order" ? ("none" as const) : $.model.openPanel;
     const nextViewMode = openScript ? ("raw" as const) : $.model.viewMode;
@@ -916,6 +1020,7 @@ export interface ScriptDrawerState {
   readonly primaryGuided: readonly GuidedDiagnostic[];
   readonly suggestionCount: number;
   readonly editorCompletions: readonly CompletionItem[];
+  readonly needsCanonicalFormat: boolean;
 }
 
 export function computeScriptDrawerState(
@@ -925,38 +1030,41 @@ export function computeScriptDrawerState(
   tools: StudyTools | null,
 ): ScriptDrawerState {
   const { primaryDoc, allTags, allPlans, errorCount } = ws;
-    const isScriptSourceOpen = model.viewMode === "raw";
-    const chapterSlice =
-      isScriptSourceOpen && model.scriptScope === "chapter"
-        ? extractChapterScript(model.source, model.currentChapter)
-        : null;
-    const activeEditorText = isScriptSourceOpen ? getActiveEditorText(model, chapterSlice?.text) : "";
-    const chapterLineMap = isScriptSourceOpen ? resolveChapterSliceLineMap(model, chapterSlice) : null;
-    const activeSliceLine = isScriptSourceOpen
-      ? activeEditorText.slice(0, model.editorCursor).split("\n").length
-      : undefined;
-    const activeFullLine =
-      activeSliceLine === undefined
-        ? undefined
-        : chapterLineMap !== null
-          ? (chapterLineMap[activeSliceLine - 1] ?? undefined)
-          : activeSliceLine;
-    const meActor = activeHumanActor(model);
-    const primaryGuided = isScriptSourceOpen
-      ? getCachedGuidedDiagnostics(model.source, primaryDoc, activeFullLine, model.currentChapter, todayIso, meActor, tools)
+  const isScriptSourceOpen = model.viewMode === "raw";
+  const chapterSlice =
+    isScriptSourceOpen && model.scriptScope !== "all"
+      ? extractScopedScript(model.source, model.scriptScope, model.currentChapter)
+      : null;
+  const activeEditorText = isScriptSourceOpen ? getActiveEditorText(model, chapterSlice?.text) : "";
+  const chapterLineMap = isScriptSourceOpen ? resolveChapterSliceLineMap(model, chapterSlice) : null;
+  const activeSliceLine = isScriptSourceOpen
+    ? activeEditorText.slice(0, model.editorCursor).split("\n").length
+    : undefined;
+  const activeFullLine =
+    activeSliceLine === undefined
+      ? undefined
+      : chapterLineMap !== null
+        ? (chapterLineMap[activeSliceLine - 1] ?? undefined)
+        : activeSliceLine;
+  const meActor = activeHumanActor(model);
+  const primaryGuided = isScriptSourceOpen
+    ? getCachedGuidedDiagnostics(model.source, primaryDoc, activeFullLine, model.currentChapter, todayIso, meActor, tools)
+    : [];
+  const suggestionCount = isScriptSourceOpen
+    ? primaryGuided.filter((g) => g.tone === "suggestion").length
+    : errorCount;
+  const editorCompletions =
+    isScriptSourceOpen && model.editorCompleteOpen && tools
+      ? tools.completeScript(activeEditorText, model.editorCursor, model.translation, demoStudyProvider, {
+          currentChapter: model.currentChapter,
+          tags: allTags,
+          plans: allPlans,
+          activeActor: meActor,
+        })
       : [];
-    const suggestionCount = isScriptSourceOpen
-      ? primaryGuided.filter((g) => g.tone === "suggestion").length
-      : errorCount;
-    const editorCompletions =
-      isScriptSourceOpen && model.editorCompleteOpen && tools
-        ? tools.completeScript(activeEditorText, model.editorCursor, model.translation, demoStudyProvider, {
-            currentChapter: model.currentChapter,
-            tags: allTags,
-            plans: allPlans,
-            activeActor: meActor,
-          })
-        : [];
+  const needsCanonicalFormat = isScriptSourceOpen
+    ? computeNeedsCanonicalFormat(model.source, errorCount > 0)
+    : false;
   return {
     isScriptSourceOpen,
     activeEditorText,
@@ -965,85 +1073,153 @@ export function computeScriptDrawerState(
     primaryGuided,
     suggestionCount,
     editorCompletions,
+    needsCanonicalFormat,
   };
 }
 
-export function renderRawTopPill(h: Html.H<Msg>, model: Model) {
+export function renderRawTopPill(h: Html.H<Msg>, model: Model, needsCanonicalFormat: boolean) {
   if (model.viewMode !== "raw") return null;
-  const activeOrder = ORDER_OPTIONS.find((o) => o.mode === model.orderMode) ?? ORDER_OPTIONS[0];
+  const scopeOpen = model.openPanel === "scope";
   const orderOpen = model.openPanel === "order";
   const chapterLabel = humanRefLabel(model.currentChapter);
+  const bookLabel = currentBookName(model.currentChapter);
+  const activeScopeLabel =
+    model.scriptScope === "chapter" ? chapterLabel : model.scriptScope === "book" ? bookLabel : "All";
+
+  const activeSortGroup =
+    SORT_GROUPS.find((g) => g.descMode === model.orderMode || g.ascMode === model.orderMode) ?? SORT_GROUPS[0];
+  const sortIsAsc = Boolean(activeSortGroup.ascMode && model.orderMode === activeSortGroup.ascMode);
+  const sortHasDir = Boolean(activeSortGroup.ascMode);
+
+  const fmtTitle = needsCanonicalFormat
+    ? model.orderMode !== "canonical"
+      ? "Out of canonical order — format & sort canonically"
+      : "Format & sort canonically"
+    : "Formatted & canonical";
+
   return h.div
-    .class("raw-pill-dock", orderOpen && "has-popover")
+    .class("raw-pill-dock", (scopeOpen || orderOpen) && "has-popover")
     .attr("role", "toolbar")
     .attr("aria-label", "Raw .leaf controls")
     .children(
       h.div.class("raw-pill").children(
-        h.div.class("raw-scope-group").attr("role", "group").attr("aria-label", "Script scope").children(
-          h.button
-            .class("raw-scope-btn", model.scriptScope === "chapter" && "is-active")
-            .attr("type", "button")
-            .attr("aria-pressed", model.scriptScope === "chapter" ? "true" : "false")
-            .attr("title", `Show only ${chapterLabel} blocks`)
-            .on("click", Msg.SetScriptScope({ scope: "chapter" }))
-            .children(h.span.class("raw-scope-lbl").children(chapterLabel)),
-          h.button
-            .class("raw-scope-btn", model.scriptScope === "all" && "is-active")
-            .attr("type", "button")
-            .attr("aria-pressed", model.scriptScope === "all" ? "true" : "false")
-            .attr("title", "Show the entire .leaf file (header, all chapters, chains & rules)")
-            .on("click", Msg.SetScriptScope({ scope: "all" }))
-            .children("All"),
-        ),
-        h.span.class("pill-sep").attr("aria-hidden", "true"),
         h.button
-          .class("raw-order-btn", orderOpen && "is-open")
+          .class("raw-pill-trigger raw-scope-trigger", scopeOpen && "is-open")
           .attr("type", "button")
           .attr("aria-haspopup", "menu")
-          .attr("aria-expanded", orderOpen ? "true" : "false")
-          .attr("aria-label", `Order .leaf blocks: ${activeOrder.label}`)
-          .attr("title", `Order .leaf passage blocks (${activeOrder.label})`)
-          .on("click", Msg.TogglePanel({ panel: "order" }))
+          .attr("aria-expanded", scopeOpen ? "true" : "false")
+          .attr("aria-label", `Script scope: ${activeScopeLabel}`)
+          .attr("title", `Scope: ${activeScopeLabel}`)
+          .on("click", Msg.TogglePanel({ panel: "scope" }))
           .children(
-            h.span.class("raw-order-lbl").children(activeOrder.label),
+            h.span.class("raw-pill-lbl").children(activeScopeLabel),
             icon(h, I.caret, 11),
           ),
         h.span.class("pill-sep").attr("aria-hidden", "true"),
         h.button
-          .class("pill-ico-btn raw-fmt-btn")
+          .class("raw-pill-trigger raw-order-btn", orderOpen && "is-open", sortHasDir && "has-dir")
           .attr("type", "button")
-          .attr("aria-label", "Format study script")
-          .attr("title", "Format .leaf script canonically")
+          .attr("aria-haspopup", "menu")
+          .attr("aria-expanded", orderOpen ? "true" : "false")
+          .attr(
+            "aria-label",
+            `Order .leaf blocks: ${activeSortGroup.label}${sortHasDir ? (sortIsAsc ? " ascending" : " descending") : ""}`,
+          )
+          .attr(
+            "title",
+            sortHasDir
+              ? sortIsAsc
+                ? (activeSortGroup.ascTitle ?? activeSortGroup.label)
+                : activeSortGroup.descTitle
+              : activeSortGroup.descTitle,
+          )
+          .on("click", Msg.TogglePanel({ panel: "order" }))
+          .children(
+            h.span.class("raw-pill-lbl").children(activeSortGroup.label),
+            sortHasDir
+              ? icon(h, sortIsAsc ? I.arrowUp : I.arrowDown, 12)
+              : icon(h, I.caret, 11),
+          ),
+        h.span.class("pill-sep").attr("aria-hidden", "true"),
+        h.button
+          .class(
+            "pill-ico-btn raw-fmt-btn",
+            needsCanonicalFormat ? "is-dirty" : "is-clean",
+          )
+          .attr("type", "button")
+          .attr("aria-label", fmtTitle)
+          .attr("title", fmtTitle)
           .on("click", Msg.FormatSource())
-          .children(icon(h, I.sparkles, 14)),
+          .children(
+            icon(h, I.sparkles, 14),
+            needsCanonicalFormat ? h.span.class("fmt-dot").attr("aria-hidden", "true") : null,
+          ),
       ),
+      scopeOpen
+        ? h.div
+            .class("popover-card raw-menu-popover is-scope")
+            .attr("role", "menu")
+            .attr("aria-label", "Script scope")
+            .children(
+              ...(
+                [
+                  { scope: "chapter" as const, label: chapterLabel },
+                  { scope: "book" as const, label: bookLabel },
+                  { scope: "all" as const, label: "All" },
+                ] as const
+              ).map((item) => {
+                const active = model.scriptScope === item.scope;
+                return h.button
+                  .key(`scp:${item.scope}`)
+                  .class("raw-menu-opt", active && "is-active")
+                  .attr("type", "button")
+                  .attr("role", "menuitemradio")
+                  .attr("aria-checked", active ? "true" : "false")
+                  .on("click", Msg.SetScriptScope({ scope: item.scope }))
+                  .children(
+                    h.span.class("raw-menu-lbl").children(item.label),
+                    h.span.class("raw-menu-mark").attr("aria-hidden", "true").children(
+                      active ? icon(h, I.check, 14) : null,
+                    ),
+                  );
+              }),
+            )
+        : null,
       orderOpen
         ? h.div
-            .class("popover-card order-popover")
+            .class("popover-card raw-menu-popover is-order")
             .attr("role", "menu")
             .attr("aria-label", "Order .leaf blocks")
             .children(
-              h.div.class("order-list").children(
-                ...ORDER_OPTIONS.map((opt) => {
-                  const active = opt.mode === model.orderMode;
-                  return h.button
-                    .key(`ord:${opt.mode}`)
-                    .class("order-opt", active && "is-active")
-                    .attr("type", "button")
-                    .attr("role", "menuitemradio")
-                    .attr("aria-checked", active ? "true" : "false")
-                    .on("click", Msg.ApplyOrder({ mode: opt.mode }))
-                    .children(
-                      h.span.class("order-opt-main").children(
-                        h.span.class("order-opt-label").children(opt.label),
-                        h.span.class("order-opt-hint").children(opt.hint),
-                      ),
-                      h.span.class("order-opt-check").attr("aria-hidden", "true").children(
-                        active ? icon(h, I.check, 14) : null,
-                      ),
-                    );
-                }),
-              ),
+              ...SORT_GROUPS.map((group) => {
+                const isDesc = model.orderMode === group.descMode;
+                const isAsc = Boolean(group.ascMode && model.orderMode === group.ascMode);
+                const active = isDesc || isAsc;
+                const targetMode = nextOrderForGroup(group, model.orderMode);
+                const title = active
+                  ? isAsc
+                    ? (group.ascTitle ?? group.descTitle)
+                    : group.descTitle
+                  : group.descTitle;
+                return h.button
+                  .key(`ord:${group.key}`)
+                  .class("raw-menu-opt", active && "is-active")
+                  .attr("type", "button")
+                  .attr("role", "menuitemradio")
+                  .attr("aria-checked", active ? "true" : "false")
+                  .attr("title", title)
+                  .on("click", Msg.ApplyOrder({ mode: targetMode }))
+                  .children(
+                    h.span.class("raw-menu-lbl").children(group.label),
+                    h.span.class("raw-menu-mark").attr("aria-hidden", "true").children(
+                      active
+                        ? group.ascMode
+                          ? icon(h, isAsc ? I.arrowUp : I.arrowDown, 13)
+                          : icon(h, I.check, 14)
+                        : null,
+                    ),
+                  );
+              }),
             )
         : null,
     );
@@ -1164,8 +1340,10 @@ function renderRawEditorBody(
             .attr(
               "placeholder",
               model.scriptScope === "chapter"
-                ? `No annotations in ${humanRefLabel(model.currentChapter)} yet — type @${model.currentChapter}.1 or switch to All`
-                : undefined,
+                ? `No annotations in ${humanRefLabel(model.currentChapter)} yet — type @${model.currentChapter}.1 or switch scope`
+                : model.scriptScope === "book"
+                  ? `No annotations in ${currentBookName(model.currentChapter)} yet — type @${currentBookCode(model.currentChapter)} or switch scope`
+                  : undefined,
             )
             .value(activeEditorText)
             .on("input", ({ value, selectionStart }) =>

@@ -55,7 +55,7 @@ import type {
 } from "../study-tools-types";
 import { getStudyTools } from "../study-tools-loader";
 
-export const Panel = Schema.Literals(["none", "chapter", "display", "omni", "script", "shortcuts", "order"]);
+export const Panel = Schema.Literals(["none", "chapter", "display", "omni", "script", "shortcuts", "scope", "order"]);
 export type Panel = typeof Panel.Type;
 
 export const ViewMode = Schema.Literals(["reader", "raw"]);
@@ -64,7 +64,7 @@ export type ViewMode = typeof ViewMode.Type;
 export const ScriptTab = Schema.Literals(["source", "export", "history", "ir", "spec"]);
 export type ScriptTab = typeof ScriptTab.Type;
 
-export const ScriptScope = Schema.Literals(["chapter", "all"]);
+export const ScriptScope = Schema.Literals(["chapter", "book", "all"]);
 export type ScriptScope = typeof ScriptScope.Type;
 
 export const ChapterEditorDraft = Schema.Struct({

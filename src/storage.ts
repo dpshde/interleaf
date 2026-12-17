@@ -1,6 +1,7 @@
 import { Effect, Schema } from "effect";
 import { Command, Component } from "effect/ui";
 import type { StudyCommitInput } from "./core/git-bundle";
+import { parseDocument } from "./core/parser";
 import {
   buildGitHubConnectUrl,
   computeLayersSignature,
@@ -1697,7 +1698,8 @@ export const FormatWithWasm = Command.make(
   ({ source }) =>
     Effect.promise(async () => {
       const tools = await ensureWasmReady();
-      return tools.formatDocument(source);
+      const hasErrors = parseDocument(source).diagnostics.some((d) => d.severity === "error");
+      return hasErrors ? tools.formatDocument(source) : tools.canonicalizeDocument(source);
     }),
 );
 

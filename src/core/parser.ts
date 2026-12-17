@@ -615,7 +615,7 @@ interface TopLevelSegment {
   readonly kind: "header" | "anchor" | "other";
   readonly startLine: number;
   readonly endLine: number;
-  readonly matchesChapter: boolean;
+  readonly matchesScope: boolean;
 }
 
 function anchorMatchesChapter(rawAnchor: string, chapterRef: string): boolean {
@@ -628,7 +628,17 @@ function anchorMatchesChapter(rawAnchor: string, chapterRef: string): boolean {
   return chapNum >= parsed.chapter && chapNum <= endChap;
 }
 
-function partitionTopLevelSegments(lines: readonly string[], chapterRef: string): TopLevelSegment[] {
+function anchorMatchesBook(rawAnchor: string, bookRef: string): boolean {
+  const bookCode = bookRef.split(".")[0]?.trim().toUpperCase() ?? "";
+  if (!bookCode) return false;
+  const parsed = parseRef(rawAnchor);
+  return Boolean(parsed && parsed.book === bookCode);
+}
+
+function partitionTopLevelSegments(
+  lines: readonly string[],
+  matchesAnchor: (rawAnchor: string) => boolean,
+): TopLevelSegment[] {
   const segments: TopLevelSegment[] = [];
   const isBlockStart = (line: string) =>
     line.startsWith("@") || /^chain\s+/i.test(line) || /^rule\s+/i.test(line);
@@ -648,7 +658,7 @@ function partitionTopLevelSegments(lines: readonly string[], chapterRef: string)
   let headerEnd = i;
   while (headerEnd > headerStart && lines[headerEnd - 1].trim() === "") headerEnd--;
   if (headerEnd > headerStart) {
-    segments.push({ kind: "header", startLine: headerStart, endLine: headerEnd, matchesChapter: false });
+    segments.push({ kind: "header", startLine: headerStart, endLine: headerEnd, matchesScope: false });
   }
 
   while (i < lines.length) {
@@ -684,14 +694,14 @@ function partitionTopLevelSegments(lines: readonly string[], chapterRef: string)
         kind: "anchor",
         startLine: start,
         endLine: end,
-        matchesChapter: anchorMatchesChapter(rawAnchor, chapterRef),
+        matchesScope: matchesAnchor(rawAnchor),
       });
     } else {
       segments.push({
         kind: "other",
         startLine: start,
         endLine: end,
-        matchesChapter: false,
+        matchesScope: false,
       });
     }
   }
@@ -705,13 +715,13 @@ export interface ChapterScriptSlice {
   readonly blockCount: number;
 }
 
-/**
- * Extracts only the `@REF` blocks belonging to `chapterRef` (e.g. `"ROM.8"`) from a full `.leaf` document.
- */
-export function extractChapterScript(source: string, chapterRef: string): ChapterScriptSlice {
+function extractScopedSlice(
+  source: string,
+  matchesAnchor: (rawAnchor: string) => boolean,
+): ChapterScriptSlice {
   const lines = source.replace(/\r\n/g, "\n").split("\n");
-  const segments = partitionTopLevelSegments(lines, chapterRef);
-  const matched = segments.filter((s) => s.matchesChapter);
+  const segments = partitionTopLevelSegments(lines, matchesAnchor);
+  const matched = segments.filter((s) => s.matchesScope);
   if (matched.length === 0) {
     return { text: "", lineMap: [], blockCount: 0 };
   }
@@ -731,26 +741,22 @@ export function extractChapterScript(source: string, chapterRef: string): Chapte
   return { text: outLines.join("\n"), lineMap, blockCount: matched.length };
 }
 
-/**
- * Splices edited chapter-scoped `.leaf` text back into the full `.leaf` document
- * without disturbing the header, other chapters, chains, or rules.
- */
-export function spliceChapterScript(
+function spliceScopedSlice(
   fullSource: string,
-  chapterRef: string,
-  editedChapterText: string,
+  matchesAnchor: (rawAnchor: string) => boolean,
+  editedText: string,
 ): string {
   const lines = fullSource.replace(/\r\n/g, "\n").split("\n");
-  const segments = partitionTopLevelSegments(lines, chapterRef);
+  const segments = partitionTopLevelSegments(lines, matchesAnchor);
   const segText = (seg: TopLevelSegment) => lines.slice(seg.startLine, seg.endLine).join("\n");
 
-  const firstMatchIdx = segments.findIndex((s) => s.matchesChapter);
+  const firstMatchIdx = segments.findIndex((s) => s.matchesScope);
   let before: TopLevelSegment[];
   let after: TopLevelSegment[];
 
   if (firstMatchIdx !== -1) {
-    before = segments.slice(0, firstMatchIdx).filter((s) => !s.matchesChapter);
-    after = segments.slice(firstMatchIdx).filter((s) => !s.matchesChapter);
+    before = segments.slice(0, firstMatchIdx).filter((s) => !s.matchesScope);
+    after = segments.slice(firstMatchIdx).filter((s) => !s.matchesScope);
   } else {
     let lastAnchorIdx = -1;
     for (let k = segments.length - 1; k >= 0; k--) {
@@ -769,11 +775,58 @@ export function spliceChapterScript(
     after = segments.slice(insertIdx);
   }
 
-  const editedTrimmed = editedChapterText.replace(/\r\n/g, "\n").trim();
+  const editedTrimmed = editedText.replace(/\r\n/g, "\n").trim();
   const parts: string[] = [];
   for (const s of before) parts.push(segText(s));
   if (editedTrimmed) parts.push(editedTrimmed);
   for (const s of after) parts.push(segText(s));
 
   return parts.length > 0 ? `${parts.join("\n\n")}\n` : "";
+}
+
+/**
+ * Extracts only the `@REF` blocks belonging to `chapterRef` (e.g. `"ROM.8"`) from a full `.leaf` document.
+ */
+export function extractChapterScript(source: string, chapterRef: string): ChapterScriptSlice {
+  return extractScopedSlice(source, (rawAnchor) => anchorMatchesChapter(rawAnchor, chapterRef));
+}
+
+/**
+ * Extracts all `@REF` blocks belonging to the book of `bookOrChapterRef` (e.g. `"ROM"` or `"ROM.8"`),
+ * including book-level (`@ROM`), chapter-level (`@ROM.8`), and verse-level blocks.
+ */
+export function extractBookScript(source: string, bookOrChapterRef: string): ChapterScriptSlice {
+  return extractScopedSlice(source, (rawAnchor) => anchorMatchesBook(rawAnchor, bookOrChapterRef));
+}
+
+/**
+ * Splices edited chapter-scoped `.leaf` text back into the full `.leaf` document
+ * without disturbing the header, other chapters, chains, or rules.
+ */
+export function spliceChapterScript(
+  fullSource: string,
+  chapterRef: string,
+  editedChapterText: string,
+): string {
+  return spliceScopedSlice(
+    fullSource,
+    (rawAnchor) => anchorMatchesChapter(rawAnchor, chapterRef),
+    editedChapterText,
+  );
+}
+
+/**
+ * Splices edited book-scoped `.leaf` text back into the full `.leaf` document
+ * without disturbing the header, other books, chains, or rules.
+ */
+export function spliceBookScript(
+  fullSource: string,
+  bookOrChapterRef: string,
+  editedBookText: string,
+): string {
+  return spliceScopedSlice(
+    fullSource,
+    (rawAnchor) => anchorMatchesBook(rawAnchor, bookOrChapterRef),
+    editedBookText,
+  );
 }
