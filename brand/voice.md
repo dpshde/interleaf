@@ -6,11 +6,14 @@ for: Writing README copy, docs, landing pages, UI microcopy, error messages, or 
 
 ## Tone
 - **Calm, concrete, and durable:** Write like a well-edited book preface or a clean man page, not a SaaS launch page.
-- **Show real artifacts over slogans:** Prefer a 10-line `.leaf` snippet or a measured number (`1,189 chapters`, `~537 KB binary`, `20,000 annotations in ~70 ms`) over adjectives like "blazingly fast", "revolutionary", or "AI-powered".
+- **Show real artifacts over slogans:** Prefer a live `.leaf` snippet or a measured number (`1,189 chapters`, `~2 MB UTF-8 file`, `20,000 annotations in ~15–70 ms`, `62 conformance vectors`) over adjectives like "blazingly fast", "revolutionary", or "AI-powered".
+- **Low-verbosity UI chrome:** Cut filler prepositions (`in`, `by`, `with` between filter chips), duplicate section badges, and verbose button labels (`+ Note` over `+ New margin note`, `QL` over `Edit Query Language`, `Highlight`/`Highlighted` over `Remove blue highlight`).
 - **Respect Scripture without being stuffy:** Warm, scholarly, and direct. Never cute, gamified, or preachy.
+- **Strict honesty:** Never invent testimonials, user counts, or paid tiers. Label multi-decade sample archives clearly as illustrative (`Illustrative 60-yr file`).
 
 ## Vocabulary
 Use these terms consistently:
+- **WASM** (never spell out `WebAssembly` in landing or UI copy)
 - **artifact** (not "item" or "record") for a `.leaf` statement (`mark`, `xref`, `note`, `read`, `chain`, `rule`)
 - **proposed** / **verified** for AI provenance state (never "approved by AI" or "auto-verified")
 - **margin note** or **sidenote** (not "comment" or "card")

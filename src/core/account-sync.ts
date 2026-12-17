@@ -143,13 +143,17 @@ export function saveAccountGrant(grant: AccountGrant | null): void {
   }
 }
 
-export async function startAccountOAuthSignIn(originOverride?: string): Promise<{ readonly error: string | null }> {
+export async function startAccountOAuthSignIn(
+  originOverride?: string,
+  redirectPath = "/",
+): Promise<{ readonly error: string | null }> {
   if (typeof window === "undefined") return { error: "Account sign-in requires a browser." };
   const origin = (originOverride ?? resolveAccountOrigin()).replace(/\/+$/, "");
   const verifier = randomB64u(32);
   const challenge = await sha256B64u(verifier);
   const state = `rb_${randomB64u(16)}`;
-  const redirectUri = `${window.location.origin}/?rb_auth=1`;
+  const normalizedPath = redirectPath.startsWith("/") ? redirectPath : `/${redirectPath}`;
+  const redirectUri = `${window.location.origin}${normalizedPath}?rb_auth=1`;
 
   const pending: PendingPkce = {
     verifier,

@@ -221,6 +221,7 @@ function renderTrustHtml({ slug, title, description, bodyHtml }) {
     <meta property="og:type" content="website" />
     <meta property="og:url" content="${canonical}" />
     <meta property="og:image" content="${SITE_ORIGIN}/og.svg" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="canonical" href="${canonical}" />
     <link rel="alternate" type="text/markdown" href="/${slug}.md" title="Markdown mirror" />
     <style>
@@ -405,7 +406,7 @@ for (const tp of TRUST_PAGES) {
   fs.writeFileSync(path.join(PUBLIC, `${tp.slug}.md`), tp.md);
 }
 
-// 7. Emit crisp minimal SVG OG image (/og.svg)
+// 7. Emit crisp minimal SVG OG image (/og.svg) and tentative folded-square favicon (/favicon.svg)
 fs.writeFileSync(
   path.join(PUBLIC, "og.svg"),
   `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
@@ -414,6 +415,18 @@ fs.writeFileSync(
   <text x="120" y="250" font-family="Georgia, serif" font-size="76" font-weight="500" fill="#221f1c">Interleaf</text>
   <text x="120" y="325" font-family="system-ui, sans-serif" font-size="30" fill="#6c665d">Agent-first, human-editable plain-text Bible study language (.leaf)</text>
   <text x="120" y="420" font-family="monospace" font-size="24" fill="#b8423e">@ROM.8.1-2  mark blue "no condemnation"  ·  strict human/AI blame</text>
+</svg>\n`,
+);
+
+fs.writeFileSync(
+  path.join(PUBLIC, "favicon.svg"),
+  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none">
+  <rect width="32" height="32" rx="5" fill="#c33d29" />
+  <rect x="4.5" y="4.5" width="23" height="23" stroke="#f8f6e7" stroke-width="1.6" />
+  <line x1="16" y1="4.5" x2="16" y2="27.5" stroke="#f8f6e7" stroke-width="1.2" opacity="0.72" />
+  <line x1="4.5" y1="16" x2="27.5" y2="16" stroke="#f8f6e7" stroke-width="1.2" opacity="0.72" />
+  <line x1="4.5" y1="4.5" x2="27.5" y2="27.5" stroke="#f8f6e7" stroke-width="1.1" opacity="0.6" />
+  <line x1="27.5" y1="4.5" x2="4.5" y2="27.5" stroke="#f8f6e7" stroke-width="1.1" opacity="0.6" />
 </svg>\n`,
 );
 

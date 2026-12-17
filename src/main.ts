@@ -11,7 +11,11 @@ if (!root) {
 
 const pathname = window.location.pathname.replace(/\/+$/, "") || "/";
 void initInterleafWasm().then(() => {
-  if (pathname === "/graph" || pathname === "/preview/graph") {
+  if (pathname === "/landing") {
+    void import("./landing/landing-page").then(({ mountLandingPage }) => {
+      mountLandingPage(root);
+    });
+  } else if (pathname === "/graph" || pathname === "/preview/graph") {
     document.title = "Interleaf — Graph View";
     void import("./extensions/graph-view").then(({ mountGraphView }) => {
       mountGraphView(root);

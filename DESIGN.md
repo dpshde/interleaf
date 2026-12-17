@@ -1,99 +1,228 @@
 # Interleaf Design System (`DESIGN.md`)
 
-Binding visual and interaction specification for Interleaf across all web surfaces: Reader & `⌘K` Omnibox (`src/styles.css`), Graph View (`src/extensions/graph-view.css`), and Docs (`scripts/docs-assets.mjs`). Every UI or CSS change MUST follow this file.
+Binding visual, architectural, and interaction specification for Interleaf across all web surfaces: **Landing** (`src/landing/landing.css`), **Reader & `⌘K` Omnibox** (`src/styles.css`), **Graph View** (`src/extensions/graph-view.css`), and **Docs** (`scripts/docs-assets.mjs`). Every UI or CSS change MUST follow this file.
 
-Source of truth for runtime CSS tokens: [`src/styles.css`](./src/styles.css). Brand identity and voice: [`brand/INDEX.md`](./brand/INDEX.md).
-
----
-
-## 1. Overview & Aesthetic Posture
-
-Interleaf is modeled on **interleaved historic Bibles**—printed Scripture interleaved with quiet blank pages for lifelong study.
-
-- **Scripture is the page; UI is whisper-quiet.** Chrome recedes into warm Paper/Ink margins. Reading flow is protected above all else.
-- **Calm editorial restraint over SaaS chrome.** Avoid dashboard card walls, heavy drop shadows, neon gradients, loud badge piles, or decorative emojis.
-- **Strict human–AI boundary.** Human study artifacts and AI-authored `proposed` artifacts are always visually distinct. Never blur provenance.
-- **Zero-layout-shift interactivity.** Hovering, focusing, or arrowing across controls must never jump, widen, or reflow neighboring elements.
+- Flagship brand & landing tokens: [`src/landing/landing.css`](./src/landing/landing.css)
+- Reader / App runtime tokens: [`src/styles.css`](./src/styles.css)
+- Brand identity, voice, and visual index: [`brand/INDEX.md`](./brand/INDEX.md)
+- Product positioning truth: [`PRODUCT.md`](./PRODUCT.md)
 
 ---
 
-## 2. Color System
+## 1. Aesthetic Posture & Brand World (`Uncut Washi Sheet`)
 
-All colors live as CSS custom properties in `.theme-paper` (light) and `.theme-ink` (dark) inside `src/styles.css`. **Never hardcode raw `#hex` or `rgba(...)` values inside component rules.**
+Interleaf is modeled on **historic interleaved Bibles**—printed Scripture bound with quiet blank leaves for lifelong study—and expressed through the **Uncut Washi Sheet** visual world (`seed:453a3eff0b6100fd`): one continuous folded sheet of Japanese kozo paper where raw `.leaf` plain text and calm Scripture reading live side by side across a single architectural crease.
 
-### Surfaces & Ink
+### Core Principles
+- **Prove permanence in one glance.** Never use SaaS phone mockups, stock photography, dashboard card walls, neon gradients, or developer-terminal clichés. Let paper texture, typography, hairlines, and live `.leaf` artifacts carry the page.
+- **Scripture is the page; UI is whisper-quiet.** Chrome recedes into warm paper/sumi margins. Keep controls compact, low-verbosity, and free of filler words or duplicate labels.
+- **Clear separation of raw text and reading UI.** Raw `.leaf` source sits on full-bleed **Matte Sumi Ink (`#1B1A18`)**; calm reading, querying, and inspection sit on **Fold White / Washi Cream (`#F7F4EA`)**. Never nest a grey code card inside a paper card.
+- **Strict human–AI boundary.** Human study artifacts and AI-authored `proposed` artifacts are always visually distinct (`--w-ai` / `--ai` violet strictly for AI-proposed, `--w-ok` / `--ok` green strictly for human-`verified`). Verifying never erases original `by ai:...` attribution.
+- **Zero-layout-shift interactivity.** Hovering, focusing, expanding rows, or switching active states must never jump, wrap toolbars, widen chips, or reflow neighboring columns.
 
-| Token | Paper (Light) | Ink (Dark) | Role |
+### Hard Banned Patterns (Never Ship)
+1. **No gold dots** anywhere (rejected as tacky decorative clutter). Use crisp architectural hairlines and `3px` progress bars instead.
+2. **No underlined text buttons.** Never style `<button>` elements with `text-decoration: underline` or underline-only `border-bottom` rules.
+3. **No doubled-up borders (resting or focused).** Never wrap bordered pills, selects, buttons, or inputs inside another bordered container, and never stack an offset `outline` around an already-bordered control.
+4. **No false spatial pointers.** Never place directional arrows (`→`) on a vertical tab, rail, or sidebar item pointing horizontally across a gutter unless the arrow points to a specific horizontally aligned row. When a tab controls an entire panel or multi-pane workbench, indicate selection with a quiet surface tint, active typography, and a flush edge bar—never a misleading arrow.
+5. **No decorative emojis in UI or docs.** Use minimal inline stroke SVGs only (`stroke="currentColor"` / `fill="currentColor"`).
+6. **No `border-left` accent stripes on rounded cards.** Use uniform `1px` borders (or square unrounded rules on margin callouts only).
+7. **No staggered right-edge toolbar columns.** Stacked right-aligned actions within a single pane (e.g. `+ Note`, `QL`, `Reset`, `Highlighted`) must share an exact `0px` right edge; keep toggle button labels invariant in width across collapsed/expanded states.
+8. **Use `WASM`, not `WebAssembly`**, in UI and landing copy.
+
+---
+
+## 2. Material Grounds & Texture Plates
+
+The Uncut Washi Sheet palette is built on **four physical grounds**—three subtle, seamless toroidal kozo paper texture plates (`assets/plates/`) and one matte ink surface for raw `.leaf` source:
+
+| Ground Class / Token | Asset / Base Color | Tile Size | Role |
 |---|---|---|---|
-| `--bg` | `#fdfcfa` | `#181716` | Primary page & modal canvas; text on solid accent fills |
-| `--subtle` | `#f5f3ee` | `#211f1d` | Secondary surfaces, token bars, quiet pills, code blocks |
-| `--hover` | `#efece5` | `#292624` | Hover tint on quiet controls |
-| `--border` | `#e8e3d9` | `#2f2c28` | Standard 1px hairline dividers and borders |
-| `--border-strong` | `#d4cdc0` | `#46413b` | Emphasized borders, modals, inputs, hover borders |
-| `--ink` | `#221f1c` | `#ece9e3` | Primary reading and UI ink |
-| `--ink-soft` | `#6c665d` | `#9e978d` | Secondary labels, subtitles, metadata |
-| `--ink-faint` | `#a49d92` | `#6c665e` | Micro-labels, keyboard hints, placeholders |
+| `.il-surface-vermilion` (`--w-vermilion`) | [`assets/plates/vermilion-kozo.png`](./assets/plates/vermilion-kozo.png) over `#C33D29` | `420px × 420px` | Left editorial sheet of the Folded Crease Spread; closing provenance trust band. Paired with subtle geometric SVG fold creases (`.il-crease-svg`). |
+| `.il-surface-washi` (`--w-cream`) | [`assets/plates/washi-cream.png`](./assets/plates/washi-cream.png) over `#F7F4EA` | `420px × 420px` | Right-hand study & query workbench, alternating below-the-fold sections (`#syntax`, `#portability`). |
+| `.il-surface-paper` (`--w-paper`) | [`assets/plates/washi-paper.png`](./assets/plates/washi-paper.png) over `#F0EADE` | `420px × 420px` | Alternating warm-paper sections (`#one-file`, `#queries`), colophon footer, syntax sample inlays. |
+| `.il-script-pane` (`--w-sumi-surface`) | Matte solid `#1B1A18` (no blotchy texture) | — | Full-bleed dark Sumi Ink surface dedicated to live raw `.leaf` syntax above the clean study UI. |
 
-### Semantic Accents
-
-Every solid semantic fill uses `color: var(--bg)` (never hardcoded `#ffffff` or `#000000`), guaranteeing WCAG AA+ contrast in both Paper and Ink:
-
-| Token | Paper | Ink | Contrast vs `--bg` | Strict Semantic Role |
-|---|---|---|---|---|
-| `--accent` / `--accent-soft` | `#b8423e` | `#e06c68` | 5.2:1 / 6.4:1 | Primary human focus, active selection, `@` anchors, `#tags`, active CTA |
-| `--ai` / `--ai-soft` | `#774ab2` | `#c2a0f2` | 6.1:1 / 8.3:1 | AI-authored / `proposed` provenance **only**. Never use for human actions |
-| `--ok` / `--ok-soft` | `#237449` | `#6cd09a` | 5.6:1 / 10.6:1 | Human-`verified` state, read indicators, passing checks |
-| `--guide` / `--guide-soft` | `#8c5c19` | `#e2b868` | 5.4:1 / 10.1:1 | Calm syntax guidance, query helpers, Strong's chips (never red alarms) |
-
-### Paper Highlights & Syntax
-- **Highlights (`--hl-gold`, `--hl-blue`, `--hl-green`, `--hl-pink`, `--hl-purple`, `--hl-orange`):** Translucent colored-pencil/highlighter washes rendered inline with `box-decoration-break: clone`, never opaque pills.
-- **Syntax (`--syn-*`):** Calibrated Paper/Ink tokens for `.leaf` keywords, headers, anchors, refs, Strong's codes, strings, operators, tags, comments, and dates.
+**Texture Craft Rules:**
+- Kozo plates must remain fine-grained and even—never blotchy or low-frequency cloudy—so body copy and hairlines retain clean readability.
+- Every raster in `assets/plates/` must carry embedded provenance metadata verified with `impeccable embed-prompt --scan assets/plates`.
 
 ---
 
-## 3. Typography
+## 3. Color System & Verified Contrast
 
-Three purposeful families, each with one job:
+**Never hardcode raw `#hex` or `rgba(...)` values inside component rules when a token exists.** Every foreground/background pair must meet WCAG AA (`>= 4.5:1` body, `>= 3:1` large display/UI).
 
+### A. Flagship Landing Tokens (`src/landing/landing.css` — Uncut Washi Sheet)
+
+#### Surfaces, Ink & Hairlines
+| Token | Value | Role |
+|---|---|---|
+| `--w-vermilion` | `#c33d29` | Primary vermilion kozo ground, primary CTA fills, active borders |
+| `--w-vermilion-deep` | `#a32e1d` | Hover fill for solid vermilion CTAs |
+| `--w-vermilion-ink` | `#9d2b1b` | High-contrast vermilion text on Fold White / Washi Cream (`>= 6.1:1`) |
+| `--w-fold-white` | `#f8f6e7` | Crisp bright paper fill for primary CTAs on vermilion, active progress bars, provenance specimen |
+| `--w-cream` | `#f7f4ea` | Primary right-leaf study & query surface |
+| `--w-paper` | `#f0eade` | Secondary warm-paper section ground & recessed table headers |
+| `--w-sumi` | `#1a1a1a` | Primary ink on light washi surfaces (`>= 15.5:1`) |
+| `--w-fade` | `#5c5851` | Secondary metadata, timestamps, muted labels (`>= 6.4:1` on cream) |
+| `--w-on-vermilion` | `#f8f6e7` | Display headline, wordmark, and active rail ink on vermilion (`>= 4.7:1`) |
+| `--w-on-vermilion-soft` | `#f6dfd4` | Lead body copy and inactive rail labels on vermilion |
+| `--w-rule-vermilion` | `rgba(195, 61, 41, 0.36)` | Structural vermilion hairlines (header bottom, section dividers) |
+| `--w-rule-vermilion-strong` | `#c33d29` | Major fold borders & table top rules |
+| `--w-rule-sumi` | `rgba(26, 26, 26, 0.14)` | Quiet hairline dividers between rows, toolbars, and footer |
+| `--w-rule-on-vermilion` | `rgba(248, 246, 231, 0.22)` | Hairline dividers on vermilion kozo |
+
+#### Matte Sumi Ink Source Pane (`.il-script-pane`)
+| Token | Value | Role |
+|---|---|---|
+| `--w-sumi-surface` | `#1b1a18` | Full-bleed dark ground for raw `.leaf` plain text |
+| `--w-sumi-text` | `#f2ede2` | Primary `.leaf` code ink (`>= 14.5:1`) |
+| `--w-sumi-muted` | `#a8a094` | Line metadata, dates, operators, ghost controls (`>= 6.4:1`) |
+| `--w-sumi-anchor` | `#f07867` | `@` anchors, `#tags`, canonical refs, Strong's codes (`>= 6.5:1`) |
+| `--w-sumi-ai` | `#c2a0f2` | `by ai:...` provenance tokens inside dark source (`>= 8.2:1`) |
+| `[data-hot="true"]` | `rgba(240, 120, 103, 0.14)` | Subtle wash for lines matching the current query |
+| `[data-focus="true"]` | `rgba(240, 120, 103, 0.24)` | Emphasized multi-line wash (`line..endLine`) for the actively inspected artifact |
+
+#### Semantic Accents & Paper Highlights
+| Token | Value | Strict Semantic Role |
+|---|---|---|
+| `--w-ok` / `--w-ok-soft` | `#1d6840` / `rgba(29, 104, 64, 0.1)` | Human-`verified` status, live sync connected indicator |
+| `--w-ai` / `--w-ai-soft` | `#683ea1` / `rgba(104, 62, 161, 0.1)` | AI-authored `proposed` provenance **only** (never human actions) |
+| `--w-hl-blue` | `rgba(84, 148, 224, 0.26)` | Inline blue phrase highlight wash (`box-decoration-break: clone`) |
+| `--w-hl-gold` | `rgba(195, 140, 41, 0.22)` | Inline gold phrase highlight wash (`box-decoration-break: clone`) |
+
+### B. App & Reading Surfaces (`src/styles.css` — `.theme-paper` & `.theme-ink`)
+
+All Reader, Omnibox, Graph View, and Docs surfaces share the same vermilion / sumi / warm-paper / violet-AI / green-verified semantic grammar via `.theme-paper` (light) and `.theme-ink` (dark):
+
+| Token | Paper (Light) | Ink (Dark) | Contrast vs `--bg` | Role |
+|---|---|---|---|---|
+| `--bg` | `#fdfcfa` | `#181716` | — | Primary page & modal canvas; text on solid accent fills |
+| `--subtle` | `#f5f3ee` | `#211f1d` | — | Secondary surfaces, token bars, quiet pills, code blocks |
+| `--hover` | `#efece5` | `#292624` | — | Hover tint on quiet controls |
+| `--border` | `#e8e3d9` | `#2f2c28` | — | Standard 1px hairline dividers and borders |
+| `--border-strong` | `#d4cdc0` | `#46413b` | — | Emphasized borders, modals, inputs, hover borders |
+| `--ink` | `#221f1c` | `#ece9e3` | `>= 14:1` | Primary reading and UI ink |
+| `--ink-soft` | `#6c665d` | `#9e978d` | `>= 5.4:1` | Secondary labels, subtitles, metadata |
+| `--ink-faint` | `#a49d92` | `#6c665e` | — | Micro-labels, keyboard hints, placeholders |
+| `--accent` / `--accent-soft` | `#b8423e` | `#e06c68` | `5.2:1` / `6.4:1` | Primary human focus, active selection, `@` anchors, `#tags`, active CTA |
+| `--ai` / `--ai-soft` | `#774ab2` | `#c2a0f2` | `6.1:1` / `8.3:1` | AI-authored / `proposed` provenance **only** |
+| `--ok` / `--ok-soft` | `#237449` | `#6cd09a` | `5.6:1` / `10.6:1` | Human-`verified` state, read indicators, passing checks |
+| `--guide` / `--guide-soft` | `#8c5c19` | `#e2b868` | `5.4:1` / `10.1:1` | Calm syntax guidance, query helpers, Strong's chips |
+
+Every solid semantic fill in Reader/App uses `color: var(--bg)` (never hardcoded `#ffffff` or `#000000`). Paper highlights (`--hl-gold`, `--hl-blue`, `--hl-green`, `--hl-pink`, `--hl-purple`, `--hl-orange`) render inline as translucent pencil/highlighter washes with `box-decoration-break: clone`.
+
+---
+
+## 4. Typography System
+
+### Flagship Editorial & Landing Stack (`src/landing/landing.css`)
+
+Four deliberate families, each with one strict job:
+
+| Role | Token | Family | Scale & Rhythm | Usage |
+|---|---|---|---|---|
+| Display | `--w-font-display` | `Puritan` (`700`) | Hero `clamp(3.15rem, 4.75vw, 4.45rem)` / `1.03` lh / `-0.025em` tracking (`13.6ch` max); Section H2 `clamp(2rem, 3.1vw, 2.85rem)` / `1.1` lh; Wordmark `20px` / `0.14em` tracking | Editorial headlines, wordmark, section titles |
+| UI & Copy | `--w-font-body` | `Source Sans 3` (`400`–`700`) | Lead `clamp(17.5px, 1.32vw, 19.5px)` / `1.54` lh; Body `16px` / `1.55` lh; Controls `12px–13.5px` / `600` weight | Pitch copy, navigation, buttons, filter selects, contrast tables |
+| Scripture & Notes | `--w-font-serif` | `Literata` (`400`–`600`) | Verse preview `15.5px` / `1.56` lh; Inspected margin notes `14.5px` / `1.54–1.56` lh | Bible passages and unfolded margin note prose |
+| Code & Metadata | `--w-font-mono` | `JetBrains Mono` (`400`–`600`) | `.leaf` source `13px` / `1.72` lh; Table dates/refs `12px`; Metadata/tags `11.5px` | `.leaf` plain text, BCV refs, Strong's codes, dates, decade years, QL |
+
+### Reader & App Stack (`src/styles.css`)
 | Role | Token | Family | Usage |
 |---|---|---|---|
-| Reading text | `--font-serif` | `Newsreader` (optional `Literata`) | Scripture prose, passage jump chips, verse previews, editorial titles |
-| UI chrome | `--font-ui` | `Plus Jakarta Sans` | Buttons, navigation, labels, microcopy, guidance |
-| Code & refs | `--font-mono` | `IBM Plex Mono` | `.leaf` source, BCV refs, Strong's codes, query tokens, keyboard hints |
+| Reading text | `--font-serif` | `Newsreader` (optional `Literata`) | Long-form Scripture reading (`660px` measure), verse previews |
+| UI chrome | `--font-ui` | `Plus Jakarta Sans` | Sticky reader header, Omnibox, popovers, guidance |
+| Code & refs | `--font-mono` | `IBM Plex Mono` | Script Drawer, BCV refs, Strong's, query tokens, keycaps |
 
-### Rules
-- **Measure:** Keep Scripture and docs prose within comfortable book measure (`660px` reader column; `clamp(38rem, …, 46rem)` docs).
-- **Tabular numerals:** Apply `font-variant-numeric: tabular-nums` to chapter grids, match counts, line numbers, and date stamps.
-- **Weight stability:** Never switch `font-weight` between inactive and active states on inline horizontal chips/tabs if doing so shifts neighbor widths.
-
----
-
-## 4. Layout & Spatial Rhythm
-
-- **Base rhythm:** 4px / 6px / 8px / 10px / 12px / 14px / 16px / 24px spacing cadence.
-- **Layer 0 (Book):** Sticky 3-control header (`passage`, `⌘K`, `Aa`, `script`), generous vertical reading rhythm, wide-margin Tufte sidenotes on desktop (`>= 1120px`), compact inline margin indicators below.
-- **Mobile (`<= 760px`):**
-  - Modals (Omnibox, Script Drawer) expand cleanly to `100dvh` full-screen sheets with `env(safe-area-inset-top)` and `env(safe-area-inset-bottom)`.
-  - Selection Dock snaps flush to the bottom edge as a rounded top sheet.
-  - All inputs on mobile use `font-size >= 16px` to prevent iOS Safari auto-zoom.
-  - Touch targets meet at least `32px–38px` compact chips and `44px–48px` primary rows.
+### Universal Typographic Rules
+- **Tabular numerals:** Always apply `font-variant-numeric: tabular-nums` to dates, match counts, line numbers, decade years, and chapter grids.
+- **Weight stability:** Never change `font-weight` between resting and active states on inline chips, tabs, or rows where doing so shifts neighbor widths.
+- **Comfortable measure:** Cap display headlines (`13.6ch`), editorial leads (`44ch`), section subheads (`60ch`), and Reader Scripture (`660px`).
 
 ---
 
-## 5. Elevation, Depth & Layering
+## 5. Layout Architecture & Folded Crease Geometry
 
-Shadows use warm ink (`rgba(28, 24, 20, …)`) in Paper and deep black (`rgba(0, 0, 0, …)`) in Ink—never harsh cold shadows on warm paper.
+### First Viewport — Balanced 50/50 Folded Crease Spread (`.il-hero`)
+- **Columns (desktop `> 1120px`):** `grid-template-columns: minmax(0, 1.02fr) minmax(585px, 0.98fr)` — a clean ~50/50 folded washi sheet where the pure Vermilion Kozo left leaf owns the hero narrative and the Washi Cream right leaf owns both the decade index rail and the live `.leaf` workbench.
+- **Zero-pixel horizontal seam alignment across the center crease:**
+  - **Top bar:** Both `.il-left-top` and `.il-right-top` are pinned to exact `height: 68px` with `1px` bottom hairlines aligned at `0px` across the center vertical crease.
+  - **Bottom bar:** Both `.il-left-footer` and `.il-right-footer` share `min-height: 50px` and `12px` vertical padding with `1px` top hairlines aligned at `0px` across the center crease.
+  - **Right-leaf stage (`.il-right-stage`):** Splits the right sheet into `116px minmax(0, 1fr)` — placing the 5-row `.il-decade-rail` (`repeat(5, minmax(0, 1fr))`) on a subtle Washi Paper strip directly alongside `.il-workbench` (`grid-template-rows: minmax(220px, 2fr) minmax(auto, 3fr)`). That `2fr / 3fr` ratio places the Sumi Ink / Fold White horizontal seam at exact `0px` alignment with the boundary between row `02 2006` and row `03 2019`.
+- **Hero optical placement:** `.il-hero-copy` sits vertically centered inside the pure vermilion `.il-left-main` with generous left optical push (`padding-left: clamp(48px, 7vw, 112px)`), anchoring the headline cleanly toward the center crease.
 
-| Token | Role |
-|---|---|
-| `--shadow-sm` | Active segmented-control pill, subtle floating button group |
-| `--shadow-md` | Floating popovers, autocomplete menus, Selection Dock |
-| `--shadow-lg` | `⌘K` Omnibox modal |
-| `--shadow-drawer` | Side Script Drawer (`-8px 0 32px`) |
-| `--scrim` | Modal backdrop tint paired with `backdrop-filter: blur(4px)` |
+### Below-the-Fold Editorial Sections
+- Max container width: `.il-wrap { max-width: 1240px; margin: 0 auto; }` with responsive horizontal padding `clamp(24px, 5vw, 72px)`.
+- **Scannable density & enclosed comparisons:** Keep section subheads to one crisp sentence and comparison cells to 1–2 short lines. Enclose multi-column comparison tables (`.il-contrast-table`) in a clean `1px solid var(--w-rule-vermilion)` Fold White frame with a subtle `var(--w-paper)` header bar and `1px` vertical column divider so dense side-by-side claims read cleanly without floating text walls.
+- Alternating paper material rhythm:
+  1. Hero Folded Crease Spread (Vermilion + Sumi Ink / Washi Cream)
+  2. `#one-file` — Washi Paper (Contrast Table + 5-step Fold Sequence)
+  3. `#syntax` — Washi Cream (Interactive 6-item Syntax Anatomy)
+  4. `#queries` — Washi Paper (Measured Scale Facts + Live Query Recipes)
+  5. `#portability` — Washi Cream (Live Local WASM Import/Export Converter)
+  6. Closing Snap Frame (`.il-close-snap`) — Vermilion Provenance Trust Band + Washi Paper Colophon Footer
 
-### Z-Index Ladder
-Never invent arbitrary z-index values. Use the semantic ladder:
+### Responsive Breakpoints
+- **`<= 1120px` (Tablet / Narrow Desktop):** Hero stacks to `1fr`, below-the-fold 2-column grids collapse to `1fr`, desktop snap scroll releases to natural document scroll.
+- **`<= 760px` (Mobile — verified zero horizontal overflow at `390×844`):**
+  - `.il-decade-rail` converts from a `124px` right-edge vertical rail into a horizontal 5-segment strip (`01 1998` – `05 2058`) with bottom `3px` progress bar (`scaleX`).
+  - `.il-right-top` hides in favor of compact `.il-mobile-reader-link` in the top vermilion bar.
+  - All text inputs (`textarea`, `input[type="text"]`) use `font-size: 16px` to prevent iOS Safari auto-zoom.
+  - Result rows adapt to a 2-line grid (`date · ref · prov · chevron` on row 1, wrapping summary on row 2).
+  - Reader modals expand to `100dvh` sheets with `env(safe-area-inset-top)` / `env(safe-area-inset-bottom)`.
+
+---
+
+## 6. Motion, Snap Scroll & Scroll Isolation
+
+### Timing & Easing
+- **Landing:** `--w-ease: cubic-bezier(0.16, 1, 0.3, 1)` (crisp paper-fold deceleration), `--w-dur: 180ms`.
+- **App / Reader:** `--dur-fast: 110ms`, `--dur-base: 160ms`, `--ease: cubic-bezier(0.2, 0, 0, 1)`.
+- **Reduced Motion:** Every stylesheet MUST include `@media (prefers-reduced-motion: reduce)` disabling animations and transitions; JS auto-cycle and custom snap animation check `prefers-reduced-motion` and jump cleanly without animation.
+
+### Weighted Zero-Delay Desktop Snap Scroll (`>= 1024px && >= 660px`)
+- Desktop landing locks to `100dvh` full-section snapping (`scroll-snap-type: y mandatory; scroll-snap-stop: always`) across all 6 stops (Hero, `#one-file`, `#syntax`, `#queries`, `#portability`, `.il-close-snap`).
+- Custom wheel handler fires immediately on `|deltaY| >= 4` with **zero accumulation delay** (first frame starts moving immediately via `520ms` `easeOutQuart`, `620ms` lock to absorb trackpad inertia) and supports `ArrowUp` / `ArrowDown` / `PageUp` / `PageDown` and in-page `#hash` anchor jumps.
+
+### Scroll Isolation Contract
+- **`.il-script-pane` (top-right raw `.leaf` source):** Strictly isolated (`overscroll-behavior: contain` + boundary `preventDefault()`). Scrolling inside the raw `.leaf` pane MUST NEVER scroll or snap the outer page, even at top/bottom bounds.
+- **`.il-ui-pane`, `.il-port-textarea`, `.il-port-output`:** Overflow-aware inner scrolling (`canInnerScroll`) — when content overflows, wheeling scrolls the inner pane cleanly before releasing to outer section navigation.
+
+---
+
+## 7. Normalized Button System, Focus, Radii & Elevation
+
+### Buttons (Mandatory Across All Surfaces)
+Every button across Landing, Reader, Graph View, and Docs obeys one normalized scale and variant grammar:
+
+- **Zero underlined buttons:** Never use `text-decoration: underline` or underline-only `border-bottom` on `<button>`.
+- **3-step height scale:**
+  - `sm` (`--w-btn-h-sm: 28px`): `0 10px` padding, `12px` UI text — compact toolbar controls, `+ Note`, `QL`, `Copy`, `Download .leaf`, `Highlight`, `Sign in`, `Create account`, tabs.
+  - `md` (`--w-btn-h-md: 36px`): `0 14px` padding, `12.5px–13px` UI text — header CTA (`OPEN READER`), modal/form submits.
+  - `lg` (`--w-btn-h-lg: 44px`): `0 20px` padding, `13.5px` UI text — primary hero & footer CTAs (`UNFOLD A .LEAF FILE`, `IMPORT YOUR NOTES`, `OPEN WEB READER`).
+- **3-variant hierarchy:**
+  - `solid`: Primary emphasis fill + `1px solid` matching border with AA+ foreground (`--w-fold-white` on vermilion, `--w-vermilion` on washi, `var(--accent)` + `color: var(--bg)` in Reader).
+  - `outline`: Secondary emphasis `1px solid` hairline border on transparent/canvas fill.
+  - `ghost`: Tertiary emphasis `1px solid transparent`, revealing a calm flat hover wash (`rgba(26, 26, 26, 0.06)` on cream; `rgba(242, 237, 226, 0.08)` on Sumi Ink) — never an underline.
+- **Uniform craft:** `inline-flex`, centered alignment, `font-weight: 600`, consistent radius (`4px` on Landing), `white-space: nowrap`, invariant width/weight across all states.
+- **Single-select active inversion & CTA hierarchy:** On sections without a competing solid Vermilion CTA (`.il-step-cell` in `#one-file`, `.il-anatomy-row` in `#syntax`, `.il-qtab-btn` in `#queries`), invert the single active selector cleanly to solid Vermilion (`--w-vermilion` fill, `--w-on-vermilion` text). On sections that HAVE a primary Vermilion CTA (e.g. `#portability`'s `Sign in to import` / `Import to my .leaf`), invert active preset/format selector tabs (`.il-preset-btn[aria-pressed="true"]`) to **Matte Sumi Ink (`--w-sumi-surface` + `--w-sumi-text`)** so Vermilion remains the single unmistakable primary CTA and secondary actions (`Upload file`, `Download`) read clearly via unified light-surface `outline` (`#fffefa` fill, `rgba(26,26,26,0.28)` border, `--w-sumi` text) ahead of `ghost` utilities (`Copy`, `Reset`). Reserve subtle washes for multi-active filter controls (`.il-qselect`), expanded rows, and the hero `.il-decade-rail` (adjacent to the Vermilion left leaf).
+
+### Flush Single-Border Focus (Zero Doubled Borders)
+- **Bordered controls** (`.il-qselect`, buttons with borders, inputs, `.il-step-cell`): MUST NOT draw an offset focus `outline` around the border. Use `outline: none` and strengthen the existing border flush:
+  ```css
+  outline: none;
+  border-color: var(--w-vermilion); /* or var(--w-fold-white) on vermilion / var(--w-sumi-text) on sumi */
+  box-shadow: inset 0 0 0 1px var(--w-vermilion);
+  ```
+- **Unbordered controls** (nav links, footer links, `.il-result-row`): Use crisp `2px solid var(--w-vermilion)` (`outline-offset: 2px`, or `-2px` inside scrollable containers so rings never clip).
+
+### Shapes & Radii
+- **Landing (Uncut Washi Sheet):** Sharp fine-paper corners — `--w-rad-xs: 4px`, `--w-rad-sm: 4px`, `--w-btn-radius: 4px`.
+- **Reader / App (`src/styles.css`):** 5-token scale — `--radius-xs: 4px`, `--radius-sm: 6px`, `--radius-md: 10px`, `--radius-lg: 12px`, `--radius-pill: 999px`.
+
+### Elevation & Z-Index Ladder (App Surfaces)
+Landing uses **zero drop shadows**—depth comes strictly from surface ground contrast (Vermilion vs Sumi Ink vs Washi Cream) and `1px` hairlines. Reader/App surfaces use warm ink shadows (`rgba(28, 24, 20, …)` in Paper; deep black in Ink) and a strict semantic z-index ladder:
 - `--z-nav: 35` — sticky reader header
 - `--z-dock: 40` — floating selection dock & graph toast
 - `--z-popover: 45` — chapter/display popovers (backdrop `44`)
@@ -103,47 +232,40 @@ Never invent arbitrary z-index values. Use the semantic ladder:
 
 ---
 
-## 6. Shapes & Radii
+## 8. Signature Components & Interactive Patterns
 
-Use the 5-token radius scale—no ad-hoc `3px`/`5px`/`7px`/`9px` drift on new components:
+### 1. Decade Rail & Directional Sync (`.il-decade-rail`)
+- Anchored inside the **left edge of the right Washi sheet** (`.il-right-stage`, `116px` wide, `rgba(240, 234, 222, 0.58)` subtle Washi Paper ground with `1px solid var(--w-rule-sumi)` right rule), visually binding the 60-year timeline directly to the live `.leaf` workbench.
+- 5 equal full-height rows (`01 1998` – `05 2058`), separated by inset hairlines (`left: 14px; right: 14px; background: var(--w-rule-sumi)`).
+- Inactive rows use Sumi Black years (`--w-sumi`) and Ink Fade labels (`--w-fade`); the active row shifts to a calm vermilion wash (`rgba(195, 61, 41, 0.09)`), Vermilion Ink numbers/years (`--w-vermilion-ink`), and a `3px` vermilion progress edge flush against the workbench (`5.5s` smooth auto-advance, pausing immediately on interaction). **No horizontal pointer arrow (`→`)**, since each decade updates the whole dual-pane workbench rather than the single row adjacent to it.
+- Switching folds triggers a subtle horizontal slide-in (`il-sync-slide`, `280ms`) on the verse preview and results list, reinforcing left→right causality.
 
-| Token | Value | Usage |
-|---|---|---|
-| `--radius-xs` | `4px` | Badges, `ESC`/`⌘K` keycaps, inline highlights, code tags |
-| `--radius-sm` | `6px` | Chips, suggestion pills, selects, compact buttons, inputs |
-| `--radius-md` | `10px` | CTA cards, popovers, dropdowns, floating dock, panels |
-| `--radius-lg` | `12px` | `⌘K` omnibox modal and dialog surfaces |
-| `--radius-pill` | `999px` | Circular color swatches, provenance pills |
+### 2. Dual-Pane Synchronized Live Workbench (`.il-workbench`)
+- **Top (`2fr` — `.il-script-pane`):** Full-bleed Matte Sumi Ink raw `.leaf` source (`dylan-bible.leaf` or authenticated user's `personal.leaf`) with real `tokenizeScriptLine` highlighting, `Copy`, and `Download .leaf`.
+- **Bottom (`3fr` — `.il-ui-pane`):** Compact Fold White interactive study & query workspace:
+  1. **Single-line Account & Action strip (`.il-account-bar`):** `route.bible  Sign in  Create account` (or live sync status + `My .leaf` / `Demo` toggle when signed in) on the left; solid vermilion `+ Note` CTA on the right. Supports real OAuth 2.1 + PKCE (`startAccountOAuthSignIn(..., "/landing")`) and live note writes via `insertIntoRefBlock` + `UserLeafDO`.
+  2. **Single-line Visual Query Builder (`.il-qbuilder`):** Four native `<select>` building blocks (`Notes` / `Romans` / `Anyone` / `Any tag`) with **zero filler prepositions** (`in`/`by`/`with`), paired on the **same single row** with compact match count (`4 matches`) and a fixed-width `QL` toggle button (keeping exact `0px` right-edge alignment across `+ Note`, `QL`, `Reset`, and `Highlighted`). Expanding `QL` reveals a standalone bordered `.il-ql-input` beside a sibling `Reset` button (never a bordered button wrapped inside a bordered input box).
+  3. **Unboxed Scripture Preview (`.il-verse-stage`):** `Romans 8:1–2 BSB` + `Highlighted`/`Highlight` toggle directly on Fold White paper (no inner box).
+  4. **Inline Artifact / Note Inspector (`.il-results-list`):** Hairline-separated rows (`date · ref · summary · provenance · chevron`). Clicking or pressing `Enter`/`Space` unfolds the full artifact right inside the row (`aria-expanded="true"`):
+     - Multi-line outline notes render as clean `Literata` bullets with formatted `[[REF]]` links and `(G2631)` Strong's codes.
+     - Marks render with inline highlight washes; chains and xrefs render with crisp inline SVG arrows (`→` / `↔`, never ugly raw ASCII `->`).
+     - Quiet borderless mono footer shows `#tags`, full provenance (`human:dylan · 2006-09-18` / `proposed · ai:...` / `verified ...`), and exact source line range (`L08–10`).
+     - Expanding a row simultaneously scrolls the top Sumi Ink `.leaf` pane and highlights every line in `line..endLine` (`data-focus="true"`).
+     - Clicking `Verify` on an AI-proposed row targets that specific line (`verifyLineInSource`) while preserving original `by ai:...` attribution.
+
+### 3. Omnibox (`⌘K`) & Reader Layer 0 (`src/styles.css`)
+- **Layer 0 (Book):** Sticky 3-control header (`passage`, `⌘K`, `Aa`, `script`), generous vertical reading rhythm, wide-margin Tufte sidenotes on desktop (`>= 1120px`), compact inline margin indicators below.
+- **Omnibox (`⌘K`):** Empty open shows a compact launcher (Quick Actions 2×2 grid, serif passage jump chips, Topics & Strong's). Active search promotes **at most one** decisive top-hit CTA above the flat results list. Active selection uses a soft tinted wash (`--accent-soft` or `--ai-soft`)—never a loud full-saturation inverted block.
+- **Unified query bar:** Committed tokens, inline enum `<select>` chips, and rule-pin swatches live in **one** `.token-bar` strip with zero-shift fixed-height (`18px`) completion detail below.
+- **Valid semantics:** Never nest `<button>` inside `<button>` (use `div[role="button"]` on container rows holding inline action buttons like `Verify`).
 
 ---
 
-## 7. Motion, Focus & Accessibility
+## 9. Verification & Asset Provenance Checklist
 
-- **Timing tokens:** `--dur-fast: 110ms`, `--dur-base: 160ms`, `--ease: cubic-bezier(0.2, 0, 0, 1)`.
-- **Reduced motion:** Every stylesheet MUST include `@media (prefers-reduced-motion: reduce)` disabling transitions and animations.
-- **Native color scheme:** `.theme-paper` declares `color-scheme: light`; `.theme-ink` declares `color-scheme: dark` so native scrollbars and `<select>` menus match the active theme.
-- **Keyboard focus:** Every interactive element (`button`, `a`, `select`, `[role="button"]`) MUST show a crisp `:focus-visible` indicator (`2px solid var(--accent)`, `outline-offset: 2px`). Never write `outline: none` unless the element provides an explicit `:focus` / `:focus-visible` border or ring.
-- **Text selection:** Use warm vermilion `--sel-tint` for `::selection`.
-- **Icons:** Clean minimal inline SVGs only (`fill="currentColor"` / `stroke="currentColor"`). Never decorative emojis.
-
----
-
-## 8. Components & Anti-Slop Guardrails
-
-### Omnibox (`⌘K`)
-- **Separate by condition:** Empty open shows a compact above-the-fold launcher (Quick Actions 2×2 grid, serif Passage jump chips, Topics & Strong's). Active search promotes **at most one** decisive top-hit CTA above the dense flat results list.
-- **Calm active selection:** Resting Quick Action and Hero CTA cards sit on calm Paper/Ink surfaces (`--subtle` / `--bg`). The currently active card uses a soft tinted wash (`--accent-soft` or `--ai-soft`) with a tinted border and primary `--ink` text—never a loud full-saturation inverted block.
-- **Unified query bar:** Committed tokens (`[verses ▾]`, inline enum `<select>` chips, `group:`), inline completions, and rule-pin swatches live in **one** `.token-bar` strip—never stacked double-bordered bars.
-- **Zero-shift suggestions:** Completion pills keep invariant width and weight; the active completion's description and `← → · Tab ⇥` hint render in a fixed-height `18px` line below (`.tok-ac-detail`).
-- **Enum controls:** Render query targets, `group by`, and known enum `where` clauses as real inline `<select>` controls with `+ New …` / `+ Custom …` entry on open enums.
-
-### Do's and Don'ts
-- **Do** preserve calm whitespace around Scripture; let paper, typography, and subtle borders do the work.
-- **Do** reuse `.theme-paper` / `.theme-ink` tokens across Reader, Graph View, and Docs.
-- **Do** verify WCAG AA contrast in **both** Paper and Ink whenever inverting text on an accent fill.
-- **Don't** flood multiple sibling cards with solid accent backgrounds at the same time.
-- **Don't** use `--ai` violet on non-AI actions, queries, or chrome.
-- **Don't** hardcode `#ffffff`, `#000000`, or raw `rgba(...)` shadows outside the token block.
-- **Don't** ship controls that shift sibling widths or wrap rows when selection changes.
-- **Don't** nest `<button>` inside `<button>` (use `div[role="button"]` on container rows that hold inline action buttons like `Verify`).
-- **Don't** combine an accent `border-left` stripe with `border-radius` on cards or boxes—use a uniform 1px border (or a square/unrounded rule on margin callouts only).
+Before claiming any UI or design change done, verify:
+1. **TypeScript & Tests:** `bun run typecheck` (or full `bun run check` before shipping).
+2. **Design & Anti-Slop Lint:** `impeccable detect --json src/landing/landing-page.ts src/landing/landing.css` MUST return `[]`.
+3. **Raster Provenance:** `impeccable embed-prompt --scan assets/plates` MUST report `0 missing`.
+4. **Visual Inspection:** Capture and inspect desktop (`1440×900`, resting + expanded inspector states) and true mobile (`390×844` via CDP emulation, `scrollWidth === 390`).
+5. **Contrast & Motion:** Confirm AA+ contrast on Vermilion, Fold White, Washi Paper, and Sumi Ink; confirm `prefers-reduced-motion` disables transitions and auto-cycle.

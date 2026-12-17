@@ -247,7 +247,14 @@ function resolveDocsMarkdownPath(pathname: string): string | null {
   return null;
 }
 
-const EXTRA_VIEW_SPA_ROUTES = new Set(["/graph", "/graph/", "/preview/graph", "/preview/graph/"]);
+const EXTRA_VIEW_SPA_ROUTES = new Set([
+  "/graph",
+  "/graph/",
+  "/preview/graph",
+  "/preview/graph/",
+  "/landing",
+  "/landing/",
+]);
 
 const MARKDOWN_ROUTES: Readonly<Record<string, string>> = {
   "/": "/index.md",

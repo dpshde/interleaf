@@ -1,25 +1,37 @@
 ---
-for: Designing or changing UI layout, typography, Paper/Ink colors, icons, or OG/marketing graphics.
+for: Designing or changing UI layout, typography, colors, textures, buttons, icons, or marketing graphics.
 ---
 
 # Visual Language
 
-Source of truth for all CSS tokens: `src/styles.css` (`.theme-paper` and `.theme-ink`). Do not invent one-off hex colors when a token exists.
+Binding master specification: [`DESIGN.md`](../DESIGN.md).
+Runtime CSS token sources of truth:
+- **Landing / Flagship Brand (`Uncut Washi Sheet`):** [`src/landing/landing.css`](../src/landing/landing.css)
+- **Reader / Omnibox / Graph / Docs (`Paper` & `Ink`):** [`src/styles.css`](../src/styles.css)
 
-## Posture: Calm Book-Style Reader
-- **Scripture is the page; UI is whisper-quiet.** Chrome recedes into warm paper/ink margins (sticky 3-control header, wide-margin Tufte sidenotes, floating selection dock that appears only when text is selected).
-- **Protect reading flow.** Avoid modal clutter, heavy drop shadows, dashboard cards, or noisy badges on the reading surface.
-- **Icons:** Clean, minimal inline SVGs only. No emojis in UI.
+Do not invent one-off hex colors, ad-hoc button sizes, or extra border wrappers when a token exists.
+
+## Posture: Uncut Washi Sheet & Calm Book Reader
+- **Two surfaces, one craft:** The landing page presents an asymmetric **Folded Crease Spread**—a Vermilion Kozo left sheet (`#C33D29`) paired across a crisp vertical crease with a dual-pane right workbench (**Matte Sumi Ink `#1B1A18`** raw `.leaf` syntax on top, **Fold White `#F7F4EA`** calm study UI below). Inside the Reader, Scripture owns the page while chrome recedes into warm Paper/Ink margins.
+- **Material textures:** Landing grounds use fine-grained, seamless toroidal kozo paper plates (`assets/plates/vermilion-kozo.png`, `washi-cream.png`, `washi-paper.png`) with embedded provenance—never blotchy clouds or stock photos.
+- **Zero drop-shadow clutter on Landing:** Establish hierarchy through ground contrast, typography scale, and `1px` hairlines aligned at `0px` across structural seams.
+
+## Non-Negotiable Visual Rules
+- **No gold dots:** Never use gold indicator dots anywhere. Use architectural hairlines and `3px` progress bars.
+- **No false spatial pointers:** Never place directional arrows (`→`) on vertical tabs or rail buttons pointing horizontally across a border unless they point to a specific aligned row; when a tab controls an entire multi-pane workspace, use a calm surface tint, active text color, and flush edge bar instead.
+- **No underlined text buttons:** Never style `<button>` elements with `text-decoration: underline` or underline-only `border-bottom`. Follow the normalized 3-size (`sm` 28px / `md` 36px / `lg` 44px) × 3-variant (`solid` / `outline` / `ghost`) button system in `DESIGN.md`, with consistent `4px` radius (Landing), `font-weight: 600`, exact `0px` right-edge alignment across stacked pane actions, and zero layout shift.
+- **No doubled-up borders (resting or focused):** Never wrap bordered selects, chips, buttons, or inputs inside another bordered box, and never stack an offset focus `outline` around a bordered control—strengthen the single border flush (`inset 0 0 0 1px`) on `:focus-visible`.
+- **Clean inline SVGs only:** Minimal stroke SVGs (`stroke="currentColor"` / `fill="currentColor"`). Never decorative emojis, and never raw ASCII `->` / `<->` in rendered reading UI (render inline SVG arrows).
 
 ## Typography
-- **Reading text:** `Newsreader` (serif) — generous measure and book-like rhythm.
-- **UI chrome:** `Plus Jakarta Sans` (sans) — quiet, legible, small-scale controls.
-- **`.leaf` syntax, refs, shortcuts:** `IBM Plex Mono` (monospace).
+- **Landing (Uncut Washi Sheet):** `Puritan` (display headlines & wordmark), `Source Sans 3` (UI chrome & copy), `Literata` (Scripture & inspected margin notes), `JetBrains Mono` (`.leaf` syntax, timestamps, refs, QL).
+- **Reader & App:** `Newsreader` (Scripture reading), `Plus Jakarta Sans` (UI chrome), `IBM Plex Mono` (code, refs, shortcuts).
+- Always use `font-variant-numeric: tabular-nums` on years, dates, match counts, and line numbers.
 
 ## Semantic Color Roles
-Colors carry meaning across both **Paper** (`#fdfcfa` bg, `#221f1c` ink) and **Ink** (`#181716` bg, `#ece9e3` ink):
-- **Vermilion (`--accent`):** Primary human focus, active selection, `@` anchors, and tags.
-- **Violet (`--ai`):** AI-authored / `proposed` provenance. Never use violet for ordinary human actions.
-- **Green (`--ok`):** Human-`verified` state and passing checks.
-- **Ochre (`--guide`):** Calm syntax suggestions and writing guidance (never red compiler alarms).
-- **Paper highlights (`--hl-gold`, `--hl-blue`, `--hl-green`, `--hl-pink`, `--hl-purple`, `--hl-orange`):** Translucent washes meant to read like colored pencil or highlighter on paper, never opaque pills.
+Colors carry the same meaning across Uncut Washi Sheet (`--w-*`) and Reader Paper/Ink (`--*`):
+- **Vermilion (`--w-vermilion` `#C33D29` / `--accent` `#B8423E`):** Editorial ground, primary human focus, `@` anchors, `#tags`, active controls.
+- **Sumi Ink (`--w-sumi` `#1A1A1A` / `--w-sumi-surface` `#1B1A18`):** Primary ink and full-bleed raw `.leaf` source surface.
+- **Violet (`--w-ai` `#683EA1` / `--ai` `#774AB2` / `#C2A0F2`):** AI-authored `proposed` provenance **only**. Never use violet for human actions.
+- **Green (`--w-ok` `#1D6840` / `--ok` `#237449`):** Human-`verified` state, live sync connected status, passing checks.
+- **Paper highlights (`--w-hl-blue`, `--w-hl-gold`, `--hl-*`):** Translucent inline washes with `box-decoration-break: clone`, never opaque pills.

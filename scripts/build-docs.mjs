@@ -551,6 +551,7 @@ function renderDocPageHtml(page, pages, groups, isIndex = false) {
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:title" content="${escapeHtml(fullTitle)}" />
     <meta name="twitter:description" content="${escapeHtml(page.description)}" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="theme-color" content="#fdfcfa" media="(prefers-color-scheme: light)" />
     <meta name="theme-color" content="#181716" media="(prefers-color-scheme: dark)" />
     <link rel="canonical" href="${canonicalUrl}" />
