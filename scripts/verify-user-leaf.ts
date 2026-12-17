@@ -39,7 +39,6 @@ function createBunD1(): D1DatabaseLike {
     "0003_passkey_name.sql",
     "0004_auth_indexes.sql",
     "0005_google_auth.sql",
-    "0006_reading_circles.sql",
   ]) {
     db.exec(readFileSync(resolve(ROOT, "migrations", file), "utf8"));
   }
@@ -909,38 +908,74 @@ async function run() {
   assert(disconnectBackupRes.status === 200, "DELETE /api/me/backup/github must disconnect cleanly");
   assert(scheduledAlarms.get(userId) === null, "disconnecting cold backup must cancel DO alarm");
 
-  // 10b. Reading Circles (/v2/circles*): create, public invite preview, checkoff, mirror from /api/me/mutate, list, delete
-  const createCircleRes = await workerDefault.fetch(
+  // 10b. Legacy route.bible social paths (/v2/circles*, /v2/profile*, /v2/profiles/*, /u/:handle/avatar):
+  // - Standalone Interleaf (no ROUTE_BIBLE binding) returns 410 cleanly without any social tables.
+  // - With ROUTE_BIBLE bound, forwards to https://route.bible/api/* and /u/:handle/avatar preserving auth,
+  //   mirrors schedule.day.set events, and triggers /api/social/account cleanup on account deletion.
+  const standaloneCirclesRes = await workerDefault.fetch(
     new Request("https://account.route.bible/v2/circles", {
-      method: "POST",
-      headers: {
-        authorization: `Bearer ${ownerToken}`,
-        "content-type": "application/json",
-      },
-      body: JSON.stringify({
-        planId: "bible-in-a-year",
-        planName: "The Bible in a Year",
-        startDate: "2026-01-01",
-        displayName: "Dylan",
-        initialCompletedDates: ["2026-12-15"],
-      }),
+      headers: { authorization: `Bearer ${ownerToken}` },
     }),
     workerEnv,
   );
-  assert(createCircleRes.status === 201, "POST /v2/circles must create a circle");
-  const createdCircle = ((await createCircleRes.json()) as {
-    circle: { id: string; inviteCode: string; checksByDate: Record<string, string[]>; members: Array<{ displayName: string }> };
-  }).circle;
-  assert(createdCircle.id.startsWith("rc_") && createdCircle.members.length === 1, "created circle must have owner member");
-  assert(createdCircle.checksByDate["2026-12-15"]?.includes(userId), "initial completed dates must seed circle checks");
+  assert(standaloneCirclesRes.status === 410, "standalone Interleaf without ROUTE_BIBLE must return 410 on /v2/circles");
 
-  const invitePreviewRes = await workerDefault.fetch(
-    new Request(`https://account.route.bible/v2/circles/invite/${createdCircle.inviteCode}`),
-    workerEnv,
+  const forwardedCalls: Array<{ method: string; path: string; auth: string | null; body: string }> = [];
+  const workerEnvWithBridge = {
+    ...workerEnv,
+    ROUTE_BIBLE: {
+      fetch: async (input: Request | string) => {
+        const req = typeof input === "string" ? new Request(input) : input;
+        const u = new URL(req.url);
+        const bodyText = req.method === "GET" || req.method === "HEAD" ? "" : await req.text();
+        forwardedCalls.push({
+          method: req.method,
+          path: `${u.pathname}${u.search}`,
+          auth: req.headers.get("authorization"),
+          body: bodyText,
+        });
+        if (u.pathname === "/u/dpshde/avatar") {
+          return new Response("webp-bytes", {
+            status: 200,
+            headers: { "content-type": "image/webp", "cache-control": "public, max-age=31536000, immutable" },
+          });
+        }
+        return Response.json({ forwarded: true, path: u.pathname });
+      },
+    },
+  };
+
+  const bridgeCirclesRes = await workerDefault.fetch(
+    new Request("https://account.route.bible/v2/circles", {
+      headers: { authorization: `Bearer ${ownerToken}` },
+    }),
+    workerEnvWithBridge,
   );
-  assert(invitePreviewRes.status === 200, "GET /v2/circles/invite/:code must work unauthenticated");
-  const invitePreview = ((await invitePreviewRes.json()) as { invite: { planName: string; creatorName: string } }).invite;
-  assert(invitePreview.planName === "The Bible in a Year" && invitePreview.creatorName === "Dylan", "invite preview must match circle");
+  assert(bridgeCirclesRes.status === 200, "GET /v2/circles must forward cleanly when ROUTE_BIBLE is bound");
+  assert(
+    forwardedCalls.at(-1)?.path === "/api/circles" &&
+      forwardedCalls.at(-1)?.auth === `Bearer ${ownerToken}`,
+    "GET /v2/circles must rewrite to /api/circles preserving Authorization header",
+  );
+
+  const bridgeProfileRes = await workerDefault.fetch(
+    new Request("https://account.route.bible/v2/profiles/dpshde?today=2026-12-17"),
+    workerEnvWithBridge,
+  );
+  assert(bridgeProfileRes.status === 200, "GET /v2/profiles/:handle must forward cleanly");
+  assert(
+    forwardedCalls.at(-1)?.path === "/api/profiles/dpshde?today=2026-12-17",
+    "GET /v2/profiles/:handle must rewrite to /api/profiles/:handle preserving query",
+  );
+
+  const bridgeAvatarRes = await workerDefault.fetch(
+    new Request("https://account.route.bible/u/dpshde/avatar?v=1"),
+    workerEnvWithBridge,
+  );
+  assert(
+    bridgeAvatarRes.status === 200 && bridgeAvatarRes.headers.get("content-type") === "image/webp",
+    "GET /u/:handle/avatar must forward cleanly for legacy iOS builds",
+  );
 
   const mirrorMutRes = await workerDefault.fetch(
     new Request("https://account.route.bible/api/me/mutate", {
@@ -965,121 +1000,13 @@ async function run() {
         ],
       }),
     }),
-    workerEnv,
+    workerEnvWithBridge,
   );
   assert(mirrorMutRes.status === 200, "POST /api/me/mutate with schedule.day.set must succeed");
-
-  const listCirclesRes = await workerDefault.fetch(
-    new Request("https://account.route.bible/v2/circles", {
-      headers: { authorization: `Bearer ${ownerToken}` },
-    }),
-    workerEnv,
-  );
-  assert(listCirclesRes.status === 200, "GET /v2/circles must list user circles");
-  const listedCircles = ((await listCirclesRes.json()) as {
-    circles: Array<{ id: string; checksByDate: Record<string, string[]> }>;
-  }).circles;
   assert(
-    listedCircles.length === 1 && Boolean(listedCircles[0]?.checksByDate["2026-12-17"]?.includes(userId)),
-    "schedule.day.set sidecar event must mirror into reading_circle_checks",
+    forwardedCalls.at(-1)?.method === "POST" && forwardedCalls.at(-1)?.path === "/api/circles/sync-events",
+    "schedule.day.set sidecar event must forward to route.bible /api/circles/sync-events",
   );
-
-  // 10c. Mini-Public Profiles & Avatars (/v2/profile*, /v2/profiles/:handle*, /u/:handle/avatar)
-  const webpStub = new Uint8Array([
-    0x52, 0x49, 0x46, 0x46, 0x24, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50,
-    0x56, 0x50, 0x38, 0x20, 0x18, 0x00, 0x00, 0x00, 0x30, 0x01, 0x00, 0x9d,
-    0x01, 0x2a, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-  ]);
-  const putAvatarRes = await workerDefault.fetch(
-    new Request("https://account.route.bible/v2/profile/avatar", {
-      method: "PUT",
-      headers: {
-        authorization: `Bearer ${ownerToken}`,
-        "content-type": "image/webp",
-      },
-      body: webpStub,
-    }),
-    workerEnv,
-  );
-  assert(putAvatarRes.status === 200, "PUT /v2/profile/avatar must store WebP avatar");
-
-  const putProfileRes = await workerDefault.fetch(
-    new Request("https://account.route.bible/v2/profile", {
-      method: "PUT",
-      headers: {
-        authorization: `Bearer ${ownerToken}`,
-        "content-type": "application/json",
-      },
-      body: JSON.stringify({
-        handle: "dpshde",
-        displayName: "Dylan Shade",
-        isPublic: true,
-        nudgeContact: "+15025551234",
-      }),
-    }),
-    workerEnv,
-  );
-  assert(putProfileRes.status === 200, "PUT /v2/profile must save public profile + nudge contact");
-  const savedProfile = ((await putProfileRes.json()) as {
-    profile: { handle: string; avatarUrl: string | null };
-    nudgeContact: string | null;
-  });
-  assert(
-    savedProfile.profile.handle === "dpshde" &&
-      Boolean(savedProfile.profile.avatarUrl?.startsWith("/u/dpshde/avatar?v=")) &&
-      savedProfile.nudgeContact === "+15025551234",
-    "saved profile must return handle, versioned avatarUrl, and normalized nudgeContact",
-  );
-
-  // Public avatar must succeed unauthenticated on both /v2/profiles/:handle/avatar (web proxy) and /u/:handle/avatar (iOS)
-  const pubAvatarV2 = await workerDefault.fetch(
-    new Request("https://account.route.bible/v2/profiles/dpshde/avatar?v=1"),
-    workerEnv,
-  );
-  assert(
-    pubAvatarV2.status === 200 &&
-      pubAvatarV2.headers.get("content-type") === "image/webp" &&
-      pubAvatarV2.headers.get("cache-control")?.includes("immutable") === true,
-    "GET /v2/profiles/:handle/avatar must serve public image/webp unauthenticated",
-  );
-  const pubAvatarShort = await workerDefault.fetch(
-    new Request("https://account.route.bible/u/dpshde/avatar?v=1"),
-    workerEnv,
-  );
-  assert(
-    pubAvatarShort.status === 200 && pubAvatarShort.headers.get("content-type") === "image/webp",
-    "GET /u/:handle/avatar must serve public image/webp unauthenticated for iOS",
-  );
-
-  const pubProfileRes = await workerDefault.fetch(
-    new Request("https://account.route.bible/v2/profiles/dpshde?today=2026-12-17"),
-    workerEnv,
-  );
-  assert(pubProfileRes.status === 200, "GET /v2/profiles/:handle must succeed unauthenticated");
-  const pubProfile = ((await pubProfileRes.json()) as {
-    profile: { handle: string; avatarUrl: string | null; activePlans: Array<{ planId: string; daysCompleted: number }> };
-  }).profile;
-  assert(
-    pubProfile.handle === "dpshde" &&
-      Boolean(pubProfile.avatarUrl?.startsWith("/u/dpshde/avatar?v=")) &&
-      pubProfile.activePlans.some((p) => p.planId === "bible-in-a-year" && p.daysCompleted >= 2),
-    "public profile must include avatarUrl and merged circle reading plan progress",
-  );
-
-  const putContactRes = await workerDefault.fetch(
-    new Request("https://account.route.bible/v2/profile/contact", {
-      method: "PUT",
-      headers: {
-        authorization: `Bearer ${ownerToken}`,
-        "content-type": "application/json",
-      },
-      body: JSON.stringify({ nudgeContact: "dylan@example.com" }),
-    }),
-    workerEnv,
-  );
-  assert(putContactRes.status === 200, "PUT /v2/profile/contact must update nudge contact");
-  const contactBody = (await putContactRes.json()) as { nudgeContact: string | null };
-  assert(contactBody.nudgeContact === "dylan@example.com", "nudge contact must accept email");
 
   // 10c-v1. Minimal Public Client API (`/v1/leaf`), PATs, `leaf:propose` strict blame,
   //         ETag/If-Match 3-way merge ring buffer, stateless URL-as-client_id OAuth, and standalone WASM wrapper.
@@ -2035,20 +1962,19 @@ async function run() {
   );
   assert(afterPatRevoke.status === 401, "revoked PAT must immediately fail with 401");
 
-  // 11. Account deletion wipes D1 (including profile & avatar) + DO
+  // 11. Account deletion wipes D1 + DO and notifies route.bible social cleanup when ROUTE_BIBLE is bound
   const delAcctRes = await workerDefault.fetch(
     new Request("https://account.route.bible/api/me/account", {
       method: "DELETE",
       headers: { authorization: `Bearer ${ownerToken}` },
     }),
-    workerEnv,
+    workerEnvWithBridge,
   );
   assert(delAcctRes.status === 200, "DELETE /api/me/account must succeed");
-  const avatarAfterDel = await workerDefault.fetch(
-    new Request("https://account.route.bible/v2/profiles/dpshde/avatar"),
-    workerEnv,
+  assert(
+    forwardedCalls.some((c) => c.method === "DELETE" && c.path === "/api/social/account"),
+    "DELETE /api/me/account must trigger route.bible /api/social/account cleanup when ROUTE_BIBLE is bound",
   );
-  assert(avatarAfterDel.status === 404, "deleted account avatar must return 404");
   const afterDel = await workerDefault.fetch(
     new Request("https://account.route.bible/api/me/leaf", {
       headers: { authorization: `Bearer ${ownerToken}` },

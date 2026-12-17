@@ -29,14 +29,12 @@ import {
   applyLeafMutations,
   createInitialUserLeaf,
   partitionLegacyV2Events,
-  projectSidecarEvents,
   projectUserSnapshot,
   userActorFromName,
   type LeafMutationOp,
   type SidecarEvent,
   type UserLeafSnapshot,
 } from "./user-leaf-codec";
-import { BUILT_IN_SCHEDULE_PLANS } from "./auth/profiles";
 import {
   canonicalizeDocumentWasm,
   evaluateQueryWasm,
@@ -1380,101 +1378,6 @@ export class UserLeafEngine {
       }
       for (const id of ids) this.closeWsFn(id);
       return jsonResp({ revoked: true });
-    }
-
-    if (url.pathname === "/_internal/proofs-summary") {
-      const sidecar = projectSidecarEvents(this.listSidecarEvents());
-      const uniqueVerses = new Set<string>();
-      for (const rawCard of sidecar.srs.cards) {
-        const state = rawCard.state;
-        const pausedByPassage = Boolean(rawCard.pausedByPassage);
-        if (state !== "active" || pausedByPassage) continue;
-        const cardKey = typeof rawCard.cardKey === "string" ? rawCard.cardKey : "";
-        const ref = typeof rawCard.ref === "string" ? rawCard.ref.trim() : "";
-        const reviews = Array.isArray(rawCard.reviews)
-          ? (rawCard.reviews as Array<{ rating?: number; rung?: string }>)
-          : [];
-        const isRefCard = cardKey.endsWith("#ref");
-        const mastered = reviews.some((r) => {
-          const rating = Number(r.rating ?? 0);
-          const rung = typeof r.rung === "string" ? r.rung : "";
-          return rating >= 2 && (rung === "R3" || (isRefCard && (rung === "S4" || rung === "R2b" || rung === "R3")));
-        });
-        if (!mastered) continue;
-        const key = ref || cardKey.replace(/#(?:ref|text|c\d+)$/, "");
-        if (key) uniqueVerses.add(key);
-      }
-
-      const customById = new Map<string, { name: string; totalDays: number | null; removed: boolean }>();
-      for (const p of sidecar.schedules.plans) {
-        customById.set(p.id, {
-          name: p.name.trim() || p.id,
-          totalDays: Array.isArray(p.readings) ? p.readings.length : null,
-          removed: false,
-        });
-      }
-      for (const r of sidecar.schedules.removedPlans) {
-        if (!customById.has(r.id)) {
-          customById.set(r.id, { name: r.id, totalDays: null, removed: true });
-        }
-      }
-
-      const activePlanId = sidecar.schedules.prefs.activePlanId ?? null;
-      const hiddenBuiltIns = new Set(sidecar.schedules.prefs.hiddenBuiltInIds ?? []);
-      const completedByPlan = sidecar.schedules.completedByPlan;
-      const candidateIds = new Set<string>(Object.keys(completedByPlan));
-      if (activePlanId) candidateIds.add(activePlanId);
-
-      const readingPlans: Array<{
-        planId: string;
-        planName: string;
-        totalDays: number | null;
-        daysCompleted: number;
-        status: "completed" | "active";
-        isCurrent: boolean;
-        lastCheckedDate: string | null;
-      }> = [];
-
-      for (const planId of candidateIds) {
-        const builtIn = BUILT_IN_SCHEDULE_PLANS[planId];
-        const custom = customById.get(planId);
-        const dates = completedByPlan[planId] ?? [];
-        const count = dates.length;
-        const lastDate = count > 0 ? dates[count - 1]! : null;
-        const isCurrent = planId === activePlanId;
-        if (!builtIn && (!custom || (custom.removed && count === 0))) continue;
-        if (builtIn && hiddenBuiltIns.has(planId) && count === 0) continue;
-
-        const planName = custom?.name ?? builtIn?.name ?? planId;
-        const totalDays = custom?.totalDays ?? builtIn?.totalDays ?? null;
-        const isCompleted = totalDays !== null && totalDays > 0 && count >= totalDays;
-        if (!isCompleted && count === 0 && !isCurrent) continue;
-        if (!isCompleted && custom?.removed) continue;
-
-        readingPlans.push({
-          planId,
-          planName,
-          totalDays,
-          daysCompleted: count,
-          status: isCompleted ? "completed" : "active",
-          isCurrent,
-          lastCheckedDate: lastDate,
-        });
-      }
-
-      readingPlans.sort(
-        (a, b) =>
-          Number(b.isCurrent) - Number(a.isCurrent) ||
-          (b.lastCheckedDate ?? "").localeCompare(a.lastCheckedDate ?? "") ||
-          b.daysCompleted - a.daysCompleted ||
-          a.planName.localeCompare(b.planName),
-      );
-
-      return jsonResp({
-        versesMastered: uniqueVerses.size,
-        hasSrsData: sidecar.srs.cards.length > 0,
-        readingPlans,
-      });
     }
 
     return jsonResp({ error: "not found" }, 404);

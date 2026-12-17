@@ -6,8 +6,6 @@ import {
   verifyBearerOrCookie,
   type AuthEnv,
 } from "./auth/auth";
-import { eraseUserCircles, handleCircles, syncCircleChecksFromEvents } from "./auth/circles";
-import { eraseUserProfile, handleProfiles } from "./auth/profiles";
 import {
   clearSessionCookieHeaders,
   cookieWriteOriginError,
@@ -32,6 +30,8 @@ interface Env {
   ASSETS: AssetsBinding;
   USER_LEAFS?: AuthDONamespace;
   DB?: D1DatabaseLike;
+  /** Optional Service Binding to `route-bible` for legacy `/v2/circles*` & `/v2/profile*` transition forwarding. */
+  ROUTE_BIBLE?: AssetsBinding;
   APPLE_CLIENT_ID?: string;
   GOOGLE_CLIENT_ID?: string;
   GOOGLE_CLIENT_SECRET?: string;
@@ -291,6 +291,49 @@ function withApiSecurityHeaders(request: Request, response: Response): Response 
   });
 }
 
+function isLegacyRouteBibleSocialPath(pathname: string): boolean {
+  return (
+    pathname === "/v2/circles" ||
+    pathname.startsWith("/v2/circles/") ||
+    pathname === "/v2/profile" ||
+    pathname.startsWith("/v2/profile/") ||
+    pathname.startsWith("/v2/profiles/") ||
+    /^\/u\/[^/]+\/avatar$/.test(pathname)
+  );
+}
+
+async function forwardRouteBibleSocial(request: Request, url: URL, env: Env): Promise<Response> {
+  if (request.method === "OPTIONS") {
+    return new Response(null, { status: 204, headers: corsHeadersFor(request) });
+  }
+  if (!env.ROUTE_BIBLE) {
+    return withRequestCors(
+      noStoreJson({ error: "Social routes moved to https://route.bible/api/*" }, 410),
+      request,
+    );
+  }
+  const targetPath = url.pathname.startsWith("/v2/")
+    ? `/api/${url.pathname.slice(4)}`
+    : url.pathname;
+  const targetUrl = new URL(`${targetPath}${url.search}`, "https://route.bible");
+  const forwardReq = new Request(targetUrl.toString(), {
+    method: request.method,
+    headers: request.headers,
+    body: request.method === "GET" || request.method === "HEAD" ? undefined : request.body,
+  });
+  const upstream = await env.ROUTE_BIBLE.fetch(forwardReq);
+  return withRequestCors(upstream, request);
+}
+
+function forwardAuthOnlyHeaders(request: Request): Headers {
+  const headers = new Headers({ Accept: "application/json" });
+  const auth = request.headers.get("authorization");
+  if (auth) headers.set("authorization", auth);
+  const cookie = request.headers.get("cookie");
+  if (cookie) headers.set("cookie", cookie);
+  return headers;
+}
+
 function asAuthEnv(env: Env): AuthEnv | null {
   if (!env.DB || !env.USER_LEAFS) return null;
   return {
@@ -334,11 +377,17 @@ async function handleUserLeafApi(request: Request, url: URL, env: Env): Promise<
       return withRequestCors(noStoreJson({ error: "owner scope required" }, 403), request);
     }
 
-    try {
-      await eraseUserCircles(authEnv.DB, parsed.userId, Date.now());
-      await eraseUserProfile(authEnv.DB, parsed.userId);
-    } catch {
-      // Ignore if optional reading_circles / user_profiles tables have not been migrated yet
+    if (env.ROUTE_BIBLE) {
+      try {
+        await env.ROUTE_BIBLE.fetch(
+          new Request("https://route.bible/api/social/account", {
+            method: "DELETE",
+            headers: forwardAuthOnlyHeaders(request),
+          }),
+        );
+      } catch {
+        // Best-effort cleanup of route.bible social data before erasing identity
+      }
     }
     await authEnv.DB.batch([
       authEnv.DB.prepare("DELETE FROM passkeys WHERE user_id = ?").bind(parsed.userId),
@@ -364,6 +413,7 @@ async function handleUserLeafApi(request: Request, url: URL, env: Env): Promise<
 
   const stub = authEnv.USER_LEAFS.get(authEnv.USER_LEAFS.idFromName(parsed.userId));
   if (
+    env.ROUTE_BIBLE &&
     request.method === "POST" &&
     (url.pathname === "/v2/events" || url.pathname === "/api/me/mutate")
   ) {
@@ -382,9 +432,7 @@ async function handleUserLeafApi(request: Request, url: URL, env: Env): Promise<
         if (url.pathname === "/v2/events" && Array.isArray(body.events)) {
           rawEvents.push(...body.events);
         } else if (url.pathname === "/api/me/mutate") {
-          if (Array.isArray(body.sidecarEvents)) {
-            rawEvents.push(...body.sidecarEvents);
-          }
+          if (Array.isArray(body.sidecarEvents)) rawEvents.push(...body.sidecarEvents);
           if (Array.isArray(body.ops)) {
             for (const op of body.ops) {
               if (
@@ -398,11 +446,24 @@ async function handleUserLeafApi(request: Request, url: URL, env: Env): Promise<
             }
           }
         }
-        if (rawEvents.length > 0) {
-          await syncCircleChecksFromEvents(authEnv.DB, parsed.userId, rawEvents, Date.now());
+        const schedEvents = rawEvents.filter((ev) => {
+          if (!ev || typeof ev !== "object" || Array.isArray(ev)) return false;
+          const kind = (ev as Record<string, unknown>).kind;
+          return kind === "schedule.day.set" || kind === "schedule.progress.cleared";
+        });
+        if (schedEvents.length > 0) {
+          const mirrorHeaders = forwardAuthOnlyHeaders(request);
+          mirrorHeaders.set("content-type", "application/json");
+          await env.ROUTE_BIBLE.fetch(
+            new Request("https://route.bible/api/circles/sync-events", {
+              method: "POST",
+              headers: mirrorHeaders,
+              body: JSON.stringify({ events: schedEvents }),
+            }),
+          );
         }
       } catch {
-        // Mirroring into Reading Circles is best-effort and must never fail core .leaf sync
+        // Mirroring into route.bible Reading Circles is best-effort and must never fail .leaf sync
       }
     }
     return withRequestCors(doRes, request);
@@ -526,47 +587,10 @@ export default {
       if (authRes) return withApiSecurityHeaders(request, authRes);
     }
 
-    // Plan-scoped Reading Circles (`/v2/circles`, `/v2/circles/*`) backed by shared D1
-    if (url.pathname === "/v2/circles" || url.pathname.startsWith("/v2/circles/")) {
-      const authEnv = asAuthEnv(env);
-      if (!authEnv) {
-        if (request.method === "OPTIONS") {
-          return new Response(null, { status: 204, headers: corsHeadersFor(request) });
-        }
-        return withApiSecurityHeaders(
-          request,
-          withRequestCors(
-            noStoreJson({ error: "Accounts are not configured on this server." }, 503),
-            request,
-          ),
-        );
-      }
-      const circleRes = await handleCircles(request, authEnv);
-      if (circleRes) return withApiSecurityHeaders(request, circleRes);
-    }
-
-    // Opt-in Mini-Public Profiles & Avatars (`/v2/profile*`, `/v2/profiles/*`, `/u/:handle/avatar`) backed by shared D1
-    if (
-      url.pathname === "/v2/profile" ||
-      url.pathname.startsWith("/v2/profile/") ||
-      url.pathname.startsWith("/v2/profiles/") ||
-      /^\/u\/[^/]+\/avatar$/.test(url.pathname)
-    ) {
-      const authEnv = asAuthEnv(env);
-      if (!authEnv) {
-        if (request.method === "OPTIONS") {
-          return new Response(null, { status: 204, headers: corsHeadersFor(request) });
-        }
-        return withApiSecurityHeaders(
-          request,
-          withRequestCors(
-            noStoreJson({ error: "Accounts are not configured on this server." }, 503),
-            request,
-          ),
-        );
-      }
-      const profileRes = await handleProfiles(request, authEnv);
-      if (profileRes) return withApiSecurityHeaders(request, profileRes);
+    // Legacy route.bible social paths (`/v2/circles*`, `/v2/profile*`, `/v2/profiles/*`, `/u/:handle/avatar`)
+    // forwarded to `route-bible` (`route-bible-social` D1) when `ROUTE_BIBLE` is bound; 410 on standalone Interleaf.
+    if (isLegacyRouteBibleSocialPath(url.pathname)) {
+      return withApiSecurityHeaders(request, await forwardRouteBibleSocial(request, url, env));
     }
 
     // Public minimal `.leaf` API (`/v1/leaf`) + first-party `/api/me/*` and `/v2/*` routes

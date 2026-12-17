@@ -30,6 +30,10 @@ export default defineConfig(({ mode }) => ({
         id: AUTH_D1_ID,
       }),
       USER_LEAFS: bindings.durableObject({ worker: "interleaf", exportName: "UserLeafDO" }),
+      // Optional transition bridge forwarding legacy route.bible `/v2/circles*`, `/v2/profile*`,
+      // and `/u/:handle/avatar` requests from already-shipped iOS builds to `route-bible`
+      // (which owns `route-bible-social` D1). Self-hosted Interleaf deployments omit this binding.
+      ROUTE_BIBLE: bindings.worker({ worker: "route-bible" }),
     },
   },
 }));
