@@ -6997,18 +6997,18 @@ export const App = Html.component({
                 .children(
                   h.span.class("passage-running-title").children(humanRefLabel(model.currentChapter)),
                 ),
-              icon(h, I.caret, 12),
             ),
 
           h.div.class("nav-right").children(
             (() => {
               const omniKey = formatShortcutCombo(resolveShortcutCombo("omnibox", model.keybindings)) || "⌘K";
               return h.button
-                .class("omni-trigger", model.openPanel === "omni" && "is-open")
+                .class("nav-ico-btn", model.openPanel === "omni" && "is-open")
                 .attr("type", "button")
-                .attr("title", `Jump to passage, search, #tag, Strong's, or query (${omniKey})`)
+                .attr("aria-label", `Search, jump to passage, or run command (${omniKey})`)
+                .attr("title", `Search & jump (${omniKey})`)
                 .on("click", Msg.TogglePanel({ panel: "omni" }))
-                .children(icon(h, I.search, 14), h.span.class("omni-kbd").children(omniKey));
+                .children(icon(h, I.search, 16));
             })(),
             h.button
               .class("nav-ico-btn nav-aa-btn", model.openPanel === "display" && "is-open")
@@ -7020,15 +7020,12 @@ export const App = Html.component({
                 (() => {
                   const k = formatShortcutCombo(resolveShortcutCombo("display", model.keybindings));
                   return k
-                    ? `Translation (${model.translation}), layout, margins, typeface & theme (${k})`
-                    : `Translation (${model.translation}), layout, margins, typeface & theme`;
+                    ? `Display & translation (${model.translation}) (${k})`
+                    : `Display & translation (${model.translation})`;
                 })(),
               )
               .on("click", Msg.TogglePanel({ panel: "display" }))
-              .children(
-                h.span.class("nav-aa-glyph").children("Aa"),
-                h.span.class("tr-hint").children(model.translation),
-              ),
+              .children("Aa"),
             h.button
               .class("nav-ico-btn", model.openPanel === "script" && "is-open")
               .attr("type", "button")
