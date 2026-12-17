@@ -72,7 +72,7 @@ import {
 const SKILL_INSTALL_CURL =
   "mkdir -p ~/.agents/skills/interleaf && curl -fsSL https://raw.githubusercontent.com/dpshde/interleaf/main/skills/interleaf/SKILL.md -o ~/.agents/skills/interleaf/SKILL.md";
 
-type SortGroupKey = "canonical" | "date" | "edited";
+type SortGroupKey = "canonical" | "date";
 
 interface SortGroupSpec {
   readonly key: SortGroupKey;
@@ -98,20 +98,17 @@ const SORT_GROUPS: readonly SortGroupSpec[] = [
     descTitle: "Newest date first — click again for oldest",
     ascTitle: "Oldest date first — click again for newest",
   },
-  {
-    key: "edited",
-    label: "Edited",
-    descMode: "date-modified",
-    ascMode: "date-added",
-    descTitle: "Last edited first — click again for first added",
-    ascTitle: "First added first — click again for last edited",
-  },
 ];
+
+function normalizeUiOrderMode(mode: OrderModeVal): "canonical" | "recent" | "chronological" {
+  if (mode === "canonical") return "canonical";
+  if (mode === "chronological" || mode === "date-added") return "chronological";
+  return "recent";
+}
 
 function nextOrderForGroup(group: SortGroupSpec, current: OrderModeVal): OrderModeVal {
   if (!group.ascMode) return group.descMode;
-  if (current === group.descMode) return group.ascMode;
-  return group.descMode;
+  return normalizeUiOrderMode(current) === group.descMode ? group.ascMode : group.descMode;
 }
 
 function currentBookCode(chapterRef: string): string {
@@ -1086,9 +1083,10 @@ export function renderRawTopPill(h: Html.H<Msg>, model: Model, needsCanonicalFor
   const activeScopeLabel =
     model.scriptScope === "chapter" ? chapterLabel : model.scriptScope === "book" ? bookLabel : "All";
 
+  const uiOrderMode = normalizeUiOrderMode(model.orderMode);
   const activeSortGroup =
-    SORT_GROUPS.find((g) => g.descMode === model.orderMode || g.ascMode === model.orderMode) ?? SORT_GROUPS[0];
-  const sortIsAsc = Boolean(activeSortGroup.ascMode && model.orderMode === activeSortGroup.ascMode);
+    SORT_GROUPS.find((g) => g.descMode === uiOrderMode || g.ascMode === uiOrderMode) ?? SORT_GROUPS[0];
+  const sortIsAsc = Boolean(activeSortGroup.ascMode && uiOrderMode === activeSortGroup.ascMode);
   const sortHasDir = Boolean(activeSortGroup.ascMode);
 
   const fmtTitle = needsCanonicalFormat
@@ -1187,8 +1185,8 @@ export function renderRawTopPill(h: Html.H<Msg>, model: Model, needsCanonicalFor
             .attr("aria-label", "Order .leaf blocks")
             .children(
               ...SORT_GROUPS.map((group) => {
-                const isDesc = model.orderMode === group.descMode;
-                const isAsc = Boolean(group.ascMode && model.orderMode === group.ascMode);
+                const isDesc = uiOrderMode === group.descMode;
+                const isAsc = Boolean(group.ascMode && uiOrderMode === group.ascMode);
                 const active = isDesc || isAsc;
                 const targetMode = nextOrderForGroup(group, model.orderMode);
                 const title = active
