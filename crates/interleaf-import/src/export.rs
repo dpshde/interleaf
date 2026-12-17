@@ -51,6 +51,24 @@ struct RefSection<'a> {
     reads: Vec<(&'a str, Option<&'a str>, Option<&'a str>, &'a Blame)>,
 }
 
+/// Computes a standard GitHub-Flavored Markdown (GFM) heading anchor slug.
+/// Works identically across GitHub, Obsidian, VS Code, Marked, Typora, and GitLab.
+pub fn gfm_slug(heading: &str) -> String {
+    let mut out = String::with_capacity(heading.len());
+    for ch in heading.trim().chars() {
+        if ch.is_alphanumeric() {
+            for lc in ch.to_lowercase() {
+                out.push(lc);
+            }
+        } else if ch == ' ' || ch == '-' {
+            out.push('-');
+        } else if ch == '_' {
+            out.push('_');
+        }
+    }
+    out
+}
+
 fn sanitize_filename(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for ch in raw.chars() {
@@ -91,12 +109,42 @@ fn format_blame_note(blame: &Blame, header_by: Option<&str>) -> Option<String> {
     }
 }
 
+fn format_tag_md(tag: &str, wikilinks: bool) -> String {
+    if wikilinks {
+        tag.to_string()
+    } else {
+        format!("`{tag}`")
+    }
+}
+
 fn format_ref_link(canon_ref: &str, wikilinks: bool) -> String {
     if wikilinks {
         format!("[[{canon_ref}]]")
     } else {
         human_ref_label(canon_ref)
     }
+}
+
+/// Converts legacy route.bible outline dashes (`-- text`, `--- text`) into standard
+/// indented Markdown nested bullets (`  - text`, `    - text`), while leaving true
+/// Markdown indentation, horizontal rules (`---`), and normal prose untouched.
+fn normalize_note_markdown(text: &str) -> String {
+    let mut out_lines: Vec<String> = Vec::new();
+    for line in text.lines() {
+        if !line.starts_with(' ') && !line.starts_with('\t') {
+            let dash_count = line.bytes().take_while(|&b| b == b'-').count();
+            if dash_count >= 2 && dash_count <= 6 {
+                let rest = &line[dash_count..];
+                if let Some(item) = rest.strip_prefix(' ') {
+                    let indent = "  ".repeat(dash_count - 1);
+                    out_lines.push(format!("{indent}- {item}"));
+                    continue;
+                }
+            }
+        }
+        out_lines.push(line.trim_end().to_string());
+    }
+    out_lines.join("\n")
 }
 
 fn collect_sections<'a>(doc: &'a ParsedDocument) -> BTreeMap<String, RefSection<'a>> {
@@ -172,15 +220,42 @@ fn collect_sections<'a>(doc: &'a ParsedDocument) -> BTreeMap<String, RefSection<
     map
 }
 
+fn group_refs_by_book(
+    sections: &BTreeMap<String, RefSection<'_>>,
+) -> BTreeMap<usize, (String, String, Vec<String>)> {
+    let mut by_book: BTreeMap<usize, (String, String, Vec<String>)> = BTreeMap::new();
+    for ref_key in sections.keys() {
+        let book_code = parse_ref(ref_key)
+            .map(|p| p.book)
+            .unwrap_or_else(|| ref_key.split('.').next().unwrap_or("MISC").to_string());
+        let (order, book_name) = lookup_book(&book_code)
+            .map(|b| (b.order, b.name.to_string()))
+            .unwrap_or((999, book_code.clone()));
+        by_book
+            .entry(order)
+            .or_insert_with(|| (book_code, book_name, Vec::new()))
+            .2
+            .push(ref_key.clone());
+    }
+    for (_, (_, _, refs)) in &mut by_book {
+        refs.sort_by(|a, b| compare_canonical_ref(a, b));
+    }
+    by_book
+}
+
 fn render_ref_section(
     out: &mut String,
     ref_key: &str,
     sec: &RefSection<'_>,
     header_by: Option<&str>,
     wikilinks: bool,
+    heading_level: usize,
 ) {
     let heading = human_ref_label(ref_key);
-    out.push_str("## ");
+    for _ in 0..heading_level.clamp(2, 6) {
+        out.push('#');
+    }
+    out.push(' ');
     out.push_str(&heading);
     out.push_str("\n\n");
 
@@ -188,76 +263,78 @@ fn render_ref_section(
     for (style, quote, tr, tags, blame) in &sec.marks {
         let mut meta_parts: Vec<String> = Vec::new();
         if let Some(t) = tr {
-            meta_parts.push(format!("({t})"));
+            meta_parts.push(t.to_string());
         }
         if !tags.is_empty() {
-            meta_parts.push(tags.join(" "));
+            let formatted_tags: Vec<String> = tags
+                .iter()
+                .map(|t| format_tag_md(t, wikilinks))
+                .collect();
+            meta_parts.push(formatted_tags.join(" "));
         }
         if let Some(bn) = format_blame_note(blame, header_by) {
-            meta_parts.push(format!("*({bn})*"));
+            meta_parts.push(bn);
         }
-        let suffix = if meta_parts.is_empty() {
-            String::new()
-        } else {
-            format!(" {}", meta_parts.join(" "))
-        };
-        out.push_str(&format!("Highlight: {style}{suffix}\n"));
+
         if let Some(q) = quote {
             out.push_str(&format!("> \"{q}\"\n"));
+            if meta_parts.is_empty() {
+                out.push_str(&format!("> — *Highlight: {style}*\n\n"));
+            } else {
+                out.push_str(&format!(
+                    "> — *Highlight: {style} · {}*\n\n",
+                    meta_parts.join(" · ")
+                ));
+            }
+        } else if meta_parts.is_empty() {
+            out.push_str(&format!("- **Highlight:** {style}\n\n"));
+        } else {
+            out.push_str(&format!(
+                "- **Highlight:** {style} *({})*\n\n",
+                meta_parts.join(" · ")
+            ));
         }
-        out.push('\n');
     }
 
     // 2. Margin notes
-    for (text, tags, blame) in &sec.notes {
-        let mut meta_line: Vec<String> = Vec::new();
+    for (idx, (text, tags, blame)) in sec.notes.iter().enumerate() {
+        if idx > 0 {
+            out.push_str("---\n\n");
+        }
+        let body = normalize_note_markdown(text);
+        out.push_str(&body);
+        out.push_str("\n\n");
+
+        let mut footer_parts: Vec<String> = Vec::new();
         if !tags.is_empty() {
-            let missing_tags: Vec<&String> = tags
+            let missing_tags: Vec<String> = tags
                 .iter()
                 .filter(|t| !text.contains(t.as_str()))
+                .map(|t| format_tag_md(t, wikilinks))
                 .collect();
             if !missing_tags.is_empty() {
-                meta_line.push(
-                    missing_tags
-                        .iter()
-                        .map(|t| t.as_str())
-                        .collect::<Vec<_>>()
-                        .join(" "),
-                );
+                footer_parts.push(missing_tags.join(" "));
             }
         }
         if let Some(bn) = format_blame_note(blame, header_by) {
-            meta_line.push(format!("*({bn})*"));
+            footer_parts.push(format!("*({bn})*"));
         }
-
-        if text.contains('\n') {
-            out.push_str(text);
-            out.push('\n');
-            if !meta_line.is_empty() {
-                out.push_str(&meta_line.join(" · "));
-                out.push('\n');
-            }
-            out.push('\n');
-        } else if meta_line.is_empty() {
-            out.push_str(text);
-            out.push_str("\n\n");
-        } else {
-            out.push_str(text);
-            out.push(' ');
-            out.push_str(&meta_line.join(" · "));
+        if !footer_parts.is_empty() {
+            out.push_str(&footer_parts.join(" · "));
             out.push_str("\n\n");
         }
     }
 
-    // 3. Cross-references (grouped by rel + arrow + blame)
+    // 3. Cross-references (grouped by arrow + rel + blame + verification)
     let mut xref_groups: Vec<(String, bool, &str, Vec<&str>, &Blame)> = Vec::new();
     for (to, bidir, rel, blame) in &sec.xrefs {
         let gk = format!(
-            "{}|{}|{}|{}",
+            "{}|{}|{}|{}|{}",
             if *bidir { "<->" } else { "->" },
             rel,
             blame.by,
-            blame.verified_by.as_deref().unwrap_or("")
+            blame.verified_by.as_deref().unwrap_or(""),
+            blame.verified_date.as_deref().unwrap_or("")
         );
         if let Some(g) = xref_groups.iter_mut().find(|x| x.0 == gk) {
             if !g.3.contains(to) {
@@ -268,7 +345,8 @@ fn render_ref_section(
         }
     }
     if !xref_groups.is_empty() {
-        for (_, _bidir, rel, targets, blame) in xref_groups {
+        let format_group = |bidir: bool, rel: &str, targets: &[&str], blame: &Blame| -> String {
+            let arrow = if bidir { "↔" } else { "→" };
             let links: Vec<String> = targets
                 .iter()
                 .map(|t| format_ref_link(t, wikilinks))
@@ -281,12 +359,28 @@ fn render_ref_section(
                 details.push(bn);
             }
             if details.is_empty() {
-                out.push_str(&format!("Xref: {}\n", links.join(", ")));
+                format!("{arrow} {}", links.join(", "))
             } else {
-                out.push_str(&format!("Xref: {} *({})*\n", links.join(", "), details.join(" · ")));
+                format!("{arrow} {} *({})*", links.join(", "), details.join(" · "))
             }
+        };
+
+        if xref_groups.len() == 1 {
+            let (_, bidir, rel, targets, blame) = &xref_groups[0];
+            out.push_str(&format!(
+                "- **Cross-references:** {}\n\n",
+                format_group(*bidir, rel, targets, blame)
+            ));
+        } else {
+            out.push_str("- **Cross-references:**\n");
+            for (_, bidir, rel, targets, blame) in &xref_groups {
+                out.push_str(&format!(
+                    "  - {}\n",
+                    format_group(*bidir, rel, targets, blame)
+                ));
+            }
+            out.push('\n');
         }
-        out.push('\n');
     }
 
     // 4. Reading log entries (grouped by plan + tr + blame)
@@ -307,7 +401,11 @@ fn render_ref_section(
         }
     }
     if !read_groups.is_empty() {
-        for (_, mut dates, plan, tr, blame) in read_groups {
+        let format_read = |dates: &mut Vec<&str>,
+                           plan: Option<&str>,
+                           tr: Option<&str>,
+                           blame: &Blame|
+         -> String {
             dates.sort();
             let mut details = Vec::new();
             if let Some(p) = plan {
@@ -320,12 +418,28 @@ fn render_ref_section(
                 details.push(bn);
             }
             if details.is_empty() {
-                out.push_str(&format!("Read: {}\n", dates.join(", ")));
+                dates.join(", ")
             } else {
-                out.push_str(&format!("Read: {} *({})*\n", dates.join(", "), details.join(" · ")));
+                format!("{} *({})*", dates.join(", "), details.join(" · "))
             }
+        };
+
+        if read_groups.len() == 1 {
+            let (_, mut dates, plan, tr, blame) = read_groups.remove(0);
+            out.push_str(&format!(
+                "- **Read:** {}\n\n",
+                format_read(&mut dates, plan, tr, blame)
+            ));
+        } else {
+            out.push_str("- **Read:**\n");
+            for (_, mut dates, plan, tr, blame) in read_groups {
+                out.push_str(&format!(
+                    "  - {}\n",
+                    format_read(&mut dates, plan, tr, blame)
+                ));
+            }
+            out.push('\n');
         }
-        out.push('\n');
     }
 }
 
@@ -345,7 +459,12 @@ fn collect_all_tags(doc: &ParsedDocument) -> Vec<String> {
 }
 
 fn render_chain_block(out: &mut String, c: &ChainDef, header_by: Option<&str>, wikilinks: bool) {
-    out.push_str(&format!("### {}", c.name));
+    out.push_str(&format!("### {}\n\n", c.name));
+    let hops: Vec<String> = c
+        .refs
+        .iter()
+        .map(|r| format_ref_link(r, wikilinks))
+        .collect();
     let mut details = Vec::new();
     if c.rel != "see" {
         details.push(c.rel.clone());
@@ -353,19 +472,18 @@ fn render_chain_block(out: &mut String, c: &ChainDef, header_by: Option<&str>, w
     if let Some(bn) = format_blame_note(&c.blame, header_by) {
         details.push(bn);
     }
-    if !details.is_empty() {
-        out.push_str(&format!(" *({})*", details.join(" · ")));
+    if details.is_empty() {
+        out.push_str(&format!("{}\n\n", hops.join(" → ")));
+    } else {
+        out.push_str(&format!(
+            "{} *({})*\n\n",
+            hops.join(" → "),
+            details.join(" · ")
+        ));
     }
-    out.push('\n');
-    let hops: Vec<String> = c
-        .refs
-        .iter()
-        .map(|r| format_ref_link(r, wikilinks))
-        .collect();
-    out.push_str(&format!("- {}\n\n", hops.join(" → ")));
 }
 
-fn render_rule_block(out: &mut String, r: &RuleDef, header_by: Option<&str>) {
+fn render_rule_block(out: &mut String, r: &RuleDef, header_by: Option<&str>, wikilinks: bool) {
     out.push_str(&format!("- **{}**", r.name));
     if let Some(bn) = format_blame_note(&r.blame, header_by) {
         out.push_str(&format!(" *({bn})*"));
@@ -375,24 +493,32 @@ fn render_rule_block(out: &mut String, r: &RuleDef, header_by: Option<&str>) {
         out.push_str(&format!(" → mark `{st}`"));
     }
     if !r.apply_tags.is_empty() {
-        out.push_str(&format!(" → tag {}", r.apply_tags.join(" ")));
+        let formatted: Vec<String> = r
+            .apply_tags
+            .iter()
+            .map(|t| format_tag_md(t, wikilinks))
+            .collect();
+        out.push_str(&format!(" → tag {}", formatted.join(" ")));
     }
     out.push('\n');
 }
 
 /// Exports a `.leaf` document into one clean, human-readable Markdown file
-/// with optional YAML frontmatter and `[[wikilinks]]`.
+/// with Book hierarchy, a linked GFM Table of Contents, optional YAML frontmatter,
+/// and lossless semantic round-trip support back into `.leaf`.
 pub fn export_to_markdown(source: &str, opts: &ExportMarkdownOptions) -> String {
     let doc = parse_document(source);
     let sections = collect_sections(&doc);
+    let by_book = group_refs_by_book(&sections);
+    let total_passages: usize = by_book.values().map(|(_, _, refs)| refs.len()).sum();
+    let has_rules = opts.include_rules && !doc.rules.is_empty();
     let title = doc
         .header
         .title
         .clone()
         .unwrap_or_else(|| "Bible Study".to_string());
-    let all_tags = collect_all_tags(&doc);
 
-    let mut out = String::with_capacity(source.len() + 512);
+    let mut out = String::with_capacity(source.len() + 1024);
     if opts.include_frontmatter {
         out.push_str("---\n");
         out.push_str(&format!("title: \"{}\"\n", escape_yaml_str(&title)));
@@ -403,21 +529,100 @@ pub fn export_to_markdown(source: &str, opts: &ExportMarkdownOptions) -> String 
         if let Some(ref date) = doc.header.date {
             out.push_str(&format!("date: {date}\n"));
         }
-        if !all_tags.is_empty() {
-            out.push_str(&format!("tags: [{}]\n", all_tags.join(", ")));
-        }
-        out.push_str("interleaf-generated: true\n");
         out.push_str("---\n\n");
     }
 
     out.push_str(&format!("# {title}\n\n"));
 
-    let mut refs: Vec<String> = sections.keys().cloned().collect();
-    refs.sort_by(|a, b| compare_canonical_ref(a, b));
+    // Concise summary strip
+    let mut stats: Vec<String> = Vec::new();
+    if !by_book.is_empty() {
+        let noun = if by_book.len() == 1 { "book" } else { "books" };
+        stats.push(format!("{} {noun}", by_book.len()));
+    }
+    if total_passages > 0 {
+        let noun = if total_passages == 1 {
+            "passage"
+        } else {
+            "passages"
+        };
+        stats.push(format!("{total_passages} {noun}"));
+    }
+    if !doc.chains.is_empty() {
+        let noun = if doc.chains.len() == 1 {
+            "chain"
+        } else {
+            "chains"
+        };
+        stats.push(format!("{} {noun}", doc.chains.len()));
+    }
+    if has_rules {
+        let noun = if doc.rules.len() == 1 {
+            "rule"
+        } else {
+            "rules"
+        };
+        stats.push(format!("{} {noun}", doc.rules.len()));
+    }
+    if !stats.is_empty() {
+        out.push_str(&format!("*{}*\n\n", stats.join(" · ")));
+    }
 
-    for r in &refs {
-        if let Some(sec) = sections.get(r) {
-            render_ref_section(&mut out, r, sec, doc.header.by.as_deref(), opts.wikilinks);
+    // Scale-aware Table of Contents with GFM heading anchor links:
+    // - Small studies (<= 20 passages): Books + nested passage links
+    // - Large libraries (> 20 passages): Book-level links + Chains/Rules
+    let show_toc = total_passages >= 2 || by_book.len() >= 2 || !doc.chains.is_empty() || has_rules;
+    if show_toc {
+        let inline_passages = total_passages <= 20;
+        out.push_str("## Contents\n\n");
+        for (_, (_, book_name, refs)) in &by_book {
+            let slug = gfm_slug(book_name);
+            let noun = if refs.len() == 1 {
+                "passage"
+            } else {
+                "passages"
+            };
+            out.push_str(&format!(
+                "- [{book_name}](#{slug}) *({} {noun})*\n",
+                refs.len()
+            ));
+            if inline_passages {
+                for r in refs {
+                    let label = human_ref_label(r);
+                    let rslug = gfm_slug(&label);
+                    out.push_str(&format!("  - [{label}](#{rslug})\n"));
+                }
+            }
+        }
+        if !doc.chains.is_empty() {
+            out.push_str(&format!("- [Chains](#chains) *({})*\n", doc.chains.len()));
+        }
+        if has_rules {
+            out.push_str(&format!("- [Rules](#rules) *({})*\n", doc.rules.len()));
+        }
+        out.push_str("\n---\n\n");
+    }
+
+    // Book-grouped passage sections
+    for (_, (_, book_name, refs)) in &by_book {
+        out.push_str(&format!("## {book_name}\n\n"));
+        for r in refs {
+            if let Some(sec) = sections.get(r) {
+                render_ref_section(
+                    &mut out,
+                    r,
+                    sec,
+                    doc.header.by.as_deref(),
+                    opts.wikilinks,
+                    3,
+                );
+            }
+        }
+    }
+
+    if !doc.chains.is_empty() || has_rules {
+        if !by_book.is_empty() {
+            out.push_str("---\n\n");
         }
     }
 
@@ -428,10 +633,10 @@ pub fn export_to_markdown(source: &str, opts: &ExportMarkdownOptions) -> String 
         }
     }
 
-    if opts.include_rules && !doc.rules.is_empty() {
+    if has_rules {
         out.push_str("## Rules\n\n");
         for r in &doc.rules {
-            render_rule_block(&mut out, r, doc.header.by.as_deref());
+            render_rule_block(&mut out, r, doc.header.by.as_deref(), opts.wikilinks);
         }
         out.push('\n');
     }
@@ -442,7 +647,7 @@ pub fn export_to_markdown(source: &str, opts: &ExportMarkdownOptions) -> String 
 
 /// Exports a `.leaf` document into an idiomatic Obsidian vault directory layout:
 /// - `Index.md` (Map of Content linking every annotated book and chain)
-/// - `Books/<Book Name>.md` (one clean note per book with YAML frontmatter & `[[wikilinks]]`)
+/// - `Books/<Book Name>.md` (one clean note per book with YAML frontmatter, ToC & `[[wikilinks]]`)
 /// - `Chains/<Chain Name>.md` (one note per thematic chain)
 pub fn export_to_obsidian_vault(
     source: &str,
@@ -450,34 +655,18 @@ pub fn export_to_obsidian_vault(
 ) -> ObsidianVaultExport {
     let doc = parse_document(source);
     let sections = collect_sections(&doc);
+    let by_book = group_refs_by_book(&sections);
     let title = doc
         .header
         .title
         .clone()
         .unwrap_or_else(|| "Bible Study".to_string());
 
-    // Group refs by canonical book code in Scripture order
-    let mut by_book: BTreeMap<usize, (String, String, Vec<String>)> = BTreeMap::new();
-    for ref_key in sections.keys() {
-        let book_code = parse_ref(ref_key)
-            .map(|p| p.book)
-            .unwrap_or_else(|| ref_key.split('.').next().unwrap_or("MISC").to_string());
-        let (order, book_name) = lookup_book(&book_code)
-            .map(|b| (b.order, b.name.to_string()))
-            .unwrap_or((999, book_code.clone()));
-        by_book
-            .entry(order)
-            .or_insert_with(|| (book_code, book_name, Vec::new()))
-            .2
-            .push(ref_key.clone());
-    }
-
     let mut files: Vec<ObsidianVaultFile> = Vec::new();
 
     // 1. Per-book notes under Books/<Book>.md
     let mut book_links: Vec<(String, String, usize)> = Vec::new();
-    for (_, (book_code, book_name, refs)) in &mut by_book {
-        refs.sort_by(|a, b| compare_canonical_ref(a, b));
+    for (_, (book_code, book_name, refs)) in &by_book {
         let mut book_tags = BTreeSet::new();
         let mut count = 0usize;
         for r in refs.iter() {
@@ -517,9 +706,18 @@ pub fn export_to_obsidian_vault(
             md.push_str("---\n\n");
         }
         md.push_str(&format!("# {book_name}\n\n"));
+        if refs.len() >= 3 && refs.len() <= 40 {
+            md.push_str("## Contents\n\n");
+            for r in refs.iter() {
+                let label = human_ref_label(r);
+                let slug = gfm_slug(&label);
+                md.push_str(&format!("- [{label}](#{slug})\n"));
+            }
+            md.push_str("\n---\n\n");
+        }
         for r in refs.iter() {
             if let Some(sec) = sections.get(r) {
-                render_ref_section(&mut md, r, sec, doc.header.by.as_deref(), true);
+                render_ref_section(&mut md, r, sec, doc.header.by.as_deref(), true, 2);
             }
         }
         files.push(ObsidianVaultFile {
@@ -605,7 +803,7 @@ pub fn export_to_obsidian_vault(
     if opts.include_rules && !doc.rules.is_empty() {
         idx_md.push_str("## Rules\n\n");
         for r in &doc.rules {
-            render_rule_block(&mut idx_md, r, doc.header.by.as_deref());
+            render_rule_block(&mut idx_md, r, doc.header.by.as_deref(), true);
         }
         idx_md.push('\n');
     }

@@ -38,7 +38,7 @@ pub struct ImportResult {
     pub warnings: Vec<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 struct RawEntry {
     ref_str: String,
     kind: &'static str, // mark | note | xref | read
@@ -53,6 +53,39 @@ struct RawEntry {
     tr: Option<String>,
     tags: Vec<String>,
     by: Option<String>,
+    verified_by: Option<String>,
+    verified_date: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+struct RawChain {
+    name: String,
+    rel: String,
+    refs: Vec<String>,
+    by: Option<String>,
+    verified_by: Option<String>,
+    verified_date: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+struct RawRule {
+    name: String,
+    where_expr: String,
+    style: Option<String>,
+    apply_tags: Vec<String>,
+    by: Option<String>,
+    verified_by: Option<String>,
+    verified_date: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct MarkdownDocMeta {
+    title: Option<String>,
+    by: Option<String>,
+    v11n: Option<String>,
+    date: Option<String>,
+    chains: Vec<RawChain>,
+    rules: Vec<RawRule>,
 }
 
 // ---------- Normalization helpers ----------
@@ -606,6 +639,7 @@ fn import_csv(
                     tr,
                     tags: Vec::new(),
                     by,
+                    ..Default::default()
                 });
             } else {
                 skipped += 1;
@@ -631,6 +665,7 @@ fn import_csv(
                         tr: None,
                         tags: Vec::new(),
                         by: by.clone(),
+                        ..Default::default()
                     });
                     emitted = true;
                 }
@@ -651,6 +686,7 @@ fn import_csv(
                 tr: tr.clone(),
                 tags: tags.clone(),
                 by: by.clone(),
+                ..Default::default()
             });
             emitted = true;
         }
@@ -671,6 +707,7 @@ fn import_csv(
                 tr: None,
                 tags: note_tags,
                 by: by.clone(),
+                ..Default::default()
             });
             emitted = true;
         }
@@ -689,6 +726,7 @@ fn import_csv(
                 tr,
                 tags,
                 by,
+                ..Default::default()
             });
         }
     }
@@ -735,6 +773,7 @@ fn import_tsk(content: &str, min_votes: i64, warnings: &mut Vec<String>) -> (Vec
                         tr: None,
                         tags: Vec::new(),
                         by: None,
+                        ..Default::default()
                     });
                 }
                 _ => {
@@ -763,6 +802,7 @@ fn import_tsk(content: &str, min_votes: i64, warnings: &mut Vec<String>) -> (Vec
                                 tr: None,
                                 tags: Vec::new(),
                                 by: None,
+                                ..Default::default()
                             });
                         } else {
                             skipped += 1;
@@ -871,6 +911,7 @@ fn collect_json_array(
                 tr: tr.clone(),
                 tags: tags.clone(),
                 by: by.clone(),
+                ..Default::default()
             });
         }
         let explicit_note = item.get("note").is_some() || item.get("content").is_some();
@@ -892,6 +933,7 @@ fn collect_json_array(
                     tr: None,
                     tags: ntags,
                     by: by.clone(),
+                    ..Default::default()
                 });
             }
         }
@@ -942,6 +984,7 @@ fn import_json(
                             tr: normalize_tr_code(a.get("tr").and_then(JsonVal::as_str)).or_else(|| default_tr.map(str::to_string)),
                             tags: parse_json_tags(a.get("tags")),
                             by: blame_by,
+                            ..Default::default()
                         });
                     } else {
                         skipped += 1;
@@ -966,6 +1009,7 @@ fn import_json(
                             tr: None,
                             tags: parse_json_tags(a.get("tags")),
                             by: blame_by,
+                            ..Default::default()
                         });
                     } else {
                         skipped += 1;
@@ -990,6 +1034,7 @@ fn import_json(
                             tr: None,
                             tags: Vec::new(),
                             by: blame_by,
+                            ..Default::default()
                         });
                     } else {
                         skipped += 1;
@@ -1014,6 +1059,7 @@ fn import_json(
                             tr: normalize_tr_code(a.get("tr").and_then(JsonVal::as_str)).or_else(|| default_tr.map(str::to_string)),
                             tags: Vec::new(),
                             by: blame_by,
+                            ..Default::default()
                         });
                     } else {
                         skipped += 1;
@@ -1107,19 +1153,551 @@ fn try_extract_ref_line(trimmed: &str) -> Option<(String, Option<String>, String
     None
 }
 
+fn strip_md_link_or_wikilink(raw: &str) -> &str {
+    let s = raw.trim();
+    if let Some(inner) = s.strip_prefix("[[").and_then(|x| x.strip_suffix("]]")) {
+        return inner.split('|').next().unwrap_or(inner).trim();
+    }
+    if let Some(rest) = s.strip_prefix('[') {
+        if let Some((label, after)) = rest.split_once("](") {
+            if after.ends_with(')') {
+                return label.trim();
+            }
+        }
+    }
+    s
+}
+
+fn extract_md_tags(s: &str) -> Vec<String> {
+    let mut tags = Vec::new();
+    for tok in s.split(|c: char| c.is_whitespace() || c == ',' || c == ';' || c == '·') {
+        let clean = tok.trim_matches(|c: char| c == '`' || c == '*' || c == '(' || c == ')');
+        if clean.starts_with('#') {
+            if let Some(nt) = normalize_tag(clean) {
+                if !tags.contains(&nt) {
+                    tags.push(nt);
+                }
+            }
+        }
+    }
+    tags
+}
+
+fn parse_md_provenance_piece(
+    raw: &str,
+    by: &mut Option<String>,
+    verified_by: &mut Option<String>,
+    verified_date: &mut Option<String>,
+) -> bool {
+    let piece = raw.trim().trim_matches('`').trim();
+    if piece.is_empty() {
+        return false;
+    }
+    if piece.eq_ignore_ascii_case("proposed") {
+        return true;
+    }
+    if let Some(rest) = piece.strip_prefix("verified ") {
+        let mut parts = rest.split_whitespace();
+        if let Some(vb) = parts.next() {
+            if parse_actor(vb).is_some() {
+                *verified_by = Some(vb.to_string());
+                if let Some(vd) = parts.next() {
+                    if let Some(nd) = normalize_date(Some(vd)) {
+                        *verified_date = Some(nd);
+                    }
+                }
+                return true;
+            }
+        }
+        return false;
+    }
+    if parse_actor(piece).is_some() {
+        *by = Some(piece.to_string());
+        return true;
+    }
+    false
+}
+
+#[derive(Default)]
+struct ParsedMdMeta {
+    rel: Option<String>,
+    plan: Option<String>,
+    tr: Option<String>,
+    tags: Vec<String>,
+    by: Option<String>,
+    verified_by: Option<String>,
+    verified_date: Option<String>,
+    all_recognized: bool,
+}
+
+fn parse_md_meta_pieces(raw: &str) -> ParsedMdMeta {
+    let mut out = ParsedMdMeta {
+        all_recognized: true,
+        ..Default::default()
+    };
+    let mut any = false;
+    for seg in raw.split('·') {
+        let piece = seg.trim();
+        if piece.is_empty() {
+            continue;
+        }
+        any = true;
+        if let Some(rest) = piece.strip_prefix("plan \"") {
+            if let Some((p, _)) = rest.split_once('"') {
+                out.plan = Some(p.to_string());
+                continue;
+            }
+        }
+        if matches!(
+            piece,
+            "quotes" | "alludes" | "fulfills" | "parallel" | "contrasts" | "see"
+        ) {
+            out.rel = Some(piece.to_string());
+            continue;
+        }
+        if parse_md_provenance_piece(piece, &mut out.by, &mut out.verified_by, &mut out.verified_date)
+        {
+            continue;
+        }
+        // Check if every whitespace token in this piece is a tag (`#tag` or `` `#tag` ``)
+        let toks: Vec<&str> = piece.split_whitespace().collect();
+        if !toks.is_empty()
+            && toks.iter().all(|t| {
+                let c = t.trim_matches('`');
+                c.starts_with('#') && normalize_tag(c).is_some()
+            })
+        {
+            for t in toks {
+                if let Some(nt) = normalize_tag(t.trim_matches('`')) {
+                    if !out.tags.contains(&nt) {
+                        out.tags.push(nt);
+                    }
+                }
+            }
+            continue;
+        }
+        // Optional translation code like `BSB`, `ESV`, `KJV`
+        let clean = piece.trim_matches(|c| c == '(' || c == ')' || c == '`');
+        if (2..=12).contains(&clean.len())
+            && clean.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '-' || c == '_')
+            && clean.chars().any(|c| c.is_ascii_uppercase())
+        {
+            out.tr = Some(clean.to_string());
+            continue;
+        }
+        out.all_recognized = false;
+    }
+    if !any {
+        out.all_recognized = false;
+    }
+    out
+}
+
+fn split_trailing_italic_meta(raw: &str) -> (&str, Option<&str>) {
+    let trimmed = raw.trim();
+    if let Some(inner_start) = trimmed.rfind("*(") {
+        if trimmed.ends_with(")*") && inner_start + 2 <= trimmed.len() - 2 {
+            let before = trimmed[..inner_start].trim();
+            let meta = trimmed[inner_start + 2..trimmed.len() - 2].trim();
+            return (before, Some(meta));
+        }
+    }
+    (trimmed, None)
+}
+
+/// Recognizes a standalone note metadata footer line such as:
+/// `` `#route-bible` ``, `#route-bible #grace`, `*(human:other)*`, or
+/// `` `#justification` · *(ai:claude · verified human:dylan 2026-12-16)* ``.
+fn parse_md_note_footer(
+    trimmed: &str,
+) -> Option<(Vec<String>, Option<String>, Option<String>, Option<String>)> {
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut tags: Vec<String> = Vec::new();
+    let mut by: Option<String> = None;
+    let mut verified_by: Option<String> = None;
+    let mut verified_date: Option<String> = None;
+    let mut saw_any = false;
+
+    // Split top-level ` · ` segments WITHOUT splitting inside `*(...)*`
+    let mut segments: Vec<&str> = Vec::new();
+    let mut in_paren = false;
+    let mut start = 0usize;
+    let bytes = trimmed.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if trimmed[i..].starts_with("*(") {
+            in_paren = true;
+            i += 2;
+            continue;
+        }
+        if in_paren && trimmed[i..].starts_with(")*") {
+            in_paren = false;
+            i += 2;
+            continue;
+        }
+        if !in_paren && trimmed[i..].starts_with('·') {
+            segments.push(trimmed[start..i].trim());
+            i += '·'.len_utf8();
+            start = i;
+            continue;
+        }
+        let ch_len = trimmed[i..].chars().next().map(char::len_utf8).unwrap_or(1);
+        i += ch_len;
+    }
+    segments.push(trimmed[start..].trim());
+
+    for seg in segments {
+        if seg.is_empty() {
+            return None;
+        }
+        if let Some(inner) = seg.strip_prefix("*(").and_then(|s| s.strip_suffix(")*")) {
+            let mut inner_any = false;
+            for piece in inner.split('·').map(str::trim).filter(|p| !p.is_empty()) {
+                inner_any = true;
+                if !parse_md_provenance_piece(piece, &mut by, &mut verified_by, &mut verified_date) {
+                    return None;
+                }
+            }
+            if !inner_any {
+                return None;
+            }
+            saw_any = true;
+        } else {
+            let toks: Vec<&str> = seg.split_whitespace().collect();
+            if toks.is_empty() {
+                return None;
+            }
+            for tok in toks {
+                let clean = tok.trim_matches('`');
+                if !clean.starts_with('#') {
+                    return None;
+                }
+                let nt = normalize_tag(clean)?;
+                if !tags.contains(&nt) {
+                    tags.push(nt);
+                }
+            }
+            saw_any = true;
+        }
+    }
+
+    if saw_any && (!tags.is_empty() || by.is_some()) {
+        Some((tags, by, verified_by, verified_date))
+    } else {
+        None
+    }
+}
+
+fn parse_md_highlight_spec(
+    raw: &str,
+    default_style: &str,
+) -> (
+    String,
+    Option<String>,
+    Vec<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+) {
+    let (raw_head, trailing_meta) = split_trailing_italic_meta(raw.trim());
+    let head = raw_head.trim_matches('*').trim();
+
+    // Format A: `blue · BSB · `#justification` · ai:claude · verified human:dylan 2026-12-16`
+    // Format B: `blue` with trailing `*(BSB · `#justification` · human:other)*`
+    // Format C (legacy): `blue (BSB) #justification` with optional `*(human:other)*`
+    let mut style = default_style.to_string();
+    let mut tr: Option<String> = None;
+    let mut tags: Vec<String> = Vec::new();
+    let mut by: Option<String> = None;
+    let mut verified_by: Option<String> = None;
+    let mut verified_date: Option<String> = None;
+
+    if head.contains('·') {
+        let mut parts = head.split('·');
+        if let Some(first) = parts.next() {
+            let tok = first.trim().split_whitespace().next().unwrap_or("");
+            if !tok.is_empty() {
+                style = map_color_to_style(Some(tok), default_style);
+            }
+        }
+        let rest: String = parts.collect::<Vec<_>>().join(" · ");
+        let parsed = parse_md_meta_pieces(&rest);
+        tr = parsed.tr;
+        tags.extend(parsed.tags);
+        by = parsed.by;
+        verified_by = parsed.verified_by;
+        verified_date = parsed.verified_date;
+    } else {
+        let first_tok = head.split_whitespace().next().unwrap_or(head);
+        if !first_tok.is_empty() {
+            style = map_color_to_style(Some(first_tok), default_style);
+        }
+        if let (Some(lp), Some(rp)) = (head.find('('), head.find(')')) {
+            if rp > lp + 1 {
+                let code = head[lp + 1..rp].trim();
+                if (2..=12).contains(&code.len())
+                    && code
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+                {
+                    tr = Some(code.to_ascii_uppercase());
+                }
+            }
+        }
+        tags.extend(extract_md_tags(head));
+    }
+
+    if let Some(mp) = trailing_meta {
+        let parsed = parse_md_meta_pieces(mp);
+        if parsed.tr.is_some() {
+            tr = parsed.tr;
+        }
+        for t in parsed.tags {
+            if !tags.contains(&t) {
+                tags.push(t);
+            }
+        }
+        if parsed.by.is_some() {
+            by = parsed.by;
+        }
+        if parsed.verified_by.is_some() {
+            verified_by = parsed.verified_by;
+        }
+        if parsed.verified_date.is_some() {
+            verified_date = parsed.verified_date;
+        }
+    }
+
+    (style, tr, tags, by, verified_by, verified_date)
+}
+
+fn push_md_xref_group(
+    raw: &str,
+    active_ref: &str,
+    current_date: &Option<String>,
+    entries: &mut Vec<RawEntry>,
+) {
+    let mut s = raw.trim();
+    if let Some(rest) = s.strip_prefix("- ").or_else(|| s.strip_prefix("* ")) {
+        s = rest.trim();
+    }
+    if s.is_empty() {
+        return;
+    }
+    // Support inline multiple arrow groups separated by ` · → ` or ` · ↔ `
+    let mut chunks: Vec<&str> = Vec::new();
+    let mut start = 0usize;
+    let mut i = 0usize;
+    while i < s.len() {
+        if s[i..].starts_with(" · → ") || s[i..].starts_with(" · ↔ ") {
+            chunks.push(s[start..i].trim());
+            let sep_prefix = " · ".len();
+            i += sep_prefix;
+            start = i;
+            continue;
+        }
+        let ch_len = s[i..].chars().next().map(char::len_utf8).unwrap_or(1);
+        i += ch_len;
+    }
+    chunks.push(s[start..].trim());
+
+    for chunk in chunks {
+        let (mut bidir, rest) = if let Some(r) = chunk.strip_prefix("↔") {
+            (true, r.trim())
+        } else if let Some(r) = chunk.strip_prefix("<->") {
+            (true, r.trim())
+        } else if let Some(r) = chunk.strip_prefix("→") {
+            (false, r.trim())
+        } else if let Some(r) = chunk.strip_prefix("->") {
+            (false, r.trim())
+        } else {
+            (false, chunk)
+        };
+        let (targets_part, meta_part) = split_trailing_italic_meta(rest);
+        let mut rel = "see".to_string();
+        let mut by_override: Option<String> = None;
+        let mut verified_by: Option<String> = None;
+        let mut verified_date: Option<String> = None;
+        if let Some(mp) = meta_part {
+            let parsed = parse_md_meta_pieces(mp);
+            if let Some(r) = parsed.rel {
+                rel = r;
+            }
+            by_override = parsed.by;
+            verified_by = parsed.verified_by;
+            verified_date = parsed.verified_date;
+        }
+        // Legacy fallback if arrow was placed inside targets_part
+        let targets_clean = if let Some(r) = targets_part.strip_prefix("↔") {
+            bidir = true;
+            r.trim()
+        } else {
+            targets_part
+        };
+        for seg in targets_clean.split(|c| c == ',' || c == ';') {
+            let clean_seg = strip_md_link_or_wikilink(seg);
+            if let Some((to_ref, _)) = normalize_external_ref(clean_seg) {
+                entries.push(RawEntry {
+                    ref_str: active_ref.to_string(),
+                    kind: "xref",
+                    to: Some(to_ref),
+                    bidirectional: bidir,
+                    rel: Some(rel.clone()),
+                    date: current_date.clone(),
+                    by: by_override.clone(),
+                    verified_by: verified_by.clone(),
+                    verified_date: verified_date.clone(),
+                    ..Default::default()
+                });
+            }
+        }
+    }
+}
+
+fn push_md_read_group(
+    raw: &str,
+    active_ref: &str,
+    current_tr: &Option<String>,
+    entries: &mut Vec<RawEntry>,
+) {
+    let mut s = raw.trim();
+    if let Some(rest) = s.strip_prefix("- ").or_else(|| s.strip_prefix("* ")) {
+        s = rest.trim();
+    }
+    if s.is_empty() {
+        return;
+    }
+    let (dates_part, meta_part) = split_trailing_italic_meta(s);
+    let mut plan: Option<String> = None;
+    let mut tr = current_tr.clone();
+    let mut by_override: Option<String> = None;
+    let mut verified_by: Option<String> = None;
+    let mut verified_date: Option<String> = None;
+    if let Some(mp) = meta_part {
+        let parsed = parse_md_meta_pieces(mp);
+        plan = parsed.plan;
+        if parsed.tr.is_some() {
+            tr = parsed.tr;
+        }
+        by_override = parsed.by;
+        verified_by = parsed.verified_by;
+        verified_date = parsed.verified_date;
+    }
+    for seg in dates_part.split(|c| c == ',' || c == ';') {
+        if let Some(dt) = normalize_date(Some(seg)) {
+            entries.push(RawEntry {
+                ref_str: active_ref.to_string(),
+                kind: "read",
+                date: Some(dt),
+                plan: plan.clone(),
+                tr: tr.clone(),
+                by: by_override.clone(),
+                verified_by: verified_by.clone(),
+                verified_date: verified_date.clone(),
+                ..Default::default()
+            });
+        }
+    }
+}
+
+fn parse_md_rule_line(trimmed: &str) -> Option<RawRule> {
+    let rest = trimmed
+        .strip_prefix("- ")
+        .or_else(|| trimmed.strip_prefix("* "))?
+        .trim();
+    let after_open = rest.strip_prefix("**")?;
+    let (name, after_name) = after_open.split_once("**")?;
+    let name = name.trim().to_string();
+    if name.is_empty() {
+        return None;
+    }
+    let (before_colon, after_colon) = after_name.split_once(':')?;
+    let mut by: Option<String> = None;
+    let mut verified_by: Option<String> = None;
+    let mut verified_date: Option<String> = None;
+    if let Some(mp) = split_trailing_italic_meta(before_colon).1 {
+        let parsed = parse_md_meta_pieces(mp);
+        by = parsed.by;
+        verified_by = parsed.verified_by;
+        verified_date = parsed.verified_date;
+    }
+
+    let body = after_colon.trim();
+    let where_start = body.find("`where ")?;
+    let after_where = &body[where_start + 7..];
+    let where_end = after_where.find('`')?;
+    let where_expr = after_where[..where_end].trim().to_string();
+    if where_expr.is_empty() {
+        return None;
+    }
+
+    let mut style: Option<String> = None;
+    let mut apply_tags: Vec<String> = Vec::new();
+    let tail = &after_where[where_end + 1..];
+    for clause in tail.split(|c| c == '→').flat_map(|s| s.split("->")) {
+        let c = clause.trim();
+        if let Some(st) = c.strip_prefix("mark ") {
+            let clean = st.trim().trim_matches('`').trim();
+            if !clean.is_empty() {
+                style = Some(clean.to_string());
+            }
+        } else if let Some(tg) = c.strip_prefix("tag ") {
+            for t in extract_md_tags(tg) {
+                if !apply_tags.contains(&t) {
+                    apply_tags.push(t);
+                }
+            }
+        }
+    }
+
+    Some(RawRule {
+        name,
+        where_expr,
+        style,
+        apply_tags,
+        by,
+        verified_by,
+        verified_date,
+    })
+}
+
+fn try_extract_ref_line_with_book(
+    trimmed: &str,
+    current_book: Option<&str>,
+) -> Option<(String, Option<String>, String)> {
+    if let Some(found) = try_extract_ref_line(trimmed) {
+        return Some(found);
+    }
+    // Support relative headings under a `## Book` header, e.g., `### 21:21` or `### 8:1–2`
+    if let Some(bk) = current_book {
+        if trimmed.starts_with("###") && trimmed.trim_start_matches('#').starts_with(' ') {
+            let heading = trimmed.trim_start_matches('#').trim();
+            if heading.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+                let qualified = format!("{bk} {heading}");
+                if let Some((r, tr)) = normalize_external_ref(&qualified) {
+                    return Some((r, tr, String::new()));
+                }
+            }
+        }
+    }
+    None
+}
+
 fn import_markdown_or_text(
     content: &str,
     default_style: &str,
     default_tr: Option<&str>,
     warnings: &mut Vec<String>,
-) -> (Vec<RawEntry>, usize) {
+) -> (Vec<RawEntry>, usize, MarkdownDocMeta) {
     let lines: Vec<&str> = content.lines().collect();
     let mut entries = Vec::new();
     let mut skipped = 0usize;
+    let mut meta = MarkdownDocMeta::default();
 
     let mut doc_tags = Vec::new();
-    let mut doc_date: Option<String> = None;
-    let mut doc_title: Option<String> = None;
+    let mut is_generated = false;
     let mut start_idx = 0usize;
 
     if lines.first().is_some_and(|l| l.trim() == "---") {
@@ -1134,7 +1712,21 @@ fn import_markdown_or_text(
                 if let Some((_, val)) = t.split_once(':') {
                     let clean = val.trim().trim_matches('"').trim_matches('\'').trim();
                     if !clean.is_empty() {
-                        doc_title = Some(clean.to_string());
+                        meta.title = Some(clean.to_string());
+                    }
+                }
+            } else if low.starts_with("by:") {
+                if let Some((_, val)) = t.split_once(':') {
+                    let clean = val.trim().trim_matches('"').trim_matches('\'').trim();
+                    if parse_actor(clean).is_some() {
+                        meta.by = Some(clean.to_string());
+                    }
+                }
+            } else if low.starts_with("v11n:") {
+                if let Some((_, val)) = t.split_once(':') {
+                    let clean = val.trim().to_ascii_lowercase();
+                    if matches!(clean.as_str(), "eng" | "org") {
+                        meta.v11n = Some(clean);
                     }
                 }
             } else if low.starts_with("tags:") || low.starts_with("tag:") {
@@ -1144,26 +1736,64 @@ fn import_markdown_or_text(
                 }
             } else if low.starts_with("date:") || low.starts_with("created:") {
                 if let Some((_, val)) = t.split_once(':') {
-                    doc_date = normalize_date(Some(val)).or(doc_date);
+                    meta.date = normalize_date(Some(val)).or(meta.date);
+                }
+            } else if low.starts_with("interleaf-generated:") {
+                if let Some((_, val)) = t.split_once(':') {
+                    if val.trim().eq_ignore_ascii_case("true") {
+                        is_generated = true;
+                    }
                 }
             }
         }
     }
 
+    // Do not stamp frontmatter union `tags:` from generated Interleaf vault files onto every verse
+    if is_generated {
+        doc_tags.clear();
+    }
+
+    #[derive(PartialEq, Eq)]
+    enum SectionMode {
+        Passages,
+        Contents,
+        Chains,
+        Rules,
+        IgnoredSummary,
+    }
+    #[derive(PartialEq, Eq)]
+    enum ListMode {
+        None,
+        Xrefs,
+        Reads,
+    }
+
+    let mut section_mode = SectionMode::Passages;
+    let mut list_mode = ListMode::None;
+    let mut current_book: Option<String> = None;
     let mut current_ref: Option<String> = None;
     let mut current_tr: Option<String> = default_tr.map(str::to_string);
-    let mut current_date: Option<String> = doc_date.clone();
+    let mut current_date: Option<String> = meta.date.clone();
     let mut current_style: Option<String> = None;
     let mut current_tags: Vec<String> = doc_tags.clone();
     let mut note_buf: Vec<String> = Vec::new();
+    let mut last_mark_idx: Option<usize> = None;
 
-    let flush_note = |cur_ref: &Option<String>,
-                      cur_tr: &Option<String>,
-                      cur_date: &Option<String>,
-                      cur_style: &mut Option<String>,
-                      cur_tags: &[String],
-                      buf: &mut Vec<String>,
-                      out: &mut Vec<RawEntry>| {
+    // Pending chain state under `## Chains`
+    let mut pending_chain: Option<(String, String, Option<String>, Option<String>, Option<String>)> =
+        None;
+
+    let flush_note_with = |cur_ref: &Option<String>,
+                           cur_tr: &Option<String>,
+                           cur_date: &Option<String>,
+                           cur_style: &mut Option<String>,
+                           cur_tags: &[String],
+                           buf: &mut Vec<String>,
+                           extra_tags: Vec<String>,
+                           by_override: Option<String>,
+                           verified_by: Option<String>,
+                           verified_date: Option<String>,
+                           out: &mut Vec<RawEntry>| {
         while buf.first().is_some_and(|l| l.trim().is_empty()) {
             buf.remove(0);
         }
@@ -1172,39 +1802,68 @@ fn import_markdown_or_text(
         }
         if let Some(r) = cur_ref {
             if !buf.is_empty() {
-                let text = buf.join("\n");
+                let mut text = buf.join("\n");
+                let mut note_by = by_override;
+                let mut note_vb = verified_by;
+                let mut note_vd = verified_date;
+
+                // Strip legacy inline trailing provenance `*(human:other)*` on single-line notes
+                if note_by.is_none() {
+                    let (before, maybe_meta) = split_trailing_italic_meta(&text);
+                    if let Some(mp) = maybe_meta {
+                        let mut pb = None;
+                        let mut pvb = None;
+                        let mut pvd = None;
+                        let pieces: Vec<&str> = mp
+                            .split('·')
+                            .map(str::trim)
+                            .filter(|p| !p.is_empty())
+                            .collect();
+                        if !pieces.is_empty()
+                            && pieces
+                                .iter()
+                                .all(|p| parse_md_provenance_piece(p, &mut pb, &mut pvb, &mut pvd))
+                            && pb.is_some()
+                        {
+                            text = before.to_string();
+                            note_by = pb;
+                            note_vb = pvb;
+                            note_vd = pvd;
+                        }
+                    }
+                }
+
                 let mut tags = cur_tags.to_vec();
-                tags.extend(extract_inline_tags(&text));
+                for t in extra_tags {
+                    if !tags.contains(&t) {
+                        tags.push(t);
+                    }
+                }
+                for t in extract_inline_tags(&text) {
+                    if !tags.contains(&t) {
+                        tags.push(t);
+                    }
+                }
                 out.push(RawEntry {
                     ref_str: r.clone(),
                     kind: "note",
-                    style: None,
-                    quote: None,
                     text: Some(text),
-                    to: None,
-                    bidirectional: false,
-                    rel: None,
                     date: cur_date.clone(),
-                    plan: None,
-                    tr: None,
                     tags,
-                    by: None,
+                    by: note_by,
+                    verified_by: note_vb,
+                    verified_date: note_vd,
+                    ..Default::default()
                 });
             } else if let Some(st) = cur_style.as_ref() {
                 out.push(RawEntry {
                     ref_str: r.clone(),
                     kind: "mark",
                     style: Some(st.clone()),
-                    quote: None,
-                    text: None,
-                    to: None,
-                    bidirectional: false,
-                    rel: None,
                     date: cur_date.clone(),
-                    plan: None,
                     tr: cur_tr.clone(),
                     tags: cur_tags.to_vec(),
-                    by: None,
+                    ..Default::default()
                 });
             }
         }
@@ -1214,33 +1873,201 @@ fn import_markdown_or_text(
 
     for raw in &lines[start_idx..] {
         let trimmed = raw.trim();
-        if trimmed.len() >= 3 && (trimmed.chars().all(|c| c == '-') || trimmed.chars().all(|c| c == '*') || trimmed.chars().all(|c| c == '_')) {
-            flush_note(&current_ref, &current_tr, &current_date, &mut current_style, &current_tags, &mut note_buf, &mut entries);
+
+        // Horizontal rule flushes active note / ends active list mode
+        if trimmed.len() >= 3
+            && (trimmed.chars().all(|c| c == '-')
+                || trimmed.chars().all(|c| c == '*')
+                || trimmed.chars().all(|c| c == '_'))
+        {
+            flush_note_with(
+                &current_ref,
+                &current_tr,
+                &current_date,
+                &mut current_style,
+                &current_tags,
+                &mut note_buf,
+                Vec::new(),
+                None,
+                None,
+                None,
+                &mut entries,
+            );
+            list_mode = ListMode::None;
+            last_mark_idx = None;
             continue;
         }
 
-        // Stop active passage section before summary headings like `## Chains` or `## Rules`
-        if trimmed.starts_with("## ") {
-            let heading_low = trimmed[3..].trim().to_ascii_lowercase();
-            if matches!(heading_low.as_str(), "chains" | "rules" | "books" | "reading log") {
-                flush_note(&current_ref, &current_tr, &current_date, &mut current_style, &current_tags, &mut note_buf, &mut entries);
+        // Top-level H2 section transitions (`## Contents`, `## Chains`, `## Rules`, `## Books`, `## <Book>`)
+        if let Some(h2) = trimmed.strip_prefix("## ") {
+            let heading = h2.trim();
+            let heading_low = heading.to_ascii_lowercase();
+            flush_note_with(
+                &current_ref,
+                &current_tr,
+                &current_date,
+                &mut current_style,
+                &current_tags,
+                &mut note_buf,
+                Vec::new(),
+                None,
+                None,
+                None,
+                &mut entries,
+            );
+            list_mode = ListMode::None;
+            last_mark_idx = None;
+            pending_chain = None;
+
+            if matches!(heading_low.as_str(), "contents" | "table of contents" | "toc") {
+                section_mode = SectionMode::Contents;
                 current_ref = None;
                 continue;
             }
+            if heading_low == "chains" {
+                section_mode = SectionMode::Chains;
+                current_ref = None;
+                continue;
+            }
+            if heading_low == "rules" {
+                section_mode = SectionMode::Rules;
+                current_ref = None;
+                continue;
+            }
+            if matches!(heading_low.as_str(), "books" | "reading log") {
+                section_mode = SectionMode::IgnoredSummary;
+                current_ref = None;
+                continue;
+            }
+            // Book grouping header (`## Deuteronomy`, `## 1 Corinthians`) with no chapter/verse
+            if let Some((canon, _)) = normalize_external_ref(heading) {
+                if parse_ref(&canon).is_some_and(|p| p.chapter.is_none()) {
+                    section_mode = SectionMode::Passages;
+                    current_book = Some(canon);
+                    current_ref = None;
+                    current_tr = default_tr.map(str::to_string);
+                    current_date = meta.date.clone();
+                    current_tags = doc_tags.clone();
+                    continue;
+                }
+            }
+            // Otherwise fall through into Passages mode for verse headings like `## Romans 8:1-2`
+            section_mode = SectionMode::Passages;
         }
 
-        // Skip document-level H1 title (`# Romans 8 — Life in the Spirit`) matching frontmatter title
+        // Skip document-level H1 title (`# DPS Prim Library`) matching frontmatter title
         if let Some(h1) = trimmed.strip_prefix("# ") {
-            if !h1.starts_with('#') && doc_title.as_deref().is_some_and(|dt| dt.eq_ignore_ascii_case(h1.trim())) {
-                continue;
+            if !h1.starts_with('#') {
+                if meta.title.is_none() && current_ref.is_none() {
+                    meta.title = Some(h1.trim().to_string());
+                    continue;
+                }
+                if meta
+                    .title
+                    .as_deref()
+                    .is_some_and(|dt| dt.eq_ignore_ascii_case(h1.trim()))
+                {
+                    continue;
+                }
             }
         }
 
-        if let Some((r, tr, rest)) = try_extract_ref_line(trimmed) {
-            flush_note(&current_ref, &current_tr, &current_date, &mut current_style, &current_tags, &mut note_buf, &mut entries);
+        match section_mode {
+            SectionMode::Contents | SectionMode::IgnoredSummary => continue,
+            SectionMode::Chains => {
+                if let Some(h3) = trimmed.strip_prefix("### ") {
+                    let (name, maybe_meta) = split_trailing_italic_meta(h3);
+                    let mut rel = "see".to_string();
+                    let mut by = None;
+                    let mut vb = None;
+                    let mut vd = None;
+                    if let Some(mp) = maybe_meta {
+                        let parsed = parse_md_meta_pieces(mp);
+                        if let Some(r) = parsed.rel {
+                            rel = r;
+                        }
+                        by = parsed.by;
+                        vb = parsed.verified_by;
+                        vd = parsed.verified_date;
+                    }
+                    pending_chain = Some((name.to_string(), rel, by, vb, vd));
+                    continue;
+                }
+                if let Some((name, mut rel, mut by, mut vb, mut vd)) = pending_chain.clone() {
+                    let line_clean = trimmed
+                        .strip_prefix("- ")
+                        .or_else(|| trimmed.strip_prefix("* "))
+                        .unwrap_or(trimmed);
+                    if line_clean.contains('→') || line_clean.contains("->") {
+                        let (hops_part, maybe_meta) = split_trailing_italic_meta(line_clean);
+                        if let Some(mp) = maybe_meta {
+                            let parsed = parse_md_meta_pieces(mp);
+                            if let Some(r) = parsed.rel {
+                                rel = r;
+                            }
+                            if parsed.by.is_some() {
+                                by = parsed.by;
+                            }
+                            if parsed.verified_by.is_some() {
+                                vb = parsed.verified_by;
+                            }
+                            if parsed.verified_date.is_some() {
+                                vd = parsed.verified_date;
+                            }
+                        }
+                        let mut refs = Vec::new();
+                        for seg in hops_part.split('→').flat_map(|s| s.split("->")) {
+                            let clean = strip_md_link_or_wikilink(seg);
+                            if let Some((canon, _)) = normalize_external_ref(clean) {
+                                refs.push(canon);
+                            }
+                        }
+                        if refs.len() >= 2 {
+                            meta.chains.push(RawChain {
+                                name,
+                                rel,
+                                refs,
+                                by,
+                                verified_by: vb,
+                                verified_date: vd,
+                            });
+                            pending_chain = None;
+                        }
+                    }
+                }
+                continue;
+            }
+            SectionMode::Rules => {
+                if let Some(rule) = parse_md_rule_line(trimmed) {
+                    meta.rules.push(rule);
+                }
+                continue;
+            }
+            SectionMode::Passages => {}
+        }
+
+        // Passage heading or standalone reference anchor
+        if let Some((r, tr, rest)) =
+            try_extract_ref_line_with_book(trimmed, current_book.as_deref())
+        {
+            flush_note_with(
+                &current_ref,
+                &current_tr,
+                &current_date,
+                &mut current_style,
+                &current_tags,
+                &mut note_buf,
+                Vec::new(),
+                None,
+                None,
+                None,
+                &mut entries,
+            );
+            list_mode = ListMode::None;
+            last_mark_idx = None;
             current_ref = Some(r);
             current_tr = tr.or_else(|| default_tr.map(str::to_string));
-            current_date = doc_date.clone();
+            current_date = meta.date.clone();
             current_tags = doc_tags.clone();
             if !rest.is_empty() {
                 note_buf.push(rest);
@@ -1248,139 +2075,232 @@ fn import_markdown_or_text(
             continue;
         }
 
-        let Some(ref active_ref) = current_ref else {
+        // Skip document summary line (`*3 books · 42 passages*`) before any book/passage
+        if current_ref.is_none() && current_book.is_none() {
+            if trimmed.starts_with('*') && trimmed.ends_with('*') && trimmed.len() > 2 {
+                continue;
+            }
             if !trimmed.is_empty() && !trimmed.starts_with('#') {
                 skipped += 1;
             }
             continue;
-        };
+        }
 
+        // If prose appears directly under `## <Book>` without a `###` passage heading, anchor it to the book
+        if current_ref.is_none() {
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Some(ref bk) = current_book {
+                current_ref = Some(bk.clone());
+            } else {
+                continue;
+            }
+        }
+        let active_ref = current_ref.as_ref().unwrap().clone();
+
+        // Indented continuation items under `- **Cross-references:**` or `- **Read:**`
+        if list_mode != ListMode::None {
+            if trimmed.is_empty() {
+                list_mode = ListMode::None;
+                continue;
+            }
+            let is_indented = raw.starts_with(' ') || raw.starts_with('\t');
+            if is_indented && (trimmed.starts_with("- ") || trimmed.starts_with("* ")) {
+                match list_mode {
+                    ListMode::Xrefs => {
+                        push_md_xref_group(trimmed, &active_ref, &current_date, &mut entries);
+                        continue;
+                    }
+                    ListMode::Reads => {
+                        push_md_read_group(trimmed, &active_ref, &current_tr, &mut entries);
+                        continue;
+                    }
+                    ListMode::None => {}
+                }
+            } else {
+                list_mode = ListMode::None;
+            }
+        }
+
+        // Structured editorial bullets: `- **Highlight:**`, `- **Cross-references:**`, `- **Read:**`
+        if let Some(bullet_body) = trimmed
+            .strip_prefix("- ")
+            .or_else(|| trimmed.strip_prefix("* "))
+        {
+            let b = bullet_body.trim();
+            if let Some(rest) = b
+                .strip_prefix("**Highlight:**")
+                .or_else(|| b.strip_prefix("**Highlight**:"))
+            {
+                flush_note_with(
+                    &current_ref,
+                    &current_tr,
+                    &current_date,
+                    &mut current_style,
+                    &current_tags,
+                    &mut note_buf,
+                    Vec::new(),
+                    None,
+                    None,
+                    None,
+                    &mut entries,
+                );
+                last_mark_idx = None;
+                let (style, tr, mut tags, by, vb, vd) =
+                    parse_md_highlight_spec(rest, default_style);
+                for t in &current_tags {
+                    if !tags.contains(t) {
+                        tags.push(t.clone());
+                    }
+                }
+                entries.push(RawEntry {
+                    ref_str: active_ref,
+                    kind: "mark",
+                    style: Some(style),
+                    date: current_date.clone(),
+                    tr: tr.or_else(|| current_tr.clone()),
+                    tags,
+                    by,
+                    verified_by: vb,
+                    verified_date: vd,
+                    ..Default::default()
+                });
+                continue;
+            }
+            if let Some(rest) = b
+                .strip_prefix("**Cross-references:**")
+                .or_else(|| b.strip_prefix("**Cross-references**:"))
+                .or_else(|| b.strip_prefix("**Xref:**"))
+                .or_else(|| b.strip_prefix("**Xrefs:**"))
+            {
+                flush_note_with(
+                    &current_ref,
+                    &current_tr,
+                    &current_date,
+                    &mut current_style,
+                    &current_tags,
+                    &mut note_buf,
+                    Vec::new(),
+                    None,
+                    None,
+                    None,
+                    &mut entries,
+                );
+                last_mark_idx = None;
+                if rest.trim().is_empty() {
+                    list_mode = ListMode::Xrefs;
+                } else {
+                    push_md_xref_group(rest, &active_ref, &current_date, &mut entries);
+                }
+                continue;
+            }
+            if let Some(rest) = b
+                .strip_prefix("**Read:**")
+                .or_else(|| b.strip_prefix("**Read**:"))
+                .or_else(|| b.strip_prefix("**Reads:**"))
+            {
+                flush_note_with(
+                    &current_ref,
+                    &current_tr,
+                    &current_date,
+                    &mut current_style,
+                    &current_tags,
+                    &mut note_buf,
+                    Vec::new(),
+                    None,
+                    None,
+                    None,
+                    &mut entries,
+                );
+                last_mark_idx = None;
+                if rest.trim().is_empty() {
+                    list_mode = ListMode::Reads;
+                } else {
+                    push_md_read_group(rest, &active_ref, &current_tr, &mut entries);
+                }
+                continue;
+            }
+        }
+
+        // Legacy key: value lines (`Highlight:`, `Read:`, `Xref:`, `Date:`, `Tags:`, `Note:`)
         let low = trimmed.to_ascii_lowercase();
         if let Some((_, val)) = trimmed.split_once(':') {
-            if matches!(low.split(':').next(), Some("highlight" | "color" | "style")) {
-                // Flush any previous whole-verse highlight before starting a new one
+            let key = low.split(':').next().unwrap_or("");
+            if matches!(key, "highlight" | "color" | "style") {
                 if let Some(prev_st) = current_style.take() {
                     entries.push(RawEntry {
                         ref_str: active_ref.clone(),
                         kind: "mark",
                         style: Some(prev_st),
-                        quote: None,
-                        text: None,
-                        to: None,
-                        bidirectional: false,
-                        rel: None,
                         date: current_date.clone(),
-                        plan: None,
                         tr: current_tr.clone(),
                         tags: current_tags.clone(),
-                        by: None,
+                        ..Default::default()
                     });
                 }
-                let val_clean = val.split("*(").next().unwrap_or(val).trim();
-                let first_tok = val_clean.split_whitespace().next().unwrap_or(val_clean);
-                current_style = Some(map_color_to_style(Some(first_tok), default_style));
-                // Parse optional `(TR)` code like `(BSB)` or `(ESV)`
-                if let (Some(lp), Some(rp)) = (val_clean.find('('), val_clean.find(')')) {
-                    if rp > lp + 1 {
-                        let code = val_clean[lp + 1..rp].trim();
-                        if (2..=12).contains(&code.len()) && code.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
-                            current_tr = Some(code.to_ascii_uppercase());
-                        }
+                let (style, tr, tags, _by, _vb, _vd) = parse_md_highlight_spec(val, default_style);
+                current_style = Some(style);
+                if tr.is_some() {
+                    current_tr = tr;
+                }
+                for t in tags {
+                    if !current_tags.contains(&t) {
+                        current_tags.push(t);
                     }
                 }
-                current_tags.extend(extract_inline_tags(val_clean));
+                last_mark_idx = None;
                 continue;
             }
-            if matches!(low.split(':').next(), Some("date" | "created" | "updated")) {
+            if matches!(key, "date" | "created" | "updated") {
                 current_date = normalize_date(Some(val)).or(current_date);
                 continue;
             }
-            if matches!(low.split(':').next(), Some("tag" | "tags" | "label" | "labels" | "notebook")) {
+            if matches!(key, "tag" | "tags" | "label" | "labels" | "notebook") {
                 current_tags.extend(parse_tags_str(val));
                 continue;
             }
-            if matches!(low.split(':').next(), Some("read" | "reads")) {
-                flush_note(&current_ref, &current_tr, &current_date, &mut current_style, &current_tags, &mut note_buf, &mut entries);
-                let (dates_part, meta_part) = match val.split_once("*(") {
-                    Some((d, m)) => (d.trim(), Some(m.trim_end_matches(")*").trim())),
-                    None => (val.trim(), None),
-                };
-                let mut plan: Option<String> = None;
-                if let Some(mp) = meta_part {
-                    if let Some(rest) = mp.split("plan \"").nth(1) {
-                        if let Some((p, _)) = rest.split_once('"') {
-                            plan = Some(p.to_string());
-                        }
-                    }
-                }
-                for seg in dates_part.split(|c| c == ',' || c == ';') {
-                    if let Some(dt) = normalize_date(Some(seg)) {
-                        entries.push(RawEntry {
-                            ref_str: active_ref.clone(),
-                            kind: "read",
-                            style: None,
-                            quote: None,
-                            text: None,
-                            to: None,
-                            bidirectional: false,
-                            rel: None,
-                            date: Some(dt),
-                            plan: plan.clone(),
-                            tr: current_tr.clone(),
-                            tags: Vec::new(),
-                            by: None,
-                        });
-                    }
-                }
+            if matches!(key, "read" | "reads") {
+                flush_note_with(
+                    &current_ref,
+                    &current_tr,
+                    &current_date,
+                    &mut current_style,
+                    &current_tags,
+                    &mut note_buf,
+                    Vec::new(),
+                    None,
+                    None,
+                    None,
+                    &mut entries,
+                );
+                last_mark_idx = None;
+                push_md_read_group(val, &active_ref, &current_tr, &mut entries);
                 continue;
             }
-            if matches!(low.split(':').next(), Some("xref" | "cross-ref" | "cross-reference" | "cross-references" | "see")) {
-                flush_note(&current_ref, &current_tr, &current_date, &mut current_style, &current_tags, &mut note_buf, &mut entries);
-                let (targets_part, meta_part) = match val.split_once("*(") {
-                    Some((t, m)) => (t.trim(), Some(m.trim_end_matches(")*").trim())),
-                    None => (val.trim(), None),
-                };
-                let mut rel = "see".to_string();
-                let mut by_override: Option<String> = None;
-                if let Some(mp) = meta_part {
-                    for piece in mp.split('·').map(str::trim) {
-                        if matches!(piece, "quotes" | "alludes" | "fulfills" | "parallel" | "contrasts" | "see") {
-                            rel = piece.to_string();
-                        } else if parse_actor(piece).is_some() {
-                            by_override = Some(piece.to_string());
-                        }
-                    }
-                }
-                for seg in targets_part.split(|c| c == ',' || c == ';') {
-                    let clean_seg = seg
-                        .trim()
-                        .trim_start_matches("[[")
-                        .trim_end_matches("]]")
-                        .split('|')
-                        .next()
-                        .unwrap_or("")
-                        .trim();
-                    if let Some((to_ref, _)) = normalize_external_ref(clean_seg) {
-                        entries.push(RawEntry {
-                            ref_str: active_ref.clone(),
-                            kind: "xref",
-                            style: None,
-                            quote: None,
-                            text: None,
-                            to: Some(to_ref),
-                            bidirectional: false,
-                            rel: Some(rel.clone()),
-                            date: current_date.clone(),
-                            plan: None,
-                            tr: None,
-                            tags: Vec::new(),
-                            by: by_override.clone(),
-                        });
-                    }
-                }
+            if matches!(
+                key,
+                "xref" | "cross-ref" | "cross-reference" | "cross-references" | "see"
+            ) {
+                flush_note_with(
+                    &current_ref,
+                    &current_tr,
+                    &current_date,
+                    &mut current_style,
+                    &current_tags,
+                    &mut note_buf,
+                    Vec::new(),
+                    None,
+                    None,
+                    None,
+                    &mut entries,
+                );
+                last_mark_idx = None;
+                push_md_xref_group(val, &active_ref, &current_date, &mut entries);
                 continue;
             }
-            if low.starts_with("note:") {
+            if key == "note" {
+                last_mark_idx = None;
                 let v = val.trim();
                 if !v.is_empty() {
                     note_buf.push(v.to_string());
@@ -1389,64 +2309,146 @@ fn import_markdown_or_text(
             }
         }
 
+        // Blockquotes (`> "quote"` and attribution `> — *Highlight: blue · BSB · ...*`)
         if let Some(bq) = trimmed.strip_prefix('>') {
-            let q = bq.trim().trim_matches(|c| c == '"' || c == '“' || c == '”').trim();
+            let bq_trimmed = bq.trim();
+            if let Some(attr_rest) = bq_trimmed
+                .strip_prefix('—')
+                .or_else(|| bq_trimmed.strip_prefix("--"))
+            {
+                let attr = attr_rest.trim().trim_matches('*').trim();
+                let attr_low = attr.to_ascii_lowercase();
+                if let Some(spec) = attr_low
+                    .strip_prefix("highlight:")
+                    .map(|_| attr[10..].trim())
+                {
+                    if let Some(idx) = last_mark_idx.take() {
+                        let (style, tr, tags, by, vb, vd) =
+                            parse_md_highlight_spec(spec, default_style);
+                        if let Some(mark) = entries.get_mut(idx) {
+                            mark.style = Some(style);
+                            if tr.is_some() {
+                                mark.tr = tr;
+                            }
+                            for t in tags {
+                                if !mark.tags.contains(&t) {
+                                    mark.tags.push(t);
+                                }
+                            }
+                            if by.is_some() {
+                                mark.by = by;
+                            }
+                            if vb.is_some() {
+                                mark.verified_by = vb;
+                            }
+                            if vd.is_some() {
+                                mark.verified_date = vd;
+                            }
+                        }
+                        continue;
+                    }
+                }
+            }
+            let q = bq_trimmed
+                .trim_matches(|c| c == '"' || c == '“' || c == '”')
+                .trim();
             if !q.is_empty() {
                 entries.push(RawEntry {
-                    ref_str: active_ref.clone(),
+                    ref_str: active_ref,
                     kind: "mark",
-                    style: Some(current_style.take().unwrap_or_else(|| default_style.to_string())),
+                    style: Some(
+                        current_style
+                            .take()
+                            .unwrap_or_else(|| default_style.to_string()),
+                    ),
                     quote: Some(q.to_string()),
-                    text: None,
-                    to: None,
-                    bidirectional: false,
-                    rel: None,
                     date: current_date.clone(),
-                    plan: None,
                     tr: current_tr.clone(),
                     tags: current_tags.clone(),
-                    by: None,
+                    ..Default::default()
                 });
+                last_mark_idx = Some(entries.len() - 1);
             }
             continue;
         }
 
-        let is_quoted_line = (trimmed.starts_with('"') && trimmed.ends_with('"'))
-            || (trimmed.starts_with('“') && trimmed.ends_with('”'));
-        if is_quoted_line && note_buf.is_empty() && trimmed.len() >= 6 && trimmed.len() <= 200 {
-            let q = trimmed.trim_matches(|c| c == '"' || c == '“' || c == '”').trim();
-            if !q.is_empty() {
-                entries.push(RawEntry {
-                    ref_str: active_ref.clone(),
-                    kind: "mark",
-                    style: Some(current_style.take().unwrap_or_else(|| default_style.to_string())),
-                    quote: Some(q.to_string()),
-                    text: None,
-                    to: None,
-                    bidirectional: false,
-                    rel: None,
-                    date: current_date.clone(),
-                    plan: None,
-                    tr: current_tr.clone(),
-                    tags: current_tags.clone(),
-                    by: None,
-                });
+        // Only treat a bare quoted line as a highlight quote when immediately preceded by `Highlight:`
+        if current_style.is_some() {
+            let is_quoted_line = (trimmed.starts_with('"') && trimmed.ends_with('"'))
+                || (trimmed.starts_with('“') && trimmed.ends_with('”'));
+            if is_quoted_line && note_buf.is_empty() && trimmed.len() >= 6 && trimmed.len() <= 200 {
+                let q = trimmed
+                    .trim_matches(|c| c == '"' || c == '“' || c == '”')
+                    .trim();
+                if !q.is_empty() {
+                    entries.push(RawEntry {
+                        ref_str: active_ref,
+                        kind: "mark",
+                        style: Some(
+                            current_style
+                                .take()
+                                .unwrap_or_else(|| default_style.to_string()),
+                        ),
+                        quote: Some(q.to_string()),
+                        date: current_date.clone(),
+                        tr: current_tr.clone(),
+                        tags: current_tags.clone(),
+                        ..Default::default()
+                    });
+                    last_mark_idx = Some(entries.len() - 1);
+                    continue;
+                }
+            }
+        }
+
+        // Standalone note metadata footer line (`#route-bible`, `` `#tag` · *(ai:claude · verified ...)* ``)
+        if !note_buf.is_empty() {
+            if let Some((footer_tags, by, vb, vd)) = parse_md_note_footer(trimmed) {
+                flush_note_with(
+                    &current_ref,
+                    &current_tr,
+                    &current_date,
+                    &mut current_style,
+                    &current_tags,
+                    &mut note_buf,
+                    footer_tags,
+                    by,
+                    vb,
+                    vd,
+                    &mut entries,
+                );
+                last_mark_idx = None;
                 continue;
             }
         }
 
-        if !trimmed.is_empty() || !note_buf.is_empty() {
-            note_buf.push(trimmed.to_string());
+        if !trimmed.is_empty() {
+            last_mark_idx = None;
+            note_buf.push(raw.trim_end().to_string());
+        } else if !note_buf.is_empty() {
+            note_buf.push(String::new());
         }
     }
 
-    flush_note(&current_ref, &current_tr, &current_date, &mut current_style, &current_tags, &mut note_buf, &mut entries);
+    flush_note_with(
+        &current_ref,
+        &current_tr,
+        &current_date,
+        &mut current_style,
+        &current_tags,
+        &mut note_buf,
+        Vec::new(),
+        None,
+        None,
+        None,
+        &mut entries,
+    );
 
-    if entries.is_empty() && !content.trim().is_empty() {
+    if entries.is_empty() && meta.chains.is_empty() && meta.rules.is_empty() && !content.trim().is_empty() {
         warnings.push("No Bible reference headings or passage anchors found in text/Markdown input.".into());
     }
 
-    (entries, skipped)
+    (entries, skipped, meta)
 }
 
 fn civil_from_days(z: i64) -> (i64, u32, u32) {
@@ -2038,6 +3040,7 @@ fn import_route_bible(
             tr: default_tr.map(str::to_string),
             tags: h.tags.clone(),
             by: None,
+            ..Default::default()
         });
     }
 
@@ -2087,6 +3090,7 @@ fn import_route_bible(
             tr: default_tr.map(str::to_string),
             tags: first.tags.clone(),
             by: None,
+            ..Default::default()
         });
         idx += 1;
     }
@@ -2108,6 +3112,7 @@ fn import_route_bible(
                 tr: None,
                 tags: vec!["#saved".into()],
                 by: None,
+                ..Default::default()
             });
         }
     }
@@ -2202,6 +3207,7 @@ fn import_route_bible(
             tr: None,
             tags: all_tags,
             by: None,
+            ..Default::default()
         });
     }
 
@@ -2243,6 +3249,7 @@ fn import_route_bible(
                             tr: default_tr.map(str::to_string),
                             tags: Vec::new(),
                             by: None,
+                            ..Default::default()
                         });
                     }
                 }
@@ -2262,13 +3269,22 @@ fn entries_to_leaf_source(
     header_by: &str,
     title: Option<&str>,
     extra_tags: &[String],
+    doc_meta: Option<&MarkdownDocMeta>,
 ) -> String {
+    let v11n = doc_meta
+        .and_then(|m| m.v11n.as_deref())
+        .unwrap_or("eng");
+    let header_date = doc_meta.and_then(|m| m.date.as_deref());
+
     let mut lines = Vec::new();
     if let Some(t) = title {
         lines.push(format!("title \"{}\"", escape_quoted(t)));
     }
-    lines.push("v11n eng".into());
+    lines.push(format!("v11n {v11n}"));
     lines.push(format!("by {header_by}"));
+    if let Some(d) = header_date {
+        lines.push(format!("date {d}"));
+    }
 
     let mut by_ref: BTreeMap<String, Vec<&RawEntry>> = BTreeMap::new();
     for e in entries {
@@ -2297,9 +3313,17 @@ fn entries_to_leaf_source(
                     meta.push(format!("by {b}"));
                 }
             }
+            if let Some(ref vb) = e.verified_by {
+                match e.verified_date {
+                    Some(ref vd) => meta.push(format!("verified {vb} {vd}")),
+                    None => meta.push(format!("verified {vb}")),
+                }
+            }
             if e.kind != "read" {
                 if let Some(ref d) = e.date {
-                    meta.push(format!("date {d}"));
+                    if header_date != Some(d.as_str()) {
+                        meta.push(format!("date {d}"));
+                    }
                 }
             }
             if matches!(e.kind, "mark" | "read") {
@@ -2353,22 +3377,79 @@ fn entries_to_leaf_source(
                 }
                 "note" => {
                     if let Some(ref text) = e.text {
-                        let t = text.trim();
+                        let t = text.trim_end();
                         if t.contains('\n') || t.contains('"') {
                             lines.push(format!("  note:{tag_str}{meta_str}"));
                             for nl in t.lines() {
                                 if nl.trim().is_empty() {
                                     lines.push(String::new());
                                 } else {
-                                    lines.push(format!("    {}", nl.trim()));
+                                    lines.push(format!("    {}", nl.trim_end()));
                                 }
                             }
                         } else {
-                            lines.push(format!("  note \"{}\"{tag_str}{meta_str}", escape_quoted(t)));
+                            lines.push(format!("  note \"{}\"{tag_str}{meta_str}", escape_quoted(t.trim())));
                         }
                     }
                 }
                 _ => {}
+            }
+        }
+    }
+
+    if let Some(dm) = doc_meta {
+        for c in &dm.chains {
+            let mut meta = Vec::new();
+            if c.rel != "see" {
+                meta.push(format!("rel {}", c.rel));
+            }
+            if let Some(ref b) = c.by {
+                if b != header_by {
+                    meta.push(format!("by {b}"));
+                }
+            }
+            if let Some(ref vb) = c.verified_by {
+                match c.verified_date {
+                    Some(ref vd) => meta.push(format!("verified {vb} {vd}")),
+                    None => meta.push(format!("verified {vb}")),
+                }
+            }
+            let meta_str = if meta.is_empty() {
+                String::new()
+            } else {
+                format!(" [{}]", meta.join(", "))
+            };
+            lines.push(String::new());
+            lines.push(format!("chain \"{}\"{meta_str}", escape_quoted(&c.name)));
+            lines.push(format!("  {}", c.refs.join(" -> ")));
+        }
+
+        for r in &dm.rules {
+            let mut meta = Vec::new();
+            if let Some(ref b) = r.by {
+                if b != header_by {
+                    meta.push(format!("by {b}"));
+                }
+            }
+            if let Some(ref vb) = r.verified_by {
+                match r.verified_date {
+                    Some(ref vd) => meta.push(format!("verified {vb} {vd}")),
+                    None => meta.push(format!("verified {vb}")),
+                }
+            }
+            let meta_str = if meta.is_empty() {
+                String::new()
+            } else {
+                format!(" [{}]", meta.join(", "))
+            };
+            lines.push(String::new());
+            lines.push(format!("rule \"{}\"{meta_str}", escape_quoted(&r.name)));
+            lines.push(format!("  where {}", r.where_expr));
+            if let Some(ref st) = r.style {
+                lines.push(format!("  mark {st}"));
+            }
+            if !r.apply_tags.is_empty() {
+                lines.push(format!("  tag {}", r.apply_tags.join(" ")));
             }
         }
     }
@@ -2379,7 +3460,7 @@ fn entries_to_leaf_source(
         &CombineOptions {
             title: title.map(str::to_string),
             by: Some(header_by.to_string()),
-            date: None,
+            date: header_date.map(str::to_string),
             extra_tags: Vec::new(),
             tag_from_filename: false,
             dedupe: true,
@@ -2403,12 +3484,6 @@ pub fn import_to_leaf(content: &str, opts: &ImportOptions) -> ImportResult {
     let mut warnings = Vec::new();
     let default_style = opts.default_style.as_deref().unwrap_or("gold");
     let default_tr = normalize_tr_code(opts.default_tr.as_deref());
-    let header_by = opts
-        .by
-        .as_deref()
-        .filter(|b| parse_actor(b).is_some())
-        .map(str::to_string)
-        .unwrap_or_else(|| if fmt == "tsk" { "source:tsk".into() } else { "human:reader".into() });
 
     let mut extra_tags = Vec::new();
     for t in &opts.extra_tags {
@@ -2468,6 +3543,7 @@ pub fn import_to_leaf(content: &str, opts: &ImportOptions) -> ImportResult {
     }
 
     let mut detected_title: Option<String> = None;
+    let mut md_meta: Option<MarkdownDocMeta> = None;
     let (entries, skipped) = match fmt.as_str() {
         "route-bible" => {
             let (e, s, t) = import_route_bible(content, default_style, default_tr.as_deref(), &mut warnings);
@@ -2482,7 +3558,10 @@ pub fn import_to_leaf(content: &str, opts: &ImportOptions) -> ImportResult {
             if trimmed.starts_with('{') || trimmed.starts_with('[') {
                 import_json(content, default_style, default_tr.as_deref(), &mut warnings)
             } else {
-                import_markdown_or_text(content, default_style, default_tr.as_deref(), &mut warnings)
+                let (e, s, m) = import_markdown_or_text(content, default_style, default_tr.as_deref(), &mut warnings);
+                detected_title = m.title.clone();
+                md_meta = Some(m);
+                (e, s)
             }
         }
         "logos" => {
@@ -2493,11 +3572,27 @@ pub fn import_to_leaf(content: &str, opts: &ImportOptions) -> ImportResult {
             } else if first_line.contains(',') && !first_line.contains(':') {
                 import_csv(content, default_style, default_tr.as_deref(), &mut warnings)
             } else {
-                import_markdown_or_text(content, default_style, default_tr.as_deref(), &mut warnings)
+                let (e, s, m) = import_markdown_or_text(content, default_style, default_tr.as_deref(), &mut warnings);
+                detected_title = m.title.clone();
+                md_meta = Some(m);
+                (e, s)
             }
         }
-        _ => import_markdown_or_text(content, default_style, default_tr.as_deref(), &mut warnings),
+        _ => {
+            let (e, s, m) = import_markdown_or_text(content, default_style, default_tr.as_deref(), &mut warnings);
+            detected_title = m.title.clone();
+            md_meta = Some(m);
+            (e, s)
+        }
     };
+
+    let header_by = opts
+        .by
+        .as_deref()
+        .filter(|b| parse_actor(b).is_some())
+        .map(str::to_string)
+        .or_else(|| md_meta.as_ref().and_then(|m| m.by.clone()))
+        .unwrap_or_else(|| if fmt == "tsk" { "source:tsk".into() } else { "human:reader".into() });
 
     let title = opts.title.clone().or(detected_title).or_else(|| {
         opts.filename.as_deref().map(|f| {
@@ -2506,7 +3601,13 @@ pub fn import_to_leaf(content: &str, opts: &ImportOptions) -> ImportResult {
         })
     });
 
-    let source = entries_to_leaf_source(&entries, &header_by, title.as_deref(), &extra_tags);
+    let source = entries_to_leaf_source(
+        &entries,
+        &header_by,
+        title.as_deref(),
+        &extra_tags,
+        md_meta.as_ref(),
+    );
     let doc = parse_document(&source);
 
     ImportResult {

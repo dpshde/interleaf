@@ -1470,16 +1470,24 @@ date 2026-12-16
     includeRules: true,
     includeFrontmatter: true,
   });
-  assert(mdOut.includes("interleaf-generated: true"), "exportToMarkdown emits YAML frontmatter");
-  assert(mdOut.includes("## Romans 8:1-2") || mdOut.includes("## Romans 8:1–2"), "exportToMarkdown emits readable passage headings");
+  assert(mdOut.startsWith("---\ntitle: ") && !mdOut.includes("interleaf-generated: true"), "exportToMarkdown emits clean YAML frontmatter without internal plumbing");
+  assert(mdOut.includes("## Contents") && mdOut.includes("- [Romans](#romans)"), "exportToMarkdown emits linked Table of Contents");
+  assert(mdOut.includes("## Romans\n\n") && (mdOut.includes("### Romans 8:1-2") || mdOut.includes("### Romans 8:1–2")), "exportToMarkdown emits book-grouped readable passage headings");
   assert(mdOut.includes("ai:gemini-4-neon · proposed"), "exportToMarkdown preserves strict AI provenance visibly");
 
-  const reimportMd = importToLeaf(mdOut, { format: "markdown", by: "human:dylan" });
+  const reimportMd = importToLeaf(mdOut, { format: "markdown" });
+  const reimportDoc = parseDocument(reimportMd.source);
   assert(
-    parseDocument(reimportMd.source).diagnostics.filter((d) => d.severity === "error").length === 0,
+    reimportDoc.diagnostics.filter((d) => d.severity === "error").length === 0,
     "Markdown export re-imports cleanly with 0 errors",
   );
-  assert(reimportMd.importedMarks >= 1 && reimportMd.importedNotes >= 1 && reimportMd.importedReads >= 1, "Markdown round-trip preserves marks, notes, and reads");
+  assert(
+    reimportMd.importedMarks >= 1 &&
+      reimportMd.importedNotes >= 1 &&
+      reimportMd.importedReads >= 1 &&
+      reimportDoc.chains.length >= 1,
+    "Markdown round-trip preserves marks, notes, reads, and chains",
+  );
 
   const vault = exportToObsidianVault(PRESETS[0].source, { wikilinks: true, includeRules: true, includeFrontmatter: true });
   assert(vault.bookCount >= 2 && vault.chainCount >= 1, "exportToObsidianVault produces per-book and per-chain notes");

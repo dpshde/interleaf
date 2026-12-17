@@ -787,7 +787,7 @@ pub fn combine_documents_to_source(
                     if nl.trim().is_empty() {
                         lines.push(String::new());
                     } else {
-                        lines.push(format!("    {}", nl.trim()));
+                        lines.push(format!("    {}", nl.trim_end()));
                     }
                 }
             } else {
@@ -1281,7 +1281,7 @@ pub fn merge_leaf_for_sync(
                     if nl.trim().is_empty() {
                         lines.push(String::new());
                     } else {
-                        lines.push(format!("    {}", nl.trim()));
+                        lines.push(format!("    {}", nl.trim_end()));
                     }
                 }
             } else {
