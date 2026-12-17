@@ -564,43 +564,52 @@ pub fn export_to_markdown(source: &str, opts: &ExportMarkdownOptions) -> String 
         };
         stats.push(format!("{} {noun}", doc.rules.len()));
     }
-    if !stats.is_empty() {
-        out.push_str(&format!("*{}*\n\n", stats.join(" · ")));
-    }
-
-    // Scale-aware Table of Contents with GFM heading anchor links:
-    // - Small studies (<= 20 passages): Books + nested passage links
-    // - Large libraries (> 20 passages): Book-level links + Chains/Rules
+    // Scale-aware collapsible, muted Table of Contents:
+    // - Standard Markdown: `<details><summary><em>...</em></summary>` with muted `>` blockquote links
+    // - Obsidian mode (`wikilinks`): native folded callout `> [!summary]- ...`
     let show_toc = total_passages >= 2 || by_book.len() >= 2 || !doc.chains.is_empty() || has_rules;
     if show_toc {
+        let summary_label = if stats.is_empty() {
+            "Contents".to_string()
+        } else {
+            format!("Contents · {}", stats.join(" · "))
+        };
         let inline_passages = total_passages <= 20;
-        out.push_str("## Contents\n\n");
+        let mut toc_lines: Vec<String> = Vec::new();
         for (_, (_, book_name, refs)) in &by_book {
             let slug = gfm_slug(book_name);
-            let noun = if refs.len() == 1 {
-                "passage"
-            } else {
-                "passages"
-            };
-            out.push_str(&format!(
-                "- [{book_name}](#{slug}) *({} {noun})*\n",
-                refs.len()
-            ));
+            toc_lines.push(format!("- [{book_name}](#{slug}) *({})*", refs.len()));
             if inline_passages {
                 for r in refs {
                     let label = human_ref_label(r);
                     let rslug = gfm_slug(&label);
-                    out.push_str(&format!("  - [{label}](#{rslug})\n"));
+                    toc_lines.push(format!("  - [{label}](#{rslug})"));
                 }
             }
         }
         if !doc.chains.is_empty() {
-            out.push_str(&format!("- [Chains](#chains) *({})*\n", doc.chains.len()));
+            toc_lines.push(format!("- [Chains](#chains) *({})*", doc.chains.len()));
         }
         if has_rules {
-            out.push_str(&format!("- [Rules](#rules) *({})*\n", doc.rules.len()));
+            toc_lines.push(format!("- [Rules](#rules) *({})*", doc.rules.len()));
         }
-        out.push_str("\n---\n\n");
+
+        if opts.wikilinks {
+            out.push_str(&format!("> [!summary]- {summary_label}\n"));
+            for line in &toc_lines {
+                out.push_str(&format!("> {line}\n"));
+            }
+            out.push('\n');
+        } else {
+            out.push_str("<details>\n");
+            out.push_str(&format!("<summary><em>{summary_label}</em></summary>\n\n"));
+            for line in &toc_lines {
+                out.push_str(&format!("> {line}\n"));
+            }
+            out.push_str("\n</details>\n\n");
+        }
+    } else if !stats.is_empty() {
+        out.push_str(&format!("*{}*\n\n", stats.join(" · ")));
     }
 
     // Book-grouped passage sections
@@ -707,13 +716,13 @@ pub fn export_to_obsidian_vault(
         }
         md.push_str(&format!("# {book_name}\n\n"));
         if refs.len() >= 3 && refs.len() <= 40 {
-            md.push_str("## Contents\n\n");
+            md.push_str(&format!("> [!summary]- Contents · {} passages\n", refs.len()));
             for r in refs.iter() {
                 let label = human_ref_label(r);
                 let slug = gfm_slug(&label);
-                md.push_str(&format!("- [{label}](#{slug})\n"));
+                md.push_str(&format!("> - [{label}](#{slug})\n"));
             }
-            md.push_str("\n---\n\n");
+            md.push('\n');
         }
         for r in refs.iter() {
             if let Some(sec) = sections.get(r) {

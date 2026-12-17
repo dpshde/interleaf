@@ -1770,6 +1770,8 @@ fn import_markdown_or_text(
 
     let mut section_mode = SectionMode::Passages;
     let mut list_mode = ListMode::None;
+    let mut in_toc_details = false;
+    let mut in_toc_callout = false;
     let mut current_book: Option<String> = None;
     let mut current_ref: Option<String> = None;
     let mut current_tr: Option<String> = default_tr.map(str::to_string);
@@ -1873,6 +1875,31 @@ fn import_markdown_or_text(
 
     for raw in &lines[start_idx..] {
         let trimmed = raw.trim();
+
+        // Skip collapsible `<details>...</details>` and folded Obsidian `> [!summary]-` ToC blocks
+        if in_toc_details {
+            if trimmed.eq_ignore_ascii_case("</details>") {
+                in_toc_details = false;
+            }
+            continue;
+        }
+        if in_toc_callout {
+            if trimmed.starts_with('>') {
+                continue;
+            }
+            in_toc_callout = false;
+        }
+        if current_ref.is_none() && current_book.is_none() {
+            let low_start = trimmed.to_ascii_lowercase();
+            if low_start.starts_with("<details") {
+                in_toc_details = true;
+                continue;
+            }
+            if trimmed.starts_with("> [!") {
+                in_toc_callout = true;
+                continue;
+            }
+        }
 
         // Horizontal rule flushes active note / ends active list mode
         if trimmed.len() >= 3

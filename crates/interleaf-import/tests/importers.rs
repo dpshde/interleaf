@@ -163,12 +163,13 @@ rule "Grace highlights"
     assert!(md.contains("v11n: org"));
     assert!(!md.contains("interleaf-generated: true"), "standalone export omits internal plumbing");
     assert!(!md.contains("\ntags: ["), "standalone export avoids frontmatter tag-union pollution");
-    assert!(md.contains("## Contents"), "emits linked ToC");
-    assert!(md.contains("- [Deuteronomy](#deuteronomy) *(2 passages)*"), "book ToC link: {md}");
-    assert!(md.contains("  - [Deuteronomy 21:21](#deuteronomy-2121)"), "small-doc nested passage link");
-    assert!(md.contains("- [Romans](#romans) *(2 passages)*"));
-    assert!(md.contains("- [Chains](#chains) *(1)*"));
-    assert!(md.contains("- [Rules](#rules) *(1)*"));
+    assert!(md.contains("<details>\n<summary><em>Contents · 2 books · 4 passages · 1 chain · 1 rule</em></summary>"), "emits collapsible muted ToC:\n{md}");
+    assert!(md.contains("> - [Deuteronomy](#deuteronomy) *(2)*"), "book ToC link in muted blockquote:\n{md}");
+    assert!(md.contains(">   - [Deuteronomy 21:21](#deuteronomy-2121)"), "small-doc nested passage link");
+    assert!(md.contains("> - [Romans](#romans) *(2)*"));
+    assert!(md.contains("> - [Chains](#chains) *(1)*"));
+    assert!(md.contains("> - [Rules](#rules) *(1)*"));
+    assert!(md.contains("\n</details>\n"));
     assert!(md.contains("## Deuteronomy\n\n### Deuteronomy 21:21"));
     assert!(md.contains("  - Like Deuteronomy 21:21 and 1 Corinthians 5:13"), "legacy -- bullets render as true nested Markdown bullets");
     assert!(md.contains("\n\n`#route-bible`\n"), "tags sit on clean footer line, never glued to bullets");
@@ -254,8 +255,8 @@ rule "Grace highlights"
         big_leaf.push_str(&format!("\n@PSA.119.{v}\n  note \"Verse {v} reflection.\"\n"));
     }
     let big_md = export_to_markdown(&big_leaf, &ExportMarkdownOptions::markdown_default());
-    assert!(big_md.contains("- [Psalms](#psalms) *(25 passages)*"));
-    assert!(!big_md.contains("  - [Psalms 119:1]"), "large library ToC stays concise at book level");
+    assert!(big_md.contains("> - [Psalms](#psalms) *(25)*"));
+    assert!(!big_md.contains(">   - [Psalms 119:1]"), "large library ToC stays concise at book level");
 
     // 5. Obsidian vault multi-file export + user note addition merge
     let vault = export_to_obsidian_vault(sample, &ExportMarkdownOptions::obsidian_default());
@@ -285,8 +286,9 @@ rule "Grace highlights"
     assert!(synced.source.contains("@ROM.8.28") && synced.source.contains("All things work together for good."));
     assert!(synced.source.contains("ai:gemini-4-neon"));
 
-    // 6. Obsidian wikilinks single-file export round-trips cleanly too
+    // 6. Obsidian wikilinks single-file export uses folded Obsidian callout ToC & round-trips cleanly
     let obs_md = export_to_markdown(sample, &ExportMarkdownOptions::obsidian_default());
+    assert!(obs_md.contains("> [!summary]- Contents · 2 books · 4 passages · 1 chain · 1 rule"), "Obsidian mode uses folded callout ToC:\n{obs_md}");
     assert!(obs_md.contains("\n\n#route-bible\n"), "Obsidian mode uses clickable #tags");
     assert!(obs_md.contains("[[ISA.53.5]]"), "Obsidian mode uses [[wikilinks]]");
     let obs_re = import_to_leaf(

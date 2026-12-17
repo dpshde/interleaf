@@ -1471,7 +1471,10 @@ date 2026-12-16
     includeFrontmatter: true,
   });
   assert(mdOut.startsWith("---\ntitle: ") && !mdOut.includes("interleaf-generated: true"), "exportToMarkdown emits clean YAML frontmatter without internal plumbing");
-  assert(mdOut.includes("## Contents") && mdOut.includes("- [Romans](#romans)"), "exportToMarkdown emits linked Table of Contents");
+  assert(
+    mdOut.includes("<details>\n<summary><em>Contents") && mdOut.includes("> - [Romans](#romans)"),
+    "exportToMarkdown emits collapsible muted Table of Contents",
+  );
   assert(mdOut.includes("## Romans\n\n") && (mdOut.includes("### Romans 8:1-2") || mdOut.includes("### Romans 8:1–2")), "exportToMarkdown emits book-grouped readable passage headings");
   assert(mdOut.includes("ai:gemini-4-neon · proposed"), "exportToMarkdown preserves strict AI provenance visibly");
 
