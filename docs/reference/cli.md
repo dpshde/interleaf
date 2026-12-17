@@ -1,6 +1,6 @@
 ---
 title: "CLI Commands"
-description: "Complete reference for every public interleaf CLI subcommand and flag."
+description: "Complete command and flag reference for both the Go leaf CLI/TUI/MCP binary and the zero-dependency Rust interleaf CLI."
 section: "Reference"
 order: 13
 reference: "commands"
@@ -8,9 +8,78 @@ reference: "commands"
 
 # CLI Commands
 
-This page lists every public `interleaf` command and flag. See [The CLI](/docs/automate/cli) for practical workflows and shell pipelines.
+This page lists every public command and flag for both **`leaf`** (Go CLI, Bubbletea TUI, and stdio MCP server) and **`interleaf`** (zero-dependency Rust validation, merge, import, export, and benchmark CLI). See [The CLI & TUI](/docs/automate/cli) for practical workflows.
 
-## Commands
+## `leaf` Commands (Go CLI, TUI & MCP)
+
+### Global Flags & Source Resolution
+
+Pass global flags before any subcommand (or directly after `mcp`):
+
+| Flag | Env Var | Description |
+| --- | --- | --- |
+| `-f`, `--file <path.leaf>` | `INTERLEAF_FILE` | Operate 100% offline on a specific local `.leaf` file |
+| `--remote` | — | Force remote `/v1/leaf` even when local `.leaf` files exist |
+| `--origin <url>` | `INTERLEAF_ORIGIN` | Override API origin (default `https://account.route.bible`) |
+| `--token <sv2...>` | `INTERLEAF_TOKEN` | Authenticate with an explicit Bearer token |
+
+When no flag is given, `leaf` resolves its target in order: explicit `-f`/positional `.leaf`/`INTERLEAF_FILE` → explicit `--remote`/`--token`/`INTERLEAF_TOKEN` → local `study.leaf` (or single `*.leaf` in current directory) → saved login in `$XDG_CONFIG_HOME/interleaf/config.json` → local `./study.leaf`.
+
+### `leaf [file.leaf]`
+
+Launch the interactive Bubbletea TUI against a local `.leaf` file or remote `/v1/leaf` server (with live `wss://.../v1/leaf` pokes).
+
+- **Keys:** `1`–`8` / `Tab` switch views (`All`, `Marks`, `Notes`, `Xrefs`, `Reads`, `Proposed`, `Chains`, `Source`), `/` filter or Part II query, `n`/`m`/`r` add margin note/highlight/chapter read, `v` verify an AI-proposed artifact, `d` delete, `e` open in `$EDITOR`, `s` toggle raw `.leaf` source, `R` refresh, `?` help, `q` quit.
+
+### `leaf read [file.leaf] [options]`
+
+Print the study document as raw `.leaf`, canonical `.leaf` (`--canonical`), parsed JSON AST (`--json`), or clean Markdown (`--md`, optional `--wikilinks`).
+
+### `leaf query "<expr>" [--json|--count]`
+
+Evaluate a Part II query expression locally or via `GET /v1/leaf?q=`.
+
+### `leaf info | check [file.leaf]`
+
+Print summary counts, provenance stats, and diagnostics (`check` exits `1` on any error).
+
+### `leaf mark <REF> <style> ["quote"] [--tag <tags>] [--tr <CODE>]`
+
+Add a highlight (`gold`, `blue`, `green`, `pink`, `purple`, `orange`, `underline`).
+
+### `leaf note <REF> "<text>" [--tag <tags>]`
+
+Add a single-line or multi-line margin note (pass `-` to read note text from `stdin`).
+
+### `leaf log <REF...> [--plan "<name>"] [--date YYYY-MM-DD]`
+
+Log one or more completed chapter or passage reading touches (`read`).
+
+### `leaf xref <FROM> <TO> [--rel <relation>] [--bi]`
+
+Add a cross-reference (`quotes`, `alludes`, `fulfills`, `parallel`, `contrasts`, `see`; `--bi` for `<->`).
+
+### `leaf verify <REF|id>`
+
+Stamp human verification (`verified human:<id> YYYY-MM-DD`) onto AI-proposed artifact(s) while preserving original `by ai:*` attribution.
+
+### `leaf edit [file.leaf]`
+
+Open the study in `$EDITOR` and save locally or commit remotely via `PUT /v1/leaf` with `If-Match`.
+
+### `leaf pull [out.leaf] [--canonical]` / `leaf push [in.leaf] [--patch]`
+
+Pull remote `/v1/leaf` to disk, or push a local `.leaf` file via additive `PATCH` (`--patch`) or optimistic `PUT`.
+
+### `leaf mcp [file.leaf] [-f <path.leaf>] [--remote]`
+
+Run the stdio Model Context Protocol (MCP) JSON-RPC 2.0 server exposing 7 tools (`leaf_summary`, `leaf_read`, `leaf_query`, `leaf_validate`, `leaf_propose`, `leaf_patch`, `leaf_put`), 3 resources, and 2 prompts against a local `.leaf` file or remote `/v1/leaf`.
+
+### `leaf login [--token sv2...] [--origin <url>] [--scope "<scopes>"]` / `leaf logout` / `leaf status`
+
+Sign in with browser OAuth 2.1 + PKCE or save a PAT, remove saved credentials, or inspect active local/remote target.
+
+## `interleaf` Commands (Rust CLI)
 
 ### `interleaf check <path...>`
 

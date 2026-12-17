@@ -25,7 +25,7 @@
     "test:rust": "cargo test --manifest-path crates/Cargo.toml",
     "build:cli": "cargo build --release --manifest-path crates/Cargo.toml -p interleaf-cli",
     "check:core": "cargo test --manifest-path crates/Cargo.toml -p interleaf-core",
-    "check": "bun run typecheck && bun run test:vectors && bun run test:graph && bun run test:rust && bun run build && bun run check:agentic"
+    "check": "bun run typecheck && bun run build:wasm && bun run scripts/verify-vectors.ts && bun run test:graph && bun run test:rust && bun run sync:agentic && vite build && bun run check:agentic"
   },
   "dependencies": {
     "effect": "^4.2.1",

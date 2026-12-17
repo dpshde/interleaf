@@ -1,68 +1,137 @@
 # Interleaf tasks. Run `mise tasks` to list them.
-# Each task is a thin shortcut over package.json / cargo / go commands, so nothing here needs mise to work.
+# Tasks form a deduplicated dependency DAG via `depends` so shared build steps
+# (WASM compilation, agentic/docs sync, Vite production build, Go binary build)
+# run at most once per invocation with zero redundant rebuilds.
+
+# --- Foundational build artifacts ---
+
+[tasks.wasm]
+description = "Build the zero-dependency WASM bridge (interleaf-wasm) for browser, Worker, and JS hosts"
+sources = [
+  "crates/Cargo.toml",
+  "crates/interleaf-core/Cargo.toml",
+  "crates/interleaf-core/src/**/*.rs",
+  "crates/interleaf-import/Cargo.toml",
+  "crates/interleaf-import/src/**/*.rs",
+  "crates/interleaf-wasm/Cargo.toml",
+  "crates/interleaf-wasm/src/**/*.rs",
+]
+outputs = ["src/core/interleaf_wasm.wasm"]
+run = "bun run build:wasm"
+
+[tasks."sync:agentic"]
+description = "Build /docs, emit public/openapi.json, llms.txt, sitemap.xml, and sync WASM + JS wrapper"
+depends = ["wasm"]
+run = "node scripts/sync-agentic.mjs"
+
+[tasks.build]
+description = "Build production Cloudflare Worker and client assets"
+depends = ["sync:agentic"]
+run = "bunx vite build"
 
 [tasks.dev]
 description = "Run the local Effect UI reader dev server (port 4179)"
-run = "bun run dev"
+depends = ["sync:agentic"]
+run = "bunx vite --host 0.0.0.0 --port 4179"
+
+[tasks.deploy]
+description = "Build and deploy Interleaf to Cloudflare Workers"
+depends = ["sync:agentic"]
+run = "bunx cf deploy"
+
+# --- Verification checks (composed cleanly via `depends`) ---
+
+[tasks.typecheck]
+description = "Type-check TypeScript sources without emitting"
+run = "bunx tsc --noEmit"
 
 [tasks."check:core"]
 description = "Verify only the zero-dependency Rust core & conformance vectors (no Node/Vite/Cloudflare)"
 run = "cargo test --manifest-path crates/Cargo.toml -p interleaf-core"
 
+[tasks."check:rust"]
+description = "Run the full Rust workspace test suite (core, import, cli, wasm)"
+run = "cargo test --manifest-path crates/Cargo.toml"
+
+[tasks."check:vectors"]
+description = "Verify TypeScript + WASM conformance vectors against vectors/v0.1.json"
+depends = ["wasm"]
+run = "bun run scripts/verify-vectors.ts"
+
+[tasks."check:graph"]
+description = "Verify Graph View cross-reference and Git history projections"
+run = "bun run scripts/verify-graph.ts"
+
+[tasks."check:agentic"]
+description = "Verify built /docs, /openapi.json, llms.txt, sitemap.xml, and SKILL.md SHA-256 digest"
+depends = ["build"]
+run = "node scripts/check-agentic.mjs"
+
 [tasks."check:api"]
-description = "Verify donated auth, UserLeafDO, /v1/leaf HTTP+WS API, PATs, leaf:propose blame, and standalone WASM wrapper"
+description = "Verify donated auth, UserLeafDO, /v1/leaf HTTP+WS, OpenAPI 3.1, /mcp, RFC 9728/7591 DCR, PATs, and standalone WASM"
+depends = ["wasm"]
 run = "bun run scripts/verify-user-leaf.ts"
 
 [tasks.check]
-description = "Verify TypeScript, conformance vectors, Rust tests, production build, and agentic checks"
-run = "bun run check"
+description = "Verify TypeScript, conformance vectors, Graph View, Rust tests, production build, and agentic checks"
+depends = ["typecheck", "check:vectors", "check:graph", "check:rust", "check:agentic"]
 
 [tasks."check:all"]
-description = "Full gate across Web, Rust, WASM, /v1/leaf Worker/DO API, and Go CLI/TUI"
+description = "Full gate across Web, Rust, WASM, /v1/leaf + /mcp API, and Go CLI/TUI/MCP"
 depends = ["check", "check:api", "tui:test"]
 
-[tasks.build]
-description = "Build production Cloudflare Worker and client assets"
-run = "bun run build"
+# --- Rust CLI & benchmark ---
 
 [tasks.cli]
 description = "Build the zero-dependency release Rust CLI binary"
+sources = [
+  "crates/Cargo.toml",
+  "crates/interleaf-core/src/**/*.rs",
+  "crates/interleaf-import/src/**/*.rs",
+  "crates/interleaf-cli/src/**/*.rs",
+]
+outputs = ["crates/target/release/interleaf"]
 run = "bun run build:cli"
 
-[tasks.wasm]
-description = "Build the zero-dependency WASM bridge (interleaf-wasm) for browser & JS hosts"
-run = "bun run build:wasm"
+[tasks.bench]
+description = "Run the 50-year lifelong study archive benchmark (20,000 annotations)"
+depends = ["cli"]
+run = "./crates/target/release/interleaf bench"
 
-[tasks."wasm:core"]
-description = "Rebuild interleaf_wasm.wasm and sync standalone public/interleaf-core.mjs + docs"
-run = "bun run build:wasm && bun run sync:agentic"
+# --- Go CLI, Bubbletea TUI, and stdio MCP server (`leaf`) ---
+
+[tasks."tui:test"]
+description = "Run go vet and all Go CLI/TUI/MCP tests (local .leaf engine, /v1/leaf client, store, stdio MCP, Bubbletea TUI)"
+dir = "cli"
+env = { CGO_ENABLED = "0" }
+run = "go vet ./... && go test -count=1 ./..."
 
 [tasks."tui:build"]
-description = "Build the zero-CGo Go CLI & Bubbletea TUI binary into cli/bin/leaf"
+description = "Build the zero-CGo Go CLI, Bubbletea TUI & MCP binary into cli/bin/leaf"
 dir = "cli"
 env = { CGO_ENABLED = "0" }
 run = "mkdir -p bin && go build -ldflags='-s -w' -o bin/leaf ./cmd/leaf"
 
 [tasks."tui:install"]
-description = "Install the Go CLI & Bubbletea TUI binary (`leaf`) into ~/.local/bin (or $GOBIN)"
+description = "Install the Go CLI, Bubbletea TUI & MCP binary (`leaf`) into ~/.local/bin (or $GOBIN)"
 dir = "cli"
-env = { CGO_ENABLED = "0" }
-run = 'BIN_DIR="${GOBIN:-$HOME/.local/bin}"; mkdir -p "$BIN_DIR" && go build -ldflags="-s -w" -o "$BIN_DIR/leaf" ./cmd/leaf && echo "Installed $BIN_DIR/leaf"'
-
-[tasks."tui:test"]
-description = "Run go vet and all Go CLI/TUI tests (local .leaf engine, /v1/leaf client, store, Bubbletea TUI)"
-dir = "cli"
-env = { CGO_ENABLED = "0" }
-run = "go vet ./... && go test -count=1 ./..."
+depends = ["tui:build"]
+run = 'BIN_DIR="${GOBIN:-$HOME/.local/bin}"; mkdir -p "$BIN_DIR" && install -m 755 bin/leaf "$BIN_DIR/leaf" && echo "Installed $BIN_DIR/leaf"'
 
 [tasks."tui:run"]
-description = "Run the Bubbletea TUI directly (pass `-- study.leaf` for local file or `-- --remote` for /v1/leaf)"
+description = "Run the Bubbletea TUI directly (pass `-- ../examples/romans-8-study.leaf` or `-- --remote`)"
 dir = "cli"
 env = { CGO_ENABLED = "0" }
 run = "go run ./cmd/leaf"
 
+[tasks.mcp]
+description = "Run the stdio MCP server against a local .leaf file or remote /v1/leaf (e.g. `mise run mcp -- ../examples/romans-8-study.leaf`)"
+dir = "cli"
+env = { CGO_ENABLED = "0" }
+run = "go run ./cmd/leaf mcp"
+
 [tasks."tui:cross"]
-description = "Cross-compile static leaf CLI/TUI release tarballs (darwin/linux x arm64/amd64) into cli/dist/"
+description = "Cross-compile static leaf CLI/TUI/MCP release tarballs (darwin/linux x arm64/amd64) into cli/dist/"
 dir = "cli"
 env = { CGO_ENABLED = "0" }
 run = """
@@ -77,11 +146,3 @@ for target in darwin/arm64 darwin/amd64 linux/arm64 linux/amd64; do
 done
 ls -lh dist/*.tar.gz
 """
-
-[tasks.bench]
-description = "Run the 50-year lifelong study archive benchmark (20,000 annotations)"
-run = "cargo run --release --manifest-path crates/Cargo.toml -p interleaf-cli -- bench"
-
-[tasks.deploy]
-description = "Build and deploy Interleaf to Cloudflare Workers"
-run = "bun run deploy"

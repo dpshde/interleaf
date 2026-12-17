@@ -22,6 +22,7 @@ import (
 	"github.com/dpshde/interleaf/cli/internal/auth"
 	"github.com/dpshde/interleaf/cli/internal/client"
 	"github.com/dpshde/interleaf/cli/internal/leaf"
+	"github.com/dpshde/interleaf/cli/internal/mcp"
 	"github.com/dpshde/interleaf/cli/internal/store"
 	"github.com/dpshde/interleaf/cli/internal/tui"
 )
@@ -134,6 +135,8 @@ doneGlobal:
 		return cmdLogout()
 	case "status":
 		return cmdStatus(g)
+	case "mcp":
+		return cmdMCP(g, args)
 	case "help":
 		printUsage()
 		return nil
@@ -799,6 +802,36 @@ func cmdLogout() error {
 	return nil
 }
 
+func cmdMCP(g globalOpts, args []string) error {
+	fs := flag.NewFlagSet("mcp", flag.ContinueOnError)
+	fileFlag := fs.String("file", g.file, "Use a specific local .leaf file (100% offline)")
+	fileShort := fs.String("f", "", "Shorthand for --file")
+	remoteFlag := fs.Bool("remote", g.remote, "Force remote /v1/leaf even when local .leaf files exist")
+	originFlag := fs.String("origin", g.origin, "Override Interleaf API origin")
+	tokenFlag := fs.String("token", g.token, "Override Bearer token")
+	if err := parseFlexFlags(fs, args); err != nil {
+		return err
+	}
+	if *fileShort != "" {
+		g.file = *fileShort
+	} else if *fileFlag != "" {
+		g.file = *fileFlag
+	}
+	g.remote = *remoteFlag
+	g.origin = *originFlag
+	g.token = *tokenFlag
+
+	posFile := ""
+	if fs.NArg() > 0 {
+		posFile = fs.Arg(0)
+	}
+	st, err := openStore(g, posFile)
+	if err != nil {
+		return err
+	}
+	return mcp.NewServer(st).ServeStdio(context.Background(), os.Stdin, os.Stdout)
+}
+
 func cmdStatus(g globalOpts) error {
 	st, err := openStore(g, "")
 	if err != nil {
@@ -859,6 +892,7 @@ Usage:
   leaf edit [file.leaf]                 Open in $EDITOR (with ETag/If-Match on remote)
   leaf pull [out.leaf] [--canonical]    Download remote /v1/leaf to a local .leaf file
   leaf push [in.leaf] [--patch]         Push local .leaf file to remote /v1/leaf
+  leaf mcp [file.leaf]                  Run MCP server over stdio (local offline .leaf or remote /v1/leaf)
   leaf login [--token sv2...]           Sign in via browser OAuth 2.1 PKCE or save a PAT
   leaf logout | status                  Manage remote credentials and inspect active source
 

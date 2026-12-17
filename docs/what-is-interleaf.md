@@ -23,7 +23,7 @@ Read the [Quickstart](/docs/quickstart) to write and validate your first `.leaf`
 
 **Declarative Strong's layers and queries.** Write deterministic `rule` blocks to highlight Strong's words (`strongs = G4151`), match text patterns, or auto-tag existing notes and highlights—and run structured `where` queries across one file or a directory without needing a database. See [Declarative Rules](/docs/query/rules) and [Query Language](/docs/query/queries).
 
-**Agents can author and audit safely.** Interleaf ships an [Agent Skill](/docs/automate/agents) (`SKILL.md`), strict diagnostics (`E001`–`E019`), and Markdown mirrors of every page in these docs so coding and study agents can validate and repair `.leaf` files deterministically.
+**Agents can author and audit safely.** Interleaf exposes both a hosted Streamable HTTP MCP server (`/mcp`), an offline local stdio MCP server (`leaf mcp`), an OpenAPI 3.1 schema (`/openapi.json`), an [Agent Skill](/docs/automate/agents) (`SKILL.md`), strict diagnostics (`E001`–`E019`), and Markdown mirrors of every page in these docs so coding and study agents can validate and repair `.leaf` files deterministically.
 
 ## A `.leaf` File at a Glance
 
@@ -60,11 +60,13 @@ The [Interleaf specification](/SPEC.md) separates the language by change rate so
 - **Part I — Core Data Format.** Headers, canonical references, `@REF` passage blocks (`mark`, `xref`, `note`, `note:`, `read`), `#tags`, trailing `[metadata]`, and `chain`. Part I is small enough to re-implement from scratch in a weekend decades from now and requires no Bible text corpus or external service.
 - **Part II — Optional Rules & Query Layer.** Declarative `rule` blocks (`mark` and `tag`) and the `where` query grammar. Clients that only read, edit, or archive `.leaf` files do not need to implement Part II, and future query additions never invalidate Part I files.
 
-## The Core, the CLI, and the Reader
+## The Core, the CLIs, the API, and the Reader
 
-Interleaf ships in four focused pieces:
+Interleaf ships in six focused pieces:
 
 - **`interleaf-core`** is a zero-dependency (`std`-only) Rust library embedding the canonical 1,189-chapter `v11n: eng` verse-bound table, parser, strict blame checker, idempotent formatter, auto-orderer, and corpus-free query engine. It parses 20,000 annotations (~1.3 MB, a 50-year study archive) in ~15–70 ms.
 - **`interleaf-import`** converts studies from `route.bible` (Selah Vault v2 `.jsonl`), Obsidian/Markdown, YouVersion, Logos, CSV/Readwise, TSK/OpenBible, and JSON into valid Part I `.leaf` files.
-- **The `interleaf` CLI** validates, formats, queries, merges, imports, and benchmarks `.leaf` files from any terminal or script. See [The CLI](/docs/automate/cli).
-- **The Interleaf Web Reader** is a local-first Effect UI reader powered by `interleaf-wasm`, with Paper and Ink themes, wide-margin sidenotes, Strong's autosuggest search, local Git history, and standard `.bundle` repository export.
+- **The `leaf` CLI, Bubbletea TUI & stdio MCP server** (zero-CGo Go) gives you an interactive terminal reader, quick shell commands (`mark`, `note`, `log`, `xref`, `verify`, `query`), and a local stdio MCP server (`leaf mcp`) that works 100% offline with local `.leaf` files or synced with `/v1/leaf`. See [The CLI & TUI](/docs/automate/cli).
+- **The `interleaf` Rust CLI** validates, formats, queries, merges, imports, exports, syncs with Obsidian vaults, and benchmarks `.leaf` files with zero dependencies.
+- **The Public API & Hosted MCP (`worker/`)** runs the exact same `interleaf-wasm` engine inside a per-user SQLite Durable Object (`UserLeafDO`), exposing one canonical `/v1/leaf` resource (HTTP + Hibernatable WebSockets), an origin-bound OpenAPI 3.1 schema (`/openapi.json`), and a Streamable HTTP MCP endpoint (`/mcp`) with automatic RFC 9728 / stateless RFC 7591 OAuth 2.1 + PKCE discovery. See [Live Sync & Self-Hosting](/docs/workflows/self-hosting) and [Agents & MCP](/docs/automate/agents).
+- **The Interleaf Web Reader** is a local-first Effect UI reader powered by `interleaf-wasm`, with Paper and Ink themes, wide-margin sidenotes, Strong's autosuggest search, local `IndexedDB` history, Obsidian folder sync, and standard `.bundle` repository export.

@@ -1,6 +1,6 @@
 ---
 title: "Conformance & Architecture"
-description: "Workspace architecture, multi-client conformance test vectors (vectors/v0.1.json), WebAssembly bridge, and TextMate syntax grammar."
+description: "Workspace architecture, multi-client conformance test vectors (vectors/v0.1.json), WASM bridge, Worker API/MCP, Go CLI/TUI, and TextMate syntax grammar."
 section: "Reference"
 order: 15
 ---
@@ -17,8 +17,11 @@ Interleaf is organized by **change rate** so the durable Part I format remains s
 | [`vectors/v0.1.json`](/vectors/v0.1.json) | Self-contained multi-client conformance suite (refs, blame, diagnostics, queries) | None |
 | `crates/interleaf-core/` | Pure Rust format engine (`v11n: eng` table, parser, blame, formatter, orderer, query engine) | Zero (`std`-only) |
 | `crates/interleaf-import/` | Non-normative importers (`route.bible`, Obsidian/Markdown, YouVersion, Logos, CSV, TSK, JSON) | `interleaf-core` only |
-| `crates/interleaf-wasm/` | WebAssembly bridge exposing Rust formatter and importers to JS/browser hosts | `interleaf-core`, `interleaf-import` |
-| `crates/interleaf-cli/` | Standalone `interleaf` binary (~537 KB) | `interleaf-core`, `interleaf-import` |
+| `crates/interleaf-wasm/` | WASM bridge exposing the single-source-of-truth Rust parser, formatter, merge, query, and importers to browser and Worker hosts | `interleaf-core`, `interleaf-import` |
+| `crates/interleaf-cli/` | Standalone Rust `interleaf` binary (~537 KB) | `interleaf-core`, `interleaf-import` |
+| `worker/` | Cloudflare Worker + `UserLeafDO` SQLite Durable Object (`/v1/leaf`, `/openapi.json`, `/mcp`, OAuth 2.1 + PKCE, RFC 9728/7591) | `interleaf-wasm` |
+| `cli/` | Zero-CGo Go CLI, Bubbletea TUI, and stdio MCP server (`leaf`) for offline local `.leaf` files and `/v1/leaf` sync | Pure Go (`CGO_ENABLED=0`) |
+| [`scripts/interleaf-core.mjs`](/interleaf-core.mjs) | Zero-dependency standalone JS/TS client wrapper around [`interleaf_wasm.wasm`](/interleaf_wasm.wasm) | None |
 | [`editors/interleaf.tmLanguage.json`](/editors/interleaf.tmLanguage.json) | TextMate grammar for VS Code, Shiki, Obsidian, and editors | None |
 | `src/` | Replaceable Effect UI Web Reader consuming `interleaf-wasm` | Effect, Vite |
 
@@ -34,9 +37,12 @@ Run the entire cross-language verification suite locally:
 
 ```bash
 # Verify only the zero-dependency Rust core & conformance vectors
-cargo test --manifest-path crates/Cargo.toml -p interleaf-core
+mise run check:core
 
-# Verify TypeScript, WASM bridge, vectors, Rust workspace, production build, and agentic checks
+# Verify Web, Rust, WASM, /v1/leaf + /openapi.json + /mcp Worker/DO API, and Go CLI/TUI/MCP
+mise run check:all
+
+# Or without mise (TypeScript, vectors, Graph, Rust, build, agentic checks)
 bun run check
 ```
 

@@ -45,6 +45,18 @@ CGO_ENABLED=0 go build -o leaf ./cmd/leaf
 ./leaf push study.leaf           # full PUT with If-Match
 ```
 
+### Stdio MCP Server (local offline or remote)
+
+```bash
+# Serve any local .leaf file over MCP stdio (zero account required)
+./leaf -f study.leaf mcp
+
+# Or serve your synced remote /v1/leaf study over MCP stdio
+./leaf --remote mcp
+```
+
+Exposes 7 tools (`leaf_summary`, `leaf_read`, `leaf_query`, `leaf_validate`, `leaf_propose`, `leaf_patch`, `leaf_put`), 3 resources (`leaf://me/study.leaf`, `leaf://me/study.json`, `leaf://me/study.md`), and 2 prompts (`study_passage`, `review_proposals`).
+
 ## Resolution Order
 
 1. Explicit `-f / --file <path.leaf>`, positional `<path.leaf>`, or `INTERLEAF_FILE` → **Local** (offline)

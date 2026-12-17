@@ -180,7 +180,7 @@ function highlightBashLine(line) {
     }
   }
 
-  const tokenRe = /('(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|\b(?:interleaf|git|bun|cargo|curl|mkdir|cd)\b|--?[a-zA-Z0-9-]+|#[a-zA-Z0-9_-]+)/g;
+  const tokenRe = /('(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|\b(?:interleaf|leaf|mise|go|git|bun|cargo|curl|mkdir|cd)\b|--?[a-zA-Z0-9-]+|#[a-zA-Z0-9_-]+)/g;
   let out = "";
   let last = 0;
   for (const m of codePart.matchAll(tokenRe)) {
@@ -189,7 +189,7 @@ function highlightBashLine(line) {
     const tok = m[0];
     let cls = "";
     if (tok.startsWith("'") || tok.startsWith('"')) cls = "tok-str";
-    else if (/^(interleaf|git|bun|cargo|curl|mkdir|cd)$/.test(tok)) cls = "tok-fn";
+    else if (/^(interleaf|leaf|mise|go|git|bun|cargo|curl|mkdir|cd)$/.test(tok)) cls = "tok-fn";
     else if (tok.startsWith("-")) cls = "tok-flag";
     else if (tok.startsWith("#")) cls = "tok-tag";
     out += cls ? `<span class="${cls}">${escapeHtml(tok)}</span>` : escapeHtml(tok);
@@ -557,6 +557,7 @@ function renderDocPageHtml(page, pages, groups, isIndex = false) {
     <link rel="canonical" href="${canonicalUrl}" />
     <link rel="alternate" type="text/markdown" href="${mdHref}" title="Markdown mirror" />
     <link rel="describedby" href="/docs/llms-full.txt" type="text/plain" title="Full docs for LLMs" />
+    <link rel="service-desc" href="/openapi.json" type="application/openapi+json" title="OpenAPI 3.1 specification" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Puritan:wght@700&family=Source+Sans+3:wght@400;500;600;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'" />
@@ -624,6 +625,7 @@ function renderDocPageHtml(page, pages, groups, isIndex = false) {
           <span>Interleaf v0.1 (tentative name) · MIT · DPS Labs</span>
           <div class="doc-footer-links">
             <a href="${mdHref}">View as Markdown</a>
+            <a href="/openapi.json">openapi.json</a>
             <a href="/docs/llms-full.txt">llms-full.txt</a>
             <a href="/skills/interleaf/SKILL.md">SKILL.md</a>
             <a href="https://github.com/dpshde/interleaf/blob/main/docs/${page.slug}.md" target="_blank" rel="noopener noreferrer">Edit page</a>

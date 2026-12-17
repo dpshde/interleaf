@@ -1,6 +1,6 @@
 ---
 title: "Agents & MCP"
-description: "Install the Interleaf Agent Skill (SKILL.md), consume docs as Markdown or llms-full.txt, and run a deterministic validate-and-repair loop."
+description: "Connect AI assistants via Interleaf's hosted Streamable HTTP MCP server (/mcp), offline local stdio MCP (leaf mcp), OpenAPI 3.1 (/openapi.json), and SKILL.md."
 section: "Automate"
 order: 12
 ---
@@ -43,6 +43,58 @@ interleaf query study.leaf 'artifacts where by = ai:* and verified = none' --jso
 # 4. Format canonically (idempotent)
 interleaf fmt --write study.leaf
 ```
+
+## Hosted Streamable HTTP MCP (`/mcp`)
+
+Interleaf exposes a stateless Streamable HTTP [Model Context Protocol](https://modelcontextprotocol.io/) endpoint at:
+
+```text
+https://account.route.bible/mcp
+```
+
+Unauthenticated requests return `401` with an RFC 9728 `WWW-Authenticate` header pointing to `/.well-known/oauth-protected-resource`. Clients supporting MCP OAuth 2.1 + PKCE (Claude Desktop, Claude Code, Cursor, ChatGPT, MCP Inspector) discover the authorization server automatically and register statelessly via `POST /oauth/register`—no developer portal or client secret required.
+
+You can also pass a scoped Personal Access Token (`Authorization: Bearer sv2.<user>.<secret>`) minted via `POST /api/me/grants` with `["leaf:read", "leaf:propose"]`:
+
+```json
+{
+  "mcpServers": {
+    "interleaf": {
+      "url": "https://account.route.bible/mcp",
+      "headers": {
+        "Authorization": "Bearer sv2.<user>.<secret>"
+      }
+    }
+  }
+}
+```
+
+## Offline / Local Stdio MCP (`leaf mcp`)
+
+No account or server is required to give a local agent MCP access to your `.leaf` study file. The Go `leaf` CLI embeds an identical zero-dependency stdio MCP server that runs directly against any local `.leaf` file (or against a remote `/v1/leaf` server when `--remote` is passed):
+
+```json
+{
+  "mcpServers": {
+    "interleaf-local": {
+      "command": "leaf",
+      "args": ["-f", "/path/to/study.leaf", "mcp"]
+    }
+  }
+}
+```
+
+### Tools, Resources, and Prompts
+
+Both hosted `/mcp` and local `leaf mcp` expose the same surface:
+
+- **Tools (7):** `leaf_summary`, `leaf_read` (raw `.leaf`, canonical, JSON AST, Markdown, or `ref`-scoped), `leaf_query` (Part II queries), `leaf_validate` (offline diagnostics `E001`–`E019` without saving), `leaf_propose` (additive `ai:*`/`source:*` proposals only; refuses `human:*` or `verified` stamps even with `leaf:write`), `leaf_patch` (additive union merge, requires `leaf:write`), and `leaf_put` (full document replace with `If-Match` ETag concurrency, requires `leaf:write`).
+- **Resources (3):** `leaf://me/study.leaf`, `leaf://me/study.json`, `leaf://me/study.md`.
+- **Prompts (2):** `study_passage` (inspect existing artifacts for a passage before proposing), `review_proposals` (list unverified AI proposals awaiting human verification).
+
+## OpenAPI 3.1 Specification (`/openapi.json`)
+
+The full machine-readable OpenAPI 3.1.0 schema covering `/v1/leaf`, `/mcp`, `/api/me/grants`, RFC 8414/9728 metadata, and stateless `/oauth/register` is served at [`/openapi.json`](/openapi.json) (and `/docs/openapi.json`) bound to the active origin with open CORS (`*`).
 
 ## Hosted `.leaf` API for Remote Agents (`/v1/leaf`)
 

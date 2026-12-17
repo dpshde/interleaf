@@ -16,7 +16,7 @@ type QueryResult struct {
 
 // EvaluateQuery executes Part II `.leaf` queries locally over a Document:
 //
-//	all | marks | notes | xrefs | reads [where <pred> [and|or <pred>...]]
+//	artifacts | all | marks | notes | xrefs | reads [where <pred> [and|or <pred>...]]
 //
 // Supported predicates:
 //
@@ -36,14 +36,17 @@ func EvaluateQuery(doc *Document, expr string) QueryResult {
 	fields := strings.Fields(expr)
 	first := strings.ToLower(fields[0])
 	switch first {
-	case "all", "marks", "notes", "xrefs", "reads":
+	case "artifacts", "all", "marks", "notes", "xrefs", "reads":
 		target = first
+		if target == "artifacts" {
+			target = "all"
+		}
 		rest := strings.TrimSpace(expr[len(fields[0]):])
 		if rest != "" {
 			if strings.HasPrefix(strings.ToLower(rest), "where ") {
 				wherePart = strings.TrimSpace(rest[len("where "):])
 			} else {
-				return QueryResult{OK: false, Query: expr, Error: fmt.Sprintf("Expected 'where' after '%s'", target)}
+				return QueryResult{OK: false, Query: expr, Error: fmt.Sprintf("Expected 'where' after '%s'", first)}
 			}
 		}
 	case "where":
@@ -53,7 +56,7 @@ func EvaluateQuery(doc *Document, expr string) QueryResult {
 		if strings.Contains(lower, " in ") || strings.Contains(lower, "=") || strings.Contains(lower, "~") {
 			wherePart = expr
 		} else {
-			return QueryResult{OK: false, Query: expr, Error: fmt.Sprintf("Unknown query target '%s' (use all, marks, notes, xrefs, or reads)", fields[0])}
+			return QueryResult{OK: false, Query: expr, Error: fmt.Sprintf("Unknown query target '%s' (use artifacts, marks, notes, xrefs, or reads)", fields[0])}
 		}
 	}
 

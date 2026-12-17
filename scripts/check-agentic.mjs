@@ -53,13 +53,26 @@ for (const slug of ["about", "contact", "privacy"]) {
 
 // 2. Core agent discovery files present & non-empty
 const llms = readDist("llms.txt");
-assert(llms.includes("# Interleaf") && llms.includes("/SPEC.md"), "llms.txt incomplete");
+assert(llms.includes("# Interleaf") && llms.includes("/SPEC.md") && llms.includes("/openapi.json") && llms.includes("/mcp"), "llms.txt incomplete");
 
 const robots = readDist("robots.txt");
 assert(robots.includes("Allow: /") && robots.includes("Sitemap:"), "robots.txt incomplete");
 
 const sitemap = readDist("sitemap.xml");
-assert(sitemap.includes("<urlset") && sitemap.includes("/llms.txt"), "sitemap.xml incomplete");
+assert(sitemap.includes("<urlset") && sitemap.includes("/llms.txt") && sitemap.includes("/openapi.json"), "sitemap.xml incomplete");
+
+const openApi = JSON.parse(readDist("openapi.json"));
+assert(openApi.openapi === "3.1.0", "openapi.json must declare OpenAPI 3.1.0");
+for (const expectedPath of [
+  "/v1/leaf",
+  "/mcp",
+  "/api/me/grants",
+  "/.well-known/oauth-authorization-server",
+  "/.well-known/oauth-protected-resource",
+  "/oauth/register",
+]) {
+  assert(Boolean(openApi.paths?.[expectedPath]), `openapi.json missing path ${expectedPath}`);
+}
 
 const indexMd = readDist("index.md");
 assert(indexMd.includes("# Interleaf") && indexMd.includes("curl -fsSL"), "index.md incomplete");
@@ -78,7 +91,14 @@ assert(docsHome.includes('rel="alternate" type="text/markdown"'), "docs/index.ht
 readDist("docs/docs.css");
 readDist("docs/docs.js");
 const docsLlmsFull = readDist("docs/llms-full.txt");
-assert(docsLlmsFull.includes("# What's Interleaf") && docsLlmsFull.includes("# Query Language"), "docs/llms-full.txt incomplete");
+assert(
+  docsLlmsFull.includes("# What's Interleaf") &&
+    docsLlmsFull.includes("# Query Language") &&
+    docsLlmsFull.includes("/mcp") &&
+    docsLlmsFull.includes("/openapi.json") &&
+    docsLlmsFull.includes("leaf mcp"),
+  "docs/llms-full.txt incomplete",
+);
 const docsSearch = JSON.parse(readDist("docs/search.json"));
 assert(Array.isArray(docsSearch) && docsSearch.length >= 25, "docs/search.json should index all doc sections");
 for (const slug of [

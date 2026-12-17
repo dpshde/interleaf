@@ -18,6 +18,8 @@ import {
   withRequestCors,
 } from "./auth/clients";
 import type { D1DatabaseLike, DurableObjectNamespaceLike as AuthDONamespace } from "./auth/types";
+import { handleMcpRequest } from "./mcp";
+import { buildOpenApiSpec } from "./openapi";
 import { UserLeafDO } from "./user-leaf";
 
 export { UserLeafDO };
@@ -472,11 +474,39 @@ export default {
       }
     }
 
-    // Donated first-party auth & OAuth 2.1 + PKCE routes (`/auth/*`, `/oauth/*`, `/connect`, `/.well-known/oauth-authorization-server`)
+    // OpenAPI 3.1.0 specification (`/openapi.json` and `/docs/openapi.json`, bound to active origin)
+    if (url.pathname === "/openapi.json" || url.pathname === "/docs/openapi.json") {
+      if (request.method === "OPTIONS") {
+        return new Response(null, { status: 204, headers: corsHeadersFor(request) });
+      }
+      if (isRead) {
+        const body = JSON.stringify(buildOpenApiSpec(url.origin), null, 2) + "\n";
+        return withApiSecurityHeaders(
+          request,
+          new Response(request.method === "HEAD" ? null : body, {
+            status: 200,
+            headers: {
+              "Content-Type": "application/openapi+json; charset=utf-8",
+              "Access-Control-Allow-Origin": "*",
+              "Cache-Control": "public, max-age=300",
+            },
+          }),
+        );
+      }
+    }
+
+    // Streamable HTTP Model Context Protocol server (`/mcp`)
+    if (url.pathname === "/mcp") {
+      return withApiSecurityHeaders(request, await handleMcpRequest(request, url, asAuthEnv(env)));
+    }
+
+    // Donated first-party auth & OAuth 2.1 + PKCE routes (`/auth/*`, `/oauth/*`, `/connect`, RFC 8414 & RFC 9728 discovery)
     if (
       url.pathname.startsWith("/auth/") ||
       url.pathname.startsWith("/oauth/") ||
       url.pathname === "/.well-known/oauth-authorization-server" ||
+      url.pathname === "/.well-known/oauth-protected-resource" ||
+      url.pathname === "/.well-known/oauth-protected-resource/mcp" ||
       url.pathname === "/connect"
     ) {
       const authEnv = asAuthEnv(env);
@@ -634,6 +664,11 @@ export default {
     if (mdTarget) {
       const headers = new Headers(res.headers);
       headers.set("Vary", "Accept");
+      if (url.pathname === "/" || url.pathname === "/index.html") {
+        headers.append("Link", '</openapi.json>; rel="service-desc"; type="application/openapi+json"');
+        headers.append("Link", '</.well-known/oauth-protected-resource>; rel="oauth-protected-resource"');
+        headers.append("Link", '</.well-known/agent-skills/index.json>; rel="agent-skills"');
+      }
       return new Response(res.body, { status: res.status, headers });
     }
     return res;

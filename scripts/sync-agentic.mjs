@@ -2,6 +2,7 @@ import crypto from "crypto";
 import fs from "fs";
 import path from "path";
 import { buildDocs } from "./build-docs.mjs";
+import { buildOpenApiSpec } from "./openapi-spec.mjs";
 
 const ROOT = process.cwd();
 const PUBLIC = path.join(ROOT, "public");
@@ -61,8 +62,12 @@ fs.writeFileSync(
   `User-agent: *\nAllow: /\n\nSitemap: /sitemap.xml\n`,
 );
 
-// 4. Emit sitemap.xml
+// 4. Emit openapi.json and sitemap.xml
 const SITE_ORIGIN = (process.env.INTERLEAF_ORIGIN || "https://interleaf.dpshade.workers.dev").replace(/\/$/, "");
+fs.writeFileSync(
+  path.join(PUBLIC, "openapi.json"),
+  JSON.stringify(buildOpenApiSpec(SITE_ORIGIN), null, 2) + "\n",
+);
 const pages = [
   "/",
   "/index.md",
@@ -73,6 +78,7 @@ const pages = [
   "/contact",
   "/privacy",
   "/llms.txt",
+  "/openapi.json",
   "/SPEC.md",
   "/skills/interleaf/SKILL.md",
   "/.well-known/agent-skills/index.json",
@@ -110,8 +116,15 @@ Interleaf stores a lifelong Bible study—highlights, cross-references, chains, 
 - [Docs Search Index (search.json)](/docs/search.json): Structured section index (supports \`?q=<terms>\` filtering)
 - [Homepage (Markdown mirror)](/index.md): Overview, quickstart, syntax example, and CLI usage
 - [Formal Specification v0.1](/SPEC.md): Complete grammar, canonical refs (1,189-chapter v11n:eng), strict blame rules, queries, and diagnostic codes (E001-E019)
+- [OpenAPI 3.1 Specification (/openapi.json)](/openapi.json): Machine-readable schema for \`/v1/leaf\`, Streamable HTTP \`/mcp\`, PATs, and stateless OAuth 2.1 discovery
 - [Agent Skill (SKILL.md)](/skills/interleaf/SKILL.md): Ready-to-install agent skill for authoring and validating .leaf files
 - [Agent Skills Discovery Index](/.well-known/agent-skills/index.json): Machine-readable skills index (agentskills.io 0.2.0) with SHA-256 digest
+
+## Open API & MCP Access
+
+- **Hosted Streamable HTTP MCP:** \`https://account.route.bible/mcp\` (RFC 9728 OAuth 2.1 + PKCE discovery at \`https://account.route.bible/.well-known/oauth-protected-resource\` and stateless DCR at \`https://account.route.bible/oauth/register\`, or Bearer PAT)
+- **Offline / Local Stdio MCP:** \`leaf -f study.leaf mcp\` (zero-account local \`.leaf\` file or remote \`/v1/leaf\` sync via the Go CLI)
+- **Public Single-Resource HTTP + WS API:** \`https://account.route.bible/v1/leaf\` (\`GET\`/\`HEAD\`/\`PATCH\`/\`PUT\`, \`ETag\`/\`304\`, \`?q=\` queries, \`interleaf-poke-v1\` WebSocket pokes, strict \`leaf:propose\` blame)
 
 ## Trust & Project Pages
 
@@ -190,9 +203,18 @@ rule "Spirit (G4151) in Romans 8" [by ai:gemini-4-neon]
 * \`ai:*\` artifacts are **always** \`proposed\` until a human stamps \`verified human:<id> YYYY-MM-DD\`—preserving original AI attribution forever.
 * Attempting \`status verified\` on an \`ai:*\` actor fails validation (\`E003\`).
 
-## CLI Validation & Queries
+## CLI, TUI & MCP Access
 
 \`\`\`bash
+# Install the Go CLI, Bubbletea TUI, and stdio MCP server (offline local .leaf or remote /v1/leaf)
+mise use -g go:github.com/dpshde/interleaf/cli/cmd/leaf@latest
+leaf study.leaf                # interactive TUI (100% offline)
+leaf -f study.leaf mcp         # stdio MCP server against local .leaf
+
+# Hosted Streamable HTTP MCP: https://account.route.bible/mcp
+# OpenAPI 3.1.0 schema:       https://account.route.bible/openapi.json
+
+# Rust validation, formatting, queries, and benchmark
 interleaf check examples/romans-8-study.leaf
 interleaf query examples/romans-8-study.leaf 'artifacts where by = ai:* and verified = none' --json
 interleaf bench
@@ -202,6 +224,7 @@ interleaf bench
 
 * [Interleaf Documentation](/docs)
 * [Full Docs for LLMs (llms-full.txt)](/docs/llms-full.txt)
+* [OpenAPI 3.1 Specification (/openapi.json)](/openapi.json)
 * [Formal Specification (SPEC.md)](/SPEC.md)
 * [Agent Skill (SKILL.md)](/skills/interleaf/SKILL.md)
 * [Agent Skills Discovery Index](/.well-known/agent-skills/index.json)
@@ -645,6 +668,11 @@ fs.writeFileSync(
     "",
     "/llms.txt",
     "  Content-Type: text/plain; charset=utf-8",
+    "  Access-Control-Allow-Origin: *",
+    "",
+    "/openapi.json",
+    "  Content-Type: application/openapi+json; charset=utf-8",
+    "  Cache-Control: public, max-age=300",
     "  Access-Control-Allow-Origin: *",
     "",
     "/.well-known/agent-skills/index.json",

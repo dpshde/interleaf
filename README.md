@@ -48,8 +48,8 @@ Separated by change rate so the durable core stays small and finishable while br
   * **`crates/interleaf-import/`** — Consumable third-party bridges: multi-format importers (`route.bible` Selah Vault v2 `.jsonl` + `/v2/bootstrap`, Markdown/Obsidian, CSV/TSV/Readwise, YouVersion, Logos, TSK/OpenBible, JSON) and clean Markdown / Obsidian vault exporters.
   * **`crates/interleaf-cli/`** — Thin standalone `interleaf` binary (`check`, `fmt`, `info`, `query`, `merge`, `import`, `export`, `sync`, `bench`).
   * **`crates/interleaf-wasm/`** — Zero-dep WASM bridge running the **single-source-of-truth Rust engine** in both the browser and the Cloudflare Worker / SQLite Durable Object (`parse_document`, `format_document`, `merge_leaf_for_sync`, `order_document`, `combine_documents`, `validate_where`, `evaluate_query`, importers, and Markdown/Obsidian exporters—zero duplicate TS engine).
-* **`worker/`** — Cloudflare Worker + **SQLite Durable Object (`UserLeafDO`)** running `interleaf_wasm.wasm` + donated optional `route.bible` auth layer (`DB`: `selah-vault-auth`) exposing the minimal public **`/v1/leaf`** API (`GET`/`PATCH`/`PUT`, `ETag`/`304`, `?q=` queries, `interleaf-poke-v1` Hibernatable WebSocket pokes, Personal Access Tokens, and strict `leaf:propose` provenance enforcement).
-* **`cli/`** — **Zero-CGo Go CLI & Bubbletea TUI (`leaf`)** styled in Interleaf's Uncut Washi Sheet palette. Works **100% offline with local `.leaf` files** (pure-Go parser, canonical serializer, Part II query evaluator, Markdown export, `$EDITOR` integration) and syncs seamlessly over `/v1/leaf` with browser OAuth 2.1 PKCE or Personal Access Tokens.
+* **`worker/`** — Cloudflare Worker + **SQLite Durable Object (`UserLeafDO`)** running `interleaf_wasm.wasm` + donated optional `route.bible` auth layer (`DB`: `selah-vault-auth`) exposing the minimal public **`/v1/leaf`** API (`GET`/`PATCH`/`PUT`, `ETag`/`304`, `?q=` queries, `interleaf-poke-v1` Hibernatable WebSocket pokes), **OpenAPI 3.1 (`/openapi.json`)**, **Streamable HTTP MCP (`/mcp`)**, Personal Access Tokens, RFC 9728 / stateless RFC 7591 OAuth 2.1 + PKCE, and strict `leaf:propose` provenance enforcement.
+* **`cli/`** — **Zero-CGo Go CLI, Bubbletea TUI, and stdio MCP server (`leaf`)** styled in Interleaf's Uncut Washi Sheet palette. Works **100% offline with local `.leaf` files** (pure-Go parser, canonical serializer, Part II query evaluator, Markdown export, `$EDITOR` integration, `leaf mcp` stdio server) and syncs seamlessly over `/v1/leaf` with browser OAuth 2.1 PKCE or Personal Access Tokens.
 * **`scripts/interleaf-core.mjs`** — Zero-dependency standalone JS/TS client wrapper around `interleaf_wasm.wasm` (published at `/interleaf-core.mjs`).
 * **`editors/interleaf.tmLanguage.json`** — TextMate syntax grammar for VS Code, Shiki, Obsidian, and docs sites.
 * **`src/`** — **Interleaf Web Reader** (replaceable client built on **Effect UI**, consuming `interleaf-wasm`):
@@ -114,6 +114,32 @@ leaf push study.leaf --patch
 
 ---
 
+## OpenAPI & MCP Access
+
+Interleaf exposes its full study surface over both **OpenAPI 3.1** and the **Model Context Protocol (MCP)**—hosted over Streamable HTTP or 100% offline over stdio:
+
+- **OpenAPI 3.1.0 schema:** `https://account.route.bible/openapi.json` (also served at `/docs/openapi.json`, bound to active origin, CORS `*`)
+- **Hosted Streamable HTTP MCP:** `https://account.route.bible/mcp` (automatic OAuth 2.1 + PKCE discovery via `/.well-known/oauth-protected-resource` and stateless `POST /oauth/register`, or Bearer PAT)
+- **Offline / Local Stdio MCP:** `leaf -f study.leaf mcp` (zero account required; pass `--remote` to proxy your synced `/v1/leaf` study)
+
+Both MCP transports expose the same 7 tools (`leaf_summary`, `leaf_read`, `leaf_query`, `leaf_validate`, `leaf_propose`, `leaf_patch`, `leaf_put`), 3 resources (`leaf://me/study.leaf`, `leaf://me/study.json`, `leaf://me/study.md`), and 2 study prompts (`study_passage`, `review_proposals`). `leaf_propose` structurally enforces `by ai:<id>` / `by source:<id>` attribution and blocks human verification stamps even when authenticated with `leaf:write`.
+
+```json
+{
+  "mcpServers": {
+    "interleaf": {
+      "url": "https://account.route.bible/mcp"
+    },
+    "interleaf-local": {
+      "command": "leaf",
+      "args": ["-f", "/path/to/study.leaf", "mcp"]
+    }
+  }
+}
+```
+
+---
+
 ## Install Agent Skill
 
 Install the official Interleaf skill into your global `~/.agents/skills/` directory with one command:
@@ -139,11 +165,12 @@ mise run check:all
 
 # Or individual mise tasks (`mise tasks` to list all)
 mise run check        # TypeScript, conformance vectors, Rust tests, build, agentic checks
-mise run check:api    # UserLeafDO + /v1/leaf HTTP/WS, PATs, leaf:propose blame, standalone WASM
-mise run tui:test     # Go vet + unit tests for local .leaf engine, /v1/leaf client, and Bubbletea TUI
+mise run check:api    # UserLeafDO + /v1/leaf, /openapi.json, /mcp, RFC 9728/7591, PATs, WASM
+mise run tui:test     # Go vet + unit tests for local .leaf engine, /v1/leaf client, MCP, and TUI
+mise run mcp          # Run local/remote stdio MCP server (`mise run mcp -- ../examples/romans-8-study.leaf`)
 mise run tui:install  # Install local `leaf` CLI/TUI binary into ~/.local/bin
 mise run tui:cross    # Cross-compile static darwin/linux release tarballs into cli/dist/
-mise run wasm:core    # Rebuild interleaf_wasm.wasm and sync standalone /interleaf-core.mjs
+mise run sync:agentic # Build WASM, /docs, /openapi.json, llms.txt, and standalone /interleaf-core.mjs
 
 # Build & run the zero-dependency Rust CLI (single-file OR multi-file/directory)
 bun run build:cli

@@ -35,7 +35,7 @@ export const CORS_HEADERS: Record<string, string> = {
   "access-control-allow-methods": "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS",
   "access-control-allow-headers":
     "authorization, content-type, accept, if-match, if-none-match, idempotency-key, mcp-protocol-version, mcp-session-id, x-interleaf-filename, x-interleaf-format",
-  "access-control-expose-headers": "etag, x-leaf-strategy",
+  "access-control-expose-headers": "etag, x-leaf-strategy, mcp-protocol-version, www-authenticate",
   "access-control-max-age": "86400",
 };
 
@@ -186,6 +186,11 @@ export function validateOAuthClient(
       icon: "https://route.bible/favicon.svg",
       homepage: "https://route.bible",
     };
+  }
+
+  if (redirectUri.startsWith("cursor://anysphere.cursor-retrieval/")) {
+    if (!clientId.startsWith("mcp:cursor")) return null;
+    return { id: clientId, name: "Cursor", icon: null, homepage: "https://cursor.com" };
   }
 
   let url: URL;

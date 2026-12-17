@@ -1605,6 +1605,419 @@ async function run() {
   assert(ilCore.validateWhere("ref in ROM.8") === null, "interleaf-core.mjs validateWhere must accept valid where expr");
   assert(typeof ilCore.canonicalize(leafAfterConcurrent) === "string", "interleaf-core.mjs canonicalize must return string");
 
+  // (i) OpenAPI 3.1.0, RFC 9728 / RFC 8414 / stateless RFC 7591 DCR, and Hosted Streamable HTTP MCP (`/mcp`)
+  const openApiRes = await workerDefault.fetch(
+    new Request("https://account.route.bible/openapi.json"),
+    workerEnv,
+  );
+  assert(
+    openApiRes.status === 200 &&
+      (openApiRes.headers.get("content-type") ?? "").includes("application/openapi+json") &&
+      openApiRes.headers.get("access-control-allow-origin") === "*",
+    "GET /openapi.json must return OpenAPI 3.1 JSON with open CORS",
+  );
+  const openApiDoc = (await openApiRes.json()) as {
+    openapi: string;
+    servers: Array<{ url: string }>;
+    paths: Record<string, unknown>;
+  };
+  assert(
+    openApiDoc.openapi === "3.1.0" &&
+      openApiDoc.servers[0]?.url === "https://account.route.bible" &&
+      Boolean(openApiDoc.paths["/v1/leaf"]) &&
+      Boolean(openApiDoc.paths["/mcp"]) &&
+      Boolean(openApiDoc.paths["/oauth/register"]) &&
+      Boolean(openApiDoc.paths["/.well-known/oauth-protected-resource"]),
+    "GET /openapi.json must bind active origin and declare /v1/leaf, /mcp, /oauth/register, and RFC 9728 metadata",
+  );
+  const docsOpenApiRes = await workerDefault.fetch(
+    new Request("https://interleaf.dpshade.workers.dev/docs/openapi.json"),
+    workerEnv,
+  );
+  const docsOpenApiDoc = (await docsOpenApiRes.json()) as { servers: Array<{ url: string }> };
+  assert(
+    docsOpenApiRes.status === 200 && docsOpenApiDoc.servers[0]?.url === "https://interleaf.dpshade.workers.dev",
+    "GET /docs/openapi.json must bind to request origin",
+  );
+
+  // RFC 8414 & RFC 9728 metadata discovery
+  const asMetaRes = await workerDefault.fetch(
+    new Request("https://account.route.bible/.well-known/oauth-authorization-server"),
+    workerEnv,
+  );
+  const asMeta = (await asMetaRes.json()) as {
+    registration_endpoint?: string;
+    client_id_metadata_document_supported?: boolean;
+  };
+  assert(
+    asMetaRes.status === 200 &&
+      asMeta.registration_endpoint === "https://account.route.bible/oauth/register" &&
+      asMeta.client_id_metadata_document_supported === true,
+    "RFC 8414 metadata must advertise registration_endpoint and client_id_metadata_document_supported",
+  );
+
+  for (const prPath of ["/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp"]) {
+    const prRes = await workerDefault.fetch(new Request(`https://account.route.bible${prPath}`), workerEnv);
+    const prJson = (await prRes.json()) as {
+      resource: string;
+      authorization_servers: string[];
+      scopes_supported: string[];
+    };
+    assert(
+      prRes.status === 200 &&
+        prJson.resource === "https://account.route.bible/mcp" &&
+        prJson.authorization_servers.includes("https://account.route.bible") &&
+        prJson.scopes_supported.includes("leaf:propose"),
+      `RFC 9728 ${prPath} must advertise /mcp resource and authorization_servers`,
+    );
+  }
+
+  // Stateless RFC 7591 Dynamic Client Registration (HTTPS, loopback, Cursor, and invalid redirect rejection)
+  const dcrHttpsRes = await workerDefault.fetch(
+    new Request("https://account.route.bible/oauth/register", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        client_name: "Claude",
+        redirect_uris: ["https://claude.ai/api/mcp/auth_callback"],
+      }),
+    }),
+    workerEnv,
+  );
+  const dcrHttps = (await dcrHttpsRes.json()) as { client_id: string; token_endpoint_auth_method: string };
+  assert(
+    dcrHttpsRes.status === 201 &&
+      dcrHttps.client_id === "https://claude.ai" &&
+      dcrHttps.token_endpoint_auth_method === "none",
+    "POST /oauth/register must derive deterministic HTTPS origin client_id",
+  );
+  // Verify derived client_id + long encrypted MCP state passes GET /oauth/authorize
+  const mcpState = "eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIn0..mcp_state_token_1234567890=+/";
+  const dcrAuthCheck = await handleAuthAndOAuth(
+    new Request(
+      `https://account.route.bible/oauth/authorize?client_id=${encodeURIComponent(dcrHttps.client_id)}&redirect_uri=${encodeURIComponent("https://claude.ai/api/mcp/auth_callback")}&response_type=code&scope=${encodeURIComponent("leaf:read leaf:propose")}&code_challenge=${extChallenge}&code_challenge_method=S256&state=${encodeURIComponent(mcpState)}`,
+      { headers: { accept: "application/json" } },
+    ),
+    authEnv,
+  );
+  assert(dcrAuthCheck?.status === 200, "stateless DCR HTTPS client_id must validate cleanly at /oauth/authorize");
+
+  const dcrLoopRes = await workerDefault.fetch(
+    new Request("https://account.route.bible/oauth/register", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        client_name: "Claude Code",
+        redirect_uris: ["http://127.0.0.1:53123/callback"],
+      }),
+    }),
+    workerEnv,
+  );
+  const dcrLoop = (await dcrLoopRes.json()) as { client_id: string };
+  assert(dcrLoopRes.status === 201 && dcrLoop.client_id === "mcp:claude-code", "DCR loopback must derive mcp:<slug>");
+
+  const dcrCursorRes = await workerDefault.fetch(
+    new Request("https://account.route.bible/oauth/register", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        client_name: "Cursor",
+        redirect_uris: ["cursor://anysphere.cursor-retrieval/oauth/user-mcp/callback"],
+      }),
+    }),
+    workerEnv,
+  );
+  const dcrCursor = (await dcrCursorRes.json()) as { client_id: string };
+  assert(dcrCursorRes.status === 201 && dcrCursor.client_id === "mcp:cursor", "DCR Cursor URI must derive mcp:cursor");
+  const cursorAuthCheck = await handleAuthAndOAuth(
+    new Request(
+      `https://account.route.bible/oauth/authorize?client_id=${encodeURIComponent(dcrCursor.client_id)}&redirect_uri=${encodeURIComponent("cursor://anysphere.cursor-retrieval/oauth/user-mcp/callback")}&response_type=code&scope=leaf:read&code_challenge=${extChallenge}&code_challenge_method=S256&state=cursorstate1234`,
+      { headers: { accept: "application/json" } },
+    ),
+    authEnv,
+  );
+  assert(cursorAuthCheck?.status === 200, "DCR Cursor client_id must validate cleanly at /oauth/authorize");
+
+  const dcrBadRes = await workerDefault.fetch(
+    new Request("https://account.route.bible/oauth/register", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ redirect_uris: ["http://evil.example/cb"] }),
+    }),
+    workerEnv,
+  );
+  assert(dcrBadRes.status === 400, "DCR must reject non-loopback HTTP redirect_uri");
+
+  // Unauthenticated POST /mcp must return 401 + RFC 9728 WWW-Authenticate + third-party CORS
+  const mcpUnauthRes = await workerDefault.fetch(
+    new Request("https://account.route.bible/mcp", {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: "https://claude.ai" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }),
+    }),
+    workerEnv,
+  );
+  const wwwAuth = mcpUnauthRes.headers.get("www-authenticate") ?? "";
+  const exposeHdrs = (mcpUnauthRes.headers.get("access-control-expose-headers") ?? "").toLowerCase();
+  assert(
+    mcpUnauthRes.status === 401 &&
+      wwwAuth.includes('resource_metadata="https://account.route.bible/.well-known/oauth-protected-resource"') &&
+      mcpUnauthRes.headers.get("access-control-allow-origin") === "*" &&
+      exposeHdrs.includes("www-authenticate") &&
+      exposeHdrs.includes("mcp-protocol-version"),
+    "unauthenticated /mcp must return 401 with RFC 9728 WWW-Authenticate and open CORS headers",
+  );
+
+  // Authenticated GET /mcp returns 405 (stateless Streamable HTTP, no SSE stream)
+  const mcpGetRes = await workerDefault.fetch(
+    new Request("https://account.route.bible/mcp", {
+      method: "GET",
+      headers: { authorization: `Bearer ${proposePat.token}` },
+    }),
+    workerEnv,
+  );
+  assert(mcpGetRes.status === 405, "authenticated GET /mcp must return 405 Method Not Allowed");
+
+  const mcpCall = async (token: string, payload: unknown) =>
+    workerDefault.fetch(
+      new Request("https://account.route.bible/mcp", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${token}`,
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+          origin: "https://claude.ai",
+        },
+        body: JSON.stringify(payload),
+      }),
+      workerEnv,
+    );
+
+  // Initialize (negotiates 2025-03-26 cleanly) + notification (202)
+  const mcpInitRes = await mcpCall(proposePat.token, {
+    jsonrpc: "2.0",
+    id: 1,
+    method: "initialize",
+    params: { protocolVersion: "2025-03-26", clientInfo: { name: "test-client", version: "1.0" } },
+  });
+  const mcpInit = (await mcpInitRes.json()) as { result: { protocolVersion: string; serverInfo: { name: string } } };
+  assert(
+    mcpInitRes.status === 200 &&
+      mcpInit.result.protocolVersion === "2025-03-26" &&
+      mcpInitRes.headers.get("mcp-protocol-version") === "2025-03-26" &&
+      mcpInitRes.headers.get("access-control-allow-origin") === "*" &&
+      mcpInit.result.serverInfo.name === "interleaf",
+    "MCP initialize must negotiate protocolVersion and include CORS headers",
+  );
+
+  const mcpNotifyRes = await mcpCall(proposePat.token, {
+    jsonrpc: "2.0",
+    method: "notifications/initialized",
+  });
+  assert(mcpNotifyRes.status === 202, "MCP notification without id must return 202 Accepted");
+
+  // Batch JSON-RPC request: ping + tools/list
+  const mcpBatchRes = await mcpCall(proposePat.token, [
+    { jsonrpc: "2.0", id: "p1", method: "ping" },
+    { jsonrpc: "2.0", id: "t1", method: "tools/list" },
+  ]);
+  const mcpBatch = (await mcpBatchRes.json()) as Array<{ id: string; result: { tools?: Array<{ name: string }> } }>;
+  assert(
+    mcpBatchRes.status === 200 &&
+      Array.isArray(mcpBatch) &&
+      mcpBatch.length === 2 &&
+      (mcpBatch[1]!.result.tools?.length ?? 0) === 7,
+    "MCP batch request must return ping and all 7 tools",
+  );
+
+  // Resources + Prompts
+  const mcpResList = (await (await mcpCall(proposePat.token, { jsonrpc: "2.0", id: 2, method: "resources/list" })).json()) as {
+    result: { resources: Array<{ uri: string }> };
+  };
+  assert(mcpResList.result.resources.length === 3, "MCP must list 3 study resources");
+
+  const mcpResRead = (await (
+    await mcpCall(proposePat.token, {
+      jsonrpc: "2.0",
+      id: 3,
+      method: "resources/read",
+      params: { uri: "leaf://me/study.leaf" },
+    })
+  ).json()) as { result: { contents: Array<{ text: string; mimeType: string }> } };
+  assert(
+    mcpResRead.result.contents[0]?.mimeType === "text/plain" &&
+      mcpResRead.result.contents[0]!.text.includes("@PHP.4.6"),
+    "MCP resources/read leaf://me/study.leaf must return user's .leaf document",
+  );
+
+  const mcpPromptGet = (await (
+    await mcpCall(proposePat.token, {
+      jsonrpc: "2.0",
+      id: 4,
+      method: "prompts/get",
+      params: { name: "study_passage", arguments: { ref: "ROM.8.28" } },
+    })
+  ).json()) as { result: { messages: Array<{ content: { text: string } }> } };
+  assert(
+    mcpPromptGet.result.messages[0]?.content.text.includes("ROM.8.28"),
+    "MCP prompts/get study_passage must include requested ref",
+  );
+
+  // Tools: leaf_summary, scoped leaf_read, leaf_query, leaf_validate
+  const mcpSummary = (await (
+    await mcpCall(proposePat.token, { jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "leaf_summary", arguments: {} } })
+  ).json()) as { result: { isError?: boolean; structuredContent: { etag: string; counts: { notes: number }; provenance: { proposed: number } } } };
+  assert(
+    !mcpSummary.result.isError &&
+      mcpSummary.result.structuredContent.counts.notes >= 1 &&
+      mcpSummary.result.structuredContent.provenance.proposed >= 1,
+    "MCP leaf_summary must return live counts and proposed provenance stats",
+  );
+
+  const mcpScopedRead = (await (
+    await mcpCall(proposePat.token, {
+      jsonrpc: "2.0",
+      id: 6,
+      method: "tools/call",
+      params: { name: "leaf_read", arguments: { ref: "PHP.4" } },
+    })
+  ).json()) as { result: { isError?: boolean; structuredContent: { count: number } } };
+  assert(!mcpScopedRead.result.isError && mcpScopedRead.result.structuredContent.count === 1, "MCP scoped leaf_read must filter to PHP.4");
+
+  const mcpValidateBad = (await (
+    await mcpCall(proposePat.token, {
+      jsonrpc: "2.0",
+      id: 7,
+      method: "tools/call",
+      params: { name: "leaf_validate", arguments: { source: "by ai:bot\nstatus verified\n@ROM.8.1\n  mark gold\n" } },
+    })
+  ).json()) as { result: { structuredContent: { valid: boolean; diagnostics: Array<{ code: string }> } } };
+  assert(
+    mcpValidateBad.result.structuredContent.valid === false &&
+      mcpValidateBad.result.structuredContent.diagnostics.some((d) => d.code === "E003"),
+    "MCP leaf_validate must detect strict blame E003 without saving",
+  );
+
+  // leaf_propose strict blame guardrails under narrow proposePat AND wider writePat
+  const mcpProposeOk = (await (
+    await mcpCall(proposePat.token, {
+      jsonrpc: "2.0",
+      id: 8,
+      method: "tools/call",
+      params: {
+        name: "leaf_propose",
+        arguments: {
+          actor: "ai:claude-mcp",
+          ref: "PSA.1.1",
+          kind: "note",
+          text: "Blessed progression: walk, stand, sit.",
+          tags: ["psalms", "#wisdom"],
+          idempotency_key: "mcp-propose-psa1",
+        },
+      },
+    })
+  ).json()) as { result: { isError?: boolean; structuredContent: { ok: boolean; added: number; etag: string } } };
+  assert(
+    !mcpProposeOk.result.isError &&
+      mcpProposeOk.result.structuredContent.ok &&
+      mcpProposeOk.result.structuredContent.added === 1,
+    "MCP leaf_propose must append strictly attributed AI note under leaf:propose token",
+  );
+
+  // Even with writePat, leaf_propose MUST refuse human:* impersonation or verified stamps
+  const mcpProposeForgeHuman = (await (
+    await mcpCall(writePat.token, {
+      jsonrpc: "2.0",
+      id: 9,
+      method: "tools/call",
+      params: {
+        name: "leaf_propose",
+        arguments: { fragment: 'by human:dylan\n\n@PSA.1.2\n  note "Forged human"\n' },
+      },
+    })
+  ).json()) as { result: { isError?: boolean } };
+  assert(mcpProposeForgeHuman.result.isError === true, "MCP leaf_propose must reject by human:* even with leaf:write token");
+
+  const mcpProposeVerified = (await (
+    await mcpCall(writePat.token, {
+      jsonrpc: "2.0",
+      id: 10,
+      method: "tools/call",
+      params: {
+        name: "leaf_propose",
+        arguments: { fragment: 'by ai:claude\n\n@PSA.1.2\n  note "Sneaky" [verified human:dylan 2026-12-17]\n' },
+      },
+    })
+  ).json()) as { result: { isError?: boolean } };
+  assert(mcpProposeVerified.result.isError === true, "MCP leaf_propose must reject pre-verified stamps");
+
+  // Narrow proposePat must be blocked from leaf_put
+  const mcpPutDenied = (await (
+    await mcpCall(proposePat.token, {
+      jsonrpc: "2.0",
+      id: 11,
+      method: "tools/call",
+      params: { name: "leaf_put", arguments: { source: leafAfterConcurrent, if_match: mcpProposeOk.result.structuredContent.etag } },
+    })
+  ).json()) as { result: { isError?: boolean } };
+  assert(mcpPutDenied.result.isError === true, "MCP leaf_put must fail for leaf:propose token");
+
+  // writePat can run leaf_patch and leaf_put with If-Match
+  const mcpPatchWrite = (await (
+    await mcpCall(writePat.token, {
+      jsonrpc: "2.0",
+      id: 12,
+      method: "tools/call",
+      params: { name: "leaf_patch", arguments: { fragment: '@JAS.1.5\n  note "Ask God for wisdom."\n' } },
+    })
+  ).json()) as { result: { isError?: boolean; structuredContent: { ok: boolean; etag: string } } };
+  assert(!mcpPatchWrite.result.isError && mcpPatchWrite.result.structuredContent.ok, "MCP leaf_patch must succeed under leaf:write");
+
+  const mcpQueryPsa = (await (
+    await mcpCall(proposePat.token, {
+      jsonrpc: "2.0",
+      id: 13,
+      method: "tools/call",
+      params: { name: "leaf_query", arguments: { query: "notes where ref in PSA.1" } },
+    })
+  ).json()) as { result: { isError?: boolean; structuredContent: { items: Array<{ blame: { by: string; status: string } }> } } };
+  assert(
+    !mcpQueryPsa.result.isError &&
+      mcpQueryPsa.result.structuredContent.items.length === 1 &&
+      mcpQueryPsa.result.structuredContent.items[0]!.blame.by === "ai:claude-mcp" &&
+      mcpQueryPsa.result.structuredContent.items[0]!.blame.status === "proposed",
+    "MCP leaf_query must return proposed ai:claude-mcp note at PSA.1.1",
+  );
+
+  // leaf_put round-trip under leaf:write with current ETag
+  const mcpReadFull = (await (
+    await mcpCall(writePat.token, {
+      jsonrpc: "2.0",
+      id: 14,
+      method: "tools/call",
+      params: { name: "leaf_read", arguments: { format: "leaf" } },
+    })
+  ).json()) as { result: { content: Array<{ text: string }>; structuredContent: { etag: string } } };
+  const currentLeafText = mcpReadFull.result.content[0]!.text.replace(/^ETag: [^\n]+\n\n/, "");
+  const mcpPutOk = (await (
+    await mcpCall(writePat.token, {
+      jsonrpc: "2.0",
+      id: 15,
+      method: "tools/call",
+      params: {
+        name: "leaf_put",
+        arguments: {
+          source: `${currentLeafText}\n@JAS.1.6\n  mark green\n`,
+          if_match: mcpReadFull.result.structuredContent.etag,
+        },
+      },
+    })
+  ).json()) as { result: { isError?: boolean; structuredContent: { ok: boolean; changed: boolean } } };
+  assert(
+    !mcpPutOk.result.isError && mcpPutOk.result.structuredContent.ok && mcpPutOk.result.structuredContent.changed,
+    "MCP leaf_put must commit full document with matching If-Match ETag",
+  );
+
   // Revoke PATs cleanly
   const revokeReadPat = await workerDefault.fetch(
     new Request(`https://account.route.bible/api/me/grants/${readPat.id}`, {

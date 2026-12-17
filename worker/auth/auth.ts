@@ -1164,7 +1164,7 @@ async function handleLogout(request: Request, env: AuthEnv): Promise<Response> {
   return new Response(JSON.stringify({ ok: true }), { status: 200, headers });
 }
 
-const STATE_RE = /^[A-Za-z0-9_.-]{8,128}$/;
+const STATE_RE = /^[A-Za-z0-9_.:~+/=-]{1,512}$/;
 const CHALLENGE_RE = /^[A-Za-z0-9_-]{43,128}$/;
 const VERIFIER_RE = /^[A-Za-z0-9_.~-]{43,128}$/;
 
@@ -1180,12 +1180,122 @@ export function oauthMetadata(origin: string) {
     authorization_endpoint: `${origin}/oauth/authorize`,
     token_endpoint: `${origin}/oauth/token`,
     revocation_endpoint: `${origin}/oauth/revoke`,
+    registration_endpoint: `${origin}/oauth/register`,
     response_types_supported: ["code"],
     grant_types_supported: ["authorization_code", "refresh_token"],
     code_challenge_methods_supported: ["S256"],
     token_endpoint_auth_methods_supported: ["none"],
     scopes_supported: [...SCOPES],
+    client_id_metadata_document_supported: true,
   };
+}
+
+/**
+ * RFC 9728 OAuth 2.0 Protected Resource Metadata (required by MCP Authorization Spec).
+ */
+export function oauthProtectedResourceMetadata(origin: string, resourcePath = "/mcp") {
+  return {
+    resource: `${origin}${resourcePath}`,
+    authorization_servers: [origin],
+    scopes_supported: ["leaf:read", "leaf:propose", "leaf:write"],
+    bearer_methods_supported: ["header"],
+    resource_documentation: "https://interleaf.dpshade.workers.dev/docs/automate/agents",
+  };
+}
+
+/**
+ * Stateless RFC 7591 Dynamic Client Registration for MCP & public PKCE clients.
+ * Derives a deterministic `client_id` directly from validated `redirect_uris`
+ * with zero D1 writes and zero unauthenticated database bloat.
+ */
+async function handleOAuthRegister(request: Request, nowMs: number): Promise<Response> {
+  let rawBody: unknown;
+  try {
+    rawBody = await request.json();
+  } catch {
+    return json({ error: "invalid_client_metadata", error_description: "Expected JSON object body" }, 400);
+  }
+  if (!rawBody || typeof rawBody !== "object" || Array.isArray(rawBody)) {
+    return json({ error: "invalid_client_metadata", error_description: "Expected JSON object body" }, 400);
+  }
+  const body = rawBody as Record<string, unknown>;
+  const rawRedirects = body.redirect_uris;
+  if (!Array.isArray(rawRedirects) || rawRedirects.length === 0 || rawRedirects.length > 10) {
+    return json(
+      { error: "invalid_redirect_uri", error_description: "redirect_uris must be a non-empty array of up to 10 URIs" },
+      400,
+    );
+  }
+  const redirectUris = rawRedirects
+    .filter((u): u is string => typeof u === "string")
+    .map((u) => u.trim())
+    .filter(Boolean);
+  if (redirectUris.length !== rawRedirects.length) {
+    return json({ error: "invalid_redirect_uri", error_description: "Every redirect_uri must be a string" }, 400);
+  }
+
+  const rawName = typeof body.client_name === "string" ? body.client_name.trim().slice(0, 80) : "";
+  const slug =
+    rawName
+      .toLowerCase()
+      .replace(/[^a-z0-9._-]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 32) || "local";
+
+  let derivedClientId = "";
+  for (const uri of redirectUris) {
+    if (uri.startsWith("cursor://anysphere.cursor-retrieval/")) {
+      const candidate = "mcp:cursor";
+      if (derivedClientId && derivedClientId !== candidate) {
+        return json({ error: "invalid_redirect_uri", error_description: "All redirect_uris must share one origin" }, 400);
+      }
+      derivedClientId = candidate;
+      continue;
+    }
+    let parsed: URL;
+    try {
+      parsed = new URL(uri);
+    } catch {
+      return json({ error: "invalid_redirect_uri", error_description: `Invalid URI: ${uri}` }, 400);
+    }
+    if (parsed.username || parsed.password || parsed.hash) {
+      return json({ error: "invalid_redirect_uri", error_description: "Credentials or fragments are not allowed" }, 400);
+    }
+    let candidate = "";
+    if (
+      parsed.protocol === "http:" &&
+      (parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost" || parsed.hostname === "[::1]")
+    ) {
+      candidate = `mcp:${slug}`;
+    } else if (parsed.protocol === "https:") {
+      candidate = parsed.origin;
+    } else {
+      return json(
+        { error: "invalid_redirect_uri", error_description: "redirect_uri must be HTTPS or RFC 8252 loopback HTTP" },
+        400,
+      );
+    }
+    if (!validateOAuthClient(candidate, uri)) {
+      return json({ error: "invalid_redirect_uri", error_description: `Disallowed redirect_uri: ${uri}` }, 400);
+    }
+    if (derivedClientId && derivedClientId !== candidate) {
+      return json({ error: "invalid_redirect_uri", error_description: "All redirect_uris must share one origin" }, 400);
+    }
+    derivedClientId = candidate;
+  }
+
+  return json(
+    {
+      client_id: derivedClientId,
+      client_name: rawName || derivedClientId,
+      redirect_uris: redirectUris,
+      grant_types: ["authorization_code", "refresh_token"],
+      response_types: ["code"],
+      token_endpoint_auth_method: "none",
+      client_id_issued_at: Math.floor(nowMs / 1000),
+    },
+    201,
+  );
 }
 
 function handleAuthorizeGet(request: Request, env: AuthEnv, url: URL): Response {
@@ -1491,6 +1601,8 @@ async function dispatchAuthAndOAuth(request: Request, env: AuthEnv): Promise<Res
     (path.startsWith("/auth/") ||
       path.startsWith("/oauth/") ||
       path === "/.well-known/oauth-authorization-server" ||
+      path === "/.well-known/oauth-protected-resource" ||
+      path === "/.well-known/oauth-protected-resource/mcp" ||
       path === "/connect")
   ) {
     return new Response(null, { status: 204, headers: corsHeadersFor(request) });
@@ -1501,6 +1613,14 @@ async function dispatchAuthAndOAuth(request: Request, env: AuthEnv): Promise<Res
   ) {
     return json(oauthMetadata(url.origin));
   }
+  if (
+    (path === "/.well-known/oauth-protected-resource" ||
+      path === "/.well-known/oauth-protected-resource/mcp") &&
+    (method === "GET" || method === "HEAD")
+  ) {
+    return json(oauthProtectedResourceMetadata(url.origin, "/mcp"));
+  }
+  if (path === "/oauth/register" && method === "POST") return handleOAuthRegister(request, nowMs);
   if ((path === "/oauth/authorize" || path === "/connect") && (method === "GET" || method === "HEAD")) {
     return handleAuthorizeGet(request, env, url);
   }
