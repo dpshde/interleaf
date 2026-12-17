@@ -4,6 +4,7 @@ import gitGraph from "pele/diagrams/gitGraph";
 import { buildDiffHunks, styleLeafDiffLine, summarizeDiff } from "../src/core/diff";
 import { parseDocument } from "../src/core/parser";
 import { PRESETS } from "../src/core/presets";
+import { initInterleafWasm } from "../src/core/wasm-bridge";
 import {
   buildHistoryGraph,
   buildXrefGraph,
@@ -15,6 +16,7 @@ import {
 } from "../src/extensions/graph-model";
 import type { SavedCommit } from "../src/storage";
 
+await initInterleafWasm();
 register(flowchart, gitGraph);
 
 let checks = 0;

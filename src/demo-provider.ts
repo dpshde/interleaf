@@ -1,6 +1,6 @@
 import corpusSeed from "./data/corpus-seed.json";
 import {
-  BOOKS,
+  PROTESTANT_BOOKS,
   expandRefToVerses,
   parseRef,
   type ChapterBlock,
@@ -98,8 +98,8 @@ function hydrateStrongsAlign(bundle: StrongsAlignBundle): void {
   hydrateStrongsVerses(bundle.verses);
 }
 
-// Full 66-book Protestant canon (1,189 chapters) in canonical order
-export const LOADED_CHAPTERS: readonly string[] = BOOKS.flatMap((b) =>
+// Full 66-book Protestant canon (1,189 chapters) currently shipped in the BSB/KJV web reader
+export const LOADED_CHAPTERS: readonly string[] = PROTESTANT_BOOKS.flatMap((b) =>
   Array.from({ length: b.chapters }, (_, i) => `${b.code}.${i + 1}`),
 );
 export const LOADED_CHAPTER_SET: ReadonlySet<string> = new Set(LOADED_CHAPTERS);
@@ -237,7 +237,7 @@ export async function hydrateDemoProviderFromDisk(): Promise<void> {
     }
     if (full.chapterLayout) Object.assign(chapterLayout, full.chapterLayout);
     if (full.chapterHeadings) Object.assign(chapterHeadings, full.chapterHeadings);
-    for (const b of BOOKS) {
+    for (const b of PROTESTANT_BOOKS) {
       loadedBsbBooks.add(b.code);
       loadedKjvBooks.add(b.code);
     }
@@ -258,7 +258,7 @@ export async function hydrateDemoProviderFromDisk(): Promise<void> {
   if (fsMod.existsSync(saUrl)) {
     hydrateStrongsAlign(JSON.parse(fsMod.readFileSync(saUrl, "utf8")) as StrongsAlignBundle);
     strongsLexiconLoaded = true;
-    for (const b of BOOKS) loadedStrongsBooks.add(b.code);
+    for (const b of PROTESTANT_BOOKS) loadedStrongsBooks.add(b.code);
   }
   providerRevision++;
 }
@@ -422,12 +422,12 @@ export function loadFullBsbCorpus(): Promise<boolean> {
       if (data.chapterLayout) Object.assign(chapterLayout, data.chapterLayout);
       if (data.chapterHeadings) Object.assign(chapterHeadings, data.chapterHeadings);
       for (const t of data.verses) hydrateTuple(t);
-      for (const b of BOOKS) {
+      for (const b of PROTESTANT_BOOKS) {
         if (hydratedChapters.has(`${b.code}.1`) && hydratedChapters.has(`${b.code}.${b.chapters}`)) {
           loadedBsbBooks.add(b.code);
         }
       }
-      fullBsbLoaded = loadedBsbBooks.size >= BOOKS.length;
+      fullBsbLoaded = loadedBsbBooks.size >= PROTESTANT_BOOKS.length;
       providerRevision++;
       return true;
     })
@@ -453,10 +453,10 @@ export function loadKjvTranslation(): Promise<boolean> {
         const kjv = kjvMap[v.ref];
         if (kjv) (v.text as { BSB: string; KJV: string }).KJV = kjv;
       }
-      for (const b of BOOKS) {
+      for (const b of PROTESTANT_BOOKS) {
         if (kjvMap[`${b.code}.1.1`]) loadedKjvBooks.add(b.code);
       }
-      kjvLoaded = loadedKjvBooks.size >= BOOKS.length;
+      kjvLoaded = loadedKjvBooks.size >= PROTESTANT_BOOKS.length;
       providerRevision++;
       return true;
     })

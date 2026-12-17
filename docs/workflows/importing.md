@@ -55,3 +55,17 @@ interleaf import cross_references.txt --from tsk --min-votes 20 --by source:tsk 
 ## Importing in the Web Reader
 
 Open the Script Drawer in the [Interleaf Web Reader](/), click **Import**, and drop or choose one or more files. The importer shows a live preview of detected format, artifact counts, and warnings, and lets you either **Merge into file** (with an optional `#tag`) or **Mount as layer**.
+
+## Exporting & Syncing with Markdown and Obsidian
+
+You can also bridge outward to Markdown and Obsidian without leaving local-first plain text:
+
+- **One-click Web Reader export:** Download your study as canonical `.leaf`, clean Markdown (`.md`), Obsidian Markdown with `[[wikilinks]]`, or a portable Git `.bundle` directly from Display (`Aa`), the Script Drawer, or `⌘K`.
+- **Browser Obsidian / Local Folder Sync:** Link any local folder or Obsidian vault in the History tab (via the browser's File System Access API) to sync `study.leaf`, `Index.md`, `Books/<Book>.md`, and `Chains/<Chain>.md` directly on disk with zero accounts.
+- **CLI export & two-way sync:**
+
+```bash
+interleaf export study.leaf --out study.md
+interleaf export study.leaf --format obsidian --out ~/Vault/Bible/
+interleaf sync study.leaf ~/Vault/Bible/
+```

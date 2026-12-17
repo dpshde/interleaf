@@ -13,7 +13,13 @@ interface InterleafWasmExports {
   alloc(len: number): number;
   dealloc(ptr: number, len: number): void;
   last_result_len(): number;
+  wasm_parse_document(ptr: number, len: number): number;
+  wasm_merge_documents(ptr: number, len: number): number;
+  wasm_validate_where(ptr: number, len: number): number;
+  wasm_evaluate_query(ptr: number, len: number): number;
+  wasm_merge_leaf_for_sync(ptr: number, len: number): number;
   wasm_format_document(ptr: number, len: number): number;
+  wasm_canonicalize_document(ptr: number, len: number): number;
   wasm_order_document(ptr: number, len: number): number;
   wasm_combine_documents(ptr: number, len: number): number;
   wasm_detect_import_format(ptr: number, len: number): number;
@@ -21,6 +27,8 @@ interface InterleafWasmExports {
   wasm_normalize_date(ptr: number, len: number): number;
   wasm_normalize_external_ref(ptr: number, len: number): number;
   wasm_import_to_leaf(ptr: number, len: number): number;
+  wasm_export_markdown(ptr: number, len: number): number;
+  wasm_export_obsidian(ptr: number, len: number): number;
 }
 
 let encoder: TextEncoder | null = null;
@@ -97,14 +105,22 @@ function getExports(): InterleafWasmExports {
 }
 
 export type WasmFnName =
+  | "wasm_parse_document"
+  | "wasm_merge_documents"
+  | "wasm_validate_where"
+  | "wasm_evaluate_query"
+  | "wasm_merge_leaf_for_sync"
   | "wasm_format_document"
+  | "wasm_canonicalize_document"
   | "wasm_order_document"
   | "wasm_combine_documents"
   | "wasm_detect_import_format"
   | "wasm_map_color_to_style"
   | "wasm_normalize_date"
   | "wasm_normalize_external_ref"
-  | "wasm_import_to_leaf";
+  | "wasm_import_to_leaf"
+  | "wasm_export_markdown"
+  | "wasm_export_obsidian";
 
 export function callWasm(fn: WasmFnName, input: string): string {
   const ex = getExports();

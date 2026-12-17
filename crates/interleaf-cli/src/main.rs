@@ -1,4 +1,7 @@
-use interleaf_import::{import_to_leaf, ImportOptions};
+use interleaf_import::{
+    export_to_markdown, export_to_obsidian_vault, import_to_leaf, ExportMarkdownOptions,
+    ImportOptions,
+};
 use interleaf_core::{
     collect_leaf_paths, combine_documents_to_source, eng_max_verse, evaluate_query,
     format_document, merge_documents, order_document, parse_document,
@@ -20,6 +23,8 @@ fn usage() {
            interleaf query <path...> \"<q>\" [--json] [--count]    Query 1+ .leaf files or directories\n  \
            interleaf merge <path...> [options]                   Collapse multiple .leaf files into one canonical file\n  \
            interleaf import <path...> [options]                  Import route.bible (.jsonl), Markdown/Obsidian, CSV/TSV, YouVersion, Logos, TSK, JSON\n  \
+           interleaf export <path...> [options]                  Export clean Markdown (.md) or Obsidian vault folder (Index.md, Books/, Chains/)\n  \
+           interleaf sync <study.leaf> <vault-dir>               Two-way local sync between a .leaf file and an Obsidian/Markdown folder\n  \
            interleaf bench                                       Run 50-year lifelong archive benchmark (20,000 annotations)\n\n\
          Merge options:\n  \
            --by <actor>            Override header actor (e.g. human:dylan)\n  \
@@ -39,7 +44,12 @@ fn usage() {
            --tag-from-file         Attach each input filename stem as a #tag\n  \
            --min-votes <n>         Minimum vote threshold for OpenBible/TSK TSV imports\n  \
            --into <master.leaf>    Merge imported entries directly into an existing single .leaf file\n  \
-           --out <file.leaf>       Write standalone .leaf layer to file (default: stdout)"
+           --out <file.leaf>       Write standalone .leaf layer to file (default: stdout)\n\n\
+         Export options:\n  \
+           --format <fmt>          markdown (default, single .md) | obsidian (vault folder with Index.md, Books/, Chains/)\n  \
+           --wikilinks             Emit Obsidian [[REF]] wikilinks in single-file Markdown\n  \
+           --no-frontmatter        Omit YAML frontmatter\n  \
+           --out <path>            Output file (.md) or directory (required for --format obsidian)"
     );
 }
 
@@ -609,6 +619,226 @@ fn main() {
                     paths.len()
                 );
             }
+        }
+        "export" => {
+            let mut format = "markdown".to_string();
+            let mut wikilinks = false;
+            let mut include_frontmatter = true;
+            let mut out_path: Option<String> = None;
+            let mut inputs: Vec<String> = Vec::new();
+
+            let mut i = 2;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--format" | "-f" => {
+                        i += 1;
+                        if let Some(v) = args.get(i) {
+                            format = v.to_ascii_lowercase();
+                        }
+                    }
+                    "--obsidian" => {
+                        format = "obsidian".to_string();
+                        wikilinks = true;
+                    }
+                    "--wikilinks" => wikilinks = true,
+                    "--no-frontmatter" => include_frontmatter = false,
+                    "--out" | "-o" => {
+                        i += 1;
+                        out_path = args.get(i).cloned();
+                    }
+                    other => inputs.push(other.to_string()),
+                }
+                i += 1;
+            }
+            if inputs.is_empty() {
+                eprintln!("Usage: interleaf export <path...> [--format markdown|obsidian] [--wikilinks] [--out <file.md | dir/>]");
+                process::exit(2);
+            }
+            let files = match load_leaf_sources(&inputs) {
+                Ok(f) => f,
+                Err(e) => {
+                    eprintln!("{e}");
+                    process::exit(1);
+                }
+            };
+            let source = if files.len() == 1 {
+                files[0].source.clone()
+            } else {
+                combine_documents_to_source(&files, &CombineOptions { dedupe: true, ..Default::default() }).source
+            };
+
+            if format == "obsidian" {
+                let Some(dest_dir) = out_path else {
+                    eprintln!("Obsidian vault export requires --out <vault-dir>.");
+                    process::exit(2);
+                };
+                let opts = ExportMarkdownOptions {
+                    wikilinks: true,
+                    include_rules: true,
+                    include_frontmatter,
+                };
+                let vault = export_to_obsidian_vault(&source, &opts);
+                let root = Path::new(&dest_dir);
+                for f in &vault.files {
+                    let full = root.join(&f.path);
+                    if let Some(parent) = full.parent() {
+                        if let Err(e) = fs::create_dir_all(parent) {
+                            eprintln!("Failed to create '{}': {e}", parent.display());
+                            process::exit(1);
+                        }
+                    }
+                    if let Err(e) = fs::write(&full, &f.content) {
+                        eprintln!("Failed to write '{}': {e}", full.display());
+                        process::exit(1);
+                    }
+                }
+                eprintln!(
+                    "Exported Obsidian vault -> {dest_dir} ({} files, {} books, {} chains, {} artifacts)",
+                    vault.files.len(),
+                    vault.book_count,
+                    vault.chain_count,
+                    vault.artifact_count
+                );
+            } else {
+                let opts = ExportMarkdownOptions {
+                    wikilinks,
+                    include_rules: true,
+                    include_frontmatter,
+                };
+                let md = export_to_markdown(&source, &opts);
+                if let Some(dest) = out_path {
+                    if let Err(e) = fs::write(&dest, &md) {
+                        eprintln!("Failed to write '{dest}': {e}");
+                        process::exit(1);
+                    }
+                    eprintln!("Exported Markdown -> {dest}");
+                } else {
+                    print!("{md}");
+                }
+            }
+        }
+        "sync" => {
+            let Some(leaf_path_str) = args.get(2) else {
+                eprintln!("Usage: interleaf sync <study.leaf> <vault-dir>");
+                process::exit(2);
+            };
+            let Some(vault_dir_str) = args.get(3) else {
+                eprintln!("Usage: interleaf sync <study.leaf> <vault-dir>");
+                process::exit(2);
+            };
+            let leaf_path = Path::new(leaf_path_str);
+            let vault_dir = Path::new(vault_dir_str);
+            let existing_leaf = if leaf_path.exists() {
+                match fs::read_to_string(leaf_path) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        eprintln!("Failed to read '{}': {e}", leaf_path.display());
+                        process::exit(1);
+                    }
+                }
+            } else {
+                "title \"Bible Study\"\nv11n eng\nby human:reader\n".to_string()
+            };
+
+            let mut layers = vec![LeafSourceFile {
+                name: leaf_path_str.clone(),
+                source: existing_leaf,
+            }];
+            let mut imported_md_files = 0usize;
+            if vault_dir.is_dir() {
+                let mut md_paths = Vec::new();
+                if let Err(e) = walk_import_dir(vault_dir, &mut md_paths) {
+                    eprintln!("{e}");
+                    process::exit(1);
+                }
+                md_paths.sort();
+                for p in md_paths {
+                    let ext = p.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
+                    if ext != "md" && ext != "markdown" {
+                        continue;
+                    }
+                    let Ok(raw) = fs::read_to_string(&p) else { continue };
+                    // Skip Index.md & Chains/*.md generated MOCs; import user-authored notes & edited Books/*.md
+                    let fname = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+                    if fname.eq_ignore_ascii_case("index.md") || p.components().any(|c| c.as_os_str() == "Chains") {
+                        continue;
+                    }
+                    if raw.contains("interleaf-generated: true") {
+                        // Still allow user-added notes inside generated book notes? Only skip untouched generated files if no new entries
+                        let res = import_to_leaf(
+                            &raw,
+                            &ImportOptions {
+                                format: Some("markdown".into()),
+                                filename: Some(p.to_string_lossy().to_string()),
+                                ..Default::default()
+                            },
+                        );
+                        if res.imported_marks + res.imported_notes + res.imported_xrefs + res.imported_reads > 0 {
+                            layers.push(LeafSourceFile {
+                                name: p.to_string_lossy().to_string(),
+                                source: res.source,
+                            });
+                            imported_md_files += 1;
+                        }
+                    } else {
+                        let res = import_to_leaf(
+                            &raw,
+                            &ImportOptions {
+                                format: Some("obsidian".into()),
+                                filename: Some(p.to_string_lossy().to_string()),
+                                ..Default::default()
+                            },
+                        );
+                        if res.imported_marks + res.imported_notes + res.imported_xrefs + res.imported_reads > 0 {
+                            layers.push(LeafSourceFile {
+                                name: p.to_string_lossy().to_string(),
+                                source: res.source,
+                            });
+                            imported_md_files += 1;
+                        }
+                    }
+                }
+            }
+
+            let merged = combine_documents_to_source(
+                &layers,
+                &CombineOptions {
+                    dedupe: true,
+                    ..Default::default()
+                },
+            );
+            if let Some(parent) = leaf_path.parent() {
+                if !parent.as_os_str().is_empty() {
+                    let _ = fs::create_dir_all(parent);
+                }
+            }
+            if let Err(e) = fs::write(leaf_path, &merged.source) {
+                eprintln!("Failed to write '{}': {e}", leaf_path.display());
+                process::exit(1);
+            }
+
+            let vault = export_to_obsidian_vault(&merged.source, &ExportMarkdownOptions::obsidian_default());
+            for f in &vault.files {
+                let full = vault_dir.join(&f.path);
+                if let Some(parent) = full.parent() {
+                    if let Err(e) = fs::create_dir_all(parent) {
+                        eprintln!("Failed to create '{}': {e}", parent.display());
+                        process::exit(1);
+                    }
+                }
+                if let Err(e) = fs::write(&full, &f.content) {
+                    eprintln!("Failed to write '{}': {e}", full.display());
+                    process::exit(1);
+                }
+            }
+            eprintln!(
+                "Synced {} <-> {} (scanned {} markdown files, wrote {} vault notes across {} books)",
+                leaf_path.display(),
+                vault_dir.display(),
+                imported_md_files,
+                vault.files.len(),
+                vault.book_count
+            );
         }
         "bench" => {
             let mut huge = String::with_capacity(1_400_000);

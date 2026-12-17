@@ -2,22 +2,29 @@ import { Schema } from "effect";
 import { Command, type Component, UiSchema, type View } from "effect/ui";
 import { Html, HtmlCommand, HtmlKeyboard, HtmlSubscription } from "effect/ui/html";
 import {
+  type AccountEvent,
   CaptureSelectedPhrase,
   CompleteGitHubOAuth,
   ConnectGitHubOAuthRepo,
   ConnectGitHubToken,
+  ConnectRouteBibleAccount,
   CopySkillFromUrl,
   CopyToClipboard,
   DebounceGitHubPush,
+  DisconnectColdBackup,
   DisconnectGitHub,
+  EnableColdBackupOAuthRepo,
+  EnableColdBackupToken,
   ExportGitBundle,
   ExportLeafFile,
+  ExportMarkdownFile,
   FetchGitHubCommitDiff,
   FormatWithWasm,
   type GitHubSyncOutcome,
   HydrateVault,
   ImportLeafFile,
   ImportWithWasm,
+  LinkObsidianFolder,
   LoadBookBsb,
   LoadBookKjv,
   LoadFontStyle,
@@ -27,14 +34,22 @@ import {
   LoadStudyTools,
   loadSavedWorkspace,
   NavigateToUrl,
+  type ObsidianSyncOutcome,
   OrderWithWasm,
   PullGitHubStudy,
   PushGitHubStudy,
   ResolveGitHubInit,
   RestoreGitHubCommit,
+  RunColdBackupAction,
   SaveWorkspace,
+  SendAccountEdit,
   SetGitHubAutoSync,
+  SignOutRouteBible,
   StartGitHubOAuth,
+  StartRouteBibleSignIn,
+  supportsLocalFolderSync,
+  SyncObsidianFolder,
+  UnlinkObsidianFolder,
 } from "./storage";
 import { computeLayersSignature, makeBlankLeafSource, sanitizeLayerFilename } from "./core/github-sync";
 import {
@@ -77,7 +92,9 @@ import {
   applyGuiReadToSource,
   applyGuiXrefToSource,
   applyRuleToSource,
+  type Artifact,
   type Blame,
+  type ChainDef,
   chainsContainingVerse,
   deleteLinesFromSource,
   extractAllTags,
@@ -252,6 +269,8 @@ const Model = Schema.Struct({
   // Infinite scroll stream of consecutive chapters
   visibleChapters: Schema.Array(Schema.String),
   currentChapter: Schema.String,
+  navElevated: Schema.Boolean,
+  navShowTitle: Schema.Boolean,
   pendingScrollRef: Schema.NullOr(Schema.String),
   openPanel: Panel,
   scriptTab: ScriptTab,
@@ -287,7 +306,41 @@ const Model = Schema.Struct({
   editorCompleteOpen: Schema.Boolean,
   editorCompleteIndex: Schema.Number,
   copiedItem: Schema.NullOr(Schema.Literals(["curl", "skill", "clone"])),
-  // Single-Repo GitHub Sync (browser-direct REST API + IndexedDB offline cache)
+  // Zero-account front door & whole-window migration drop wedge
+  welcomeDismissed: Schema.Boolean,
+  fileDropActive: Schema.Boolean,
+  // First-party route.bible account + live personal `.leaf` Durable Object (`UserLeafDO`)
+  accountUserId: Schema.NullOr(Schema.String),
+  accountUserName: Schema.NullOr(Schema.String),
+  accountOrigin: Schema.NullOr(Schema.String),
+  accountStatus: Schema.Literals(["disconnected", "connecting", "connected", "reconnecting"]),
+  accountJustSignedIn: Schema.Boolean,
+  accountRev: Schema.Number,
+  accountMarksCount: Schema.Number,
+  accountNotesCount: Schema.Number,
+  accountReadsCount: Schema.Number,
+  accountError: Schema.NullOr(Schema.String),
+  // Automatic GitHub cold-storage backup managed by UserLeafDO.alarm()
+  coldBackupConfigured: Schema.Boolean,
+  coldBackupConnected: Schema.Boolean,
+  coldBackupOwner: Schema.NullOr(Schema.String),
+  coldBackupRepo: Schema.NullOr(Schema.String),
+  coldBackupBranch: Schema.String,
+  coldBackupPath: Schema.String,
+  coldBackupDirty: Schema.Boolean,
+  coldBackupLastAt: Schema.NullOr(Schema.Number),
+  coldBackupNextAt: Schema.NullOr(Schema.Number),
+  coldBackupBusy: Schema.Boolean,
+  coldBackupError: Schema.NullOr(Schema.String),
+  exportsSectionOpen: Schema.Boolean,
+  // Local-first Obsidian / folder sync (File System Access API, zero accounts)
+  obsFolderName: Schema.NullOr(Schema.String),
+  obsLastSyncedAt: Schema.NullOr(Schema.Number),
+  obsSyncing: Schema.Boolean,
+  obsStatusNote: Schema.NullOr(Schema.String),
+  obsError: Schema.NullOr(Schema.String),
+  // Optional Single-Repo GitHub Sync (quiet opt-in; collapsed by default)
+  ghSectionOpen: Schema.Boolean,
   ghOAuthEnabled: Schema.Boolean,
   ghStatus: GitHubSyncStatus,
   ghLogin: Schema.NullOr(Schema.String),
@@ -322,6 +375,8 @@ const Model = Schema.Struct({
   theme: Schema.Literals(["paper", "ink"]),
   font: ReadingFont,
   orderMode: OrderModeSchema,
+  authorId: Schema.String,
+  authorDraft: Schema.String,
   dataRev: Schema.Number,
   skillMd: Schema.NullOr(Schema.String),
 });
@@ -337,6 +392,11 @@ const Msg = UiSchema.TaggedEnum({
   AppendNextChapter: {},
   PrependPrevChapter: {},
   ChapterEnteredView: { chapter: Schema.String },
+  ScrollViewportChanged: {
+    chapter: Schema.String,
+    elevated: Schema.Boolean,
+    showTitle: Schema.Boolean,
+  },
   // Drag-to-select multiple verses in sequence (or click chapter/book heading)
   VersePointerDown: { ref: Schema.String, shift: Schema.Boolean },
   OpenVerseDock: { ref: Schema.String },
@@ -409,9 +469,72 @@ const Msg = UiSchema.TaggedEnum({
   EditorCompleteClose: {},
   FormatSource: {},
   ApplyOrder: { mode: OrderModeSchema },
-  // Real .leaf file persistence, Git bundle history, importers & optional overlay layers
+  // Real .leaf file persistence, clean Markdown/Obsidian export & folder sync, Git bundle history
   ExportLeaf: {},
+  ExportMarkdown: { wikilinks: Schema.Boolean },
   ExportGitRepo: {},
+  ObsidianLinkFolder: {},
+  ObsidianSyncNow: {},
+  ObsidianUnlinkFolder: {},
+  ObsidianSyncDone: {
+    ok: Schema.Boolean,
+    folderName: Schema.NullOr(Schema.String),
+    source: Schema.NullOr(Schema.String),
+    filesWritten: Schema.Number,
+    bookCount: Schema.Number,
+    chainCount: Schema.Number,
+    importedMdCount: Schema.Number,
+    lastSyncedAt: Schema.NullOr(Schema.Number),
+    error: Schema.NullOr(Schema.String),
+  },
+  ToggleGitHubSection: {},
+  ToggleExportsSection: {},
+  ColdBackupAction: { action: Schema.Literals(["backup", "pull"]) },
+  ColdBackupDisconnect: {},
+  ColdBackupDone: {
+    ok: Schema.Boolean,
+    connected: Schema.Boolean,
+    owner: Schema.NullOr(Schema.String),
+    repo: Schema.NullOr(Schema.String),
+    branch: Schema.NullOr(Schema.String),
+    path: Schema.NullOr(Schema.String),
+    dirty: Schema.Boolean,
+    lastBackedUpAt: Schema.NullOr(Schema.Number),
+    nextBackupAt: Schema.NullOr(Schema.Number),
+    error: Schema.NullOr(Schema.String),
+  },
+  DismissWelcome: {},
+  FileDropHover: { active: Schema.Boolean },
+  AccountStartSignIn: {},
+  AccountSignInFailed: { error: Schema.String },
+  AccountSignOut: {},
+  AccountEventReceived: {
+    type: Schema.Literals(["status", "snapshot", "sync_update", "error"]),
+    status: Schema.NullOr(Schema.Literals(["connecting", "connected", "reconnecting", "disconnected"])),
+    rev: Schema.NullOr(Schema.Number),
+    source: Schema.NullOr(Schema.String),
+    userId: Schema.NullOr(Schema.String),
+    userName: Schema.NullOr(Schema.String),
+    self: Schema.Boolean,
+    marks: Schema.NullOr(Schema.Number),
+    notes: Schema.NullOr(Schema.Number),
+    reads: Schema.NullOr(Schema.Number),
+    coldBackup: Schema.NullOr(
+      Schema.Struct({
+        configured: Schema.Boolean,
+        connected: Schema.Boolean,
+        owner: Schema.NullOr(Schema.String),
+        repo: Schema.NullOr(Schema.String),
+        branch: Schema.String,
+        path: Schema.String,
+        dirty: Schema.Boolean,
+        lastBackedUpAt: Schema.NullOr(Schema.Number),
+        nextBackupAt: Schema.NullOr(Schema.Number),
+        lastError: Schema.NullOr(Schema.String),
+      }),
+    ),
+    error: Schema.NullOr(Schema.String),
+  },
   OpenGraphView: { tab: Schema.Literals(["xrefs", "history"]) },
   CommitDraftInput: { value: Schema.String },
   ToggleCommitDiff: { id: Schema.String },
@@ -439,6 +562,21 @@ const Msg = UiSchema.TaggedEnum({
     commits: Schema.Array(StudyCommit),
     oauthEnabled: Schema.Boolean,
     connection: Schema.NullOr(GitHubConnectionInfo),
+    obsidianFolder: Schema.NullOr(
+      Schema.Struct({
+        folderName: Schema.String,
+        lastSyncedAt: Schema.NullOr(Schema.Number),
+      }),
+    ),
+    account: Schema.NullOr(
+      Schema.Struct({
+        userId: Schema.String,
+        userName: Schema.String,
+        origin: Schema.String,
+      }),
+    ),
+    accountJustSignedIn: Schema.Boolean,
+    accountError: Schema.NullOr(Schema.String),
     oauthCode: Schema.NullOr(Schema.String),
     oauthInstallationId: Schema.NullOr(Schema.Number),
     oauthError: Schema.NullOr(Schema.String),
@@ -514,6 +652,8 @@ const Msg = UiSchema.TaggedEnum({
   SetFont: { font: ReadingFont },
   SetTheme: { theme: Schema.Literals(["paper", "ink"]) },
   ToggleTheme: {},
+  AuthorDraftInput: { value: Schema.String },
+  CommitAuthor: {},
   DataHydrated: {},
   SkillMdLoaded: { content: Schema.String },
   FormattedSource: { source: Schema.String },
@@ -534,17 +674,69 @@ const VerseRef = Html.ref("ReaderVerse", "span");
 
 const QUERY_TARGETS = ["verses", "marks", "xrefs", "notes", "reads", "artifacts", "chapters", "chains"] as const;
 const GROUP_BY_FIELDS = ["book", "by", "rel", "tag", "style", "date"] as const;
-const QUERY_HAS_VALUES = ["read", "note", "mark", "xref", "ai", "strongs"] as const;
+const QUERY_HAS_VALUES = ["note", "mark", "xref", "read", "ai", "unverified", "backlink", "chain", "any"] as const;
 const QUERY_STATUS_VALUES = ["proposed", "accepted", "verified", "rejected"] as const;
-const QUERY_SCOPE_VALUES = ["OT", "NT", "Torah", "Wisdom", "Prophets", "Gospels", "Epistles"] as const;
+const QUERY_SCOPE_VALUES = ["OT", "NT", "DC", "Torah", "Wisdom", "Prophets", "Gospels", "Epistles"] as const;
 const CUSTOM_ENUM_SENTINEL = "__interleaf_custom__";
 
 interface EnumClauseSpec {
   readonly field: string;
   readonly op: string;
+  readonly prefixLabel: string;
   readonly value: string;
   readonly options: readonly { readonly value: string; readonly label: string }[];
   readonly customLabel: string | null;
+}
+
+interface ArrowClauseSpec {
+  readonly lhs: string;
+  readonly arrow: "->" | "<->" | "--";
+  readonly rhs: string;
+  readonly leadingOnly: boolean;
+  readonly options: readonly { readonly value: string; readonly label: string }[];
+}
+
+function buildScopeSelectOptions(extraValues: readonly string[] = []): Array<{ value: string; label: string }> {
+  const scopes = new Set<string>(["OT", "NT", "*", ...QUERY_SCOPE_VALUES]);
+  for (const ch of LOADED_CHAPTERS) scopes.add(ch.split(".")[0]);
+  const seen = new Set<string>();
+  const options: Array<{ value: string; label: string }> = [];
+  for (const v of scopes) {
+    const key = v.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    options.push({ value: v, label: v === "*" ? "* (any)" : v });
+  }
+  for (const cur of extraValues) {
+    if (!cur) continue;
+    const key = cur.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      options.unshift({ value: cur, label: cur === "*" ? "* (any)" : cur });
+    }
+  }
+  return options;
+}
+
+function parseArrowClause(clause: string): ArrowClauseSpec | null {
+  const trimmed = clause.trim();
+  const leadM = /^(<->|->|--)\s*(\*|[A-Za-z0-9.:-]+)$/.exec(trimmed);
+  if (leadM) {
+    const arrow = leadM[1] as "->" | "<->" | "--";
+    const rhs = leadM[2];
+    const options = buildScopeSelectOptions([rhs]);
+    const rhsMatched = options.find((o) => o.value.toLowerCase() === rhs.toLowerCase())?.value ?? rhs;
+    return { lhs: "*", arrow, rhs: rhsMatched, leadingOnly: true, options };
+  }
+  const m = /^(\*|[A-Za-z0-9.:-]+)\s*(<->|->|--)\s*(\*|[A-Za-z0-9.:-]+)$/.exec(trimmed);
+  if (!m) return null;
+  const lhs = m[1];
+  const arrow = m[2] as "->" | "<->" | "--";
+  const rhs = m[3];
+  const options = buildScopeSelectOptions([lhs, rhs]);
+  const lhsMatched = options.find((o) => o.value.toLowerCase() === lhs.toLowerCase())?.value ?? lhs;
+  const rhsMatched = options.find((o) => o.value.toLowerCase() === rhs.toLowerCase())?.value ?? rhs;
+  return { lhs: lhsMatched, arrow, rhs: rhsMatched, leadingOnly: false, options };
 }
 
 function parseEnumClause(
@@ -553,9 +745,32 @@ function parseEnumClause(
     readonly doc: ParsedDocument;
     readonly allTags: readonly { readonly tag: string; readonly count: number }[];
     readonly allPlans: readonly string[];
+    readonly activeActor: string;
   },
 ): EnumClauseSpec | null {
-  const m = /^([a-z_]+)\s+(=|!=|in)\s+(.+)$/i.exec(clause.trim());
+  const trimmed = clause.trim();
+  // Canonical `has` prefix predicates (`has note`, `has no read`, `not has read`) + legacy `has =`/`!=`
+  const hasM = /^(not\s+has|has(?:\s+no|\s*=|\s*!=)?)\s+([a-z]+)$/i.exec(trimmed);
+  if (hasM) {
+    const lead = hasM[1].replace(/\s+/g, " ").toLowerCase();
+    const value = hasM[2].trim();
+    const prefixLabel =
+      lead === "not has" ? "not has" : lead === "has no" || lead === "has !=" ? "has no" : "has";
+    const op = prefixLabel === "has no" ? "no" : "";
+    const options: Array<{ value: string; label: string }> = QUERY_HAS_VALUES.map((v) => ({ value: v, label: v }));
+    const matched = options.find((o) => o.value.toLowerCase() === value.toLowerCase());
+    if (!matched) options.unshift({ value, label: value });
+    return {
+      field: "has",
+      op,
+      prefixLabel,
+      value: matched ? matched.value : value,
+      options,
+      customLabel: null,
+    };
+  }
+
+  const m = /^([a-z_]+)\s+(=|!=|in)\s+(.+)$/i.exec(trimmed);
   if (!m) return null;
   const field = m[1].toLowerCase();
   const op = m[2].toLowerCase();
@@ -569,8 +784,6 @@ function parseEnumClause(
 
   if (field === "style" && op !== "in") {
     rawOptions = MARK_STYLES.map((s) => ({ value: s, label: s }));
-  } else if (field === "has" && op !== "in") {
-    rawOptions = QUERY_HAS_VALUES.map((v) => ({ value: v, label: v }));
   } else if (field === "status" && op !== "in") {
     rawOptions = QUERY_STATUS_VALUES.map((v) => ({ value: v, label: v }));
   } else if (field === "trusted" && op !== "in") {
@@ -585,12 +798,12 @@ function parseEnumClause(
     rawOptions = ctx.allTags.map((t) => ({ value: t.tag, label: t.tag }));
     customLabel = "+ New tag…";
   } else if (field === "by" && op !== "in") {
-    const actors = new Set<string>(["human:dylan", "ai:*", "source:tsk"]);
+    const actors = new Set<string>([ctx.activeActor, "ai:*", "source:tsk"]);
     for (const a of ctx.doc.artifacts) actors.add(a.blame.by);
     rawOptions = Array.from(actors).map((v) => ({ value: v, label: v }));
     customLabel = "+ Custom author…";
   } else if (field === "verified" && op !== "in") {
-    const verifiers = new Set<string>(["none", "any", "human:*"]);
+    const verifiers = new Set<string>(["none", ctx.activeActor, "human:*"]);
     for (const a of ctx.doc.artifacts) {
       if (a.blame.verifiedBy) verifiers.add(a.blame.verifiedBy);
     }
@@ -641,6 +854,7 @@ function parseEnumClause(
   return {
     field,
     op,
+    prefixLabel: `${field} ${op}`,
     value: matched ? matched.value : value,
     options,
     customLabel,
@@ -671,7 +885,11 @@ interface FilterOption {
   readonly action: Msg;
 }
 
-function buildFilterOptions(search: string, tags: readonly { tag: string; count: number }[]): readonly FilterOption[] {
+function buildFilterOptions(
+  search: string,
+  tags: readonly { tag: string; count: number }[],
+  activeActor: string,
+): readonly FilterOption[] {
   const q = search.trim().toLowerCase();
   const opts: FilterOption[] = [
     // Targets
@@ -692,20 +910,20 @@ function buildFilterOptions(search: string, tags: readonly { tag: string; count:
       action: Msg.OmniToggleClause({ clause: `ref in ${sec}`, defaultTarget: "verses" }),
     })),
     // Blame & Provenance
-    { id: "b:mine", category: "Blame", label: "Mine (human:dylan)", detail: "by = human:dylan", action: Msg.OmniToggleClause({ clause: "by = human:dylan", defaultTarget: "artifacts" }) },
+    { id: "b:mine", category: "Blame", label: `Mine (${activeActor})`, detail: `by = ${activeActor}`, action: Msg.OmniToggleClause({ clause: `by = ${activeActor}`, defaultTarget: "artifacts" }) },
     { id: "b:ai", category: "Blame", label: "Unverified AI", detail: "by = ai:* and verified = none", action: Msg.OmniToggleClause({ clause: "by = ai:* and verified = none", defaultTarget: "artifacts" }) },
     { id: "b:verified", category: "Blame", label: "Trusted / verified", detail: "trusted = true", action: Msg.OmniToggleClause({ clause: "trusted = true", defaultTarget: "artifacts" }) },
     { id: "b:tsk", category: "Blame", label: "Treasury of Scripture Knowledge", detail: "by = source:tsk", action: Msg.OmniToggleClause({ clause: "by = source:tsk", defaultTarget: "xrefs" }) },
     // Cross-join & Reading filters
-    { id: "h:read", category: "Has", label: "Has been read", detail: "has = read", action: Msg.OmniToggleClause({ clause: "has = read", defaultTarget: "verses" }) },
-    { id: "h:unread", category: "Has", label: "Not yet read", detail: "has != read", action: Msg.OmniToggleClause({ clause: "has != read", defaultTarget: "verses" }) },
-    { id: "h:note", category: "Has", label: "Has margin note", detail: "has = note", action: Msg.OmniToggleClause({ clause: "has = note", defaultTarget: "verses" }) },
-    { id: "h:mark", category: "Has", label: "Has highlight", detail: "has = mark", action: Msg.OmniToggleClause({ clause: "has = mark", defaultTarget: "verses" }) },
-    { id: "h:ai", category: "Has", label: "Has AI suggestion", detail: "has = ai", action: Msg.OmniToggleClause({ clause: "has = ai", defaultTarget: "verses" }) },
+    { id: "h:read", category: "Has", label: "Has been read", detail: "has read", action: Msg.OmniToggleClause({ clause: "has read", defaultTarget: "verses" }) },
+    { id: "h:unread", category: "Has", label: "Not yet read", detail: "has no read", action: Msg.OmniToggleClause({ clause: "has no read", defaultTarget: "verses" }) },
+    { id: "h:note", category: "Has", label: "Has margin note", detail: "has note", action: Msg.OmniToggleClause({ clause: "has note", defaultTarget: "verses" }) },
+    { id: "h:mark", category: "Has", label: "Has highlight", detail: "has mark", action: Msg.OmniToggleClause({ clause: "has mark", defaultTarget: "verses" }) },
+    { id: "h:ai", category: "Has", label: "Has AI suggestion", detail: "has ai", action: Msg.OmniToggleClause({ clause: "has ai", defaultTarget: "verses" }) },
     { id: "r:2026", category: "Read", label: "Read in 2026", detail: "date = 2026-*", action: Msg.OmniToggleClause({ clause: "date = 2026-*", defaultTarget: "reads" }) },
     { id: "r:plan", category: "Read", label: 'Plan: "Church 2026"', detail: 'plan = "Church 2026"', action: Msg.OmniToggleClause({ clause: 'plan = "Church 2026"', defaultTarget: "reads" }) },
-    { id: "x:ntot", category: "Xref", label: "NT → OT links", detail: "from in NT and to in OT", action: Msg.OmniToggleClause({ clause: "from in NT and to in OT", defaultTarget: "xrefs" }) },
-    { id: "x:otnt", category: "Xref", label: "OT → NT links", detail: "from in OT and to in NT", action: Msg.OmniToggleClause({ clause: "from in OT and to in NT", defaultTarget: "xrefs" }) },
+    { id: "x:ntot", category: "Xref", label: "NT → OT links", detail: "NT -> OT", action: Msg.OmniToggleClause({ clause: "NT -> OT", defaultTarget: "xrefs" }) },
+    { id: "x:otnt", category: "Xref", label: "OT → NT links", detail: "OT -> NT", action: Msg.OmniToggleClause({ clause: "OT -> NT", defaultTarget: "xrefs" }) },
     { id: "x:fulfills", category: "Xref", label: "Relation: fulfills", detail: "rel = fulfills", action: Msg.OmniToggleClause({ clause: "rel = fulfills", defaultTarget: "xrefs" }) },
     { id: "x:quotes", category: "Xref", label: "Relation: quotes", detail: "rel = quotes", action: Msg.OmniToggleClause({ clause: "rel = quotes", defaultTarget: "xrefs" }) },
     // Grouping
@@ -786,27 +1004,59 @@ const CHAPTERS_BY_BOOK: ReadonlyArray<{
   }));
 })();
 
-let lastScrollCheckMs = 0;
-function checkScrollPosition(currentChapter: string): Msg | undefined {
+let lastScrollAppendCheckMs = 0;
+function checkScrollPosition(
+  currentChapter: string,
+  navElevated: boolean,
+  navShowTitle: boolean,
+): Msg | undefined {
   if (typeof window === "undefined" || typeof document === "undefined") return undefined;
+
+  const elevated = window.scrollY > 6;
+  const sections = document.querySelectorAll<HTMLElement>(".chapter-section[data-chapter]");
+  let active = currentChapter;
+  let activeSectionEl: HTMLElement | null = null;
+  for (const el of sections) {
+    const rect = el.getBoundingClientRect();
+    if (rect.top <= window.innerHeight * 0.25 && rect.bottom > 60) {
+      active = el.dataset.chapter ?? active;
+      activeSectionEl = el;
+    } else if (!activeSectionEl && el.dataset.chapter === active) {
+      activeSectionEl = el;
+    }
+  }
+  if (!activeSectionEl) {
+    for (const el of sections) {
+      if (el.dataset.chapter === active) {
+        activeSectionEl = el;
+        break;
+      }
+    }
+  }
+
+  const navEl = document.querySelector<HTMLElement>(".top-nav");
+  const navBottom = navEl ? navEl.getBoundingClientRect().bottom : 56;
+  const activeHeading = activeSectionEl?.querySelector<HTMLElement>(".chapter-heading");
+  const showTitle = activeHeading
+    ? (() => {
+        const hRect = activeHeading.getBoundingClientRect();
+        return hRect.bottom <= navBottom + 4 || hRect.top >= window.innerHeight;
+      })()
+    : elevated;
+
+  if (active !== currentChapter || elevated !== navElevated || showTitle !== navShowTitle) {
+    return Msg.ScrollViewportChanged({ chapter: active, elevated, showTitle });
+  }
+
   const now = performance.now();
-  if (now - lastScrollCheckMs < 120) return undefined;
-  lastScrollCheckMs = now;
+  if (now - lastScrollAppendCheckMs < 120) return undefined;
+  lastScrollAppendCheckMs = now;
 
   const remaining = document.documentElement.scrollHeight - (window.scrollY + window.innerHeight);
   if (remaining < 600) {
     return Msg.AppendNextChapter();
   }
-
-  const sections = document.querySelectorAll<HTMLElement>(".chapter-section[data-chapter]");
-  let active = currentChapter;
-  for (const el of sections) {
-    const rect = el.getBoundingClientRect();
-    if (rect.top <= window.innerHeight * 0.25 && rect.bottom > 60) {
-      active = el.dataset.chapter ?? active;
-    }
-  }
-  return active !== currentChapter ? Msg.ChapterEnteredView({ chapter: active }) : undefined;
+  return undefined;
 }
 
 function icon(h: Html.H<Msg>, d: string, size = 16) {
@@ -822,6 +1072,27 @@ function icon(h: Html.H<Msg>, d: string, size = 16) {
     .children(h.path.attrs({ d }));
 }
 
+function bookOpenIcon(h: Html.H<Msg>, size = 16) {
+  return h.svg
+    .class("ico")
+    .attrs({
+      viewBox: "0 0 256 256",
+      width: String(size),
+      height: String(size),
+      fill: "none",
+      stroke: "currentColor",
+      "stroke-width": "18",
+      "stroke-linecap": "round",
+      "stroke-linejoin": "round",
+      "aria-hidden": "true",
+    })
+    .children(
+      h.path.attrs({
+        d: "M128,84a28,28,0,0,0-28-28H32a8,8,0,0,0-8,8V184a8,8,0,0,0,8,8H100a28,28,0,0,1,28,28V84a28,28,0,0,1,28-28h68a8,8,0,0,1,8,8V184a8,8,0,0,1-8,8H156a28,28,0,0,0-28,28",
+      }),
+    );
+}
+
 const I = {
   caret:
     "M213.66,101.66l-80,80a8,8,0,0,1-11.32,0l-80-80A8,8,0,0,1,53.66,90.34L128,164.69l74.34-74.35a8,8,0,0,1,11.32,11.32Z",
@@ -833,6 +1104,8 @@ const I = {
     "M205.66,194.34a8,8,0,0,1-11.32,11.32L128,139.31,61.66,205.66a8,8,0,0,1-11.32-11.32L116.69,128,50.34,61.66A8,8,0,0,1,61.66,50.34L128,116.69l66.34-66.35a8,8,0,0,1,11.32,11.32L139.31,128Z",
   arrow:
     "M221.66,133.66l-72,72a8,8,0,0,1-11.32-11.32L196.69,136H40a8,8,0,0,1,0-16H196.69L138.34,61.66a8,8,0,0,1,11.32-11.32l72,72A8,8,0,0,1,221.66,133.66Z",
+  arrowLeft:
+    "M224,128a8,8,0,0,1-8,8H59.31l58.35,58.34a8,8,0,0,1-11.32,11.32l-72-72a8,8,0,0,1,0-11.32l72-72a8,8,0,0,1,11.32,11.32L59.31,120H216A8,8,0,0,1,224,128Z",
   info:
     "M128,24A104,104,0,1,0,232,128,104.11,104.11,0,0,0,128,24Zm0,192a88,88,0,1,1,88-88A88.1,88.1,0,0,1,128,216Zm16-40a8,8,0,0,1-8,8,16,16,0,0,1-16-16V128a8,8,0,0,1,0-16,16,16,0,0,1,16,16v40A8,8,0,0,1,144,176ZM112,84a12,12,0,1,1,12,12A12,12,0,0,1,112,84Z",
   check:
@@ -994,12 +1267,105 @@ interface OmniEntry {
   readonly tone?: "ai";
   readonly title: string;
   readonly subtitle?: string;
+  readonly contextHint?: { readonly label: string; readonly text: string; readonly isAi?: boolean };
   readonly groupKey?: string;
   readonly strongs?: readonly string[];
   readonly blame?: Blame;
   readonly sourceLine?: number;
   readonly sourceFile?: string;
   readonly action: Msg;
+}
+
+function extractPositiveHasKinds(query: string): readonly string[] {
+  const out: string[] = [];
+  const re = /(?:^|\b(?:where|and|or)\s+|\(\s*)(not\s+)?has\s+(?:(no|!=|not\s+in)\s+|(?:=|in)\s+)?(?:\(([^)]+)\)|([a-z]+))/gi;
+  for (const m of query.matchAll(re)) {
+    if (m[1] || m[2]) continue; // skip negated `not has`, `has no`, `has !=`, `has not in`
+    const vals = m[3] ? m[3].split(",").map((s) => s.trim().toLowerCase()) : [m[4].toLowerCase()];
+    for (const v of vals) {
+      if (v && !out.includes(v)) out.push(v);
+    }
+  }
+  return out;
+}
+
+function buildVerseContextHint(
+  verseRef: string,
+  hasKinds: readonly string[],
+  artifacts: readonly Artifact[],
+  chains: readonly ChainDef[],
+): { readonly label: string; readonly text: string; readonly isAi?: boolean } | undefined {
+  if (hasKinds.length === 0) return undefined;
+  const overlaps = (a: string, b: string) => refInScope(a, b) || refInScope(b, a);
+  for (const want of hasKinds) {
+    if (want === "note") {
+      const n = artifacts.find((a) => a.kind === "note" && overlaps(verseRef, a.ref));
+      if (n && n.kind === "note") {
+        const firstLine = n.text.split(/\r?\n/).find((l) => l.trim().length > 0)?.trim() ?? n.text.trim();
+        const isAi = isUnverifiedAi(n.blame);
+        return { label: isAi ? "proposed note" : "note", text: firstLine, isAi };
+      }
+    } else if (want === "mark" || want === "highlight") {
+      const mk = artifacts.find((a) => a.kind === "mark" && overlaps(verseRef, a.ref));
+      if (mk && mk.kind === "mark") {
+        const isAi = isUnverifiedAi(mk.blame);
+        return {
+          label: isAi ? "proposed mark" : "mark",
+          text: mk.quote ? `${mk.style} · "${mk.quote}"` : mk.style,
+          isAi,
+        };
+      }
+    } else if (want === "xref") {
+      const xr = artifacts.find(
+        (a) =>
+          a.kind === "xref" &&
+          (overlaps(verseRef, a.from) || (a.bidirectional && overlaps(verseRef, a.to))),
+      );
+      if (xr && xr.kind === "xref") {
+        const isAi = isUnverifiedAi(xr.blame);
+        const targetRef = overlaps(verseRef, xr.from) ? xr.to : xr.from;
+        return {
+          label: isAi ? "proposed xref" : "xref",
+          text: `${xr.bidirectional ? "↔" : "→"} ${humanRefLabel(targetRef)} · ${xr.rel}`,
+          isAi,
+        };
+      }
+    } else if (want === "read") {
+      const reads = artifacts.filter((a) => a.kind === "read" && overlaps(verseRef, a.ref));
+      const latest = reads.sort((a, b) => (b.kind === "read" ? b.date : "").localeCompare(a.kind === "read" ? a.date : ""))[0];
+      if (latest && latest.kind === "read") {
+        return {
+          label: "read",
+          text: latest.plan ? `${latest.date} · ${latest.plan}` : latest.date,
+        };
+      }
+    } else if (want === "ai" || want === "unverified") {
+      const a = artifacts.find((art) => {
+        const touches =
+          art.kind === "xref"
+            ? overlaps(verseRef, art.from) || (art.bidirectional && overlaps(verseRef, art.to))
+            : overlaps(verseRef, art.ref);
+        if (!touches || art.blame.actorKind !== "ai") return false;
+        return want === "unverified" ? !art.blame.verifiedBy : true;
+      });
+      if (a) {
+        const isAi = isUnverifiedAi(a.blame);
+        const summary =
+          a.kind === "note"
+            ? a.text.split(/\r?\n/)[0]?.trim() ?? a.text
+            : a.kind === "xref"
+              ? `${a.bidirectional ? "↔" : "→"} ${humanRefLabel(a.to)} (${a.rel})`
+              : a.kind === "mark"
+                ? a.quote ? `${a.style} · "${a.quote}"` : a.style
+                : a.date;
+        return { label: isAi ? `proposed ${a.kind}` : a.kind, text: summary, isAi };
+      }
+    } else if (want === "chain") {
+      const ch = chains.find((c) => c.refs.some((r) => overlaps(verseRef, r)));
+      if (ch) return { label: "chain", text: ch.name };
+    }
+  }
+  return undefined;
 }
 
 const PRIMARY_FILE_NAME = "primary.leaf";
@@ -1273,8 +1639,8 @@ function buildOmniEntries(model: Model): {
         kind: "query",
         badge: "Query",
         title: "Cross-references: NT → OT",
-        subtitle: "xrefs where from in NT and to in OT",
-        action: Msg.OmniSetQuery({ query: "xrefs where from in NT and to in OT" }),
+        subtitle: "xrefs where NT -> OT",
+        action: Msg.OmniSetQuery({ query: "xrefs where NT -> OT" }),
       },
       switchTrEntry,
       openScriptEntry,
@@ -1474,17 +1840,91 @@ function buildOmniEntries(model: Model): {
       },
     },
     {
-      match: ["export", "download", "save", "leaf"],
+      match: ["route", "account", "live", "sync", "sign", "login", "devices", "phone"],
+      entry: model.accountUserId
+        ? {
+            id: "a:account-sync",
+            kind: "action",
+            badge: "Live",
+            title: `route.bible · ${model.accountUserName || "Personal"} (Live)`,
+            subtitle: "Your personal .leaf file is always live across route.bible and Interleaf",
+            action: Msg.OpenSyncPanel(),
+          }
+        : {
+            id: "a:account-signin",
+            kind: "action",
+            badge: "Live",
+            title: "Sign in with route.bible",
+            subtitle: "Sync highlights, notes, and reading schedule live automatically",
+            action: Msg.AccountStartSignIn(),
+          },
+    },
+    {
+      match: ["export", "download", "save", "leaf", "backup"],
       entry: {
         id: "a:export",
         kind: "action",
-        badge: "Action",
+        badge: "Export",
         title: "Export study file (.leaf)",
+        subtitle: "Download your canonical plain-text .leaf archive",
         action: Msg.ExportLeaf(),
       },
     },
     {
-      match: ["github", "sync", "cloud", "repo", "remote", "backup", "devices", "phone", "mobile"],
+      match: ["markdown", "md", "export", "download", "notes", "obsidian", "backup"],
+      entry: {
+        id: "a:export-md",
+        kind: "action",
+        badge: "Export",
+        title: "Export clean Markdown (.md)",
+        subtitle: "Readable Markdown with YAML frontmatter, highlights, notes, and cross-references",
+        action: Msg.ExportMarkdown({ wikilinks: false }),
+      },
+    },
+    {
+      match: ["obsidian", "wikilinks", "vault", "markdown", "md", "export"],
+      entry: {
+        id: "a:export-obsidian-md",
+        kind: "action",
+        badge: "Obsidian",
+        title: "Export Obsidian Markdown (.md with [[wikilinks]])",
+        subtitle: "Clean Obsidian note with [[REF]] links and YAML frontmatter",
+        action: Msg.ExportMarkdown({ wikilinks: true }),
+      },
+    },
+    {
+      match: ["obsidian", "folder", "vault", "sync", "local", "markdown", "disk"],
+      entry: model.obsFolderName
+        ? {
+            id: "a:obsidian-sync",
+            kind: "action",
+            badge: "Obsidian",
+            title: `Sync Obsidian folder (${model.obsFolderName})`,
+            subtitle: "Merge study.leaf + write Index.md and Books/*.md locally",
+            action: Msg.ObsidianSyncNow(),
+          }
+        : {
+            id: "a:obsidian-link",
+            kind: "action",
+            badge: "Obsidian",
+            title: "Sync with Obsidian / local folder",
+            subtitle: "Zero accounts — sync study.leaf and clean Books/*.md directly to a folder",
+            action: supportsLocalFolderSync() ? Msg.ObsidianLinkFolder() : Msg.OpenSyncPanel(),
+          },
+    },
+    {
+      match: ["git", "bundle", "repo", "history", "backup", "version", "clone"],
+      entry: {
+        id: "a:export-git",
+        kind: "action",
+        badge: "Git",
+        title: "Export full Git repository (.bundle)",
+        subtitle: "Zero lock-in — run `git clone interleaf-study.bundle my-study` locally",
+        action: Msg.ExportGitRepo(),
+      },
+    },
+    {
+      match: ["github", "sync", "cloud", "repo", "remote", "devices"],
       entry:
         model.ghOwner && model.ghRepo
           ? {
@@ -1498,22 +1938,11 @@ function buildOmniEntries(model: Model): {
           : {
               id: "a:github-connect",
               kind: "action",
-              badge: "Sync",
-              title: "Connect GitHub repository (sync across devices)",
-              subtitle: "Keep study.leaf in your own private Git repo with automatic merge",
+              badge: "Optional",
+              title: "GitHub sync (optional)",
+              subtitle: "Optional browser-direct sync with your own private GitHub repository",
               action: Msg.OpenSyncPanel(),
             },
-    },
-    {
-      match: ["git", "bundle", "repo", "history", "backup", "version", "clone"],
-      entry: {
-        id: "a:export-git",
-        kind: "action",
-        badge: "Git",
-        title: "Export full Git repository (.bundle)",
-        subtitle: "Zero lock-in — run `git clone interleaf-study.bundle my-study` locally",
-        action: Msg.ExportGitRepo(),
-      },
     },
     {
       match: ["import", "open", "load", "file", "route.bible", "selah", "vault", "jsonl", "youversion", "logos", "obsidian", "csv", "tsk", "markdown", "layer"],
@@ -1604,7 +2033,8 @@ function buildOmniEntries(model: Model): {
   }
 
   // Smart natural-language shorthand -> canonical declarative query lift!
-  const lifted = tools ? tools.liftShorthandToQuery(raw, demoStudyProvider) : null;
+  const meActor = activeHumanActor(model);
+  const lifted = tools ? tools.liftShorthandToQuery(raw, demoStudyProvider, meActor) : null;
   if (lifted && !parsedRef && !seenStrongsQueries.has(lifted.query)) {
     entries.push({
       id: `lift:${lifted.query}`,
@@ -1669,7 +2099,7 @@ function buildOmniEntries(model: Model): {
   if (effectiveQuery && tools) {
     let res = tools.evaluateQuery(effectiveQuery, doc, computedMarks, model.translation, demoStudyProvider);
     if ((!res.ok || res.items.length === 0) && isStructured) {
-      const fixedClause = tools.normalizeQueryClauses(effectiveQuery, demoStudyProvider);
+      const fixedClause = tools.normalizeQueryClauses(effectiveQuery, demoStudyProvider, meActor);
       if (fixedClause) {
         const fixedRes = tools.evaluateQuery(fixedClause.query, doc, computedMarks, model.translation, demoStudyProvider);
         if (fixedRes.ok && (!res.ok || fixedRes.items.length > res.items.length)) {
@@ -1689,13 +2119,15 @@ function buildOmniEntries(model: Model): {
       const tags = allTags.map((t) => t.tag);
       return {
         entries,
-        queryGuide: tools.guideQuery(effectiveQuery, res.error ?? "", demoStudyProvider, { tags }),
+        queryGuide: tools.guideQuery(effectiveQuery, res.error ?? "", demoStudyProvider, { tags, activeActor: meActor }),
         isGrouped: false,
         resultCount: 0,
         isEmpty: false,
       };
     }
     const singleTarget = res.target !== "artifacts";
+    const positiveHasKinds = res.target === "verses" ? extractPositiveHasKinds(effectiveQuery) : [];
+    const hintArtifacts = positiveHasKinds.length > 0 ? [...doc.artifacts, ...computedMarks] : [];
     for (const item of res.items.slice(0, 24)) {
       const prettyTitle =
         item.kind === "verse" || item.kind === "note" || item.kind === "read"
@@ -1705,6 +2137,10 @@ function buildOmniEntries(model: Model): {
             : item.kind === "mark"
               ? humanRefLabel(item.ref)
               : item.title;
+      const contextHint =
+        item.kind === "verse" && positiveHasKinds.length > 0
+          ? buildVerseContextHint(item.ref, positiveHasKinds, hintArtifacts, doc.chains)
+          : undefined;
       entries.push({
         id: `res:${item.id}`,
         kind: "result",
@@ -1712,6 +2148,7 @@ function buildOmniEntries(model: Model): {
         badge: singleTarget ? "" : item.kind,
         title: prettyTitle,
         subtitle: item.snippet,
+        contextHint,
         groupKey: res.groupBy ? item.groupKey : undefined,
         strongs: item.strongs,
         blame: item.blame,
@@ -2267,6 +2704,20 @@ function mapSyncOutcome(res: GitHubSyncOutcome): Msg {
   });
 }
 
+function mapObsidianOutcome(res: ObsidianSyncOutcome): Msg {
+  return Msg.ObsidianSyncDone({
+    ok: res.ok,
+    folderName: res.folderName,
+    source: res.source,
+    filesWritten: res.filesWritten,
+    bookCount: res.bookCount,
+    chainCount: res.chainCount,
+    importedMdCount: res.importedMdCount,
+    lastSyncedAt: res.lastSyncedAt,
+    error: res.error,
+  });
+}
+
 function persistSourceCmds(
   prev: Model,
   next: Model,
@@ -2277,6 +2728,9 @@ function persistSourceCmds(
   const changed =
     next.source !== prev.source ||
     computeLayersSignature(next.layers) !== computeLayersSignature(prev.layers);
+  if (prev.accountUserId && next.source !== prev.source) {
+    cmds.push(SendAccountEdit.make({ source: next.source }));
+  }
   if (
     prev.ghAutoSync &&
     isGitHubConnected(prev) &&
@@ -2372,6 +2826,51 @@ function renderLeafDiffBox(
   );
 }
 
+function sanitizeAuthorSlug(raw: string): string {
+  return raw
+    .trim()
+    .replace(/^human:/i, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, "-")
+    .replace(/^[-._]+|[-._]+$/g, "");
+}
+
+function activeHumanActor(m: {
+  readonly authorId: string;
+  readonly source: string;
+  readonly layers: readonly OverlayLayer[];
+  readonly translation: "BSB" | "KJV";
+  readonly ghLogin?: string | null;
+  readonly accountUserName?: string | null;
+}): string {
+  const customSlug = sanitizeAuthorSlug(m.authorId);
+  if (customSlug) return `human:${customSlug}`;
+  const headerBy = getDerivedWorkspace(m.source, m.layers, m.translation).primaryDoc.header.by;
+  if (headerBy && /^human:[A-Za-z0-9._-]+$/i.test(headerBy)) return headerBy;
+  const acctSlug = sanitizeAuthorSlug(m.ghLogin ?? m.accountUserName ?? "");
+  if (acctSlug) return `human:${acctSlug}`;
+  return "human:dylan";
+}
+
+function updateHumanHeaderActor(source: string, nextActor: string): string {
+  const lines = source.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (/^\s*@|^\s*chain\s+|^\s*rule\s+/i.test(line)) break;
+    const m = /^by\s+(human:[A-Za-z0-9._-]+)(\s*(?:#.*)?)$/i.exec(line);
+    if (m) {
+      if (m[1] === nextActor) return source;
+      lines[i] = `by ${nextActor}${m[2]}`;
+      return lines.join("\n");
+    }
+  }
+  return source;
+}
+
+function withActiveActor(ctx: QueryCompleteContext, activeActor: string): QueryCompleteContext {
+  return { ...ctx, activeActor };
+}
+
 function persistCmd(m: {
   readonly source: string;
   readonly layers: readonly OverlayLayer[];
@@ -2384,6 +2883,7 @@ function persistCmd(m: {
   readonly theme: "paper" | "ink";
   readonly font: ReadingFont;
   readonly orderMode: OrderModeVal;
+  readonly authorId: string;
 }) {
   return SaveWorkspace.make({
     source: m.source,
@@ -2397,6 +2897,7 @@ function persistCmd(m: {
     theme: m.theme,
     font: m.font,
     orderMode: m.orderMode,
+    authorId: m.authorId,
   });
 }
 
@@ -2531,6 +3032,8 @@ function buildJumpToRefTransition(model: Model, ref: string) {
     patch: {
       visibleChapters: stream,
       currentChapter: target.chap,
+      navElevated: false,
+      navShowTitle: false,
       pendingScrollRef: target.vStart && !canScrollVerseNow ? target.vStart : null,
       chapterEditorDraft: model.currentChapter === target.chap ? model.chapterEditorDraft : null,
       openPanel: "none" as Panel,
@@ -2591,6 +3094,8 @@ export const App = Html.component({
       pendingImport: null,
       visibleChapters: initialStreamFor(startChapter),
       currentChapter: startChapter,
+      navElevated: false,
+      navShowTitle: false,
       pendingScrollRef: urlTarget?.vStart && !VERSE_BY_REF.has(urlTarget.vStart) ? urlTarget.vStart : null,
       openPanel: "none",
       scriptTab: "source",
@@ -2621,6 +3126,36 @@ export const App = Html.component({
       editorCompleteOpen: false,
       editorCompleteIndex: 0,
       copiedItem: null,
+      welcomeDismissed: false,
+      fileDropActive: false,
+      accountUserId: null,
+      accountUserName: null,
+      accountOrigin: null,
+      accountStatus: "disconnected",
+      accountJustSignedIn: false,
+      accountRev: 0,
+      accountMarksCount: 0,
+      accountNotesCount: 0,
+      accountReadsCount: 0,
+      accountError: null,
+      coldBackupConfigured: false,
+      coldBackupConnected: false,
+      coldBackupOwner: null,
+      coldBackupRepo: null,
+      coldBackupBranch: "main",
+      coldBackupPath: "study.leaf",
+      coldBackupDirty: false,
+      coldBackupLastAt: null,
+      coldBackupNextAt: null,
+      coldBackupBusy: false,
+      coldBackupError: null,
+      exportsSectionOpen: false,
+      obsFolderName: null,
+      obsLastSyncedAt: null,
+      obsSyncing: false,
+      obsStatusNote: null,
+      obsError: null,
+      ghSectionOpen: false,
       ghOAuthEnabled: false,
       ghStatus: "disconnected",
       ghLogin: null,
@@ -2654,6 +3189,8 @@ export const App = Html.component({
       theme: saved?.theme ?? "paper",
       font: startFont,
       orderMode: saved?.orderMode ?? "canonical",
+      authorId: saved?.authorId ?? "",
+      authorDraft: saved?.authorId ?? "",
       dataRev: 0,
       skillMd: null,
     };
@@ -2667,6 +3204,10 @@ export const App = Html.component({
             commits: res.commits.length > 0 ? [...res.commits] : [],
             oauthEnabled: res.oauthEnabled,
             connection: res.connection,
+            obsidianFolder: res.obsidianFolder,
+            account: res.account,
+            accountJustSignedIn: res.accountJustSignedIn,
+            accountError: res.accountError,
             oauthCode: res.oauthCallback?.code ?? null,
             oauthInstallationId: res.oauthCallback?.installationId ?? null,
             oauthError: res.oauthError,
@@ -2758,7 +3299,56 @@ export const App = Html.component({
     ),
     HtmlSubscription.onDocument("pointerup", () => Msg.DocumentPointerUp()),
     HtmlSubscription.onDocument("pointercancel", () => Msg.DocumentPointerUp()),
-    HtmlSubscription.onWindow("scroll", () => checkScrollPosition(model.currentChapter)),
+    HtmlSubscription.onWindow("scroll", () =>
+      checkScrollPosition(model.currentChapter, model.navElevated, model.navShowTitle),
+    ),
+    HtmlSubscription.onCustomEvent("interleaf:drop-hover", ({ detail }) =>
+      typeof detail === "boolean" ? Msg.FileDropHover({ active: detail }) : undefined,
+    ),
+    HtmlSubscription.onCustomEvent("interleaf:drop-file", ({ detail }) => {
+      if (
+        detail &&
+        typeof detail === "object" &&
+        typeof (detail as { filename?: unknown }).filename === "string" &&
+        typeof (detail as { content?: unknown }).content === "string"
+      ) {
+        const d = detail as { filename: string; content: string };
+        return Msg.LoadedLeafFile({ file: { filename: d.filename, content: d.content } });
+      }
+      return undefined;
+    }),
+    HtmlSubscription.onCustomEvent("interleaf:account", ({ detail }) => {
+      if (!detail || typeof detail !== "object") return undefined;
+      const ev = detail as AccountEvent;
+      if (!ev.type) return undefined;
+      return Msg.AccountEventReceived({
+        type: ev.type,
+        status: ev.status ?? null,
+        rev: ev.rev ?? null,
+        source: ev.source ?? null,
+        userId: ev.userId ?? null,
+        userName: ev.userName ?? null,
+        self: Boolean(ev.self),
+        marks: ev.stats?.marks ?? null,
+        notes: ev.stats?.notes ?? null,
+        reads: ev.stats?.reads ?? null,
+        coldBackup: ev.coldBackup
+          ? {
+              configured: ev.coldBackup.configured,
+              connected: ev.coldBackup.connected,
+              owner: ev.coldBackup.owner,
+              repo: ev.coldBackup.repo,
+              branch: ev.coldBackup.branch,
+              path: ev.coldBackup.path,
+              dirty: ev.coldBackup.dirty,
+              lastBackedUpAt: ev.coldBackup.lastBackedUpAt,
+              nextBackupAt: ev.coldBackup.nextBackupAt,
+              lastError: ev.coldBackup.lastError,
+            }
+          : null,
+        error: ev.error ?? null,
+      });
+    }),
     ...(isGitHubConnected(model)
       ? [
           HtmlSubscription.onWindow("focus", () => Msg.GitHubBackgroundPull()),
@@ -2828,6 +3418,8 @@ export const App = Html.component({
         return $.evolve({
           visibleChapters: stream,
           currentChapter: chapter,
+          navElevated: false,
+          navShowTitle: false,
           pendingScrollRef: null,
           openPanel: "none",
           selAnchor: null,
@@ -2855,6 +3447,8 @@ export const App = Html.component({
           source: p.source,
           visibleChapters: stream,
           currentChapter: p.chapter,
+          navElevated: false,
+          navShowTitle: false,
           pendingScrollRef: null,
           selAnchor: null,
           selFocus: null,
@@ -2898,6 +3492,17 @@ export const App = Html.component({
 
       ChapterEnteredView: ({ chapter }) =>
         $.model.currentChapter === chapter ? $.model : $.evolve({ currentChapter: chapter }),
+
+      ScrollViewportChanged: ({ chapter, elevated, showTitle }) =>
+        $.model.currentChapter === chapter &&
+        $.model.navElevated === elevated &&
+        $.model.navShowTitle === showTitle
+          ? $.model
+          : $.evolve({
+              currentChapter: chapter,
+              navElevated: elevated,
+              navShowTitle: showTitle,
+            }),
 
       // Effortless drag-to-select multiple verses in sequence (plus Shift+Click!)
       VersePointerDown: ({ ref, shift }) => {
@@ -3147,8 +3752,9 @@ export const App = Html.component({
         const draft = $.model.inlineDraft.trim();
         if (!sel || !draft) return $.model;
         const tools = getStudyTools();
+        const me = activeHumanActor($.model);
         const nextSource = tools
-          ? tools.applyInlineInputToSource($.model.source, sel.canonical, draft, "human:dylan")
+          ? tools.applyInlineInputToSource($.model.source, sel.canonical, draft, me)
           : `${$.model.source.trimEnd()}\n\n@${sel.canonical}\n  note "${draft.replace(/"/g, "'")}"\n`;
         const nextRev = $.model.syncEditRev + 1;
         const nextModel = { ...$.model, source: nextSource, presetId: "saved", syncEditRev: nextRev };
@@ -3166,16 +3772,17 @@ export const App = Html.component({
       QuickMark: ({ style }) => {
         const sel = activeSelection($.model);
         if (!sel) return $.model;
+        const me = activeHumanActor($.model);
         const nextSource = $.model.selectedPhrase
           ? applyGuiPhraseMarkToSource(
               $.model.source,
               sel.canonical,
               style as MarkStyle,
               $.model.selectedPhrase,
-              "human:dylan",
+              me,
               $.model.translation,
             )
-          : applyGuiMarkToSource($.model.source, sel.canonical, style as MarkStyle, "human:dylan");
+          : applyGuiMarkToSource($.model.source, sel.canonical, style as MarkStyle, me);
         const nextRev = $.model.syncEditRev + 1;
         const nextModel = { ...$.model, source: nextSource, presetId: "saved", syncEditRev: nextRev };
         return $.evolve({
@@ -3193,11 +3800,12 @@ export const App = Html.component({
       },
 
       QuickAddXref: ({ anchorRef, targetRef, bidirectional }) => {
+        const me = activeHumanActor($.model);
         const nextSource = applyGuiXrefToSource(
           $.model.source,
           anchorRef,
           targetRef,
-          "human:dylan",
+          me,
           bidirectional,
         );
         if (nextSource === $.model.source) return $.model;
@@ -3276,7 +3884,7 @@ export const App = Html.component({
           info.name,
           info.where,
           style as MarkStyle,
-          "human:dylan",
+          activeHumanActor($.model),
           info.tags,
         );
         const nextRev = $.model.syncEditRev + 1;
@@ -3291,7 +3899,7 @@ export const App = Html.component({
 
       MarkReadToday: ({ ref }) => {
         const today = new Date().toISOString().slice(0, 10);
-        const nextSource = applyGuiReadToSource($.model.source, ref, today, null, "human:dylan");
+        const nextSource = applyGuiReadToSource($.model.source, ref, today, null, activeHumanActor($.model));
         const nextRev = $.model.syncEditRev + 1;
         const nextModel = { ...$.model, source: nextSource, presetId: "saved", syncEditRev: nextRev };
         return $.evolve({
@@ -3308,7 +3916,7 @@ export const App = Html.component({
         const ws = getDerivedWorkspace($.model.source, $.model.layers, $.model.translation);
         const ac =
           value.trim() && tools
-            ? tools.completeQuery(value, cursor, demoStudyProvider, ws.queryCompleteCtx)
+            ? tools.completeQuery(value, cursor, demoStudyProvider, withActiveActor(ws.queryCompleteCtx, activeHumanActor($.model)))
             : [];
         return $.evolve({
           omniInput: value,
@@ -3478,6 +4086,21 @@ export const App = Html.component({
             omniCompleteOpen: false,
           }).run(persistCmd({ ...$.model, theme: nextTheme }));
         }
+        if (a._tag === "AccountStartSignIn") {
+          return $.evolve({
+            accountStatus: "connecting",
+            accountError: null,
+            openPanel: "none",
+            omniInput: "",
+            omniCursor: 0,
+            omniIndex: 0,
+            omniCompleteOpen: false,
+          }).run(
+            StartRouteBibleSignIn.make().pipe(
+              Command.map((res) => (res.error ? Msg.AccountSignInFailed({ error: res.error }) : Msg.Noop())),
+            ),
+          );
+        }
         if (a._tag === "ExportLeaf") {
           return $.evolve({
             openPanel: "none",
@@ -3489,8 +4112,55 @@ export const App = Html.component({
             ExportLeafFile.make({ filename: "interleaf-study.leaf", source: $.model.source }),
           );
         }
+        if (a._tag === "ExportMarkdown") {
+          return $.evolve({
+            openPanel: "none",
+            omniInput: "",
+            omniCursor: 0,
+            omniIndex: 0,
+            omniCompleteOpen: false,
+          }).run(
+            ExportMarkdownFile.make({
+              filename: a.wikilinks ? "interleaf-obsidian.md" : "interleaf-study.md",
+              source: $.model.source,
+              wikilinks: a.wikilinks,
+            }),
+          );
+        }
+        if (a._tag === "ObsidianLinkFolder") {
+          return $.evolve({
+            openPanel: "script",
+            scriptTab: "history",
+            obsSyncing: true,
+            obsError: null,
+            omniInput: "",
+            omniCursor: 0,
+            omniIndex: 0,
+            omniCompleteOpen: false,
+          }).run(
+            LinkObsidianFolder.make({ localSource: $.model.source }).pipe(
+              Command.map(mapObsidianOutcome),
+            ),
+          );
+        }
+        if (a._tag === "ObsidianSyncNow") {
+          return $.evolve({
+            openPanel: "script",
+            scriptTab: "history",
+            obsSyncing: true,
+            obsError: null,
+            omniInput: "",
+            omniCursor: 0,
+            omniIndex: 0,
+            omniCompleteOpen: false,
+          }).run(
+            SyncObsidianFolder.make({ localSource: $.model.source }).pipe(
+              Command.map(mapObsidianOutcome),
+            ),
+          );
+        }
         if (a._tag === "ExportGitRepo") {
-          const author = getDerivedWorkspace($.model.source, $.model.layers, $.model.translation).primaryDoc.header.by ?? "human:dylan";
+          const author = activeHumanActor($.model);
           return $.evolve({
             openPanel: "none",
             omniInput: "",
@@ -3611,7 +4281,10 @@ export const App = Html.component({
       OmniTabComplete: ({ shift }) => {
         const tools = getStudyTools();
         if (!tools) return $.model;
-        const qCtx = getDerivedWorkspace($.model.source, $.model.layers, $.model.translation).queryCompleteCtx;
+        const qCtx = withActiveActor(
+          getDerivedWorkspace($.model.source, $.model.layers, $.model.translation).queryCompleteCtx,
+          activeHumanActor($.model),
+        );
         const items = tools.completeQuery($.model.omniInput, $.model.omniCursor, demoStudyProvider, qCtx);
         const visibleCount = Math.min(items.length, 6);
         if (visibleCount === 0) return $.model;
@@ -3642,7 +4315,10 @@ export const App = Html.component({
       OmniCompleteMove: ({ delta }) => {
         const tools = getStudyTools();
         if (!tools) return $.model;
-        const qCtx = getDerivedWorkspace($.model.source, $.model.layers, $.model.translation).queryCompleteCtx;
+        const qCtx = withActiveActor(
+          getDerivedWorkspace($.model.source, $.model.layers, $.model.translation).queryCompleteCtx,
+          activeHumanActor($.model),
+        );
         const items = tools.completeQuery($.model.omniInput, $.model.omniCursor, demoStudyProvider, qCtx);
         const visibleCount = Math.min(items.length, 6);
         if (visibleCount <= 1) return $.model;
@@ -3654,7 +4330,10 @@ export const App = Html.component({
       OmniPickComplete: ({ index }) => {
         const tools = getStudyTools();
         if (!tools) return $.model;
-        const qCtx = getDerivedWorkspace($.model.source, $.model.layers, $.model.translation).queryCompleteCtx;
+        const qCtx = withActiveActor(
+          getDerivedWorkspace($.model.source, $.model.layers, $.model.translation).queryCompleteCtx,
+          activeHumanActor($.model),
+        );
         const items = tools.completeQuery($.model.omniInput, $.model.omniCursor, demoStudyProvider, qCtx);
         const picked = items[index] ?? items[0];
         if (!picked) return $.evolve({ omniCompleteOpen: false });
@@ -3712,7 +4391,7 @@ export const App = Html.component({
           next = `${next} `;
         }
         const ws = getDerivedWorkspace($.model.source, $.model.layers, $.model.translation);
-        const ac = tools.completeQuery(next, next.length, demoStudyProvider, ws.queryCompleteCtx);
+        const ac = tools.completeQuery(next, next.length, demoStudyProvider, withActiveActor(ws.queryCompleteCtx, activeHumanActor($.model)));
         return $.evolve({
           omniInput: next,
           omniCursor: next.length,
@@ -3764,7 +4443,7 @@ export const App = Html.component({
         const nextCur = smartCaretAfterInsert(insertStart, starter);
         const ws = getDerivedWorkspace($.model.source, $.model.layers, $.model.translation);
         const ac = tools
-          ? tools.completeQuery(next, nextCur, demoStudyProvider, ws.queryCompleteCtx)
+          ? tools.completeQuery(next, nextCur, demoStudyProvider, withActiveActor(ws.queryCompleteCtx, activeHumanActor($.model)))
           : [];
         return $.evolve({
           omniInput: next,
@@ -3798,7 +4477,7 @@ export const App = Html.component({
         const whereExpr = tools ? tools.extractQueryWhereExpr($.model.omniInput) : null;
         if (!whereExpr) return $.model;
         const label = whereExpr.length > 36 ? `${whereExpr.slice(0, 36)}…` : whereExpr;
-        const nextSource = applyRuleToSource($.model.source, label, whereExpr, style as MarkStyle, "human:dylan");
+        const nextSource = applyRuleToSource($.model.source, label, whereExpr, style as MarkStyle, activeHumanActor($.model));
         const nextRev = $.model.syncEditRev + 1;
         const nextModel = { ...$.model, source: nextSource, presetId: "saved", syncEditRev: nextRev };
         return $.evolve({
@@ -3812,7 +4491,7 @@ export const App = Html.component({
       },
 
       VerifyLine: ({ line }) => {
-        const nextSource = verifyLineInSource($.model.source, line, "human:dylan");
+        const nextSource = verifyLineInSource($.model.source, line, activeHumanActor($.model));
         const nextCommits = appendCommitIfChanged($.model.commits, `Verify AI proposal (line ${line})`, nextSource, $.model.layers);
         const nextRev = $.model.syncEditRev + 1;
         const nextModel = { ...$.model, source: nextSource, commits: nextCommits, presetId: "saved", syncEditRev: nextRev };
@@ -4098,8 +4777,283 @@ export const App = Html.component({
       },
       ExportLeaf: () =>
         $.run(ExportLeafFile.make({ filename: "interleaf-study.leaf", source: $.model.source })),
+      ExportMarkdown: ({ wikilinks }) =>
+        $.run(
+          ExportMarkdownFile.make({
+            filename: wikilinks ? "interleaf-obsidian.md" : "interleaf-study.md",
+            source: $.model.source,
+            wikilinks,
+          }),
+        ),
+      ObsidianLinkFolder: () =>
+        $.evolve({ obsSyncing: true, obsError: null }).run(
+          LinkObsidianFolder.make({ localSource: $.model.source }).pipe(
+            Command.map(mapObsidianOutcome),
+          ),
+        ),
+      ObsidianSyncNow: () =>
+        $.evolve({ obsSyncing: true, obsError: null }).run(
+          SyncObsidianFolder.make({ localSource: $.model.source }).pipe(
+            Command.map(mapObsidianOutcome),
+          ),
+        ),
+      ObsidianUnlinkFolder: () =>
+        $.evolve({
+          obsFolderName: null,
+          obsLastSyncedAt: null,
+          obsSyncing: false,
+          obsStatusNote: null,
+          obsError: null,
+        }).run(UnlinkObsidianFolder.make()),
+      ObsidianSyncDone: ({ ok, folderName, source, filesWritten, bookCount, importedMdCount, lastSyncedAt, error }) => {
+        if (!ok) {
+          return $.evolve({
+            obsSyncing: false,
+            obsError: error,
+          });
+        }
+        const nextSource = source && source.trim() ? source : $.model.source;
+        const sourceChanged = nextSource !== $.model.source;
+        const noteParts = [`${filesWritten} files`, `${bookCount} ${bookCount === 1 ? "book" : "books"}`];
+        if (importedMdCount > 0) {
+          noteParts.push(`imported ${importedMdCount} .md`);
+        }
+        const statusNote = `Synced ${noteParts.join(" · ")}`;
+        if (sourceChanged) {
+          const nextCommits = appendCommitIfChanged(
+            $.model.commits,
+            `Sync Obsidian folder (${folderName ?? "vault"})`,
+            nextSource,
+            $.model.layers,
+          );
+          const nextRev = $.model.syncEditRev + 1;
+          const nextModel = {
+            ...$.model,
+            source: nextSource,
+            presetId: "saved",
+            commits: nextCommits,
+            syncEditRev: nextRev,
+          };
+          return $.evolve({
+            source: nextSource,
+            presetId: "saved",
+            chapterEditorDraft: null,
+            commits: nextCommits,
+            syncEditRev: nextRev,
+            ghStatus: nextSyncStatusAfterEdit($.model, nextSource),
+            obsFolderName: folderName ?? $.model.obsFolderName,
+            obsLastSyncedAt: lastSyncedAt ?? Date.now(),
+            obsSyncing: false,
+            obsStatusNote: statusNote,
+            obsError: null,
+          }).run(...persistSourceCmds($.model, nextModel, nextRev));
+        }
+        return $.evolve({
+          obsFolderName: folderName ?? $.model.obsFolderName,
+          obsLastSyncedAt: lastSyncedAt ?? Date.now(),
+          obsSyncing: false,
+          obsStatusNote: statusNote,
+          obsError: null,
+        });
+      },
+      ToggleGitHubSection: () => $.evolve({ ghSectionOpen: !$.model.ghSectionOpen, coldBackupError: null, ghError: null }),
+      ToggleExportsSection: () => $.evolve({ exportsSectionOpen: !$.model.exportsSectionOpen }),
+      ColdBackupAction: ({ action }) =>
+        $.evolve({ coldBackupBusy: true, coldBackupError: null }).run(
+          RunColdBackupAction.make({ action }).pipe(
+            Command.map((res) =>
+              Msg.ColdBackupDone({
+                ok: res.ok,
+                connected: res.status?.connected ?? $.model.coldBackupConnected,
+                owner: res.status?.owner ?? $.model.coldBackupOwner,
+                repo: res.status?.repo ?? $.model.coldBackupRepo,
+                branch: res.status?.branch ?? $.model.coldBackupBranch,
+                path: res.status?.path ?? $.model.coldBackupPath,
+                dirty: res.status?.dirty ?? false,
+                lastBackedUpAt: res.status?.lastBackedUpAt ?? $.model.coldBackupLastAt,
+                nextBackupAt: res.status?.nextBackupAt ?? null,
+                error: res.error ?? res.status?.lastError ?? null,
+              }),
+            ),
+          ),
+        ),
+      ColdBackupDisconnect: () =>
+        $.evolve({ coldBackupBusy: true, coldBackupError: null }).run(
+          DisconnectColdBackup.make().pipe(
+            Command.map((res) =>
+              Msg.ColdBackupDone({
+                ok: res.ok,
+                connected: false,
+                owner: null,
+                repo: null,
+                branch: "main",
+                path: "study.leaf",
+                dirty: false,
+                lastBackedUpAt: null,
+                nextBackupAt: null,
+                error: res.error ?? null,
+              }),
+            ),
+          ),
+        ),
+      ColdBackupDone: ({ ok, connected, owner, repo, branch, path, dirty, lastBackedUpAt, nextBackupAt, error }) =>
+        $.evolve({
+          coldBackupBusy: false,
+          coldBackupConnected: connected,
+          coldBackupOwner: owner,
+          coldBackupRepo: repo,
+          coldBackupBranch: branch ?? "main",
+          coldBackupPath: path ?? "study.leaf",
+          coldBackupDirty: dirty,
+          coldBackupLastAt: lastBackedUpAt,
+          coldBackupNextAt: nextBackupAt,
+          coldBackupError: ok ? null : (error ?? "GitHub cold backup failed."),
+          ghStatus: "disconnected",
+          ghSectionOpen: !ok && !connected ? true : false,
+          ghTokenFormOpen: false,
+          ghTokenDraft: "",
+          ghRepos: [],
+          ghError: null,
+        }),
+      DismissWelcome: () => $.evolve({ welcomeDismissed: true }),
+      FileDropHover: ({ active }) => $.evolve({ fileDropActive: active }),
+      AccountStartSignIn: () =>
+        $.evolve({ accountStatus: "connecting", accountError: null }).run(
+          StartRouteBibleSignIn.make().pipe(
+            Command.map((res) => (res.error ? Msg.AccountSignInFailed({ error: res.error }) : Msg.Noop())),
+          ),
+        ),
+      AccountSignInFailed: ({ error }) =>
+        $.evolve({ accountStatus: "disconnected", accountError: error }),
+      AccountSignOut: () =>
+        $.evolve({
+          accountUserId: null,
+          accountUserName: null,
+          accountOrigin: null,
+          accountStatus: "disconnected",
+          accountJustSignedIn: false,
+          accountRev: 0,
+          accountMarksCount: 0,
+          accountNotesCount: 0,
+          accountReadsCount: 0,
+          accountError: null,
+          coldBackupConfigured: false,
+          coldBackupConnected: false,
+          coldBackupOwner: null,
+          coldBackupRepo: null,
+          coldBackupBranch: "main",
+          coldBackupPath: "study.leaf",
+          coldBackupDirty: false,
+          coldBackupLastAt: null,
+          coldBackupNextAt: null,
+          coldBackupBusy: false,
+          coldBackupError: null,
+        }).run(SignOutRouteBible.make()),
+      AccountEventReceived: ({ type, status, rev, source, userId, userName, self, marks, notes, reads, coldBackup, error }) => {
+        if (type === "status" && status) {
+          return $.evolve({
+            accountStatus: status,
+            accountUserId: status === "disconnected" ? null : (userId ?? $.model.accountUserId),
+            accountUserName: status === "disconnected" ? null : (userName ?? $.model.accountUserName),
+          });
+        }
+        if (type === "error") {
+          return $.evolve({ accountError: error ?? "route.bible account sync error." });
+        }
+        if ((type === "snapshot" || type === "sync_update") && source && source.trim()) {
+          const cbPatch = coldBackup
+            ? {
+                coldBackupConfigured: coldBackup.configured,
+                coldBackupConnected: coldBackup.connected,
+                coldBackupOwner: coldBackup.owner,
+                coldBackupRepo: coldBackup.repo,
+                coldBackupBranch: coldBackup.branch,
+                coldBackupPath: coldBackup.path,
+                coldBackupDirty: coldBackup.dirty,
+                coldBackupLastAt: coldBackup.lastBackedUpAt,
+                coldBackupNextAt: coldBackup.nextBackupAt,
+                coldBackupError: coldBackup.lastError,
+              }
+            : {};
+          const hasLeafContent = (src: string): boolean => {
+            const parsed = parseDocument(src);
+            return parsed.artifacts.length > 0 || parsed.chains.length > 0 || parsed.rules.length > 0;
+          };
+          const isUserStudy = !PRESETS.some((p) => p.id === $.model.presetId);
+          const localHasContent = isUserStudy && hasLeafContent($.model.source);
+          const serverHasContent = hasLeafContent(source);
+
+          // 1. Never overwrite a non-empty local study with an empty cloud `.leaf` header (regardless of rev).
+          // 2. On fresh OAuth sign-in, if BOTH local and cloud have content and differ, union-merge instead of wiping local!
+          if (
+            type === "snapshot" &&
+            localHasContent &&
+            (!serverHasContent || ($.model.accountJustSignedIn && source.trim() !== $.model.source.trim()))
+          ) {
+            const nextModel = {
+              ...$.model,
+              ...cbPatch,
+              presetId: "saved",
+              accountUserId: userId ?? $.model.accountUserId,
+              accountUserName: userName ?? $.model.accountUserName,
+              accountStatus: "connected" as const,
+              accountJustSignedIn: false,
+              accountRev: rev ?? $.model.accountRev,
+              accountMarksCount: marks ?? $.model.accountMarksCount,
+              accountNotesCount: notes ?? $.model.accountNotesCount,
+              accountReadsCount: reads ?? $.model.accountReadsCount,
+              accountError: null,
+              welcomeDismissed: true,
+            };
+            return $.set(nextModel).run(
+              persistCmd(nextModel),
+              SendAccountEdit.make({ source: $.model.source, forceUnion: true }),
+            );
+          }
+
+          const changed = !self && source !== $.model.source;
+          const nextCommits =
+            changed && localHasContent
+              ? appendCommitIfChanged($.model.commits, "Auto-save before account sync", $.model.source, $.model.layers)
+              : $.model.commits;
+          const nextModel = changed
+            ? {
+                ...$.model,
+                ...cbPatch,
+                source,
+                commits: nextCommits,
+                presetId: "saved",
+                chapterEditorDraft: null,
+                accountUserId: userId ?? $.model.accountUserId,
+                accountUserName: userName ?? $.model.accountUserName,
+                accountStatus: "connected" as const,
+                accountJustSignedIn: false,
+                accountRev: rev ?? $.model.accountRev,
+                accountMarksCount: marks ?? $.model.accountMarksCount,
+                accountNotesCount: notes ?? $.model.accountNotesCount,
+                accountReadsCount: reads ?? $.model.accountReadsCount,
+                accountError: null,
+                welcomeDismissed: true,
+              }
+            : {
+                ...$.model,
+                ...cbPatch,
+                accountUserId: userId ?? $.model.accountUserId,
+                accountUserName: userName ?? $.model.accountUserName,
+                accountStatus: "connected" as const,
+                accountJustSignedIn: false,
+                accountRev: rev ?? $.model.accountRev,
+                accountMarksCount: marks ?? $.model.accountMarksCount,
+                accountNotesCount: notes ?? $.model.accountNotesCount,
+                accountReadsCount: reads ?? $.model.accountReadsCount,
+                accountError: null,
+              };
+          return changed ? $.set(nextModel).run(persistCmd(nextModel)) : $.set(nextModel);
+        }
+        return $.model;
+      },
       ExportGitRepo: () => {
-        const author = getDerivedWorkspace($.model.source, $.model.layers, $.model.translation).primaryDoc.header.by ?? "human:dylan";
+        const author = activeHumanActor($.model);
         return $.run(
           ExportGitBundle.make({
             filename: "interleaf-study.bundle",
@@ -4210,11 +5164,11 @@ export const App = Html.component({
           $.model.layers,
         );
         const nextRev = $.model.syncEditRev + 1;
-        const nextModel = { ...$.model, source: combined, commits: nextCommits, presetId: "imported", syncEditRev: nextRev };
+        const nextModel = { ...$.model, source: combined, commits: nextCommits, presetId: "saved", syncEditRev: nextRev };
         return $.evolve({
           source: combined,
           commits: nextCommits,
-          presetId: "imported",
+          presetId: "saved",
           pendingImport: null,
           syncEditRev: nextRev,
           ghStatus: nextSyncStatusAfterEdit($.model, combined),
@@ -4259,11 +5213,11 @@ export const App = Html.component({
           $.model.layers,
         );
         const nextRev = $.model.syncEditRev + 1;
-        const nextModel = { ...$.model, source: nextSource, commits: nextCommits, presetId: "imported", syncEditRev: nextRev };
+        const nextModel = { ...$.model, source: nextSource, commits: nextCommits, presetId: "saved", syncEditRev: nextRev };
         return $.evolve({
           source: nextSource,
           commits: nextCommits,
-          presetId: "imported",
+          presetId: "saved",
           pendingImport: null,
           openPanel: hasErr ? "script" : "none",
           syncEditRev: nextRev,
@@ -4342,11 +5296,34 @@ export const App = Html.component({
         });
         return cmds.length > 0 ? step.run(...cmds) : step;
       },
-      VaultHydrated: ({ source, layers, commits, oauthEnabled, connection, oauthCode, oauthInstallationId, oauthError }) => {
+      VaultHydrated: ({
+        source,
+        layers,
+        commits,
+        oauthEnabled,
+        connection,
+        obsidianFolder,
+        account,
+        accountJustSignedIn,
+        accountError,
+        oauthCode,
+        oauthInstallationId,
+        oauthError,
+      }) => {
         const nextSource = source && source.trim() ? source : $.model.source;
         const nextLayers = layers.length > 0 ? [...layers] : [...$.model.layers];
         const nextCommits = commits.length > $.model.commits.length ? [...commits] : [...$.model.commits];
+        const obsName = obsidianFolder?.folderName ?? $.model.obsFolderName;
+        const obsSyncedAt = obsidianFolder?.lastSyncedAt ?? $.model.obsLastSyncedAt;
         const cmds: AppCmd[] = [];
+        if (account) {
+          cmds.push(ConnectRouteBibleAccount.make());
+        }
+        const nextAccountStatus = account
+          ? $.model.accountStatus === "connected"
+            ? ("connected" as const)
+            : ("connecting" as const)
+          : ("disconnected" as const);
 
         if (oauthCode) {
           cmds.push(
@@ -4366,6 +5343,15 @@ export const App = Html.component({
             layers: nextLayers,
             commits: nextCommits,
             presetId: source && source.trim() ? "saved" : $.model.presetId,
+            obsFolderName: obsName,
+            obsLastSyncedAt: obsSyncedAt,
+            accountUserId: account?.userId ?? $.model.accountUserId,
+            accountUserName: account?.userName ?? $.model.accountUserName,
+            accountOrigin: account?.origin ?? $.model.accountOrigin,
+            accountStatus: nextAccountStatus,
+            accountJustSignedIn,
+            accountError,
+            ghSectionOpen: true,
             ghOAuthEnabled: oauthEnabled,
             ghStatus: "connecting",
             ghError: null,
@@ -4388,6 +5374,15 @@ export const App = Html.component({
             layers: nextLayers,
             commits: nextCommits,
             presetId: source && source.trim() ? "saved" : $.model.presetId,
+            obsFolderName: obsName,
+            obsLastSyncedAt: obsSyncedAt,
+            accountUserId: account?.userId ?? $.model.accountUserId,
+            accountUserName: account?.userName ?? $.model.accountUserName,
+            accountOrigin: account?.origin ?? $.model.accountOrigin,
+            accountStatus: nextAccountStatus,
+            accountJustSignedIn,
+            accountError,
+            ghSectionOpen: true,
             ghOAuthEnabled: oauthEnabled,
             ghStatus: connection.remoteExists ? "syncing" : "needs_init",
             ghLogin: connection.login,
@@ -4404,17 +5399,27 @@ export const App = Html.component({
           }).run(...cmds);
         }
 
-        return $.evolve({
+        const fallbackStep = $.evolve({
           source: nextSource,
           layers: nextLayers,
           commits: nextCommits,
           presetId: source && source.trim() ? "saved" : $.model.presetId,
+          obsFolderName: obsName,
+          obsLastSyncedAt: obsSyncedAt,
+          accountUserId: account?.userId ?? $.model.accountUserId,
+          accountUserName: account?.userName ?? $.model.accountUserName,
+          accountOrigin: account?.origin ?? $.model.accountOrigin,
+          accountStatus: nextAccountStatus,
+          accountJustSignedIn,
+          accountError,
           ghOAuthEnabled: oauthEnabled,
           ghStatus: oauthError ? "error" : "disconnected",
           ghError: oauthError,
+          ghSectionOpen: Boolean(oauthError) || $.model.ghSectionOpen,
           openPanel: oauthError ? "script" : $.model.openPanel,
           scriptTab: oauthError ? "history" : $.model.scriptTab,
         });
+        return cmds.length > 0 ? fallbackStep.run(...cmds) : fallbackStep;
       },
       GitHubStartOAuth: ({ intent }) =>
         $.evolve({ ghError: null }).run(
@@ -4431,9 +5436,42 @@ export const App = Html.component({
             ghError: error ?? "Could not complete GitHub sign-in.",
           });
         }
-        // Single-repo GitHub App happy path: inspect remote read-only first (zero silent writes!)
+        // Single-repo GitHub App happy path:
+        // When signed in to route.bible, hand the repo directly to UserLeafDO.alarm() automatic cold backup!
         if (repos.length === 1) {
           const single = repos[0];
+          if ($.model.accountUserId) {
+            return $.evolve({
+              coldBackupBusy: true,
+              coldBackupError: null,
+              ghLogin: login,
+              ghRepos: [...repos],
+              ghRepoDraft: single.fullName,
+              ghBranchDraft: single.defaultBranch,
+              ghError: null,
+            }).run(
+              EnableColdBackupOAuthRepo.make({
+                repoSlug: single.fullName,
+                branch: single.defaultBranch,
+                path: $.model.ghPathDraft || "study.leaf",
+              }).pipe(
+                Command.map((res) =>
+                  Msg.ColdBackupDone({
+                    ok: res.ok,
+                    connected: res.status?.connected ?? false,
+                    owner: res.status?.owner ?? null,
+                    repo: res.status?.repo ?? null,
+                    branch: res.status?.branch ?? single.defaultBranch,
+                    path: res.status?.path ?? ($.model.ghPathDraft || "study.leaf"),
+                    dirty: res.status?.dirty ?? false,
+                    lastBackedUpAt: res.status?.lastBackedUpAt ?? null,
+                    nextBackupAt: res.status?.nextBackupAt ?? null,
+                    error: res.error,
+                  }),
+                ),
+              ),
+            );
+          }
           const isDefaultDemo = PRESETS.some((p) => p.id === $.model.presetId);
           return $.evolve({
             ghStatus: "syncing",
@@ -4471,6 +5509,49 @@ export const App = Html.component({
       GitHubPickRepo: ({ fullName, branch }) =>
         $.evolve({ ghRepoDraft: fullName, ghBranchDraft: branch, ghError: null }),
       GitHubConnectSubmit: () => {
+        if ($.model.accountUserId) {
+          const isPicker = $.model.ghStatus === "picking_repo";
+          const mapCold = (res: {
+            readonly ok: boolean;
+            readonly status: {
+              readonly connected: boolean;
+              readonly owner: string | null;
+              readonly repo: string | null;
+              readonly branch: string;
+              readonly path: string;
+              readonly dirty: boolean;
+              readonly lastBackedUpAt: number | null;
+              readonly nextBackupAt: number | null;
+            } | null;
+            readonly error: string | null;
+          }) =>
+            Msg.ColdBackupDone({
+              ok: res.ok,
+              connected: res.status?.connected ?? false,
+              owner: res.status?.owner ?? null,
+              repo: res.status?.repo ?? null,
+              branch: res.status?.branch ?? ($.model.ghBranchDraft || "main"),
+              path: res.status?.path ?? ($.model.ghPathDraft || "study.leaf"),
+              dirty: res.status?.dirty ?? false,
+              lastBackedUpAt: res.status?.lastBackedUpAt ?? null,
+              nextBackupAt: res.status?.nextBackupAt ?? null,
+              error: res.error,
+            });
+          return $.evolve({ coldBackupBusy: true, coldBackupError: null, ghError: null }).run(
+            isPicker
+              ? EnableColdBackupOAuthRepo.make({
+                  repoSlug: $.model.ghRepoDraft,
+                  branch: $.model.ghBranchDraft || "main",
+                  path: $.model.ghPathDraft || "study.leaf",
+                }).pipe(Command.map(mapCold))
+              : EnableColdBackupToken.make({
+                  repoSlug: $.model.ghRepoDraft,
+                  branch: $.model.ghBranchDraft || "main",
+                  path: $.model.ghPathDraft || "study.leaf",
+                  token: $.model.ghTokenDraft,
+                }).pipe(Command.map(mapCold)),
+          );
+        }
         const isDefaultDemo = PRESETS.some((p) => p.id === $.model.presetId);
         if ($.model.ghStatus === "picking_repo") {
           return $.evolve({ ghStatus: "syncing", ghError: null }).run(
@@ -4679,7 +5760,14 @@ export const App = Html.component({
           ghRepos: [],
           ghRemoteCommits: commits.length > 0 ? [...commits] : $.model.ghRemoteCommits,
         });
-        return sourceChanged || layersChanged || action === "pushed" ? step.run(persistCmd(nextModel)) : step;
+        const ghCmds: AppCmd[] = [];
+        if (sourceChanged || layersChanged || action === "pushed") {
+          ghCmds.push(persistCmd(nextModel));
+        }
+        if (sourceChanged && $.model.accountUserId) {
+          ghCmds.push(SendAccountEdit.make({ source: nextSource }));
+        }
+        return ghCmds.length > 0 ? step.run(...ghCmds) : step;
       },
       ToggleRemoteCommitDiff: ({ sha, parentSha }) => {
         const key = `gh:${sha}`;
@@ -4834,6 +5922,29 @@ export const App = Html.component({
         return $.evolve({ theme: nextTheme, openPanel: "none" }).run(
           persistCmd({ ...$.model, theme: nextTheme }),
         );
+      },
+      AuthorDraftInput: ({ value }) => $.evolve({ authorDraft: value }),
+      CommitAuthor: () => {
+        const slug = sanitizeAuthorSlug($.model.authorDraft);
+        const nextSource = slug ? updateHumanHeaderActor($.model.source, `human:${slug}`) : $.model.source;
+        const sourceChanged = nextSource !== $.model.source;
+        const nextRev = sourceChanged ? $.model.syncEditRev + 1 : $.model.syncEditRev;
+        const nextModel = {
+          ...$.model,
+          authorId: slug,
+          authorDraft: slug,
+          source: nextSource,
+          presetId: sourceChanged ? "saved" : $.model.presetId,
+          syncEditRev: nextRev,
+        };
+        return $.evolve({
+          authorId: slug,
+          authorDraft: slug,
+          source: nextSource,
+          presetId: nextModel.presetId,
+          syncEditRev: nextRev,
+          ghStatus: sourceChanged ? nextSyncStatusAfterEdit($.model, nextSource) : $.model.ghStatus,
+        }).run(...(sourceChanged ? persistSourceCmds($.model, nextModel, nextRev) : [persistCmd(nextModel)]));
       },
       DataHydrated: () => {
         const pending = $.model.pendingScrollRef;
@@ -5164,7 +6275,12 @@ export const App = Html.component({
         : [];
     const omniCompletions =
       model.openPanel === "omni" && model.omniCompleteOpen && tools
-        ? tools.completeQuery(model.omniInput, model.omniCursor, demoStudyProvider, queryCompleteCtx)
+        ? tools.completeQuery(
+            model.omniInput,
+            model.omniCursor,
+            demoStudyProvider,
+            withActiveActor(queryCompleteCtx, activeHumanActor(model)),
+          )
         : [];
     const omniData = model.openPanel === "omni" ? buildOmniEntries(model) : null;
     const omniHighlightSpec = model.openPanel === "omni" ? extractOmniHighlightSpec(model.omniInput) : null;
@@ -5181,62 +6297,72 @@ export const App = Html.component({
       // =====================================================================
       // LAYER 0 — WHISPER-QUIET HEADER + FLOATING SINGLE-JOB POPOVERS
       // =====================================================================
-      h.header.class("top-nav").children(
-        h.button
-          .class("passage-btn", model.openPanel === "chapter" && "is-open")
-          .attr("type", "button")
-          .attr("aria-expanded", model.openPanel === "chapter" ? "true" : "false")
-          .on("click", Msg.TogglePanel({ panel: "chapter" }))
-          .children(
-            humanRefLabel(model.currentChapter),
-            h.span.class("tr-hint").children(model.translation),
-            icon(h, I.caret, 12),
-          ),
-
-        h.div.class("nav-right").children(
+      h.header
+        .class(
+          "top-nav",
+          model.navElevated && "is-elevated",
+          model.navShowTitle && "has-running-title",
+        )
+        .children(
           h.button
-            .class("omni-trigger", model.openPanel === "omni" && "is-open")
+            .class("passage-btn", model.openPanel === "chapter" && "is-open")
             .attr("type", "button")
-            .attr("title", "Jump to passage, search, #tag, Strong's, or query (⌘K)")
-            .on("click", Msg.TogglePanel({ panel: "omni" }))
-            .children(icon(h, I.search, 14), h.span.class("omni-kbd").children("⌘K")),
-          h.button
-            .class("nav-ico-btn nav-aa-btn", model.openPanel === "display" && "is-open")
-            .attr("type", "button")
-            .attr("aria-label", "Reading display settings")
-            .attr("aria-expanded", model.openPanel === "display" ? "true" : "false")
-            .attr("title", "Translation, layout, margins, typeface & theme")
-            .on("click", Msg.TogglePanel({ panel: "display" }))
-            .children("Aa"),
-          h.button
-            .class("nav-ico-btn", model.openPanel === "script" && "is-open")
-            .attr("type", "button")
-            .attr("aria-label", "Study script source and Git sync")
-            .attr(
-              "title",
-              suggestionCount > 0
-                ? `${suggestionCount} syntax suggestion${suggestionCount === 1 ? "" : "s"} in study script`
-                : isGitHubConnected(model)
-                  ? `GitHub sync (${model.ghOwner}/${model.ghRepo}) · ${model.ghStatus}`
-                  : "View or edit plain-text study script & Git sync",
-            )
-            .on("click", Msg.TogglePanel({ panel: "script" }))
+            .attr("aria-label", `Choose book and chapter (currently ${humanRefLabel(model.currentChapter)})`)
+            .attr("title", `Choose book & chapter (${humanRefLabel(model.currentChapter)})`)
+            .attr("aria-expanded", model.openPanel === "chapter" ? "true" : "false")
+            .on("click", Msg.TogglePanel({ panel: "chapter" }))
             .children(
-              icon(h, I.code, 17),
-              suggestionCount > 0
-                ? h.span.class("guide-dot")
-                : isGitHubConnected(model)
-                  ? h.span.class(
-                      "sync-dot",
-                      model.ghStatus === "synced"
-                        ? "is-ok"
-                        : model.ghStatus === "error" || model.ghStatus === "offline"
-                          ? "is-warn"
-                          : "is-busy",
-                    )
-                  : null,
+              bookOpenIcon(h, 16),
+              h.span
+                .class("passage-running-wrap")
+                .attr("aria-hidden", model.navShowTitle ? "false" : "true")
+                .children(
+                  h.span.class("passage-running-title").children(humanRefLabel(model.currentChapter)),
+                ),
             ),
-        ),
+
+          h.div.class("nav-right").children(
+            h.button
+              .class("nav-ico-btn", model.openPanel === "omni" && "is-open")
+              .attr("type", "button")
+              .attr("aria-label", "Search, jump to passage, or run command (⌘K)")
+              .attr("title", "Search & jump (⌘K)")
+              .on("click", Msg.TogglePanel({ panel: "omni" }))
+              .children(icon(h, I.search, 16)),
+            h.button
+              .class("nav-ico-btn nav-aa-btn", model.openPanel === "display" && "is-open")
+              .attr("type", "button")
+              .attr("aria-label", `Reading display settings (${model.translation})`)
+              .attr("aria-expanded", model.openPanel === "display" ? "true" : "false")
+              .attr("title", `Display & translation (${model.translation})`)
+              .on("click", Msg.TogglePanel({ panel: "display" }))
+              .children("Aa"),
+            h.button
+              .class("nav-ico-btn", model.openPanel === "script" && "is-open")
+              .attr("type", "button")
+              .attr("aria-label", "Study script source and sync")
+              .attr(
+                "title",
+                suggestionCount > 0
+                  ? `${suggestionCount} syntax suggestion${suggestionCount === 1 ? "" : "s"} in study script`
+                  : model.accountUserId
+                    ? `route.bible · ${model.accountStatus === "connected" ? "Live" : model.accountStatus}`
+                    : isGitHubConnected(model)
+                      ? `GitHub sync (${model.ghOwner}/${model.ghRepo}) · ${model.ghStatus}`
+                      : "View or edit plain-text study script & sync",
+              )
+              .on("click", Msg.TogglePanel({ panel: "script" }))
+              .children(
+                icon(h, I.code, 17),
+                suggestionCount > 0
+                  ? h.span.class("guide-dot")
+                  : model.accountUserId && model.accountStatus === "reconnecting"
+                    ? h.span.class("sync-dot is-warn")
+                    : isGitHubConnected(model) && (model.ghStatus === "error" || model.ghStatus === "offline")
+                      ? h.span.class("sync-dot is-warn")
+                      : null,
+              ),
+          ),
 
         // Compact floating Navigation Popover (Book + Chapter grid — never shoves Scripture down!)
         model.openPanel === "chapter"
@@ -5376,27 +6502,55 @@ export const App = Html.component({
                       ),
                     )
                   : null,
+                h.div.class("disp-row").children(
+                  h.span.class("disp-lbl").children("Author"),
+                  h.div.class("disp-author-wrap").children(
+                    h.span.class("disp-author-pfx").children("human:"),
+                    h.input
+                      .class("disp-author-input")
+                      .attr("type", "text")
+                      .attr("aria-label", "Author handle (human:<id>)")
+                      .attr("spellcheck", "false")
+                      .attr("autocomplete", "off")
+                      .attr("placeholder", activeHumanActor(model).replace(/^human:/i, ""))
+                      .value(model.authorDraft)
+                      .on("input", ({ value }) => Msg.AuthorDraftInput({ value }))
+                      .on("blur", Msg.CommitAuthor())
+                      .on("keydown", ({ key }) => (key === "Enter" ? Msg.CommitAuthor() : undefined)),
+                  ),
+                ),
                 h.div.class("disp-row disp-sync-row").children(
-                  h.span.class("disp-lbl").children("Git Sync"),
-                  h.button
-                    .class("disp-sync-btn")
-                    .attr("type", "button")
-                    .on("click", Msg.OpenSyncPanel())
-                    .children(
-                      isGitHubConnected(model)
-                        ? `${model.ghRepo} · ${
-                            model.ghStatus === "synced"
-                              ? "Synced"
-                              : model.ghStatus === "offline"
-                                ? "Offline"
-                                : model.ghStatus === "syncing"
-                                  ? "Syncing…"
-                                  : model.ghStatus === "needs_init" || model.ghStatus === "needs_choice"
-                                    ? "Setup"
-                                    : "Uncommitted"
-                          }`
-                        : "Connect GitHub",
-                    ),
+                  h.span.class("disp-lbl").children("Study"),
+                  h.div.class("disp-export-group").children(
+                    h.button
+                      .class("disp-sync-btn")
+                      .attr("type", "button")
+                      .attr("title", "Download canonical .leaf study file")
+                      .on("click", Msg.ExportLeaf())
+                      .children(".leaf"),
+                    h.button
+                      .class("disp-sync-btn")
+                      .attr("type", "button")
+                      .attr("title", "Download clean Markdown (.md)")
+                      .on("click", Msg.ExportMarkdown({ wikilinks: false }))
+                      .children(".md"),
+                    h.button
+                      .class("disp-sync-btn")
+                      .attr("type", "button")
+                      .attr("title", "Live route.bible sync, local snapshots, Obsidian folder sync, and optional GitHub backup")
+                      .on("click", Msg.OpenSyncPanel())
+                      .children(
+                        model.accountUserId
+                          ? model.accountStatus === "connected"
+                            ? "Live"
+                            : "Syncing…"
+                          : model.obsFolderName
+                            ? `${model.obsFolderName}/`
+                            : isGitHubConnected(model)
+                              ? `${model.ghRepo}`
+                              : "Sign in…",
+                      ),
+                  ),
                 ),
               )
           : null,
@@ -5536,7 +6690,68 @@ export const App = Html.component({
                         : null,
                       ...(parts && hasTokens
                         ? parts.clauses.map((clause, ci) => {
-                            const enumSpec = parseEnumClause(clause, { doc, allTags, allPlans });
+                            const arrowSpec = parseArrowClause(clause);
+                            if (arrowSpec) {
+                              const formatArrow = (l: string, a: string, r: string) =>
+                                arrowSpec.leadingOnly && l === "*" ? `${a} ${r}` : `${l} ${a} ${r}`;
+                              return h.span.key(`tc:${ci}:${clause}`).class("tok-chip is-select").children(
+                                !arrowSpec.leadingOnly
+                                  ? h.select
+                                      .class("tok-inline-select")
+                                      .attr("aria-label", "Source passage scope")
+                                      .value(arrowSpec.lhs)
+                                      .on("change", ({ value }) =>
+                                        Msg.OmniReplaceClause({
+                                          oldClause: clause,
+                                          newClause: formatArrow(value, arrowSpec.arrow, arrowSpec.rhs),
+                                        }),
+                                      )
+                                      .children(
+                                        ...arrowSpec.options.map((opt) =>
+                                          h.option.key(`al:${opt.value}`).attr("value", opt.value).children(opt.label),
+                                        ),
+                                      )
+                                  : null,
+                                h.select
+                                  .class("tok-inline-select")
+                                  .attr("aria-label", "Cross-reference direction")
+                                  .value(arrowSpec.arrow)
+                                  .on("change", ({ value }) =>
+                                    Msg.OmniReplaceClause({
+                                      oldClause: clause,
+                                      newClause: formatArrow(arrowSpec.lhs, value, arrowSpec.rhs),
+                                    }),
+                                  )
+                                  .children(
+                                    h.option.key("ao:dir").attr("value", "->").children("→"),
+                                    h.option.key("ao:bi").attr("value", "<->").children("↔"),
+                                    h.option.key("ao:undir").attr("value", "--").children("—"),
+                                  ),
+                                h.select
+                                  .class("tok-inline-select")
+                                  .attr("aria-label", "Target passage scope")
+                                  .value(arrowSpec.rhs)
+                                  .on("change", ({ value }) =>
+                                    Msg.OmniReplaceClause({
+                                      oldClause: clause,
+                                      newClause: formatArrow(arrowSpec.lhs, arrowSpec.arrow, value),
+                                    }),
+                                  )
+                                  .children(
+                                    ...arrowSpec.options.map((opt) =>
+                                      h.option.key(`ar:${opt.value}`).attr("value", opt.value).children(opt.label),
+                                    ),
+                                  ),
+                                h.button
+                                  .class("tok-x-btn")
+                                  .attr("type", "button")
+                                  .attr("title", `Remove '${clause}'`)
+                                  .attr("aria-label", `Remove ${clause}`)
+                                  .on("click", Msg.OmniToggleClause({ clause, defaultTarget: parts.target }))
+                                  .children("×"),
+                              );
+                            }
+                            const enumSpec = parseEnumClause(clause, { doc, allTags, allPlans, activeActor: activeHumanActor(model) });
                             if (!enumSpec) {
                               return h.button
                                 .key(`tc:${ci}:${clause}`)
@@ -5547,7 +6762,7 @@ export const App = Html.component({
                                 .children(clause, h.span.class("tok-x").children("×"));
                             }
                             return h.span.key(`tc:${ci}:${clause}`).class("tok-chip is-select").children(
-                              h.span.class("tok-chip-field").children(`${enumSpec.field} ${enumSpec.op}`),
+                              h.span.class("tok-chip-field").children(enumSpec.prefixLabel),
                               h.select
                                 .class("tok-inline-select")
                                 .attr("aria-label", `${enumSpec.field} value`)
@@ -5561,7 +6776,7 @@ export const App = Html.component({
                                       })
                                     : Msg.OmniReplaceClause({
                                         oldClause: clause,
-                                        newClause: `${enumSpec.field} ${enumSpec.op} ${value}`,
+                                        newClause: `${enumSpec.prefixLabel} ${value}`,
                                       }),
                                 )
                                 .children(
@@ -5651,7 +6866,7 @@ export const App = Html.component({
                   // Searchable `+ Filter` Picker (scales to all 66 books & all Strong's cleanly!)
                   model.filterPickerOpen
                     ? (() => {
-                        const filterOpts = buildFilterOptions(model.filterSearch, allTags);
+                        const filterOpts = buildFilterOptions(model.filterSearch, allTags, activeHumanActor(model));
                         return h.div.class("filter-picker").children(
                           h.input
                             .ref(FilterSearchRef)
@@ -5896,6 +7111,14 @@ export const App = Html.component({
                                                   ),
                                                 )
                                             : null,
+                                          entry.contextHint
+                                            ? h.div
+                                                .class("omni-ctx-hint", entry.contextHint.isAi && "is-ai")
+                                                .children(
+                                                  h.span.class("omni-ctx-lbl").children(entry.contextHint.label),
+                                                  h.span.class("omni-ctx-txt").children(entry.contextHint.text),
+                                                )
+                                            : null,
                                           entry.strongs && entry.strongs.length > 0
                                             ? h.div.class("omni-strongs").children(
                                                 ...entry.strongs.slice(0, 3).map((code) => {
@@ -5926,7 +7149,52 @@ export const App = Html.component({
       // =====================================================================
       // LAYER 0 — REAL BOOK FLOWING PARAGRAPHS + INFINITE SCROLL
       // =====================================================================
+      model.fileDropActive
+        ? h.div.class("file-drop-scrim").children(
+            h.div.class("file-drop-card").children(
+              h.div.class("file-drop-title").children("Drop to read locally"),
+              h.div.class("file-drop-sub").children(
+                "Supports Logos, YouVersion, route.bible (.jsonl), Obsidian/Markdown, CSV, TSK, and .leaf — zero accounts required.",
+              ),
+            ),
+          )
+        : null,
+
       h.main.class("book-main").children(
+        !model.welcomeDismissed &&
+        !model.accountUserId &&
+        !isGitHubConnected(model) &&
+        PRESETS.some((p) => p.id === model.presetId)
+          ? h.div.class("migration-ribbon").children(
+              h.span.class("migration-ribbon-text").children(
+                "Sample study · Drop a Logos, YouVersion, or Obsidian export anywhere to start locally",
+              ),
+              h.div.class("migration-ribbon-actions").children(
+                h.button
+                  .class("drop-pill is-active")
+                  .attr("type", "button")
+                  .on("click", Msg.AccountStartSignIn())
+                  .children("Sign in with route.bible"),
+                h.button
+                  .class("drop-pill")
+                  .attr("type", "button")
+                  .on("click", Msg.ImportLeaf())
+                  .children("Import study…"),
+                h.button
+                  .class("drop-pill")
+                  .attr("type", "button")
+                  .on("click", Msg.StartBlankStudy())
+                  .children("Start blank"),
+                h.button
+                  .class("migration-dismiss-btn")
+                  .attr("type", "button")
+                  .attr("aria-label", "Dismiss sample study bar")
+                  .on("click", Msg.DismissWelcome())
+                  .children(icon(h, I.close, 13)),
+              ),
+            )
+          : null,
+
         prevChap
           ? h.div.class("prev-chapter-wrap").children(
               h.button
@@ -5941,8 +7209,10 @@ export const App = Html.component({
           const blocks = layoutForChapter(chapKey);
           const chapBookCode = chapKey.split(".")[0];
           const prevChapBookCode = chapIdx > 0 ? model.visibleChapters[chapIdx - 1].split(".")[0] : null;
-          const showBookEyebrow = chapBookCode !== prevChapBookCode;
+          const isFirstChapOfBook = chapBookCode !== prevChapBookCode;
+          const isNewBookBreak = chapIdx > 0 && isFirstChapOfBook;
           const chapBookNotes = bookNotesByBook.get(chapBookCode) ?? [];
+          const visibleBookNotes = chapBookNotes.filter((n) => !isUnverifiedAi(n.blame));
           const chapReads = readsByChapter.get(chapKey) ?? [];
           const chapReadToday = chapReads.some((r) => r.date === todayIso);
           const chapNotes = chapterNotesByChapter.get(chapKey) ?? [];
@@ -5951,30 +7221,9 @@ export const App = Html.component({
 
           return h.section
             .key(`sec:${chapKey}`)
-            .class("chapter-section")
+            .class("chapter-section", isNewBookBreak && "is-new-book")
             .attr("data-chapter", chapKey)
             .children(
-              showBookEyebrow
-                ? h.button
-                    .class("book-eyebrow", sel?.canonical === chapBookCode && "is-selected")
-                    .attr("type", "button")
-                    .attr(
-                      "title",
-                      chapBookNotes.length > 0
-                        ? `View or edit book notes on ${BOOK_BY_CODE.get(chapBookCode)?.name ?? chapBookCode}`
-                        : `Add a book-level note on ${BOOK_BY_CODE.get(chapBookCode)?.name ?? chapBookCode}`,
-                    )
-                    .on("click", Msg.SelectScopeRef({ ref: chapBookCode }))
-                    .children(
-                      BOOK_BY_CODE.get(chapBookCode)?.name ?? chapBookCode,
-                      chapBookNotes.length > 0
-                        ? h.span.class("book-eyebrow-meta").children(
-                            ` · ${chapBookNotes.length} book ${chapBookNotes.length === 1 ? "note" : "notes"}`,
-                          )
-                        : null,
-                    )
-                : null,
-
               h.div.class("chapter-head-row").children(
                 h.h1
                   .class("chapter-heading", sel?.canonical === chapKey && "is-selected")
@@ -5984,26 +7233,42 @@ export const App = Html.component({
                     chapterDisplayTitle(chapKey, model.viewV11n),
                     hasPendingChapAi ? h.span.class("chap-ai-dot").children("·") : null,
                   ),
-                h.button
-                  .class("chapter-read-btn", chapReadToday && "is-done", chapReads.length > 0 && "has-reads")
-                  .attr("type", "button")
-                  .attr(
-                    "title",
-                    chapReads.length > 0
-                      ? `Dates read: ${chapReads.map((r) => (r.plan ? `${r.date} (${r.plan})` : r.date)).join(", ")}`
-                      : `Log today (${todayIso}) as read for ${humanRefLabel(chapKey)}`,
-                  )
-                  .on("click", Msg.MarkReadToday({ ref: chapKey }))
-                  .children(
-                    icon(h, I.check, 12),
-                    chapReadToday
-                      ? chapReads.length > 1
-                        ? `Read · ${chapReads.length}×`
-                        : "Read"
-                      : chapReads.length > 0
-                        ? `Mark read · ${chapReads.length}×`
-                        : "Mark read",
-                  ),
+                h.div.class("chapter-head-actions").children(
+                  isFirstChapOfBook && visibleBookNotes.length > 0
+                    ? h.button
+                        .class("chapter-meta-btn", sel?.canonical === chapBookCode && "is-selected")
+                        .attr("type", "button")
+                        .attr(
+                          "title",
+                          `View or edit book notes on ${BOOK_BY_CODE.get(chapBookCode)?.name ?? chapBookCode}`,
+                        )
+                        .on("click", Msg.SelectScopeRef({ ref: chapBookCode }))
+                        .children(
+                          icon(h, I.note, 12),
+                          `${visibleBookNotes.length} book ${visibleBookNotes.length === 1 ? "note" : "notes"}`,
+                        )
+                    : null,
+                  h.button
+                    .class("chapter-read-btn", chapReadToday && "is-done", chapReads.length > 0 && "has-reads")
+                    .attr("type", "button")
+                    .attr(
+                      "title",
+                      chapReads.length > 0
+                        ? `Dates read: ${chapReads.map((r) => (r.plan ? `${r.date} (${r.plan})` : r.date)).join(", ")}`
+                        : `Log today (${todayIso}) as read for ${humanRefLabel(chapKey)}`,
+                    )
+                    .on("click", Msg.MarkReadToday({ ref: chapKey }))
+                    .children(
+                      icon(h, I.check, 12),
+                      chapReadToday
+                        ? chapReads.length > 1
+                          ? `Read · ${chapReads.length}×`
+                          : "Read"
+                        : chapReads.length > 0
+                          ? `Mark read · ${chapReads.length}×`
+                          : "Mark read",
+                    ),
+                ),
               ),
 
               visibleChapNotes.length > 0
@@ -6115,69 +7380,67 @@ export const App = Html.component({
                       ? h.aside.class("wide-margin").children(
                           ...paraSideNotes.map(({ ref, verseLabel, notes }) => {
                             const isToggled = toggledMarginSet.has(ref);
-                            const isExpanded =
-                              model.marginNotes === "preview" ? !isToggled : isToggled;
+                            const isPreviewMode = model.marginNotes === "preview";
+                            const isExpanded = isPreviewMode && !isToggled;
                             const noteCountLabel =
                               notes.length > 1 ? `${notes.length} notes` : "note";
-                              return h.div
-                                .key(`sn:${ref}`)
-                                .class("sidenote", isExpanded ? "is-open" : "is-collapsed")
-                                .children(
-                                  h.div.class("sidenote-head").children(
-                                    h.button
-                                      .class("sidenote-toggle")
-                                      .attr("type", "button")
-                                      .attr("aria-expanded", isExpanded ? "true" : "false")
-                                      .attr(
-                                        "aria-label",
-                                        isExpanded
-                                          ? `Hide margin ${noteCountLabel} on verse ${verseLabel}`
-                                          : `Preview margin ${noteCountLabel} on verse ${verseLabel}`,
-                                      )
-                                      .attr(
-                                        "title",
-                                        isExpanded
-                                          ? `Hide ${noteCountLabel} preview on v. ${verseLabel}`
-                                          : `Preview ${noteCountLabel} on v. ${verseLabel}`,
-                                      )
-                                      .on("click", Msg.ToggleMarginNote({ ref }))
-                                      .children(
-                                        icon(h, I.note, 12),
-                                        h.span.class("sn-num").children(verseLabel),
-                                        notes.length > 1
-                                          ? h.span.class("sn-count").children(`· ${notes.length}`)
-                                          : null,
-                                        isExpanded
-                                          ? h.span.class("sn-hide-label").children("Hide")
-                                          : null,
-                                      ),
-                                    h.button
-                                      .class("sn-open-btn")
-                                      .attr("type", "button")
-                                      .attr("title", `Open full ${noteCountLabel} popup for v. ${verseLabel}`)
-                                      .on("click", Msg.OpenVerseDock({ ref }))
-                                      .children("Open"),
+                            return h.div
+                              .key(`sn:${ref}`)
+                              .class("sidenote", isExpanded ? "is-open" : "is-collapsed")
+                              .children(
+                                h.button
+                                  .class("sidenote-toggle")
+                                  .attr("type", "button")
+                                  .attr("aria-expanded", isPreviewMode ? (isExpanded ? "true" : "false") : undefined)
+                                  .attr(
+                                    "aria-label",
+                                    isPreviewMode
+                                      ? isExpanded
+                                        ? `Hide margin ${noteCountLabel} on verse ${verseLabel}`
+                                        : `Show margin ${noteCountLabel} on verse ${verseLabel}`
+                                      : `Open ${noteCountLabel} on verse ${verseLabel}`,
+                                  )
+                                  .attr(
+                                    "title",
+                                    isPreviewMode
+                                      ? isExpanded
+                                        ? `Hide ${noteCountLabel} on v. ${verseLabel}`
+                                        : `Show ${noteCountLabel} on v. ${verseLabel}`
+                                      : `Open ${noteCountLabel} on v. ${verseLabel}`,
+                                  )
+                                  .on(
+                                    "click",
+                                    isPreviewMode
+                                      ? Msg.ToggleMarginNote({ ref })
+                                      : Msg.OpenVerseDock({ ref }),
+                                  )
+                                  .children(
+                                    icon(h, I.note, 12),
+                                    h.span.class("sn-num").children(verseLabel),
+                                    notes.length > 1
+                                      ? h.span.class("sn-count").children(`· ${notes.length}`)
+                                      : null,
                                   ),
-                                  isExpanded
-                                    ? h.div
-                                        .class("sidenote-body")
-                                        .attr("role", "button")
-                                        .attr("tabindex", "0")
-                                        .attr("title", `Click to open full ${noteCountLabel} popup for v. ${verseLabel}`)
-                                        .on("click", Msg.OpenVerseDock({ ref }))
-                                        .on(
-                                          "keydown",
-                                          ({ key }) =>
-                                            key === "Enter" || key === " "
-                                              ? Msg.OpenVerseDock({ ref })
-                                              : undefined,
-                                          { preventDefault: true },
-                                        )
-                                        .children(
-                                          ...notes.map((note) =>
-                                            h.div
-                                              .key(`sn-item:${note.id}`)
-                                              .class("sidenote-item")
+                                isExpanded
+                                  ? h.div
+                                      .class("sidenote-body")
+                                      .attr("role", "button")
+                                      .attr("tabindex", "0")
+                                      .attr("title", `Open ${noteCountLabel} on v. ${verseLabel}`)
+                                      .on("click", Msg.OpenVerseDock({ ref }))
+                                      .on(
+                                        "keydown",
+                                        ({ key }) =>
+                                          key === "Enter" || key === " "
+                                            ? Msg.OpenVerseDock({ ref })
+                                            : undefined,
+                                        { preventDefault: true },
+                                      )
+                                      .children(
+                                        ...notes.map((note) =>
+                                          h.div
+                                            .key(`sn-item:${note.id}`)
+                                            .class("sidenote-item")
                                               .children(
                                                 renderInlineNote(
                                                   h,
@@ -6238,21 +7501,22 @@ export const App = Html.component({
                         h.div.class("xc-modal-head").children(
                           h.div.class("xc-modal-title-wrap").children(
                             h.button
-                              .class("xc-back-btn")
+                              .class("nav-ico-btn")
                               .attr("type", "button")
+                              .attr("aria-label", `Back to ${humanRefLabel(sel.canonical)}`)
                               .attr("title", `Back to ${humanRefLabel(sel.canonical)}`)
                               .on("click", Msg.CloseXrefPreview())
-                              .children("← Back"),
-                            h.span.class("qrs-kicker").children("Compare passages"),
+                              .children(icon(h, I.arrowLeft, 15)),
+                            h.span.class("qrs-kicker").children("Compare"),
                             h.span.class("xc-tr-badge").children(model.translation),
                           ),
                           h.div.class("xc-head-actions").children(
                             h.button
                               .class("xc-jump-btn")
                               .attr("type", "button")
-                              .attr("title", `Navigate to ${humanRefLabel(activeXrefPreview.targetRef)}`)
+                              .attr("title", `Jump to ${humanRefLabel(activeXrefPreview.targetRef)}`)
                               .on("click", Msg.JumpToRef({ ref: activeXrefPreview.targetRef }))
-                              .children(`Jump to ${humanRefLabel(activeXrefPreview.targetRef)} ↗`),
+                              .children(`${humanRefLabel(activeXrefPreview.targetRef)} ↗`),
                             h.kbd.class("xc-esc-kbd").children("ESC"),
                             h.button
                               .class("nav-ico-btn")
@@ -6328,6 +7592,42 @@ export const App = Html.component({
                         h.div.class("xc-modal-head study-modal-head").children(
                           h.span.class("dock-ref").children(
                             h.span.class("study-modal-ref").children(humanRefLabel(sel.canonical)),
+                            ...(() => {
+                              if (!sel.isChapterOrBook) return [];
+                              const scopeParsed = parseRef(sel.canonical);
+                              if (!scopeParsed) return [];
+                              const scopeBook = scopeParsed.book;
+                              const scopeBookName = BOOK_BY_CODE.get(scopeBook)?.name ?? scopeBook;
+                              const scopeBookNoteCount = (bookNotesByBook.get(scopeBook) ?? []).length;
+                              if (scopeParsed.chapter !== null) {
+                                return [
+                                  h.button
+                                    .class("dock-scope-btn")
+                                    .attr("type", "button")
+                                    .attr("title", `Switch to book-level notes for ${scopeBookName}`)
+                                    .on("click", Msg.SelectScopeRef({ ref: scopeBook }))
+                                    .children(
+                                      scopeBookNoteCount > 0
+                                        ? `Book · ${scopeBookNoteCount}`
+                                        : "Book notes",
+                                    ),
+                                ];
+                              }
+                              const curChapMatchesBook = model.currentChapter.startsWith(`${scopeBook}.`);
+                              return [
+                                h.span.class("dock-count").children("Book"),
+                                ...(curChapMatchesBook
+                                  ? [
+                                      h.button
+                                        .class("dock-scope-btn")
+                                        .attr("type", "button")
+                                        .attr("title", `Back to ${humanRefLabel(model.currentChapter)}`)
+                                        .on("click", Msg.SelectScopeRef({ ref: model.currentChapter }))
+                                        .children(`← ${humanRefLabel(model.currentChapter)}`),
+                                    ]
+                                  : []),
+                              ];
+                            })(),
                             sel.verses.length > 1
                               ? h.span.class("dock-count").children(`${sel.verses.length} verses`)
                               : null,
@@ -6936,7 +8236,13 @@ export const App = Html.component({
                       .attr("type", "button")
                       .attr("title", "Download your study file as .leaf")
                       .on("click", Msg.ExportLeaf())
-                      .children("Export"),
+                      .children(".leaf"),
+                    h.button
+                      .class("drop-pill")
+                      .attr("type", "button")
+                      .attr("title", "Download clean Markdown (.md)")
+                      .on("click", Msg.ExportMarkdown({ wikilinks: false }))
+                      .children(".md"),
                   )
                 : null,
             ),
@@ -7296,256 +8602,370 @@ export const App = Html.component({
                     const isAheadOfGitHub = sourceAheadOfGitHub || layersAheadOfGitHub;
                     const hasUnpushed = connected ? isAheadOfGitHub : isDirty;
                     const diffBaseSource = connected ? (model.ghSyncedSource ?? "") : (latest?.source ?? "");
-                    const rawFileUrl = connected
-                      ? `https://github.com/${model.ghOwner}/${model.ghRepo}/blob/${encodeURIComponent(model.ghBranch)}/${model.ghPath}`
-                      : "";
-                    const statusLabel =
-                      model.ghStatus === "syncing"
-                        ? "Syncing…"
-                        : model.ghStatus === "connecting"
-                          ? "Connecting…"
-                          : model.ghStatus === "needs_init"
-                            ? "Ready to initialize"
-                            : model.ghStatus === "needs_choice"
-                              ? "Choose starting file"
-                              : model.ghStatus === "offline"
-                                ? "Offline"
-                                : model.ghStatus === "error"
-                                  ? "Attention"
-                                  : hasUnpushed
-                                    ? model.ghAutoSync
-                                      ? "Syncing…"
-                                      : !model.ghRemoteExists
-                                        ? "Not pushed"
-                                        : "Unpushed"
-                                    : model.ghStatus === "synced"
-                                      ? `Synced · ${formatSyncTimeAgo(model.ghLastSyncedAt)}`
-                                      : "Local only";
                     const showTokenForm =
-                      !connected &&
+                      !model.coldBackupConnected &&
                       model.ghStatus !== "picking_repo" &&
                       model.ghStatus !== "connecting" &&
                       (!model.ghOAuthEnabled || model.ghTokenFormOpen);
 
+                    const canFolderSync = supportsLocalFolderSync();
+                    const coldRepoUrl =
+                      model.coldBackupOwner && model.coldBackupRepo
+                        ? `https://github.com/${model.coldBackupOwner}/${model.coldBackupRepo}/blob/${encodeURIComponent(model.coldBackupBranch)}/${model.coldBackupPath}`
+                        : null;
+                    const coldStatusLabel = model.coldBackupBusy
+                      ? "Syncing…"
+                      : model.coldBackupError
+                        ? "Error"
+                        : model.coldBackupDirty
+                          ? "Queued"
+                          : model.coldBackupLastAt
+                            ? formatSyncTimeAgo(model.coldBackupLastAt)
+                            : "Auto";
+                    const accountStatsTitle = (() => {
+                      const parts: string[] = [];
+                      if (model.accountMarksCount > 0) parts.push(`${model.accountMarksCount} marks`);
+                      if (model.accountNotesCount > 0) parts.push(`${model.accountNotesCount} notes`);
+                      if (model.accountReadsCount > 0) parts.push(`${model.accountReadsCount} read`);
+                      return parts.length > 0 ? parts.join(" · ") : "Live sync";
+                    })();
+                    const showColdSetup =
+                      Boolean(model.accountUserId) &&
+                      !model.coldBackupConnected &&
+                      (model.ghSectionOpen ||
+                        model.ghStatus === "connecting" ||
+                        model.ghStatus === "picking_repo");
+
                     return h.div.class("drawer-panel-col history-col").children(
                       h.div.class("history-top").children(
-                        // Single compact remote/sync bar
-                        connected
-                          ? h.div.class("sync-bar-head").children(
-                              h.a
-                                .class("sync-repo-link")
-                                .attr("href", rawFileUrl)
-                                .attr("target", "_blank")
-                                .attr("rel", "noreferrer")
-                                .attr("title", `Branch: ${model.ghBranch} — open on GitHub`)
-                                .children(
-                                  icon(h, I.gitBranch, 13),
-                                  `${model.ghOwner}/${model.ghRepo} · ${model.ghPath} ↗`,
-                                ),
-                              h.span
-                                .class(
-                                  "sync-pill",
-                                  model.ghStatus === "synced" && !hasUnpushed && "is-ok",
-                                  (model.ghStatus === "error" ||
-                                    model.ghStatus === "offline" ||
-                                    needsDecision ||
-                                    hasUnpushed) &&
-                                    "is-warn",
-                                )
-                                .children(statusLabel),
-                            )
-                          : model.ghStatus === "connecting"
-                            ? h.div.class("sync-bar-head").children(
-                                h.span.class("sync-micro-hint").children("Connecting to GitHub…"),
-                              )
-                          : model.ghStatus === "picking_repo"
-                            ? h.div.class("sync-setup").children(
-                                model.ghRepos.length > 0
-                                  ? h.div.class("sync-note").children(
-                                      `Signed in as ${model.ghLogin ?? "GitHub"}. Choose the repository for your study file:`,
-                                    )
-                                  : h.div.class("sync-note").children(
-                                      `Signed in as ${model.ghLogin ?? "GitHub"}. Grant Interleaf access to one private repository on GitHub:`,
-                                    ),
-                                model.ghRepos.length > 0
-                                  ? h.div.class("sync-repo-list").children(
-                                      ...model.ghRepos.slice(0, 8).map((r) =>
-                                        h.button
-                                          .key(`ghr:${r.fullName}`)
-                                          .class("import-tag-chip", model.ghRepoDraft === r.fullName && "is-active")
-                                          .attr("type", "button")
-                                          .on("click", Msg.GitHubPickRepo({ fullName: r.fullName, branch: r.defaultBranch }))
-                                          .children(`${r.fullName}${r.isPrivate ? " (private)" : ""}`),
-                                      ),
-                                    )
-                                  : null,
-                                model.ghRepos.length > 0
-                                  ? h.div.class("sync-form-grid").children(
-                                      h.input
-                                        .class("import-tag-input")
-                                        .attr("type", "text")
-                                        .attr("placeholder", "owner/bible-study")
-                                        .value(model.ghRepoDraft)
-                                        .on("input", ({ value }) => Msg.GitHubRepoDraftInput({ value })),
-                                      h.input
-                                        .class("import-tag-input sync-small-input")
-                                        .attr("type", "text")
-                                        .attr("placeholder", "study.leaf")
-                                        .value(model.ghPathDraft)
-                                        .on("input", ({ value }) => Msg.GitHubPathDraftInput({ value })),
-                                      h.button
-                                        .class("drop-pill is-active")
-                                        .attr("type", "button")
-                                        .on("click", Msg.GitHubConnectSubmit())
-                                        .children("Connect"),
-                                    )
-                                  : h.div.class("sync-actions-row").children(
-                                      h.button
-                                        .class("drop-pill is-active")
-                                        .attr("type", "button")
-                                        .on("click", Msg.GitHubStartOAuth({ intent: "install" }))
-                                        .children("Choose repository on GitHub"),
-                                      h.a
-                                        .class("drop-pill")
-                                        .attr("href", "https://github.com/new?name=bible-study&visibility=private")
-                                        .attr("target", "_blank")
-                                        .attr("rel", "noreferrer")
-                                        .children("New private repo ↗"),
-                                      h.button
-                                        .class("sync-link-btn")
-                                        .attr("type", "button")
-                                        .on("click", Msg.GitHubDisconnect())
-                                        .children("Cancel"),
-                                    ),
-                              )
-                            : h.div.class("sync-setup").children(
+                        // 1. Single primary Sync & Cold-Storage card
+                        h.div.class("local-backup-card").children(
+                          model.accountUserId
+                            ? h.div.class("room-active-col").children(
                                 h.div.class("sync-bar-head").children(
                                   h.span.class("sync-local-label").children(
-                                    icon(h, I.gitBranch, 13),
-                                    "Local only",
+                                    h.span.class(
+                                      "local-status-dot",
+                                      model.accountStatus !== "connected" && "is-warn",
+                                    ),
+                                    h.span.children(model.accountUserName || "route.bible"),
                                   ),
-                                  model.ghOAuthEnabled
-                                    ? h.button
-                                        .class("drop-pill")
-                                        .attr("type", "button")
-                                        .on("click", Msg.GitHubStartOAuth({ intent: "signin" }))
-                                        .children("Connect GitHub")
+                                  h.span
+                                    .class("sync-pill", model.accountStatus === "connected" ? "is-ok" : "is-warn")
+                                    .attr("title", accountStatsTitle)
+                                    .children(
+                                      model.accountStatus === "connected"
+                                        ? "Live"
+                                        : model.accountStatus === "reconnecting"
+                                          ? "Reconnecting"
+                                          : "Connecting",
+                                    ),
+                                ),
+                                h.div.class("sync-micro-row").children(
+                                  h.a
+                                    .class("sync-link-btn")
+                                    .attr("href", "https://route.bible/schedule")
+                                    .attr("target", "_blank")
+                                    .attr("rel", "noreferrer")
+                                    .children("Schedule ↗"),
+                                  h.span.class("sync-sep").children("·"),
+                                  h.a
+                                    .class("sync-link-btn")
+                                    .attr("href", "https://route.bible/account")
+                                    .attr("target", "_blank")
+                                    .attr("rel", "noreferrer")
+                                    .children("Account ↗"),
+                                  h.span.class("sync-sep").children("·"),
+                                  h.button
+                                    .class("sync-link-btn")
+                                    .attr("type", "button")
+                                    .on("click", Msg.AccountSignOut())
+                                    .children("Sign out"),
+                                ),
+                                // Automatic GitHub cold backup (UserLeafDO.alarm())
+                                h.div.class("cold-backup-row").children(
+                                  model.coldBackupConnected
+                                    ? h.div.class("room-active-col").children(
+                                        h.div.class("sync-bar-head").children(
+                                          h.a
+                                            .class("sync-repo-link")
+                                            .attr("href", coldRepoUrl ?? "#")
+                                            .attr("target", "_blank")
+                                            .attr("rel", "noreferrer")
+                                            .attr(
+                                              "title",
+                                              `Automatic GitHub backup (${model.coldBackupBranch}:${model.coldBackupPath})`,
+                                            )
+                                            .children(
+                                              icon(h, I.gitBranch, 13),
+                                              `${model.coldBackupOwner}/${model.coldBackupRepo} ↗`,
+                                            ),
+                                          h.span
+                                            .class(
+                                              "sync-pill",
+                                              model.coldBackupError ? "is-warn" : "is-ok",
+                                            )
+                                            .children(coldStatusLabel),
+                                        ),
+                                        h.div.class("sync-micro-row").children(
+                                          h.button
+                                            .class("sync-link-btn")
+                                            .attr("type", "button")
+                                            .on("click", Msg.ColdBackupAction({ action: "backup" }))
+                                            .children(model.coldBackupBusy ? "Syncing…" : "Sync"),
+                                          h.span.class("sync-sep").children("·"),
+                                          h.button
+                                            .class("sync-link-btn")
+                                            .attr("type", "button")
+                                            .attr("title", "Pull & merge edits from GitHub")
+                                            .on("click", Msg.ColdBackupAction({ action: "pull" }))
+                                            .children("Pull"),
+                                          h.span.class("sync-sep").children("·"),
+                                          h.button
+                                            .class("sync-link-btn")
+                                            .attr("type", "button")
+                                            .on("click", Msg.ColdBackupDisconnect())
+                                            .children("Disconnect"),
+                                        ),
+                                      )
+                                    : h.div.class("room-active-col").children(
+                                        h.div.class("sync-bar-head").children(
+                                          h.span.class("obs-meta").children("GitHub backup"),
+                                          h.button
+                                            .class("drop-pill")
+                                            .attr("type", "button")
+                                            .on("click", Msg.ToggleGitHubSection())
+                                            .children(showColdSetup ? "Close" : "Enable"),
+                                        ),
+                                        showColdSetup
+                                          ? model.ghStatus === "connecting" || model.coldBackupBusy
+                                            ? h.span.class("sync-micro-hint").children("Connecting…")
+                                            : model.ghStatus === "picking_repo"
+                                              ? h.div.class("sync-setup").children(
+                                                  model.ghRepos.length > 0
+                                                    ? h.div.class("sync-repo-list").children(
+                                                        ...model.ghRepos.slice(0, 8).map((r) =>
+                                                          h.button
+                                                            .key(`ghr:${r.fullName}`)
+                                                            .class("import-tag-chip", model.ghRepoDraft === r.fullName && "is-active")
+                                                            .attr("type", "button")
+                                                            .on("click", Msg.GitHubPickRepo({ fullName: r.fullName, branch: r.defaultBranch }))
+                                                            .children(r.fullName),
+                                                        ),
+                                                      )
+                                                    : null,
+                                                  model.ghRepos.length > 0
+                                                    ? h.div.class("sync-form-grid").children(
+                                                        h.input
+                                                          .class("import-tag-input")
+                                                          .attr("type", "text")
+                                                          .attr("placeholder", "owner/repo")
+                                                          .value(model.ghRepoDraft)
+                                                          .on("input", ({ value }) => Msg.GitHubRepoDraftInput({ value })),
+                                                        h.input
+                                                          .class("import-tag-input sync-small-input")
+                                                          .attr("type", "text")
+                                                          .attr("placeholder", "study.leaf")
+                                                          .value(model.ghPathDraft)
+                                                          .on("input", ({ value }) => Msg.GitHubPathDraftInput({ value })),
+                                                        h.button
+                                                          .class("drop-pill is-active")
+                                                          .attr("type", "button")
+                                                          .on("click", Msg.GitHubConnectSubmit())
+                                                          .children("Enable"),
+                                                      )
+                                                    : h.div.class("sync-actions-row").children(
+                                                        h.button
+                                                          .class("drop-pill is-active")
+                                                          .attr("type", "button")
+                                                          .on("click", Msg.GitHubStartOAuth({ intent: "install" }))
+                                                          .children("Choose repo"),
+                                                        h.a
+                                                          .class("drop-pill")
+                                                          .attr("href", "https://github.com/new?name=bible-study&visibility=private")
+                                                          .attr("target", "_blank")
+                                                          .attr("rel", "noreferrer")
+                                                          .children("New repo ↗"),
+                                                      ),
+                                                )
+                                              : h.div.class("sync-setup").children(
+                                                  h.div.class("sync-micro-row").children(
+                                                    model.ghOAuthEnabled
+                                                      ? h.button
+                                                          .class("drop-pill is-active")
+                                                          .attr("type", "button")
+                                                          .on("click", Msg.GitHubStartOAuth({ intent: "signin" }))
+                                                          .children("Connect GitHub")
+                                                      : null,
+                                                    h.a
+                                                      .class("sync-link-btn")
+                                                      .attr("href", "https://github.com/new?name=bible-study&visibility=private")
+                                                      .attr("target", "_blank")
+                                                      .attr("rel", "noreferrer")
+                                                      .children("New repo ↗"),
+                                                    model.ghOAuthEnabled ? h.span.class("sync-sep").children("·") : null,
+                                                    model.ghOAuthEnabled
+                                                      ? h.button
+                                                          .class("sync-link-btn")
+                                                          .attr("type", "button")
+                                                          .on("click", Msg.GitHubToggleTokenForm())
+                                                          .children(model.ghTokenFormOpen ? "Hide" : "Token")
+                                                      : null,
+                                                  ),
+                                                  showTokenForm
+                                                    ? h.div.class("sync-token-form").children(
+                                                        h.div.class("sync-form-grid").children(
+                                                          h.input
+                                                            .class("import-tag-input")
+                                                            .attr("type", "text")
+                                                            .attr("aria-label", "GitHub repository (owner/repo)")
+                                                            .attr("placeholder", "owner/repo")
+                                                            .value(model.ghRepoDraft)
+                                                            .on("input", ({ value }) => Msg.GitHubRepoDraftInput({ value })),
+                                                          h.input
+                                                            .class("import-tag-input sync-small-input")
+                                                            .attr("type", "text")
+                                                            .attr("aria-label", "File path in repository")
+                                                            .attr("placeholder", "study.leaf")
+                                                            .value(model.ghPathDraft)
+                                                            .on("input", ({ value }) => Msg.GitHubPathDraftInput({ value })),
+                                                          h.input
+                                                            .class("import-tag-input sync-branch-input")
+                                                            .attr("type", "text")
+                                                            .attr("aria-label", "Git branch")
+                                                            .attr("placeholder", "main")
+                                                            .value(model.ghBranchDraft)
+                                                            .on("input", ({ value }) => Msg.GitHubBranchDraftInput({ value })),
+                                                        ),
+                                                        h.div.class("sync-form-grid").children(
+                                                          h.input
+                                                            .class("import-tag-input")
+                                                            .attr("type", "password")
+                                                            .attr("autocomplete", "off")
+                                                            .attr("aria-label", "Fine-grained GitHub token")
+                                                            .attr("placeholder", "github_pat_...")
+                                                            .value(model.ghTokenDraft)
+                                                            .on("input", ({ value }) => Msg.GitHubTokenDraftInput({ value }))
+                                                            .on(
+                                                              "keydown",
+                                                              ({ key }) => (key === "Enter" ? Msg.GitHubConnectSubmit() : undefined),
+                                                              { preventDefault: true },
+                                                            ),
+                                                          h.button
+                                                            .class("drop-pill is-active")
+                                                            .attr("type", "button")
+                                                            .on("click", Msg.GitHubConnectSubmit())
+                                                            .children("Enable"),
+                                                        ),
+                                                      )
+                                                    : null,
+                                                )
+                                          : null,
+                                      ),
+                                  model.coldBackupError || model.ghError
+                                    ? h.div.class("sync-error").children(
+                                        h.span.children(model.coldBackupError ?? model.ghError ?? ""),
+                                      )
                                     : null,
                                 ),
-                                showTokenForm
-                                  ? h.div.class("sync-token-form").children(
-                                      h.div.class("sync-form-grid").children(
-                                        h.input
-                                          .class("import-tag-input")
-                                          .attr("type", "text")
-                                          .attr("aria-label", "GitHub repository (owner/repo)")
-                                          .attr("placeholder", "owner/bible-study")
-                                          .value(model.ghRepoDraft)
-                                          .on("input", ({ value }) => Msg.GitHubRepoDraftInput({ value })),
-                                        h.input
-                                          .class("import-tag-input sync-small-input")
-                                          .attr("type", "text")
-                                          .attr("aria-label", "File path in repository")
-                                          .attr("placeholder", "study.leaf")
-                                          .value(model.ghPathDraft)
-                                          .on("input", ({ value }) => Msg.GitHubPathDraftInput({ value })),
-                                        h.input
-                                          .class("import-tag-input sync-branch-input")
-                                          .attr("type", "text")
-                                          .attr("aria-label", "Git branch")
-                                          .attr("placeholder", "main")
-                                          .value(model.ghBranchDraft)
-                                          .on("input", ({ value }) => Msg.GitHubBranchDraftInput({ value })),
-                                      ),
-                                      h.div.class("sync-form-grid").children(
-                                        h.input
-                                          .class("import-tag-input")
-                                          .attr("type", "password")
-                                          .attr("autocomplete", "off")
-                                          .attr("aria-label", "Fine-grained GitHub token")
-                                          .attr("placeholder", "github_pat_... (single repo · Contents: Read & Write)")
-                                          .value(model.ghTokenDraft)
-                                          .on("input", ({ value }) => Msg.GitHubTokenDraftInput({ value }))
-                                          .on(
-                                            "keydown",
-                                            ({ key }) => (key === "Enter" ? Msg.GitHubConnectSubmit() : undefined),
-                                            { preventDefault: true },
-                                          ),
-                                        h.button
-                                          .class("drop-pill is-active")
-                                          .attr("type", "button")
-                                          .on("click", Msg.GitHubConnectSubmit())
-                                          .children("Connect"),
-                                      ),
-                                    )
-                                  : null,
-                              ),
-
-                        // Explicit first-connect handshake: never silently push demo/local data!
-                        connected && model.ghStatus === "needs_init"
-                          ? h.div.class("sync-handshake").children(
-                              h.div.class("sync-note").children(
-                                `No ${model.ghPath} in this repository yet. Choose how to start (nothing has been pushed):`,
-                              ),
-                              h.div.class("sync-actions-row").children(
-                                h.button
-                                  .class("drop-pill", isPresetWorkspace && "is-active")
-                                  .attr("type", "button")
-                                  .on("click", Msg.GitHubResolveInit({ mode: "blank" }))
-                                  .children("Start blank study.leaf"),
-                                h.button
-                                  .class("drop-pill")
-                                  .attr("type", "button")
-                                  .on("click", Msg.ImportLeaf())
-                                  .children("Import file…"),
-                                h.button
-                                  .class("drop-pill", !isPresetWorkspace && "is-active")
-                                  .attr("type", "button")
-                                  .on("click", Msg.GitHubResolveInit({ mode: "push_current" }))
-                                  .children(
-                                    isPresetWorkspace
-                                      ? `Push sample (${localLines} lines)`
-                                      : `Push current (${localLines} lines)`,
-                                  ),
-                              ),
-                            )
-                          : connected && model.ghStatus === "needs_choice"
-                            ? h.div.class("sync-handshake").children(
-                                h.div.class("sync-note").children(
-                                  `This repository already has ${model.ghPath} (${model.ghRemoteLineCount} lines) and your browser has local edits (${localLines} lines):`,
-                                ),
-                                h.div.class("sync-actions-row").children(
-                                  h.button
-                                    .class("drop-pill is-active")
-                                    .attr("type", "button")
-                                    .on("click", Msg.GitHubResolveInit({ mode: "load_remote" }))
-                                    .children("Load from GitHub"),
-                                  h.button
-                                    .class("drop-pill")
-                                    .attr("type", "button")
-                                    .on("click", Msg.GitHubResolveInit({ mode: "merge_push" }))
-                                    .children("Merge & Push"),
-                                  h.button
-                                    .class("drop-pill")
-                                    .attr("type", "button")
-                                    .on("click", Msg.GitHubResolveInit({ mode: "keep_local" }))
-                                    .children("Keep local"),
-                                ),
                               )
-                            : !needsDecision
-                              ? h.div.class("history-commit-row").children(
+                            : h.div.class("sync-bar-head").children(
+                                h.span.class("sync-local-label").children(
+                                  h.span.class("local-status-dot"),
+                                  h.span.children("Local"),
+                                ),
+                                h.button
+                                  .class("drop-pill is-active")
+                                  .attr("type", "button")
+                                  .on("click", Msg.AccountStartSignIn())
+                                  .children(model.accountStatus === "connecting" ? "Connecting…" : "Sign in"),
+                              ),
+                          model.accountError
+                            ? h.div.class("sync-error").children(h.span.children(model.accountError))
+                            : null,
+                        ),
+
+                        // 2. Quiet collapsed disclosure for Exports, Folder & Snapshots
+                        h.div.class("exports-disclosure-card").children(
+                          h.button
+                            .class("gh-disclosure-btn")
+                            .attr("type", "button")
+                            .attr("aria-expanded", model.exportsSectionOpen ? "true" : "false")
+                            .on("click", Msg.ToggleExportsSection())
+                            .children(
+                              h.span.children("Export"),
+                              h.span.class("gh-disclosure-caret").children(model.exportsSectionOpen ? "▾" : "▸"),
+                            ),
+                          model.exportsSectionOpen
+                            ? h.div.class("exports-disclosure-body").children(
+                                h.div.class("local-export-strip").children(
+                                  h.button
+                                    .class("drop-pill")
+                                    .attr("type", "button")
+                                    .attr("title", "Download canonical .leaf study file")
+                                    .on("click", Msg.ExportLeaf())
+                                    .children(".leaf"),
+                                  h.button
+                                    .class("drop-pill")
+                                    .attr("type", "button")
+                                    .attr("title", "Download Markdown (.md)")
+                                    .on("click", Msg.ExportMarkdown({ wikilinks: false }))
+                                    .children(".md"),
+                                  h.button
+                                    .class("drop-pill")
+                                    .attr("type", "button")
+                                    .attr("title", "Download Obsidian Markdown with [[wikilinks]]")
+                                    .on("click", Msg.ExportMarkdown({ wikilinks: true }))
+                                    .children("Obsidian"),
+                                  h.button
+                                    .class("drop-pill")
+                                    .attr("type", "button")
+                                    .attr("title", "Download Git repository (.bundle)")
+                                    .on("click", Msg.ExportGitRepo())
+                                    .children(".bundle"),
+                                ),
+                                h.div.class("obsidian-bridge-row").children(
+                                  model.obsFolderName
+                                    ? h.div.class("sync-bar-head").children(
+                                        h.span.class("obs-folder-label").children(
+                                          `${model.obsFolderName}/`,
+                                          model.obsLastSyncedAt
+                                            ? h.span.class("obs-meta").children(` · ${formatSyncTimeAgo(model.obsLastSyncedAt)}`)
+                                            : null,
+                                        ),
+                                        h.div.class("obs-actions").children(
+                                          h.button
+                                            .class("drop-pill is-active")
+                                            .attr("type", "button")
+                                            .on("click", Msg.ObsidianSyncNow())
+                                            .children(model.obsSyncing ? "Syncing…" : "Sync"),
+                                          h.button
+                                            .class("sync-link-btn")
+                                            .attr("type", "button")
+                                            .on("click", Msg.ObsidianUnlinkFolder())
+                                            .children("Unlink"),
+                                        ),
+                                      )
+                                    : canFolderSync
+                                      ? h.div.class("sync-bar-head").children(
+                                          h.span.class("obs-meta").children("Local folder"),
+                                          h.button
+                                            .class("drop-pill")
+                                            .attr("type", "button")
+                                            .on("click", Msg.ObsidianLinkFolder())
+                                            .children(model.obsSyncing ? "Syncing…" : "Link…"),
+                                        )
+                                      : h.div.class("obs-meta").children("CLI: interleaf sync study.leaf ./vault"),
+                                  model.obsError
+                                    ? h.div.class("sync-error").children(h.span.children(model.obsError))
+                                    : null,
+                                ),
+                                h.div.class("history-commit-row").children(
                                   h.input
                                     .class("import-tag-input history-msg-input")
                                     .attr("type", "text")
                                     .attr("value", model.commitDraft)
-                                    .attr(
-                                      "placeholder",
-                                      hasUnpushed
-                                        ? "Commit message…"
-                                        : connected
-                                          ? "Working tree clean"
-                                          : "Snapshot message…",
-                                    )
+                                    .attr("placeholder", "Snapshot…")
                                     .on("input", ({ value }) => Msg.CommitDraftInput({ value }))
                                     .on(
                                       "keydown",
@@ -7553,100 +8973,14 @@ export const App = Html.component({
                                       { preventDefault: true },
                                     ),
                                   h.button
-                                    .class("drop-pill", hasUnpushed && "is-active")
+                                    .class("drop-pill")
                                     .attr("type", "button")
                                     .on("click", Msg.SaveCommitSnapshot())
-                                    .children(
-                                      connected
-                                        ? model.ghStatus === "syncing"
-                                          ? "Pushing…"
-                                          : "Commit & Push"
-                                        : "Commit",
-                                    ),
-                                )
-                              : null,
-
-                        // Quiet secondary controls strip (no competing primary buttons, no duplicate Graph link)
-                        connected
-                          ? h.div.class("sync-micro-row").children(
-                              h.button
-                                .class("sync-link-btn")
-                                .attr("type", "button")
-                                .attr("title", "Pull latest study.leaf from GitHub")
-                                .on("click", Msg.GitHubSyncNow())
-                                .children("Pull"),
-                              h.span.class("sync-sep").children("·"),
-                              h.button
-                                .class("sync-link-btn", model.ghAutoSync && "is-on")
-                                .attr("type", "button")
-                                .attr(
-                                  "title",
-                                  model.ghAutoSync
-                                    ? "Auto-sync is on: edits auto-commit after 2.5s"
-                                    : "Auto-sync is off: edits stay local until you click Commit & Push",
-                                )
-                                .on("click", Msg.GitHubToggleAutoSync())
-                                .children(`Auto-sync: ${model.ghAutoSync ? "On" : "Off"}`),
-                              h.span.class("sync-sep").children("·"),
-                              h.button
-                                .class("sync-link-btn")
-                                .attr("type", "button")
-                                .on("click", Msg.GitHubCopyClone())
-                                .children(model.copiedItem === "clone" ? "Copied ✓" : "Clone"),
-                              h.span.class("sync-sep").children("·"),
-                              h.button
-                                .class("sync-link-btn")
-                                .attr("type", "button")
-                                .attr("title", "Download full Git repository (.bundle)")
-                                .on("click", Msg.ExportGitRepo())
-                                .children(".bundle"),
-                              h.span.class("sync-sep").children("·"),
-                              h.button
-                                .class("sync-link-btn")
-                                .attr("type", "button")
-                                .on("click", Msg.GitHubDisconnect())
-                                .children("Disconnect"),
-                            )
-                          : h.div.class("sync-micro-row").children(
-                              h.button
-                                .class("sync-link-btn")
-                                .attr("type", "button")
-                                .attr("title", "Download your full Git history as a portable .bundle repo")
-                                .on("click", Msg.ExportGitRepo())
-                                .children("Export .bundle"),
-                              h.span.class("sync-sep").children("·"),
-                              h.a
-                                .class("sync-link-btn")
-                                .attr("href", "https://github.com/new?name=bible-study&visibility=private")
-                                .attr("target", "_blank")
-                                .attr("rel", "noreferrer")
-                                .children("New GitHub repo ↗"),
-                              model.ghOAuthEnabled
-                                ? h.span.class("sync-sep").children("·")
-                                : null,
-                              model.ghOAuthEnabled
-                                ? h.button
-                                    .class("sync-link-btn")
-                                    .attr("type", "button")
-                                    .on("click", Msg.GitHubToggleTokenForm())
-                                    .children(model.ghTokenFormOpen ? "Hide token" : "Use token")
-                                : null,
-                            ),
-
-                        model.ghError
-                          ? h.div.class("sync-error").children(
-                              h.span.children(model.ghError),
-                              connected && model.ghOAuthEnabled
-                                ? h.div.class("sync-error-actions").children(
-                                    h.button
-                                      .class("sync-link-btn")
-                                      .attr("type", "button")
-                                      .on("click", Msg.GitHubStartOAuth({ intent: "install" }))
-                                      .children("Manage repo access on GitHub ↗"),
-                                  )
-                                : null,
-                            )
-                          : null,
+                                    .children("Save"),
+                                ),
+                              )
+                            : null,
+                        ),
                       ),
                       h.div.class("history-list").children(
                         ...(hasUnpushed && !needsDecision

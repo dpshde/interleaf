@@ -12,5 +12,5 @@ Interleaf is an open-source, plain-text Bible study language (`.leaf`), a zero-d
 - **Strict human–AI boundary:** Every file declares `by <actor>`. AI-authored artifacts (`ai:*`) are always `proposed` until a human explicitly stamps `verified human:<id> YYYY-MM-DD`, which never erases the original `by ai:...` attribution. Never blur human study notes with AI suggestions in copy or UI.
 
 ## Naming
-- `Interleaf` (`.leaf`) is a **tentative working name** while the v0.1 spec matures. Note this briefly on top-level/about surfaces without apologizing for it on every button or tooltip.
+- `Interleaf` is the permanent project name (`.leaf` file extension).
 - Maintained by Dylan Shade (DPS Labs), MIT licensed.

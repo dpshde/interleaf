@@ -89,7 +89,31 @@ pub const BOOKS: &[BookMeta] = &[
     BookMeta { code: "3JN", name: "3 John", aliases: &["3jn", "3john", "3 john"], testament: "NT", section: "Epistles", chapters: 1, order: 63 },
     BookMeta { code: "JUD", name: "Jude", aliases: &["jud", "jude"], testament: "NT", section: "Epistles", chapters: 1, order: 64 },
     BookMeta { code: "REV", name: "Revelation", aliases: &["rev", "re", "revelation"], testament: "NT", section: "Apocalyptic", chapters: 22, order: 65 },
+    // Standard USFM 3.0 Deuterocanonical / Apocryphal books (Paratext eng.vrs)
+    BookMeta { code: "TOB", name: "Tobit", aliases: &["tob", "tobit"], testament: "DC", section: "Deuterocanon", chapters: 14, order: 66 },
+    BookMeta { code: "JDT", name: "Judith", aliases: &["jdt", "jdth", "judith"], testament: "DC", section: "Deuterocanon", chapters: 16, order: 67 },
+    BookMeta { code: "ESG", name: "Esther (Greek)", aliases: &["esg", "gkest", "greek esther", "addesth", "additions to esther"], testament: "DC", section: "Deuterocanon", chapters: 10, order: 68 },
+    BookMeta { code: "WIS", name: "Wisdom of Solomon", aliases: &["wis", "wisd", "wisdom", "wisdom of solomon"], testament: "DC", section: "Deuterocanon", chapters: 19, order: 69 },
+    BookMeta { code: "SIR", name: "Sirach", aliases: &["sir", "sirach", "ecclus", "ecclesiasticus", "ben sira"], testament: "DC", section: "Deuterocanon", chapters: 51, order: 70 },
+    BookMeta { code: "BAR", name: "Baruch", aliases: &["bar", "baruch"], testament: "DC", section: "Deuterocanon", chapters: 6, order: 71 },
+    BookMeta { code: "LJE", name: "Letter of Jeremiah", aliases: &["lje", "epjer", "letter of jeremiah", "epistle of jeremiah"], testament: "DC", section: "Deuterocanon", chapters: 1, order: 72 },
+    BookMeta { code: "S3Y", name: "Song of the Three Young Men", aliases: &["s3y", "pr azar", "prayer of azariah", "song of the three", "song of the three young men"], testament: "DC", section: "Deuterocanon", chapters: 1, order: 73 },
+    BookMeta { code: "SUS", name: "Susanna", aliases: &["sus", "susanna"], testament: "DC", section: "Deuterocanon", chapters: 1, order: 74 },
+    BookMeta { code: "BEL", name: "Bel and the Dragon", aliases: &["bel", "bel and the dragon"], testament: "DC", section: "Deuterocanon", chapters: 1, order: 75 },
+    BookMeta { code: "1MA", name: "1 Maccabees", aliases: &["1ma", "1macc", "1 macc", "1 maccabees"], testament: "DC", section: "Deuterocanon", chapters: 16, order: 76 },
+    BookMeta { code: "2MA", name: "2 Maccabees", aliases: &["2ma", "2macc", "2 macc", "2 maccabees"], testament: "DC", section: "Deuterocanon", chapters: 15, order: 77 },
+    BookMeta { code: "1ES", name: "1 Esdras", aliases: &["1es", "1esd", "1 esd", "1 esdras"], testament: "DC", section: "Deuterocanon", chapters: 9, order: 78 },
+    BookMeta { code: "MAN", name: "Prayer of Manasseh", aliases: &["man", "prman", "pr man", "prayer of manasseh"], testament: "DC", section: "Deuterocanon", chapters: 1, order: 79 },
+    BookMeta { code: "PS2", name: "Psalm 151", aliases: &["ps2", "addps", "psalm 151"], testament: "DC", section: "Deuterocanon", chapters: 1, order: 80 },
+    BookMeta { code: "3MA", name: "3 Maccabees", aliases: &["3ma", "3macc", "3 macc", "3 maccabees"], testament: "DC", section: "Deuterocanon", chapters: 7, order: 81 },
+    BookMeta { code: "2ES", name: "2 Esdras", aliases: &["2es", "2esd", "2 esd", "2 esdras", "4 ezra"], testament: "DC", section: "Deuterocanon", chapters: 16, order: 82 },
+    BookMeta { code: "4MA", name: "4 Maccabees", aliases: &["4ma", "4macc", "4 macc", "4 maccabees"], testament: "DC", section: "Deuterocanon", chapters: 18, order: 83 },
+    BookMeta { code: "DAG", name: "Daniel (Greek)", aliases: &["dag", "gkdan", "greek daniel"], testament: "DC", section: "Deuterocanon", chapters: 14, order: 84 },
 ];
+
+pub fn is_catholic_dc_book(code: &str) -> bool {
+    matches!(code, "TOB" | "JDT" | "WIS" | "SIR" | "BAR" | "1MA" | "2MA")
+}
 
 #[inline]
 fn lookup_usfm_fast(code: &str) -> Option<&'static BookMeta> {
@@ -107,7 +131,10 @@ fn lookup_usfm_fast(code: &str) -> Option<&'static BookMeta> {
         "COL" => 50, "1TH" => 51, "2TH" => 52, "1TI" => 53, "2TI" => 54,
         "TIT" => 55, "PHM" => 56, "HEB" => 57, "JAS" => 58, "1PE" => 59,
         "2PE" => 60, "1JN" => 61, "2JN" => 62, "3JN" => 63, "JUD" => 64,
-        "REV" => 65,
+        "REV" => 65, "TOB" => 66, "JDT" => 67, "ESG" => 68, "WIS" => 69,
+        "SIR" => 70, "BAR" => 71, "LJE" => 72, "S3Y" => 73, "SUS" => 74,
+        "BEL" => 75, "1MA" => 76, "2MA" => 77, "1ES" => 78, "MAN" => 79,
+        "PS2" => 80, "3MA" => 81, "2ES" => 82, "4MA" => 83, "DAG" => 84,
         _ => return None,
     };
     Some(&BOOKS[idx])
@@ -252,19 +279,34 @@ fn parse_ref_parts(raw: &str) -> Option<(&'static BookMeta, Option<u16>, Option<
     }
 
     let bytes = s.as_bytes();
+    // Handle exact bare book names first (including "Psalm 151", "S3Y", "PS2")
+    if let Some(book) = lookup_book(s) {
+        return Some((book, None, None, None, None));
+    }
+
+    // Handle 3-char USFM codes containing internal/trailing digits (S3Y, PS2) cleanly
     let mut split_at = bytes.len();
-    for i in 0..bytes.len() {
-        if bytes[i].is_ascii_digit() {
-            if i == 0 && bytes.len() > 1 && matches!(bytes[0], b'1' | b'2' | b'3') {
-                continue;
+    if bytes.len() > 3
+        && !bytes[..3].iter().any(|c| c.is_ascii_whitespace())
+        && matches!(bytes[3], b'.' | b' ' | b'\t')
+        && s.is_char_boundary(3)
+        && lookup_book(&s[..3]).is_some()
+    {
+        split_at = 3;
+    } else {
+        for i in 0..bytes.len() {
+            if bytes[i].is_ascii_digit() {
+                if i == 0 && bytes.len() > 1 && matches!(bytes[0], b'1' | b'2' | b'3' | b'4') {
+                    continue;
+                }
+                split_at = i;
+                break;
             }
-            split_at = i;
-            break;
         }
     }
 
     let book_raw = s[..split_at].trim().trim_end_matches('.');
-    let num_part = s[split_at..].trim();
+    let num_part = s[split_at..].trim().trim_start_matches('.').trim();
     let book = lookup_book(book_raw)?;
 
     if num_part.is_empty() {
@@ -345,7 +387,7 @@ pub fn ref_in_scope(ref_str: &str, scope: &str) -> bool {
     };
 
     let s = scope.trim();
-    if s.eq_ignore_ascii_case("OT") || s.eq_ignore_ascii_case("NT") {
+    if s.eq_ignore_ascii_case("OT") || s.eq_ignore_ascii_case("NT") || s.eq_ignore_ascii_case("DC") {
         return book.testament.eq_ignore_ascii_case(s);
     }
     if book.section.eq_ignore_ascii_case(s) {

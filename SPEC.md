@@ -8,7 +8,7 @@ It is designed around four durability rules:
 
 1. **Readable without software:** A `.leaf` file holding 50 years of Scripture study (~2–3 MB) must remain legible to human eyes in any plain-text viewer decades from now.
 2. **Structurally strict human–AI blame:** Every artifact carries unambiguous origin (`human:*`, `source:*`, `ai:*`, `group:*`). Illegal blame states are unrepresentable: an `ai:*` actor is **always** `proposed` until a `human:*` actor stamps `verified human:<id> [YYYY-MM-DD]`, preserving original AI attribution forever.
-3. **Translation & versification safety:** One `.leaf` file works across **any** Bible translation. Every coordinate anchors to a canonical Book–Chapter–Verse address (`ROM.8.1-4`, `ISA.52.13-53.12`) under a file-level versification (`v11n: eng` default, with the 1,189-chapter Protestant verse-count table embedded in every compliant parser). Translation is **never** a file-level lock; phrase-quoted marks (and optionally `read` entries) may carry an optional open-ended `[tr <CODE>]` tag (e.g. `[tr BSB]`, `[tr ESV]`, `[tr KJV]`) and degrade gracefully to verse-level when viewed in another translation.
+3. **Translation & versification safety:** One `.leaf` file works across **any** Bible translation. Every coordinate anchors to a canonical Book–Chapter–Verse address (`ROM.8.1-4`, `ISA.52.13-53.12`, `WIS.2.23`) under a file-level versification (`v11n: eng` default, `cath`, `org`, or `lxx`, with the complete Paratext `eng.vrs` verse-count table covering all 66 Protestant books + 19 standard USFM 3.0 Deuterocanonical/Apocryphal books embedded in every compliant parser). Translation is **never** a file-level lock; phrase-quoted marks (and optionally `read` entries) may carry an optional open-ended `[tr <CODE>]` tag (e.g. `[tr BSB]`, `[tr ESV]`, `[tr KJV]`) and degrade gracefully to verse-level when viewed in another translation.
 4. **Layered durability & multi-client conformance:** This specification is split into **Part I (Core Data Format)** and **Part II (Optional Rules & Query Layer)**. Part I is the finishable, freeze-target storage contract—small enough to re-implement in a weekend decades from now. Part II is optional compute that may evolve or be omitted without ever invalidating a `.leaf` file. Every client (Rust CLI, Web/TS, iOS, Obsidian, MCP, `route.bible`) proves conformance against the self-contained `vectors/v0.1.json` suite.
 
 ---
@@ -23,7 +23,7 @@ Top-level key-value directives (column 0). **`by` is mandatory (`E001`)**.
 
 ```text
 title "Romans 8 — Life in the Spirit"
-v11n eng                      # eng (default) | org | lxx
+v11n eng                      # eng (default) | cath | org | lxx
 by human:dylan                # required: human:<id> | source:<id> | ai:<model> | group:<id>
 date 2026-12-15               # optional ISO-8601 YYYY-MM-DD
 ```
@@ -42,7 +42,7 @@ date 2026-12-15               # optional ISO-8601 YYYY-MM-DD
 | Same-chapter range | `ROM.8.1-4` | `Rom 8:1-4` |
 | Cross-chapter pericope | `ISA.52.13-53.12` | `Isa 52:13-53:12`, `GEN.1.1-2.3` |
 
-* Compliant parsers MUST validate chapter and verse upper bounds against the canonical `v11n: eng` 1,189-chapter table without requiring Bible text to be loaded (e.g., `ROM.13.14` is valid; `ROM.13.15` fails with `E004`).
+* Compliant parsers MUST validate chapter and verse upper bounds against the embedded Paratext `eng.vrs` table (66 Protestant books / 1,189 chapters + 19 USFM 3.0 Deuterocanonical books: `TOB`, `JDT`, `ESG`, `WIS`, `SIR`, `BAR`, `LJE`, `S3Y`, `SUS`, `BEL`, `1MA`, `2MA`, `1ES`, `MAN`, `PS2`, `3MA`, `2ES`, `4MA`, `DAG`) without requiring Bible text to be loaded (e.g., `ROM.13.14` and `WIS.2.23` are valid; `ROM.13.15` and `TOB.15.1` fail with `E004`).
 
 ## 3. Passage Blocks (`@REF`)
 
@@ -115,12 +115,18 @@ rule "Auto-tag covenant notes" [by human:dylan]
 <verses|chapters|marks|xrefs|notes|reads|artifacts|chains> [where <expr>] [group by <field>] [order by <field> [asc|desc]] [limit <n>]
 ```
 
-* **Precedence (lowest to highest):** `or` < `and` < `not` < `( ... )` / `<field> <op> <value>`
-* **Operators:**
+* **Precedence (lowest to highest):** `or` < `and` < `not` < `( ... )` / `<field> <op> <value>` / `has` predicate / arrow predicate
+* **Operators & predicates:**
   * `=` / `!=` — exact canonical ref match on `ref`/`from`/`to`/`links`; exact or `*` suffix wildcard match on strings (`by = ai:*`, `date = 2026-*`, `tag = #just*`).
-  * `in` / `not in` — scope containment/overlap on `ref`/`from`/`to`/`links` (`OT`, `NT`, section, book, chapter, or pericope), or parenthesized value lists `(a, b, ...)` on any field (`tag in (#justification, #adoption)`, `book not in (ROM, GAL)`).
+  * `in` / `not in` — scope containment/overlap on `ref`/`from`/`to`/`links` (`OT`, `NT`, `DC`, section, book, chapter, or pericope), or parenthesized value lists `(a, b, ...)` on any field (`tag in (#justification, #adoption)`, `book not in (ROM, GAL)`).
   * `~` — case-insensitive substring `"..."` or regex `/.../i` containment on `text`, `text[<TR>]`, and string fields (`plan ~ "Church"`, `tag ~ "just"`).
   * `<`, `<=`, `>`, `>=` — lexicographical ISO date range (`date >= 2026-01-01 and date <= 2026-03-31`) or canonical Scripture order (`ref >= ROM.8.1 and ref <= ROM.8.17`).
+  * **Existence predicate (`has`):** `has <kind>`, `has (<k1>, <k2>)`, `has no <kind>`, `has no (<k1>, <k2>)`, and `not has <kind>` (`verses where has note`, `chapters where ref in ROM and has no read`). Legacy `has =`/`!=`/`in`/`not in` aliases remain accepted.
+  * **Cross-reference arrows (`->`, `<->`, `--`):**
+    * `A -> B` — directed link from `A` to `B` (inclusive of bidirectional `<->`; supports wildcard `*`, lists `(ISA, PSA)`, and leading shorthand `-> ISA.53`).
+    * `A <-> B` — strictly bidirectional (`<->`) link connecting `A` and `B` in either order (`ROM.8 <-> *`, `* <-> *`).
+    * `A -- B` — undirected link connecting `A` and `B` in either direction, whether `->` or `<->` (`ROM.8 -- *` includes outgoing, incoming, bidirectional, and internal links).
+    * Strictly one-way `->` (excluding `<->`) composes cleanly via `A -> B and not (A <-> B)`. Legacy `from`/`to` comparisons remain accepted.
 * **Core fields:**
   * Location & graph: `ref`, `from`, `to`, `links` (inline `[[REF]]` note links, `xref` targets + bidirectional `<->` endpoints, and `chain` hops), `scope` (`book | chapter | verse | range`), `book`, `testament`, `section`.
   * Provenance & artifact: `by`, `actor`, `verified`, `trusted`, `style`, `tag`, `rel`, `plan`, `tr`, `date`, `kind`, `file` (populated in multi-file queries), `bidirectional`.

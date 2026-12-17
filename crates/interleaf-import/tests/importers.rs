@@ -1,5 +1,8 @@
-use interleaf_core::parse_document;
-use interleaf_import::{import_to_leaf, ImportOptions};
+use interleaf_core::{combine_documents_to_source, parse_document, CombineOptions, LeafSourceFile};
+use interleaf_import::{
+    export_to_markdown, export_to_obsidian_vault, import_to_leaf, ExportMarkdownOptions,
+    ImportOptions,
+};
 
 #[test]
 fn importers_markdown_csv_youversion_logos_tsk_route_bible() {
@@ -113,4 +116,80 @@ fn importers_markdown_csv_youversion_logos_tsk_route_bible() {
     assert!(rb_res.source.contains("@GEN.4-7") && rb_res.source.contains("read 2026-01-02 [plan \"Church 2026\"]"));
     assert!(!rb_res.source.contains("@GEN.1-3"));
     assert!(parse_document(&rb_res.source).diagnostics.iter().all(|d| d.severity != "error"));
+}
+
+#[test]
+fn export_markdown_and_obsidian_round_trip() {
+    let sample = r#"title "Romans 8 — Life in the Spirit"
+v11n eng
+by human:dylan
+date 2026-12-16
+
+@ROM.8
+  read 2026-12-15 [plan "Church 2026"]
+
+@ROM.8.1-2
+  mark blue "no condemnation" #justification [tr BSB]
+  xref -> ROM.5.1, JHN.3.18 [rel parallel, by source:tsk]
+  xref -> ISA.53.5 [rel fulfills, by ai:gemini-4-neon]
+  note "Forensic acquittal in Christ." #justification
+
+chain "Seed of the Woman" [rel fulfills]
+  GEN.3.15 -> ISA.53.5 -> ROM.8.3
+"#;
+
+    // 1. Clean single-file Markdown export
+    let md = export_to_markdown(sample, &ExportMarkdownOptions::markdown_default());
+    assert!(md.contains("title: \"Romans 8 — Life in the Spirit\""));
+    assert!(md.contains("## Romans 8:1-2") || md.contains("## Romans 8:1–2"));
+    assert!(md.contains("Highlight: blue (BSB) #justification"));
+    assert!(md.contains("> \"no condemnation\""));
+    assert!(md.contains("Forensic acquittal in Christ."));
+    assert!(md.contains("ai:gemini-4-neon · proposed"), "AI provenance preserved visibly in Markdown");
+    assert!(md.contains("Read: 2026-12-15 *(plan \"Church 2026\")*"));
+    assert!(md.contains("## Chains"));
+
+    // 2. Round-trip import back into .leaf produces 0 errors and preserves marks, notes, xrefs, reads
+    let reimported = import_to_leaf(
+        &md,
+        &ImportOptions {
+            format: Some("markdown".into()),
+            by: Some("human:dylan".into()),
+            ..Default::default()
+        },
+    );
+    let parsed = parse_document(&reimported.source);
+    assert!(parsed.diagnostics.iter().all(|d| d.severity != "error"), "diags: {:?}", parsed.diagnostics);
+    assert_eq!(reimported.imported_marks, 1);
+    assert_eq!(reimported.imported_notes, 1);
+    assert_eq!(reimported.imported_xrefs, 3);
+    assert_eq!(reimported.imported_reads, 1);
+
+    // 3. Obsidian vault multi-file export + user note addition merge
+    let vault = export_to_obsidian_vault(sample, &ExportMarkdownOptions::obsidian_default());
+    assert_eq!(vault.book_count, 1);
+    assert_eq!(vault.chain_count, 1);
+    assert!(vault.files.iter().any(|f| f.path == "Index.md" && f.content.contains("[[Books/Romans|Romans]]")));
+    assert!(vault.files.iter().any(|f| f.path == "Books/Romans.md" && f.content.contains("[[ROM.5.1]]")));
+    assert!(vault.files.iter().any(|f| f.path == "Chains/Seed of the Woman.md" && f.content.contains("[[GEN.3.15|")));
+
+    // Simulate user adding a new note in Obsidian and syncing back into study.leaf
+    let user_note = "## Romans 8:28\nAll things work together for good. #providence\n";
+    let imported_user = import_to_leaf(
+        user_note,
+        &ImportOptions {
+            format: Some("obsidian".into()),
+            by: Some("human:dylan".into()),
+            ..Default::default()
+        },
+    );
+    let synced = combine_documents_to_source(
+        &[
+            LeafSourceFile { name: "study.leaf".into(), source: sample.into() },
+            LeafSourceFile { name: "obs.md".into(), source: imported_user.source },
+        ],
+        &CombineOptions { dedupe: true, ..Default::default() },
+    );
+    assert!(synced.source.contains("@ROM.8.28") && synced.source.contains("All things work together for good."));
+    assert!(synced.source.contains("ai:gemini-4-neon"));
 }

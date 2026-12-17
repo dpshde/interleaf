@@ -135,7 +135,7 @@ function highlightQueryLine(line) {
     return `<span class="tok-comment">${escapeHtml(line)}</span>`;
   }
   const tokenRe =
-    /("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\/(?:[^/\\]|\\.)+\/[a-z]*|\b(?:verses|chapters|marks|xrefs|notes|reads|artifacts|chains|where|group by|order by|limit|and|or|not|in|asc|desc)\b|\b(?:ai:[a-zA-Z0-9._*-]+)\b|\b[GH]\d{1,5}\b|\b\d{4}-\d{2}-\d{2}\b|#[a-zA-Z0-9_*-]+|\b(?:OT|NT|GEN|EXO|LEV|NUM|DEU|PSA|ISA|JHN|ROM|GAL|MAT|MRK|LUK|REV)(?:\.\d+(?:-\d+)?(?:\.\d+(?:-\d+)?)?)?\b|!=|<=|>=|[=<>~])/g;
+    /("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\/(?:[^/\\]|\\.)+\/[a-z]*|\b(?:verses|chapters|marks|xrefs|notes|reads|artifacts|chains|where|group by|order by|limit|has no|has|and|or|not|in|asc|desc)\b|\b(?:ai:[a-zA-Z0-9._*-]+)\b|\b[GH]\d{1,5}\b|\b\d{4}-\d{2}-\d{2}\b|#[a-zA-Z0-9_*-]+|\b(?:OT|NT|DC|GEN|EXO|LEV|NUM|DEU|PSA|ISA|JHN|ROM|GAL|MAT|MRK|LUK|REV)(?:\.\d+(?:-\d+)?(?:\.\d+(?:-\d+)?)?)?\b|<->|->|--|!=|<=|>=|[=<>~])/g;
   let out = "";
   let last = 0;
   for (const m of line.matchAll(tokenRe)) {
@@ -144,12 +144,12 @@ function highlightQueryLine(line) {
     const tok = m[0];
     let cls = "tok-ref";
     if (tok.startsWith('"') || tok.startsWith("'") || tok.startsWith("/")) cls = "tok-str";
-    else if (/^(verses|chapters|marks|xrefs|notes|reads|artifacts|chains|where|group by|order by|limit|and|or|not|in|asc|desc)$/.test(tok)) cls = "tok-kw";
+    else if (/^(verses|chapters|marks|xrefs|notes|reads|artifacts|chains|where|group by|order by|limit|has no|has|and|or|not|in|asc|desc)$/.test(tok)) cls = "tok-kw";
     else if (tok.startsWith("ai:")) cls = "tok-ai";
     else if (/^[GH]\d{1,5}$/.test(tok)) cls = "tok-strongs";
     else if (/^\d{4}-\d{2}-\d{2}$/.test(tok)) cls = "tok-date";
     else if (tok.startsWith("#")) cls = "tok-tag";
-    else if (/^(!=|<=|>=|[=<>~])$/.test(tok)) cls = "tok-op";
+    else if (/^(<->|->|--|!=|<=|>=|[=<>~])$/.test(tok)) cls = "tok-op";
     out += `<span class="${cls}">${escapeHtml(tok)}</span>`;
     last = idx + tok.length;
   }

@@ -20,6 +20,12 @@ import {
 } from "../src/core/github-sync";
 import { normalizeQueryClauses } from "../src/core/guide";
 import { contentHash } from "../src/core/idb-store";
+import {
+  syncLocalObsidianFolder,
+  type ObsidianEntryHandleLike,
+  type ObsidianFileHandleLike,
+  type ObsidianFolderHandleLike,
+} from "../src/core/obsidian-sync";
 import { extractOmniHighlightSpec, splitOmniHighlight } from "../src/core/omniHighlight";
 import { mergeLeafForSync } from "../src/core/sync-merge";
 import workerHandler from "../worker/index";
@@ -40,6 +46,8 @@ import {
   detectInlineIntent,
   evaluateQuery,
   evaluateRules,
+  exportToMarkdown,
+  exportToObsidianVault,
   extractChapterScript,
   formatDocument,
   guideDocumentDiagnostics,
@@ -545,6 +553,19 @@ assert(nachumEval.ok && nachumEval.items.some((it) => it.ref === "NAM.1.1"), "ve
 const nachamEval = evaluateQuery("verses where strongs = H5162", strongsTagged, [], "BSB", demoStudyProvider);
 assert(nachamEval.ok && nachamEval.items.length >= 90, `verses where strongs = H5162 matches >=90 OT verses (got ${nachamEval.items.length})`);
 
+// 12b. Deuterocanonical USFM 3.0 codes + v11n eng/cath/lxx chapter scoping parity
+assert(evaluateQuery("chapters", strongsTagged, [], "BSB", demoStudyProvider).items.length === 1189, "v11n eng unfiltered chapters stays 1,189");
+assert(evaluateQuery("chapters where ref in WIS", strongsTagged, [], "BSB", demoStudyProvider).items.length === 19, "chapters where ref in WIS returns 19 chapters");
+assert(evaluateQuery("chapters where ref in DC", strongsTagged, [], "BSB", demoStudyProvider).items.length === 217, "chapters where ref in DC returns 217 deuterocanonical chapters");
+const cathDoc = parseDocument("v11n cath\nby human:dylan\n@WIS.2.23\n  note \"Created for incorruption.\" #wisdom\n@1MA.2.50\n  read 2026-12-16\n@S3Y.1.29\n  mark gold\n");
+assert(cathDoc.diagnostics.length === 0, "v11n cath document with WIS/1MA/S3Y parses cleanly");
+assert(evaluateQuery("chapters", cathDoc, [], "BSB", demoStudyProvider).items.length === 1326, "v11n cath unfiltered chapters returns 1,326 (73 Catholic books)");
+assert(evaluateQuery("notes where ref in DC", cathDoc, [], "BSB", demoStudyProvider).items.length === 1, "notes where ref in DC matches WIS.2.23");
+assert(evaluateQuery("notes where ref in Deuterocanon", cathDoc, [], "BSB", demoStudyProvider).items.length === 1, "notes where ref in Deuterocanon matches WIS.2.23");
+const lxxDoc = parseDocument("v11n lxx\nby human:dylan\n@PS2.1.1\n  note \"Psalm 151.\"\n");
+assert(lxxDoc.diagnostics.length === 0, "v11n lxx document with PS2.1.1 parses cleanly");
+assert(evaluateQuery("chapters", lxxDoc, [], "BSB", demoStudyProvider).items.length === 1406, "v11n lxx unfiltered chapters returns 1,406 (85 USFM books)");
+
 // 13. Chapter-scoped script slice/splice round-trips & @Ref linkification
 const preset0 = PRESETS[0].source;
 const rom8Slice = extractChapterScript(preset0, "ROM.8");
@@ -773,7 +794,10 @@ for (const [badQ, expectChip] of [
   ["notes romans 8", "notes where ref in ROM.8"],
   ["verses where stongs = G4151", "verses where strongs = G4151"],
   ["verses where ref ~ ROM", "verses where ref in ROM"],
-  ["verses where has = notes", "verses where has = note"],
+  ["verses where has notes", "verses where has note"],
+  ["verses where has = notes", "verses where has note"],
+  ["chapters where has not read", "chapters where has no read"],
+  ["xrefs where rom 8 -> isa 53", "xrefs where ROM.8 -> ISA.53"],
   ["notes where author = human:dylan", "notes where by = human:dylan"],
 ] as const) {
   const errRes = evaluateQuery(badQ, baseDoc, baseRules, "BSB", demoStudyProvider);
@@ -786,6 +810,59 @@ for (const [badQ, expectChip] of [
   const fixedRes = evaluateQuery(expectChip, baseDoc, baseRules, "BSB", demoStudyProvider);
   assert(fixedRes.ok, `suggested query '${expectChip}' evaluates cleanly`);
 }
+
+// Canonical `has` & arrow query autocompletion
+const hasSpaceAc = completeQuery("verses where has ", "verses where has ".length, demoStudyProvider);
+assert(
+  hasSpaceAc[0]?.label === "note" && hasSpaceAc.some((c) => c.label === "no") && !hasSpaceAc.some((c) => c.label === "="),
+  `verses where has  completes canonical kinds + 'no' without '=' (got: ${hasSpaceAc.map((c) => c.label).join(", ")})`,
+);
+const hasNoPrefixAc = completeQuery("verses where has no", "verses where has no".length, demoStudyProvider);
+assert(
+  hasNoPrefixAc[0]?.label === "note" && hasNoPrefixAc.some((c) => c.label === "no"),
+  `verses where has no (no space) suggests 'note' first alongside 'no' (got: ${hasNoPrefixAc.map((c) => c.label).join(", ")})`,
+);
+const hasNoSpaceAc = completeQuery("chapters where has no ", "chapters where has no ".length, demoStudyProvider);
+assert(
+  hasNoSpaceAc[0]?.label === "read" && hasNoSpaceAc.some((c) => c.label === "note"),
+  `chapters where has no  leads with 'read' (got: ${hasNoSpaceAc.map((c) => c.label).join(", ")})`,
+);
+const hasListAc = completeQuery("verses where has (note, ", "verses where has (note, ".length, demoStudyProvider);
+assert(
+  hasListAc.some((c) => c.label === "mark") && hasListAc.some((c) => c.label === "read"),
+  `verses where has (note,  completes list values (got: ${hasListAc.map((c) => c.label).join(", ")})`,
+);
+const arrowRhsAc = completeQuery("xrefs where NT -> ", "xrefs where NT -> ".length, demoStudyProvider);
+assert(
+  arrowRhsAc.some((c) => c.label === "OT") && arrowRhsAc.some((c) => c.label === "*"),
+  `xrefs where NT ->  suggests scopes + '*' (got: ${arrowRhsAc.map((c) => c.label).join(", ")})`,
+);
+const arrowOpAc = completeQuery("xrefs where ROM.8 ", "xrefs where ROM.8 ".length, demoStudyProvider);
+assert(
+  arrowOpAc.some((c) => c.label === "->") && arrowOpAc.some((c) => c.label === "<->") && arrowOpAc.some((c) => c.label === "--"),
+  `xrefs where ROM.8  suggests ->, <->, -- (got: ${arrowOpAc.map((c) => c.label).join(", ")})`,
+);
+
+// Dynamic activeHumanActor support in shorthand lifting, query coach & completion
+assert(
+  liftShorthandToQuery("my notes", demoStudyProvider, "human:sarah")?.query === "notes where by = human:sarah" &&
+    liftShorthandToQuery("my highlights", demoStudyProvider, "human:sarah")?.query === "marks where by = human:sarah",
+  "liftShorthandToQuery uses activeActor for 'my notes' and 'my highlights'",
+);
+const sarahGuide = guideQuery("notes where by me", "Expected operator (=, !=, in, not in, ~, <, <=, >, >=) after 'by'", demoStudyProvider, {
+  activeActor: "human:sarah",
+});
+assert(
+  sarahGuide.chips.some((c) => c.query === "notes where by = human:sarah"),
+  `guideQuery resolves 'by me' to activeActor human:sarah (got: ${sarahGuide.chips.map((c) => c.query).join(", ")})`,
+);
+const sarahAc = completeQuery("notes where by = ", "notes where by = ".length, demoStudyProvider, {
+  activeActor: "human:sarah",
+});
+assert(
+  sarahAc[0]?.label === "human:sarah",
+  `completeQuery leads 'by = ' with activeActor human:sarah (got: ${sarahAc[0]?.label})`,
+);
 
 // 15. route.bible dataset-powered syntax autocomplete (TSK xrefs, pericopes, topics, entities, plans, grab-bcv)
 const xrefAc = completeScript("by human:dylan\n@ROM.8.1\n  xref -> ", "by human:dylan\n@ROM.8.1\n  xref -> ".length, "BSB", demoStudyProvider);
@@ -1381,6 +1458,107 @@ date 2026-12-16
       finalTree.some((e) => e.path === "layers/old-removed.leaf" && e.sha === null) &&
       !finalTree.some((e) => e.path === "layers/already-gone.leaf"),
     "atomic tree commit writes merged study.leaf + layers/tsk.leaf, deletes existing old-removed.leaf, and skips already-gone.leaf",
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Clean Markdown / Obsidian Export (Rust WASM) & Zero-Account Local Folder Sync
+// ---------------------------------------------------------------------------
+{
+  const mdOut = exportToMarkdown(PRESETS[0].source, {
+    wikilinks: false,
+    includeRules: true,
+    includeFrontmatter: true,
+  });
+  assert(mdOut.includes("interleaf-generated: true"), "exportToMarkdown emits YAML frontmatter");
+  assert(mdOut.includes("## Romans 8:1-2") || mdOut.includes("## Romans 8:1–2"), "exportToMarkdown emits readable passage headings");
+  assert(mdOut.includes("ai:gemini-4-neon · proposed"), "exportToMarkdown preserves strict AI provenance visibly");
+
+  const reimportMd = importToLeaf(mdOut, { format: "markdown", by: "human:dylan" });
+  assert(
+    parseDocument(reimportMd.source).diagnostics.filter((d) => d.severity === "error").length === 0,
+    "Markdown export re-imports cleanly with 0 errors",
+  );
+  assert(reimportMd.importedMarks >= 1 && reimportMd.importedNotes >= 1 && reimportMd.importedReads >= 1, "Markdown round-trip preserves marks, notes, and reads");
+
+  const vault = exportToObsidianVault(PRESETS[0].source, { wikilinks: true, includeRules: true, includeFrontmatter: true });
+  assert(vault.bookCount >= 2 && vault.chainCount >= 1, "exportToObsidianVault produces per-book and per-chain notes");
+  assert(vault.files.some((f) => f.path === "Index.md" && f.content.includes("[[Books/Romans|Romans]]")), "Obsidian vault includes Index.md MOC");
+  assert(vault.files.some((f) => f.path === "Books/Romans.md" && f.content.includes("[[")), "Obsidian vault book note includes [[wikilinks]]");
+
+  // In-memory mock FileSystemDirectoryHandle to test two-way local folder / Obsidian sync
+  class MockDir implements ObsidianFolderHandleLike {
+    readonly kind = "directory" as const;
+    files = new Map<string, string>();
+    dirs = new Map<string, MockDir>();
+    constructor(public readonly name: string) {}
+    async queryPermission(): Promise<"granted"> {
+      return "granted";
+    }
+    async requestPermission(): Promise<"granted"> {
+      return "granted";
+    }
+    async getFileHandle(name: string, opts?: { create?: boolean }): Promise<ObsidianFileHandleLike> {
+      if (!this.files.has(name)) {
+        if (opts?.create) this.files.set(name, "");
+        else throw new Error("NotFoundError");
+      }
+      const dir = this;
+      return {
+        kind: "file",
+        name,
+        async getFile() {
+          const text = dir.files.get(name) ?? "";
+          return { size: text.length, text: async () => text } as unknown as File;
+        },
+        async createWritable() {
+          let buf = "";
+          return {
+            async write(data: string | Blob | BufferSource) {
+              buf += typeof data === "string" ? data : "";
+            },
+            async close() {
+              dir.files.set(name, buf);
+            },
+          };
+        },
+      };
+    }
+    async getDirectoryHandle(name: string, opts?: { create?: boolean }): Promise<ObsidianFolderHandleLike> {
+      let d = this.dirs.get(name);
+      if (!d) {
+        if (opts?.create) {
+          d = new MockDir(name);
+          this.dirs.set(name, d);
+        } else {
+          throw new Error("NotFoundError");
+        }
+      }
+      return d;
+    }
+    async *entries(): AsyncIterable<[string, ObsidianEntryHandleLike]> {
+      for (const [n] of this.files) {
+        yield [n, await this.getFileHandle(n)];
+      }
+      for (const [n, d] of this.dirs) {
+        yield [n, d];
+      }
+    }
+  }
+
+  const mockVault = new MockDir("BibleVault");
+  mockVault.files.set(
+    "sermon-notes.md",
+    "## Romans 8:28\nAll things work together for good. #providence\n",
+  );
+  const obsSync = await syncLocalObsidianFolder(mockVault, PRESETS[0].source, null);
+  assert(obsSync.ok && obsSync.importedMdCount === 1, "local Obsidian folder sync imports user-authored .md notes");
+  assert(
+    Boolean(obsSync.source?.includes("@ROM.8.28")) &&
+      Boolean(mockVault.files.get("study.leaf")?.includes("@ROM.8.28")) &&
+      Boolean(mockVault.files.get("Index.md")?.includes("[[Books/Romans|Romans]]")) &&
+      Boolean(mockVault.dirs.get("Books")?.files.get("Romans.md")?.includes("All things work together for good.")),
+    "local Obsidian folder sync writes merged study.leaf, Index.md, and Books/Romans.md",
   );
 }
 

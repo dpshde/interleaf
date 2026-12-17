@@ -59,7 +59,7 @@ Evaluate an Interleaf query across one or more `.leaf` files or directories with
 ```bash
 interleaf query study.leaf 'artifacts where by = ai:* and verified = none' --json
 interleaf query personal.leaf tsk.leaf 'xrefs where ref in ROM.8 group by file'
-interleaf query study.leaf --query 'chapters where ref in ROM and not has = read' --count
+interleaf query study.leaf --query 'chapters where ref in ROM and has no read' --count
 ```
 
 ### `interleaf merge <path...> [options]`
@@ -101,6 +101,31 @@ Convert third-party Bible study exports into valid Part I `.leaf` documents.
 ```bash
 interleaf import route-bible-vault.jsonl --into study.leaf
 interleaf import cross_references.txt --from tsk --min-votes 20 --out tsk.leaf
+```
+
+### `interleaf export <path...> [options]`
+
+Export one or more `.leaf` files into clean Markdown or a multi-file Obsidian vault (`Index.md`, `Books/<Book>.md`, `Chains/<Chain>.md`) while keeping strict human–AI provenance visible.
+
+| Flag | Values / Default | Description |
+| --- | --- | --- |
+| `--format`, `-f <fmt>` | `markdown` (default), `obsidian` | Single Markdown file or structured Obsidian vault folder |
+| `--obsidian` | flag | Shorthand for `--format obsidian --wikilinks` |
+| `--wikilinks` | flag | Emit Obsidian `[[REF]]` wikilinks in single-file Markdown output |
+| `--no-frontmatter` | flag | Omit YAML frontmatter |
+| `--out`, `-o <path>` | file or directory | Output `.md` file (default `stdout`) or vault directory (required for `obsidian`) |
+
+```bash
+interleaf export study.leaf --out study.md
+interleaf export study.leaf --format obsidian --out ./vault
+```
+
+### `interleaf sync <study.leaf> <vault-dir>`
+
+Perform a two-way local sync between a canonical `.leaf` file and an Obsidian / Markdown folder: imports user-authored `.md` notes into `<study.leaf>` with deduplication, then writes updated `Index.md`, `Books/<Book>.md`, and `Chains/<Chain>.md` notes.
+
+```bash
+interleaf sync study.leaf ~/Vault/Bible/
 ```
 
 ### `interleaf bench`

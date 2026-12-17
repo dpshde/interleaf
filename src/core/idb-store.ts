@@ -12,6 +12,7 @@
 
 import type { SavedCommit, SavedOverlayLayer, SavedWorkspace } from "../storage";
 import type { GitHubSyncConfig } from "./github-sync";
+import type { ObsidianFolderConfig, ObsidianFolderHandleLike } from "./obsidian-sync";
 
 const DB_NAME = "interleaf-vault";
 const DB_VERSION = 2;
@@ -22,10 +23,16 @@ const STORE_BLOBS = "blobs";
 const STORE_REMOTE_SNAPSHOTS = "remote_snapshots";
 const MAX_REMOTE_SNAPSHOT_CACHE = 200;
 
+export interface IdbObsidianFolderRecord {
+  readonly handle: ObsidianFolderHandleLike;
+  readonly config: ObsidianFolderConfig;
+}
+
 export interface IdbVaultData {
   readonly workspace: SavedWorkspace | null;
   readonly commits: readonly SavedCommit[];
   readonly github: GitHubSyncConfig | null;
+  readonly obsidianFolder: IdbObsidianFolderRecord | null;
 }
 
 interface StoredLayerRef {
@@ -204,6 +211,9 @@ export async function loadIdbVault(): Promise<IdbVaultData | null> {
     const syncRecord = (await idbRequest(tx.objectStore(STORE_SYNC).get("github"))) as
       | { id: string; config: GitHubSyncConfig }
       | undefined;
+    const obsRecord = (await idbRequest(tx.objectStore(STORE_SYNC).get("obsidian-folder"))) as
+      | { id: string; handle?: ObsidianFolderHandleLike; config?: ObsidianFolderConfig }
+      | undefined;
     const rawBlobs = db.objectStoreNames.contains(STORE_BLOBS)
       ? ((await idbRequest(tx.objectStore(STORE_BLOBS).getAll())) as BlobRecord[] | undefined)
       : [];
@@ -249,6 +259,10 @@ export async function loadIdbVault(): Promise<IdbVaultData | null> {
       workspace,
       commits,
       github: syncRecord?.config ?? null,
+      obsidianFolder:
+        obsRecord?.handle && obsRecord?.config
+          ? { handle: obsRecord.handle, config: obsRecord.config }
+          : null,
     };
   } catch {
     return null;
@@ -359,6 +373,28 @@ export async function saveIdbGitHubConfig(config: GitHubSyncConfig | null): Prom
       store.delete("github");
     } else {
       store.put({ id: "github", config, updatedAt: Date.now() });
+    }
+    await txDone(tx);
+  } catch {
+    // Gracefully ignore private-mode IndexedDB errors
+  }
+}
+
+export async function saveIdbObsidianFolder(record: IdbObsidianFolderRecord | null): Promise<void> {
+  const db = await openVaultDb();
+  if (!db) return;
+  try {
+    const tx = db.transaction([STORE_SYNC], "readwrite");
+    const store = tx.objectStore(STORE_SYNC);
+    if (record === null) {
+      store.delete("obsidian-folder");
+    } else {
+      store.put({
+        id: "obsidian-folder",
+        handle: record.handle,
+        config: record.config,
+        updatedAt: Date.now(),
+      });
     }
     await txDone(tx);
   } catch {

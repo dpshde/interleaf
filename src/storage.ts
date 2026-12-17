@@ -27,12 +27,34 @@ import {
   verifyGitHubToken,
 } from "./core/github-sync";
 import {
+  buildAccountLeafUrl,
+  exchangeAccountOAuthCode,
+  liveAccountClient,
+  loadSavedAccountGrant,
+  startAccountOAuthSignIn,
+  type AccountEvent,
+  type AccountGrant,
+  type AccountLeafStats,
+  type AccountSyncStatus,
+  type ColdBackupStatus,
+} from "./core/account-sync";
+import { exportToMarkdown } from "./core/exporters";
+import {
   loadCachedRemoteSnapshot,
   loadIdbVault,
   saveCachedRemoteSnapshot,
   saveIdbGitHubConfig,
+  saveIdbObsidianFolder,
   saveIdbWorkspace,
 } from "./core/idb-store";
+import {
+  pickLocalObsidianFolder,
+  supportsLocalFolderSync,
+  syncLocalObsidianFolder,
+  type ObsidianFolderConfig,
+  type ObsidianFolderHandleLike,
+  type ObsidianSyncOutcome,
+} from "./core/obsidian-sync";
 import { mergeLeafForSync } from "./core/sync-merge";
 import { loadBookBsb, loadBookKjv, loadFullBsbCorpus, loadKjvTranslation } from "./demo-provider";
 import { ensureFontStylesheet, ensureStudyTools, ensureWasmReady } from "./study-tools-loader";
@@ -72,6 +94,7 @@ export interface SavedWorkspace {
   readonly theme: "paper" | "ink";
   readonly font?: SavedReadingFont;
   readonly orderMode?: SavedOrderMode;
+  readonly authorId?: string;
 }
 
 export interface GitHubConnectionView {
@@ -102,10 +125,88 @@ function toConnectionView(cfg: GitHubSyncConfig): GitHubConnectionView {
   };
 }
 
-// Active GitHub sync config & pending OAuth session (held in memory + IndexedDB, never in localStorage)
+// Active GitHub sync config, linked Obsidian folder handle, hydrated account grant & pending OAuth session (held in memory + IndexedDB)
 let activeGitHubConfig: GitHubSyncConfig | null = null;
+let activeObsidianHandle: ObsidianFolderHandleLike | null = null;
+let activeObsidianConfig: ObsidianFolderConfig | null = null;
+let activeAccountGrant: AccountGrant | null = null;
 let pendingRemoteContent: string | null = null;
 let pendingRemoteLayers: readonly SavedOverlayLayer[] | null = null;
+
+export interface ObsidianFolderView {
+  readonly folderName: string;
+  readonly lastSyncedAt: number | null;
+}
+
+export {
+  buildAccountLeafUrl,
+  supportsLocalFolderSync,
+  type AccountEvent,
+  type AccountGrant,
+  type AccountLeafStats,
+  type AccountSyncStatus,
+  type ColdBackupStatus,
+  type ObsidianSyncOutcome,
+};
+
+let fileDropBridgeInstalled = false;
+
+/**
+ * Installs a single whole-window drag-and-drop bridge so any reader can drop
+ * a Logos, YouVersion, route.bible, Obsidian/Markdown, CSV, TSK, or `.leaf` file
+ * anywhere on the page and start reading locally in seconds.
+ */
+export function ensureFileDropBridge(): void {
+  if (fileDropBridgeInstalled || typeof window === "undefined" || typeof document === "undefined") return;
+  fileDropBridgeInstalled = true;
+  let dragDepth = 0;
+
+  const hasFiles = (ev: DragEvent): boolean =>
+    Boolean(ev.dataTransfer && Array.from(ev.dataTransfer.types ?? []).includes("Files"));
+
+  window.addEventListener("dragenter", (ev) => {
+    if (!hasFiles(ev)) return;
+    ev.preventDefault();
+    dragDepth++;
+    if (dragDepth === 1) {
+      document.dispatchEvent(new CustomEvent("interleaf:drop-hover", { detail: true }));
+    }
+  });
+
+  window.addEventListener("dragover", (ev) => {
+    if (!hasFiles(ev)) return;
+    ev.preventDefault();
+    if (ev.dataTransfer) ev.dataTransfer.dropEffect = "copy";
+  });
+
+  window.addEventListener("dragleave", (ev) => {
+    if (dragDepth <= 0) return;
+    ev.preventDefault();
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) {
+      document.dispatchEvent(new CustomEvent("interleaf:drop-hover", { detail: false }));
+    }
+  });
+
+  window.addEventListener("drop", (ev) => {
+    if (!hasFiles(ev)) return;
+    ev.preventDefault();
+    dragDepth = 0;
+    document.dispatchEvent(new CustomEvent("interleaf:drop-hover", { detail: false }));
+    const file = ev.dataTransfer?.files?.[0];
+    if (!file) return;
+    void file.text().then(
+      (content) => {
+        document.dispatchEvent(
+          new CustomEvent("interleaf:drop-file", { detail: { filename: file.name, content } }),
+        );
+      },
+      () => {
+        // Ignore unreadable dropped files
+      },
+    );
+  });
+}
 
 function remoteLayersToSaved(remote: readonly RemoteLayerFile[]): SavedOverlayLayer[] {
   return remote.map((r) => ({
@@ -218,6 +319,22 @@ function flushPendingSave(): void {
   writeWorkspaceToStorage(payload);
 }
 
+async function flushPendingSaveAsync(): Promise<void> {
+  if (saveTimer !== null) {
+    clearTimeout(saveTimer);
+    saveTimer = null;
+  }
+  const payload = pendingSavePayload;
+  if (!payload) return;
+  pendingSavePayload = null;
+  writeFastBootMirror(payload);
+  try {
+    await saveIdbWorkspace(payload);
+  } catch {
+    // Fast-boot mirror already holds the payload if IDB fails
+  }
+}
+
 function scheduleSave(payload: SavedWorkspace): void {
   pendingSavePayload = payload;
   if (typeof window !== "undefined" && !flushListenerRegistered) {
@@ -259,6 +376,7 @@ export const SaveWorkspace = Command.make(
       theme: Schema.Literals(["paper", "ink"]),
       font: Schema.Literals(["newsreader", "literata", "sans", "mono"]),
       orderMode: Schema.Literals(["canonical", "chronological", "recent", "date-added", "date-modified"]),
+      authorId: Schema.String,
     },
   },
   (args) =>
@@ -268,36 +386,79 @@ export const SaveWorkspace = Command.make(
     }),
 );
 
+export interface AccountConnectionView {
+  readonly userId: string;
+  readonly userName: string;
+  readonly origin: string;
+}
+
 export interface VaultHydrationResult {
   readonly workspace: SavedWorkspace | null;
   readonly commits: readonly SavedCommit[];
   readonly oauthEnabled: boolean;
   readonly connection: GitHubConnectionView | null;
+  readonly obsidianFolder: ObsidianFolderView | null;
+  readonly account: AccountConnectionView | null;
+  readonly accountJustSignedIn: boolean;
+  readonly accountError: string | null;
   readonly oauthCallback: { readonly code: string; readonly installationId: number | null } | null;
   readonly oauthError: string | null;
 }
 
 export const HydrateVault = Command.make("HydrateVault", {}, () =>
   Effect.promise<VaultHydrationResult>(async () => {
+    ensureFileDropBridge();
     const [idb, serverCfg] = await Promise.all([loadIdbVault(), fetchGitHubOAuthConfig()]);
     cachedOAuthServerCfg = serverCfg;
 
     if (idb?.github) {
       activeGitHubConfig = idb.github;
     }
+    if (idb?.obsidianFolder) {
+      activeObsidianHandle = idb.obsidianFolder.handle;
+      activeObsidianConfig = idb.obsidianFolder.config;
+    }
 
-    // Detect OAuth callback query parameters (?code=...&state=...&installation_id=...) and clean URL immediately
+    // Detect OAuth callback query parameters (route.bible ?rb_auth=1 or GitHub ?code=...) and clean URL immediately
     let oauthCallback: { readonly code: string; readonly installationId: number | null } | null = null;
     let oauthError: string | null = null;
+    let accountGrant: AccountGrant | null = loadSavedAccountGrant();
+    let accountJustSignedIn = false;
+    let accountError: string | null = null;
     if (typeof window !== "undefined") {
       const params = new URLSearchParams(window.location.search);
+      const isRbAuth = params.get("rb_auth") === "1";
       const code = params.get("code");
       const state = params.get("state");
       const ghErr = params.get("error");
       const ghErrDesc = params.get("error_description");
       const instRaw = params.get("installation_id");
 
-      if (code || ghErr) {
+      if (isRbAuth && (code || ghErr)) {
+        params.delete("rb_auth");
+        params.delete("code");
+        params.delete("state");
+        params.delete("error");
+        params.delete("error_description");
+        const nextQuery = params.toString();
+        const nextUrl = `${window.location.pathname}${nextQuery ? `?${nextQuery}` : ""}${window.location.hash}`;
+        try {
+          window.history.replaceState(null, "", nextUrl);
+        } catch {
+          // Ignore restricted history APIs
+        }
+        if (ghErr) {
+          accountError = ghErrDesc || "route.bible sign-in was cancelled.";
+        } else if (code) {
+          const exchanged = await exchangeAccountOAuthCode(code, state);
+          if (exchanged.ok && exchanged.grant) {
+            accountGrant = exchanged.grant;
+            accountJustSignedIn = true;
+          } else {
+            accountError = exchanged.error || "Could not finish route.bible sign-in.";
+          }
+        }
+      } else if (code || ghErr) {
         // Strip OAuth params from the address bar so reloads never replay an authorization code
         params.delete("code");
         params.delete("state");
@@ -326,11 +487,31 @@ export const HydrateVault = Command.make("HydrateVault", {}, () =>
       }
     }
 
+    // Defer liveAccountClient.connect() until VaultHydrated commits the IDB workspace
+    // into App.ts state — eliminates any race where a server snapshot arrives before
+    // local saved/imported study content has hydrated.
+    activeAccountGrant = accountGrant;
+
     return {
       workspace: idb?.workspace ?? null,
       commits: idb?.commits ?? [],
       oauthEnabled: serverCfg.oauthEnabled,
       connection: activeGitHubConfig ? toConnectionView(activeGitHubConfig) : null,
+      obsidianFolder: activeObsidianConfig
+        ? {
+            folderName: activeObsidianConfig.folderName,
+            lastSyncedAt: activeObsidianConfig.lastSyncedAt,
+          }
+        : null,
+      account: accountGrant
+        ? {
+            userId: accountGrant.userId,
+            userName: accountGrant.userName,
+            origin: accountGrant.origin,
+          }
+        : null,
+      accountJustSignedIn,
+      accountError,
       oauthCallback,
       oauthError,
     };
@@ -342,6 +523,7 @@ export const StartGitHubOAuth = Command.make(
   { args: { intent: Schema.Literals(["install", "signin"]) } },
   ({ intent }) =>
     Effect.promise<{ readonly error: string | null }>(async () => {
+      await flushPendingSaveAsync();
       if (!cachedOAuthServerCfg.oauthEnabled) {
         cachedOAuthServerCfg = await fetchGitHubOAuthConfig();
       }
@@ -1596,6 +1778,286 @@ export const ExportLeafFile = Command.make(
       downloadBlobFile(outName, source, "text/plain;charset=utf-8");
       return Component.noop;
     }),
+);
+
+export const ExportMarkdownFile = Command.make(
+  "ExportMarkdownFile",
+  {
+    args: {
+      filename: Schema.String,
+      source: Schema.String,
+      wikilinks: Schema.Boolean,
+    },
+  },
+  ({ filename, source, wikilinks }) =>
+    Effect.sync(() => {
+      const md = exportToMarkdown(source, {
+        wikilinks,
+        includeRules: true,
+        includeFrontmatter: true,
+      });
+      const outName = filename.endsWith(".md") ? filename : `${filename}.md`;
+      downloadBlobFile(outName, md, "text/markdown;charset=utf-8");
+      return Component.noop;
+    }),
+);
+
+export const LinkObsidianFolder = Command.make(
+  "LinkObsidianFolder",
+  { args: { localSource: Schema.String } },
+  ({ localSource }) =>
+    Effect.promise<ObsidianSyncOutcome>(async () => {
+      try {
+        const handle = await pickLocalObsidianFolder();
+        const res = await syncLocalObsidianFolder(handle, localSource, null);
+        if (res.ok) {
+          activeObsidianHandle = handle;
+          activeObsidianConfig = {
+            folderName: handle.name,
+            lastSyncedAt: res.lastSyncedAt,
+            baseSource: res.source ?? localSource,
+          };
+          await saveIdbObsidianFolder({ handle, config: activeObsidianConfig });
+        }
+        return res;
+      } catch (err) {
+        if (err instanceof DOMException && err.name === "AbortError") {
+          return {
+            ok: false,
+            folderName: activeObsidianConfig?.folderName ?? null,
+            source: null,
+            filesWritten: 0,
+            bookCount: 0,
+            chainCount: 0,
+            importedMdCount: 0,
+            lastSyncedAt: activeObsidianConfig?.lastSyncedAt ?? null,
+            error: null,
+          };
+        }
+        return {
+          ok: false,
+          folderName: activeObsidianConfig?.folderName ?? null,
+          source: null,
+          filesWritten: 0,
+          bookCount: 0,
+          chainCount: 0,
+          importedMdCount: 0,
+          lastSyncedAt: activeObsidianConfig?.lastSyncedAt ?? null,
+          error: err instanceof Error ? err.message : "Could not open folder.",
+        };
+      }
+    }),
+);
+
+export const SyncObsidianFolder = Command.make(
+  "SyncObsidianFolder",
+  { args: { localSource: Schema.String } },
+  ({ localSource }) =>
+    Effect.promise<ObsidianSyncOutcome>(async () => {
+      if (!activeObsidianHandle) {
+        return {
+          ok: false,
+          folderName: null,
+          source: null,
+          filesWritten: 0,
+          bookCount: 0,
+          chainCount: 0,
+          importedMdCount: 0,
+          lastSyncedAt: null,
+          error: "No local folder linked yet. Choose a folder or Obsidian vault first.",
+        };
+      }
+      const res = await syncLocalObsidianFolder(
+        activeObsidianHandle,
+        localSource,
+        activeObsidianConfig?.baseSource ?? null,
+      );
+      if (res.ok) {
+        activeObsidianConfig = {
+          folderName: activeObsidianHandle.name,
+          lastSyncedAt: res.lastSyncedAt,
+          baseSource: res.source ?? localSource,
+        };
+        await saveIdbObsidianFolder({ handle: activeObsidianHandle, config: activeObsidianConfig });
+      }
+      return res;
+    }),
+);
+
+export const UnlinkObsidianFolder = Command.make("UnlinkObsidianFolder", {}, () =>
+  Effect.promise(async () => {
+    activeObsidianHandle = null;
+    activeObsidianConfig = null;
+    await saveIdbObsidianFolder(null);
+    return Component.noop;
+  }),
+);
+
+export const StartRouteBibleSignIn = Command.make("StartRouteBibleSignIn", {}, () =>
+  Effect.promise<{ readonly error: string | null }>(async () => {
+    await flushPendingSaveAsync();
+    return startAccountOAuthSignIn();
+  }),
+);
+
+export const ConnectRouteBibleAccount = Command.make("ConnectRouteBibleAccount", {}, () =>
+  Effect.sync(() => {
+    const grant = activeAccountGrant ?? loadSavedAccountGrant();
+    if (grant) {
+      activeAccountGrant = grant;
+      liveAccountClient.connect(grant, null);
+    }
+    return Component.noop;
+  }),
+);
+
+export const SendAccountEdit = Command.make(
+  "SendAccountEdit",
+  { args: { source: Schema.String, forceUnion: Schema.optional(Schema.Boolean) } },
+  ({ source, forceUnion }) =>
+    Effect.sync(() => {
+      liveAccountClient.sendEdit(source, { forceUnion: Boolean(forceUnion) });
+      return Component.noop;
+    }),
+);
+
+export interface ColdBackupActionOutcome {
+  readonly ok: boolean;
+  readonly status: ColdBackupStatus | null;
+  readonly source: string | null;
+  readonly error: string | null;
+}
+
+export const EnableColdBackupOAuthRepo = Command.make(
+  "EnableColdBackupOAuthRepo",
+  {
+    args: {
+      repoSlug: Schema.String,
+      branch: Schema.String,
+      path: Schema.String,
+    },
+  },
+  ({ repoSlug, branch, path }) =>
+    Effect.promise<ColdBackupActionOutcome>(async () => {
+      if (!pendingOAuthSession) {
+        return { ok: false, status: null, source: null, error: "GitHub sign-in session expired. Click Connect GitHub again." };
+      }
+      const slug = normalizeRepoSlug(repoSlug);
+      if (!slug) {
+        return { ok: false, status: null, source: null, error: "Use owner/repo format (for example, yourname/bible-study)." };
+      }
+      const session = pendingOAuthSession;
+      const res = await liveAccountClient.configureColdBackup({
+        owner: slug.owner,
+        repo: slug.repo,
+        branch: branch.trim() || "main",
+        path: normalizeRepoFilePath(path),
+        login: session.login,
+        accessToken: session.tokens.accessToken,
+        refreshToken: session.tokens.refreshToken,
+        expiresAt: session.tokens.expiresAt,
+        initialMode: "merge",
+      });
+      if (res.ok) {
+        pendingOAuthSession = null;
+        // Clear any legacy browser-side GitHub sync config so UserLeafDO.alarm() is the single engine
+        activeGitHubConfig = null;
+        await saveIdbGitHubConfig(null);
+      }
+      return {
+        ok: res.ok,
+        status: res.status ?? null,
+        source: res.source ?? null,
+        error: res.error ?? null,
+      };
+    }),
+);
+
+export const EnableColdBackupToken = Command.make(
+  "EnableColdBackupToken",
+  {
+    args: {
+      repoSlug: Schema.String,
+      branch: Schema.String,
+      path: Schema.String,
+      token: Schema.String,
+    },
+  },
+  ({ repoSlug, branch, path, token }) =>
+    Effect.promise<ColdBackupActionOutcome>(async () => {
+      const slug = normalizeRepoSlug(repoSlug);
+      if (!slug) {
+        return { ok: false, status: null, source: null, error: "Use owner/repo format (for example, yourname/bible-study)." };
+      }
+      const cleanToken = token.trim();
+      if (!cleanToken) {
+        return { ok: false, status: null, source: null, error: "Paste a fine-grained GitHub token with Contents (Read & Write)." };
+      }
+      let login: string | null = null;
+      try {
+        login = (await verifyGitHubToken(cleanToken)).login;
+      } catch (err) {
+        return { ok: false, status: null, source: null, error: err instanceof Error ? err.message : "Invalid GitHub token." };
+      }
+      const res = await liveAccountClient.configureColdBackup({
+        owner: slug.owner,
+        repo: slug.repo,
+        branch: branch.trim() || "main",
+        path: normalizeRepoFilePath(path),
+        login,
+        accessToken: cleanToken,
+        refreshToken: null,
+        expiresAt: null,
+        initialMode: "merge",
+      });
+      if (res.ok) {
+        activeGitHubConfig = null;
+        await saveIdbGitHubConfig(null);
+      }
+      return {
+        ok: res.ok,
+        status: res.status ?? null,
+        source: res.source ?? null,
+        error: res.error ?? null,
+      };
+    }),
+);
+
+export const RunColdBackupAction = Command.make(
+  "RunColdBackupAction",
+  { args: { action: Schema.Literals(["backup", "pull"]) } },
+  ({ action }) =>
+    Effect.promise<ColdBackupActionOutcome>(async () => {
+      const res = await liveAccountClient.runColdBackup(action);
+      return {
+        ok: res.ok,
+        status: res.status ?? null,
+        source: res.source ?? null,
+        error: res.error ?? null,
+      };
+    }),
+);
+
+export const DisconnectColdBackup = Command.make("DisconnectColdBackup", {}, () =>
+  Effect.promise<ColdBackupActionOutcome>(async () => {
+    const res = await liveAccountClient.disconnectColdBackup();
+    activeGitHubConfig = null;
+    await saveIdbGitHubConfig(null);
+    return {
+      ok: res.ok,
+      status: res.status ?? null,
+      source: null,
+      error: res.error ?? null,
+    };
+  }),
+);
+
+export const SignOutRouteBible = Command.make("SignOutRouteBible", {}, () =>
+  Effect.promise(async () => {
+    activeAccountGrant = null;
+    await liveAccountClient.signOut();
+    return Component.noop;
+  }),
 );
 
 export const ExportGitBundle = Command.make(

@@ -1,7 +1,7 @@
 use crate::parser::{ActorKind, Artifact, Blame, ChainDef, ParsedDocument};
 use crate::refs::{
-    classify_ref_scope, compare_canonical_ref, human_ref_label, lookup_book, parse_ref,
-    ref_in_scope, ref_overlaps, BOOKS,
+    classify_ref_scope, compare_canonical_ref, human_ref_label, is_catholic_dc_book, lookup_book,
+    parse_ref, ref_in_scope, ref_overlaps, BOOKS,
 };
 use crate::v11n_eng::eng_max_verse;
 use std::cmp::Ordering;
@@ -521,6 +521,23 @@ impl SimpleRegex {
 
 // ---------- Where Expression Lexer, Parser & Validator ----------
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ArrowKind {
+    Dir,        // -> (directed, inclusive of <->)
+    Bidir,      // <-> (strictly bidirectional)
+    Undirected, // -- (any link in either direction)
+}
+
+impl ArrowKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            ArrowKind::Dir => "->",
+            ArrowKind::Bidir => "<->",
+            ArrowKind::Undirected => "--",
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 enum Token {
     LParen,
@@ -530,6 +547,7 @@ enum Token {
     Or,
     Not,
     Op(CompareOp),
+    Arrow(ArrowKind),
     Regex { pattern: String, flags: String },
     Str(String),
     Ident(String),
@@ -594,6 +612,18 @@ fn tokenize_expr(expr: &str) -> Result<Vec<Token>, String> {
             }
             '!' if i + 1 < chars.len() && chars[i + 1] == '=' => {
                 toks.push(Token::Op(CompareOp::Ne));
+                i += 2;
+            }
+            '<' if i + 2 < chars.len() && chars[i + 1] == '-' && chars[i + 2] == '>' => {
+                toks.push(Token::Arrow(ArrowKind::Bidir));
+                i += 3;
+            }
+            '-' if i + 1 < chars.len() && chars[i + 1] == '>' => {
+                toks.push(Token::Arrow(ArrowKind::Dir));
+                i += 2;
+            }
+            '-' if i + 1 < chars.len() && chars[i + 1] == '-' => {
+                toks.push(Token::Arrow(ArrowKind::Undirected));
                 i += 2;
             }
             '<' if i + 1 < chars.len() && chars[i + 1] == '=' => {
@@ -678,6 +708,9 @@ fn tokenize_expr(expr: &str) -> Result<Vec<Token>, String> {
                 while i < chars.len()
                     && !chars[i].is_whitespace()
                     && !matches!(chars[i], '(' | ')' | ',' | '=' | '~' | '!' | '<' | '>')
+                    && !(chars[i] == '-'
+                        && i + 1 < chars.len()
+                        && matches!(chars[i + 1], '>' | '-'))
                 {
                     i += 1;
                 }
@@ -739,7 +772,10 @@ fn validate_comparison(field: &str, op: CompareOp, rhs: &RhsValue) -> Result<(),
             "Operator '~' is not supported on '{field}'. Use 'in' for scope matching or '=' for exact reference matching."
         ));
     }
-    if f == "has" && op != CompareOp::Match {
+    if f == "has" {
+        if op == CompareOp::Match {
+            return Err("Operator '~' is not supported on 'has'. Use 'has note' or 'has no read'.".into());
+        }
         let vals: Vec<&str> = match rhs {
             RhsValue::List(vs) => vs.iter().map(String::as_str).collect(),
             RhsValue::Scalar(s) => vec![s.as_str()],
@@ -754,6 +790,105 @@ fn validate_comparison(field: &str, op: CompareOp, rhs: &RhsValue) -> Result<(),
         }
     }
     Ok(())
+}
+
+fn is_valid_scope_atom(s: &str) -> bool {
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let up = trimmed.to_ascii_uppercase();
+    if matches!(up.as_str(), "OT" | "NT" | "DC") {
+        return true;
+    }
+    if BOOKS.iter().any(|b| b.section.eq_ignore_ascii_case(trimmed)) {
+        return true;
+    }
+    parse_ref(trimmed).is_some()
+}
+
+fn validate_arrow_scope(val: &Option<RhsValue>, arrow: ArrowKind) -> Result<(), String> {
+    let Some(rhs) = val else { return Ok(()); };
+    let vals: Vec<&str> = match rhs {
+        RhsValue::Scalar(s) => vec![s.as_str()],
+        RhsValue::List(vs) => vs.iter().map(String::as_str).collect(),
+        RhsValue::Regex { .. } => {
+            return Err(format!("Regex literal is not valid in '{}' passage scope.", arrow.as_str()));
+        }
+    };
+    for v in vals {
+        if !is_valid_scope_atom(v) {
+            return Err(format!(
+                "Unknown passage scope '{v}' in '{}' filter. Expected OT, NT, DC, a section, or a Bible reference (e.g. ROM.8, ISA.53).",
+                arrow.as_str()
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn build_arrow_ast(lhs: Option<RhsValue>, arrow: ArrowKind, rhs: Option<RhsValue>) -> Result<WhereAst, String> {
+    validate_arrow_scope(&lhs, arrow)?;
+    validate_arrow_scope(&rhs, arrow)?;
+
+    let cmp = |field: &str, op: CompareOp, val: RhsValue| WhereAst::Cmp {
+        field: field.to_string(),
+        op,
+        rhs: val,
+    };
+    let bidir_true = || cmp("bidirectional", CompareOp::Eq, RhsValue::Scalar("true".into()));
+    let kind_xref = || cmp("kind", CompareOp::Eq, RhsValue::Scalar("xref".into()));
+    let and = |a: WhereAst, b: WhereAst| WhereAst::And(Box::new(a), Box::new(b));
+    let or = |a: WhereAst, b: WhereAst| WhereAst::Or(Box::new(a), Box::new(b));
+
+    Ok(match (arrow, lhs, rhs) {
+        // Model B: `->` is directed and inclusive of bidirectional `<->`
+        (ArrowKind::Dir, Some(a), Some(b)) => {
+            let fwd = and(cmp("from", CompareOp::In, a.clone()), cmp("to", CompareOp::In, b.clone()));
+            let rev_bi = and(
+                bidir_true(),
+                and(cmp("from", CompareOp::In, b), cmp("to", CompareOp::In, a)),
+            );
+            or(fwd, rev_bi)
+        }
+        (ArrowKind::Dir, Some(a), None) => and(
+            kind_xref(),
+            or(
+                cmp("from", CompareOp::In, a.clone()),
+                and(bidir_true(), cmp("to", CompareOp::In, a)),
+            ),
+        ),
+        (ArrowKind::Dir, None, Some(b)) => or(
+            cmp("to", CompareOp::In, b.clone()),
+            and(bidir_true(), cmp("from", CompareOp::In, b)),
+        ),
+        (ArrowKind::Dir, None, None) => kind_xref(),
+
+        // `<->` is strictly bidirectional
+        (ArrowKind::Bidir, Some(a), Some(b)) => and(
+            bidir_true(),
+            or(
+                and(cmp("from", CompareOp::In, a.clone()), cmp("to", CompareOp::In, b.clone())),
+                and(cmp("from", CompareOp::In, b), cmp("to", CompareOp::In, a)),
+            ),
+        ),
+        (ArrowKind::Bidir, Some(a), None) | (ArrowKind::Bidir, None, Some(a)) => and(
+            bidir_true(),
+            or(cmp("from", CompareOp::In, a.clone()), cmp("to", CompareOp::In, a)),
+        ),
+        (ArrowKind::Bidir, None, None) => bidir_true(),
+
+        // `--` is undirected (any link in either direction, `->` or `<->`)
+        (ArrowKind::Undirected, Some(a), Some(b)) => or(
+            and(cmp("from", CompareOp::In, a.clone()), cmp("to", CompareOp::In, b.clone())),
+            and(cmp("from", CompareOp::In, b), cmp("to", CompareOp::In, a)),
+        ),
+        (ArrowKind::Undirected, Some(a), None) | (ArrowKind::Undirected, None, Some(a)) => and(
+            kind_xref(),
+            or(cmp("from", CompareOp::In, a.clone()), cmp("to", CompareOp::In, a)),
+        ),
+        (ArrowKind::Undirected, None, None) => kind_xref(),
+    })
 }
 
 pub fn parse_where_ast(expr: &str) -> Result<WhereAst, String> {
@@ -810,12 +945,92 @@ pub fn parse_where_ast(expr: &str) -> Result<WhereAst, String> {
         Err("Expected closing ')' for value list".into())
     }
 
+    fn parse_rhs_value(t: &[Token], p: &mut usize, context: &str) -> Result<RhsValue, String> {
+        match t.get(*p) {
+            Some(Token::LParen) => parse_list(t, p),
+            Some(Token::Regex { pattern, flags }) => {
+                *p += 1;
+                let re = SimpleRegex::compile(pattern, flags)?;
+                Ok(RhsValue::Regex {
+                    pattern: pattern.clone(),
+                    flags: flags.clone(),
+                    re,
+                })
+            }
+            Some(Token::Str(s)) | Some(Token::Ident(s)) => {
+                *p += 1;
+                Ok(RhsValue::Scalar(s.clone()))
+            }
+            _ => Err(format!("Expected comparison value after '{context}'")),
+        }
+    }
+
+    fn parse_arrow_rhs(t: &[Token], p: &mut usize, arrow: ArrowKind) -> Result<Option<RhsValue>, String> {
+        match t.get(*p) {
+            Some(Token::LParen) => Ok(Some(parse_list(t, p)?)),
+            Some(Token::Ident(s)) if s == "*" => {
+                *p += 1;
+                Ok(None)
+            }
+            Some(Token::Str(s)) | Some(Token::Ident(s)) => {
+                *p += 1;
+                Ok(Some(RhsValue::Scalar(s.clone())))
+            }
+            _ => Err(format!(
+                "Expected a passage scope after '{}' (e.g. OT, ISA.53, or *)",
+                arrow.as_str()
+            )),
+        }
+    }
+
+    fn is_paren_scope_list_before_arrow(t: &[Token], start: usize) -> bool {
+        let mut k = start + 1;
+        if matches!(t.get(k), Some(Token::RParen)) {
+            return false;
+        }
+        loop {
+            match t.get(k) {
+                Some(Token::Ident(_)) | Some(Token::Str(_)) => k += 1,
+                _ => return false,
+            }
+            match t.get(k) {
+                Some(Token::Comma) => k += 1,
+                Some(Token::RParen) => {
+                    k += 1;
+                    return matches!(t.get(k), Some(Token::Arrow(_)));
+                }
+                _ => return false,
+            }
+        }
+    }
+
     fn parse_unary(t: &[Token], p: &mut usize) -> Result<WhereAst, String> {
         if matches!(t.get(*p), Some(Token::Not)) {
             *p += 1;
             return Ok(WhereAst::Not(Box::new(parse_unary(t, p)?)));
         }
+        // Leading arrow shorthand: `-> ISA.53`, `<-> ROM.8`, `-- ISA.53`
+        if let Some(Token::Arrow(arrow)) = t.get(*p) {
+            let arrow = *arrow;
+            *p += 1;
+            let rhs = parse_arrow_rhs(t, p, arrow)?;
+            return build_arrow_ast(None, arrow, rhs);
+        }
         if matches!(t.get(*p), Some(Token::LParen)) {
+            // Support parenthesized scope list on LHS of arrow: `(ROM, GAL) -> OT`
+            if is_paren_scope_list_before_arrow(t, *p) {
+                let lhs = parse_list(t, p)?;
+                let arrow = match t.get(*p) {
+                    Some(Token::Arrow(a)) => {
+                        let a = *a;
+                        *p += 1;
+                        a
+                    }
+                    _ => unreachable!(),
+                };
+                let rhs = parse_arrow_rhs(t, p, arrow)?;
+                return build_arrow_ast(Some(lhs), arrow, rhs);
+            }
             *p += 1;
             let inner = parse_or(t, p)?;
             if !matches!(t.get(*p), Some(Token::RParen)) {
@@ -825,6 +1040,17 @@ pub fn parse_where_ast(expr: &str) -> Result<WhereAst, String> {
             return Ok(inner);
         }
 
+        // Quoted scope on LHS of arrow: `"Pauline Epistles" -> OT`
+        if let Some(Token::Str(s)) = t.get(*p) {
+            if let Some(Token::Arrow(arrow)) = t.get(*p + 1) {
+                let lhs_val = s.clone();
+                let arrow = *arrow;
+                *p += 2;
+                let rhs = parse_arrow_rhs(t, p, arrow)?;
+                return build_arrow_ast(Some(RhsValue::Scalar(lhs_val)), arrow, rhs);
+            }
+        }
+
         let field = match t.get(*p) {
             Some(Token::Ident(s)) => {
                 *p += 1;
@@ -832,6 +1058,57 @@ pub fn parse_where_ast(expr: &str) -> Result<WhereAst, String> {
             }
             _ => return Err("Expected field identifier".into()),
         };
+
+        // Infix arrow predicate: `NT -> OT`, `ROM.8 <-> GAL.4`, `ROM.8 -- *`, `* -> ISA.53`
+        if let Some(Token::Arrow(arrow)) = t.get(*p) {
+            let arrow = *arrow;
+            *p += 1;
+            let lhs = if field == "*" {
+                None
+            } else {
+                Some(RhsValue::Scalar(field))
+            };
+            let rhs = parse_arrow_rhs(t, p, arrow)?;
+            return build_arrow_ast(lhs, arrow, rhs);
+        }
+
+        // Canonical `has` prefix predicate (+ legacy `has =`/`!=`/`in`/`not in` aliases)
+        if field.eq_ignore_ascii_case("has") {
+            let (op, rhs) = match (t.get(*p), t.get(*p + 1)) {
+                (Some(Token::Not), Some(Token::Op(CompareOp::In))) => {
+                    *p += 2;
+                    let r = parse_rhs_value(t, p, "has not in")?;
+                    (CompareOp::NotIn, r)
+                }
+                (Some(Token::Op(o)), _) => {
+                    let op = *o;
+                    *p += 1;
+                    let r = parse_rhs_value(t, p, &format!("has {}", op.as_str()))?;
+                    (op, r)
+                }
+                (Some(Token::Ident(s)), _) if s.eq_ignore_ascii_case("no") => {
+                    *p += 1;
+                    match t.get(*p) {
+                        Some(Token::LParen) => (CompareOp::NotIn, parse_list(t, p)?),
+                        Some(Token::Str(v)) | Some(Token::Ident(v)) => {
+                            let v = v.clone();
+                            *p += 1;
+                            (CompareOp::Ne, RhsValue::Scalar(v))
+                        }
+                        _ => return Err("Expected a value after 'has no' (e.g. has no read, has no note)".into()),
+                    }
+                }
+                (Some(Token::LParen), _) => (CompareOp::In, parse_list(t, p)?),
+                (Some(Token::Str(v)) | Some(Token::Ident(v)), _) => {
+                    let v = v.clone();
+                    *p += 1;
+                    (CompareOp::Eq, RhsValue::Scalar(v))
+                }
+                _ => return Err("Expected a value after 'has' (e.g. has note, has no read)".into()),
+            };
+            validate_comparison(&field, op, &rhs)?;
+            return Ok(WhereAst::Cmp { field, op, rhs });
+        }
 
         let op = match (t.get(*p), t.get(*p + 1)) {
             (Some(Token::Not), Some(Token::Op(CompareOp::In))) => {
@@ -845,24 +1122,7 @@ pub fn parse_where_ast(expr: &str) -> Result<WhereAst, String> {
             _ => return Err(format!("Expected operator (=, !=, in, not in, ~, <, <=, >, >=) after '{field}'")),
         };
 
-        let rhs = match t.get(*p) {
-            Some(Token::LParen) => parse_list(t, p)?,
-            Some(Token::Regex { pattern, flags }) => {
-                *p += 1;
-                let re = SimpleRegex::compile(pattern, flags)?;
-                RhsValue::Regex {
-                    pattern: pattern.clone(),
-                    flags: flags.clone(),
-                    re,
-                }
-            }
-            Some(Token::Str(s)) | Some(Token::Ident(s)) => {
-                *p += 1;
-                RhsValue::Scalar(s.clone())
-            }
-            _ => return Err(format!("Expected comparison value after '{field} {}'", op.as_str())),
-        };
-
+        let rhs = parse_rhs_value(t, p, &format!("{field} {}", op.as_str()))?;
         validate_comparison(&field, op, &rhs)?;
         Ok(WhereAst::Cmp { field, op, rhs })
     }
@@ -1823,8 +2083,54 @@ pub fn evaluate_query(raw_query: &str, doc: &ParsedDocument) -> QueryResult {
     let gb = parsed.group_by.as_deref();
     let mut items = Vec::new();
 
+fn value_mentions_deuterocanon(val: &str) -> bool {
+    let t = val.trim();
+    if t.eq_ignore_ascii_case("DC") || t.eq_ignore_ascii_case("Deuterocanon") {
+        return true;
+    }
+    if let Some(p) = parse_ref(t) {
+        if let Some(b) = lookup_book(&p.book) {
+            return b.testament == "DC";
+        }
+    }
+    false
+}
+
+fn ast_mentions_deuterocanon(ast: &WhereAst) -> bool {
+    match ast {
+        WhereAst::True => false,
+        WhereAst::Or(a, b) | WhereAst::And(a, b) => {
+            ast_mentions_deuterocanon(a) || ast_mentions_deuterocanon(b)
+        }
+        WhereAst::Not(e) => ast_mentions_deuterocanon(e),
+        WhereAst::Cmp { field, rhs, .. } => {
+            let f = field.to_ascii_lowercase();
+            if !matches!(f.as_str(), "ref" | "book" | "testament" | "section") {
+                return false;
+            }
+            match rhs {
+                RhsValue::Scalar(v) => value_mentions_deuterocanon(v),
+                RhsValue::List(vs) => vs.iter().any(|v| value_mentions_deuterocanon(v)),
+                RhsValue::Regex { .. } => false,
+            }
+        }
+    }
+}
+
     if parsed.target == "chapters" {
+        let v11n = doc.header.v11n.as_str();
+        let query_mentions_dc = ast_mentions_deuterocanon(&ast);
         for book in BOOKS {
+            if book.testament == "DC" && !query_mentions_dc {
+                let in_v11n = match v11n {
+                    "lxx" => true,
+                    "cath" => is_catholic_dc_book(book.code),
+                    _ => false,
+                };
+                if !in_v11n {
+                    continue;
+                }
+            }
             for ch in 1..=book.chapters {
                 let chap_ref = format!("{}.{}", book.code, ch);
                 let ctx = EvalCtx {

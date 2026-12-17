@@ -36,16 +36,17 @@ Many literary units in Scripture cross chapter boundaries—the Creation prologu
 
 Range queries (`where ref in ISA.53`) detect overlaps across chapter boundaries automatically, so an annotation anchored at `@ISA.52.13-53.12` surfaces when you read or query either Isaiah 52 or Isaiah 53.
 
-## Offline 1,189-Chapter Bounds Validation
+## Offline Bounds Validation (66 Protestant + 19 Deuterocanonical USFM Books)
 
-Every conformant Interleaf parser embeds the complete 66-book, 1,189-chapter `v11n: eng` Protestant verse-count table directly in code. Validation never needs a Bible text file, SQLite database, or network call.
+Every conformant Interleaf parser embeds the Paratext `eng.vrs` verse-count table directly in code — all 66 Protestant books (1,189 chapters) plus all 19 standard USFM 3.0 Deuterocanonical/Apocryphal books (217 chapters). Validation never needs a Bible text file, SQLite database, or network call.
 
 - `ROM.13.14` passes validation (Romans 13 has 14 verses).
 - `ROM.13.15` fails with `E004` (verse out of bounds).
+- `WIS.2.23`, `SIR.2.1-6`, `1MA.2.50`, `S3Y.1.29`, and `DAG.13.1-64` pass validation; `TOB.15.1` and `WIS.1.17` fail with `E004`.
 - `JUD.1.25` passes; `JUD.2.1` fails with `E004` (Jude has 1 chapter).
 - Reversed ranges (`ROM.8.10-2`) fail with `E004`.
 
-The header directive `v11n` defaults to `eng` and also reserves `org` (Masoretic / original-language versification) and `lxx` (Septuagint) so future versification tables can map coordinates without changing the syntax. Unknown identifiers fail with `E007`.
+The header directive `v11n` defaults to `eng` (66 Protestant books for unfiltered `chapters` queries) and also supports `cath` (73-book Catholic canon: 66 Protestant + `TOB`, `JDT`, `WIS`, `SIR`, `BAR`, `1MA`, `2MA`), `org` (Masoretic / original-language versification), and `lxx` (Septuagint / all 85 USFM books). Unknown identifiers fail with `E007`. You can also scope queries explicitly with `ref in DC`, `ref in Deuterocanon`, or any Deuterocanonical USFM book code regardless of file `v11n`.
 
 ## Translation Safety (`[tr <CODE>]`)
 
@@ -74,4 +75,8 @@ HAB ZEP HAG ZEC MAL
 New Testament:
 MAT MRK LUK JHN ACT ROM 1CO 2CO GAL EPH PHP COL 1TH 2TH 1TI 2TI TIT
 PHM HEB JAS 1PE 2PE 1JN 2JN 3JN JUD REV
+
+Deuterocanon / Apocrypha (USFM 3.0):
+TOB JDT ESG WIS SIR BAR LJE S3Y SUS BEL 1MA 2MA 1ES MAN PS2 3MA 2ES
+4MA DAG
 ```

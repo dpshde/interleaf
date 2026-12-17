@@ -1,6 +1,7 @@
 import { Effect, Layer } from "effect";
 import { BrowserHost } from "effect/ui/html";
 import { App } from "./App";
+import { initInterleafWasm } from "./core/wasm-bridge";
 import "./styles.css";
 
 const root = document.getElementById("app");
@@ -9,13 +10,14 @@ if (!root) {
 }
 
 const pathname = window.location.pathname.replace(/\/+$/, "") || "/";
-if (pathname === "/graph" || pathname === "/preview/graph") {
-  document.title = "Interleaf — Graph View";
-  void import("./extensions/graph-view").then(({ mountGraphView }) => {
-    mountGraphView(root);
-  });
-} else {
-  // Mount immediately on frame 0 — WASM, extra chapters, KJV, and syntax tools load strictly on demand
-  root.innerHTML = "";
-  Effect.runFork(Layer.launch(BrowserHost.mount(App, {}, root)));
-}
+void initInterleafWasm().then(() => {
+  if (pathname === "/graph" || pathname === "/preview/graph") {
+    document.title = "Interleaf — Graph View";
+    void import("./extensions/graph-view").then(({ mountGraphView }) => {
+      mountGraphView(root);
+    });
+  } else {
+    root.innerHTML = "";
+    Effect.runFork(Layer.launch(BrowserHost.mount(App, {}, root)));
+  }
+});

@@ -1,3 +1,10 @@
+pub mod export;
+
+pub use export::{
+    export_to_markdown, export_to_obsidian_vault, ExportMarkdownOptions, ObsidianVaultExport,
+    ObsidianVaultFile,
+};
+
 use interleaf_core::json::{parse_json, JsonVal};
 use interleaf_core::parser::{format_document, parse_actor, parse_document, Artifact};
 use interleaf_core::refs::{parse_ref, BOOKS};
@@ -1112,6 +1119,7 @@ fn import_markdown_or_text(
 
     let mut doc_tags = Vec::new();
     let mut doc_date: Option<String> = None;
+    let mut doc_title: Option<String> = None;
     let mut start_idx = 0usize;
 
     if lines.first().is_some_and(|l| l.trim() == "---") {
@@ -1122,7 +1130,14 @@ fn import_markdown_or_text(
                 break;
             }
             let low = t.to_ascii_lowercase();
-            if low.starts_with("tags:") || low.starts_with("tag:") {
+            if low.starts_with("title:") {
+                if let Some((_, val)) = t.split_once(':') {
+                    let clean = val.trim().trim_matches('"').trim_matches('\'').trim();
+                    if !clean.is_empty() {
+                        doc_title = Some(clean.to_string());
+                    }
+                }
+            } else if low.starts_with("tags:") || low.starts_with("tag:") {
                 if let Some((_, val)) = t.split_once(':') {
                     let clean = val.trim().trim_start_matches('[').trim_end_matches(']');
                     doc_tags.extend(parse_tags_str(clean));
@@ -1204,6 +1219,23 @@ fn import_markdown_or_text(
             continue;
         }
 
+        // Stop active passage section before summary headings like `## Chains` or `## Rules`
+        if trimmed.starts_with("## ") {
+            let heading_low = trimmed[3..].trim().to_ascii_lowercase();
+            if matches!(heading_low.as_str(), "chains" | "rules" | "books" | "reading log") {
+                flush_note(&current_ref, &current_tr, &current_date, &mut current_style, &current_tags, &mut note_buf, &mut entries);
+                current_ref = None;
+                continue;
+            }
+        }
+
+        // Skip document-level H1 title (`# Romans 8 — Life in the Spirit`) matching frontmatter title
+        if let Some(h1) = trimmed.strip_prefix("# ") {
+            if !h1.starts_with('#') && doc_title.as_deref().is_some_and(|dt| dt.eq_ignore_ascii_case(h1.trim())) {
+                continue;
+            }
+        }
+
         if let Some((r, tr, rest)) = try_extract_ref_line(trimmed) {
             flush_note(&current_ref, &current_tr, &current_date, &mut current_style, &current_tags, &mut note_buf, &mut entries);
             current_ref = Some(r);
@@ -1226,7 +1258,37 @@ fn import_markdown_or_text(
         let low = trimmed.to_ascii_lowercase();
         if let Some((_, val)) = trimmed.split_once(':') {
             if matches!(low.split(':').next(), Some("highlight" | "color" | "style")) {
-                current_style = Some(map_color_to_style(Some(val), default_style));
+                // Flush any previous whole-verse highlight before starting a new one
+                if let Some(prev_st) = current_style.take() {
+                    entries.push(RawEntry {
+                        ref_str: active_ref.clone(),
+                        kind: "mark",
+                        style: Some(prev_st),
+                        quote: None,
+                        text: None,
+                        to: None,
+                        bidirectional: false,
+                        rel: None,
+                        date: current_date.clone(),
+                        plan: None,
+                        tr: current_tr.clone(),
+                        tags: current_tags.clone(),
+                        by: None,
+                    });
+                }
+                let val_clean = val.split("*(").next().unwrap_or(val).trim();
+                let first_tok = val_clean.split_whitespace().next().unwrap_or(val_clean);
+                current_style = Some(map_color_to_style(Some(first_tok), default_style));
+                // Parse optional `(TR)` code like `(BSB)` or `(ESV)`
+                if let (Some(lp), Some(rp)) = (val_clean.find('('), val_clean.find(')')) {
+                    if rp > lp + 1 {
+                        let code = val_clean[lp + 1..rp].trim();
+                        if (2..=12).contains(&code.len()) && code.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+                            current_tr = Some(code.to_ascii_uppercase());
+                        }
+                    }
+                }
+                current_tags.extend(extract_inline_tags(val_clean));
                 continue;
             }
             if matches!(low.split(':').next(), Some("date" | "created" | "updated")) {
@@ -1237,9 +1299,68 @@ fn import_markdown_or_text(
                 current_tags.extend(parse_tags_str(val));
                 continue;
             }
+            if matches!(low.split(':').next(), Some("read" | "reads")) {
+                flush_note(&current_ref, &current_tr, &current_date, &mut current_style, &current_tags, &mut note_buf, &mut entries);
+                let (dates_part, meta_part) = match val.split_once("*(") {
+                    Some((d, m)) => (d.trim(), Some(m.trim_end_matches(")*").trim())),
+                    None => (val.trim(), None),
+                };
+                let mut plan: Option<String> = None;
+                if let Some(mp) = meta_part {
+                    if let Some(rest) = mp.split("plan \"").nth(1) {
+                        if let Some((p, _)) = rest.split_once('"') {
+                            plan = Some(p.to_string());
+                        }
+                    }
+                }
+                for seg in dates_part.split(|c| c == ',' || c == ';') {
+                    if let Some(dt) = normalize_date(Some(seg)) {
+                        entries.push(RawEntry {
+                            ref_str: active_ref.clone(),
+                            kind: "read",
+                            style: None,
+                            quote: None,
+                            text: None,
+                            to: None,
+                            bidirectional: false,
+                            rel: None,
+                            date: Some(dt),
+                            plan: plan.clone(),
+                            tr: current_tr.clone(),
+                            tags: Vec::new(),
+                            by: None,
+                        });
+                    }
+                }
+                continue;
+            }
             if matches!(low.split(':').next(), Some("xref" | "cross-ref" | "cross-reference" | "cross-references" | "see")) {
-                for seg in val.split(|c| c == ',' || c == ';') {
-                    if let Some((to_ref, _)) = normalize_external_ref(seg) {
+                flush_note(&current_ref, &current_tr, &current_date, &mut current_style, &current_tags, &mut note_buf, &mut entries);
+                let (targets_part, meta_part) = match val.split_once("*(") {
+                    Some((t, m)) => (t.trim(), Some(m.trim_end_matches(")*").trim())),
+                    None => (val.trim(), None),
+                };
+                let mut rel = "see".to_string();
+                let mut by_override: Option<String> = None;
+                if let Some(mp) = meta_part {
+                    for piece in mp.split('·').map(str::trim) {
+                        if matches!(piece, "quotes" | "alludes" | "fulfills" | "parallel" | "contrasts" | "see") {
+                            rel = piece.to_string();
+                        } else if parse_actor(piece).is_some() {
+                            by_override = Some(piece.to_string());
+                        }
+                    }
+                }
+                for seg in targets_part.split(|c| c == ',' || c == ';') {
+                    let clean_seg = seg
+                        .trim()
+                        .trim_start_matches("[[")
+                        .trim_end_matches("]]")
+                        .split('|')
+                        .next()
+                        .unwrap_or("")
+                        .trim();
+                    if let Some((to_ref, _)) = normalize_external_ref(clean_seg) {
                         entries.push(RawEntry {
                             ref_str: active_ref.clone(),
                             kind: "xref",
@@ -1248,12 +1369,12 @@ fn import_markdown_or_text(
                             text: None,
                             to: Some(to_ref),
                             bidirectional: false,
-                            rel: Some("see".into()),
+                            rel: Some(rel.clone()),
                             date: current_date.clone(),
                             plan: None,
                             tr: None,
                             tags: Vec::new(),
-                            by: None,
+                            by: by_override.clone(),
                         });
                     }
                 }

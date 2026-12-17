@@ -1,6 +1,7 @@
 import {
   BOOK_BY_CODE,
   BOOKS,
+  CATHOLIC_DC_CODES,
   expandRefToVerses,
   humanRefLabel,
   parseRef,
@@ -20,6 +21,7 @@ import type {
 } from "./parser";
 import { emptyStudyProvider, type StudyProvider } from "./provider";
 import { ENG_VERSE_COUNTS } from "./v11n-eng";
+import { callWasm } from "./wasm-bridge";
 
 export interface EvalContext {
   readonly ref: string;
@@ -122,10 +124,12 @@ const HAS_VALUES = new Set([
 ]);
 
 type CompareOp = "=" | "!=" | "in" | "not in" | "~" | "<" | "<=" | ">" | ">=";
+type ArrowKind = "->" | "<->" | "--";
 
 type Token =
   | { readonly type: "lparen" | "rparen" | "comma" | "and" | "or" | "not" }
   | { readonly type: "op"; readonly value: "=" | "!=" | "in" | "~" | "<" | "<=" | ">" | ">=" }
+  | { readonly type: "arrow"; readonly value: ArrowKind }
   | { readonly type: "regex"; readonly pattern: string; readonly flags: string }
   | { readonly type: "string"; readonly value: string }
   | { readonly type: "ident"; readonly value: string };
@@ -175,6 +179,21 @@ function tokenizeExpr(expr: string): Token[] {
     }
     if (expr[i] === "!" && expr[i + 1] === "=") {
       tokens.push({ type: "op", value: "!=" });
+      i += 2;
+      continue;
+    }
+    if (expr[i] === "<" && expr[i + 1] === "-" && expr[i + 2] === ">") {
+      tokens.push({ type: "arrow", value: "<->" });
+      i += 3;
+      continue;
+    }
+    if (expr[i] === "-" && expr[i + 1] === ">") {
+      tokens.push({ type: "arrow", value: "->" });
+      i += 2;
+      continue;
+    }
+    if (expr[i] === "-" && expr[i + 1] === "-") {
+      tokens.push({ type: "arrow", value: "--" });
       i += 2;
       continue;
     }
@@ -243,7 +262,13 @@ function tokenizeExpr(expr: string): Token[] {
       continue;
     }
     let j = i;
-    while (j < expr.length && !/[\s(),=~!<>]/.test(expr[j])) j++;
+    while (
+      j < expr.length &&
+      !/[\s(),=~!<>]/.test(expr[j]) &&
+      !(expr[j] === "-" && (expr[j + 1] === ">" || expr[j + 1] === "-"))
+    ) {
+      j++;
+    }
     if (j === i) {
       throw new Error(`Unexpected character '${expr[i]}' in where expression`);
     }
@@ -282,15 +307,91 @@ function validateComparison(field: string, op: CompareOp, rhs: RhsValue): void {
     throw new Error(`Operator '~' is not supported on '${field}'. Use 'in' for scope matching or '=' for exact reference matching.`);
   }
   if (f === "has") {
+    if (op === "~") {
+      throw new Error("Operator '~' is not supported on 'has'. Use 'has note' or 'has no read'.");
+    }
     const vals = rhs.kind === "list" ? rhs.values : rhs.kind === "scalar" ? [rhs.value] : [];
     for (const v of vals) {
-      if (!HAS_VALUES.has(v.toLowerCase()) && op !== "~") {
+      if (!HAS_VALUES.has(v.toLowerCase())) {
         throw new Error(
           `Unknown 'has' value '${v}'. Expected: any, mark, note, xref, read, ai, unverified, backlink, chain.`,
         );
       }
     }
   }
+}
+
+function isValidScopeAtom(s: string): boolean {
+  const trimmed = s.trim();
+  if (!trimmed) return false;
+  const up = trimmed.toUpperCase();
+  if (up === "OT" || up === "NT" || up === "DC") return true;
+  if (BOOKS.some((b) => b.section.toLowerCase() === trimmed.toLowerCase())) return true;
+  return parseRef(trimmed) !== null;
+}
+
+function validateArrowScope(val: RhsValue | null, arrow: ArrowKind): void {
+  if (!val) return;
+  if (val.kind === "regex") {
+    throw new Error(`Regex literal is not valid in '${arrow}' passage scope.`);
+  }
+  const vals = val.kind === "list" ? val.values : [val.value];
+  for (const v of vals) {
+    if (!isValidScopeAtom(v)) {
+      throw new Error(
+        `Unknown passage scope '${v}' in '${arrow}' filter. Expected OT, NT, DC, a section, or a Bible reference (e.g. ROM.8, ISA.53).`,
+      );
+    }
+  }
+}
+
+function buildArrowAst(lhs: RhsValue | null, arrow: ArrowKind, rhs: RhsValue | null): WhereAst {
+  validateArrowScope(lhs, arrow);
+  validateArrowScope(rhs, arrow);
+
+  const cmp = (field: string, op: CompareOp, val: RhsValue): WhereAst => ({ kind: "cmp", field, op, rhs: val });
+  const bidirTrue = (): WhereAst => cmp("bidirectional", "=", { kind: "scalar", value: "true", isString: false });
+  const kindXref = (): WhereAst => cmp("kind", "=", { kind: "scalar", value: "xref", isString: false });
+  const and = (left: WhereAst, right: WhereAst): WhereAst => ({ kind: "and", left, right });
+  const or = (left: WhereAst, right: WhereAst): WhereAst => ({ kind: "or", left, right });
+
+  // Model B: `->` is directed & inclusive of `<->`; `<->` is strictly bidirectional; `--` is undirected
+  if (arrow === "->") {
+    if (lhs && rhs) {
+      const fwd = and(cmp("from", "in", lhs), cmp("to", "in", rhs));
+      const revBi = and(bidirTrue(), and(cmp("from", "in", rhs), cmp("to", "in", lhs)));
+      return or(fwd, revBi);
+    }
+    if (lhs) {
+      return and(kindXref(), or(cmp("from", "in", lhs), and(bidirTrue(), cmp("to", "in", lhs))));
+    }
+    if (rhs) {
+      return or(cmp("to", "in", rhs), and(bidirTrue(), cmp("from", "in", rhs)));
+    }
+    return kindXref();
+  }
+  if (arrow === "<->") {
+    if (lhs && rhs) {
+      return and(
+        bidirTrue(),
+        or(and(cmp("from", "in", lhs), cmp("to", "in", rhs)), and(cmp("from", "in", rhs), cmp("to", "in", lhs))),
+      );
+    }
+    const side = lhs ?? rhs;
+    if (side) {
+      return and(bidirTrue(), or(cmp("from", "in", side), cmp("to", "in", side)));
+    }
+    return bidirTrue();
+  }
+  // Undirected `--`
+  if (lhs && rhs) {
+    return or(and(cmp("from", "in", lhs), cmp("to", "in", rhs)), and(cmp("from", "in", rhs), cmp("to", "in", lhs)));
+  }
+  const side = lhs ?? rhs;
+  if (side) {
+    return and(kindXref(), or(cmp("from", "in", side), cmp("to", "in", side)));
+  }
+  return kindXref();
 }
 
 export function parseWhereAst(
@@ -349,12 +450,89 @@ export function parseWhereAst(
       throw new Error("Expected closing ')' for value list");
     }
 
+    function parseRhsValue(context: string): RhsValue {
+      const rhsTok = tokens[pos];
+      if (!rhsTok) {
+        throw new Error(`Expected value after '${context}'`);
+      }
+      if (rhsTok.type === "lparen") {
+        return parseList();
+      }
+      if (rhsTok.type === "regex") {
+        pos++;
+        let re: RegExp;
+        try {
+          re = new RegExp(rhsTok.pattern, rhsTok.flags);
+        } catch (err) {
+          throw new Error(`Invalid regex '/${rhsTok.pattern}/${rhsTok.flags}': ${err instanceof Error ? err.message : String(err)}`);
+        }
+        return { kind: "regex", pattern: rhsTok.pattern, flags: rhsTok.flags, re };
+      }
+      if (rhsTok.type === "string" || rhsTok.type === "ident") {
+        pos++;
+        return { kind: "scalar", value: rhsTok.value, isString: rhsTok.type === "string" };
+      }
+      throw new Error(`Expected value after '${context}'`);
+    }
+
+    function parseArrowRhs(arrow: ArrowKind): RhsValue | null {
+      const tok = tokens[pos];
+      if (!tok) {
+        throw new Error(`Expected a passage scope after '${arrow}' (e.g. OT, ISA.53, or *)`);
+      }
+      if (tok.type === "lparen") {
+        return parseList();
+      }
+      if (tok.type === "ident" && tok.value === "*") {
+        pos++;
+        return null;
+      }
+      if (tok.type === "string" || tok.type === "ident") {
+        pos++;
+        return { kind: "scalar", value: tok.value, isString: tok.type === "string" };
+      }
+      throw new Error(`Expected a passage scope after '${arrow}' (e.g. OT, ISA.53, or *)`);
+    }
+
+    function isParenScopeListBeforeArrow(start: number): boolean {
+      let k = start + 1;
+      if (tokens[k]?.type === "rparen") return false;
+      while (k < tokens.length) {
+        const tk = tokens[k];
+        if (!tk || (tk.type !== "ident" && tk.type !== "string")) return false;
+        k++;
+        if (tokens[k]?.type === "comma") {
+          k++;
+          continue;
+        }
+        if (tokens[k]?.type === "rparen") {
+          return tokens[k + 1]?.type === "arrow";
+        }
+        return false;
+      }
+      return false;
+    }
+
     function parseUnary(): WhereAst {
       if (tokens[pos]?.type === "not") {
         pos++;
         return { kind: "not", expr: parseUnary() };
       }
-      if (tokens[pos]?.type === "lparen") {
+      // Leading arrow shorthand: `-> ISA.53`, `<-> ROM.8`, `-- ISA.53`
+      const curTok = tokens[pos];
+      if (curTok?.type === "arrow") {
+        pos++;
+        const rhs = parseArrowRhs(curTok.value);
+        return buildArrowAst(null, curTok.value, rhs);
+      }
+      if (curTok?.type === "lparen") {
+        if (isParenScopeListBeforeArrow(pos)) {
+          const lhsList = parseList();
+          const arrowTok = tokens[pos++];
+          if (arrowTok?.type !== "arrow") throw new Error("Expected arrow operator");
+          const rhs = parseArrowRhs(arrowTok.value);
+          return buildArrowAst(lhsList, arrowTok.value, rhs);
+        }
         pos++;
         const inner = parseOr();
         if (tokens[pos]?.type !== "rparen") throw new Error("Expected closing ')'");
@@ -362,9 +540,67 @@ export function parseWhereAst(
         return inner;
       }
 
+      // Quoted scope on LHS of arrow: `"Pauline Epistles" -> OT`
+      if (curTok?.type === "string" && tokens[pos + 1]?.type === "arrow") {
+        const arrowTok = tokens[pos + 1] as { type: "arrow"; value: ArrowKind };
+        pos += 2;
+        const rhs = parseArrowRhs(arrowTok.value);
+        return buildArrowAst({ kind: "scalar", value: curTok.value, isString: true }, arrowTok.value, rhs);
+      }
+
       const lhs = tokens[pos++];
       if (!lhs || lhs.type !== "ident") {
         throw new Error(`Expected field name near position ${pos}`);
+      }
+
+      // Infix arrow predicate: `NT -> OT`, `ROM.8 <-> GAL.4`, `ROM.8 -- *`, `* -> ISA.53`
+      const afterLhs = tokens[pos];
+      if (afterLhs?.type === "arrow") {
+        pos++;
+        const lhsVal: RhsValue | null =
+          lhs.value === "*" ? null : { kind: "scalar", value: lhs.value, isString: false };
+        const rhs = parseArrowRhs(afterLhs.value);
+        return buildArrowAst(lhsVal, afterLhs.value, rhs);
+      }
+
+      // Canonical `has` prefix predicate (+ legacy `has =`/`!=`/`in`/`not in` aliases)
+      if (lhs.value.toLowerCase() === "has") {
+        let op: CompareOp;
+        let rhs: RhsValue;
+        const next = tokens[pos];
+        if (next?.type === "not" && tokens[pos + 1]?.type === "op" && (tokens[pos + 1] as { value: string }).value === "in") {
+          pos += 2;
+          op = "not in";
+          rhs = parseRhsValue("has not in");
+        } else if (next?.type === "op") {
+          pos++;
+          op = next.value;
+          rhs = parseRhsValue(`has ${op}`);
+        } else if (next?.type === "ident" && next.value.toLowerCase() === "no") {
+          pos++;
+          const negTok = tokens[pos];
+          if (negTok?.type === "lparen") {
+            op = "not in";
+            rhs = parseList();
+          } else if (negTok?.type === "string" || negTok?.type === "ident") {
+            pos++;
+            op = "!=";
+            rhs = { kind: "scalar", value: negTok.value, isString: negTok.type === "string" };
+          } else {
+            throw new Error("Expected a value after 'has no' (e.g. has no read, has no note)");
+          }
+        } else if (next?.type === "lparen") {
+          op = "in";
+          rhs = parseList();
+        } else if (next?.type === "string" || next?.type === "ident") {
+          pos++;
+          op = "=";
+          rhs = { kind: "scalar", value: next.value, isString: next.type === "string" };
+        } else {
+          throw new Error("Expected a value after 'has' (e.g. has note, has no read)");
+        }
+        validateComparison(lhs.value, op, rhs);
+        return { kind: "cmp", field: lhs.value, op, rhs };
       }
 
       let op: CompareOp;
@@ -379,29 +615,7 @@ export function parseWhereAst(
         throw new Error(`Expected operator (=, !=, in, not in, ~, <, <=, >, >=) after '${lhs.value}'`);
       }
 
-      let rhs: RhsValue;
-      const rhsTok = tokens[pos];
-      if (!rhsTok) {
-        throw new Error(`Expected value after '${lhs.value} ${op}'`);
-      }
-      if (rhsTok.type === "lparen") {
-        rhs = parseList();
-      } else if (rhsTok.type === "regex") {
-        pos++;
-        let re: RegExp;
-        try {
-          re = new RegExp(rhsTok.pattern, rhsTok.flags);
-        } catch (err) {
-          throw new Error(`Invalid regex '/${rhsTok.pattern}/${rhsTok.flags}': ${err instanceof Error ? err.message : String(err)}`);
-        }
-        rhs = { kind: "regex", pattern: rhsTok.pattern, flags: rhsTok.flags, re };
-      } else if (rhsTok.type === "string" || rhsTok.type === "ident") {
-        pos++;
-        rhs = { kind: "scalar", value: rhsTok.value, isString: rhsTok.type === "string" };
-      } else {
-        throw new Error(`Expected value after '${lhs.value} ${op}'`);
-      }
-
+      const rhs = parseRhsValue(`${lhs.value} ${op}`);
       validateComparison(lhs.value, op, rhs);
       return { kind: "cmp", field: lhs.value, op, rhs };
     }
@@ -420,8 +634,8 @@ export function validateWhereExpression(
   expr: string,
 ): { readonly ok: true } | { readonly ok: false; readonly error: string } {
   if (!expr.trim()) return { ok: false, error: "Empty where expression" };
-  const parsed = parseWhereAst(expr);
-  return parsed.ok ? { ok: true } : parsed;
+  const err = callWasm("wasm_validate_where", expr);
+  return err ? { ok: false, error: err } : { ok: true };
 }
 
 function matchWildcard(actual: string, expected: string): boolean {
@@ -1258,7 +1472,13 @@ export function evaluateQuery(
   }
 
   if (target === "chapters") {
+    const v11n = doc.header.v11n;
+    const queryMentionsDc = astMentionsDeuterocanon(whereAst);
     for (const book of BOOKS) {
+      if (book.testament === "DC" && !queryMentionsDc) {
+        const inV11n = v11n === "lxx" || (v11n === "cath" && CATHOLIC_DC_CODES.has(book.code));
+        if (!inV11n) continue;
+      }
       const counts = ENG_VERSE_COUNTS[book.code] ?? [];
       for (let ch = 1; ch <= counts.length; ch++) {
         const chapRef = `${book.code}.${ch}`;
@@ -1710,9 +1930,31 @@ export function matchStrongsForPhrase(
   return null;
 }
 
+function valueMentionsDeuterocanon(val: string): boolean {
+  const t = val.trim();
+  const up = t.toUpperCase();
+  if (up === "DC" || up === "DEUTEROCANON") return true;
+  const p = parseRef(t);
+  return Boolean(p && BOOK_BY_CODE.get(p.book)?.testament === "DC");
+}
+
+function astMentionsDeuterocanon(ast: WhereAst): boolean {
+  if (ast.kind === "true") return false;
+  if (ast.kind === "or" || ast.kind === "and") {
+    return astMentionsDeuterocanon(ast.left) || astMentionsDeuterocanon(ast.right);
+  }
+  if (ast.kind === "not") return astMentionsDeuterocanon(ast.expr);
+  const f = ast.field.toLowerCase();
+  if (f !== "ref" && f !== "book" && f !== "testament" && f !== "section") return false;
+  if (ast.rhs.kind === "scalar") return valueMentionsDeuterocanon(ast.rhs.value);
+  if (ast.rhs.kind === "list") return ast.rhs.values.some(valueMentionsDeuterocanon);
+  return false;
+}
+
 export function liftShorthandToQuery(
   raw: string,
   provider: StudyProvider = emptyStudyProvider,
+  activeActor = "human:dylan",
 ): { readonly label: string; readonly query: string } | null {
   const s = raw.trim();
   if (!s || /^(artifacts|marks|xrefs|notes|reads|verses|chapters|chains)\b/i.test(s)) return null;
@@ -1728,11 +1970,11 @@ export function liftShorthandToQuery(
   if (unreadM) {
     const scopeRaw = unreadM[1].trim();
     const up = scopeRaw.toUpperCase();
-    const scope = up === "OT" || up === "NT" ? up : parseRef(scopeRaw)?.canonical ?? null;
+    const scope = up === "OT" || up === "NT" || up === "DC" ? up : parseRef(scopeRaw)?.canonical ?? null;
     if (scope) {
       return {
         label: `Unread chapters in ${scope}`,
-        query: `chapters where ref in ${scope} and has != read`,
+        query: `chapters where ref in ${scope} and has no read`,
       };
     }
   }
@@ -1751,16 +1993,16 @@ export function liftShorthandToQuery(
     return { label: `Passages read in ${yearRead[1]}`, query: `reads where date = ${yearRead[1]}-*` };
   }
   if (/\bnt\s*(->|to)\s*ot\b/.test(lower)) {
-    return { label: "NT → OT cross-references", query: "xrefs where from in NT and to in OT" };
+    return { label: "NT → OT cross-references", query: "xrefs where NT -> OT" };
   }
   if (/\bot\s*(->|to)\s*nt\b/.test(lower)) {
-    return { label: "OT → NT cross-references", query: "xrefs where from in OT and to in NT" };
+    return { label: "OT → NT cross-references", query: "xrefs where OT -> NT" };
   }
   if (/\bmy\s+(highlights?|marks?)\b/.test(lower)) {
-    return { label: "My highlights", query: "marks where by = human:dylan" };
+    return { label: "My highlights", query: `marks where by = ${activeActor}` };
   }
   if (/\bmy\s+notes?\b/.test(lower)) {
-    return { label: "My margin notes", query: "notes where by = human:dylan" };
+    return { label: "My margin notes", query: `notes where by = ${activeActor}` };
   }
 
   const inMatch = /^(.+?)\s+in\s+(.+)$/i.exec(s);
@@ -1771,7 +2013,7 @@ export function liftShorthandToQuery(
   let scopeLabel = "";
   if (scopeRaw) {
     const up = scopeRaw.toUpperCase();
-    if (up === "OT" || up === "NT") {
+    if (up === "OT" || up === "NT" || up === "DC") {
       scopeClause = `ref in ${up}`;
       scopeLabel = up;
     } else {

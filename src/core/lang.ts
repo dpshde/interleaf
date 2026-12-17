@@ -6,6 +6,7 @@ export * from "./format";
 export * from "./query";
 export * from "./workspace";
 export * from "./importers";
+export * from "./exporters";
 export * from "./git-bundle";
 export * from "./complete";
 export * from "./guide";

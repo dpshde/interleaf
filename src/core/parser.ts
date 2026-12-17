@@ -3,7 +3,7 @@ import {
   parseRef,
   type Versification,
 } from "./bible";
-import { validateWhereExpression } from "./query";
+import { callWasm } from "./wasm-bridge";
 
 export type ActorKind = "human" | "source" | "ai" | "group" | "rule";
 export type BlameStatus = "verified" | "proposed";
@@ -152,854 +152,84 @@ export function parseActor(raw: string): { kind: ActorKind; id: string } | null 
   return { kind: m[1] as ActorKind, id: m[2] };
 }
 
-interface ParsedMeta {
-  by?: string;
-  deprecatedStatus?: string;
-  verifiedBy?: string;
-  verifiedDate?: string;
-  rel?: XrefRel;
-  date?: string;
-  plan?: string;
-  tr?: string;
-  invalidParts: string[];
+/**
+ * Attaches optional 1-click UI repair metadata to diagnostics returned by
+ * the single-source-of-truth Rust WASM parser (`crates/interleaf-core`).
+ */
+export function enrichDiagnostics(raw: readonly Diagnostic[]): readonly Diagnostic[] {
+  return raw.map((d) => {
+    if (d.code === "E001") {
+      return { ...d, fixLabel: "Add 'by human:dylan'", fixKind: "add-header-by" as const };
+    }
+    if (d.code === "E003") {
+      return { ...d, fixLabel: "Remove illegal status", fixKind: "strip-status" as const };
+    }
+    if (d.code === "W005") {
+      return { ...d, fixLabel: "Remove redundant status", fixKind: "strip-status" as const };
+    }
+    if (d.code === "W002") {
+      return { ...d, fixLabel: "Remove file-level translation", fixKind: "strip-translation" as const };
+    }
+    if (d.code === "W003") {
+      return { ...d, fixLabel: "Normalize reference", fixKind: "normalize-ref" as const };
+    }
+    return d;
+  });
 }
 
-function splitMetaParts(raw: string): string[] {
-  const parts: string[] = [];
-  let inQuote = false;
-  let start = 0;
-  for (let i = 0; i < raw.length; i++) {
-    const ch = raw[i];
-    if (ch === '"' && raw[i - 1] !== "\\") inQuote = !inQuote;
-    else if (ch === "," && !inQuote) {
-      const seg = raw.slice(start, i).trim();
-      if (seg) parts.push(seg);
-      start = i + 1;
-    }
+// Small LRU cache so repeated renders of unchanged `.leaf` source are O(1)
+const parseCache = new Map<string, ParsedDocument>();
+const MAX_PARSE_CACHE = 8;
+
+/**
+ * Parses a `.leaf` document via the single-source-of-truth Rust WASM engine
+ * (`crates/interleaf-core`). Zero duplicate parser logic in TypeScript.
+ */
+export function parseDocument(source: string): ParsedDocument {
+  const cached = parseCache.get(source);
+  if (cached) return cached;
+
+  const json = callWasm("wasm_parse_document", source);
+  const raw = JSON.parse(json) as ParsedDocument;
+  const doc: ParsedDocument = {
+    ...raw,
+    diagnostics: enrichDiagnostics(raw.diagnostics),
+  };
+
+  if (parseCache.size >= MAX_PARSE_CACHE) {
+    const firstKey = parseCache.keys().next().value;
+    if (firstKey !== undefined) parseCache.delete(firstKey);
   }
-  const tail = raw.slice(start).trim();
-  if (tail) parts.push(tail);
-  return parts;
-}
-
-function isIsoDate(raw: string): boolean {
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw.trim());
-  if (!m) return false;
-  const mo = Number(m[2]);
-  const d = Number(m[3]);
-  return mo >= 1 && mo <= 12 && d >= 1 && d <= 31;
-}
-
-function parseMetaBracket(raw: string): ParsedMeta {
-  const out: ParsedMeta = { invalidParts: [] };
-  for (const part of splitMetaParts(raw)) {
-    const byM = /^by\s+(\S+)$/.exec(part);
-    if (byM) {
-      out.by = byM[1];
-      continue;
-    }
-    const statusM = /^status\s+(\S+)$/.exec(part);
-    if (statusM) {
-      out.deprecatedStatus = statusM[1];
-      continue;
-    }
-    const verM = /^verified\s+(\S+)(?:\s+(\d{4}-\d{2}-\d{2}))?$/.exec(part);
-    if (verM) {
-      out.verifiedBy = verM[1];
-      out.verifiedDate = verM[2];
-      continue;
-    }
-    const relM = /^rel\s+(\S+)$/.exec(part);
-    if (relM) {
-      if ((XREF_RELS as readonly string[]).includes(relM[1])) out.rel = relM[1] as XrefRel;
-      else out.invalidParts.push(`unknown rel '${relM[1]}'`);
-      continue;
-    }
-    const dateM = /^date\s+(\d{4}-\d{2}-\d{2})$/.exec(part);
-    if (dateM) {
-      out.date = dateM[1];
-      continue;
-    }
-    const planM = /^plan\s+"([^"]+)"$/.exec(part);
-    if (planM) {
-      out.plan = planM[1];
-      continue;
-    }
-    const trM = /^(?:tr|translation)\s+([A-Za-z0-9][A-Za-z0-9_-]{1,11})$/i.exec(part);
-    if (trM) {
-      out.tr = trM[1].toUpperCase();
-      continue;
-    }
-    out.invalidParts.push(part);
-  }
-  return out;
+  parseCache.set(source, doc);
+  return doc;
 }
 
 /**
- * Quote-aware trailing `[...]` scanner (matches Rust core — never mistakes brackets inside `"..."` for metadata).
+ * Splits a trailing `[meta, ...]` suffix from a single `.leaf` statement line
+ * while respecting double quotes (used by 2-way GUI note/read line updaters).
  */
-function extractTrailingBracket(line: string): {
-  body: string;
-  meta: ParsedMeta | null;
-  error: string | null;
-} {
-  const trimmed = line.trimEnd();
-  if (!trimmed.endsWith("]")) {
-    return { body: trimmed.trim(), meta: null, error: null };
-  }
+function splitTrailingBracketRaw(line: string): { body: string; bracket: string } {
+  const trimmed = line.trim();
+  if (!trimmed.endsWith("]")) return { body: trimmed, bracket: "" };
   let inQuote = false;
-  let escaped = false;
   let openIdx = -1;
-  for (let i = 0; i < trimmed.length; i++) {
+  for (let i = 0; i < trimmed.length - 1; i++) {
     const ch = trimmed[i];
-    if (escaped) {
-      escaped = false;
-      continue;
-    }
-    if (ch === "\\" && inQuote) {
-      escaped = true;
+    if (ch === "\\") {
+      i++;
       continue;
     }
     if (ch === '"') {
       inQuote = !inQuote;
       continue;
     }
-    if (!inQuote && ch === "[") {
-      openIdx = i;
-    }
+    if (!inQuote && ch === "[") openIdx = i;
   }
-  if (inQuote) {
-    return { body: trimmed.trim(), meta: null, error: "Unterminated quote before ']'" };
-  }
-  if (openIdx === -1) {
-    return { body: trimmed.trim(), meta: null, error: "Unmatched ']'" };
-  }
+  if (inQuote || openIdx === -1) return { body: trimmed, bracket: "" };
   return {
     body: trimmed.slice(0, openIdx).trim(),
-    meta: parseMetaBracket(trimmed.slice(openIdx + 1, -1)),
-    error: null,
+    bracket: trimmed.slice(openIdx),
   };
-}
-
-function parseTagsStrict(
-  raw: string,
-  lineNum: number,
-  diagnostics: Diagnostic[],
-): string[] {
-  const tags: string[] = [];
-  for (const tok of raw.split(/\s+/).map((t) => t.trim()).filter(Boolean)) {
-    if (/^#[A-Za-z][A-Za-z0-9_-]*$/.test(tok)) {
-      tags.push(tok);
-    } else {
-      diagnostics.push({
-        line: lineNum,
-        severity: "error",
-        code: "E018",
-        message: `Unrecognized trailing token '${tok}'. Only #tags or [...] metadata are allowed here.`,
-      });
-    }
-  }
-  return tags;
-}
-
-/**
- * Trust is derived structurally from provenance so illegal blame states are unrepresentable:
- * - human:*, source:*, group:* -> verified by default
- * - ai:* -> ALWAYS proposed until `verified human:<id>` is stamped
- * - Any legacy `status verified` on an AI actor raises E003 with 1-click removal.
- */
-function resolveBlame(
-  header: DocHeader,
-  meta: ParsedMeta | null,
-  lineNum: number,
-  diagnostics: Diagnostic[],
-): Blame {
-  const rawBy = meta?.by ?? header.by ?? "human:unknown";
-  const parsed = parseActor(rawBy);
-  if (meta?.by && !parsed) {
-    diagnostics.push({
-      line: lineNum,
-      severity: "error",
-      code: "E002",
-      message: `Invalid actor '${rawBy}'. Use human:<id>, source:<id>, ai:<model>, or group:<id>.`,
-    });
-  }
-  const actorKind: ActorKind = parsed?.kind ?? "human";
-  const actorId = parsed?.id ?? rawBy;
-  const verifiedBy = meta?.verifiedBy ?? null;
-  const verifiedDate = meta?.verifiedDate ?? null;
-
-  if (verifiedBy) {
-    const vp = parseActor(verifiedBy);
-    if (!vp || vp.kind !== "human") {
-      diagnostics.push({
-        line: lineNum,
-        severity: "error",
-        code: "E005",
-        message: `Only a human:<id> actor can verify an artifact (got '${verifiedBy}').`,
-      });
-    }
-  }
-
-  if (meta?.deprecatedStatus) {
-    if (actorKind === "ai" && meta.deprecatedStatus === "verified" && !verifiedBy) {
-      diagnostics.push({
-        line: lineNum,
-        severity: "error",
-        code: "E003",
-        message: `Strict blame violation: AI actor '${rawBy}' cannot claim 'status verified'. Remove 'status' (AI is proposed until 'verified human:<id>').`,
-        fixLabel: "Remove illegal status",
-        fixKind: "strip-status",
-      });
-    } else {
-      diagnostics.push({
-        line: lineNum,
-        severity: "warning",
-        code: "W005",
-        message: `'status ${meta.deprecatedStatus}' is redundant — trust is derived automatically from 'by' + 'verified'.`,
-        fixLabel: "Remove redundant status",
-        fixKind: "strip-status",
-      });
-    }
-  }
-
-  const status: BlameStatus = actorKind === "ai" && !verifiedBy ? "proposed" : "verified";
-
-  return {
-    by: rawBy,
-    actorKind,
-    actorId,
-    status,
-    verifiedBy,
-    verifiedDate,
-    date: meta?.date ?? header.date ?? null,
-  };
-}
-
-function stripInlineComment(line: string): string {
-  let inQuote = false;
-  let inRegex = false;
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i];
-    if (ch === '"' && !inRegex && line[i - 1] !== "\\") inQuote = !inQuote;
-    else if (ch === "/" && !inQuote && line[i - 1] !== "\\") inRegex = !inRegex;
-    else if (ch === "#" && !inQuote && !inRegex) {
-      const prev = i === 0 ? " " : line[i - 1];
-      const next = line[i + 1] ?? "";
-      if ((i === 0 || /\s/.test(prev)) && (next === " " || next === "\t" || next === "" || next === "#")) {
-        return line.slice(0, i);
-      }
-    }
-  }
-  return line;
-}
-
-function extractInlineRefs(text: string): string[] {
-  const out: string[] = [];
-  for (const rm of text.matchAll(/\[\[([^\]]+)\]\]/g)) {
-    const p = parseRef(rm[1]);
-    if (p) out.push(p.canonical);
-  }
-  return out;
-}
-
-export function parseDocument(source: string): ParsedDocument {
-  const lines = source.split(/\r?\n/);
-  const diagnostics: Diagnostic[] = [];
-  const artifacts: Artifact[] = [];
-  const chains: ChainDef[] = [];
-  const rules: RuleDef[] = [];
-
-  let title: string | null = null;
-  let v11n: Versification = "eng";
-  let headerBy: string | null = null;
-  let headerDate: string | null = null;
-
-  let currentBlock:
-    | { kind: "ref"; ref: string }
-    | { kind: "chain"; name: string; line: number; endLine: number; rel: XrefRel; blame: Blame; refs: string[] }
-    | {
-        kind: "rule";
-        name: string;
-        line: number;
-        endLine: number;
-        blame: Blame;
-        whereExpr: string;
-        style: MarkStyle | null;
-        tags: string[];
-        applyTags: string[];
-      }
-    | null = null;
-
-  let openNote:
-    | {
-        ref: string;
-        line: number;
-        endLine: number;
-        indent: number;
-        tags: string[];
-        blame: Blame;
-        lines: string[];
-      }
-    | null = null;
-
-  const getHeader = (): DocHeader => ({ title, v11n, by: headerBy, date: headerDate });
-
-  const flushNote = () => {
-    if (!openNote) return;
-    if (openNote.lines.length === 0) {
-      diagnostics.push({
-        line: openNote.line,
-        severity: "warning",
-        code: "W006",
-        message: "Empty multi-line 'note:' block — add indented text or bullet lines below it.",
-      });
-    } else {
-      const text = openNote.lines.join("\n");
-      artifacts.push({
-        kind: "note",
-        id: `note:${openNote.line}`,
-        line: openNote.line,
-        endLine: openNote.endLine,
-        ref: openNote.ref,
-        text,
-        outlineLines: openNote.lines,
-        inlineRefs: extractInlineRefs(text),
-        tags: openNote.tags,
-        blame: openNote.blame,
-      });
-    }
-    openNote = null;
-  };
-
-  const flushBlock = () => {
-    flushNote();
-    if (!currentBlock) return;
-    if (currentBlock.kind === "chain") {
-      if (currentBlock.refs.length < 2) {
-        diagnostics.push({
-          line: currentBlock.line,
-          severity: "warning",
-          code: "W001",
-          message: `Chain "${currentBlock.name}" needs at least 2 references connected by ->.`,
-        });
-      } else {
-        chains.push({
-          name: currentBlock.name,
-          line: currentBlock.line,
-          endLine: currentBlock.endLine,
-          refs: currentBlock.refs,
-          rel: currentBlock.rel,
-          blame: currentBlock.blame,
-        });
-        for (let i = 0; i < currentBlock.refs.length - 1; i++) {
-          artifacts.push({
-            kind: "xref",
-            id: `chain:${currentBlock.line}:${i}`,
-            line: currentBlock.line,
-            endLine: currentBlock.endLine,
-            from: currentBlock.refs[i],
-            to: currentBlock.refs[i + 1],
-            bidirectional: false,
-            rel: currentBlock.rel,
-            blame: currentBlock.blame,
-          });
-        }
-      }
-    } else if (currentBlock.kind === "rule") {
-      if (!currentBlock.whereExpr || (!currentBlock.style && currentBlock.applyTags.length === 0)) {
-        diagnostics.push({
-          line: currentBlock.line,
-          severity: "error",
-          code: "E006",
-          message: `Rule "${currentBlock.name}" requires 'where ...' plus a 'mark <style>' or 'tag #...' line.`,
-        });
-      } else {
-        rules.push({
-          name: currentBlock.name,
-          line: currentBlock.line,
-          endLine: currentBlock.endLine,
-          whereExpr: currentBlock.whereExpr,
-          style: currentBlock.style,
-          tags: currentBlock.tags,
-          applyTags: currentBlock.applyTags,
-          blame: currentBlock.blame,
-        });
-      }
-    }
-    currentBlock = null;
-  };
-
-  for (let idx = 0; idx < lines.length; idx++) {
-    const lineNum = idx + 1;
-    const rawLine = lines[idx];
-    const indentLen = (/^\s*/.exec(rawLine)?.[0] ?? "").length;
-
-    // If collecting a multi-line `note:` block, preserve blank lines when followed by deeper-indented prose!
-    if (openNote) {
-      if (!rawLine.trim()) {
-        let nextIndent = 0;
-        for (let k = idx + 1; k < lines.length; k++) {
-          if (lines[k].trim()) {
-            nextIndent = (/^\s*/.exec(lines[k])?.[0] ?? "").length;
-            break;
-          }
-        }
-        if (nextIndent > openNote.indent) {
-          openNote.lines.push("");
-          openNote.endLine = lineNum;
-          continue;
-        }
-        flushNote();
-        continue;
-      }
-      if (indentLen > openNote.indent) {
-        openNote.lines.push(rawLine.trim());
-        openNote.endLine = lineNum;
-        continue;
-      }
-      flushNote();
-    }
-
-    const clean = stripInlineComment(rawLine).trimEnd();
-    if (!clean.trim()) continue;
-
-    const isIndented = indentLen > 0;
-    const trimmed = clean.trim();
-
-    if (!isIndented) {
-      flushBlock();
-
-      const titleM = /^title\s+"([^"]+)"$/.exec(trimmed);
-      if (titleM) {
-        title = titleM[1];
-        continue;
-      }
-      const v11nM = /^v11n\s+(\S+)$/.exec(trimmed);
-      if (v11nM) {
-        if (v11nM[1] === "eng" || v11nM[1] === "org" || v11nM[1] === "lxx") v11n = v11nM[1];
-        else {
-          diagnostics.push({
-            line: lineNum,
-            severity: "error",
-            code: "E007",
-            message: `Unknown versification '${v11nM[1]}'. Expected eng, org, or lxx.`,
-          });
-        }
-        continue;
-      }
-      const trM = /^translation\s+(\S+)$/.exec(trimmed);
-      if (trM) {
-        diagnostics.push({
-          line: lineNum,
-          severity: "warning",
-          code: "W002",
-          message: `File-level 'translation ${trM[1]}' is deprecated — Interleaf files are translation-agnostic. Use per-statement [tr ${trM[1].toUpperCase()}] on phrase marks or reads instead.`,
-          fixLabel: "Remove file-level translation",
-          fixKind: "strip-translation",
-        });
-        continue;
-      }
-      const byM = /^by\s+(\S+)$/.exec(trimmed);
-      if (byM) {
-        headerBy = byM[1];
-        if (!parseActor(byM[1])) {
-          diagnostics.push({
-            line: lineNum,
-            severity: "error",
-            code: "E002",
-            message: `Invalid header actor '${byM[1]}'. Use human:<id>, source:<id>, ai:<model>, or group:<id>.`,
-          });
-        }
-        continue;
-      }
-      const statusM = /^status\s+(\S+)$/.exec(trimmed);
-      if (statusM) {
-        const parsedHdr = headerBy ? parseActor(headerBy) : null;
-        if (parsedHdr?.kind === "ai" && statusM[1] === "verified") {
-          diagnostics.push({
-            line: lineNum,
-            severity: "error",
-            code: "E003",
-            message: `Strict blame violation: AI header '${headerBy}' cannot set 'status verified'. Remove 'status' — AI items are always proposed until verified by a human.`,
-            fixLabel: "Remove illegal status",
-            fixKind: "strip-status",
-          });
-        } else {
-          diagnostics.push({
-            line: lineNum,
-            severity: "warning",
-            code: "W005",
-            message: `Header 'status ${statusM[1]}' is redundant — trust is derived automatically from 'by' + 'verified'.`,
-            fixLabel: "Remove redundant status",
-            fixKind: "strip-status",
-          });
-        }
-        continue;
-      }
-      const dateM = /^date\s+(\d{4}-\d{2}-\d{2})$/.exec(trimmed);
-      if (dateM) {
-        headerDate = dateM[1];
-        continue;
-      }
-
-      if (trimmed.startsWith("@")) {
-        const rawRef = trimmed.slice(1).trim();
-        const parsed = parseRef(rawRef);
-        if (!parsed) {
-          diagnostics.push({
-            line: lineNum,
-            severity: "error",
-            code: "E004",
-            message: `Invalid Bible reference '@${rawRef}'. Examples: @ROM.8.1-4, @ISA.52.13-53.12`,
-          });
-        } else {
-          if (parsed.canonical !== rawRef) {
-            diagnostics.push({
-              line: lineNum,
-              severity: "warning",
-              code: "W003",
-              message: `Non-canonical reference '@${rawRef}' — canonical form is '@${parsed.canonical}'.`,
-              fixLabel: `Normalize to @${parsed.canonical}`,
-              fixKind: "normalize-ref",
-            });
-          }
-          currentBlock = { kind: "ref", ref: parsed.canonical };
-        }
-        continue;
-      }
-
-      const chainM = /^chain\s+"([^"]+)"(.*)$/.exec(trimmed);
-      if (chainM) {
-        const { meta } = extractTrailingBracket(trimmed);
-        const blame = resolveBlame(getHeader(), meta, lineNum, diagnostics);
-        currentBlock = {
-          kind: "chain",
-          name: chainM[1],
-          line: lineNum,
-          endLine: lineNum,
-          rel: meta?.rel ?? "see",
-          blame,
-          refs: [],
-        };
-        continue;
-      }
-
-      const ruleM = /^rule\s+"([^"]+)"(.*)$/.exec(trimmed);
-      if (ruleM) {
-        const { meta } = extractTrailingBracket(trimmed);
-        const blame = resolveBlame(getHeader(), meta, lineNum, diagnostics);
-        currentBlock = {
-          kind: "rule",
-          name: ruleM[1],
-          line: lineNum,
-          endLine: lineNum,
-          blame,
-          whereExpr: "",
-          style: null,
-          tags: [],
-          applyTags: [],
-        };
-        continue;
-      }
-
-      diagnostics.push({
-        line: lineNum,
-        severity: "error",
-        code: "E009",
-        message: `Unexpected top-level statement '${trimmed}'.`,
-      });
-      continue;
-    }
-
-    // Indented body statements
-    if (!currentBlock) {
-      diagnostics.push({
-        line: lineNum,
-        severity: "error",
-        code: "E010",
-        message: "Indented statement outside of an @REF, chain, or rule block.",
-      });
-      continue;
-    }
-
-    if (currentBlock.kind === "chain") {
-      currentBlock.endLine = lineNum;
-      for (const p of trimmed.split(/\s*->\s*/).map((x) => x.trim()).filter(Boolean)) {
-        const parsed = parseRef(p);
-        if (!parsed) {
-          diagnostics.push({
-            line: lineNum,
-            severity: "error",
-            code: "E004",
-            message: `Invalid reference '${p}' in chain "${currentBlock.name}".`,
-          });
-        } else {
-          currentBlock.refs.push(parsed.canonical);
-        }
-      }
-      continue;
-    }
-
-    if (currentBlock.kind === "rule") {
-      currentBlock.endLine = lineNum;
-      if (trimmed.startsWith("where ")) {
-        const expr = trimmed.slice(6).trim();
-        const check = validateWhereExpression(expr);
-        if (!check.ok) {
-          diagnostics.push({
-            line: lineNum,
-            severity: "error",
-            code: "E016",
-            message: `Invalid where expression: ${check.error}`,
-          });
-        }
-        currentBlock.whereExpr = expr;
-        continue;
-      }
-      if (trimmed.startsWith("mark ")) {
-        const tokens = trimmed.slice(5).trim().split(/\s+/);
-        const style = tokens[0] as MarkStyle;
-        if (!(MARK_STYLES as readonly string[]).includes(style)) {
-          diagnostics.push({
-            line: lineNum,
-            severity: "error",
-            code: "E011",
-            message: `Unknown mark style '${style}'. Expected: ${MARK_STYLES.join(", ")}.`,
-          });
-        } else {
-          currentBlock.style = style;
-          currentBlock.tags = tokens.slice(1).filter((t) => t.startsWith("#"));
-        }
-        continue;
-      }
-      if (trimmed.startsWith("tag ")) {
-        const parsedTags = parseTagsStrict(trimmed.slice(4), lineNum, diagnostics);
-        if (parsedTags.length === 0) {
-          diagnostics.push({
-            line: lineNum,
-            severity: "error",
-            code: "E012",
-            message: `Inside rule "${currentBlock.name}", expected at least one #tag after 'tag'.`,
-          });
-        } else {
-          for (const t of parsedTags) {
-            if (!currentBlock.applyTags.includes(t)) currentBlock.applyTags.push(t);
-          }
-        }
-        continue;
-      }
-      diagnostics.push({
-        line: lineNum,
-        severity: "error",
-        code: "E012",
-        message: `Inside rule "${currentBlock.name}", expected 'where <expr>', 'mark <style>', or 'tag #...'.`,
-      });
-      continue;
-    }
-
-    // Inside @REF block
-    const { body, meta, error: bracketErr } = extractTrailingBracket(trimmed);
-    if (bracketErr) {
-      diagnostics.push({ line: lineNum, severity: "error", code: "E017", message: bracketErr });
-      continue;
-    }
-    if (meta?.invalidParts.length) {
-      diagnostics.push({
-        line: lineNum,
-        severity: "warning",
-        code: "W004",
-        message: `Unrecognized metadata: ${meta.invalidParts.join(", ")}`,
-      });
-    }
-    const blame = resolveBlame(getHeader(), meta, lineNum, diagnostics);
-
-    if (body.startsWith("mark ")) {
-      const m = /^(\S+)(?:\s+"([^"]+)")?(.*)$/.exec(body.slice(5).trim());
-      if (!m || !(MARK_STYLES as readonly string[]).includes(m[1])) {
-        diagnostics.push({
-          line: lineNum,
-          severity: "error",
-          code: "E011",
-          message: `Invalid mark style. Expected: ${MARK_STYLES.join(", ")}.`,
-        });
-        continue;
-      }
-      const tags = parseTagsStrict(m[3] ?? "", lineNum, diagnostics);
-      artifacts.push({
-        kind: "mark",
-        id: `mark:${lineNum}`,
-        line: lineNum,
-        endLine: lineNum,
-        ref: currentBlock.ref,
-        style: m[1] as MarkStyle,
-        quote: m[2] ?? null,
-        tr: meta?.tr ?? null,
-        tags,
-        blame,
-      });
-      continue;
-    }
-
-    if (body.startsWith("xref ")) {
-      const m = /^xref\s+(->|<->)\s+(.+)$/.exec(body);
-      if (!m) {
-        diagnostics.push({
-          line: lineNum,
-          severity: "error",
-          code: "E013",
-          message: "Malformed xref. Example: xref -> ROM.5.1, JHN.5.24 [rel parallel]",
-        });
-        continue;
-      }
-      const bidirectional = m[1] === "<->";
-      const targets = m[2].split(",").map((t) => t.trim()).filter(Boolean);
-      for (let ti = 0; ti < targets.length; ti++) {
-        const parsed = parseRef(targets[ti]);
-        if (!parsed) {
-          diagnostics.push({
-            line: lineNum,
-            severity: "error",
-            code: "E004",
-            message: `Invalid cross-reference target '${targets[ti]}'.`,
-          });
-        } else {
-          artifacts.push({
-            kind: "xref",
-            id: `xref:${lineNum}:${ti}`,
-            line: lineNum,
-            endLine: lineNum,
-            from: currentBlock.ref,
-            to: parsed.canonical,
-            bidirectional,
-            rel: meta?.rel ?? "see",
-            blame,
-          });
-        }
-      }
-      continue;
-    }
-
-    // Multi-line / outline note block: `note: #tag [meta]`
-    if (body === "note:" || body.startsWith("note: ")) {
-      const tags = parseTagsStrict(body.slice(5), lineNum, diagnostics);
-      openNote = {
-        ref: currentBlock.ref,
-        line: lineNum,
-        endLine: lineNum,
-        indent: indentLen,
-        tags,
-        blame,
-        lines: [],
-      };
-      continue;
-    }
-
-    // Single-line note: `note "Text" #tag [meta]`
-    if (body.startsWith("note ")) {
-      const m = /^note\s+"((?:[^"\\]|\\.)*)"(.*)$/.exec(body);
-      if (!m) {
-        diagnostics.push({
-          line: lineNum,
-          severity: "error",
-          code: "E014",
-          message: 'Malformed note. Use `note "Text"` for 1-liners or `note:` for multi-line outlines.',
-        });
-        continue;
-      }
-      const text = m[1].replace(/\\"/g, '"');
-      const tags = parseTagsStrict(m[2] ?? "", lineNum, diagnostics);
-      artifacts.push({
-        kind: "note",
-        id: `note:${lineNum}`,
-        line: lineNum,
-        endLine: lineNum,
-        ref: currentBlock.ref,
-        text,
-        inlineRefs: extractInlineRefs(text),
-        tags,
-        blame,
-      });
-      continue;
-    }
-
-    // Reading touch log: `read YYYY-MM-DD[, YYYY-MM-DD...] [plan "Church 2026"]`
-    if (body.startsWith("read ")) {
-      const rawDates = body
-        .slice(5)
-        .split(",")
-        .map((d) => d.trim())
-        .filter(Boolean);
-      if (rawDates.length === 0) {
-        diagnostics.push({
-          line: lineNum,
-          severity: "error",
-          code: "E019",
-          message: "Expected one or more ISO dates after 'read' (e.g. read 2026-12-15).",
-        });
-        continue;
-      }
-      for (let di = 0; di < rawDates.length; di++) {
-        const dt = rawDates[di];
-        if (!isIsoDate(dt)) {
-          diagnostics.push({
-            line: lineNum,
-            severity: "error",
-            code: "E019",
-            message: `Invalid read date '${dt}'. Expected YYYY-MM-DD.`,
-          });
-        } else {
-          artifacts.push({
-            kind: "read",
-            id: `read:${lineNum}:${di}`,
-            line: lineNum,
-            endLine: lineNum,
-            ref: currentBlock.ref,
-            date: dt,
-            plan: meta?.plan ?? null,
-            tr: meta?.tr ?? null,
-            blame: { ...blame, date: dt },
-          });
-        }
-      }
-      continue;
-    }
-
-    diagnostics.push({
-      line: lineNum,
-      severity: "error",
-      code: "E015",
-      message: `Unknown statement '${body}'. Inside @REF, use: mark, xref, note "...", note:, or read.`,
-    });
-  }
-
-  flushBlock();
-
-  if (!headerBy) {
-    diagnostics.unshift({
-      line: 1,
-      severity: "error",
-      code: "E001",
-      message: "Strict blame required: missing top-level 'by <actor>' header (e.g. 'by human:dylan').",
-      fixLabel: "Add 'by human:dylan'",
-      fixKind: "add-header-by",
-    });
-  }
-
-  return { header: getHeader(), artifacts, chains, rules, diagnostics };
-}
-
-function formatMeta(meta: ParsedMeta): string {
-  const parts: string[] = [];
-  if (meta.rel) parts.push(`rel ${meta.rel}`);
-  if (meta.plan) parts.push(`plan "${meta.plan}"`);
-  if (meta.by) parts.push(`by ${meta.by}`);
-  if (meta.verifiedBy) {
-    parts.push(`verified ${meta.verifiedBy}${meta.verifiedDate ? ` ${meta.verifiedDate}` : ""}`);
-  }
-  if (meta.date) parts.push(`date ${meta.date}`);
-  if (meta.tr) parts.push(`tr ${meta.tr}`);
-  return parts.join(", ");
 }
 
 // ---------------------------------------------------------------------------
@@ -1117,9 +347,8 @@ export function updateNoteLinesInSource(
   const sIdx = Math.max(0, startLine - 1);
   const count = Math.max(1, endLine - startLine + 1);
   const origHeader = lines[sIdx] ?? "";
-  const { body, meta } = extractTrailingBracket(origHeader.trim());
-  const fmtMeta = meta ? formatMeta(meta) : "";
-  const metaStr = fmtMeta ? ` [${fmtMeta}]` : "";
+  const { body, bracket } = splitTrailingBracketRaw(origHeader);
+  const metaStr = bracket ? ` ${bracket}` : "";
 
   // Preserve existing #tags from the original note header
   const existingTags: string[] = [];
@@ -1210,9 +439,8 @@ export function applyGuiReadToSource(
     const idx = existing[existing.length - 1].line - 1;
     const line = lines[idx];
     if (line) {
-      const { body, meta } = extractTrailingBracket(line);
-      const fmtMeta = meta ? formatMeta(meta) : "";
-      lines[idx] = `  ${body}, ${date}${fmtMeta ? ` [${fmtMeta}]` : ""}`;
+      const { body, bracket } = splitTrailingBracketRaw(line);
+      lines[idx] = `  ${body}, ${date}${bracket ? ` ${bracket}` : ""}`;
       return lines.join("\n");
     }
   }

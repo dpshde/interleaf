@@ -37,7 +37,7 @@ const QUERY_OPS = new Set(["in", "and", "or", "not", "group"]);
 
 // Single-pass deterministic regex tokenizer for syntax highlighting
 const MASTER_RE = new RegExp(
-  `("(?:[^"\\\\]|\\\\.)*")|(\\/(?:[^/\\\\]|\\\\.)+\\/[gimsuy]*)|(${AT_REF_PATTERN})|(\\b(?:ai|human|source|group|rule):[A-Za-z0-9._-]+\\b)|(\\b\\d{4}-\\d{2}-\\d{2}\\b)|(\\b[GH]\\d{1,5}\\b)|(\\b[1-3]?[A-Z]{2,3}\\.\\d+(?:\\.\\d+(?:-\\d+(?:\\.\\d+)?)?)?\\b)|(#[A-Za-z][A-Za-z0-9_-]*)|(<->|->|!=|[=~])|(\\[|\\])|(\\bnote:|\\b[A-Za-z][A-Za-z0-9_-]*\\b)`,
+  `("(?:[^"\\\\]|\\\\.)*")|(\\/(?:[^/\\\\]|\\\\.)+\\/[gimsuy]*)|(${AT_REF_PATTERN})|(\\b(?:ai|human|source|group|rule):[A-Za-z0-9._-]+\\b)|(\\b\\d{4}-\\d{2}-\\d{2}\\b)|(\\b[GH]\\d{1,5}\\b)|(\\b[1-3]?[A-Z]{2,3}\\.\\d+(?:\\.\\d+(?:-\\d+(?:\\.\\d+)?)?)?\\b)|(#[A-Za-z][A-Za-z0-9_-]*)|(<->|->|--|!=|[=~])|(\\[|\\])|(\\bnote:|\\b[A-Za-z][A-Za-z0-9_-]*\\b)`,
   "g",
 );
 
@@ -66,6 +66,7 @@ export function tokenizeScriptLine(line: string): readonly HighlightToken[] {
   let last = 0;
   let firstWordSeen = false;
   let prevKeyword = "";
+  let prevWordLower = "";
 
   for (const m of code.matchAll(MASTER_RE)) {
     const idx = m.index ?? 0;
@@ -117,12 +118,19 @@ export function tokenizeScriptLine(line: string): readonly HighlightToken[] {
         kind = "blame-human";
       } else if (prevKeyword === "mark" && STYLE_WORDS.has(lower)) {
         kind = `style-${lower}` as TokenKind;
+      } else if (prevKeyword === "where" && lower === "has") {
+        kind = "kw";
+      } else if (prevKeyword === "where" && prevWordLower === "has" && lower === "no") {
+        kind = "op";
       } else if (QUERY_OPS.has(lower)) {
         kind = "op";
-      } else if (text === "BSB" || text === "KJV" || text === "OT" || text === "NT") {
+      } else if (text === "BSB" || text === "KJV" || text === "OT" || text === "NT" || text === "DC") {
         kind = "ref";
       }
+      prevWordLower = lower;
       firstWordSeen = true;
+    } else {
+      prevWordLower = "";
     }
 
     tokens.push({ kind, text });
@@ -170,7 +178,7 @@ const QL_FIELDS = new Set([
 ]);
 
 const QL_RE =
-  /("(?:[^"\\]|\\.)*")|(\/(?:[^/\\]|\\.)+\/[gimsuy]*)|(\b(?:ai|human|source|group|rule):[A-Za-z0-9._*-]+\b)|(\b\d{4}-\d{2}-(?:\d{2}|\*)|\b\d{4}-\*)|(\b[GH]\d{1,5}\b)|(\b[1-3]?[A-Z]{2,3}\.\d+(?:\.\d+(?:-\d+(?:\.\d+)?)?)?\b)|(#[A-Za-z][A-Za-z0-9_-]*)|(!=|>=|<=|[=~<>()])|(\btext\[(?:BSB|KJV)\])|(\b[A-Za-z][A-Za-z0-9_-]*\b)/gi;
+  /("(?:[^"\\]|\\.)*")|(\/(?:[^/\\]|\\.)+\/[gimsuy]*)|(\b(?:ai|human|source|group|rule):[A-Za-z0-9._*-]+\b)|(\b\d{4}-\d{2}-(?:\d{2}|\*)|\b\d{4}-\*)|(\b[GH]\d{1,5}\b)|(\b(?:[1-4]?[A-Z]{2,3}|S3Y|PS2)\.\d+(?:\.\d+(?:-\d+(?:\.\d+)?)?)?\b)|(#[A-Za-z][A-Za-z0-9_-]*)|(<->|->|--|!=|>=|<=|[=~<>()])|(\btext\[(?:BSB|KJV)\])|(\b[A-Za-z][A-Za-z0-9_-]*\b)/gi;
 
 /**
  * Highlights live Omnibox QL queries (`verses where ref in ROM and strongs = G5485 group by book`)
@@ -181,6 +189,7 @@ export function tokenizeQueryInput(input: string): readonly HighlightToken[] {
   const out: HighlightToken[] = [];
   let last = 0;
   let tokenIdx = 0;
+  let prevWordLower = "";
 
   for (const m of input.matchAll(QL_RE)) {
     const idx = m.index ?? 0;
@@ -188,34 +197,53 @@ export function tokenizeQueryInput(input: string): readonly HighlightToken[] {
     const text = m[0];
     let kind: TokenKind = "plain";
 
-    if (m[1]) kind = "string";
-    else if (m[2]) kind = "regex";
-    else if (m[3]) {
+    if (m[1]) {
+      kind = "string";
+      prevWordLower = "";
+    } else if (m[2]) {
+      kind = "regex";
+      prevWordLower = "";
+    } else if (m[3]) {
       if (text.toLowerCase().startsWith("ai:")) kind = "blame-ai";
       else if (text.toLowerCase().startsWith("human:")) kind = "blame-human";
       else kind = "blame-source";
-    } else if (m[4]) kind = "date";
-    else if (m[5]) kind = "strongs";
-    else if (m[6]) kind = "ref";
-    else if (m[7]) kind = "tag";
-    else if (m[8]) kind = "op";
-    else if (m[9]) kind = "kw";
-    else if (m[10]) {
+      prevWordLower = "";
+    } else if (m[4]) {
+      kind = "date";
+      prevWordLower = "";
+    } else if (m[5]) {
+      kind = "strongs";
+      prevWordLower = "";
+    } else if (m[6]) {
+      kind = "ref";
+      prevWordLower = "";
+    } else if (m[7]) {
+      kind = "tag";
+      prevWordLower = "";
+    } else if (m[8]) {
+      kind = "op";
+      prevWordLower = "";
+    } else if (m[9]) {
+      kind = "kw";
+      prevWordLower = "";
+    } else if (m[10]) {
       const lower = text.toLowerCase();
       if (tokenIdx === 0 && QL_TARGETS.has(lower)) kind = "anchor";
       else if (QL_KWS.has(lower)) kind = "header-kw";
-      else if (QL_OPS.has(lower)) kind = "op";
+      else if (QL_OPS.has(lower) || (prevWordLower === "has" && lower === "no")) kind = "op";
       else if (QL_FIELDS.has(lower)) kind = "kw";
       else if (STYLE_WORDS.has(lower)) kind = `style-${lower}` as TokenKind;
       else if (
         text === "OT" ||
         text === "NT" ||
+        text === "DC" ||
         text === "BSB" ||
         text === "KJV" ||
-        /^(ROM|GEN|PSA|ISA|JHN|GAL|REV|MAT|MRK|LUK|ACT|EPH|PHP|COL|HEB)$/i.test(text)
+        /^(ROM|GEN|PSA|ISA|JHN|GAL|REV|MAT|MRK|LUK|ACT|EPH|PHP|COL|HEB|TOB|JDT|ESG|WIS|SIR|BAR|LJE|S3Y|SUS|BEL|1MA|2MA|1ES|MAN|PS2|3MA|2ES|4MA|DAG)$/i.test(text)
       ) {
         kind = "ref";
       }
+      prevWordLower = lower;
     }
 
     out.push({ kind, text });

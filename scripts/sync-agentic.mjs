@@ -354,7 +354,7 @@ Interleaf (operated by DPS Labs at \`https://interleaf.dpshade.workers.dev\`) is
 
 - **No Interleaf accounts:** Interleaf does not ask for your name, email address, or password to use the web reader, Graph View, or CLI.
 - **Browser-local vault:** By default, everything you highlight, note, verify, or query is stored locally in your browser's content-addressed \`IndexedDB\` database (\`interleaf-vault\`) alongside a lightweight \`localStorage\` boot mirror (\`interleaf.workspace.v1\`). Nothing leaves your device unless you explicitly connect GitHub Sync.
-- **Portable plain-text & Git export:** You can export your entire study at any time as a plain-text \`.leaf\` file or a standard Git \`.bundle\` repository and clear browser storage whenever you choose.
+- **Portable plain-text, Markdown, Obsidian & Git export:** You can export your entire study at any time as a plain-text \`.leaf\` file, clean Markdown (\`.md\`), an Obsidian vault folder (synced locally on disk with zero servers), or a standard Git \`.bundle\` repository, and clear browser storage whenever you choose.
 
 ## 2. Optional Single-Repo GitHub Sync
 
@@ -382,7 +382,7 @@ If you have questions about this privacy policy, email Dylan Shade at \`dpshde@g
       <ul>
         <li><strong>No Interleaf accounts:</strong> Interleaf never asks for your name, email address, or password to use the web reader, Graph View, or CLI.</li>
         <li><strong>Browser-local vault:</strong> Everything you highlight, note, verify, or query is stored locally in your browser's content-addressed <code>IndexedDB</code> database (<code>interleaf-vault</code>) with a lightweight <code>localStorage</code> boot mirror (<code>interleaf.workspace.v1</code>). Nothing leaves your device unless you explicitly connect GitHub Sync.</li>
-        <li><strong>Zero lock-in export:</strong> You can export your entire study at any time as a plain-text <code>.leaf</code> file or a standard Git <code>.bundle</code> repository and clear browser storage whenever you wish.</li>
+        <li><strong>Zero lock-in export &amp; local folder sync:</strong> You can export your entire study at any time as a plain-text <code>.leaf</code> file, clean Markdown (<code>.md</code>), an Obsidian vault folder (synced directly on disk with zero accounts), or a standard Git <code>.bundle</code> repository, and clear browser storage whenever you wish.</li>
       </ul>
       <h2>2. Optional Single-Repo GitHub Sync</h2>
       <ul>

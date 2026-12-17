@@ -20,7 +20,7 @@ Interleaf parsers enforce a strict validate-and-repair contract: structural erro
 | `E004` | Invalid Bible reference or verse out of canonical `v11n: eng` bounds | Fix book code, reversed range, or out-of-bounds chapter/verse (e.g. `ROM.13.15` exceeds Romans 13's 14 verses) |
 | `E005` | Non-human actor listed in `verified` | Only `human:<id>` actors may verify an artifact (`verified human:dylan 2026-12-16`) |
 | `E006` | Incomplete `rule` block | Include both a `where <expr>` line and at least one `mark` or `tag` line inside `rule` |
-| `E007` | Unknown `v11n` identifier | Use `eng` (default), `org`, or `lxx` |
+| `E007` | Unknown `v11n` identifier | Use `eng` (default), `cath`, `org`, or `lxx` |
 | `E011` | Malformed `mark` statement | Use `mark <style> ["phrase"] [#tag...] [meta]` with a valid style (`gold`, `blue`, `green`, `pink`, `purple`, `orange`, `underline`) |
 | `E012` | Malformed `xref` statement | Use `xref (->|<->) <REF>[, <REF>...] [meta]` with valid canonical target references |
 | `E013` | Malformed `note` / `note:` statement | Quote single-line notes (`note "..."`) or use indented multi-line `note:` blocks |

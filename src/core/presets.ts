@@ -98,7 +98,7 @@ rule "Greek Faith (G4102)" [by ai:gemini-4-neon]
     id: "ot-nt-chains",
     label: "OT → NT Cross-Reference Graph",
     chapter: "ISA.53",
-    defaultQuery: "xrefs where from in NT and to in OT",
+    defaultQuery: "xrefs where NT -> OT",
     source: `title "OT to NT Fulfillment Web"
 v11n eng
 by human:dylan
@@ -177,7 +177,7 @@ chain "<name>" [rel see|fulfills|parallel, meta]
   GEN.3.15 -> ISA.53.5 -> GAL.4.4 -> ROM.8.3 -> REV.12.9
 
 rule "<name>" [meta]
-  where <expr>    # ref in OT|NT|ROM, strongs = G5485, has = note, text ~ "grace", text ~ /grace/i
+  where <expr>    # ref in OT|NT|ROM, strongs = G5485, has note, has no read, NT -> OT, text ~ "grace"
   mark <style> [#tag...]
 
 ## Query Grammar

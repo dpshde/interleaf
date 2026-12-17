@@ -1,0 +1,805 @@
+/**
+ * First-party route.bible account + live personal `.leaf` Durable Object sync client.
+ *
+ * Authenticates via OAuth 2.1 + PKCE (S256) against `account.route.bible` (or the
+ * current origin on localhost) and opens a Hibernatable WebSocket directly to the
+ * user's personal `UserLeafDO` (`/api/me/ws`), sharing the exact same SQLite Durable
+ * Object and `.leaf` file with `route.bible`, `/schedule`, `/vault`, and `/account`.
+ */
+
+export type AccountSyncStatus = "disconnected" | "connecting" | "connected" | "reconnecting";
+
+export interface AccountGrant {
+  readonly origin: string;
+  readonly accessToken: string;
+  readonly refreshToken: string | null;
+  readonly expiresAt: number | null;
+  readonly userId: string;
+  readonly userName: string;
+  readonly scopes: readonly string[];
+}
+
+export interface AccountLeafStats {
+  readonly marks: number;
+  readonly notes: number;
+  readonly xrefs: number;
+  readonly reads: number;
+}
+
+export interface ColdBackupStatus {
+  readonly configured: boolean;
+  readonly connected: boolean;
+  readonly owner: string | null;
+  readonly repo: string | null;
+  readonly branch: string;
+  readonly path: string;
+  readonly login: string | null;
+  readonly dirty: boolean;
+  readonly lastBackedUpAt: number | null;
+  readonly lastCommitSha: string | null;
+  readonly nextBackupAt: number | null;
+  readonly lastError: string | null;
+}
+
+export interface AccountEvent {
+  readonly type: "status" | "snapshot" | "sync_update" | "error";
+  readonly status?: AccountSyncStatus;
+  readonly rev?: number;
+  readonly source?: string;
+  readonly userId?: string;
+  readonly userName?: string;
+  readonly self?: boolean;
+  readonly stats?: AccountLeafStats;
+  readonly coldBackup?: ColdBackupStatus;
+  readonly error?: string;
+}
+
+interface PendingPkce {
+  readonly verifier: string;
+  readonly state: string;
+  readonly redirectUri: string;
+  readonly origin: string;
+  readonly createdAt: number;
+}
+
+const ACCOUNT_STORAGE_KEY = "interleaf.account.v1";
+const ACCOUNT_ORIGIN_KEY = "interleaf.account.origin";
+const PKCE_STORAGE_KEY = "interleaf.rb_oauth.pending";
+const DEFAULT_ACCOUNT_ORIGIN = "https://account.route.bible";
+const OAUTH_CLIENT_ID = "interleaf";
+const OAUTH_SCOPES = "read leaf:write";
+/** Threshold above which edits use HTTP POST /api/me/sync instead of a single WS frame. */
+const WS_MAX_EDIT_CHARS = 512_000;
+
+function b64uEncode(bytes: Uint8Array): string {
+  let bin = "";
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
+function randomB64u(byteLen: number): string {
+  const bytes = new Uint8Array(byteLen);
+  crypto.getRandomValues(bytes);
+  return b64uEncode(bytes);
+}
+
+async function sha256B64u(input: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(input));
+  return b64uEncode(new Uint8Array(digest));
+}
+
+export function resolveAccountOrigin(): string {
+  if (typeof window === "undefined") return DEFAULT_ACCOUNT_ORIGIN;
+  try {
+    const override = window.localStorage.getItem(ACCOUNT_ORIGIN_KEY)?.trim();
+    if (override && /^https?:\/\//i.test(override)) return override.replace(/\/+$/, "");
+  } catch {
+    // Ignore restricted storage
+  }
+  const host = window.location.hostname.toLowerCase();
+  if (host === "localhost" || host === "127.0.0.1" || host === "[::1]") {
+    return window.location.origin;
+  }
+  return DEFAULT_ACCOUNT_ORIGIN;
+}
+
+export function loadSavedAccountGrant(): AccountGrant | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(ACCOUNT_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<AccountGrant>;
+    if (
+      typeof parsed?.origin !== "string" ||
+      typeof parsed?.accessToken !== "string" ||
+      typeof parsed?.userId !== "string"
+    ) {
+      return null;
+    }
+    return {
+      origin: parsed.origin.replace(/\/+$/, ""),
+      accessToken: parsed.accessToken,
+      refreshToken: typeof parsed.refreshToken === "string" ? parsed.refreshToken : null,
+      expiresAt: typeof parsed.expiresAt === "number" ? parsed.expiresAt : null,
+      userId: parsed.userId,
+      userName: typeof parsed.userName === "string" && parsed.userName.trim() ? parsed.userName.trim() : "Personal",
+      scopes: Array.isArray(parsed.scopes) ? parsed.scopes.filter((s): s is string => typeof s === "string") : ["read", "leaf:write"],
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function saveAccountGrant(grant: AccountGrant | null): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (!grant) {
+      window.localStorage.removeItem(ACCOUNT_STORAGE_KEY);
+    } else {
+      window.localStorage.setItem(ACCOUNT_STORAGE_KEY, JSON.stringify(grant));
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export async function startAccountOAuthSignIn(originOverride?: string): Promise<{ readonly error: string | null }> {
+  if (typeof window === "undefined") return { error: "Account sign-in requires a browser." };
+  const origin = (originOverride ?? resolveAccountOrigin()).replace(/\/+$/, "");
+  const verifier = randomB64u(32);
+  const challenge = await sha256B64u(verifier);
+  const state = `rb_${randomB64u(16)}`;
+  const redirectUri = `${window.location.origin}/?rb_auth=1`;
+
+  const pending: PendingPkce = {
+    verifier,
+    state,
+    redirectUri,
+    origin,
+    createdAt: Date.now(),
+  };
+  try {
+    window.sessionStorage.setItem(PKCE_STORAGE_KEY, JSON.stringify(pending));
+  } catch {
+    return { error: "Session storage is unavailable for OAuth PKCE sign-in." };
+  }
+
+  const authorizeUrl = new URL("/oauth/authorize", origin);
+  authorizeUrl.searchParams.set("client_id", OAUTH_CLIENT_ID);
+  authorizeUrl.searchParams.set("redirect_uri", redirectUri);
+  authorizeUrl.searchParams.set("response_type", "code");
+  authorizeUrl.searchParams.set("scope", OAUTH_SCOPES);
+  authorizeUrl.searchParams.set("code_challenge", challenge);
+  authorizeUrl.searchParams.set("code_challenge_method", "S256");
+  authorizeUrl.searchParams.set("state", state);
+
+  window.location.assign(authorizeUrl.toString());
+  return { error: null };
+}
+
+export async function exchangeAccountOAuthCode(
+  code: string,
+  state: string | null,
+): Promise<{ readonly ok: boolean; readonly grant: AccountGrant | null; readonly error: string | null }> {
+  if (typeof window === "undefined") {
+    return { ok: false, grant: null, error: "Account sign-in requires a browser." };
+  }
+  let pending: PendingPkce | null = null;
+  try {
+    const raw = window.sessionStorage.getItem(PKCE_STORAGE_KEY);
+    window.sessionStorage.removeItem(PKCE_STORAGE_KEY);
+    if (raw) pending = JSON.parse(raw) as PendingPkce;
+  } catch {
+    pending = null;
+  }
+  if (!pending || !pending.verifier || !pending.redirectUri || !pending.origin) {
+    return { ok: false, grant: null, error: "route.bible sign-in session expired. Try signing in again." };
+  }
+  if (state && pending.state !== state) {
+    return { ok: false, grant: null, error: "route.bible sign-in state mismatch. Try signing in again." };
+  }
+
+  try {
+    const res = await fetch(`${pending.origin}/oauth/token`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({
+        grant_type: "authorization_code",
+        code,
+        redirect_uri: pending.redirectUri,
+        client_id: OAUTH_CLIENT_ID,
+        code_verifier: pending.verifier,
+      }),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      access_token?: string;
+      refresh_token?: string;
+      expires_in?: number;
+      scope?: string;
+      user?: { id?: string; name?: string };
+      error?: string;
+      error_description?: string;
+    };
+    if (!res.ok || !data.access_token || !data.user?.id) {
+      return {
+        ok: false,
+        grant: null,
+        error: data.error_description || data.error || `Sign-in failed (${res.status}).`,
+      };
+    }
+    const grant: AccountGrant = {
+      origin: pending.origin,
+      accessToken: data.access_token,
+      refreshToken: typeof data.refresh_token === "string" ? data.refresh_token : null,
+      expiresAt: typeof data.expires_in === "number" ? Date.now() + data.expires_in * 1000 : null,
+      userId: data.user.id,
+      userName: data.user.name?.trim() || "Personal",
+      scopes: (data.scope ?? OAUTH_SCOPES).split(/\s+/).filter(Boolean),
+    };
+    saveAccountGrant(grant);
+    return { ok: true, grant, error: null };
+  } catch (err) {
+    return {
+      ok: false,
+      grant: null,
+      error: err instanceof Error ? err.message : "Could not reach route.bible account server.",
+    };
+  }
+}
+
+export async function refreshAccountGrant(grant: AccountGrant): Promise<AccountGrant | null> {
+  if (!grant.refreshToken) return null;
+  try {
+    const res = await fetch(`${grant.origin}/oauth/token`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({
+        grant_type: "refresh_token",
+        refresh_token: grant.refreshToken,
+        client_id: OAUTH_CLIENT_ID,
+      }),
+    });
+    if (!res.ok) return null;
+    const data = (await res.json().catch(() => ({}))) as {
+      access_token?: string;
+      refresh_token?: string;
+      expires_in?: number;
+      scope?: string;
+      user?: { id?: string; name?: string };
+    };
+    if (!data.access_token) return null;
+    const next: AccountGrant = {
+      origin: grant.origin,
+      accessToken: data.access_token,
+      refreshToken: typeof data.refresh_token === "string" ? data.refresh_token : grant.refreshToken,
+      expiresAt: typeof data.expires_in === "number" ? Date.now() + data.expires_in * 1000 : grant.expiresAt,
+      userId: data.user?.id || grant.userId,
+      userName: data.user?.name?.trim() || grant.userName,
+      scopes: data.scope ? data.scope.split(/\s+/).filter(Boolean) : grant.scopes,
+    };
+    saveAccountGrant(next);
+    return next;
+  } catch {
+    return null;
+  }
+}
+
+export function buildAccountLeafUrl(grant: AccountGrant): string {
+  return `${grant.origin}/api/me/leaf?canonical=1`;
+}
+
+function toWsUrl(origin: string, clientId: string): string {
+  const u = new URL("/api/me/ws", origin);
+  u.protocol = u.protocol === "https:" ? "wss:" : "ws:";
+  u.searchParams.set("clientId", clientId);
+  return u.toString();
+}
+
+interface ServerSnapshot {
+  readonly rev?: number;
+  readonly leafSource?: string;
+  readonly library?: { readonly id?: string; readonly name?: string };
+  readonly highlights?: readonly unknown[];
+  readonly blocks?: readonly unknown[];
+  readonly xrefs?: readonly unknown[];
+  readonly reads?: readonly unknown[];
+  readonly stats?: Partial<AccountLeafStats>;
+  readonly coldBackup?: ColdBackupStatus;
+}
+
+function extractStats(snap: ServerSnapshot | undefined): AccountLeafStats | undefined {
+  if (!snap) return undefined;
+  if (snap.stats) {
+    return {
+      marks: Number(snap.stats.marks ?? 0),
+      notes: Number(snap.stats.notes ?? 0),
+      xrefs: Number(snap.stats.xrefs ?? 0),
+      reads: Number(snap.stats.reads ?? 0),
+    };
+  }
+  return {
+    marks: Array.isArray(snap.highlights) ? snap.highlights.length : 0,
+    notes: Array.isArray(snap.blocks) ? snap.blocks.length : 0,
+    xrefs: Array.isArray(snap.xrefs) ? snap.xrefs.length : 0,
+    reads: Array.isArray(snap.reads) ? snap.reads.length : 0,
+  };
+}
+
+export class LiveAccountClient {
+  private ws: WebSocket | null = null;
+  private grant: AccountGrant | null = null;
+  private clientId = `il-${Math.random().toString(36).slice(2, 10)}`;
+  private baseSource: string | null = null;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private backoffMs = 1000;
+  private opSeq = 0;
+  private refreshing = false;
+  private listeners = new Set<(ev: AccountEvent) => void>();
+
+  public subscribe(fn: (ev: AccountEvent) => void): () => void {
+    this.listeners.add(fn);
+    return () => this.listeners.delete(fn);
+  }
+
+  private emit(ev: AccountEvent): void {
+    for (const fn of this.listeners) {
+      try {
+        fn(ev);
+      } catch {
+        // Isolate subscriber errors
+      }
+    }
+    if (typeof document !== "undefined" && typeof CustomEvent !== "undefined") {
+      try {
+        document.dispatchEvent(new CustomEvent("interleaf:account", { detail: ev }));
+      } catch {
+        // Ignore restricted event environments
+      }
+    }
+  }
+
+  public getGrant(): AccountGrant | null {
+    return this.grant;
+  }
+
+  public getClientId(): string {
+    return this.clientId;
+  }
+
+  public getBaseSource(): string | null {
+    return this.baseSource;
+  }
+
+  public connect(grant: AccountGrant, initialBaseSource: string | null = null): void {
+    if (
+      this.grant &&
+      this.grant.userId === grant.userId &&
+      this.grant.accessToken === grant.accessToken &&
+      this.ws &&
+      (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)
+    ) {
+      return;
+    }
+    this.disconnect(false);
+    this.grant = grant;
+    this.baseSource = initialBaseSource;
+    this.backoffMs = 1000;
+    this.openSocket();
+  }
+
+  private openSocket(): void {
+    const active = this.grant;
+    if (!active || typeof WebSocket === "undefined") return;
+    const url = toWsUrl(active.origin, this.clientId);
+    this.emit({ type: "status", status: "connecting", userId: active.userId, userName: active.userName });
+
+    const ws = new WebSocket(url, ["interleaf-v1", `token.${active.accessToken}`]);
+    this.ws = ws;
+
+    ws.onopen = () => {
+      if (this.ws !== ws) return;
+      this.backoffMs = 1000;
+      this.emit({ type: "status", status: "connected", userId: active.userId, userName: active.userName });
+    };
+
+    ws.onmessage = (event) => {
+      if (this.ws !== ws) return;
+      try {
+        const msg = JSON.parse(String(event.data)) as {
+          type?: string;
+          rev?: number;
+          originClientId?: string | null;
+          snapshot?: ServerSnapshot;
+          error?: string;
+        };
+        if (msg.type === "snapshot" && typeof msg.snapshot?.leafSource === "string") {
+          this.baseSource = msg.snapshot.leafSource;
+          const userName = msg.snapshot.library?.name || active.userName;
+          this.emit({
+            type: "snapshot",
+            rev: msg.rev ?? msg.snapshot.rev ?? 0,
+            source: msg.snapshot.leafSource,
+            userId: msg.snapshot.library?.id || active.userId,
+            userName,
+            stats: extractStats(msg.snapshot),
+            coldBackup: msg.snapshot.coldBackup,
+          });
+        } else if (msg.type === "sync_update" && typeof msg.snapshot?.leafSource === "string") {
+          this.baseSource = msg.snapshot.leafSource;
+          const self = Boolean(msg.originClientId && msg.originClientId === this.clientId);
+          this.emit({
+            type: "sync_update",
+            rev: msg.rev ?? msg.snapshot.rev ?? 0,
+            source: msg.snapshot.leafSource,
+            userId: msg.snapshot.library?.id || active.userId,
+            userName: msg.snapshot.library?.name || active.userName,
+            self,
+            stats: extractStats(msg.snapshot),
+            coldBackup: msg.snapshot.coldBackup,
+          });
+        } else if (msg.type === "ack" && typeof msg.snapshot?.leafSource === "string") {
+          this.baseSource = msg.snapshot.leafSource;
+          this.emit({
+            type: "sync_update",
+            rev: msg.rev ?? msg.snapshot.rev ?? 0,
+            source: msg.snapshot.leafSource,
+            userId: msg.snapshot.library?.id || active.userId,
+            userName: msg.snapshot.library?.name || active.userName,
+            self: true,
+            stats: extractStats(msg.snapshot),
+            coldBackup: msg.snapshot.coldBackup,
+          });
+        } else if (msg.type === "poke") {
+          void this.fetchSnapshot();
+        } else if (msg.type === "error") {
+          this.emit({
+            type: "error",
+            error: msg.error || "route.bible account sync error.",
+          });
+        }
+      } catch {
+        // Ignore malformed frames
+      }
+    };
+
+    ws.onclose = (ev) => {
+      if (this.ws !== ws) return;
+      this.ws = null;
+      if (!this.grant || this.grant.userId !== active.userId) return;
+
+      if (ev.code === 4001) {
+        void this.tryRefreshOrDisconnect(active);
+        return;
+      }
+
+      this.emit({ type: "status", status: "reconnecting", userId: active.userId, userName: active.userName });
+      const delay = this.backoffMs;
+      this.backoffMs = Math.min(this.backoffMs * 2, 15_000);
+      this.reconnectTimer = setTimeout(() => {
+        if (this.grant && this.grant.userId === active.userId) this.openSocket();
+      }, delay);
+    };
+
+    ws.onerror = () => {
+      // onclose handles reconnect / refresh cleanly
+    };
+  }
+
+  private async tryRefreshOrDisconnect(expired: AccountGrant): Promise<void> {
+    if (this.refreshing) return;
+    this.refreshing = true;
+    try {
+      const refreshed = await refreshAccountGrant(expired);
+      if (refreshed && this.grant?.userId === expired.userId) {
+        this.grant = refreshed;
+        this.backoffMs = 1000;
+        this.openSocket();
+        return;
+      }
+      saveAccountGrant(null);
+      this.disconnect(true);
+      this.emit({ type: "error", error: "route.bible session expired. Sign in again to resume live sync." });
+    } finally {
+      this.refreshing = false;
+    }
+  }
+
+  public async fetchSnapshot(): Promise<void> {
+    const active = this.grant;
+    if (!active) return;
+    try {
+      const res = await fetch(`${active.origin}/api/me/snapshot`, {
+        method: "GET",
+        cache: "no-store",
+        headers: {
+          Accept: "application/json",
+          Authorization: `Bearer ${active.accessToken}`,
+        },
+      });
+      if (res.status === 401) {
+        await this.tryRefreshOrDisconnect(active);
+        return;
+      }
+      if (!res.ok) return;
+      const snap = (await res.json().catch(() => null)) as ServerSnapshot | null;
+      if (snap && typeof snap.leafSource === "string") {
+        this.baseSource = snap.leafSource;
+        this.emit({
+          type: "sync_update",
+          rev: snap.rev ?? 0,
+          source: snap.leafSource,
+          userId: snap.library?.id || active.userId,
+          userName: snap.library?.name || active.userName,
+          self: false,
+          stats: extractStats(snap),
+          coldBackup: snap.coldBackup,
+        });
+      }
+    } catch {
+      // Keep current local state; reconnect will retry
+    }
+  }
+
+  public sendEdit(source: string, opts: { forceUnion?: boolean } = {}): void {
+    const active = this.grant;
+    if (!active) return;
+    const forceUnion = Boolean(opts.forceUnion);
+    if (
+      !forceUnion &&
+      this.baseSource !== null &&
+      source.replace(/\r\n/g, "\n").trim() === this.baseSource.replace(/\r\n/g, "\n").trim()
+    ) {
+      return;
+    }
+    const opId = `${this.clientId}-${Date.now()}-${++this.opSeq}`;
+    const baseSource = forceUnion ? null : this.baseSource;
+    const framePayload = JSON.stringify({
+      type: "sync",
+      opId,
+      source,
+      baseSource,
+    });
+
+    if (
+      this.ws &&
+      this.ws.readyState === WebSocket.OPEN &&
+      framePayload.length <= WS_MAX_EDIT_CHARS
+    ) {
+      try {
+        this.ws.send(framePayload);
+        return;
+      } catch {
+        // Fall through cleanly to HTTP /api/me/sync
+      }
+    }
+
+    // HTTP /api/me/sync fallback when socket is connecting/reconnecting or payload is large
+    void fetch(`${active.origin}/api/me/sync`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        Authorization: `Bearer ${active.accessToken}`,
+      },
+      body: JSON.stringify({
+        opId,
+        source,
+        baseSource,
+        clientId: this.clientId,
+      }),
+    })
+      .then(async (res) => {
+        if (res.status === 401) {
+          await this.tryRefreshOrDisconnect(active);
+          return;
+        }
+        const data = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          rev?: number;
+          snapshot?: ServerSnapshot;
+          error?: string;
+        };
+        if (data.ok && typeof data.snapshot?.leafSource === "string") {
+          this.baseSource = data.snapshot.leafSource;
+          this.emit({
+            type: "sync_update",
+            rev: data.rev ?? data.snapshot.rev ?? 0,
+            source: data.snapshot.leafSource,
+            userId: data.snapshot.library?.id || active.userId,
+            userName: data.snapshot.library?.name || active.userName,
+            self: !forceUnion,
+            stats: extractStats(data.snapshot),
+            coldBackup: data.snapshot.coldBackup,
+          });
+        } else if (data.error) {
+          this.emit({ type: "error", error: data.error });
+        } else if (!res.ok) {
+          this.emit({ type: "error", error: `route.bible sync failed (${res.status}).` });
+        }
+      })
+      .catch(() => {
+        // IndexedDB holds the edit safely; reconnect will sync
+      });
+  }
+
+  public async configureColdBackup(input: {
+    owner: string;
+    repo: string;
+    branch: string;
+    path: string;
+    login: string | null;
+    accessToken: string;
+    refreshToken: string | null;
+    expiresAt: number | null;
+    initialMode?: "merge" | "pull" | "push";
+  }): Promise<{ ok: boolean; status?: ColdBackupStatus; source?: string; error?: string }> {
+    const active = this.grant ?? loadSavedAccountGrant();
+    if (!active) return { ok: false, error: "Sign in with route.bible first to enable automatic GitHub cold backup." };
+    try {
+      const res = await fetch(`${active.origin}/api/me/backup/github`, {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+          Authorization: `Bearer ${active.accessToken}`,
+        },
+        body: JSON.stringify(input),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        status?: ColdBackupStatus;
+        snapshot?: ServerSnapshot;
+        error?: string;
+      };
+      if (!res.ok || !data.ok) {
+        return { ok: false, error: data.error || `Could not enable cold backup (${res.status}).` };
+      }
+      if (typeof data.snapshot?.leafSource === "string") {
+        this.baseSource = data.snapshot.leafSource;
+        this.emit({
+          type: "sync_update",
+          rev: data.snapshot.rev ?? 0,
+          source: data.snapshot.leafSource,
+          userId: data.snapshot.library?.id || active.userId,
+          userName: data.snapshot.library?.name || active.userName,
+          self: false,
+          stats: extractStats(data.snapshot),
+          coldBackup: data.snapshot.coldBackup ?? data.status,
+        });
+      }
+      return {
+        ok: true,
+        status: data.snapshot?.coldBackup ?? data.status,
+        source: data.snapshot?.leafSource,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : "Network error enabling GitHub cold backup.",
+      };
+    }
+  }
+
+  public async runColdBackup(
+    action: "backup" | "pull",
+  ): Promise<{ ok: boolean; status?: ColdBackupStatus; source?: string; error?: string }> {
+    const active = this.grant ?? loadSavedAccountGrant();
+    if (!active) return { ok: false, error: "Not signed in to route.bible." };
+    try {
+      const res = await fetch(`${active.origin}/api/me/backup/github/run`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+          Authorization: `Bearer ${active.accessToken}`,
+        },
+        body: JSON.stringify({ action }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        snapshot?: ServerSnapshot;
+        error?: string;
+      };
+      if (typeof data.snapshot?.leafSource === "string") {
+        this.baseSource = data.snapshot.leafSource;
+        this.emit({
+          type: "sync_update",
+          rev: data.snapshot.rev ?? 0,
+          source: data.snapshot.leafSource,
+          userId: data.snapshot.library?.id || active.userId,
+          userName: data.snapshot.library?.name || active.userName,
+          self: false,
+          stats: extractStats(data.snapshot),
+          coldBackup: data.snapshot.coldBackup,
+        });
+      }
+      if (!res.ok || !data.ok) {
+        return {
+          ok: false,
+          status: data.snapshot?.coldBackup,
+          error: data.error || `GitHub cold backup failed (${res.status}).`,
+        };
+      }
+      return { ok: true, status: data.snapshot?.coldBackup, source: data.snapshot?.leafSource };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : "Network error running GitHub cold backup.",
+      };
+    }
+  }
+
+  public async disconnectColdBackup(): Promise<{ ok: boolean; status?: ColdBackupStatus; error?: string }> {
+    const active = this.grant ?? loadSavedAccountGrant();
+    if (!active) return { ok: false, error: "Not signed in to route.bible." };
+    try {
+      const res = await fetch(`${active.origin}/api/me/backup/github`, {
+        method: "DELETE",
+        headers: {
+          Accept: "application/json",
+          Authorization: `Bearer ${active.accessToken}`,
+        },
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        status?: ColdBackupStatus;
+        snapshot?: ServerSnapshot;
+        error?: string;
+      };
+      if (typeof data.snapshot?.leafSource === "string") {
+        this.emit({
+          type: "sync_update",
+          rev: data.snapshot.rev ?? 0,
+          source: data.snapshot.leafSource,
+          userId: data.snapshot.library?.id || active.userId,
+          userName: data.snapshot.library?.name || active.userName,
+          self: true,
+          stats: extractStats(data.snapshot),
+          coldBackup: data.snapshot.coldBackup ?? data.status,
+        });
+      }
+      return { ok: res.ok && Boolean(data.ok), status: data.snapshot?.coldBackup ?? data.status, error: data.error };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : "Failed to disconnect cold backup." };
+    }
+  }
+
+  public async signOut(): Promise<void> {
+    const active = this.grant;
+    this.disconnect(true);
+    saveAccountGrant(null);
+    if (active) {
+      try {
+        await fetch(`${active.origin}/api/me/grants/self`, {
+          method: "DELETE",
+          headers: { Authorization: `Bearer ${active.accessToken}` },
+        });
+      } catch {
+        // Best-effort server revoke
+      }
+    }
+  }
+
+  public disconnect(emitEvent = true): void {
+    const prev = this.grant;
+    this.grant = null;
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (this.ws) {
+      const sock = this.ws;
+      this.ws = null;
+      try {
+        sock.close(1000, "signout");
+      } catch {
+        // Ignore close errors
+      }
+    }
+    if (emitEvent && prev) {
+      this.emit({ type: "status", status: "disconnected" });
+    }
+  }
+}
+
+export const liveAccountClient = new LiveAccountClient();

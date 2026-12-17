@@ -1,18 +1,35 @@
-import { bindings, defineConfig } from "cf/config";
+import { bindings, defineConfig, exports, triggers } from "cf/config";
 
-export default defineConfig({
+// Shared D1 identity directory donated from route.bible (`selah-vault-auth`).
+// Preserves existing WebAuthn passkeys (`rpId: "route.bible"`), Apple/Google links, and email accounts.
+const AUTH_D1_NAME = "selah-vault-auth";
+const AUTH_D1_ID = "a11255b0-2b5a-4174-9148-4c96be0d3a2a";
+
+export default defineConfig(({ mode }) => ({
   worker: {
     name: "interleaf",
     compatibilityDate: "2026-10-15",
     entrypoint: "worker/index.ts",
     workersDev: true,
+    domains: ["account.route.bible", "vault.selah.tools", "sync.selah.tools"],
+    ...(mode === "preview"
+      ? {}
+      : { triggers: [triggers.scheduled({ schedule: "0 4 * * *" })] }),
     assets: {
       htmlHandling: "auto-trailing-slash",
       notFoundHandling: "none",
       runWorkerFirst: ["/*", "!/assets/*"],
     },
+    exports: {
+      UserLeafDO: exports.durableObject({ storage: "sqlite" }),
+    },
     env: {
       ASSETS: bindings.assets(),
+      DB: bindings.d1({
+        name: AUTH_D1_NAME,
+        id: AUTH_D1_ID,
+      }),
+      USER_LEAFS: bindings.durableObject({ worker: "interleaf", exportName: "UserLeafDO" }),
     },
   },
-});
+}));

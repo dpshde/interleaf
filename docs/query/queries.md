@@ -31,7 +31,7 @@ Interleaf includes a declarative query language that runs identically in the zer
 Because the 1,189-chapter `v11n: eng` table is embedded in `interleaf-core`, queries like finding unread chapters in the Gospels work offline with zero Bible text loaded:
 
 ```query
-chapters where ref in (MAT, MRK, LUK, JHN) and not has = read
+chapters where ref in (MAT, MRK, LUK, JHN) and has no read
 ```
 
 ## Operators & Precedence
@@ -41,14 +41,16 @@ Operator precedence from lowest to highest:
 1. `or`
 2. `and`
 3. `not`
-4. Parentheses `( ... )` and atomic predicates `<field> <op> <value>`
+4. Parentheses `( ... )`, `has` predicates, arrow predicates, and atomic comparisons `<field> <op> <value>`
 
-| Operator | Meaning | Examples |
+| Operator / Predicate | Meaning | Examples |
 | --- | --- | --- |
 | `=` / `!=` | Exact match, or trailing `*` wildcard on strings | `by = ai:*`, `tag = #just*`, `date = 2026-*`, `ref = ROM.8.1` |
 | `in` / `not in` | Scripture scope containment/overlap, or parenthesized list `(a, b, ...)` | `ref in ROM.8`, `ref in OT`, `tag in (#justification, #adoption)`, `book not in (ROM, GAL)` |
 | `~` | Case-insensitive substring `"..."` or regex `/.../i` | `text ~ "condemnation"`, `text ~ /covenant/i`, `plan ~ "Church"` |
 | `<`, `<=`, `>`, `>=` | ISO date range or canonical Scripture order | `date >= 2026-01-01 and date <= 2026-03-31`, `ref >= ROM.8.1 and ref <= ROM.8.17` |
+| `has` / `has no` | Existence join across study artifacts (`not has <kind>` also works) | `has note`, `has (note, mark)`, `has no read`, `not has read` |
+| `->`, `<->`, `--` | Cross-reference arrows: directed (inclusive of `<->`), strictly bidirectional, or undirected either-way | `NT -> OT`, `ROM.8 -> ISA.53`, `-> ISA.53`, `GAL.4 <-> ROM.8`, `ROM.8 -- *` |
 
 ## Query Fields
 
@@ -89,7 +91,7 @@ Operator precedence from lowest to highest:
 | --- | --- |
 | `text` | Note body, quoted highlight phrase, chain title, or verse text (on `verses`) |
 | `text[<TR>]` | Translation-specific verse text when a multi-translation provider is loaded (e.g. `text[KJV] ~ "charity"`) |
-| `has` | `any`, `artifact`, `mark`, `highlight`, `note`, `xref`, `read`, `ai`, `unverified`, `backlink`, `chain` |
+| `has` | Prefix predicate (`has <kind>`, `has no <kind>`, `has (<k1>, <k2>)`): `any`, `artifact`, `mark`, `highlight`, `note`, `xref`, `read`, `ai`, `unverified`, `backlink`, `chain` |
 | `strongs` | Greek/Hebrew Strong's code (`G4151`, `H2617`), supplied by a host `StudyProvider` |
 | `entity` | Named biblical person, place, or concept supplied by a host `StudyProvider` |
 
@@ -117,6 +119,15 @@ artifacts where links in ISA.53
 
 # Find chapters read in 2026 under a specific reading plan
 reads where date >= 2026-01-01 and plan ~ "Church" order by date desc
+
+# Find every NT → OT cross-reference (inclusive of bidirectional <-> links)
+xrefs where NT -> OT and rel = fulfills
+
+# Find every cross-reference touching Romans 8 in either direction (including internal links)
+xrefs where ROM.8 -- *
+
+# Find verses in Romans 8 with margin notes
+verses where ref in ROM.8 and has note
 
 # Compare wording across translations (when BSB and KJV are loaded)
 verses where ref in ROM.8 and strongs = G4151 and text[KJV] ~ "Spirit"

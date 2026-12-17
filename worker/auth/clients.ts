@@ -1,0 +1,540 @@
+/**
+ * Connected OAuth 2.1 clients, scopes, first-party `.route.bible` cookie semantics,
+ * and shared token/crypto primitives donated from route.bible to Interleaf.
+ */
+
+export interface ClientMetadata {
+  id: string;
+  name: string;
+  icon: string | null;
+  homepage: string;
+}
+
+export const SCOPES = [
+  "read",
+  "leaf:write",
+  "passages:write",
+  "highlights:write",
+  "notes:write",
+  "srs:write",
+  "schedules:write",
+] as const;
+
+export type OAuthScope = (typeof SCOPES)[number];
+const SCOPE_SET = new Set<string>(SCOPES);
+
+export const OAUTH_GRANT_TTL_SEC = 90 * 86_400; // 90 days
+export const OAUTH_REFRESH_TTL_SEC = 365 * 86_400; // 365 days (rotated on use)
+export const SESSION_TTL_SEC = 365 * 86_400;
+export const OAUTH_CODE_TTL_MS = 5 * 60_000;
+
+export const CORS_HEADERS: Record<string, string> = {
+  "access-control-allow-origin": "*",
+  "access-control-allow-methods": "GET, POST, PUT, DELETE, OPTIONS",
+  "access-control-allow-headers":
+    "authorization, content-type, accept, mcp-protocol-version, mcp-session-id, x-interleaf-filename, x-interleaf-format",
+  "access-control-max-age": "86400",
+};
+
+const WEB_ORIGINS: Record<string, ClientMetadata> = {
+  "https://route.bible": {
+    id: "route.bible",
+    name: "route.bible",
+    icon: "https://route.bible/favicon.svg",
+    homepage: "https://route.bible",
+  },
+  "https://www.route.bible": {
+    id: "route.bible",
+    name: "route.bible",
+    icon: "https://route.bible/favicon.svg",
+    homepage: "https://route.bible",
+  },
+  "https://link.route.bible": {
+    id: "route.bible",
+    name: "route.bible",
+    icon: "https://route.bible/favicon.svg",
+    homepage: "https://route.bible",
+  },
+  "https://share.route.bible": {
+    id: "route.bible",
+    name: "route.bible",
+    icon: "https://route.bible/favicon.svg",
+    homepage: "https://route.bible",
+  },
+  "https://names.route.bible": {
+    id: "route.bible",
+    name: "route.bible",
+    icon: "https://route.bible/favicon.svg",
+    homepage: "https://route.bible",
+  },
+  "https://timeline.route.bible": {
+    id: "route.bible",
+    name: "route.bible",
+    icon: "https://route.bible/favicon.svg",
+    homepage: "https://route.bible",
+  },
+  "https://schedule.route.bible": {
+    id: "route.bible",
+    name: "route.bible",
+    icon: "https://route.bible/favicon.svg",
+    homepage: "https://route.bible",
+  },
+  "https://vault.route.bible": {
+    id: "route.bible",
+    name: "route.bible",
+    icon: "https://route.bible/favicon.svg",
+    homepage: "https://route.bible",
+  },
+  "https://proofs.route.bible": {
+    id: "route.bible",
+    name: "route.bible",
+    icon: "https://route.bible/favicon.svg",
+    homepage: "https://route.bible",
+  },
+  "https://interleaf.dpshade.workers.dev": {
+    id: "interleaf",
+    name: "Interleaf",
+    icon: null,
+    homepage: "https://interleaf.dpshade.workers.dev",
+  },
+  "https://vault-highlights-route-bible.dpshade.workers.dev": {
+    id: "vault-highlights-route-bible.dpshade.workers.dev",
+    name: "route.bible (preview)",
+    icon: "https://route.bible/favicon.svg",
+    homepage: "https://vault-highlights-route-bible.dpshade.workers.dev",
+  },
+  "https://proofs.dpshade.workers.dev": {
+    id: "proofs.dpshade.workers.dev",
+    name: "Proofs",
+    icon: null,
+    homepage: "https://proofs.dpshade.workers.dev",
+  },
+  "https://proofs.selah.tools": {
+    id: "proofs.selah.tools",
+    name: "Proofs",
+    icon: null,
+    homepage: "https://proofs.selah.tools",
+  },
+};
+
+const PROOFS_IDS = new Set([
+  "proofs",
+  "proofs-ios",
+  "proofs.selah.tools",
+  "proofs.dpshade.workers.dev",
+  "https://proofs.selah.tools",
+  "https://proofs.dpshade.workers.dev",
+  "proofs://oauth/callback",
+]);
+
+const ROUTE_IDS = new Set([
+  "route.bible",
+  "route-bible-ios",
+  "bible.route.app",
+  "https://route.bible",
+  "vault-highlights-route-bible.dpshade.workers.dev",
+  "https://vault-highlights-route-bible.dpshade.workers.dev",
+  "routebible://oauth/callback",
+]);
+
+const INTERLEAF_IDS = new Set([
+  "interleaf",
+  "interleaf-cli",
+  "interleaf.dpshade.workers.dev",
+  "https://interleaf.dpshade.workers.dev",
+]);
+
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
+export const ROUTE_PREVIEW_ORIGIN_RE =
+  /^https:\/\/(?:[a-z0-9-]+-)?(?:route-bible|interleaf)(?:-preview)?\.dpshade\.workers\.dev$/;
+
+function previewClient(origin: string): ClientMetadata | null {
+  if (!ROUTE_PREVIEW_ORIGIN_RE.test(origin)) return null;
+  const host = new URL(origin).hostname;
+  const isInterleaf = host.includes("interleaf");
+  return {
+    id: host,
+    name: isInterleaf ? "Interleaf (preview)" : "route.bible (preview)",
+    icon: isInterleaf ? null : "https://route.bible/favicon.svg",
+    homepage: origin,
+  };
+}
+
+export function validateOAuthClient(
+  clientIdRaw: unknown,
+  redirectUriRaw: unknown,
+): ClientMetadata | null {
+  if (typeof clientIdRaw !== "string" || typeof redirectUriRaw !== "string") return null;
+  const clientId = clientIdRaw.trim();
+  const redirectUri = redirectUriRaw.trim();
+  if (!clientId || clientId.length > 200 || !redirectUri || redirectUri.length > 500) return null;
+
+  if (redirectUri === "proofs://oauth/callback") {
+    if (!PROOFS_IDS.has(clientId)) return null;
+    return { id: clientId, name: "Proofs", icon: null, homepage: "https://proofs.selah.tools" };
+  }
+
+  if (redirectUri === "routebible://oauth/callback") {
+    if (!ROUTE_IDS.has(clientId)) return null;
+    return {
+      id: clientId,
+      name: "route.bible",
+      icon: "https://route.bible/favicon.svg",
+      homepage: "https://route.bible",
+    };
+  }
+
+  let url: URL;
+  try {
+    url = new URL(redirectUri);
+  } catch {
+    return null;
+  }
+  if (url.username || url.password || url.hash) return null;
+
+  if (url.protocol === "http:" && LOOPBACK_HOSTS.has(url.hostname)) {
+    return { id: clientId, name: "Local development", icon: null, homepage: url.origin };
+  }
+
+  if (url.protocol !== "https:") return null;
+  const meta = WEB_ORIGINS[url.origin] ?? previewClient(url.origin);
+  if (!meta) return null;
+
+  if (url.origin.includes("route.bible") || url.origin.includes("route-bible")) {
+    if (!ROUTE_IDS.has(clientId) && clientId !== url.origin && clientId !== url.hostname) return null;
+    return { ...meta, id: clientId };
+  }
+  if (url.origin.includes("interleaf")) {
+    if (!INTERLEAF_IDS.has(clientId) && clientId !== url.origin && clientId !== url.hostname) {
+      return null;
+    }
+    return { ...meta, id: clientId };
+  }
+  if (url.origin.includes("proofs.")) {
+    if (!PROOFS_IDS.has(clientId) && clientId !== url.origin && clientId !== url.hostname) {
+      return null;
+    }
+    return { ...meta, id: clientId };
+  }
+  return clientId === url.origin || clientId === url.hostname || clientId === meta.id
+    ? { ...meta, id: clientId }
+    : null;
+}
+
+export function parseScopes(raw: unknown): OAuthScope[] | null {
+  const parts = Array.isArray(raw)
+    ? raw
+    : String(raw === undefined || raw === null || raw === "" ? "read" : raw)
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean);
+  if (!parts.length) return null;
+  for (const s of parts) {
+    if (typeof s !== "string" || !SCOPE_SET.has(s)) return null;
+  }
+  return [...new Set(parts as OAuthScope[])].sort();
+}
+
+export function hasReadScope(scopes: readonly string[]): boolean {
+  return scopes.includes("*") || scopes.includes("read") || scopes.includes("leaf:write");
+}
+
+export function hasLeafWriteScope(scopes: readonly string[]): boolean {
+  return scopes.includes("*") || scopes.includes("leaf:write");
+}
+
+export function scopeAllowsKind(scopes: readonly string[], kind: string): boolean {
+  if (scopes.includes("*")) return true;
+  if (kind === "passage.saved" || kind === "passage.removed") {
+    return scopes.includes("passages:write") || scopes.includes("leaf:write");
+  }
+  if (
+    kind === "highlight.set" ||
+    kind === "highlight.removed" ||
+    kind === "color.set" ||
+    kind === "color.removed"
+  ) {
+    return scopes.includes("highlights:write") || scopes.includes("leaf:write");
+  }
+  if (kind === "note.block.set" || kind === "note.block.deleted") {
+    return scopes.includes("notes:write") || scopes.includes("leaf:write");
+  }
+  if (kind === "srs.reviewed" || kind === "srs.card" || kind === "srs.diagnostic") {
+    return scopes.includes("srs:write");
+  }
+  if (
+    kind === "schedule.plan.set" ||
+    kind === "schedule.plan.removed" ||
+    kind === "schedule.prefs.set" ||
+    kind === "schedule.day.set" ||
+    kind === "schedule.progress.cleared"
+  ) {
+    return scopes.includes("schedules:write") || scopes.includes("leaf:write");
+  }
+  return false;
+}
+
+export const USER_ID_RE = /^u_[A-Za-z0-9_-]{22}$/;
+export const TOKEN_RE = /^sv2\.(u_[A-Za-z0-9_-]{22})\.([A-Za-z0-9_-]{43})$/;
+export const REFRESH_TOKEN_RE = /^svr2\.(u_[A-Za-z0-9_-]{22})\.([A-Za-z0-9_-]{43})$/;
+export const SESSION_COOKIE = "selah_session";
+/** Non-secret presence cookie set on `.route.bible` so static pages know synchronously whether to hydrate an account. */
+export const SIGNED_IN_HINT_COOKIE = "rb_signed_in";
+
+export const ROUTE_BIBLE_FIRST_PARTY_ORIGINS = new Set([
+  "https://route.bible",
+  "https://www.route.bible",
+  "https://account.route.bible",
+  "https://link.route.bible",
+  "https://share.route.bible",
+  "https://names.route.bible",
+  "https://timeline.route.bible",
+  "https://schedule.route.bible",
+  "https://vault.route.bible",
+  "https://proofs.route.bible",
+]);
+
+export function isRouteBibleAccountHost(hostname: string): boolean {
+  const h = hostname.toLowerCase();
+  return h === "account.route.bible" || h === "route.bible" || h.endsWith(".route.bible");
+}
+
+export function isLegacyVaultHost(hostname: string): boolean {
+  const h = hostname.toLowerCase();
+  return h === "vault.selah.tools" || h === "sync.selah.tools";
+}
+
+/** WebAuthn RP ID: `route.bible` on any `*.route.bible` host so passkeys belong to route.bible; exact host elsewhere. */
+export function webauthnRpId(hostname: string): string {
+  return isRouteBibleAccountHost(hostname) ? "route.bible" : hostname;
+}
+
+/**
+ * WebAuthn clientData.origin check: exact request origin everywhere, plus any first-party
+ * `route.bible` origin (e.g. `https://route.bible/account`) when verifying against `account.route.bible`.
+ */
+export function isAllowedWebAuthnOrigin(clientOrigin: string | undefined, reqUrl: URL): boolean {
+  if (!clientOrigin) return false;
+  if (clientOrigin === reqUrl.origin) return true;
+  return (
+    isRouteBibleAccountHost(reqUrl.hostname) &&
+    ROUTE_BIBLE_FIRST_PARTY_ORIGINS.has(clientOrigin)
+  );
+}
+
+function isCredentialedOriginAllowed(origin: string | null, reqUrl?: URL): origin is string {
+  if (!origin) return false;
+  if (ROUTE_BIBLE_FIRST_PARTY_ORIGINS.has(origin)) return true;
+  if (reqUrl && origin === reqUrl.origin) return true;
+  return false;
+}
+
+export function corsHeadersFor(request: Request): Record<string, string> {
+  const origin = request.headers.get("origin");
+  let reqUrl: URL | undefined;
+  try {
+    reqUrl = new URL(request.url);
+  } catch {
+    reqUrl = undefined;
+  }
+  if (isCredentialedOriginAllowed(origin, reqUrl)) {
+    return {
+      ...CORS_HEADERS,
+      "access-control-allow-origin": origin,
+      "access-control-allow-credentials": "true",
+      vary: "Origin",
+    };
+  }
+  return CORS_HEADERS;
+}
+
+export function withRequestCors(response: Response, request: Request): Response {
+  if (response.status === 101) return response;
+  const origin = request.headers.get("origin");
+  let reqUrl: URL | undefined;
+  try {
+    reqUrl = new URL(request.url);
+  } catch {
+    reqUrl = undefined;
+  }
+  if (!isCredentialedOriginAllowed(origin, reqUrl)) return response;
+  const headers = new Headers(response.headers);
+  headers.set("access-control-allow-origin", origin);
+  headers.set("access-control-allow-credentials", "true");
+  const prevVary = headers.get("vary");
+  if (!prevVary) headers.set("vary", "Origin");
+  else if (!prevVary.toLowerCase().includes("origin")) headers.set("vary", `${prevVary}, Origin`);
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
+export interface ParsedToken {
+  raw: string;
+  userId: string;
+  secret: string;
+}
+
+export function parseToken(raw: string | null | undefined): ParsedToken | null {
+  if (!raw) return null;
+  const m = TOKEN_RE.exec(raw.trim());
+  if (!m) return null;
+  return { raw: m[0], userId: m[1], secret: m[2] };
+}
+
+export function parseRefreshToken(raw: string | null | undefined): ParsedToken | null {
+  if (!raw) return null;
+  const m = REFRESH_TOKEN_RE.exec(raw.trim());
+  if (!m) return null;
+  return { raw: m[0], userId: m[1], secret: m[2] };
+}
+
+export function extractBearerToken(request: Request): ParsedToken | null {
+  const auth = request.headers.get("authorization");
+  if (!auth) return null;
+  const m = /^Bearer\s+(\S+)$/i.exec(auth.trim());
+  return m ? parseToken(m[1]) : null;
+}
+
+export function readCookie(cookieHeader: string | null, name: string): string | null {
+  if (!cookieHeader) return null;
+  for (const part of cookieHeader.split(";")) {
+    const eq = part.indexOf("=");
+    if (eq === -1) continue;
+    const k = part.slice(0, eq).trim();
+    if (k === name) return part.slice(eq + 1).trim();
+  }
+  return null;
+}
+
+export function extractTokenFromRequest(
+  request: Request,
+  allowWsSubprotocol = false,
+): ParsedToken | null {
+  const auth = request.headers.get("authorization");
+  if (auth) {
+    const m = /^Bearer\s+(\S+)$/i.exec(auth.trim());
+    return m ? parseToken(m[1]) : null;
+  }
+  if (allowWsSubprotocol) {
+    const proto = request.headers.get("sec-websocket-protocol");
+    if (proto) {
+      for (const item of proto.split(",").map((s) => s.trim())) {
+        if (item.startsWith("token.")) {
+          const parsed = parseToken(item.slice(6));
+          if (parsed) return parsed;
+        }
+      }
+    }
+  }
+  return parseToken(readCookie(request.headers.get("cookie"), SESSION_COOKIE));
+}
+
+export function hasBearerAuthorization(request: Request): boolean {
+  return /^Bearer\s+\S+/i.test((request.headers.get("authorization") ?? "").trim());
+}
+
+export function cookieWriteOriginError(request: Request): string | null {
+  const method = request.method.toUpperCase();
+  if (method === "GET" || method === "HEAD" || method === "OPTIONS") return null;
+  if (hasBearerAuthorization(request)) return null;
+  const cookie = request.headers.get("cookie");
+  if (!cookie || !readCookie(cookie, SESSION_COOKIE)) return null;
+  const origin = request.headers.get("origin");
+  const reqUrl = new URL(request.url);
+  if (!origin) return "csrf origin mismatch";
+  if (origin === reqUrl.origin) return null;
+  if (isRouteBibleAccountHost(reqUrl.hostname) && ROUTE_BIBLE_FIRST_PARTY_ORIGINS.has(origin)) {
+    return null;
+  }
+  return "csrf origin mismatch";
+}
+
+export function b64uEncode(bytes: Uint8Array): string {
+  let bin = "";
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+export function b64uDecode(str: string): Uint8Array {
+  const pad = str.length % 4 === 0 ? "" : "=".repeat(4 - (str.length % 4));
+  const bin = atob(str.replace(/-/g, "+").replace(/_/g, "/") + pad);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+export async function sha256Bytes(input: string | Uint8Array): Promise<Uint8Array> {
+  const data = typeof input === "string" ? new TextEncoder().encode(input) : input;
+  return new Uint8Array(await crypto.subtle.digest("SHA-256", data as BufferSource));
+}
+
+export async function sha256Hex(input: string | Uint8Array): Promise<string> {
+  const digest = await sha256Bytes(input);
+  let hex = "";
+  for (let i = 0; i < digest.length; i++) hex += digest[i].toString(16).padStart(2, "0");
+  return hex;
+}
+
+export async function sha256B64u(input: string | Uint8Array): Promise<string> {
+  return b64uEncode(await sha256Bytes(input));
+}
+
+export function newUserId(): string {
+  return `u_${b64uEncode(crypto.getRandomValues(new Uint8Array(16)))}`;
+}
+
+export function newSecret(): string {
+  return b64uEncode(crypto.getRandomValues(new Uint8Array(32)));
+}
+
+export function makeToken(userId: string, secret = newSecret()): ParsedToken {
+  return { raw: `sv2.${userId}.${secret}`, userId, secret };
+}
+
+export function makeRefreshToken(userId: string, secret = newSecret()): ParsedToken {
+  return { raw: `svr2.${userId}.${secret}`, userId, secret };
+}
+
+export function sessionCookieHeader(
+  token: string,
+  requestUrl: string,
+  maxAge = SESSION_TTL_SEC,
+): string {
+  const u = new URL(requestUrl);
+  const isLocalHttp =
+    u.protocol === "http:" &&
+    (u.hostname === "localhost" || u.hostname === "127.0.0.1" || u.hostname === "local");
+  const secure = isLocalHttp ? "" : "; Secure";
+  const domain = isRouteBibleAccountHost(u.hostname) ? "; Domain=.route.bible" : "";
+  return `${SESSION_COOKIE}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secure}${domain}`;
+}
+
+export function signedInHintCookieHeader(
+  requestUrl: string,
+  active: boolean,
+  maxAge = SESSION_TTL_SEC,
+): string | null {
+  const u = new URL(requestUrl);
+  if (!isRouteBibleAccountHost(u.hostname)) return null;
+  const effectiveMaxAge = active && maxAge > 0 ? maxAge : 0;
+  const hintVal = effectiveMaxAge > 0 ? "1" : "";
+  return `${SIGNED_IN_HINT_COOKIE}=${hintVal}; Path=/; SameSite=Lax; Max-Age=${effectiveMaxAge}; Secure; Domain=.route.bible`;
+}
+
+export function sessionCookieHeaders(
+  token: string,
+  requestUrl: string,
+  maxAge = SESSION_TTL_SEC,
+): string[] {
+  const primary = sessionCookieHeader(token, requestUrl, maxAge);
+  const hint = signedInHintCookieHeader(requestUrl, Boolean(token) && maxAge > 0, maxAge);
+  return hint ? [primary, hint] : [primary];
+}
+
+export function clearSessionCookieHeaders(requestUrl: string): string[] {
+  return sessionCookieHeaders("", requestUrl, 0);
+}

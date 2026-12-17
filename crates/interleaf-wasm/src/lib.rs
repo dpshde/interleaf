@@ -1,11 +1,13 @@
 use interleaf_core::json::{parse_json, JsonVal};
 use interleaf_core::{
-    combine_documents_to_source, format_document, order_document, CombineOptions, LeafSourceFile,
-    OrderMode,
+    canonicalize_document, combine_documents_to_source, evaluate_query, format_document,
+    merge_documents, merge_leaf_for_sync, order_document_with_history, parse_document,
+    validate_where_expr, CombineOptions, CommitHistorySnapshot, LeafSourceFile, OrderMode,
 };
 use interleaf_import::{
-    detect_import_format, import_to_leaf, map_color_to_style, normalize_date,
-    normalize_external_ref, ImportOptions,
+    detect_import_format, export_to_markdown, export_to_obsidian_vault, import_to_leaf,
+    map_color_to_style, normalize_date, normalize_external_ref, ExportMarkdownOptions,
+    ImportOptions,
 };
 use std::alloc::{alloc as std_alloc, dealloc as std_dealloc, Layout};
 use std::cell::Cell;
@@ -99,11 +101,122 @@ fn push_json_escaped(out: &mut String, s: &str) {
     out.push('"');
 }
 
+fn parse_commit_history(val: Option<&JsonVal>) -> Vec<CommitHistorySnapshot> {
+    val.and_then(JsonVal::as_arr)
+        .map(|arr| {
+            arr.iter()
+                .map(|c| CommitHistorySnapshot {
+                    timestamp_sec: c.get("timestampSec").and_then(JsonVal::as_i64).unwrap_or(0),
+                    source: c.get("source").and_then(JsonVal::as_str).unwrap_or("").to_string(),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_parse_document(ptr: *const u8, len: usize) -> *mut u8 {
+    let src = read_input(ptr, len);
+    let doc = parse_document(src);
+    write_output(&doc.to_json())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_merge_documents(ptr: *const u8, len: usize) -> *mut u8 {
+    let raw = read_input(ptr, len);
+    let Ok(val) = parse_json(raw) else {
+        return write_output(&parse_document("").to_json());
+    };
+    let files: Vec<LeafSourceFile> = val
+        .as_arr()
+        .or_else(|| val.get("files").and_then(JsonVal::as_arr))
+        .map(|arr| {
+            arr.iter()
+                .map(|f| LeafSourceFile {
+                    name: f.get("name").and_then(JsonVal::as_str).unwrap_or("study.leaf").to_string(),
+                    source: f.get("source").and_then(JsonVal::as_str).unwrap_or("").to_string(),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let doc = merge_documents(&files);
+    write_output(&doc.to_json())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_validate_where(ptr: *const u8, len: usize) -> *mut u8 {
+    let expr = read_input(ptr, len);
+    match validate_where_expr(expr) {
+        Ok(()) => write_output(""),
+        Err(e) => write_output(&e),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_evaluate_query(ptr: *const u8, len: usize) -> *mut u8 {
+    let raw = read_input(ptr, len);
+    let Ok(val) = parse_json(raw) else {
+        return write_output(r#"{"ok":false,"error":"Invalid WASM query input JSON","target":"artifacts","groupBy":null,"orderBy":null,"limit":null,"total":0,"count":0,"items":[]}"#);
+    };
+    let query = val.get("query").and_then(JsonVal::as_str).unwrap_or("");
+    let doc = if let Some(arr) = val.get("files").and_then(JsonVal::as_arr) {
+        let files: Vec<LeafSourceFile> = arr
+            .iter()
+            .map(|f| LeafSourceFile {
+                name: f.get("name").and_then(JsonVal::as_str).unwrap_or("study.leaf").to_string(),
+                source: f.get("source").and_then(JsonVal::as_str).unwrap_or("").to_string(),
+            })
+            .collect();
+        merge_documents(&files)
+    } else {
+        let src = val.get("source").and_then(JsonVal::as_str).unwrap_or("");
+        parse_document(src)
+    };
+    let res = evaluate_query(query, &doc);
+    write_output(&res.to_json())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_merge_leaf_for_sync(ptr: *const u8, len: usize) -> *mut u8 {
+    let raw = read_input(ptr, len);
+    let Ok(val) = parse_json(raw) else {
+        return write_output(
+            r#"{"merged":"","changed":false,"strategy":"identical","stats":{"keptLocal":0,"keptRemote":0,"respectedDeletions":0}}"#,
+        );
+    };
+    let local = val.get("localSource").and_then(JsonVal::as_str).unwrap_or("");
+    let remote = val.get("remoteSource").and_then(JsonVal::as_str).unwrap_or("");
+    let base = val.get("baseSource").and_then(JsonVal::as_str);
+    let res = merge_leaf_for_sync(local, remote, base);
+    let mut json = String::with_capacity(res.merged.len() + 192);
+    json.push_str("{\"merged\":");
+    push_json_escaped(&mut json, &res.merged);
+    json.push_str(",\"changed\":");
+    json.push_str(if res.changed { "true" } else { "false" });
+    json.push_str(",\"strategy\":");
+    push_json_escaped(&mut json, res.strategy);
+    json.push_str(",\"stats\":{\"keptLocal\":");
+    push_usize(&mut json, res.stats.kept_local);
+    json.push_str(",\"keptRemote\":");
+    push_usize(&mut json, res.stats.kept_remote);
+    json.push_str(",\"respectedDeletions\":");
+    push_usize(&mut json, res.stats.respected_deletions);
+    json.push_str("}}");
+    write_output(&json)
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn wasm_format_document(ptr: *const u8, len: usize) -> *mut u8 {
     let src = read_input(ptr, len);
     let formatted = format_document(src);
     write_output(&formatted)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_canonicalize_document(ptr: *const u8, len: usize) -> *mut u8 {
+    let src = read_input(ptr, len);
+    let canonical = canonicalize_document(src);
+    write_output(&canonical)
 }
 
 #[unsafe(no_mangle)]
@@ -115,7 +228,8 @@ pub extern "C" fn wasm_order_document(ptr: *const u8, len: usize) -> *mut u8 {
     let src = val.get("source").and_then(JsonVal::as_str).unwrap_or("");
     let mode_str = val.get("mode").and_then(JsonVal::as_str).unwrap_or("canonical");
     let mode = OrderMode::parse(mode_str).unwrap_or(OrderMode::Canonical);
-    let ordered = order_document(src, mode);
+    let history = parse_commit_history(val.get("commitHistory"));
+    let ordered = order_document_with_history(src, mode, &history);
     write_output(&ordered)
 }
 
@@ -160,6 +274,7 @@ pub extern "C" fn wasm_combine_documents(ptr: *const u8, len: usize) -> *mut u8 
             .and_then(JsonVal::as_str)
             .and_then(OrderMode::parse)
             .unwrap_or(OrderMode::Canonical),
+        commit_history: parse_commit_history(opts_val.and_then(|o| o.get("commitHistory"))),
     };
     let res = combine_documents_to_source(&files, &opts);
     let mut json = String::with_capacity(res.source.len() + 128);
@@ -283,5 +398,65 @@ pub extern "C" fn wasm_import_to_leaf(ptr: *const u8, len: usize) -> *mut u8 {
         push_json_escaped(&mut json, w);
     }
     json.push_str("]}");
+    write_output(&json)
+}
+
+fn parse_export_md_opts(val: Option<&JsonVal>, default_obsidian: bool) -> ExportMarkdownOptions {
+    let base = if default_obsidian {
+        ExportMarkdownOptions::obsidian_default()
+    } else {
+        ExportMarkdownOptions::markdown_default()
+    };
+    let Some(o) = val else { return base };
+    ExportMarkdownOptions {
+        wikilinks: o.get("wikilinks").and_then(JsonVal::as_bool).unwrap_or(base.wikilinks),
+        include_rules: o.get("includeRules").and_then(JsonVal::as_bool).unwrap_or(base.include_rules),
+        include_frontmatter: o
+            .get("includeFrontmatter")
+            .and_then(JsonVal::as_bool)
+            .unwrap_or(base.include_frontmatter),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_export_markdown(ptr: *const u8, len: usize) -> *mut u8 {
+    let raw = read_input(ptr, len);
+    let Ok(val) = parse_json(raw) else {
+        return write_output("");
+    };
+    let src = val.get("source").and_then(JsonVal::as_str).unwrap_or("");
+    let opts = parse_export_md_opts(val.get("options"), false);
+    let md = export_to_markdown(src, &opts);
+    write_output(&md)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_export_obsidian(ptr: *const u8, len: usize) -> *mut u8 {
+    let raw = read_input(ptr, len);
+    let Ok(val) = parse_json(raw) else {
+        return write_output(r#"{"files":[],"bookCount":0,"chainCount":0,"artifactCount":0}"#);
+    };
+    let src = val.get("source").and_then(JsonVal::as_str).unwrap_or("");
+    let opts = parse_export_md_opts(val.get("options"), true);
+    let res = export_to_obsidian_vault(src, &opts);
+    let mut json = String::with_capacity(res.files.len() * 512 + 128);
+    json.push_str("{\"files\":[");
+    for (i, f) in res.files.iter().enumerate() {
+        if i > 0 {
+            json.push(',');
+        }
+        json.push_str("{\"path\":");
+        push_json_escaped(&mut json, &f.path);
+        json.push_str(",\"content\":");
+        push_json_escaped(&mut json, &f.content);
+        json.push('}');
+    }
+    json.push_str("],\"bookCount\":");
+    push_usize(&mut json, res.book_count);
+    json.push_str(",\"chainCount\":");
+    push_usize(&mut json, res.chain_count);
+    json.push_str(",\"artifactCount\":");
+    push_usize(&mut json, res.artifact_count);
+    json.push('}');
     write_output(&json)
 }

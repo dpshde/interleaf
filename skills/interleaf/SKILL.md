@@ -84,8 +84,8 @@ rule "Auto-tag covenant notes" [by human:dylan]
 <verses|chapters|marks|xrefs|notes|reads|artifacts|chains> [where <expr>] [group by <field>] [order by <field> [asc|desc]] [limit <n>]
 ```
 
-- Precedence: `or` < `and` < `not` < `( ... )` / `<field> <op> <value>`
-- Operators: `=` / `!=` (exact ref or `*` suffix wildcard), `in` / `not in` (scope `OT`/`NT`/section/ref or list `(a, b)`), `~` (substring `"..."` or regex `/.../i`), `<` / `<=` / `>` / `>=` (on `date`, `ref`, `from`, `to`).
+- Precedence: `or` < `and` < `not` < `( ... )` / `<field> <op> <value>` / `has` predicate / arrow predicate
+- Operators & predicates: `=` / `!=` (exact ref or `*` suffix wildcard), `in` / `not in` (scope `OT`/`NT`/`DC`/section/ref or list `(a, b)`), `~` (substring `"..."` or regex `/.../i`), `<` / `<=` / `>` / `>=` (on `date`, `ref`, `from`, `to`), `has <kind>` / `has no <kind>` / `has (<k1>, <k2>)` (existence joins; legacy `has =`/`!=` accepted), and xref arrows `A -> B` (directed, inclusive of `<->`), `A <-> B` (strictly bidirectional), `A -- B` (undirected either-way; `*` wildcard and leading `-> B` supported).
 - Fields: `ref`, `from`, `to`, `links`, `scope`, `book`, `testament`, `section`, `by`, `actor`, `verified`, `trusted`, `style`, `tag`, `rel`, `plan`, `tr`, `date`, `kind`, `file` (multi-file queries), `bidirectional`, `has` (`any | mark | note | xref | read | ai | unverified | backlink | chain`), `text`, `text[KJV]`, `strongs`, `entity`.
 - `group by`: `book | chapter | testament | section | by | actor | verified | trusted | style | rel | plan | tr | date | tag | kind | file`.
 - `order by`: `ref | date | by | book | kind | line | title | file` (`asc` | `desc`).

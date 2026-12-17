@@ -20,8 +20,10 @@ pub use refs::{
 };
 pub use v11n_eng::eng_max_verse;
 pub use workspace::{
-    collect_leaf_paths, combine_documents_to_source, merge_documents, normalize_tag,
-    order_document, tag_from_filename, CombineOptions, CombineResult, LeafSourceFile, OrderMode,
+    canonicalize_document, collect_leaf_paths, combine_documents_to_source, merge_documents,
+    merge_leaf_for_sync, normalize_tag, order_document, order_document_with_history,
+    tag_from_filename, CombineOptions, CombineResult, CommitHistorySnapshot, LeafSourceFile,
+    LeafSyncMergeResult, OrderMode, SyncMergeStats,
 };
 
 #[cfg(test)]
@@ -114,6 +116,36 @@ mod tests {
         assert!(validate_where_expr("ref ~ /ROM/").is_err());
         assert!(validate_where_expr("tag = (#a, #b)").is_err());
         assert!(validate_where_expr("has = bogus").is_err());
+        // Canonical `has` prefix predicates + strict rejections
+        assert!(validate_where_expr("has note").is_ok());
+        assert!(validate_where_expr("has (note, mark)").is_ok());
+        assert!(validate_where_expr("has no read").is_ok());
+        assert!(validate_where_expr("has no (read, mark)").is_ok());
+        assert!(validate_where_expr("not has read").is_ok());
+        assert!(validate_where_expr("has bogus").is_err());
+        assert!(validate_where_expr("has no bogus").is_err());
+        assert!(validate_where_expr("has ~ \"note\"").is_err());
+        assert!(validate_where_expr("has").is_err());
+        assert!(validate_where_expr("has no").is_err());
+        assert!(validate_where_expr("has ()").is_err());
+        // Canonical arrow predicates (Model B: `->` inclusive, `<->` strict bidir, `--` undirected)
+        assert!(validate_where_expr("NT -> OT").is_ok());
+        assert!(validate_where_expr("ROM.8 -> ISA.53 and rel = fulfills").is_ok());
+        assert!(validate_where_expr("NT -> (ISA, PSA)").is_ok());
+        assert!(validate_where_expr("(ROM, GAL) -> OT").is_ok());
+        assert!(validate_where_expr("-> ISA.53").is_ok());
+        assert!(validate_where_expr("* -> ISA.53").is_ok());
+        assert!(validate_where_expr("ROM.8 -> *").is_ok());
+        assert!(validate_where_expr("GAL.4 <-> ROM.8").is_ok());
+        assert!(validate_where_expr("ROM.8 -- ISA.53").is_ok());
+        assert!(validate_where_expr("ROM.8 -- *").is_ok());
+        assert!(validate_where_expr("* <-> *").is_ok());
+        assert!(validate_where_expr("NT -> OT and not (NT <-> OT)").is_ok());
+        assert!(validate_where_expr("bogus -> OT").is_err());
+        assert!(validate_where_expr("NT -> bogus").is_err());
+        assert!(validate_where_expr("NT ->").is_err());
+        assert!(validate_where_expr("ROM.8 <->").is_err());
+        assert!(validate_where_expr("ROM.8 --").is_err());
     }
 
     #[test]
@@ -191,12 +223,46 @@ chain "Seed of the Woman" [rel fulfills, by human:dylan]
         assert!(!evaluate_query("notes group by bogus", &doc).ok);
 
         // chapters target (1,189-chapter v11n:eng, zero Bible text required!)
-        let unread_rom = evaluate_query("chapters where ref in ROM and has != read", &doc);
+        let unread_rom = evaluate_query("chapters where ref in ROM and has no read", &doc);
         assert!(unread_rom.ok && unread_rom.items.len() == 15); // 16 chapters minus ROM.8
-        let read_rom = evaluate_query("chapters where ref in ROM and has = read", &doc);
+        let unread_rom_legacy = evaluate_query("chapters where ref in ROM and has != read", &doc);
+        assert!(unread_rom_legacy.ok && unread_rom_legacy.items.len() == 15);
+        let unread_rom_not = evaluate_query("chapters where ref in ROM and not has read", &doc);
+        assert!(unread_rom_not.ok && unread_rom_not.items.len() == 15);
+        let read_rom = evaluate_query("chapters where ref in ROM and has read", &doc);
         assert!(read_rom.ok && read_rom.items.len() == 1 && read_rom.items[0].ref_str == "ROM.8");
-        let backlinked_ch = evaluate_query("chapters where ref in GAL.4 and has = xref", &doc);
+        let read_rom_legacy = evaluate_query("chapters where ref in ROM and has = read", &doc);
+        assert!(read_rom_legacy.ok && read_rom_legacy.items.len() == 1);
+        let has_list_rom = evaluate_query("chapters where ref in ROM and has (read, mark)", &doc);
+        assert!(has_list_rom.ok && has_list_rom.items.len() == 1);
+        let has_no_list_rom = evaluate_query("chapters where ref in ROM and has no (read, mark)", &doc);
+        assert!(has_no_list_rom.ok && has_no_list_rom.items.len() == 15);
+        let backlinked_ch = evaluate_query("chapters where ref in GAL.4 and has xref", &doc);
         assert!(backlinked_ch.ok && backlinked_ch.items.len() == 1); // via <-> bidirectional
+
+        // Canonical xref arrow predicates (Model B: `->` inclusive of `<->`, `<->` strict bidir, `--` undirected)
+        assert_eq!(evaluate_query("xrefs where NT -> OT", &doc).items.len(), 1);
+        assert_eq!(evaluate_query("xrefs where ROM.8 -> ISA.53 and rel = fulfills", &doc).items.len(), 1);
+        assert_eq!(evaluate_query("xrefs where -> ISA.53", &doc).items.len(), 2); // ROM.8.1-2 -> ISA.53.5 + chain GEN.3.15 -> ISA.53.5
+        assert_eq!(evaluate_query("xrefs where * -> ISA.53", &doc).items.len(), 2);
+        assert_eq!(evaluate_query("xrefs where ROM.8 -> *", &doc).items.len(), 3); // ROM.8.1-2, ROM.8.15-17 <->, chain ROM.8.3 -> REV.12.9
+        // `->` is inclusive of `<->` in reverse direction (`GAL.4.6 -> ROM.8.15` finds `@ROM.8.15-17 xref <-> GAL.4.6`)
+        assert_eq!(evaluate_query("xrefs where GAL.4.6 -> ROM.8.15", &doc).items.len(), 1);
+        assert_eq!(evaluate_query("xrefs where GAL.4 -> ROM.8", &doc).items.len(), 2);
+        assert_eq!(evaluate_query("xrefs where ISA.53 -> ROM.8", &doc).items.len(), 0);
+        // `<->` is strictly bidirectional
+        assert_eq!(evaluate_query("xrefs where GAL.4 <-> ROM.8", &doc).items.len(), 1);
+        assert_eq!(evaluate_query("xrefs where ROM.8 <-> ISA.53", &doc).items.len(), 0);
+        assert_eq!(evaluate_query("xrefs where * <-> *", &doc).items.len(), 1);
+        // `--` is undirected (any link in either direction)
+        assert_eq!(evaluate_query("xrefs where ISA.53 -- ROM.8", &doc).items.len(), 1);
+        assert_eq!(evaluate_query("xrefs where GAL.4 -- ROM.8", &doc).items.len(), 2);
+        assert_eq!(evaluate_query("xrefs where ROM.8 -- *", &doc).items.len(), 4);
+        // Strictly one-way composition without `bidirectional = false`
+        assert_eq!(evaluate_query("xrefs where ROM.8 -> * and not (ROM.8 <-> *)", &doc).items.len(), 2);
+        assert_eq!(evaluate_query("xrefs where GAL.4 -> ROM.8 and not (GAL.4 <-> ROM.8)", &doc).items.len(), 1);
+        // Guard against matching notes/marks on `artifacts where ROM.8 -> *`
+        assert_eq!(evaluate_query("artifacts where ROM.8 -> *", &doc).items.len(), 3);
 
         // Per-statement [tr <CODE>] queries & grouping
         let tr_bsb = evaluate_query("marks where tr = BSB", &doc);
@@ -214,6 +280,23 @@ chain "Seed of the Woman" [rel fulfills, by human:dylan]
 
         // verses target honestly reports corpus-free limitation
         assert!(!evaluate_query("verses where ref in ROM.8", &doc).ok);
+
+        // Deuterocanonical USFM 3.0 codes + v11n eng/cath/lxx chapter bounds
+        assert_eq!(evaluate_query("chapters", &doc).items.len(), 1189);
+        assert_eq!(evaluate_query("chapters where ref in WIS", &doc).items.len(), 19);
+        assert_eq!(evaluate_query("chapters where ref in DC", &doc).items.len(), 217);
+
+        let cath_doc = parse_document(
+            "v11n cath\nby human:dylan\n@WIS.2.23\n  note \"Created for incorruption.\" #wisdom\n@1MA.2.50\n  read 2026-12-16\n@S3Y.1.29\n  mark gold\n",
+        );
+        assert!(cath_doc.diagnostics.is_empty(), "cath diags: {:?}", cath_doc.diagnostics);
+        assert_eq!(evaluate_query("chapters", &cath_doc).items.len(), 1326);
+        assert_eq!(evaluate_query("notes where ref in DC", &cath_doc).items.len(), 1);
+        assert_eq!(evaluate_query("notes where ref in Deuterocanon", &cath_doc).items.len(), 1);
+
+        let lxx_doc = parse_document("v11n lxx\nby human:dylan\n@PS2.1.1\n  note \"Psalm 151.\"\n");
+        assert!(lxx_doc.diagnostics.is_empty(), "lxx diags: {:?}", lxx_doc.diagnostics);
+        assert_eq!(evaluate_query("chapters", &lxx_doc).items.len(), 1406);
     }
 
     #[test]
@@ -324,6 +407,53 @@ chain "Seed of the Woman" [rel fulfills, by human:dylan]
         let chrono = order_document(unordered, OrderMode::Chronological);
         assert!(chrono.find("@GEN.1.1").unwrap() < chrono.find("@PSA.23.1").unwrap());
         assert!(chrono.find("@PSA.23.1").unwrap() < chrono.find("@ROM.8.1").unwrap());
+
+        // Permutation invariance: shuffling blocks, statements, tags, xref targets, read dates, and sort modes
+        // produces byte-for-byte identical canonical output (0 Git diff lines)
+        let perm_a = r#"title "Permutation Test"
+v11n eng
+by human:dylan
+
+@ROM.8.1
+  note "Second note" #b #a
+  mark gold "phrase" #z #a
+  xref -> JHN.3.18, ROM.5.1 [rel parallel]
+  read 2026-12-15, 2025-01-01
+
+@GEN.1.1
+  note "In the beginning" #creation
+
+chain "Beta"
+  ROM.8.1 -> REV.21.1
+
+chain "Alpha"
+  GEN.1.1 -> JHN.1.1
+"#;
+        let perm_b = r#"title "Permutation Test"
+v11n eng
+by human:dylan
+
+@GEN.1.1
+  note "In the beginning" #creation
+
+@ROM.8.1
+  read 2025-01-01, 2026-12-15
+  xref -> ROM.5.1, JHN.3.18 [rel parallel]
+  mark gold "phrase" #a #z
+  note "Second note" #a #b
+
+chain "Alpha"
+  GEN.1.1 -> JHN.1.1
+
+chain "Beta"
+  ROM.8.1 -> REV.21.1
+"#;
+        let c_a = canonicalize_document(perm_a);
+        let c_b = canonicalize_document(perm_b);
+        let c_after_recent = canonicalize_document(&order_document(perm_a, OrderMode::Recent));
+        assert_eq!(c_a, c_b, "canonicalize_document must be invariant to block, statement, tag, xref, date, and chain ordering");
+        assert_eq!(c_a, c_after_recent, "switching sort modes must produce 0 canonical diff");
+        assert_eq!(c_a, canonicalize_document(&c_a), "canonicalize_document must be idempotent");
     }
 
     #[test]

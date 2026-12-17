@@ -35,6 +35,12 @@ impl OrderMode {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct CommitHistorySnapshot {
+    pub timestamp_sec: i64,
+    pub source: String,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct CombineOptions {
     pub title: Option<String>,
@@ -44,6 +50,7 @@ pub struct CombineOptions {
     pub tag_from_filename: bool,
     pub dedupe: bool,
     pub order: OrderMode,
+    pub commit_history: Vec<CommitHistorySnapshot>,
 }
 
 #[derive(Debug, Clone)]
@@ -282,7 +289,67 @@ impl RefBucket {
     }
 }
 
+fn extract_ref_blocks_raw(source: &str) -> BTreeMap<String, String> {
+    let mut map: BTreeMap<String, String> = BTreeMap::new();
+    let mut cur_ref: Option<String> = None;
+    let mut buf: Vec<&str> = Vec::new();
+    let flush = |cur: &mut Option<String>, buf: &mut Vec<&str>, map: &mut BTreeMap<String, String>| {
+        if let Some(r) = cur.take() {
+            let body = buf.join("\n").trim().to_string();
+            match map.get_mut(&r) {
+                Some(prev) => {
+                    prev.push('\n');
+                    prev.push_str(&body);
+                }
+                None => {
+                    map.insert(r, body);
+                }
+            }
+        }
+        buf.clear();
+    };
+    for line in source.lines() {
+        let trimmed = line.trim();
+        if !line.starts_with(' ') && !line.starts_with('\t') && !trimmed.is_empty() {
+            flush(&mut cur_ref, &mut buf, &mut map);
+            if let Some(rest) = trimmed.strip_prefix('@') {
+                cur_ref = Some(rest.trim().to_string());
+            } else {
+                cur_ref = None;
+            }
+            continue;
+        }
+        if cur_ref.is_some() {
+            buf.push(line);
+        }
+    }
+    flush(&mut cur_ref, &mut buf, &mut map);
+    map
+}
+
 pub fn order_document(source: &str, mode: OrderMode) -> String {
+    order_document_with_history(source, mode, &[])
+}
+
+/// Produces a strictly deterministic, permutation-invariant canonical `.leaf` file
+/// for Git cold storage:
+/// - `@REF` blocks sorted in canonical Scripture order (`GEN` -> `REV`)
+/// - `#tags` sorted alphabetically on every statement & rule
+/// - Statements within each `@REF` sorted deterministically (`read` -> `mark` -> `xref` -> `note`)
+/// - `xref` targets sorted in canonical Scripture order; `read` dates sorted ascending
+/// - Top-level `chain` and `rule` blocks sorted deterministically
+///
+/// Any rearrangement of blocks/statements or change in UI sort mode yields the exact
+/// same bytes (`0` Git diff lines).
+pub fn canonicalize_document(source: &str) -> String {
+    order_document(source, OrderMode::Canonical)
+}
+
+pub fn order_document_with_history(
+    source: &str,
+    mode: OrderMode,
+    commit_history: &[CommitHistorySnapshot],
+) -> String {
     combine_documents_to_source(
         &[LeafSourceFile {
             name: "study.leaf".into(),
@@ -291,6 +358,7 @@ pub fn order_document(source: &str, mode: OrderMode) -> String {
         &CombineOptions {
             dedupe: true,
             order: mode,
+            commit_history: commit_history.to_vec(),
             ..Default::default()
         },
     )
@@ -493,6 +561,22 @@ pub fn combine_documents_to_source(
         lines.push(format!("date {d}"));
     }
 
+    let mut first_seen_sec: BTreeMap<String, i64> = BTreeMap::new();
+    let mut last_mod_sec: BTreeMap<String, i64> = BTreeMap::new();
+    if !opts.commit_history.is_empty() {
+        let mut prev_bodies: BTreeMap<String, String> = BTreeMap::new();
+        for snap in &opts.commit_history {
+            let blocks = extract_ref_blocks_raw(&snap.source);
+            for (r, body) in blocks {
+                first_seen_sec.entry(r.clone()).or_insert(snap.timestamp_sec);
+                if prev_bodies.get(&r) != Some(&body) {
+                    last_mod_sec.insert(r.clone(), snap.timestamp_sec);
+                    prev_bodies.insert(r, body);
+                }
+            }
+        }
+    }
+
     let mut refs: Vec<String> = buckets.keys().cloned().collect();
     refs.sort_by(|a, b| {
         let ba = &buckets[a];
@@ -520,6 +604,11 @@ pub fn combine_documents_to_source(
                 }
             }
             OrderMode::DateAdded => {
+                if let (Some(&ta), Some(&tb)) = (first_seen_sec.get(a), first_seen_sec.get(b)) {
+                    if ta != tb {
+                        return ta.cmp(&tb);
+                    }
+                }
                 let (ea, _) = ba.date_bounds();
                 let (eb, _) = bb.date_bounds();
                 match (ea.is_empty(), eb.is_empty()) {
@@ -530,6 +619,11 @@ pub fn combine_documents_to_source(
                 }
             }
             OrderMode::DateModified => {
+                if let (Some(&ma), Some(&mb)) = (last_mod_sec.get(a), last_mod_sec.get(b)) {
+                    if ma != mb {
+                        return mb.cmp(&ma);
+                    }
+                }
                 let (_, la) = ba.date_bounds();
                 let (_, lb) = bb.date_bounds();
                 match (la.is_empty(), lb.is_empty()) {
@@ -542,8 +636,10 @@ pub fn combine_documents_to_source(
         }
     });
 
+    let canonical_sort = opts.order == OrderMode::Canonical;
+
     for ref_key in refs {
-        let b = buckets.remove(&ref_key).unwrap();
+        let mut b = buckets.remove(&ref_key).unwrap();
         lines.push(String::new());
         lines.push(format!("@{ref_key}"));
 
@@ -566,8 +662,13 @@ pub fn combine_documents_to_source(
                 read_groups.push((gk, vec![dt], plan, tr, blame));
             }
         }
-        for (_, mut dates, plan, tr, blame) in read_groups {
-            dates.sort();
+        for g in &mut read_groups {
+            g.1.sort();
+        }
+        if canonical_sort {
+            read_groups.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+        }
+        for (_, dates, plan, tr, blame) in read_groups {
             let meta = build_meta_parts(
                 &blame,
                 &header_by,
@@ -580,6 +681,18 @@ pub fn combine_documents_to_source(
             lines.push(format!("  read {}{}", dates.join(", "), meta));
         }
 
+        if canonical_sort {
+            for m in &mut b.marks {
+                m.3.sort();
+            }
+            b.marks.sort_by(|a, b| {
+                a.0.cmp(&b.0)
+                    .then_with(|| a.1.cmp(&b.1))
+                    .then_with(|| a.2.cmp(&b.2))
+                    .then_with(|| a.4.by.cmp(&b.4.by))
+                    .then_with(|| a.3.cmp(&b.3))
+            });
+        }
         for (style, quote, tr, tags, blame) in b.marks {
             let q = quote
                 .as_deref()
@@ -622,6 +735,12 @@ pub fn combine_documents_to_source(
                 xref_groups.push((gk, bidir, rel, vec![to], blame));
             }
         }
+        if canonical_sort {
+            for g in &mut xref_groups {
+                g.3.sort_by(|a, b| compare_canonical_ref(a, b));
+            }
+            xref_groups.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.3.cmp(&b.3)));
+        }
         for (_, bidir, rel, targets, blame) in xref_groups {
             let arrow = if bidir { "<->" } else { "->" };
             let meta = build_meta_parts(
@@ -636,6 +755,17 @@ pub fn combine_documents_to_source(
             lines.push(format!("  xref {arrow} {}{meta}", targets.join(", ")));
         }
 
+        if canonical_sort {
+            for n in &mut b.notes {
+                n.1.sort();
+            }
+            b.notes.sort_by(|a, b| {
+                a.2.by
+                    .cmp(&b.2.by)
+                    .then_with(|| a.0.cmp(&b.0))
+                    .then_with(|| a.1.cmp(&b.1))
+            });
+        }
         for (text, tags, blame) in b.notes {
             let t = if tags.is_empty() {
                 String::new()
@@ -664,6 +794,26 @@ pub fn combine_documents_to_source(
                 lines.push(format!("  note \"{}\"{t}{meta}", escape_quoted(&text)));
             }
         }
+    }
+
+    if canonical_sort {
+        chains.sort_by(|a, b| {
+            a.name
+                .cmp(&b.name)
+                .then_with(|| a.rel.cmp(&b.rel))
+                .then_with(|| a.blame.by.cmp(&b.blame.by))
+                .then_with(|| a.refs.cmp(&b.refs))
+        });
+        for r in &mut rules {
+            r.tags.sort();
+            r.apply_tags.sort();
+        }
+        rules.sort_by(|a, b| {
+            a.name
+                .cmp(&b.name)
+                .then_with(|| a.where_expr.cmp(&b.where_expr))
+                .then_with(|| a.blame.by.cmp(&b.blame.by))
+        });
     }
 
     for c in chains {
@@ -712,5 +862,461 @@ pub fn combine_documents_to_source(
         added,
         skipped_duplicates,
         files_merged: files.len(),
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SyncMergeStats {
+    pub kept_local: usize,
+    pub kept_remote: usize,
+    pub respected_deletions: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeafSyncMergeResult {
+    pub merged: String,
+    pub changed: bool,
+    pub strategy: &'static str, // "identical" | "fast-forward-local" | "fast-forward-remote" | "merged-3way" | "merged-union"
+    pub stats: SyncMergeStats,
+}
+
+fn blame_sig(b: &Blame) -> String {
+    format!(
+        "{}|{}|{}|{}",
+        b.by,
+        b.verified_by.as_deref().unwrap_or(""),
+        b.verified_date.as_deref().unwrap_or(""),
+        b.date.as_deref().unwrap_or("")
+    )
+}
+
+fn merge_blame(local: &Blame, remote: &Blame) -> Blame {
+    // Never lose a human verification stamp if either side verified an ai:* proposal
+    if local.verified_by.is_some() && remote.verified_by.is_none() {
+        return local.clone();
+    }
+    if remote.verified_by.is_some() && local.verified_by.is_none() {
+        return remote.clone();
+    }
+    if local.verified_by.is_some() && remote.verified_by.is_some() {
+        if remote.verified_date.as_deref().unwrap_or("") > local.verified_date.as_deref().unwrap_or("") {
+            return remote.clone();
+        }
+        return local.clone();
+    }
+    if local.date.is_none() && remote.date.is_some() {
+        let mut out = local.clone();
+        out.date = remote.date.clone();
+        return out;
+    }
+    local.clone()
+}
+
+fn merge_keyed_map<T: Clone>(
+    base_map: Option<&BTreeMap<String, T>>,
+    local_map: &BTreeMap<String, T>,
+    remote_map: &BTreeMap<String, T>,
+    sig_of: impl Fn(&T) -> String,
+    combine_both: impl Fn(&T, &T) -> T,
+    stats: &mut SyncMergeStats,
+) -> Vec<T> {
+    let mut keys: Vec<&String> = local_map.keys().collect();
+    for k in remote_map.keys() {
+        if !local_map.contains_key(k) {
+            keys.push(k);
+        }
+    }
+    keys.sort();
+    let mut out = Vec::with_capacity(keys.len());
+    for key in keys {
+        let l = local_map.get(key);
+        let r = remote_map.get(key);
+        let b = base_map.and_then(|m| m.get(key));
+        match (l, r) {
+            (Some(lv), Some(rv)) => out.push(combine_both(lv, rv)),
+            (Some(lv), None) => {
+                if b.is_some_and(|bv| sig_of(bv) == sig_of(lv)) {
+                    stats.respected_deletions += 1;
+                } else {
+                    out.push(lv.clone());
+                    stats.kept_local += 1;
+                }
+            }
+            (None, Some(rv)) => {
+                if b.is_some_and(|bv| sig_of(bv) == sig_of(rv)) {
+                    stats.respected_deletions += 1;
+                } else {
+                    out.push(rv.clone());
+                    stats.kept_remote += 1;
+                }
+            }
+            (None, None) => {}
+        }
+    }
+    out
+}
+
+fn pick_opt_header(base: Option<&str>, local: Option<&str>, remote: Option<&str>) -> Option<String> {
+    match base {
+        None => local.or(remote).map(str::to_string),
+        Some(b) => {
+            let l_changed = local != Some(b);
+            let r_changed = remote != Some(b);
+            if l_changed && !r_changed {
+                local.map(str::to_string)
+            } else if r_changed && !l_changed {
+                remote.map(str::to_string)
+            } else {
+                local.or(remote).map(str::to_string)
+            }
+        }
+    }
+}
+
+/// Semantic 3-way (or 2-way union) `.leaf` merge shared by the browser, Durable Object
+/// study rooms, local folder sync, optional GitHub sync, and the CLI.
+pub fn merge_leaf_for_sync(
+    local_source: &str,
+    remote_source: &str,
+    base_source: Option<&str>,
+) -> LeafSyncMergeResult {
+    let norm = |s: &str| s.replace("\r\n", "\n").trim().to_string();
+    let l_norm = norm(local_source);
+    let r_norm = norm(remote_source);
+    let b_norm = base_source.map(norm);
+
+    if l_norm == r_norm {
+        return LeafSyncMergeResult {
+            merged: remote_source.to_string(),
+            changed: false,
+            strategy: "identical",
+            stats: SyncMergeStats::default(),
+        };
+    }
+    if b_norm.as_deref() == Some(l_norm.as_str()) {
+        return LeafSyncMergeResult {
+            merged: remote_source.to_string(),
+            changed: true,
+            strategy: "fast-forward-remote",
+            stats: SyncMergeStats {
+                kept_local: 0,
+                kept_remote: 1,
+                respected_deletions: 0,
+            },
+        };
+    }
+    if b_norm.as_deref() == Some(r_norm.as_str()) {
+        return LeafSyncMergeResult {
+            merged: local_source.to_string(),
+            changed: false,
+            strategy: "fast-forward-local",
+            stats: SyncMergeStats {
+                kept_local: 1,
+                kept_remote: 0,
+                respected_deletions: 0,
+            },
+        };
+    }
+
+    let base_doc = base_source.map(parse_document);
+    let local_doc = parse_document(local_source);
+    let remote_doc = parse_document(remote_source);
+
+    type MarkVal = (String, String, Option<String>, Option<String>, Vec<String>, Blame);
+    type XrefVal = (String, String, bool, String, Blame);
+    type NoteVal = (String, String, Vec<String>, Blame);
+    type ReadVal = (String, String, Option<String>, Option<String>, Blame);
+
+    struct IndexedDoc {
+        marks: BTreeMap<String, MarkVal>,
+        xrefs: BTreeMap<String, XrefVal>,
+        notes: BTreeMap<String, NoteVal>,
+        reads: BTreeMap<String, ReadVal>,
+        chains: BTreeMap<String, ChainDef>,
+        rules: BTreeMap<String, RuleDef>,
+    }
+
+    let index_doc = |doc: &ParsedDocument| {
+        let mut idx = IndexedDoc {
+            marks: BTreeMap::new(),
+            xrefs: BTreeMap::new(),
+            notes: BTreeMap::new(),
+            reads: BTreeMap::new(),
+            chains: BTreeMap::new(),
+            rules: BTreeMap::new(),
+        };
+        for a in &doc.artifacts {
+            match a {
+                Artifact::Mark { ref_str, style, quote, tr, tags, blame, .. } => {
+                    let k = format!(
+                        "{ref_str}|{style}|{}|{}|{}",
+                        quote.as_deref().unwrap_or(""),
+                        tr.as_deref().unwrap_or(""),
+                        blame.by
+                    );
+                    idx.marks.insert(k, (ref_str.clone(), style.clone(), quote.clone(), tr.clone(), tags.clone(), blame.clone()));
+                }
+                Artifact::Xref { from, to, bidirectional, rel, blame, from_chain, .. } => {
+                    if *from_chain {
+                        continue;
+                    }
+                    let k = format!(
+                        "{from}|{}|{to}|{rel}|{}",
+                        if *bidirectional { "<->" } else { "->" },
+                        blame.by
+                    );
+                    idx.xrefs.insert(k, (from.clone(), to.clone(), *bidirectional, rel.clone(), blame.clone()));
+                }
+                Artifact::Note { ref_str, text, tags, blame, .. } => {
+                    let k = format!("{ref_str}|{}|{}", text.trim(), blame.by);
+                    idx.notes.insert(k, (ref_str.clone(), text.clone(), tags.clone(), blame.clone()));
+                }
+                Artifact::Read { ref_str, date, plan, tr, blame, .. } => {
+                    let k = format!(
+                        "{ref_str}|{date}|{}|{}|{}",
+                        plan.as_deref().unwrap_or(""),
+                        tr.as_deref().unwrap_or(""),
+                        blame.by
+                    );
+                    idx.reads.insert(k, (ref_str.clone(), date.clone(), plan.clone(), tr.clone(), blame.clone()));
+                }
+            }
+        }
+        for c in &doc.chains {
+            let k = format!("{}|{}|{}|{}", c.name, c.rel, c.refs.join("->"), c.blame.by);
+            idx.chains.insert(k, c.clone());
+        }
+        for r in &doc.rules {
+            let k = format!(
+                "{}|{}|{}|{}|{}",
+                r.name,
+                r.where_expr,
+                r.style.as_deref().unwrap_or(""),
+                r.apply_tags.join(","),
+                r.blame.by
+            );
+            idx.rules.insert(k, r.clone());
+        }
+        idx
+    };
+
+    let b_idx = base_doc.as_ref().map(index_doc);
+    let l_idx = index_doc(&local_doc);
+    let r_idx = index_doc(&remote_doc);
+
+    let mut stats = SyncMergeStats::default();
+    let marks = merge_keyed_map(
+        b_idx.as_ref().map(|x| &x.marks),
+        &l_idx.marks,
+        &r_idx.marks,
+        |v| format!("{}|{}", v.4.join(","), blame_sig(&v.5)),
+        |l, r| (l.0.clone(), l.1.clone(), l.2.clone(), l.3.clone(), merge_tags(&l.4, &r.4), merge_blame(&l.5, &r.5)),
+        &mut stats,
+    );
+    let xrefs = merge_keyed_map(
+        b_idx.as_ref().map(|x| &x.xrefs),
+        &l_idx.xrefs,
+        &r_idx.xrefs,
+        |v| blame_sig(&v.4),
+        |l, r| (l.0.clone(), l.1.clone(), l.2, l.3.clone(), merge_blame(&l.4, &r.4)),
+        &mut stats,
+    );
+    let notes = merge_keyed_map(
+        b_idx.as_ref().map(|x| &x.notes),
+        &l_idx.notes,
+        &r_idx.notes,
+        |v| format!("{}|{}", v.2.join(","), blame_sig(&v.3)),
+        |l, r| (l.0.clone(), l.1.clone(), merge_tags(&l.2, &r.2), merge_blame(&l.3, &r.3)),
+        &mut stats,
+    );
+    let reads = merge_keyed_map(
+        b_idx.as_ref().map(|x| &x.reads),
+        &l_idx.reads,
+        &r_idx.reads,
+        |v| blame_sig(&v.4),
+        |l, r| (l.0.clone(), l.1.clone(), l.2.clone(), l.3.clone(), merge_blame(&l.4, &r.4)),
+        &mut stats,
+    );
+    let chains = merge_keyed_map(
+        b_idx.as_ref().map(|x| &x.chains),
+        &l_idx.chains,
+        &r_idx.chains,
+        |c| blame_sig(&c.blame),
+        |l, r| {
+            let mut out = l.clone();
+            out.blame = merge_blame(&l.blame, &r.blame);
+            out
+        },
+        &mut stats,
+    );
+    let rules = merge_keyed_map(
+        b_idx.as_ref().map(|x| &x.rules),
+        &l_idx.rules,
+        &r_idx.rules,
+        |r| format!("{}|{}", r.tags.join(","), blame_sig(&r.blame)),
+        |l, r| {
+            let mut out = l.clone();
+            out.tags = merge_tags(&l.tags, &r.tags);
+            out.blame = merge_blame(&l.blame, &r.blame);
+            out
+        },
+        &mut stats,
+    );
+
+    let header_title = pick_opt_header(
+        base_doc.as_ref().and_then(|d| d.header.title.as_deref()),
+        local_doc.header.title.as_deref(),
+        remote_doc.header.title.as_deref(),
+    );
+    let header_v11n = pick_opt_header(
+        base_doc.as_ref().map(|d| d.header.v11n.as_str()),
+        Some(local_doc.header.v11n.as_str()),
+        Some(remote_doc.header.v11n.as_str()),
+    )
+    .unwrap_or_else(|| "eng".to_string());
+    let header_by = pick_opt_header(
+        base_doc.as_ref().and_then(|d| d.header.by.as_deref()),
+        local_doc.header.by.as_deref(),
+        remote_doc.header.by.as_deref(),
+    )
+    .unwrap_or_else(|| "human:reader".to_string());
+    let header_date = pick_opt_header(
+        base_doc.as_ref().and_then(|d| d.header.date.as_deref()),
+        local_doc.header.date.as_deref(),
+        remote_doc.header.date.as_deref(),
+    );
+
+    let mut buckets: BTreeMap<String, RefBucket> = BTreeMap::new();
+    for (ref_str, style, quote, tr, tags, blame) in marks {
+        buckets.entry(ref_str).or_default().marks.push((style, quote, tr, tags, blame));
+    }
+    for (from, to, bidir, rel, blame) in xrefs {
+        buckets.entry(from).or_default().xrefs.push((to, bidir, rel, blame));
+    }
+    for (ref_str, text, tags, blame) in notes {
+        buckets.entry(ref_str).or_default().notes.push((text, tags, blame));
+    }
+    for (ref_str, date, plan, tr, blame) in reads {
+        buckets.entry(ref_str).or_default().reads.push((date, plan, tr, blame));
+    }
+
+    let mut lines = Vec::new();
+    if let Some(ref t) = header_title {
+        lines.push(format!("title \"{}\"", escape_quoted(t)));
+    }
+    lines.push(format!("v11n {header_v11n}"));
+    lines.push(format!("by {header_by}"));
+    if let Some(ref d) = header_date {
+        lines.push(format!("date {d}"));
+    }
+
+    let mut refs: Vec<String> = buckets.keys().cloned().collect();
+    refs.sort_by(|a, b| compare_canonical_ref(a, b));
+    for ref_key in refs {
+        let b = buckets.remove(&ref_key).unwrap();
+        lines.push(String::new());
+        lines.push(format!("@{ref_key}"));
+
+        let mut read_groups: Vec<(String, Vec<String>, Option<String>, Option<String>, Blame)> = Vec::new();
+        for (dt, plan, tr, blame) in b.reads {
+            let gk = format!(
+                "{}|{}|{}|{}",
+                plan.as_deref().unwrap_or(""),
+                tr.as_deref().unwrap_or(""),
+                blame.by,
+                blame.verified_by.as_deref().unwrap_or("")
+            );
+            if let Some(existing) = read_groups.iter_mut().find(|g| g.0 == gk) {
+                if !existing.1.contains(&dt) {
+                    existing.1.push(dt);
+                }
+            } else {
+                read_groups.push((gk, vec![dt], plan, tr, blame));
+            }
+        }
+        for (_, mut dates, plan, tr, blame) in read_groups {
+            dates.sort();
+            let meta = build_meta_parts(&blame, &header_by, header_date.as_deref(), None, plan.as_deref(), tr.as_deref(), false);
+            lines.push(format!("  read {}{meta}", dates.join(", ")));
+        }
+
+        for (style, quote, tr, tags, blame) in b.marks {
+            let q = quote.as_deref().map(|s| format!(" \"{}\"", escape_quoted(s))).unwrap_or_default();
+            let t = if tags.is_empty() { String::new() } else { format!(" {}", tags.join(" ")) };
+            let meta = build_meta_parts(&blame, &header_by, header_date.as_deref(), None, None, tr.as_deref(), true);
+            lines.push(format!("  mark {style}{q}{t}{meta}"));
+        }
+
+        let mut xref_groups: Vec<(String, bool, String, Vec<String>, Blame)> = Vec::new();
+        for (to, bidir, rel, blame) in b.xrefs {
+            let gk = format!(
+                "{}|{}|{}|{}|{}|{}",
+                if bidir { "<->" } else { "->" },
+                rel,
+                blame.by,
+                blame.verified_by.as_deref().unwrap_or(""),
+                blame.verified_date.as_deref().unwrap_or(""),
+                blame.date.as_deref().unwrap_or("")
+            );
+            if let Some(existing) = xref_groups.iter_mut().find(|g| g.0 == gk) {
+                if !existing.3.contains(&to) {
+                    existing.3.push(to);
+                }
+            } else {
+                xref_groups.push((gk, bidir, rel, vec![to], blame));
+            }
+        }
+        for (_, bidir, rel, targets, blame) in xref_groups {
+            let arrow = if bidir { "<->" } else { "->" };
+            let meta = build_meta_parts(&blame, &header_by, header_date.as_deref(), Some(&rel), None, None, true);
+            lines.push(format!("  xref {arrow} {}{meta}", targets.join(", ")));
+        }
+
+        for (text, tags, blame) in b.notes {
+            let t = if tags.is_empty() { String::new() } else { format!(" {}", tags.join(" ")) };
+            let meta = build_meta_parts(&blame, &header_by, header_date.as_deref(), None, None, None, true);
+            if text.contains('\n') || text.contains('"') {
+                lines.push(format!("  note:{t}{meta}"));
+                for nl in text.lines() {
+                    if nl.trim().is_empty() {
+                        lines.push(String::new());
+                    } else {
+                        lines.push(format!("    {}", nl.trim()));
+                    }
+                }
+            } else {
+                lines.push(format!("  note \"{}\"{t}{meta}", escape_quoted(&text)));
+            }
+        }
+    }
+
+    for c in chains {
+        let meta = build_meta_parts(&c.blame, &header_by, header_date.as_deref(), Some(&c.rel), None, None, true);
+        lines.push(String::new());
+        lines.push(format!("chain \"{}\"{meta}", escape_quoted(&c.name)));
+        lines.push(format!("  {}", c.refs.join(" -> ")));
+    }
+
+    for r in rules {
+        let meta = build_meta_parts(&r.blame, &header_by, header_date.as_deref(), None, None, None, true);
+        lines.push(String::new());
+        lines.push(format!("rule \"{}\"{meta}", escape_quoted(&r.name)));
+        lines.push(format!("  where {}", r.where_expr));
+        if let Some(ref st) = r.style {
+            let t = if r.tags.is_empty() { String::new() } else { format!(" {}", r.tags.join(" ")) };
+            lines.push(format!("  mark {st}{t}"));
+        }
+        if !r.apply_tags.is_empty() {
+            lines.push(format!("  tag {}", r.apply_tags.join(" ")));
+        }
+    }
+
+    let formatted = format_document(&lines.join("\n"));
+    let changed = norm(&formatted) != l_norm;
+    LeafSyncMergeResult {
+        merged: formatted,
+        changed,
+        strategy: if base_doc.is_some() { "merged-3way" } else { "merged-union" },
+        stats,
     }
 }

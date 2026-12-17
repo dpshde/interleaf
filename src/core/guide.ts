@@ -904,7 +904,7 @@ function isMidTypingLine(rawLine: string): boolean {
   if (/^note\s+"[^"]*$/i.test(t)) return true;
   if (/^read\s+\d{1,4}(?:-\d{0,2}(?:-\d{0,2})?)?$/i.test(t)) return true;
   if (/^by\s+(?:h|hu|hum|huma|human:?|s|so|sou|sour|sourc|source:?|a|ai:?|g|gr|gro|grou|group:?)$/i.test(t)) return true;
-  if (/^v11n\s+(?:e|en|o|or|l|lx)$/i.test(t)) return true;
+  if (/^v11n\s+(?:e|en|o|or|l|lx|c|ca|cat)$/i.test(t)) return true;
   if (/^where\s+.*(?:\band|\bor|\bnot|=|!=|~|\bin)$/i.test(t)) return true;
   return false;
 }
@@ -912,6 +912,8 @@ function isMidTypingLine(rawLine: string): boolean {
 const QUERY_NAMED_SCOPES: Readonly<Record<string, string>> = {
   ot: "OT",
   nt: "NT",
+  dc: "DC",
+  deuterocanon: "Deuterocanon",
   torah: "Torah",
   history: "History",
   wisdom: "Wisdom",
@@ -938,13 +940,14 @@ export interface NormalizedRefQuery {
   }[];
 }
 
-function resolveActorShorthand(val: string): string | null {
+function resolveActorShorthand(val: string, activeActor = "human:dylan"): string | null {
   const low = val.toLowerCase();
   if (low === "ai" || low === "ai:*") return "ai:*";
   if (low === "human" || low === "human:*") return "human:*";
   if (low === "source" || low === "source:*") return "source:*";
   if (low === "tsk" || low === "source:tsk") return "source:tsk";
-  if (low === "dylan" || low === "me" || low === "mine") return "human:dylan";
+  if (low === "me" || low === "mine") return activeActor;
+  if (low === "dylan") return "human:dylan";
   if (/^(?:human|ai|source|group|rule):[^\s]+$/i.test(val)) return val;
   return null;
 }
@@ -962,6 +965,7 @@ function resolveActorShorthand(val: string): string | null {
 export function normalizeQueryClauses(
   rawQuery: string,
   provider: StudyProvider = emptyStudyProvider,
+  activeActor = "human:dylan",
 ): NormalizedRefQuery | null {
   const trimmed = rawQuery.trim();
   if (!trimmed) return null;
@@ -1004,6 +1008,46 @@ export function normalizeQueryClauses(
     },
   );
 
+  // 2b. Arrow clauses with casual scope aliases (`xrefs where rom 8 -> isa 53`, `xrefs where -> isa 53`)
+  const hasLeadingTargetWhere = /^(?:verses|chapters|marks|xrefs|notes|reads|artifacts|chains)\s+where\b/i.test(working);
+  const arrowNormRe = hasLeadingTargetWhere
+    ? /(\b(?:where|and|or|not)\s+|\(\s*)([^\s()"=<>!~][^()"=<>!~]*?)?\s*(<->|->|--)\s*([^\s()"=<>!~][^()"=<>!~]*?)(?=\s+(?:and|or|group\s+by|order\s+by|limit)\b|\s*\)|$)/gi
+    : /(^|\b(?:where|and|or|not)\s+|\(\s*)([^\s()"=<>!~][^()"=<>!~]*?)?\s*(<->|->|--)\s*([^\s()"=<>!~][^()"=<>!~]*?)(?=\s+(?:and|or|group\s+by|order\s+by|limit)\b|\s*\)|$)/gi;
+  working = working.replace(
+    arrowNormRe,
+    (full, prefix: string, rawLhs: string | undefined, arrow: string, rawRhs: string) => {
+      const normSide = (raw: string): { canonical: string; label: string } | null => {
+        const t = raw.trim();
+        if (!t) return null;
+        if (t === "*") return { canonical: "*", label: "*" };
+        const named = QUERY_NAMED_SCOPES[t.toLowerCase()];
+        if (named) return { canonical: named, label: named };
+        const p = parseRef(t);
+        if (p) return { canonical: p.canonical, label: humanRefLabel(p.canonical) };
+        return null;
+      };
+      const lhsTrim = rawLhs?.trim() ?? "";
+      const rhsTrim = rawRhs.trim();
+      const lhsNorm = lhsTrim ? normSide(lhsTrim) : null;
+      const rhsNorm = normSide(rhsTrim);
+      if ((lhsTrim && !lhsNorm) || !rhsNorm) return full;
+      const correctedClause = lhsNorm
+        ? `${lhsNorm.canonical} ${arrow} ${rhsNorm.canonical}`
+        : `${arrow} ${rhsNorm.canonical}`;
+      const originalClause = lhsTrim
+        ? `${lhsTrim} ${arrow} ${rhsTrim}`.replace(/\s+/g, " ")
+        : `${arrow} ${rhsTrim}`.replace(/\s+/g, " ");
+      if (originalClause === correctedClause) return full;
+      corrections.push({
+        field: arrow,
+        rawVal: originalClause,
+        correctedClause,
+        label: lhsNorm ? `${lhsNorm.label} ${arrow} ${rhsNorm.label}` : `${arrow} ${rhsNorm.label}`,
+      });
+      return `${prefix}${correctedClause}`;
+    },
+  );
+
   // 3. Field clauses with omitted operator or shorthand value
   const next = working.replace(
     /(^|\b(?:where|and|or|not)\s+|\(\s*)(ref|from|to|links|strongs|text(?:\[(?:BSB|KJV)\])?|tag|by|verified|has|style|rel|status|trusted|kind|testament|section|plan)\s+(?:(not\s+in|in|!=|=|~)\s+)?([^\s()"=<>!~][^()"=<>!~]*?|"[^"]*")(?=\s+(?:and|or|group\s+by|order\s+by|limit)\b|\s*\)|$)/gi,
@@ -1015,6 +1059,25 @@ export function normalizeQueryClauses(
 
       const field = rawField.toLowerCase();
       const opLow = rawOp ? rawOp.replace(/\s+/g, " ").toLowerCase() : null;
+
+      if (field === "has") {
+        const negWordM = /^(no|not)\s+(.+)$/i.exec(valTrim);
+        const isNeg = opLow === "!=" || Boolean(negWordM);
+        const isInvalidForm = opLow === "~" || negWordM?.[1].toLowerCase() === "not";
+        const wordRaw = (negWordM ? negWordM[2] : valTrim).trim().toLowerCase();
+        const mapped = (QUERY_HAS_VALUES as readonly string[]).includes(wordRaw)
+          ? wordRaw
+          : QUERY_HAS_SYNONYMS[wordRaw] ?? null;
+        if (!mapped || (mapped === wordRaw && !isInvalidForm)) return full;
+        const correctedClause = isNeg ? `has no ${mapped}` : `has ${mapped}`;
+        corrections.push({
+          field: "has",
+          rawVal: valTrim,
+          correctedClause,
+          label: isNeg ? `no ${mapped}` : mapped,
+        });
+        return `${prefix}${correctedClause}`;
+      }
 
       let nextOp: string | null = null;
       let nextVal: string | null = null;
@@ -1058,7 +1121,7 @@ export function normalizeQueryClauses(
         label = nextVal;
       } else if (field === "by") {
         if (opLow) return full;
-        const actor = resolveActorShorthand(valTrim);
+        const actor = resolveActorShorthand(valTrim, activeActor);
         if (!actor) return full;
         nextOp = "=";
         nextVal = actor;
@@ -1066,20 +1129,11 @@ export function normalizeQueryClauses(
       } else if (field === "verified") {
         if (opLow) return full;
         const ver =
-          valLow === "none" || valLow === "any" ? valLow : resolveActorShorthand(valTrim);
+          valLow === "none" || valLow === "any" ? valLow : resolveActorShorthand(valTrim, activeActor);
         if (!ver) return full;
         nextOp = "=";
         nextVal = ver;
         label = ver;
-      } else if (field === "has") {
-        if (opLow) return full;
-        const mapped = (QUERY_HAS_VALUES as readonly string[]).includes(valLow)
-          ? valLow
-          : QUERY_HAS_SYNONYMS[valLow] ?? null;
-        if (!mapped) return full;
-        nextOp = "=";
-        nextVal = mapped;
-        label = mapped;
       } else if (field === "style") {
         if (opLow) return full;
         if (!QUERY_STYLE_SET.has(valLow)) return full;
@@ -1119,7 +1173,7 @@ export function normalizeQueryClauses(
       } else if (field === "section") {
         if (opLow) return full;
         const sec = QUERY_NAMED_SCOPES[valLow];
-        if (!sec || sec === "OT" || sec === "NT") return full;
+        if (!sec || sec === "OT" || sec === "NT" || sec === "DC") return full;
         nextOp = "=";
         nextVal = sec;
         label = sec;
@@ -1240,7 +1294,7 @@ function guideWhereClauseError(
       const nextLine = `${indent}where ${fixedExpr}`;
       fixes.push({
         id: `where-has:${lineNum}`,
-        label: `Use has = ${mapped}`,
+        label: `Use has ${mapped}`,
         preview: nextLine.trim(),
         startLine: lineNum,
         endLine: lineNum,
@@ -2443,10 +2497,12 @@ export interface GuidedQuery {
 export interface QueryGuideContext {
   readonly tags?: readonly string[];
   readonly actors?: readonly string[];
+  readonly activeActor?: string;
 }
 
 function starterChipsForTarget(target: string, ctx: QueryGuideContext): QuerySuggestionChip[] {
   const firstTag = ctx.tags?.[0] ?? "#justification";
+  const me = ctx.activeActor ?? "human:dylan";
   switch (target) {
     case "notes":
       return [
@@ -2464,7 +2520,7 @@ function starterChipsForTarget(target: string, ctx: QueryGuideContext): QuerySug
       ];
     case "xrefs":
       return [
-        { label: "NT → OT", query: "xrefs where from in NT and to in OT" },
+        { label: "NT → OT", query: "xrefs where NT -> OT" },
         { label: "fulfills", query: "xrefs where rel = fulfills" },
         { label: "by TSK", query: "xrefs where by = source:tsk" },
         { label: "group by rel", query: "xrefs group by rel" },
@@ -2477,20 +2533,20 @@ function starterChipsForTarget(target: string, ctx: QueryGuideContext): QuerySug
       ];
     case "chapters":
       return [
-        { label: "unread in Romans", query: "chapters where ref in ROM and has != read" },
-        { label: "read chapters", query: "chapters where has = read" },
+        { label: "unread in Romans", query: "chapters where ref in ROM and has no read" },
+        { label: "read chapters", query: "chapters where has read" },
       ];
     case "artifacts":
       return [
         { label: "unverified AI", query: "artifacts where by = ai:* and verified = none" },
-        { label: "my notes & marks", query: "artifacts where by = human:dylan" },
+        { label: "my notes & marks", query: `artifacts where by = ${me}` },
         { label: `tag ${firstTag}`, query: `artifacts where tag = ${firstTag}` },
       ];
     default:
       return [
         { label: "grace (G5485)", query: "verses where strongs = G5485" },
         { label: "Spirit in Rom 8", query: "verses where ref in ROM.8 and strongs = G4151" },
-        { label: "with notes", query: "verses where has = note" },
+        { label: "with notes", query: "verses where has note" },
         { label: 'text ~ "condemnation"', query: 'verses where text ~ "condemnation"' },
       ];
   }
@@ -2535,13 +2591,15 @@ function fieldValueChips(
     }));
   }
   if (f === "by") {
-    return ["human:dylan", "ai:*", "source:tsk"].map((a) => ({
+    const me = ctx.activeActor ?? "human:dylan";
+    return [me, "ai:*", "source:tsk"].map((a) => ({
       label: a,
       query: `${base} ${a}`,
     }));
   }
   if (f === "verified") {
-    return ["none", "human:dylan", "human:*"].map((v) => ({
+    const me = ctx.activeActor ?? "human:dylan";
+    return ["none", me, "human:*"].map((v) => ({
       label: v,
       query: `${base} ${v}`,
     }));
@@ -2596,15 +2654,20 @@ export function guideQuery(
   // 2. Mid-typing right after `and`, `or`, `not` (never repeat a clause already in the query!)
   if (/\b(?:and|or|not)$/i.test(q)) {
     const qLow = q.toLowerCase();
+    const me = ctx.activeActor ?? "human:dylan";
     const candidates = [
       { label: "ref in ROM.8", field: "ref" },
       { label: "strongs = G4151", field: "strongs" },
-      { label: "has = note", field: "has" },
-      { label: "by = human:dylan", field: "by" },
+      { label: "has note", field: "has" },
+      { label: `by = ${me}`, field: "by" },
       { label: "trusted = true", field: "trusted" },
     ];
     const chips: QuerySuggestionChip[] = candidates
-      .filter((c) => !qLow.includes(c.label.toLowerCase()) && !new RegExp(`\\b${c.field}\\s+(?:=|!=|in|~)`, "i").test(qLow))
+      .filter((c) => {
+        if (qLow.includes(c.label.toLowerCase())) return false;
+        if (c.field === "has") return !/\bhas\s+(?:no\b|[a-z(]|=|!=|in\b)/i.test(qLow);
+        return !new RegExp(`\\b${c.field}\\s+(?:=|!=|in|~)`, "i").test(qLow);
+      })
       .slice(0, 3)
       .map((c) => ({ label: c.label, query: `${q} ${c.label}` }));
     return {
@@ -2614,9 +2677,54 @@ export function guideQuery(
     };
   }
 
-  // 2b. Table-driven normalization for casual shorthand (`verses where ref romans`, `verses where has note`,
+  // 2a. Mid-typing right after `has`, `has no`, or an arrow (`->`, `<->`, `--`)
+  const hasNeedValM = /Expected a value after '(has(?:\s+no)?)'/i.exec(error);
+  if (hasNeedValM && (/\bhas$/i.test(q) || /\bhas\s+no$/i.test(q))) {
+    const phrase = hasNeedValM[1].toLowerCase();
+    if (phrase === "has no" && /\bhas\s+no$/i.test(q)) {
+      const trailingSpace = /\s$/.test(rawQuery);
+      if (!trailingSpace) {
+        const baseHas = q.replace(/\bno$/i, "").trimEnd();
+        return {
+          tone: "typing",
+          message: "Finish 'has note', or add a space for 'has no read', 'has no note', etc.",
+          chips: [
+            { label: "has note", query: `${baseHas} note` },
+            { label: "has no read", query: `${q} read` },
+            { label: "has no note", query: `${q} note` },
+            { label: "has no mark", query: `${q} mark` },
+          ],
+        };
+      }
+      return {
+        tone: "typing",
+        message: "Pick what the passage should not have — e.g. has no read or has no note.",
+        chips: ["read", "note", "mark", "xref", "ai"].map((v) => ({ label: v, query: `${q} ${v}` })),
+      };
+    }
+    return {
+      tone: "typing",
+      message: "Pick what the passage should have — e.g. has note, has read, or has no read.",
+      chips: [
+        ...["note", "mark", "xref", "read", "ai"].map((v) => ({ label: v, query: `${q} ${v}` })),
+        { label: "no read", query: `${q} no read` },
+      ],
+    };
+  }
+
+  const arrowNeedScopeM = /Expected a passage scope after '(<->|->|--)'/i.exec(error);
+  if (arrowNeedScopeM && /(?:<->|->|--)$/.test(q)) {
+    const arrow = arrowNeedScopeM[1];
+    return {
+      tone: "typing",
+      message: `Add a target scope after '${arrow}' — e.g. OT, NT, ISA.53, or * for any passage.`,
+      chips: ["OT", "NT", "ISA.53", "ROM.8", "*"].map((sc) => ({ label: sc, query: `${q} ${sc}` })),
+    };
+  }
+
+  // 2b. Table-driven normalization for casual shorthand (`verses where ref romans`, `verses where has notes`,
   // `verses where text grace`, `verses where strongs grace`, `notes in rom 8`, `artifacts where #pneuma`)
-  const clauseNorm = normalizeQueryClauses(q, provider);
+  const clauseNorm = normalizeQueryClauses(q, provider, ctx.activeActor ?? "human:dylan");
   if (clauseNorm) {
     const first = clauseNorm.corrections[0];
     return {
@@ -2624,6 +2732,26 @@ export function guideQuery(
       message: `${clauseNorm.summary} (${first.label}).`,
       chips: [{ label: clauseNorm.query, query: clauseNorm.query }],
     };
+  }
+
+  // 2c. Mid-word typing right after `has ` / `has no ` (e.g. `verses where has n` or `chapters where has no r`)
+  const hasPrefixM = /\b(has(?:\s+no)?)\s+([a-z]+)$/i.exec(q);
+  if (hasPrefixM && /Unknown 'has' value/i.test(error)) {
+    const hasLead = hasPrefixM[1].toLowerCase();
+    const partial = hasPrefixM[2].toLowerCase();
+    const base = q.slice(0, q.length - partial.length);
+    const pool = hasLead === "has no" ? ["read", "note", "mark", "xref", "ai", "unverified", "backlink", "chain", "any"] : [...QUERY_HAS_VALUES, "no"];
+    const matches = pool.filter((v) => v.startsWith(partial) && v !== partial);
+    if (matches.length > 0) {
+      return {
+        tone: "typing",
+        message: `Continue typing after '${hasLead}'.`,
+        chips: matches.slice(0, 5).map((v) => ({
+          label: v === "no" ? "no read" : v,
+          query: v === "no" ? `${base}no read` : `${base}${v}`,
+        })),
+      };
+    }
   }
 
   // 3. Mid-typing right after `<field>` (expecting operator)
@@ -2646,6 +2774,26 @@ export function guideQuery(
             label: `${syn} ${syn === "ref" ? "in ROM.8" : syn === "text" ? '~ "grace"' : "= ..."}`,
             query: `${fixedPrefix} ${syn === "ref" ? "in ROM.8" : syn === "text" ? '~ "grace"' : "= "}`,
           },
+        ],
+      };
+    }
+
+    // Scope typed as LHS of an arrow under xrefs (e.g. `xrefs where NT` or `xrefs where ROM.8`)
+    if (
+      target === "xrefs" &&
+      !(QUERY_KNOWN_FIELDS as readonly string[]).includes(fLow) &&
+      (QUERY_NAMED_SCOPES[fLow] !== undefined || parseRef(rawField) !== null)
+    ) {
+      const lhsCanon = QUERY_NAMED_SCOPES[fLow] ?? parseRef(rawField)?.canonical ?? rawField;
+      const fixedBase = baseQ.replace(new RegExp(`\\b${fieldEsc}$`), lhsCanon);
+      const defaultRhs = lhsCanon === "OT" ? "NT" : "OT";
+      return {
+        tone: "typing",
+        message: `Add '->' (directed, includes <->), '<->' (bidirectional), or '--' (either direction) after '${lhsCanon}'.`,
+        chips: [
+          { label: `${lhsCanon} -> ${defaultRhs}`, query: `${fixedBase} -> ${defaultRhs}` },
+          { label: `${lhsCanon} <-> ${defaultRhs}`, query: `${fixedBase} <-> ${defaultRhs}` },
+          { label: `${lhsCanon} -- *`, query: `${fixedBase} -- *` },
         ],
       };
     }
@@ -2901,7 +3049,11 @@ export function guideQuery(
     const bad = hasValM[1];
     const mapped = QUERY_HAS_SYNONYMS[bad.toLowerCase()] ?? closestMatch(bad, QUERY_HAS_VALUES, 2);
     if (mapped) {
-      const fixed = q.replace(new RegExp(`\\b${bad.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`), mapped);
+      const badEsc = bad.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const fixed = q
+        .replace(new RegExp(`\\bhas\\s*=\\s*${badEsc}\\b`, "i"), `has ${mapped}`)
+        .replace(new RegExp(`\\bhas\\s*!=\\s*${badEsc}\\b`, "i"), `has no ${mapped}`)
+        .replace(new RegExp(`\\b${badEsc}\\b`), mapped);
       return {
         tone: "suggestion",
         message: `Use '${mapped}' instead of '${bad}' with 'has'.`,

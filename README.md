@@ -1,8 +1,6 @@
-# Interleaf *(tentative name)*
+# Interleaf
 
 **An agent-first, human-editable plain-text Bible study language, zero-dependency Rust core, and calm book-style Effect UI reader.**
-
-> **Note:** `Interleaf` (`.leaf`) is a tentative working name while the v0.1 spec matures.
 
 An entire 50-year lifelong Bible study—highlights, multi-line outlines, cross-reference webs, topical chains, Strong's inductive layers, and strict provenance separating your own notes from historical sources and AI drafts—fits cleanly in **one readable, git-friendly UTF-8 text file** (~2–3 MB).
 
@@ -47,9 +45,10 @@ Separated by change rate so the durable core stays small and finishable while br
 * **`vectors/v0.1.json`** — Self-contained, language-agnostic conformance test suite (62 vectors + `queryFixture` across refs, cross-chapter spans, strict blame, multi-line `note:`, read logs, per-statement `[tr]`, and positive + negative queries), verified by both Rust (`cargo test`) and TypeScript (`bun run test:vectors`).
 * **`crates/`** — **Zero-external-crate (`std`-only) Rust workspace:**
   * **`crates/interleaf-core/`** — Pure format engine (`v11n: eng` 1,189-chapter table, canonical refs, parser, strict blame, formatter, workspace merge/order, and corpus-free query engine). Zero external crates.
-  * **`crates/interleaf-import/`** — Consumable third-party bridges (`route.bible` Selah Vault v2 `.jsonl` + `/v2/bootstrap`, Markdown/Obsidian, CSV/TSV/Readwise, YouVersion, Logos, TSK/OpenBible, JSON) emitting Part I `.leaf` files.
-  * **`crates/interleaf-cli/`** — Thin standalone `interleaf` binary (`check`, `fmt`, `info`, `query`, `merge`, `import`, `bench`).
-  * **`crates/interleaf-wasm/`** — Zero-dep WASM bridge exposing the Rust formatter and importers directly to browser and JS hosts (single source of truth).
+  * **`crates/interleaf-import/`** — Consumable third-party bridges: multi-format importers (`route.bible` Selah Vault v2 `.jsonl` + `/v2/bootstrap`, Markdown/Obsidian, CSV/TSV/Readwise, YouVersion, Logos, TSK/OpenBible, JSON) and clean Markdown / Obsidian vault exporters.
+  * **`crates/interleaf-cli/`** — Thin standalone `interleaf` binary (`check`, `fmt`, `info`, `query`, `merge`, `import`, `export`, `sync`, `bench`).
+  * **`crates/interleaf-wasm/`** — Zero-dep WASM bridge running the **single-source-of-truth Rust engine** in both the browser and the Cloudflare Worker / SQLite Durable Object (`parse_document`, `format_document`, `merge_leaf_for_sync`, `order_document`, `combine_documents`, `validate_where`, `evaluate_query`, importers, and Markdown/Obsidian exporters—zero duplicate TS engine).
+* **`worker/`** — Cloudflare Worker + **SQLite Durable Object (`UserLeafDO`)** running `interleaf_wasm.wasm` + donated optional `route.bible` auth layer (`DB`: `selah-vault-auth`) for always-live personal `.leaf` sync over Hibernatable WebSockets, Rust WASM 3-way semantic merges, and canonical `.leaf`/Markdown export.
 * **`editors/interleaf.tmLanguage.json`** — TextMate syntax grammar for VS Code, Shiki, Obsidian, and docs sites.
 * **`src/`** — **Interleaf Web Reader** (replaceable client built on **Effect UI**, consuming `interleaf-wasm`):
   * Flowing USFM book paragraphs + optional Verse-by-Verse (`VBV`) view
@@ -57,11 +56,13 @@ Separated by change rate so the durable core stays small and finishable while br
   * Drag-to-select contiguous verse ranges + Bear-style floating Selection Dock (true 2-way highlight toggle/replace, inline WYSIWYG composer, 1-click AI `Verify` & delete, chain hops, Strong's lookup)
   * Infinite scroll across 32 consecutive BSB & KJV chapters (`Romans 1–16`, `Genesis 1–3`, `Psalms 23 & 50–52`, `Isaiah 52–54`, `John 1–3`, `Galatians 4–5`, `Revelation 12`)
   * `⌘K` Omnibox with `grab-bcv` instant jumper, natural shorthand lift (`grace in romans`, `unverified ai`), single-line active-clause token bar, searchable `+ Filter` picker, and 1-click **Highlight as Rule**
-  * Syntax-highlighted raw `.leaf` drawer with autocomplete, `Format`, auto-ordering (`canonical`, `chronological`, `recent`, `date-added`, `date-modified`), reading font picker (`Newsreader`, `Literata`, `Sans`, `Mono`), multi-format import (`route.bible` `.jsonl`, `.leaf`, Obsidian/Markdown, YouVersion, Logos, CSV, TSK, JSON) with choice to **merge into one file with `#tags`** or **mount as toggleable overlay layers**, `.leaf` export, **Single-Repo GitHub Sync** (browser-direct `api.github.com` sync + `IndexedDB` offline cache + automatic 3-way semantic `.leaf` merge + stateless Worker OAuth), local **Git commit history + restore**, and zero-dependency **full Git repository export (`.bundle`)** (`git clone interleaf-study.bundle my-study`)
+  * **Zero-account migration wedge:** Drop a Logos, YouVersion, `route.bible` (`.jsonl`), Obsidian/Markdown, CSV, TSK, or `.leaf` file anywhere onto the reader to start reading locally in seconds—no login or DSL syntax required.
+  * **Always-live personal `.leaf` sync (`route.bible` + Interleaf):** Sign in once with `route.bible` (OAuth 2.1 + PKCE) and your personal `.leaf` file in `UserLeafDO` stays live automatically across `route.bible` highlights, notes, reading schedules, and Interleaf over Hibernatable WebSockets—zero rooms to start or join.
+  * Syntax-highlighted raw `.leaf` drawer with autocomplete, `Format`, auto-ordering (`canonical`, `chronological`, `recent`, `date-added`, `date-modified`), reading font picker (`Newsreader`, `Literata`, `Sans`, `Mono`), multi-format import with choice to **merge into one file with `#tags`** or **mount as toggleable overlay layers**, **local-first `IndexedDB` storage** out of the box, **one-click export** (`.leaf`, clean Markdown `.md`, Obsidian `.md` with `[[wikilinks]]`, and portable Git `.bundle`), **zero-account Obsidian / local folder sync** (File System Access API), local **snapshot history + restore**, and **optional** browser-direct GitHub sync (collapsed by default).
 
-### Optional 1-Click GitHub App OAuth (Zero Database)
+### Optional GitHub Sync (Quiet Opt-In, Zero Database)
 
-Fine-grained single-repo GitHub tokens (`Contents: Read & Write`) work out of the box with zero server configuration. To enable 1-click **Connect GitHub** installation on your deployed Cloudflare Worker, register a GitHub App with **only** repository permission **`Contents: Read and write`** (with *"Request user authorization (OAuth) during installation"* enabled and Callback URL set to `https://<your-domain>/`) and set three Cloudflare Worker secrets:
+Normal readers never need a GitHub account—local-first storage, one-click `.leaf` / Markdown / Obsidian export, and local folder sync work out of the box. For readers who want optional cross-device sync via their own private GitHub repository, fine-grained single-repo GitHub tokens (`Contents: Read & Write`) work with zero server configuration. To enable 1-click **Connect GitHub** installation on your deployed Cloudflare Worker, register a GitHub App with **only** repository permission **`Contents: Read and write`** (with *"Request user authorization (OAuth) during installation"* enabled and Callback URL set to `https://<your-domain>/`) and set three Cloudflare Worker secrets:
 
 ```bash
 bunx cf workers secrets update GITHUB_CLIENT_ID --worker interleaf --type secret_text --text "<client-id>"
@@ -109,6 +110,11 @@ bun run build:cli
 ./crates/target/release/interleaf import cross_references.txt --from tsk --min-votes 20 --out tsk.leaf
 # Or collapse multiple .leaf files into one canonical file tagged by filename:
 ./crates/target/release/interleaf merge examples/ --tag-from-file --out all-in-one.leaf
+
+# Export clean Markdown (.md) or an Obsidian vault (Index.md, Books/, Chains/), or two-way local sync:
+./crates/target/release/interleaf export examples/romans-8-study.leaf --out study.md
+./crates/target/release/interleaf export examples/romans-8-study.leaf --format obsidian --out ./obsidian-vault
+./crates/target/release/interleaf sync study.leaf ./obsidian-vault
 
 ./crates/target/release/interleaf bench
 ```

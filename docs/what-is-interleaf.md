@@ -7,7 +7,7 @@ order: 1
 
 # What's Interleaf
 
-Interleaf *(tentative working name)* is an open-source, plain-text Bible study language (`.leaf`), a zero-dependency Rust core (`interleaf-core`), and a calm book-style web reader.
+Interleaf is an open-source, plain-text Bible study language (`.leaf`), a zero-dependency Rust core (`interleaf-core`), and a calm book-style web reader.
 
 It takes its name from historic **interleaved Bibles**—printed Scripture bound with blank study pages between every printed leaf. With Interleaf, an entire 50-year Bible study—highlights, margin notes, outlines, cross-reference chains, completed reading logs, and Strong's rules—lives in one readable, git-friendly UTF-8 text file (~2–3 MB).
 

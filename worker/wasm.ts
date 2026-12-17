@@ -1,0 +1,245 @@
+/**
+ * Zero-dependency Rust WASM engine runner for Cloudflare Workers, workerd,
+ * SQLite Durable Objects, and Bun/Node tests.
+ *
+ * Uses the exact same `interleaf_wasm.wasm` binary compiled from `crates/interleaf-core`
+ * and `crates/interleaf-import` that runs in the browser — one engine everywhere.
+ */
+
+// @ts-ignore — Cloudflare Workers / workerd bundles `.wasm` as a WebAssembly.Module
+import rawWasmImport from "../src/core/interleaf_wasm.wasm";
+
+interface WorkerWasmExports {
+  memory: WebAssembly.Memory;
+  alloc(len: number): number;
+  dealloc(ptr: number, len: number): void;
+  last_result_len(): number;
+  wasm_parse_document(ptr: number, len: number): number;
+  wasm_format_document(ptr: number, len: number): number;
+  wasm_canonicalize_document(ptr: number, len: number): number;
+  wasm_merge_leaf_for_sync(ptr: number, len: number): number;
+  wasm_evaluate_query(ptr: number, len: number): number;
+  wasm_combine_documents(ptr: number, len: number): number;
+  wasm_export_markdown(ptr: number, len: number): number;
+  wasm_import_to_leaf(ptr: number, len: number): number;
+}
+
+type WorkerWasmFn =
+  | "wasm_parse_document"
+  | "wasm_format_document"
+  | "wasm_canonicalize_document"
+  | "wasm_merge_leaf_for_sync"
+  | "wasm_evaluate_query"
+  | "wasm_combine_documents"
+  | "wasm_export_markdown"
+  | "wasm_import_to_leaf";
+
+const enc = new TextEncoder();
+const dec = new TextDecoder();
+let cachedExports: WorkerWasmExports | null = null;
+
+function getWorkerWasmExports(): WorkerWasmExports {
+  if (cachedExports) return cachedExports;
+
+  if (rawWasmImport instanceof WebAssembly.Module) {
+    const inst = new WebAssembly.Instance(rawWasmImport, {});
+    cachedExports = inst.exports as unknown as WorkerWasmExports;
+    return cachedExports;
+  }
+
+  // Fallback for Node / Bun test harnesses importing worker modules directly
+  const proc = (globalThis as { process?: { getBuiltinModule?: (id: string) => unknown } }).process;
+  const req = (globalThis as { require?: (id: string) => unknown }).require;
+  const fsMod = (proc?.getBuiltinModule?.("node:fs") ?? req?.("node:fs")) as
+    | { readFileSync: (p: URL | string) => Uint8Array<ArrayBuffer> }
+    | undefined;
+  if (fsMod) {
+    const wasmUrl = new URL("../src/core/interleaf_wasm.wasm", import.meta.url);
+    const bytes = fsMod.readFileSync(wasmUrl);
+    const mod = new WebAssembly.Module(bytes);
+    const inst = new WebAssembly.Instance(mod, {});
+    cachedExports = inst.exports as unknown as WorkerWasmExports;
+    return cachedExports;
+  }
+
+  throw new Error("Unable to instantiate interleaf_wasm.wasm in Worker runtime.");
+}
+
+export function setWorkerWasmInstanceForTest(mod: WebAssembly.Module): void {
+  const inst = new WebAssembly.Instance(mod, {});
+  cachedExports = inst.exports as unknown as WorkerWasmExports;
+}
+
+function callWorkerWasm(fn: WorkerWasmFn, input: string): string {
+  const ex = getWorkerWasmExports();
+  const inBytes = enc.encode(input);
+  const inPtr = inBytes.length > 0 ? ex.alloc(inBytes.length) : 0;
+  if (inBytes.length > 0) {
+    new Uint8Array(ex.memory.buffer, inPtr, inBytes.length).set(inBytes);
+  }
+  const outPtr = ex[fn](inPtr, inBytes.length);
+  const outLen = ex.last_result_len();
+  if (inBytes.length > 0) {
+    ex.dealloc(inPtr, inBytes.length);
+  }
+  if (outPtr === 0 || outLen === 0) return "";
+  const outCopy = new Uint8Array(ex.memory.buffer, outPtr, outLen).slice();
+  ex.dealloc(outPtr, outLen);
+  return dec.decode(outCopy);
+}
+
+export interface WorkerBlame {
+  readonly by: string;
+  readonly actorKind?: string;
+  readonly actorId?: string;
+  readonly status: string;
+  readonly verifiedBy: string | null;
+  readonly verifiedDate?: string | null;
+  readonly date?: string | null;
+}
+
+export interface WorkerParsedDoc {
+  readonly header: {
+    readonly title: string | null;
+    readonly v11n: string;
+    readonly by: string | null;
+    readonly date: string | null;
+  };
+  readonly artifacts: readonly WorkerArtifact[];
+  readonly chains: readonly {
+    readonly name: string;
+    readonly refs: readonly string[];
+    readonly rel: string;
+    readonly blame: WorkerBlame;
+  }[];
+  readonly rules: readonly {
+    readonly name: string;
+    readonly whereExpr: string;
+    readonly style: string | null;
+    readonly tags?: readonly string[];
+    readonly applyTags: readonly string[];
+    readonly blame: WorkerBlame;
+  }[];
+  readonly diagnostics: readonly {
+    readonly line: number;
+    readonly severity: "error" | "warning";
+    readonly code: string;
+    readonly message: string;
+  }[];
+}
+
+export type WorkerArtifact =
+  | {
+      readonly kind: "mark";
+      readonly id: string;
+      readonly ref: string;
+      readonly style: string;
+      readonly quote: string | null;
+      readonly tr: string | null;
+      readonly tags: readonly string[];
+      readonly blame: WorkerBlame;
+    }
+  | {
+      readonly kind: "xref";
+      readonly id: string;
+      readonly from: string;
+      readonly to: string;
+      readonly bidirectional: boolean;
+      readonly rel: string;
+      readonly blame: WorkerBlame;
+    }
+  | {
+      readonly kind: "note";
+      readonly id: string;
+      readonly ref: string;
+      readonly text: string;
+      readonly tags: readonly string[];
+      readonly blame: WorkerBlame;
+    }
+  | {
+      readonly kind: "read";
+      readonly id: string;
+      readonly ref: string;
+      readonly date: string;
+      readonly plan: string | null;
+      readonly tr: string | null;
+      readonly blame: WorkerBlame;
+    };
+
+export interface WorkerMergeResult {
+  readonly merged: string;
+  readonly changed: boolean;
+  readonly strategy: string;
+  readonly stats: {
+    readonly keptLocal: number;
+    readonly keptRemote: number;
+    readonly respectedDeletions: number;
+  };
+}
+
+export function parseDocumentWasm(source: string): WorkerParsedDoc {
+  return JSON.parse(callWorkerWasm("wasm_parse_document", source)) as WorkerParsedDoc;
+}
+
+export function formatDocumentWasm(source: string): string {
+  return callWorkerWasm("wasm_format_document", source);
+}
+
+export function canonicalizeDocumentWasm(source: string): string {
+  return callWorkerWasm("wasm_canonicalize_document", source);
+}
+
+export function mergeLeafForSyncWasm(
+  localSource: string,
+  remoteSource: string,
+  baseSource: string | null,
+): WorkerMergeResult {
+  return JSON.parse(
+    callWorkerWasm(
+      "wasm_merge_leaf_for_sync",
+      JSON.stringify({ localSource, remoteSource, baseSource }),
+    ),
+  ) as WorkerMergeResult;
+}
+
+export function evaluateQueryWasm(source: string, query: string): unknown {
+  return JSON.parse(callWorkerWasm("wasm_evaluate_query", JSON.stringify({ source, query })));
+}
+
+export function exportMarkdownWasm(source: string, wikilinks = false): string {
+  return callWorkerWasm(
+    "wasm_export_markdown",
+    JSON.stringify({
+      source,
+      options: { wikilinks, includeRules: true, includeFrontmatter: true },
+    }),
+  );
+}
+
+export interface WorkerImportResult {
+  readonly format: string;
+  readonly source: string;
+  readonly importedMarks: number;
+  readonly importedNotes: number;
+  readonly importedXrefs: number;
+  readonly importedReads: number;
+  readonly skipped: number;
+  readonly warnings: readonly string[];
+}
+
+export function importToLeafWasm(
+  content: string,
+  options: {
+    format?: string;
+    filename?: string;
+    by?: string;
+    title?: string;
+    defaultStyle?: string;
+    defaultTr?: string;
+    extraTags?: readonly string[];
+  } = {},
+): WorkerImportResult {
+  return JSON.parse(
+    callWorkerWasm("wasm_import_to_leaf", JSON.stringify({ content, options })),
+  ) as WorkerImportResult;
+}

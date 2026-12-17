@@ -1,12 +1,42 @@
+import {
+  emailDeliveryConfigured,
+  googleOAuthConfigured,
+  handleAuthAndOAuth,
+  pruneAuthDirectory,
+  verifyBearerOrCookie,
+  type AuthEnv,
+} from "./auth/auth";
+import { eraseUserCircles, handleCircles, syncCircleChecksFromEvents } from "./auth/circles";
+import {
+  clearSessionCookieHeaders,
+  cookieWriteOriginError,
+  corsHeadersFor,
+  extractTokenFromRequest,
+  isLegacyVaultHost,
+  isRouteBibleAccountHost,
+  withRequestCors,
+} from "./auth/clients";
+import type { D1DatabaseLike, DurableObjectNamespaceLike as AuthDONamespace } from "./auth/types";
+import { UserLeafDO } from "./user-leaf";
+
+export { UserLeafDO };
+
 interface AssetsBinding {
   fetch(request: Request | string): Promise<Response>;
 }
 
 interface Env {
   ASSETS: AssetsBinding;
+  USER_LEAFS?: AuthDONamespace;
+  DB?: D1DatabaseLike;
+  APPLE_CLIENT_ID?: string;
+  GOOGLE_CLIENT_ID?: string;
+  GOOGLE_CLIENT_SECRET?: string;
+  RESEND_API_KEY?: string;
   GITHUB_CLIENT_ID?: string;
   GITHUB_CLIENT_SECRET?: string;
   GITHUB_APP_SLUG?: string;
+  BACKUP_ENCRYPTION_KEY?: string;
 }
 
 interface GitHubOAuthResponse {
@@ -229,12 +259,261 @@ const MARKDOWN_ROUTES: Readonly<Record<string, string>> = {
   "/privacy/": "/privacy.md",
 };
 
+const HSTS_VALUE = "max-age=31536000; includeSubDomains";
+
+function withApiSecurityHeaders(request: Request, response: Response): Response {
+  if (response.status === 101) return response;
+  const headers = new Headers(response.headers);
+  if (!headers.has("x-content-type-options")) headers.set("x-content-type-options", "nosniff");
+  if (!headers.has("referrer-policy")) headers.set("referrer-policy", "no-referrer");
+  if (!headers.has("x-frame-options")) headers.set("x-frame-options", "DENY");
+  try {
+    if (new URL(request.url).protocol === "https:" && !headers.has("strict-transport-security")) {
+      headers.set("strict-transport-security", HSTS_VALUE);
+    }
+  } catch {
+    // Ignore malformed URLs
+  }
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
+function asAuthEnv(env: Env): AuthEnv | null {
+  if (!env.DB || !env.USER_LEAFS) return null;
+  return {
+    DB: env.DB,
+    USER_LEAFS: env.USER_LEAFS,
+    APPLE_CLIENT_ID: env.APPLE_CLIENT_ID,
+    GOOGLE_CLIENT_ID: env.GOOGLE_CLIENT_ID,
+    GOOGLE_CLIENT_SECRET: env.GOOGLE_CLIENT_SECRET,
+    RESEND_API_KEY: env.RESEND_API_KEY,
+  };
+}
+
+async function handleUserLeafApi(request: Request, url: URL, env: Env): Promise<Response> {
+  if (request.method === "OPTIONS") {
+    return new Response(null, { status: 204, headers: corsHeadersFor(request) });
+  }
+  const authEnv = asAuthEnv(env);
+  if (!authEnv) {
+    return withRequestCors(
+      noStoreJson({ error: "Accounts are not configured on this server." }, 503),
+      request,
+    );
+  }
+  const csrf = cookieWriteOriginError(request);
+  if (csrf) return withRequestCors(noStoreJson({ error: csrf }, 403), request);
+
+  const isWs = url.pathname === "/api/me/ws" || url.pathname === "/v2/ws";
+  const parsed = extractTokenFromRequest(request, isWs);
+  if (!parsed) return withRequestCors(noStoreJson({ error: "unauthorized" }, 401), request);
+
+  if (
+    (url.pathname === "/api/me/account" || url.pathname === "/v2/library") &&
+    request.method === "DELETE"
+  ) {
+    const verified = await verifyBearerOrCookie(authEnv, request);
+    if (!verified) return withRequestCors(noStoreJson({ error: "unauthorized" }, 401), request);
+    if (!verified.scopes.includes("*")) {
+      return withRequestCors(noStoreJson({ error: "owner scope required" }, 403), request);
+    }
+
+    try {
+      await eraseUserCircles(authEnv.DB, parsed.userId, Date.now());
+    } catch {
+      // Ignore if optional reading_circles tables have not been migrated yet
+    }
+    await authEnv.DB.batch([
+      authEnv.DB.prepare("DELETE FROM passkeys WHERE user_id = ?").bind(parsed.userId),
+      authEnv.DB.prepare("DELETE FROM auth_challenges WHERE user_id = ?").bind(parsed.userId),
+      authEnv.DB.prepare("DELETE FROM oauth_codes WHERE user_id = ?").bind(parsed.userId),
+      authEnv.DB.prepare("DELETE FROM users WHERE id = ?").bind(parsed.userId),
+    ]);
+
+    const stub = authEnv.USER_LEAFS.get(authEnv.USER_LEAFS.idFromName(parsed.userId));
+    const doRes = await stub.fetch(request);
+    if (!doRes.ok) return withRequestCors(doRes, request);
+
+    const headers = new Headers({
+      ...corsHeadersFor(request),
+      "content-type": "application/json",
+      "cache-control": "no-store",
+    });
+    for (const cookie of clearSessionCookieHeaders(request.url)) {
+      headers.append("set-cookie", cookie);
+    }
+    return new Response(JSON.stringify({ deleted: true }), { status: 200, headers });
+  }
+
+  const stub = authEnv.USER_LEAFS.get(authEnv.USER_LEAFS.idFromName(parsed.userId));
+  if (
+    request.method === "POST" &&
+    (url.pathname === "/v2/events" || url.pathname === "/api/me/mutate")
+  ) {
+    const rawBody = await request.text();
+    const doRes = await stub.fetch(
+      new Request(request.url, {
+        method: request.method,
+        headers: request.headers,
+        body: rawBody,
+      }),
+    );
+    if (doRes.ok && rawBody) {
+      try {
+        const body = JSON.parse(rawBody) as Record<string, unknown>;
+        const rawEvents: unknown[] = [];
+        if (url.pathname === "/v2/events" && Array.isArray(body.events)) {
+          rawEvents.push(...body.events);
+        } else if (url.pathname === "/api/me/mutate") {
+          if (Array.isArray(body.sidecarEvents)) {
+            rawEvents.push(...body.sidecarEvents);
+          }
+          if (Array.isArray(body.ops)) {
+            for (const op of body.ops) {
+              if (
+                op &&
+                typeof op === "object" &&
+                (op as Record<string, unknown>).op === "sidecar.events" &&
+                Array.isArray((op as Record<string, unknown>).events)
+              ) {
+                rawEvents.push(...((op as Record<string, unknown>).events as unknown[]));
+              }
+            }
+          }
+        }
+        if (rawEvents.length > 0) {
+          await syncCircleChecksFromEvents(authEnv.DB, parsed.userId, rawEvents, Date.now());
+        }
+      } catch {
+        // Mirroring into Reading Circles is best-effort and must never fail core .leaf sync
+      }
+    }
+    return withRequestCors(doRes, request);
+  }
+  const doRes = await stub.fetch(request);
+  return withRequestCors(doRes, request);
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
     const accept = request.headers.get("accept") ?? "";
+    const isRead = request.method === "GET" || request.method === "HEAD";
 
-    // Stateless Single-Repo GitHub App OAuth exchange & refresh (zero server DB or stored user data)
+    // First-party account.route.bible & legacy vault.selah.tools host redirects -> path-first route.bible UI
+    const isAccountHost = isRouteBibleAccountHost(url.hostname);
+    const isVaultAlias = isLegacyVaultHost(url.hostname);
+    if (isRead && (isAccountHost || isVaultAlias)) {
+      if (
+        url.pathname === "/account" ||
+        url.pathname === "/account/" ||
+        url.pathname === "/account.html" ||
+        (isAccountHost && (url.pathname === "/" || url.pathname === "/index.html"))
+      ) {
+        return new Response(null, {
+          status: 301,
+          headers: {
+            location: `https://route.bible/account${url.search}`,
+            "cache-control": "public, max-age=300",
+          },
+        });
+      }
+      if (
+        url.pathname === "/vault" ||
+        url.pathname === "/vault/" ||
+        url.pathname === "/save" ||
+        (isVaultAlias && (url.pathname === "/" || url.pathname === "/index.html"))
+      ) {
+        return new Response(null, {
+          status: 301,
+          headers: {
+            location: `https://route.bible/vault${url.search}`,
+            "cache-control": "public, max-age=300",
+          },
+        });
+      }
+    }
+
+    // Auth provider config (used by route.bible/account SSR & client hydration)
+    if (url.pathname === "/config.json") {
+      if (request.method === "OPTIONS") {
+        return new Response(null, { status: 204, headers: corsHeadersFor(request) });
+      }
+      if (isRead) {
+        return withApiSecurityHeaders(
+          request,
+          withRequestCors(
+            noStoreJson({
+              appleClientId: env.APPLE_CLIENT_ID || null,
+              googleClientId: env.GOOGLE_CLIENT_ID || null,
+              googleConfigured: googleOAuthConfigured(env),
+              emailConfigured: emailDeliveryConfigured(env),
+              interleafBackend: true,
+              accountsConfigured: Boolean(env.DB && env.USER_LEAFS),
+            }),
+            request,
+          ),
+        );
+      }
+    }
+
+    // Donated first-party auth & OAuth 2.1 + PKCE routes (`/auth/*`, `/oauth/*`, `/connect`, `/.well-known/oauth-authorization-server`)
+    if (
+      url.pathname.startsWith("/auth/") ||
+      url.pathname.startsWith("/oauth/") ||
+      url.pathname === "/.well-known/oauth-authorization-server" ||
+      url.pathname === "/connect"
+    ) {
+      const authEnv = asAuthEnv(env);
+      if (!authEnv) {
+        if (request.method === "OPTIONS") {
+          return new Response(null, { status: 204, headers: corsHeadersFor(request) });
+        }
+        return withApiSecurityHeaders(
+          request,
+          withRequestCors(
+            noStoreJson({ error: "Accounts are not configured on this server." }, 503),
+            request,
+          ),
+        );
+      }
+      const authRes = await handleAuthAndOAuth(request, authEnv);
+      if (authRes) return withApiSecurityHeaders(request, authRes);
+    }
+
+    // Plan-scoped Reading Circles (`/v2/circles`, `/v2/circles/*`) backed by shared D1
+    if (url.pathname === "/v2/circles" || url.pathname.startsWith("/v2/circles/")) {
+      const authEnv = asAuthEnv(env);
+      if (!authEnv) {
+        if (request.method === "OPTIONS") {
+          return new Response(null, { status: 204, headers: corsHeadersFor(request) });
+        }
+        return withApiSecurityHeaders(
+          request,
+          withRequestCors(
+            noStoreJson({ error: "Accounts are not configured on this server." }, 503),
+            request,
+          ),
+        );
+      }
+      const circleRes = await handleCircles(request, authEnv);
+      if (circleRes) return withApiSecurityHeaders(request, circleRes);
+    }
+
+    // Authenticated per-user `.leaf` Durable Object API (`/api/me/*` + zero-duplication `/v2/*` transition seam)
+    if (
+      url.pathname === "/api/me" ||
+      url.pathname.startsWith("/api/me/") ||
+      url.pathname === "/v2" ||
+      url.pathname.startsWith("/v2/")
+    ) {
+      return withApiSecurityHeaders(request, await handleUserLeafApi(request, url, env));
+    }
+
+    // Optional Single-Repo GitHub App OAuth exchange & refresh (zero server DB or stored user data)
     if (url.pathname.startsWith("/api/github/")) {
       return handleGitHubApi(request, url, env);
     }
@@ -321,5 +600,15 @@ export default {
       return new Response(res.body, { status: res.status, headers });
     }
     return res;
+  },
+
+  async scheduled(
+    _controller: unknown,
+    env: Env,
+    ctx: { waitUntil(p: Promise<unknown>): void },
+  ): Promise<void> {
+    if (env.DB) {
+      ctx.waitUntil(pruneAuthDirectory(env.DB, Date.now()));
+    }
   },
 };

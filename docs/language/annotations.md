@@ -103,4 +103,4 @@ chain "Seed of the Woman" [rel fulfills, by human:dylan]
   GEN.3.15 -> ISA.53.5 -> GAL.4.4 -> ROM.8.3 -> REV.12.9
 ```
 
-Chains default to `rel see` unless `[rel <type>]` is specified. Each hop in a chain participates in `chains` queries, `has = chain`, and `links` graph queries.
+Chains default to `rel see` unless `[rel <type>]` is specified. Each hop in a chain participates in `chains` queries, `has chain`, and `links` graph queries.

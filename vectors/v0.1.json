@@ -14,7 +14,19 @@
     { "input": "ROM.13.14", "canonical": "ROM.13.14", "label": "Romans 13:14", "verses": ["ROM.13.14"] },
     { "input": "ROM.13.15", "invalid": true },
     { "input": "ROM.99.1", "invalid": true },
-    { "input": "ROM.8.999", "invalid": true }
+    { "input": "ROM.8.999", "invalid": true },
+    { "input": "TOB.4.15", "canonical": "TOB.4.15", "label": "Tobit 4:15", "verses": ["TOB.4.15"] },
+    { "input": "Wisdom 2:23", "canonical": "WIS.2.23", "label": "Wisdom of Solomon 2:23", "verses": ["WIS.2.23"] },
+    { "input": "Sirach 2:1-3", "canonical": "SIR.2.1-3", "label": "Sirach 2:1–3", "verses": ["SIR.2.1", "SIR.2.2", "SIR.2.3"] },
+    { "input": "1 Maccabees 2:50", "canonical": "1MA.2.50", "label": "1 Maccabees 2:50", "verses": ["1MA.2.50"] },
+    { "input": "2MA.12.45", "canonical": "2MA.12.45", "label": "2 Maccabees 12:45", "verses": ["2MA.12.45"] },
+    { "input": "BAR.6.1-73", "canonical": "BAR.6.1-73", "label": "Baruch 6:1–73", "minVerses": 73 },
+    { "input": "S3Y.1.29", "canonical": "S3Y.1.29", "label": "Song of the Three Young Men 1:29", "verses": ["S3Y.1.29"] },
+    { "input": "PS2.1.1", "canonical": "PS2.1.1", "label": "Psalm 151 1:1", "verses": ["PS2.1.1"] },
+    { "input": "4MA.1.1", "canonical": "4MA.1.1", "label": "4 Maccabees 1:1", "verses": ["4MA.1.1"] },
+    { "input": "DAG.13.1-64", "canonical": "DAG.13.1-64", "label": "Daniel (Greek) 13:1–64", "minVerses": 64 },
+    { "input": "TOB.15.1", "invalid": true },
+    { "input": "WIS.1.17", "invalid": true }
   ],
   "documents": [
     {
@@ -67,6 +79,13 @@
       "expectErrors": [],
       "expectArtifacts": 1,
       "expectFirstRef": "ISA.52.13-53.12"
+    },
+    {
+      "id": "catholic-deuterocanon-document",
+      "source": "v11n cath\nby human:dylan\n@WIS.2.23\n  note \"God created mankind for incorruption.\" #wisdom\n  xref -> ROM.5.12 [rel alludes]\n@1MA.2.50\n  mark gold\n",
+      "expectErrors": [],
+      "expectArtifacts": 3,
+      "expectFirstRef": "WIS.2.23"
     },
     {
       "id": "chain-default-rel-see",
@@ -145,6 +164,11 @@
       "id": "rule-tag-rejects-invalid-token",
       "source": "by human:dylan\nrule \"Bad tag\"\n  where kind = note\n  tag not_a_tag\n",
       "expectErrors": ["E018"]
+    },
+    {
+      "id": "rule-canonical-has-predicate",
+      "source": "by human:dylan\nrule \"Annotated Romans 8\"\n  where ref in ROM.8 and has note\n  mark gold #annotated\n",
+      "expectErrors": []
     }
   ],
   "queries": [
@@ -161,7 +185,12 @@
     },
     {
       "id": "has-note-join",
-      "query": "verses where ref in ROM.8 and has = note",
+      "query": "verses where ref in ROM.8 and has note",
+      "minHits": 1
+    },
+    {
+      "id": "has-list-join",
+      "query": "verses where ref in ROM.8 and has (note, mark)",
       "minHits": 1
     },
     {
@@ -176,7 +205,7 @@
     },
     {
       "id": "verses-has-read",
-      "query": "verses where ref in ROM.8 and has = read",
+      "query": "verses where ref in ROM.8 and has read",
       "minHits": 10
     },
     {
@@ -187,7 +216,12 @@
     {
       "id": "shorthand-lift-unread-romans",
       "shorthand": "unread chapters in romans",
-      "expectLifted": "chapters where ref in ROM and has != read"
+      "expectLifted": "chapters where ref in ROM and has no read"
+    },
+    {
+      "id": "shorthand-lift-nt-ot",
+      "shorthand": "nt -> ot",
+      "expectLifted": "xrefs where NT -> OT"
     },
     {
       "id": "shorthand-lift-backlinks",
@@ -239,14 +273,89 @@
     },
     {
       "id": "chapters-unread-romans",
-      "query": "chapters where ref in ROM and has != read",
+      "query": "chapters where ref in ROM and has no read",
+      "exactHits": 15
+    },
+    {
+      "id": "chapters-unread-romans-not-has",
+      "query": "chapters where ref in ROM and not has read",
+      "exactHits": 15
+    },
+    {
+      "id": "chapters-unread-romans-has-no-list",
+      "query": "chapters where ref in ROM and has no (read, mark)",
       "exactHits": 15
     },
     {
       "id": "chapters-read-romans",
+      "query": "chapters where ref in ROM and has read",
+      "exactHits": 1,
+      "expectFirstRef": "ROM.8"
+    },
+    {
+      "id": "legacy-has-eq-alias",
       "query": "chapters where ref in ROM and has = read",
       "exactHits": 1,
       "expectFirstRef": "ROM.8"
+    },
+    {
+      "id": "legacy-has-neq-alias",
+      "query": "chapters where ref in ROM and has != read",
+      "exactHits": 15
+    },
+    {
+      "id": "xref-arrow-nt-to-ot",
+      "query": "xrefs where NT -> OT",
+      "exactHits": 2
+    },
+    {
+      "id": "xref-arrow-rom8-to-isa53",
+      "query": "xrefs where ROM.8 -> ISA.53 and rel = fulfills",
+      "exactHits": 1,
+      "expectFirstRef": "ROM.8.1-2"
+    },
+    {
+      "id": "xref-arrow-leading-target",
+      "query": "xrefs where -> ISA.53",
+      "exactHits": 2
+    },
+    {
+      "id": "xref-arrow-inclusive-bidir-reverse",
+      "query": "xrefs where GAL.4.6 -> ROM.8.15",
+      "exactHits": 1,
+      "expectFirstRef": "ROM.8.15-17"
+    },
+    {
+      "id": "xref-arrow-strict-bidir",
+      "query": "xrefs where GAL.4 <-> ROM.8",
+      "exactHits": 1,
+      "expectFirstRef": "ROM.8.15-17"
+    },
+    {
+      "id": "xref-arrow-strict-bidir-excludes-oneway",
+      "query": "xrefs where ROM.8 <-> ISA.53",
+      "exactHits": 0
+    },
+    {
+      "id": "xref-arrow-undirected",
+      "query": "xrefs where ISA.53 -- ROM.8",
+      "exactHits": 1,
+      "expectFirstRef": "ROM.8.1-2"
+    },
+    {
+      "id": "xref-arrow-wildcard-list",
+      "query": "xrefs where NT -> (ISA, GEN)",
+      "exactHits": 2
+    },
+    {
+      "id": "xref-arrow-strict-oneway-composition",
+      "query": "xrefs where GAL.4 -> ROM.8 and not (GAL.4 <-> ROM.8)",
+      "exactHits": 1
+    },
+    {
+      "id": "legacy-xref-from-to-alias",
+      "query": "xrefs where from in NT and to in OT",
+      "exactHits": 2
     },
     {
       "id": "group-by-date-on-notes",
@@ -304,7 +413,27 @@
     },
     {
       "id": "err-invalid-has-value",
-      "query": "verses where has = bogus",
+      "query": "verses where has bogus",
+      "expectError": true
+    },
+    {
+      "id": "err-invalid-has-no-value",
+      "query": "chapters where has no bogus",
+      "expectError": true
+    },
+    {
+      "id": "err-invalid-has-tilde",
+      "query": "verses where has ~ \"note\"",
+      "expectError": true
+    },
+    {
+      "id": "err-invalid-arrow-scope",
+      "query": "xrefs where bogus -> OT",
+      "expectError": true
+    },
+    {
+      "id": "err-dangling-arrow",
+      "query": "xrefs where ROM.8 <->",
       "expectError": true
     }
   ]

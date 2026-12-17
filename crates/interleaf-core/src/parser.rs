@@ -89,6 +89,7 @@ impl Artifact {
 pub struct ChainDef {
     pub name: String,
     pub line: usize,
+    pub end_line: usize,
     pub refs: Vec<String>,
     pub rel: String,
     pub blame: Blame,
@@ -99,6 +100,7 @@ pub struct ChainDef {
 pub struct RuleDef {
     pub name: String,
     pub line: usize,
+    pub end_line: usize,
     pub where_expr: String,
     pub style: Option<String>,
     pub tags: Vec<String>,
@@ -443,8 +445,18 @@ pub fn parse_document(source: &str) -> ParsedDocument {
 
     enum Block {
         Ref(String),
-        Chain { name: String, line: usize, rel: String, blame: Blame, refs: Vec<String> },
-        Rule { name: String, line: usize, blame: Blame, where_expr: String, style: Option<String>, tags: Vec<String>, apply_tags: Vec<String> },
+        Chain { name: String, line: usize, end_line: usize, rel: String, blame: Blame, refs: Vec<String> },
+        Rule {
+            name: String,
+            line: usize,
+            end_line: usize,
+            where_line: usize,
+            blame: Blame,
+            where_expr: String,
+            style: Option<String>,
+            tags: Vec<String>,
+            apply_tags: Vec<String>,
+        },
     }
     struct OpenNote {
         ref_str: String,
@@ -453,7 +465,7 @@ pub fn parse_document(source: &str) -> ParsedDocument {
         indent: usize,
         tags: Vec<String>,
         blame: Blame,
-        lines: Vec<String>,
+        lines: Vec<(usize, String)>,
     }
 
     let mut header_actor_kind = ActorKind::Human;
@@ -465,7 +477,30 @@ pub fn parse_document(source: &str) -> ParsedDocument {
             if n.lines.is_empty() {
                 ds.push(Diagnostic::new(n.line, "warning", "W006", "Empty note: block"));
             } else {
-                let text = n.lines.join("\n");
+                let min_indent = n
+                    .lines
+                    .iter()
+                    .filter(|(_, s)| !s.is_empty())
+                    .map(|(ind, _)| *ind)
+                    .min()
+                    .unwrap_or(0);
+                let normalized: Vec<String> = n
+                    .lines
+                    .into_iter()
+                    .map(|(ind, s)| {
+                        if s.is_empty() {
+                            String::new()
+                        } else {
+                            let extra = ind.saturating_sub(min_indent);
+                            if extra == 0 {
+                                s
+                            } else {
+                                format!("{}{s}", " ".repeat(extra))
+                            }
+                        }
+                    })
+                    .collect();
+                let text = normalized.join("\n");
                 let inline_refs = extract_inline_refs(&text);
                 arts.push(Artifact::Note {
                     line: n.line,
@@ -492,7 +527,7 @@ pub fn parse_document(source: &str) -> ParsedDocument {
         if let Some(b) = blk.take() {
             match b {
                 Block::Ref(_) => {}
-                Block::Chain { name, line, rel, blame, refs } => {
+                Block::Chain { name, line, end_line, rel, blame, refs } => {
                     if refs.len() < 2 {
                         ds.push(Diagnostic::new(line, "warning", "W001", "Chain needs >= 2 refs"));
                     } else {
@@ -508,17 +543,17 @@ pub fn parse_document(source: &str) -> ParsedDocument {
                                 source_file: None,
                             });
                         }
-                        chs.push(ChainDef { name, line, refs, rel, blame, source_file: None });
+                        chs.push(ChainDef { name, line, end_line, refs, rel, blame, source_file: None });
                     }
                 }
-                Block::Rule { name, line, blame, where_expr, style, tags, apply_tags } => {
+                Block::Rule { name, line, end_line, where_line, blame, where_expr, style, tags, apply_tags } => {
                     if where_expr.is_empty() || (style.is_none() && apply_tags.is_empty()) {
                         ds.push(Diagnostic::new(line, "error", "E006", "Rule requires where + mark or tag"));
                     } else {
                         if let Err(e) = validate_where_expr(&where_expr) {
-                            ds.push(Diagnostic::new(line, "error", "E016", format!("Invalid where: {e}")));
+                            ds.push(Diagnostic::new(where_line, "error", "E016", format!("Invalid where: {e}")));
                         }
-                        rls.push(RuleDef { name, line, where_expr, style, tags, apply_tags, blame, source_file: None });
+                        rls.push(RuleDef { name, line, end_line, where_expr, style, tags, apply_tags, blame, source_file: None });
                     }
                 }
             }
@@ -540,7 +575,7 @@ pub fn parse_document(source: &str) -> ParsedDocument {
                     }
                 }
                 if next_indent > n.indent {
-                    n.lines.push(String::new());
+                    n.lines.push((0, String::new()));
                     n.end_line = line_num;
                     continue;
                 }
@@ -548,7 +583,7 @@ pub fn parse_document(source: &str) -> ParsedDocument {
                 continue;
             }
             if indent > n.indent {
-                n.lines.push(raw_line.trim().to_string());
+                n.lines.push((indent, raw_line.trim().to_string()));
                 n.end_line = line_num;
                 continue;
             }
@@ -573,7 +608,7 @@ pub fn parse_document(source: &str) -> ParsedDocument {
                 }
             } else if let Some(rest) = trimmed.strip_prefix("v11n ") {
                 let v = rest.trim();
-                if matches!(v, "eng" | "org" | "lxx") {
+                if matches!(v, "eng" | "org" | "lxx" | "cath") {
                     header.v11n = v.into();
                 } else {
                     diags.push(Diagnostic::new(line_num, "error", "E007", format!("Unknown v11n '{v}'")));
@@ -626,10 +661,20 @@ pub fn parse_document(source: &str) -> ParsedDocument {
                 if let Some(e) = err {
                     diags.push(Diagnostic::new(line_num, "error", "E017", e));
                 }
+                if let Some(ref m) = meta {
+                    if !m.invalid.is_empty() {
+                        diags.push(Diagnostic::new(
+                            line_num,
+                            "warning",
+                            "W004",
+                            format!("Unrecognized metadata: {}", m.invalid.join(", ")),
+                        ));
+                    }
+                }
                 if let Some((name, _)) = parse_quoted_prefix(body) {
                     let rel = meta.as_ref().and_then(|m| m.rel).unwrap_or("see").to_string();
                     let blame = resolve_blame(&header, meta.as_ref(), line_num, &mut diags);
-                    block = Some(Block::Chain { name, line: line_num, rel, blame, refs: Vec::new() });
+                    block = Some(Block::Chain { name, line: line_num, end_line: line_num, rel, blame, refs: Vec::new() });
                     continue;
                 }
             } else if let Some(rest) = trimmed.strip_prefix("rule ") {
@@ -637,9 +682,29 @@ pub fn parse_document(source: &str) -> ParsedDocument {
                 if let Some(e) = err {
                     diags.push(Diagnostic::new(line_num, "error", "E017", e));
                 }
+                if let Some(ref m) = meta {
+                    if !m.invalid.is_empty() {
+                        diags.push(Diagnostic::new(
+                            line_num,
+                            "warning",
+                            "W004",
+                            format!("Unrecognized metadata: {}", m.invalid.join(", ")),
+                        ));
+                    }
+                }
                 if let Some((name, _)) = parse_quoted_prefix(body) {
                     let blame = resolve_blame(&header, meta.as_ref(), line_num, &mut diags);
-                    block = Some(Block::Rule { name, line: line_num, blame, where_expr: String::new(), style: None, tags: Vec::new(), apply_tags: Vec::new() });
+                    block = Some(Block::Rule {
+                        name,
+                        line: line_num,
+                        end_line: line_num,
+                        where_line: line_num,
+                        blame,
+                        where_expr: String::new(),
+                        style: None,
+                        tags: Vec::new(),
+                        apply_tags: Vec::new(),
+                    });
                     continue;
                 }
             }
@@ -651,7 +716,8 @@ pub fn parse_document(source: &str) -> ParsedDocument {
         // Indented body
         match block {
             None => diags.push(Diagnostic::new(line_num, "error", "E010", "Indented outside block")),
-            Some(Block::Chain { ref mut refs, .. }) => {
+            Some(Block::Chain { ref mut refs, ref mut end_line, .. }) => {
+                *end_line = line_num;
                 for seg in trimmed.split("->") {
                     match parse_ref_canonical(seg) {
                         Some(canon) => refs.push(canon),
@@ -659,8 +725,10 @@ pub fn parse_document(source: &str) -> ParsedDocument {
                     }
                 }
             }
-            Some(Block::Rule { ref mut where_expr, ref mut style, ref mut tags, ref mut apply_tags, .. }) => {
+            Some(Block::Rule { ref mut end_line, ref mut where_line, ref mut where_expr, ref mut style, ref mut tags, ref mut apply_tags, .. }) => {
+                *end_line = line_num;
                 if let Some(w) = trimmed.strip_prefix("where ") {
+                    *where_line = line_num;
                     *where_expr = w.trim().to_string();
                 } else if let Some(m) = trimmed.strip_prefix("mark ") {
                     let mut parts = m.split_whitespace();
@@ -691,6 +759,16 @@ pub fn parse_document(source: &str) -> ParsedDocument {
                 if let Some(e) = err {
                     diags.push(Diagnostic::new(line_num, "error", "E017", e));
                     continue;
+                }
+                if let Some(ref m) = meta {
+                    if !m.invalid.is_empty() {
+                        diags.push(Diagnostic::new(
+                            line_num,
+                            "warning",
+                            "W004",
+                            format!("Unrecognized metadata: {}", m.invalid.join(", ")),
+                        ));
+                    }
                 }
                 let blame = if meta.is_none() {
                     let status = if header_actor_kind == ActorKind::Ai { "proposed" } else { "verified" };
@@ -859,6 +937,7 @@ pub fn format_document(source: &str) -> String {
     let mut out: Vec<String> = Vec::new();
     let mut in_note = false;
     let mut note_indent = 0usize;
+    let mut note_body_base: Option<usize> = None;
 
     for (i, raw) in lines.iter().enumerate() {
         let indent = raw.len() - raw.trim_start().len();
@@ -878,16 +957,26 @@ pub fn format_document(source: &str) -> String {
                     continue;
                 }
                 in_note = false;
+                note_body_base = None;
                 if out.last().is_some_and(|l| !l.is_empty()) {
                     out.push(String::new());
                 }
                 continue;
             }
             if indent > note_indent {
-                out.push(format!("    {trimmed}"));
+                let base = match note_body_base {
+                    Some(b) => b.min(indent),
+                    None => {
+                        note_body_base = Some(indent);
+                        indent
+                    }
+                };
+                let extra = indent.saturating_sub(base);
+                out.push(format!("    {}{trimmed}", " ".repeat(extra)));
                 continue;
             }
             in_note = false;
+            note_body_base = None;
         }
 
         if trimmed.is_empty() {
@@ -972,4 +1061,355 @@ pub fn format_document(source: &str) -> String {
     let mut joined = out.join("\n");
     joined.push('\n');
     joined
+}
+
+fn push_json_str(out: &mut String, s: &str) {
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                const HEX: &[u8; 16] = b"0123456789abcdef";
+                let v = c as u32;
+                out.push_str("\\u");
+                out.push(HEX[((v >> 12) & 0xf) as usize] as char);
+                out.push(HEX[((v >> 8) & 0xf) as usize] as char);
+                out.push(HEX[((v >> 4) & 0xf) as usize] as char);
+                out.push(HEX[(v & 0xf) as usize] as char);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+fn push_json_opt_str(out: &mut String, v: Option<&str>) {
+    match v {
+        Some(s) => push_json_str(out, s),
+        None => out.push_str("null"),
+    }
+}
+
+fn push_json_str_array(out: &mut String, items: &[String]) {
+    out.push('[');
+    for (i, s) in items.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        push_json_str(out, s);
+    }
+    out.push(']');
+}
+
+fn push_json_usize(out: &mut String, mut n: usize) {
+    if n == 0 {
+        out.push('0');
+        return;
+    }
+    let mut buf = [0u8; 20];
+    let mut i = 20;
+    while n > 0 {
+        i -= 1;
+        buf[i] = b'0' + (n % 10) as u8;
+        n /= 10;
+    }
+    out.push_str(unsafe { std::str::from_utf8_unchecked(&buf[i..]) });
+}
+
+fn actor_kind_str(kind: &ActorKind) -> &'static str {
+    match kind {
+        ActorKind::Human => "human",
+        ActorKind::Source => "source",
+        ActorKind::Ai => "ai",
+        ActorKind::Group => "group",
+        ActorKind::Rule => "rule",
+    }
+}
+
+fn push_json_blame(out: &mut String, b: &Blame) {
+    let actor_id = b.by.split_once(':').map(|(_, id)| id).unwrap_or(b.by.as_str());
+    out.push_str("{\"by\":");
+    push_json_str(out, &b.by);
+    out.push_str(",\"actorKind\":");
+    push_json_str(out, actor_kind_str(&b.actor_kind));
+    out.push_str(",\"actorId\":");
+    push_json_str(out, actor_id);
+    out.push_str(",\"status\":");
+    push_json_str(out, b.status);
+    out.push_str(",\"verifiedBy\":");
+    push_json_opt_str(out, b.verified_by.as_deref());
+    out.push_str(",\"verifiedDate\":");
+    push_json_opt_str(out, b.verified_date.as_deref());
+    out.push_str(",\"date\":");
+    push_json_opt_str(out, b.date.as_deref());
+    out.push('}');
+}
+
+impl ParsedDocument {
+    pub fn to_json(&self) -> String {
+        let mut out = String::with_capacity(self.artifacts.len() * 192 + 256);
+        out.push_str("{\"header\":{\"title\":");
+        push_json_opt_str(&mut out, self.header.title.as_deref());
+        out.push_str(",\"v11n\":");
+        push_json_str(&mut out, &self.header.v11n);
+        out.push_str(",\"by\":");
+        push_json_opt_str(&mut out, self.header.by.as_deref());
+        out.push_str(",\"date\":");
+        push_json_opt_str(&mut out, self.header.date.as_deref());
+        out.push_str("},\"artifacts\":[");
+
+        for (idx, a) in self.artifacts.iter().enumerate() {
+            if idx > 0 {
+                out.push(',');
+            }
+            match a {
+                Artifact::Mark {
+                    line,
+                    ref_str,
+                    style,
+                    quote,
+                    tr,
+                    tags,
+                    computed_tags,
+                    blame,
+                    source_file,
+                } => {
+                    out.push_str("{\"kind\":\"mark\",\"id\":\"");
+                    if let Some(sf) = source_file {
+                        // Prefix id with file name when multi-file merged
+                        for ch in sf.chars() {
+                            if ch == '"' || ch == '\\' { out.push('_'); } else { out.push(ch); }
+                        }
+                        out.push(':');
+                    }
+                    out.push_str("mark:");
+                    push_json_usize(&mut out, *line);
+                    out.push(':');
+                    push_json_usize(&mut out, idx);
+                    out.push_str("\",\"line\":");
+                    push_json_usize(&mut out, *line);
+                    out.push_str(",\"endLine\":");
+                    push_json_usize(&mut out, *line);
+                    out.push_str(",\"ref\":");
+                    push_json_str(&mut out, ref_str);
+                    out.push_str(",\"style\":");
+                    push_json_str(&mut out, style);
+                    out.push_str(",\"quote\":");
+                    push_json_opt_str(&mut out, quote.as_deref());
+                    out.push_str(",\"tr\":");
+                    push_json_opt_str(&mut out, tr.as_deref());
+                    out.push_str(",\"tags\":");
+                    push_json_str_array(&mut out, tags);
+                    if !computed_tags.is_empty() {
+                        out.push_str(",\"computedTags\":");
+                        push_json_str_array(&mut out, computed_tags);
+                    }
+                    out.push_str(",\"blame\":");
+                    push_json_blame(&mut out, blame);
+                    if let Some(sf) = source_file {
+                        out.push_str(",\"sourceFile\":");
+                        push_json_str(&mut out, sf);
+                    }
+                    out.push('}');
+                }
+                Artifact::Xref {
+                    line,
+                    from,
+                    to,
+                    bidirectional,
+                    rel,
+                    blame,
+                    from_chain,
+                    source_file,
+                } => {
+                    out.push_str("{\"kind\":\"xref\",\"id\":");
+                    let id = match (source_file, *from_chain) {
+                        (Some(sf), true) => format!("{sf}:chain:{line}:{from}:{to}:{idx}"),
+                        (Some(sf), false) => format!("{sf}:xref:{line}:{to}:{idx}"),
+                        (None, true) => format!("chain:{line}:{from}:{to}:{idx}"),
+                        (None, false) => format!("xref:{line}:{to}:{idx}"),
+                    };
+                    push_json_str(&mut out, &id);
+                    out.push_str(",\"line\":");
+                    push_json_usize(&mut out, *line);
+                    out.push_str(",\"endLine\":");
+                    push_json_usize(&mut out, *line);
+                    out.push_str(",\"from\":");
+                    push_json_str(&mut out, from);
+                    out.push_str(",\"to\":");
+                    push_json_str(&mut out, to);
+                    out.push_str(",\"bidirectional\":");
+                    out.push_str(if *bidirectional { "true" } else { "false" });
+                    out.push_str(",\"rel\":");
+                    push_json_str(&mut out, rel);
+                    out.push_str(",\"blame\":");
+                    push_json_blame(&mut out, blame);
+                    if let Some(sf) = source_file {
+                        out.push_str(",\"sourceFile\":");
+                        push_json_str(&mut out, sf);
+                    }
+                    out.push('}');
+                }
+                Artifact::Note {
+                    line,
+                    end_line,
+                    ref_str,
+                    text,
+                    inline_refs,
+                    tags,
+                    computed_tags,
+                    blame,
+                    source_file,
+                } => {
+                    out.push_str("{\"kind\":\"note\",\"id\":");
+                    let id = match source_file {
+                        Some(sf) => format!("{sf}:note:{line}:{idx}"),
+                        None => format!("note:{line}:{idx}"),
+                    };
+                    push_json_str(&mut out, &id);
+                    out.push_str(",\"line\":");
+                    push_json_usize(&mut out, *line);
+                    out.push_str(",\"endLine\":");
+                    push_json_usize(&mut out, *end_line);
+                    out.push_str(",\"ref\":");
+                    push_json_str(&mut out, ref_str);
+                    out.push_str(",\"text\":");
+                    push_json_str(&mut out, text);
+                    if *end_line > *line {
+                        let outline: Vec<String> = text.lines().map(str::to_string).collect();
+                        out.push_str(",\"outlineLines\":");
+                        push_json_str_array(&mut out, &outline);
+                    }
+                    out.push_str(",\"inlineRefs\":");
+                    push_json_str_array(&mut out, inline_refs);
+                    out.push_str(",\"tags\":");
+                    push_json_str_array(&mut out, tags);
+                    if !computed_tags.is_empty() {
+                        out.push_str(",\"computedTags\":");
+                        push_json_str_array(&mut out, computed_tags);
+                    }
+                    out.push_str(",\"blame\":");
+                    push_json_blame(&mut out, blame);
+                    if let Some(sf) = source_file {
+                        out.push_str(",\"sourceFile\":");
+                        push_json_str(&mut out, sf);
+                    }
+                    out.push('}');
+                }
+                Artifact::Read {
+                    line,
+                    ref_str,
+                    date,
+                    plan,
+                    tr,
+                    blame,
+                    source_file,
+                } => {
+                    out.push_str("{\"kind\":\"read\",\"id\":");
+                    let id = match source_file {
+                        Some(sf) => format!("{sf}:read:{line}:{date}:{idx}"),
+                        None => format!("read:{line}:{date}:{idx}"),
+                    };
+                    push_json_str(&mut out, &id);
+                    out.push_str(",\"line\":");
+                    push_json_usize(&mut out, *line);
+                    out.push_str(",\"endLine\":");
+                    push_json_usize(&mut out, *line);
+                    out.push_str(",\"ref\":");
+                    push_json_str(&mut out, ref_str);
+                    out.push_str(",\"date\":");
+                    push_json_str(&mut out, date);
+                    out.push_str(",\"plan\":");
+                    push_json_opt_str(&mut out, plan.as_deref());
+                    out.push_str(",\"tr\":");
+                    push_json_opt_str(&mut out, tr.as_deref());
+                    out.push_str(",\"blame\":");
+                    push_json_blame(&mut out, blame);
+                    if let Some(sf) = source_file {
+                        out.push_str(",\"sourceFile\":");
+                        push_json_str(&mut out, sf);
+                    }
+                    out.push('}');
+                }
+            }
+        }
+
+        out.push_str("],\"chains\":[");
+        for (idx, c) in self.chains.iter().enumerate() {
+            if idx > 0 {
+                out.push(',');
+            }
+            out.push_str("{\"name\":");
+            push_json_str(&mut out, &c.name);
+            out.push_str(",\"line\":");
+            push_json_usize(&mut out, c.line);
+            out.push_str(",\"endLine\":");
+            push_json_usize(&mut out, c.end_line);
+            out.push_str(",\"refs\":");
+            push_json_str_array(&mut out, &c.refs);
+            out.push_str(",\"rel\":");
+            push_json_str(&mut out, &c.rel);
+            out.push_str(",\"blame\":");
+            push_json_blame(&mut out, &c.blame);
+            if let Some(ref sf) = c.source_file {
+                out.push_str(",\"sourceFile\":");
+                push_json_str(&mut out, sf);
+            }
+            out.push('}');
+        }
+
+        out.push_str("],\"rules\":[");
+        for (idx, r) in self.rules.iter().enumerate() {
+            if idx > 0 {
+                out.push(',');
+            }
+            out.push_str("{\"name\":");
+            push_json_str(&mut out, &r.name);
+            out.push_str(",\"line\":");
+            push_json_usize(&mut out, r.line);
+            out.push_str(",\"endLine\":");
+            push_json_usize(&mut out, r.end_line);
+            out.push_str(",\"whereExpr\":");
+            push_json_str(&mut out, &r.where_expr);
+            out.push_str(",\"style\":");
+            push_json_opt_str(&mut out, r.style.as_deref());
+            out.push_str(",\"tags\":");
+            push_json_str_array(&mut out, &r.tags);
+            out.push_str(",\"applyTags\":");
+            push_json_str_array(&mut out, &r.apply_tags);
+            out.push_str(",\"blame\":");
+            push_json_blame(&mut out, &r.blame);
+            if let Some(ref sf) = r.source_file {
+                out.push_str(",\"sourceFile\":");
+                push_json_str(&mut out, sf);
+            }
+            out.push('}');
+        }
+
+        out.push_str("],\"diagnostics\":[");
+        for (idx, d) in self.diagnostics.iter().enumerate() {
+            if idx > 0 {
+                out.push(',');
+            }
+            out.push_str("{\"line\":");
+            push_json_usize(&mut out, d.line);
+            out.push_str(",\"severity\":");
+            push_json_str(&mut out, d.severity);
+            out.push_str(",\"code\":");
+            push_json_str(&mut out, d.code);
+            out.push_str(",\"message\":");
+            push_json_str(&mut out, &d.message);
+            if let Some(ref sf) = d.source_file {
+                out.push_str(",\"sourceFile\":");
+                push_json_str(&mut out, sf);
+            }
+            out.push('}');
+        }
+        out.push_str("]}");
+        out
+    }
 }
