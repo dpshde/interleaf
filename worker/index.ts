@@ -315,7 +315,10 @@ async function handleUserLeafApi(request: Request, url: URL, env: Env): Promise<
   const csrf = cookieWriteOriginError(request);
   if (csrf) return withRequestCors(noStoreJson({ error: csrf }, 403), request);
 
-  const isWs = url.pathname === "/api/me/ws" || url.pathname === "/v2/ws";
+  const isWs =
+    url.pathname === "/api/me/ws" ||
+    url.pathname === "/v2/ws" ||
+    (url.pathname === "/v1/leaf" && (request.headers.get("upgrade") ?? "").toLowerCase() === "websocket");
   const parsed = extractTokenFromRequest(request, isWs);
   if (!parsed) return withRequestCors(noStoreJson({ error: "unauthorized" }, 401), request);
 
@@ -536,8 +539,9 @@ export default {
       if (profileRes) return withApiSecurityHeaders(request, profileRes);
     }
 
-    // Authenticated per-user `.leaf` Durable Object API (`/api/me/*` + zero-duplication `/v2/*` transition seam)
+    // Public minimal `.leaf` API (`/v1/leaf`) + first-party `/api/me/*` and `/v2/*` routes
     if (
+      url.pathname === "/v1/leaf" ||
       url.pathname === "/api/me" ||
       url.pathname.startsWith("/api/me/") ||
       url.pathname === "/v2" ||

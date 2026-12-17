@@ -26,6 +26,8 @@ copyFile("examples/romans-8-study.leaf", "examples/romans-8-study.leaf");
 copyFile("examples/strongs-chesed.leaf", "examples/strongs-chesed.leaf");
 const skillBytes = copyFile("skills/interleaf/SKILL.md", "skills/interleaf/SKILL.md");
 copyFile("skills/interleaf/SKILL.md", ".well-known/agent-skills/interleaf/SKILL.md");
+copyFile("src/core/interleaf_wasm.wasm", "interleaf_wasm.wasm");
+copyFile("scripts/interleaf-core.mjs", "interleaf-core.mjs");
 
 // 1b. Build static Interleaf Docs (/docs/*, .md mirrors, llms-full.txt, search.json)
 const builtDocs = buildDocs();
@@ -75,6 +77,8 @@ const pages = [
   "/skills/interleaf/SKILL.md",
   "/.well-known/agent-skills/index.json",
   "/vectors/v0.1.json",
+  "/interleaf-core.mjs",
+  "/interleaf_wasm.wasm",
   "/editors/interleaf.tmLanguage.json",
   "/examples/romans-8-study.leaf",
   "/examples/strongs-chesed.leaf",
@@ -118,6 +122,8 @@ Interleaf stores a lifelong Bible study—highlights, cross-references, chains, 
 ## Conformance, Grammar & Examples
 
 - [Conformance Test Vectors (v0.1)](/vectors/v0.1.json): Multi-client test suite covering refs, cross-chapter spans, strict blame, multi-line notes, read logs, and queries
+- [Standalone WASM Engine (interleaf_wasm.wasm)](/interleaf_wasm.wasm): Zero-dependency Rust core compiled to WASM for offline clients
+- [Zero-Dependency JS Wrapper (interleaf-core.mjs)](/interleaf-core.mjs): Single-file ESM wrapper (\`parse\`, \`format\`, \`canonicalize\`, \`query\`, \`mergeForSync\`) over \`interleaf_wasm.wasm\`
 - [TextMate Syntax Grammar](/editors/interleaf.tmLanguage.json): Syntax highlighting for VS Code, Shiki, and Obsidian
 - [Example: Romans 8 Study](/examples/romans-8-study.leaf): Mixed human, AI-proposed, and TSK annotations with cross-chapter pericope, chain, Strong's rule, and read log
 - [Example: Strong's Chesed Study](/examples/strongs-chesed.leaf): Cross-translation Strong's inductive layers (BSB & KJV)
@@ -655,6 +661,16 @@ fs.writeFileSync(
     "",
     "/examples/*.leaf",
     "  Content-Type: text/plain; charset=utf-8",
+    "  Access-Control-Allow-Origin: *",
+    "",
+    "/interleaf_wasm.wasm",
+    "  Content-Type: application/wasm",
+    "  Cache-Control: public, max-age=86400",
+    "  Access-Control-Allow-Origin: *",
+    "",
+    "/interleaf-core.mjs",
+    "  Content-Type: text/javascript; charset=utf-8",
+    "  Cache-Control: public, max-age=86400",
     "  Access-Control-Allow-Origin: *",
     "",
   ].join("\n"),

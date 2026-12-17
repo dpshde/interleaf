@@ -98,6 +98,8 @@ function createBunSqlAdapter(): SqlStorageLike {
 interface BroadcastEvent {
   userId: string;
   rev: number;
+  leafRev: number;
+  leafChanged: boolean;
   actor: string;
   leafSource: string;
   readsCount: number;
@@ -112,6 +114,7 @@ function createUserLeafNamespace(opts: {
   const broadcasts: BroadcastEvent[] = [];
   const closedTags: string[] = [];
   const scheduledAlarms = new Map<string, number | null>();
+  const wsUpgrades: Array<{ userId: string; protocol: string; scopes: string[]; rev: number }> = [];
 
   const ns: DurableObjectNamespaceLike = {
     idFromName(name: string) {
@@ -131,14 +134,28 @@ function createUserLeafNamespace(opts: {
           deleteAlarm: () => {
             scheduledAlarms.set(userId, null);
           },
-          broadcast: ({ rev, actor, snapshot }) => {
+          broadcast: ({ rev, leafRev, leafChanged, actor, snapshot }) => {
             broadcasts.push({
               userId,
               rev,
+              leafRev,
+              leafChanged,
               actor,
               leafSource: snapshot.leafSource,
               readsCount: snapshot.reads.length,
               highlightsCount: snapshot.highlights.length,
+            });
+          },
+          acceptWebSocket: (_request, meta, snapshot) => {
+            wsUpgrades.push({
+              userId: meta.userId,
+              protocol: meta.protocol,
+              scopes: meta.scopes,
+              rev: snapshot.rev,
+            });
+            return new Response(JSON.stringify({ upgraded: true, protocol: meta.protocol, rev: snapshot.rev }), {
+              status: 200,
+              headers: { "content-type": "application/json" },
             });
           },
           closeWebSockets: (tag) => {
@@ -155,12 +172,12 @@ function createUserLeafNamespace(opts: {
       };
     },
   };
-  return { ns, engines, broadcasts, closedTags, scheduledAlarms };
+  return { ns, engines, broadcasts, closedTags, scheduledAlarms, wsUpgrades };
 }
 
 async function run() {
   const db = createBunD1();
-  const { ns, engines, broadcasts, closedTags, scheduledAlarms } = createUserLeafNamespace({
+  const { ns, engines, broadcasts, closedTags, scheduledAlarms, wsUpgrades } = createUserLeafNamespace({
     coldBackupEnv: { BACKUP_ENCRYPTION_KEY: "test-cold-backup-secret-key-256bit" },
     fetchImpl: (async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
@@ -1063,6 +1080,547 @@ async function run() {
   assert(putContactRes.status === 200, "PUT /v2/profile/contact must update nudge contact");
   const contactBody = (await putContactRes.json()) as { nudgeContact: string | null };
   assert(contactBody.nudgeContact === "dylan@example.com", "nudge contact must accept email");
+
+  // 10c-v1. Minimal Public Client API (`/v1/leaf`), PATs, `leaf:propose` strict blame,
+  //         ETag/If-Match 3-way merge ring buffer, stateless URL-as-client_id OAuth, and standalone WASM wrapper.
+
+  // (a) Mint Personal Access Tokens (PATs) for read, propose, and write scopes
+  const readPatRes = await workerDefault.fetch(
+    new Request("https://account.route.bible/api/me/grants", {
+      method: "POST",
+      headers: { authorization: `Bearer ${ownerToken}`, "content-type": "application/json" },
+      body: JSON.stringify({ name: "cli-readonly", scopes: ["leaf:read"], ttlDays: 30 }),
+    }),
+    workerEnv,
+  );
+  assert(readPatRes.status === 201, "owner POST /api/me/grants must mint leaf:read PAT");
+  const readPat = (await readPatRes.json()) as { id: string; token: string; clientId: string; scopes: string[] };
+  assert(
+    readPat.token.startsWith(`sv2.${userId}.`) && readPat.clientId === "pat:cli-readonly",
+    "minted PAT must be self-routing sv2 with pat: clientId",
+  );
+
+  // Non-owner token cannot mint PATs
+  const forbiddenPatMint = await workerDefault.fetch(
+    new Request("https://account.route.bible/api/me/grants", {
+      method: "POST",
+      headers: { authorization: `Bearer ${readPat.token}`, "content-type": "application/json" },
+      body: JSON.stringify({ name: "escalate", scopes: ["leaf:write"] }),
+    }),
+    workerEnv,
+  );
+  assert(forbiddenPatMint.status === 403, "non-owner token must not mint PATs");
+
+  const proposePatRes = await workerDefault.fetch(
+    new Request("https://account.route.bible/api/me/grants", {
+      method: "POST",
+      headers: { authorization: `Bearer ${ownerToken}`, "content-type": "application/json" },
+      body: JSON.stringify({ name: "study-agent", scopes: ["leaf:propose"] }),
+    }),
+    workerEnv,
+  );
+  assert(proposePatRes.status === 201, "owner must mint leaf:propose PAT");
+  const proposePat = (await proposePatRes.json()) as { id: string; token: string };
+
+  const writePatRes = await workerDefault.fetch(
+    new Request("https://account.route.bible/api/me/grants", {
+      method: "POST",
+      headers: { authorization: `Bearer ${ownerToken}`, "content-type": "application/json" },
+      body: JSON.stringify({ name: "obsidian-sync", scopes: ["leaf:write"] }),
+    }),
+    workerEnv,
+  );
+  assert(writePatRes.status === 201, "owner must mint leaf:write PAT");
+  const writePat = (await writePatRes.json()) as { id: string; token: string };
+
+  // (b) GET /v1/leaf, HEAD /v1/leaf, ETag + If-None-Match (304), and GET /v1/leaf?q=
+  const v1Get0 = await workerDefault.fetch(
+    new Request("https://account.route.bible/v1/leaf", {
+      headers: { authorization: `Bearer ${readPat.token}` },
+    }),
+    workerEnv,
+  );
+  assert(v1Get0.status === 200, "GET /v1/leaf must succeed with leaf:read PAT");
+  assert(
+    v1Get0.headers.get("access-control-expose-headers")?.toLowerCase().includes("etag"),
+    "CORS must expose ETag header for third-party web clients",
+  );
+  const etag0 = v1Get0.headers.get("etag") ?? "";
+  assert(/^"\d+"$/.test(etag0), `GET /v1/leaf must return quoted integer ETag (got: ${etag0})`);
+  const leafBeforeV1 = await v1Get0.text();
+  assert(leafBeforeV1.includes('title "Dylan"') && leafBeforeV1.includes("by human:dylan"), "GET /v1/leaf must return user .leaf text");
+
+  const v1Head0 = await workerDefault.fetch(
+    new Request("https://account.route.bible/v1/leaf", {
+      method: "HEAD",
+      headers: { authorization: `Bearer ${readPat.token}` },
+    }),
+    workerEnv,
+  );
+  assert(v1Head0.status === 200 && v1Head0.headers.get("etag") === etag0 && (await v1Head0.text()) === "", "HEAD /v1/leaf must return ETag with empty body");
+
+  const v1NotMod = await workerDefault.fetch(
+    new Request("https://account.route.bible/v1/leaf", {
+      headers: { authorization: `Bearer ${readPat.token}`, "if-none-match": etag0 },
+    }),
+    workerEnv,
+  );
+  assert(v1NotMod.status === 304 && v1NotMod.headers.get("etag") === etag0, "If-None-Match must return 304 Not Modified");
+
+  const v1QueryRes = await workerDefault.fetch(
+    new Request(`https://account.route.bible/v1/leaf?q=${encodeURIComponent('reads where plan ~ "Year"')}`, {
+      headers: { authorization: `Bearer ${readPat.token}` },
+    }),
+    workerEnv,
+  );
+  assert(v1QueryRes.status === 200 && v1QueryRes.headers.get("etag") === etag0, "GET /v1/leaf?q= must return 200 + ETag");
+  const v1QueryJson = (await v1QueryRes.json()) as { ok: boolean; items: Array<{ ref: string }> };
+  assert(v1QueryJson.ok && v1QueryJson.items.some((i) => i.ref === "GEN.1"), "GET /v1/leaf?q= must evaluate Part II query");
+
+  const v1Query304 = await workerDefault.fetch(
+    new Request(`https://account.route.bible/v1/leaf?q=${encodeURIComponent("notes")}`, {
+      headers: { authorization: `Bearer ${readPat.token}`, "if-none-match": etag0 },
+    }),
+    workerEnv,
+  );
+  assert(v1Query304.status === 304, "GET /v1/leaf?q= with matching If-None-Match must return 304");
+
+  const v1BadQuery = await workerDefault.fetch(
+    new Request(`https://account.route.bible/v1/leaf?q=${encodeURIComponent("invalid !!! query")}`, {
+      headers: { authorization: `Bearer ${readPat.token}` },
+    }),
+    workerEnv,
+  );
+  assert(v1BadQuery.status === 400, "invalid ?q= query must return 400");
+
+  // leaf:read cannot PATCH or PUT
+  const readOnlyPatch = await workerDefault.fetch(
+    new Request("https://account.route.bible/v1/leaf", {
+      method: "PATCH",
+      headers: { authorization: `Bearer ${readPat.token}`, "content-type": "text/plain" },
+      body: "by ai:helper\n\n@ROM.8.28\n  note \"Should fail\"\n",
+    }),
+    workerEnv,
+  );
+  assert(readOnlyPatch.status === 403, "leaf:read token must be denied PATCH /v1/leaf");
+
+  const v1GetJson = await workerDefault.fetch(
+    new Request("https://account.route.bible/v1/leaf", {
+      headers: { authorization: `Bearer ${readPat.token}`, accept: "application/json" },
+    }),
+    workerEnv,
+  );
+  assert(
+    v1GetJson.status === 200 &&
+      v1GetJson.headers.get("etag") === etag0 &&
+      (v1GetJson.headers.get("vary") ?? "").toLowerCase().includes("accept"),
+    "GET /v1/leaf with Accept: application/json must return parsed AST + ETag + Vary: Accept",
+  );
+  const v1Ast = (await v1GetJson.json()) as {
+    rev: number;
+    header: { title: string | null; by: string | null };
+    artifacts: Array<{ kind: string }>;
+  };
+  assert(
+    v1Ast.header.title === "Dylan" && v1Ast.header.by === "human:dylan" && v1Ast.artifacts.length > 0,
+    "GET /v1/leaf JSON AST must expose header and parsed artifacts",
+  );
+
+  const v1GetMd = await workerDefault.fetch(
+    new Request("https://account.route.bible/v1/leaf", {
+      headers: { authorization: `Bearer ${readPat.token}`, accept: "text/markdown" },
+    }),
+    workerEnv,
+  );
+  assert(
+    v1GetMd.status === 200 &&
+      v1GetMd.headers.get("etag") === etag0 &&
+      (v1GetMd.headers.get("content-type") ?? "").includes("text/markdown"),
+    "GET /v1/leaf with Accept: text/markdown must return clean Markdown + ETag",
+  );
+  assert((await v1GetMd.text()).includes("# Dylan"), "Markdown negotiation must render document title");
+
+  // Sidecar-only writes (Proofs SRS) must NOT change /v1/leaf ETag or emit leafChanged: true
+  const srsSidecarRes = await workerDefault.fetch(
+    new Request("https://account.route.bible/v2/events", {
+      method: "POST",
+      headers: { authorization: `Bearer ${ownerToken}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        events: [
+          {
+            id: "ev_srs_etag_isolation_1234",
+            ts: now + 99,
+            app: "proofs",
+            kind: "srs.reviewed",
+            ref: "ROM.8.1",
+            tags: [],
+            data: { cardKey: "ROM.8.1#text", rating: 4 },
+          },
+        ],
+      }),
+    }),
+    workerEnv,
+  );
+  assert(srsSidecarRes.status === 200, "Proofs SRS sidecar event must succeed");
+  assert(broadcasts[broadcasts.length - 1]!.leafChanged === false, "sidecar-only write must set leafChanged: false");
+  const v1Still304 = await workerDefault.fetch(
+    new Request("https://account.route.bible/v1/leaf", {
+      headers: { authorization: `Bearer ${readPat.token}`, "if-none-match": etag0 },
+    }),
+    workerEnv,
+  );
+  assert(v1Still304.status === 304 && v1Still304.headers.get("etag") === etag0, "sidecar writes must NOT bust /v1/leaf ETag or 304 cache");
+
+  // Trusted leaf:write PAT may PATCH a short fragment without repeating `by human:...`
+  const headerlessWritePatch = await workerDefault.fetch(
+    new Request("https://account.route.bible/v1/leaf", {
+      method: "PATCH",
+      headers: { authorization: `Bearer ${writePat.token}`, "content-type": "text/plain" },
+      body: "@MAT.5.3\n  mark green\n",
+    }),
+    workerEnv,
+  );
+  assert(headerlessWritePatch.status === 200, "leaf:write PATCH without by header must default to owner actor");
+  const headerlessProposePatch = await workerDefault.fetch(
+    new Request("https://account.route.bible/v1/leaf", {
+      method: "PATCH",
+      headers: { authorization: `Bearer ${proposePat.token}`, "content-type": "text/plain" },
+      body: "@MAT.5.4\n  note \"Missing by header\"\n",
+    }),
+    workerEnv,
+  );
+  assert(headerlessProposePatch.status === 422, "leaf:propose PATCH without explicit by ai:*/source:* header must still fail with 422 E001");
+
+  // (c) PATCH /v1/leaf with leaf:propose PAT: enforces strict ai:*/source:* unverified provenance + preserves owner header
+  const proposeHumanBlocked = await workerDefault.fetch(
+    new Request("https://account.route.bible/v1/leaf", {
+      method: "PATCH",
+      headers: { authorization: `Bearer ${proposePat.token}`, "content-type": "text/plain" },
+      body: "by human:dylan\n\n@ROM.8.28\n  mark gold\n",
+    }),
+    workerEnv,
+  );
+  assert(proposeHumanBlocked.status === 403, "leaf:propose must reject by human:* fragments");
+
+  const proposeVerifiedBlocked = await workerDefault.fetch(
+    new Request("https://account.route.bible/v1/leaf", {
+      method: "PATCH",
+      headers: { authorization: `Bearer ${proposePat.token}`, "content-type": "text/plain" },
+      body: "by ai:study-agent\n\n@ROM.8.28\n  xref -> GEN.50.20 [rel parallel, verified human:dylan 2026-12-16]\n",
+    }),
+    workerEnv,
+  );
+  assert(proposeVerifiedBlocked.status === 403, "leaf:propose must reject pre-verified artifacts");
+
+  const proposePutBlocked = await workerDefault.fetch(
+    new Request("https://account.route.bible/v1/leaf", {
+      method: "PUT",
+      headers: { authorization: `Bearer ${proposePat.token}`, "content-type": "text/plain", "if-match": etag0 },
+      body: leafBeforeV1,
+    }),
+    workerEnv,
+  );
+  assert(proposePutBlocked.status === 403, "leaf:propose must be denied PUT /v1/leaf");
+
+  const proposeMutateBlocked = await workerDefault.fetch(
+    new Request("https://account.route.bible/api/me/mutate", {
+      method: "POST",
+      headers: { authorization: `Bearer ${proposePat.token}`, "content-type": "application/json" },
+      body: JSON.stringify({ opId: "propose-mut-blocked", ops: [{ op: "mark.set", refs: ["ROM.8.28"], style: "gold" }] }),
+    }),
+    workerEnv,
+  );
+  assert(proposeMutateBlocked.status === 403, "leaf:propose must be denied legacy /api/me/mutate");
+
+  // Validation error (E004 invalid verse bound) returns 422 with diagnostics
+  const patchInvalidVerse = await workerDefault.fetch(
+    new Request("https://account.route.bible/v1/leaf", {
+      method: "PATCH",
+      headers: { authorization: `Bearer ${proposePat.token}`, "content-type": "text/plain" },
+      body: "by ai:study-agent\n\n@ROM.13.15\n  note \"Out of bounds\"\n",
+    }),
+    workerEnv,
+  );
+  assert(patchInvalidVerse.status === 422, "invalid verse bound must return 422 on PATCH /v1/leaf");
+  const patchInvalidJson = (await patchInvalidVerse.json()) as { diagnostics: Array<{ code: string }> };
+  assert(patchInvalidJson.diagnostics.some((d) => d.code === "E004"), "422 response must include E004 diagnostic");
+
+  // Valid AI proposal succeeds, preserves owner header, and respects Idempotency-Key
+  const aiFragment = 'by ai:study-agent\n\n@ROM.8.28\n  xref -> GEN.50.20 [rel parallel]\n  note "Providence across covenants." #providence\n';
+  const patchOk = await workerDefault.fetch(
+    new Request("https://account.route.bible/v1/leaf", {
+      method: "PATCH",
+      headers: {
+        authorization: `Bearer ${proposePat.token}`,
+        "content-type": "text/plain; charset=utf-8",
+        "idempotency-key": "v1-ai-proposal-1",
+      },
+      body: aiFragment,
+    }),
+    workerEnv,
+  );
+  assert(patchOk.status === 200, "valid AI PATCH /v1/leaf must succeed");
+  const etagAfterPatch = patchOk.headers.get("etag") ?? "";
+  const patchOkJson = (await patchOk.json()) as { ok: boolean; rev: number; changed: boolean; added: number };
+  assert(patchOkJson.ok && patchOkJson.changed && patchOkJson.added === 2 && etagAfterPatch !== etag0, "PATCH must advance ETag and report 2 added artifacts");
+
+  const patchDup = await workerDefault.fetch(
+    new Request("https://account.route.bible/v1/leaf", {
+      method: "PATCH",
+      headers: {
+        authorization: `Bearer ${proposePat.token}`,
+        "content-type": "text/plain; charset=utf-8",
+        "idempotency-key": "v1-ai-proposal-1",
+      },
+      body: aiFragment,
+    }),
+    workerEnv,
+  );
+  const patchDupJson = (await patchDup.json()) as { duplicate?: boolean; changed: boolean };
+  assert(patchDup.status === 200 && patchDupJson.duplicate === true && !patchDupJson.changed, "replayed Idempotency-Key must return duplicate without bumping rev");
+
+  const leafAfterPatch = await (
+    await workerDefault.fetch(
+      new Request("https://account.route.bible/v1/leaf", { headers: { authorization: `Bearer ${readPat.token}` } }),
+      workerEnv,
+    )
+  ).text();
+  assert(
+    leafAfterPatch.includes('title "Dylan"') &&
+      leafAfterPatch.includes("by human:dylan") &&
+      leafAfterPatch.includes("by ai:study-agent") &&
+      leafAfterPatch.includes("@ROM.8.28"),
+    "PATCH /v1/leaf must preserve owner title/by header while appending attributed AI proposals",
+  );
+
+  // (d) PUT /v1/leaf: 428 missing If-Match, fast-forward replace, server-side 3-way merge via leaf_revs, 412 on unknown rev
+  const putNoIfMatch = await workerDefault.fetch(
+    new Request("https://account.route.bible/v1/leaf", {
+      method: "PUT",
+      headers: { authorization: `Bearer ${writePat.token}`, "content-type": "text/plain" },
+      body: leafAfterPatch,
+    }),
+    workerEnv,
+  );
+  assert(putNoIfMatch.status === 428, "PUT /v1/leaf without If-Match must return 428 Precondition Required");
+
+  const putBadBlame = await workerDefault.fetch(
+    new Request("https://account.route.bible/v1/leaf", {
+      method: "PUT",
+      headers: { authorization: `Bearer ${writePat.token}`, "content-type": "text/plain", "if-match": etagAfterPatch },
+      body: "by ai:bot\nstatus verified\n@ROM.8.1\n  mark gold\n",
+    }),
+    workerEnv,
+  );
+  assert(putBadBlame.status === 422, "PUT /v1/leaf must reject E003 strict blame with 422");
+
+  // Fast-forward PUT adds a human note at @PHP.4.6
+  const localEditedA = `${leafAfterPatch}\n@PHP.4.6\n  note "Do not be anxious."\n`;
+  const putFf = await workerDefault.fetch(
+    new Request("https://account.route.bible/v1/leaf", {
+      method: "PUT",
+      headers: { authorization: `Bearer ${writePat.token}`, "content-type": "text/plain", "if-match": etagAfterPatch },
+      body: localEditedA,
+    }),
+    workerEnv,
+  );
+  assert(putFf.status === 200, "fast-forward PUT /v1/leaf must succeed");
+  const etagAfterPutFf = putFf.headers.get("etag") ?? "";
+  const putFfJson = (await putFf.json()) as { strategy: string; changed: boolean };
+  assert(putFfJson.changed && putFfJson.strategy === "fast-forward" && etagAfterPutFf !== etagAfterPatch, "fast-forward PUT must bump ETag");
+
+  // Concurrent client B (still on etagAfterPatch!) sends PUT adding @COL.3.16 -> server 3-way merges via leaf_revs!
+  const localEditedB = `${leafAfterPatch}\n@COL.3.16\n  mark blue\n`;
+  const putConcurrent = await workerDefault.fetch(
+    new Request("https://account.route.bible/v1/leaf", {
+      method: "PUT",
+      headers: { authorization: `Bearer ${writePat.token}`, "content-type": "text/plain", "if-match": etagAfterPatch },
+      body: localEditedB,
+    }),
+    workerEnv,
+  );
+  assert(putConcurrent.status === 200, "concurrent PUT with recent If-Match must 3-way merge server-side");
+  const etagAfterConcurrent = putConcurrent.headers.get("etag") ?? "";
+  const putConcurrentJson = (await putConcurrent.json()) as { ok: boolean; merged?: boolean; source?: string };
+  assert(
+    putConcurrentJson.ok &&
+      putConcurrentJson.merged === true &&
+      typeof putConcurrentJson.source === "string" &&
+      putConcurrentJson.source.includes("@PHP.4.6") &&
+      putConcurrentJson.source.includes("@COL.3.16"),
+    "server-merged PUT must return merged: true and authoritative source so client never clobbers concurrent edits on next PUT",
+  );
+  const leafAfterConcurrent = await (
+    await workerDefault.fetch(
+      new Request("https://account.route.bible/v1/leaf", { headers: { authorization: `Bearer ${readPat.token}` } }),
+      workerEnv,
+    )
+  ).text();
+  assert(
+    leafAfterConcurrent.includes("@PHP.4.6") && leafAfterConcurrent.includes("@COL.3.16"),
+    "server-side 3-way merge on PUT must preserve both concurrent @PHP.4.6 and @COL.3.16 edits",
+  );
+
+  // Unknown/too-old If-Match returns 412 Precondition Failed with current .leaf + ETag
+  const putStale = await workerDefault.fetch(
+    new Request("https://account.route.bible/v1/leaf", {
+      method: "PUT",
+      headers: { authorization: `Bearer ${writePat.token}`, "content-type": "text/plain", "if-match": '"999999"' },
+      body: localEditedB,
+    }),
+    workerEnv,
+  );
+  assert(putStale.status === 412 && putStale.headers.get("etag") === etagAfterConcurrent, "unknown If-Match must return 412 + current ETag");
+  const staleBody = await putStale.text();
+  assert(staleBody.includes("@PHP.4.6") && staleBody.includes("@COL.3.16"), "412 body must return current remote .leaf for local WASM merge");
+
+  // (e) Read-only WebSocket poke upgrade on GET /v1/leaf
+  const wsBefore = wsUpgrades.length;
+  const v1WsRes = await workerDefault.fetch(
+    new Request("https://account.route.bible/v1/leaf", {
+      headers: {
+        upgrade: "websocket",
+        "sec-websocket-protocol": `interleaf-poke-v1, token.${readPat.token}`,
+      },
+    }),
+    workerEnv,
+  );
+  assert(
+    v1WsRes.status === 200 &&
+      wsUpgrades.length === wsBefore + 1 &&
+      wsUpgrades[wsUpgrades.length - 1]!.protocol === "interleaf-poke-v1",
+    "GET /v1/leaf with Upgrade: websocket must negotiate interleaf-poke-v1",
+  );
+
+  // (f) Importing a standalone source:tsk .leaf layer must NOT overwrite owner header
+  const tskImportRes = await workerDefault.fetch(
+    new Request("https://account.route.bible/api/me/import?filename=tsk.leaf", {
+      method: "POST",
+      headers: { authorization: `Bearer ${ownerToken}`, "content-type": "text/plain" },
+      body: 'title "TSK Overlay"\nby source:tsk\n\n@GEN.1.1\n  xref -> JHN.1.1 [rel parallel]\n',
+    }),
+    workerEnv,
+  );
+  assert(tskImportRes.status === 200, "standalone source:tsk .leaf import must succeed");
+  const leafAfterTsk = await (
+    await workerDefault.fetch(
+      new Request("https://account.route.bible/v1/leaf", { headers: { authorization: `Bearer ${readPat.token}` } }),
+      workerEnv,
+    )
+  ).text();
+  assert(
+    leafAfterTsk.includes('title "Dylan"') &&
+      leafAfterTsk.includes("by human:dylan") &&
+      leafAfterTsk.includes("by source:tsk"),
+    "importing a .leaf overlay must preserve owner title/by header while attributing imported artifacts",
+  );
+
+  // (g) Stateless URL-as-client_id OAuth 2.1 + PKCE for external third-party apps
+  const extChallenge = await sha256B64u("external-client-pkce-verifier-0123456789abcdefghijk");
+  const extConsentRes = await handleAuthAndOAuth(
+    new Request(
+      `https://account.route.bible/oauth/authorize?client_id=${encodeURIComponent("https://greekreader.app")}&redirect_uri=${encodeURIComponent("https://greekreader.app/oauth/cb")}&response_type=code&scope=${encodeURIComponent("leaf:read leaf:propose")}&code_challenge=${extChallenge}&code_challenge_method=S256&state=extstate12345`,
+    ),
+    authEnv,
+  );
+  assert(extConsentRes?.status === 200, "stateless URL-as-client_id OAuth GET must render consent screen");
+  const extConsentHtml = await extConsentRes!.text();
+  assert(
+    extConsentHtml.includes("greekreader.app") &&
+      extConsentHtml.includes("leaf:propose") &&
+      extConsentHtml.includes("cannot edit or delete your notes"),
+    "OAuth consent screen must display third-party host and leaf:propose guardrails",
+  );
+
+  // Mismatched origin or non-URL client_id must be rejected
+  const extMismatchRes = await handleAuthAndOAuth(
+    new Request(
+      `https://account.route.bible/oauth/authorize?client_id=${encodeURIComponent("https://greekreader.app")}&redirect_uri=${encodeURIComponent("https://evil.example/cb")}&response_type=code&scope=leaf:read&code_challenge=${extChallenge}&code_challenge_method=S256&state=extstate12345`,
+      { headers: { accept: "application/json" } },
+    ),
+    authEnv,
+  );
+  assert(extMismatchRes?.status === 400, "cross-origin redirect_uri mismatch must fail with 400 invalid_client");
+
+  const extBareIdRes = await handleAuthAndOAuth(
+    new Request(
+      `https://account.route.bible/oauth/authorize?client_id=evil&redirect_uri=${encodeURIComponent("https://evil.example/cb")}&response_type=code&scope=leaf:read&code_challenge=${extChallenge}&code_challenge_method=S256&state=extstate12345`,
+      { headers: { accept: "application/json" } },
+    ),
+    authEnv,
+  );
+  assert(extBareIdRes?.status === 400, "non-URL client_id for unknown external HTTPS origin must be rejected");
+
+  const extApproveRes = await handleAuthAndOAuth(
+    new Request("https://account.route.bible/oauth/authorize", {
+      method: "POST",
+      headers: { authorization: `Bearer ${ownerToken}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        client_id: "https://greekreader.app",
+        redirect_uri: "https://greekreader.app/oauth/cb",
+        scope: "leaf:read leaf:propose",
+        code_challenge: extChallenge,
+        code_challenge_method: "S256",
+        state: "extstate12345",
+        approve: true,
+      }),
+    }),
+    authEnv,
+  );
+  assert(extApproveRes?.status === 200, "external URL-as-client_id OAuth approval must succeed");
+  const extCode = new URL(((await extApproveRes!.json()) as { redirect_to: string }).redirect_to).searchParams.get("code")!;
+  const extTokRes = await handleAuthAndOAuth(
+    new Request("https://account.route.bible/oauth/token", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        grant_type: "authorization_code",
+        code: extCode,
+        redirect_uri: "https://greekreader.app/oauth/cb",
+        client_id: "https://greekreader.app",
+        code_verifier: "external-client-pkce-verifier-0123456789abcdefghijk",
+      }),
+    }),
+    authEnv,
+  );
+  assert(extTokRes?.status === 200, "external OAuth PKCE code exchange must succeed");
+  const extTok = (await extTokRes!.json()) as { access_token: string };
+  const extPatchRes = await workerDefault.fetch(
+    new Request("https://account.route.bible/v1/leaf", {
+      method: "PATCH",
+      headers: { authorization: `Bearer ${extTok.access_token}`, "content-type": "text/plain" },
+      body: 'by source:greekreader\n\n@JHN.1.1\n  note "Logos (G3056)" #greek\n',
+    }),
+    workerEnv,
+  );
+  assert(extPatchRes.status === 200, "external OAuth leaf:propose client must patch source:* artifacts to /v1/leaf");
+
+  // (h) Standalone zero-dependency WASM wrapper (`scripts/interleaf-core.mjs`) round-trip
+  const { loadInterleaf } = await import("../scripts/interleaf-core.mjs");
+  const ilCore = await loadInterleaf(readFileSync(resolve(ROOT, "src/core/interleaf_wasm.wasm")));
+  const parsedSample = ilCore.parse(leafAfterConcurrent);
+  assert(parsedSample.diagnostics.length === 0 && parsedSample.artifacts.length > 0, "interleaf-core.mjs parse must succeed");
+  const queriedSample = ilCore.query(leafAfterConcurrent, "notes where ref in PHP.4");
+  assert(queriedSample.ok && queriedSample.items.length === 1, "interleaf-core.mjs query must match @PHP.4.6");
+  assert(ilCore.validateWhere("ref in ROM.8") === null, "interleaf-core.mjs validateWhere must accept valid where expr");
+  assert(typeof ilCore.canonicalize(leafAfterConcurrent) === "string", "interleaf-core.mjs canonicalize must return string");
+
+  // Revoke PATs cleanly
+  const revokeReadPat = await workerDefault.fetch(
+    new Request(`https://account.route.bible/api/me/grants/${readPat.id}`, {
+      method: "DELETE",
+      headers: { authorization: `Bearer ${ownerToken}` },
+    }),
+    workerEnv,
+  );
+  assert(revokeReadPat.status === 200, "revoking PAT must succeed");
+  const afterPatRevoke = await workerDefault.fetch(
+    new Request("https://account.route.bible/v1/leaf", {
+      headers: { authorization: `Bearer ${readPat.token}` },
+    }),
+    workerEnv,
+  );
+  assert(afterPatRevoke.status === 401, "revoked PAT must immediately fail with 401");
 
   // 11. Account deletion wipes D1 (including profile & avatar) + DO
   const delAcctRes = await workerDefault.fetch(

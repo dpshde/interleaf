@@ -22,6 +22,8 @@ function safeJson(data: unknown): string {
 
 const SCOPE_LABELS: Record<string, string> = {
   read: "Read your study file, highlights, notes, schedules, and Proofs progress",
+  "leaf:read": "Read and query your personal .leaf study file",
+  "leaf:propose": "Read your .leaf file and append clearly attributed proposals (cannot edit or delete your notes)",
   "leaf:write": "Update your Interleaf (.leaf) study file in real time",
   "highlights:write": "Add and remove verse highlights",
   "notes:write": "Create, edit, and organize study notes",

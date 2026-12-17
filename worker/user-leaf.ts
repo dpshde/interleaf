@@ -16,8 +16,11 @@ import {
   b64uEncode,
   corsHeadersFor,
   extractTokenFromRequest,
+  hasLeafProposeScope,
   hasLeafWriteScope,
   hasReadScope,
+  makeToken,
+  parseScopes,
   scopeAllowsKind,
   sha256Hex,
   withRequestCors,
@@ -42,7 +45,6 @@ import {
   importToLeafWasm,
   mergeLeafForSyncWasm,
   parseDocumentWasm,
-  type WorkerArtifact,
   type WorkerParsedDoc,
 } from "./wasm";
 import {
@@ -64,70 +66,81 @@ import {
 import { hasSemanticLeafChanges } from "./cold-backup-diff";
 import type { DurableObjectStateLike, SqlStorageLike } from "./auth/types";
 
-interface CanonicalEntryRecord {
-  entryKey: string;
-  kind: string;
-  ref: string;
-  actor: string;
-  payload: string;
-}
-
-function artifactEntryKey(a: WorkerArtifact): string | null {
-  if (a.kind === "xref" && a.id.startsWith("chain:")) return null;
-  if (a.kind === "mark") {
-    return `mark|${a.ref}|${a.style}|${a.quote ?? ""}|${a.tr ?? ""}|${a.blame.by}`;
-  }
-  if (a.kind === "xref") {
-    return `xref|${a.from}|${a.bidirectional ? "<->" : "->"}|${a.to}|${a.rel}|${a.blame.by}`;
-  }
-  if (a.kind === "note") {
-    return `note|${a.ref}|${a.text.trim()}|${a.blame.by}`;
-  }
-  return `read|${a.ref}|${a.date}|${a.plan ?? ""}|${a.tr ?? ""}|${a.blame.by}`;
-}
-
-export function extractCanonicalEntries(doc: WorkerParsedDoc): CanonicalEntryRecord[] {
-  const map = new Map<string, CanonicalEntryRecord>();
-  for (const a of doc.artifacts) {
-    const key = artifactEntryKey(a);
-    if (!key) continue;
-    const ref = a.kind === "xref" ? a.from : a.ref;
-    map.set(key, {
-      entryKey: key,
-      kind: a.kind,
-      ref,
-      actor: a.blame.by,
-      payload: JSON.stringify(a),
-    });
-  }
-  for (const c of doc.chains) {
-    const key = `chain|${c.name}|${c.rel}|${c.refs.join("->")}|${c.blame.by}`;
-    map.set(key, {
-      entryKey: key,
-      kind: "chain",
-      ref: c.refs[0] ?? "",
-      actor: c.blame.by,
-      payload: JSON.stringify(c),
-    });
-  }
-  for (const r of doc.rules) {
-    const key = `rule|${r.name}|${r.whereExpr}|${r.style ?? ""}|${r.applyTags.join(",")}|${r.blame.by}`;
-    map.set(key, {
-      entryKey: key,
-      kind: "rule",
-      ref: "",
-      actor: r.blame.by,
-      payload: JSON.stringify(r),
-    });
-  }
-  return [...map.values()];
-}
-
 export const MAX_IMPORT_BYTES = 16 * 1024 * 1024;
+export const MAX_LEAF_BYTES = 8 * 1024 * 1024;
 export const MAX_BODY_BYTES = 2 * 1024 * 1024;
 const MAX_COMPAT_EVENTS = 5_000;
+const MAX_LEAF_REV_HISTORY = 16;
 /** Safe outbound WebSocket frame ceiling; larger snapshots send a compact `poke` so clients pull `/api/me/snapshot`. */
 const WS_MAX_FRAME_CHARS = 768_000;
+
+function countParsedEntries(doc: WorkerParsedDoc): number {
+  let count = 0;
+  for (const a of doc.artifacts) {
+    if (a.kind === "xref" && a.id.startsWith("chain:")) continue;
+    count++;
+  }
+  return count + doc.chains.length + doc.rules.length;
+}
+
+function formatLeafEtag(rev: number): string {
+  return `"${rev}"`;
+}
+
+function parseEtagRev(raw: string | null): number | null {
+  if (!raw) return null;
+  const m = /^(?:W\/)?"?(\d+)"?$/.exec(raw.trim());
+  if (!m) return null;
+  const n = Number(m[1]);
+  return Number.isSafeInteger(n) && n >= 0 ? n : null;
+}
+
+function ifNoneMatchMatches(raw: string | null, rev: number): boolean {
+  if (!raw) return false;
+  const trimmed = raw.trim();
+  if (trimmed === "*") return true;
+  for (const part of trimmed.split(",")) {
+    const parsed = parseEtagRev(part);
+    if (parsed !== null && parsed === rev) return true;
+  }
+  return false;
+}
+
+function findDisallowedProposal(doc: WorkerParsedDoc): string | null {
+  const checkBlame = (blame: { readonly by: string; readonly verifiedBy: string | null; readonly status: string }): string | null => {
+    if (!blame.by.startsWith("ai:") && !blame.by.startsWith("source:")) {
+      return `Actor '${blame.by}' is not allowed under leaf:propose; attribute artifacts to ai:<id> or source:<id>.`;
+    }
+    if (blame.verifiedBy !== null || (blame.by.startsWith("ai:") && blame.status !== "proposed")) {
+      return "Artifacts written under leaf:propose cannot carry human verification.";
+    }
+    return null;
+  };
+  for (const a of doc.artifacts) {
+    if (a.kind === "xref" && a.id.startsWith("chain:")) continue;
+    const err = checkBlame(a.blame);
+    if (err) return err;
+  }
+  for (const c of doc.chains) {
+    const err = checkBlame(c.blame);
+    if (err) return err;
+  }
+  for (const r of doc.rules) {
+    const err = checkBlame(r.blame);
+    if (err) return err;
+  }
+  return null;
+}
+
+function sanitizePatName(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const cleaned = raw
+    .trim()
+    .replace(/[\r\n\t]+/g, " ")
+    .replace(/\s+/g, " ")
+    .slice(0, 60);
+  return cleaned.length >= 1 ? cleaned : null;
+}
 
 interface TokenAuth {
   id: string;
@@ -139,8 +152,40 @@ interface WsMeta {
   tokenId: string;
   userId: string;
   clientId: string;
-  protocol: "interleaf-v1" | "selah-v2";
+  protocol: "interleaf-v1" | "selah-v2" | "interleaf-poke-v1";
   scopes: string[];
+}
+
+function negotiateLeafAccept(acceptHeader: string | null): "json" | "markdown" | "plain" {
+  const a = (acceptHeader ?? "").toLowerCase();
+  const candidates: Array<{ kind: "plain" | "json" | "markdown"; idx: number }> = [];
+  const idxPlain = a.indexOf("text/plain");
+  const idxJson = a.indexOf("application/json");
+  const idxMd = a.indexOf("text/markdown");
+  if (idxPlain >= 0) candidates.push({ kind: "plain", idx: idxPlain });
+  if (idxJson >= 0) candidates.push({ kind: "json", idx: idxJson });
+  if (idxMd >= 0) candidates.push({ kind: "markdown", idx: idxMd });
+  if (candidates.length === 0) return "plain";
+  candidates.sort((x, y) => x.idx - y.idx);
+  return candidates[0]!.kind;
+}
+
+function wantsPlainTextResponse(acceptHeader: string | null): boolean {
+  const a = (acceptHeader ?? "").toLowerCase();
+  const idxPlain = a.indexOf("text/plain");
+  if (idxPlain < 0) return false;
+  const idxJson = a.indexOf("application/json");
+  return idxJson < 0 || idxPlain < idxJson;
+}
+
+function hasTopLevelByHeader(source: string): boolean {
+  for (const rawLine of source.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    if (trimmed.startsWith("@") || trimmed.startsWith("chain ") || trimmed.startsWith("rule ")) return false;
+    if (/^by\s+\S+/.test(trimmed)) return true;
+  }
+  return false;
 }
 
 export interface UserLeafEngineOptions {
@@ -148,6 +193,8 @@ export interface UserLeafEngineOptions {
   deleteAll?: () => void | Promise<void>;
   broadcast?: (msg: {
     rev: number;
+    leafRev: number;
+    leafChanged: boolean;
     actor: string;
     snapshot: UserLeafSnapshot;
     originClientId?: string | null;
@@ -267,14 +314,10 @@ export class UserLeafEngine {
       );
     `);
     this.sql.exec(`
-      CREATE TABLE IF NOT EXISTS leaf_entries (
-        entry_key TEXT PRIMARY KEY,
-        kind TEXT NOT NULL,
-        ref_str TEXT NOT NULL,
-        actor TEXT NOT NULL,
-        payload TEXT NOT NULL,
-        updated_seq INTEGER NOT NULL,
-        deleted INTEGER NOT NULL DEFAULT 0
+      CREATE TABLE IF NOT EXISTS leaf_revs (
+        rev INTEGER PRIMARY KEY,
+        source TEXT NOT NULL,
+        created_at INTEGER NOT NULL
       );
     `);
     this.sql.exec(`
@@ -333,10 +376,21 @@ export class UserLeafEngine {
     return Number(this.getMeta("rev") ?? "0") || 0;
   }
 
+  public currentLeafRev(): number {
+    this.ensureSchema();
+    return Number(this.getMeta("leaf_rev") ?? "0") || 0;
+  }
+
   private bumpRev(): number {
     const next = this.currentRev() + 1;
     this.setMeta("rev", String(next));
     this.setMeta("updated_at", String(this.now()));
+    return next;
+  }
+
+  private bumpLeafRev(): number {
+    const next = this.currentLeafRev() + 1;
+    this.setMeta("leaf_rev", String(next));
     return next;
   }
 
@@ -358,7 +412,35 @@ export class UserLeafEngine {
     this.setMeta("library_name", libName);
     this.setMeta("actor", actor);
     this.setMeta("source", seed);
+    this.recordLeafRev(0, seed);
     return seed;
+  }
+
+  private recordLeafRev(rev: number, source: string): void {
+    this.sql.exec(
+      "INSERT OR REPLACE INTO leaf_revs (rev, source, created_at) VALUES (?1, ?2, ?3)",
+      rev,
+      source,
+      this.now(),
+    );
+    this.sql.exec(
+      "DELETE FROM leaf_revs WHERE rev NOT IN (SELECT rev FROM leaf_revs ORDER BY rev DESC LIMIT ?1)",
+      MAX_LEAF_REV_HISTORY,
+    );
+  }
+
+  private getLeafRevSource(rev: number): string | null {
+    const rows = this.sql.exec("SELECT source FROM leaf_revs WHERE rev = ?1", rev).toArray();
+    return typeof rows[0]?.source === "string" ? rows[0].source : null;
+  }
+
+  private ensureCurrentRevCached(userId: string): { rev: number; source: string } {
+    const source = this.ensureInitializedLeaf(userId);
+    const rev = this.currentLeafRev();
+    if (this.getLeafRevSource(rev) === null) {
+      this.recordLeafRev(rev, source);
+    }
+    return { rev, source };
   }
 
   public getLeafSource(userId: string): string {
@@ -450,8 +532,10 @@ export class UserLeafEngine {
   private applyColdBackupMergedSource(userId: string, nextSource: string, kind: string): void {
     const actor = this.getMeta("actor") || userActorFromName(this.getMeta("library_name"), userId);
     const rev = this.bumpRev();
-    const entryCount = this.syncLeafEntriesTable(nextSource, rev);
+    const leafRev = this.bumpLeafRev();
+    const entryCount = countParsedEntries(parseDocumentWasm(nextSource));
     this.setMeta("source", nextSource);
+    this.recordLeafRev(leafRev, nextSource);
     this.setMeta("last_direct_leaf_rev", String(rev));
     this.sql.exec(
       "INSERT INTO leaf_ops (op_id, actor, kind, summary, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -540,7 +624,13 @@ export class UserLeafEngine {
 
     const snapshot = this.buildSnapshot(userId);
     const actor = this.getMeta("actor") || userActorFromName(this.getMeta("library_name"), userId);
-    this.broadcastFn({ rev: snapshot.rev, actor, snapshot });
+    this.broadcastFn({
+      rev: snapshot.rev,
+      leafRev: this.currentLeafRev(),
+      leafChanged: Boolean(out.result.mergedSource),
+      actor,
+      snapshot,
+    });
     return { ok: true, status: snapshot.coldBackup, result: out.result, snapshot };
   }
 
@@ -576,7 +666,13 @@ export class UserLeafEngine {
 
     const snapshot = this.buildSnapshot(userId);
     const actor = this.getMeta("actor") || userActorFromName(this.getMeta("library_name"), userId);
-    this.broadcastFn({ rev: snapshot.rev, actor, snapshot });
+    this.broadcastFn({
+      rev: snapshot.rev,
+      leafRev: this.currentLeafRev(),
+      leafChanged: Boolean(out.result.ok && out.result.mergedSource),
+      actor,
+      snapshot,
+    });
     return {
       ok: out.result.ok,
       result: out.result,
@@ -591,7 +687,13 @@ export class UserLeafEngine {
     if (this.deleteAlarmFn) await Promise.resolve(this.deleteAlarmFn()).catch(() => undefined);
     const snapshot = this.buildSnapshot(userId);
     const actor = this.getMeta("actor") || userActorFromName(this.getMeta("library_name"), userId);
-    this.broadcastFn({ rev: snapshot.rev, actor, snapshot });
+    this.broadcastFn({
+      rev: snapshot.rev,
+      leafRev: this.currentLeafRev(),
+      leafChanged: false,
+      actor,
+      snapshot,
+    });
     return snapshot;
   }
 
@@ -625,50 +727,14 @@ export class UserLeafEngine {
     }
     const snapshot = this.buildSnapshot(userId);
     const actor = this.getMeta("actor") || userActorFromName(this.getMeta("library_name"), userId);
-    this.broadcastFn({ rev: snapshot.rev, actor, snapshot });
+    this.broadcastFn({
+      rev: snapshot.rev,
+      leafRev: this.currentLeafRev(),
+      leafChanged: Boolean(out.result.ok && out.result.mergedSource),
+      actor,
+      snapshot,
+    });
     return out.result;
-  }
-
-  private syncLeafEntriesTable(nextSource: string, rev: number): number {
-    const parsed = parseDocumentWasm(nextSource);
-    const entries = extractCanonicalEntries(parsed);
-    const nextMap = new Map(entries.map((e) => [e.entryKey, e]));
-
-    const prevRows = this.sql.exec("SELECT entry_key, payload FROM leaf_entries WHERE deleted = 0").toArray();
-    const prevMap = new Map<string, string>();
-    for (const r of prevRows) {
-      if (typeof r.entry_key === "string" && typeof r.payload === "string") {
-        prevMap.set(r.entry_key, r.payload);
-      }
-    }
-
-    for (const e of entries) {
-      if (prevMap.get(e.entryKey) !== e.payload) {
-        this.sql.exec(
-          `INSERT INTO leaf_entries (entry_key, kind, ref_str, actor, payload, updated_seq, deleted)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0)
-           ON CONFLICT(entry_key) DO UPDATE SET
-             kind = excluded.kind,
-             ref_str = excluded.ref_str,
-             actor = excluded.actor,
-             payload = excluded.payload,
-             updated_seq = excluded.updated_seq,
-             deleted = 0`,
-          e.entryKey,
-          e.kind,
-          e.ref,
-          e.actor,
-          e.payload,
-          rev,
-        );
-      }
-    }
-    for (const oldKey of prevMap.keys()) {
-      if (!nextMap.has(oldKey)) {
-        this.sql.exec("UPDATE leaf_entries SET deleted = 1, updated_seq = ?1 WHERE entry_key = ?2", rev, oldKey);
-      }
-    }
-    return entries.length;
   }
 
   private recordCompatEvent(rev: number, ev: SidecarEvent): void {
@@ -799,8 +865,10 @@ export class UserLeafEngine {
     }
 
     const rev = this.bumpRev();
-    const entryCount = this.syncLeafEntriesTable(nextSource, rev);
+    const leafRev = this.bumpLeafRev();
+    const entryCount = countParsedEntries(parsedNext);
     this.setMeta("source", nextSource);
+    this.recordLeafRev(leafRev, nextSource);
     this.setMeta("last_direct_leaf_rev", String(rev));
     this.markColdBackupDirty();
     this.sql.exec(
@@ -813,7 +881,7 @@ export class UserLeafEngine {
     );
 
     const snapshot = this.buildSnapshot(input.userId);
-    this.broadcastFn({ rev, actor, snapshot, originClientId: input.originClientId });
+    this.broadcastFn({ rev, leafRev, leafChanged: true, actor, snapshot, originClientId: input.originClientId });
     return {
       ok: true,
       rev,
@@ -854,6 +922,7 @@ export class UserLeafEngine {
 
     const todayIso = new Date(this.now()).toISOString().slice(0, 10);
     let rev = this.currentRev();
+    let changedLeaf = false;
     let changedAnything = false;
 
     if (input.ops.length > 0) {
@@ -861,8 +930,10 @@ export class UserLeafEngine {
       if (hasSemanticLeafChanges(currentSource, res.source)) {
         this.setMeta("library_name", res.libraryName);
         rev = this.bumpRev();
-        const entryCount = this.syncLeafEntriesTable(res.source, rev);
+        const leafRev = this.bumpLeafRev();
+        const entryCount = countParsedEntries(parseDocumentWasm(res.source));
         this.setMeta("source", res.source);
+        this.recordLeafRev(leafRev, res.source);
         this.setMeta("last_direct_leaf_rev", String(rev));
         this.markColdBackupDirty();
         this.sql.exec(
@@ -873,6 +944,7 @@ export class UserLeafEngine {
           JSON.stringify({ opCount: input.ops.length, entryCount }),
           this.now(),
         );
+        changedLeaf = true;
         changedAnything = true;
       }
     }
@@ -887,7 +959,14 @@ export class UserLeafEngine {
 
     const snapshot = this.buildSnapshot(input.userId);
     if (changedAnything) {
-      this.broadcastFn({ rev: snapshot.rev, actor, snapshot, originClientId: input.originClientId });
+      this.broadcastFn({
+        rev: snapshot.rev,
+        leafRev: this.currentLeafRev(),
+        leafChanged: changedLeaf,
+        actor,
+        snapshot,
+        originClientId: input.originClientId,
+      });
     }
     return { ok: true, rev: snapshot.rev, snapshot, acceptedSidecar };
   }
@@ -968,14 +1047,17 @@ export class UserLeafEngine {
 
     const { leafOps, sidecarEvents } = partitionLegacyV2Events(mergedEvents);
     let rev = this.currentRev();
+    let changedLeaf = false;
 
     if (leafOps.length > 0) {
       const res = applyLeafMutations(currentSource, leafOps, { actor, todayIso });
       if (hasSemanticLeafChanges(currentSource, res.source)) {
         this.setMeta("library_name", res.libraryName);
         rev = this.bumpRev();
-        const entryCount = this.syncLeafEntriesTable(res.source, rev);
+        const leafRev = this.bumpLeafRev();
+        const entryCount = countParsedEntries(parseDocumentWasm(res.source));
         this.setMeta("source", res.source);
+        this.recordLeafRev(leafRev, res.source);
         this.markColdBackupDirty();
         this.sql.exec(
           "INSERT OR IGNORE INTO leaf_ops (op_id, actor, kind, summary, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -985,6 +1067,7 @@ export class UserLeafEngine {
           JSON.stringify({ opCount: leafOps.length, entryCount }),
           this.now(),
         );
+        changedLeaf = true;
       }
     }
 
@@ -1004,7 +1087,13 @@ export class UserLeafEngine {
 
     const snapshot = this.buildSnapshot(userId);
     if (opts.broadcast !== false) {
-      this.broadcastFn({ rev: snapshot.rev, actor, snapshot });
+      this.broadcastFn({
+        rev: snapshot.rev,
+        leafRev: this.currentLeafRev(),
+        leafChanged: changedLeaf,
+        actor,
+        snapshot,
+      });
     }
     return { seq: snapshot.rev, accepted: fresh.length, duplicates };
   }
@@ -1115,15 +1204,18 @@ export class UserLeafEngine {
     }
 
     // 3. Semantic union merge imported `.leaf` into the user's existing `.leaf` file
+    //    Pass `currentSource` first so the owner's `title`/`by`/`v11n` headers are preserved.
     let rev = this.currentRev();
     let leafChanged = false;
     if (importedLeafSource.trim()) {
-      const merged = mergeLeafForSyncWasm(importedLeafSource, currentSource, null);
+      const merged = mergeLeafForSyncWasm(currentSource, importedLeafSource, null);
       const nextSource = formatDocumentWasm(merged.merged);
       if (hasSemanticLeafChanges(currentSource, nextSource)) {
         rev = this.bumpRev();
-        const entryCount = this.syncLeafEntriesTable(nextSource, rev);
+        const leafRev = this.bumpLeafRev();
+        const entryCount = countParsedEntries(parseDocumentWasm(nextSource));
         this.setMeta("source", nextSource);
+        this.recordLeafRev(leafRev, nextSource);
         this.setMeta("last_direct_leaf_rev", String(rev));
         this.markColdBackupDirty();
         this.sql.exec(
@@ -1140,7 +1232,13 @@ export class UserLeafEngine {
 
     const snapshot = this.buildSnapshot(userId);
     if (leafChanged || importedSidecar > 0) {
-      this.broadcastFn({ rev: snapshot.rev, actor, snapshot });
+      this.broadcastFn({
+        rev: snapshot.rev,
+        leafRev: this.currentLeafRev(),
+        leafChanged,
+        actor,
+        snapshot,
+      });
     }
     return {
       ok: true,
@@ -1392,12 +1490,467 @@ export class UserLeafEngine {
       return this.handleInternal(request, url);
     }
 
-    const isWs = url.pathname === "/api/me/ws" || url.pathname === "/v2/ws";
+    const isWs =
+      url.pathname === "/api/me/ws" ||
+      url.pathname === "/v2/ws" ||
+      (url.pathname === "/v1/leaf" && (request.headers.get("upgrade") ?? "").toLowerCase() === "websocket");
     const auth = await this.authenticate(request, isWs);
     if (!auth) return withRequestCors(jsonResp({ error: "unauthorized" }, 401), request);
 
     const res = await this.dispatchAuthenticated(request, url, auth.userId, auth.token);
     return withRequestCors(res, request);
+  }
+
+  private async handleV1Leaf(
+    request: Request,
+    url: URL,
+    userId: string,
+    token: TokenAuth,
+  ): Promise<Response> {
+    const method = request.method.toUpperCase();
+
+    if (method === "GET" && (request.headers.get("upgrade") ?? "").toLowerCase() === "websocket") {
+      if (!hasReadScope(token.scopes)) return jsonResp({ error: "insufficient_scope" }, 403);
+      if (!this.acceptWsFn) return jsonResp({ error: "websocket upgrade unsupported" }, 426);
+      const clientId = url.searchParams.get("clientId") || `c_${b64uEncode(crypto.getRandomValues(new Uint8Array(6)))}`;
+      const snap = this.buildSnapshot(userId);
+      return this.acceptWsFn(
+        request,
+        { tokenId: token.id, userId, clientId, protocol: "interleaf-poke-v1", scopes: token.scopes },
+        snap,
+      );
+    }
+
+    if (method === "GET" || method === "HEAD") {
+      if (!hasReadScope(token.scopes)) return jsonResp({ error: "insufficient_scope" }, 403);
+      const { rev: leafRev, source } = this.ensureCurrentRevCached(userId);
+      const etag = formatLeafEtag(leafRev);
+      if (ifNoneMatchMatches(request.headers.get("if-none-match"), leafRev)) {
+        return new Response(null, {
+          status: 304,
+          headers: {
+            ...CORS_HEADERS,
+            etag,
+            vary: "Accept",
+            "cache-control": "no-store",
+            "referrer-policy": "no-referrer",
+          },
+        });
+      }
+
+      if (url.searchParams.has("q")) {
+        const q = (url.searchParams.get("q") ?? "").trim();
+        if (!q) return jsonResp({ ok: false, error: "Query parameter 'q' cannot be empty." }, 400, { etag, vary: "Accept" });
+        const result = evaluateQueryWasm(source, q) as { ok?: boolean; error?: string };
+        const status = result.ok === false ? 400 : 200;
+        if (method === "HEAD") {
+          return new Response(null, {
+            status,
+            headers: {
+              ...CORS_HEADERS,
+              "content-type": "application/json; charset=utf-8",
+              etag,
+              vary: "Accept",
+              "cache-control": "no-store",
+              "referrer-policy": "no-referrer",
+            },
+          });
+        }
+        return jsonResp(result, status, { etag, vary: "Accept" });
+      }
+
+      const formatKind = negotiateLeafAccept(request.headers.get("accept"));
+      if (formatKind === "json") {
+        const parsed = parseDocumentWasm(source);
+        const bodyText = JSON.stringify({ rev: leafRev, ...parsed });
+        const byteLen = new TextEncoder().encode(bodyText).length;
+        return new Response(method === "HEAD" ? null : bodyText, {
+          status: 200,
+          headers: {
+            ...CORS_HEADERS,
+            "content-type": "application/json; charset=utf-8",
+            "content-length": String(byteLen),
+            etag,
+            vary: "Accept",
+            "cache-control": "no-store",
+            "referrer-policy": "no-referrer",
+          },
+        });
+      }
+
+      if (formatKind === "markdown") {
+        const wikilinks = url.searchParams.get("wikilinks") === "1";
+        const md = exportMarkdownWasm(source, wikilinks);
+        const byteLen = new TextEncoder().encode(md).length;
+        return new Response(method === "HEAD" ? null : md, {
+          status: 200,
+          headers: {
+            ...CORS_HEADERS,
+            "content-type": "text/markdown; charset=utf-8",
+            "content-length": String(byteLen),
+            etag,
+            vary: "Accept",
+            "cache-control": "no-store",
+            "referrer-policy": "no-referrer",
+          },
+        });
+      }
+
+      const wantCanonical = url.searchParams.get("canonical") === "1";
+      const text = wantCanonical ? canonicalizeDocumentWasm(source) : source;
+      const byteLen = new TextEncoder().encode(text).length;
+      return new Response(method === "HEAD" ? null : text, {
+        status: 200,
+        headers: {
+          ...CORS_HEADERS,
+          "content-type": "text/plain; charset=utf-8",
+          "content-length": String(byteLen),
+          etag,
+          vary: "Accept",
+          "cache-control": "no-store",
+          "referrer-policy": "no-referrer",
+        },
+      });
+    }
+
+    if (method === "PATCH") {
+      if (!hasLeafProposeScope(token.scopes)) return jsonResp({ error: "insufficient_scope" }, 403);
+      const { rev: currentLeafRev, source: currentSource } = this.ensureCurrentRevCached(userId);
+      const wantPlain = wantsPlainTextResponse(request.headers.get("accept"));
+      const idempotencyKey = request.headers.get("idempotency-key")?.trim() || null;
+      if (idempotencyKey) {
+        const dup = this.sql.exec("SELECT seq FROM leaf_ops WHERE op_id = ?1", idempotencyKey).toArray();
+        if (dup.length > 0) {
+          if (wantPlain) {
+            return new Response(currentSource, {
+              status: 200,
+              headers: {
+                ...CORS_HEADERS,
+                "content-type": "text/plain; charset=utf-8",
+                etag: formatLeafEtag(currentLeafRev),
+                "x-leaf-strategy": "duplicate",
+                "cache-control": "no-store",
+                "referrer-policy": "no-referrer",
+              },
+            });
+          }
+          return jsonResp(
+            { ok: true, rev: currentLeafRev, changed: false, duplicate: true, added: 0, strategy: "duplicate" },
+            200,
+            { etag: formatLeafEtag(currentLeafRev), "x-leaf-strategy": "duplicate" },
+          );
+        }
+      }
+
+      const rawFragment = await request.text();
+      if (!rawFragment.trim()) return jsonResp({ ok: false, error: "Empty .leaf fragment." }, 400);
+      if (new TextEncoder().encode(rawFragment).length > MAX_LEAF_BYTES) {
+        return jsonResp({ ok: false, error: "Payload exceeds 8 MB limit." }, 413);
+      }
+
+      const fullWrite = hasLeafWriteScope(token.scopes);
+      const ownerActor = this.getMeta("actor") || userActorFromName(this.getMeta("library_name"), userId);
+      // Trusted `leaf:write` clients may omit top-level `by` in short PATCH fragments without a prior GET.
+      const fragment =
+        fullWrite && !hasTopLevelByHeader(rawFragment) ? `by ${ownerActor}\n\n${rawFragment}` : rawFragment;
+
+      const parsedFragment = parseDocumentWasm(fragment);
+      const errors = parsedFragment.diagnostics.filter((d) => d.severity === "error");
+      if (errors.length > 0) {
+        return jsonResp(
+          {
+            ok: false,
+            error: `Validation failed (${errors[0]!.code}): ${errors[0]!.message}`,
+            diagnostics: parsedFragment.diagnostics,
+          },
+          422,
+        );
+      }
+
+      if (!fullWrite) {
+        const violation = findDisallowedProposal(parsedFragment);
+        if (violation) {
+          return jsonResp({ ok: false, error: "insufficient_scope", detail: violation }, 403);
+        }
+        if (
+          parsedFragment.artifacts.length === 0 &&
+          parsedFragment.chains.length === 0 &&
+          parsedFragment.rules.length === 0 &&
+          parsedFragment.header.by &&
+          !parsedFragment.header.by.startsWith("ai:") &&
+          !parsedFragment.header.by.startsWith("source:")
+        ) {
+          return jsonResp(
+            {
+              ok: false,
+              error: "insufficient_scope",
+              detail: "leaf:propose tokens must attribute fragments to ai:<id> or source:<id>.",
+            },
+            403,
+          );
+        }
+      }
+
+      // Pass `currentSource` first so the owner's header (`title`, `v11n`, `by`, `date`) is never overwritten.
+      const merged = mergeLeafForSyncWasm(currentSource, fragment, null);
+      const nextSource = formatDocumentWasm(merged.merged);
+      if (!hasSemanticLeafChanges(currentSource, nextSource)) {
+        if (wantPlain) {
+          return new Response(currentSource, {
+            status: 200,
+            headers: {
+              ...CORS_HEADERS,
+              "content-type": "text/plain; charset=utf-8",
+              etag: formatLeafEtag(currentLeafRev),
+              "x-leaf-strategy": "unchanged",
+              "cache-control": "no-store",
+              "referrer-policy": "no-referrer",
+            },
+          });
+        }
+        return jsonResp(
+          { ok: true, rev: currentLeafRev, changed: false, added: 0, strategy: "unchanged" },
+          200,
+          { etag: formatLeafEtag(currentLeafRev), "x-leaf-strategy": "unchanged" },
+        );
+      }
+
+      const nextRev = this.bumpRev();
+      const nextLeafRev = this.bumpLeafRev();
+      const parsedNext = parseDocumentWasm(nextSource);
+      const entryCount = countParsedEntries(parsedNext);
+      const actor = parsedFragment.header.by?.trim() || ownerActor;
+      const opId = idempotencyKey || `v1-patch-${this.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
+      this.setMeta("source", nextSource);
+      this.recordLeafRev(nextLeafRev, nextSource);
+      this.setMeta("last_direct_leaf_rev", String(nextRev));
+      this.markColdBackupDirty();
+      this.sql.exec(
+        "INSERT INTO leaf_ops (op_id, actor, kind, summary, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+        opId,
+        actor,
+        fullWrite ? "v1-patch" : "v1-propose",
+        JSON.stringify({ strategy: merged.strategy, added: merged.stats.keptRemote, entryCount }),
+        this.now(),
+      );
+
+      const snapshot = this.buildSnapshot(userId);
+      this.broadcastFn({
+        rev: nextRev,
+        leafRev: nextLeafRev,
+        leafChanged: true,
+        actor,
+        snapshot,
+        originClientId: token.clientId,
+      });
+      if (wantPlain) {
+        return new Response(nextSource, {
+          status: 200,
+          headers: {
+            ...CORS_HEADERS,
+            "content-type": "text/plain; charset=utf-8",
+            etag: formatLeafEtag(nextLeafRev),
+            "x-leaf-strategy": merged.strategy,
+            "cache-control": "no-store",
+            "referrer-policy": "no-referrer",
+          },
+        });
+      }
+      return jsonResp(
+        {
+          ok: true,
+          rev: nextLeafRev,
+          changed: true,
+          added: merged.stats.keptRemote,
+          strategy: merged.strategy,
+        },
+        200,
+        { etag: formatLeafEtag(nextLeafRev), "x-leaf-strategy": merged.strategy },
+      );
+    }
+
+    if (method === "PUT") {
+      if (!hasLeafWriteScope(token.scopes)) return jsonResp({ error: "insufficient_scope" }, 403);
+      const ifMatch = request.headers.get("if-match");
+      if (!ifMatch || !ifMatch.trim()) {
+        return jsonResp(
+          {
+            ok: false,
+            error: "If-Match header with current ETag is required on PUT /v1/leaf. Fetch GET /v1/leaf first, or use PATCH /v1/leaf for additive merges.",
+          },
+          428,
+        );
+      }
+
+      const { rev: currentLeafRev, source: currentSource } = this.ensureCurrentRevCached(userId);
+      const wantPlain = wantsPlainTextResponse(request.headers.get("accept"));
+      const idempotencyKey = request.headers.get("idempotency-key")?.trim() || null;
+      if (idempotencyKey) {
+        const dup = this.sql.exec("SELECT seq FROM leaf_ops WHERE op_id = ?1", idempotencyKey).toArray();
+        if (dup.length > 0) {
+          if (wantPlain) {
+            return new Response(currentSource, {
+              status: 200,
+              headers: {
+                ...CORS_HEADERS,
+                "content-type": "text/plain; charset=utf-8",
+                etag: formatLeafEtag(currentLeafRev),
+                "x-leaf-strategy": "duplicate",
+                "cache-control": "no-store",
+                "referrer-policy": "no-referrer",
+              },
+            });
+          }
+          return jsonResp(
+            { ok: true, rev: currentLeafRev, changed: false, duplicate: true, merged: false, strategy: "duplicate" },
+            200,
+            { etag: formatLeafEtag(currentLeafRev), "x-leaf-strategy": "duplicate" },
+          );
+        }
+      }
+
+      const incoming = await request.text();
+      if (!incoming.trim()) return jsonResp({ ok: false, error: "Empty .leaf document." }, 400);
+      if (new TextEncoder().encode(incoming).length > MAX_LEAF_BYTES) {
+        return jsonResp({ ok: false, error: "Payload exceeds 8 MB limit." }, 413);
+      }
+
+      const parsedIncoming = parseDocumentWasm(incoming);
+      const errors = parsedIncoming.diagnostics.filter((d) => d.severity === "error");
+      if (errors.length > 0) {
+        return jsonResp(
+          {
+            ok: false,
+            error: `Validation failed (${errors[0]!.code}): ${errors[0]!.message}`,
+            diagnostics: parsedIncoming.diagnostics,
+          },
+          422,
+        );
+      }
+
+      const baseRev = parseEtagRev(ifMatch);
+      const serverMerged = baseRev !== currentLeafRev;
+      let nextSource: string;
+      let strategy: string;
+      if (!serverMerged) {
+        nextSource = formatDocumentWasm(incoming);
+        strategy = "fast-forward";
+      } else {
+        const baseSource = baseRev !== null ? this.getLeafRevSource(baseRev) : null;
+        if (baseSource === null) {
+          return new Response(currentSource, {
+            status: 412,
+            headers: {
+              ...CORS_HEADERS,
+              "content-type": "text/plain; charset=utf-8",
+              etag: formatLeafEtag(currentLeafRev),
+              "cache-control": "no-store",
+              "referrer-policy": "no-referrer",
+            },
+          });
+        }
+        const merged = mergeLeafForSyncWasm(incoming, currentSource, baseSource);
+        nextSource = formatDocumentWasm(merged.merged);
+        strategy = merged.strategy;
+      }
+
+      if (!hasSemanticLeafChanges(currentSource, nextSource)) {
+        if (wantPlain) {
+          return new Response(currentSource, {
+            status: 200,
+            headers: {
+              ...CORS_HEADERS,
+              "content-type": "text/plain; charset=utf-8",
+              etag: formatLeafEtag(currentLeafRev),
+              "x-leaf-strategy": "unchanged",
+              "cache-control": "no-store",
+              "referrer-policy": "no-referrer",
+            },
+          });
+        }
+        return jsonResp(
+          {
+            ok: true,
+            rev: currentLeafRev,
+            changed: false,
+            merged: serverMerged,
+            strategy: "unchanged",
+            ...(serverMerged ? { source: currentSource } : {}),
+          },
+          200,
+          { etag: formatLeafEtag(currentLeafRev), "x-leaf-strategy": "unchanged" },
+        );
+      }
+
+      const parsedNext = parseDocumentWasm(nextSource);
+      if (parsedNext.header.title?.trim()) {
+        this.setMeta("library_name", parsedNext.header.title.trim().slice(0, 80));
+      }
+      if (parsedNext.header.by?.trim()) {
+        this.setMeta("actor", parsedNext.header.by.trim());
+      }
+
+      const nextRev = this.bumpRev();
+      const nextLeafRev = this.bumpLeafRev();
+      const entryCount = countParsedEntries(parsedNext);
+      const actor = this.getMeta("actor") || userActorFromName(this.getMeta("library_name"), userId);
+      const opId = idempotencyKey || `v1-put-${this.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
+      this.setMeta("source", nextSource);
+      this.recordLeafRev(nextLeafRev, nextSource);
+      this.setMeta("last_direct_leaf_rev", String(nextRev));
+      this.markColdBackupDirty();
+      this.sql.exec(
+        "INSERT INTO leaf_ops (op_id, actor, kind, summary, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+        opId,
+        actor,
+        "v1-put",
+        JSON.stringify({ strategy, entryCount }),
+        this.now(),
+      );
+
+      const snapshot = this.buildSnapshot(userId);
+      this.broadcastFn({
+        rev: nextRev,
+        leafRev: nextLeafRev,
+        leafChanged: true,
+        actor,
+        snapshot,
+        originClientId: token.clientId,
+      });
+      if (wantPlain) {
+        return new Response(nextSource, {
+          status: 200,
+          headers: {
+            ...CORS_HEADERS,
+            "content-type": "text/plain; charset=utf-8",
+            etag: formatLeafEtag(nextLeafRev),
+            "x-leaf-strategy": strategy,
+            "cache-control": "no-store",
+            "referrer-policy": "no-referrer",
+          },
+        });
+      }
+      return jsonResp(
+        {
+          ok: true,
+          rev: nextLeafRev,
+          changed: true,
+          merged: serverMerged,
+          strategy,
+          ...(serverMerged ? { source: nextSource } : {}),
+        },
+        200,
+        { etag: formatLeafEtag(nextLeafRev), "x-leaf-strategy": strategy },
+      );
+    }
+
+    return jsonResp(
+      { error: "method not allowed" },
+      405,
+      { allow: "GET, HEAD, PATCH, PUT, OPTIONS" },
+    );
   }
 
   private async dispatchAuthenticated(
@@ -1409,6 +1962,11 @@ export class UserLeafEngine {
     const path = url.pathname;
     const method = request.method;
     const isOwner = token.scopes.includes("*");
+
+    // 0. Public minimal `.leaf` client API (`/v1/leaf`)
+    if (path === "/v1/leaf") {
+      return this.handleV1Leaf(request, url, userId, token);
+    }
 
     // 1. Hibernatable WebSocket (`/api/me/ws` or `/v2/ws`)
     if ((path === "/api/me/ws" || path === "/v2/ws") && method === "GET") {
@@ -1633,11 +2191,62 @@ export class UserLeafEngine {
       return jsonResp({ blocks: matched });
     }
 
-    // 12. Connected OAuth grants (`GET/DELETE /api/me/grants` and `/v2/grants`)
+    // 12. Connected OAuth grants & Personal Access Tokens (`GET/POST/DELETE /api/me/grants` and `/v2/grants`)
     if ((path === "/api/me/grants/self" || path === "/v2/grants/self") && method === "DELETE") {
       this.sql.exec("DELETE FROM tokens WHERE id = ?1", token.id);
       this.closeWsFn(token.id);
       return jsonResp({ revoked: true });
+    }
+
+    if ((path === "/api/me/grants" || path === "/v2/grants") && method === "POST") {
+      if (!isOwner) return jsonResp({ error: "owner scope required" }, 403);
+      const body = (await request.json().catch(() => null)) as {
+        name?: unknown;
+        scopes?: unknown;
+        scope?: unknown;
+        ttlDays?: unknown;
+      } | null;
+      if (!body) return jsonResp({ error: "body must be JSON" }, 400);
+      const name = sanitizePatName(body.name);
+      if (!name) return jsonResp({ error: "Missing token 'name' (1-60 characters)." }, 400);
+      const scopes = parseScopes(body.scopes ?? body.scope ?? ["leaf:read"]);
+      if (!scopes) return jsonResp({ error: "One or more requested scopes are invalid." }, 400);
+      const rawDays = typeof body.ttlDays === "number" && Number.isFinite(body.ttlDays) ? Math.trunc(body.ttlDays) : 365;
+      const ttlDays = Math.min(365, Math.max(1, rawDays));
+      const ttlSec = ttlDays * 86_400;
+      const nowSec = Math.floor(this.now() / 1000);
+      const id = `gr_${b64uEncode(crypto.getRandomValues(new Uint8Array(12)))}`;
+      const pat = makeToken(userId);
+      const secretHash = await sha256Hex(pat.secret);
+      const clientId = `pat:${name}`;
+
+      this.ensureInitializedLeaf(userId);
+      this.sql.exec(
+        "DELETE FROM tokens WHERE expires_at <= ?1 AND (refresh_expires_at IS NULL OR refresh_expires_at <= ?2)",
+        nowSec,
+        nowSec,
+      );
+      this.sql.exec(
+        `INSERT INTO tokens (id, secret_hash, scopes, client_id, created_at, expires_at, refresh_hash, refresh_expires_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, NULL)`,
+        id,
+        secretHash,
+        scopes.join(" "),
+        clientId,
+        nowSec,
+        nowSec + ttlSec,
+      );
+      return jsonResp(
+        {
+          id,
+          token: pat.raw,
+          clientId,
+          scopes,
+          createdAt: nowSec,
+          expiresAt: nowSec + ttlSec,
+        },
+        201,
+      );
     }
 
     if ((path === "/api/me/grants" || path === "/v2/grants") && method === "GET") {
@@ -1715,9 +2324,10 @@ export class UserLeafEngine {
       if (!isOwner) return jsonResp({ error: "owner scope required" }, 403);
       this.closeWsFn();
       if (this.deleteAlarmFn) await Promise.resolve(this.deleteAlarmFn()).catch(() => undefined);
-      for (const tbl of ["tokens", "leaf_entries", "leaf_ops", "sidecar_events", "compat_v2_events", "leaf_meta"]) {
+      for (const tbl of ["tokens", "leaf_revs", "leaf_ops", "sidecar_events", "compat_v2_events", "leaf_meta"]) {
         this.sql.exec(`DELETE FROM ${tbl}`);
       }
+      this.sql.exec("DROP TABLE IF EXISTS leaf_entries");
       if (this.deleteAllFn) await this.deleteAllFn();
       this.initialized = false;
       return jsonResp({ deleted: true, userId });
@@ -1750,7 +2360,8 @@ export class UserLeafDO {
         GITHUB_CLIENT_ID: env.GITHUB_CLIENT_ID,
         GITHUB_CLIENT_SECRET: env.GITHUB_CLIENT_SECRET,
       },
-      broadcast: ({ rev, actor, snapshot, originClientId }) => {
+      broadcast: ({ rev, leafRev, leafChanged, actor, snapshot, originClientId }) => {
+        const v1PokeMsg = JSON.stringify({ rev: leafRev });
         const pokeMsg = JSON.stringify({ type: "poke", rev, seq: rev });
         const rawInterleafMsg = JSON.stringify({
           type: "sync_update",
@@ -1763,7 +2374,9 @@ export class UserLeafDO {
         for (const ws of this.ctx.getWebSockets()) {
           try {
             const att = (ws as unknown as { deserializeAttachment?: () => WsMeta | null }).deserializeAttachment?.();
-            if (att?.protocol === "selah-v2") {
+            if (att?.protocol === "interleaf-poke-v1") {
+              if (leafChanged) ws.send(v1PokeMsg);
+            } else if (att?.protocol === "selah-v2") {
               ws.send(pokeMsg);
             } else {
               try {
@@ -1787,7 +2400,9 @@ export class UserLeafDO {
         this.ctx.acceptWebSocket(server, [meta.tokenId, meta.protocol]);
         (server as unknown as { serializeAttachment?: (v: WsMeta) => void }).serializeAttachment?.(meta);
 
-        if (meta.protocol === "selah-v2") {
+        if (meta.protocol === "interleaf-poke-v1") {
+          server.send(JSON.stringify({ rev: this.engine.currentLeafRev() }));
+        } else if (meta.protocol === "selah-v2") {
           server.send(JSON.stringify({ type: "hello", seq: snapshot.rev }));
         } else {
           const snapMsg = JSON.stringify({ type: "snapshot", rev: snapshot.rev, snapshot });
@@ -1801,7 +2416,9 @@ export class UserLeafDO {
         const headers = new Headers();
         const proto = request.headers.get("sec-websocket-protocol") ?? "";
         const supported = proto.split(",").map((s) => s.trim());
-        if (supported.includes("interleaf-v1")) {
+        if (supported.includes("interleaf-poke-v1")) {
+          headers.set("sec-websocket-protocol", "interleaf-poke-v1");
+        } else if (supported.includes("interleaf-v1")) {
           headers.set("sec-websocket-protocol", "interleaf-v1");
         } else if (supported.includes("selah-v2")) {
           headers.set("sec-websocket-protocol", "selah-v2");
@@ -1834,9 +2451,12 @@ export class UserLeafDO {
   }
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    const att = (ws as unknown as { deserializeAttachment?: () => WsMeta | null }).deserializeAttachment?.();
+    const isPoke = att?.protocol === "interleaf-poke-v1";
     const text = typeof message === "string" ? message : new TextDecoder().decode(message);
     if (text === "ping") {
-      ws.send(JSON.stringify({ type: "pong", rev: this.engine.currentRev(), seq: this.engine.currentRev() }));
+      const rev = isPoke ? this.engine.currentLeafRev() : this.engine.currentRev();
+      ws.send(JSON.stringify(isPoke ? { type: "pong", rev } : { type: "pong", rev, seq: rev }));
       return;
     }
     let msg: Record<string, unknown>;
@@ -1847,13 +2467,18 @@ export class UserLeafDO {
       return;
     }
     if (msg.type === "ping") {
-      ws.send(JSON.stringify({ type: "pong", rev: this.engine.currentRev(), seq: this.engine.currentRev() }));
+      const rev = isPoke ? this.engine.currentLeafRev() : this.engine.currentRev();
+      ws.send(JSON.stringify(isPoke ? { type: "pong", rev } : { type: "pong", rev, seq: rev }));
       return;
     }
 
-    const att = (ws as unknown as { deserializeAttachment?: () => WsMeta | null }).deserializeAttachment?.();
     if (!att) {
       ws.send(JSON.stringify({ type: "error", error: "Missing WebSocket session." }));
+      return;
+    }
+
+    if (isPoke) {
+      ws.send(JSON.stringify({ type: "error", error: "read_only_socket" }));
       return;
     }
 

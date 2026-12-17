@@ -11,17 +11,39 @@ Interleaf works 100% locally in the browser out of the box—no account, no logi
 
 ## Architecture
 
-- **One engine everywhere:** `crates/interleaf-core` compiles once to `interleaf_wasm.wasm` and runs identically in the browser, the Cloudflare Worker, and every `UserLeafDO` Durable Object (parsing, strict human–AI blame enforcement, 3-way semantic merges, queries, and canonical `.leaf`/Markdown materialization).
-- **One SQLite database per user (`UserLeafDO`):** Stores your canonical `study.leaf` document, entry-level index (`leaf_entries`), audit log (`leaf_ops`), zero-hop hashed OAuth/session tokens (`tokens`), and thin non-`.leaf` sidecar state (Proofs FSRS reviews, custom Schedule plan definitions).
-- **Hibernatable WebSockets:** Clients connect directly to `/api/me/ws` (`interleaf-v1`) and hibernate automatically at $0 idle compute while delivering sub-100ms live pushes between `route.bible` and Interleaf.
-- **Portable exports at any time (`Authorization: Bearer <token>`):**
-  - `GET /api/me/leaf?canonical=1` — canonical, permutation-invariant `.leaf` file
-  - `GET /api/me/markdown` — clean Markdown (`?wikilinks=1` for Obsidian)
-  - `GET /api/me/snapshot` — unified `.leaf` + sidecar projection
-  - `POST /api/me/sync` — 3-way Rust WASM semantic `.leaf` merge
-  - `POST /api/me/mutate` — structured `.leaf` mutations (`mark.set`, `note.set`, `read.set`, `xref.add`)
-  - `POST /api/me/import` — universal 1-click import (`.leaf`, `.jsonl`, Markdown, CSV, YouVersion, Logos, TSK)
-  - `POST /api/me/query` — server-side WASM query evaluation
+- **One engine everywhere:** `crates/interleaf-core` compiles once to `interleaf_wasm.wasm` and runs identically in the browser, the Cloudflare Worker, offline clients (via `/interleaf-core.mjs` + `/interleaf_wasm.wasm`), and every `UserLeafDO` Durable Object (parsing, strict human–AI blame enforcement, 3-way semantic merges, queries, and canonical `.leaf` formatting).
+- **One SQLite database per user (`UserLeafDO`):** Stores your canonical `study.leaf` document, a 16-revision merge ring buffer (`leaf_revs`), audit log (`leaf_ops`), zero-hop hashed OAuth/PAT tokens (`tokens`), and private first-party sidecar state.
+- **Hibernatable WebSockets:** Clients may upgrade `GET /v1/leaf` (`Upgrade: websocket`, subprotocol `interleaf-poke-v1`) to receive read-only `{"rev": 42}` pokes at $0 idle compute.
+
+## Public Client API (`/v1/leaf`)
+
+External clients speak plain `.leaf` text over one resource URL (`Authorization: Bearer <token>`):
+
+| Request | Scope | Purpose |
+| --- | --- | --- |
+| `GET /v1/leaf` *(or `HEAD`)* | `leaf:read` | Returns `.leaf` (`text/plain; charset=utf-8`), parsed `SPEC.md` AST JSON (`Accept: application/json`), or clean Markdown (`Accept: text/markdown`) with `ETag: "<leaf_rev>"` and `Vary: Accept`. Send `If-None-Match: "<leaf_rev>"` for `304 Not Modified`, or `?canonical=1` for permutation-invariant `.leaf` order. |
+| `GET /v1/leaf?q=<query>` | `leaf:read` | Runs any Part II query (for example `notes where ref in ROM.8`) via WASM and returns JSON + `ETag: "<leaf_rev>"`. |
+| `PATCH /v1/leaf` | `leaf:propose` or `leaf:write` | Additive 2-way semantic union merge of a `.leaf` fragment (`text/plain`). Preserves existing artifacts and document headers. Trusted `leaf:write` fragments may omit top-level `by`; `leaf:propose` requires explicit `by ai:<id>` or `by source:<id>` with no `verified` stamp (`403`/`422` otherwise). |
+| `PUT /v1/leaf` | `leaf:write` | Authoritative replace, edit, verification, or deletion (`text/plain`). Requires `If-Match: "<base_leaf_rev>"` (`428` if omitted). Fast-forwards at current `leaf_rev`, 3-way merges server-side across recent revisions (returning `merged: true` + authoritative `source`), or returns `412` with the current `.leaf` and `ETag` for local WASM 3-way merge. |
+| `GET /v1/leaf` *(`Upgrade: websocket`)* | `leaf:read` | Read-only hibernatable poke stream emitting `{"rev": <leaf_rev>}` on connect and whenever `.leaf` semantically changes (unaffected by private sidecar writes). |
+
+### Client Authorization
+
+- **Three external scopes:** `leaf:read` (read & query), `leaf:propose` (read + append unverified `ai:*`/`source:*` artifacts only), and `leaf:write` (full read, patch, and `PUT` sync).
+- **Personal Access Tokens (PATs):** Account owners can mint scoped `sv2.<userId>.<secret>` tokens via `POST /api/me/grants` (`{ "name": "obsidian", "scopes": ["leaf:read", "leaf:propose"], "ttlDays": 365 }`), list grants with `GET /api/me/grants`, and revoke anytime with `DELETE /api/me/grants/<id>`.
+- **Stateless OAuth 2.1 + PKCE (`/.well-known/oauth-authorization-server`):** External HTTPS apps identify themselves using an HTTPS URL as `client_id` matching the exact origin of `redirect_uri` (native/CLI apps may use RFC 8252 `http://127.0.0.1` loopback), with zero developer portal or pre-registration required.
+
+### Offline / Local Clients (Zero Network)
+
+Clients with direct file access do not need the HTTP API. Read and write `.leaf` files directly against [`/SPEC.md`](/SPEC.md) and [`/vectors/v0.1.json`](/vectors/v0.1.json), or load the zero-dependency WASM wrapper:
+
+```js
+import { loadInterleaf } from "https://interleaf.dpshade.workers.dev/interleaf-core.mjs";
+
+const il = await loadInterleaf();
+const doc = il.parse(leafText);
+const notes = il.query(leafText, "notes where ref in ROM.8");
+```
 
 ## Deploying on Cloudflare with `cf`
 

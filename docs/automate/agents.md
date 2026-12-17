@@ -44,6 +44,23 @@ interleaf query study.leaf 'artifacts where by = ai:* and verified = none' --jso
 interleaf fmt --write study.leaf
 ```
 
+## Hosted `.leaf` API for Remote Agents (`/v1/leaf`)
+
+When an AI study assistant does not have local disk access, connect it with a **`leaf:propose`** token (Personal Access Token or OAuth 2.1 + PKCE):
+
+- **Query without downloading the full archive:** `GET /v1/leaf?q=notes%20where%20ref%20in%20ROM.8` returns only matching JSON artifacts plus an `ETag: "<rev>"`.
+- **Propose artifacts safely:** `PATCH /v1/leaf` (`Content-Type: text/plain`) merges a `.leaf` fragment into the user's file without deleting or modifying existing human study:
+
+```bash
+curl -X PATCH https://account.route.bible/v1/leaf \
+  -H "Authorization: Bearer $INTERLEAF_PROPOSE_TOKEN" \
+  -H "Content-Type: text/plain; charset=utf-8" \
+  -H "Idempotency-Key: rom8-xref-1" \
+  --data-binary $'by ai:study-assistant\n\n@ROM.8.1\n  xref -> ISA.53.5 [rel fulfills]\n'
+```
+
+Tokens scoped to `leaf:propose` are structurally enforced by the server: `PUT /v1/leaf`, `by human:*` statements, and `verified human:*` stamps are rejected (`403`), and syntax or verse-bound errors return `422` with structured `diagnostics` for automated repair.
+
 ## Non-Negotiable Agent Rules
 
 1. **Always attribute AI lines:** When adding suggestions into a human-owned file (`by human:<id>`), attach `[by ai:<model>]` to every AI-authored `mark`, `xref`, `note`, `chain`, or `rule`.

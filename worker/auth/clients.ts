@@ -12,6 +12,8 @@ export interface ClientMetadata {
 
 export const SCOPES = [
   "read",
+  "leaf:read",
+  "leaf:propose",
   "leaf:write",
   "passages:write",
   "highlights:write",
@@ -30,9 +32,10 @@ export const OAUTH_CODE_TTL_MS = 5 * 60_000;
 
 export const CORS_HEADERS: Record<string, string> = {
   "access-control-allow-origin": "*",
-  "access-control-allow-methods": "GET, POST, PUT, DELETE, OPTIONS",
+  "access-control-allow-methods": "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS",
   "access-control-allow-headers":
-    "authorization, content-type, accept, mcp-protocol-version, mcp-session-id, x-interleaf-filename, x-interleaf-format",
+    "authorization, content-type, accept, if-match, if-none-match, idempotency-key, mcp-protocol-version, mcp-session-id, x-interleaf-filename, x-interleaf-format",
+  "access-control-expose-headers": "etag, x-leaf-strategy",
   "access-control-max-age": "86400",
 };
 
@@ -199,7 +202,34 @@ export function validateOAuthClient(
 
   if (url.protocol !== "https:") return null;
   const meta = WEB_ORIGINS[url.origin] ?? previewClient(url.origin);
-  if (!meta) return null;
+  if (!meta) {
+    // Stateless OAuth 2.1 URL-as-client_id (IndieAuth / MCP Client ID Metadata pattern):
+    // Any external HTTPS app may identify itself with an HTTPS URL matching redirect_uri's exact origin.
+    if (!url.hostname.includes(".") || /^\d+(?:\.\d+){3}$/.test(url.hostname) || url.hostname.startsWith("[")) {
+      return null;
+    }
+    let clientUrl: URL;
+    try {
+      clientUrl = new URL(clientId);
+    } catch {
+      return null;
+    }
+    if (
+      clientUrl.protocol !== "https:" ||
+      clientUrl.username ||
+      clientUrl.password ||
+      clientUrl.hash ||
+      clientUrl.origin !== url.origin
+    ) {
+      return null;
+    }
+    return {
+      id: clientId,
+      name: clientUrl.hostname,
+      icon: null,
+      homepage: clientUrl.origin,
+    };
+  }
 
   if (url.origin.includes("route.bible") || url.origin.includes("route-bible")) {
     if (!ROUTE_IDS.has(clientId) && clientId !== url.origin && clientId !== url.hostname) return null;
@@ -237,7 +267,17 @@ export function parseScopes(raw: unknown): OAuthScope[] | null {
 }
 
 export function hasReadScope(scopes: readonly string[]): boolean {
-  return scopes.includes("*") || scopes.includes("read") || scopes.includes("leaf:write");
+  return (
+    scopes.includes("*") ||
+    scopes.includes("read") ||
+    scopes.includes("leaf:read") ||
+    scopes.includes("leaf:propose") ||
+    scopes.includes("leaf:write")
+  );
+}
+
+export function hasLeafProposeScope(scopes: readonly string[]): boolean {
+  return scopes.includes("*") || scopes.includes("leaf:propose") || scopes.includes("leaf:write");
 }
 
 export function hasLeafWriteScope(scopes: readonly string[]): boolean {

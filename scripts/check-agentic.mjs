@@ -66,6 +66,8 @@ assert(indexMd.includes("# Interleaf") && indexMd.includes("curl -fsSL"), "index
 
 readDist("SPEC.md");
 readDist("vectors/v0.1.json");
+readDist("interleaf-core.mjs");
+assert(fs.existsSync(path.join(DIST, "interleaf_wasm.wasm")), "Missing dist/interleaf_wasm.wasm");
 readDist("editors/interleaf.tmLanguage.json");
 readDist("examples/romans-8-study.leaf");
 
