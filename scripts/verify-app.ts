@@ -1,0 +1,232 @@
+import { Effect } from "effect";
+import { HtmlServer } from "effect/ui/html";
+import { App } from "../src/App";
+import {
+  buildScopeSelectOptions,
+  buildVerseContextHint,
+  cleanStrongsGloss,
+  describeQuickRule,
+  extractPositiveHasKinds,
+  isUnverifiedAi,
+  makeKwicSnippet,
+  parseArrowClause,
+  parseEnumClause,
+  replaceClauseInQuery,
+  translitToTag,
+} from "../src/core/omnibox-clauses";
+import { extractOmniHighlightSpec } from "../src/core/omniHighlight";
+import { parseDocument } from "../src/core/parser";
+import { initInterleafWasm } from "../src/core/wasm-bridge";
+import { demoStudyProvider, LOADED_CHAPTERS } from "../src/demo-provider";
+
+let assertions = 0;
+
+function assert(cond: unknown, msg: string): void {
+  assertions++;
+  if (!cond) throw new Error(`APP CHECK FAIL: ${msg}`);
+}
+
+await initInterleafWasm();
+
+// ---------------------------------------------------------------------------
+// 1. Pure omnibox clause & rule helpers (`src/core/omnibox-clauses.ts`)
+// ---------------------------------------------------------------------------
+
+const scopes = buildScopeSelectOptions(["ROM.8", "PSA.51"], ["GEN.1"]);
+assert(scopes[0]?.value === "GEN.1", "extra scope should be prepended");
+assert(scopes.some((s) => s.value === "OT"), "scopes should include OT");
+assert(scopes.some((s) => s.value === "ROM"), "scopes should include loaded book ROM");
+
+const arrow1 = parseArrowClause("nt -> ot", LOADED_CHAPTERS);
+assert(arrow1 !== null && arrow1.lhs === "NT" && arrow1.arrow === "->" && arrow1.rhs === "OT" && !arrow1.leadingOnly, "parseArrowClause canonicalizes NT -> OT");
+
+const arrowLead = parseArrowClause("<-> ISA.53", LOADED_CHAPTERS);
+assert(arrowLead !== null && arrowLead.leadingOnly && arrowLead.lhs === "*" && arrowLead.arrow === "<->" && arrowLead.rhs === "ISA.53", "parseArrowClause supports leading-only arrows");
+
+assert(parseArrowClause("not an arrow", LOADED_CHAPTERS) === null, "parseArrowClause rejects non-arrows");
+
+const sampleLeaf = `title "Clause Test"
+v11n eng
+by human:dylan
+date 2026-12-17
+
+@ROM.8.1
+  mark gold #grace
+  note "No condemnation in Christ" #assurance
+  xref -> ISA.53.5 [rel fulfills, by ai:claude-sonnet-4]
+  read 2026-12-17 [plan "Church 2026"]
+
+chain "Grace Thread" [rel fulfills]
+  ROM.8.1 -> ISA.53.5
+`;
+const doc = parseDocument(sampleLeaf);
+const enumCtx = {
+  doc,
+  allTags: [
+    { tag: "#grace", count: 1 },
+    { tag: "#assurance", count: 1 },
+  ],
+  allPlans: ["Church 2026"],
+  activeActor: "human:dylan",
+  provider: demoStudyProvider,
+};
+
+const hasNote = parseEnumClause("has note", enumCtx);
+assert(hasNote?.field === "has" && hasNote.prefixLabel === "has" && hasNote.value === "note", "parseEnumClause parses `has note`");
+
+const hasNoRead = parseEnumClause("has no read", enumCtx);
+assert(hasNoRead?.field === "has" && hasNoRead.prefixLabel === "has no" && hasNoRead.op === "no" && hasNoRead.value === "read", "parseEnumClause parses `has no read`");
+
+const notHasAi = parseEnumClause("not has ai", enumCtx);
+assert(notHasAi?.prefixLabel === "not has" && notHasAi.value === "ai", "parseEnumClause parses `not has ai`");
+
+const styleClause = parseEnumClause("style = gold", enumCtx);
+assert(styleClause?.field === "style" && styleClause.value === "gold" && styleClause.options.some((o) => o.value === "blue"), "parseEnumClause parses style");
+
+const byClause = parseEnumClause("by = ai:claude-sonnet-4", enumCtx);
+assert(byClause?.field === "by" && byClause.options.some((o) => o.value === "ai:claude-sonnet-4"), "parseEnumClause includes document actors");
+
+const strongsClause = parseEnumClause("strongs = G5485", enumCtx);
+assert(strongsClause?.field === "strongs" && strongsClause.value === "G5485", "parseEnumClause parses Strong's");
+
+assert(parseEnumClause("style = gold and tag = #grace", enumCtx) === null, "parseEnumClause rejects compound clauses");
+
+const replaced = replaceClauseInQuery("verses where ref in OT and has note", "ref in ot", "ref in NT");
+assert(replaced.next === "verses where ref in NT and has note" && replaced.insertStart === 13, "replaceClauseInQuery replaces case-insensitively");
+
+const posHas = extractPositiveHasKinds("verses where has note and has no read and not has ai and has (mark, xref)");
+assert(posHas.join(",") === "note,mark,xref", `expected positive has kinds note,mark,xref, got ${posHas.join(",")}`);
+
+const noteHint = buildVerseContextHint("ROM.8.1", ["note"], doc.artifacts, doc.chains);
+assert(noteHint?.label === "note" && noteHint.text.includes("No condemnation"), "buildVerseContextHint returns note hint");
+
+const aiHint = buildVerseContextHint("ROM.8.1", ["unverified"], doc.artifacts, doc.chains);
+assert(aiHint?.isAi === true && aiHint.label === "proposed xref", `expected proposed xref AI hint, got ${JSON.stringify(aiHint)}`);
+
+const chainHint = buildVerseContextHint("ROM.8.1", ["chain"], doc.artifacts, doc.chains);
+assert(chainHint?.label === "chain" && chainHint.text === "Grace Thread", "buildVerseContextHint returns chain hint");
+
+assert(isUnverifiedAi({ by: "ai:claude", actorKind: "ai", status: "proposed", verifiedBy: null }), "unverified AI detected");
+assert(!isUnverifiedAi({ by: "ai:claude", actorKind: "ai", status: "verified", verifiedBy: "human:dylan" }), "verified AI is not unverified");
+assert(translitToTag("cháris") === "#charis", "translitToTag strips diacritics");
+assert(cleanStrongsGloss("vvv, grace, favor", "fallback") === "grace, favor", "cleanStrongsGloss drops filler tokens");
+
+const longVerse =
+  "Therefore there is now no condemnation for those who are in Christ Jesus, because through Christ Jesus the law of the Spirit who gives life has set you free from the law of sin and death.";
+const kwic = makeKwicSnippet(longVerse, extractOmniHighlightSpec("law of sin"), 80);
+assert(kwic.startsWith("…") && kwic.toLowerCase().includes("law of sin"), `makeKwicSnippet should center around match, got: ${kwic}`);
+
+const strongsRule = describeQuickRule(
+  { mode: "strongs", strongsCode: "G5485", phrase: null, scope: "book" },
+  "ROM.8.1",
+  "BSB",
+  demoStudyProvider,
+);
+assert(
+  strongsRule !== null && strongsRule.where === "ref in ROM and strongs = G5485" && strongsRule.bookCode === "ROM",
+  `unexpected Strong's quick rule: ${JSON.stringify(strongsRule)}`,
+);
+
+const phraseRule = describeQuickRule(
+  { mode: "phrase", strongsCode: null, phrase: "condemnation", scope: "chapter" },
+  "ROM.8.1",
+  "BSB",
+  demoStudyProvider,
+);
+assert(
+  phraseRule !== null && phraseRule.where === 'ref in ROM.8 and text ~ "condemnation"' && phraseRule.matchCount >= 1,
+  `unexpected phrase quick rule: ${JSON.stringify(phraseRule)}`,
+);
+
+// ---------------------------------------------------------------------------
+// 2. Headless `App` state-transition characterization tests
+// ---------------------------------------------------------------------------
+
+const booted = App.init({});
+assert(booted.model.currentChapter === "ROM.8" && booted.model.openPanel === "none", "App.init boots at ROM.8 with panels closed");
+
+type AppModel = typeof booted.model;
+const step = (model: AppModel, msg: Parameters<typeof App.update>[1]) => App.update(model, msg, {});
+
+// Open Omnibox, type a chapter query ("Psalm 51"), confirm via OmniConfirm:
+// verifies $.combine clears omniInput + closes panel + resets isDragging/inlineDraft + records omniHistory
+let m: AppModel = { ...booted.model, isDragging: true, inlineDraft: "stale draft" };
+m = step(m, { _tag: "TogglePanel", panel: "omni" }).model;
+assert(m.openPanel === "omni", "TogglePanel opens omnibox");
+m = step(m, { _tag: "OmniInput", value: "Psalm 51", cursor: 8 }).model;
+const afterJump = step(m, { _tag: "OmniConfirm" });
+assert(afterJump.model.openPanel === "none", "OmniConfirm on chapter closes omnibox");
+assert(afterJump.model.currentChapter === "PSA.51", `OmniConfirm should jump to PSA.51, got ${afterJump.model.currentChapter}`);
+assert(afterJump.model.omniInput === "", "OmniConfirm clears omniInput");
+assert(afterJump.model.isDragging === false && afterJump.model.inlineDraft === "", "SelectChapter via OmniConfirm resets drag & inline draft");
+assert(afterJump.model.omniHistory.includes("Psalm 51"), "OmniConfirm records history");
+
+// OmniSetQuery via OmniConfirm keeps omnibox open and selects query text
+m = step(afterJump.model, { _tag: "TogglePanel", panel: "omni" }).model;
+const afterSetQ = step(m, { _tag: "OmniConfirmAt", index: 0 });
+assert(afterSetQ.model.openPanel === "omni" || afterSetQ.model.openPanel === "none", "OmniConfirmAt executes top entry cleanly");
+
+// OpenPasteImport from Omnibox opens script/source with pasteImportOpen: true
+m = step(afterJump.model, { _tag: "TogglePanel", panel: "omni" }).model;
+m = step(m, { _tag: "OmniInput", value: "paste", cursor: 5 }).model;
+const pasteRes = step(m, { _tag: "OpenPasteImport" });
+assert(
+  pasteRes.model.openPanel === "script" && pasteRes.model.scriptTab === "source" && pasteRes.model.pasteImportOpen,
+  "OpenPasteImport opens script source with paste composer open",
+);
+
+// Selection -> QuickMark -> StartBlankStudy -> OpenShareModal / CloseShareModal
+m = step(booted.model, { _tag: "OpenVerseDock", ref: "ROM.8.1" }).model;
+assert(m.selAnchor === "ROM.8.1" && m.selFocus === "ROM.8.1", "OpenVerseDock selects verse");
+const marked = step(m, { _tag: "QuickMark", style: "gold" });
+assert(marked.model.source.includes("mark gold"), "QuickMark appends mark to source");
+assert(marked.commands.length >= 1, "QuickMark emits persistence command");
+
+const blanked = step(marked.model, { _tag: "StartBlankStudy" });
+assert(blanked.model.presetId === "saved" && blanked.model.layers.length === 0, "StartBlankStudy creates blank study");
+
+const shared = step(blanked.model, { _tag: "OpenShareModal", scope: "chapter" });
+assert(shared.model.shareModalOpen && shared.model.shareScope === "chapter" && shared.model.shareBuilding, "OpenShareModal opens & starts build");
+const closedShare = step(shared.model, { _tag: "CloseShareModal" });
+assert(!closedShare.model.shareModalOpen, "CloseShareModal closes modal");
+
+// Script drawer & Sync/History slice transitions
+let sModel = step(booted.model, { _tag: "TogglePanel", panel: "script" }).model;
+assert(sModel.openPanel === "script", "TogglePanel opens script drawer");
+sModel = step(sModel, { _tag: "SetScriptTab", tab: "history" }).model;
+assert(sModel.scriptTab === "history", "SetScriptTab switches to history");
+sModel = step(sModel, { _tag: "ToggleGitHubSection" }).model;
+assert(sModel.ghSectionOpen === true, "ToggleGitHubSection opens GitHub backup section");
+sModel = step(sModel, { _tag: "ToggleExportsSection" }).model;
+assert(sModel.exportsSectionOpen === true, "ToggleExportsSection opens Folder & snapshots");
+sModel = step(sModel, { _tag: "CommitDraftInput", value: "Test snapshot" }).model;
+const beforeCommits = sModel.commits.length;
+sModel = step(sModel, { _tag: "SaveCommitSnapshot" }).model;
+assert(sModel.commitDraft === "" && sModel.commits.length >= beforeCommits, "SaveCommitSnapshot clears draft");
+
+// Headless SSR render sanity check of initial Reader view + all 4 view slices via App.view
+const ssr = await Effect.runPromise(HtmlServer.renderToHtml(App, {}));
+assert(ssr.failures.length === 0, `SSR render had failures: ${JSON.stringify(ssr.failures)}`);
+assert(ssr.html.includes('class="page') && ssr.html.includes("Romans 8"), "SSR HTML renders Reader page and Romans 8");
+
+// Exercise every slice view function headless without throwing
+const omniOpenModel = step(booted.model, { _tag: "TogglePanel", panel: "omni" }).model;
+const passageOpenModel = step(booted.model, { _tag: "OpenVerseDock", ref: "ROM.8.1" }).model;
+const scriptSourceModel = step(booted.model, { _tag: "TogglePanel", panel: "script" }).model;
+const scriptHistoryModel = step(scriptSourceModel, { _tag: "SetScriptTab", tab: "history" }).model;
+const scriptIrModel = step(scriptSourceModel, { _tag: "SetScriptTab", tab: "ir" }).model;
+const scriptSpecModel = step(scriptSourceModel, { _tag: "SetScriptTab", tab: "spec" }).model;
+for (const [label, vm] of [
+  ["omnibox", omniOpenModel],
+  ["passage-modal", passageOpenModel],
+  ["script-source", scriptSourceModel],
+  ["script-history", scriptHistoryModel],
+  ["script-ir", scriptIrModel],
+  ["script-spec", scriptSpecModel],
+  ["share-modal", shared.model],
+] as const) {
+  const node = App.view(vm, {});
+  assert(node !== null && node !== undefined, `App.view failed for ${label}`);
+}
+
+console.log(`PASS verify-app (${assertions} assertions)`);

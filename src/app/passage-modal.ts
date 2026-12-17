@@ -1,0 +1,1461 @@
+import { Command, type View } from "effect/ui";
+import { Html, HtmlCommand } from "effect/ui/html";
+import {
+  CaptureSelectedPhrase,
+  LoadFullBsb,
+  LoadStudyTools,
+} from "../storage";
+import {
+  BOOK_BY_CODE,
+  expandRefToVerses,
+  extractProseRefs,
+  humanRefLabel,
+  parseRef,
+  refInScope,
+  type VerseEntry,
+} from "../core/bible";
+import {
+  demoStudyProvider,
+  isChapterHydrated,
+  isFullBsbLoaded,
+  STRONGS_BY_CODE,
+  VERSE_BY_REF,
+} from "../demo-provider";
+import {
+  applyGuiMarkToSource,
+  applyGuiPhraseMarkToSource,
+  applyGuiReadToSource,
+  applyGuiXrefToSource,
+  applyRuleToSource,
+  chainsContainingVerse,
+  type MarkArtifact,
+  type MarkStyle,
+  type NoteArtifact,
+  passageTouchHistory,
+  updateNoteLinesInSource,
+  type XrefArtifact,
+} from "../core/parser";
+import { matchStrongsForPhrase } from "../core/query";
+import { describeQuickRule, isUnverifiedAi } from "../core/omnibox-clauses";
+import type { StudyTools } from "../study-tools-types";
+import { getStudyTools } from "../study-tools-loader";
+import {
+  activeHumanActor,
+  activeSelection,
+  type AppCmd,
+  type AppHandlerMap,
+  blamePill,
+  type DerivedWorkspace,
+  getDerivedWorkspace,
+  I,
+  icon,
+  InlineInputRef,
+  isPrimaryFile,
+  loadBooksForChapters,
+  type Model,
+  Msg,
+  nextSyncStatusAfterEdit,
+  persistSourceCmds,
+  renderAcList,
+  renderNoteInlineSegments,
+  SWATCHES,
+} from "./def";
+
+function renderNoteRichLines(
+  h: Html.H<Msg>,
+  text: string,
+  keyPrefix: string,
+): Array<View.Content<Msg>> {
+  const rawLines = text.replace(/\r\n/g, "\n").split("\n");
+  const out: Array<View.Content<Msg>> = [];
+  for (let i = 0; i < rawLines.length; i++) {
+    const line = rawLines[i];
+    if (!line.trim()) continue;
+    const multiDash = line.match(/^\s*(-{1,3})\s+(.*)$/);
+    if (multiDash) {
+      const leadingSpaces = line.length - line.trimStart().length;
+      const dashCount = multiDash[1].length;
+      const level = Math.min(3, dashCount > 1 ? dashCount : Math.floor(leadingSpaces / 2) + 1);
+      const marker = level === 1 ? "•" : level === 2 ? "◦" : "▪";
+      out.push(
+        h.div.key(`${keyPrefix}:b:${i}`).class(`note-bullet lvl-${level}`).children(
+          h.span.class("note-bullet-dot").attr("aria-hidden", "true").children(marker),
+          h.span.class("note-bullet-text").children(...renderNoteInlineSegments(h, multiDash[2], `${keyPrefix}:l:${i}`)),
+        ),
+      );
+    } else {
+      out.push(
+        h.p.key(`${keyPrefix}:p:${i}`).class("note-para").children(...renderNoteInlineSegments(h, line, `${keyPrefix}:l:${i}`)),
+      );
+    }
+  }
+  return out;
+}
+
+function shortTouchDate(iso: string): string {
+  const [y, m, d] = iso.split("-").map(Number);
+  const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  if (!y || !m || !d || m < 1 || m > 12) return iso;
+  return `${months[m - 1]} ${d}, ${y}`;
+}
+
+function summarizeTouchDates(
+  touches: readonly { readonly date: string; readonly kind: string; readonly plan?: string | null }[],
+): readonly { readonly date: string; readonly label: string; readonly summary: string }[] {
+  const byDate = new Map<string, string[]>();
+  for (const t of touches) {
+    const list = byDate.get(t.date) ?? [];
+    const tag = t.plan ? `read (${t.plan})` : t.kind;
+    if (!list.includes(tag)) list.push(tag);
+    byDate.set(t.date, list);
+  }
+  return Array.from(byDate.entries())
+    .sort((a, b) => b[0].localeCompare(a[0]))
+    .map(([date, kinds]) => ({
+      date,
+      label: shortTouchDate(date),
+      summary: kinds.join(", "),
+    }));
+}
+
+export type PassageMsgTag = "VersePointerDown" | "OpenVerseDock" | "SelectScopeRef" | "VersePointerEnter" | "DocumentPointerUp" | "CapturedPhrase" | "ClearPhrase" | "ClearSelection" | "ToggleTouchHistory" | "StartEditNote" | "EditNoteInput" | "SaveEditNote" | "CancelEditNote" | "InlineInput" | "InlineOpenSlash" | "InlineCompleteMove" | "InlineCompleteAccept" | "InlineCompleteClose" | "SubmitInline" | "QuickMark" | "QuickAddXref" | "OpenXrefPreview" | "CloseXrefPreview" | "OpenQuickRule" | "SetQuickRuleScope" | "SetQuickRuleMode" | "CloseQuickRule" | "ApplyQuickRule" | "MarkReadToday" | "QuickAddChapterNote";
+
+export const passageModalHandlers: AppHandlerMap<PassageMsgTag> = {
+  VersePointerDown: ($, { ref, shift }) => {
+    const step =
+      shift && $.model.selAnchor
+        ? $.evolve({
+            selFocus: ref,
+            isDragging: false,
+            selectedPhrase: null,
+            editingNoteStart: null,
+            quickRule: null,
+            xrefPreview: null,
+            openPanel: "none",
+          })
+        : $.evolve({
+            selAnchor: ref,
+            selFocus: ref,
+            isDragging: true,
+            selectedPhrase: null,
+            editingNoteStart: null,
+            quickRule: null,
+            xrefPreview: null,
+            openPanel: "none",
+            inlineDraft: "",
+            inlineCursor: 0,
+            inlineCompleteOpen: false,
+          });
+    return !getStudyTools()
+      ? step.run(LoadStudyTools.make().pipe(Command.map(() => Msg.DataHydrated())))
+      : step;
+  },
+  OpenVerseDock: ($, { ref }) => {
+    const step = $.evolve({
+      selAnchor: ref,
+      selFocus: ref,
+      isDragging: false,
+      selectedPhrase: null,
+      editingNoteStart: null,
+      quickRule: null,
+      xrefPreview: null,
+      openPanel: "none",
+      inlineDraft: "",
+      inlineCursor: 0,
+      inlineCompleteOpen: false,
+    });
+    return !getStudyTools()
+      ? step.run(LoadStudyTools.make().pipe(Command.map(() => Msg.DataHydrated())))
+      : step;
+  },
+  SelectScopeRef: ($, { ref }) => {
+    const cmds: AppCmd[] = [HtmlCommand.focus(InlineInputRef, () => Msg.Noop())];
+    if (!getStudyTools()) cmds.push(LoadStudyTools.make().pipe(Command.map(() => Msg.DataHydrated())));
+    return $.evolve({
+      selAnchor: $.model.selAnchor === ref ? null : ref,
+      selFocus: $.model.selAnchor === ref ? null : ref,
+      isDragging: false,
+      selectedPhrase: null,
+      editingNoteStart: null,
+      quickRule: null,
+      xrefPreview: null,
+      openPanel: "none",
+      inlineDraft: "",
+      inlineCursor: 0,
+      inlineCompleteOpen: false,
+    }).run(...cmds);
+  },
+  VersePointerEnter: ($, { ref }) => {
+    if (!$.model.isDragging || !$.model.selAnchor) return $.model;
+    const aChap = $.model.selAnchor.split(".").slice(0, 2).join(".");
+    const rChap = ref.split(".").slice(0, 2).join(".");
+    if (aChap !== rChap) return $.model;
+    return $.evolve({ selFocus: ref, selectedPhrase: null });
+  },
+  DocumentPointerUp: ($) => {
+    if (!$.model.isDragging) return $.model;
+    const singleVerse = $.model.selAnchor !== null && $.model.selAnchor === $.model.selFocus;
+    const step = $.evolve({ isDragging: false });
+    return singleVerse
+      ? step.run(CaptureSelectedPhrase.make().pipe(Command.map((phrase) => Msg.CapturedPhrase({ phrase }))))
+      : step;
+  },
+  CapturedPhrase: ($, { phrase }) => {
+    if (!phrase || !$.model.selAnchor || $.model.selAnchor !== $.model.selFocus) {
+      return $.evolve({ selectedPhrase: null });
+    }
+    const verseText = VERSE_BY_REF.get($.model.selAnchor)?.text[$.model.translation] ?? "";
+    const validSub = verseText.toLowerCase().includes(phrase.toLowerCase()) && phrase.length < verseText.length;
+    return $.evolve({ selectedPhrase: validSub ? phrase : null });
+  },
+  ClearPhrase: ($) => $.evolve({ selectedPhrase: null, quickRule: null }),
+  ClearSelection: ($) =>
+    $.evolve({
+      selAnchor: null,
+      selFocus: null,
+      isDragging: false,
+      selectedPhrase: null,
+      editingNoteStart: null,
+      editingNoteEnd: null,
+      editingNoteDraft: "",
+      touchHistoryOpen: false,
+      quickRule: null,
+      xrefPreview: null,
+      inlineDraft: "",
+      inlineCompleteOpen: false,
+    }),
+  ToggleTouchHistory: ($) => $.evolve({ touchHistoryOpen: !$.model.touchHistoryOpen }),
+  StartEditNote: ($, { startLine, endLine, text }) =>
+    $.evolve({
+      editingNoteStart: startLine,
+      editingNoteEnd: endLine,
+      editingNoteDraft: text,
+    }),
+  EditNoteInput: ($, { value }) => $.evolve({ editingNoteDraft: value }),
+  SaveEditNote: ($) => {
+    if ($.model.editingNoteStart === null || $.model.editingNoteEnd === null) return $.model;
+    const nextSource = updateNoteLinesInSource(
+      $.model.source,
+      $.model.editingNoteStart,
+      $.model.editingNoteEnd,
+      $.model.editingNoteDraft,
+    );
+    const nextRev = $.model.syncEditRev + 1;
+    const nextModel = { ...$.model, source: nextSource, presetId: "saved", syncEditRev: nextRev };
+    return $.evolve({
+      source: nextSource,
+      presetId: "saved",
+      editingNoteStart: null,
+      editingNoteEnd: null,
+      editingNoteDraft: "",
+      syncEditRev: nextRev,
+      ghStatus: nextSyncStatusAfterEdit($.model, nextSource),
+    }).run(...persistSourceCmds($.model, nextModel, nextRev));
+  },
+  CancelEditNote: ($) =>
+    $.evolve({ editingNoteStart: null, editingNoteEnd: null, editingNoteDraft: "" }),
+  InlineInput: ($, { value, cursor }) => {
+    const sel = activeSelection($.model);
+    const tools = getStudyTools();
+    const ws = getDerivedWorkspace($.model.source, $.model.layers, $.model.translation);
+    const ctx = { tags: ws.allTags, chains: ws.doc.chains.map((c) => c.name), plans: ws.allPlans };
+    const items =
+      sel && tools
+        ? tools.completeInlineVerseInput(value, cursor, sel.canonical, $.model.translation, demoStudyProvider, ctx)
+        : [];
+    return $.evolve({
+      inlineDraft: value,
+      inlineCursor: cursor,
+      inlineCompleteOpen: items.length > 0 && value.trim().length > 0,
+      inlineCompleteIndex: 0,
+    });
+  },
+  InlineOpenSlash: ($) =>
+    $.evolve({
+      inlineDraft: "/",
+      inlineCursor: 1,
+      inlineCompleteOpen: true,
+      inlineCompleteIndex: 0,
+    }).run(
+      HtmlCommand.focus(InlineInputRef, () => Msg.Noop()),
+      HtmlCommand.select(InlineInputRef, () => Msg.Noop(), { start: 1, end: 1 }),
+    ),
+  InlineCompleteMove: ($, { delta }) => {
+    const sel = activeSelection($.model);
+    const tools = getStudyTools();
+    if (!sel || !tools) return $.model;
+    const ws = getDerivedWorkspace($.model.source, $.model.layers, $.model.translation);
+    const ctx = { tags: ws.allTags, chains: ws.doc.chains.map((c) => c.name), plans: ws.allPlans };
+    const items = tools.completeInlineVerseInput(
+      $.model.inlineDraft,
+      $.model.inlineCursor,
+      sel.canonical,
+      $.model.translation,
+      demoStudyProvider,
+      ctx,
+    );
+    if (items.length === 0) return $.model;
+    return $.evolve({
+      inlineCompleteIndex: ($.model.inlineCompleteIndex + delta + items.length) % items.length,
+    });
+  },
+  InlineCompleteAccept: ($, { index }) => {
+    const sel = activeSelection($.model);
+    const tools = getStudyTools();
+    if (!sel || !tools) return $.model;
+    const ws = getDerivedWorkspace($.model.source, $.model.layers, $.model.translation);
+    const ctx = { tags: ws.allTags, chains: ws.doc.chains.map((c) => c.name), plans: ws.allPlans };
+    const items = tools.completeInlineVerseInput(
+      $.model.inlineDraft,
+      $.model.inlineCursor,
+      sel.canonical,
+      $.model.translation,
+      demoStudyProvider,
+      ctx,
+    );
+    const picked = items[index] ?? items[0];
+    if (!picked) return $.evolve({ inlineCompleteOpen: false });
+    const nextVal =
+      $.model.inlineDraft.slice(0, picked.replaceStart) +
+      picked.insertText +
+      $.model.inlineDraft.slice(picked.replaceEnd);
+    const nextCur = picked.replaceStart + picked.insertText.length;
+    const nextItems = tools.completeInlineVerseInput(
+      nextVal,
+      nextCur,
+      sel.canonical,
+      $.model.translation,
+      demoStudyProvider,
+      ctx,
+    );
+    const keepOpen =
+      nextItems.length > 0 &&
+      (picked.insertText.endsWith(" ") ||
+        picked.insertText.endsWith('"') ||
+        picked.insertText.endsWith("#") ||
+        picked.insertText.endsWith("["));
+    return $.evolve({
+      inlineDraft: nextVal,
+      inlineCursor: nextCur,
+      inlineCompleteOpen: keepOpen,
+      inlineCompleteIndex: 0,
+    }).run(
+      HtmlCommand.focus(InlineInputRef, () => Msg.Noop()),
+      HtmlCommand.select(InlineInputRef, () => Msg.Noop(), { start: nextCur, end: nextCur }),
+    );
+  },
+  InlineCompleteClose: ($) => $.evolve({ inlineCompleteOpen: false }),
+  SubmitInline: ($) => {
+    const sel = activeSelection($.model);
+    const draft = $.model.inlineDraft.trim();
+    if (!sel || !draft) return $.model;
+    const tools = getStudyTools();
+    const me = activeHumanActor($.model);
+    const nextSource = tools
+      ? tools.applyInlineInputToSource($.model.source, sel.canonical, draft, me)
+      : `${$.model.source.trimEnd()}\n\n@${sel.canonical}\n  note "${draft.replace(/"/g, "'")}"\n`;
+    const nextRev = $.model.syncEditRev + 1;
+    const nextModel = { ...$.model, source: nextSource, presetId: "saved", syncEditRev: nextRev };
+    return $.evolve({
+      source: nextSource,
+      presetId: "saved",
+      inlineDraft: "",
+      inlineCursor: 0,
+      inlineCompleteOpen: false,
+      syncEditRev: nextRev,
+      ghStatus: nextSyncStatusAfterEdit($.model, nextSource),
+    }).run(...persistSourceCmds($.model, nextModel, nextRev));
+  },
+  QuickMark: ($, { style }) => {
+    const sel = activeSelection($.model);
+    if (!sel) return $.model;
+    const me = activeHumanActor($.model);
+    const nextSource = $.model.selectedPhrase
+      ? applyGuiPhraseMarkToSource(
+          $.model.source,
+          sel.canonical,
+          style as MarkStyle,
+          $.model.selectedPhrase,
+          me,
+          $.model.translation,
+        )
+      : applyGuiMarkToSource($.model.source, sel.canonical, style as MarkStyle, me);
+    const nextRev = $.model.syncEditRev + 1;
+    const nextModel = { ...$.model, source: nextSource, presetId: "saved", syncEditRev: nextRev };
+    return $.evolve({
+      source: nextSource,
+      presetId: "saved",
+      selAnchor: null,
+      selFocus: null,
+      selectedPhrase: null,
+      quickRule: null,
+      xrefPreview: null,
+      isDragging: false,
+      syncEditRev: nextRev,
+      ghStatus: nextSyncStatusAfterEdit($.model, nextSource),
+    }).run(...persistSourceCmds($.model, nextModel, nextRev));
+  },
+  QuickAddXref: ($, { anchorRef, targetRef, bidirectional }) => {
+    const me = activeHumanActor($.model);
+    const nextSource = applyGuiXrefToSource(
+      $.model.source,
+      anchorRef,
+      targetRef,
+      me,
+      bidirectional,
+    );
+    if (nextSource === $.model.source) return $.model;
+    const nextRev = $.model.syncEditRev + 1;
+    const nextModel = { ...$.model, source: nextSource, presetId: "saved", syncEditRev: nextRev };
+    return $.evolve({
+      source: nextSource,
+      presetId: "saved",
+      xrefPreview: null,
+      syncEditRev: nextRev,
+      ghStatus: nextSyncStatusAfterEdit($.model, nextSource),
+    }).run(...persistSourceCmds($.model, nextModel, nextRev));
+  },
+  OpenXrefPreview: ($, { anchorRef, targetRef }) => {
+    const cur = $.model.xrefPreview;
+    const isSame = cur !== null && cur.anchorRef === anchorRef && cur.targetRef === targetRef;
+    if (isSame) return $.evolve({ xrefPreview: null });
+    const step = $.evolve({
+      xrefPreview: { anchorRef, targetRef },
+      quickRule: null,
+    });
+    const chapters: string[] = [];
+    for (const ref of [anchorRef, targetRef]) {
+      const p = parseRef(ref);
+      if (p) chapters.push(`${p.book}.${p.chapter ?? 1}`);
+    }
+    const cmds = loadBooksForChapters(chapters, $.model.translation);
+    return cmds.length > 0 ? step.run(...cmds) : step;
+  },
+  CloseXrefPreview: ($) => $.evolve({ xrefPreview: null }),
+  OpenQuickRule: ($, { mode, strongsCode, phrase }) => {
+    const cur = $.model.quickRule;
+    const isSame =
+      cur !== null &&
+      cur.mode === mode &&
+      cur.strongsCode === strongsCode &&
+      cur.phrase === phrase;
+    const step = $.evolve({
+      quickRule: isSame
+        ? null
+        : {
+            mode,
+            strongsCode,
+            phrase,
+            scope: cur?.scope ?? "all",
+          },
+      xrefPreview: isSame ? $.model.xrefPreview : null,
+    });
+    return !isSame && !isFullBsbLoaded()
+      ? step.run(LoadFullBsb.make().pipe(Command.map(() => Msg.DataHydrated())))
+      : step;
+  },
+  SetQuickRuleScope: ($, { scope }) =>
+    $.model.quickRule
+      ? $.evolve({ quickRule: { ...$.model.quickRule, scope } })
+      : $.model,
+  SetQuickRuleMode: ($, { mode }) =>
+    $.model.quickRule
+      ? $.evolve({ quickRule: { ...$.model.quickRule, mode } })
+      : $.model,
+  CloseQuickRule: ($) => $.evolve({ quickRule: null }),
+  ApplyQuickRule: ($, { style }) => {
+    const sel = activeSelection($.model);
+    if (!sel || !$.model.quickRule) return $.model;
+    const info = describeQuickRule($.model.quickRule, sel.canonical, $.model.translation, demoStudyProvider);
+    if (!info) return $.model;
+    const nextSource = applyRuleToSource(
+      $.model.source,
+      info.name,
+      info.where,
+      style as MarkStyle,
+      activeHumanActor($.model),
+      info.tags,
+    );
+    const nextRev = $.model.syncEditRev + 1;
+    const nextModel = { ...$.model, source: nextSource, presetId: "saved", syncEditRev: nextRev };
+    return $.evolve({
+      source: nextSource,
+      presetId: "saved",
+      syncEditRev: nextRev,
+      ghStatus: nextSyncStatusAfterEdit($.model, nextSource),
+    }).run(...persistSourceCmds($.model, nextModel, nextRev));
+  },
+  MarkReadToday: ($, { ref }) => {
+    const today = new Date().toISOString().slice(0, 10);
+    const nextSource = applyGuiReadToSource($.model.source, ref, today, null, activeHumanActor($.model));
+    const nextRev = $.model.syncEditRev + 1;
+    const nextModel = { ...$.model, source: nextSource, presetId: "saved", syncEditRev: nextRev };
+    return $.evolve({
+      source: nextSource,
+      presetId: "saved",
+      syncEditRev: nextRev,
+      ghStatus: nextSyncStatusAfterEdit($.model, nextSource),
+    }).run(...persistSourceCmds($.model, nextModel, nextRev));
+  },
+
+  // ⌘K Omnibox handlers
+  QuickAddChapterNote: ($) => {
+    const firstVerse = `${$.model.currentChapter}.1`;
+    return $.evolve({
+      openPanel: "none",
+      selAnchor: firstVerse,
+      selFocus: firstVerse,
+      isDragging: false,
+      selectedPhrase: null,
+      editingNoteStart: null,
+      editingNoteEnd: null,
+      inlineDraft: "",
+      inlineCursor: 0,
+      inlineCompleteOpen: false,
+    }).run(HtmlCommand.focus(InlineInputRef, () => Msg.Noop()));
+  },
+};
+
+export function renderPassageModal(
+  h: Html.H<Msg>,
+  model: Model,
+  ws: DerivedWorkspace,
+  tools: StudyTools | null,
+  sel: { readonly canonical: string; readonly verses: readonly string[]; readonly isChapterOrBook: boolean } | null,
+  todayIso: string,
+) {
+  if (!sel || model.isDragging || model.openPanel !== "none") return null;
+  const {
+    doc,
+    allXrefs,
+    allNotes,
+    allTags,
+    allPlans,
+    marksByVerse,
+    xrefsByVerse,
+    incomingXrefsByVerse,
+    notesByVerse,
+    bookNotesByBook,
+  } = ws;
+    const selTouches = sel ? summarizeTouchDates(passageTouchHistory(doc, sel.canonical)) : [];
+
+    // Collect deduplicated notes, xrefs, incoming backlinks, chains, and Strong's across the selected ref/range!
+    const selNotes: NoteArtifact[] = [];
+    const selXrefs: XrefArtifact[] = [];
+    const selIncomingXrefs: XrefArtifact[] = [];
+    const selStrongs = new Set<string>();
+    const selRules: MarkArtifact[] = [];
+    const selChains: Array<{ name: string; prev: string | null; next: string | null }> = [];
+    const existingHumanMark = sel
+      ? doc.artifacts.find(
+          (a): a is MarkArtifact =>
+            a.kind === "mark" &&
+            a.ref === sel.canonical &&
+            a.quote === null &&
+            !a.ruleName &&
+            a.blame.actorKind === "human",
+        )
+      : undefined;
+    if (sel) {
+      if (sel.isChapterOrBook) {
+        for (const n of allNotes) {
+          if (n.ref === sel.canonical) selNotes.push(n);
+        }
+        for (const x of allXrefs) {
+          if (x.from === sel.canonical || (x.bidirectional && x.to === sel.canonical)) {
+            selXrefs.push(x);
+          } else if (!x.bidirectional && x.to === sel.canonical) {
+            selIncomingXrefs.push(x);
+          }
+        }
+      }
+      for (const vr of sel.verses) {
+        for (const n of notesByVerse.get(vr) ?? []) {
+          if (!selNotes.some((x) => x.id === n.id)) selNotes.push(n);
+        }
+        for (const x of xrefsByVerse.get(vr) ?? []) {
+          if (!selXrefs.some((y) => y.id === x.id)) selXrefs.push(x);
+        }
+        for (const x of incomingXrefsByVerse.get(vr) ?? []) {
+          if (!selXrefs.some((y) => y.id === x.id) && !selIncomingXrefs.some((y) => y.id === x.id)) {
+            selIncomingXrefs.push(x);
+          }
+        }
+        for (const m of marksByVerse.get(vr) ?? []) {
+          if (m.ruleName && !selRules.some((r) => r.line === m.line && r.ruleName === m.ruleName)) {
+            selRules.push(m);
+          }
+        }
+        for (const ch of chainsContainingVerse(doc, vr)) {
+          if (!selChains.some((x) => x.name === ch.name)) selChains.push(ch);
+        }
+        for (const s of VERSE_BY_REF.get(vr)?.strongs ?? []) selStrongs.add(s);
+      }
+    }
+
+    const matchedPhraseStrongs =
+      sel && model.selectedPhrase
+        ? matchStrongsForPhrase(
+            model.selectedPhrase,
+            Array.from(selStrongs),
+            demoStudyProvider,
+            sel.verses[0],
+          )
+        : null;
+    const orderedSelStrongs = Array.from(selStrongs);
+    if (matchedPhraseStrongs) {
+      const mIdx = orderedSelStrongs.indexOf(matchedPhraseStrongs.entry.code);
+      if (mIdx > 0) {
+        orderedSelStrongs.splice(mIdx, 1);
+        orderedSelStrongs.unshift(matchedPhraseStrongs.entry.code);
+      } else if (mIdx === -1) {
+        orderedSelStrongs.unshift(matchedPhraseStrongs.entry.code);
+      }
+    }
+    const activeQuickRule = model.quickRule;
+    const quickRuleInfo =
+      sel && activeQuickRule
+        ? describeQuickRule(activeQuickRule, sel.canonical, model.translation, demoStudyProvider)
+        : null;
+    const existingQuickRule = quickRuleInfo
+      ? doc.rules.find(
+          (r) =>
+            r.blame.actorKind === "human" &&
+            r.whereExpr.replace(/\s+/g, " ").trim().toLowerCase() === quickRuleInfo.where.toLowerCase(),
+        )
+      : undefined;
+
+    const inlineCtx = { tags: allTags, chains: doc.chains.map((c) => c.name), plans: allPlans };
+    const inlineCompletions =
+      model.inlineCompleteOpen && sel && tools
+        ? tools.completeInlineVerseInput(
+            model.inlineDraft,
+            model.inlineCursor,
+            sel.canonical,
+            model.translation,
+            demoStudyProvider,
+            inlineCtx,
+          )
+        : [];
+    const inlineIntent =
+      sel && model.inlineDraft.trim() && tools ? tools.detectInlineIntent(model.inlineDraft) : null;
+    const inlineHint =
+      sel && inlineCompletions.length === 0 && model.inlineDraft.trim() && tools
+        ? tools.guideInlineInput(model.inlineDraft, todayIso)
+        : null;
+
+    // Quiet 1-click xref recommendations for bare Scripture mentions in notes & note drafts
+    const existingLinkedRefs = new Set<string>();
+    for (const x of selXrefs) {
+      existingLinkedRefs.add(x.from);
+      existingLinkedRefs.add(x.to);
+    }
+    for (const x of selIncomingXrefs) {
+      existingLinkedRefs.add(x.from);
+      existingLinkedRefs.add(x.to);
+    }
+    for (const n of selNotes) {
+      for (const r of n.inlineRefs) existingLinkedRefs.add(r);
+    }
+    const isSelfMention = (anchorRef: string, targetRef: string): boolean => {
+      if (targetRef === anchorRef) return true;
+      const ap = parseRef(anchorRef);
+      return ap !== null && ap.verseStart !== null && refInScope(targetRef, anchorRef);
+    };
+    const draftSuggestedXrefs: Array<{ anchorRef: string; targetRef: string }> = [];
+    const seenSuggestedTargets = new Set<string>();
+    if (
+      sel &&
+      inlineCompletions.length === 0 &&
+      !inlineHint &&
+      model.inlineDraft.trim() &&
+      !model.inlineDraft.trim().startsWith("/") &&
+      (!inlineIntent || inlineIntent === "note")
+    ) {
+      for (const targetRef of extractProseRefs(model.inlineDraft)) {
+        if (
+          existingLinkedRefs.has(targetRef) ||
+          seenSuggestedTargets.has(targetRef) ||
+          isSelfMention(sel.canonical, targetRef)
+        ) {
+          continue;
+        }
+        seenSuggestedTargets.add(targetRef);
+        draftSuggestedXrefs.push({ anchorRef: sel.canonical, targetRef });
+        if (draftSuggestedXrefs.length >= 4) break;
+      }
+    }
+    const noteSuggestedByNoteId = new Map<string, Array<{ anchorRef: string; targetRef: string }>>();
+    if (sel) {
+      for (const n of selNotes) {
+        const anchorRef = n.ref;
+        const recs: Array<{ anchorRef: string; targetRef: string }> = [];
+        for (const targetRef of extractProseRefs(n.text)) {
+          if (
+            existingLinkedRefs.has(targetRef) ||
+            seenSuggestedTargets.has(targetRef) ||
+            isSelfMention(anchorRef, targetRef) ||
+            isSelfMention(sel.canonical, targetRef)
+          ) {
+            continue;
+          }
+          seenSuggestedTargets.add(targetRef);
+          recs.push({ anchorRef, targetRef });
+          if (recs.length >= 6) break;
+        }
+        if (recs.length > 0) noteSuggestedByNoteId.set(n.id, recs);
+      }
+    }
+    const activeXrefPreview = model.xrefPreview;
+    const renderPreviewPassage = (ref: string, roleLabel: string) => {
+      const allVerses = expandRefToVerses(ref);
+      const maxVerses = 6;
+      const slice = allVerses.slice(0, maxVerses);
+      const loaded = slice
+        .map((vr) => VERSE_BY_REF.get(vr))
+        .filter((v): v is VerseEntry => v !== undefined);
+      const truncated = allVerses.length > maxVerses;
+      const p = parseRef(ref);
+      const chapKey = p ? `${p.book}.${p.chapter ?? 1}` : "";
+      const isLoading = loaded.length === 0 && chapKey !== "" && !isChapterHydrated(chapKey);
+
+      const firstV = loaded[0];
+      const lastV = loaded[loaded.length - 1];
+      const prevCtx =
+        firstV && firstV.verse > 1
+          ? VERSE_BY_REF.get(`${firstV.book}.${firstV.chapter}.${firstV.verse - 1}`)
+          : undefined;
+      const nextCtx = lastV
+        ? VERSE_BY_REF.get(`${lastV.book}.${lastV.chapter}.${lastV.verse + 1}`)
+        : undefined;
+
+      return h.article.class("xc-col").children(
+        h.header.class("xc-col-head").children(
+          h.span.class("xc-col-role").children(roleLabel),
+          h.h3.class("xc-col-ref").children(humanRefLabel(ref)),
+        ),
+        h.div.class("xc-col-body").children(
+          isLoading
+            ? h.p.class("xc-loading").children(`Loading ${humanRefLabel(ref)}…`)
+            : loaded.length > 0
+              ? h.div.class("xc-prose").children(
+                  prevCtx
+                    ? h.p.class("xc-ctx").children(
+                        h.sup.class("xc-vnum").children(String(prevCtx.verse)),
+                        h.text(prevCtx.text[model.translation]),
+                      )
+                    : null,
+                  h.p.class("xc-focus").children(
+                    ...loaded.flatMap((v, idx) => [
+                      ...(idx > 0 ? [h.text(" ")] : []),
+                      h.sup.class("xc-vnum is-focus").children(String(v.verse)),
+                      h.text(v.text[model.translation]),
+                    ]),
+                    ...(truncated ? [h.text(" …")] : []),
+                  ),
+                  nextCtx
+                    ? h.p.class("xc-ctx").children(
+                        h.sup.class("xc-vnum").children(String(nextCtx.verse)),
+                        h.text(nextCtx.text[model.translation]),
+                      )
+                    : null,
+                )
+              : h.p.class("xc-loading").children("Verse text unavailable."),
+        ),
+      );
+    };
+
+    const renderXrefRecPill = (
+      key: string,
+      rec: { readonly anchorRef: string; readonly targetRef: string },
+    ) => {
+      const targetLabel = humanRefLabel(rec.targetRef);
+      const isOpen =
+        activeXrefPreview !== null &&
+        activeXrefPreview.anchorRef === rec.anchorRef &&
+        activeXrefPreview.targetRef === rec.targetRef;
+      return h.button
+        .key(key)
+        .class("xref-rec-btn", isOpen && "is-open")
+        .attr("type", "button")
+        .attr("aria-expanded", isOpen ? "true" : "false")
+        .attr("title", `Compare ${humanRefLabel(rec.anchorRef)} and ${targetLabel} to add cross-reference`)
+        .on(
+          "click",
+          Msg.OpenXrefPreview({
+            anchorRef: rec.anchorRef,
+            targetRef: rec.targetRef,
+          }),
+        )
+        .children(targetLabel);
+    };
+  return (
+      sel && !model.isDragging && model.openPanel === "none"
+        ? h.div
+            .class("xc-backdrop")
+            .on("mousedown", activeXrefPreview ? Msg.CloseXrefPreview() : Msg.ClearSelection())
+            .children(
+              h.div
+                .class("xc-modal", activeXrefPreview ? "is-compare" : "is-study")
+                .attr("role", "dialog")
+                .attr("aria-modal", "true")
+                .attr(
+                  "aria-label",
+                  activeXrefPreview
+                    ? `Compare ${humanRefLabel(activeXrefPreview.anchorRef)} and ${humanRefLabel(activeXrefPreview.targetRef)}`
+                    : humanRefLabel(sel.canonical),
+                )
+                .on("mousedown", Msg.Noop())
+                .children(
+                  ...(activeXrefPreview
+                    ? [
+                        h.div.class("xc-modal-head").children(
+                          h.div.class("xc-modal-title-wrap").children(
+                            h.button
+                              .class("nav-ico-btn")
+                              .attr("type", "button")
+                              .attr("aria-label", `Back to ${humanRefLabel(sel.canonical)}`)
+                              .attr("title", `Back to ${humanRefLabel(sel.canonical)}`)
+                              .on("click", Msg.CloseXrefPreview())
+                              .children(icon(h, I.arrowLeft, 14)),
+                            h.span.class("qrs-kicker").children("Compare passages"),
+                            h.span.class("xc-tr-badge").children(model.translation),
+                          ),
+                          h.div.class("xc-head-actions").children(
+                            h.button
+                              .class("xc-jump-btn")
+                              .attr("type", "button")
+                              .attr("title", `Open ${humanRefLabel(activeXrefPreview.targetRef)} in reader`)
+                              .on("click", Msg.JumpToRef({ ref: activeXrefPreview.targetRef }))
+                              .children(humanRefLabel(activeXrefPreview.targetRef), icon(h, I.arrowUpRight, 12)),
+                            h.button
+                              .class("ico-pill")
+                              .attr("type", "button")
+                              .attr("aria-label", "Close comparison")
+                              .attr("title", "Close comparison (Esc)")
+                              .on("click", Msg.CloseXrefPreview())
+                              .children(icon(h, I.close, 15)),
+                          ),
+                        ),
+                        h.div.class("xc-spread").children(
+                          renderPreviewPassage(activeXrefPreview.anchorRef, "Reading"),
+                          renderPreviewPassage(activeXrefPreview.targetRef, "Mentioned"),
+                        ),
+                        h.div.class("xc-modal-foot").children(
+                          h.span.class("xc-foot-label").children("Add cross-reference"),
+                          h.div.class("xc-actions").children(
+                            h.button
+                              .class("xc-dir-btn")
+                              .attr("type", "button")
+                              .attr(
+                                "title",
+                                `Add incoming link: writes xref -> ${activeXrefPreview.anchorRef} under @${activeXrefPreview.targetRef}`,
+                              )
+                              .on(
+                                "click",
+                                Msg.QuickAddXref({
+                                  anchorRef: activeXrefPreview.targetRef,
+                                  targetRef: activeXrefPreview.anchorRef,
+                                  bidirectional: false,
+                                }),
+                              )
+                              .children(
+                                `${humanRefLabel(activeXrefPreview.targetRef)} → ${humanRefLabel(activeXrefPreview.anchorRef)}`,
+                              ),
+                            h.button
+                              .class("xc-dir-btn")
+                              .attr("type", "button")
+                              .attr(
+                                "title",
+                                `Add outgoing link: writes xref -> ${activeXrefPreview.targetRef} under @${activeXrefPreview.anchorRef}`,
+                              )
+                              .on(
+                                "click",
+                                Msg.QuickAddXref({
+                                  anchorRef: activeXrefPreview.anchorRef,
+                                  targetRef: activeXrefPreview.targetRef,
+                                  bidirectional: false,
+                                }),
+                              )
+                              .children(
+                                humanRefLabel(activeXrefPreview.anchorRef),
+                                icon(h, I.arrow, 12),
+                                humanRefLabel(activeXrefPreview.targetRef),
+                              ),
+                            h.button
+                              .class("xc-dir-btn")
+                              .attr("type", "button")
+                              .attr(
+                                "title",
+                                `Add bidirectional link: writes xref <-> ${activeXrefPreview.targetRef} under @${activeXrefPreview.anchorRef}`,
+                              )
+                              .on(
+                                "click",
+                                Msg.QuickAddXref({
+                                  anchorRef: activeXrefPreview.anchorRef,
+                                  targetRef: activeXrefPreview.targetRef,
+                                  bidirectional: true,
+                                }),
+                              )
+                              .children(icon(h, I.arrowsLeftRight, 12), "Bidirectional"),
+                          ),
+                        ),
+                      ]
+                    : [
+                        h.div.class("xc-modal-head study-modal-head").children(
+                          h.span.class("dock-ref").children(
+                            h.span.class("study-modal-ref").children(humanRefLabel(sel.canonical)),
+                            ...(() => {
+                              if (!sel.isChapterOrBook) return [];
+                              const scopeParsed = parseRef(sel.canonical);
+                              if (!scopeParsed) return [];
+                              const scopeBook = scopeParsed.book;
+                              const scopeBookName = BOOK_BY_CODE.get(scopeBook)?.name ?? scopeBook;
+                              const scopeBookNoteCount = (bookNotesByBook.get(scopeBook) ?? []).length;
+                              if (scopeParsed.chapter !== null) {
+                                return [
+                                  h.button
+                                    .class("dock-scope-btn")
+                                    .attr("type", "button")
+                                    .attr("title", `Switch to book-level notes for ${scopeBookName}`)
+                                    .on("click", Msg.SelectScopeRef({ ref: scopeBook }))
+                                    .children(
+                                      scopeBookNoteCount > 0
+                                        ? `Book · ${scopeBookNoteCount}`
+                                        : "Book notes",
+                                    ),
+                                ];
+                              }
+                              const curChapMatchesBook = model.currentChapter.startsWith(`${scopeBook}.`);
+                              return [
+                                h.span.class("dock-count").children("Book"),
+                                ...(curChapMatchesBook
+                                  ? [
+                                      h.button
+                                        .class("dock-scope-btn")
+                                        .attr("type", "button")
+                                        .attr("title", `Back to ${humanRefLabel(model.currentChapter)}`)
+                                        .on("click", Msg.SelectScopeRef({ ref: model.currentChapter }))
+                                        .children(`← ${humanRefLabel(model.currentChapter)}`),
+                                    ]
+                                  : []),
+                              ];
+                            })(),
+                            sel.verses.length > 1
+                              ? h.span.class("dock-count").children(`${sel.verses.length} verses`)
+                              : null,
+                            selTouches.length > 0 && !model.selectedPhrase
+                              ? h.button
+                                  .class("dock-touch-pill", model.touchHistoryOpen && "is-open")
+                                  .attr("type", "button")
+                                  .attr("title", `Touched on ${selTouches.length} date${selTouches.length === 1 ? "" : "s"} — tap to inspect`)
+                                  .on("click", Msg.ToggleTouchHistory())
+                                  .children(`${selTouches.length}×`)
+                              : null,
+                            model.selectedPhrase
+                              ? h.button
+                                  .class("dock-phrase-chip")
+                                  .attr("type", "button")
+                                  .attr("title", "Click a color dot to highlight this phrase, or clear to mark whole verse")
+                                  .on("click", Msg.ClearPhrase())
+                                  .children(
+                                    `“${model.selectedPhrase.length > 34 ? `${model.selectedPhrase.slice(0, 34)}…` : model.selectedPhrase}”`,
+                                    icon(h, I.close, 11),
+                                  )
+                              : null,
+                            model.selectedPhrase
+                              ? h.button
+                                  .class("dock-rule-trigger", activeQuickRule !== null && "is-open")
+                                  .attr("type", "button")
+                                  .attr(
+                                    "title",
+                                    matchedPhraseStrongs
+                                      ? `Create a live rule highlighting all ${matchedPhraseStrongs.entry.code} (${matchedPhraseStrongs.entry.translit} — ${matchedPhraseStrongs.entry.gloss})`
+                                      : `Create a live rule highlighting all occurrences of "${model.selectedPhrase}"`,
+                                  )
+                                  .on(
+                                    "click",
+                                    Msg.OpenQuickRule({
+                                      mode: matchedPhraseStrongs ? "strongs" : "phrase",
+                                      strongsCode: matchedPhraseStrongs ? matchedPhraseStrongs.entry.code : null,
+                                      phrase: model.selectedPhrase,
+                                    }),
+                                  )
+                                  .children(
+                                    icon(h, I.sparkles, 12),
+                                    matchedPhraseStrongs
+                                      ? matchedPhraseStrongs.entry.code
+                                      : "Rule",
+                                  )
+                              : null,
+                          ),
+                          h.div.class("xc-head-actions").children(
+                            h.div.class("dock-swatches").children(
+                              ...SWATCHES.map((st) =>
+                                h.button
+                                  .key(st)
+                                  .class(`dot dot-${st}`, !model.selectedPhrase && existingHumanMark?.style === st && "is-current")
+                                  .attr("type", "button")
+                                  .attr(
+                                    "title",
+                                    model.selectedPhrase
+                                      ? `Highlight phrase "${model.selectedPhrase}" (${st})`
+                                      : existingHumanMark?.style === st
+                                        ? `Remove ${st} highlight from ${humanRefLabel(sel.canonical)}`
+                                        : `Highlight ${humanRefLabel(sel.canonical)} (${st})`,
+                                  )
+                                  .on("click", Msg.QuickMark({ style: st }))
+                                  .children(st === "underline" ? "U" : ""),
+                              ),
+                            ),
+                            h.button
+                              .class("ico-pill")
+                              .attr("type", "button")
+                              .attr("aria-label", "Close passage modal")
+                              .attr("title", "Close passage modal (Esc)")
+                              .on("click", Msg.ClearSelection())
+                              .children(icon(h, I.close, 15)),
+                          ),
+                        ),
+                        h.div.class("study-modal-body").children(
+                          sel.verses.length > 0
+                            ? (() => {
+                                const slice = sel.verses.slice(0, 4);
+                                const loaded = slice
+                                  .map((vr) => VERSE_BY_REF.get(vr))
+                                  .filter((v): v is VerseEntry => v !== undefined);
+                                if (loaded.length === 0) return null;
+                                return h.blockquote.class("study-verse-quote").children(
+                                  ...loaded.flatMap((v, idx) => [
+                                    ...(idx > 0 ? [h.text(" ")] : []),
+                                    h.sup.class("xc-vnum is-focus").children(String(v.verse)),
+                                    h.text(v.text[model.translation]),
+                                  ]),
+                                  ...(sel.verses.length > 4 ? [h.text(" …")] : []),
+                                );
+                              })()
+                            : null,
+                          // Passage Omnibox: calm plain-prose input + `/` slash command palette + live intent pill
+                          h.div.class("dock-composer-wrap").children(
+                h.form
+                  .class("dock-composer")
+                  .on("submit", Msg.SubmitInline())
+                  .children(
+                    h.div.class("hl-input-stage dock-input-stage").children(
+                      h.div
+                        .class("hl-input-underlay dock-underlay")
+                        .attr("aria-hidden", "true")
+                        .children(
+                          ...(model.inlineDraft
+                            ? tools
+                              ? tools.tokenizeInlineInput(model.inlineDraft).map((tok, i) =>
+                                  tok.kind === "plain"
+                                    ? h.text(tok.text)
+                                    : h.span.key(`iq:${i}`).class(`tok-${tok.kind}`).children(tok.text),
+                                )
+                              : [h.text(model.inlineDraft)]
+                            : []),
+                        ),
+                      h.input
+                        .ref(InlineInputRef)
+                        .class("composer-field hl-input-raw")
+                        .attr("type", "text")
+                        .attr("spellcheck", "false")
+                        .attr("autocomplete", "off")
+                        .attr("placeholder", "Write a note, or type / for commands…")
+                        .value(model.inlineDraft)
+                        .on("input", ({ value, selectionStart }) =>
+                          Msg.InlineInput({ value, cursor: selectionStart ?? value.length }),
+                        )
+                        .on(
+                          "keydown",
+                          ({ key, composing }) => {
+                            if (composing) return undefined;
+                            if (inlineCompletions.length > 0) {
+                              if (key === "ArrowDown") return Msg.InlineCompleteMove({ delta: 1 });
+                              if (key === "ArrowUp") return Msg.InlineCompleteMove({ delta: -1 });
+                              if (key === "Tab" || key === "Enter") {
+                                return Msg.InlineCompleteAccept({ index: model.inlineCompleteIndex });
+                              }
+                              if (key === "Escape") return Msg.InlineCompleteClose();
+                            } else if (key === "Escape") {
+                              return Msg.ClearSelection();
+                            }
+                            return undefined;
+                          },
+                          { preventDefault: true },
+                        ),
+                    ),
+                    inlineIntent
+                      ? h.span.class(`intent-pill intent-${inlineIntent}`).children(`↵ ${inlineIntent}`)
+                      : h.button
+                          .class("slash-btn")
+                          .attr("type", "button")
+                          .attr("title", "Open passage commands (/mark, /xref, /tag, /chain, /blame)")
+                          .on("click", Msg.InlineOpenSlash())
+                          .children("/"),
+                  ),
+                renderAcList(
+                  h,
+                  inlineCompletions,
+                  model.inlineCompleteIndex,
+                  (i) => Msg.InlineCompleteAccept({ index: i }),
+                  "ac-up",
+                ),
+                inlineHint
+                  ? h.div.class("dock-guide-hint").children(
+                      h.span.class("dock-guide-text").children(inlineHint.text),
+                      inlineHint.preview
+                        ? h.code.class("dock-guide-code").children(inlineHint.preview)
+                        : null,
+                    )
+                  : draftSuggestedXrefs.length > 0
+                    ? h.div.class("xref-rec-row is-composer").children(
+                        h.span.class("xref-rec-label").children("Add xref"),
+                        ...draftSuggestedXrefs.map((rec) =>
+                          renderXrefRecPill(`drec:${rec.targetRef}`, rec),
+                        ),
+                      )
+                    : null,
+              ),
+
+              // Whisper-quiet inline Quick Rule Strip (1-click Strong's or phrase highlight rules!)
+              activeQuickRule && quickRuleInfo
+                ? h.div.class("quick-rule-strip").children(
+                    h.div.class("qrs-top").children(
+                      h.div.class("qrs-title-wrap").children(
+                        h.span.class("qrs-kicker").children(existingQuickRule ? "Active rule" : "Rule"),
+                        h.span.class("qrs-title").children(quickRuleInfo.labelText),
+                        quickRuleInfo.glossText
+                          ? h.span.class("qrs-gloss").children(quickRuleInfo.glossText)
+                          : null,
+                        h.span.class("qrs-count").children(
+                          `${quickRuleInfo.matchCount} ${quickRuleInfo.matchCount === 1 ? "verse" : "verses"}`,
+                        ),
+                      ),
+                      h.button
+                        .class("qrs-close")
+                        .attr("type", "button")
+                        .attr("aria-label", "Close quick rule")
+                        .on("click", Msg.CloseQuickRule())
+                        .children(icon(h, I.close, 13)),
+                    ),
+                    h.div.class("qrs-controls").children(
+                      activeQuickRule.strongsCode && activeQuickRule.phrase
+                        ? h.div.class("qrs-seg").children(
+                            h.button
+                              .class("qrs-pill", activeQuickRule.mode === "strongs" && "is-active")
+                              .attr("type", "button")
+                              .on("click", Msg.SetQuickRuleMode({ mode: "strongs" }))
+                              .children(`Strong's ${activeQuickRule.strongsCode}`),
+                            h.button
+                              .class("qrs-pill", activeQuickRule.mode === "phrase" && "is-active")
+                              .attr("type", "button")
+                              .on("click", Msg.SetQuickRuleMode({ mode: "phrase" }))
+                              .children("Word"),
+                          )
+                        : null,
+                      h.div.class("qrs-seg").children(
+                        h.button
+                          .class("qrs-pill", activeQuickRule.scope === "all" && "is-active")
+                          .attr("type", "button")
+                          .on("click", Msg.SetQuickRuleScope({ scope: "all" }))
+                          .children("All"),
+                        quickRuleInfo.bookLabel
+                          ? h.button
+                              .class("qrs-pill", activeQuickRule.scope === "book" && "is-active")
+                              .attr("type", "button")
+                              .on("click", Msg.SetQuickRuleScope({ scope: "book" }))
+                              .children(quickRuleInfo.bookLabel)
+                          : null,
+                        quickRuleInfo.chapterLabel
+                          ? h.button
+                              .class("qrs-pill", activeQuickRule.scope === "chapter" && "is-active")
+                              .attr("type", "button")
+                              .on("click", Msg.SetQuickRuleScope({ scope: "chapter" }))
+                              .children(quickRuleInfo.chapterLabel)
+                          : null,
+                      ),
+                      h.div.class("qrs-swatches").children(
+                        ...SWATCHES.map((st) =>
+                          h.button
+                            .key(`qr:${st}`)
+                            .class(`dot dot-sm dot-${st}`, existingQuickRule?.style === st && "is-current")
+                            .attr("type", "button")
+                            .attr(
+                              "title",
+                              existingQuickRule
+                                ? `Update rule highlight to ${st}`
+                                : `Highlight all ${quickRuleInfo.matchCount} matching verses (${st})`,
+                            )
+                            .on("click", Msg.ApplyQuickRule({ style: st }))
+                            .children(st === "underline" ? "U" : ""),
+                        ),
+                      ),
+                      h.div.class("qrs-actions").children(
+                        existingQuickRule
+                          ? h.button
+                              .class("qrs-ico-btn is-danger")
+                              .attr("type", "button")
+                              .attr("aria-label", "Remove rule")
+                              .attr("title", "Remove this rule from your .leaf file")
+                              .on(
+                                "click",
+                                Msg.DeleteLines({
+                                  startLine: existingQuickRule.line,
+                                  endLine: existingQuickRule.endLine,
+                                }),
+                              )
+                              .children(icon(h, I.trash, 13))
+                          : null,
+                        h.button
+                          .class("qrs-ico-btn")
+                          .attr("type", "button")
+                          .attr("aria-label", "Browse matching verses in Omnibox")
+                          .attr("title", "Browse all matching verses in Omnibox (⌘K)")
+                          .on("click", Msg.OmniSetQuery({ query: `verses where ${quickRuleInfo.where}` }))
+                          .children(icon(h, I.search, 13)),
+                      ),
+                    ),
+                  )
+                : null,
+
+              // Existing notes, cross-refs, incoming backlinks, chains, expandable touch history, AI proposals, and Strong's
+              selNotes.length > 0 || selXrefs.length > 0 || selIncomingXrefs.length > 0 || selRules.length > 0 || selChains.length > 0 || (model.touchHistoryOpen && selTouches.length > 0) || orderedSelStrongs.length > 0
+                ? h.div.class("dock-details").children(
+                    model.touchHistoryOpen && selTouches.length > 0
+                      ? h.div.class("touch-list").children(
+                          ...selTouches.map((t) =>
+                            h.div.key(`td:${t.date}`).class("touch-line").children(
+                              h.span.class("touch-date").children(t.label),
+                              h.span.class("touch-kinds").children(t.summary),
+                            ),
+                          ),
+                        )
+                      : null,
+                    ...selChains.map((ch) =>
+                      h.div.key(`ch:${ch.name}`).class("d-item chain-hop-row").children(
+                        h.span.class("chain-hop-lbl").children(`Chain · ${ch.name}`),
+                        h.span.class("chain-hop-links").children(
+                          ch.prev
+                            ? h.button
+                                .class("qm-xref")
+                                .attr("type", "button")
+                                .on("click", Msg.JumpToRef({ ref: ch.prev }))
+                                .children(`← ${humanRefLabel(ch.prev)}`)
+                            : null,
+                          ch.next
+                            ? h.button
+                                .class("qm-xref")
+                                .attr("type", "button")
+                                .on("click", Msg.JumpToRef({ ref: ch.next }))
+                                .children(`${humanRefLabel(ch.next)} →`)
+                            : null,
+                        ),
+                      ),
+                    ),
+                    selNotes.length > 0
+                      ? h.div.class("dock-notes-section").children(
+                          h.div.class("dock-section-head").children(
+                            icon(h, I.note, 12),
+                            selNotes.length === 1 ? "Note" : `Notes · ${selNotes.length}`,
+                          ),
+                          h.div.class("dock-notes-list").children(
+                            ...selNotes.map((n) => {
+                              const canEdit = isPrimaryFile(n.sourceFile);
+                              const pendingAi = isUnverifiedAi(n.blame);
+                              const computedSet = new Set((n.computedTags ?? []).map((t) => t.toLowerCase()));
+                              if (model.editingNoteStart === n.line) {
+                                return h.form
+                                  .key(`edit:${n.id}`)
+                                  .class("dock-note is-editing note-edit-form")
+                                  .on("submit", Msg.SaveEditNote())
+                                  .children(
+                                    h.textarea
+                                      .class("note-edit-area")
+                                      .attr("rows", String(Math.min(6, Math.max(2, n.text.split("\n").length))))
+                                      .value(model.editingNoteDraft)
+                                      .on("input", ({ value }) => Msg.EditNoteInput({ value }))
+                                      .on(
+                                        "keydown",
+                                        ({ key, meta, ctrl }) => {
+                                          if (key === "Escape") return Msg.CancelEditNote();
+                                          if (key === "Enter" && (meta || ctrl)) return Msg.SaveEditNote();
+                                          return undefined;
+                                        },
+                                        { preventDefault: true },
+                                      ),
+                                    h.div.class("note-edit-actions").children(
+                                      h.button
+                                        .class("drop-pill is-active")
+                                        .attr("type", "submit")
+                                        .attr("title", "Save note (⌘↵)")
+                                        .children(icon(h, I.check, 12), "Save"),
+                                      h.button
+                                        .class("ico-pill")
+                                        .attr("type", "button")
+                                        .attr("aria-label", "Cancel edit")
+                                        .attr("title", "Cancel edit (Esc)")
+                                        .on("click", Msg.CancelEditNote())
+                                        .children(icon(h, I.close, 13)),
+                                      h.span.class("note-edit-hint").children("⌘↵ · Esc"),
+                                    ),
+                                  );
+                              }
+                              return h.article
+                                .key(n.id)
+                                .class(
+                                  "dock-note",
+                                  canEdit && "is-editable",
+                                  pendingAi && "is-ai",
+                                  !pendingAi && n.blame.verifiedBy && "is-verified",
+                                )
+                                .children(
+                                  canEdit
+                                    ? h.div
+                                        .class("dock-note-body is-editable")
+                                        .attr("role", "button")
+                                        .attr("tabindex", "0")
+                                        .attr("title", "Click to edit note")
+                                        .on("click", Msg.StartEditNote({ startLine: n.line, endLine: n.endLine, text: n.text }))
+                                        .on(
+                                          "keydown",
+                                          ({ key }) =>
+                                            key === "Enter" || key === " "
+                                              ? Msg.StartEditNote({ startLine: n.line, endLine: n.endLine, text: n.text })
+                                              : undefined,
+                                          { preventDefault: true },
+                                        )
+                                        .children(...renderNoteRichLines(h, n.text, n.id))
+                                    : h.div
+                                        .class("dock-note-body")
+                                        .children(...renderNoteRichLines(h, n.text, n.id)),
+                                  (noteSuggestedByNoteId.get(n.id)?.length ?? 0) > 0
+                                    ? h.div.class("xref-rec-row is-in-note").children(
+                                        h.span.class("xref-rec-label").children("Add xref"),
+                                        ...(noteSuggestedByNoteId.get(n.id) ?? []).map((rec) =>
+                                          renderXrefRecPill(`nrec:${n.id}:${rec.targetRef}`, rec),
+                                        ),
+                                      )
+                                    : null,
+                                  h.div.class("dock-note-foot", n.tags.length === 0 && "no-tags").children(
+                                    n.tags.length > 0
+                                      ? h.div.class("dock-note-tags").children(
+                                          ...n.tags.map((t) => {
+                                            const isAuto = computedSet.has(t.toLowerCase());
+                                            return h.button
+                                              .key(`ntg:${t}`)
+                                              .class("dock-note-tag", isAuto && "is-auto")
+                                              .attr("type", "button")
+                                              .attr(
+                                                "title",
+                                                isAuto ? `Auto-tagged by rule · click to query ${t}` : `Click to query ${t}`,
+                                              )
+                                              .on("click", Msg.OmniSetQuery({ query: `artifacts where tag = ${t}` }))
+                                              .children(t);
+                                          }),
+                                        )
+                                      : null,
+                                    h.div.class("dock-note-meta").children(
+                                      canEdit
+                                        ? h.button
+                                            .class("dock-note-edit-btn")
+                                            .attr("type", "button")
+                                            .attr("aria-label", "Edit note")
+                                            .attr("title", "Edit note")
+                                            .on("click", Msg.StartEditNote({ startLine: n.line, endLine: n.endLine, text: n.text }))
+                                            .children(icon(h, I.pencil, 12))
+                                        : null,
+                                      blamePill(h, n.blame, n.line, n.endLine, n.sourceFile),
+                                    ),
+                                  ),
+                                );
+                            }),
+                          ),
+                        )
+                      : null,
+                    ...selXrefs.map((x) => {
+                      const target = sel.verses.some((v) => expandRefToVerses(x.from).includes(v))
+                        ? x.to
+                        : x.from;
+                      const relSuffix = x.rel && x.rel !== "see" ? ` · ${x.rel}` : "";
+                      return h.div.key(x.id).class("d-item").children(
+                        h.button
+                          .class("qm-xref")
+                          .attr("type", "button")
+                          .attr(
+                            "title",
+                            x.rel && x.rel !== "see"
+                              ? `Open ${humanRefLabel(target)} (${x.rel})`
+                              : `Open ${humanRefLabel(target)} (cross-reference)`,
+                          )
+                          .on("click", Msg.JumpToRef({ ref: target }))
+                          .children(
+                            icon(h, x.bidirectional ? I.arrowsLeftRight : I.arrow, 12),
+                            `${humanRefLabel(target)}${relSuffix}`,
+                          ),
+                        blamePill(h, x.blame, x.line, x.endLine, x.sourceFile),
+                      );
+                    }),
+                    ...selIncomingXrefs.map((x) => {
+                      const relSuffix = x.rel && x.rel !== "see" ? ` · ${x.rel}` : "";
+                      return h.div.key(`in:${x.id}`).class("d-item").children(
+                        h.button
+                          .class("qm-xref is-incoming")
+                          .attr("type", "button")
+                          .attr("title", `Incoming link from @${x.from}`)
+                          .on("click", Msg.JumpToRef({ ref: x.from }))
+                          .children(icon(h, I.arrowLeft, 12), `${humanRefLabel(x.from)}${relSuffix}`),
+                        blamePill(h, x.blame, x.line, x.endLine, x.sourceFile),
+                      );
+                    }),
+                    ...selRules.map((rm) =>
+                      h.div.key(rm.id).class("d-item").children(
+                        h.span.class("rule-label").children(
+                          h.span.class(`dot dot-xs dot-${rm.style}`),
+                          `Rule · ${rm.ruleName}`,
+                        ),
+                        blamePill(h, rm.blame, rm.line, rm.endLine, rm.sourceFile),
+                      ),
+                    ),
+                    orderedSelStrongs.length > 0
+                      ? h.div.class("verse-strongs").children(
+                          ...orderedSelStrongs
+                            .slice(0, 6)
+                            .map((code) => {
+                              const s = STRONGS_BY_CODE.get(code);
+                              const isRuleOpen =
+                                activeQuickRule?.mode === "strongs" &&
+                                activeQuickRule.strongsCode === code;
+                              const isMatched = matchedPhraseStrongs?.entry.code === code;
+                              return h.button
+                                .key(`ds:${code}`)
+                                .class("strongs-btn", isRuleOpen && "is-active", isMatched && "is-matched")
+                                .attr("type", "button")
+                                .attr(
+                                  "title",
+                                  s
+                                    ? `${s.gloss} — click to highlight all occurrences as a rule`
+                                    : `${code} — click to create highlight rule`,
+                                )
+                                .on(
+                                  "click",
+                                  Msg.OpenQuickRule({
+                                    mode: "strongs",
+                                    strongsCode: code,
+                                    phrase: isMatched ? model.selectedPhrase : null,
+                                  }),
+                                )
+                                .children(s ? `${code} ${s.lemma} (${s.translit})` : code);
+                            }),
+                        )
+                      : null,
+                  )
+                : null,
+                        ),
+                      ]),
+                ),
+            )
+        : null
+  );
+}

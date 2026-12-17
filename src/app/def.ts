@@ -1,0 +1,1529 @@
+import { Schema } from "effect";
+import { Command, type Component, UiSchema, type View } from "effect/ui";
+import { Html, HtmlCommand } from "effect/ui/html";
+import {
+  DebounceGitHubPush,
+  type GitHubSyncOutcome,
+  LoadBookBsb,
+  LoadBookKjv,
+  LoadStudyTools,
+  type ObsidianSyncOutcome,
+  SaveWorkspace,
+  SendAccountEdit,
+} from "../storage";
+import { formatActorDisplay } from "../core/actor-display";
+import { computeLayersSignature } from "../core/github-sync";
+import { hasSemanticLeafChanges } from "../core/workspace";
+import {
+  buildVerseRange,
+  expandRefToVerses,
+  humanRefLabel,
+  parseRef,
+  readerHrefForRef,
+  splitTextWithAtRefs,
+  type Translation,
+} from "../core/bible";
+import {
+  demoStudyProvider,
+  getProviderRevision,
+  isBookBsbLoaded,
+  isBookKjvLoaded,
+  isBookStrongsLoaded,
+  isChapterHydrated,
+  LOADED_CHAPTER_SET,
+  nextLoadedChapter,
+  VERSE_BY_REF,
+} from "../demo-provider";
+import {
+  type Blame,
+  extractAllTags,
+  type MarkArtifact,
+  type MarkStyle,
+  type NoteArtifact,
+  type ParsedDocument,
+  parseDocument,
+  type XrefArtifact,
+} from "../core/parser";
+import { applyTagRules, evaluateRules } from "../core/query";
+import { isUnverifiedAi } from "../core/omnibox-clauses";
+import { PRESETS } from "../core/presets";
+import type {
+  CompletionItem,
+  HighlightToken,
+  QueryCompleteContext,
+  StudyTools,
+} from "../study-tools-types";
+import { getStudyTools } from "../study-tools-loader";
+
+export const Panel = Schema.Literals(["none", "chapter", "display", "omni", "script", "shortcuts"]);
+export type Panel = typeof Panel.Type;
+
+export const ScriptTab = Schema.Literals(["source", "history", "ir", "spec"]);
+export type ScriptTab = typeof ScriptTab.Type;
+
+export const ScriptScope = Schema.Literals(["chapter", "all"]);
+export type ScriptScope = typeof ScriptScope.Type;
+
+export const ChapterEditorDraft = Schema.Struct({
+  chapter: Schema.String,
+  sourceSnapshot: Schema.String,
+  text: Schema.String,
+});
+
+export const ReadingFont = Schema.Literals(["newsreader", "literata", "sans", "mono"]);
+export type ReadingFont = typeof ReadingFont.Type;
+
+export const MarginNotesMode = Schema.Literals(["markers", "preview"]);
+export type MarginNotesMode = typeof MarginNotesMode.Type;
+
+export const OrderModeSchema = Schema.Literals([
+  "canonical",
+  "chronological",
+  "recent",
+  "date-added",
+  "date-modified",
+]);
+export type OrderModeVal = typeof OrderModeSchema.Type;
+
+export const OverlayLayer = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  source: Schema.String,
+  enabled: Schema.Boolean,
+});
+export type OverlayLayer = typeof OverlayLayer.Type;
+
+export const StudyCommit = Schema.Struct({
+  id: Schema.String,
+  message: Schema.String,
+  timestampSec: Schema.Number,
+  source: Schema.String,
+  layers: Schema.Array(OverlayLayer),
+});
+export type StudyCommit = typeof StudyCommit.Type;
+
+export const PendingImport = Schema.Struct({
+  ok: Schema.Boolean,
+  filename: Schema.String,
+  format: Schema.String,
+  leafSource: Schema.String,
+  tag: Schema.String,
+  summary: Schema.String,
+  warningCount: Schema.Number,
+  warnings: Schema.Array(Schema.String),
+  error: Schema.NullOr(Schema.String),
+  hint: Schema.NullOr(Schema.String),
+});
+
+export const ImportErrorState = Schema.Struct({
+  filename: Schema.String,
+  format: Schema.String,
+  error: Schema.String,
+  hint: Schema.String,
+  warnings: Schema.Array(Schema.String),
+});
+
+export const GitHubSyncStatus = Schema.Literals([
+  "disconnected",
+  "connecting",
+  "picking_repo",
+  "needs_init",
+  "needs_choice",
+  "syncing",
+  "synced",
+  "pending",
+  "offline",
+  "error",
+]);
+export type GitHubSyncStatus = typeof GitHubSyncStatus.Type;
+
+export const GitHubRepoItem = Schema.Struct({
+  fullName: Schema.String,
+  owner: Schema.String,
+  name: Schema.String,
+  defaultBranch: Schema.String,
+  isPrivate: Schema.Boolean,
+});
+
+export const GitHubRemoteCommitItem = Schema.Struct({
+  sha: Schema.String,
+  shortSha: Schema.String,
+  parentSha: Schema.NullOr(Schema.String),
+  message: Schema.String,
+  author: Schema.String,
+  timestampSec: Schema.Number,
+  htmlUrl: Schema.String,
+});
+
+export const GitHubLoadedDiff = Schema.Struct({
+  sha: Schema.String,
+  currentSource: Schema.String,
+  parentSource: Schema.String,
+});
+
+export const GitHubConnectionInfo = Schema.Struct({
+  login: Schema.String,
+  owner: Schema.String,
+  repo: Schema.String,
+  branch: Schema.String,
+  path: Schema.String,
+  lastSyncedAt: Schema.NullOr(Schema.Number),
+  autoSync: Schema.Boolean,
+  remoteExists: Schema.Boolean,
+  syncedSource: Schema.NullOr(Schema.String),
+  syncedLayersSig: Schema.String,
+});
+
+export const QuickRuleMode = Schema.Literals(["strongs", "phrase"]);
+export type QuickRuleMode = typeof QuickRuleMode.Type;
+export const QuickRuleScope = Schema.Literals(["all", "book", "chapter"]);
+export type QuickRuleScope = typeof QuickRuleScope.Type;
+export const QuickRuleDraftSchema = Schema.Struct({
+  mode: QuickRuleMode,
+  strongsCode: Schema.NullOr(Schema.String),
+  phrase: Schema.NullOr(Schema.String),
+  scope: QuickRuleScope,
+});
+export type QuickRuleDraft = typeof QuickRuleDraftSchema.Type;
+export const XrefPreviewSchema = Schema.Struct({
+  anchorRef: Schema.String,
+  targetRef: Schema.String,
+});
+
+export const Model = Schema.Struct({
+  presetId: Schema.String,
+  source: Schema.String,
+  // Optional read-only overlay layers (empty by default so single-file + tags stays zero-clutter)
+  layers: Schema.Array(OverlayLayer),
+  commits: Schema.Array(StudyCommit),
+  commitDraft: Schema.String,
+  expandedCommitId: Schema.NullOr(Schema.String),
+  pendingImport: Schema.NullOr(PendingImport),
+  importError: Schema.NullOr(ImportErrorState),
+  pasteImportOpen: Schema.Boolean,
+  pasteImportDraft: Schema.String,
+  exportMenuOpen: Schema.Boolean,
+  // Read-only zero-server share link modal (`/s#v1.<payload>`)
+  shareModalOpen: Schema.Boolean,
+  shareScope: Schema.Literals(["full", "chapter", "book", "query"]),
+  shareQuery: Schema.String,
+  shareTitle: Schema.String,
+  shareReqSeq: Schema.Number,
+  shareBuilding: Schema.Boolean,
+  shareUrl: Schema.NullOr(Schema.String),
+  shareHashChars: Schema.Number,
+  shareTooLarge: Schema.Boolean,
+  shareSummary: Schema.String,
+  sharePreviewLeaf: Schema.String,
+  sharePreviewOpen: Schema.Boolean,
+  shareError: Schema.NullOr(Schema.String),
+  shareCopied: Schema.Boolean,
+  // Infinite scroll stream of consecutive chapters
+  visibleChapters: Schema.Array(Schema.String),
+  currentChapter: Schema.String,
+  navElevated: Schema.Boolean,
+  navShowTitle: Schema.Boolean,
+  pendingScrollRef: Schema.NullOr(Schema.String),
+  openPanel: Panel,
+  scriptTab: ScriptTab,
+  scriptScope: ScriptScope,
+  chapterEditorDraft: Schema.NullOr(ChapterEditorDraft),
+  // Contiguous verse range drag-selection ("ROM.8.1" -> "ROM.8.4") & native phrase selection
+  selAnchor: Schema.NullOr(Schema.String),
+  selFocus: Schema.NullOr(Schema.String),
+  isDragging: Schema.Boolean,
+  selectedPhrase: Schema.NullOr(Schema.String),
+  // In-place note editing inside Selection Dock
+  editingNoteStart: Schema.NullOr(Schema.Number),
+  editingNoteEnd: Schema.NullOr(Schema.Number),
+  editingNoteDraft: Schema.String,
+  touchHistoryOpen: Schema.Boolean,
+  quickRule: Schema.NullOr(QuickRuleDraftSchema),
+  xrefPreview: Schema.NullOr(XrefPreviewSchema),
+  // Bear inline composer inside selection dock
+  inlineDraft: Schema.String,
+  inlineCursor: Schema.Number,
+  inlineCompleteOpen: Schema.Boolean,
+  inlineCompleteIndex: Schema.Number,
+  // ⌘K Omnibox
+  omniInput: Schema.String,
+  omniCursor: Schema.Number,
+  omniIndex: Schema.Number,
+  omniCompleteOpen: Schema.Boolean,
+  omniCompleteIndex: Schema.Number,
+  omniHistory: Schema.Array(Schema.String),
+  filterPickerOpen: Schema.Boolean,
+  filterSearch: Schema.String,
+  // Script drawer autocomplete
+  editorCursor: Schema.Number,
+  editorCompleteOpen: Schema.Boolean,
+  editorCompleteIndex: Schema.Number,
+  copiedItem: Schema.NullOr(Schema.Literals(["curl", "skill"])),
+  // Zero-account front door & whole-window migration drop wedge
+  welcomeDismissed: Schema.Boolean,
+  fileDropActive: Schema.Boolean,
+  // First-party route.bible account + live personal `.leaf` Durable Object (`UserLeafDO`)
+  accountUserId: Schema.NullOr(Schema.String),
+  accountUserName: Schema.NullOr(Schema.String),
+  accountStatus: Schema.Literals(["disconnected", "connecting", "connected", "reconnecting"]),
+  accountJustSignedIn: Schema.Boolean,
+  accountRev: Schema.Number,
+  accountMarksCount: Schema.Number,
+  accountNotesCount: Schema.Number,
+  accountReadsCount: Schema.Number,
+  accountError: Schema.NullOr(Schema.String),
+  // Automatic GitHub cold-storage backup managed by UserLeafDO.alarm()
+  coldBackupConnected: Schema.Boolean,
+  coldBackupOwner: Schema.NullOr(Schema.String),
+  coldBackupRepo: Schema.NullOr(Schema.String),
+  coldBackupBranch: Schema.String,
+  coldBackupPath: Schema.String,
+  coldBackupDirty: Schema.Boolean,
+  coldBackupLastAt: Schema.NullOr(Schema.Number),
+  coldBackupBusy: Schema.Boolean,
+  coldBackupError: Schema.NullOr(Schema.String),
+  exportsSectionOpen: Schema.Boolean,
+  // Local-first Obsidian / folder sync (File System Access API, zero accounts)
+  obsFolderName: Schema.NullOr(Schema.String),
+  obsLastSyncedAt: Schema.NullOr(Schema.Number),
+  obsSyncing: Schema.Boolean,
+  obsError: Schema.NullOr(Schema.String),
+  // Optional Single-Repo GitHub Sync (quiet opt-in; collapsed by default)
+  ghSectionOpen: Schema.Boolean,
+  ghOAuthEnabled: Schema.Boolean,
+  ghStatus: GitHubSyncStatus,
+  ghLogin: Schema.NullOr(Schema.String),
+  ghOwner: Schema.NullOr(Schema.String),
+  ghRepo: Schema.NullOr(Schema.String),
+  ghBranch: Schema.String,
+  ghPath: Schema.String,
+  ghAutoSync: Schema.Boolean,
+  ghRemoteExists: Schema.Boolean,
+  ghSyncedSource: Schema.NullOr(Schema.String),
+  ghSyncedLayersSig: Schema.String,
+  ghError: Schema.NullOr(Schema.String),
+  ghRepos: Schema.Array(GitHubRepoItem),
+  ghRemoteCommits: Schema.Array(GitHubRemoteCommitItem),
+  ghLoadedDiff: Schema.NullOr(GitHubLoadedDiff),
+  ghLoadingDiffSha: Schema.NullOr(Schema.String),
+  ghRestoringSha: Schema.NullOr(Schema.String),
+  ghTokenFormOpen: Schema.Boolean,
+  ghRepoDraft: Schema.String,
+  ghBranchDraft: Schema.String,
+  ghPathDraft: Schema.String,
+  ghTokenDraft: Schema.String,
+  syncEditRev: Schema.Number,
+  // Reading preferences & lazy hydration state
+  translation: Schema.Literals(["BSB", "KJV"]),
+  viewV11n: Schema.Literals(["eng", "org"]),
+  layout: Schema.Literals(["paragraph", "vbv"]),
+  marginNotes: MarginNotesMode,
+  toggledMarginRefs: Schema.Array(Schema.String),
+  theme: Schema.Literals(["paper", "ink"]),
+  font: ReadingFont,
+  orderMode: OrderModeSchema,
+  authorId: Schema.String,
+  authorDraft: Schema.String,
+  keybindings: Schema.Record(Schema.String, Schema.String),
+  recordingShortcutId: Schema.NullOr(Schema.String),
+  dataRev: Schema.Number,
+  skillMd: Schema.NullOr(Schema.String),
+});
+export type Model = typeof Model.Type;
+
+export const Msg = UiSchema.TaggedEnum({
+  TogglePanel: { panel: Panel },
+  ClosePanels: {},
+  SelectChapter: { chapter: Schema.String },
+  JumpToRef: { ref: Schema.String },
+  // Infinite Scroll
+  AppendNextChapter: {},
+  PrependPrevChapter: {},
+  ScrollViewportChanged: {
+    chapter: Schema.String,
+    elevated: Schema.Boolean,
+    showTitle: Schema.Boolean,
+  },
+  // Drag-to-select multiple verses in sequence (or click chapter/book heading)
+  VersePointerDown: { ref: Schema.String, shift: Schema.Boolean },
+  OpenVerseDock: { ref: Schema.String },
+  SelectScopeRef: { ref: Schema.String },
+  VersePointerEnter: { ref: Schema.String },
+  DocumentPointerUp: {},
+  CapturedPhrase: { phrase: Schema.NullOr(Schema.String) },
+  ClearPhrase: {},
+  ClearSelection: {},
+  // In-place note editing
+  StartEditNote: { startLine: Schema.Number, endLine: Schema.Number, text: Schema.String },
+  EditNoteInput: { value: Schema.String },
+  SaveEditNote: {},
+  CancelEditNote: {},
+  ToggleTouchHistory: {},
+  // Inline Bear composer for the selected verse(s)
+  InlineInput: { value: Schema.String, cursor: Schema.Number },
+  InlineOpenSlash: {},
+  InlineCompleteMove: { delta: Schema.Number },
+  InlineCompleteAccept: { index: Schema.Number },
+  InlineCompleteClose: {},
+  SubmitInline: {},
+  QuickMark: { style: Schema.String },
+  QuickAddXref: {
+    anchorRef: Schema.String,
+    targetRef: Schema.String,
+    bidirectional: Schema.Boolean,
+  },
+  OpenXrefPreview: { anchorRef: Schema.String, targetRef: Schema.String },
+  CloseXrefPreview: {},
+  OpenQuickRule: {
+    mode: QuickRuleMode,
+    strongsCode: Schema.NullOr(Schema.String),
+    phrase: Schema.NullOr(Schema.String),
+  },
+  SetQuickRuleScope: { scope: QuickRuleScope },
+  SetQuickRuleMode: { mode: QuickRuleMode },
+  CloseQuickRule: {},
+  ApplyQuickRule: { style: Schema.String },
+  MarkReadToday: { ref: Schema.String },
+  // ⌘K Omnibox
+  OmniInput: { value: Schema.String, cursor: Schema.Number },
+  OmniMove: { delta: Schema.Number },
+  OmniHoverAt: { index: Schema.Number },
+  OmniConfirm: {},
+  OmniConfirmAt: { index: Schema.Number },
+  OmniTabComplete: { shift: Schema.Boolean },
+  OmniCompleteMove: { delta: Schema.Number },
+  OmniSetQuery: { query: Schema.String },
+  OmniClearHistory: {},
+  OmniPickComplete: { index: Schema.Number },
+  OmniToggleFilterPicker: {},
+  OmniFilterSearch: { value: Schema.String },
+  OmniSetTarget: { target: Schema.String },
+  OmniToggleClause: { clause: Schema.String, defaultTarget: Schema.NullOr(Schema.String) },
+  OmniReplaceClause: { oldClause: Schema.String, newClause: Schema.String },
+  OmniCustomClauseValue: { oldClause: Schema.String, field: Schema.String, op: Schema.String },
+  OmniSetGroupBy: { groupBy: Schema.NullOr(Schema.String) },
+  OmniPinAsRule: { style: Schema.String },
+  // Strict blame verification, deletion & gentle syntax fixes
+  VerifyLine: { line: Schema.Number },
+  DeleteLines: { startLine: Schema.Number, endLine: Schema.Number },
+  ApplyGuideFix: { line: Schema.Number, code: Schema.String, fixId: Schema.String },
+  ApplyAllGuideFixes: {},
+  // Layer 2 Script drawer
+  SetScriptTab: { tab: ScriptTab },
+  SetScriptScope: { scope: ScriptScope },
+  EditorInput: { value: Schema.String, cursor: Schema.Number },
+  EditorCursorMoved: { cursor: Schema.Number },
+  EditorCompleteMove: { delta: Schema.Number },
+  EditorCompleteAccept: { index: Schema.Number },
+  EditorCompleteClose: {},
+  FormatSource: {},
+  ApplyOrder: { mode: OrderModeSchema },
+  // Real .leaf file persistence, clean Markdown/Obsidian export & folder sync, Git bundle history
+  ExportLeaf: {},
+  ExportMarkdown: { wikilinks: Schema.Boolean },
+  ExportHtml: {},
+  ExportCsv: {},
+  ExportJson: {},
+  ExportGitRepo: {},
+  OpenShareModal: {
+    scope: Schema.optional(Schema.Literals(["full", "chapter", "book", "query"])),
+    query: Schema.optional(Schema.String),
+  },
+  CloseShareModal: {},
+  SetShareScope: { scope: Schema.Literals(["full", "chapter", "book", "query"]) },
+  SetShareQuery: { value: Schema.String },
+  SetShareTitle: { value: Schema.String },
+  ToggleSharePreview: {},
+  ShareLinkBuilt: {
+    ok: Schema.Boolean,
+    requestSeq: Schema.Number,
+    url: Schema.NullOr(Schema.String),
+    rawBytes: Schema.Number,
+    hashChars: Schema.Number,
+    tooLarge: Schema.Boolean,
+    summary: Schema.String,
+    leafSource: Schema.String,
+    error: Schema.NullOr(Schema.String),
+  },
+  CopyShareLink: {},
+  OpenSharePreview: {},
+  ObsidianLinkFolder: {},
+  ObsidianSyncNow: {},
+  ObsidianUnlinkFolder: {},
+  ObsidianSyncDone: {
+    ok: Schema.Boolean,
+    folderName: Schema.NullOr(Schema.String),
+    source: Schema.NullOr(Schema.String),
+    filesWritten: Schema.Number,
+    bookCount: Schema.Number,
+    chainCount: Schema.Number,
+    importedMdCount: Schema.Number,
+    lastSyncedAt: Schema.NullOr(Schema.Number),
+    error: Schema.NullOr(Schema.String),
+  },
+  ToggleGitHubSection: {},
+  ToggleExportsSection: {},
+  ToggleExportMenu: {},
+  OpenExportMenu: {},
+  CloseExportMenu: {},
+  QuickAddChapterNote: {},
+  DismissImportError: {},
+  ColdBackupAction: { action: Schema.Literals(["backup", "pull"]) },
+  ColdBackupDisconnect: {},
+  ColdBackupDone: {
+    ok: Schema.Boolean,
+    connected: Schema.Boolean,
+    owner: Schema.NullOr(Schema.String),
+    repo: Schema.NullOr(Schema.String),
+    branch: Schema.NullOr(Schema.String),
+    path: Schema.NullOr(Schema.String),
+    dirty: Schema.Boolean,
+    lastBackedUpAt: Schema.NullOr(Schema.Number),
+    nextBackupAt: Schema.NullOr(Schema.Number),
+    error: Schema.NullOr(Schema.String),
+  },
+  DismissWelcome: {},
+  FileDropHover: { active: Schema.Boolean },
+  AccountStartSignIn: {},
+  AccountSignInFailed: { error: Schema.String },
+  AccountSignOut: {},
+  AccountEventReceived: {
+    type: Schema.Literals(["status", "snapshot", "sync_update", "error"]),
+    status: Schema.NullOr(Schema.Literals(["connecting", "connected", "reconnecting", "disconnected"])),
+    rev: Schema.NullOr(Schema.Number),
+    source: Schema.NullOr(Schema.String),
+    userId: Schema.NullOr(Schema.String),
+    userName: Schema.NullOr(Schema.String),
+    self: Schema.Boolean,
+    marks: Schema.NullOr(Schema.Number),
+    notes: Schema.NullOr(Schema.Number),
+    reads: Schema.NullOr(Schema.Number),
+    coldBackup: Schema.NullOr(
+      Schema.Struct({
+        configured: Schema.Boolean,
+        connected: Schema.Boolean,
+        owner: Schema.NullOr(Schema.String),
+        repo: Schema.NullOr(Schema.String),
+        branch: Schema.String,
+        path: Schema.String,
+        dirty: Schema.Boolean,
+        lastBackedUpAt: Schema.NullOr(Schema.Number),
+        nextBackupAt: Schema.NullOr(Schema.Number),
+        lastError: Schema.NullOr(Schema.String),
+      }),
+    ),
+    error: Schema.NullOr(Schema.String),
+  },
+  OpenGraphView: { tab: Schema.Literals(["xrefs", "history"]) },
+  CommitDraftInput: { value: Schema.String },
+  ToggleCommitDiff: { id: Schema.String },
+  SaveCommitSnapshot: {},
+  RestoreCommit: { id: Schema.String },
+  ImportLeaf: {},
+  OpenPasteImport: {},
+  ClosePasteImport: {},
+  PasteImportInput: { value: Schema.String },
+  SubmitPasteImport: {},
+  LoadedLeafFile: {
+    file: Schema.NullOr(Schema.Struct({ filename: Schema.String, content: Schema.String })),
+  },
+  SetImportTag: { tag: Schema.String },
+  CommitImportMerge: {},
+  CommitImportLayer: {},
+  CommitImportReplace: {},
+  CancelImport: {},
+  ToggleLayer: { id: Schema.String },
+  RemoveLayer: { id: Schema.String },
+  FoldLayerIntoPrimary: { id: Schema.String },
+  CopySkillCurl: {},
+  CopySkillMd: {},
+  // Single-Repo GitHub Sync & IndexedDB vault hydration
+  OpenSyncPanel: {},
+  VaultHydrated: {
+    source: Schema.NullOr(Schema.String),
+    layers: Schema.Array(OverlayLayer),
+    commits: Schema.Array(StudyCommit),
+    oauthEnabled: Schema.Boolean,
+    connection: Schema.NullOr(GitHubConnectionInfo),
+    obsidianFolder: Schema.NullOr(
+      Schema.Struct({
+        folderName: Schema.String,
+        lastSyncedAt: Schema.NullOr(Schema.Number),
+      }),
+    ),
+    account: Schema.NullOr(
+      Schema.Struct({
+        userId: Schema.String,
+        userName: Schema.String,
+        origin: Schema.String,
+      }),
+    ),
+    accountJustSignedIn: Schema.Boolean,
+    accountError: Schema.NullOr(Schema.String),
+    oauthCode: Schema.NullOr(Schema.String),
+    oauthInstallationId: Schema.NullOr(Schema.Number),
+    oauthError: Schema.NullOr(Schema.String),
+  },
+  GitHubStartOAuth: { intent: Schema.Literals(["install", "signin"]) },
+  GitHubOAuthFailed: { error: Schema.String },
+  GitHubOAuthCompleted: {
+    ok: Schema.Boolean,
+    login: Schema.NullOr(Schema.String),
+    repos: Schema.Array(GitHubRepoItem),
+    error: Schema.NullOr(Schema.String),
+  },
+  GitHubToggleTokenForm: {},
+  GitHubRepoDraftInput: { value: Schema.String },
+  GitHubBranchDraftInput: { value: Schema.String },
+  GitHubPathDraftInput: { value: Schema.String },
+  GitHubTokenDraftInput: { value: Schema.String },
+  GitHubPickRepo: { fullName: Schema.String, branch: Schema.String },
+  GitHubConnectSubmit: {},
+  StartBlankStudy: {},
+  GitHubSyncNow: {},
+  GitHubBackgroundPull: {},
+  GitHubPushDebounceFired: { rev: Schema.Number, flush: Schema.Boolean },
+  GitHubSyncDone: {
+    ok: Schema.Boolean,
+    offline: Schema.Boolean,
+    action: Schema.Literals([
+      "connected",
+      "needs_init",
+      "needs_choice",
+      "pulled",
+      "pushed",
+      "merged",
+      "unchanged",
+      "error",
+    ]),
+    source: Schema.NullOr(Schema.String),
+    layers: Schema.NullOr(Schema.Array(OverlayLayer)),
+    remoteLineCount: Schema.Number,
+    connection: Schema.NullOr(GitHubConnectionInfo),
+    commits: Schema.Array(GitHubRemoteCommitItem),
+    error: Schema.NullOr(Schema.String),
+  },
+  ToggleRemoteCommitDiff: { sha: Schema.String, parentSha: Schema.NullOr(Schema.String) },
+  RemoteCommitDiffLoaded: {
+    ok: Schema.Boolean,
+    sha: Schema.String,
+    currentSource: Schema.String,
+    parentSource: Schema.String,
+    error: Schema.NullOr(Schema.String),
+  },
+  RestoreRemoteCommit: { sha: Schema.String, shortSha: Schema.String, message: Schema.String },
+  RemoteCommitRestored: {
+    ok: Schema.Boolean,
+    sha: Schema.String,
+    shortSha: Schema.String,
+    message: Schema.String,
+    source: Schema.NullOr(Schema.String),
+    error: Schema.NullOr(Schema.String),
+  },
+  // Reading prefs & async lazy loaders
+  SetTranslation: { translation: Schema.Literals(["BSB", "KJV"]) },
+  SetV11n: { v11n: Schema.Literals(["eng", "org"]) },
+  SetLayout: { layout: Schema.Literals(["paragraph", "vbv"]) },
+  SetMarginNotes: { mode: MarginNotesMode },
+  ToggleMarginNote: { ref: Schema.String },
+  SetFont: { font: ReadingFont },
+  SetTheme: { theme: Schema.Literals(["paper", "ink"]) },
+  ToggleTheme: {},
+  AuthorDraftInput: { value: Schema.String },
+  CommitAuthor: {},
+  StartRecordShortcut: { id: Schema.String },
+  CancelRecordShortcut: {},
+  SetShortcutBinding: { id: Schema.String, combo: Schema.String },
+  ResetShortcuts: {},
+  DataHydrated: {},
+  SkillMdLoaded: { content: Schema.String },
+  FormattedSource: { source: Schema.String },
+  OrderedSource: { source: Schema.String, mode: OrderModeSchema, openScript: Schema.Boolean },
+  ImportReady: { pending: PendingImport },
+  Noop: {},
+});
+export type Msg = typeof Msg.Type;
+export type AppCmd = Command.Command<Msg | Component.Noop>;
+export type AppUpdate = Component.Update<Model, Msg, never, {}, {}, Msg>;
+export type AppStep = Model | Component.Step<Model, Msg, never, never, {}>;
+export type AppDispatcher = ($: AppUpdate, msg: Msg) => AppStep;
+export type AppHandlerMap<Tags extends Msg["_tag"] = Msg["_tag"]> = {
+  readonly [T in Tags]: ($: AppUpdate, msg: Extract<Msg, { readonly _tag: T }>) => AppStep;
+};
+
+export const AppDef = Html.component({
+  name: "InterleafApp",
+  model: Model,
+  message: Msg,
+});
+
+export const InlineInputRef = Html.ref("DockInlineInput", "input");
+export const OmniInputRef = Html.ref("OmniBoxInput", "input");
+export const OmniRowRef = Html.ref("OmniBoxRow", "div");
+export const FilterSearchRef = Html.ref("OmniFilterSearchInput", "input");
+export const ScriptEditorRef = Html.ref("ScriptSourceEditor", "textarea");
+export const ReaderTopRef = Html.ref("ReaderTopAnchor", "div");
+export const VerseRef = Html.ref("ReaderVerse", "span");
+
+export const SWATCHES: readonly MarkStyle[] = ["gold", "blue", "green", "pink", "underline"];
+
+export function icon(h: Html.H<Msg>, d: string, size = 16) {
+  return h.svg
+    .class("ico")
+    .attrs({
+      viewBox: "0 0 256 256",
+      width: String(size),
+      height: String(size),
+      fill: "currentColor",
+      "aria-hidden": "true",
+    })
+    .children(h.path.attrs({ d }));
+}
+
+export function interleafBrandIcon(h: Html.H<Msg>, size = 18) {
+  return h.svg
+    .class("ico")
+    .attrs({
+      viewBox: "0 0 32 32",
+      width: String(size),
+      height: String(size),
+      fill: "none",
+      "aria-hidden": "true",
+    })
+    .children(
+      h.rect.attrs({
+        x: "4.5",
+        y: "4.5",
+        width: "23",
+        height: "23",
+        stroke: "currentColor",
+        "stroke-width": "1.9",
+      }),
+      h.line.attrs({
+        x1: "16",
+        y1: "4.5",
+        x2: "16",
+        y2: "27.5",
+        stroke: "currentColor",
+        "stroke-width": "1.35",
+        opacity: "0.78",
+      }),
+      h.line.attrs({
+        x1: "4.5",
+        y1: "16",
+        x2: "27.5",
+        y2: "16",
+        stroke: "currentColor",
+        "stroke-width": "1.35",
+        opacity: "0.78",
+      }),
+      h.line.attrs({
+        x1: "4.5",
+        y1: "4.5",
+        x2: "27.5",
+        y2: "27.5",
+        stroke: "currentColor",
+        "stroke-width": "1.2",
+        opacity: "0.62",
+      }),
+      h.line.attrs({
+        x1: "27.5",
+        y1: "4.5",
+        x2: "4.5",
+        y2: "27.5",
+        stroke: "currentColor",
+        "stroke-width": "1.2",
+        opacity: "0.62",
+      }),
+    );
+}
+
+export function bookOpenIcon(h: Html.H<Msg>, size = 16) {
+  return h.svg
+    .class("ico")
+    .attrs({
+      viewBox: "0 0 256 256",
+      width: String(size),
+      height: String(size),
+      fill: "none",
+      stroke: "currentColor",
+      "stroke-width": "18",
+      "stroke-linecap": "round",
+      "stroke-linejoin": "round",
+      "aria-hidden": "true",
+    })
+    .children(
+      h.path.attrs({
+        d: "M128,84a28,28,0,0,0-28-28H32a8,8,0,0,0-8,8V184a8,8,0,0,0,8,8H100a28,28,0,0,1,28,28V84a28,28,0,0,1,28-28h68a8,8,0,0,1,8,8V184a8,8,0,0,1-8,8H156a28,28,0,0,0-28,28",
+      }),
+    );
+}
+
+export const I = {
+  caret:
+    "M213.66,101.66l-80,80a8,8,0,0,1-11.32,0l-80-80A8,8,0,0,1,53.66,90.34L128,164.69l74.34-74.35a8,8,0,0,1,11.32,11.32Z",
+  caretUp:
+    "M213.66,165.66a8,8,0,0,1-11.32,0L128,91.31,53.66,165.66a8,8,0,0,1-11.32-11.32l80-80a8,8,0,0,1,11.32,0l80,80A8,8,0,0,1,213.66,165.66Z",
+  search:
+    "M229.66,218.34l-50.07-50.06a88.11,88.11,0,1,0-11.31,11.31l50.06,50.07a8,8,0,0,0,11.32-11.32ZM40,112a72,72,0,1,1,72,72A72.08,72.08,0,0,1,40,112Z",
+  code:
+    "M69.12,94.15,28.5,128l40.62,33.85a8,8,0,1,1-10.24,12.29l-48-40a8,8,0,0,1,0-12.29l48-40a8,8,0,0,1,10.24,12.3Zm176,27.7-48-40a8,8,0,1,0-10.24,12.3L227.5,128l-40.62,33.85a8,8,0,1,0,10.24,12.29l48-40a8,8,0,0,0,0-12.29ZM162.73,32.48a8,8,0,0,0-10.25,4.79l-64,176a8,8,0,0,0,4.79,10.26A8.14,8.14,0,0,0,96,224a8,8,0,0,0,7.52-5.27l64-176A8,8,0,0,0,162.73,32.48Z",
+  close:
+    "M205.66,194.34a8,8,0,0,1-11.32,11.32L128,139.31,61.66,205.66a8,8,0,0,1-11.32-11.32L116.69,128,50.34,61.66A8,8,0,0,1,61.66,50.34L128,116.69l66.34-66.35a8,8,0,0,1,11.32,11.32L139.31,128Z",
+  arrow:
+    "M221.66,133.66l-72,72a8,8,0,0,1-11.32-11.32L196.69,136H40a8,8,0,0,1,0-16H196.69L138.34,61.66a8,8,0,0,1,11.32-11.32l72,72A8,8,0,0,1,221.66,133.66Z",
+  arrowLeft:
+    "M224,128a8,8,0,0,1-8,8H59.31l58.35,58.34a8,8,0,0,1-11.32,11.32l-72-72a8,8,0,0,1,0-11.32l72-72a8,8,0,0,1,11.32,11.32L59.31,120H216A8,8,0,0,1,224,128Z",
+  arrowUp:
+    "M205.66,117.66a8,8,0,0,1-11.32,0L136,59.31V216a8,8,0,0,1-16,0V59.31L61.66,117.66a8,8,0,0,1-11.32-11.32l72-72a8,8,0,0,1,11.32,0l72,72A8,8,0,0,1,205.66,117.66Z",
+  arrowDown:
+    "M205.66,149.66l-72,72a8,8,0,0,1-11.32,0l-72-72a8,8,0,0,1,11.32-11.32L120,196.69V40a8,8,0,0,1,16,0V196.69l58.34-58.35a8,8,0,0,1,11.32,11.32Z",
+  arrowUpRight:
+    "M200,64V168a8,8,0,0,1-16,0V83.31L69.66,197.66a8,8,0,0,1-11.32-11.32L172.69,72H88a8,8,0,0,1,0-16H192A8,8,0,0,1,200,64Z",
+  arrowsLeftRight:
+    "M213.66,181.66l-32,32a8,8,0,0,1-11.32-11.32L188.69,184H48a8,8,0,0,1,0-16H188.69l-18.35-18.34a8,8,0,0,1,11.32-11.32l32,32A8,8,0,0,1,213.66,181.66Zm-139.32-64a8,8,0,0,0,11.32-11.32L67.31,88H208a8,8,0,0,0,0-16H67.31L85.66,53.66A8,8,0,0,0,74.34,42.34l-32,32a8,8,0,0,0,0,11.32Z",
+  info:
+    "M128,24A104,104,0,1,0,232,128,104.11,104.11,0,0,0,128,24Zm0,192a88,88,0,1,1,88-88A88.1,88.1,0,0,1,128,216Zm16-40a8,8,0,0,1-8,8,16,16,0,0,1-16-16V128a8,8,0,0,1,0-16,16,16,0,0,1,16,16v40A8,8,0,0,1,144,176ZM112,84a12,12,0,1,1,12,12A12,12,0,0,1,112,84Z",
+  check:
+    "M229.66,77.66l-128,128a8,8,0,0,1-11.32,0l-56-56a8,8,0,0,1,11.32-11.32L96,188.69,218.34,66.34a8,8,0,0,1,11.32,11.32Z",
+  gitBranch:
+    "M208,64a32,32,0,1,0-40,31v17a24,24,0,0,1-24,24H112a39.8,39.8,0,0,0-24,8V95a32,32,0,1,0-16,0v66a32,32,0,1,0,16,0V160a24,24,0,0,1,24-24h32a40,40,0,0,0,40-40V95A32,32,0,0,0,208,64ZM64,64A16,16,0,1,1,80,80,16,16,0,0,1,64,64ZM96,192a16,16,0,1,1-16-16A16,16,0,0,1,96,192ZM192,80a16,16,0,1,1,16-16A16,16,0,0,1,192,80Z",
+  gitMerge:
+    "M208,112a32,32,0,0,0-30.65,22.8L147.61,128a56.11,56.11,0,0,1-40.82-35.33A32,32,0,1,0,72,95v66a32,32,0,1,0,16,0V108.6a72.14,72.14,0,0,0,56.37,35l33,7.55A32,32,0,1,0,208,112ZM80,48A16,16,0,1,1,64,64,16,16,0,0,1,80,48Zm0,160a16,16,0,1,1,16-16A16,16,0,0,1,80,208Zm128-48a16,16,0,1,1,16-16A16,16,0,0,1,208,160Z",
+  note:
+    "M88,96a8,8,0,0,1,8-8h64a8,8,0,0,1,0,16H96A8,8,0,0,1,88,96Zm8,40h64a8,8,0,0,0,0-16H96a8,8,0,0,0,0,16Zm32,16H96a8,8,0,0,0,0,16h32a8,8,0,0,0,0-16ZM224,48V156.69A15.86,15.86,0,0,1,219.31,168L168,219.31A15.86,15.86,0,0,1,156.69,224H48a16,16,0,0,1-16-16V48A16,16,0,0,1,48,32H208A16,16,0,0,1,224,48ZM48,208H152V160a8,8,0,0,1,8-8h48V48H48Zm120-40v28.7L196.69,168Z",
+  filter:
+    "M227.81,66.76l-.08.09L160,139.17v55.49A16,16,0,0,1,152.87,208l-32,21.34A16,16,0,0,1,96,216V139.17L28.27,66.85l-.08-.09A16,16,0,0,1,40,40H216a16,16,0,0,1,11.84,26.76ZM216,56H40l69.84,74.5A8,8,0,0,1,112,136v80l32-21.33V136a8,8,0,0,1,2.16-5.47Z",
+  pencil:
+    "M227.31,73.37,182.63,28.68a16,16,0,0,0-22.63,0L36.69,152A15.86,15.86,0,0,0,32,163.31V208a16,16,0,0,0,16,16H92.69A15.86,15.86,0,0,0,104,219.31L227.31,96a16,16,0,0,0,0-22.63ZM92.69,208H48V163.31l88-88L180.69,120ZM192,108.68,147.31,64l24-24L216,84.68Z",
+  trash:
+    "M216,48H176V40a24,24,0,0,0-24-24H104A24,24,0,0,0,80,40v8H40a8,8,0,0,0,0,16h8V208a16,16,0,0,0,16,16H192a16,16,0,0,0,16-16V64h8a8,8,0,0,0,0-16ZM96,40a8,8,0,0,1,8-8h48a8,8,0,0,1,8,8v8H96Zm96,168H64V64H192ZM112,104v64a8,8,0,0,1-16,0V104a8,8,0,0,1,16,0Zm48,0v64a8,8,0,0,1-16,0V104a8,8,0,0,1,16,0Z",
+  download:
+    "M224,144v64a8,8,0,0,1-8,8H40a8,8,0,0,1-8-8V144a8,8,0,0,1,16,0v56H208V144a8,8,0,0,1,16,0Zm-101.66,5.66a8,8,0,0,0,11.32,0l40-40a8,8,0,0,0-11.32-11.32L136,124.69V32a8,8,0,0,0-16,0v92.69L93.66,98.34a8,8,0,0,0-11.32,11.32Z",
+  upload:
+    "M224,144v64a8,8,0,0,1-8,8H40a8,8,0,0,1-8-8V144a8,8,0,0,1,16,0v56H208V144a8,8,0,0,1,16,0ZM88.34,85.66,120,54V152a8,8,0,0,0,16,0V54l31.66,31.66a8,8,0,0,0,11.32-11.32l-45-45a8,8,0,0,0-11.32,0l-45,45A8,8,0,0,0,88.34,85.66Z",
+  sparkles:
+    "M197.58,129.06l-51.61-19-19-51.65a15.92,15.92,0,0,0-29.88,0L78.07,110l-51.65,19a15.92,15.92,0,0,0,0,29.88L78,178l19,51.62a15.92,15.92,0,0,0,29.88,0l19-51.61,51.65-19a15.92,15.92,0,0,0,0-29.88ZM140.39,163a15.87,15.87,0,0,0-9.43,9.43l-19,51.46L93,172.39A15.87,15.87,0,0,0,83.61,163h0L32.15,144l51.46-19A15.87,15.87,0,0,0,93,115.61l19-51.46,19,51.46a15.87,15.87,0,0,0,9.43,9.43l51.46,19ZM144,40a8,8,0,0,1,8-8h16V16a8,8,0,0,1,16,0V32h16a8,8,0,0,1,0,16H184V64a8,8,0,0,1-16,0V48H152A8,8,0,0,1,144,40ZM248,88a8,8,0,0,1-8,8h-8v8a8,8,0,0,1-16,0V96h-8a8,8,0,0,1,0-16h8V72a8,8,0,0,1,16,0v8h8A8,8,0,0,1,248,88Z",
+  sun:
+    "M120,40V16a8,8,0,0,1,16,0V40a8,8,0,0,1-16,0Zm72,88a64,64,0,1,1-64-64A64.07,64.07,0,0,1,192,128Zm-16,0a48,48,0,1,0-48,48A48.05,48.05,0,0,0,176,128ZM58.34,69.66A8,8,0,0,0,69.66,58.34l-16-16A8,8,0,0,0,42.34,53.66Zm0,116.68-16,16a8,8,0,0,0,11.32,11.32l16-16a8,8,0,0,0-11.32-11.32ZM192,72a8,8,0,0,0,5.66-2.34l16-16a8,8,0,0,0-11.32-11.32l-16,16A8,8,0,0,0,192,72Zm5.66,114.34a8,8,0,0,0-11.32,11.32l16,16a8,8,0,0,0,11.32-11.32ZM48,128a8,8,0,0,0-8-8H16a8,8,0,0,0,0,16H40A8,8,0,0,0,48,128Zm80,80a8,8,0,0,0-8,8v24a8,8,0,0,0,16,0V216A8,8,0,0,0,128,208Zm112-88H216a8,8,0,0,0,0,16h24a8,8,0,0,0,0-16Z",
+  moon:
+    "M233.54,142.23a8,8,0,0,0-8-2,88.08,88.08,0,0,1-109.8-109.8,8,8,0,0,0-10-10,104.84,104.84,0,0,0-52.91,37A104,104,0,0,0,136,224a103.09,103.09,0,0,0,62.52-20.88,104.84,104.84,0,0,0,37-52.91A8,8,0,0,0,233.54,142.23ZM188.9,190.34A88,88,0,0,1,65.66,67.11a89,89,0,0,1,31.4-26A106,106,0,0,0,96,56,104.11,104.11,0,0,0,200,160a106,106,0,0,0,14.92-1.06A89,89,0,0,1,188.9,190.34Z",
+  keyboard:
+    "M224,48H32A16,16,0,0,0,16,64V192a16,16,0,0,0,16,16H224a16,16,0,0,0,16-16V64A16,16,0,0,0,224,48Zm0,144H32V64H224V192ZM64,128a8,8,0,0,1-8,8H48a8,8,0,0,1,0-16h8A8,8,0,0,1,64,128Zm144,0a8,8,0,0,1-8,8H88a8,8,0,0,1,0-16H200A8,8,0,0,1,208,128Zm-32,32a8,8,0,0,1-8,8H88a8,8,0,0,1,0-16h80A8,8,0,0,1,176,160Zm32,0a8,8,0,0,1-8,8h-8a8,8,0,0,1,0-16h8A8,8,0,0,1,208,160ZM64,160a8,8,0,0,1-8,8H48a8,8,0,0,1,0-16h8A8,8,0,0,1,64,160Zm80-64a8,8,0,0,1-8,8H48a8,8,0,0,1,0-16h88A8,8,0,0,1,144,96Zm64,0a8,8,0,0,1-8,8H168a8,8,0,0,1,0-16h32A8,8,0,0,1,208,96Z",
+  sliders:
+    "M40,88H73a32,32,0,0,0,62,0h81a8,8,0,0,0,0-16H135a32,32,0,0,0-62,0H40a8,8,0,0,0,0,16Zm64-24A16,16,0,1,1,88,80,16,16,0,0,1,104,64ZM216,168H199a32,32,0,0,0-62,0H40a8,8,0,0,0,0,16h97a32,32,0,0,0,62,0h17a8,8,0,0,0,0-16Zm-48,24a16,16,0,1,1,16-16A16,16,0,0,1,168,192Z",
+  book:
+    "M224,48H160a40,40,0,0,0-32,16A40,40,0,0,0,96,48H32A16,16,0,0,0,16,64V192a16,16,0,0,0,16,16H96a24,24,0,0,1,24,24,8,8,0,0,0,16,0,24,24,0,0,1,24-24h64a16,16,0,0,0,16-16V64A16,16,0,0,0,224,48ZM96,192H32V64H96a24,24,0,0,1,24,24V200A39.81,39.81,0,0,0,96,192Zm128,0H160a39.81,39.81,0,0,0-24,8V88a24,24,0,0,1,24-24h64Z",
+  copy:
+    "M216,32H88a8,8,0,0,0-8,8V80H40a8,8,0,0,0-8,8V216a8,8,0,0,0,8,8H168a8,8,0,0,0,8-8V176h40a8,8,0,0,0,8-8V40A8,8,0,0,0,216,32ZM160,208H48V96H160Zm48-48H176V88a8,8,0,0,0-8-8H96V48H208Z",
+  refresh:
+    "M240,56v48a8,8,0,0,1-8,8H184a8,8,0,0,1,0-16H211.4L184.81,71.64l-.25-.24a80,80,0,1,0-1.67,114.78,8,8,0,0,1,11,11.63A95.44,95.44,0,0,1,128,224h-1.32A96,96,0,1,1,195.75,60L224,85.8V56a8,8,0,1,1,16,0Z",
+  history:
+    "M136,80v43.47l36.12,21.67a8,8,0,0,1-8.24,13.72l-40-24A8,8,0,0,1,120,128V80a8,8,0,0,1,16,0Zm-8-48A95.44,95.44,0,0,0,60.08,60.15C52.81,67.51,46.35,74.59,40,82V64a8,8,0,0,0-16,0v40a8,8,0,0,0,8,8H72a8,8,0,0,0,0-16H49c7.15-8.42,14.27-16.35,22.39-24.57a80,80,0,1,1,1.66,114.75,8,8,0,1,0-11,11.64A96,96,0,1,0,128,32Z",
+  graph:
+    "M200,152a31.84,31.84,0,0,0-19.53,6.68l-23.11-18A31.65,31.65,0,0,0,160,128c0-.74,0-1.48-.08-2.21l13.23-4.41A32,32,0,1,0,168,104c0,.74,0,1.48.08,2.21l-13.23,4.41A32,32,0,0,0,128,96a32.59,32.59,0,0,0-5.27.44L115.89,81A32,32,0,1,0,96,88a32.59,32.59,0,0,0,5.27-.44l6.84,15.4A31.92,31.92,0,0,0,96,128a31.65,31.65,0,0,0,2.64,12.7l-23.11,18A32,32,0,1,0,88,184a31.65,31.65,0,0,0-2.64-12.7l23.11-18a31.86,31.86,0,0,0,39.06,0l23.11,18A32,32,0,1,0,200,152Zm0-64a16,16,0,1,1-16,16A16,16,0,0,1,200,88ZM80,56A16,16,0,1,1,96,72,16,16,0,0,1,80,56ZM56,200a16,16,0,1,1,16-16A16,16,0,0,1,56,200Zm72-56a16,16,0,1,1,16-16A16,16,0,0,1,128,144Zm72,56a16,16,0,1,1,16-16A16,16,0,0,1,200,200Z",
+  sortAsc:
+    "M128,128a8,8,0,0,1-8,8H48a8,8,0,0,1,0-16h72A8,8,0,0,1,128,128ZM48,72H184a8,8,0,0,0,0-16H48a8,8,0,0,0,0,16Zm56,112H48a8,8,0,0,0,0,16h56a8,8,0,0,0,0-16Zm125.66-21.66a8,8,0,0,0-11.32,0L192,188.69V112a8,8,0,0,0-16,0v76.69l-26.34-26.35a8,8,0,0,0-11.32,11.32l40,40a8,8,0,0,0,11.32,0l40-40A8,8,0,0,0,229.66,162.34Z",
+  diff:
+    "M208,160.8V112a40,40,0,0,0-40-40H147.31l18.35-18.34a8,8,0,0,0-11.32-11.32l-32,32a8,8,0,0,0,0,11.32l32,32a8,8,0,0,0,11.32-11.32L147.31,88H168a24,24,0,0,1,24,24v48.8a32,32,0,1,0,16,0ZM200,208a16,16,0,1,1,16-16A16,16,0,0,1,200,208Zm-66.34-29.66a8,8,0,0,1,0,11.32l-32,32a8,8,0,0,1-11.32-11.32L108.69,192H88a40,40,0,0,1-40-40V95.2a32,32,0,1,1,16,0V152a24,24,0,0,0,24,24h20.69L90.34,157.66a8,8,0,0,1,11.32-11.32ZM40,64A16,16,0,1,0,56,48,16,16,0,0,0,40,64Z",
+  layout:
+    "M208,136H48a16,16,0,0,0-16,16v40a16,16,0,0,0,16,16H208a16,16,0,0,0,16-16V152A16,16,0,0,0,208,136Zm0,56H48V152H208v40Zm0-144H48A16,16,0,0,0,32,64v40a16,16,0,0,0,16,16H208a16,16,0,0,0,16-16V64A16,16,0,0,0,208,48Zm0,56H48V64H208v40Z",
+  prose:
+    "M32,64a8,8,0,0,1,8-8H216a8,8,0,0,1,0,16H40A8,8,0,0,1,32,64Zm8,48H168a8,8,0,0,0,0-16H40a8,8,0,0,0,0,16Zm176,32H40a8,8,0,0,0,0,16H216a8,8,0,0,0,0-16Zm-48,40H40a8,8,0,0,0,0,16H168a8,8,0,0,0,0-16Z",
+  tag:
+    "M243.31,136,144,36.69A15.86,15.86,0,0,0,132.69,32H40a8,8,0,0,0-8,8v92.69A15.86,15.86,0,0,0,36.69,144L136,243.31a16,16,0,0,0,22.63,0l84.68-84.68a16,16,0,0,0,0-22.63Zm-96,96L48,132.69V48h84.69L232,147.31ZM96,84A12,12,0,1,1,84,72,12,12,0,0,1,96,84Z",
+  plus:
+    "M224,128a8,8,0,0,1-8,8H136v80a8,8,0,0,1-16,0V136H40a8,8,0,0,1,0-16h80V40a8,8,0,0,1,16,0v80h80A8,8,0,0,1,224,128Z",
+  play:
+    "M232.4,114.49,88.32,26.35a16,16,0,0,0-16.2-.3A15.86,15.86,0,0,0,64,39.87V216.13A15.94,15.94,0,0,0,80,232a16.07,16.07,0,0,0,8.36-2.35L232.4,141.51a15.81,15.81,0,0,0,0-27ZM80,215.94V40l143.83,88Z",
+  hash:
+    "M216,152H168.18l11.2-48H224a8,8,0,0,0,0-16H183.11l10.68-45.82a8,8,0,1,0-15.58-3.64L166.69,88H118.18l10.68-45.82a8,8,0,1,0-15.58-3.64L101.76,88H48a8,8,0,0,0,0,16H98l-11.2,48H32a8,8,0,0,0,0,16H83.11L72.43,213.82a8,8,0,0,0,6,9.61,7.8,7.8,0,0,0,1.81.21,8,8,0,0,0,7.78-6.18L99.54,168h48.51l-10.68,45.82a8,8,0,0,0,6,9.61,7.8,7.8,0,0,0,1.81.21,8,8,0,0,0,7.78-6.18L164.45,168H216a8,8,0,0,0,0-16Zm-64.22,0H103.27l11.2-48H163Z",
+  textAa:
+    "M143.52,188.78l-56-136a8,8,0,0,0-14.8,0l-56,136a8,8,0,1,0,14.8,6.08L45.93,160h68.38l14.41,34.86a8,8,0,0,0,14.8-6.08ZM52.52,144,80.12,77l27.6,67ZM240,120v72a8,8,0,0,1-16,0v-5.73A40.12,40.12,0,0,1,196,198c-22.06,0-40-15.25-40-34s17.94-34,40-34a41.91,41.91,0,0,1,28,10.52V120c0-11-12.56-20-28-20a33.22,33.22,0,0,0-22.49,8.46,8,8,0,1,1-11-11.6A49.36,49.36,0,0,1,196,84C220.26,84,240,100.15,240,120Zm-16,44c0-9.93-12.56-18-28-18s-28,8.07-28,18,12.56,18,28,18S224,173.93,224,164Z",
+  link:
+    "M165.66,90.34a8,8,0,0,1,0,11.32l-64,64a8,8,0,0,1-11.32-11.32l64-64A8,8,0,0,1,165.66,90.34ZM215.6,40.4a56,56,0,0,0-79.2,0L106.34,70.45a8,8,0,0,0,11.32,11.32l30.06-30a40,40,0,0,1,56.57,56.56l-30.07,30.06a8,8,0,0,0,11.31,11.32L215.6,119.6a56,56,0,0,0,0-79.2ZM138.34,174.22l-30.06,30.06a40,40,0,1,1-56.56-56.57l30.05-30.05a8,8,0,0,0-11.32-11.32L40.4,136.4a56,56,0,0,0,79.2,79.2l30.06-30.07a8,8,0,0,0-11.32-11.31Z",
+  fileText:
+    "M213.66,82.34l-56-56A8,8,0,0,0,152,24H56A16,16,0,0,0,40,40V216a16,16,0,0,0,16,16H200a16,16,0,0,0,16-16V88A8,8,0,0,0,213.66,82.34ZM160,51.31,188.69,80H160ZM200,216H56V40h88V88a8,8,0,0,0,8,8h48V216Zm-32-80a8,8,0,0,1-8,8H96a8,8,0,0,1,0-16h64A8,8,0,0,1,168,136Zm0,32a8,8,0,0,1-8,8H96a8,8,0,0,1,0-16h64A8,8,0,0,1,168,168Z",
+} as const;
+
+export type IconName = keyof typeof I;
+
+export const MAX_INITIAL_SPAN_CHAPTERS = 5;
+
+export function initialStreamFor(chapter: string, endChapter?: string | null): string[] {
+  const out = [chapter];
+  if (!endChapter || endChapter === chapter) return out;
+  let cur: string | null = chapter;
+  while (cur && cur !== endChapter && out.length < MAX_INITIAL_SPAN_CHAPTERS) {
+    cur = nextLoadedChapter(cur);
+    if (cur) out.push(cur);
+  }
+  return out;
+}
+
+export function activeSelection(model: Model): { readonly canonical: string; readonly verses: readonly string[]; readonly isChapterOrBook: boolean } | null {
+  if (!model.selAnchor) return null;
+  const p = parseRef(model.selAnchor);
+  if (p && p.verseStart === null) {
+    return { canonical: p.canonical, verses: [], isChapterOrBook: true };
+  }
+  const range = buildVerseRange(model.selAnchor, model.selFocus ?? model.selAnchor);
+  return { canonical: range.canonical, verses: range.verses, isChapterOrBook: false };
+}
+
+// ---------------------------------------------------------------------------
+// Unified ⌘K Omnibox Resolver (grab-bcv jumper + chapters + queries + actions)
+// ---------------------------------------------------------------------------
+
+export const PRIMARY_FILE_NAME = "primary.leaf";
+
+export function isPrimaryFile(sourceFile?: string): boolean {
+  return !sourceFile || sourceFile === PRIMARY_FILE_NAME;
+}
+
+export interface DerivedWorkspace {
+  readonly primaryDoc: ParsedDocument;
+  readonly doc: ParsedDocument;
+  readonly computedMarks: readonly MarkArtifact[];
+  readonly allMarks: readonly MarkArtifact[];
+  readonly allXrefs: readonly XrefArtifact[];
+  readonly allNotes: readonly NoteArtifact[];
+  readonly allTags: readonly { readonly tag: string; readonly count: number }[];
+  readonly allPlans: readonly string[];
+  readonly marksByVerse: ReadonlyMap<string, MarkArtifact[]>;
+  readonly xrefsByVerse: ReadonlyMap<string, XrefArtifact[]>;
+  readonly incomingXrefsByVerse: ReadonlyMap<string, XrefArtifact[]>;
+  readonly notesByVerse: ReadonlyMap<string, NoteArtifact[]>;
+  readonly chapterNotesByChapter: ReadonlyMap<string, NoteArtifact[]>;
+  readonly bookNotesByBook: ReadonlyMap<string, NoteArtifact[]>;
+  readonly errorCount: number;
+  readonly queryCompleteCtx: QueryCompleteContext;
+}
+
+let cachedWsKey: {
+  source: string;
+  layers: readonly OverlayLayer[];
+  translation: Translation;
+  provRev: number;
+  hasTools: boolean;
+} | null = null;
+let cachedWsVal: DerivedWorkspace | null = null;
+
+export function getDerivedWorkspace(
+  source: string,
+  layers: readonly OverlayLayer[],
+  translation: Translation,
+): DerivedWorkspace {
+  const provRev = getProviderRevision();
+  const tools = getStudyTools();
+  const hasTools = tools !== null;
+  if (
+    cachedWsVal &&
+    cachedWsKey &&
+    cachedWsKey.source === source &&
+    cachedWsKey.layers === layers &&
+    cachedWsKey.translation === translation &&
+    cachedWsKey.provRev === provRev &&
+    cachedWsKey.hasTools === hasTools
+  ) {
+    return cachedWsVal;
+  }
+
+  const primaryDoc = parseDocument(source);
+  const activeLayers = layers.filter((l) => l.enabled);
+  const baseDoc =
+    activeLayers.length > 0 && tools
+      ? tools.mergeDocuments([
+          { name: PRIMARY_FILE_NAME, source },
+          ...activeLayers.map((l) => ({ name: l.name, source: l.source })),
+        ])
+      : primaryDoc;
+  const doc = applyTagRules(baseDoc, translation, demoStudyProvider);
+  const computedMarks = evaluateRules(doc, translation, demoStudyProvider);
+  const allMarks: readonly MarkArtifact[] = [
+    ...doc.artifacts.filter((a): a is MarkArtifact => a.kind === "mark"),
+    ...computedMarks,
+  ];
+  const allXrefs = doc.artifacts.filter((a): a is XrefArtifact => a.kind === "xref");
+  const allNotes = doc.artifacts.filter((a): a is NoteArtifact => a.kind === "note");
+  const allTags = extractAllTags(doc, computedMarks);
+
+  const plansSet = new Set<string>();
+  const actorsSet = new Set<string>();
+  const datesSet = new Set<string>();
+  if (primaryDoc.header.by) actorsSet.add(primaryDoc.header.by);
+  for (const a of primaryDoc.artifacts) {
+    actorsSet.add(a.blame.by);
+    if (a.blame.verifiedBy) actorsSet.add(a.blame.verifiedBy);
+    if (a.kind === "read") {
+      datesSet.add(a.date);
+      if (a.plan) plansSet.add(a.plan);
+    }
+  }
+  const allPlans = Array.from(plansSet);
+
+  const marksByVerse = new Map<string, MarkArtifact[]>();
+  for (const m of allMarks) {
+    for (const vr of expandRefToVerses(m.ref)) {
+      const list = marksByVerse.get(vr) ?? [];
+      list.push(m);
+      marksByVerse.set(vr, list);
+    }
+  }
+
+  const xrefsByVerse = new Map<string, XrefArtifact[]>();
+  const incomingXrefsByVerse = new Map<string, XrefArtifact[]>();
+  for (const x of allXrefs) {
+    for (const vr of expandRefToVerses(x.from)) {
+      const list = xrefsByVerse.get(vr) ?? [];
+      if (!list.some((item) => item.id === x.id)) list.push(x);
+      xrefsByVerse.set(vr, list);
+    }
+    if (x.bidirectional) {
+      for (const vr of expandRefToVerses(x.to)) {
+        const list = xrefsByVerse.get(vr) ?? [];
+        if (!list.some((item) => item.id === x.id)) list.push(x);
+        xrefsByVerse.set(vr, list);
+      }
+    } else {
+      for (const vr of expandRefToVerses(x.to)) {
+        const list = incomingXrefsByVerse.get(vr) ?? [];
+        if (!list.some((item) => item.id === x.id)) list.push(x);
+        incomingXrefsByVerse.set(vr, list);
+      }
+    }
+  }
+
+  const notesByVerse = new Map<string, NoteArtifact[]>();
+  const chapterNotesByChapter = new Map<string, NoteArtifact[]>();
+  const bookNotesByBook = new Map<string, NoteArtifact[]>();
+  for (const n of allNotes) {
+    const p = parseRef(n.ref);
+    if (p && p.chapter === null) {
+      const list = bookNotesByBook.get(p.book) ?? [];
+      list.push(n);
+      bookNotesByBook.set(p.book, list);
+      continue;
+    }
+    if (p && p.verseStart === null && (p.endChapter ?? p.chapter) === p.chapter) {
+      const chapKey = `${p.book}.${p.chapter}`;
+      const list = chapterNotesByChapter.get(chapKey) ?? [];
+      list.push(n);
+      chapterNotesByChapter.set(chapKey, list);
+      continue;
+    }
+    for (const vr of expandRefToVerses(n.ref)) {
+      const list = notesByVerse.get(vr) ?? [];
+      if (!list.some((item) => item.id === n.id)) list.push(n);
+      notesByVerse.set(vr, list);
+    }
+  }
+
+  const entitiesSet = new Set<string>();
+  for (const v of demoStudyProvider.verses) {
+    for (const e of v.entities) {
+      if (entitiesSet.size < 24) entitiesSet.add(e);
+    }
+    if (entitiesSet.size >= 24) break;
+  }
+
+  const queryCompleteCtx: QueryCompleteContext = {
+    actors: Array.from(actorsSet),
+    tags: allTags.map((t) => t.tag),
+    plans: allPlans,
+    dates: Array.from(datesSet).sort().reverse(),
+    entities: Array.from(entitiesSet),
+  };
+
+  const errorCount = primaryDoc.diagnostics.filter((d) => d.severity === "error").length;
+
+  cachedWsKey = { source, layers, translation, provRev, hasTools };
+  cachedWsVal = {
+    primaryDoc,
+    doc,
+    computedMarks,
+    allMarks,
+    allXrefs,
+    allNotes,
+    allTags,
+    allPlans,
+    marksByVerse,
+    xrefsByVerse,
+    incomingXrefsByVerse,
+    notesByVerse,
+    chapterNotesByChapter,
+    bookNotesByBook,
+    errorCount,
+    queryCompleteCtx,
+  };
+  return cachedWsVal;
+}
+
+let cachedScriptTokSource = "";
+let cachedScriptTokTools: StudyTools | null = null;
+let cachedScriptTokens: ReadonlyArray<readonly HighlightToken[]> = [];
+
+export function getCachedScriptTokens(text: string, tools: StudyTools | null): ReadonlyArray<readonly HighlightToken[]> {
+  if (text === cachedScriptTokSource && tools === cachedScriptTokTools) {
+    return cachedScriptTokens;
+  }
+  cachedScriptTokSource = text;
+  cachedScriptTokTools = tools;
+  cachedScriptTokens = tools
+    ? tools.tokenizeScript(text)
+    : text.split(/\r?\n/).map((line) => (line ? [{ kind: "plain" as const, text: line }] : []));
+  return cachedScriptTokens;
+}
+
+let warmSearchScheduled = false;
+export function scheduleWarmSearchIndexes(translation: Translation): void {
+  if (warmSearchScheduled || typeof window === "undefined") return;
+  const tools = getStudyTools();
+  if (!tools || demoStudyProvider.verses.length === 0) return;
+  warmSearchScheduled = true;
+  const run = () => {
+    warmSearchScheduled = false;
+    const t = getStudyTools();
+    if (t) t.warmSearchIndexes(demoStudyProvider, translation);
+  };
+  if (typeof window.requestIdleCallback === "function") {
+    window.requestIdleCallback(run, { timeout: 250 });
+  } else {
+    window.setTimeout(run, 16);
+  }
+}
+
+export function resolveLoadedChapterForRef(
+  ref: string,
+): { chap: string; endChap: string; vStart: string | null; vEnd: string | null } | null {
+  const p = parseRef(ref.replace(/^@/, ""));
+  if (!p) return null;
+  if (p.chapter === null) {
+    const firstChap = LOADED_CHAPTER_SET.has(`${p.book}.1`) ? `${p.book}.1` : null;
+    return firstChap ? { chap: firstChap, endChap: firstChap, vStart: null, vEnd: null } : null;
+  }
+  const chap = `${p.book}.${p.chapter}`;
+  if (!LOADED_CHAPTER_SET.has(chap)) return null;
+  const rawEndChap = p.endChapter !== null ? `${p.book}.${p.endChapter}` : chap;
+  const endChap = LOADED_CHAPTER_SET.has(rawEndChap) ? rawEndChap : chap;
+  const vStart = p.verseStart !== null ? `${chap}.${p.verseStart}` : null;
+  const vEnd =
+    p.verseEnd !== null
+      ? LOADED_CHAPTER_SET.has(rawEndChap)
+        ? `${rawEndChap}.${p.verseEnd}`
+        : vStart
+      : vStart;
+  return { chap, endChap, vStart, vEnd };
+}
+
+export function refLinkTitle(canon: string): string {
+  const target = resolveLoadedChapterForRef(canon);
+  return target
+    ? `Open ${humanRefLabel(canon)} in reader`
+    : `${humanRefLabel(canon)} — invalid chapter reference`;
+}
+
+export function renderRefLink(
+  h: Html.H<Msg>,
+  key: string,
+  canon: string,
+  label: string,
+  cls: string,
+) {
+  const loaded = resolveLoadedChapterForRef(canon) !== null;
+  return h.a
+    .key(key)
+    .class(cls, !loaded && "is-unloaded")
+    .attr("href", readerHrefForRef(canon))
+    .attr("title", refLinkTitle(canon))
+    .attr("draggable", "false")
+    .on(
+      "click",
+      ({ meta, ctrl, shift, alt, button }) =>
+        meta || ctrl || shift || alt || button !== 0 ? undefined : Msg.JumpToRef({ ref: canon }),
+      { preventDefault: true },
+    )
+    .children(label);
+}
+
+export function renderTextWithAtRefs(
+  h: Html.H<Msg>,
+  text: string,
+  keyPrefix: string,
+  cls = "at-ref-link",
+): Array<View.Content<Msg>> {
+  const segs = splitTextWithAtRefs(text);
+  if (segs.length === 1 && segs[0].kind === "text") return [h.text(text)];
+  return segs.map((seg, i) =>
+    seg.kind === "text"
+      ? h.text(seg.text)
+      : renderRefLink(h, `${keyPrefix}:${i}:${seg.canonical}`, seg.canonical, seg.text, cls),
+  );
+}
+
+export function renderNoteInlineSegments(
+  h: Html.H<Msg>,
+  text: string,
+  keyPrefix: string,
+): Array<View.Content<Msg>> {
+  const parts: Array<View.Content<Msg>> = [];
+  let last = 0;
+  for (const m of text.matchAll(/\[\[([^\]]+)\]\]/g)) {
+    const start = m.index ?? 0;
+    if (start > last) {
+      parts.push(...renderTextWithAtRefs(h, text.slice(last, start), `${keyPrefix}:${last}`, "ref-inline"));
+    }
+    const parsed = parseRef(m[1]);
+    const canon = parsed?.canonical ?? m[1];
+    parts.push(renderRefLink(h, `${keyPrefix}:${start}:${canon}`, canon, humanRefLabel(canon), "ref-inline"));
+    last = start + m[0].length;
+  }
+  if (last < text.length) {
+    parts.push(...renderTextWithAtRefs(h, text.slice(last), `${keyPrefix}:${last}`, "ref-inline"));
+  }
+  return parts;
+}
+
+export function renderAcList(
+  h: Html.H<Msg>,
+  items: readonly CompletionItem[],
+  activeIdx: number,
+  onPick: (i: number) => Msg,
+  extra = "",
+) {
+  if (items.length === 0) return null;
+  return h.div.class("ac-list", extra).attr("role", "listbox").children(
+    ...items.slice(0, 6).map((item, i) =>
+      h.button
+        .key(`ac:${i}:${item.label}`)
+        .class("ac-opt", i === activeIdx && "is-active")
+        .attr("type", "button")
+        .on("mousedown", onPick(i), { preventDefault: true })
+        .children(
+          h.span.class("ac-main").children(item.label),
+          h.span.class("ac-sub").children(item.detail),
+        ),
+    ),
+  );
+}
+
+export function blamePill(h: Html.H<Msg>, blame: Blame, line?: number, endLine?: number, sourceFile?: string) {
+  const fromLayer = !isPrimaryFile(sourceFile);
+  const effectiveLine = fromLayer ? undefined : line;
+  const effectiveEnd = fromLayer ? undefined : endLine;
+  const pending = isUnverifiedAi(blame);
+  const label = formatActorDisplay(blame.by, { compactAi: true }) || blame.actorId;
+  const tip = blame.verifiedBy
+    ? `${formatActorDisplay(blame.by)} · Verified by ${formatActorDisplay(blame.verifiedBy)}`
+    : blame.actorKind === "ai"
+      ? `${formatActorDisplay(blame.by)} (${blame.status})`
+      : formatActorDisplay(blame.by);
+
+  return h.span.class("blame-row").children(
+    fromLayer && sourceFile
+      ? h.span.class("blame-pill is-layer").attr("title", `Overlay layer: ${sourceFile}`).children(sourceFile)
+      : null,
+    h.span
+      .class("blame-pill", pending ? "is-ai" : blame.verifiedBy ? "is-verified" : "is-quiet")
+      .attr("title", tip)
+      .children(label, blame.verifiedBy ? " ✓" : pending ? " · proposed" : ""),
+    pending && effectiveLine !== undefined
+      ? h.button
+          .class("verify-btn")
+          .attr("type", "button")
+          .attr("title", "Verify AI suggestion as your own")
+          .on("click", Msg.VerifyLine({ line: effectiveLine }))
+          .children(icon(h, I.check, 11), "Verify")
+      : null,
+    effectiveLine !== undefined && effectiveEnd !== undefined
+      ? h.button
+          .class("del-btn")
+          .attr("type", "button")
+          .attr("title", pending ? "Dismiss AI suggestion from script" : "Delete from script")
+          .attr("aria-label", pending ? "Dismiss suggestion" : "Delete")
+          .on("click", Msg.DeleteLines({ startLine: effectiveLine, endLine: effectiveEnd }))
+          .children(icon(h, I.trash, 12))
+      : null,
+  );
+}
+
+export function smartCaretAfterInsert(replaceStart: number, insertText: string): number {
+  if (insertText.endsWith('""')) return replaceStart + insertText.length - 1;
+  if (insertText.endsWith("//i")) return replaceStart + insertText.length - 2;
+  return replaceStart + insertText.length;
+}
+
+export const initialPreset = PRESETS[0];
+
+export function layersSignature(layers: readonly OverlayLayer[]): string {
+  return layers.map((l) => `${l.name}:${l.enabled ? "1" : "0"}:${l.source}`).join("\0");
+}
+
+export function appendCommitIfChanged(
+  commits: readonly StudyCommit[],
+  message: string,
+  source: string,
+  layers: readonly OverlayLayer[],
+): StudyCommit[] {
+  const last = commits[commits.length - 1];
+  if (
+    last &&
+    !hasSemanticLeafChanges(last.source, source) &&
+    layersSignature(last.layers) === layersSignature(layers)
+  ) {
+    return [...commits];
+  }
+  const nowSec = Math.floor(Date.now() / 1000);
+  const next: StudyCommit = {
+    id: `c:${nowSec}:${commits.length + 1}`,
+    message: message.trim() || "Study snapshot",
+    timestampSec: nowSec,
+    source,
+    layers: [...layers],
+  };
+  return [...commits.slice(-99), next];
+}
+
+export function isGitHubConnected(m: { readonly ghOwner: string | null; readonly ghRepo: string | null }): boolean {
+  return m.ghOwner !== null && m.ghRepo !== null;
+}
+
+export function mapSyncOutcome(res: GitHubSyncOutcome): Msg {
+  return Msg.GitHubSyncDone({
+    ok: res.ok,
+    offline: res.offline,
+    action: res.action,
+    source: res.source,
+    layers: res.layers ? [...res.layers] : null,
+    remoteLineCount: res.remoteLineCount,
+    connection: res.connection,
+    commits: [...res.commits],
+    error: res.error,
+  });
+}
+
+export function mapObsidianOutcome(res: ObsidianSyncOutcome): Msg {
+  return Msg.ObsidianSyncDone({
+    ok: res.ok,
+    folderName: res.folderName,
+    source: res.source,
+    filesWritten: res.filesWritten,
+    bookCount: res.bookCount,
+    chainCount: res.chainCount,
+    importedMdCount: res.importedMdCount,
+    lastSyncedAt: res.lastSyncedAt,
+    error: res.error,
+  });
+}
+
+export function persistSourceCmds(
+  prev: Model,
+  next: Model,
+  nextRev: number,
+  extra: readonly AppCmd[] = [],
+): AppCmd[] {
+  const cmds: AppCmd[] = [...extra, persistCmd(next)];
+  const sourceChanged = hasSemanticLeafChanges(prev.source, next.source);
+  const changed =
+    sourceChanged ||
+    computeLayersSignature(next.layers) !== computeLayersSignature(prev.layers);
+  if (prev.accountUserId && sourceChanged) {
+    cmds.push(SendAccountEdit.make({ source: next.source }));
+  }
+  if (
+    prev.ghAutoSync &&
+    isGitHubConnected(prev) &&
+    prev.ghStatus !== "needs_init" &&
+    prev.ghStatus !== "needs_choice" &&
+    changed
+  ) {
+    cmds.push(
+      DebounceGitHubPush.make({ rev: nextRev, delayMs: 2500 }).pipe(
+        Command.map((res) => Msg.GitHubPushDebounceFired(res)),
+      ),
+    );
+  }
+  return cmds;
+}
+
+export function nextSyncStatusAfterEdit(
+  prev: Model,
+  nextSource: string,
+  nextLayers?: readonly OverlayLayer[],
+): GitHubSyncStatus {
+  const layersChanged =
+    nextLayers !== undefined && computeLayersSignature(nextLayers) !== computeLayersSignature(prev.layers);
+  if (!isGitHubConnected(prev) || (!hasSemanticLeafChanges(prev.source, nextSource) && !layersChanged)) {
+    return prev.ghStatus;
+  }
+  if (prev.ghStatus === "needs_init" || prev.ghStatus === "needs_choice") return prev.ghStatus;
+  return prev.ghStatus === "offline" ? "offline" : "pending";
+}
+
+export function sanitizeAuthorSlug(raw: string): string {
+  return raw
+    .trim()
+    .replace(/^human:/i, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, "-")
+    .replace(/^[-._]+|[-._]+$/g, "");
+}
+
+export const PRESET_IDS = new Set(PRESETS.map((p) => p.id));
+
+export function blankStudyAuthorSlug(m: {
+  readonly authorId: string;
+  readonly ghLogin?: string | null;
+  readonly accountUserName?: string | null;
+}): string {
+  return (
+    sanitizeAuthorSlug(m.authorId) ||
+    sanitizeAuthorSlug(m.ghLogin ?? m.accountUserName ?? "") ||
+    "reader"
+  );
+}
+
+export function activeHumanActor(m: {
+  readonly authorId: string;
+  readonly source: string;
+  readonly layers: readonly OverlayLayer[];
+  readonly translation: "BSB" | "KJV";
+  readonly presetId?: string;
+  readonly ghLogin?: string | null;
+  readonly accountUserName?: string | null;
+}): string {
+  const customSlug = sanitizeAuthorSlug(m.authorId);
+  if (customSlug) return `human:${customSlug}`;
+  const acctSlug = sanitizeAuthorSlug(m.ghLogin ?? m.accountUserName ?? "");
+  if (acctSlug) return `human:${acctSlug}`;
+  const isSamplePreset = Boolean(m.presetId && PRESET_IDS.has(m.presetId));
+  if (!isSamplePreset) {
+    const headerBy = getDerivedWorkspace(m.source, m.layers, m.translation).primaryDoc.header.by;
+    if (headerBy && /^human:[A-Za-z0-9._-]+$/i.test(headerBy)) return headerBy;
+  }
+  return "human:reader";
+}
+
+export function updateHumanHeaderActor(source: string, nextActor: string): string {
+  const lines = source.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (/^\s*@|^\s*chain\s+|^\s*rule\s+/i.test(line)) break;
+    const m = /^by\s+(human:[A-Za-z0-9._-]+)(\s*(?:#.*)?)$/i.exec(line);
+    if (m) {
+      if (m[1] === nextActor) return source;
+      lines[i] = `by ${nextActor}${m[2]}`;
+      return lines.join("\n");
+    }
+  }
+  return source;
+}
+
+export function withActiveActor(ctx: QueryCompleteContext, activeActor: string): QueryCompleteContext {
+  return { ...ctx, activeActor };
+}
+
+export function pushOmniHistory(history: readonly string[], raw: string): string[] {
+  const trimmed = raw.trim();
+  if (trimmed.length < 2) return [...history];
+  const low = trimmed.toLowerCase();
+  const rest = history.filter((item) => item.toLowerCase() !== low);
+  return [trimmed, ...rest].slice(0, 8);
+}
+
+export function persistCmd(m: {
+  readonly source: string;
+  readonly layers: readonly OverlayLayer[];
+  readonly commits: readonly StudyCommit[];
+  readonly currentChapter: string;
+  readonly translation: "BSB" | "KJV";
+  readonly viewV11n: "eng" | "org";
+  readonly layout: "paragraph" | "vbv";
+  readonly marginNotes: MarginNotesMode;
+  readonly theme: "paper" | "ink";
+  readonly font: ReadingFont;
+  readonly orderMode: OrderModeVal;
+  readonly authorId: string;
+  readonly keybindings?: Readonly<Record<string, string>>;
+  readonly omniHistory?: readonly string[];
+}) {
+  return SaveWorkspace.make({
+    source: m.source,
+    layers: [...m.layers],
+    commits: [...m.commits],
+    currentChapter: m.currentChapter,
+    translation: m.translation,
+    viewV11n: m.viewV11n,
+    layout: m.layout,
+    marginNotes: m.marginNotes,
+    theme: m.theme,
+    font: m.font,
+    orderMode: m.orderMode,
+    authorId: m.authorId,
+    ...(m.keybindings && Object.keys(m.keybindings).length > 0 ? { keybindings: { ...m.keybindings } } : {}),
+    ...(m.omniHistory && m.omniHistory.length > 0 ? { omniHistory: [...m.omniHistory] } : {}),
+  });
+}
+
+export function loadBooksForChapters(chapters: readonly string[], translation: Translation): AppCmd[] {
+  const seen = new Set<string>();
+  const cmds: AppCmd[] = [];
+  for (const ch of chapters) {
+    const book = ch.split(".")[0];
+    if (!book || seen.has(book)) continue;
+    seen.add(book);
+    if (translation === "KJV") {
+      if (!isBookKjvLoaded(book)) {
+        cmds.push(LoadBookKjv.make({ book }).pipe(Command.map(() => Msg.DataHydrated())));
+      }
+    } else if (!isChapterHydrated(ch) || !isBookBsbLoaded(book) || !isBookStrongsLoaded(book)) {
+      if (book !== "ROM" || chapters.some((c) => c.startsWith("ROM.") && c !== "ROM.8")) {
+        cmds.push(LoadBookBsb.make({ book }).pipe(Command.map(() => Msg.DataHydrated())));
+      }
+    }
+  }
+  return cmds;
+}
+
+export function buildJumpToRefTransition(model: Model, ref: string) {
+  const target = resolveLoadedChapterForRef(ref);
+  if (!target) return null;
+  const stream = initialStreamFor(target.chap, target.endChap);
+  const canScrollVerseNow = target.vStart !== null && VERSE_BY_REF.has(target.vStart);
+  const nextHistory =
+    model.openPanel === "omni" ? pushOmniHistory(model.omniHistory, model.omniInput) : [...model.omniHistory];
+  const nextModel = { ...model, currentChapter: target.chap, omniHistory: nextHistory };
+  const cmds: AppCmd[] = [
+    canScrollVerseNow
+      ? HtmlCommand.scrollIntoView(VerseRef.at(target.vStart!), () => Msg.Noop(), { block: "center" })
+      : HtmlCommand.scrollIntoView(ReaderTopRef, () => Msg.Noop()),
+    persistCmd(nextModel),
+    ...loadBooksForChapters(stream, model.translation),
+  ];
+  if (target.vStart && !getStudyTools()) {
+    cmds.push(LoadStudyTools.make().pipe(Command.map(() => Msg.DataHydrated())));
+  }
+  return {
+    patch: {
+      visibleChapters: stream,
+      currentChapter: target.chap,
+      navElevated: false,
+      navShowTitle: false,
+      pendingScrollRef: target.vStart && !canScrollVerseNow ? target.vStart : null,
+      chapterEditorDraft: model.currentChapter === target.chap ? model.chapterEditorDraft : null,
+      openPanel: "none" as Panel,
+      omniInput: "",
+      omniCursor: 0,
+      omniIndex: 0,
+      omniHistory: nextHistory,
+      selAnchor: target.vStart,
+      selFocus: target.vEnd,
+      isDragging: false,
+      inlineDraft: "",
+      inlineCursor: 0,
+      inlineCompleteOpen: false,
+      editorCompleteOpen: false,
+    },
+    cmds,
+  };
+}
