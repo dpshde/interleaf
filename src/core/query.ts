@@ -1954,7 +1954,7 @@ function astMentionsDeuterocanon(ast: WhereAst): boolean {
 export function liftShorthandToQuery(
   raw: string,
   provider: StudyProvider = emptyStudyProvider,
-  activeActor = "human:dylan",
+  activeActor = "human:reader",
 ): { readonly label: string; readonly query: string } | null {
   const s = raw.trim();
   if (!s || /^(artifacts|marks|xrefs|notes|reads|verses|chapters|chains)\b/i.test(s)) return null;

@@ -655,7 +655,7 @@ body,
   margin: 0;
 }
 
-.v-inline:hover {
+.v-inline:hover > span:not(.hl-underline) {
   text-decoration: underline;
   text-decoration-color: var(--border-strong);
   text-decoration-thickness: 1px;

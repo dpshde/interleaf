@@ -864,7 +864,7 @@ export function mountGraphView(root: HTMLElement): void {
       actions.append(btn("gp-pill-btn", "Export Git (.bundle)", async () => {
         const count = await exportGitBundleFile({
           filename: "interleaf-study.bundle",
-          authorName: getParsedDoc(data.source).header.by ?? "human:dylan",
+          authorName: getParsedDoc(data.source).header.by ?? "human:reader",
           commits: data.commits,
           currentSource: data.source,
           currentLayers: data.layers,

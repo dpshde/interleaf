@@ -808,7 +808,7 @@ export function applyInlineInputToSource(
   source: string,
   ref: string,
   rawInput: string,
-  actor = "human:dylan",
+  actor = "human:reader",
 ): string {
   const trimmed = rawInput.trim();
   if (!trimmed) return source;
@@ -866,6 +866,8 @@ export interface GuideDocumentOptions {
   /** Currently viewed chapter in the reader (e.g. "ROM.8") for smart anchor suggestions */
   readonly currentChapter?: string;
   readonly todayIso?: string;
+  /** Active human actor (e.g. "human:reader") for author/verification quick-fixes */
+  readonly activeActor?: string;
 }
 
 function getIndent(line: string): string {
@@ -940,14 +942,13 @@ export interface NormalizedRefQuery {
   }[];
 }
 
-function resolveActorShorthand(val: string, activeActor = "human:dylan"): string | null {
+function resolveActorShorthand(val: string, activeActor = "human:reader"): string | null {
   const low = val.toLowerCase();
   if (low === "ai" || low === "ai:*") return "ai:*";
   if (low === "human" || low === "human:*") return "human:*";
   if (low === "source" || low === "source:*") return "source:*";
   if (low === "tsk" || low === "source:tsk") return "source:tsk";
   if (low === "me" || low === "mine") return activeActor;
-  if (low === "dylan") return "human:dylan";
   if (/^(?:human|ai|source|group|rule):[^\s]+$/i.test(val)) return val;
   return null;
 }
@@ -965,7 +966,7 @@ function resolveActorShorthand(val: string, activeActor = "human:dylan"): string
 export function normalizeQueryClauses(
   rawQuery: string,
   provider: StudyProvider = emptyStudyProvider,
-  activeActor = "human:dylan",
+  activeActor = "human:reader",
 ): NormalizedRefQuery | null {
   const trimmed = rawQuery.trim();
   if (!trimmed) return null;
@@ -1361,6 +1362,8 @@ export function guideDocumentDiagnostics(
 ): readonly GuidedDiagnostic[] {
   const lines = source.split(/\r?\n/);
   const todayIso = options.todayIso ?? defaultTodayIso();
+  const meActor = options.activeActor ?? "human:reader";
+  const meSlug = meActor.replace(/^human:/i, "") || "reader";
   const defaultAnchor = options.currentChapter ? `${options.currentChapter}.1` : "ROM.8.1";
   const out: GuidedDiagnostic[] = [];
   const consumedLines = new Set<number>();
@@ -1387,7 +1390,7 @@ export function guideDocumentDiagnostics(
     const isActivelyTyping = options.activeLine === d.line && isMidTypingLine(rawLine);
 
     if (isActivelyTyping) {
-      const typingHint = buildTypingHint(trimmed, todayIso);
+      const typingHint = buildTypingHint(trimmed, todayIso, meActor);
       if (typingHint) {
         out.push({
           line: d.line,
@@ -1408,15 +1411,15 @@ export function guideDocumentDiagnostics(
           code: d.code,
           tone: "suggestion",
           message: "Add a file author at the top so your notes stay clearly separated from AI suggestions.",
-          example: "by human:dylan",
+          example: `by ${meActor}`,
           fixes: [
             {
               id: "fix:E001",
-              label: "Add by human:dylan",
-              preview: "by human:dylan",
+              label: `Add by ${meActor}`,
+              preview: `by ${meActor}`,
               startLine: 0,
               endLine: 0,
-              replacement: ["by human:dylan"],
+              replacement: [`by ${meActor}`],
               kind: "prepend",
             },
           ],
@@ -1427,7 +1430,7 @@ export function guideDocumentDiagnostics(
       case "E002": {
         const actorM = /\bby\s+([^\s,\]]+)/.exec(rawLine);
         const badActor = actorM?.[1] ?? "";
-        const slug = badActor.replace(/[^A-Za-z0-9._-]/g, "") || "dylan";
+        const slug = badActor.replace(/[^A-Za-z0-9._-]/g, "") || meSlug;
         const suggested = `human:${slug}`;
         const nextLine = actorM ? rawLine.replace(`by ${badActor}`, `by ${suggested}`) : rawLine;
         out.push({
@@ -1479,10 +1482,10 @@ export function guideDocumentDiagnostics(
               endLine: d.line,
               replacement: [stripped],
             });
-            const verified = `${rawLine.slice(0, bm.index)} [${[...kept, `verified human:dylan ${todayIso}`].join(", ")}]`;
+            const verified = `${rawLine.slice(0, bm.index)} [${[...kept, `verified ${meActor} ${todayIso}`].join(", ")}]`;
             fixes.push({
               id: `fix:E003:verify:${d.line}`,
-              label: "Verify as human:dylan",
+              label: `Verify as ${meActor}`,
               preview: verified.trim(),
               startLine: d.line,
               endLine: d.line,
@@ -1494,7 +1497,7 @@ export function guideDocumentDiagnostics(
           line: d.line,
           code: d.code,
           tone: "suggestion",
-          message: "AI suggestions stay proposed until a human verifies them — remove 'status verified' or stamp 'verified human:dylan'.",
+          message: `AI suggestions stay proposed until a human verifies them — remove 'status verified' or stamp 'verified ${meActor}'.`,
           fixes,
         });
         break;
@@ -1557,7 +1560,7 @@ export function guideDocumentDiagnostics(
       case "E005": {
         const verM = /\bverified\s+([^\s,\]]+)/.exec(rawLine);
         const badVer = verM?.[1] ?? "";
-        const slug = badVer.includes(":") ? "dylan" : badVer.replace(/[^A-Za-z0-9._-]/g, "") || "dylan";
+        const slug = badVer.includes(":") ? meSlug : badVer.replace(/[^A-Za-z0-9._-]/g, "") || meSlug;
         const nextLine = verM ? rawLine.replace(`verified ${badVer}`, `verified human:${slug}`) : rawLine;
         out.push({
           line: d.line,
@@ -2354,6 +2357,7 @@ export function guideDocumentDiagnostics(
 function buildTypingHint(
   trimmed: string,
   todayIso: string,
+  meActor = "human:reader",
 ): { message: string; example?: string; fixes: Array<Omit<GuideFix, "startLine" | "endLine">> } | null {
   if (trimmed.startsWith("@")) {
     return {
@@ -2402,8 +2406,8 @@ function buildTypingHint(
   if (/^by\b/i.test(trimmed)) {
     return {
       message: "Choose an author kind: human:<id>, source:<id>, ai:<model>, or group:<id>.",
-      example: "by human:dylan",
-      fixes: [{ id: "typ:by-human", label: "by human:dylan", replacement: ["by human:dylan"] }],
+      example: `by ${meActor}`,
+      fixes: [{ id: "typ:by-human", label: `by ${meActor}`, replacement: [`by ${meActor}`] }],
     };
   }
   if (/^v11n\b/i.test(trimmed)) {
@@ -2502,7 +2506,7 @@ export interface QueryGuideContext {
 
 function starterChipsForTarget(target: string, ctx: QueryGuideContext): QuerySuggestionChip[] {
   const firstTag = ctx.tags?.[0] ?? "#justification";
-  const me = ctx.activeActor ?? "human:dylan";
+  const me = ctx.activeActor ?? "human:reader";
   switch (target) {
     case "notes":
       return [
@@ -2591,14 +2595,14 @@ function fieldValueChips(
     }));
   }
   if (f === "by") {
-    const me = ctx.activeActor ?? "human:dylan";
+    const me = ctx.activeActor ?? "human:reader";
     return [me, "ai:*", "source:tsk"].map((a) => ({
       label: a,
       query: `${base} ${a}`,
     }));
   }
   if (f === "verified") {
-    const me = ctx.activeActor ?? "human:dylan";
+    const me = ctx.activeActor ?? "human:reader";
     return ["none", me, "human:*"].map((v) => ({
       label: v,
       query: `${base} ${v}`,
@@ -2654,7 +2658,7 @@ export function guideQuery(
   // 2. Mid-typing right after `and`, `or`, `not` (never repeat a clause already in the query!)
   if (/\b(?:and|or|not)$/i.test(q)) {
     const qLow = q.toLowerCase();
-    const me = ctx.activeActor ?? "human:dylan";
+    const me = ctx.activeActor ?? "human:reader";
     const candidates = [
       { label: "ref in ROM.8", field: "ref" },
       { label: "strongs = G4151", field: "strongs" },
@@ -2724,7 +2728,7 @@ export function guideQuery(
 
   // 2b. Table-driven normalization for casual shorthand (`verses where ref romans`, `verses where has notes`,
   // `verses where text grace`, `verses where strongs grace`, `notes in rom 8`, `artifacts where #pneuma`)
-  const clauseNorm = normalizeQueryClauses(q, provider, ctx.activeActor ?? "human:dylan");
+  const clauseNorm = normalizeQueryClauses(q, provider, ctx.activeActor ?? "human:reader");
   if (clauseNorm) {
     const first = clauseNorm.corrections[0];
     return {

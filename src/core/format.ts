@@ -5,10 +5,10 @@ export function formatDocument(source: string): string {
   return callWasm("wasm_format_document", source);
 }
 
-export function applyDiagnosticFix(source: string, diag: Diagnostic): string {
+export function applyDiagnosticFix(source: string, diag: Diagnostic, actor = "human:reader"): string {
   const lines = source.split(/\r?\n/);
   if (diag.fixKind === "add-header-by") {
-    return `by human:dylan\n${source}`;
+    return `by ${actor}\n${source}`;
   }
   if (diag.fixKind === "strip-status") {
     const idx = Math.max(0, diag.line - 1);

@@ -2408,7 +2408,7 @@ pub fn import_to_leaf(content: &str, opts: &ImportOptions) -> ImportResult {
         .as_deref()
         .filter(|b| parse_actor(b).is_some())
         .map(str::to_string)
-        .unwrap_or_else(|| if fmt == "tsk" { "source:tsk".into() } else { "human:dylan".into() });
+        .unwrap_or_else(|| if fmt == "tsk" { "source:tsk".into() } else { "human:reader".into() });
 
     let mut extra_tags = Vec::new();
     for t in &opts.extra_tags {

@@ -1873,16 +1873,18 @@ function getCachedGuidedDiagnostics(
   activeLine: number | undefined,
   currentChapter: string,
   todayIso: string,
+  activeActor: string,
   tools: StudyTools | null,
 ): readonly GuidedDiagnostic[] {
   if (!tools || primaryDoc.diagnostics.length === 0) return [];
-  const key = `${source.length}:${activeLine ?? -1}:${currentChapter}:${todayIso}:${primaryDoc.diagnostics.length}:${source}`;
+  const key = `${source.length}:${activeLine ?? -1}:${currentChapter}:${todayIso}:${activeActor}:${primaryDoc.diagnostics.length}:${source}`;
   if (key === cachedGuideKey) return cachedGuideVal;
   cachedGuideKey = key;
   cachedGuideVal = tools.guideDocumentDiagnostics(source, primaryDoc.diagnostics, {
     activeLine,
     currentChapter,
     todayIso,
+    activeActor,
   });
   return cachedGuideVal;
 }
@@ -3418,21 +3420,39 @@ function sanitizeAuthorSlug(raw: string): string {
     .replace(/^[-._]+|[-._]+$/g, "");
 }
 
+const PRESET_IDS = new Set(PRESETS.map((p) => p.id));
+
+function blankStudyAuthorSlug(m: {
+  readonly authorId: string;
+  readonly ghLogin?: string | null;
+  readonly accountUserName?: string | null;
+}): string {
+  return (
+    sanitizeAuthorSlug(m.authorId) ||
+    sanitizeAuthorSlug(m.ghLogin ?? m.accountUserName ?? "") ||
+    "reader"
+  );
+}
+
 function activeHumanActor(m: {
   readonly authorId: string;
   readonly source: string;
   readonly layers: readonly OverlayLayer[];
   readonly translation: "BSB" | "KJV";
+  readonly presetId?: string;
   readonly ghLogin?: string | null;
   readonly accountUserName?: string | null;
 }): string {
   const customSlug = sanitizeAuthorSlug(m.authorId);
   if (customSlug) return `human:${customSlug}`;
-  const headerBy = getDerivedWorkspace(m.source, m.layers, m.translation).primaryDoc.header.by;
-  if (headerBy && /^human:[A-Za-z0-9._-]+$/i.test(headerBy)) return headerBy;
   const acctSlug = sanitizeAuthorSlug(m.ghLogin ?? m.accountUserName ?? "");
   if (acctSlug) return `human:${acctSlug}`;
-  return "human:dylan";
+  const isSamplePreset = Boolean(m.presetId && PRESET_IDS.has(m.presetId));
+  if (!isSamplePreset) {
+    const headerBy = getDerivedWorkspace(m.source, m.layers, m.translation).primaryDoc.header.by;
+    if (headerBy && /^human:[A-Za-z0-9._-]+$/i.test(headerBy)) return headerBy;
+  }
+  return "human:reader";
 }
 
 function updateHumanHeaderActor(source: string, nextActor: string): string {
@@ -3533,9 +3553,10 @@ function buildScriptCompleteContext(
   layers: readonly OverlayLayer[],
   translation: Translation,
   currentChapter: string,
+  activeActor: string,
 ): ScriptCompleteContext {
   const ws = getDerivedWorkspace(source, layers, translation);
-  return { currentChapter, tags: ws.allTags, plans: ws.allPlans };
+  return { currentChapter, tags: ws.allTags, plans: ws.allPlans, activeActor };
 }
 
 function getActiveEditorText(model: Model, precomputedSlice?: string): string {
@@ -4159,7 +4180,7 @@ export const App = Html.component({
         return cmds.length > 0 ? step.run(...cmds) : step;
       }
       if (a._tag === "StartBlankStudy") {
-        const blank = makeBlankLeafSource(activeHumanActor($.model).replace(/^human:/, ""));
+        const blank = makeBlankLeafSource(blankStudyAuthorSlug($.model));
         const nextRev = $.model.syncEditRev + 1;
         const nextModel = { ...$.model, source: blank, layers: [], presetId: "saved", syncEditRev: nextRev };
         return $.evolve({
@@ -5271,7 +5292,13 @@ export const App = Html.component({
           $.model.scriptScope === "chapter"
             ? spliceChapterScript($.model.source, $.model.currentChapter, value)
             : value;
-        const scriptCtx = buildScriptCompleteContext(nextSource, $.model.layers, $.model.translation, $.model.currentChapter);
+        const scriptCtx = buildScriptCompleteContext(
+          nextSource,
+          $.model.layers,
+          $.model.translation,
+          $.model.currentChapter,
+          activeHumanActor({ ...$.model, source: nextSource, presetId: "saved" }),
+        );
         const items = tools ? tools.completeScript(value, cursor, $.model.translation, demoStudyProvider, scriptCtx) : [];
         const nextRev = $.model.syncEditRev + 1;
         const nextModel = { ...$.model, source: nextSource, presetId: "saved", syncEditRev: nextRev };
@@ -5309,7 +5336,13 @@ export const App = Html.component({
         const tools = getStudyTools();
         if (!tools) return $.model;
         const activeText = getActiveEditorText($.model);
-        const scriptCtx = buildScriptCompleteContext($.model.source, $.model.layers, $.model.translation, $.model.currentChapter);
+        const scriptCtx = buildScriptCompleteContext(
+          $.model.source,
+          $.model.layers,
+          $.model.translation,
+          $.model.currentChapter,
+          activeHumanActor($.model),
+        );
         const items = tools.completeScript(activeText, $.model.editorCursor, $.model.translation, demoStudyProvider, scriptCtx);
         if (items.length === 0) return $.model;
         return $.evolve({
@@ -5321,7 +5354,13 @@ export const App = Html.component({
         const tools = getStudyTools();
         if (!tools) return $.model;
         const activeText = getActiveEditorText($.model);
-        const scriptCtx = buildScriptCompleteContext($.model.source, $.model.layers, $.model.translation, $.model.currentChapter);
+        const scriptCtx = buildScriptCompleteContext(
+          $.model.source,
+          $.model.layers,
+          $.model.translation,
+          $.model.currentChapter,
+          activeHumanActor($.model),
+        );
         const items = tools.completeScript(activeText, $.model.editorCursor, $.model.translation, demoStudyProvider, scriptCtx);
         const picked = items[index] ?? items[0];
         if (!picked) return $.evolve({ editorCompleteOpen: false });
@@ -5334,7 +5373,13 @@ export const App = Html.component({
           $.model.scriptScope === "chapter"
             ? spliceChapterScript($.model.source, $.model.currentChapter, nextActiveText)
             : nextActiveText;
-        const nextCtx = buildScriptCompleteContext(nextSource, $.model.layers, $.model.translation, $.model.currentChapter);
+        const nextCtx = buildScriptCompleteContext(
+          nextSource,
+          $.model.layers,
+          $.model.translation,
+          $.model.currentChapter,
+          activeHumanActor({ ...$.model, source: nextSource, presetId: "saved" }),
+        );
         const nextItems = tools.completeScript(nextActiveText, nextCur, $.model.translation, demoStudyProvider, nextCtx);
         const keepOpen =
           nextItems.length > 0 &&
@@ -6259,7 +6304,7 @@ export const App = Html.component({
         }).run(...cmds);
       },
       StartBlankStudy: () => {
-        const blank = makeBlankLeafSource(activeHumanActor($.model).replace(/^human:/, ""));
+        const blank = makeBlankLeafSource(blankStudyAuthorSlug($.model));
         const nextRev = $.model.syncEditRev + 1;
         const nextModel = { ...$.model, source: blank, layers: [], presetId: "saved", syncEditRev: nextRev };
         return $.evolve({
@@ -6930,8 +6975,9 @@ export const App = Html.component({
         : chapterLineMap !== null
           ? (chapterLineMap[activeSliceLine - 1] ?? undefined)
           : activeSliceLine;
+    const meActor = activeHumanActor(model);
     const primaryGuided = isScriptSourceOpen
-      ? getCachedGuidedDiagnostics(model.source, primaryDoc, activeFullLine, model.currentChapter, todayIso, tools)
+      ? getCachedGuidedDiagnostics(model.source, primaryDoc, activeFullLine, model.currentChapter, todayIso, meActor, tools)
       : [];
     const suggestionCount = isScriptSourceOpen
       ? primaryGuided.filter((g) => g.tone === "suggestion").length
@@ -6942,6 +6988,7 @@ export const App = Html.component({
             currentChapter: model.currentChapter,
             tags: allTags,
             plans: allPlans,
+            activeActor: meActor,
           })
         : [];
     const omniCompletions =

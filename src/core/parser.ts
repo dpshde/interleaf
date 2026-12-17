@@ -159,7 +159,7 @@ export function parseActor(raw: string): { kind: ActorKind; id: string } | null 
 export function enrichDiagnostics(raw: readonly Diagnostic[]): readonly Diagnostic[] {
   return raw.map((d) => {
     if (d.code === "E001") {
-      return { ...d, fixLabel: "Add 'by human:dylan'", fixKind: "add-header-by" as const };
+      return { ...d, fixLabel: "Add 'by human:reader'", fixKind: "add-header-by" as const };
     }
     if (d.code === "E003") {
       return { ...d, fixLabel: "Remove illegal status", fixKind: "strip-status" as const };
@@ -265,7 +265,7 @@ export function applyGuiMarkToSource(
   source: string,
   ref: string,
   style: MarkStyle,
-  actor = "human:dylan",
+  actor = "human:reader",
 ): string {
   const doc = parseDocument(source);
   const existing = doc.artifacts.find(
@@ -300,7 +300,7 @@ export function applyGuiXrefToSource(
   source: string,
   anchorRef: string,
   targetRef: string,
-  actor = "human:dylan",
+  actor = "human:reader",
   bidirectional = false,
 ): string {
   const doc = parseDocument(source);
@@ -322,7 +322,7 @@ export function applyGuiPhraseMarkToSource(
   ref: string,
   style: MarkStyle,
   phrase: string,
-  actor = "human:dylan",
+  actor = "human:reader",
   tr?: string | null,
 ): string {
   const cleanPhrase = phrase.trim().replace(/"/g, '\\"');
@@ -391,7 +391,7 @@ export function appendRefToChainInSource(
   source: string,
   chainName: string,
   ref: string,
-  actor = "human:dylan",
+  actor = "human:reader",
 ): string {
   const cleanName = chainName.trim().replace(/^"|"$/g, "");
   if (!cleanName) return source;
@@ -420,7 +420,7 @@ export function applyGuiReadToSource(
   ref: string,
   date = TODAY,
   plan?: string | null,
-  actor = "human:dylan",
+  actor = "human:reader",
 ): string {
   const doc = parseDocument(source);
   const existing = doc.artifacts.filter(
@@ -505,7 +505,7 @@ export function passageTouchHistory(doc: ParsedDocument, ref: string): readonly 
 export function verifyLineInSource(
   source: string,
   lineNum: number,
-  verifier = "human:dylan",
+  verifier = "human:reader",
 ): string {
   const lines = source.split(/\r?\n/);
   const idx = lineNum - 1;
@@ -530,7 +530,7 @@ export function applyRuleToSource(
   ruleName: string,
   whereExpr: string,
   style: MarkStyle,
-  actor = "human:dylan",
+  actor = "human:reader",
   tags: readonly string[] = [],
 ): string {
   const cleanName = ruleName.trim().replace(/"/g, "'") || "Custom Study Layer";

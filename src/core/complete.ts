@@ -25,6 +25,7 @@ export interface ScriptCompleteContext {
   readonly currentChapter?: string;
   readonly tags?: readonly { readonly tag: string; readonly count: number }[];
   readonly plans?: readonly string[];
+  readonly activeActor?: string;
 }
 
 function primaryEnglishGloss(gloss: string): string {
@@ -458,10 +459,11 @@ export function completeScript(
     if (byM) {
       const prefix = byM[2].toLowerCase();
       const repStart = cursor - byM[2].length;
+      const me = context.activeActor ?? "human:reader";
       const actors =
         byM[1] === "verified"
-          ? ["human:dylan 2026-12-15", "human:pastor-mark 2026-12-15"]
-          : ["human:dylan", "human:pastor-mark", "source:tsk", "ai:gemini-4-neon", "ai:claude-sonnet-4"];
+          ? [`${me} 2026-12-15`, "human:pastor-mark 2026-12-15"]
+          : [me, "human:pastor-mark", "source:tsk", "ai:gemini-4-neon", "ai:claude-sonnet-4"];
       return actors
         .filter((a) => a.toLowerCase().startsWith(prefix))
         .map((a) => ({
@@ -727,7 +729,8 @@ export function completeScript(
   if (hdrByM) {
     const q = hdrByM[1].toLowerCase();
     const repStart = cursor - hdrByM[1].length;
-    return ["human:dylan", "human:pastor-mark", "source:tsk", "ai:gemini-4-neon", "ai:claude-sonnet-4"]
+    const me = context.activeActor ?? "human:reader";
+    return [me, "human:pastor-mark", "source:tsk", "ai:gemini-4-neon", "ai:claude-sonnet-4"]
       .filter((a) => a.startsWith(q))
       .map((a) => ({
         label: a,
@@ -793,11 +796,12 @@ export function completeScript(
     const q = topKw[1].toLowerCase();
     const repStart = cursor - topKw[1].length;
     const defaultAnchor = context.currentChapter ? `@${context.currentChapter}.1` : "@ROM.8.1";
+    const me = context.activeActor ?? "human:reader";
     return [
       { label: defaultAnchor, detail: "anchor a verse, pericope, or cross-chapter range" },
       { label: 'chain ""', detail: "ordered cross-reference chain" },
       { label: 'rule ""', detail: "declarative highlight or auto-tag rule" },
-      { label: "by human:dylan", detail: "strict-blame document actor" },
+      { label: `by ${me}`, detail: "strict-blame document actor" },
       { label: "v11n eng", detail: "versification (eng | org | lxx | cath)" },
     ]
       .filter((t) => t.label.toLowerCase().startsWith(q))
@@ -876,8 +880,8 @@ const TARGET_FIELDS: Readonly<
     { label: "OT -> NT", insert: "OT -> NT ", detail: "directed cross-references from OT to NT (includes <->)" },
     { label: "->", insert: "-> ", detail: "cross-references pointing to a passage (e.g. -> ISA.53)" },
     { label: "rel =", insert: "rel = ", detail: "quotes | alludes | fulfills | parallel | contrasts | see" },
-    { label: "by =", insert: "by = ", detail: "human:dylan | ai:* | source:tsk" },
-    { label: "verified =", insert: "verified = ", detail: "none | human:dylan" },
+    { label: "by =", insert: "by = ", detail: "human:reader | ai:* | source:tsk" },
+    { label: "verified =", insert: "verified = ", detail: "none | human:reader" },
     { label: "trusted =", insert: "trusted = ", detail: "true | false" },
     { label: "links in", insert: "links in ", detail: "cross-references linked to/from a passage" },
     { label: "from in", insert: "from in ", detail: "source passage scope (NT, ROM, ROM.8)" },
@@ -888,16 +892,16 @@ const TARGET_FIELDS: Readonly<
     { label: "ref in", insert: "ref in ", detail: "OT | NT | ROM | PSA.51" },
     { label: "tag =", insert: "tag = ", detail: "#justification | #chesed | #spirit" },
     { label: "tr =", insert: "tr = ", detail: "BSB | KJV | ESV (source translation of quote)" },
-    { label: "by =", insert: "by = ", detail: "human:dylan | ai:* | rule:*" },
-    { label: "verified =", insert: "verified = ", detail: "none | human:dylan" },
+    { label: "by =", insert: "by = ", detail: "human:reader | ai:* | rule:*" },
+    { label: "verified =", insert: "verified = ", detail: "none | human:reader" },
     { label: "text ~", insert: 'text ~ ""', detail: "match highlighted verse or quote text" },
   ],
   notes: [
     { label: "ref in", insert: "ref in ", detail: "OT | NT | ROM | ROM.8" },
     { label: "tag =", insert: "tag = ", detail: "#justification | #overview | #intro" },
     { label: 'text ~ ""', insert: 'text ~ ""', detail: "search note prose" },
-    { label: "by =", insert: "by = ", detail: "human:dylan | ai:* | human:pastor-mark" },
-    { label: "verified =", insert: "verified = ", detail: "none | human:dylan" },
+    { label: "by =", insert: "by = ", detail: "human:reader | ai:* | human:pastor-mark" },
+    { label: "verified =", insert: "verified = ", detail: "none | human:reader" },
     { label: "date =", insert: "date = ", detail: "2026-* | 2026-12-15" },
   ],
   reads: [
@@ -905,11 +909,11 @@ const TARGET_FIELDS: Readonly<
     { label: "date =", insert: "date = ", detail: "2026-* | 2025-* | YYYY-MM-DD" },
     { label: "plan =", insert: 'plan = "', detail: 'reading plan name (e.g. "The Bible in a Year")' },
     { label: "tr =", insert: "tr = ", detail: "BSB | KJV | ESV (translation read)" },
-    { label: "by =", insert: "by = ", detail: "human:dylan" },
+    { label: "by =", insert: "by = ", detail: "human:reader" },
   ],
   artifacts: [
-    { label: "by =", insert: "by = ", detail: "human:dylan | ai:* | source:tsk" },
-    { label: "verified =", insert: "verified = ", detail: "none | human:dylan" },
+    { label: "by =", insert: "by = ", detail: "human:reader | ai:* | source:tsk" },
+    { label: "verified =", insert: "verified = ", detail: "none | human:reader" },
     { label: "trusted =", insert: "trusted = ", detail: "true | false" },
     { label: "ref in", insert: "ref in ", detail: "OT | NT | ROM | PSA.51" },
     { label: "kind =", insert: "kind = ", detail: "mark | xref | note | read" },
@@ -1419,7 +1423,7 @@ export function completeQuery(
     }
 
     if (field === "by") {
-      const me = ctx.activeActor ?? "human:dylan";
+      const me = ctx.activeActor ?? "human:reader";
       const defaults = [me, "ai:*", "source:tsk", "human:pastor-mark", "rule:*"];
       const actors = Array.from(new Set([...(ctx.actors ?? []), ...defaults]));
       return actors
@@ -1436,7 +1440,7 @@ export function completeQuery(
     }
 
     if (field === "verified") {
-      const me = ctx.activeActor ?? "human:dylan";
+      const me = ctx.activeActor ?? "human:reader";
       return [
         { label: "none", detail: "unverified items" },
         { label: me, detail: `verified by ${me}` },
@@ -1698,7 +1702,7 @@ export function completeQuery(
         }));
       }
     } else if (field === "by") {
-      const me = ctx.activeActor ?? "human:dylan";
+      const me = ctx.activeActor ?? "human:reader";
       const defaults = [me, "ai:*", "source:tsk", "human:pastor-mark", "rule:*"];
       const actors = Array.from(new Set([...(ctx.actors ?? []), ...defaults]));
       const hits = actors.filter((a) => a.toLowerCase().includes(q)).slice(0, 6);

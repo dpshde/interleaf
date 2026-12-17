@@ -387,7 +387,7 @@ pub fn combine_documents_to_source(
         .by
         .clone()
         .or_else(|| first_hdr.and_then(|h| h.by.clone()))
-        .unwrap_or_else(|| "human:dylan".to_string());
+        .unwrap_or_else(|| "human:reader".to_string());
     let header_date = opts
         .date
         .clone()

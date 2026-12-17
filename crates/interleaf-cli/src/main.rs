@@ -27,7 +27,7 @@ fn usage() {
            interleaf sync <study.leaf> <vault-dir>               Two-way local sync between a .leaf file and an Obsidian/Markdown folder\n  \
            interleaf bench                                       Run 50-year lifelong archive benchmark (20,000 annotations)\n\n\
          Merge options:\n  \
-           --by <actor>            Override header actor (e.g. human:dylan)\n  \
+           --by <actor>            Override header actor (e.g. human:reader)\n  \
            --title \"<title>\"       Set merged document title\n  \
            --tag <#tag>            Attach tag to merged marks/notes (repeatable)\n  \
            --tag-from-file         Attach each source filename stem as a #tag\n  \
@@ -36,7 +36,7 @@ fn usage() {
            --out <file.leaf>       Write output to file (default: stdout)\n\n\
          Import options:\n  \
            --from <fmt>            auto (default) | route-bible | markdown | obsidian | csv | tsv | youversion | logos | tsk | json | leaf\n  \
-           --by <actor>            Author/source actor (default: human:dylan, or source:tsk for tsk)\n  \
+           --by <actor>            Author/source actor (default: human:reader, or source:tsk for tsk)\n  \
            --title \"<title>\"       Document title\n  \
            --style <style>         Default highlight style (gold|blue|green|pink|purple|orange|underline)\n  \
            --tr <CODE>             Default translation tag (e.g. ESV, BSB, KJV)\n  \
