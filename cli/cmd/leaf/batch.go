@@ -1,0 +1,641 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/dpshde/interleaf/cli/internal/leaf"
+)
+
+type multiStringFlag []string
+
+func (m *multiStringFlag) String() string { return strings.Join(*m, ",") }
+func (m *multiStringFlag) Set(v string) error {
+	for _, tok := range splitTags(v) {
+		*m = append(*m, tok)
+	}
+	return nil
+}
+
+func collectLeafPaths(inputs []string) ([]string, error) {
+	var out []string
+	for _, raw := range inputs {
+		info, err := os.Stat(raw)
+		if err != nil {
+			return nil, fmt.Errorf("path does not exist: %q", raw)
+		}
+		if !info.IsDir() {
+			out = append(out, raw)
+			continue
+		}
+		var found []string
+		err = filepath.WalkDir(raw, func(p string, d fs.DirEntry, werr error) error {
+			if werr != nil {
+				return werr
+			}
+			name := d.Name()
+			if d.IsDir() {
+				if p != raw && (strings.HasPrefix(name, ".") || name == "node_modules" || name == "target") {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if strings.EqualFold(filepath.Ext(name), ".leaf") {
+				found = append(found, p)
+			}
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+		sort.Strings(found)
+		out = append(out, found...)
+	}
+	return out, nil
+}
+
+func loadLeafSources(inputs []string) ([]leaf.SourceFile, error) {
+	paths, err := collectLeafPaths(inputs)
+	if err != nil {
+		return nil, err
+	}
+	if len(paths) == 0 {
+		return nil, errors.New("no .leaf files found in the provided path(s)")
+	}
+	files := make([]leaf.SourceFile, 0, len(paths))
+	for _, p := range paths {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			return nil, fmt.Errorf("read %q: %w", p, err)
+		}
+		files = append(files, leaf.SourceFile{Name: p, Source: string(b)})
+	}
+	return files, nil
+}
+
+func collectImportPaths(inputs []string) ([]string, error) {
+	allowed := map[string]bool{
+		".md": true, ".markdown": true, ".html": true, ".htm": true,
+		".txt": true, ".csv": true, ".tsv": true, ".json": true,
+		".jsonl": true, ".ndjson": true, ".leaf": true,
+	}
+	var out []string
+	for _, raw := range inputs {
+		info, err := os.Stat(raw)
+		if err != nil {
+			return nil, fmt.Errorf("path does not exist: %q", raw)
+		}
+		if !info.IsDir() {
+			out = append(out, raw)
+			continue
+		}
+		var found []string
+		err = filepath.WalkDir(raw, func(p string, d fs.DirEntry, werr error) error {
+			if werr != nil {
+				return werr
+			}
+			name := d.Name()
+			if d.IsDir() {
+				if p != raw && (strings.HasPrefix(name, ".") || name == "node_modules" || name == "target") {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if allowed[strings.ToLower(filepath.Ext(name))] {
+				found = append(found, p)
+			}
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+		sort.Strings(found)
+		out = append(out, found...)
+	}
+	return out, nil
+}
+
+func isExistingLeafOrDir(p string) bool {
+	info, err := os.Stat(p)
+	if err != nil {
+		return false
+	}
+	return info.IsDir() || strings.EqualFold(filepath.Ext(p), ".leaf")
+}
+
+func writeOutputFileOrStdout(outPath, content string) error {
+	if strings.TrimSpace(outPath) == "" {
+		fmt.Print(content)
+		return nil
+	}
+	if dir := filepath.Dir(outPath); dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
+	}
+	return os.WriteFile(outPath, []byte(content), 0o644)
+}
+
+func cmdFmt(g globalOpts, args []string) error {
+	fs := flag.NewFlagSet("fmt", flag.ContinueOnError)
+	writeInPlace := fs.Bool("write", false, "Format file(s) in place")
+	writeShort := fs.Bool("w", false, "Shorthand for --write")
+	orderMode := fs.String("order", "", "Optional block order: canonical|chronological|recent|date-added|date-modified")
+	if err := parseFlexFlags(fs, args); err != nil {
+		return err
+	}
+	inPlace := *writeInPlace || *writeShort
+	mode := strings.TrimSpace(*orderMode)
+	if mode != "" {
+		switch strings.ToLower(mode) {
+		case "canonical", "bible", "scripture", "chronological", "chrono", "oldest", "recent", "newest", "date-added", "added", "date-modified", "modified":
+		default:
+			return fmt.Errorf("unknown --order mode %q (expected canonical|chronological|recent|date-added|date-modified)", mode)
+		}
+	}
+
+	paths := fs.Args()
+	if len(paths) == 0 {
+		if g.file != "" {
+			paths = []string{g.file}
+		} else {
+			st, err := openStore(g, "")
+			if err != nil {
+				return err
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			_, raw, err := st.Load(ctx)
+			if err != nil {
+				return err
+			}
+			formatted := leaf.FormatSource(raw)
+			if mode != "" {
+				formatted = leaf.OrderSource(raw, mode)
+			}
+			if inPlace {
+				if _, _, err := st.SaveRaw(ctx, formatted); err != nil {
+					return err
+				}
+				fmt.Fprintf(os.Stderr, "Formatted %s\n", st.Info().Target)
+				return nil
+			}
+			fmt.Print(formatted)
+			return nil
+		}
+	}
+
+	leafPaths, err := collectLeafPaths(paths)
+	if err != nil {
+		return err
+	}
+	if len(leafPaths) == 0 {
+		return errors.New("no .leaf files found")
+	}
+	for i, p := range leafPaths {
+		rawBytes, err := os.ReadFile(p)
+		if err != nil {
+			return fmt.Errorf("read %q: %w", p, err)
+		}
+		raw := string(rawBytes)
+		formatted := leaf.FormatSource(raw)
+		if mode != "" {
+			formatted = leaf.OrderSource(raw, mode)
+		}
+		if inPlace {
+			if formatted != raw {
+				if err := os.WriteFile(p, []byte(formatted), 0o644); err != nil {
+					return fmt.Errorf("write %q: %w", p, err)
+				}
+			}
+			fmt.Fprintf(os.Stderr, "Formatted %s\n", p)
+		} else {
+			if len(leafPaths) > 1 {
+				if i > 0 {
+					fmt.Println()
+				}
+				fmt.Printf("# --- %s ---\n", p)
+			}
+			fmt.Print(formatted)
+		}
+	}
+	return nil
+}
+
+func cmdMerge(args []string) error {
+	fs := flag.NewFlagSet("merge", flag.ContinueOnError)
+	byFlag := fs.String("by", "", "Override header actor (e.g. human:reader)")
+	titleFlag := fs.String("title", "", "Set merged document title")
+	dateFlag := fs.String("date", "", "Set merged document header date (YYYY-MM-DD)")
+	var extraTags multiStringFlag
+	fs.Var(&extraTags, "tag", "Attach tag to merged marks/notes (repeatable)")
+	tagFromFile := fs.Bool("tag-from-file", false, "Attach each source filename stem as a #tag")
+	noDedupe := fs.Bool("no-dedupe", false, "Keep duplicate artifacts")
+	orderMode := fs.String("order", "canonical", "Order mode: canonical|chronological|recent|date-added|date-modified")
+	outPath := fs.String("out", "", "Output .leaf path (default stdout)")
+	outShort := fs.String("o", "", "Shorthand for --out")
+	if err := parseFlexFlags(fs, args); err != nil {
+		return err
+	}
+	if fs.NArg() == 0 {
+		return errors.New("usage: leaf merge <path...> [--by <actor>] [--title \"<t>\"] [--tag <#t>] [--tag-from-file] [--order <mode>] [--out <file.leaf>]")
+	}
+	files, err := loadLeafSources(fs.Args())
+	if err != nil {
+		return err
+	}
+	opts := leaf.CombineOptions{
+		ExtraTags:       extraTags,
+		TagFromFilename: *tagFromFile,
+		Dedupe:          !*noDedupe,
+		Order:           *orderMode,
+	}
+	if v := strings.TrimSpace(*byFlag); v != "" {
+		opts.By = &v
+	}
+	if v := strings.TrimSpace(*titleFlag); v != "" {
+		opts.Title = &v
+	}
+	if v := strings.TrimSpace(*dateFlag); v != "" {
+		opts.Date = &v
+	}
+	res, err := leaf.CombineDocuments(files, opts)
+	if err != nil {
+		return err
+	}
+	target := *outPath
+	if target == "" {
+		target = *outShort
+	}
+	if err := writeOutputFileOrStdout(target, res.Source); err != nil {
+		return err
+	}
+	if target != "" {
+		fmt.Fprintf(os.Stderr, "Merged %d file(s) -> %s (%d entries, %d duplicates skipped)\n",
+			res.FilesMerged, target, res.Added, res.SkippedDuplicates)
+	}
+	return nil
+}
+
+func cmdImport(args []string) error {
+	fs := flag.NewFlagSet("import", flag.ContinueOnError)
+	fromFmt := fs.String("from", "auto", "Input format: auto|route-bible|markdown|obsidian|html|csv|tsv|olive-tree|readwise|youversion|logos|tsk|json|leaf")
+	fromShort := fs.String("f", "", "Shorthand for --from")
+	byFlag := fs.String("by", "", "Author/source actor (default human:reader)")
+	titleFlag := fs.String("title", "", "Document title")
+	styleFlag := fs.String("style", "", "Default highlight style")
+	trFlag := fs.String("tr", "", "Default translation code (e.g. ESV, BSB)")
+	var extraTags multiStringFlag
+	fs.Var(&extraTags, "tag", "Attach tag to imported marks/notes (repeatable)")
+	tagFromFile := fs.Bool("tag-from-file", false, "Attach each input filename stem as a #tag")
+	minVotes := fs.Int64("min-votes", 0, "Minimum vote threshold for OpenBible/TSK TSV imports")
+	intoPath := fs.String("into", "", "Merge imported entries directly into an existing .leaf file")
+	outPath := fs.String("out", "", "Write standalone .leaf layer to file (default stdout)")
+	outShort := fs.String("o", "", "Shorthand for --out")
+	if err := parseFlexFlags(fs, args); err != nil {
+		return err
+	}
+	if fs.NArg() == 0 {
+		return errors.New("usage: leaf import <path... | -> [--from <fmt>] [--tag <#t>] [--into <study.leaf>] [--out <file.leaf>]")
+	}
+
+	fmtOpt := *fromFmt
+	if *fromShort != "" {
+		fmtOpt = *fromShort
+	}
+	targetOut := *outPath
+	if targetOut == "" {
+		targetOut = *outShort
+	}
+
+	var layers []leaf.SourceFile
+	var totalMarks, totalNotes, totalXrefs, totalReads, totalSkipped int
+	var allWarnings []string
+
+	importOne := func(name, content string) error {
+		res, err := leaf.ImportToLeaf(content, leaf.ImportOptions{
+			Format:          fmtOpt,
+			Filename:        name,
+			By:              strings.TrimSpace(*byFlag),
+			Title:           strings.TrimSpace(*titleFlag),
+			DefaultStyle:    strings.TrimSpace(*styleFlag),
+			DefaultTR:       strings.TrimSpace(*trFlag),
+			ExtraTags:       extraTags,
+			TagFromFilename: *tagFromFile,
+			MinVotes:        *minVotes,
+		})
+		if err != nil {
+			return err
+		}
+		totalMarks += res.ImportedMarks
+		totalNotes += res.ImportedNotes
+		totalXrefs += res.ImportedXrefs
+		totalReads += res.ImportedReads
+		totalSkipped += res.Skipped
+		allWarnings = append(allWarnings, res.Warnings...)
+		if strings.TrimSpace(res.Source) != "" {
+			layers = append(layers, leaf.SourceFile{Name: name, Source: res.Source})
+		}
+		return nil
+	}
+
+	var diskInputs []string
+	for _, raw := range fs.Args() {
+		if raw == "-" {
+			b, err := io.ReadAll(os.Stdin)
+			if err != nil {
+				return fmt.Errorf("read stdin: %w", err)
+			}
+			if err := importOne("stdin.txt", string(b)); err != nil {
+				return err
+			}
+		} else {
+			diskInputs = append(diskInputs, raw)
+		}
+	}
+	if len(diskInputs) > 0 {
+		paths, err := collectImportPaths(diskInputs)
+		if err != nil {
+			return err
+		}
+		for _, p := range paths {
+			b, err := os.ReadFile(p)
+			if err != nil {
+				return fmt.Errorf("read %q: %w", p, err)
+			}
+			if err := importOne(p, string(b)); err != nil {
+				return err
+			}
+		}
+	}
+
+	if *intoPath != "" {
+		existing := ""
+		if b, err := os.ReadFile(*intoPath); err == nil {
+			existing = string(b)
+		}
+		var allLayers []leaf.SourceFile
+		if strings.TrimSpace(existing) != "" {
+			allLayers = append(allLayers, leaf.SourceFile{Name: *intoPath, Source: existing})
+		}
+		allLayers = append(allLayers, layers...)
+		combined, err := leaf.CombineDocuments(allLayers, leaf.CombineOptions{Dedupe: true, Order: "canonical"})
+		if err != nil {
+			return err
+		}
+		if err := writeOutputFileOrStdout(*intoPath, combined.Source); err != nil {
+			return err
+		}
+		fmt.Fprintf(os.Stderr, "Imported into %s (%d marks, %d notes, %d xrefs, %d reads; %d duplicates skipped)\n",
+			*intoPath, totalMarks, totalNotes, totalXrefs, totalReads, combined.SkippedDuplicates)
+	} else {
+		var finalSrc string
+		if len(layers) == 1 {
+			finalSrc = layers[0].Source
+		} else if len(layers) > 1 {
+			opts := leaf.CombineOptions{Dedupe: true, Order: "canonical"}
+			if v := strings.TrimSpace(*byFlag); v != "" {
+				opts.By = &v
+			}
+			if v := strings.TrimSpace(*titleFlag); v != "" {
+				opts.Title = &v
+			}
+			combined, err := leaf.CombineDocuments(layers, opts)
+			if err != nil {
+				return err
+			}
+			finalSrc = combined.Source
+		}
+		if err := writeOutputFileOrStdout(targetOut, finalSrc); err != nil {
+			return err
+		}
+		if targetOut != "" {
+			fmt.Fprintf(os.Stderr, "Imported -> %s (%d marks, %d notes, %d xrefs, %d reads, %d skipped)\n",
+				targetOut, totalMarks, totalNotes, totalXrefs, totalReads, totalSkipped)
+		}
+	}
+	for _, w := range allWarnings {
+		fmt.Fprintf(os.Stderr, "  warning: %s\n", w)
+	}
+	return nil
+}
+
+func cmdExport(g globalOpts, args []string) error {
+	fs := flag.NewFlagSet("export", flag.ContinueOnError)
+	fmtFlag := fs.String("format", "markdown", "Export format: markdown|obsidian|html|csv|json")
+	fmtShort := fs.String("f", "", "Shorthand for --format")
+	obsidianFlag := fs.Bool("obsidian", false, "Shorthand for --format obsidian")
+	wikilinks := fs.Bool("wikilinks", false, "Emit Obsidian [[REF]] wikilinks in Markdown")
+	noFrontmatter := fs.Bool("no-frontmatter", false, "Omit YAML frontmatter")
+	outPath := fs.String("out", "", "Output file or directory (required for --format obsidian)")
+	outShort := fs.String("o", "", "Shorthand for --out")
+	if err := parseFlexFlags(fs, args); err != nil {
+		return err
+	}
+
+	format := strings.ToLower(strings.TrimSpace(*fmtFlag))
+	if *fmtShort != "" {
+		format = strings.ToLower(strings.TrimSpace(*fmtShort))
+	}
+	if *obsidianFlag {
+		format = "obsidian"
+	}
+	targetOut := *outPath
+	if targetOut == "" {
+		targetOut = *outShort
+	}
+
+	var src string
+	if fs.NArg() == 0 {
+		st, err := openStore(g, "")
+		if err != nil {
+			return err
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		_, raw, err := st.Load(ctx)
+		if err != nil {
+			return err
+		}
+		src = raw
+	} else {
+		files, err := loadLeafSources(fs.Args())
+		if err != nil {
+			return err
+		}
+		if len(files) == 1 {
+			src = files[0].Source
+		} else {
+			combined, err := leaf.CombineDocuments(files, leaf.CombineOptions{Dedupe: true, Order: "canonical"})
+			if err != nil {
+				return err
+			}
+			src = combined.Source
+		}
+	}
+
+	switch format {
+	case "obsidian":
+		if strings.TrimSpace(targetOut) == "" {
+			return errors.New("--out <vault-dir> is required for --format obsidian")
+		}
+		vault, err := leaf.ExportObsidianVault(src, leaf.ExportMarkdownOptions{
+			Wikilinks:          true,
+			IncludeRules:       true,
+			IncludeFrontmatter: !*noFrontmatter,
+		})
+		if err != nil {
+			return err
+		}
+		for _, f := range vault.Files {
+			full := filepath.Join(targetOut, filepath.FromSlash(f.Path))
+			if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+				return err
+			}
+			if err := os.WriteFile(full, []byte(f.Content), 0o644); err != nil {
+				return err
+			}
+		}
+		fmt.Fprintf(os.Stderr, "Exported Obsidian vault -> %s (%d files, %d books, %d chains, %d artifacts)\n",
+			targetOut, len(vault.Files), vault.BookCount, vault.ChainCount, vault.ArtifactCount)
+		return nil
+	case "html", "htm":
+		return writeOutputFileOrStdout(targetOut, leaf.ExportHTML(src, true))
+	case "csv":
+		return writeOutputFileOrStdout(targetOut, leaf.ExportCSV(src))
+	case "json":
+		return writeOutputFileOrStdout(targetOut, leaf.ExportJSON(src))
+	case "markdown", "md":
+		md := leaf.ExportMarkdownSource(src, leaf.ExportMarkdownOptions{
+			Wikilinks:          *wikilinks,
+			IncludeRules:       true,
+			IncludeFrontmatter: !*noFrontmatter,
+		})
+		return writeOutputFileOrStdout(targetOut, md)
+	default:
+		return fmt.Errorf("unknown export format %q (expected markdown|obsidian|html|csv|json)", format)
+	}
+}
+
+func cmdSync(args []string) error {
+	if len(args) < 2 {
+		return errors.New("usage: leaf sync <study.leaf> <vault-dir>")
+	}
+	leafPath := args[0]
+	vaultDir := args[1]
+
+	existingLeaf := "title \"Bible Study\"\nv11n eng\nby human:reader\n"
+	if b, err := os.ReadFile(leafPath); err == nil {
+		existingLeaf = string(b)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("read %q: %w", leafPath, err)
+	}
+
+	layers := []leaf.SourceFile{{Name: leafPath, Source: existingLeaf}}
+	importedMDFiles := 0
+	if info, err := os.Stat(vaultDir); err == nil && info.IsDir() {
+		paths, err := collectImportPaths([]string{vaultDir})
+		if err != nil {
+			return err
+		}
+		for _, p := range paths {
+			ext := strings.ToLower(filepath.Ext(p))
+			if ext != ".md" && ext != ".markdown" {
+				continue
+			}
+			fname := filepath.Base(p)
+			if strings.EqualFold(fname, "index.md") || strings.Contains(filepath.ToSlash(p), "/Chains/") {
+				continue
+			}
+			b, err := os.ReadFile(p)
+			if err != nil {
+				continue
+			}
+			raw := string(b)
+			fmtKind := "obsidian"
+			if strings.Contains(raw, "interleaf-generated: true") {
+				fmtKind = "markdown"
+			}
+			res, err := leaf.ImportToLeaf(raw, leaf.ImportOptions{
+				Format:   fmtKind,
+				Filename: p,
+			})
+			if err != nil {
+				continue
+			}
+			if res.ImportedMarks+res.ImportedNotes+res.ImportedXrefs+res.ImportedReads > 0 {
+				layers = append(layers, leaf.SourceFile{Name: p, Source: res.Source})
+				importedMDFiles++
+			}
+		}
+	}
+
+	merged, err := leaf.CombineDocuments(layers, leaf.CombineOptions{Dedupe: true, Order: "canonical"})
+	if err != nil {
+		return err
+	}
+	if err := writeOutputFileOrStdout(leafPath, merged.Source); err != nil {
+		return err
+	}
+
+	vault, err := leaf.ExportObsidianVault(merged.Source, leaf.ExportMarkdownOptions{
+		Wikilinks:          true,
+		IncludeRules:       true,
+		IncludeFrontmatter: true,
+	})
+	if err != nil {
+		return err
+	}
+	for _, f := range vault.Files {
+		full := filepath.Join(vaultDir, filepath.FromSlash(f.Path))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(full, []byte(f.Content), 0o644); err != nil {
+			return err
+		}
+	}
+	fmt.Fprintf(os.Stderr, "Synced %s <-> %s (scanned %d markdown files, wrote %d vault notes across %d books)\n",
+		leafPath, vaultDir, importedMDFiles, len(vault.Files), vault.BookCount)
+	return nil
+}
+
+func cmdBench() error {
+	romMaxVerses := [16]int{32, 29, 31, 25, 21, 23, 25, 39, 33, 21, 36, 21, 14, 23, 33, 27}
+	var huge strings.Builder
+	huge.Grow(1_400_000)
+	huge.WriteString("title \"50-Year Lifelong Bible Study Archive\"\nv11n eng\nby human:dylan\ndate 2076-12-15\n\n")
+	for i := 0; i < 5000; i++ {
+		ch := (i % 16) + 1
+		v := (i % romMaxVerses[ch-1]) + 1
+		fmt.Fprintf(&huge,
+			"@ROM.%d.%d\n  mark blue \"no condemnation\" #study-%d\n  xref -> PSA.51.1, ISA.53.5 [rel parallel, by source:tsk]\n  note \"Lifelong reflection #%d comparing [[GAL.4.6]] and union with Christ.\" [by ai:claude-sonnet-4, verified human:dylan 2026-12-15]\n\n",
+			ch, v, i%50, i)
+	}
+	src := huge.String()
+	// Warm WASM module once before timing the parse throughput
+	_ = leaf.Parse("by human:dylan\n")
+
+	t0 := time.Now()
+	doc := leaf.Parse(src)
+	elapsed := time.Since(t0)
+	s := doc.Summary()
+	mb := float64(len(src)) / (1024.0 * 1024.0)
+	ms := float64(elapsed.Microseconds()) / 1000.0
+	mbps := mb / elapsed.Seconds()
+	fmt.Printf("Interleaf 50-year benchmark: %d artifacts (%.2f MB) | %d errors | %.2f ms (%.1f MB/s)\n",
+		len(doc.Artifacts), mb, s.Errors, ms, mbps)
+	if s.Errors > 0 {
+		return fmt.Errorf("benchmark produced %d parse error(s)", s.Errors)
+	}
+	return nil
+}

@@ -116,6 +116,18 @@ doneGlobal:
 		return cmdQuery(g, args)
 	case "info", "check":
 		return cmdInfo(g, cmd == "check", args)
+	case "fmt":
+		return cmdFmt(g, args)
+	case "merge":
+		return cmdMerge(args)
+	case "import":
+		return cmdImport(args)
+	case "export":
+		return cmdExport(g, args)
+	case "sync":
+		return cmdSync(args)
+	case "bench":
+		return cmdBench()
 	case "mark":
 		return cmdMark(g, args)
 	case "note":
@@ -277,13 +289,64 @@ func cmdQuery(g globalOpts, args []string) error {
 	fs := flag.NewFlagSet("query", flag.ContinueOnError)
 	asJSON := fs.Bool("json", false, "Print raw JSON query result")
 	countOnly := fs.Bool("count", false, "Print match count only")
+	queryFlag := fs.String("query", "", "Explicit query expression")
+	queryShort := fs.String("q", "", "Shorthand for --query")
 	if err := parseFlexFlags(fs, args); err != nil {
 		return err
 	}
-	if fs.NArg() == 0 {
-		return errors.New(`usage: leaf query "<expr>" (e.g. leaf query "notes where ref in ROM.8")`)
+	posArgs := fs.Args()
+	expr := strings.TrimSpace(*queryFlag)
+	if expr == "" {
+		expr = strings.TrimSpace(*queryShort)
 	}
-	expr := strings.Join(fs.Args(), " ")
+
+	// Support `leaf query <path...> "<expr>"` for local files or directories
+	var pathArgs []string
+	if expr != "" {
+		pathArgs = posArgs
+	} else if len(posArgs) >= 2 {
+		split := 0
+		for split < len(posArgs)-1 && isExistingLeafOrDir(posArgs[split]) {
+			split++
+		}
+		if split > 0 {
+			pathArgs = posArgs[:split]
+			expr = strings.Join(posArgs[split:], " ")
+		} else {
+			expr = strings.Join(posArgs, " ")
+		}
+	} else if len(posArgs) == 1 {
+		expr = posArgs[0]
+	}
+
+	if strings.TrimSpace(expr) == "" {
+		return errors.New(`usage: leaf query [path...] "<expr>" [--json|--count] (e.g. leaf query "notes where ref in ROM.8")`)
+	}
+
+	if len(pathArgs) > 0 {
+		files, err := loadLeafSources(pathArgs)
+		if err != nil {
+			return err
+		}
+		rawRes, rawJSON, err := leaf.EvaluateQueryRaw("", files, expr)
+		if err != nil {
+			return err
+		}
+		if !rawRes.OK {
+			return errors.New(rawRes.Error)
+		}
+		if *countOnly {
+			fmt.Println(rawRes.Count)
+			return nil
+		}
+		if *asJSON {
+			fmt.Println(rawJSON)
+			return nil
+		}
+		printRawQueryItems(rawRes)
+		return nil
+	}
+
 	st, err := openStore(g, "")
 	if err != nil {
 		return err
@@ -303,6 +366,17 @@ func cmdQuery(g globalOpts, args []string) error {
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
 		return enc.Encode(res)
+	}
+	if res.GroupBy != nil && len(res.Raw) > 0 {
+		printRawQueryItems(leaf.RawQueryResult{
+			OK:      true,
+			Target:  res.Target,
+			GroupBy: res.GroupBy,
+			Total:   res.Total,
+			Count:   res.Count,
+			Items:   res.Raw,
+		})
+		return nil
 	}
 	for _, a := range res.Items {
 		prov := ""
@@ -336,7 +410,54 @@ func cmdQuery(g globalOpts, args []string) error {
 	return nil
 }
 
+func printRawQueryItems(res leaf.RawQueryResult) {
+	lastGroup := "\x00"
+	for _, it := range res.Items {
+		if res.GroupBy != nil && *res.GroupBy != "" && it.GroupKey != lastGroup {
+			if lastGroup != "\x00" {
+				fmt.Println()
+			}
+			fmt.Printf("[%s]\n", it.GroupKey)
+			lastGroup = it.GroupKey
+		}
+		fileTag := ""
+		if it.File != "" {
+			fileTag = fmt.Sprintf(" (%s)", it.File)
+		}
+		prov := ""
+		if it.Blame != nil && it.Blame.Status == "proposed" {
+			prov = fmt.Sprintf(" [proposed by %s]", it.Blame.By)
+		}
+		fmt.Printf("@%-12s %-5s %s%s%s\n", it.Ref, it.Kind, it.Snippet, prov, fileTag)
+	}
+}
+
 func cmdInfo(g globalOpts, strictCheck bool, args []string) error {
+	// Multi-file or directory validation/summary when 1+ paths include a directory or multiple paths
+	if len(args) > 1 || (len(args) == 1 && func() bool { fi, err := os.Stat(args[0]); return err == nil && fi.IsDir() }()) {
+		files, err := loadLeafSources(args)
+		if err != nil {
+			return err
+		}
+		doc := leaf.MergeDocuments(files)
+		s := doc.Summary()
+		fmt.Printf("Files:     %d\n", len(files))
+		fmt.Printf("Artifacts: %d marks, %d notes, %d xrefs, %d reads, %d chains, %d rules\n",
+			s.Marks, s.Notes, s.Xrefs, s.Reads, s.Chains, s.Rules)
+		fmt.Printf("Blame:     %d proposed (AI awaiting verification), %d human-verified\n", s.Proposed, s.Verified)
+		for _, d := range doc.Diagnostics {
+			prefix := ""
+			if d.SourceFile != "" {
+				prefix = d.SourceFile + ":"
+			}
+			fmt.Printf("  %sline %d [%s %s]: %s\n", prefix, d.Line, d.Severity, d.Code, d.Message)
+		}
+		if strictCheck && s.Errors > 0 {
+			return fmt.Errorf("%d validation error(s) found", s.Errors)
+		}
+		return nil
+	}
+
 	posFile := ""
 	if len(args) > 0 {
 		posFile = args[0]
@@ -918,30 +1039,36 @@ func splitTags(raw string) []string {
 }
 
 func printUsage() {
-	fmt.Print(`leaf — Interleaf CLI and Bubbletea TUI (local .leaf files & remote /v1/leaf)
+	fmt.Print(`leaf — The Interleaf CLI, Bubbletea TUI & stdio MCP server (powered by Rust WASM)
 
 Usage:
-  leaf [file.leaf] [passage]            Open interactive TUI (optionally at e.g. 'rom 8' or 'isa 53:5')
-  leaf passage <REF> [--plain|--json]   Pull offline BSB text for any verse, range, chapter, or span
+  leaf [file.leaf] [passage]                        Open interactive TUI (optionally at e.g. 'rom 8' or 'isa 53:5')
+  leaf passage <REF> [--plain|--json]               Pull offline BSB text for any verse, range, chapter, or span
   leaf read [file.leaf] [--canonical|--json|--md [--wikilinks]]
-  leaf query "<expr>" [--json|--count]  Run Part II query (local or /v1/leaf?q=)
-  leaf info | check [file.leaf]         Summary counts, provenance, and diagnostics
-  leaf mark <REF> <style> ["quote"]     Add a highlight (gold|blue|green|pink|purple|orange|underline)
-  leaf note <REF> "<text>"              Add a margin note (pass '-' for stdin)
-  leaf log <REF...> [--plan "..."]      Log a reading touch (chapter/passage read)
-  leaf xref <FROM> <TO> [--rel ...]     Add a cross-reference
-  leaf verify <REF|id>                  Stamp human verification on AI-proposed artifact(s)
-  leaf edit [file.leaf]                 Open in $EDITOR (with ETag/If-Match on remote)
-  leaf pull [out.leaf] [--canonical]    Download remote /v1/leaf to a local .leaf file
-  leaf push [in.leaf] [--patch]         Push local .leaf file to remote /v1/leaf
-  leaf mcp [file.leaf]                  Run MCP server over stdio (local offline .leaf or remote /v1/leaf)
-  leaf login [--token sv2...]           Sign in via browser OAuth 2.1 PKCE or save a PAT
-  leaf logout | status                  Manage remote credentials and inspect active source
+  leaf query [path...] "<expr>" [--json|--count]    Run Part II query (local file(s)/dir or /v1/leaf?q=)
+  leaf info | check [path...]                       Summary counts, provenance, and strict diagnostics
+  leaf fmt [--write] [--order <mode>] [path...]     Canonicalize & optionally reorder .leaf file(s) or directories
+  leaf merge <path...> [options]                    Collapse 1+ .leaf files/dirs into one canonical .leaf file
+  leaf import <path... | -> [options]               Import route.bible, Markdown/Obsidian, HTML, CSV, YouVersion, Logos, TSK, JSON
+  leaf export [path...] [--format <fmt>] [options]  Export Markdown, Obsidian vault, HTML, CSV, or JSON
+  leaf sync <study.leaf> <vault-dir>                Two-way local sync between a .leaf file and an Obsidian/Markdown folder
+  leaf bench                                        Run 50-year lifelong archive benchmark (20,000 annotations)
+  leaf mark <REF> <style> ["quote"]                 Add a highlight (gold|blue|green|pink|purple|orange|underline)
+  leaf note <REF> "<text>"                          Add a margin note (pass '-' for stdin)
+  leaf log <REF...> [--plan "..."]                  Log a reading touch (chapter/passage read)
+  leaf xref <FROM> <TO> [--rel ...]                 Add a cross-reference
+  leaf verify <REF|id>                              Stamp human verification on AI-proposed artifact(s)
+  leaf edit [file.leaf]                             Open in $EDITOR (with ETag/If-Match on remote)
+  leaf pull [out.leaf] [--canonical]                Download remote /v1/leaf to a local .leaf file
+  leaf push [in.leaf] [--patch]                     Push local .leaf file to remote /v1/leaf
+  leaf mcp [file.leaf]                              Run MCP server over stdio (local offline .leaf or remote /v1/leaf)
+  leaf login [--token sv2...]                       Sign in via browser OAuth 2.1 PKCE or save a PAT
+  leaf logout | status                              Manage remote credentials and inspect active source
 
 Global flags (before subcommand):
-  -f, --file <path.leaf>                Use a specific local .leaf file (100% offline)
-  --remote                              Force remote /v1/leaf even when local .leaf files exist
-  --origin <url>                        Override API origin (default https://account.route.bible)
-  --token <sv2...>                      Use an explicit Bearer token (or set INTERLEAF_TOKEN)
+  -f, --file <path.leaf>                            Use a specific local .leaf file (100% offline)
+  --remote                                          Force remote /v1/leaf even when local .leaf files exist
+  --origin <url>                                    Override API origin (default https://account.route.bible)
+  --token <sv2...>                                  Use an explicit Bearer token (or set INTERLEAF_TOKEN)
 `)
 }

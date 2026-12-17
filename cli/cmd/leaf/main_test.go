@@ -93,3 +93,103 @@ func TestCLILocalOfflineAndRemotePullPush(t *testing.T) {
 		t.Fatalf("expected merged remote + local artifacts in pulled.leaf:\n%s", pulled)
 	}
 }
+
+func TestCLIBatchCommands(t *testing.T) {
+	dir := t.TempDir()
+	studyA := filepath.Join(dir, "personal.leaf")
+	studyB := filepath.Join(dir, "sermons.leaf")
+
+	if err := os.WriteFile(studyA, []byte("by human:dylan\n@ROM.8.1\n  mark underline #saved #route-bible [date 2026-10-24]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(studyB, []byte("by human:dylan\n@GEN.1.1\n  note \"In the beginning.\" #creation\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. fmt --write sorts tags canonically
+	if err := run([]string{"fmt", "--write", studyA}); err != nil {
+		t.Fatalf("fmt --write failed: %v", err)
+	}
+	formattedA, _ := os.ReadFile(studyA)
+	if !strings.Contains(string(formattedA), "mark underline #route-bible #saved [date 2026-10-24]") {
+		t.Fatalf("expected sorted tags after fmt --write:\n%s", string(formattedA))
+	}
+
+	// 2. Directory check & multi-file query with group by file
+	if err := run([]string{"check", dir}); err != nil {
+		t.Fatalf("check dir failed: %v", err)
+	}
+	if err := run([]string{"query", dir, "artifacts group by file", "--count"}); err != nil {
+		t.Fatalf("multi-file query failed: %v", err)
+	}
+
+	// 3. merge --tag-from-file --order canonical --out
+	mergedPath := filepath.Join(dir, "merged.leaf")
+	if err := run([]string{"merge", studyA, studyB, "--tag-from-file", "--order", "canonical", "--out", mergedPath}); err != nil {
+		t.Fatalf("merge failed: %v", err)
+	}
+	mergedRaw, _ := os.ReadFile(mergedPath)
+	if strings.Index(string(mergedRaw), "@GEN.1.1") > strings.Index(string(mergedRaw), "@ROM.8.1") {
+		t.Fatalf("canonical merge should place @GEN.1.1 before @ROM.8.1:\n%s", string(mergedRaw))
+	}
+	if !strings.Contains(string(mergedRaw), "#personal") || !strings.Contains(string(mergedRaw), "#sermons") {
+		t.Fatalf("expected --tag-from-file tags:\n%s", string(mergedRaw))
+	}
+
+	// 4. import Markdown note --into merged.leaf
+	mdNote := filepath.Join(dir, "extra.md")
+	if err := os.WriteFile(mdNote, []byte("# Notes\n\n## Psalm 23:1\nThe Lord is my shepherd.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := run([]string{"import", mdNote, "--tag", "#imported", "--into", mergedPath}); err != nil {
+		t.Fatalf("import --into failed: %v", err)
+	}
+	afterImport, _ := os.ReadFile(mergedPath)
+	if !strings.Contains(string(afterImport), "@PSA.23.1") || !strings.Contains(string(afterImport), "#imported") {
+		t.Fatalf("expected imported @PSA.23.1 entry:\n%s", string(afterImport))
+	}
+
+	// 5. export markdown, html, csv, json, obsidian
+	for _, tc := range []struct {
+		fmtName string
+		out     string
+		needle  string
+	}{
+		{"markdown", filepath.Join(dir, "out.md"), "The Lord is my shepherd"},
+		{"html", filepath.Join(dir, "out.html"), "<html"},
+		{"csv", filepath.Join(dir, "out.csv"), "PSA.23.1"},
+		{"json", filepath.Join(dir, "out.json"), `"artifacts"`},
+	} {
+		if err := run([]string{"export", mergedPath, "--format", tc.fmtName, "--out", tc.out}); err != nil {
+			t.Fatalf("export %s failed: %v", tc.fmtName, err)
+		}
+		b, err := os.ReadFile(tc.out)
+		if err != nil || !strings.Contains(string(b), tc.needle) {
+			t.Fatalf("export %s missing %q (err=%v)", tc.fmtName, tc.needle, err)
+		}
+	}
+	vaultDir := filepath.Join(dir, "vault")
+	if err := run([]string{"export", mergedPath, "--format", "obsidian", "--out", vaultDir}); err != nil {
+		t.Fatalf("export obsidian failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(vaultDir, "Index.md")); err != nil {
+		t.Fatalf("expected vault/Index.md: %v", err)
+	}
+
+	// 6. Two-way local Obsidian folder sync
+	if err := os.WriteFile(filepath.Join(vaultDir, "Custom.md"), []byte("## John 3:16\nGod so loved the world.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := run([]string{"sync", mergedPath, vaultDir}); err != nil {
+		t.Fatalf("sync failed: %v", err)
+	}
+	afterSync, _ := os.ReadFile(mergedPath)
+	if !strings.Contains(string(afterSync), "@JHN.3.16") {
+		t.Fatalf("sync should merge Custom.md @JHN.3.16 into merged.leaf:\n%s", string(afterSync))
+	}
+
+	// 7. 50-year archive benchmark (20,000 annotations)
+	if err := run([]string{"bench"}); err != nil {
+		t.Fatalf("bench failed: %v", err)
+	}
+}
