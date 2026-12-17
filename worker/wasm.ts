@@ -17,6 +17,7 @@ interface WorkerWasmExports {
   wasm_parse_document(ptr: number, len: number): number;
   wasm_format_document(ptr: number, len: number): number;
   wasm_canonicalize_document(ptr: number, len: number): number;
+  wasm_serialize_document(ptr: number, len: number): number;
   wasm_merge_leaf_for_sync(ptr: number, len: number): number;
   wasm_evaluate_query(ptr: number, len: number): number;
   wasm_combine_documents(ptr: number, len: number): number;
@@ -31,6 +32,7 @@ type WorkerWasmFn =
   | "wasm_parse_document"
   | "wasm_format_document"
   | "wasm_canonicalize_document"
+  | "wasm_serialize_document"
   | "wasm_merge_leaf_for_sync"
   | "wasm_evaluate_query"
   | "wasm_combine_documents"
@@ -193,6 +195,18 @@ export function formatDocumentWasm(source: string): string {
 
 export function canonicalizeDocumentWasm(source: string): string {
   return callWorkerWasm("wasm_canonicalize_document", source);
+}
+
+export function serializeDocumentWasm(doc: {
+  title: string | null;
+  v11n: string;
+  by: string;
+  date: string | null;
+  artifacts: readonly WorkerArtifact[];
+  chains: WorkerParsedDoc["chains"];
+  rules: WorkerParsedDoc["rules"];
+}): string {
+  return callWorkerWasm("wasm_serialize_document", JSON.stringify(doc));
 }
 
 export function mergeLeafForSyncWasm(

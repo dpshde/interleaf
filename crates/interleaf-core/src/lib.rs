@@ -22,8 +22,8 @@ pub use v11n_eng::eng_max_verse;
 pub use workspace::{
     canonicalize_document, collect_leaf_paths, combine_documents_to_source, merge_documents,
     merge_leaf_for_sync, normalize_tag, order_document, order_document_with_history,
-    tag_from_filename, CombineOptions, CombineResult, CommitHistorySnapshot, LeafSourceFile,
-    LeafSyncMergeResult, OrderMode, SyncMergeStats,
+    serialize_document, tag_from_filename, CombineOptions, CombineResult, CommitHistorySnapshot,
+    LeafSourceFile, LeafSyncMergeResult, OrderMode, SyncMergeStats,
 };
 
 #[cfg(test)]

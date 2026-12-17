@@ -580,6 +580,96 @@ fn render_buckets_to_source(
     format_document(&lines.join("\n"))
 }
 
+/// Serializes an in-memory `ParsedDocument` back into formatted `.leaf` UTF-8 text using
+/// the single canonical Rust renderer while preserving first-seen `@REF` block order
+/// and sorting all statement `#tags` alphabetically.
+pub fn serialize_document(doc: &ParsedDocument) -> String {
+    let header_title = doc.header.title.as_deref().filter(|s| !s.trim().is_empty());
+    let header_v11n = if doc.header.v11n.trim().is_empty() {
+        "eng"
+    } else {
+        doc.header.v11n.as_str()
+    };
+    let header_by = doc
+        .header
+        .by
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("human:reader");
+    let header_date = doc.header.date.as_deref().filter(|s| !s.trim().is_empty());
+
+    let mut buckets: BTreeMap<String, RefBucket> = BTreeMap::new();
+    let mut ref_order: Vec<String> = Vec::new();
+    fn bucket_mut<'a>(
+        ref_key: &str,
+        buckets: &'a mut BTreeMap<String, RefBucket>,
+        ref_order: &mut Vec<String>,
+    ) -> &'a mut RefBucket {
+        if !buckets.contains_key(ref_key) {
+            let order = ref_order.len();
+            ref_order.push(ref_key.to_string());
+            buckets.insert(
+                ref_key.to_string(),
+                RefBucket { first_order: order, ..Default::default() },
+            );
+        }
+        buckets.get_mut(ref_key).unwrap()
+    }
+
+    for a in &doc.artifacts {
+        match a {
+            Artifact::Mark { ref_str, style, quote, tr, tags, blame, .. } => {
+                let b = bucket_mut(ref_str, &mut buckets, &mut ref_order);
+                b.marks.push((
+                    style.clone(),
+                    quote.clone(),
+                    tr.clone(),
+                    merge_tags(tags, &[]),
+                    blame.clone(),
+                ));
+            }
+            Artifact::Xref { from, to, bidirectional, rel, blame, from_chain, .. } => {
+                if *from_chain {
+                    continue;
+                }
+                let b = bucket_mut(from, &mut buckets, &mut ref_order);
+                b.xrefs.push((to.clone(), *bidirectional, rel.clone(), blame.clone()));
+            }
+            Artifact::Note { ref_str, text, tags, blame, .. } => {
+                let b = bucket_mut(ref_str, &mut buckets, &mut ref_order);
+                b.notes.push((text.clone(), merge_tags(tags, &[]), blame.clone()));
+            }
+            Artifact::Read { ref_str, date, plan, tr, blame, .. } => {
+                let b = bucket_mut(ref_str, &mut buckets, &mut ref_order);
+                b.reads.push((date.clone(), plan.clone(), tr.clone(), blame.clone()));
+            }
+        }
+    }
+
+    let rules: Vec<RuleDef> = doc
+        .rules
+        .iter()
+        .map(|r| {
+            let mut rc = r.clone();
+            rc.tags = merge_tags(&r.tags, &[]);
+            rc.apply_tags = merge_tags(&r.apply_tags, &[]);
+            rc
+        })
+        .collect();
+
+    render_buckets_to_source(
+        header_title,
+        header_v11n,
+        header_by,
+        header_date,
+        buckets,
+        ref_order,
+        doc.chains.clone(),
+        rules,
+        false,
+    )
+}
+
 pub fn order_document_with_history(
     source: &str,
     mode: OrderMode,

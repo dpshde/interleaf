@@ -1,8 +1,9 @@
 use interleaf_core::json::{parse_json, JsonVal};
 use interleaf_core::{
     canonicalize_document, combine_documents_to_source, evaluate_query, format_document,
-    merge_documents, merge_leaf_for_sync, order_document_with_history, parse_document,
-    validate_where_expr, CombineOptions, CommitHistorySnapshot, LeafSourceFile, OrderMode,
+    merge_documents, merge_leaf_for_sync, order_document_with_history, parse_actor, parse_document,
+    serialize_document, validate_where_expr, ActorKind, Artifact, Blame, ChainDef, CombineOptions,
+    CommitHistorySnapshot, DocHeader, LeafSourceFile, OrderMode, ParsedDocument, RuleDef,
 };
 use interleaf_import::{
     detect_import_format, export_to_csv, export_to_html, export_to_json, export_to_markdown,
@@ -217,6 +218,154 @@ pub extern "C" fn wasm_canonicalize_document(ptr: *const u8, len: usize) -> *mut
     let src = read_input(ptr, len);
     let canonical = canonicalize_document(src);
     write_output(&canonical)
+}
+
+fn json_opt_nonempty(val: Option<&JsonVal>) -> Option<String> {
+    val.and_then(JsonVal::as_str).filter(|s| !s.is_empty()).map(str::to_string)
+}
+
+fn json_str_vec(val: Option<&JsonVal>) -> Vec<String> {
+    val.and_then(JsonVal::as_arr)
+        .map(|arr| arr.iter().filter_map(JsonVal::as_str).map(str::to_string).collect())
+        .unwrap_or_default()
+}
+
+fn json_blame(val: Option<&JsonVal>, default_by: &str) -> Blame {
+    let by = val
+        .and_then(|b| b.get("by"))
+        .and_then(JsonVal::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(default_by)
+        .to_string();
+    let actor_kind = parse_actor(&by).map(|(k, _)| k).unwrap_or(ActorKind::Human);
+    let verified_by = json_opt_nonempty(val.and_then(|b| b.get("verifiedBy")));
+    let verified_date = json_opt_nonempty(val.and_then(|b| b.get("verifiedDate")));
+    let date = json_opt_nonempty(val.and_then(|b| b.get("date")));
+    let status = if actor_kind == ActorKind::Ai && verified_by.is_none() {
+        "proposed"
+    } else {
+        "verified"
+    };
+    Blame { by, actor_kind, status, verified_by, verified_date, date }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_serialize_document(ptr: *const u8, len: usize) -> *mut u8 {
+    let raw = read_input(ptr, len);
+    let Ok(val) = parse_json(raw) else {
+        return write_output("");
+    };
+    let default_by = val
+        .get("by")
+        .and_then(JsonVal::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("human:reader")
+        .to_string();
+    let header = DocHeader {
+        title: json_opt_nonempty(val.get("title")),
+        v11n: val
+            .get("v11n")
+            .and_then(JsonVal::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("eng")
+            .to_string(),
+        by: Some(default_by.clone()),
+        date: json_opt_nonempty(val.get("date")),
+    };
+    let mut artifacts = Vec::new();
+    if let Some(arr) = val.get("artifacts").and_then(JsonVal::as_arr) {
+        for item in arr {
+            let kind = item.get("kind").and_then(JsonVal::as_str).unwrap_or("");
+            let blame = json_blame(item.get("blame"), &default_by);
+            match kind {
+                "mark" => artifacts.push(Artifact::Mark {
+                    line: 0,
+                    ref_str: item.get("ref").and_then(JsonVal::as_str).unwrap_or("").to_string(),
+                    style: item.get("style").and_then(JsonVal::as_str).unwrap_or("gold").to_string(),
+                    quote: json_opt_nonempty(item.get("quote")),
+                    tr: json_opt_nonempty(item.get("tr")),
+                    tags: json_str_vec(item.get("tags")),
+                    computed_tags: Vec::new(),
+                    blame,
+                    source_file: None,
+                }),
+                "xref" => {
+                    let id = item.get("id").and_then(JsonVal::as_str).unwrap_or("");
+                    let from_chain = id.starts_with("chain:")
+                        || item.get("fromChain").and_then(JsonVal::as_bool).unwrap_or(false);
+                    artifacts.push(Artifact::Xref {
+                        line: 0,
+                        from: item.get("from").and_then(JsonVal::as_str).unwrap_or("").to_string(),
+                        to: item.get("to").and_then(JsonVal::as_str).unwrap_or("").to_string(),
+                        bidirectional: item.get("bidirectional").and_then(JsonVal::as_bool).unwrap_or(false),
+                        rel: item.get("rel").and_then(JsonVal::as_str).unwrap_or("see").to_string(),
+                        blame,
+                        from_chain,
+                        source_file: None,
+                    });
+                }
+                "note" => artifacts.push(Artifact::Note {
+                    line: 0,
+                    end_line: 0,
+                    ref_str: item.get("ref").and_then(JsonVal::as_str).unwrap_or("").to_string(),
+                    text: item.get("text").and_then(JsonVal::as_str).unwrap_or("").to_string(),
+                    inline_refs: Vec::new(),
+                    tags: json_str_vec(item.get("tags")),
+                    computed_tags: Vec::new(),
+                    blame,
+                    source_file: None,
+                }),
+                "read" => artifacts.push(Artifact::Read {
+                    line: 0,
+                    ref_str: item.get("ref").and_then(JsonVal::as_str).unwrap_or("").to_string(),
+                    date: item.get("date").and_then(JsonVal::as_str).unwrap_or("").to_string(),
+                    plan: json_opt_nonempty(item.get("plan")),
+                    tr: json_opt_nonempty(item.get("tr")),
+                    blame,
+                    source_file: None,
+                }),
+                _ => {}
+            }
+        }
+    }
+    let mut chains = Vec::new();
+    if let Some(arr) = val.get("chains").and_then(JsonVal::as_arr) {
+        for c in arr {
+            chains.push(ChainDef {
+                name: c.get("name").and_then(JsonVal::as_str).unwrap_or("").to_string(),
+                line: 0,
+                end_line: 0,
+                refs: json_str_vec(c.get("refs")),
+                rel: c.get("rel").and_then(JsonVal::as_str).unwrap_or("see").to_string(),
+                blame: json_blame(c.get("blame"), &default_by),
+                source_file: None,
+            });
+        }
+    }
+    let mut rules = Vec::new();
+    if let Some(arr) = val.get("rules").and_then(JsonVal::as_arr) {
+        for r in arr {
+            rules.push(RuleDef {
+                name: r.get("name").and_then(JsonVal::as_str).unwrap_or("").to_string(),
+                line: 0,
+                end_line: 0,
+                where_expr: r.get("whereExpr").and_then(JsonVal::as_str).unwrap_or("").to_string(),
+                style: json_opt_nonempty(r.get("style")),
+                tags: json_str_vec(r.get("tags")),
+                apply_tags: json_str_vec(r.get("applyTags")),
+                blame: json_blame(r.get("blame"), &default_by),
+                source_file: None,
+            });
+        }
+    }
+    let doc = ParsedDocument {
+        header,
+        artifacts,
+        chains,
+        rules,
+        diagnostics: Vec::new(),
+    };
+    write_output(&serialize_document(&doc))
 }
 
 #[unsafe(no_mangle)]

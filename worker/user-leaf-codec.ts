@@ -7,8 +7,8 @@
 
 import type { ColdBackupStatus } from "./cold-backup";
 import {
-  formatDocumentWasm,
   parseDocumentWasm,
+  serializeDocumentWasm,
   type WorkerArtifact,
   type WorkerBlame,
   type WorkerParsedDoc,
@@ -235,8 +235,11 @@ function normalizeTag(raw: string): string | null {
   const cleaned = raw
     .trim()
     .replace(/^#+/, "")
-    .replace(/[^a-zA-Z0-9/_:-]+/g, "");
-  return cleaned ? `#${cleaned}` : null;
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  if (!cleaned) return null;
+  return /^[a-z]/.test(cleaned) ? `#${cleaned}` : `#t-${cleaned}`;
 }
 
 function isoDateToMs(dateStr: string | null | undefined, fallbackMs = 0): number {
@@ -276,28 +279,10 @@ function fnv1aHex(input: string): string {
   return (h >>> 0).toString(16).padStart(8, "0");
 }
 
-function formatMetaBracket(
-  blame: WorkerBlame,
-  docBy: string,
-  docDate: string | null,
-  extra: string[] = [],
-): string {
-  const parts: string[] = [...extra];
-  if (blame.by && blame.by !== docBy) parts.push(`by ${blame.by}`);
-  if (blame.verifiedBy) {
-    parts.push(
-      blame.verifiedDate ? `verified ${blame.verifiedBy} ${blame.verifiedDate}` : `verified ${blame.verifiedBy}`,
-    );
-  }
-  if (blame.date && blame.date !== docDate) {
-    parts.push(`date ${blame.date}`);
-  }
-  return parts.length > 0 ? ` [${parts.join(", ")}]` : "";
-}
-
 /**
- * Serializes a parsed/modified document back into canonical `.leaf` text and
- * runs `formatDocumentWasm` to guarantee spec conformance & idempotence.
+ * Serializes a parsed/modified document back into canonical `.leaf` text via the
+ * single Rust WASM renderer (`serializeDocumentWasm`) to guarantee spec conformance,
+ * canonical tag ordering, and idempotence across Worker and browser.
  */
 export function serializeParsedDocToLeaf(doc: {
   title: string | null;
@@ -308,95 +293,7 @@ export function serializeParsedDocToLeaf(doc: {
   chains: WorkerParsedDoc["chains"];
   rules: WorkerParsedDoc["rules"];
 }): string {
-  const lines: string[] = [];
-  if (doc.title) lines.push(`title "${escapeLeafStr(doc.title)}"`);
-  lines.push(`v11n ${doc.v11n || "eng"}`);
-  lines.push(`by ${doc.by}`);
-  if (doc.date) lines.push(`date ${doc.date}`);
-
-  // Group passage artifacts by @REF preserving existing block order
-  const byRef = new Map<string, WorkerArtifact[]>();
-  for (const a of doc.artifacts) {
-    if (a.kind === "xref" && a.id.startsWith("chain:")) continue;
-    const ref = a.kind === "xref" ? a.from : a.ref;
-    const list = byRef.get(ref);
-    if (list) list.push(a);
-    else byRef.set(ref, [a]);
-  }
-
-  for (const [ref, items] of byRef) {
-    lines.push("");
-    lines.push(`@${ref}`);
-    for (const a of items) {
-      if (a.kind === "mark") {
-        const quotePart = a.quote ? ` "${escapeLeafStr(a.quote)}"` : "";
-        const sortedTags = [...a.tags].sort();
-        const tagPart = sortedTags.length > 0 ? ` ${sortedTags.join(" ")}` : "";
-        const extra = a.tr ? [`tr ${a.tr}`] : [];
-        const meta = formatMetaBracket(a.blame, doc.by, doc.date, extra);
-        lines.push(`  mark ${a.style}${quotePart}${tagPart}${meta}`);
-      } else if (a.kind === "xref") {
-        const arrow = a.bidirectional ? "<->" : "->";
-        const extra = a.rel && a.rel !== "see" ? [`rel ${a.rel}`] : [];
-        const meta = formatMetaBracket(a.blame, doc.by, doc.date, extra);
-        lines.push(`  xref ${arrow} ${a.to}${meta}`);
-      } else if (a.kind === "read") {
-        const extra: string[] = [];
-        if (a.plan) extra.push(`plan "${escapeLeafStr(a.plan)}"`);
-        if (a.tr) extra.push(`tr ${a.tr}`);
-        const meta = formatMetaBracket(
-          { ...a.blame, date: null },
-          doc.by,
-          doc.date,
-          extra,
-        );
-        lines.push(`  read ${a.date}${meta}`);
-      } else if (a.kind === "note") {
-        const sortedTags = [...a.tags].sort();
-        const tagPart = sortedTags.length > 0 ? ` ${sortedTags.join(" ")}` : "";
-        const meta = formatMetaBracket(a.blame, doc.by, doc.date);
-        const textLines = a.text.replace(/\r\n/g, "\n").split("\n");
-        const isSinglePlain =
-          textLines.length === 1 &&
-          !textLines[0]!.startsWith("- ") &&
-          !textLines[0]!.startsWith("  ") &&
-          textLines[0]!.length <= 160;
-        if (isSinglePlain) {
-          lines.push(`  note "${escapeLeafStr(textLines[0]!)}"${tagPart}${meta}`);
-        } else {
-          lines.push(`  note:${tagPart}${meta}`);
-          for (const tl of textLines) {
-            lines.push(tl.length === 0 ? "" : `    ${tl}`);
-          }
-        }
-      }
-    }
-  }
-
-  for (const c of doc.chains) {
-    lines.push("");
-    const extra = c.rel && c.rel !== "see" ? [`rel ${c.rel}`] : [];
-    const meta = formatMetaBracket(c.blame, doc.by, doc.date, extra);
-    lines.push(`chain "${escapeLeafStr(c.name)}"${meta}`);
-    lines.push(`  ${c.refs.join(" -> ")}`);
-  }
-
-  for (const r of doc.rules) {
-    lines.push("");
-    const meta = formatMetaBracket(r.blame, doc.by, doc.date);
-    lines.push(`rule "${escapeLeafStr(r.name)}"${meta}`);
-    lines.push(`  where ${r.whereExpr}`);
-    if (r.style) {
-      const sortedRTags = [...(r.tags ?? [])].sort();
-      const rTags = sortedRTags.length > 0 ? ` ${sortedRTags.join(" ")}` : "";
-      lines.push(`  mark ${r.style}${rTags}`);
-    }
-    if (r.applyTags.length > 0) {
-      lines.push(`  tag ${[...r.applyTags].sort().join(" ")}`);
-    }
-  }
-
-  return formatDocumentWasm(`${lines.join("\n")}\n`);
+  return serializeDocumentWasm(doc);
 }
 
 function formatOutlineLinesToNoteText(lines: readonly NoteLineInput[]): string {
