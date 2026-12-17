@@ -155,7 +155,7 @@ const pullPrevChapterStream: Stream.Stream<Msg> = Stream.callback<Msg>(
       if (!(target instanceof Element)) return false;
       return Boolean(
         target.closest(
-          ".omni-backdrop, .omni-modal, .script-drawer, .raw-main, .mobile-mode-dock, .popover-card, .passage-modal-backdrop, .passage-modal, .selection-dock, .share-backdrop, .share-modal, input, textarea, select",
+          ".omni-backdrop, .omni-modal, .script-drawer, .raw-main, .float-dock, .popover-card, .passage-modal-backdrop, .passage-modal, .selection-dock, .share-backdrop, .share-modal, input, textarea, select",
         ),
       );
     };
@@ -335,13 +335,11 @@ function checkScrollPosition(
     }
   }
 
-  const navEl = document.querySelector<HTMLElement>(".top-nav");
-  const navBottom = navEl ? navEl.getBoundingClientRect().bottom : 56;
   const activeHeading = activeSectionEl?.querySelector<HTMLElement>(".chapter-heading");
   const showTitle = activeHeading
     ? (() => {
         const hRect = activeHeading.getBoundingClientRect();
-        return hRect.bottom <= navBottom + 4 || hRect.top >= window.innerHeight;
+        return hRect.bottom <= 20 || hRect.top >= window.innerHeight;
       })()
     : elevated;
 
@@ -1401,130 +1399,118 @@ export const App = AppDef.make({
       h.div.ref(ReaderTopRef).class("top-anchor"),
 
       // =====================================================================
-      // LAYER 0 — WHISPER-QUIET HEADER + FLOATING SINGLE-JOB POPOVERS
+      // LAYER 0 — FLOATING WHISPER-QUIET PILL + READER/RAW FAB & POPOVERS
       // =====================================================================
-      h.header
-        .class(
-          "top-nav",
-          (model.navElevated || model.viewMode === "raw") && "is-elevated",
-          (model.navShowTitle || model.viewMode === "raw") && "has-running-title",
-        )
-        .children(
-          h.div.class("nav-left").children(
-            h.a
-              .class("nav-brand-link")
-              .attr("href", "/landing")
-              .attr("aria-label", "Interleaf overview")
-              .attr("title", "Interleaf")
-              .children(h.span.class("nav-brand-mark").children(interleafBrandIcon(h, 17))),
-            h.button
-              .class("passage-btn", model.openPanel === "chapter" && "is-open")
-              .attr("type", "button")
-              .attr("aria-label", `Choose book and chapter (currently ${humanRefLabel(model.currentChapter)})`)
-              .attr("aria-expanded", model.openPanel === "chapter" ? "true" : "false")
-              .attr(
-                "title",
-                (() => {
-                  const k = formatShortcutCombo(resolveShortcutCombo("chapters", model.keybindings));
-                  const cur = humanRefLabel(model.currentChapter);
-                  return k ? `Choose book & chapter — ${cur} (${k})` : `Choose book & chapter — ${cur}`;
-                })(),
-              )
-              .on("click", Msg.TogglePanel({ panel: "chapter" }))
-              .children(
-                bookOpenIcon(h, 16),
-                h.span
-                  .class("passage-running-wrap")
-                  .attr("aria-hidden", model.navShowTitle || model.viewMode === "raw" ? "false" : "true")
+      !model.shareModalOpen &&
+      !model.pasteImportOpen &&
+      model.selAnchor === null &&
+      model.openPanel !== "omni" &&
+      model.openPanel !== "script" &&
+      model.openPanel !== "shortcuts"
+        ? h.nav
+            .class(
+              "float-dock",
+              model.viewMode === "raw" && "is-sumi",
+              (model.openPanel === "chapter" || model.openPanel === "display") && "has-popover",
+            )
+            .attr("aria-label", "Reader navigation and controls")
+            .children(
+              h.div.class("float-pill").children(
+                h.a
+                  .class("pill-brand-link")
+                  .attr("href", "/landing")
+                  .attr("aria-label", "Interleaf overview")
+                  .attr("title", "Interleaf")
+                  .children(h.span.class("nav-brand-mark").children(interleafBrandIcon(h, 15))),
+                h.button
+                  .class("pill-passage-btn", model.openPanel === "chapter" && "is-open")
+                  .attr("type", "button")
+                  .attr("aria-label", `Choose book and chapter (currently ${humanRefLabel(model.currentChapter)})`)
+                  .attr("aria-expanded", model.openPanel === "chapter" ? "true" : "false")
+                  .attr(
+                    "title",
+                    (() => {
+                      const k = formatShortcutCombo(resolveShortcutCombo("chapters", model.keybindings));
+                      const cur = humanRefLabel(model.currentChapter);
+                      return k ? `Choose book & chapter — ${cur} (${k})` : `Choose book & chapter — ${cur}`;
+                    })(),
+                  )
+                  .on("click", Msg.TogglePanel({ panel: "chapter" }))
                   .children(
-                    h.span.class("passage-running-title").children(humanRefLabel(model.currentChapter)),
+                    h.span.class("pill-passage-label").children(humanRefLabel(model.currentChapter)),
+                  ),
+                h.span.class("pill-sep").attr("aria-hidden", "true"),
+                (() => {
+                  const omniKey = formatShortcutCombo(resolveShortcutCombo("omnibox", model.keybindings)) || "⌘K";
+                  return h.button
+                    .class("pill-ico-btn")
+                    .attr("type", "button")
+                    .attr("aria-label", `Search, jump to passage, or run command (${omniKey})`)
+                    .attr("title", `Search & jump (${omniKey})`)
+                    .on("click", Msg.TogglePanel({ panel: "omni" }))
+                    .children(icon(h, I.search, 15));
+                })(),
+                h.button
+                  .class("pill-ico-btn pill-aa-btn", model.openPanel === "display" && "is-open")
+                  .attr("type", "button")
+                  .attr("aria-label", `Reading display settings (${model.translation})`)
+                  .attr("aria-expanded", model.openPanel === "display" ? "true" : "false")
+                  .attr(
+                    "title",
+                    (() => {
+                      const k = formatShortcutCombo(resolveShortcutCombo("display", model.keybindings));
+                      return k
+                        ? `Display & translation (${model.translation}) (${k})`
+                        : `Display & translation (${model.translation})`;
+                    })(),
+                  )
+                  .on("click", Msg.TogglePanel({ panel: "display" }))
+                  .children("Aa"),
+                h.button
+                  .class("pill-ico-btn pill-sidebar-btn")
+                  .attr("type", "button")
+                  .attr("aria-label", "Open study sidebar, history and sync")
+                  .attr(
+                    "title",
+                    (() => {
+                      const k = formatShortcutCombo(resolveShortcutCombo("script", model.keybindings));
+                      const suffix = k ? ` (${k})` : "";
+                      return suggestionCount > 0
+                        ? `${suggestionCount} syntax suggestion${suggestionCount === 1 ? "" : "s"} in study sidebar${suffix}`
+                        : model.accountUserId
+                          ? `route.bible · ${model.accountStatus === "connected" ? "Live" : model.accountStatus}${suffix}`
+                          : isGitHubConnected(model)
+                            ? `GitHub sync (${model.ghOwner}/${model.ghRepo}) · ${model.ghStatus}${suffix}`
+                            : `Study sidebar, history & sync${suffix}`;
+                    })(),
+                  )
+                  .on("click", Msg.TogglePanel({ panel: "script" }))
+                  .children(
+                    icon(h, I.panelRight, 15),
+                    suggestionCount > 0
+                      ? h.span.class("guide-dot")
+                      : model.accountUserId && model.accountStatus === "reconnecting"
+                        ? h.span.class("sync-dot is-warn")
+                        : isGitHubConnected(model) && (model.ghStatus === "error" || model.ghStatus === "offline")
+                          ? h.span.class("sync-dot is-warn")
+                          : null,
                   ),
               ),
-          ),
 
-          (() => {
-            const rawKey = formatShortcutCombo(resolveShortcutCombo("raw", model.keybindings));
-            const rawSuffix = rawKey ? ` (${rawKey})` : "";
-            return h.div
-              .class("view-mode-seg", model.viewMode === "raw" && "is-raw")
-              .attr("role", "group")
-              .attr("aria-label", "Switch between Reader and Raw .leaf view")
-              .children(
-                h.button
-                  .class("view-mode-btn", model.viewMode === "reader" && "is-active")
+              // Whisper-quiet sibling FAB: toggles between Reader and Raw .leaf
+              (() => {
+                const rawKey = formatShortcutCombo(resolveShortcutCombo("raw", model.keybindings));
+                const rawSuffix = rawKey ? ` (${rawKey})` : "";
+                const isRaw = model.viewMode === "raw";
+                return h.button
+                  .class("raw-fab", isRaw && "is-raw")
                   .attr("type", "button")
-                  .attr("aria-pressed", model.viewMode === "reader" ? "true" : "false")
-                  .attr("title", `Rendered Bible reader${rawSuffix}`)
-                  .on("click", Msg.SetViewMode({ mode: "reader" }))
-                  .children("Reader"),
-                h.button
-                  .class("view-mode-btn", model.viewMode === "raw" && "is-active")
-                  .attr("type", "button")
-                  .attr("aria-pressed", model.viewMode === "raw" ? "true" : "false")
-                  .attr("title", `Full-page raw .leaf source${rawSuffix}`)
-                  .on("click", Msg.SetViewMode({ mode: "raw" }))
-                  .children("Raw"),
-              );
-          })(),
-
-          h.div.class("nav-right").children(
-            (() => {
-              const omniKey = formatShortcutCombo(resolveShortcutCombo("omnibox", model.keybindings)) || "⌘K";
-              return h.button
-                .class("nav-ico-btn", model.openPanel === "omni" && "is-open")
-                .attr("type", "button")
-                .attr("aria-label", `Search, jump to passage, or run command (${omniKey})`)
-                .attr("title", `Search & jump (${omniKey})`)
-                .on("click", Msg.TogglePanel({ panel: "omni" }))
-                .children(icon(h, I.search, 16));
-            })(),
-            h.button
-              .class("nav-ico-btn nav-aa-btn", model.openPanel === "display" && "is-open")
-              .attr("type", "button")
-              .attr("aria-label", `Reading display settings (${model.translation})`)
-              .attr("aria-expanded", model.openPanel === "display" ? "true" : "false")
-              .attr(
-                "title",
-                (() => {
-                  const k = formatShortcutCombo(resolveShortcutCombo("display", model.keybindings));
-                  return k
-                    ? `Display & translation (${model.translation}) (${k})`
-                    : `Display & translation (${model.translation})`;
-                })(),
-              )
-              .on("click", Msg.TogglePanel({ panel: "display" }))
-              .children("Aa"),
-            h.button
-              .class("nav-ico-btn nav-script-btn", model.openPanel === "script" && "is-open")
-              .attr("type", "button")
-              .attr("aria-pressed", model.openPanel === "script" ? "true" : "false")
-              .attr("aria-label", "Study script source and sync")
-              .attr(
-                "title",
-                (() => {
-                  const k = formatShortcutCombo(resolveShortcutCombo("script", model.keybindings));
-                  const suffix = k ? ` (${k})` : "";
-                  return suggestionCount > 0
-                    ? `${suggestionCount} syntax suggestion${suggestionCount === 1 ? "" : "s"} in study script${suffix}`
-                    : model.accountUserId
-                      ? `route.bible · ${model.accountStatus === "connected" ? "Live" : model.accountStatus}${suffix}`
-                      : isGitHubConnected(model)
-                        ? `GitHub sync (${model.ghOwner}/${model.ghRepo}) · ${model.ghStatus}${suffix}`
-                        : `View or edit plain-text study script & sync${suffix}`;
-                })(),
-              )
-              .on("click", Msg.TogglePanel({ panel: "script" }))
-              .children(
-                icon(h, I.code, 17),
-                model.openPanel !== "script" && suggestionCount > 0
-                  ? h.span.class("guide-dot")
-                  : model.openPanel !== "script" && model.accountUserId && model.accountStatus === "reconnecting"
-                    ? h.span.class("sync-dot is-warn")
-                    : model.openPanel !== "script" && isGitHubConnected(model) && (model.ghStatus === "error" || model.ghStatus === "offline")
-                      ? h.span.class("sync-dot is-warn")
-                      : null,
-              ),
-          ),
+                  .attr("aria-pressed", isRaw ? "true" : "false")
+                  .attr("aria-label", isRaw ? "Switch to Reader view" : "Switch to Raw .leaf view")
+                  .attr("title", isRaw ? `Reader view${rawSuffix}` : `Raw .leaf view${rawSuffix}`)
+                  .on("click", Msg.SetViewMode({ mode: isRaw ? "reader" : "raw" }))
+                  .children(isRaw ? bookOpenIcon(h, 16) : icon(h, I.code, 16));
+              })(),
 
         // Compact floating Navigation Popover (Book + Chapter grid — never shoves Scripture down!)
         model.openPanel === "chapter"
@@ -1718,7 +1704,8 @@ export const App = AppDef.make({
                 ),
               )
           : null,
-      ),
+            )
+        : null,
 
       // Transparent outside-click catcher for floating popovers (zero dimming of Scripture)
       model.openPanel === "chapter" || model.openPanel === "display"
@@ -2191,32 +2178,6 @@ export const App = AppDef.make({
       // LAYER 2 — SLIDE-OVER SCRIPT DRAWER
       // =====================================================================
       renderScriptDrawer(h, model, ws, tools, scriptState, () => renderSyncHistoryTab(h, model, tools)),
-
-      // =====================================================================
-      // MOBILE THUMB-ZONE READER / RAW TOGGLE (hidden on desktop)
-      // =====================================================================
-      !model.shareModalOpen &&
-      !model.pasteImportOpen &&
-      model.selAnchor === null &&
-      model.openPanel === "none"
-        ? h.nav
-            .class("mobile-mode-dock", model.viewMode === "raw" && "is-raw is-sumi")
-            .attr("aria-label", "Switch between Reader and Raw .leaf view")
-            .children(
-              h.button
-                .class("mobile-mode-btn", model.viewMode === "reader" && "is-active")
-                .attr("type", "button")
-                .attr("aria-pressed", model.viewMode === "reader" ? "true" : "false")
-                .on("click", model.viewMode === "raw" ? Msg.SetViewMode({ mode: "reader" }) : Msg.Noop())
-                .children(bookOpenIcon(h, 15), "Reader"),
-              h.button
-                .class("mobile-mode-btn", model.viewMode === "raw" && "is-active")
-                .attr("type", "button")
-                .attr("aria-pressed", model.viewMode === "raw" ? "true" : "false")
-                .on("click", model.viewMode !== "raw" ? Msg.SetViewMode({ mode: "raw" }) : Msg.Noop())
-                .children(icon(h, I.code, 15), "Raw"),
-            )
-        : null,
 
       // =====================================================================
       // READ-ONLY SHARE LINK MODAL (`/s#v1.<payload>`)

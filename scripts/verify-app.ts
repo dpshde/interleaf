@@ -225,8 +225,7 @@ assert(sModel.commitDraft === "" && sModel.commits.length >= beforeCommits, "Sav
 const ssr = await Effect.runPromise(HtmlServer.renderToHtml(App, {}));
 assert(ssr.failures.length === 0, `SSR render had failures: ${JSON.stringify(ssr.failures)}`);
 assert(ssr.html.includes('class="page') && ssr.html.includes("Romans 8"), "SSR HTML renders Reader page and Romans 8");
-assert(ssr.html.includes("view-mode-seg"), "SSR HTML includes desktop Reader/Raw toggle");
-assert(ssr.html.includes("mobile-mode-dock"), "SSR HTML includes mobile Reader/Raw switcher");
+assert(ssr.html.includes("float-pill") && ssr.html.includes("raw-fab"), "SSR HTML includes floating actions pill and quiet Reader/Raw FAB");
 
 // Exercise every slice view function headless without throwing
 const rawOpenModel = step(booted.model, { _tag: "SetViewMode", mode: "raw" }).model;
