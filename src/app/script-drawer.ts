@@ -17,7 +17,9 @@ import {
   OrderWithWasm,
 } from "../storage";
 import { humanRefLabel, parseRef, type Translation } from "../core/bible";
+import { formatDocument } from "../core/format";
 import { sanitizeLayerFilename } from "../core/github-sync";
+import { orderDocument } from "../core/workspace";
 import { demoStudyProvider } from "../demo-provider";
 import {
   deleteLinesFromSource,
@@ -30,6 +32,7 @@ import {
 import type {
   CompletionItem,
   GuidedDiagnostic,
+  HighlightToken,
   ScriptCompleteContext,
   StudyTools,
 } from "../study-tools-types";
@@ -53,16 +56,62 @@ import {
   persistCmd,
   persistSourceCmds,
   PRIMARY_FILE_NAME,
+  RawTopRef,
   renderAcList,
   renderRefLink,
   renderTextWithAtRefs,
   ScriptEditorRef,
   type ScriptTab,
   smartCaretAfterInsert,
+  type StudyCommit,
 } from "./def";
 
 const SKILL_INSTALL_CURL =
   "mkdir -p ~/.agents/skills/interleaf && curl -fsSL https://raw.githubusercontent.com/dpshde/interleaf/main/skills/interleaf/SKILL.md -o ~/.agents/skills/interleaf/SKILL.md";
+
+const ORDER_OPTIONS: ReadonlyArray<{
+  readonly mode: OrderModeVal;
+  readonly label: string;
+  readonly hint: string;
+}> = [
+  { mode: "canonical", label: "Canonical", hint: "Genesis → Rev" },
+  { mode: "recent", label: "Recent", hint: "Newest date" },
+  { mode: "chronological", label: "Chronological", hint: "Oldest date" },
+  { mode: "date-modified", label: "Date modified", hint: "Last edited" },
+  { mode: "date-added", label: "Date added", hint: "First added" },
+];
+
+function buildOrderHistorySnapshots(
+  commits: readonly StudyCommit[],
+  mode: OrderModeVal,
+): Array<{ readonly timestampSec: number; readonly source: string }> {
+  if (mode !== "date-added" && mode !== "date-modified") return [];
+  const out: Array<{ readonly timestampSec: number; readonly source: string }> = [];
+  let prevSource: string | null = null;
+  for (const c of commits) {
+    if (c.source === prevSource) continue;
+    prevSource = c.source;
+    out.push({ timestampSec: c.timestampSec, source: c.source });
+  }
+  return out;
+}
+
+function countRefBlocks(text: string): number {
+  let count = 0;
+  let lineStart = true;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text.charCodeAt(i);
+    if (lineStart && ch === 64) {
+      count++;
+      lineStart = false;
+    } else if (ch === 10) {
+      lineStart = true;
+    } else if (lineStart && ch !== 13) {
+      lineStart = false;
+    }
+  }
+  return count;
+}
 
 let cachedGuideKey = "";
 let cachedGuideVal: readonly GuidedDiagnostic[] = [];
@@ -463,12 +512,28 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
     );
   },
   EditorCompleteClose: ($) => $.evolve({ editorCompleteOpen: false }),
-  FormatSource: ($) =>
-    $.run(
-      FormatWithWasm.make({ source: $.model.source }).pipe(
-        Command.map((source) => Msg.FormattedSource({ source })),
-      ),
-    ),
+  FormatSource: ($) => {
+    try {
+      const nextSource = formatDocument($.model.source);
+      const nextCommits = appendCommitIfChanged($.model.commits, "Format canonically", nextSource, $.model.layers);
+      const nextRev = $.model.syncEditRev + 1;
+      const nextModel = { ...$.model, source: nextSource, commits: nextCommits, presetId: "saved", syncEditRev: nextRev };
+      return $.evolve({
+        source: nextSource,
+        presetId: "saved",
+        chapterEditorDraft: null,
+        commits: nextCommits,
+        syncEditRev: nextRev,
+        ghStatus: nextSyncStatusAfterEdit($.model, nextSource),
+      }).run(...persistSourceCmds($.model, nextModel, nextRev));
+    } catch {
+      return $.run(
+        FormatWithWasm.make({ source: $.model.source }).pipe(
+          Command.map((source) => Msg.FormattedSource({ source })),
+        ),
+      );
+    }
+  },
   FormattedSource: ($, { source: nextSource }) => {
     const nextCommits = appendCommitIfChanged($.model.commits, "Format canonically", nextSource, $.model.layers);
     const nextRev = $.model.syncEditRev + 1;
@@ -482,30 +547,83 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       ghStatus: nextSyncStatusAfterEdit($.model, nextSource),
     }).run(...persistSourceCmds($.model, nextModel, nextRev));
   },
-  ApplyOrder: ($, { mode }) =>
-    $.run(
-      OrderWithWasm.make({
-        source: $.model.source,
-        mode,
-        commits: [...$.model.commits],
-        openScript: $.model.openPanel === "omni",
-      }).pipe(Command.map((res) => Msg.OrderedSource(res))),
-    ),
+  ApplyOrder: ($, { mode }) => {
+    const fromOmni = $.model.openPanel === "omni";
+    const history = buildOrderHistorySnapshots($.model.commits, mode);
+    try {
+      const nextSource = orderDocument($.model.source, mode, history);
+      const shouldExpandAll =
+        $.model.scriptScope === "chapter" &&
+        countRefBlocks(extractChapterScript(nextSource, $.model.currentChapter).text) < 2;
+      const nextScope = shouldExpandAll ? ("all" as const) : $.model.scriptScope;
+      const nextOpenPanel = fromOmni || $.model.openPanel === "order" ? ("none" as const) : $.model.openPanel;
+      const nextViewMode = fromOmni ? ("raw" as const) : $.model.viewMode;
+      const nextModel = {
+        ...$.model,
+        source: nextSource,
+        orderMode: mode,
+        scriptScope: nextScope,
+        presetId: "saved",
+        chapterEditorDraft: null,
+        openPanel: nextOpenPanel,
+        viewMode: nextViewMode,
+      };
+      return $.evolve({
+        source: nextSource,
+        presetId: "saved",
+        chapterEditorDraft: null,
+        orderMode: mode,
+        scriptScope: nextScope,
+        openPanel: nextOpenPanel,
+        viewMode: nextViewMode,
+      }).run(
+        persistCmd(nextModel),
+        HtmlCommand.scrollIntoView(RawTopRef, () => Msg.Noop()),
+      );
+    } catch {
+      return $.evolve({
+        orderMode: mode,
+        openPanel: fromOmni || $.model.openPanel === "order" ? ("none" as const) : $.model.openPanel,
+        ...(fromOmni ? { viewMode: "raw" as const } : {}),
+      }).run(
+        OrderWithWasm.make({
+          source: $.model.source,
+          mode,
+          commits: history,
+          openScript: fromOmni,
+        }).pipe(Command.map((res) => Msg.OrderedSource(res))),
+      );
+    }
+  },
   OrderedSource: ($, { source: nextSource, mode, openScript }) => {
-    const nextCommits = appendCommitIfChanged($.model.commits, `Order script: ${mode}`, nextSource, $.model.layers);
-    const nextRev = $.model.syncEditRev + 1;
-    const nextModel = { ...$.model, source: nextSource, orderMode: mode, commits: nextCommits, presetId: "saved", syncEditRev: nextRev };
+    const shouldExpandAll =
+      $.model.scriptScope === "chapter" &&
+      countRefBlocks(extractChapterScript(nextSource, $.model.currentChapter).text) < 2;
+    const nextScope = shouldExpandAll ? ("all" as const) : $.model.scriptScope;
+    const nextOpenPanel = openScript || $.model.openPanel === "order" ? ("none" as const) : $.model.openPanel;
+    const nextViewMode = openScript ? ("raw" as const) : $.model.viewMode;
+    const nextModel = {
+      ...$.model,
+      source: nextSource,
+      orderMode: mode,
+      scriptScope: nextScope,
+      presetId: "saved",
+      chapterEditorDraft: null,
+      openPanel: nextOpenPanel,
+      viewMode: nextViewMode,
+    };
     return $.evolve({
       source: nextSource,
       presetId: "saved",
       chapterEditorDraft: null,
       orderMode: mode,
-      commits: nextCommits,
-      openPanel: openScript ? "script" : $.model.openPanel,
-      scriptTab: openScript ? "source" : $.model.scriptTab,
-      syncEditRev: nextRev,
-      ghStatus: nextSyncStatusAfterEdit($.model, nextSource),
-    }).run(...persistSourceCmds($.model, nextModel, nextRev));
+      scriptScope: nextScope,
+      openPanel: nextOpenPanel,
+      viewMode: nextViewMode,
+    }).run(
+      persistCmd(nextModel),
+      HtmlCommand.scrollIntoView(RawTopRef, () => Msg.Noop()),
+    );
   },
   ExportLeaf: ($) =>
     $.evolve({ exportMenuOpen: false }).run(
@@ -850,42 +968,139 @@ export function computeScriptDrawerState(
   };
 }
 
-function renderScriptScopeActions(h: Html.H<Msg>, model: Model) {
-  return h.div.class("script-actions").children(
-    h.div.class("scope-seg").attr("role", "group").attr("aria-label", "Script scope").children(
-      h.button
-        .class("scope-seg-btn", model.scriptScope === "chapter" && "is-active")
-        .attr("type", "button")
-        .attr("title", `Show only ${humanRefLabel(model.currentChapter)} blocks`)
-        .on("click", Msg.SetScriptScope({ scope: "chapter" }))
-        .children(humanRefLabel(model.currentChapter)),
-      h.button
-        .class("scope-seg-btn", model.scriptScope === "all" && "is-active")
-        .attr("type", "button")
-        .attr("title", "Show the entire .leaf file (header, all chapters, chains & rules)")
-        .on("click", Msg.SetScriptScope({ scope: "all" }))
-        .children("All"),
-    ),
-    h.select
-      .class("order-select")
-      .attr("aria-label", "Order .leaf blocks")
-      .attr("title", "Order .leaf passage blocks")
-      .value(model.orderMode)
-      .on("change", ({ value }) => Msg.ApplyOrder({ mode: value as OrderModeVal }))
-      .children(
-        h.option.attr("value", "canonical").children("Canonical"),
-        h.option.attr("value", "chronological").children("Chronological"),
-        h.option.attr("value", "recent").children("Recent"),
-        h.option.attr("value", "date-added").children("Date added"),
-        h.option.attr("value", "date-modified").children("Date modified"),
+export function renderRawTopPill(h: Html.H<Msg>, model: Model) {
+  if (model.viewMode !== "raw") return null;
+  const activeOrder = ORDER_OPTIONS.find((o) => o.mode === model.orderMode) ?? ORDER_OPTIONS[0];
+  const orderOpen = model.openPanel === "order";
+  const chapterLabel = humanRefLabel(model.currentChapter);
+  return h.div
+    .class("raw-pill-dock", orderOpen && "has-popover")
+    .attr("role", "toolbar")
+    .attr("aria-label", "Raw .leaf controls")
+    .children(
+      h.div.class("raw-pill").children(
+        h.div.class("raw-scope-group").attr("role", "group").attr("aria-label", "Script scope").children(
+          h.button
+            .class("raw-scope-btn", model.scriptScope === "chapter" && "is-active")
+            .attr("type", "button")
+            .attr("aria-pressed", model.scriptScope === "chapter" ? "true" : "false")
+            .attr("title", `Show only ${chapterLabel} blocks`)
+            .on("click", Msg.SetScriptScope({ scope: "chapter" }))
+            .children(h.span.class("raw-scope-lbl").children(chapterLabel)),
+          h.button
+            .class("raw-scope-btn", model.scriptScope === "all" && "is-active")
+            .attr("type", "button")
+            .attr("aria-pressed", model.scriptScope === "all" ? "true" : "false")
+            .attr("title", "Show the entire .leaf file (header, all chapters, chains & rules)")
+            .on("click", Msg.SetScriptScope({ scope: "all" }))
+            .children("All"),
+        ),
+        h.span.class("pill-sep").attr("aria-hidden", "true"),
+        h.button
+          .class("raw-order-btn", orderOpen && "is-open")
+          .attr("type", "button")
+          .attr("aria-haspopup", "menu")
+          .attr("aria-expanded", orderOpen ? "true" : "false")
+          .attr("aria-label", `Order .leaf blocks: ${activeOrder.label}`)
+          .attr("title", `Order .leaf passage blocks (${activeOrder.label})`)
+          .on("click", Msg.TogglePanel({ panel: "order" }))
+          .children(
+            h.span.class("raw-order-lbl").children(activeOrder.label),
+            icon(h, I.caret, 11),
+          ),
+        h.span.class("pill-sep").attr("aria-hidden", "true"),
+        h.button
+          .class("pill-ico-btn raw-fmt-btn")
+          .attr("type", "button")
+          .attr("aria-label", "Format study script")
+          .attr("title", "Format .leaf script canonically")
+          .on("click", Msg.FormatSource())
+          .children(icon(h, I.sparkles, 14)),
       ),
-    h.button
-      .class("ico-pill script-fmt-btn")
-      .attr("type", "button")
-      .attr("aria-label", "Format study script")
-      .attr("title", "Format .leaf script canonically")
-      .on("click", Msg.FormatSource())
-      .children(icon(h, I.sparkles, 14)),
+      orderOpen
+        ? h.div
+            .class("popover-card order-popover")
+            .attr("role", "menu")
+            .attr("aria-label", "Order .leaf blocks")
+            .children(
+              h.div.class("order-list").children(
+                ...ORDER_OPTIONS.map((opt) => {
+                  const active = opt.mode === model.orderMode;
+                  return h.button
+                    .key(`ord:${opt.mode}`)
+                    .class("order-opt", active && "is-active")
+                    .attr("type", "button")
+                    .attr("role", "menuitemradio")
+                    .attr("aria-checked", active ? "true" : "false")
+                    .on("click", Msg.ApplyOrder({ mode: opt.mode }))
+                    .children(
+                      h.span.class("order-opt-main").children(
+                        h.span.class("order-opt-label").children(opt.label),
+                        h.span.class("order-opt-hint").children(opt.hint),
+                      ),
+                      h.span.class("order-opt-check").attr("aria-hidden", "true").children(
+                        active ? icon(h, I.check, 14) : null,
+                      ),
+                    );
+                }),
+              ),
+            )
+        : null,
+    );
+}
+
+function renderCodeHighlightLayer(
+  h: Html.H<Msg>,
+  tokenLines: ReadonlyArray<readonly HighlightToken[]>,
+  guideKey: string,
+) {
+  const guideLines = guideKey ? new Set(guideKey.split(",").map(Number)) : null;
+  return h.pre.class("code-hl-layer").children(
+    ...tokenLines.flatMap((lineToks, li) => {
+      const lineNum = li + 1;
+      const row = h.span
+        .key(`ln:${li}`)
+        .class("code-line", guideLines !== null && guideLines.has(lineNum) && "has-guide")
+        .children(
+          ...(lineToks.length > 0
+            ? lineToks.map((tok, ti) => {
+                if (tok.kind === "plain") return h.text(tok.text);
+                if (tok.kind === "anchor" && tok.text.startsWith("@")) {
+                  const parsedAnchor = parseRef(tok.text.slice(1));
+                  if (parsedAnchor) {
+                    return renderRefLink(
+                      h,
+                      `t:${li}:${ti}`,
+                      parsedAnchor.canonical,
+                      tok.text,
+                      "tok-anchor tok-anchor-link",
+                    );
+                  }
+                }
+                if (tok.kind === "ref") {
+                  const parsedRef = parseRef(tok.text);
+                  if (parsedRef) {
+                    return renderRefLink(
+                      h,
+                      `t:${li}:${ti}`,
+                      parsedRef.canonical,
+                      tok.text,
+                      "tok-ref tok-ref-link",
+                    );
+                  }
+                }
+                if (tok.kind === "string" && (tok.text.includes("[[") || tok.text.includes("@"))) {
+                  return h.span
+                    .key(`t:${li}:${ti}`)
+                    .class("tok-string")
+                    .children(...renderScriptStringToken(h, tok.text, `ts:${li}:${ti}`));
+                }
+                return h.span.key(`t:${li}:${ti}`).class(`tok-${tok.kind}`).children(tok.text);
+              })
+            : [h.text("")]),
+        );
+      return [row, h.text("\n")];
+    }),
   );
 }
 
@@ -915,6 +1130,7 @@ function renderRawEditorBody(
             .filter((n) => n > 0),
         )
       : fullGuideLines;
+  const guideKey = guideLines.size > 0 ? Array.from(guideLines).sort((a, b) => a - b).join(",") : "";
   const tokenLines = getCachedScriptTokens(activeEditorText, tools);
   const visibleGuided = (
     origToSliceLine !== null
@@ -934,56 +1150,9 @@ function renderRawEditorBody(
   return h.div.class("script-body").children(
     h.div.class("code-editor-wrap").children(
       h.div.class("code-scroll").children(
+        h.div.ref(RawTopRef).class("raw-top-anchor"),
         h.div.class("code-stage").children(
-          h.pre
-            .class("code-hl-layer")
-            .children(
-              ...tokenLines.flatMap((lineToks, li) => {
-                const lineNum = li + 1;
-                const row = h.span
-                  .key(`ln:${li}`)
-                  .class("code-line", guideLines.has(lineNum) && "has-guide")
-                  .children(
-                    ...(lineToks.length > 0
-                      ? lineToks.map((tok, ti) => {
-                          if (tok.kind === "plain") return h.text(tok.text);
-                          if (tok.kind === "anchor" && tok.text.startsWith("@")) {
-                            const parsedAnchor = parseRef(tok.text.slice(1));
-                            if (parsedAnchor) {
-                              return renderRefLink(
-                                h,
-                                `t:${li}:${ti}`,
-                                parsedAnchor.canonical,
-                                tok.text,
-                                "tok-anchor tok-anchor-link",
-                              );
-                            }
-                          }
-                          if (tok.kind === "ref") {
-                            const parsedRef = parseRef(tok.text);
-                            if (parsedRef) {
-                              return renderRefLink(
-                                h,
-                                `t:${li}:${ti}`,
-                                parsedRef.canonical,
-                                tok.text,
-                                "tok-ref tok-ref-link",
-                              );
-                            }
-                          }
-                          if (tok.kind === "string" && (tok.text.includes("[[") || tok.text.includes("@"))) {
-                            return h.span
-                              .key(`t:${li}:${ti}`)
-                              .class("tok-string")
-                              .children(...renderScriptStringToken(h, tok.text, `ts:${li}:${ti}`));
-                          }
-                          return h.span.key(`t:${li}:${ti}`).class(`tok-${tok.kind}`).children(tok.text);
-                        })
-                      : [h.text("")]),
-                  );
-                return li < tokenLines.length - 1 ? [row, h.text("\n")] : [row, h.text("\n")];
-              }),
-            ),
+          h.lazy(renderCodeHighlightLayer, tokenLines, guideKey),
           h.textarea
             .ref(ScriptEditorRef)
             .class("code-raw-layer")
@@ -1122,9 +1291,6 @@ export function renderRawWorkspace(
     .class("raw-main")
     .attr("aria-label", "Raw .leaf source")
     .children(
-      h.div.class("raw-bar").children(
-        h.div.class("raw-bar-inner").children(renderScriptScopeActions(h, model)),
-      ),
       h.div.class("raw-editor-host").children(renderRawEditorBody(h, model, tools, state)),
     );
 }
@@ -1143,39 +1309,64 @@ export function renderScriptDrawer(
     isGitHubConnected(model) && model.ghRemoteCommits.length > 0
       ? model.ghRemoteCommits.length
       : model.commits.length;
+  const hasImportOverlay = Boolean(model.pasteImportOpen || model.importError || model.pendingImport);
+  const isDrilledIn = model.scriptTab !== "source" || hasImportOverlay;
+  const isWide =
+    model.scriptTab === "history" ||
+    model.scriptTab === "ir" ||
+    model.scriptTab === "spec" ||
+    hasImportOverlay;
+
+  const drillTitle = hasImportOverlay
+    ? "Import"
+    : model.scriptTab === "export"
+      ? "Export"
+      : model.scriptTab === "history"
+        ? "Sync & History"
+        : model.scriptTab === "ir"
+          ? "JSON"
+          : "Agent Skill";
+
+  const backMsg = model.pasteImportOpen
+    ? Msg.ClosePasteImport()
+    : model.pendingImport
+      ? Msg.CancelImport()
+      : model.importError
+        ? Msg.DismissImportError()
+        : Msg.SetScriptTab({ tab: "source" });
+
+  const syncSummary = model.accountUserId
+    ? model.accountStatus === "connected"
+      ? `Live · ${historyCount}`
+      : `Syncing · ${historyCount}`
+    : isGitHubConnected(model)
+      ? `GitHub · ${historyCount}`
+      : model.obsFolderName
+        ? `Folder · ${historyCount}`
+        : `${historyCount}`;
+  const isSyncLive = Boolean(model.accountUserId && model.accountStatus === "connected");
+
   return h.div
-    .class("popover-card controls-popover")
+    .class("popover-card slip-popover", isWide && "is-wide")
     .attr("role", "dialog")
-    .attr("aria-label", "Study controls")
+    .attr("aria-label", isDrilledIn ? drillTitle : "Study controls")
     .children(
-      h.div.class("controls-head").children(
-        h.div.class("script-tabs").children(
-          ...(
-            [
-              ["source", "Files", null],
-              ["history", "Sync", historyCount],
-              ["ir", "JSON", null],
-              ["spec", "Skill", null],
-            ] as ReadonlyArray<[ScriptTab, string, number | null]>
-          ).map(([tab, label, count]) =>
+      isDrilledIn
+        ? h.div.class("slip-head").children(
             h.button
-              .key(tab)
-              .class("tab-btn", model.scriptTab === tab && "is-active")
+              .class("nav-back-btn")
               .attr("type", "button")
-              .on("click", Msg.SetScriptTab({ tab }))
-              .children(
-                label,
-                count !== null ? h.span.class("tab-count").children(String(count)) : null,
-              ),
-          ),
-        ),
-        h.button
-          .class("nav-ico-btn controls-close-btn")
-          .attr("type", "button")
-          .attr("aria-label", "Close study controls")
-          .on("click", Msg.ClosePanels())
-          .children(icon(h, I.close, 15)),
-      ),
+              .on("click", backMsg)
+              .children(icon(h, I.arrowLeft, 13), "Back"),
+            h.span.class("slip-head-title").children(drillTitle),
+            h.button
+              .class("nav-ico-btn controls-close-btn")
+              .attr("type", "button")
+              .attr("aria-label", "Close study controls")
+              .on("click", Msg.ClosePanels())
+              .children(icon(h, I.close, 15)),
+          )
+        : null,
 
       model.pasteImportOpen
         ? h.div.class("import-bar paste-import-bar").children(
@@ -1352,7 +1543,7 @@ export function renderScriptDrawer(
           })()
         : null,
 
-      model.layers.length > 0
+      !hasImportOverlay && model.layers.length > 0 && model.scriptTab === "source"
         ? h.div.class("layers-bar").children(
             h.span.class("layers-label").children("Layers"),
             ...model.layers.map((layer) =>
@@ -1382,192 +1573,209 @@ export function renderScriptDrawer(
           )
         : null,
 
-      model.scriptTab === "source"
-        ? h.div.class("controls-files-body").children(
-            h.div.class("controls-section").children(
-              h.div.class("controls-sec-label").children("Import"),
-              h.div.class("controls-import-row").children(
-                h.button
-                  .class("controls-action-btn")
-                  .attr("type", "button")
-                  .attr("title", "Import .leaf, route.bible, Obsidian/MD, HTML, CSV, YouVersion, Logos, TSK, or JSON")
-                  .on("click", Msg.ImportLeaf())
-                  .children(icon(h, I.upload, 14), "Import file…"),
-                h.button
-                  .class("controls-action-btn")
-                  .attr("type", "button")
-                  .attr("title", "Paste notes or highlights from clipboard")
-                  .on("click", Msg.OpenPasteImport())
-                  .children(icon(h, I.fileText, 14), "Paste text"),
-              ),
-              h.div.class("controls-sec-hint").children(
-                "Drop any .leaf, Logos, YouVersion, Obsidian, CSV, HTML, or route.bible file anywhere on the page.",
-              ),
-            ),
-            h.div.class("controls-section").children(
-              h.div.class("controls-sec-label").children("Share & export"),
-              h.div.class("controls-export-list").children(
-                h.button
-                  .class("export-menu-item")
-                  .attr("type", "button")
-                  .on("click", Msg.OpenShareModal({}))
-                  .children(
-                    h.span.class("export-menu-top").children(
-                      h.span.class("export-menu-name").children("Share read-only link"),
-                      h.span.class("export-menu-ext").children("/s#"),
-                    ),
-                    h.span.class("export-menu-desc").children("Full file or query slice · pretty & raw toggle"),
+      hasImportOverlay
+        ? null
+        : model.scriptTab === "source"
+          ? h.div.class("slip-list").children(
+              h.button
+                .class("slip-row slip-row-btn")
+                .attr("type", "button")
+                .on("click", Msg.SetScriptTab({ tab: "history" }))
+                .children(
+                  h.span.class("slip-left").children(icon(h, I.refresh, 14), "Sync & History"),
+                  h.span.class("slip-right").children(
+                    h.span
+                      .class("slip-status", isSyncLive && "is-live")
+                      .children(
+                        isSyncLive ? h.span.class("slip-live-dot").attr("aria-hidden", "true") : null,
+                        syncSummary,
+                      ),
+                    icon(h, I.chevRight, 12),
                   ),
+                ),
+              h.button
+                .class("slip-row slip-row-btn")
+                .attr("type", "button")
+                .on("click", Msg.OpenShareModal({}))
+                .children(
+                  h.span.class("slip-left").children(icon(h, I.link, 14), "Share link"),
+                  h.span.class("slip-right").children(
+                    h.span.class("slip-mono-tag is-accent").children("/s#"),
+                  ),
+                ),
+              h.div.class("slip-row").children(
+                h.span.class("slip-left").children(icon(h, I.upload, 14), "Import"),
+                h.span.class("slip-inline-group").children(
+                  h.button
+                    .class("slip-inline-btn")
+                    .attr("type", "button")
+                    .attr("title", "Import .leaf, route.bible, Logos, YouVersion, Obsidian, CSV, HTML, TSK, or JSON")
+                    .on("click", Msg.ImportLeaf())
+                    .children("File"),
+                  h.span.class("slip-dot").attr("aria-hidden", "true").children("·"),
+                  h.button
+                    .class("slip-inline-btn")
+                    .attr("type", "button")
+                    .attr("title", "Paste study text from clipboard")
+                    .on("click", Msg.OpenPasteImport())
+                    .children("Paste"),
+                ),
+              ),
+              h.div.class("slip-row").children(
+                h.span.class("slip-left").children(icon(h, I.download, 14), "Export"),
+                h.span.class("slip-inline-group").children(
+                  h.button
+                    .class("slip-mono-btn")
+                    .attr("type", "button")
+                    .attr("title", "Download canonical .leaf study file")
+                    .on("click", Msg.ExportLeaf())
+                    .children(".leaf"),
+                  h.button
+                    .class("slip-inline-btn")
+                    .attr("type", "button")
+                    .attr("title", "More export formats (HTML, Markdown, Obsidian, CSV, JSON, Git)")
+                    .on("click", Msg.SetScriptTab({ tab: "export" }))
+                    .children("More", icon(h, I.chevRight, 11)),
+                ),
+              ),
+              h.div.class("slip-row").children(
+                h.span.class("slip-left").children(icon(h, I.fileText, 14), "Inspect"),
+                h.span.class("slip-inline-group").children(
+                  h.button
+                    .class("slip-inline-btn")
+                    .attr("type", "button")
+                    .on("click", Msg.SetScriptTab({ tab: "ir" }))
+                    .children("JSON"),
+                  h.span.class("slip-dot").attr("aria-hidden", "true").children("·"),
+                  h.button
+                    .class("slip-inline-btn")
+                    .attr("type", "button")
+                    .on("click", Msg.SetScriptTab({ tab: "spec" }))
+                    .children("Skill"),
+                ),
+              ),
+              h.div.class("slip-row slip-row-links").children(
+                h.span.class("slip-left").children(icon(h, I.book, 14), "Interleaf"),
+                h.span.class("slip-inline-group").children(
+                  h.a.class("slip-inline-btn").attr("href", "/landing").children("Landing"),
+                  h.span.class("slip-dot").attr("aria-hidden", "true").children("·"),
+                  h.a.class("slip-inline-btn").attr("href", "/docs").children("Docs"),
+                  h.span.class("slip-dot").attr("aria-hidden", "true").children("·"),
+                  h.a.class("slip-inline-btn").attr("href", "/graph").children("Graph"),
+                ),
+              ),
+            )
+          : model.scriptTab === "export"
+            ? h.div.class("slip-list").children(
                 h.button
-                  .class("export-menu-item")
+                  .class("slip-row slip-row-btn")
                   .attr("type", "button")
                   .on("click", Msg.ExportLeaf())
                   .children(
-                    h.span.class("export-menu-top").children(
-                      h.span.class("export-menu-name").children("Interleaf study"),
-                      h.span.class("export-menu-ext").children(".leaf"),
-                    ),
-                    h.span.class("export-menu-desc").children("Canonical plain-text archive (lossless)"),
+                    h.span.class("slip-left").children("Interleaf study"),
+                    h.span.class("slip-mono-tag").children(".leaf"),
                   ),
                 h.button
-                  .class("export-menu-item")
+                  .class("slip-row slip-row-btn")
                   .attr("type", "button")
                   .on("click", Msg.ExportHtml())
                   .children(
-                    h.span.class("export-menu-top").children(
-                      h.span.class("export-menu-name").children("Printable HTML"),
-                      h.span.class("export-menu-ext").children(".html"),
-                    ),
-                    h.span.class("export-menu-desc").children("Self-contained book layout (prints to paper or PDF)"),
+                    h.span.class("slip-left").children("Printable HTML"),
+                    h.span.class("slip-mono-tag").children(".html"),
                   ),
                 h.button
-                  .class("export-menu-item")
+                  .class("slip-row slip-row-btn")
                   .attr("type", "button")
                   .on("click", Msg.ExportMarkdown({ wikilinks: false }))
                   .children(
-                    h.span.class("export-menu-top").children(
-                      h.span.class("export-menu-name").children("Markdown"),
-                      h.span.class("export-menu-ext").children(".md"),
-                    ),
-                    h.span.class("export-menu-desc").children("Clean notes, highlights & cross-references"),
+                    h.span.class("slip-left").children("Markdown"),
+                    h.span.class("slip-mono-tag").children(".md"),
                   ),
                 h.button
-                  .class("export-menu-item")
+                  .class("slip-row slip-row-btn")
                   .attr("type", "button")
                   .on("click", Msg.ExportMarkdown({ wikilinks: true }))
                   .children(
-                    h.span.class("export-menu-top").children(
-                      h.span.class("export-menu-name").children("Obsidian Markdown"),
-                      h.span.class("export-menu-ext").children("[[md]]"),
-                    ),
-                    h.span.class("export-menu-desc").children("With [[wikilinks]] & YAML frontmatter"),
+                    h.span.class("slip-left").children("Obsidian Markdown"),
+                    h.span.class("slip-mono-tag").children("[[md]]"),
                   ),
                 h.button
-                  .class("export-menu-item")
+                  .class("slip-row slip-row-btn")
                   .attr("type", "button")
                   .on("click", Msg.ExportCsv())
                   .children(
-                    h.span.class("export-menu-top").children(
-                      h.span.class("export-menu-name").children("Spreadsheet CSV"),
-                      h.span.class("export-menu-ext").children(".csv"),
-                    ),
-                    h.span.class("export-menu-desc").children("For Excel, Numbers, Google Sheets & Anki"),
+                    h.span.class("slip-left").children("Spreadsheet CSV"),
+                    h.span.class("slip-mono-tag").children(".csv"),
                   ),
                 h.button
-                  .class("export-menu-item")
+                  .class("slip-row slip-row-btn")
                   .attr("type", "button")
                   .on("click", Msg.ExportJson())
                   .children(
-                    h.span.class("export-menu-top").children(
-                      h.span.class("export-menu-name").children("Structured JSON"),
-                      h.span.class("export-menu-ext").children(".json"),
-                    ),
-                    h.span.class("export-menu-desc").children("Parsed document IR for scripts & agents"),
+                    h.span.class("slip-left").children("Structured JSON"),
+                    h.span.class("slip-mono-tag").children(".json"),
                   ),
                 h.button
-                  .class("export-menu-item")
+                  .class("slip-row slip-row-btn")
                   .attr("type", "button")
                   .on("click", Msg.ExportGitRepo())
                   .children(
-                    h.span.class("export-menu-top").children(
-                      h.span.class("export-menu-name").children("Git repository"),
-                      h.span.class("export-menu-ext").children(".bundle"),
+                    h.span.class("slip-left").children("Git repository"),
+                    h.span.class("slip-mono-tag").children(".bundle"),
+                  ),
+              )
+            : model.scriptTab === "history"
+              ? renderHistoryTab()
+              : model.scriptTab === "ir"
+                ? (() => {
+                    const jsonStr = JSON.stringify(
+                      { header: doc.header, artifacts: doc.artifacts, chains: doc.chains, rules: doc.rules },
+                      null,
+                      2,
+                    );
+                    const jToks = tools ? tools.tokenizeJson(jsonStr) : [{ kind: "plain" as const, text: jsonStr }];
+                    return h.div.class("drawer-panel-col").children(
+                      h.div.class("drawer-caption").children(
+                        "Structured JSON parsed from your .leaf file — the canonical data contract consumed by apps, iOS, and MCP.",
+                      ),
+                      h.pre.class("script-pre json-pre").children(
+                        ...jToks.map((tok, i) =>
+                          tok.kind === "plain"
+                            ? h.text(tok.text)
+                            : h.span.key(`jt:${i}`).class(`jtok-${tok.kind}`).children(tok.text),
+                        ),
+                      ),
+                    );
+                  })()
+                : h.div.class("drawer-panel-col").children(
+                    h.div.class("skill-install-box").children(
+                      h.div.class("skill-install-head").children(
+                        h.span.class("skill-install-title").children("Install globally into ~/.agents/skills/interleaf"),
+                        h.div.class("skill-install-btns").children(
+                          h.a
+                            .class("drop-pill")
+                            .attr("href", "/docs")
+                            .attr("style", "text-decoration:none")
+                            .children("Docs", icon(h, I.arrowUpRight, 12)),
+                          h.button
+                            .class("drop-pill", model.copiedItem === "curl" && "is-active")
+                            .attr("type", "button")
+                            .attr("title", "Copy curl install command")
+                            .on("click", Msg.CopySkillCurl())
+                            .children(icon(h, model.copiedItem === "curl" ? I.check : I.copy, 12), "curl"),
+                          h.button
+                            .class("drop-pill", model.copiedItem === "skill" && "is-active")
+                            .attr("type", "button")
+                            .attr("title", "Copy SKILL.md")
+                            .on("click", Msg.CopySkillMd())
+                            .children(icon(h, model.copiedItem === "skill" ? I.check : I.copy, 12), "SKILL.md"),
+                        ),
+                      ),
+                      h.pre.class("skill-curl-pre").children(SKILL_INSTALL_CURL),
                     ),
-                    h.span.class("export-menu-desc").children("Full offline commit history (git clone)"),
+                    h.pre
+                      .class("script-pre skill-md-pre")
+                      .children(...renderTextWithAtRefs(h, model.skillMd ?? "Loading SKILL.md…", "skill")),
                   ),
-              ),
-            ),
-          )
-        : model.scriptTab === "history"
-          ? renderHistoryTab()
-          : model.scriptTab === "ir"
-            ? (() => {
-                const jsonStr = JSON.stringify(
-                  { header: doc.header, artifacts: doc.artifacts, chains: doc.chains, rules: doc.rules },
-                  null,
-                  2,
-                );
-                const jToks = tools ? tools.tokenizeJson(jsonStr) : [{ kind: "plain" as const, text: jsonStr }];
-                return h.div.class("drawer-panel-col").children(
-                  h.div.class("drawer-caption").children(
-                    "Structured JSON parsed from your .leaf file — the canonical data contract consumed by apps, iOS, and MCP.",
-                  ),
-                  h.pre.class("script-pre json-pre").children(
-                    ...jToks.map((tok, i) =>
-                      tok.kind === "plain"
-                        ? h.text(tok.text)
-                        : h.span.key(`jt:${i}`).class(`jtok-${tok.kind}`).children(tok.text),
-                    ),
-                  ),
-                );
-              })()
-            : h.div.class("drawer-panel-col").children(
-                h.div.class("skill-install-box").children(
-                  h.div.class("skill-install-head").children(
-                    h.span.class("skill-install-title").children("Install globally into ~/.agents/skills/interleaf"),
-                    h.div.class("skill-install-btns").children(
-                      h.a
-                        .class("drop-pill")
-                        .attr("href", "/docs")
-                        .attr("style", "text-decoration:none")
-                        .children("Docs", icon(h, I.arrowUpRight, 12)),
-                      h.button
-                        .class("drop-pill", model.copiedItem === "curl" && "is-active")
-                        .attr("type", "button")
-                        .attr("title", "Copy curl install command")
-                        .on("click", Msg.CopySkillCurl())
-                        .children(icon(h, model.copiedItem === "curl" ? I.check : I.copy, 12), "curl"),
-                      h.button
-                        .class("drop-pill", model.copiedItem === "skill" && "is-active")
-                        .attr("type", "button")
-                        .attr("title", "Copy SKILL.md")
-                        .on("click", Msg.CopySkillMd())
-                        .children(icon(h, model.copiedItem === "skill" ? I.check : I.copy, 12), "SKILL.md"),
-                    ),
-                  ),
-                  h.pre.class("skill-curl-pre").children(SKILL_INSTALL_CURL),
-                ),
-                h.pre
-                  .class("script-pre skill-md-pre")
-                  .children(...renderTextWithAtRefs(h, model.skillMd ?? "Loading SKILL.md…", "skill")),
-              ),
-
-      h.div.class("controls-foot").children(
-        h.a
-          .class("controls-foot-link")
-          .attr("href", "/landing")
-          .attr("title", "Interleaf landing page & overview")
-          .children("Landing", icon(h, I.arrowUpRight, 12)),
-        h.a
-          .class("controls-foot-link")
-          .attr("href", "/docs")
-          .attr("title", "Language reference, query guide & CLI docs")
-          .children("Docs", icon(h, I.arrowUpRight, 12)),
-        h.a
-          .class("controls-foot-link")
-          .attr("href", "/graph")
-          .attr("title", "Cross-reference & version history graph")
-          .children("Graph", icon(h, I.arrowUpRight, 12)),
-      ),
     );
 }

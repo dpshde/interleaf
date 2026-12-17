@@ -25,7 +25,7 @@ import {
 } from "../storage";
 import { parseRef } from "../core/bible";
 import { computeLayersSignature, sanitizeLayerFilename } from "../core/github-sync";
-import { hasSemanticLeafChanges } from "../core/workspace";
+import { hasSemanticLeafChanges, orderDocument } from "../core/workspace";
 import { parseDocument } from "../core/parser";
 import { PRESETS } from "../core/presets";
 import type { StudyTools } from "../study-tools-types";
@@ -361,11 +361,25 @@ export const syncHandlers: AppHandlerMap<SyncMsgTag> = {
         changed && localHasContent
           ? appendCommitIfChanged($.model.commits, "Auto-save before account sync", $.model.source, $.model.layers)
           : $.model.commits;
+      let nextSyncedSource = source;
+      let nextOrderMode = $.model.orderMode;
+      if (changed && $.model.orderMode !== "canonical") {
+        if ($.model.orderMode === "chronological" || $.model.orderMode === "recent") {
+          try {
+            nextSyncedSource = orderDocument(source, $.model.orderMode, []);
+          } catch {
+            nextOrderMode = "canonical";
+          }
+        } else {
+          nextOrderMode = "canonical";
+        }
+      }
       const nextModel = changed
         ? {
             ...$.model,
             ...cbPatch,
-            source,
+            source: nextSyncedSource,
+            orderMode: nextOrderMode,
             commits: nextCommits,
             presetId: "saved",
             chapterEditorDraft: null,

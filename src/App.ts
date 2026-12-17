@@ -101,6 +101,7 @@ import { makeOmniboxHandlers, renderOmniboxModal } from "./app/omnibox";
 import { passageModalHandlers, renderPassageModal } from "./app/passage-modal";
 import {
   computeScriptDrawerState,
+  renderRawTopPill,
   renderRawWorkspace,
   renderScriptDrawer,
   scriptDrawerHandlers,
@@ -552,6 +553,7 @@ const shellHandlers: AppHandlerMap<ShellMsgTag> = {
     const step = $.evolve({
       openPanel: next,
       chapterPickerBook: null,
+      ...(next === "script" ? { scriptTab: "source" as const } : {}),
       recordingShortcutId: null,
       omniIndex: 0,
       omniCompleteOpen: false,
@@ -599,6 +601,7 @@ const shellHandlers: AppHandlerMap<ShellMsgTag> = {
     }
     return $.evolve({
       viewMode: "reader",
+      openPanel: $.model.openPanel === "order" ? ("none" as const) : $.model.openPanel,
       chapterPickerBook: null,
       editorCompleteOpen: false,
       editorCompleteIndex: 0,
@@ -1409,6 +1412,16 @@ export const App = AppDef.make({
       h.div.ref(ReaderTopRef).class("top-anchor"),
 
       // =====================================================================
+      // LAYER 0A — FLOATING TOP PILL FOR RAW .LEAF WORKSPACE (matches Reader pill)
+      // =====================================================================
+      !model.shareModalOpen &&
+      model.selAnchor === null &&
+      model.openPanel !== "omni" &&
+      model.openPanel !== "shortcuts"
+        ? renderRawTopPill(h, model)
+        : null,
+
+      // =====================================================================
       // LAYER 0 — FLOATING WHISPER-QUIET PILL + READER/RAW FAB & POPOVERS
       // =====================================================================
       !model.shareModalOpen &&
@@ -1766,7 +1779,10 @@ export const App = AppDef.make({
         : null,
 
       // Transparent outside-click catcher for floating popovers (zero dimming of Scripture)
-      model.openPanel === "chapter" || model.openPanel === "display" || model.openPanel === "script"
+      model.openPanel === "chapter" ||
+      model.openPanel === "display" ||
+      model.openPanel === "script" ||
+      model.openPanel === "order"
         ? h.div.class("popover-backdrop").on("mousedown", Msg.ClosePanels())
         : null,
 

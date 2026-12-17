@@ -1701,13 +1701,18 @@ export const FormatWithWasm = Command.make(
     }),
 );
 
+const OrderHistorySnapshotSchema = Schema.Struct({
+  timestampSec: Schema.Number,
+  source: Schema.String,
+});
+
 export const OrderWithWasm = Command.make(
   "OrderWithWasm",
   {
     args: {
       source: Schema.String,
       mode: Schema.Literals(["canonical", "chronological", "recent", "date-added", "date-modified"]),
-      commits: Schema.Array(CommitSchema),
+      commits: Schema.Array(OrderHistorySnapshotSchema),
       openScript: Schema.Boolean,
     },
   },

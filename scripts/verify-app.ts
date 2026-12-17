@@ -199,8 +199,24 @@ const controlsOverRaw = step(rawModel, { _tag: "TogglePanel", panel: "script" })
 assert(controlsOverRaw.openPanel === "script" && controlsOverRaw.viewMode === "raw", "Opening Study Controls keeps Raw mode active underneath");
 const backToRaw = step(controlsOverRaw, { _tag: "SetViewMode", mode: "raw" }).model;
 assert(backToRaw.viewMode === "raw" && backToRaw.openPanel === "none", "SetViewMode(raw) closes Controls popover");
-const backToReader = step(backToRaw, { _tag: "SetViewMode", mode: "reader" }).model;
-assert(backToReader.viewMode === "reader", "SetViewMode(reader) returns to Reader");
+const orderOpen = step(backToRaw, { _tag: "TogglePanel", panel: "order" }).model;
+assert(orderOpen.openPanel === "order" && orderOpen.viewMode === "raw", "TogglePanel(order) opens Raw order popover");
+const orderedRecent = step(orderOpen, { _tag: "ApplyOrder", mode: "recent" }).model;
+assert(
+  orderedRecent.orderMode === "recent" && orderedRecent.openPanel === "none",
+  "ApplyOrder(recent) updates orderMode immediately and closes order popover",
+);
+assert(
+  orderedRecent.scriptScope === "all",
+  "ApplyOrder auto-switches from empty chapter scope to All so sort change is immediately visible",
+);
+const orderedChrono = step(orderedRecent, { _tag: "ApplyOrder", mode: "chronological" }).model;
+assert(
+  orderedChrono.orderMode === "chronological" && orderedChrono.source !== orderedRecent.source,
+  "ApplyOrder synchronously reorders source between recent and chronological",
+);
+const backToReader = step(orderOpen, { _tag: "SetViewMode", mode: "reader" }).model;
+assert(backToReader.viewMode === "reader" && backToReader.openPanel === "none", "SetViewMode(reader) returns to Reader and closes order popover");
 
 let chapPick = step(backToReader, { _tag: "TogglePanel", panel: "chapter" }).model;
 assert(chapPick.openPanel === "chapter" && chapPick.chapterPickerBook === null, "Chapter picker opens at Book grid");
@@ -236,17 +252,21 @@ assert(ssr.html.includes("float-pill") && ssr.html.includes("raw-fab"), "SSR HTM
 
 // Exercise every slice view function headless without throwing
 const rawOpenModel = step(booted.model, { _tag: "SetViewMode", mode: "raw" }).model;
+const rawOrderOpenModel = step(rawOpenModel, { _tag: "TogglePanel", panel: "order" }).model;
 const omniOpenModel = step(booted.model, { _tag: "TogglePanel", panel: "omni" }).model;
 const passageOpenModel = step(booted.model, { _tag: "OpenVerseDock", ref: "ROM.8.1" }).model;
 const scriptSourceModel = step(booted.model, { _tag: "TogglePanel", panel: "script" }).model;
+const scriptExportModel = step(scriptSourceModel, { _tag: "SetScriptTab", tab: "export" }).model;
 const scriptHistoryModel = step(scriptSourceModel, { _tag: "SetScriptTab", tab: "history" }).model;
 const scriptIrModel = step(scriptSourceModel, { _tag: "SetScriptTab", tab: "ir" }).model;
 const scriptSpecModel = step(scriptSourceModel, { _tag: "SetScriptTab", tab: "spec" }).model;
 for (const [label, vm] of [
   ["raw-mode", rawOpenModel],
+  ["raw-order-popover", rawOrderOpenModel],
   ["omnibox", omniOpenModel],
   ["passage-modal", passageOpenModel],
   ["script-source", scriptSourceModel],
+  ["script-export", scriptExportModel],
   ["script-history", scriptHistoryModel],
   ["script-ir", scriptIrModel],
   ["script-spec", scriptSpecModel],

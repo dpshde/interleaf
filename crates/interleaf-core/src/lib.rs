@@ -461,6 +461,22 @@ chain "Beta"
         assert_eq!(c_a, c_b, "canonicalize_document must be invariant to block, statement, tag, xref, date, and chain ordering");
         assert_eq!(c_a, c_after_recent, "switching sort modes must produce 0 canonical diff");
         assert_eq!(c_a, canonicalize_document(&c_a), "canonicalize_document must be idempotent");
+
+        // Uncommitted newly added block sorts newest in DateModified and last in DateAdded,
+        // and DateModified is idempotent on undated ties.
+        let history = vec![CommitHistorySnapshot {
+            timestamp_sec: 1000,
+            source: "v11n eng\nby human:dylan\n\n@GEN.1.1\n  note \"Old\"\n".into(),
+        }];
+        let with_new = "v11n eng\nby human:dylan\n\n@GEN.1.1\n  note \"Old\"\n\n@JHN.1.1\n  note \"Brand new\"\n";
+        let added = order_document_with_history(with_new, OrderMode::DateAdded, &history);
+        assert!(added.find("@GEN.1.1").unwrap() < added.find("@JHN.1.1").unwrap());
+        let modified = order_document_with_history(with_new, OrderMode::DateModified, &history);
+        assert!(modified.find("@JHN.1.1").unwrap() < modified.find("@GEN.1.1").unwrap());
+        let undated = "v11n eng\nby human:dylan\n\n@ROM.8.1\n  note \"A\"\n\n@GEN.1.1\n  note \"B\"\n";
+        let m1 = order_document(undated, OrderMode::DateModified);
+        let m2 = order_document(&m1, OrderMode::DateModified);
+        assert_eq!(m1, m2, "DateModified must be idempotent on undated blocks");
     }
 
     #[test]

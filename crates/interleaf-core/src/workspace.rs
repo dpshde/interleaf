@@ -880,7 +880,8 @@ pub fn combine_documents_to_source(
 
     let mut first_seen_sec: BTreeMap<String, i64> = BTreeMap::new();
     let mut last_mod_sec: BTreeMap<String, i64> = BTreeMap::new();
-    if !opts.commit_history.is_empty() {
+    let needs_commit_history = matches!(opts.order, OrderMode::DateAdded | OrderMode::DateModified);
+    if needs_commit_history && !opts.commit_history.is_empty() {
         let mut prev_bodies: BTreeMap<String, String> = BTreeMap::new();
         for snap in &opts.commit_history {
             let blocks = extract_ref_blocks_raw(&snap.source);
@@ -921,10 +922,11 @@ pub fn combine_documents_to_source(
                 }
             }
             OrderMode::DateAdded => {
-                if let (Some(&ta), Some(&tb)) = (first_seen_sec.get(a), first_seen_sec.get(b)) {
-                    if ta != tb {
-                        return ta.cmp(&tb);
-                    }
+                match (first_seen_sec.get(a), first_seen_sec.get(b)) {
+                    (Some(&ta), Some(&tb)) if ta != tb => return ta.cmp(&tb),
+                    (Some(_), None) => return std::cmp::Ordering::Less,
+                    (None, Some(_)) => return std::cmp::Ordering::Greater,
+                    _ => {}
                 }
                 let (ea, _) = ba.date_bounds();
                 let (eb, _) = bb.date_bounds();
@@ -936,18 +938,19 @@ pub fn combine_documents_to_source(
                 }
             }
             OrderMode::DateModified => {
-                if let (Some(&ma), Some(&mb)) = (last_mod_sec.get(a), last_mod_sec.get(b)) {
-                    if ma != mb {
-                        return mb.cmp(&ma);
-                    }
+                match (last_mod_sec.get(a), last_mod_sec.get(b)) {
+                    (Some(&ma), Some(&mb)) if ma != mb => return mb.cmp(&ma),
+                    (Some(_), None) => return std::cmp::Ordering::Greater,
+                    (None, Some(_)) => return std::cmp::Ordering::Less,
+                    _ => {}
                 }
                 let (_, la) = ba.date_bounds();
                 let (_, lb) = bb.date_bounds();
                 match (la.is_empty(), lb.is_empty()) {
-                    (true, true) => bb.first_order.cmp(&ba.first_order),
+                    (true, true) => compare_canonical_ref(a, b),
                     (true, false) => std::cmp::Ordering::Greater,
                     (false, true) => std::cmp::Ordering::Less,
-                    (false, false) => lb.cmp(&la).then_with(|| bb.first_order.cmp(&ba.first_order)),
+                    (false, false) => lb.cmp(&la).then_with(|| compare_canonical_ref(a, b)),
                 }
             }
         }

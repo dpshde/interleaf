@@ -55,13 +55,13 @@ import type {
 } from "../study-tools-types";
 import { getStudyTools } from "../study-tools-loader";
 
-export const Panel = Schema.Literals(["none", "chapter", "display", "omni", "script", "shortcuts"]);
+export const Panel = Schema.Literals(["none", "chapter", "display", "omni", "script", "shortcuts", "order"]);
 export type Panel = typeof Panel.Type;
 
 export const ViewMode = Schema.Literals(["reader", "raw"]);
 export type ViewMode = typeof ViewMode.Type;
 
-export const ScriptTab = Schema.Literals(["source", "history", "ir", "spec"]);
+export const ScriptTab = Schema.Literals(["source", "export", "history", "ir", "spec"]);
 export type ScriptTab = typeof ScriptTab.Type;
 
 export const ScriptScope = Schema.Literals(["chapter", "all"]);
@@ -670,6 +670,7 @@ export const OmniInputRef = Html.ref("OmniBoxInput", "input");
 export const OmniRowRef = Html.ref("OmniBoxRow", "div");
 export const FilterSearchRef = Html.ref("OmniFilterSearchInput", "input");
 export const ScriptEditorRef = Html.ref("ScriptSourceEditor", "textarea");
+export const RawTopRef = Html.ref("RawTopAnchor", "div");
 export const ReaderTopRef = Html.ref("ReaderTopAnchor", "div");
 export const VerseRef = Html.ref("ReaderVerse", "span");
 
@@ -772,6 +773,8 @@ export const I = {
     "M213.66,101.66l-80,80a8,8,0,0,1-11.32,0l-80-80A8,8,0,0,1,53.66,90.34L128,164.69l74.34-74.35a8,8,0,0,1,11.32,11.32Z",
   caretUp:
     "M213.66,165.66a8,8,0,0,1-11.32,0L128,91.31,53.66,165.66a8,8,0,0,1-11.32-11.32l80-80a8,8,0,0,1,11.32,0l80,80A8,8,0,0,1,213.66,165.66Z",
+  chevRight:
+    "M181.66,133.66l-80,80a8,8,0,0,1-11.32-11.32L164.69,128,90.34,53.66a8,8,0,0,1,11.32-11.32l80,80A8,8,0,0,1,181.66,133.66Z",
   search:
     "M229.66,218.34l-50.07-50.06a88.11,88.11,0,1,0-11.31,11.31l50.06,50.07a8,8,0,0,0,11.32-11.32ZM40,112a72,72,0,1,1,72,72A72.08,72.08,0,0,1,40,112Z",
   code:
