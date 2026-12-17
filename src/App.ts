@@ -7752,11 +7752,11 @@ export const App = Html.component({
               .on("click", Msg.TogglePanel({ panel: "script" }))
               .children(
                 icon(h, I.code, 17),
-                suggestionCount > 0
+                model.openPanel !== "script" && suggestionCount > 0
                   ? h.span.class("guide-dot")
-                  : model.accountUserId && model.accountStatus === "reconnecting"
+                  : model.openPanel !== "script" && model.accountUserId && model.accountStatus === "reconnecting"
                     ? h.span.class("sync-dot is-warn")
-                    : isGitHubConnected(model) && (model.ghStatus === "error" || model.ghStatus === "offline")
+                    : model.openPanel !== "script" && isGitHubConnected(model) && (model.ghStatus === "error" || model.ghStatus === "offline")
                       ? h.span.class("sync-dot is-warn")
                       : null,
               ),
@@ -9848,7 +9848,7 @@ export const App = Html.component({
                     .attr("aria-label", "Import study file")
                     .attr("title", "Import .leaf, route.bible, Obsidian/MD, HTML, Olive Tree/Readwise CSV, YouVersion, Logos, TSK, or JSON (or press ⌘V to paste)")
                     .on("click", Msg.ImportLeaf())
-                    .children(icon(h, I.upload, 13), h.span.children("Import")),
+                    .children(icon(h, I.upload, 14), h.span.class("script-head-lbl").children("Import")),
                   h.div.class("export-menu-wrap").children(
                     h.button
                       .class("script-head-btn", model.exportMenuOpen && "is-active")
@@ -9859,9 +9859,9 @@ export const App = Html.component({
                       .attr("title", "Choose export format")
                       .on("click", Msg.ToggleExportMenu())
                       .children(
-                        icon(h, I.download, 13),
-                        h.span.children("Export"),
-                        icon(h, I.caret, 10),
+                        icon(h, I.download, 14),
+                        h.span.class("script-head-lbl").children("Export"),
+                        h.span.class("script-head-caret").children(icon(h, I.caret, 10)),
                       ),
                     model.exportMenuOpen
                       ? h.div
@@ -9984,36 +9984,19 @@ export const App = Html.component({
                     ),
                     h.select
                       .class("order-select")
-                      .attr("aria-label", "Load sample study file")
-                      .attr("title", "Switch to a blank file or sample .leaf study")
-                      .value(PRESETS.some((p) => p.id === model.presetId) ? model.presetId : "")
-                      .on("change", ({ value }) =>
-                        value === "__blank__"
-                          ? Msg.StartBlankStudy()
-                          : value
-                            ? Msg.SelectPreset({ id: value })
-                            : undefined,
-                      )
-                      .children(
-                        h.option.attr("value", "").children("Samples…"),
-                        h.option.attr("value", "__blank__").children("New blank study"),
-                        ...PRESETS.map((p) => h.option.key(`pr:${p.id}`).attr("value", p.id).children(p.label)),
-                      ),
-                    h.select
-                      .class("order-select")
                       .attr("aria-label", "Order .leaf blocks")
-                      .attr("title", "Auto-order .leaf passage blocks")
+                      .attr("title", "Order .leaf passage blocks")
                       .value(model.orderMode)
                       .on("change", ({ value }) => Msg.ApplyOrder({ mode: value as OrderModeVal }))
                       .children(
-                        h.option.attr("value", "canonical").children("Order: Canonical"),
-                        h.option.attr("value", "chronological").children("Order: Chronological"),
-                        h.option.attr("value", "recent").children("Order: Recent"),
-                        h.option.attr("value", "date-added").children("Order: Date added"),
-                        h.option.attr("value", "date-modified").children("Order: Date modified"),
+                        h.option.attr("value", "canonical").children("Canonical"),
+                        h.option.attr("value", "chronological").children("Chronological"),
+                        h.option.attr("value", "recent").children("Recent"),
+                        h.option.attr("value", "date-added").children("Date added"),
+                        h.option.attr("value", "date-modified").children("Date modified"),
                       ),
                     h.button
-                      .class("ico-pill")
+                      .class("ico-pill script-fmt-btn")
                       .attr("type", "button")
                       .attr("aria-label", "Format study script")
                       .attr("title", "Format .leaf script canonically")
