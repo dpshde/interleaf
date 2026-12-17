@@ -78,6 +78,7 @@ export {
   normalizeTag,
   orderDocument,
   prepareSemanticLeafDiffPair,
+  safeCanonicalizeDocument,
   summarizeSemanticLeafDiff,
   tagFromFilename,
   type OrderMode,

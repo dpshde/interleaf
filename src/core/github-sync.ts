@@ -11,19 +11,7 @@
  */
 
 import { mergeLeafForSync } from "./sync-merge";
-import { canonicalizeDocument } from "./workspace";
-
-function normLeafText(s: string): string {
-  return s.replace(/\r\n/g, "\n").trim();
-}
-
-function safeCanonicalizeLeaf(source: string): string {
-  try {
-    return canonicalizeDocument(source);
-  } catch {
-    return source;
-  }
-}
+import { hasSemanticLeafChanges, safeCanonicalizeDocument } from "./workspace";
 
 const GITHUB_API = "https://api.github.com";
 const GITHUB_API_VERSION = "2022-11-28";
@@ -617,11 +605,11 @@ export async function pushRemoteLeaf(
   opts: { formatFn?: (source: string) => string; fetchImpl?: FetchFn } = {},
 ): Promise<GitHubPushResult> {
   const fetchImpl = opts.fetchImpl ?? fetch;
-  const canonicalSource = safeCanonicalizeLeaf(localSource);
+  const canonicalSource = safeCanonicalizeDocument(localSource);
   if (
     config.remoteSha &&
     config.baseSource !== null &&
-    normLeafText(safeCanonicalizeLeaf(config.baseSource)) === normLeafText(canonicalSource)
+    !hasSemanticLeafChanges(config.baseSource, localSource)
   ) {
     return {
       status: "unchanged",
@@ -692,11 +680,8 @@ export async function pushRemoteLeaf(
     const latest = await pullRemoteLeaf(active, { ignoreEtag: true, fetchImpl });
     if (latest.status === "pulled") {
       const mergedRes = mergeLeafForSync(canonicalSource, latest.content, active.baseSource, opts.formatFn);
-      const mergedCanonical = safeCanonicalizeLeaf(mergedRes.merged);
-      if (
-        normLeafText(mergedCanonical) === normLeafText(latest.content) ||
-        normLeafText(mergedCanonical) === normLeafText(safeCanonicalizeLeaf(latest.content))
-      ) {
+      const mergedCanonical = safeCanonicalizeDocument(mergedRes.merged);
+      if (!hasSemanticLeafChanges(mergedCanonical, latest.content)) {
         return {
           status: "merged",
           source: latest.content,
@@ -940,11 +925,10 @@ export async function pushRemoteStudyAndLayers(
   const desiredLayers = [...desiredByName.entries()].map(([name, source]) => ({ name, source }));
   const desiredNameSet = new Set(desiredLayers.map((l) => l.name));
   const desiredSig = computeLayersSignature(desiredLayers);
-  const canonicalPrimary = safeCanonicalizeLeaf(localSource);
   if (
     active.remoteSha &&
     active.baseSource !== null &&
-    normLeafText(safeCanonicalizeLeaf(active.baseSource)) === normLeafText(canonicalPrimary) &&
+    !hasSemanticLeafChanges(active.baseSource, localSource) &&
     (active.syncedLayersSig ?? "") === desiredSig
   ) {
     return {
@@ -1028,7 +1012,7 @@ export async function pushRemoteStudyAndLayers(
       content?: string;
       sha?: string | null;
     }> = [
-      { path: primaryPath, mode: "100644", type: "blob", content: safeCanonicalizeLeaf(srcToWrite) },
+      { path: primaryPath, mode: "100644", type: "blob", content: safeCanonicalizeDocument(srcToWrite) },
       ...desiredLayers.map((l) => ({
         path: `layers/${l.name}`,
         mode: "100644" as const,

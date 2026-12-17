@@ -8,6 +8,7 @@ import { initInterleafWasm } from "../src/core/wasm-bridge";
 import {
   computeSemanticLeafDiff,
   hasSemanticLeafChanges,
+  safeCanonicalizeDocument,
   summarizeSemanticLeafDiff,
 } from "../src/core/workspace";
 import {
@@ -169,6 +170,14 @@ const brokenDiff = summarizeSemanticLeafDiff(sortedTagOnly, brokenDraft, 2);
 assert(
   brokenDiff.lines.some((l) => l.kind === "add" && l.text.includes("mark bogus_style")),
   "parse errors must remain visible in diff output",
+);
+assert(
+  safeCanonicalizeDocument(brokenDraft).includes("mark bogus_style"),
+  "safeCanonicalizeDocument must never silently strip lines when the document has syntax errors",
+);
+assert(
+  safeCanonicalizeDocument(unsortedHead) === safeCanonicalizeDocument(sortedTagOnly),
+  "safeCanonicalizeDocument must canonicalize valid documents identically regardless of tag order",
 );
 
 console.log(`ALL GRAPH EXTENSION CHECKS PASSED (${checks} assertions).`);

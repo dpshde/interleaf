@@ -356,8 +356,9 @@ export function updateNoteLinesInSource(
     ? body.slice(5)
     : body.replace(/^note\s+"(?:[^"\\]|\\.)*"/, "");
   for (const tok of afterQuoteOrColon.split(/\s+/).filter((t) => t.startsWith("#"))) {
-    existingTags.push(tok);
+    if (!existingTags.includes(tok)) existingTags.push(tok);
   }
+  existingTags.sort();
   const tagStr = existingTags.length > 0 ? ` ${existingTags.join(" ")}` : "";
 
   let replacement: string[];

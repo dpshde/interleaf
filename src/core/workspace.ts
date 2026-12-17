@@ -140,6 +140,15 @@ function canonicalizeForSemanticDiff(source: string): { readonly text: string; r
 }
 
 /**
+ * Canonicalizes a `.leaf` document when it parses without syntax errors; otherwise returns
+ * the normalized raw source untouched so broken edits are never silently stripped on sync.
+ */
+export function safeCanonicalizeDocument(source: string): string {
+  const res = canonicalizeForSemanticDiff(source);
+  return res.text ? `${res.text}\n` : "";
+}
+
+/**
  * Returns `true` ONLY when `before` and `after` have a genuine semantic `.leaf` difference.
  * Pure formatting churn (tag-order swaps like `#saved #route-bible` vs `#route-bible #saved`,
  * block/statement reorderings, comments, or whitespace differences) returns `false`.

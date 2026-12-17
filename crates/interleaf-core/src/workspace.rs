@@ -346,6 +346,240 @@ pub fn canonicalize_document(source: &str) -> String {
     order_document(source, OrderMode::Canonical)
 }
 
+#[allow(clippy::too_many_arguments)]
+fn render_buckets_to_source(
+    header_title: Option<&str>,
+    header_v11n: &str,
+    header_by: &str,
+    header_date: Option<&str>,
+    mut buckets: BTreeMap<String, RefBucket>,
+    refs: Vec<String>,
+    mut chains: Vec<ChainDef>,
+    mut rules: Vec<RuleDef>,
+    canonical_sort: bool,
+) -> String {
+    let mut lines = Vec::new();
+    if let Some(t) = header_title {
+        lines.push(format!("title \"{}\"", escape_quoted(t)));
+    }
+    lines.push(format!("v11n {header_v11n}"));
+    lines.push(format!("by {header_by}"));
+    if let Some(d) = header_date {
+        lines.push(format!("date {d}"));
+    }
+
+    for ref_key in refs {
+        let Some(mut b) = buckets.remove(&ref_key) else {
+            continue;
+        };
+        lines.push(String::new());
+        lines.push(format!("@{ref_key}"));
+
+        // Compact read lines grouped by (plan, tr, blame)
+        let mut read_groups: Vec<(String, Vec<String>, Option<String>, Option<String>, Blame)> =
+            Vec::new();
+        for (dt, plan, tr, blame) in b.reads {
+            let gk = format!(
+                "{}|{}|{}|{}",
+                plan.as_deref().unwrap_or(""),
+                tr.as_deref().unwrap_or(""),
+                blame.by,
+                blame.verified_by.as_deref().unwrap_or("")
+            );
+            if let Some(existing) = read_groups.iter_mut().find(|g| g.0 == gk) {
+                if !existing.1.contains(&dt) {
+                    existing.1.push(dt);
+                }
+            } else {
+                read_groups.push((gk, vec![dt], plan, tr, blame));
+            }
+        }
+        for g in &mut read_groups {
+            g.1.sort();
+        }
+        if canonical_sort {
+            read_groups.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+        }
+        for (_, dates, plan, tr, blame) in read_groups {
+            let meta = build_meta_parts(
+                &blame,
+                header_by,
+                header_date,
+                None,
+                plan.as_deref(),
+                tr.as_deref(),
+                false,
+            );
+            lines.push(format!("  read {}{}", dates.join(", "), meta));
+        }
+
+        for m in &mut b.marks {
+            m.3.sort();
+            m.3.dedup();
+        }
+        if canonical_sort {
+            b.marks.sort_by(|a, b| {
+                a.0.cmp(&b.0)
+                    .then_with(|| a.1.cmp(&b.1))
+                    .then_with(|| a.2.cmp(&b.2))
+                    .then_with(|| a.4.by.cmp(&b.4.by))
+                    .then_with(|| a.3.cmp(&b.3))
+            });
+        }
+        for (style, quote, tr, tags, blame) in b.marks {
+            let q = quote
+                .as_deref()
+                .map(|s| format!(" \"{}\"", escape_quoted(s)))
+                .unwrap_or_default();
+            let t = if tags.is_empty() {
+                String::new()
+            } else {
+                format!(" {}", tags.join(" "))
+            };
+            let meta = build_meta_parts(
+                &blame,
+                header_by,
+                header_date,
+                None,
+                None,
+                tr.as_deref(),
+                true,
+            );
+            lines.push(format!("  mark {style}{q}{t}{meta}"));
+        }
+
+        // Group xrefs with identical arrow/rel/blame
+        let mut xref_groups: Vec<(String, bool, String, Vec<String>, Blame)> = Vec::new();
+        for (to, bidir, rel, blame) in b.xrefs {
+            let gk = format!(
+                "{}|{}|{}|{}|{}|{}",
+                if bidir { "<->" } else { "->" },
+                rel,
+                blame.by,
+                blame.verified_by.as_deref().unwrap_or(""),
+                blame.verified_date.as_deref().unwrap_or(""),
+                blame.date.as_deref().unwrap_or("")
+            );
+            if let Some(existing) = xref_groups.iter_mut().find(|g| g.0 == gk) {
+                if !existing.3.contains(&to) {
+                    existing.3.push(to);
+                }
+            } else {
+                xref_groups.push((gk, bidir, rel, vec![to], blame));
+            }
+        }
+        if canonical_sort {
+            for g in &mut xref_groups {
+                g.3.sort_by(|a, b| compare_canonical_ref(a, b));
+            }
+            xref_groups.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.3.cmp(&b.3)));
+        }
+        for (_, bidir, rel, targets, blame) in xref_groups {
+            let arrow = if bidir { "<->" } else { "->" };
+            let meta = build_meta_parts(
+                &blame,
+                header_by,
+                header_date,
+                Some(&rel),
+                None,
+                None,
+                true,
+            );
+            lines.push(format!("  xref {arrow} {}{meta}", targets.join(", ")));
+        }
+
+        for n in &mut b.notes {
+            n.1.sort();
+            n.1.dedup();
+        }
+        if canonical_sort {
+            b.notes.sort_by(|a, b| {
+                a.2.by
+                    .cmp(&b.2.by)
+                    .then_with(|| a.0.cmp(&b.0))
+                    .then_with(|| a.1.cmp(&b.1))
+            });
+        }
+        for (text, tags, blame) in b.notes {
+            let t = if tags.is_empty() {
+                String::new()
+            } else {
+                format!(" {}", tags.join(" "))
+            };
+            let meta = build_meta_parts(&blame, header_by, header_date, None, None, None, true);
+            if text.contains('\n') || text.contains('"') || text.starts_with("- ") || text.starts_with("  ") || text.len() > 160 {
+                lines.push(format!("  note:{t}{meta}"));
+                for nl in text.lines() {
+                    if nl.trim().is_empty() {
+                        lines.push(String::new());
+                    } else {
+                        lines.push(format!("    {}", nl.trim_end()));
+                    }
+                }
+            } else {
+                lines.push(format!("  note \"{}\"{t}{meta}", escape_quoted(&text)));
+            }
+        }
+    }
+
+    for r in &mut rules {
+        r.tags.sort();
+        r.tags.dedup();
+        r.apply_tags.sort();
+        r.apply_tags.dedup();
+    }
+    if canonical_sort {
+        chains.sort_by(|a, b| {
+            a.name
+                .cmp(&b.name)
+                .then_with(|| a.rel.cmp(&b.rel))
+                .then_with(|| a.blame.by.cmp(&b.blame.by))
+                .then_with(|| a.refs.cmp(&b.refs))
+        });
+        rules.sort_by(|a, b| {
+            a.name
+                .cmp(&b.name)
+                .then_with(|| a.where_expr.cmp(&b.where_expr))
+                .then_with(|| a.blame.by.cmp(&b.blame.by))
+        });
+    }
+
+    for c in chains {
+        let meta = build_meta_parts(
+            &c.blame,
+            header_by,
+            header_date,
+            Some(&c.rel),
+            None,
+            None,
+            true,
+        );
+        lines.push(String::new());
+        lines.push(format!("chain \"{}\"{meta}", escape_quoted(&c.name)));
+        lines.push(format!("  {}", c.refs.join(" -> ")));
+    }
+
+    for r in rules {
+        let meta = build_meta_parts(&r.blame, header_by, header_date, None, None, None, true);
+        lines.push(String::new());
+        lines.push(format!("rule \"{}\"{meta}", escape_quoted(&r.name)));
+        lines.push(format!("  where {}", r.where_expr));
+        if let Some(ref st) = r.style {
+            let t = if r.tags.is_empty() {
+                String::new()
+            } else {
+                format!(" {}", r.tags.join(" "))
+            };
+            lines.push(format!("  mark {st}{t}"));
+        }
+        if !r.apply_tags.is_empty() {
+            lines.push(format!("  tag {}", r.apply_tags.join(" ")));
+        }
+    }
+
+    format_document(&lines.join("\n"))
+}
+
 pub fn order_document_with_history(
     source: &str,
     mode: OrderMode,
@@ -554,16 +788,6 @@ pub fn combine_documents_to_source(
         }
     }
 
-    let mut lines = Vec::new();
-    if let Some(ref t) = header_title {
-        lines.push(format!("title \"{}\"", escape_quoted(t)));
-    }
-    lines.push(format!("v11n {header_v11n}"));
-    lines.push(format!("by {header_by}"));
-    if let Some(ref d) = header_date {
-        lines.push(format!("date {d}"));
-    }
-
     let mut first_seen_sec: BTreeMap<String, i64> = BTreeMap::new();
     let mut last_mod_sec: BTreeMap<String, i64> = BTreeMap::new();
     if !opts.commit_history.is_empty() {
@@ -639,229 +863,20 @@ pub fn combine_documents_to_source(
         }
     });
 
-    let canonical_sort = opts.order == OrderMode::Canonical;
-
-    for ref_key in refs {
-        let mut b = buckets.remove(&ref_key).unwrap();
-        lines.push(String::new());
-        lines.push(format!("@{ref_key}"));
-
-        // Compact read lines grouped by (plan, tr, blame)
-        let mut read_groups: Vec<(String, Vec<String>, Option<String>, Option<String>, Blame)> =
-            Vec::new();
-        for (dt, plan, tr, blame) in b.reads {
-            let gk = format!(
-                "{}|{}|{}|{}",
-                plan.as_deref().unwrap_or(""),
-                tr.as_deref().unwrap_or(""),
-                blame.by,
-                blame.verified_by.as_deref().unwrap_or("")
-            );
-            if let Some(existing) = read_groups.iter_mut().find(|g| g.0 == gk) {
-                if !existing.1.contains(&dt) {
-                    existing.1.push(dt);
-                }
-            } else {
-                read_groups.push((gk, vec![dt], plan, tr, blame));
-            }
-        }
-        for g in &mut read_groups {
-            g.1.sort();
-        }
-        if canonical_sort {
-            read_groups.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
-        }
-        for (_, dates, plan, tr, blame) in read_groups {
-            let meta = build_meta_parts(
-                &blame,
-                &header_by,
-                header_date.as_deref(),
-                None,
-                plan.as_deref(),
-                tr.as_deref(),
-                false,
-            );
-            lines.push(format!("  read {}{}", dates.join(", "), meta));
-        }
-
-        if canonical_sort {
-            for m in &mut b.marks {
-                m.3.sort();
-            }
-            b.marks.sort_by(|a, b| {
-                a.0.cmp(&b.0)
-                    .then_with(|| a.1.cmp(&b.1))
-                    .then_with(|| a.2.cmp(&b.2))
-                    .then_with(|| a.4.by.cmp(&b.4.by))
-                    .then_with(|| a.3.cmp(&b.3))
-            });
-        }
-        for (style, quote, tr, tags, blame) in b.marks {
-            let q = quote
-                .as_deref()
-                .map(|s| format!(" \"{}\"", escape_quoted(s)))
-                .unwrap_or_default();
-            let t = if tags.is_empty() {
-                String::new()
-            } else {
-                format!(" {}", tags.join(" "))
-            };
-            let meta = build_meta_parts(
-                &blame,
-                &header_by,
-                header_date.as_deref(),
-                None,
-                None,
-                tr.as_deref(),
-                true,
-            );
-            lines.push(format!("  mark {style}{q}{t}{meta}"));
-        }
-
-        // Group xrefs with identical arrow/rel/blame
-        let mut xref_groups: Vec<(String, bool, String, Vec<String>, Blame)> = Vec::new();
-        for (to, bidir, rel, blame) in b.xrefs {
-            let gk = format!(
-                "{}|{}|{}|{}|{}|{}",
-                if bidir { "<->" } else { "->" },
-                rel,
-                blame.by,
-                blame.verified_by.as_deref().unwrap_or(""),
-                blame.verified_date.as_deref().unwrap_or(""),
-                blame.date.as_deref().unwrap_or("")
-            );
-            if let Some(existing) = xref_groups.iter_mut().find(|g| g.0 == gk) {
-                if !existing.3.contains(&to) {
-                    existing.3.push(to);
-                }
-            } else {
-                xref_groups.push((gk, bidir, rel, vec![to], blame));
-            }
-        }
-        if canonical_sort {
-            for g in &mut xref_groups {
-                g.3.sort_by(|a, b| compare_canonical_ref(a, b));
-            }
-            xref_groups.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.3.cmp(&b.3)));
-        }
-        for (_, bidir, rel, targets, blame) in xref_groups {
-            let arrow = if bidir { "<->" } else { "->" };
-            let meta = build_meta_parts(
-                &blame,
-                &header_by,
-                header_date.as_deref(),
-                Some(&rel),
-                None,
-                None,
-                true,
-            );
-            lines.push(format!("  xref {arrow} {}{meta}", targets.join(", ")));
-        }
-
-        if canonical_sort {
-            for n in &mut b.notes {
-                n.1.sort();
-            }
-            b.notes.sort_by(|a, b| {
-                a.2.by
-                    .cmp(&b.2.by)
-                    .then_with(|| a.0.cmp(&b.0))
-                    .then_with(|| a.1.cmp(&b.1))
-            });
-        }
-        for (text, tags, blame) in b.notes {
-            let t = if tags.is_empty() {
-                String::new()
-            } else {
-                format!(" {}", tags.join(" "))
-            };
-            let meta = build_meta_parts(
-                &blame,
-                &header_by,
-                header_date.as_deref(),
-                None,
-                None,
-                None,
-                true,
-            );
-            if text.contains('\n') || text.contains('"') {
-                lines.push(format!("  note:{t}{meta}"));
-                for nl in text.lines() {
-                    if nl.trim().is_empty() {
-                        lines.push(String::new());
-                    } else {
-                        lines.push(format!("    {}", nl.trim_end()));
-                    }
-                }
-            } else {
-                lines.push(format!("  note \"{}\"{t}{meta}", escape_quoted(&text)));
-            }
-        }
-    }
-
-    if canonical_sort {
-        chains.sort_by(|a, b| {
-            a.name
-                .cmp(&b.name)
-                .then_with(|| a.rel.cmp(&b.rel))
-                .then_with(|| a.blame.by.cmp(&b.blame.by))
-                .then_with(|| a.refs.cmp(&b.refs))
-        });
-        for r in &mut rules {
-            r.tags.sort();
-            r.apply_tags.sort();
-        }
-        rules.sort_by(|a, b| {
-            a.name
-                .cmp(&b.name)
-                .then_with(|| a.where_expr.cmp(&b.where_expr))
-                .then_with(|| a.blame.by.cmp(&b.blame.by))
-        });
-    }
-
-    for c in chains {
-        let meta = build_meta_parts(
-            &c.blame,
-            &header_by,
-            header_date.as_deref(),
-            Some(&c.rel),
-            None,
-            None,
-            true,
-        );
-        lines.push(String::new());
-        lines.push(format!("chain \"{}\"{meta}", escape_quoted(&c.name)));
-        lines.push(format!("  {}", c.refs.join(" -> ")));
-    }
-
-    for r in rules {
-        let meta = build_meta_parts(
-            &r.blame,
-            &header_by,
-            header_date.as_deref(),
-            None,
-            None,
-            None,
-            true,
-        );
-        lines.push(String::new());
-        lines.push(format!("rule \"{}\"{meta}", escape_quoted(&r.name)));
-        lines.push(format!("  where {}", r.where_expr));
-        if let Some(ref st) = r.style {
-            let t = if r.tags.is_empty() {
-                String::new()
-            } else {
-                format!(" {}", r.tags.join(" "))
-            };
-            lines.push(format!("  mark {st}{t}"));
-        }
-        if !r.apply_tags.is_empty() {
-            lines.push(format!("  tag {}", r.apply_tags.join(" ")));
-        }
-    }
+    let source = render_buckets_to_source(
+        header_title.as_deref(),
+        &header_v11n,
+        &header_by,
+        header_date.as_deref(),
+        buckets,
+        refs,
+        chains,
+        rules,
+        opts.order == OrderMode::Canonical,
+    );
 
     CombineResult {
-        source: format_document(&lines.join("\n")),
+        source,
         added,
         skipped_duplicates,
         files_merged: files.len(),
@@ -1223,118 +1238,19 @@ pub fn merge_leaf_for_sync(
         buckets.entry(ref_str).or_default().reads.push((date, plan, tr, blame));
     }
 
-    let mut lines = Vec::new();
-    if let Some(ref t) = header_title {
-        lines.push(format!("title \"{}\"", escape_quoted(t)));
-    }
-    lines.push(format!("v11n {header_v11n}"));
-    lines.push(format!("by {header_by}"));
-    if let Some(ref d) = header_date {
-        lines.push(format!("date {d}"));
-    }
-
     let mut refs: Vec<String> = buckets.keys().cloned().collect();
     refs.sort_by(|a, b| compare_canonical_ref(a, b));
-    for ref_key in refs {
-        let b = buckets.remove(&ref_key).unwrap();
-        lines.push(String::new());
-        lines.push(format!("@{ref_key}"));
-
-        let mut read_groups: Vec<(String, Vec<String>, Option<String>, Option<String>, Blame)> = Vec::new();
-        for (dt, plan, tr, blame) in b.reads {
-            let gk = format!(
-                "{}|{}|{}|{}",
-                plan.as_deref().unwrap_or(""),
-                tr.as_deref().unwrap_or(""),
-                blame.by,
-                blame.verified_by.as_deref().unwrap_or("")
-            );
-            if let Some(existing) = read_groups.iter_mut().find(|g| g.0 == gk) {
-                if !existing.1.contains(&dt) {
-                    existing.1.push(dt);
-                }
-            } else {
-                read_groups.push((gk, vec![dt], plan, tr, blame));
-            }
-        }
-        for (_, mut dates, plan, tr, blame) in read_groups {
-            dates.sort();
-            let meta = build_meta_parts(&blame, &header_by, header_date.as_deref(), None, plan.as_deref(), tr.as_deref(), false);
-            lines.push(format!("  read {}{meta}", dates.join(", ")));
-        }
-
-        for (style, quote, tr, tags, blame) in b.marks {
-            let q = quote.as_deref().map(|s| format!(" \"{}\"", escape_quoted(s))).unwrap_or_default();
-            let t = if tags.is_empty() { String::new() } else { format!(" {}", tags.join(" ")) };
-            let meta = build_meta_parts(&blame, &header_by, header_date.as_deref(), None, None, tr.as_deref(), true);
-            lines.push(format!("  mark {style}{q}{t}{meta}"));
-        }
-
-        let mut xref_groups: Vec<(String, bool, String, Vec<String>, Blame)> = Vec::new();
-        for (to, bidir, rel, blame) in b.xrefs {
-            let gk = format!(
-                "{}|{}|{}|{}|{}|{}",
-                if bidir { "<->" } else { "->" },
-                rel,
-                blame.by,
-                blame.verified_by.as_deref().unwrap_or(""),
-                blame.verified_date.as_deref().unwrap_or(""),
-                blame.date.as_deref().unwrap_or("")
-            );
-            if let Some(existing) = xref_groups.iter_mut().find(|g| g.0 == gk) {
-                if !existing.3.contains(&to) {
-                    existing.3.push(to);
-                }
-            } else {
-                xref_groups.push((gk, bidir, rel, vec![to], blame));
-            }
-        }
-        for (_, bidir, rel, targets, blame) in xref_groups {
-            let arrow = if bidir { "<->" } else { "->" };
-            let meta = build_meta_parts(&blame, &header_by, header_date.as_deref(), Some(&rel), None, None, true);
-            lines.push(format!("  xref {arrow} {}{meta}", targets.join(", ")));
-        }
-
-        for (text, tags, blame) in b.notes {
-            let t = if tags.is_empty() { String::new() } else { format!(" {}", tags.join(" ")) };
-            let meta = build_meta_parts(&blame, &header_by, header_date.as_deref(), None, None, None, true);
-            if text.contains('\n') || text.contains('"') {
-                lines.push(format!("  note:{t}{meta}"));
-                for nl in text.lines() {
-                    if nl.trim().is_empty() {
-                        lines.push(String::new());
-                    } else {
-                        lines.push(format!("    {}", nl.trim_end()));
-                    }
-                }
-            } else {
-                lines.push(format!("  note \"{}\"{t}{meta}", escape_quoted(&text)));
-            }
-        }
-    }
-
-    for c in chains {
-        let meta = build_meta_parts(&c.blame, &header_by, header_date.as_deref(), Some(&c.rel), None, None, true);
-        lines.push(String::new());
-        lines.push(format!("chain \"{}\"{meta}", escape_quoted(&c.name)));
-        lines.push(format!("  {}", c.refs.join(" -> ")));
-    }
-
-    for r in rules {
-        let meta = build_meta_parts(&r.blame, &header_by, header_date.as_deref(), None, None, None, true);
-        lines.push(String::new());
-        lines.push(format!("rule \"{}\"{meta}", escape_quoted(&r.name)));
-        lines.push(format!("  where {}", r.where_expr));
-        if let Some(ref st) = r.style {
-            let t = if r.tags.is_empty() { String::new() } else { format!(" {}", r.tags.join(" ")) };
-            lines.push(format!("  mark {st}{t}"));
-        }
-        if !r.apply_tags.is_empty() {
-            lines.push(format!("  tag {}", r.apply_tags.join(" ")));
-        }
-    }
-
-    let formatted = format_document(&lines.join("\n"));
+    let formatted = render_buckets_to_source(
+        header_title.as_deref(),
+        &header_v11n,
+        &header_by,
+        header_date.as_deref(),
+        buckets,
+        refs,
+        chains,
+        rules,
+        true,
+    );
     let changed = norm(&formatted) != l_norm;
     LeafSyncMergeResult {
         merged: formatted,
