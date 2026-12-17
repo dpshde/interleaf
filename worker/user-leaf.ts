@@ -59,6 +59,7 @@ import {
   type ColdBackupStatus,
   type StoredColdBackupRecord,
 } from "./cold-backup";
+import { hasSemanticLeafChanges } from "./cold-backup-diff";
 import type { DurableObjectStateLike, SqlStorageLike } from "./auth/types";
 
 interface CanonicalEntryRecord {
@@ -772,6 +773,21 @@ export class UserLeafEngine {
 
     const merged = mergeLeafForSyncWasm(input.source, currentSource, input.baseSource);
     const nextSource = formatDocumentWasm(merged.merged);
+
+    // Ignore formatting-only syncs (tag swaps, block reordering, whitespace) from external clients
+    // so they never bump rev, wake cold-backup alarms, or produce fruitless Git commits.
+    if (!hasSemanticLeafChanges(currentSource, nextSource)) {
+      const snap = this.buildSnapshot(input.userId);
+      return {
+        ok: true,
+        rev: snap.rev,
+        source: snap.leafSource,
+        strategy: "unchanged",
+        entryCount: snap.highlights.length + snap.blocks.length + snap.reads.length,
+        snapshot: snap,
+      };
+    }
+
     const parsedNext = parseDocumentWasm(nextSource);
     if (parsedNext.header.title?.trim()) {
       this.setMeta("library_name", parsedNext.header.title.trim().slice(0, 80));
@@ -840,8 +856,8 @@ export class UserLeafEngine {
 
     if (input.ops.length > 0) {
       const res = applyLeafMutations(currentSource, input.ops, { actor, todayIso });
-      this.setMeta("library_name", res.libraryName);
-      if (res.changed) {
+      if (hasSemanticLeafChanges(currentSource, res.source)) {
+        this.setMeta("library_name", res.libraryName);
         rev = this.bumpRev();
         const entryCount = this.syncLeafEntriesTable(res.source, rev);
         this.setMeta("source", res.source);
@@ -953,19 +969,21 @@ export class UserLeafEngine {
 
     if (leafOps.length > 0) {
       const res = applyLeafMutations(currentSource, leafOps, { actor, todayIso });
-      this.setMeta("library_name", res.libraryName);
-      rev = this.bumpRev();
-      const entryCount = this.syncLeafEntriesTable(res.source, rev);
-      this.setMeta("source", res.source);
-      this.markColdBackupDirty();
-      this.sql.exec(
-        "INSERT OR IGNORE INTO leaf_ops (op_id, actor, kind, summary, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-        `v2-${fresh[0]!.id}`,
-        actor,
-        "v2-events",
-        JSON.stringify({ opCount: leafOps.length, entryCount }),
-        this.now(),
-      );
+      if (hasSemanticLeafChanges(currentSource, res.source)) {
+        this.setMeta("library_name", res.libraryName);
+        rev = this.bumpRev();
+        const entryCount = this.syncLeafEntriesTable(res.source, rev);
+        this.setMeta("source", res.source);
+        this.markColdBackupDirty();
+        this.sql.exec(
+          "INSERT OR IGNORE INTO leaf_ops (op_id, actor, kind, summary, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+          `v2-${fresh[0]!.id}`,
+          actor,
+          "v2-events",
+          JSON.stringify({ opCount: leafOps.length, entryCount }),
+          this.now(),
+        );
+      }
     }
 
     // Record all non-sidecar fresh events in compat_v2_events for legacy incremental pulls
@@ -1096,26 +1114,32 @@ export class UserLeafEngine {
 
     // 3. Semantic union merge imported `.leaf` into the user's existing `.leaf` file
     let rev = this.currentRev();
+    let leafChanged = false;
     if (importedLeafSource.trim()) {
       const merged = mergeLeafForSyncWasm(importedLeafSource, currentSource, null);
       const nextSource = formatDocumentWasm(merged.merged);
-      rev = this.bumpRev();
-      const entryCount = this.syncLeafEntriesTable(nextSource, rev);
-      this.setMeta("source", nextSource);
-      this.setMeta("last_direct_leaf_rev", String(rev));
-      this.markColdBackupDirty();
-      this.sql.exec(
-        "INSERT INTO leaf_ops (op_id, actor, kind, summary, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-        `import-${this.now()}-${Math.random().toString(36).slice(2, 8)}`,
-        actor,
-        `import:${format}`,
-        JSON.stringify({ importedMarks, importedNotes, importedXrefs, importedReads, importedSidecar, entryCount }),
-        this.now(),
-      );
+      if (hasSemanticLeafChanges(currentSource, nextSource)) {
+        rev = this.bumpRev();
+        const entryCount = this.syncLeafEntriesTable(nextSource, rev);
+        this.setMeta("source", nextSource);
+        this.setMeta("last_direct_leaf_rev", String(rev));
+        this.markColdBackupDirty();
+        this.sql.exec(
+          "INSERT INTO leaf_ops (op_id, actor, kind, summary, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+          `import-${this.now()}-${Math.random().toString(36).slice(2, 8)}`,
+          actor,
+          `import:${format}`,
+          JSON.stringify({ importedMarks, importedNotes, importedXrefs, importedReads, importedSidecar, entryCount }),
+          this.now(),
+        );
+        leafChanged = true;
+      }
     }
 
     const snapshot = this.buildSnapshot(userId);
-    this.broadcastFn({ rev: snapshot.rev, actor, snapshot });
+    if (leafChanged || importedSidecar > 0) {
+      this.broadcastFn({ rev: snapshot.rev, actor, snapshot });
+    }
     return {
       ok: true,
       format,

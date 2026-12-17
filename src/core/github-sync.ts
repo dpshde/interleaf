@@ -11,6 +11,19 @@
  */
 
 import { mergeLeafForSync } from "./sync-merge";
+import { canonicalizeDocument } from "./workspace";
+
+function normLeafText(s: string): string {
+  return s.replace(/\r\n/g, "\n").trim();
+}
+
+function safeCanonicalizeLeaf(source: string): string {
+  try {
+    return canonicalizeDocument(source);
+  } catch {
+    return source;
+  }
+}
 
 const GITHUB_API = "https://api.github.com";
 const GITHUB_API_VERSION = "2022-11-28";
@@ -121,6 +134,12 @@ export type GitHubPushResult =
       readonly status: "merged";
       readonly source: string;
       readonly commitSha: string | null;
+      readonly config: GitHubSyncConfig;
+    }
+  | {
+      readonly status: "unchanged";
+      readonly source: string;
+      readonly commitSha: null;
       readonly config: GitHubSyncConfig;
     };
 
@@ -598,6 +617,19 @@ export async function pushRemoteLeaf(
   opts: { formatFn?: (source: string) => string; fetchImpl?: FetchFn } = {},
 ): Promise<GitHubPushResult> {
   const fetchImpl = opts.fetchImpl ?? fetch;
+  const canonicalSource = safeCanonicalizeLeaf(localSource);
+  if (
+    config.remoteSha &&
+    config.baseSource !== null &&
+    normLeafText(safeCanonicalizeLeaf(config.baseSource)) === normLeafText(canonicalSource)
+  ) {
+    return {
+      status: "unchanged",
+      source: config.baseSource,
+      commitSha: null,
+      config,
+    };
+  }
   const encodedPath = encodePathSegments(config.path);
   const url = `${GITHUB_API}/repos/${encodeURIComponent(config.owner)}/${encodeURIComponent(config.repo)}/contents/${encodedPath}`;
 
@@ -629,12 +661,12 @@ export async function pushRemoteLeaf(
     );
   };
 
-  let { response, config: active } = await putOnce(config, localSource, commitMessage, true);
+  let { response, config: active } = await putOnce(config, canonicalSource, commitMessage, true);
 
   // Brand-new empty GitHub repos (0 commits, no README) reject `branch: "main"` with 404 ("Branch main not found").
   // Retrying without `branch` initializes the default branch and creates the first commit cleanly.
   if (response.status === 404 && !active.remoteSha) {
-    const emptyRetry = await putOnce(active, localSource, commitMessage, false);
+    const emptyRetry = await putOnce(active, canonicalSource, commitMessage, false);
     if (emptyRetry.response.ok) {
       response = emptyRetry.response;
       active = emptyRetry.config;
@@ -659,8 +691,12 @@ export async function pushRemoteLeaf(
 
     const latest = await pullRemoteLeaf(active, { ignoreEtag: true, fetchImpl });
     if (latest.status === "pulled") {
-      const mergedRes = mergeLeafForSync(localSource, latest.content, active.baseSource, opts.formatFn);
-      if (mergedRes.merged.replace(/\r\n/g, "\n").trim() === latest.content.replace(/\r\n/g, "\n").trim()) {
+      const mergedRes = mergeLeafForSync(canonicalSource, latest.content, active.baseSource, opts.formatFn);
+      const mergedCanonical = safeCanonicalizeLeaf(mergedRes.merged);
+      if (
+        normLeafText(mergedCanonical) === normLeafText(latest.content) ||
+        normLeafText(mergedCanonical) === normLeafText(safeCanonicalizeLeaf(latest.content))
+      ) {
         return {
           status: "merged",
           source: latest.content,
@@ -670,7 +706,7 @@ export async function pushRemoteLeaf(
       }
       const retry = await putOnce(
         latest.config,
-        mergedRes.merged,
+        mergedCanonical,
         commitMessage.trim() ? `${commitMessage.trim()} (merged)` : "Sync & merge study.leaf",
       );
       if (!retry.response.ok) {
@@ -683,20 +719,20 @@ export async function pushRemoteLeaf(
       const newSha = retryData.content?.sha ?? latest.config.remoteSha;
       return {
         status: "merged",
-        source: mergedRes.merged,
+        source: mergedCanonical,
         commitSha: retryData.commit?.sha ?? null,
         config: {
           ...retry.config,
           remoteSha: newSha,
           etag: null,
           lastSyncedAt: Date.now(),
-          baseSource: mergedRes.merged,
+          baseSource: mergedCanonical,
         },
       };
     }
 
     // Remote file disappeared — retry clean creation without stale SHA
-    const createRetry = await putOnce({ ...latest.config, remoteSha: null }, localSource, commitMessage);
+    const createRetry = await putOnce({ ...latest.config, remoteSha: null }, canonicalSource, commitMessage);
     if (!createRetry.response.ok) {
       throw new Error(
         formatGitHubError(createRetry.response.status, await createRetry.response.text(), "push"),
@@ -715,14 +751,14 @@ export async function pushRemoteLeaf(
   const nextSha = data.content?.sha ?? active.remoteSha;
   return {
     status: "pushed",
-    source: localSource,
+    source: canonicalSource,
     commitSha: data.commit?.sha ?? null,
     config: {
       ...active,
       remoteSha: nextSha,
       etag: null,
       lastSyncedAt: Date.now(),
-      baseSource: localSource,
+      baseSource: canonicalSource,
     },
   };
 }
@@ -904,6 +940,20 @@ export async function pushRemoteStudyAndLayers(
   const desiredLayers = [...desiredByName.entries()].map(([name, source]) => ({ name, source }));
   const desiredNameSet = new Set(desiredLayers.map((l) => l.name));
   const desiredSig = computeLayersSignature(desiredLayers);
+  const canonicalPrimary = safeCanonicalizeLeaf(localSource);
+  if (
+    active.remoteSha &&
+    active.baseSource !== null &&
+    normLeafText(safeCanonicalizeLeaf(active.baseSource)) === normLeafText(canonicalPrimary) &&
+    (active.syncedLayersSig ?? "") === desiredSig
+  ) {
+    return {
+      status: "unchanged",
+      source: active.baseSource,
+      commitSha: null,
+      config: active,
+    };
+  }
 
   const commitTreeOnce = async (
     cfg: GitHubSyncConfig,
@@ -978,7 +1028,7 @@ export async function pushRemoteStudyAndLayers(
       content?: string;
       sha?: string | null;
     }> = [
-      { path: primaryPath, mode: "100644", type: "blob", content: srcToWrite },
+      { path: primaryPath, mode: "100644", type: "blob", content: safeCanonicalizeLeaf(srcToWrite) },
       ...desiredLayers.map((l) => ({
         path: `layers/${l.name}`,
         mode: "100644" as const,

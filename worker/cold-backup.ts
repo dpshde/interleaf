@@ -11,6 +11,7 @@
  */
 
 import { b64uDecode, b64uEncode, sha256Bytes } from "./auth/clients";
+import { buildColdBackupCommitMessage, hasSemanticLeafChanges } from "./cold-backup-diff";
 import {
   canonicalizeDocumentWasm,
   formatDocumentWasm,
@@ -268,27 +269,6 @@ function githubHeaders(token: string, extra?: Record<string, string>): Record<st
   };
 }
 
-function formatCommitSummary(leafSource: string, path: string): string {
-  const parsed = parseDocumentWasm(leafSource);
-  let marks = 0;
-  let notes = 0;
-  let reads = 0;
-  let xrefs = 0;
-  for (const a of parsed.artifacts) {
-    if (a.kind === "mark") marks++;
-    else if (a.kind === "note") notes++;
-    else if (a.kind === "read") reads++;
-    else if (a.kind === "xref" && !a.id.startsWith("chain:")) xrefs++;
-  }
-  const parts: string[] = [];
-  if (marks > 0) parts.push(`${marks} ${marks === 1 ? "mark" : "marks"}`);
-  if (notes > 0) parts.push(`${notes} ${notes === 1 ? "note" : "notes"}`);
-  if (reads > 0) parts.push(`${reads} read`);
-  if (xrefs > 0) parts.push(`${xrefs} ${xrefs === 1 ? "xref" : "xrefs"}`);
-  const detail = parts.length > 0 ? ` (${parts.join(", ")})` : "";
-  return `Auto-backup ${path}${detail}`;
-}
-
 async function fetchRemoteFile(
   rec: StoredColdBackupRecord,
   token: string,
@@ -335,17 +315,24 @@ async function putRemoteFile(
   fetchImpl: typeof fetch,
 ): Promise<{ ok: true; commitSha: string | null; fileSha: string | null } | { ok: false; httpStatus: number; message: string }> {
   const url = `${GITHUB_API}/repos/${encodeURIComponent(rec.owner)}/${encodeURIComponent(rec.repo)}/contents/${encodePathSegments(rec.path)}`;
-  const body: Record<string, unknown> = {
-    message,
-    content: encodeUtf8Base64(content),
-    branch: rec.branch,
+  const sendPut = async (includeBranch: boolean) => {
+    const body: Record<string, unknown> = {
+      message,
+      content: encodeUtf8Base64(content),
+    };
+    if (includeBranch && rec.branch) body.branch = rec.branch;
+    if (sha) body.sha = sha;
+    return fetchImpl(url, {
+      method: "PUT",
+      headers: githubHeaders(token, { "Content-Type": "application/json" }),
+      body: JSON.stringify(body),
+    });
   };
-  if (sha) body.sha = sha;
-  const res = await fetchImpl(url, {
-    method: "PUT",
-    headers: githubHeaders(token, { "Content-Type": "application/json" }),
-    body: JSON.stringify(body),
-  });
+  let res = await sendPut(true);
+  // Brand-new 0-commit GitHub repos reject `branch: "main"` with 404; retry once without `branch`.
+  if (res.status === 404 && !sha) {
+    res = await sendPut(false);
+  }
   if (!res.ok) {
     const txt = await res.text().catch(() => "");
     return { ok: false, httpStatus: res.status, message: extractGitHubErr(res.status, txt) };
@@ -598,9 +585,18 @@ export async function executeColdBackupSync(input: {
     }
 
     const canonical = canonicalizeDocumentWasm(targetSource);
+    const commitInfo = buildColdBackupCommitMessage(
+      remote.status === "ok" ? remote.content : null,
+      canonical,
+      rec.path,
+    );
 
-    // If remote already has the exact canonical content, zero commit needed!
-    if (remote.status === "ok" && normLeaf(remote.content) === normLeaf(canonical)) {
+    // If remote is already semantically identical (e.g. only tag-order, block-order,
+    // comments, or whitespace formatting differs), skip committing so Git history stays clean!
+    if (
+      remote.status === "ok" &&
+      (!hasSemanticLeafChanges(remote.content, canonical) || !commitInfo.hasChanges)
+    ) {
       const cleanRec: StoredColdBackupRecord = {
         ...rec,
         dirty: false,
@@ -624,7 +620,7 @@ export async function executeColdBackupSync(input: {
       };
     }
 
-    const commitMessage = formatCommitSummary(canonical, rec.path);
+    const commitMessage = commitInfo.message;
     let putRes: Awaited<ReturnType<typeof putRemoteFile>>;
     try {
       putRes = await putRemoteFile(

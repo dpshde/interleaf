@@ -330,7 +330,8 @@ export function serializeParsedDocToLeaf(doc: {
     for (const a of items) {
       if (a.kind === "mark") {
         const quotePart = a.quote ? ` "${escapeLeafStr(a.quote)}"` : "";
-        const tagPart = a.tags.length > 0 ? ` ${a.tags.join(" ")}` : "";
+        const sortedTags = [...a.tags].sort();
+        const tagPart = sortedTags.length > 0 ? ` ${sortedTags.join(" ")}` : "";
         const extra = a.tr ? [`tr ${a.tr}`] : [];
         const meta = formatMetaBracket(a.blame, doc.by, doc.date, extra);
         lines.push(`  mark ${a.style}${quotePart}${tagPart}${meta}`);
@@ -351,7 +352,8 @@ export function serializeParsedDocToLeaf(doc: {
         );
         lines.push(`  read ${a.date}${meta}`);
       } else if (a.kind === "note") {
-        const tagPart = a.tags.length > 0 ? ` ${a.tags.join(" ")}` : "";
+        const sortedTags = [...a.tags].sort();
+        const tagPart = sortedTags.length > 0 ? ` ${sortedTags.join(" ")}` : "";
         const meta = formatMetaBracket(a.blame, doc.by, doc.date);
         const textLines = a.text.replace(/\r\n/g, "\n").split("\n");
         const isSinglePlain =
@@ -385,11 +387,12 @@ export function serializeParsedDocToLeaf(doc: {
     lines.push(`rule "${escapeLeafStr(r.name)}"${meta}`);
     lines.push(`  where ${r.whereExpr}`);
     if (r.style) {
-      const rTags = (r.tags ?? []).length > 0 ? ` ${(r.tags ?? []).join(" ")}` : "";
+      const sortedRTags = [...(r.tags ?? [])].sort();
+      const rTags = sortedRTags.length > 0 ? ` ${sortedRTags.join(" ")}` : "";
       lines.push(`  mark ${r.style}${rTags}`);
     }
     if (r.applyTags.length > 0) {
-      lines.push(`  tag ${r.applyTags.join(" ")}`);
+      lines.push(`  tag ${[...r.applyTags].sort().join(" ")}`);
     }
   }
 
@@ -492,6 +495,7 @@ export function applyLeafMutations(
           if (nt && !tags.includes(nt)) tags.push(nt);
         }
         if (customTag && !tags.includes(customTag)) tags.push(customTag);
+        tags.sort();
         const quote = typeof op.quote === "string" && op.quote.trim() ? op.quote.trim() : null;
         const tr =
           typeof op.tr === "string" && /^[A-Z0-9_-]{2,12}$/i.test(op.tr.trim())
@@ -505,7 +509,30 @@ export function applyLeafMutations(
         for (const rawRef of op.refs) {
           const ref = rawRef.trim().toUpperCase();
           if (!ref) continue;
+          const existing = artifacts.find(
+            (a) =>
+              a.kind === "mark" &&
+              a.ref === ref &&
+              (a.quote ?? null) === quote &&
+              a.blame.by.startsWith("human:"),
+          );
+          if (existing && existing.kind === "mark") {
+            const existingTags = [...existing.tags].sort();
+            const nextTags = op.tags !== undefined || customTag ? tags : existingTags;
+            const sameTags =
+              existingTags.length === nextTags.length &&
+              existingTags.every((t, idx) => t === nextTags[idx]);
+            if (existing.style === style && (existing.tr ?? null) === tr && sameTags) {
+              continue;
+            }
+          }
           // Replace any prior human mark on this exact ref + quote
+          const nextTags =
+            op.tags !== undefined || customTag
+              ? tags
+              : existing && existing.kind === "mark"
+                ? [...existing.tags].sort()
+                : tags;
           artifacts = artifacts.filter(
             (a) =>
               !(
@@ -522,7 +549,7 @@ export function applyLeafMutations(
             style,
             quote,
             tr,
-            tags,
+            tags: nextTags,
             blame: humanBlame(date),
           });
         }
@@ -556,16 +583,44 @@ export function applyLeafMutations(
         const ref = op.ref.trim().toUpperCase();
         if (!ref) break;
         const text = formatOutlineLinesToNoteText(op.lines);
+        const existingNotes = artifacts.filter(
+          (a): a is Extract<WorkerArtifact, { kind: "note" }> =>
+            a.kind === "note" && a.ref === ref && a.blame.by.startsWith("human:"),
+        );
+        if (text && existingNotes.length === 1) {
+          const cur = existingNotes[0]!;
+          const curText = cur.text.replace(/\r\n/g, "\n").trim();
+          const curTags = [...cur.tags].sort();
+          const reqTags: string[] = [];
+          if (op.tags !== undefined) {
+            for (const t of op.tags) {
+              const nt = normalizeTag(t);
+              if (nt && !reqTags.includes(nt)) reqTags.push(nt);
+            }
+            reqTags.sort();
+          }
+          const sameTags =
+            op.tags === undefined ||
+            (curTags.length === reqTags.length && curTags.every((t, idx) => t === reqTags[idx]));
+          if (curText === text.trim() && sameTags) {
+            break;
+          }
+        }
         // Remove existing human note(s) on this exact @REF
         artifacts = artifacts.filter(
           (a) => !(a.kind === "note" && a.ref === ref && a.blame.by.startsWith("human:")),
         );
         if (text) {
           const tags: string[] = [];
-          for (const t of op.tags ?? []) {
-            const nt = normalizeTag(t);
-            if (nt && !tags.includes(nt)) tags.push(nt);
+          if (op.tags !== undefined) {
+            for (const t of op.tags) {
+              const nt = normalizeTag(t);
+              if (nt && !tags.includes(nt)) tags.push(nt);
+            }
+          } else if (existingNotes.length === 1) {
+            tags.push(...existingNotes[0]!.tags);
           }
+          tags.sort();
           artifacts.push({
             kind: "note",
             id: `note:mut:${ref}`,

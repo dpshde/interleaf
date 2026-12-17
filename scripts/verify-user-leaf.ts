@@ -11,7 +11,8 @@ import { resolve } from "node:path";
 import { handleAuthAndOAuth, type AuthEnv, type D1DatabaseLike, type D1PreparedStatementLike } from "../worker/auth/auth";
 import { sha256B64u } from "../worker/auth/clients";
 import type { DurableObjectNamespaceLike, DurableObjectStubLike, SqlStorageLike } from "../worker/auth/types";
-import { decryptBackupSecret, encryptBackupSecret } from "../worker/cold-backup";
+import { decryptBackupSecret, encryptBackupSecret, executeColdBackupSync } from "../worker/cold-backup";
+import { buildColdBackupCommitMessage, diffLeafForCommit } from "../worker/cold-backup-diff";
 import { UserLeafEngine } from "../worker/user-leaf";
 import { setWorkerWasmInstanceForTest } from "../worker/wasm";
 import workerDefault from "../worker/index";
@@ -575,6 +576,10 @@ async function run() {
   };
   assert(connectBackupJson.ok && connectBackupJson.status.connected, "cold backup must report connected");
   assert(mockGitHubRepo.commitCount === 1 && mockGitHubRepo.content?.includes("@EPH.2.8"), "initial connect must back up study.leaf to GitHub");
+  assert(
+    mockGitHubRepo.lastMessage.startsWith("Initial study.leaf backup"),
+    `initial cold backup commit message must describe initial backup (got: ${mockGitHubRepo.lastMessage})`,
+  );
   assert(!JSON.stringify(connectBackupJson).includes("github_pat_test_12345"), "backup status must never leak plaintext token");
 
   // Trigger a `.leaf` write from route.bible -> must mark dirty & schedule debounced DO alarm!
@@ -608,6 +613,153 @@ async function run() {
     Boolean(mockGitHubRepo.content?.includes("@ROM.8") && mockGitHubRepo.content?.includes("@PSA.119.105")),
     "DO alarm 3-way merge must preserve both local route.bible read and external GitHub mark",
   );
+  assert(
+    mockGitHubRepo.lastMessage.startsWith("Read Rom 8 (Bible in a Year)") &&
+      mockGitHubRepo.lastMessage.includes('+ read @ROM.8 (2026-12-16, plan "Bible in a Year")') &&
+      !mockGitHubRepo.lastMessage.includes("@PSA.119.105"),
+    `DO alarm commit message must describe only the real semantic delta (got: ${mockGitHubRepo.lastMessage})`,
+  );
+
+  // 10c. Regression tests for formatting-only tag-order churn (ff9b8784) & semantic commit messages
+  const legacyUnsortedRemote = [
+    'title "DPS Prim Library"',
+    "v11n eng",
+    "by human:dylan",
+    "",
+    "@ACT.20.7",
+    "  mark underline #saved #route-bible [date 2026-10-24]",
+    "",
+    "@ROM.5.3-5",
+    "  mark gold #route-bible [date 2026-11-03]",
+    "  mark underline #saved #route-bible [date 2026-10-24]",
+    "",
+    "@HEB.12",
+    "  mark underline #saved #route-bible [date 2026-10-24]",
+    "",
+  ].join("\n");
+  const canonicalSortedLocal = legacyUnsortedRemote.replaceAll("#saved #route-bible", "#route-bible #saved");
+
+  const tagOnlyDiff = diffLeafForCommit(legacyUnsortedRemote, canonicalSortedLocal);
+  assert(tagOnlyDiff.totalChanges === 0, "tag-order-only differences must produce 0 semantic changes");
+
+  let tagOnlyPutCalls = 0;
+  const tagOnlyRec = {
+    owner: "dpshde",
+    repo: "dps-study-bible",
+    branch: "main",
+    path: "study.leaf",
+    login: "dpshde",
+    encryptedToken: await encryptBackupSecret("ghp_tag_test", "test-cold-backup-secret-key-256bit"),
+    encryptedRefreshToken: null,
+    tokenExpiresAt: null,
+    dirty: true,
+    dirtySince: now,
+    lastRevBackedUp: 0,
+    lastBackedUpAt: null,
+    lastCommitSha: null,
+    lastRemoteSha: null,
+    lastBackedUpSource: null,
+    nextBackupAt: null,
+    lastError: null,
+    retryCount: 0,
+  };
+  const tagOnlyFetch: typeof fetch = async (input, init) => {
+    const method = (init?.method ?? "GET").toUpperCase();
+    if (method === "GET") {
+      return Response.json({
+        sha: "sha_legacy_unsorted",
+        encoding: "base64",
+        content: Buffer.from(legacyUnsortedRemote, "utf8").toString("base64"),
+      });
+    }
+    if (method === "PUT") {
+      tagOnlyPutCalls++;
+      return Response.json({ commit: { sha: "should_not_happen" }, content: { sha: "nope" } });
+    }
+    return new Response("unexpected", { status: 500 });
+  };
+  const tagOnlyRun = await executeColdBackupSync({
+    record: tagOnlyRec,
+    localSource: legacyUnsortedRemote,
+    currentRev: 1,
+    mode: "connect_merge",
+    env: { BACKUP_ENCRYPTION_KEY: "test-cold-backup-secret-key-256bit" },
+    nowMs: now,
+    fetchImpl: tagOnlyFetch,
+  });
+  assert(
+    tagOnlyRun.result.ok && tagOnlyRun.result.action === "unchanged" && tagOnlyPutCalls === 0,
+    "connect_merge must NOT push a spurious tag-reordering commit when semantically identical",
+  );
+
+  // Real edit on top of legacy unsorted remote must report ONLY the real edit in commit message
+  const withNewMark = `${legacyUnsortedRemote}\n@ROM.8.28\n  mark gold #route-bible [date 2026-12-17]\n`;
+  const realMarkCommit = buildColdBackupCommitMessage(legacyUnsortedRemote, withNewMark, "study.leaf");
+  assert(
+    realMarkCommit.hasChanges &&
+      realMarkCommit.message.split("\n")[0] === "Mark Rom 8:28 (gold)" &&
+      realMarkCommit.message.includes("+ mark gold @ROM.8.28 #route-bible") &&
+      !realMarkCommit.message.includes("@ACT.20.7") &&
+      !realMarkCommit.message.includes("@HEB.12"),
+    `real mark commit must describe only ROM.8.28 (got: ${realMarkCommit.message})`,
+  );
+
+  // Recoloring an existing mark must show update (`gold -> blue`) rather than delete + add
+  const recoloredMark = withNewMark.replace("mark gold #route-bible [date 2026-12-17]", "mark blue #route-bible [date 2026-12-17]");
+  const recolorCommit = buildColdBackupCommitMessage(withNewMark, recoloredMark, "study.leaf");
+  assert(
+    recolorCommit.message.split("\n")[0] === "Update mark Rom 8:28 (gold -> blue)",
+    `recolored mark commit must show style change (got: ${recolorCommit.message})`,
+  );
+
+  // Multi-chapter reading schedule session must collapse consecutive chapters cleanly
+  const withReads = [
+    legacyUnsortedRemote,
+    "@GEN.1\n  read 2026-12-17 [plan \"M'Cheyne\"]",
+    "@GEN.2\n  read 2026-12-17 [plan \"M'Cheyne\"]",
+    "@GEN.3\n  read 2026-12-17 [plan \"M'Cheyne\"]",
+    "@PSA.1\n  read 2026-12-17 [plan \"M'Cheyne\"]",
+    "",
+  ].join("\n");
+  const readsCommit = buildColdBackupCommitMessage(legacyUnsortedRemote, withReads, "study.leaf");
+  assert(
+    readsCommit.message.split("\n")[0] === "Read Gen 1-3, Ps 1 (M'Cheyne)",
+    `multi-chapter read commit must collapse ranges cleanly (got: ${readsCommit.message})`,
+  );
+
+  // Single note added + edited must include concise excerpt in subject
+  const withNote = `${legacyUnsortedRemote}\n@ROM.8.28\n  note:\n    - God works all things together for good\n`;
+  const noteAddCommit = buildColdBackupCommitMessage(legacyUnsortedRemote, withNote, "study.leaf");
+  assert(
+    noteAddCommit.message.split("\n")[0] === "Note Rom 8:28: God works all things together for good",
+    `note add commit must include excerpt (got: ${noteAddCommit.message})`,
+  );
+  const withEditedNote = withNote.replace("God works all things together for good", "Sovereign grace in every trial");
+  const noteEditCommit = buildColdBackupCommitMessage(withNote, withEditedNote, "study.leaf");
+  assert(
+    noteEditCommit.message.split("\n")[0] === "Edit note Rom 8:28: Sovereign grace in every trial",
+    `note edit commit must show edit + excerpt (got: ${noteEditCommit.message})`,
+  );
+
+  // Mixed session must produce concise delta summary + itemized body
+  const withMixed = `${withNewMark}\n@ROM.8.28\n  note "Providence in suffering"\n@GEN.1\n  read 2026-12-17\n`;
+  const mixedCommit = buildColdBackupCommitMessage(legacyUnsortedRemote, withMixed, "study.leaf");
+  assert(
+    mixedCommit.message.split("\n")[0]!.startsWith("Study: +1 mark, +1 note, +1 read") &&
+      mixedCommit.message.split("\n")[0]!.length <= 72 &&
+      mixedCommit.message.includes("+ mark gold @ROM.8.28") &&
+      mixedCommit.message.includes('+ note @ROM.8.28: "Providence in suffering"') &&
+      mixedCommit.message.includes("+ read @GEN.1 (2026-12-17)"),
+    `mixed session commit must summarize delta and list items (got: ${mixedCommit.message})`,
+  );
+
+  // Library rename only
+  const renamedDoc = legacyUnsortedRemote.replace('title "DPS Prim Library"', 'title "Dylan Study Bible"');
+  const renameCommit = buildColdBackupCommitMessage(legacyUnsortedRemote, renamedDoc, "study.leaf");
+  assert(
+    renameCommit.message.split("\n")[0] === 'Rename library to "Dylan Study Bible"',
+    `library rename commit must state new title (got: ${renameCommit.message})`,
+  );
   const afterAlarmSnapRes = await workerDefault.fetch(
     new Request("https://account.route.bible/api/me/snapshot", {
       headers: { authorization: `Bearer ${ownerToken}` },
@@ -620,6 +772,115 @@ async function run() {
   };
   assert(afterAlarmSnap.leafSource.includes("@PSA.119.105"), "UserLeafDO must adopt merged external GitHub mark");
   assert(afterAlarmSnap.coldBackup?.connected && !afterAlarmSnap.coldBackup.dirty, "coldBackup must be clean after alarm");
+
+  // 10b-ii. Ensure neither route.bible nor external clients can trigger fruitless formatting commits!
+  const cleanRevBeforeNoop = userEngine.currentRev();
+  const commitsBeforeNoop = mockGitHubRepo.commitCount;
+  scheduledAlarms.set(userId, null);
+
+  // (a) External client sends /api/me/sync with reordered whitespace/tags/blocks -> 0 semantic changes
+  const reorderedExternalSource = `${afterAlarmSnap.leafSource.replace(/\n\n/g, "\n\n\n")}\n`;
+  const noopSyncRes = await workerDefault.fetch(
+    new Request("https://account.route.bible/api/me/sync", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${ownerToken}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        opId: "noop-external-format-sync-1",
+        source: reorderedExternalSource,
+        baseSource: afterAlarmSnap.leafSource,
+      }),
+    }),
+    workerEnv,
+  );
+  assert(noopSyncRes.status === 200, "formatting-only external sync must return 200");
+  const noopSyncJson = (await noopSyncRes.json()) as { strategy?: string; rev?: number };
+  assert(
+    noopSyncJson.strategy === "unchanged" && userEngine.currentRev() === cleanRevBeforeNoop,
+    "formatting-only external sync must not bump rev",
+  );
+  assert(
+    scheduledAlarms.get(userId) === null,
+    "formatting-only external sync must not schedule cold backup alarm",
+  );
+
+  // (b) route.bible sends no-op /api/me/mutate (already-logged read & removing nonexistent mark)
+  const noopMutRes = await workerDefault.fetch(
+    new Request("https://account.route.bible/api/me/mutate", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${ownerToken}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        opId: "noop-route-bible-mut-1",
+        ops: [
+          { op: "read.set", refs: ["ROM.8"], date: "2026-12-16", plan: "Bible in a Year", done: true },
+          { op: "mark.remove", refs: ["GEN.50.20"] },
+        ],
+      }),
+    }),
+    workerEnv,
+  );
+  assert(noopMutRes.status === 200, "no-op route.bible mutate must return 200");
+  assert(
+    userEngine.currentRev() === cleanRevBeforeNoop && scheduledAlarms.get(userId) === null,
+    "no-op route.bible mutate must not bump rev or schedule cold backup alarm",
+  );
+
+  // (c) Re-importing identical .leaf content via /api/me/import must not mark dirty or schedule alarm
+  const noopImportRes = await workerDefault.fetch(
+    new Request("https://account.route.bible/api/me/import?filename=study.leaf", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${ownerToken}`,
+        "content-type": "text/plain; charset=utf-8",
+      },
+      body: afterAlarmSnap.leafSource,
+    }),
+    workerEnv,
+  );
+  assert(noopImportRes.status === 200, "no-op re-import must return 200");
+  assert(
+    userEngine.currentRev() === cleanRevBeforeNoop && scheduledAlarms.get(userId) === null,
+    "no-op re-import must not bump rev or schedule cold backup alarm",
+  );
+
+  // (d) Legacy /v2/events sending an already-identical highlight color must not mark cold backup dirty
+  const noopV2Res = await workerDefault.fetch(
+    new Request("https://account.route.bible/v2/events", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${ownerToken}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        events: [
+          {
+            id: "ev_noop_same_highlight_1234",
+            ts: now + 5,
+            app: "route.bible",
+            kind: "highlight.set",
+            ref: "EPH.2.8",
+            tags: [],
+            data: { color: "green" },
+          },
+        ],
+      }),
+    }),
+    workerEnv,
+  );
+  assert(noopV2Res.status === 200, "no-op /v2/events highlight.set must return 200");
+  assert(
+    scheduledAlarms.get(userId) === null,
+    "no-op /v2/events highlight.set must not schedule cold backup alarm",
+  );
+  assert(
+    mockGitHubRepo.commitCount === commitsBeforeNoop,
+    "none of the formatting/no-op client writes may create a Git commit",
+  );
 
   const disconnectBackupRes = await workerDefault.fetch(
     new Request("https://account.route.bible/api/me/backup/github", {
