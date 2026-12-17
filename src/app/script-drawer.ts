@@ -13,6 +13,7 @@ import {
   ImportLeafFile,
   ImportWithWasm,
   LoadSkillMd,
+  LoadStudyTools,
   OrderWithWasm,
 } from "../storage";
 import { humanRefLabel, parseRef, type Translation } from "../core/bible";
@@ -35,6 +36,7 @@ import type {
 import { getStudyTools } from "../study-tools-loader";
 import {
   activeHumanActor,
+  type AppCmd,
   type AppHandlerMap,
   appendCommitIfChanged,
   type DerivedWorkspace,
@@ -299,10 +301,22 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
     }).run(...persistSourceCmds($.model, nextModel, nextRev));
   },
   SetScriptTab: ($, { tab }) => {
-    const step = $.evolve({ scriptTab: tab, copiedItem: null, exportMenuOpen: false });
-    return tab === "spec" && $.model.skillMd === null
-      ? step.run(LoadSkillMd.make().pipe(Command.map((content) => Msg.SkillMdLoaded({ content }))))
-      : step;
+    const step = $.evolve({
+      openPanel: "script",
+      viewMode: "reader",
+      scriptTab: tab,
+      copiedItem: null,
+      exportMenuOpen: false,
+      recordingShortcutId: null,
+    });
+    const cmds: AppCmd[] = [];
+    if (!getStudyTools()) {
+      cmds.push(LoadStudyTools.make().pipe(Command.map(() => Msg.DataHydrated())));
+    }
+    if (tab === "spec" && $.model.skillMd === null) {
+      cmds.push(LoadSkillMd.make().pipe(Command.map((content) => Msg.SkillMdLoaded({ content }))));
+    }
+    return cmds.length > 0 ? step.run(...cmds) : step;
   },
   SetScriptScope: ($, { scope }) =>
     $.evolve({
@@ -542,6 +556,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
     const fromOmni = $.model.openPanel === "omni";
     return $.evolve({
       openPanel: "script",
+      viewMode: "reader",
       scriptTab: "source",
       pasteImportOpen: fromOmni ? true : !$.model.pasteImportOpen,
       ...(fromOmni ? { pendingImport: null } : {}),
@@ -794,7 +809,8 @@ export function computeScriptDrawerState(
   tools: StudyTools | null,
 ): ScriptDrawerState {
   const { primaryDoc, allTags, allPlans, errorCount } = ws;
-    const isScriptSourceOpen = model.openPanel === "script" && model.scriptTab === "source";
+    const isScriptSourceOpen =
+    model.viewMode === "raw" || (model.openPanel === "script" && model.scriptTab === "source");
     const chapterSlice =
       isScriptSourceOpen && model.scriptScope === "chapter"
         ? extractChapterScript(model.source, model.currentChapter)
@@ -837,6 +853,285 @@ export function computeScriptDrawerState(
   };
 }
 
+function renderScriptScopeActions(h: Html.H<Msg>, model: Model) {
+  return h.div.class("script-actions").children(
+    h.div.class("scope-seg").attr("role", "group").attr("aria-label", "Script scope").children(
+      h.button
+        .class("scope-seg-btn", model.scriptScope === "chapter" && "is-active")
+        .attr("type", "button")
+        .attr("title", `Show only ${humanRefLabel(model.currentChapter)} blocks`)
+        .on("click", Msg.SetScriptScope({ scope: "chapter" }))
+        .children(humanRefLabel(model.currentChapter)),
+      h.button
+        .class("scope-seg-btn", model.scriptScope === "all" && "is-active")
+        .attr("type", "button")
+        .attr("title", "Show the entire .leaf file (header, all chapters, chains & rules)")
+        .on("click", Msg.SetScriptScope({ scope: "all" }))
+        .children("All"),
+    ),
+    h.select
+      .class("order-select")
+      .attr("aria-label", "Order .leaf blocks")
+      .attr("title", "Order .leaf passage blocks")
+      .value(model.orderMode)
+      .on("change", ({ value }) => Msg.ApplyOrder({ mode: value as OrderModeVal }))
+      .children(
+        h.option.attr("value", "canonical").children("Canonical"),
+        h.option.attr("value", "chronological").children("Chronological"),
+        h.option.attr("value", "recent").children("Recent"),
+        h.option.attr("value", "date-added").children("Date added"),
+        h.option.attr("value", "date-modified").children("Date modified"),
+      ),
+    h.button
+      .class("ico-pill script-fmt-btn")
+      .attr("type", "button")
+      .attr("aria-label", "Format study script")
+      .attr("title", "Format .leaf script canonically")
+      .on("click", Msg.FormatSource())
+      .children(icon(h, I.sparkles, 14)),
+  );
+}
+
+function renderRawEditorBody(
+  h: Html.H<Msg>,
+  model: Model,
+  tools: StudyTools | null,
+  state: ScriptDrawerState,
+) {
+  const { activeEditorText, chapterLineMap, activeFullLine, primaryGuided, editorCompletions } = state;
+  const fullGuideLines = new Set(
+    primaryGuided.filter((g) => g.tone === "suggestion").map((g) => g.line),
+  );
+  const origToSliceLine =
+    chapterLineMap !== null
+      ? new Map(
+          chapterLineMap
+            .map((origLine, idx) => (origLine !== null ? ([origLine, idx + 1] as const) : null))
+            .filter((entry): entry is readonly [number, number] => entry !== null),
+        )
+      : null;
+  const guideLines =
+    origToSliceLine !== null
+      ? new Set(
+          Array.from(fullGuideLines)
+            .map((orig) => origToSliceLine.get(orig) ?? -1)
+            .filter((n) => n > 0),
+        )
+      : fullGuideLines;
+  const tokenLines = getCachedScriptTokens(activeEditorText, tools);
+  const visibleGuided = (
+    origToSliceLine !== null
+      ? primaryGuided.filter((g) => origToSliceLine.has(g.line))
+      : primaryGuided
+  ).filter(
+    (g) => !(editorCompletions.length > 0 && g.tone === "typing" && g.line === activeFullLine),
+  );
+  const otherCount =
+    origToSliceLine !== null
+      ? primaryGuided.filter((g) => !origToSliceLine.has(g.line)).length
+      : 0;
+  const fixableCount = visibleGuided.filter(
+    (g) => g.tone !== "typing" && g.fixes.length > 0,
+  ).length;
+
+  return h.div.class("script-body").children(
+    h.div.class("code-editor-wrap").children(
+      h.div.class("code-scroll").children(
+        h.div.class("code-stage").children(
+          h.pre
+            .class("code-hl-layer")
+            .children(
+              ...tokenLines.flatMap((lineToks, li) => {
+                const lineNum = li + 1;
+                const row = h.span
+                  .key(`ln:${li}`)
+                  .class("code-line", guideLines.has(lineNum) && "has-guide")
+                  .children(
+                    ...(lineToks.length > 0
+                      ? lineToks.map((tok, ti) => {
+                          if (tok.kind === "plain") return h.text(tok.text);
+                          if (tok.kind === "anchor" && tok.text.startsWith("@")) {
+                            const parsedAnchor = parseRef(tok.text.slice(1));
+                            if (parsedAnchor) {
+                              return renderRefLink(
+                                h,
+                                `t:${li}:${ti}`,
+                                parsedAnchor.canonical,
+                                tok.text,
+                                "tok-anchor tok-anchor-link",
+                              );
+                            }
+                          }
+                          if (tok.kind === "ref") {
+                            const parsedRef = parseRef(tok.text);
+                            if (parsedRef) {
+                              return renderRefLink(
+                                h,
+                                `t:${li}:${ti}`,
+                                parsedRef.canonical,
+                                tok.text,
+                                "tok-ref tok-ref-link",
+                              );
+                            }
+                          }
+                          if (tok.kind === "string" && (tok.text.includes("[[") || tok.text.includes("@"))) {
+                            return h.span
+                              .key(`t:${li}:${ti}`)
+                              .class("tok-string")
+                              .children(...renderScriptStringToken(h, tok.text, `ts:${li}:${ti}`));
+                          }
+                          return h.span.key(`t:${li}:${ti}`).class(`tok-${tok.kind}`).children(tok.text);
+                        })
+                      : [h.text("")]),
+                  );
+                return li < tokenLines.length - 1 ? [row, h.text("\n")] : [row, h.text("\n")];
+              }),
+            ),
+          h.textarea
+            .ref(ScriptEditorRef)
+            .class("code-raw-layer")
+            .attr("spellcheck", "false")
+            .attr("autocomplete", "off")
+            .attr("autocorrect", "off")
+            .attr("autocapitalize", "off")
+            .attr("enterkeyhint", "enter")
+            .attr(
+              "placeholder",
+              model.scriptScope === "chapter"
+                ? `No annotations in ${humanRefLabel(model.currentChapter)} yet — type @${model.currentChapter}.1 or switch to All`
+                : undefined,
+            )
+            .value(activeEditorText)
+            .on("input", ({ value, selectionStart }) =>
+              Msg.EditorInput({ value, cursor: selectionStart ?? value.length }),
+            )
+            .on("selectionchange", ({ selectionStart }) =>
+              selectionStart !== null ? Msg.EditorCursorMoved({ cursor: selectionStart }) : undefined,
+            )
+            .on(
+              "keydown",
+              ({ key, composing }) => {
+                if (composing) return undefined;
+                if (editorCompletions.length > 0) {
+                  if (key === "ArrowDown") return Msg.EditorCompleteMove({ delta: 1 });
+                  if (key === "ArrowUp") return Msg.EditorCompleteMove({ delta: -1 });
+                  if (key === "Tab" || key === "Enter") {
+                    return Msg.EditorCompleteAccept({ index: model.editorCompleteIndex });
+                  }
+                  if (key === "Escape") return Msg.EditorCompleteClose();
+                }
+                return undefined;
+              },
+              { preventDefault: true },
+            ),
+        ),
+      ),
+      renderAcList(
+        h,
+        editorCompletions,
+        model.editorCompleteIndex,
+        (i) => Msg.EditorCompleteAccept({ index: i }),
+        "ac-bottom",
+      ),
+    ),
+    visibleGuided.length > 0 || otherCount > 0
+      ? h.div.class("guide-tray").children(
+          h.div.class("guide-tray-head").children(
+            h.span.class("guide-tray-title").children(
+              icon(h, I.info, 13),
+              visibleGuided.every((g) => g.tone === "typing") && otherCount === 0
+                ? "Writing guide"
+                : "Syntax suggestions",
+            ),
+            fixableCount >= 2
+              ? h.button
+                  .class("guide-fix-btn is-all")
+                  .attr("type", "button")
+                  .on("click", Msg.ApplyAllGuideFixes())
+                  .children(icon(h, I.sparkles, 12), `Fix all (${fixableCount})`)
+              : null,
+          ),
+          ...visibleGuided.map((g: GuidedDiagnostic, i) => {
+            const displayLine = origToSliceLine?.get(g.line) ?? g.line;
+            const preview = g.fixes[0]?.preview ?? g.example;
+            return h.div
+              .key(`gd:${i}:${g.line}:${g.code}`)
+              .class(
+                "guide-item",
+                g.tone === "typing" && "is-typing",
+                g.tone === "style" && "is-style",
+              )
+              .children(
+                h.div.class("guide-item-main").children(
+                  h.div.class("guide-item-top").children(
+                    h.span
+                      .class("guide-line-pill")
+                      .attr("title", `Line ${displayLine} (${g.code})`)
+                      .children(`L${displayLine}`),
+                    h.span
+                      .class("guide-msg")
+                      .children(...renderTextWithAtRefs(h, g.message, `gdm:${i}:${g.line}`)),
+                  ),
+                  preview
+                    ? h.code.class("guide-preview").children(`→ ${preview}`)
+                    : null,
+                ),
+                g.fixes.length > 0
+                  ? h.div.class("guide-actions").children(
+                      ...g.fixes.map((fix) =>
+                        h.button
+                          .key(fix.id)
+                          .class("guide-fix-btn")
+                          .attr("type", "button")
+                          .on(
+                            "click",
+                            Msg.ApplyGuideFix({ line: g.line, code: g.code, fixId: fix.id }),
+                          )
+                          .children(fix.label),
+                      ),
+                    )
+                  : null,
+              );
+          }),
+          otherCount > 0
+            ? h.div.key("gd:other").class("guide-item is-style").children(
+                h.div.class("guide-item-main").children(
+                  h.span.class("guide-msg").children(
+                    `${otherCount} suggestion${otherCount === 1 ? "" : "s"} elsewhere in this file`,
+                  ),
+                ),
+                h.div.class("guide-actions").children(
+                  h.button
+                    .class("guide-fix-btn")
+                    .attr("type", "button")
+                    .on("click", Msg.SetScriptScope({ scope: "all" }))
+                    .children(icon(h, I.fileText, 12), "Show full file"),
+                ),
+              )
+            : null,
+        )
+      : null,
+  );
+}
+
+export function renderRawWorkspace(
+  h: Html.H<Msg>,
+  model: Model,
+  tools: StudyTools | null,
+  state: ScriptDrawerState,
+) {
+  if (model.viewMode !== "raw") return null;
+  return h.main
+    .class("raw-main")
+    .attr("aria-label", "Raw .leaf source")
+    .children(
+      h.div.class("raw-bar").children(
+        h.div.class("raw-bar-inner").children(renderScriptScopeActions(h, model)),
+      ),
+      h.div.class("raw-editor-host").children(renderRawEditorBody(h, model, tools, state)),
+    );
+}
+
 export function renderScriptDrawer(
   h: Html.H<Msg>,
   model: Model,
@@ -847,7 +1142,6 @@ export function renderScriptDrawer(
 ) {
   if (model.openPanel !== "script") return null;
   const { doc, allTags } = ws;
-  const { activeEditorText, chapterLineMap, activeFullLine, primaryGuided, editorCompletions } = state;
   return (
       model.openPanel === "script"
         ? h.aside.class("script-drawer").children(
@@ -1022,44 +1316,7 @@ export function renderScriptDrawer(
                     .children(icon(h, I.close, 16)),
                 ),
               ),
-              model.scriptTab === "source"
-                ? h.div.class("script-actions").children(
-                    h.div.class("scope-seg").attr("role", "group").attr("aria-label", "Script scope").children(
-                      h.button
-                        .class("scope-seg-btn", model.scriptScope === "chapter" && "is-active")
-                        .attr("type", "button")
-                        .attr("title", `Show only ${humanRefLabel(model.currentChapter)} blocks`)
-                        .on("click", Msg.SetScriptScope({ scope: "chapter" }))
-                        .children(humanRefLabel(model.currentChapter)),
-                      h.button
-                        .class("scope-seg-btn", model.scriptScope === "all" && "is-active")
-                        .attr("type", "button")
-                        .attr("title", "Show the entire .leaf file (header, all chapters, chains & rules)")
-                        .on("click", Msg.SetScriptScope({ scope: "all" }))
-                        .children("All"),
-                    ),
-                    h.select
-                      .class("order-select")
-                      .attr("aria-label", "Order .leaf blocks")
-                      .attr("title", "Order .leaf passage blocks")
-                      .value(model.orderMode)
-                      .on("change", ({ value }) => Msg.ApplyOrder({ mode: value as OrderModeVal }))
-                      .children(
-                        h.option.attr("value", "canonical").children("Canonical"),
-                        h.option.attr("value", "chronological").children("Chronological"),
-                        h.option.attr("value", "recent").children("Recent"),
-                        h.option.attr("value", "date-added").children("Date added"),
-                        h.option.attr("value", "date-modified").children("Date modified"),
-                      ),
-                    h.button
-                      .class("ico-pill script-fmt-btn")
-                      .attr("type", "button")
-                      .attr("aria-label", "Format study script")
-                      .attr("title", "Format .leaf script canonically")
-                      .on("click", Msg.FormatSource())
-                      .children(icon(h, I.sparkles, 14)),
-                  )
-                : null,
+              model.scriptTab === "source" ? renderScriptScopeActions(h, model) : null,
             ),
 
             model.pasteImportOpen
@@ -1266,219 +1523,7 @@ export function renderScriptDrawer(
               : null,
 
             model.scriptTab === "source"
-              ? (() => {
-                  const fullGuideLines = new Set(
-                    primaryGuided.filter((g) => g.tone === "suggestion").map((g) => g.line),
-                  );
-                  const origToSliceLine =
-                    chapterLineMap !== null
-                      ? new Map(
-                          chapterLineMap
-                            .map((origLine, idx) => (origLine !== null ? ([origLine, idx + 1] as const) : null))
-                            .filter((entry): entry is readonly [number, number] => entry !== null),
-                        )
-                      : null;
-                  const guideLines =
-                    origToSliceLine !== null
-                      ? new Set(
-                          Array.from(fullGuideLines)
-                            .map((orig) => origToSliceLine.get(orig) ?? -1)
-                            .filter((n) => n > 0),
-                        )
-                      : fullGuideLines;
-                  const tokenLines = getCachedScriptTokens(activeEditorText, tools);
-                  const visibleGuided = (
-                    origToSliceLine !== null
-                      ? primaryGuided.filter((g) => origToSliceLine.has(g.line))
-                      : primaryGuided
-                  ).filter(
-                    (g) => !(editorCompletions.length > 0 && g.tone === "typing" && g.line === activeFullLine),
-                  );
-                  const otherCount =
-                    origToSliceLine !== null
-                      ? primaryGuided.filter((g) => !origToSliceLine.has(g.line)).length
-                      : 0;
-                  const fixableCount = visibleGuided.filter(
-                    (g) => g.tone !== "typing" && g.fixes.length > 0,
-                  ).length;
-
-                  return h.div.class("script-body").children(
-                    h.div.class("code-editor-wrap").children(
-                      h.div.class("code-scroll").children(
-                        h.div.class("code-stage").children(
-                          h.pre
-                            .class("code-hl-layer")
-                            .children(
-                              ...tokenLines.flatMap((lineToks, li) => {
-                                const lineNum = li + 1;
-                                const row = h.span
-                                  .key(`ln:${li}`)
-                                  .class("code-line", guideLines.has(lineNum) && "has-guide")
-                                  .children(
-                                    ...(lineToks.length > 0
-                                      ? lineToks.map((tok, ti) => {
-                                          if (tok.kind === "plain") return h.text(tok.text);
-                                          if (tok.kind === "anchor" && tok.text.startsWith("@")) {
-                                            const parsedAnchor = parseRef(tok.text.slice(1));
-                                            if (parsedAnchor) {
-                                              return renderRefLink(
-                                                h,
-                                                `t:${li}:${ti}`,
-                                                parsedAnchor.canonical,
-                                                tok.text,
-                                                "tok-anchor tok-anchor-link",
-                                              );
-                                            }
-                                          }
-                                          if (tok.kind === "ref") {
-                                            const parsedRef = parseRef(tok.text);
-                                            if (parsedRef) {
-                                              return renderRefLink(
-                                                h,
-                                                `t:${li}:${ti}`,
-                                                parsedRef.canonical,
-                                                tok.text,
-                                                "tok-ref tok-ref-link",
-                                              );
-                                            }
-                                          }
-                                          if (tok.kind === "string" && (tok.text.includes("[[") || tok.text.includes("@"))) {
-                                            return h.span
-                                              .key(`t:${li}:${ti}`)
-                                              .class("tok-string")
-                                              .children(...renderScriptStringToken(h, tok.text, `ts:${li}:${ti}`));
-                                          }
-                                          return h.span.key(`t:${li}:${ti}`).class(`tok-${tok.kind}`).children(tok.text);
-                                        })
-                                      : [h.text("")]),
-                                  );
-                                return li < tokenLines.length - 1 ? [row, h.text("\n")] : [row, h.text("\n")];
-                              }),
-                            ),
-                          h.textarea
-                            .ref(ScriptEditorRef)
-                            .class("code-raw-layer")
-                            .attr("spellcheck", "false")
-                            .attr("autocomplete", "off")
-                            .attr("autocapitalize", "off")
-                            .attr(
-                              "placeholder",
-                              model.scriptScope === "chapter"
-                                ? `No annotations in ${humanRefLabel(model.currentChapter)} yet — type @${model.currentChapter}.1 or switch to All`
-                                : undefined,
-                            )
-                            .value(activeEditorText)
-                            .on("input", ({ value, selectionStart }) =>
-                              Msg.EditorInput({ value, cursor: selectionStart ?? value.length }),
-                            )
-                            .on("selectionchange", ({ selectionStart }) =>
-                              selectionStart !== null ? Msg.EditorCursorMoved({ cursor: selectionStart }) : undefined,
-                            )
-                            .on(
-                              "keydown",
-                              ({ key, composing }) => {
-                                if (composing) return undefined;
-                                if (editorCompletions.length > 0) {
-                                  if (key === "ArrowDown") return Msg.EditorCompleteMove({ delta: 1 });
-                                  if (key === "ArrowUp") return Msg.EditorCompleteMove({ delta: -1 });
-                                  if (key === "Tab" || key === "Enter") {
-                                    return Msg.EditorCompleteAccept({ index: model.editorCompleteIndex });
-                                  }
-                                  if (key === "Escape") return Msg.EditorCompleteClose();
-                                }
-                                return undefined;
-                              },
-                              { preventDefault: true },
-                            ),
-                        ),
-                      ),
-                      renderAcList(
-                        h,
-                        editorCompletions,
-                        model.editorCompleteIndex,
-                        (i) => Msg.EditorCompleteAccept({ index: i }),
-                        "ac-bottom",
-                      ),
-                    ),
-                    visibleGuided.length > 0 || otherCount > 0
-                      ? h.div.class("guide-tray").children(
-                          h.div.class("guide-tray-head").children(
-                            h.span.class("guide-tray-title").children(
-                              icon(h, I.info, 13),
-                              visibleGuided.every((g) => g.tone === "typing") && otherCount === 0
-                                ? "Writing guide"
-                                : "Syntax suggestions",
-                            ),
-                            fixableCount >= 2
-                              ? h.button
-                                  .class("guide-fix-btn is-all")
-                                  .attr("type", "button")
-                                  .on("click", Msg.ApplyAllGuideFixes())
-                                  .children(icon(h, I.sparkles, 12), `Fix all (${fixableCount})`)
-                              : null,
-                          ),
-                          ...visibleGuided.map((g: GuidedDiagnostic, i) => {
-                            const displayLine = origToSliceLine?.get(g.line) ?? g.line;
-                            const preview = g.fixes[0]?.preview ?? g.example;
-                            return h.div
-                              .key(`gd:${i}:${g.line}:${g.code}`)
-                              .class(
-                                "guide-item",
-                                g.tone === "typing" && "is-typing",
-                                g.tone === "style" && "is-style",
-                              )
-                              .children(
-                                h.div.class("guide-item-main").children(
-                                  h.div.class("guide-item-top").children(
-                                    h.span
-                                      .class("guide-line-pill")
-                                      .attr("title", `Line ${displayLine} (${g.code})`)
-                                      .children(`L${displayLine}`),
-                                    h.span
-                                      .class("guide-msg")
-                                      .children(...renderTextWithAtRefs(h, g.message, `gdm:${i}:${g.line}`)),
-                                  ),
-                                  preview
-                                    ? h.code.class("guide-preview").children(`→ ${preview}`)
-                                    : null,
-                                ),
-                                g.fixes.length > 0
-                                  ? h.div.class("guide-actions").children(
-                                      ...g.fixes.map((fix) =>
-                                        h.button
-                                          .key(fix.id)
-                                          .class("guide-fix-btn")
-                                          .attr("type", "button")
-                                          .on(
-                                            "click",
-                                            Msg.ApplyGuideFix({ line: g.line, code: g.code, fixId: fix.id }),
-                                          )
-                                          .children(fix.label),
-                                      ),
-                                    )
-                                  : null,
-                              );
-                          }),
-                          otherCount > 0
-                            ? h.div.key("gd:other").class("guide-item is-style").children(
-                                h.div.class("guide-item-main").children(
-                                  h.span.class("guide-msg").children(
-                                    `${otherCount} suggestion${otherCount === 1 ? "" : "s"} elsewhere in this file`,
-                                  ),
-                                ),
-                                h.div.class("guide-actions").children(
-                                  h.button
-                                    .class("guide-fix-btn")
-                                    .attr("type", "button")
-                                    .on("click", Msg.SetScriptScope({ scope: "all" }))
-                                    .children(icon(h, I.fileText, 12), "Show full file"),
-                                ),
-                              )
-                            : null,
-                        )
-                      : null,
-                  );
-                })()
+              ? renderRawEditorBody(h, model, tools, state)
               : model.scriptTab === "history"
                 ? renderHistoryTab()
                 : model.scriptTab === "ir"

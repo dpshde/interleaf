@@ -22,7 +22,11 @@ function syncPwaThemeChrome(): void {
 }
 
 function registerPwaServiceWorker(): void {
-  if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) return;
+  if (typeof navigator === "undefined") return;
+  if (navigator.storage && typeof navigator.storage.persist === "function") {
+    void navigator.storage.persist().catch(() => undefined);
+  }
+  if (!("serviceWorker" in navigator)) return;
   const host = window.location.hostname;
   if (host === "localhost" || host === "127.0.0.1" || host === "0.0.0.0") return;
   window.addEventListener("load", () => {

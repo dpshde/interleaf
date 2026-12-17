@@ -316,6 +316,7 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
 
   const nextTr: Translation = model.translation === "BSB" ? "KJV" : "BSB";
   const trKey = formatShortcutCombo(resolveShortcutCombo("translation", model.keybindings));
+  const rawKey = formatShortcutCombo(resolveShortcutCombo("raw", model.keybindings));
   const scriptKey = formatShortcutCombo(resolveShortcutCombo("script", model.keybindings));
   const shortcutsKey = formatShortcutCombo(resolveShortcutCombo("shortcuts", model.keybindings));
   const themeKey = formatShortcutCombo(resolveShortcutCombo("theme", model.keybindings));
@@ -337,6 +338,21 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
     subtitle: `Currently reading ${model.translation}`,
     action: Msg.SetTranslation({ translation: nextTr }),
   };
+  const toggleRawEntry: OmniEntry = {
+    id: "a:raw",
+    kind: "action",
+    badge: "",
+    icon: "code",
+    ctaLabel: model.viewMode === "raw" ? "Reader" : "Raw",
+    section: "Actions",
+    shortcut: rawKey || undefined,
+    title: model.viewMode === "raw" ? "Switch to Reader view" : "Switch to Raw .leaf view",
+    subtitle:
+      model.viewMode === "raw"
+        ? "Return to rendered Scripture reading"
+        : "Full-page plain-text .leaf editor",
+    action: Msg.SetViewMode({ mode: model.viewMode === "raw" ? "reader" : "raw" }),
+  };
   const openScriptEntry: OmniEntry = {
     id: "a:script",
     kind: "action",
@@ -345,8 +361,8 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
     ctaLabel: "Open",
     section: "Actions",
     shortcut: scriptKey || undefined,
-    title: "Study script",
-    subtitle: "Plain-text .leaf notes, rules & history",
+    title: "Study script sidebar",
+    subtitle: "Side-by-side .leaf editor, history, sync & export",
     action: Msg.TogglePanel({ panel: "script" }),
   };
 
@@ -847,7 +863,11 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
       },
     },
     {
-      match: ["script", "source", "code", "agent", "spec"],
+      match: ["raw", "reader", "leaf", "source", "plain", "text"],
+      entry: toggleRawEntry,
+    },
+    {
+      match: ["script", "sidebar", "drawer", "code", "agent", "spec"],
       entry: openScriptEntry,
     },
   ];

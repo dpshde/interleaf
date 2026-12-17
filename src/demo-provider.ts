@@ -349,14 +349,16 @@ export function loadBookBsb(book: string): Promise<boolean> {
   const existing = pendingBsbBookPromises.get(book);
   if (existing) return existing;
   const p = Promise.all([
-    fetch(`/data/bsb/${book}.json?v=${CORPUS_VERSION}`).then((r) =>
-      r.ok ? (r.json() as Promise<BsbShardPayload>) : null,
-    ),
+    fetch(`/data/bsb/${book}.json?v=${CORPUS_VERSION}`)
+      .then((r) => (r.ok ? (r.json() as Promise<BsbShardPayload>) : null))
+      .catch(() => null),
     loadBookStrongsAlign(book),
     loadStrongsLexicon(),
   ])
     .then(([data]) => {
-      if (!data || !Array.isArray(data.verses) || data.verses.length === 0) return false;
+      if (!data || !Array.isArray(data.verses) || data.verses.length === 0) {
+        return loadFullBsbCorpus();
+      }
       if (data.chapterLayout) Object.assign(chapterLayout, data.chapterLayout);
       if (data.chapterHeadings) Object.assign(chapterHeadings, data.chapterHeadings);
       for (const t of data.verses) hydrateTuple(t);
@@ -364,7 +366,7 @@ export function loadBookBsb(book: string): Promise<boolean> {
       providerRevision++;
       return true;
     })
-    .catch(() => false)
+    .catch(() => loadFullBsbCorpus())
     .finally(() => {
       pendingBsbBookPromises.delete(book);
     });
@@ -380,12 +382,12 @@ export function loadBookKjv(book: string): Promise<boolean> {
   if (existing) return existing;
   const p = Promise.all([
     loadBookBsb(book),
-    fetch(`/data/kjv/${book}.json?v=${CORPUS_VERSION}`).then((r) =>
-      r.ok ? (r.json() as Promise<Record<string, string>>) : null,
-    ),
+    fetch(`/data/kjv/${book}.json?v=${CORPUS_VERSION}`)
+      .then((r) => (r.ok ? (r.json() as Promise<Record<string, string>>) : null))
+      .catch(() => null),
   ])
     .then(([, kjvMap]) => {
-      if (!kjvMap) return false;
+      if (!kjvMap) return loadKjvTranslation();
       let applied = 0;
       for (const [ref, kjv] of Object.entries(kjvMap)) {
         const entry = verseByRef.get(ref);
@@ -399,7 +401,7 @@ export function loadBookKjv(book: string): Promise<boolean> {
       providerRevision++;
       return true;
     })
-    .catch(() => false)
+    .catch(() => loadKjvTranslation())
     .finally(() => {
       pendingKjvBookPromises.delete(book);
     });

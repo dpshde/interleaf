@@ -58,6 +58,9 @@ import { getStudyTools } from "../study-tools-loader";
 export const Panel = Schema.Literals(["none", "chapter", "display", "omni", "script", "shortcuts"]);
 export type Panel = typeof Panel.Type;
 
+export const ViewMode = Schema.Literals(["reader", "raw"]);
+export type ViewMode = typeof ViewMode.Type;
+
 export const ScriptTab = Schema.Literals(["source", "history", "ir", "spec"]);
 export type ScriptTab = typeof ScriptTab.Type;
 
@@ -225,6 +228,7 @@ export const Model = Schema.Struct({
   navShowTitle: Schema.Boolean,
   pendingScrollRef: Schema.NullOr(Schema.String),
   openPanel: Panel,
+  viewMode: ViewMode,
   scriptTab: ScriptTab,
   scriptScope: ScriptScope,
   chapterEditorDraft: Schema.NullOr(ChapterEditorDraft),
@@ -333,6 +337,7 @@ export type Model = typeof Model.Type;
 
 export const Msg = UiSchema.TaggedEnum({
   TogglePanel: { panel: Panel },
+  SetViewMode: { mode: ViewMode },
   ClosePanels: {},
   SelectChapter: { chapter: Schema.String },
   JumpToRef: { ref: Schema.String },
@@ -1512,6 +1517,7 @@ export function buildJumpToRefTransition(model: Model, ref: string) {
       pendingScrollRef: target.vStart && !canScrollVerseNow ? target.vStart : null,
       chapterEditorDraft: model.currentChapter === target.chap ? model.chapterEditorDraft : null,
       openPanel: "none" as Panel,
+      viewMode: "reader" as ViewMode,
       omniInput: "",
       omniCursor: 0,
       omniIndex: 0,

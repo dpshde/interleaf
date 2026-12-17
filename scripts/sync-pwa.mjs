@@ -57,7 +57,20 @@ fs.writeFileSync(
 );
 
 // 3. Emit zero-dependency offline-capable Service Worker (/sw.js)
-const swJs = `const CACHE_NAME = "interleaf-pwa-v1";
+let corpusVersion = "v2";
+const seedPath = path.join(ROOT, "src", "data", "corpus-seed.json");
+if (fs.existsSync(seedPath)) {
+  try {
+    const seed = JSON.parse(fs.readFileSync(seedPath, "utf8"));
+    if (typeof seed.corpusVersion === "string" && seed.corpusVersion.trim()) {
+      corpusVersion = seed.corpusVersion.trim();
+    }
+  } catch {
+    // Keep default corpusVersion fallback
+  }
+}
+
+const swJs = `const CACHE_NAME = "interleaf-pwa-v2-${corpusVersion}";
 const PRECACHE_URLS = [
   "/",
   "/manifest.webmanifest",
@@ -67,12 +80,21 @@ const PRECACHE_URLS = [
   "/icon-192.png",
   "/icon-512.png",
 ];
+const OFFLINE_DATA_URLS = [
+  "/data/corpus-bsb.json?v=${corpusVersion}",
+  "/data/strongs-lexicon.json?v=${corpusVersion}",
+];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
     caches
       .open(CACHE_NAME)
-      .then((cache) => cache.addAll(PRECACHE_URLS).catch(() => undefined))
+      .then(async (cache) => {
+        await cache.addAll(PRECACHE_URLS).catch(() => undefined);
+        await Promise.all(
+          OFFLINE_DATA_URLS.map((url) => cache.add(url).catch(() => undefined)),
+        );
+      })
       .then(() => self.skipWaiting()),
   );
 });
@@ -95,6 +117,29 @@ self.addEventListener("fetch", (event) => {
   if (req.method !== "GET") return;
 
   const url = new URL(req.url);
+
+  // Cache Google Fonts stylesheets & font files so offline typography stays intact
+  if (
+    url.origin === "https://fonts.googleapis.com" ||
+    url.origin === "https://fonts.gstatic.com"
+  ) {
+    event.respondWith(
+      caches.open(CACHE_NAME).then(async (cache) => {
+        const cached = await cache.match(req);
+        const network = fetch(req)
+          .then((res) => {
+            if (res.ok || res.type === "opaque") {
+              cache.put(req, res.clone()).catch(() => undefined);
+            }
+            return res;
+          })
+          .catch(() => cached || Response.error());
+        return cached || network;
+      }),
+    );
+    return;
+  }
+
   if (url.origin !== self.location.origin) return;
 
   // Never cache live auth, sync, API, or OAuth endpoints
@@ -128,16 +173,18 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Static assets, WASM, Bible corpus JSON & fonts: stale-while-revalidate
+  // Static assets, WASM, Bible corpus JSON (/data/), skills & icons: stale-while-revalidate
   if (
     url.pathname.startsWith("/assets/") ||
-    url.pathname.startsWith("/bible/") ||
+    url.pathname.startsWith("/data/") ||
+    url.pathname.startsWith("/skills/") ||
     url.pathname.endsWith(".wasm") ||
     url.pathname.endsWith(".svg") ||
     url.pathname.endsWith(".png") ||
     url.pathname.endsWith(".ico") ||
     url.pathname.endsWith(".css") ||
     url.pathname.endsWith(".js") ||
+    url.pathname.endsWith(".json") ||
     url.pathname.endsWith(".webmanifest")
   ) {
     event.respondWith(

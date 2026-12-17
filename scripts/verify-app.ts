@@ -190,11 +190,28 @@ assert(shared.model.shareModalOpen && shared.model.shareScope === "chapter" && s
 const closedShare = step(shared.model, { _tag: "CloseShareModal" });
 assert(!closedShare.model.shareModalOpen, "CloseShareModal closes modal");
 
+// Full-page Reader / Raw mode transitions (mutually exclusive with Script sidebar)
+let rawModel = step(booted.model, { _tag: "SetViewMode", mode: "raw" }).model;
+assert(rawModel.viewMode === "raw" && rawModel.openPanel === "none", "SetViewMode(raw) switches main canvas to raw .leaf");
+rawModel = step(rawModel, { _tag: "SelectChapter", chapter: "JHN.3" }).model;
+assert(rawModel.viewMode === "raw" && rawModel.currentChapter === "JHN.3", "SelectChapter preserves Raw view mode");
+const fromRawToSidebar = step(rawModel, { _tag: "TogglePanel", panel: "script" }).model;
+assert(fromRawToSidebar.openPanel === "script" && fromRawToSidebar.viewMode === "reader", "Opening script sidebar exits full-page Raw mode cleanly");
+const backToRaw = step(fromRawToSidebar, { _tag: "SetViewMode", mode: "raw" }).model;
+assert(backToRaw.viewMode === "raw" && backToRaw.openPanel === "none", "SetViewMode(raw) closes script sidebar");
+const backToReader = step(backToRaw, { _tag: "SetViewMode", mode: "reader" }).model;
+assert(backToReader.viewMode === "reader", "SetViewMode(reader) returns to Reader");
+
 // Script drawer & Sync/History slice transitions
 let sModel = step(booted.model, { _tag: "TogglePanel", panel: "script" }).model;
 assert(sModel.openPanel === "script", "TogglePanel opens script drawer");
 sModel = step(sModel, { _tag: "SetScriptTab", tab: "history" }).model;
-assert(sModel.scriptTab === "history", "SetScriptTab switches to history");
+assert(sModel.scriptTab === "history" && sModel.openPanel === "script", "SetScriptTab switches to history");
+sModel = step(sModel, { _tag: "ClosePanels" }).model;
+assert(sModel.openPanel === "none", "ClosePanels returns to Reader");
+sModel = step(sModel, { _tag: "SetScriptTab", tab: "source" }).model;
+assert(sModel.openPanel === "script" && sModel.scriptTab === "source", "SetScriptTab(source) opens raw source directly from Reader");
+sModel = step(sModel, { _tag: "SetScriptTab", tab: "history" }).model;
 sModel = step(sModel, { _tag: "ToggleGitHubSection" }).model;
 assert(sModel.ghSectionOpen === true, "ToggleGitHubSection opens GitHub backup section");
 sModel = step(sModel, { _tag: "ToggleExportsSection" }).model;
@@ -208,8 +225,11 @@ assert(sModel.commitDraft === "" && sModel.commits.length >= beforeCommits, "Sav
 const ssr = await Effect.runPromise(HtmlServer.renderToHtml(App, {}));
 assert(ssr.failures.length === 0, `SSR render had failures: ${JSON.stringify(ssr.failures)}`);
 assert(ssr.html.includes('class="page') && ssr.html.includes("Romans 8"), "SSR HTML renders Reader page and Romans 8");
+assert(ssr.html.includes("view-mode-seg"), "SSR HTML includes desktop Reader/Raw toggle");
+assert(ssr.html.includes("mobile-mode-dock"), "SSR HTML includes mobile Reader/Raw switcher");
 
 // Exercise every slice view function headless without throwing
+const rawOpenModel = step(booted.model, { _tag: "SetViewMode", mode: "raw" }).model;
 const omniOpenModel = step(booted.model, { _tag: "TogglePanel", panel: "omni" }).model;
 const passageOpenModel = step(booted.model, { _tag: "OpenVerseDock", ref: "ROM.8.1" }).model;
 const scriptSourceModel = step(booted.model, { _tag: "TogglePanel", panel: "script" }).model;
@@ -217,6 +237,7 @@ const scriptHistoryModel = step(scriptSourceModel, { _tag: "SetScriptTab", tab: 
 const scriptIrModel = step(scriptSourceModel, { _tag: "SetScriptTab", tab: "ir" }).model;
 const scriptSpecModel = step(scriptSourceModel, { _tag: "SetScriptTab", tab: "spec" }).model;
 for (const [label, vm] of [
+  ["raw-mode", rawOpenModel],
   ["omnibox", omniOpenModel],
   ["passage-modal", passageOpenModel],
   ["script-source", scriptSourceModel],

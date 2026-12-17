@@ -101,6 +101,7 @@ import { makeOmniboxHandlers, renderOmniboxModal } from "./app/omnibox";
 import { passageModalHandlers, renderPassageModal } from "./app/passage-modal";
 import {
   computeScriptDrawerState,
+  renderRawWorkspace,
   renderScriptDrawer,
   scriptDrawerHandlers,
 } from "./app/script-drawer";
@@ -154,7 +155,7 @@ const pullPrevChapterStream: Stream.Stream<Msg> = Stream.callback<Msg>(
       if (!(target instanceof Element)) return false;
       return Boolean(
         target.closest(
-          ".omni-backdrop, .omni-modal, .script-drawer, .popover-card, .passage-modal-backdrop, .passage-modal, .selection-dock, .share-backdrop, .share-modal, input, textarea, select",
+          ".omni-backdrop, .omni-modal, .script-drawer, .raw-main, .mobile-mode-dock, .popover-card, .passage-modal-backdrop, .passage-modal, .selection-dock, .share-backdrop, .share-modal, input, textarea, select",
         ),
       );
     };
@@ -304,6 +305,13 @@ function checkScrollPosition(
   navShowTitle: boolean,
 ): Msg | undefined {
   if (typeof window === "undefined" || typeof document === "undefined") return undefined;
+  // Park Reader scroll tracking while full-page Raw mode (or mobile full-screen Script) is active.
+  if (
+    document.querySelector(".page.is-raw-mode") ||
+    (window.innerWidth <= 680 && document.querySelector(".page.is-script-open"))
+  ) {
+    return undefined;
+  }
 
   const elevated = window.scrollY > 6;
   const sections = document.querySelectorAll<HTMLElement>(".chapter-section[data-chapter]");
@@ -535,13 +543,14 @@ function renderInlineNote(
   );
 }
 
-type ShellMsgTag = "TogglePanel" | "ClosePanels" | "SelectChapter" | "JumpToRef" | "AppendNextChapter" | "PrependPrevChapter" | "ScrollViewportChanged" | "OpenShareModal" | "CloseShareModal" | "SetShareScope" | "SetShareQuery" | "SetShareTitle" | "ToggleSharePreview" | "ShareLinkBuilt" | "CopyShareLink" | "OpenSharePreview" | "DismissWelcome" | "FileDropHover" | "OpenGraphView" | "StartBlankStudy" | "SetTranslation" | "SetV11n" | "SetLayout" | "SetMarginNotes" | "ToggleMarginNote" | "SetFont" | "SetTheme" | "ToggleTheme" | "AuthorDraftInput" | "CommitAuthor" | "StartRecordShortcut" | "CancelRecordShortcut" | "SetShortcutBinding" | "ResetShortcuts" | "DataHydrated" | "Noop";
+type ShellMsgTag = "TogglePanel" | "SetViewMode" | "ClosePanels" | "SelectChapter" | "JumpToRef" | "AppendNextChapter" | "PrependPrevChapter" | "ScrollViewportChanged" | "OpenShareModal" | "CloseShareModal" | "SetShareScope" | "SetShareQuery" | "SetShareTitle" | "ToggleSharePreview" | "ShareLinkBuilt" | "CopyShareLink" | "OpenSharePreview" | "DismissWelcome" | "FileDropHover" | "OpenGraphView" | "StartBlankStudy" | "SetTranslation" | "SetV11n" | "SetLayout" | "SetMarginNotes" | "ToggleMarginNote" | "SetFont" | "SetTheme" | "ToggleTheme" | "AuthorDraftInput" | "CommitAuthor" | "StartRecordShortcut" | "CancelRecordShortcut" | "SetShortcutBinding" | "ResetShortcuts" | "DataHydrated" | "Noop";
 
 const shellHandlers: AppHandlerMap<ShellMsgTag> = {
   TogglePanel: ($, { panel }) => {
     const next: Panel = $.model.openPanel === panel ? "none" : panel;
     const step = $.evolve({
       openPanel: next,
+      viewMode: next === "script" ? "reader" : $.model.viewMode,
       recordingShortcutId: null,
       omniIndex: 0,
       omniCompleteOpen: false,
@@ -568,6 +577,29 @@ const shellHandlers: AppHandlerMap<ShellMsgTag> = {
       }
     }
     return cmds.length > 0 ? step.run(...cmds) : step;
+  },
+  SetViewMode: ($, { mode }) => {
+    if (mode === "raw") {
+      const step = $.evolve({
+        viewMode: "raw",
+        openPanel: "none",
+        selAnchor: null,
+        selFocus: null,
+        isDragging: false,
+        exportMenuOpen: false,
+        recordingShortcutId: null,
+        editorCompleteOpen: false,
+        editorCompleteIndex: 0,
+      });
+      return !getStudyTools()
+        ? step.run(LoadStudyTools.make().pipe(Command.map(() => Msg.DataHydrated())))
+        : step;
+    }
+    return $.evolve({
+      viewMode: "reader",
+      editorCompleteOpen: false,
+      editorCompleteIndex: 0,
+    });
   },
   ClosePanels: ($) => {
     const nextHistory =
@@ -600,7 +632,9 @@ const shellHandlers: AppHandlerMap<ShellMsgTag> = {
         : [...$.model.omniHistory];
     const next = { ...$.model, currentChapter: chapter, omniHistory: nextHistory };
     const cmds: AppCmd[] = [
-      HtmlCommand.scrollIntoView(ReaderTopRef, () => Msg.Noop()),
+      ...($.model.viewMode === "reader"
+        ? [HtmlCommand.scrollIntoView(ReaderTopRef, () => Msg.Noop())]
+        : []),
       persistCmd(next),
       ...loadBooksForChapters(stream, $.model.translation),
     ];
@@ -610,6 +644,7 @@ const shellHandlers: AppHandlerMap<ShellMsgTag> = {
       navElevated: false,
       navShowTitle: false,
       pendingScrollRef: null,
+      chapterEditorDraft: $.model.currentChapter === chapter ? $.model.chapterEditorDraft : null,
       omniHistory: nextHistory,
       openPanel: "none",
       selAnchor: null,
@@ -990,6 +1025,7 @@ export const App = AppDef.make({
       navShowTitle: false,
       pendingScrollRef: urlTarget?.vStart && !VERSE_BY_REF.has(urlTarget.vStart) ? urlTarget.vStart : null,
       openPanel: "none",
+      viewMode: "reader",
       scriptTab: "source",
       scriptScope: "chapter",
       chapterEditorDraft: null,
@@ -1132,6 +1168,8 @@ export const App = AppDef.make({
           return Msg.AppendNextChapter();
         case "graph":
           return Msg.OpenGraphView({ tab: "xrefs" });
+        case "raw":
+          return Msg.SetViewMode({ mode: model.viewMode === "raw" ? "reader" : "raw" });
         case "script":
           return Msg.TogglePanel({ panel: "script" });
         case "display":
@@ -1355,6 +1393,7 @@ export const App = AppDef.make({
         "page",
         `theme-${model.theme}`,
         `font-${model.font}`,
+        model.viewMode === "raw" && "is-raw-mode",
         model.openPanel === "script" && "is-script-open",
         isMultiVerseDrag && "is-dragging",
       )
@@ -1367,8 +1406,8 @@ export const App = AppDef.make({
       h.header
         .class(
           "top-nav",
-          model.navElevated && "is-elevated",
-          model.navShowTitle && "has-running-title",
+          (model.navElevated || model.viewMode === "raw") && "is-elevated",
+          (model.navShowTitle || model.viewMode === "raw") && "has-running-title",
         )
         .children(
           h.div.class("nav-left").children(
@@ -1396,12 +1435,37 @@ export const App = AppDef.make({
                 bookOpenIcon(h, 16),
                 h.span
                   .class("passage-running-wrap")
-                  .attr("aria-hidden", model.navShowTitle ? "false" : "true")
+                  .attr("aria-hidden", model.navShowTitle || model.viewMode === "raw" ? "false" : "true")
                   .children(
                     h.span.class("passage-running-title").children(humanRefLabel(model.currentChapter)),
                   ),
               ),
           ),
+
+          (() => {
+            const rawKey = formatShortcutCombo(resolveShortcutCombo("raw", model.keybindings));
+            const rawSuffix = rawKey ? ` (${rawKey})` : "";
+            return h.div
+              .class("view-mode-seg", model.viewMode === "raw" && "is-raw")
+              .attr("role", "group")
+              .attr("aria-label", "Switch between Reader and Raw .leaf view")
+              .children(
+                h.button
+                  .class("view-mode-btn", model.viewMode === "reader" && "is-active")
+                  .attr("type", "button")
+                  .attr("aria-pressed", model.viewMode === "reader" ? "true" : "false")
+                  .attr("title", `Rendered Bible reader${rawSuffix}`)
+                  .on("click", Msg.SetViewMode({ mode: "reader" }))
+                  .children("Reader"),
+                h.button
+                  .class("view-mode-btn", model.viewMode === "raw" && "is-active")
+                  .attr("type", "button")
+                  .attr("aria-pressed", model.viewMode === "raw" ? "true" : "false")
+                  .attr("title", `Full-page raw .leaf source${rawSuffix}`)
+                  .on("click", Msg.SetViewMode({ mode: "raw" }))
+                  .children("Raw"),
+              );
+          })(),
 
           h.div.class("nav-right").children(
             (() => {
@@ -2114,6 +2178,11 @@ export const App = AppDef.make({
 
 
       // =====================================================================
+      // LAYER 0B — FULL-PAGE RAW .LEAF MODE (alternates cleanly with Reader)
+      // =====================================================================
+      renderRawWorkspace(h, model, tools, scriptState),
+
+      // =====================================================================
       // LAYER 1 — UNIFIED FOCUSED PASSAGE MODAL (Study + Side-by-Side Compare)
       // =====================================================================
       renderPassageModal(h, model, ws, tools, sel, todayIso),
@@ -2122,6 +2191,32 @@ export const App = AppDef.make({
       // LAYER 2 — SLIDE-OVER SCRIPT DRAWER
       // =====================================================================
       renderScriptDrawer(h, model, ws, tools, scriptState, () => renderSyncHistoryTab(h, model, tools)),
+
+      // =====================================================================
+      // MOBILE THUMB-ZONE READER / RAW TOGGLE (hidden on desktop)
+      // =====================================================================
+      !model.shareModalOpen &&
+      !model.pasteImportOpen &&
+      model.selAnchor === null &&
+      model.openPanel === "none"
+        ? h.nav
+            .class("mobile-mode-dock", model.viewMode === "raw" && "is-raw is-sumi")
+            .attr("aria-label", "Switch between Reader and Raw .leaf view")
+            .children(
+              h.button
+                .class("mobile-mode-btn", model.viewMode === "reader" && "is-active")
+                .attr("type", "button")
+                .attr("aria-pressed", model.viewMode === "reader" ? "true" : "false")
+                .on("click", model.viewMode === "raw" ? Msg.SetViewMode({ mode: "reader" }) : Msg.Noop())
+                .children(bookOpenIcon(h, 15), "Reader"),
+              h.button
+                .class("mobile-mode-btn", model.viewMode === "raw" && "is-active")
+                .attr("type", "button")
+                .attr("aria-pressed", model.viewMode === "raw" ? "true" : "false")
+                .on("click", model.viewMode !== "raw" ? Msg.SetViewMode({ mode: "raw" }) : Msg.Noop())
+                .children(icon(h, I.code, 15), "Raw"),
+            )
+        : null,
 
       // =====================================================================
       // READ-ONLY SHARE LINK MODAL (`/s#v1.<payload>`)
