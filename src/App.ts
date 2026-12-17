@@ -5962,18 +5962,18 @@ export const App = Html.component({
                 .children(
                   h.span.class("passage-running-title").children(humanRefLabel(model.currentChapter)),
                 ),
-              icon(h, I.caret, 12),
             ),
 
           h.div.class("nav-right").children(
             (() => {
               const omniKey = formatShortcutCombo(resolveShortcutCombo("omnibox", model.keybindings)) || "⌘K";
               return h.button
-                .class("omni-trigger", model.openPanel === "omni" && "is-open")
+                .class("nav-ico-btn", model.openPanel === "omni" && "is-open")
                 .attr("type", "button")
-                .attr("title", `Jump to passage, search, #tag, Strong's, or query (${omniKey})`)
+                .attr("aria-label", `Search, jump to passage, or run command (${omniKey})`)
+                .attr("title", `Search & jump (${omniKey})`)
                 .on("click", Msg.TogglePanel({ panel: "omni" }))
-                .children(icon(h, I.search, 14), h.span.class("omni-kbd").children(omniKey));
+                .children(icon(h, I.search, 16));
             })(),
             h.button
               .class("nav-ico-btn nav-aa-btn", model.openPanel === "display" && "is-open")
@@ -5985,48 +5985,38 @@ export const App = Html.component({
                 (() => {
                   const k = formatShortcutCombo(resolveShortcutCombo("display", model.keybindings));
                   return k
-                    ? `Translation (${model.translation}), layout, margins, typeface & theme (${k})`
-                    : `Translation (${model.translation}), layout, margins, typeface & theme`;
+                    ? `Display & translation (${model.translation}) (${k})`
+                    : `Display & translation (${model.translation})`;
                 })(),
               )
               .on("click", Msg.TogglePanel({ panel: "display" }))
+              .children("Aa"),
+            h.button
+              .class("nav-ico-btn", model.openPanel === "script" && "is-open")
+              .attr("type", "button")
+              .attr("aria-label", "Study script source and sync")
+              .attr(
+                "title",
+                (() => {
+                  const k = formatShortcutCombo(resolveShortcutCombo("script", model.keybindings));
+                  const suffix = k ? ` (${k})` : "";
+                  return suggestionCount > 0
+                    ? `${suggestionCount} syntax suggestion${suggestionCount === 1 ? "" : "s"} in study script${suffix}`
+                    : isGitHubConnected(model)
+                      ? `GitHub sync (${model.ghOwner}/${model.ghRepo}) · ${model.ghStatus}${suffix}`
+                      : `View or edit plain-text study script & Git sync${suffix}`;
+                })(),
+              )
+              .on("click", Msg.TogglePanel({ panel: "script" }))
               .children(
-                h.span.class("nav-aa-glyph").children("Aa"),
-                h.span.class("tr-hint").children(model.translation),
+                icon(h, I.code, 17),
+                suggestionCount > 0
+                  ? h.span.class("guide-dot")
+                  : isGitHubConnected(model) && (model.ghStatus === "error" || model.ghStatus === "offline")
+                    ? h.span.class("sync-dot is-warn")
+                    : null,
               ),
-          h.button
-            .class("nav-ico-btn", model.openPanel === "script" && "is-open")
-            .attr("type", "button")
-            .attr("aria-label", "Study script source and Git sync")
-            .attr(
-              "title",
-              (() => {
-                const k = formatShortcutCombo(resolveShortcutCombo("script", model.keybindings));
-                const suffix = k ? ` (${k})` : "";
-                return suggestionCount > 0
-                  ? `${suggestionCount} syntax suggestion${suggestionCount === 1 ? "" : "s"} in study script${suffix}`
-                  : isGitHubConnected(model)
-                    ? `GitHub sync (${model.ghOwner}/${model.ghRepo}) · ${model.ghStatus}${suffix}`
-                    : `View or edit plain-text study script & Git sync${suffix}`;
-              })(),
-            )
-            .on("click", Msg.TogglePanel({ panel: "script" }))
-            .children(
-              icon(h, I.code, 17),
-              suggestionCount > 0
-                ? h.span.class("guide-dot")
-                : isGitHubConnected(model)
-                  ? h.span.class(
-                      "sync-dot",
-                      model.ghStatus === "synced"
-                        ? "is-ok"
-                        : model.ghStatus === "error" || model.ghStatus === "offline"
-                          ? "is-warn"
-                          : "is-busy",
-                    )
-                  : null,
-            ),
-        ),
+          ),
 
         // Compact floating Navigation Popover (Book + Chapter grid — never shoves Scripture down!)
         model.openPanel === "chapter"

@@ -239,6 +239,7 @@ body,
   cursor: pointer;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 0;
   min-width: 0;
   transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
@@ -246,11 +247,6 @@ body,
 
 .passage-btn > .ico {
   flex-shrink: 0;
-}
-
-.passage-btn > .ico:last-child {
-  margin-left: 4px;
-  opacity: 0.72;
 }
 
 .top-nav.has-running-title .passage-btn {
@@ -292,41 +288,12 @@ body,
   color: var(--ink);
 }
 
-.tr-hint {
-  font-family: var(--font-ui);
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.03em;
-  color: var(--ink-soft);
-  line-height: 1;
-}
-
 .nav-right {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
+  margin-right: -7px;
   flex-shrink: 0;
-}
-
-.omni-trigger {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 32px;
-  padding: 0 10px;
-  border: 1px solid var(--border);
-  background: var(--subtle);
-  color: var(--ink-soft);
-  border-radius: var(--radius-sm);
-  cursor: pointer;
-  font-family: var(--font-ui);
-  transition: border-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
-}
-
-.omni-trigger:hover,
-.omni-trigger.is-open {
-  border-color: var(--border-strong);
-  color: var(--ink);
 }
 
 .omni-kbd {
@@ -359,16 +326,12 @@ body,
 
 .nav-aa-btn {
   width: auto;
-  padding: 0 9px;
-  gap: 5px;
-}
-
-.nav-aa-glyph {
+  min-width: 32px;
+  padding: 0 7px;
   font-family: var(--font-serif);
   font-size: 14.5px;
   font-weight: 500;
   letter-spacing: -0.01em;
-  line-height: 1;
 }
 
 .guide-dot {
@@ -4352,10 +4315,11 @@ body,
   }
 
   .passage-btn {
+    min-width: 44px;
     min-height: 44px;
     height: 44px;
-    padding: 0 8px;
-    margin-left: -6px;
+    padding: 0 10px;
+    margin-left: -10px;
     font-size: 14px;
   }
 
@@ -4403,24 +4367,16 @@ body,
     font-size: 13px;
   }
 
-  .omni-trigger,
+  .nav-right {
+    gap: 2px;
+    margin-right: -10px;
+  }
+
   .nav-ico-btn {
     min-width: 44px;
     min-height: 44px;
     height: 44px;
     justify-content: center;
-  }
-
-  .omni-trigger {
-    border-color: transparent;
-    background: transparent;
-    padding: 0;
-  }
-
-  .omni-trigger:hover,
-  .omni-trigger.is-open {
-    border-color: transparent;
-    background: var(--hover);
   }
 
   .omni-kbd {
