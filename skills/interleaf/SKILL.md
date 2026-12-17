@@ -2,7 +2,7 @@
 name: interleaf
 description: >-
   Author, validate, format, and query plain-text Bible study files (.leaf) using the
-  Interleaf v0.1 format (tentative name). Use when creating or editing Scripture highlights,
+  Interleaf v0.1 format. Use when creating or editing Scripture highlights,
   cross-references, chains, margin notes/outlines, Strong's marking rules, or declarative
   queries with strict human/AI blame.
 ---

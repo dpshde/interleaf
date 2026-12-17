@@ -1,0 +1,95 @@
+name: Release leaf CLI
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build & Publish leaf binaries
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup mise
+        uses: jdx/mise-action@v2
+        with:
+          install: false
+
+      - name: Setup Rust (stable + wasm32-unknown-unknown)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Cache Cargo dependencies and artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates -> target
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.2.1"
+
+      - name: Cache Bun packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-bun-
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: cli/go.mod
+          cache: true
+          cache-dependency-path: cli/go.sum
+
+      - name: Install JS dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Verify full test & conformance suite
+        run: mise run check:all
+
+      - name: Cross-compile static leaf release tarballs
+        env:
+          LEAF_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && format('{0}', github.ref_name) || '0.1.0-dev' }}
+        run: |
+          LEAF_VERSION="${LEAF_VERSION#v}" mise run tui:cross
+          cat cli/dist/checksums.txt
+
+      - name: Smoke-test linux/amd64 release binary
+        run: |
+          smoke_dir="$(mktemp -d)"
+          tar -xzf cli/dist/leaf_linux_amd64.tar.gz -C "$smoke_dir"
+          "$smoke_dir/leaf" --version
+          "$smoke_dir/leaf" check examples/romans-8-study.leaf
+          rm -rf "$smoke_dir"
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" cli/dist/leaf_*.tar.gz cli/dist/checksums.txt --clobber
+          else
+            gh release create "$TAG" cli/dist/leaf_*.tar.gz cli/dist/checksums.txt \
+              --title "Interleaf ${TAG}" \
+              --generate-notes
+          fi

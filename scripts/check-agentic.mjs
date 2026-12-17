@@ -152,4 +152,31 @@ for (const m of llms.matchAll(/\]\((\/[^)]+)\)/g)) {
   assert(ok, `Broken local link in llms.txt: ${m[1]}`);
 }
 
-console.log(`ALL AGENTIC READINESS CHECKS PASSED (${checks} assertions, SKILL.md digest verified).`);
+// 5. Verify offline PWA artifacts (manifest, service worker caching /data/, icons)
+const manifest = JSON.parse(readDist("manifest.webmanifest"));
+assert(manifest.name === "Interleaf" && manifest.start_url === "/", "manifest.webmanifest invalid");
+const swJs = readDist("sw.js");
+assert(
+  swJs.includes('url.pathname.startsWith("/data/")') &&
+    swJs.includes("/data/corpus-bsb.json") &&
+    swJs.includes("/data/strongs-lexicon.json"),
+  "sw.js missing offline /data/ or corpus precache rules",
+);
+for (const icon of ["favicon.svg", "apple-touch-icon.png", "icon-192.png", "icon-512.png", "icon-maskable-512.png"]) {
+  assert(fs.existsSync(path.join(DIST, icon)), `Missing PWA icon dist/${icon}`);
+}
+
+// 6. Guard against stale "(tentative name)" branding in public outputs
+for (const [label, content] of [
+  ["index.html", html],
+  ["index.md", indexMd],
+  ["llms.txt", llms],
+  ["docs/index.html", docsHome],
+  ["about/index.html", readDist("about/index.html")],
+  ["about.md", readDist("about.md")],
+  ["skills/interleaf/SKILL.md", readDist("skills/interleaf/SKILL.md")],
+]) {
+  assert(!/tentative\b/i.test(content), `${label} still contains stale "tentative" branding`);
+}
+
+console.log(`ALL AGENTIC READINESS CHECKS PASSED (${checks} assertions, SKILL.md digest & PWA verified).`);

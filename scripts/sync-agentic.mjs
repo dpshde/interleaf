@@ -43,7 +43,7 @@ const agentSkillsIndex = {
       name: "interleaf",
       type: "skill-md",
       description:
-        "Author, validate, format, and query plain-text Bible study files (.leaf) using the Interleaf v0.1 format (tentative name). Covers strict human/AI blame, cross-chapter refs, multi-line note: outlines, read logs, Strong's rules, and declarative queries.",
+        "Author, validate, format, and query plain-text Bible study files (.leaf) using the Interleaf v0.1 format. Covers strict human/AI blame, cross-chapter refs, multi-line note: outlines, read logs, Strong's rules, and declarative queries.",
       url: "/.well-known/agent-skills/interleaf/SKILL.md",
       digest,
     },
@@ -103,7 +103,7 @@ const sitemap = [
 fs.writeFileSync(path.join(PUBLIC, "sitemap.xml"), sitemap);
 
 // 5. Emit lean, high-signal llms.txt
-const llmsTxt = `# Interleaf (tentative name)
+const llmsTxt = `# Interleaf
 
 > Agent-first, human-editable plain-text Bible study language (.leaf), zero-dependency Rust core, and calm Effect UI reader.
 
@@ -154,7 +154,7 @@ skill: "/skills/interleaf/SKILL.md"
 llms: "/llms.txt"
 ---
 
-# Interleaf *(tentative name)*
+# Interleaf
 
 **An agent-first, human-editable plain-text Bible study language (\`.leaf\`), zero-dependency Rust core, and calm book-style Effect UI reader.**
 
@@ -290,7 +290,7 @@ function renderTrustHtml({ slug, title, description, bodyHtml }) {
       </header>
       ${bodyHtml}
       <footer>
-        <span>Interleaf (tentative name) · MIT Open Source · DPS Labs</span>
+        <span>Interleaf · MIT Open Source · DPS Labs</span>
         <a href="/llms.txt">llms.txt</a>
         <a href="/sitemap.xml">sitemap.xml</a>
         <a href="https://github.com/dpshde/interleaf">GitHub</a>
@@ -306,10 +306,10 @@ const TRUST_PAGES = [
     slug: "about",
     title: "About Interleaf",
     description:
-      "About Interleaf (tentative name): an open-source, agent-first plain-text Bible study language (.leaf), zero-dependency Rust core, and Effect UI reader by DPS Labs.",
+      "About Interleaf: an open-source, agent-first plain-text Bible study language (.leaf), zero-dependency Rust core, and Effect UI reader by DPS Labs.",
     md: `# About Interleaf
 
-Interleaf (tentative working name) is an open-source, plain-text Bible study artifacts language (\`.leaf\`), a zero-dependency Rust core (\`interleaf-core\`), and a calm book-style web reader built with Effect UI by Dylan Shade at DPS Labs.
+Interleaf is an open-source, plain-text Bible study artifacts language (\`.leaf\`), a zero-dependency Rust core (\`interleaf-core\`), and a calm book-style web reader built with Effect UI by Dylan Shade at DPS Labs.
 
 ## Why Interleaf Exists
 
@@ -327,7 +327,7 @@ Readers and pastors pour decades into Bible highlights, margin notes, cross-refe
 Interleaf is created and maintained by Dylan Shade (DPS Labs) in Louisville, Kentucky, and released under the MIT License at https://github.com/dpshde/interleaf.
 `,
     bodyHtml: `<h1>About Interleaf</h1>
-      <p><strong>Interleaf</strong> <em>(tentative working name)</em> is an open-source, plain-text Bible study artifacts language (<code>.leaf</code>), a zero-dependency Rust core (<code>interleaf-core</code>), and a calm book-style web reader built with Effect UI by Dylan Shade at <strong>DPS Labs</strong>.</p>
+      <p><strong>Interleaf</strong> is an open-source, plain-text Bible study artifacts language (<code>.leaf</code>), a zero-dependency Rust core (<code>interleaf-core</code>), and a calm book-style web reader built with Effect UI by Dylan Shade at <strong>DPS Labs</strong>.</p>
       <h2>Why Interleaf Exists</h2>
       <p>Readers and pastors pour decades into Bible highlights, margin notes, cross-reference chains, and reading logs—yet most study software traps that work inside proprietary databases or cloud subscriptions. Interleaf draws inspiration from historic interleaved Bibles (blank study pages bound between printed Scripture pages) and durable plain-text tools: an entire 50-year Bible study fits cleanly in one readable, git-friendly UTF-8 text file (~2–3 MB).</p>
       <h2>Core Principles</h2>
@@ -684,6 +684,14 @@ if (fs.existsSync(path.join(ROOT, "src/data/route-bible-suggestions.json"))) {
 fs.writeFileSync(
   path.join(PUBLIC, "_headers"),
   [
+    "/*",
+    "  X-Content-Type-Options: nosniff",
+    "  Referrer-Policy: strict-origin-when-cross-origin",
+    "",
+    "/sw.js",
+    "  Cache-Control: no-cache",
+    "  Service-Worker-Allowed: /",
+    "",
     "/assets/*",
     "  Cache-Control: public, max-age=31536000, immutable",
     "",

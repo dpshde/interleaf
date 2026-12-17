@@ -632,7 +632,7 @@ function renderDocPageHtml(page, pages, groups, isIndex = false) {
         </article>
         ${pagerHtml}
         <footer class="doc-footer">
-          <span>Interleaf v0.1 (tentative name) · MIT · DPS Labs</span>
+          <span>Interleaf v0.1 · MIT · DPS Labs</span>
           <div class="doc-footer-links">
             <a href="${mdHref}">View as Markdown</a>
             <a href="/openapi.json">openapi.json</a>

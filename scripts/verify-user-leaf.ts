@@ -1983,6 +1983,36 @@ async function run() {
   );
   assert(afterDel.status === 401, "deleted account token must be rejected");
 
+  // 12. 404 HTML escaping + page/GitHub API security headers
+  const missingAssetsEnv = {
+    ...workerEnv,
+    ASSETS: { fetch: async () => new Response("not found", { status: 404 }) },
+  };
+  const xss404Res = await workerDefault.fetch(
+    new Request("https://interleaf.dpshade.workers.dev/missing/'&<img/onerror=1>"),
+    missingAssetsEnv,
+  );
+  const xss404Html = await xss404Res.text();
+  assert(xss404Res.status === 404, "unknown path must return 404");
+  assert(!xss404Html.includes("<img") && xss404Html.includes("&#39;&amp;"), "404 HTML must escape path characters");
+  assert(
+    xss404Res.headers.get("x-content-type-options") === "nosniff" &&
+      xss404Res.headers.get("x-frame-options") === "DENY" &&
+      xss404Res.headers.get("referrer-policy") === "strict-origin-when-cross-origin" &&
+      Boolean(xss404Res.headers.get("strict-transport-security")),
+    "404 HTML must include browser security headers",
+  );
+  const ghCfgRes = await workerDefault.fetch(
+    new Request("https://interleaf.dpshade.workers.dev/api/github/config"),
+    workerEnv,
+  );
+  assert(
+    ghCfgRes.status === 200 &&
+      ghCfgRes.headers.get("x-content-type-options") === "nosniff" &&
+      ghCfgRes.headers.get("x-frame-options") === "DENY",
+    "/api/github/config must include API security headers",
+  );
+
   console.log(`✓ Interleaf donated auth + UserLeafDO verification passed (${passed} assertions).`);
 }
 

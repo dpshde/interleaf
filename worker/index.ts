@@ -275,11 +275,40 @@ const MARKDOWN_ROUTES: Readonly<Record<string, string>> = {
 
 const HSTS_VALUE = "max-age=31536000; includeSubDomains";
 
+function escapeHtml(value: string): string {
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
 function withApiSecurityHeaders(request: Request, response: Response): Response {
   if (response.status === 101) return response;
   const headers = new Headers(response.headers);
   if (!headers.has("x-content-type-options")) headers.set("x-content-type-options", "nosniff");
   if (!headers.has("referrer-policy")) headers.set("referrer-policy", "no-referrer");
+  if (!headers.has("x-frame-options")) headers.set("x-frame-options", "DENY");
+  try {
+    if (new URL(request.url).protocol === "https:" && !headers.has("strict-transport-security")) {
+      headers.set("strict-transport-security", HSTS_VALUE);
+    }
+  } catch {
+    // Ignore malformed URLs
+  }
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
+function withPageSecurityHeaders(request: Request, response: Response): Response {
+  if (response.status === 101) return response;
+  const headers = new Headers(response.headers);
+  if (!headers.has("x-content-type-options")) headers.set("x-content-type-options", "nosniff");
+  if (!headers.has("referrer-policy")) headers.set("referrer-policy", "strict-origin-when-cross-origin");
   if (!headers.has("x-frame-options")) headers.set("x-frame-options", "DENY");
   try {
     if (new URL(request.url).protocol === "https:" && !headers.has("strict-transport-security")) {
@@ -610,7 +639,7 @@ export default {
 
     // Optional Single-Repo GitHub App OAuth exchange & refresh (zero server DB or stored user data)
     if (url.pathname.startsWith("/api/github/")) {
-      return handleGitHubApi(request, url, env);
+      return withApiSecurityHeaders(request, await handleGitHubApi(request, url, env));
     }
 
     // Optional extra UI views (`/graph`, `/landing`, `/s`) — serves the SPA shell cleanly
@@ -640,7 +669,7 @@ export default {
       const indexRes = await env.ASSETS.fetch(new Request(indexUrl, request));
       const headers = new Headers(indexRes.headers);
       headers.set("Vary", "Accept");
-      return new Response(indexRes.body, { status: indexRes.status, headers });
+      return withPageSecurityHeaders(request, new Response(indexRes.body, { status: indexRes.status, headers }));
     }
 
     // Rex-compatible structured search endpoint: `/docs/search.json?q=<terms>`
@@ -688,12 +717,15 @@ export default {
           },
         });
       }
-      return new Response(
-        `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>404 — Interleaf</title><link rel="icon" type="image/svg+xml" href="/favicon.svg"><link rel="shortcut icon" href="/favicon.ico"><link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png"></head><body style="max-width:600px;margin:48px auto;font-family:Georgia,serif;padding:0 24px"><h1>404 — Not Found</h1><p>The path <code>${url.pathname}</code> does not exist.</p><ul><li><a href="/">Interleaf Reader</a></li><li><a href="/docs">Interleaf Docs</a></li><li><a href="/about">About</a></li><li><a href="/llms.txt">llms.txt</a></li><li><a href="/SPEC.md">SPEC.md</a></li><li><a href="/sitemap.xml">sitemap.xml</a></li></ul></body></html>`,
-        {
-          status: 404,
-          headers: { "Content-Type": "text/html; charset=utf-8", Vary: "Accept" },
-        },
+      return withPageSecurityHeaders(
+        request,
+        new Response(
+          `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>404 — Interleaf</title><link rel="icon" type="image/svg+xml" href="/favicon.svg"><link rel="shortcut icon" href="/favicon.ico"><link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png"></head><body style="max-width:600px;margin:48px auto;font-family:Georgia,serif;padding:0 24px"><h1>404 — Not Found</h1><p>The path <code>${escapeHtml(url.pathname)}</code> does not exist.</p><ul><li><a href="/">Interleaf Reader</a></li><li><a href="/docs">Interleaf Docs</a></li><li><a href="/about">About</a></li><li><a href="/llms.txt">llms.txt</a></li><li><a href="/SPEC.md">SPEC.md</a></li><li><a href="/sitemap.xml">sitemap.xml</a></li></ul></body></html>`,
+          {
+            status: 404,
+            headers: { "Content-Type": "text/html; charset=utf-8", Vary: "Accept" },
+          },
+        ),
       );
     }
 
@@ -705,9 +737,9 @@ export default {
         headers.append("Link", '</.well-known/oauth-protected-resource>; rel="oauth-protected-resource"');
         headers.append("Link", '</.well-known/agent-skills/index.json>; rel="agent-skills"');
       }
-      return new Response(res.body, { status: res.status, headers });
+      return withPageSecurityHeaders(request, new Response(res.body, { status: res.status, headers }));
     }
-    return res;
+    return withPageSecurityHeaders(request, res);
   },
 
   async scheduled(

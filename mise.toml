@@ -20,9 +20,9 @@ outputs = ["src/core/interleaf_wasm.wasm", "cli/internal/leaf/interleaf_wasm.was
 run = "bun run build:wasm"
 
 [tasks."sync:agentic"]
-description = "Build /docs, emit public/openapi.json, llms.txt, sitemap.xml, and sync WASM + JS wrapper"
+description = "Build /docs, emit public/openapi.json, llms.txt, sitemap.xml, PWA assets, and sync WASM + JS wrapper"
 depends = ["wasm"]
-run = "node scripts/sync-agentic.mjs"
+run = "node scripts/sync-agentic.mjs && node scripts/sync-pwa.mjs"
 
 [tasks.build]
 description = "Build production Cloudflare Worker and client assets"
@@ -140,18 +140,28 @@ env = { CGO_ENABLED = "0" }
 run = "go run ./cmd/leaf mcp"
 
 [tasks."tui:cross"]
-description = "Cross-compile static leaf CLI/TUI/MCP release tarballs (darwin/linux x arm64/amd64) into cli/dist/"
+description = "Cross-compile static leaf CLI/TUI/MCP release tarballs (darwin/linux x arm64/amd64) and SHA-256 checksums into cli/dist/"
+depends = ["wasm"]
 dir = "cli"
 env = { CGO_ENABLED = "0" }
 run = """
-mkdir -p dist
+rm -rf dist && mkdir -p dist
+ver="${LEAF_VERSION:-0.1.0}"
 for target in darwin/arm64 darwin/amd64 linux/arm64 linux/amd64; do
   os="${target%/*}"
   arch="${target#*/}"
   out="dist/leaf_${os}_${arch}"
-  GOOS="$os" GOARCH="$arch" go build -ldflags="-s -w" -o "$out/leaf" ./cmd/leaf
+  GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags="-s -w -X main.version=${ver}" -o "$out/leaf" ./cmd/leaf
   tar -czf "dist/leaf_${os}_${arch}.tar.gz" -C "$out" leaf
   rm -rf "$out"
 done
-ls -lh dist/*.tar.gz
+(
+  cd dist
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum leaf_*.tar.gz > checksums.txt
+  else
+    shasum -a 256 leaf_*.tar.gz > checksums.txt
+  fi
+)
+ls -lh dist/*.tar.gz dist/checksums.txt
 """

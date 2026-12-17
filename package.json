@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": false,
   "type": "module",
-  "description": "Agent-first, human-editable plain-text Bible study artifacts language, strict-blame engine, and Effect UI reader (tentative name).",
+  "description": "Agent-first, human-editable plain-text Bible study artifacts language, strict-blame engine, and Effect UI reader.",
   "license": "MIT",
   "exports": {
     "./core": "./src/core/lang.ts",

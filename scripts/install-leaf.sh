@@ -36,15 +36,38 @@ mkdir -p "$BIN_DIR"
 
 ASSET="leaf_${OS}_${ARCH}.tar.gz"
 if [ "$VERSION" = "latest" ]; then
-  DOWNLOAD_URL="https://github.com/${REPO}/releases/latest/download/${ASSET}"
+  BASE_URL="https://github.com/${REPO}/releases/latest/download"
 else
-  DOWNLOAD_URL="https://github.com/${REPO}/releases/download/${VERSION}/${ASSET}"
+  BASE_URL="https://github.com/${REPO}/releases/download/${VERSION}"
 fi
+DOWNLOAD_URL="${BASE_URL}/${ASSET}"
+CHECKSUMS_URL="${BASE_URL}/checksums.txt"
+
+verify_checksum() {
+  file="$1"
+  sums="$2"
+  expected="$(awk -v name="$ASSET" '$2 == name || $2 == "*" name { print $1; exit }' "$sums")"
+  [ -n "$expected" ] || return 0
+  if command -v sha256sum >/dev/null 2>&1; then
+    actual="$(sha256sum "$file" | awk '{ print $1 }')"
+  elif command -v shasum >/dev/null 2>&1; then
+    actual="$(shasum -a 256 "$file" | awk '{ print $1 }')"
+  else
+    return 0
+  fi
+  if [ "$actual" != "$expected" ]; then
+    echo "Checksum mismatch for ${ASSET}: expected ${expected}, got ${actual}" >&2
+    return 1
+  fi
+}
 
 install_from_release() {
   TMP_DIR="$(mktemp -d)"
   trap 'rm -rf "$TMP_DIR"' EXIT INT TERM
   if curl -fsSL "$DOWNLOAD_URL" -o "${TMP_DIR}/${ASSET}" 2>/dev/null; then
+    if curl -fsSL "$CHECKSUMS_URL" -o "${TMP_DIR}/checksums.txt" 2>/dev/null; then
+      verify_checksum "${TMP_DIR}/${ASSET}" "${TMP_DIR}/checksums.txt" || return 1
+    fi
     tar -xzf "${TMP_DIR}/${ASSET}" -C "$TMP_DIR"
     if [ -f "${TMP_DIR}/leaf" ]; then
       install -m 755 "${TMP_DIR}/leaf" "${BIN_DIR}/leaf"
