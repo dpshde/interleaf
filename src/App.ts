@@ -7213,26 +7213,14 @@ export const App = Html.component({
                   ),
                 ),
                 h.div.class("disp-row disp-sync-row").children(
-                  h.span.class("disp-lbl").children("Study"),
-                  h.div.class("disp-export-group").children(
-                    h.button
-                      .class("disp-sync-btn")
-                      .attr("type", "button")
-                      .attr("title", "Download canonical .leaf study file")
-                      .on("click", Msg.ExportLeaf())
-                      .children(".leaf"),
-                    h.button
-                      .class("disp-sync-btn")
-                      .attr("type", "button")
-                      .attr("title", "Download clean Markdown (.md)")
-                      .on("click", Msg.ExportMarkdown({ wikilinks: false }))
-                      .children(".md"),
-                    h.button
-                      .class("disp-sync-btn")
-                      .attr("type", "button")
-                      .attr("title", "Live route.bible sync, local snapshots, Obsidian folder sync, and optional GitHub backup")
-                      .on("click", Msg.OpenSyncPanel())
-                      .children(
+                  h.span.class("disp-lbl").children("Sync"),
+                  h.button
+                    .class("disp-sync-btn")
+                    .attr("type", "button")
+                    .attr("title", "Live route.bible sync, local snapshots, Obsidian folder sync, and optional GitHub backup")
+                    .on("click", Msg.OpenSyncPanel())
+                    .children(
+                      h.span.class("disp-sync-label").children(
                         model.accountUserId
                           ? model.accountStatus === "connected"
                             ? "Live"
@@ -7243,9 +7231,9 @@ export const App = Html.component({
                               ? `${model.ghRepo}`
                               : "Sign in…",
                       ),
-                  ),
+                    ),
                 ),
-                h.div.class("disp-row disp-sync-row").children(
+                h.div.class("disp-row").children(
                   h.span.class("disp-lbl").children("Shortcuts"),
                   h.button
                     .class("disp-sync-btn")
@@ -7253,7 +7241,7 @@ export const App = Html.component({
                     .on("click", Msg.TogglePanel({ panel: "shortcuts" }))
                     .children(
                       icon(h, I.keyboard, 13),
-                      "Customize",
+                      h.span.class("disp-sync-label").children("Customize"),
                       (() => {
                         const k = formatShortcutCombo(resolveShortcutCombo("shortcuts", model.keybindings));
                         return k ? h.span.class("disp-kbd").children(k) : null;
