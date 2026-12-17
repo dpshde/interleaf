@@ -538,7 +538,7 @@ export async function executeColdBackupSync(input: {
           : formatDocumentWasm(
               mergeLeafForSyncWasm(input.localSource, remote.content, rec.lastBackedUpSource).merged,
             );
-      const changedLocal = normLeaf(nextLocal) !== normLeaf(input.localSource);
+      const changedLocal = hasSemanticLeafChanges(input.localSource, nextLocal);
       const cleanRec: StoredColdBackupRecord = {
         ...rec,
         lastRemoteSha: remote.sha,
@@ -568,7 +568,7 @@ export async function executeColdBackupSync(input: {
 
     if (remote.status === "ok") {
       const remoteChanged =
-        rec.lastRemoteSha !== remote.sha && normLeaf(remote.content) !== normLeaf(input.localSource);
+        rec.lastRemoteSha !== remote.sha && hasSemanticLeafChanges(remote.content, input.localSource);
       if (input.mode === "connect_merge" || (input.mode === "backup" && remoteChanged)) {
         // If local is empty header and remote has study content, adopt remote cleanly;
         // otherwise run lossless Rust WASM 3-way (or 2-way union) semantic merge!
@@ -579,7 +579,7 @@ export async function executeColdBackupSync(input: {
           const base = input.mode === "connect_merge" ? null : rec.lastBackedUpSource;
           const m = mergeLeafForSyncWasm(input.localSource, remote.content, base);
           targetSource = formatDocumentWasm(m.merged);
-          mergedFromRemote = normLeaf(targetSource) !== normLeaf(input.localSource);
+          mergedFromRemote = hasSemanticLeafChanges(input.localSource, targetSource);
         }
       }
     }

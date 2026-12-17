@@ -18,6 +18,7 @@ import {
   type Translation,
 } from "../core/bible";
 import { computeLineDiff, type DiffLine } from "../core/diff";
+import { computeSemanticLeafDiff, hasSemanticLeafChanges } from "../core/workspace";
 import {
   parseDocument,
   type Blame,
@@ -586,7 +587,7 @@ export function buildHistoryGraph(
   const last = commits[commits.length - 1];
   const hasWorkingChanges =
     !last ||
-    last.source.trimEnd() !== currentSource.trimEnd() ||
+    hasSemanticLeafChanges(last.source, currentSource) ||
     layersKey(last.layers) !== layersKey(currentLayers);
 
   if (hasWorkingChanges) {
@@ -610,7 +611,7 @@ export function buildHistoryGraph(
     const prevStats = prev
       ? nodes[i - 1].stats
       : { marks: 0, xrefs: 0, notes: 0, reads: 0, chains: 0, lines: 0 };
-    const diff = computeLineDiff(prev ? prev.source : "", entry.source);
+    const diff = computeSemanticLeafDiff(prev ? prev.source : "", entry.source);
 
     let addedLines = 0;
     let removedLines = 0;

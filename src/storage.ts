@@ -56,6 +56,7 @@ import {
   type ObsidianSyncOutcome,
 } from "./core/obsidian-sync";
 import { mergeLeafForSync } from "./core/sync-merge";
+import { hasSemanticLeafChanges } from "./core/workspace";
 import { loadBookBsb, loadBookKjv, loadFullBsbCorpus, loadKjvTranslation } from "./demo-provider";
 import { ensureFontStylesheet, ensureStudyTools, ensureWasmReady } from "./study-tools-loader";
 
@@ -1394,8 +1395,7 @@ export const PushGitHubStudy = Command.make(
       }
       const sameSource =
         activeGitHubConfig.baseSource !== null &&
-        activeGitHubConfig.baseSource.replace(/\r\n/g, "\n").trim() ===
-          localSource.replace(/\r\n/g, "\n").trim();
+        !hasSemanticLeafChanges(activeGitHubConfig.baseSource, localSource);
       const sameLayers = (activeGitHubConfig.syncedLayersSig ?? "") === computeLayersSignature(layers);
       if (sameSource && sameLayers) {
         return {
@@ -1925,7 +1925,11 @@ export async function exportGitBundleFile(args: {
   const last = args.commits[args.commits.length - 1];
   const layersKey = (ls: readonly SavedOverlayLayer[]) =>
     ls.map((l) => `${l.name}:${l.source}`).join("\0");
-  if (!last || last.source !== args.currentSource || layersKey(last.layers) !== layersKey(args.currentLayers)) {
+  if (
+    !last ||
+    hasSemanticLeafChanges(last.source, args.currentSource) ||
+    layersKey(last.layers) !== layersKey(args.currentLayers)
+  ) {
     list.push({
       message: last ? "Working snapshot" : "Initial study snapshot",
       timestampSec: Math.floor(Date.now() / 1000),

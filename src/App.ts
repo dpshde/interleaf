@@ -66,6 +66,7 @@ import {
   type ShortcutId,
 } from "./core/shortcuts";
 import { computeLayersSignature, makeBlankLeafSource, sanitizeLayerFilename } from "./core/github-sync";
+import { hasSemanticLeafChanges } from "./core/workspace";
 import {
   BOOK_BY_CODE,
   BOOKS,
@@ -3712,7 +3713,11 @@ function appendCommitIfChanged(
   layers: readonly OverlayLayer[],
 ): StudyCommit[] {
   const last = commits[commits.length - 1];
-  if (last && last.source === source && layersSignature(last.layers) === layersSignature(layers)) {
+  if (
+    last &&
+    !hasSemanticLeafChanges(last.source, source) &&
+    layersSignature(last.layers) === layersSignature(layers)
+  ) {
     return [...commits];
   }
   const nowSec = Math.floor(Date.now() / 1000);
@@ -3792,10 +3797,11 @@ function persistSourceCmds(
   extra: readonly AppCmd[] = [],
 ): AppCmd[] {
   const cmds: AppCmd[] = [...extra, persistCmd(next)];
+  const sourceChanged = hasSemanticLeafChanges(prev.source, next.source);
   const changed =
-    next.source !== prev.source ||
+    sourceChanged ||
     computeLayersSignature(next.layers) !== computeLayersSignature(prev.layers);
-  if (prev.accountUserId && next.source !== prev.source) {
+  if (prev.accountUserId && sourceChanged) {
     cmds.push(SendAccountEdit.make({ source: next.source }));
   }
   if (
@@ -3821,7 +3827,9 @@ function nextSyncStatusAfterEdit(
 ): GitHubSyncStatus {
   const layersChanged =
     nextLayers !== undefined && computeLayersSignature(nextLayers) !== computeLayersSignature(prev.layers);
-  if (!isGitHubConnected(prev) || (nextSource === prev.source && !layersChanged)) return prev.ghStatus;
+  if (!isGitHubConnected(prev) || (!hasSemanticLeafChanges(prev.source, nextSource) && !layersChanged)) {
+    return prev.ghStatus;
+  }
   if (prev.ghStatus === "needs_init" || prev.ghStatus === "needs_choice") return prev.ghStatus;
   return prev.ghStatus === "offline" ? "offline" : "pending";
 }
@@ -6256,7 +6264,7 @@ export const App = Html.component({
           if (
             type === "snapshot" &&
             localHasContent &&
-            (!serverHasContent || ($.model.accountJustSignedIn && source.trim() !== $.model.source.trim()))
+            (!serverHasContent || ($.model.accountJustSignedIn && hasSemanticLeafChanges(source, $.model.source)))
           ) {
             const nextModel = {
               ...$.model,
@@ -6279,7 +6287,7 @@ export const App = Html.component({
             );
           }
 
-          const changed = !self && source !== $.model.source;
+          const changed = !self && hasSemanticLeafChanges($.model.source, source);
           const nextCommits =
             changed && localHasContent
               ? appendCommitIfChanged($.model.commits, "Auto-save before account sync", $.model.source, $.model.layers)
@@ -10428,7 +10436,7 @@ export const App = Html.component({
                     const latest = model.commits[model.commits.length - 1];
                     const isDirty =
                       !latest ||
-                      latest.source !== model.source ||
+                      hasSemanticLeafChanges(latest.source, model.source) ||
                       layersSignature(latest.layers) !== layersSignature(model.layers);
                     const connected = isGitHubConnected(model);
                     const isPresetWorkspace = PRESETS.some((p) => p.id === model.presetId);
@@ -10438,8 +10446,7 @@ export const App = Html.component({
                       connected &&
                       (!model.ghRemoteExists ||
                         model.ghSyncedSource === null ||
-                        model.source.replace(/\r\n/g, "\n").trim() !==
-                          model.ghSyncedSource.replace(/\r\n/g, "\n").trim());
+                        hasSemanticLeafChanges(model.ghSyncedSource, model.source));
                     const layersAheadOfGitHub =
                       connected && computeLayersSignature(model.layers) !== model.ghSyncedLayersSig;
                     const isAheadOfGitHub = sourceAheadOfGitHub || layersAheadOfGitHub;
@@ -10806,7 +10813,7 @@ export const App = Html.component({
                                 const isExpanded = model.expandedCommitId === "working";
                                 const diffData =
                                   isExpanded && tools
-                                    ? tools.summarizeDiff(diffBaseSource, model.source, 2)
+                                    ? tools.summarizeSemanticLeafDiff(diffBaseSource, model.source, 2)
                                     : null;
                                 return h.div.key("working").class("history-item is-working").children(
                                   h.div.class("history-item-head").children(
@@ -10866,7 +10873,7 @@ export const App = Html.component({
                                 isExpanded && model.ghLoadedDiff?.sha === rc.sha ? model.ghLoadedDiff : null;
                               const diffData =
                                 loadedDiff && tools
-                                  ? tools.summarizeDiff(loadedDiff.parentSource, loadedDiff.currentSource, 2)
+                                  ? tools.summarizeSemanticLeafDiff(loadedDiff.parentSource, loadedDiff.currentSource, 2)
                                   : null;
                               const isRestoring = model.ghRestoringSha === rc.sha;
                               return h.div.key(`rc:${rc.sha}`).class("history-item").children(
@@ -10942,7 +10949,7 @@ export const App = Html.component({
                               const isExpanded = model.expandedCommitId === c.id;
                               const diffData =
                                 isExpanded && tools
-                                  ? tools.summarizeDiff(prevCommit?.source ?? "", c.source, 2)
+                                  ? tools.summarizeSemanticLeafDiff(prevCommit?.source ?? "", c.source, 2)
                                   : null;
                               return h.div.key(c.id).class("history-item").children(
                                 h.div.class("history-item-head").children(

@@ -251,6 +251,7 @@ fn merge_tags(base: &[String], extra: &[String]) -> Vec<String> {
             }
         }
     }
+    out.sort();
     out
 }
 
@@ -530,12 +531,13 @@ pub fn combine_documents_to_source(
         }
 
         for r in &doc.rules {
+            let norm_apply_tags = merge_tags(&r.apply_tags, &[]);
             let key = format!(
                 "{}|{}|{}|{}|{}",
                 r.name,
                 r.where_expr,
                 r.style.as_deref().unwrap_or(""),
-                r.apply_tags.join(","),
+                norm_apply_tags.join(","),
                 r.blame.by
             );
             if opts.dedupe && !seen_rules.insert(key) {
@@ -543,6 +545,7 @@ pub fn combine_documents_to_source(
                 continue;
             }
             let mut rc = r.clone();
+            rc.apply_tags = norm_apply_tags;
             if rc.style.is_some() {
                 rc.tags = merge_tags(&r.tags, &per_file_tags);
             }
@@ -933,7 +936,22 @@ fn merge_keyed_map<T: Clone>(
         let r = remote_map.get(key);
         let b = base_map.and_then(|m| m.get(key));
         match (l, r) {
-            (Some(lv), Some(rv)) => out.push(combine_both(lv, rv)),
+            (Some(lv), Some(rv)) => {
+                if let Some(bv) = b {
+                    let b_sig = sig_of(bv);
+                    let l_sig = sig_of(lv);
+                    let r_sig = sig_of(rv);
+                    if l_sig == b_sig && r_sig != b_sig {
+                        out.push(rv.clone());
+                        continue;
+                    }
+                    if r_sig == b_sig && l_sig != b_sig {
+                        out.push(lv.clone());
+                        continue;
+                    }
+                }
+                out.push(combine_both(lv, rv));
+            }
             (Some(lv), None) => {
                 if b.is_some_and(|bv| sig_of(bv) == sig_of(lv)) {
                     stats.respected_deletions += 1;
@@ -1054,7 +1072,8 @@ pub fn merge_leaf_for_sync(
                         tr.as_deref().unwrap_or(""),
                         blame.by
                     );
-                    idx.marks.insert(k, (ref_str.clone(), style.clone(), quote.clone(), tr.clone(), tags.clone(), blame.clone()));
+                    let norm_tags = merge_tags(tags, &[]);
+                    idx.marks.insert(k, (ref_str.clone(), style.clone(), quote.clone(), tr.clone(), norm_tags, blame.clone()));
                 }
                 Artifact::Xref { from, to, bidirectional, rel, blame, from_chain, .. } => {
                     if *from_chain {
@@ -1069,7 +1088,8 @@ pub fn merge_leaf_for_sync(
                 }
                 Artifact::Note { ref_str, text, tags, blame, .. } => {
                     let k = format!("{ref_str}|{}|{}", text.trim(), blame.by);
-                    idx.notes.insert(k, (ref_str.clone(), text.clone(), tags.clone(), blame.clone()));
+                    let norm_tags = merge_tags(tags, &[]);
+                    idx.notes.insert(k, (ref_str.clone(), text.clone(), norm_tags, blame.clone()));
                 }
                 Artifact::Read { ref_str, date, plan, tr, blame, .. } => {
                     let k = format!(
@@ -1087,15 +1107,18 @@ pub fn merge_leaf_for_sync(
             idx.chains.insert(k, c.clone());
         }
         for r in &doc.rules {
+            let mut norm_rule = r.clone();
+            norm_rule.tags = merge_tags(&r.tags, &[]);
+            norm_rule.apply_tags = merge_tags(&r.apply_tags, &[]);
             let k = format!(
                 "{}|{}|{}|{}|{}",
-                r.name,
-                r.where_expr,
-                r.style.as_deref().unwrap_or(""),
-                r.apply_tags.join(","),
-                r.blame.by
+                norm_rule.name,
+                norm_rule.where_expr,
+                norm_rule.style.as_deref().unwrap_or(""),
+                norm_rule.apply_tags.join(","),
+                norm_rule.blame.by
             );
-            idx.rules.insert(k, r.clone());
+            idx.rules.insert(k, norm_rule);
         }
         idx
     };

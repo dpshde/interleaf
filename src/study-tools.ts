@@ -70,10 +70,15 @@ export {
 } from "./core/format";
 export { initInterleafWasm } from "./core/wasm-bridge";
 export {
+  canonicalizeDocument,
   combineDocumentsToSource,
+  computeSemanticLeafDiff,
+  hasSemanticLeafChanges,
   mergeDocuments,
   normalizeTag,
   orderDocument,
+  prepareSemanticLeafDiffPair,
+  summarizeSemanticLeafDiff,
   tagFromFilename,
   type OrderMode,
 } from "./core/workspace";

@@ -457,6 +457,91 @@ chain "Beta"
     }
 
     #[test]
+    fn tag_order_canonicalization_in_format_and_merge() {
+        let unsorted = r#"title "DPS Prim Library"
+v11n eng
+by human:dylan
+
+@ACT.20.7
+  mark underline #saved #route-bible [date 2026-10-24]
+  note: #zeta #alpha [date 2026-10-07]
+    - Paul spoke with the believers.
+
+@ROM.5.3-5
+  mark gold "quote #z #a inside" #saved #route-bible #saved [date 2026-11-03]
+  note "Single line #z #a" #second #first
+
+rule "Auto tag"
+  where kind = note and text ~ /Paul/i
+  mark gold #z #a
+  tag #zeta #alpha
+"#;
+        let sorted = unsorted
+            .replace("#saved #route-bible #saved", "#route-bible #saved")
+            .replace("#saved #route-bible", "#route-bible #saved")
+            .replace("#zeta #alpha", "#alpha #zeta")
+            .replace("#second #first", "#first #second")
+            .replace("mark gold #z #a", "mark gold #a #z");
+
+        let fmt_unsorted = format_document(unsorted);
+        let fmt_sorted = format_document(&sorted);
+        assert_eq!(
+            fmt_unsorted, fmt_sorted,
+            "format_document must emit identical output regardless of input tag order or duplicate tags"
+        );
+        assert!(
+            fmt_unsorted.contains("mark gold \"quote #z #a inside\" #route-bible #saved [date 2026-11-03]"),
+            "format_document must preserve quoted text verbatim while sorting trailing tags: {fmt_unsorted}"
+        );
+        assert!(
+            fmt_unsorted.contains("note \"Single line #z #a\" #first #second"),
+            "format_document must sort single-line note tags without touching quoted text"
+        );
+        assert!(
+            fmt_unsorted.contains("  note: #alpha #zeta [date 2026-10-07]"),
+            "format_document must sort multi-line note tags"
+        );
+        assert!(
+            fmt_unsorted.contains("  tag #alpha #zeta"),
+            "format_document must sort rule apply tags"
+        );
+        assert_eq!(fmt_unsorted, format_document(&fmt_unsorted), "format_document must remain idempotent");
+
+        // Inline comments and invalid stray tokens are left intact by format_document
+        let with_comment = "by human:dylan\n@ROM.8.1\n  mark gold #z #a # keep comment\n";
+        assert!(
+            format_document(with_comment).contains("# keep comment"),
+            "format_document must never strip inline comments"
+        );
+
+        // Combining duplicate marks/rules with swapped tag order must deduplicate cleanly
+        let dup_combo = combine_documents_to_source(
+            &[
+                LeafSourceFile { name: "a.leaf".into(), source: unsorted.into() },
+                LeafSourceFile { name: "b.leaf".into(), source: sorted.clone() },
+            ],
+            &CombineOptions { dedupe: true, ..Default::default() },
+        );
+        assert_eq!(dup_combo.skipped_duplicates, 5, "swapped-tag duplicates must be deduplicated");
+
+        // 3-way sync merge treats tag-order swaps as identical (no false conflict, respects tag removal)
+        let base = "by human:dylan\n\n@ACT.20.7\n  mark underline #saved #route-bible [date 2026-10-24]\n";
+        let local_swapped = "by human:dylan\n\n@ACT.20.7\n  mark underline #route-bible #saved [date 2026-10-24]\n";
+        let remote_removed_saved = "by human:dylan\n\n@ACT.20.7\n  mark underline #route-bible [date 2026-10-24]\n";
+        let merged = merge_leaf_for_sync(local_swapped, remote_removed_saved, Some(base));
+        assert!(
+            !merged.merged.contains("#saved"),
+            "tag-order swap on local must not conflict with or resurrect tag removed on remote: {}",
+            merged.merged
+        );
+        assert!(
+            merged.merged.contains("mark underline #route-bible [date 2026-10-24]"),
+            "merged mark must keep remaining tag: {}",
+            merged.merged
+        );
+    }
+
+    #[test]
     fn deterministic_auto_tag_rules_on_notes_and_marks() {
         let src = r#"by human:dylan
 

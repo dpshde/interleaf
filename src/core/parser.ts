@@ -546,7 +546,7 @@ export function applyRuleToSource(
         .map((t) => (t.startsWith("#") ? t : `#${t.replace(/[^a-zA-Z0-9_-]/g, "").toLowerCase()}`))
         .filter((t) => t.length > 1),
     ),
-  );
+  ).sort();
   const tagSuffix = cleanTags.length > 0 ? ` ${cleanTags.join(" ")}` : "";
 
   // Smart upsert: if a human rule with the same `where` clause already exists, update its style/tags in place

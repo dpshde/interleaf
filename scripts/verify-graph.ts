@@ -6,6 +6,11 @@ import { parseDocument } from "../src/core/parser";
 import { PRESETS } from "../src/core/presets";
 import { initInterleafWasm } from "../src/core/wasm-bridge";
 import {
+  computeSemanticLeafDiff,
+  hasSemanticLeafChanges,
+  summarizeSemanticLeafDiff,
+} from "../src/core/workspace";
+import {
   buildHistoryGraph,
   buildXrefGraph,
   computeLineDiff,
@@ -99,5 +104,71 @@ assert(Boolean(addRow?.inlineSpans?.some((s) => s.changed && s.text.includes("go
 const styledSegs = styleLeafDiffLine(addRow!);
 assert(styledSegs.some((s) => s.tokenKind === "tag" && s.changed) && styledSegs.some((s) => s.tokenKind === "kw" && !s.changed), "styleLeafDiffLine intersects .leaf syntax tokens with inline change spans");
 assert(buildDiffHunks(leafDiff.lines, 1)[0].header.startsWith("@@ -1,"), "hunk header formats line ranges");
+
+// Regression checks: tag-order swaps & block reorderings never trigger false working changes or diff noise
+const unsortedHead = [
+  'title "DPS Prim Library"',
+  "v11n eng",
+  "by human:dylan",
+  "",
+  "@ACT.20.7",
+  "  mark underline #saved #route-bible [date 2026-10-24]",
+  "  note: #route-bible [date 2026-10-07]",
+  "    - Paul spoke with the believers.",
+  "",
+  "@ROM.5.3-5",
+  "  mark gold #route-bible [date 2026-11-03]",
+  "  mark underline #saved #route-bible [date 2026-10-24]",
+  "",
+].join("\n");
+const sortedTagOnly = unsortedHead.replaceAll("#saved #route-bible", "#route-bible #saved");
+
+assert(!hasSemanticLeafChanges(unsortedHead, sortedTagOnly), "tag-order-only swap has 0 semantic changes");
+const tagSwapSummary = summarizeSemanticLeafDiff(unsortedHead, sortedTagOnly, 2);
+assert(
+  tagSwapSummary.added === 0 && tagSwapSummary.removed === 0 && tagSwapSummary.hunks.length === 0,
+  `tag-order-only swap must produce empty diff (got +${tagSwapSummary.added}/-${tagSwapSummary.removed})`,
+);
+const tagSwapHistory = buildHistoryGraph(
+  [{ id: "h1", message: "HEAD", timestampSec: 1734200000, source: unsortedHead, layers: [] }],
+  sortedTagOnly,
+  [],
+);
+assert(
+  !tagSwapHistory.hasWorkingChanges && tagSwapHistory.commits.length === 1,
+  "buildHistoryGraph must not mark tag-order-only swap as uncommitted working changes",
+);
+
+// Mixed real edit + legacy tag-order swap: diff must show ONLY the real change and 0 tag-swap lines
+const withExtraNote = `${unsortedHead}\n@ROM.8.1\n  note "No condemnation in Christ." #grace\n`;
+const editedAndSorted = sortedTagOnly;
+assert(hasSemanticLeafChanges(withExtraNote, editedAndSorted), "real note deletion must register as semantic change");
+const mixedDiff = summarizeSemanticLeafDiff(withExtraNote, editedAndSorted, 2);
+const changedLines = mixedDiff.lines.filter((l) => l.kind !== "context");
+assert(
+  changedLines.some((l) => l.kind === "del" && l.text.includes("No condemnation in Christ.")),
+  "mixed semantic diff must retain real deleted note",
+);
+assert(
+  !changedLines.some((l) => l.text.includes("mark underline")),
+  `mixed semantic diff must exclude untouched tag-swapped lines (got: ${changedLines.map((l) => l.text).join(" | ")})`,
+);
+assert(
+  computeSemanticLeafDiff(unsortedHead, sortedTagOnly).every((l) => l.kind === "context"),
+  "computeSemanticLeafDiff returns context-only lines for tag swaps",
+);
+
+// Empty base vs non-empty doc must never fabricate default header deletions
+const initialDiff = summarizeSemanticLeafDiff("", sortedTagOnly, 2);
+assert(initialDiff.removed === 0 && initialDiff.added > 0, "empty base semantic diff must have 0 removals");
+
+// Syntax errors fall back to raw diff so broken edits in the script editor are never silently hidden
+const brokenDraft = `${sortedTagOnly}\n@ROM.8.1\n  mark bogus_style #grace\n`;
+assert(hasSemanticLeafChanges(sortedTagOnly, brokenDraft), "parse errors must still surface as uncommitted edits");
+const brokenDiff = summarizeSemanticLeafDiff(sortedTagOnly, brokenDraft, 2);
+assert(
+  brokenDiff.lines.some((l) => l.kind === "add" && l.text.includes("mark bogus_style")),
+  "parse errors must remain visible in diff output",
+);
 
 console.log(`ALL GRAPH EXTENSION CHECKS PASSED (${checks} assertions).`);

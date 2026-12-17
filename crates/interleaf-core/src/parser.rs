@@ -318,18 +318,22 @@ fn strip_comment(line: &str) -> &str {
     line
 }
 
+#[inline]
+fn is_valid_tag(tok: &str) -> bool {
+    let b = tok.as_bytes();
+    b.len() >= 2
+        && b[0] == b'#'
+        && b[1].is_ascii_alphabetic()
+        && b[2..].iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_' || *c == b'-')
+}
+
 fn parse_tags_strict(raw: &str, line: usize, diags: &mut Vec<Diagnostic>) -> Vec<String> {
     if raw.is_empty() {
         return Vec::new();
     }
     let mut tags = Vec::new();
     for tok in raw.split_whitespace() {
-        let b = tok.as_bytes();
-        let valid_tag = b.len() >= 2
-            && b[0] == b'#'
-            && b[1].is_ascii_alphabetic()
-            && b[2..].iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_' || *c == b'-');
-        if valid_tag {
+        if is_valid_tag(tok) {
             tags.push(tok.to_string());
         } else {
             diags.push(Diagnostic::new(
@@ -341,6 +345,116 @@ fn parse_tags_strict(raw: &str, line: usize, diags: &mut Vec<Diagnostic>) -> Vec
         }
     }
     tags
+}
+
+fn find_quoted_prefix_end(s: &str) -> Option<usize> {
+    if !s.starts_with('"') {
+        return None;
+    }
+    let mut escaped = false;
+    for (i, ch) in s[1..].char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' {
+            escaped = true;
+            continue;
+        }
+        if ch == '"' {
+            return Some(i + 1);
+        }
+    }
+    None
+}
+
+fn canonicalize_tag_tail(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Some(String::new());
+    }
+    let mut tags: Vec<&str> = Vec::new();
+    for tok in trimmed.split_whitespace() {
+        if !is_valid_tag(tok) {
+            return None;
+        }
+        tags.push(tok);
+    }
+    tags.sort();
+    tags.dedup();
+    Some(tags.join(" "))
+}
+
+fn canonicalize_statement_tags(body: &str) -> String {
+    if body == "note:" {
+        return "note:".to_string();
+    }
+    if let Some(rest) = body.strip_prefix("note: ") {
+        if let Some(sorted) = canonicalize_tag_tail(rest) {
+            return if sorted.is_empty() {
+                "note:".to_string()
+            } else {
+                format!("note: {sorted}")
+            };
+        }
+        return body.to_string();
+    }
+    if let Some(rest) = body.strip_prefix("tag ") {
+        if let Some(sorted) = canonicalize_tag_tail(rest) {
+            if !sorted.is_empty() {
+                return format!("tag {sorted}");
+            }
+        }
+        return body.to_string();
+    }
+    if let Some(rest) = body.strip_prefix("mark ") {
+        let rest = rest.trim();
+        let (st, after_style) = match rest.find(char::is_whitespace) {
+            Some(i) => (&rest[..i], rest[i..].trim()),
+            None => (rest, ""),
+        };
+        if after_style.is_empty() {
+            return format!("mark {st}");
+        }
+        if after_style.starts_with('"') {
+            if let Some(end_idx) = find_quoted_prefix_end(after_style) {
+                let quote_slice = &after_style[..=end_idx];
+                let tail = after_style[end_idx + 1..].trim();
+                if let Some(sorted) = canonicalize_tag_tail(tail) {
+                    return if sorted.is_empty() {
+                        format!("mark {st} {quote_slice}")
+                    } else {
+                        format!("mark {st} {quote_slice} {sorted}")
+                    };
+                }
+            }
+            return body.to_string();
+        }
+        if let Some(sorted) = canonicalize_tag_tail(after_style) {
+            return if sorted.is_empty() {
+                format!("mark {st}")
+            } else {
+                format!("mark {st} {sorted}")
+            };
+        }
+        return body.to_string();
+    }
+    if let Some(rest) = body.strip_prefix("note ") {
+        let rest = rest.trim();
+        if let Some(end_idx) = find_quoted_prefix_end(rest) {
+            let quote_slice = &rest[..=end_idx];
+            let tail = rest[end_idx + 1..].trim();
+            if let Some(sorted) = canonicalize_tag_tail(tail) {
+                return if sorted.is_empty() {
+                    format!("note {quote_slice}")
+                } else {
+                    format!("note {quote_slice} {sorted}")
+                };
+            }
+        }
+        return body.to_string();
+    }
+    body.to_string()
 }
 
 fn parse_quoted_prefix(s: &str) -> Option<(String, &str)> {
@@ -1016,6 +1130,7 @@ pub fn format_document(source: &str) -> String {
         }
         if trimmed.starts_with("note:") {
             let (body, meta, _) = split_trailing_bracket(trimmed);
+            let body = canonicalize_statement_tags(body);
             let fm = meta.as_ref().map(format_meta).unwrap_or_default();
             out.push(if fm.is_empty() { format!("  {body}") } else { format!("  {body} [{fm}]") });
             in_note = true;
@@ -1051,6 +1166,7 @@ pub fn format_document(source: &str) -> String {
             continue;
         }
         let (body, meta, _) = split_trailing_bracket(trimmed);
+        let body = canonicalize_statement_tags(body);
         let fm = meta.as_ref().map(format_meta).unwrap_or_default();
         out.push(if fm.is_empty() { format!("  {body}") } else { format!("  {body} [{fm}]") });
     }
