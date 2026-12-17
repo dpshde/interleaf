@@ -1,6 +1,9 @@
 package leaf
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -110,5 +113,134 @@ func TestEvaluateQueryAndMarkdown(t *testing.T) {
 	md := ExportMarkdown(doc, true)
 	if !strings.Contains(md, "[[ROM.8.28|Romans 8:28]]") || !strings.Contains(md, "proposed by ai:study-agent") {
 		t.Fatalf("unexpected markdown export:\n%s", md)
+	}
+}
+
+func TestTagOrderCanonicalizationAndConformanceVectors(t *testing.T) {
+	unsorted := strings.Join([]string{
+		`title "DPS Prim Library"`,
+		"v11n eng",
+		"by human:dylan",
+		"",
+		"@ACT.20.7",
+		"  mark underline #saved #route-bible #saved [date 2026-10-24]",
+		"  note: #zeta #alpha [date 2026-10-07]",
+		"    - Paul spoke with the believers.",
+		"",
+		"@ROM.5.3-5",
+		"  mark gold #route-bible [date 2026-11-03]",
+		"  mark underline #saved #route-bible [date 2026-10-24]",
+		"",
+	}, "\n")
+	sorted := strings.ReplaceAll(
+		strings.ReplaceAll(
+			strings.ReplaceAll(unsorted, "#saved #route-bible #saved", "#route-bible #saved"),
+			"#saved #route-bible",
+			"#route-bible #saved",
+		),
+		"#zeta #alpha",
+		"#alpha #zeta",
+	)
+
+	fmtUnsorted := Format(Parse(unsorted))
+	fmtSorted := Format(Parse(sorted))
+	if fmtUnsorted != fmtSorted {
+		t.Fatalf("Go Format must be invariant to tag order and duplicates:\n--- unsorted ---\n%s\n--- sorted ---\n%s", fmtUnsorted, fmtSorted)
+	}
+	if Format(Parse(fmtUnsorted)) != fmtUnsorted {
+		t.Fatalf("Go Format must be idempotent:\n%s", fmtUnsorted)
+	}
+	_, added := UnionMerge(Parse(unsorted), Parse(sorted))
+	if added != 0 {
+		t.Fatalf("UnionMerge of tag-swapped copy must add 0 artifacts, got %d", added)
+	}
+
+	// Verify shared conformance vectors (vectors/v0.1.json)
+	vecPath := filepath.Join("..", "..", "..", "vectors", "v0.1.json")
+	raw, err := os.ReadFile(vecPath)
+	if err != nil {
+		t.Fatalf("read %s: %v", vecPath, err)
+	}
+	var root struct {
+		QueryFixture string `json:"queryFixture"`
+		Documents    []struct {
+			ID               string   `json:"id"`
+			Source           string   `json:"source"`
+			ExpectErrors     []string `json:"expectErrors"`
+			ExpectArtifacts  *int     `json:"expectArtifacts"`
+			ExpectFirstBlame *struct {
+				By         string  `json:"by"`
+				Status     string  `json:"status"`
+				VerifiedBy *string `json:"verifiedBy"`
+			} `json:"expectFirstBlame"`
+		} `json:"documents"`
+	}
+	if err := json.Unmarshal(raw, &root); err != nil {
+		t.Fatalf("unmarshal vectors/v0.1.json: %v", err)
+	}
+	if len(root.Documents) == 0 {
+		t.Fatal("vectors/v0.1.json contained no documents")
+	}
+
+	// Query fixture must parse cleanly and format idempotently
+	qfDoc := Parse(root.QueryFixture)
+	for _, d := range qfDoc.Diagnostics {
+		if d.Severity == "error" {
+			t.Fatalf("queryFixture parse error: %+v", d)
+		}
+	}
+	qfFmt := Format(qfDoc)
+	if Format(Parse(qfFmt)) != qfFmt {
+		t.Fatalf("queryFixture Format is not idempotent")
+	}
+
+	for _, vec := range root.Documents {
+		doc := Parse(vec.Source)
+		var errs []Diagnostic
+		for _, d := range doc.Diagnostics {
+			if d.Severity == "error" {
+				errs = append(errs, d)
+			}
+		}
+		if len(vec.ExpectErrors) == 0 {
+			if len(errs) != 0 {
+				t.Errorf("%s: unexpected parse errors: %+v", vec.ID, errs)
+				continue
+			}
+			if vec.ExpectArtifacts != nil && len(doc.Artifacts) != *vec.ExpectArtifacts {
+				t.Errorf("%s: artifact count = %d, want %d", vec.ID, len(doc.Artifacts), *vec.ExpectArtifacts)
+			}
+			if vec.ExpectFirstBlame != nil {
+				if len(doc.Artifacts) == 0 {
+					t.Errorf("%s: expected first artifact for blame check", vec.ID)
+				} else {
+					b := doc.Artifacts[0].Blame
+					if b.By != vec.ExpectFirstBlame.By {
+						t.Errorf("%s: first blame.by = %q, want %q", vec.ID, b.By, vec.ExpectFirstBlame.By)
+					}
+					if b.Status != vec.ExpectFirstBlame.Status {
+						t.Errorf("%s: first blame.status = %q, want %q", vec.ID, b.Status, vec.ExpectFirstBlame.Status)
+					}
+					gotVB := ""
+					if b.VerifiedBy != nil {
+						gotVB = *b.VerifiedBy
+					}
+					wantVB := ""
+					if vec.ExpectFirstBlame.VerifiedBy != nil {
+						wantVB = *vec.ExpectFirstBlame.VerifiedBy
+					}
+					if gotVB != wantVB {
+						t.Errorf("%s: first blame.verifiedBy = %q, want %q", vec.ID, gotVB, wantVB)
+					}
+				}
+			}
+			f1 := Format(doc)
+			f2 := Format(Parse(f1))
+			if f1 != f2 {
+				t.Errorf("%s: Format is not idempotent\n--- f1 ---\n%s\n--- f2 ---\n%s", vec.ID, f1, f2)
+			}
+		} else if len(errs) == 0 {
+			t.Errorf("%s: expected error(s) %v, got 0 errors", vec.ID, vec.ExpectErrors)
+		}
 	}
 }

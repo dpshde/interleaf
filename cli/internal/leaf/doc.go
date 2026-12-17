@@ -189,11 +189,145 @@ var ValidRels = map[string]bool{
 }
 
 var (
-	reActor = regexp.MustCompile(`^(human|ai|source):[a-zA-Z0-9._-]+$`)
+	reActor = regexp.MustCompile(`^(human|ai|source|group|rule):[a-zA-Z0-9._-]+$`)
 	reDate  = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
-	reTag   = regexp.MustCompile(`^#[a-zA-Z0-9][a-zA-Z0-9/_:-]*$`)
+	reTag   = regexp.MustCompile(`^#[a-zA-Z][a-zA-Z0-9_-]*$`)
 	reRef   = regexp.MustCompile(`^[1-3]?[A-Z]{2,3}(\.\d+(\.\d+(-\d+)?)?)?(-([1-3]?[A-Z]{2,3}\.)?\d+(\.\d+)?)?$`)
 )
+
+func isValidISODate(d string) bool {
+	if !reDate.MatchString(d) {
+		return false
+	}
+	_, err := time.Parse("2006-01-02", d)
+	return err == nil
+}
+
+var validWhereFields = map[string]bool{
+	"ref": true, "from": true, "to": true, "links": true, "scope": true,
+	"book": true, "testament": true, "section": true, "by": true, "actor": true,
+	"status": true, "verified": true, "trusted": true, "style": true, "tag": true,
+	"rel": true, "plan": true, "tr": true, "date": true, "kind": true, "has": true,
+	"bidirectional": true, "file": true, "text": true, "strongs": true, "entity": true,
+}
+
+func validateRuleWhere(expr string) error {
+	expr = strings.TrimSpace(expr)
+	if expr == "" {
+		return fmt.Errorf("empty where expression")
+	}
+	// Split on top-level `and` / `or` outside quotes & regexes and check leading field name.
+	parts := splitWhereClauses(expr)
+	for _, raw := range parts {
+		clause := strings.TrimSpace(raw)
+		for strings.HasPrefix(clause, "(") {
+			clause = strings.TrimSpace(clause[1:])
+		}
+		for strings.HasSuffix(clause, ")") {
+			clause = strings.TrimSpace(clause[:len(clause)-1])
+		}
+		if rest, ok := cutPrefixWord(strings.ToLower(clause), "not"); ok {
+			clause = strings.TrimSpace(clause[len(clause)-len(rest):])
+			for strings.HasPrefix(clause, "(") {
+				clause = strings.TrimSpace(clause[1:])
+			}
+		}
+		if clause == "" {
+			continue
+		}
+		// Skip arrow predicates (`ROM.8 -> *`, `GAL.4 <-> ROM.8`, `ROM.8 -- *`)
+		if strings.Contains(clause, "->") || strings.Contains(clause, "--") {
+			continue
+		}
+		fields := strings.Fields(clause)
+		if len(fields) == 0 {
+			continue
+		}
+		head := strings.ToLower(fields[0])
+		if head == "has" {
+			continue
+		}
+		if i := strings.IndexAny(head, "=!<>~"); i > 0 {
+			head = head[:i]
+		}
+		if strings.HasPrefix(head, "text[") && strings.HasSuffix(head, "]") {
+			continue
+		}
+		if !validWhereFields[head] {
+			return fmt.Errorf("unknown where field '%s'", fields[0])
+		}
+	}
+	return nil
+}
+
+func splitWhereClauses(expr string) []string {
+	var out []string
+	var cur strings.Builder
+	inQuote := false
+	inRegex := false
+	escaped := false
+	i := 0
+	for i < len(expr) {
+		ch := expr[i]
+		if inQuote {
+			cur.WriteByte(ch)
+			if escaped {
+				escaped = false
+			} else if ch == '\\' {
+				escaped = true
+			} else if ch == '"' {
+				inQuote = false
+			}
+			i++
+			continue
+		}
+		if inRegex {
+			cur.WriteByte(ch)
+			if escaped {
+				escaped = false
+			} else if ch == '\\' {
+				escaped = true
+			} else if ch == '/' {
+				inRegex = false
+			}
+			i++
+			continue
+		}
+		if ch == '"' {
+			inQuote = true
+			cur.WriteByte(ch)
+			i++
+			continue
+		}
+		if ch == '/' {
+			inRegex = true
+			cur.WriteByte(ch)
+			i++
+			continue
+		}
+		if i > 0 && (expr[i-1] == ' ' || expr[i-1] == '\t' || expr[i-1] == ')') {
+			rem := strings.ToLower(expr[i:])
+			if strings.HasPrefix(rem, "and") && len(rem) > 3 && (rem[3] == ' ' || rem[3] == '\t' || rem[3] == '(') {
+				out = append(out, cur.String())
+				cur.Reset()
+				i += 3
+				continue
+			}
+			if strings.HasPrefix(rem, "or") && len(rem) > 2 && (rem[2] == ' ' || rem[2] == '\t' || rem[2] == '(') {
+				out = append(out, cur.String())
+				cur.Reset()
+				i += 2
+				continue
+			}
+		}
+		cur.WriteByte(ch)
+		i++
+	}
+	if cur.Len() > 0 {
+		out = append(out, cur.String())
+	}
+	return out
+}
 
 // NormalizeRef upper-cases and trims an OSIS ref (e.g. "jhn.3.16" -> "JHN.3.16").
 func NormalizeRef(raw string) string {
@@ -292,12 +426,14 @@ func Parse(source string) *Document {
 	}
 
 	var (
-		currentRefs  []string
-		inChain      *Chain
-		inRule       *Rule
-		note         *openNote
-		seenBody     bool
-		artifactSeq  int
+		currentRefs      []string
+		inChain          *Chain
+		inRule           *Rule
+		note             *openNote
+		seenBody         bool
+		artifactSeq      int
+		headerStatus     string
+		headerStatusLine int
 	)
 
 	flushNote := func() {
@@ -333,6 +469,21 @@ func Parse(source string) *Document {
 
 	flushChain := func() {
 		if inChain != nil {
+			if len(inChain.Refs) >= 2 {
+				for i := 0; i+1 < len(inChain.Refs); i++ {
+					artifactSeq++
+					doc.Artifacts = append(doc.Artifacts, Artifact{
+						Kind:          "xref",
+						ID:            fmt.Sprintf("chain:%d:%d", inChain.Line, artifactSeq),
+						From:          inChain.Refs[i],
+						To:            inChain.Refs[i+1],
+						Bidirectional: false,
+						Rel:           inChain.Rel,
+						Blame:         inChain.Blame,
+						Line:          inChain.Line,
+					})
+				}
+			}
 			doc.Chains = append(doc.Chains, *inChain)
 			inChain = nil
 		}
@@ -340,9 +491,40 @@ func Parse(source string) *Document {
 
 	flushRule := func() {
 		if inRule != nil {
+			if inRule.WhereExpr != "" {
+				if err := validateRuleWhere(inRule.WhereExpr); err != nil {
+					doc.Diagnostics = append(doc.Diagnostics, Diagnostic{
+						Line: inRule.Line, Severity: "error", Code: "E016",
+						Message: fmt.Sprintf("Invalid where: %v", err),
+					})
+				}
+			}
 			doc.Rules = append(doc.Rules, *inRule)
 			inRule = nil
 		}
+	}
+
+	resolveBlame := func(lineNo int, actor string, meta parsedMeta, effDate *string) Blame {
+		if meta.verifiedBy != nil && !strings.HasPrefix(*meta.verifiedBy, "human:") {
+			doc.Diagnostics = append(doc.Diagnostics, Diagnostic{
+				Line: lineNo, Severity: "error", Code: "E005",
+				Message: fmt.Sprintf("Only human:<id> can verify (got '%s')", *meta.verifiedBy),
+			})
+		}
+		if meta.deprecatedStatus != "" {
+			if strings.HasPrefix(actor, "ai:") && meta.deprecatedStatus == "verified" && meta.verifiedBy == nil {
+				doc.Diagnostics = append(doc.Diagnostics, Diagnostic{
+					Line: lineNo, Severity: "error", Code: "E003",
+					Message: fmt.Sprintf("AI actor '%s' cannot claim 'status verified'", actor),
+				})
+			} else {
+				doc.Diagnostics = append(doc.Diagnostics, Diagnostic{
+					Line: lineNo, Severity: "warning", Code: "W005",
+					Message: fmt.Sprintf("Redundant 'status %s'", meta.deprecatedStatus),
+				})
+			}
+		}
+		return makeBlame(actor, meta.verifiedBy, meta.verifiedDate, effDate)
 	}
 
 	headerBy := func() string {
@@ -410,9 +592,21 @@ func Parse(source string) *Document {
 					}
 					continue
 				}
+				if rest, ok := cutPrefixWord(trimmed, "translation"); ok {
+					doc.Diagnostics = append(doc.Diagnostics, Diagnostic{
+						Line: lineNo, Severity: "warning", Code: "W002",
+						Message: fmt.Sprintf("Deprecated file-level 'translation %s'; use per-statement [tr %s]", strings.TrimSpace(rest), strings.ToUpper(strings.TrimSpace(rest))),
+					})
+					continue
+				}
+				if rest, ok := cutPrefixWord(trimmed, "status"); ok {
+					headerStatus = strings.ToLower(strings.TrimSpace(rest))
+					headerStatusLine = lineNo
+					continue
+				}
 				if rest, ok := cutPrefixWord(trimmed, "date"); ok {
 					d := strings.TrimSpace(rest)
-					if reDate.MatchString(d) {
+					if isValidISODate(d) {
 						doc.Header.Date = strPtr(d)
 					} else {
 						doc.Diagnostics = append(doc.Diagnostics, Diagnostic{
@@ -471,7 +665,7 @@ func Parse(source string) *Document {
 					Name:  name,
 					Refs:  []string{},
 					Rel:   rel,
-					Blame: makeBlame(actor, meta.verifiedBy, meta.verifiedDate, date),
+					Blame: resolveBlame(lineNo, actor, meta, date),
 					Line:  lineNo,
 				}
 				continue
@@ -499,7 +693,7 @@ func Parse(source string) *Document {
 					Name:      name,
 					Tags:      []string{},
 					ApplyTags: []string{},
-					Blame:     makeBlame(actor, meta.verifiedBy, meta.verifiedDate, date),
+					Blame:     resolveBlame(lineNo, actor, meta, date),
 					Line:      lineNo,
 				}
 				continue
@@ -541,11 +735,8 @@ func Parse(source string) *Document {
 				continue
 			}
 			if rest, ok := cutPrefixWord(trimmed, "tag"); ok {
-				for _, tok := range strings.Fields(rest) {
-					if reTag.MatchString(tok) {
-						inRule.ApplyTags = append(inRule.ApplyTags, tok)
-					}
-				}
+				parsed := extractTagsStrict(rest, lineNo, &doc.Diagnostics)
+				inRule.ApplyTags = append(inRule.ApplyTags, parsed...)
 				continue
 			}
 			continue
@@ -576,12 +767,12 @@ func Parse(source string) *Document {
 		if effDate == nil {
 			effDate = doc.Header.Date
 		}
-		blame := makeBlame(actor, meta.verifiedBy, meta.verifiedDate, effDate)
+		blame := resolveBlame(lineNo, actor, meta, effDate)
 
 		// `note:` multiline block
 		if bodyWithoutMeta == "note:" || strings.HasPrefix(bodyWithoutMeta, "note: ") {
 			rest := strings.TrimSpace(strings.TrimPrefix(bodyWithoutMeta, "note:"))
-			tags := extractTags(rest)
+			tags := extractTagsStrict(rest, lineNo, &doc.Diagnostics)
 			note = &openNote{
 				line:       lineNo,
 				refs:       append([]string(nil), currentRefs...),
@@ -602,7 +793,7 @@ func Parse(source string) *Document {
 				})
 				continue
 			}
-			tags := extractTags(after)
+			tags := extractTagsStrict(after, lineNo, &doc.Diagnostics)
 			for _, r := range currentRefs {
 				artifactSeq++
 				doc.Artifacts = append(doc.Artifacts, Artifact{
@@ -641,7 +832,7 @@ func Parse(source string) *Document {
 					rem = after
 				}
 			}
-			tags := extractTags(rem)
+			tags := extractTagsStrict(rem, lineNo, &doc.Diagnostics)
 			for _, r := range currentRefs {
 				artifactSeq++
 				doc.Artifacts = append(doc.Artifacts, Artifact{
@@ -705,9 +896,9 @@ func Parse(source string) *Document {
 		if rest, ok := cutPrefixWord(bodyWithoutMeta, "read"); ok {
 			for _, dt := range strings.Split(rest, ",") {
 				d := strings.TrimSpace(dt)
-				if !reDate.MatchString(d) {
+				if !isValidISODate(d) {
 					doc.Diagnostics = append(doc.Diagnostics, Diagnostic{
-						Line: lineNo, Severity: "error", Code: "E006",
+						Line: lineNo, Severity: "error", Code: "E019",
 						Message: fmt.Sprintf("Invalid read date '%s'", d),
 					})
 					continue
@@ -739,6 +930,20 @@ func Parse(source string) *Document {
 	flushNote()
 	flushChain()
 	flushRule()
+
+	if headerStatus != "" {
+		if strings.HasPrefix(headerBy(), "ai:") && headerStatus == "verified" {
+			doc.Diagnostics = append(doc.Diagnostics, Diagnostic{
+				Line: headerStatusLine, Severity: "error", Code: "E003",
+				Message: fmt.Sprintf("AI actor '%s' cannot claim 'status verified'", headerBy()),
+			})
+		} else {
+			doc.Diagnostics = append(doc.Diagnostics, Diagnostic{
+				Line: headerStatusLine, Severity: "warning", Code: "W005",
+				Message: fmt.Sprintf("Redundant file-level 'status %s'", headerStatus),
+			})
+		}
+	}
 
 	if doc.Header.By == nil && len(doc.Artifacts) == 0 && len(doc.Chains) == 0 && len(doc.Rules) == 0 && strings.TrimSpace(source) != "" {
 		doc.Diagnostics = append(doc.Diagnostics, Diagnostic{
@@ -990,7 +1195,22 @@ func formatTags(tags []string) string {
 	if len(tags) == 0 {
 		return ""
 	}
-	sorted := append([]string(nil), tags...)
+	seen := make(map[string]struct{}, len(tags))
+	sorted := make([]string, 0, len(tags))
+	for _, t := range tags {
+		t = strings.TrimSpace(t)
+		if t == "" {
+			continue
+		}
+		if _, dup := seen[t]; dup {
+			continue
+		}
+		seen[t] = struct{}{}
+		sorted = append(sorted, t)
+	}
+	if len(sorted) == 0 {
+		return ""
+	}
 	sort.Strings(sorted)
 	return " " + strings.Join(sorted, " ")
 }
@@ -1028,13 +1248,14 @@ func formatMetaBracket(b Blame, docBy, docDate, rel, plan, tr string, includeDat
 // --- low-level lexing helpers ---
 
 type parsedMeta struct {
-	by           string
-	verifiedBy   *string
-	verifiedDate *string
-	date         *string
-	rel          string
-	plan         *string
-	tr           *string
+	by               string
+	deprecatedStatus string
+	verifiedBy       *string
+	verifiedDate     *string
+	date             *string
+	rel              string
+	plan             *string
+	tr               *string
 }
 
 func countLeadingSpaces(s string) int {
@@ -1184,19 +1405,23 @@ func parseBracketMeta(s string) (parsedMeta, bool) {
 	for _, part := range parts {
 		if rest, ok := cutPrefixWord(part, "by"); ok {
 			m.by = rest
+		} else if rest, ok := cutPrefixWord(part, "status"); ok {
+			m.deprecatedStatus = strings.ToLower(strings.TrimSpace(rest))
 		} else if rest, ok := cutPrefixWord(part, "verified"); ok {
 			fields := strings.Fields(rest)
 			if len(fields) >= 1 {
 				m.verifiedBy = strPtr(fields[0])
 			}
-			if len(fields) >= 2 && reDate.MatchString(fields[1]) {
+			if len(fields) >= 2 && isValidISODate(fields[1]) {
 				m.verifiedDate = strPtr(fields[1])
 			}
-		} else if rest, ok := cutPrefixWord(part, "date"); ok && reDate.MatchString(rest) {
+		} else if rest, ok := cutPrefixWord(part, "date"); ok && isValidISODate(rest) {
 			m.date = strPtr(rest)
 		} else if rest, ok := cutPrefixWord(part, "rel"); ok {
 			m.rel = strings.ToLower(rest)
 		} else if rest, ok := cutPrefixWord(part, "tr"); ok {
+			m.tr = strPtr(strings.ToUpper(rest))
+		} else if rest, ok := cutPrefixWord(part, "translation"); ok {
 			m.tr = strPtr(strings.ToUpper(rest))
 		} else if rest, ok := cutPrefixWord(part, "plan"); ok {
 			if q, _, err := parseQuotedString(rest); err == nil {
@@ -1209,11 +1434,16 @@ func parseBracketMeta(s string) (parsedMeta, bool) {
 	return m, true
 }
 
-func extractTags(s string) []string {
+func extractTagsStrict(s string, lineNo int, diags *[]Diagnostic) []string {
 	var tags []string
 	for _, tok := range strings.Fields(s) {
 		if reTag.MatchString(tok) {
 			tags = append(tags, tok)
+		} else {
+			*diags = append(*diags, Diagnostic{
+				Line: lineNo, Severity: "error", Code: "E018",
+				Message: fmt.Sprintf("Unrecognized trailing token '%s'. Only #tags or [...] metadata are allowed here.", tok),
+			})
 		}
 	}
 	return tags
