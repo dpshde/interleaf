@@ -453,6 +453,7 @@ const Msg = UiSchema.TaggedEnum({
   // ⌘K Omnibox
   OmniInput: { value: Schema.String, cursor: Schema.Number },
   OmniMove: { delta: Schema.Number },
+  OmniHoverAt: { index: Schema.Number },
   OmniConfirm: {},
   OmniConfirmAt: { index: Schema.Number },
   OmniTabComplete: { shift: Schema.Boolean },
@@ -3038,6 +3039,296 @@ function renderOmniTextWithAtRefs(
   );
 }
 
+function renderPreviewVerseSpans(
+  h: Html.H<Msg>,
+  text: string,
+  marks: readonly MarkArtifact[],
+  keyPrefix: string,
+): Array<View.Content<Msg>> {
+  const quotes = marks
+    .filter((m): m is MarkArtifact & { readonly quote: string } => Boolean(m.quote && m.quote.trim().length > 0))
+    .map((m) => ({ quote: m.quote.trim(), style: m.style }));
+  if (quotes.length === 0) return [h.text(text)];
+  const lower = text.toLowerCase();
+  const spans: Array<{ start: number; end: number; style: string }> = [];
+  for (const q of quotes) {
+    const idx = lower.indexOf(q.quote.toLowerCase());
+    if (idx !== -1) {
+      spans.push({ start: idx, end: idx + q.quote.length, style: q.style });
+    }
+  }
+  if (spans.length === 0) return [h.text(text)];
+  spans.sort((a, b) => a.start - b.start);
+  const out: Array<View.Content<Msg>> = [];
+  let cursor = 0;
+  for (let i = 0; i < spans.length; i++) {
+    const s = spans[i];
+    if (s.start < cursor) continue;
+    if (s.start > cursor) out.push(h.text(text.slice(cursor, s.start)));
+    out.push(
+      h.mark
+        .key(`${keyPrefix}:hl:${i}`)
+        .class(`book-hl hl-${s.style}`)
+        .children(text.slice(s.start, s.end)),
+    );
+    cursor = s.end;
+  }
+  if (cursor < text.length) out.push(h.text(text.slice(cursor)));
+  return out;
+}
+
+function extractOmniLeafBlock(
+  source: string,
+  targetLine: number | undefined,
+  tools: StudyTools | null,
+  maxLines = 4,
+): ReadonlyArray<{ readonly lineNo: number; readonly tokens: readonly HighlightToken[] }> {
+  const allTokens = getCachedScriptTokens(source, tools);
+  if (allTokens.length === 0) return [];
+  const rawLines = source.split(/\r?\n/);
+  if (targetLine && targetLine >= 1 && targetLine <= rawLines.length) {
+    const idx = targetLine - 1;
+    let anchorIdx = -1;
+    for (let i = idx; i >= 0; i--) {
+      if (rawLines[i].trimStart().startsWith("@")) {
+        anchorIdx = i;
+        break;
+      }
+      if (rawLines[i].trim() === "") break;
+    }
+    const picked: number[] = [];
+    if (anchorIdx !== -1 && anchorIdx !== idx) picked.push(anchorIdx);
+    picked.push(idx);
+    // Include indented continuation lines if multi-line note
+    for (let j = idx + 1; j < rawLines.length && picked.length < maxLines; j++) {
+      if (/^\s{4,}/.test(rawLines[j]) || /^\s+-/.test(rawLines[j])) {
+        picked.push(j);
+      } else {
+        break;
+      }
+    }
+    return picked.map((ln) => ({ lineNo: ln + 1, tokens: allTokens[ln] ?? [] }));
+  }
+  const out: Array<{ readonly lineNo: number; readonly tokens: readonly HighlightToken[] }> = [];
+  for (let i = 0; i < rawLines.length && out.length < maxLines; i++) {
+    if (rawLines[i].trim().length === 0) continue;
+    out.push({ lineNo: i + 1, tokens: allTokens[i] ?? [] });
+  }
+  return out;
+}
+
+function renderOmniLeafCodeBlock(
+  h: Html.H<Msg>,
+  lines: ReadonlyArray<{ readonly lineNo: number; readonly tokens: readonly HighlightToken[] }>,
+  keyPrefix: string,
+) {
+  if (lines.length === 0) return null;
+  return h.pre.class("omni-preview-code").children(
+    ...lines.map((line, li) =>
+      h.div
+        .key(`${keyPrefix}:ln:${line.lineNo}:${li}`)
+        .class("omni-preview-code-line")
+        .children(
+          ...(line.tokens.length > 0
+            ? line.tokens.map((tok, ti) =>
+                tok.kind === "plain"
+                  ? h.text(tok.text)
+                  : h.span.key(`${keyPrefix}:t:${li}:${ti}`).class(`tok-${tok.kind}`).children(tok.text),
+              )
+            : [h.text(" ")]),
+        ),
+    ),
+  );
+}
+
+function renderOmniPreviewPane(
+  h: Html.H<Msg>,
+  model: Model,
+  omniData: ReturnType<typeof buildOmniEntries>,
+  doc: ParsedDocument,
+  tools: StudyTools | null,
+) {
+  const active = omniData.entries[model.omniIndex] ?? omniData.entries[0] ?? null;
+  const foot = h.div.class("omni-preview-foot").children(
+    h.span.children("Enter to open"),
+    h.span.class("omni-preview-sep").children("·"),
+    h.span.children("↑↓ Navigate"),
+    h.span.class("omni-preview-sep").children("·"),
+    h.span.children("Tab Filter"),
+  );
+
+  if (!active) {
+    return h.aside.class("omni-preview-col").attr("aria-label", "Selection preview").children(
+      h.div.class("omni-preview-body").children(
+        h.div.class("omni-preview-kicker").children("STUDY INDEX"),
+        h.p.class("omni-preview-muted").children(
+          "Type a verse reference, Strong's word, #tag, or structured query to inspect passages and .leaf notes.",
+        ),
+      ),
+      foot,
+    );
+  }
+
+  let kicker = "PREVIEW";
+  let codeLines: ReadonlyArray<{ readonly lineNo: number; readonly tokens: readonly HighlightToken[] }> = [];
+  let verseRef: string | null = null;
+  let verseText: string | null = null;
+  let secondaryText: string | null = null;
+  let noteText: string | null = null;
+  let metaTags: readonly string[] = [];
+  let themeSpecimen: "paper" | "ink" | null = null;
+
+  const artifactRef = (a: Artifact): string => (a.kind === "xref" ? a.from : a.ref);
+  const isVerseLevelRef = (r: string): boolean => parseRef(r)?.verseStart !== null;
+
+  const firstVerseOfRef = (canonRef: string): string => {
+    const parsed = parseRef(canonRef);
+    if (!parsed || parsed.chapter === null) return `${model.currentChapter}.1`;
+    const v = parsed.verseStart ?? 1;
+    return `${parsed.book}.${parsed.chapter}.${v}`;
+  };
+
+  if (active.id === "q:ai") {
+    const aiArts = doc.artifacts.filter((a) => isUnverifiedAi(a.blame));
+    kicker = `PREVIEW · ${aiArts.length} UNVERIFIED AI ARTIFACT${aiArts.length === 1 ? "" : "S"}`;
+    const sample = aiArts[0];
+    if (sample) {
+      codeLines = extractOmniLeafBlock(model.source, sample.line, tools, 3);
+      verseRef = firstVerseOfRef(artifactRef(sample));
+      verseText = VERSE_BY_REF.get(verseRef)?.text[model.translation] ?? null;
+    } else {
+      secondaryText = "Every AI-proposed artifact in this study has been verified by a human reader.";
+    }
+  } else if (active.id === "q:nt-ot") {
+    const xrefs = doc.artifacts.filter((a) => a.kind === "xref");
+    kicker = `PREVIEW · ${xrefs.length} CROSS-REFERENCE${xrefs.length === 1 ? "" : "S"}`;
+    const sample = xrefs.find((a) => a.kind === "xref") ?? xrefs[0];
+    if (sample) {
+      codeLines = extractOmniLeafBlock(model.source, sample.line, tools, 3);
+      verseRef = firstVerseOfRef(artifactRef(sample));
+      verseText = VERSE_BY_REF.get(verseRef)?.text[model.translation] ?? null;
+    } else {
+      secondaryText = "Run `xrefs where NT -> OT` to list New Testament links back to Old Testament passages.";
+    }
+  } else if (active.id === "a:theme") {
+    const nextTheme: "paper" | "ink" = model.theme === "paper" ? "ink" : "paper";
+    const curVerseRef = `${model.currentChapter}.1`;
+    kicker = `PREVIEW · ${nextTheme === "ink" ? "MATTE SUMI INK" : "FOLD WHITE PAPER"}`;
+    themeSpecimen = nextTheme;
+    verseRef = curVerseRef;
+    verseText = VERSE_BY_REF.get(curVerseRef)?.text[model.translation] ?? null;
+    secondaryText =
+      nextTheme === "ink"
+        ? "Switch the reader to Matte Sumi Ink (#1B1A18) for low-light reading."
+        : "Switch the reader to warm Fold White paper (#FAF8F1) for daylight study.";
+  } else if (active.id === "a:kjv" || active.id === "a:bsb") {
+    const nextTr: Translation = active.id === "a:kjv" ? "KJV" : "BSB";
+    const curVerseRef = `${model.currentChapter}.1`;
+    kicker = `PREVIEW · ${nextTr} · ${humanRefLabel(curVerseRef).toUpperCase()}`;
+    verseRef = curVerseRef;
+    verseText = VERSE_BY_REF.get(curVerseRef)?.text[nextTr] ?? null;
+    secondaryText = `Currently reading ${model.translation}. Highlights and notes remain anchored to canonical verse coordinates across translations.`;
+  } else if (active.id === "a:script") {
+    const lineCount = model.source.split(/\r?\n/).length;
+    kicker = `PREVIEW · ${lineCount} LINES · .LEAF`;
+    const chapArt = doc.artifacts.find((a) => refInScope(artifactRef(a), model.currentChapter));
+    codeLines = extractOmniLeafBlock(model.source, chapArt?.line, tools, 5);
+    secondaryText = "Edit plain-text highlights, notes, chains, and Strong's rules side by side with Scripture.";
+  } else if (active.kind === "jump") {
+    const rawRef = active.id.replace(/^(ch|atch|bcv|bookch):/, "");
+    const vRef = firstVerseOfRef(rawRef);
+    const chapArt = doc.artifacts.find((a) => refInScope(artifactRef(a), rawRef) || refInScope(rawRef, artifactRef(a)));
+    kicker = `PREVIEW · ${humanRefLabel(rawRef).toUpperCase()} · ${model.translation}`;
+    if (chapArt) {
+      codeLines = extractOmniLeafBlock(model.source, chapArt.line, tools, 3);
+    }
+    verseRef = vRef;
+    verseText = VERSE_BY_REF.get(vRef)?.text[model.translation] ?? active.subtitle ?? null;
+  } else if (active.isVerse) {
+    const parsed = parseRef(active.title);
+    const vRef = parsed ? firstVerseOfRef(parsed.canonical) : null;
+    kicker = `PREVIEW · ${active.title.toUpperCase()} · ${model.translation}`;
+    if (vRef) {
+      const art = doc.artifacts.find((a) => {
+        const ar = artifactRef(a);
+        return isVerseLevelRef(ar) && (refInScope(vRef, ar) || refInScope(ar, vRef));
+      });
+      if (art) codeLines = extractOmniLeafBlock(model.source, art.line, tools, 3);
+      verseRef = vRef;
+      verseText = VERSE_BY_REF.get(vRef)?.text[model.translation] ?? active.subtitle ?? null;
+    } else {
+      verseText = active.subtitle ?? null;
+    }
+    if (active.contextHint) {
+      noteText = `${active.contextHint.label}: ${active.contextHint.text}`;
+    }
+    if (active.strongs && active.strongs.length > 0) {
+      metaTags = active.strongs.slice(0, 4).map((code) => {
+        const s = STRONGS_BY_CODE.get(code);
+        return s ? `${code} ${s.translit}` : code;
+      });
+    }
+  } else if (active.sourceLine) {
+    kicker = `PREVIEW · LINE ${active.sourceLine}${active.section ? ` · ${active.section.toUpperCase()}` : ""}`;
+    codeLines = extractOmniLeafBlock(model.source, active.sourceLine, tools, 4);
+    const parsed = parseRef(active.title);
+    if (parsed && parsed.chapter !== null) {
+      verseRef = firstVerseOfRef(parsed.canonical);
+      verseText = VERSE_BY_REF.get(verseRef)?.text[model.translation] ?? null;
+    } else if (active.subtitle) {
+      noteText = active.subtitle;
+    }
+  } else if (active.kind === "query") {
+    kicker = active.section ? `PREVIEW · ${active.section.toUpperCase()}` : "PREVIEW · QUERY";
+    if (active.subtitle) {
+      codeLines = [
+        {
+          lineNo: 1,
+          tokens: tools ? tools.tokenizeQueryInput(active.subtitle) : [{ kind: "plain", text: active.subtitle }],
+        },
+      ];
+    }
+    secondaryText = active.meta ? `${active.title} — ${active.meta}` : active.title;
+  } else {
+    kicker = active.section ? `PREVIEW · ${active.section.toUpperCase()}` : "PREVIEW · ACTION";
+    secondaryText = active.subtitle || active.title;
+  }
+
+  const verseMarks: readonly MarkArtifact[] = verseRef
+    ? doc.artifacts.filter(
+        (a): a is MarkArtifact =>
+          a.kind === "mark" && (refInScope(verseRef!, a.ref) || refInScope(a.ref, verseRef!)),
+      )
+    : [];
+
+  return h.aside.class("omni-preview-col").attr("aria-label", "Selection preview").children(
+    h.div.class("omni-preview-body").children(
+      h.div.class("omni-preview-kicker").children(kicker),
+      renderOmniLeafCodeBlock(h, codeLines, `opv:${active.id}`),
+      verseText
+        ? h.blockquote
+            .class("omni-preview-verse", themeSpecimen && `is-specimen-${themeSpecimen}`)
+            .children(
+              verseRef ? h.span.class("omni-preview-ref").children(humanRefLabel(verseRef)) : null,
+              h.p.class("omni-preview-prose").children(
+                ...renderPreviewVerseSpans(h, verseText, verseMarks, `opvv:${active.id}`),
+              ),
+            )
+        : null,
+      noteText ? h.p.class("omni-preview-note").children(noteText) : null,
+      secondaryText ? h.p.class("omni-preview-muted").children(secondaryText) : null,
+      metaTags.length > 0
+        ? h.div.class("omni-preview-tags").children(
+            ...metaTags.map((t, i) =>
+              h.span.key(`opvt:${i}:${t}`).class("omni-strongs-pill").children(t),
+            ),
+          )
+        : null,
+    ),
+    foot,
+  );
+}
+
 function renderNoteInlineSegments(
   h: Html.H<Msg>,
   text: string,
@@ -4916,6 +5207,8 @@ export const App = Html.component({
           }),
         );
       },
+
+      OmniHoverAt: ({ index }) => ($.model.omniIndex === index ? $.model : $.evolve({ omniIndex: index })),
 
       OmniConfirm: () => {
         const { entries, queryGuide } = buildOmniEntries($.model);
@@ -7739,369 +8032,379 @@ export const App = Html.component({
                       })()
                     : null,
 
-                  omniData.isEmpty && !model.filterPickerOpen
-                    ? (() => {
-                        const indexed = omniData.entries.map((entry, idx) => ({ entry, idx }));
-                        const quickActions = indexed.filter(({ entry }) => entry.kind !== "jump");
-                        const passageJumps = indexed.filter(({ entry }) => entry.kind === "jump");
-                        return h.div.class("omni-launch").children(
-                          model.omniHistory.length > 0
-                            ? h.div.class("omni-section").children(
-                                h.div.class("omni-section-head").children(
-                                  h.div.class("omni-section-lbl").children("Recent searches"),
-                                  h.button
-                                    .class("omni-section-clear")
-                                    .attr("type", "button")
-                                    .attr("aria-label", "Clear recent searches")
-                                    .attr("title", "Clear recent searches")
-                                    .on("click", Msg.OmniClearHistory())
-                                    .children(icon(h, I.trash, 13)),
-                                ),
-                                h.div.class("omni-chip-strip").children(
-                                  ...model.omniHistory.slice(0, 6).map((q) =>
-                                    h.button
-                                      .key(`oh:${q}`)
-                                      .class("pick-chip is-recent")
-                                      .attr("type", "button")
-                                      .attr("title", `Re-run search: ${q}`)
-                                      .on("click", Msg.OmniSetQuery({ query: q }))
-                                      .children(q),
-                                  ),
-                                ),
-                              )
-                            : null,
-                          h.div.class("omni-section").children(
-                            h.div.class("omni-section-lbl").children("Quick actions"),
-                            h.div.class("omni-cta-grid").children(
-                              ...quickActions.map(({ entry, idx }) =>
-                                h.div
-                                  .key(entry.id)
-                                  .ref(OmniRowRef.at(idx))
-                                  .class("omni-cta-btn", idx === model.omniIndex && "is-active", entry.tone && `tone-${entry.tone}`)
-                                  .attr("role", "button")
-                                  .on("click", Msg.OmniConfirmAt({ index: idx }))
-                                  .children(
-                                    h.div.class("omni-cta-top").children(
-                                      h.span.class("omni-cta-lead").children(
-                                        entry.icon
-                                          ? h.span
-                                              .class("omni-ico-wrap", entry.tone && `tone-${entry.tone}`)
-                                              .children(icon(h, I[entry.icon], 14))
-                                          : null,
-                                        entry.badge
-                                          ? h.span
-                                              .class("omni-badge", `kind-${entry.kind}`, entry.tone && `tone-${entry.tone}`)
-                                              .children(entry.badge)
-                                          : null,
-                                      ),
-                                      h.span.class("omni-cta-right").children(
-                                        entry.shortcut
-                                          ? h.kbd.class("omni-kbd-hint").children(entry.shortcut)
-                                          : null,
-                                        h.span.class("omni-cta-arrow").children(icon(h, I.arrow, 13)),
-                                      ),
-                                    ),
-                                    h.div.class("omni-cta-title").children(entry.title),
-                                    entry.subtitle
-                                      ? h.div
-                                          .class("omni-cta-sub", entry.kind === "query" && "is-mono")
-                                          .children(entry.subtitle)
-                                      : null,
-                                  ),
-                              ),
-                            ),
-                          ),
-                          h.div.class("omni-section").children(
-                            h.div.class("omni-section-lbl").children("Passages"),
-                            h.div.class("omni-jump-strip").children(
-                              ...passageJumps.map(({ entry, idx }) =>
-                                h.div
-                                  .key(entry.id)
-                                  .ref(OmniRowRef.at(idx))
-                                  .class(
-                                    "omni-jump-btn",
-                                    idx === model.omniIndex && "is-active",
-                                    entry.id === `ch:${model.currentChapter}` && "is-current",
-                                  )
-                                  .attr("role", "button")
-                                  .on("click", Msg.OmniConfirmAt({ index: idx }))
-                                  .children(entry.title),
-                              ),
-                            ),
-                          ),
-                          h.div.class("omni-section").children(
-                            h.div.class("omni-section-lbl").children("Topics & Strong's"),
-                            h.div.class("omni-chip-strip").children(
-                              h.button
-                                .key("q:chesed")
-                                .class("pick-chip is-strongs")
-                                .attr("type", "button")
-                                .on("click", Msg.OmniSetQuery({ query: "verses where strongs = H2617" }))
-                                .children("H2617 · chesed"),
-                              ...allTags.slice(0, 6).map(({ tag }) =>
-                                h.button
-                                  .key(tag)
-                                  .class("pick-chip")
-                                  .attr("type", "button")
-                                  .on("click", Msg.OmniSetQuery({ query: `artifacts where tag = ${tag}` }))
-                                  .children(tag),
-                              ),
-                            ),
-                          ),
-                        );
-                      })()
-                    : null,
-
-                  omniData.queryGuide
-                    ? h.div.class("omni-guide", omniData.queryGuide.tone === "typing" && "is-typing").children(
-                        h.div.class("omni-guide-head").children(
-                          icon(h, I.info, 15),
-                          h.span.class("omni-guide-msg").children(omniData.queryGuide.message),
-                        ),
-                        omniData.queryGuide.chips.length > 0 || omniData.queryGuide.showFilterTip
-                          ? h.div.class("omni-guide-chips").children(
-                              ...omniData.queryGuide.chips.map((chip, ci) =>
-                                h.button
-                                  .key(`qgc:${ci}:${chip.query}`)
-                                  .class("omni-guide-chip", ci === 0 && "is-primary")
-                                  .attr("type", "button")
-                                  .attr("title", `Use query: ${chip.query}`)
-                                  .on("click", Msg.OmniSetQuery({ query: chip.query }))
-                                  .children(chip.label),
-                              ),
-                              omniData.queryGuide.showFilterTip
-                                ? h.button
-                                    .key("qgc:filter")
-                                    .class("omni-guide-chip is-filter")
-                                    .attr("type", "button")
-                                    .on("click", Msg.OmniToggleFilterPicker())
-                                    .children("+ Filter builder")
-                                : null,
-                            )
-                          : null,
-                      )
-                    : null,
-
-                  !omniData.isEmpty && (!omniData.queryGuide || omniData.entries.length > 0)
-                    ? (() => {
-                        const hasHeroCta = omniData.entries.length > 0 && omniData.entries[0].kind !== "result";
-                        const hero = hasHeroCta ? omniData.entries[0] : null;
-                        const listEntries = hasHeroCta ? omniData.entries.slice(1) : omniData.entries;
-                        const listOffset = hasHeroCta ? 1 : 0;
-                        const heroVerb =
-                          hero?.ctaLabel ??
-                          (hero?.kind === "jump" ? "Go" : hero?.kind === "query" ? "Run" : "Open");
-                        const showList =
-                          listEntries.length > 0 ||
-                          omniData.resultCount > 0 ||
-                          (!omniData.queryGuide && omniData.entries.length === 0);
-                        return h.div.class("omni-results-body").children(
-                          hero
-                            ? h.div.class("omni-hero-wrap").children(
-                                h.div
-                                  .key(hero.id)
-                                  .ref(OmniRowRef.at(0))
-                                  .class("omni-hero", model.omniIndex === 0 && "is-active", hero.tone && `tone-${hero.tone}`)
-                                  .attr("role", "button")
-                                  .on("click", Msg.OmniConfirmAt({ index: 0 }))
-                                  .children(
-                                    h.div.class("omni-row-main").children(
-                                      h.div.class("omni-row-top").children(
-                                        hero.icon
-                                          ? h.span
-                                              .class("omni-ico-wrap", hero.tone && `tone-${hero.tone}`)
-                                              .children(icon(h, I[hero.icon], 14))
-                                          : null,
-                                        hero.badge
-                                          ? h.span
-                                              .class("omni-badge", `kind-${hero.kind}`, hero.tone && `tone-${hero.tone}`)
-                                              .children(hero.badge)
-                                          : null,
-                                        h.span
-                                          .class("omni-hero-title")
-                                          .children(
-                                            ...renderOmniText(
-                                              h,
-                                              hero.title,
-                                              hero.kind === "action" ? null : omniHighlightSpec,
-                                              `ot:${hero.id}`,
-                                            ),
-                                          ),
-                                        hero.blame ? blamePill(h, hero.blame, hero.sourceLine, undefined, hero.sourceFile) : null,
-                                      ),
-                                      hero.subtitle || hero.meta
-                                        ? h.div
-                                            .class("omni-hero-sub", hero.kind === "query" && "is-mono")
-                                            .children(
-                                              ...(hero.subtitle
-                                                ? renderOmniTextWithAtRefs(
-                                                    h,
-                                                    hero.isVerse
-                                                      ? makeKwicSnippet(hero.subtitle, omniHighlightSpec)
-                                                      : hero.subtitle,
-                                                    hero.kind === "action" ? null : omniHighlightSpec,
-                                                    `osub:${hero.id}`,
-                                                  )
-                                                : []),
-                                              hero.subtitle && hero.meta ? h.text(" · ") : null,
-                                              hero.meta ? h.text(hero.meta) : null,
-                                            )
-                                        : null,
-                                    ),
-                                    h.span.class("omni-hero-right").children(
-                                      hero.shortcut ? h.kbd.class("omni-kbd-hint").children(hero.shortcut) : null,
-                                      h.span.class("omni-hero-cta").children(
-                                        heroVerb,
-                                        icon(h, I.arrow, 12),
-                                      ),
-                                    ),
-                                  ),
-                              )
-                            : null,
-                          showList
+                  !model.filterPickerOpen
+                    ? h.div.class("omni-split").children(
+                        h.div.class("omni-left-col").children(
+                          omniData.isEmpty
                             ? (() => {
-                                const distinctSections = new Set(
-                                  listEntries.map((e) => e.section).filter((s): s is string => Boolean(s)),
-                                );
-                                const showAutoSections = !omniData.isGrouped && distinctSections.size > 1;
-                                const sectionCounts = new Map<string, number>();
-                                if (showAutoSections) {
-                                  for (const e of listEntries) {
-                                    if (!e.section) continue;
-                                    sectionCounts.set(e.section, (sectionCounts.get(e.section) ?? 0) + 1);
-                                  }
-                                }
-                                return h.div.class("omni-list").children(
-                                  omniData.resultCount > 0 && !showAutoSections
-                                    ? h.div.class("omni-res-count").children(
-                                        `${omniData.resultCount} match${omniData.resultCount === 1 ? "" : "es"}`,
+                                const indexed = omniData.entries.map((entry, idx) => ({ entry, idx }));
+                                const quickActions = indexed.filter(({ entry }) => entry.kind !== "jump");
+                                const passageJumps = indexed.filter(({ entry }) => entry.kind === "jump");
+                                return h.div.class("omni-launch").children(
+                                  model.omniHistory.length > 0
+                                    ? h.div.class("omni-section").children(
+                                        h.div.class("omni-section-head").children(
+                                          h.div.class("omni-section-lbl").children("Recent searches"),
+                                          h.button
+                                            .class("omni-section-clear")
+                                            .attr("type", "button")
+                                            .attr("aria-label", "Clear recent searches")
+                                            .attr("title", "Clear recent searches")
+                                            .on("click", Msg.OmniClearHistory())
+                                            .children(icon(h, I.trash, 13)),
+                                        ),
+                                        h.div.class("omni-chip-strip").children(
+                                          ...model.omniHistory.slice(0, 6).map((q) =>
+                                            h.button
+                                              .key(`oh:${q}`)
+                                              .class("pick-chip is-recent")
+                                              .attr("type", "button")
+                                              .attr("title", `Re-run search: ${q}`)
+                                              .on("click", Msg.OmniSetQuery({ query: q }))
+                                              .children(q),
+                                          ),
+                                        ),
                                       )
                                     : null,
-                                  !omniData.queryGuide && omniData.entries.length === 0
-                                    ? h.div.class("omni-empty").children(
-                                        "No matches. Try 'ps 51 1', 'grace in romans', 'unverified ai', or click + Filter.",
-                                      )
-                                    : null,
-                                  ...listEntries.flatMap((entry, i) => {
-                                    const idx = i + listOffset;
-                                    const prevGroup = i > 0 ? listEntries[i - 1].groupKey : undefined;
-                                    const prevSection = i > 0 ? listEntries[i - 1].section : undefined;
-                                    const groupHeader =
-                                      omniData.isGrouped && entry.groupKey && entry.groupKey !== prevGroup
-                                        ? [h.div.key(`og:${entry.groupKey}:${idx}`).class("omni-group-head").children(entry.groupKey)]
-                                        : showAutoSections && entry.section && entry.section !== prevSection
-                                          ? [
-                                              h.div
-                                                .key(`os:${entry.section}:${idx}`)
-                                                .class("omni-group-head")
-                                                .children(
-                                                  entry.section,
-                                                  h.span.class("omni-group-count").children(
-                                                    String(
-                                                      entry.section === "Verses" && omniData.resultCount > (sectionCounts.get(entry.section) ?? 0)
-                                                        ? omniData.resultCount
-                                                        : (sectionCounts.get(entry.section) ?? 0),
-                                                    ),
-                                                  ),
-                                                ),
-                                            ]
-                                          : [];
-
-                                    const snippetText =
-                                      entry.subtitle && entry.isVerse
-                                        ? makeKwicSnippet(entry.subtitle, omniHighlightSpec)
-                                        : entry.subtitle;
-
-                                    return [
-                                      ...groupHeader,
-                                      h.div
-                                        .key(entry.id)
-                                        .ref(OmniRowRef.at(idx))
-                                        .class(
-                                          "omni-row",
-                                          entry.compact && "is-compact",
-                                          entry.isVerse && "is-verse",
-                                          idx === model.omniIndex && "is-active",
-                                        )
-                                        .on("click", Msg.OmniConfirmAt({ index: idx }))
-                                        .children(
-                                          h.div.class("omni-row-main").children(
-                                            h.div.class("omni-row-top").children(
-                                              entry.icon && entry.kind !== "result"
+                                  h.div.class("omni-section is-flush").children(
+                                    h.div.class("omni-section-lbl").children("Quick actions"),
+                                    h.div.class("omni-action-list").children(
+                                      ...quickActions.map(({ entry, idx }) =>
+                                        h.div
+                                          .key(entry.id)
+                                          .ref(OmniRowRef.at(idx))
+                                          .class(
+                                            "omni-action-row",
+                                            idx === model.omniIndex && "is-active",
+                                            entry.tone && `tone-${entry.tone}`,
+                                          )
+                                          .attr("role", "button")
+                                          .on("pointerenter", () => Msg.OmniHoverAt({ index: idx }))
+                                          .on("click", Msg.OmniConfirmAt({ index: idx }))
+                                          .children(
+                                            h.span.class("omni-action-lead").children(
+                                              entry.icon
                                                 ? h.span
-                                                    .class("omni-row-ico", entry.tone && `tone-${entry.tone}`)
-                                                    .children(icon(h, I[entry.icon], 13))
+                                                    .class("omni-action-ico", entry.tone && `tone-${entry.tone}`)
+                                                    .children(icon(h, I[entry.icon], 15))
                                                 : null,
-                                              entry.badge && !entry.compact
+                                              h.span.class("omni-action-title").children(entry.title),
+                                              entry.badge
                                                 ? h.span
                                                     .class("omni-badge", `kind-${entry.kind}`, entry.tone && `tone-${entry.tone}`)
                                                     .children(entry.badge)
                                                 : null,
-                                              h.span
-                                                .class("omni-title", entry.isVerse && "is-ref")
-                                                .children(
-                                                  ...renderOmniText(
-                                                    h,
-                                                    entry.title,
-                                                    entry.kind === "action" ? null : omniHighlightSpec,
-                                                    `ot:${entry.id}`,
-                                                  ),
-                                                ),
-                                              entry.blame ? blamePill(h, entry.blame, entry.sourceLine, undefined, entry.sourceFile) : null,
                                             ),
-                                            snippetText && !entry.compact
-                                              ? h.div
-                                                  .class("omni-sub")
-                                                  .children(
-                                                    ...renderOmniTextWithAtRefs(
-                                                      h,
-                                                      snippetText,
-                                                      entry.kind === "action" ? null : omniHighlightSpec,
-                                                      `osub:${entry.id}`,
-                                                    ),
-                                                  )
-                                              : null,
-                                            entry.contextHint
-                                              ? h.div
-                                                  .class("omni-ctx-hint", entry.contextHint.isAi && "is-ai")
-                                                  .children(
-                                                    h.span.class("omni-ctx-lbl").children(entry.contextHint.label),
-                                                    h.span.class("omni-ctx-txt").children(entry.contextHint.text),
-                                                  )
-                                              : null,
-                                            entry.strongs && entry.strongs.length > 0
-                                              ? h.div.class("omni-strongs").children(
-                                                  ...entry.strongs.slice(0, 3).map((code) => {
-                                                    const s = STRONGS_BY_CODE.get(code);
-                                                    return h.span
-                                                      .key(`os:${entry.id}:${code}`)
-                                                      .class("omni-strongs-pill")
-                                                      .children(s ? `${code} ${s.translit}` : code);
-                                                  }),
-                                                )
-                                              : null,
+                                            h.span.class("omni-cta-right").children(
+                                              entry.shortcut
+                                                ? h.kbd.class("omni-kbd-hint").children(entry.shortcut)
+                                                : null,
+                                              idx === model.omniIndex
+                                                ? h.span.class("omni-cta-arrow").children(icon(h, I.arrow, 13))
+                                                : null,
+                                            ),
                                           ),
-                                          entry.meta || entry.shortcut || idx === model.omniIndex
-                                            ? h.span.class("omni-row-right").children(
-                                                entry.meta
-                                                  ? h.span.class("omni-row-meta").children(entry.meta)
-                                                  : null,
-                                                entry.shortcut
-                                                  ? h.kbd.class("omni-kbd-hint").children(entry.shortcut)
-                                                  : null,
-                                                idx === model.omniIndex
-                                                  ? h.span.class("omni-enter").children(icon(h, I.arrow, 13))
-                                                  : null,
-                                              )
-                                            : null,
-                                        ),
-                                    ];
-                                  }),
+                                      ),
+                                    ),
+                                  ),
+                                  h.div.class("omni-section").children(
+                                    h.div.class("omni-section-lbl").children("Passages"),
+                                    h.div.class("omni-jump-strip").children(
+                                      ...passageJumps.map(({ entry, idx }) =>
+                                        h.div
+                                          .key(entry.id)
+                                          .ref(OmniRowRef.at(idx))
+                                          .class(
+                                            "omni-jump-btn",
+                                            idx === model.omniIndex && "is-active",
+                                            entry.id === `ch:${model.currentChapter}` && "is-current",
+                                          )
+                                          .attr("role", "button")
+                                          .on("pointerenter", () => Msg.OmniHoverAt({ index: idx }))
+                                          .on("click", Msg.OmniConfirmAt({ index: idx }))
+                                          .children(entry.title),
+                                      ),
+                                    ),
+                                  ),
+                                  h.div.class("omni-section").children(
+                                    h.div.class("omni-section-lbl").children("Topics & Strong's"),
+                                    h.div.class("omni-chip-strip").children(
+                                      h.button
+                                        .key("q:chesed")
+                                        .class("pick-chip is-strongs")
+                                        .attr("type", "button")
+                                        .on("click", Msg.OmniSetQuery({ query: "verses where strongs = H2617" }))
+                                        .children("H2617 · chesed"),
+                                      ...allTags.slice(0, 6).map(({ tag }) =>
+                                        h.button
+                                          .key(tag)
+                                          .class("pick-chip")
+                                          .attr("type", "button")
+                                          .on("click", Msg.OmniSetQuery({ query: `artifacts where tag = ${tag}` }))
+                                          .children(tag),
+                                      ),
+                                    ),
+                                  ),
                                 );
                               })()
                             : null,
-                        );
-                      })()
+
+                          omniData.queryGuide
+                            ? h.div.class("omni-guide", omniData.queryGuide.tone === "typing" && "is-typing").children(
+                                h.div.class("omni-guide-head").children(
+                                  icon(h, I.info, 15),
+                                  h.span.class("omni-guide-msg").children(omniData.queryGuide.message),
+                                ),
+                                omniData.queryGuide.chips.length > 0 || omniData.queryGuide.showFilterTip
+                                  ? h.div.class("omni-guide-chips").children(
+                                      ...omniData.queryGuide.chips.map((chip, ci) =>
+                                        h.button
+                                          .key(`qgc:${ci}:${chip.query}`)
+                                          .class("omni-guide-chip", ci === 0 && "is-primary")
+                                          .attr("type", "button")
+                                          .attr("title", `Use query: ${chip.query}`)
+                                          .on("click", Msg.OmniSetQuery({ query: chip.query }))
+                                          .children(chip.label),
+                                      ),
+                                      omniData.queryGuide.showFilterTip
+                                        ? h.button
+                                            .key("qgc:filter")
+                                            .class("omni-guide-chip is-filter")
+                                            .attr("type", "button")
+                                            .on("click", Msg.OmniToggleFilterPicker())
+                                            .children("+ Filter builder")
+                                        : null,
+                                    )
+                                  : null,
+                              )
+                            : null,
+
+                          !omniData.isEmpty && (!omniData.queryGuide || omniData.entries.length > 0)
+                            ? (() => {
+                                const hasHeroCta = omniData.entries.length > 0 && omniData.entries[0].kind !== "result";
+                                const hero = hasHeroCta ? omniData.entries[0] : null;
+                                const listEntries = hasHeroCta ? omniData.entries.slice(1) : omniData.entries;
+                                const listOffset = hasHeroCta ? 1 : 0;
+                                const heroVerb =
+                                  hero?.ctaLabel ??
+                                  (hero?.kind === "jump" ? "Go" : hero?.kind === "query" ? "Run" : "Open");
+                                const showList =
+                                  listEntries.length > 0 ||
+                                  omniData.resultCount > 0 ||
+                                  (!omniData.queryGuide && omniData.entries.length === 0);
+                                return h.div.class("omni-results-body").children(
+                                  hero
+                                    ? h.div.class("omni-hero-wrap").children(
+                                        h.div
+                                          .key(hero.id)
+                                          .ref(OmniRowRef.at(0))
+                                          .class("omni-hero", model.omniIndex === 0 && "is-active", hero.tone && `tone-${hero.tone}`)
+                                          .attr("role", "button")
+                                          .on("pointerenter", () => Msg.OmniHoverAt({ index: 0 }))
+                                          .on("click", Msg.OmniConfirmAt({ index: 0 }))
+                                          .children(
+                                            h.div.class("omni-row-main").children(
+                                              h.div.class("omni-row-top").children(
+                                                hero.icon
+                                                  ? h.span
+                                                      .class("omni-ico-wrap", hero.tone && `tone-${hero.tone}`)
+                                                      .children(icon(h, I[hero.icon], 14))
+                                                  : null,
+                                                hero.badge
+                                                  ? h.span
+                                                      .class("omni-badge", `kind-${hero.kind}`, hero.tone && `tone-${hero.tone}`)
+                                                      .children(hero.badge)
+                                                  : null,
+                                                h.span
+                                                  .class("omni-hero-title")
+                                                  .children(
+                                                    ...renderOmniText(
+                                                      h,
+                                                      hero.title,
+                                                      hero.kind === "action" ? null : omniHighlightSpec,
+                                                      `ot:${hero.id}`,
+                                                    ),
+                                                  ),
+                                                hero.blame ? blamePill(h, hero.blame, hero.sourceLine, undefined, hero.sourceFile) : null,
+                                              ),
+                                              hero.subtitle || hero.meta
+                                                ? h.div
+                                                    .class("omni-hero-sub", hero.kind === "query" && "is-mono")
+                                                    .children(
+                                                      ...(hero.subtitle
+                                                        ? renderOmniTextWithAtRefs(
+                                                            h,
+                                                            hero.isVerse
+                                                              ? makeKwicSnippet(hero.subtitle, omniHighlightSpec)
+                                                              : hero.subtitle,
+                                                            hero.kind === "action" ? null : omniHighlightSpec,
+                                                            `osub:${hero.id}`,
+                                                          )
+                                                        : []),
+                                                      hero.subtitle && hero.meta ? h.text(" · ") : null,
+                                                      hero.meta ? h.text(hero.meta) : null,
+                                                    )
+                                                : null,
+                                            ),
+                                            h.span.class("omni-hero-right").children(
+                                              hero.shortcut ? h.kbd.class("omni-kbd-hint").children(hero.shortcut) : null,
+                                              h.span.class("omni-hero-cta").children(
+                                                heroVerb,
+                                                icon(h, I.arrow, 12),
+                                              ),
+                                            ),
+                                          ),
+                                      )
+                                    : null,
+                                  showList
+                                    ? (() => {
+                                        const distinctSections = new Set(
+                                          listEntries.map((e) => e.section).filter((s): s is string => Boolean(s)),
+                                        );
+                                        const showAutoSections = !omniData.isGrouped && distinctSections.size > 1;
+                                        const sectionCounts = new Map<string, number>();
+                                        if (showAutoSections) {
+                                          for (const e of listEntries) {
+                                            if (!e.section) continue;
+                                            sectionCounts.set(e.section, (sectionCounts.get(e.section) ?? 0) + 1);
+                                          }
+                                        }
+                                        return h.div.class("omni-list").children(
+                                          omniData.resultCount > 0 && !showAutoSections
+                                            ? h.div.class("omni-res-count").children(
+                                                `${omniData.resultCount} match${omniData.resultCount === 1 ? "" : "es"}`,
+                                              )
+                                            : null,
+                                          !omniData.queryGuide && omniData.entries.length === 0
+                                            ? h.div.class("omni-empty").children(
+                                                "No matches. Try 'ps 51 1', 'grace in romans', 'unverified ai', or click Filter.",
+                                              )
+                                            : null,
+                                          ...listEntries.flatMap((entry, i) => {
+                                            const idx = i + listOffset;
+                                            const prevGroup = i > 0 ? listEntries[i - 1].groupKey : undefined;
+                                            const prevSection = i > 0 ? listEntries[i - 1].section : undefined;
+                                            const groupHeader =
+                                              omniData.isGrouped && entry.groupKey && entry.groupKey !== prevGroup
+                                                ? [h.div.key(`og:${entry.groupKey}:${idx}`).class("omni-group-head").children(entry.groupKey)]
+                                                : showAutoSections && entry.section && entry.section !== prevSection
+                                                  ? [
+                                                      h.div
+                                                        .key(`os:${entry.section}:${idx}`)
+                                                        .class("omni-group-head")
+                                                        .children(
+                                                          entry.section,
+                                                          h.span.class("omni-group-count").children(
+                                                            String(
+                                                              entry.section === "Verses" && omniData.resultCount > (sectionCounts.get(entry.section) ?? 0)
+                                                                ? omniData.resultCount
+                                                                : (sectionCounts.get(entry.section) ?? 0),
+                                                            ),
+                                                          ),
+                                                        ),
+                                                    ]
+                                                  : [];
+
+                                            const snippetText =
+                                              entry.subtitle && entry.isVerse
+                                                ? makeKwicSnippet(entry.subtitle, omniHighlightSpec)
+                                                : entry.subtitle;
+
+                                            return [
+                                              ...groupHeader,
+                                              h.div
+                                                .key(entry.id)
+                                                .ref(OmniRowRef.at(idx))
+                                                .class(
+                                                  "omni-row",
+                                                  entry.compact && "is-compact",
+                                                  entry.isVerse && "is-verse",
+                                                  idx === model.omniIndex && "is-active",
+                                                )
+                                                .on("pointerenter", () => Msg.OmniHoverAt({ index: idx }))
+                                                .on("click", Msg.OmniConfirmAt({ index: idx }))
+                                                .children(
+                                                  h.div.class("omni-row-main").children(
+                                                    h.div.class("omni-row-top").children(
+                                                      entry.icon && entry.kind !== "result"
+                                                        ? h.span
+                                                            .class("omni-row-ico", entry.tone && `tone-${entry.tone}`)
+                                                            .children(icon(h, I[entry.icon], 13))
+                                                        : null,
+                                                      entry.badge && !entry.compact
+                                                        ? h.span
+                                                            .class("omni-badge", `kind-${entry.kind}`, entry.tone && `tone-${entry.tone}`)
+                                                            .children(entry.badge)
+                                                        : null,
+                                                      h.span
+                                                        .class("omni-title", entry.isVerse && "is-ref")
+                                                        .children(
+                                                          ...renderOmniText(
+                                                            h,
+                                                            entry.title,
+                                                            entry.kind === "action" ? null : omniHighlightSpec,
+                                                            `ot:${entry.id}`,
+                                                          ),
+                                                        ),
+                                                      entry.blame ? blamePill(h, entry.blame, entry.sourceLine, undefined, entry.sourceFile) : null,
+                                                    ),
+                                                    snippetText && !entry.compact
+                                                      ? h.div
+                                                          .class("omni-sub")
+                                                          .children(
+                                                            ...renderOmniTextWithAtRefs(
+                                                              h,
+                                                              snippetText,
+                                                              entry.kind === "action" ? null : omniHighlightSpec,
+                                                              `osub:${entry.id}`,
+                                                            ),
+                                                          )
+                                                      : null,
+                                                    entry.contextHint
+                                                      ? h.div
+                                                          .class("omni-ctx-hint", entry.contextHint.isAi && "is-ai")
+                                                          .children(
+                                                            h.span.class("omni-ctx-lbl").children(entry.contextHint.label),
+                                                            h.span.class("omni-ctx-txt").children(entry.contextHint.text),
+                                                          )
+                                                      : null,
+                                                    entry.strongs && entry.strongs.length > 0
+                                                      ? h.div.class("omni-strongs").children(
+                                                          ...entry.strongs.slice(0, 3).map((code) => {
+                                                            const s = STRONGS_BY_CODE.get(code);
+                                                            return h.span
+                                                              .key(`os:${entry.id}:${code}`)
+                                                              .class("omni-strongs-pill")
+                                                              .children(s ? `${code} ${s.translit}` : code);
+                                                          }),
+                                                        )
+                                                      : null,
+                                                  ),
+                                                  entry.meta || entry.shortcut || idx === model.omniIndex
+                                                    ? h.span.class("omni-row-right").children(
+                                                        entry.meta
+                                                          ? h.span.class("omni-row-meta").children(entry.meta)
+                                                          : null,
+                                                        entry.shortcut
+                                                          ? h.kbd.class("omni-kbd-hint").children(entry.shortcut)
+                                                          : null,
+                                                        idx === model.omniIndex
+                                                          ? h.span.class("omni-enter").children(icon(h, I.arrow, 13))
+                                                          : null,
+                                                      )
+                                                    : null,
+                                                ),
+                                            ];
+                                          }),
+                                        );
+                                      })()
+                                    : null,
+                                );
+                              })()
+                            : null,
+                        ),
+                        renderOmniPreviewPane(h, model, omniData, doc, tools),
+                      )
                     : null,
                 ),
             )

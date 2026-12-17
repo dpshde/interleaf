@@ -255,7 +255,9 @@ Landing uses **zero drop shadows**—depth comes strictly from surface ground co
 
 ### 3. Omnibox (`⌘K`) & Reader Layer 0 (`src/styles.css`)
 - **Layer 0 (Book):** Sticky 3-control header (`passage`, `⌘K`, `Aa`, `script`), generous vertical reading rhythm, wide-margin Tufte sidenotes on desktop (`>= 1120px`), compact inline margin indicators below.
-- **Omnibox (`⌘K`):** Empty open shows a compact launcher (Quick Actions 2×2 grid, serif passage jump chips, Topics & Strong's). Active search promotes **at most one** decisive top-hit CTA above the flat results list. Active selection uses a soft tinted wash (`--accent-soft` or `--ai-soft`)—never a loud full-saturation inverted block.
+- **Omnibox (`⌘K` — Sumi-Capped Dual-Register Workbench):** Full-bleed **Matte Sumi Ink (`#1b1a18`, `#141311` in Ink)** command header with Vermilion caret and dark-surface `Filter` / `ESC` controls, separated by a `1.5px` Vermilion fold crease from a desktop `56/44` vertical split (collapsing cleanly to single-column at `<= 780px`):
+  - **Left register (Fold White / Ink):** Zero-card hairline-separated Quick Actions ledger, `Newsreader` serif passage jump chips, and Topics & Strong's when empty; flat flush top-hit CTA and grouped search results when active (never highlighting matched search terms inside Quick Actions). Active selection uses a soft tinted wash (`--accent-soft` or `--ai-soft`)—never a side-tab bar or loud full-saturation block.
+  - **Right register (Washi Paper / Ink subtle):** Live Study Preview synced to arrow keys and pointer hover (`OmniHoverAt`), rendering Matte Sumi Ink `.leaf` snippets, `Newsreader` serif verse excerpts with real inline phrase highlights, and Paper/Ink theme specimen previews.
 - **Unified query bar:** Committed tokens, inline enum `<select>` chips, and rule-pin swatches live in **one** `.token-bar` strip with zero-shift fixed-height (`18px`) completion detail below.
 - **Valid semantics:** Never nest `<button>` inside `<button>` (use `div[role="button"]` on container rows holding inline action buttons like `Verify`).
 
