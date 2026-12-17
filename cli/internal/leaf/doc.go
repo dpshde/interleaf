@@ -1,14 +1,12 @@
-// Package leaf implements the pure-Go .leaf AST, SPEC.md parser, canonical
-// serializer, union merger, strict-blame provenance helpers, Part II query
-// engine, and Markdown exporter. It matches the JSON AST returned by
-// `GET /v1/leaf` (`Accept: application/json`) 1:1 so local files and remote
-// `/v1/leaf` stores share a single representation with zero CGo.
+// Package leaf provides Interleaf `.leaf` types, helpers, and a single-source-of-truth
+// zero-CGo bridge over the compiled Rust engine (`crates/interleaf-core` + `crates/interleaf-import`
+// via `interleaf_wasm.wasm`). Browser, Worker, CLI, TUI, and stdio MCP all share the exact
+// same parser, formatter, canonicalizer, query engine, 3-way merge, importers, and exporters.
 package leaf
 
 import (
+	"encoding/json"
 	"fmt"
-	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -25,7 +23,7 @@ type Blame struct {
 	Date         *string `json:"date,omitempty"`
 }
 
-// Header holds top-level document metadata.
+// Header represents top-level `.leaf` metadata (`title`, `v11n`, `by`, `date`).
 type Header struct {
 	Title *string `json:"title"`
 	V11n  string  `json:"v11n"`
@@ -33,7 +31,7 @@ type Header struct {
 	Date  *string `json:"date"`
 }
 
-// Artifact is a single `.leaf` statement (`mark`, `xref`, `note`, or `read`).
+// Artifact is one study annotation (`mark`, `note`, `xref`, or `read`).
 type Artifact struct {
 	Kind          string   `json:"kind"`
 	ID            string   `json:"id"`
@@ -51,9 +49,11 @@ type Artifact struct {
 	Plan          *string  `json:"plan,omitempty"`
 	Blame         Blame    `json:"blame"`
 	Line          int      `json:"line,omitempty"`
+	EndLine       int      `json:"endLine,omitempty"`
+	SourceFile    string   `json:"sourceFile,omitempty"`
 }
 
-// PrimaryRef returns the canonical anchor reference for any artifact.
+// PrimaryRef returns the anchor passage reference for any artifact kind.
 func (a Artifact) PrimaryRef() string {
 	if a.Kind == "xref" {
 		return a.From
@@ -61,45 +61,48 @@ func (a Artifact) PrimaryRef() string {
 	return a.Ref
 }
 
-// IsProposed reports whether an artifact is AI-authored and awaiting human verification.
+// IsProposed reports whether this artifact is an unverified AI proposal.
 func (a Artifact) IsProposed() bool {
-	return a.Blame.Status == "proposed" || (strings.HasPrefix(a.Blame.By, "ai:") && a.Blame.VerifiedBy == nil)
+	if a.Blame.Status == "proposed" {
+		return true
+	}
+	return strings.HasPrefix(a.Blame.By, "ai:") && a.Blame.VerifiedBy == nil
 }
 
-// IsAI reports whether the artifact originated from an AI actor (even after human verification).
-func (a Artifact) IsAI() bool {
-	return strings.HasPrefix(a.Blame.By, "ai:")
-}
-
-// Chain represents a named multi-passage progression (`chain "Name"`).
+// Chain represents a thematic passage chain (`chain "Name"`).
 type Chain struct {
-	Name  string   `json:"name"`
-	Refs  []string `json:"refs"`
-	Rel   string   `json:"rel"`
-	Blame Blame    `json:"blame"`
-	Line  int      `json:"line,omitempty"`
+	Name       string   `json:"name"`
+	Refs       []string `json:"refs"`
+	Rel        string   `json:"rel"`
+	Blame      Blame    `json:"blame"`
+	Line       int      `json:"line,omitempty"`
+	EndLine    int      `json:"endLine,omitempty"`
+	SourceFile string   `json:"sourceFile,omitempty"`
 }
 
 // Rule represents a declarative auto-style/auto-tag rule (`rule "Name"`).
 type Rule struct {
-	Name      string   `json:"name"`
-	WhereExpr string   `json:"whereExpr"`
-	Style     *string  `json:"style"`
-	Tags      []string `json:"tags,omitempty"`
-	ApplyTags []string `json:"applyTags"`
-	Blame     Blame    `json:"blame"`
-	Line      int      `json:"line,omitempty"`
+	Name       string   `json:"name"`
+	WhereExpr  string   `json:"whereExpr"`
+	Style      *string  `json:"style"`
+	Tags       []string `json:"tags,omitempty"`
+	ApplyTags  []string `json:"applyTags"`
+	Blame      Blame    `json:"blame"`
+	Line       int      `json:"line,omitempty"`
+	EndLine    int      `json:"endLine,omitempty"`
+	SourceFile string   `json:"sourceFile,omitempty"`
 }
 
 // Diagnostic reports a parse error or warning.
 type Diagnostic struct {
-	Line     int    `json:"line"`
-	Severity string `json:"severity"`
-	Code     string `json:"code"`
-	Message  string `json:"message"`
+	Line       int    `json:"line"`
+	Severity   string `json:"severity"`
+	Code       string `json:"code"`
+	Message    string `json:"message"`
+	SourceFile string `json:"sourceFile,omitempty"`
 }
 
-// Document matches the exact `SPEC.md` `ParsedDocument` JSON returned by `GET /v1/leaf`.
+// Document is the complete parsed `.leaf` AST.
 type Document struct {
 	Rev         int          `json:"rev,omitempty"`
 	Header      Header       `json:"header"`
@@ -109,7 +112,7 @@ type Document struct {
 	Diagnostics []Diagnostic `json:"diagnostics"`
 }
 
-// Stats summarizes a Document for CLI `info` and TUI headers.
+// Stats summarizes artifact and provenance counts for quick display.
 type Stats struct {
 	Marks    int
 	Notes    int
@@ -121,6 +124,144 @@ type Stats struct {
 	Verified int
 	Errors   int
 	Warnings int
+}
+
+// SourceFile pairs a filename with its `.leaf` source text for multi-file operations.
+type SourceFile struct {
+	Name   string `json:"name"`
+	Source string `json:"source"`
+}
+
+// CombineOptions configures `CombineDocuments` (`leaf merge`).
+type CombineOptions struct {
+	Title           *string  `json:"title,omitempty"`
+	By              *string  `json:"by,omitempty"`
+	Date            *string  `json:"date,omitempty"`
+	ExtraTags       []string `json:"extraTags,omitempty"`
+	TagFromFilename bool     `json:"tagFromFilename,omitempty"`
+	Dedupe          bool     `json:"dedupe"`
+	Order           string   `json:"order,omitempty"`
+}
+
+// CombineResult is returned by `CombineDocuments`.
+type CombineResult struct {
+	Source            string `json:"source"`
+	Added             int    `json:"added"`
+	SkippedDuplicates int    `json:"skippedDuplicates"`
+	FilesMerged       int    `json:"filesMerged"`
+}
+
+// SyncMergeStats summarizes a 3-way or union sync merge.
+type SyncMergeStats struct {
+	KeptLocal         int `json:"keptLocal"`
+	KeptRemote        int `json:"keptRemote"`
+	RespectedDeletions int `json:"respectedDeletions"`
+}
+
+// SyncMergeResult is returned by `MergeForSync`.
+type SyncMergeResult struct {
+	Merged   string         `json:"merged"`
+	Changed  bool           `json:"changed"`
+	Strategy string         `json:"strategy"`
+	Stats    SyncMergeStats `json:"stats"`
+}
+
+// ImportOptions configures `ImportToLeaf` (`leaf import`).
+type ImportOptions struct {
+	Format          string   `json:"format,omitempty"`
+	Filename        string   `json:"filename,omitempty"`
+	By              string   `json:"by,omitempty"`
+	Title           string   `json:"title,omitempty"`
+	DefaultStyle    string   `json:"defaultStyle,omitempty"`
+	DefaultTR       string   `json:"defaultTr,omitempty"`
+	ExtraTags       []string `json:"extraTags,omitempty"`
+	TagFromFilename bool     `json:"tagFromFilename,omitempty"`
+	MinVotes        int64    `json:"minVotes,omitempty"`
+}
+
+// ImportResult is returned by `ImportToLeaf`.
+type ImportResult struct {
+	Format        string   `json:"format"`
+	Source        string   `json:"source"`
+	ImportedMarks int      `json:"importedMarks"`
+	ImportedNotes int      `json:"importedNotes"`
+	ImportedXrefs int      `json:"importedXrefs"`
+	ImportedReads int      `json:"importedReads"`
+	Skipped       int      `json:"skipped"`
+	Warnings      []string `json:"warnings"`
+}
+
+// ExportMarkdownOptions configures Markdown and Obsidian vault exports.
+type ExportMarkdownOptions struct {
+	Wikilinks          bool `json:"wikilinks"`
+	IncludeRules       bool `json:"includeRules"`
+	IncludeFrontmatter bool `json:"includeFrontmatter"`
+}
+
+// ObsidianVaultFile is a single relative file in an Obsidian vault export.
+type ObsidianVaultFile struct {
+	Path    string `json:"path"`
+	Content string `json:"content"`
+}
+
+// ObsidianVaultExport is returned by `ExportObsidianVault`.
+type ObsidianVaultExport struct {
+	Files         []ObsidianVaultFile `json:"files"`
+	BookCount     int                 `json:"bookCount"`
+	ChainCount    int                 `json:"chainCount"`
+	ArtifactCount int                 `json:"artifactCount"`
+}
+
+// RawQueryItem mirrors a single item emitted by Rust's `evaluate_query`.
+type RawQueryItem struct {
+	Kind     string  `json:"kind"`
+	Ref      string  `json:"ref"`
+	ToRef    string  `json:"toRef,omitempty"`
+	Title    string  `json:"title"`
+	Snippet  string  `json:"snippet"`
+	Style    string  `json:"style,omitempty"`
+	Rel      string  `json:"rel,omitempty"`
+	Date     string  `json:"date,omitempty"`
+	Blame    *Blame  `json:"blame,omitempty"`
+	GroupKey string  `json:"groupKey"`
+	File     string  `json:"file,omitempty"`
+	Line     *int    `json:"line"`
+}
+
+// RawQueryResult mirrors the JSON emitted by Rust's `wasm_evaluate_query` and `GET /v1/leaf?q=`.
+type RawQueryResult struct {
+	OK      bool           `json:"ok"`
+	Error   string         `json:"error,omitempty"`
+	Target  string         `json:"target"`
+	GroupBy *string        `json:"groupBy"`
+	Total   int            `json:"total"`
+	Count   int            `json:"count"`
+	Items   []RawQueryItem `json:"items"`
+}
+
+// QueryResult is the resolved artifact query result used by the TUI, CLI, MCP, and client.
+type QueryResult struct {
+	OK      bool           `json:"ok"`
+	Query   string         `json:"query,omitempty"`
+	Count   int            `json:"count"`
+	Total   int            `json:"total,omitempty"`
+	Target  string         `json:"target,omitempty"`
+	GroupBy *string        `json:"groupBy,omitempty"`
+	Items   []Artifact     `json:"items"`
+	Raw     []RawQueryItem `json:"-"`
+	Error   string         `json:"error,omitempty"`
+}
+
+// ValidStyles lists canonical highlight styles per SPEC.md.
+var ValidStyles = map[string]bool{
+	"gold": true, "blue": true, "green": true, "pink": true,
+	"purple": true, "orange": true, "underline": true,
+}
+
+// ValidRels lists canonical cross-reference relations per SPEC.md.
+var ValidRels = map[string]bool{
+	"quotes": true, "alludes": true, "fulfills": true,
+	"parallel": true, "contrasts": true, "see": true,
 }
 
 // Summary computes artifact and provenance counts.
@@ -176,210 +317,6 @@ func (d *Document) VisibleArtifacts() []Artifact {
 	return out
 }
 
-// ValidStyles lists canonical highlight styles per SPEC.md.
-var ValidStyles = map[string]bool{
-	"gold": true, "blue": true, "green": true, "pink": true,
-	"purple": true, "orange": true, "underline": true,
-}
-
-// ValidRels lists canonical cross-reference relations per SPEC.md.
-var ValidRels = map[string]bool{
-	"quotes": true, "alludes": true, "fulfills": true,
-	"parallel": true, "contrasts": true, "see": true,
-}
-
-var (
-	reActor = regexp.MustCompile(`^(human|ai|source|group|rule):[a-zA-Z0-9._-]+$`)
-	reDate  = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
-	reTag   = regexp.MustCompile(`^#[a-zA-Z][a-zA-Z0-9_-]*$`)
-	reRef   = regexp.MustCompile(`^[1-3]?[A-Z]{2,3}(\.\d+(\.\d+(-\d+)?)?)?(-([1-3]?[A-Z]{2,3}\.)?\d+(\.\d+)?)?$`)
-)
-
-func isValidISODate(d string) bool {
-	if !reDate.MatchString(d) {
-		return false
-	}
-	_, err := time.Parse("2006-01-02", d)
-	return err == nil
-}
-
-var validWhereFields = map[string]bool{
-	"ref": true, "from": true, "to": true, "links": true, "scope": true,
-	"book": true, "testament": true, "section": true, "by": true, "actor": true,
-	"status": true, "verified": true, "trusted": true, "style": true, "tag": true,
-	"rel": true, "plan": true, "tr": true, "date": true, "kind": true, "has": true,
-	"bidirectional": true, "file": true, "text": true, "strongs": true, "entity": true,
-}
-
-func validateRuleWhere(expr string) error {
-	expr = strings.TrimSpace(expr)
-	if expr == "" {
-		return fmt.Errorf("empty where expression")
-	}
-	// Split on top-level `and` / `or` outside quotes & regexes and check leading field name.
-	parts := splitWhereClauses(expr)
-	for _, raw := range parts {
-		clause := strings.TrimSpace(raw)
-		for strings.HasPrefix(clause, "(") {
-			clause = strings.TrimSpace(clause[1:])
-		}
-		for strings.HasSuffix(clause, ")") {
-			clause = strings.TrimSpace(clause[:len(clause)-1])
-		}
-		if rest, ok := cutPrefixWord(strings.ToLower(clause), "not"); ok {
-			clause = strings.TrimSpace(clause[len(clause)-len(rest):])
-			for strings.HasPrefix(clause, "(") {
-				clause = strings.TrimSpace(clause[1:])
-			}
-		}
-		if clause == "" {
-			continue
-		}
-		// Skip arrow predicates (`ROM.8 -> *`, `GAL.4 <-> ROM.8`, `ROM.8 -- *`)
-		if strings.Contains(clause, "->") || strings.Contains(clause, "--") {
-			continue
-		}
-		fields := strings.Fields(clause)
-		if len(fields) == 0 {
-			continue
-		}
-		head := strings.ToLower(fields[0])
-		if head == "has" {
-			continue
-		}
-		if i := strings.IndexAny(head, "=!<>~"); i > 0 {
-			head = head[:i]
-		}
-		if strings.HasPrefix(head, "text[") && strings.HasSuffix(head, "]") {
-			continue
-		}
-		if !validWhereFields[head] {
-			return fmt.Errorf("unknown where field '%s'", fields[0])
-		}
-	}
-	return nil
-}
-
-func splitWhereClauses(expr string) []string {
-	var out []string
-	var cur strings.Builder
-	inQuote := false
-	inRegex := false
-	escaped := false
-	i := 0
-	for i < len(expr) {
-		ch := expr[i]
-		if inQuote {
-			cur.WriteByte(ch)
-			if escaped {
-				escaped = false
-			} else if ch == '\\' {
-				escaped = true
-			} else if ch == '"' {
-				inQuote = false
-			}
-			i++
-			continue
-		}
-		if inRegex {
-			cur.WriteByte(ch)
-			if escaped {
-				escaped = false
-			} else if ch == '\\' {
-				escaped = true
-			} else if ch == '/' {
-				inRegex = false
-			}
-			i++
-			continue
-		}
-		if ch == '"' {
-			inQuote = true
-			cur.WriteByte(ch)
-			i++
-			continue
-		}
-		if ch == '/' {
-			inRegex = true
-			cur.WriteByte(ch)
-			i++
-			continue
-		}
-		if i > 0 && (expr[i-1] == ' ' || expr[i-1] == '\t' || expr[i-1] == ')') {
-			rem := strings.ToLower(expr[i:])
-			if strings.HasPrefix(rem, "and") && len(rem) > 3 && (rem[3] == ' ' || rem[3] == '\t' || rem[3] == '(') {
-				out = append(out, cur.String())
-				cur.Reset()
-				i += 3
-				continue
-			}
-			if strings.HasPrefix(rem, "or") && len(rem) > 2 && (rem[2] == ' ' || rem[2] == '\t' || rem[2] == '(') {
-				out = append(out, cur.String())
-				cur.Reset()
-				i += 2
-				continue
-			}
-		}
-		cur.WriteByte(ch)
-		i++
-	}
-	if cur.Len() > 0 {
-		out = append(out, cur.String())
-	}
-	return out
-}
-
-// NormalizeRef upper-cases and trims an OSIS ref (e.g. "jhn.3.16" -> "JHN.3.16").
-func NormalizeRef(raw string) string {
-	return strings.ToUpper(strings.TrimSpace(raw))
-}
-
-// NormalizeTag ensures a leading `#` and strips disallowed characters.
-func NormalizeTag(raw string) string {
-	cleaned := strings.TrimSpace(raw)
-	cleaned = strings.TrimLeft(cleaned, "#")
-	if cleaned == "" {
-		return ""
-	}
-	return "#" + cleaned
-}
-
-func makeBlame(by string, verifiedBy, verifiedDate, date *string) Blame {
-	kind, id := splitActor(by)
-	status := "verified"
-	if kind == "ai" && verifiedBy == nil {
-		status = "proposed"
-	}
-	return Blame{
-		By:           by,
-		ActorKind:    kind,
-		ActorID:      id,
-		Status:       status,
-		VerifiedBy:   verifiedBy,
-		VerifiedDate: verifiedDate,
-		Date:         date,
-	}
-}
-
-func splitActor(by string) (string, string) {
-	if i := strings.IndexByte(by, ':'); i > 0 {
-		return by[:i], by[i+1:]
-	}
-	return "", by
-}
-
-func strPtr(s string) *string {
-	v := s
-	return &v
-}
-
-func deref(p *string) string {
-	if p == nil {
-		return ""
-	}
-	return *p
-}
-
 // NewEmpty creates a valid starter `.leaf` Document.
 func NewEmpty(title, by string) *Document {
 	if strings.TrimSpace(by) == "" {
@@ -388,14 +325,16 @@ func NewEmpty(title, by string) *Document {
 	today := time.Now().UTC().Format("2006-01-02")
 	var titlePtr *string
 	if strings.TrimSpace(title) != "" {
-		titlePtr = strPtr(strings.TrimSpace(title))
+		t := strings.TrimSpace(title)
+		titlePtr = &t
 	}
+	b := strings.TrimSpace(by)
 	return &Document{
 		Header: Header{
 			Title: titlePtr,
 			V11n:  "eng",
-			By:    strPtr(by),
-			Date:  strPtr(today),
+			By:    &b,
+			Date:  &today,
 		},
 		Artifacts:   []Artifact{},
 		Chains:      []Chain{},
@@ -404,672 +343,460 @@ func NewEmpty(title, by string) *Document {
 	}
 }
 
-// Parse parses UTF-8 `.leaf` source text into a SPEC.md Document.
+// Parse parses `.leaf` UTF-8 text via the single Rust WASM parser (`interleaf-core`).
 func Parse(source string) *Document {
-	doc := &Document{
-		Header:      Header{V11n: "eng"},
-		Artifacts:   []Artifact{},
-		Chains:      []Chain{},
-		Rules:       []Rule{},
-		Diagnostics: []Diagnostic{},
-	}
-
-	rawLines := strings.Split(strings.ReplaceAll(source, "\r\n", "\n"), "\n")
-
-	type openNote struct {
-		line       int
-		refs       []string
-		tags       []string
-		blame      Blame
-		bodyLines  []string
-		baseIndent int
-	}
-
-	var (
-		currentRefs      []string
-		inChain          *Chain
-		inRule           *Rule
-		note             *openNote
-		seenBody         bool
-		artifactSeq      int
-		headerStatus     string
-		headerStatusLine int
-	)
-
-	flushNote := func() {
-		if note == nil {
-			return
-		}
-		// Trim trailing empty lines
-		for len(note.bodyLines) > 0 && strings.TrimSpace(note.bodyLines[len(note.bodyLines)-1]) == "" {
-			note.bodyLines = note.bodyLines[:len(note.bodyLines)-1]
-		}
-		text := strings.Join(note.bodyLines, "\n")
-		if strings.TrimSpace(text) == "" {
-			doc.Diagnostics = append(doc.Diagnostics, Diagnostic{
-				Line: note.line, Severity: "warning", Code: "W006", Message: "Empty note: block",
-			})
-			note = nil
-			return
-		}
-		for _, r := range note.refs {
-			artifactSeq++
-			doc.Artifacts = append(doc.Artifacts, Artifact{
-				Kind:  "note",
-				ID:    fmt.Sprintf("note:%d:%d", note.line, artifactSeq),
-				Ref:   r,
-				Text:  text,
-				Tags:  append([]string(nil), note.tags...),
-				Blame: note.blame,
-				Line:  note.line,
-			})
-		}
-		note = nil
-	}
-
-	flushChain := func() {
-		if inChain != nil {
-			if len(inChain.Refs) >= 2 {
-				for i := 0; i+1 < len(inChain.Refs); i++ {
-					artifactSeq++
-					doc.Artifacts = append(doc.Artifacts, Artifact{
-						Kind:          "xref",
-						ID:            fmt.Sprintf("chain:%d:%d", inChain.Line, artifactSeq),
-						From:          inChain.Refs[i],
-						To:            inChain.Refs[i+1],
-						Bidirectional: false,
-						Rel:           inChain.Rel,
-						Blame:         inChain.Blame,
-						Line:          inChain.Line,
-					})
-				}
-			}
-			doc.Chains = append(doc.Chains, *inChain)
-			inChain = nil
+	out, err := callWasm("wasm_parse_document", source)
+	if err != nil {
+		return &Document{
+			Header: Header{V11n: "eng"},
+			Diagnostics: []Diagnostic{{
+				Line: 1, Severity: "error", Code: "E000", Message: err.Error(),
+			}},
 		}
 	}
-
-	flushRule := func() {
-		if inRule != nil {
-			if inRule.WhereExpr != "" {
-				if err := validateRuleWhere(inRule.WhereExpr); err != nil {
-					doc.Diagnostics = append(doc.Diagnostics, Diagnostic{
-						Line: inRule.Line, Severity: "error", Code: "E016",
-						Message: fmt.Sprintf("Invalid where: %v", err),
-					})
-				}
-			}
-			doc.Rules = append(doc.Rules, *inRule)
-			inRule = nil
+	var doc Document
+	if err := json.Unmarshal([]byte(out), &doc); err != nil {
+		return &Document{
+			Header: Header{V11n: "eng"},
+			Diagnostics: []Diagnostic{{
+				Line: 1, Severity: "error", Code: "E000", Message: fmt.Sprintf("decode parsed doc: %v", err),
+			}},
 		}
 	}
-
-	resolveBlame := func(lineNo int, actor string, meta parsedMeta, effDate *string) Blame {
-		if meta.verifiedBy != nil && !strings.HasPrefix(*meta.verifiedBy, "human:") {
-			doc.Diagnostics = append(doc.Diagnostics, Diagnostic{
-				Line: lineNo, Severity: "error", Code: "E005",
-				Message: fmt.Sprintf("Only human:<id> can verify (got '%s')", *meta.verifiedBy),
-			})
-		}
-		if meta.deprecatedStatus != "" {
-			if strings.HasPrefix(actor, "ai:") && meta.deprecatedStatus == "verified" && meta.verifiedBy == nil {
-				doc.Diagnostics = append(doc.Diagnostics, Diagnostic{
-					Line: lineNo, Severity: "error", Code: "E003",
-					Message: fmt.Sprintf("AI actor '%s' cannot claim 'status verified'", actor),
-				})
-			} else {
-				doc.Diagnostics = append(doc.Diagnostics, Diagnostic{
-					Line: lineNo, Severity: "warning", Code: "W005",
-					Message: fmt.Sprintf("Redundant 'status %s'", meta.deprecatedStatus),
-				})
-			}
-		}
-		return makeBlame(actor, meta.verifiedBy, meta.verifiedDate, effDate)
-	}
-
-	headerBy := func() string {
-		if doc.Header.By != nil && *doc.Header.By != "" {
-			return *doc.Header.By
-		}
-		return ""
-	}
-
-	for idx, rawLine := range rawLines {
-		lineNo := idx + 1
-		indent := countLeadingSpaces(rawLine)
-		trimmed := strings.TrimSpace(rawLine)
-
-		// Continuation lines inside a multi-line `note:` block.
-		if note != nil {
-			if trimmed == "" {
-				note.bodyLines = append(note.bodyLines, "")
-				continue
-			}
-			if indent >= 4 {
-				if note.baseIndent < 0 {
-					note.baseIndent = indent
-				}
-				strip := note.baseIndent
-				if strip > indent {
-					strip = indent
-				}
-				note.bodyLines = append(note.bodyLines, strings.TrimRight(rawLine[strip:], " \t"))
-				continue
-			}
-			flushNote()
-		}
-
-		if trimmed == "" || strings.HasPrefix(trimmed, "//") {
-			continue
-		}
-
-		// Top-level directives (indent == 0)
-		if indent == 0 {
-			flushChain()
-			flushRule()
-
-			if !seenBody {
-				if rest, ok := cutPrefixWord(trimmed, "title"); ok {
-					q, _, err := parseQuotedString(rest)
-					if err == nil {
-						doc.Header.Title = strPtr(q)
-						continue
-					}
-				}
-				if rest, ok := cutPrefixWord(trimmed, "v11n"); ok {
-					doc.Header.V11n = strings.TrimSpace(rest)
-					continue
-				}
-				if rest, ok := cutPrefixWord(trimmed, "by"); ok {
-					actor := strings.TrimSpace(rest)
-					if !reActor.MatchString(actor) {
-						doc.Diagnostics = append(doc.Diagnostics, Diagnostic{
-							Line: lineNo, Severity: "error", Code: "E002",
-							Message: fmt.Sprintf("Invalid actor '%s' (expected human:<id>, ai:<id>, or source:<id>)", actor),
-						})
-					} else {
-						doc.Header.By = strPtr(actor)
-					}
-					continue
-				}
-				if rest, ok := cutPrefixWord(trimmed, "translation"); ok {
-					doc.Diagnostics = append(doc.Diagnostics, Diagnostic{
-						Line: lineNo, Severity: "warning", Code: "W002",
-						Message: fmt.Sprintf("Deprecated file-level 'translation %s'; use per-statement [tr %s]", strings.TrimSpace(rest), strings.ToUpper(strings.TrimSpace(rest))),
-					})
-					continue
-				}
-				if rest, ok := cutPrefixWord(trimmed, "status"); ok {
-					headerStatus = strings.ToLower(strings.TrimSpace(rest))
-					headerStatusLine = lineNo
-					continue
-				}
-				if rest, ok := cutPrefixWord(trimmed, "date"); ok {
-					d := strings.TrimSpace(rest)
-					if isValidISODate(d) {
-						doc.Header.Date = strPtr(d)
-					} else {
-						doc.Diagnostics = append(doc.Diagnostics, Diagnostic{
-							Line: lineNo, Severity: "error", Code: "E006",
-							Message: fmt.Sprintf("Invalid ISO date '%s'", d),
-						})
-					}
-					continue
-				}
-			}
-
-			seenBody = true
-			if strings.HasPrefix(trimmed, "@") {
-				currentRefs = nil
-				parts := strings.Split(strings.TrimPrefix(trimmed, "@"), ",")
-				for _, p := range parts {
-					r := NormalizeRef(p)
-					if r == "" {
-						continue
-					}
-					if !reRef.MatchString(r) {
-						doc.Diagnostics = append(doc.Diagnostics, Diagnostic{
-							Line: lineNo, Severity: "error", Code: "E004",
-							Message: fmt.Sprintf("Invalid passage reference '%s'", r),
-						})
-						continue
-					}
-					currentRefs = append(currentRefs, r)
-				}
-				continue
-			}
-
-			if rest, ok := cutPrefixWord(trimmed, "chain"); ok {
-				currentRefs = nil
-				name, after, err := parseQuotedString(rest)
-				if err != nil {
-					doc.Diagnostics = append(doc.Diagnostics, Diagnostic{
-						Line: lineNo, Severity: "error", Code: "E005", Message: "Expected quoted chain name",
-					})
-					continue
-				}
-				meta, _ := parseBracketMeta(after)
-				actor := meta.by
-				if actor == "" {
-					actor = headerBy()
-				}
-				rel := meta.rel
-				if rel == "" {
-					rel = "see"
-				}
-				date := meta.date
-				if date == nil {
-					date = doc.Header.Date
-				}
-				inChain = &Chain{
-					Name:  name,
-					Refs:  []string{},
-					Rel:   rel,
-					Blame: resolveBlame(lineNo, actor, meta, date),
-					Line:  lineNo,
-				}
-				continue
-			}
-
-			if rest, ok := cutPrefixWord(trimmed, "rule"); ok {
-				currentRefs = nil
-				name, after, err := parseQuotedString(rest)
-				if err != nil {
-					doc.Diagnostics = append(doc.Diagnostics, Diagnostic{
-						Line: lineNo, Severity: "error", Code: "E005", Message: "Expected quoted rule name",
-					})
-					continue
-				}
-				meta, _ := parseBracketMeta(after)
-				actor := meta.by
-				if actor == "" {
-					actor = headerBy()
-				}
-				date := meta.date
-				if date == nil {
-					date = doc.Header.Date
-				}
-				inRule = &Rule{
-					Name:      name,
-					Tags:      []string{},
-					ApplyTags: []string{},
-					Blame:     resolveBlame(lineNo, actor, meta, date),
-					Line:      lineNo,
-				}
-				continue
-			}
-
-			doc.Diagnostics = append(doc.Diagnostics, Diagnostic{
-				Line: lineNo, Severity: "error", Code: "E005",
-				Message: fmt.Sprintf("Unexpected top-level statement: %s", trimmed),
-			})
-			continue
-		}
-
-		// Indented body statements (indent >= 2)
-		if inChain != nil {
-			for _, seg := range strings.Split(trimmed, "->") {
-				r := NormalizeRef(seg)
-				if r != "" {
-					inChain.Refs = append(inChain.Refs, r)
-				}
-			}
-			continue
-		}
-
-		if inRule != nil {
-			if rest, ok := cutPrefixWord(trimmed, "where"); ok {
-				inRule.WhereExpr = strings.TrimSpace(rest)
-				continue
-			}
-			if rest, ok := cutPrefixWord(trimmed, "mark"); ok {
-				fields := strings.Fields(rest)
-				if len(fields) > 0 {
-					inRule.Style = strPtr(fields[0])
-					for _, tok := range fields[1:] {
-						if reTag.MatchString(tok) {
-							inRule.Tags = append(inRule.Tags, tok)
-						}
-					}
-				}
-				continue
-			}
-			if rest, ok := cutPrefixWord(trimmed, "tag"); ok {
-				parsed := extractTagsStrict(rest, lineNo, &doc.Diagnostics)
-				inRule.ApplyTags = append(inRule.ApplyTags, parsed...)
-				continue
-			}
-			continue
-		}
-
-		if len(currentRefs) == 0 {
-			doc.Diagnostics = append(doc.Diagnostics, Diagnostic{
-				Line: lineNo, Severity: "error", Code: "E005",
-				Message: "Indented statement outside any @REF, chain, or rule block",
-			})
-			continue
-		}
-
-		// Extract optional trailing [meta] bracket
-		bodyWithoutMeta, meta := splitTrailingMeta(trimmed)
-		actor := meta.by
-		if actor == "" {
-			actor = headerBy()
-		}
-		if actor == "" {
-			doc.Diagnostics = append(doc.Diagnostics, Diagnostic{
-				Line: lineNo, Severity: "error", Code: "E001",
-				Message: "Missing 'by <actor>' header or inline [by <actor>] attribution",
-			})
-			actor = "human:reader"
-		}
-		effDate := meta.date
-		if effDate == nil {
-			effDate = doc.Header.Date
-		}
-		blame := resolveBlame(lineNo, actor, meta, effDate)
-
-		// `note:` multiline block
-		if bodyWithoutMeta == "note:" || strings.HasPrefix(bodyWithoutMeta, "note: ") {
-			rest := strings.TrimSpace(strings.TrimPrefix(bodyWithoutMeta, "note:"))
-			tags := extractTagsStrict(rest, lineNo, &doc.Diagnostics)
-			note = &openNote{
-				line:       lineNo,
-				refs:       append([]string(nil), currentRefs...),
-				tags:       tags,
-				blame:      blame,
-				baseIndent: -1,
-			}
-			continue
-		}
-
-		// `note "..."` inline note
-		if rest, ok := cutPrefixWord(bodyWithoutMeta, "note"); ok {
-			text, after, err := parseQuotedString(rest)
-			if err != nil {
-				doc.Diagnostics = append(doc.Diagnostics, Diagnostic{
-					Line: lineNo, Severity: "error", Code: "E005",
-					Message: "Expected quoted note text or 'note:' block",
-				})
-				continue
-			}
-			tags := extractTagsStrict(after, lineNo, &doc.Diagnostics)
-			for _, r := range currentRefs {
-				artifactSeq++
-				doc.Artifacts = append(doc.Artifacts, Artifact{
-					Kind:  "note",
-					ID:    fmt.Sprintf("note:%d:%d", lineNo, artifactSeq),
-					Ref:   r,
-					Text:  text,
-					Tags:  tags,
-					Blame: blame,
-					Line:  lineNo,
-				})
-			}
-			continue
-		}
-
-		// `mark <style> ["quote"] [#tags...]`
-		if rest, ok := cutPrefixWord(bodyWithoutMeta, "mark"); ok {
-			fields := strings.SplitN(strings.TrimSpace(rest), " ", 2)
-			style := strings.ToLower(fields[0])
-			if !ValidStyles[style] {
-				doc.Diagnostics = append(doc.Diagnostics, Diagnostic{
-					Line: lineNo, Severity: "error", Code: "E005",
-					Message: fmt.Sprintf("Unknown mark style '%s'", style),
-				})
-				continue
-			}
-			rem := ""
-			if len(fields) > 1 {
-				rem = strings.TrimSpace(fields[1])
-			}
-			var quote *string
-			if strings.HasPrefix(rem, "\"") {
-				q, after, err := parseQuotedString(rem)
-				if err == nil {
-					quote = strPtr(q)
-					rem = after
-				}
-			}
-			tags := extractTagsStrict(rem, lineNo, &doc.Diagnostics)
-			for _, r := range currentRefs {
-				artifactSeq++
-				doc.Artifacts = append(doc.Artifacts, Artifact{
-					Kind:  "mark",
-					ID:    fmt.Sprintf("mark:%d:%d", lineNo, artifactSeq),
-					Ref:   r,
-					Style: style,
-					Quote: quote,
-					TR:    meta.tr,
-					Tags:  tags,
-					Blame: blame,
-					Line:  lineNo,
-				})
-			}
-			continue
-		}
-
-		// `xref -> | <-> <targets...>`
-		if rest, ok := cutPrefixWord(bodyWithoutMeta, "xref"); ok {
-			rem := strings.TrimSpace(rest)
-			bidir := false
-			if strings.HasPrefix(rem, "<->") {
-				bidir = true
-				rem = strings.TrimSpace(strings.TrimPrefix(rem, "<->"))
-			} else if strings.HasPrefix(rem, "->") {
-				rem = strings.TrimSpace(strings.TrimPrefix(rem, "->"))
-			} else {
-				doc.Diagnostics = append(doc.Diagnostics, Diagnostic{
-					Line: lineNo, Severity: "error", Code: "E005",
-					Message: "Expected '->' or '<->' after xref",
-				})
-				continue
-			}
-			rel := meta.rel
-			if rel == "" {
-				rel = "see"
-			}
-			for _, target := range strings.Split(rem, ",") {
-				to := NormalizeRef(target)
-				if to == "" {
-					continue
-				}
-				for _, from := range currentRefs {
-					artifactSeq++
-					doc.Artifacts = append(doc.Artifacts, Artifact{
-						Kind:          "xref",
-						ID:            fmt.Sprintf("xref:%d:%d", lineNo, artifactSeq),
-						From:          from,
-						To:            to,
-						Bidirectional: bidir,
-						Rel:           rel,
-						Blame:         blame,
-						Line:          lineNo,
-					})
-				}
-			}
-			continue
-		}
-
-		// `read YYYY-MM-DD[, YYYY-MM-DD]`
-		if rest, ok := cutPrefixWord(bodyWithoutMeta, "read"); ok {
-			for _, dt := range strings.Split(rest, ",") {
-				d := strings.TrimSpace(dt)
-				if !isValidISODate(d) {
-					doc.Diagnostics = append(doc.Diagnostics, Diagnostic{
-						Line: lineNo, Severity: "error", Code: "E019",
-						Message: fmt.Sprintf("Invalid read date '%s'", d),
-					})
-					continue
-				}
-				readBlame := makeBlame(actor, meta.verifiedBy, meta.verifiedDate, strPtr(d))
-				for _, r := range currentRefs {
-					artifactSeq++
-					doc.Artifacts = append(doc.Artifacts, Artifact{
-						Kind:  "read",
-						ID:    fmt.Sprintf("read:%d:%d", lineNo, artifactSeq),
-						Ref:   r,
-						Date:  d,
-						Plan:  meta.plan,
-						TR:    meta.tr,
-						Blame: readBlame,
-						Line:  lineNo,
-					})
-				}
-			}
-			continue
-		}
-
-		doc.Diagnostics = append(doc.Diagnostics, Diagnostic{
-			Line: lineNo, Severity: "error", Code: "E005",
-			Message: fmt.Sprintf("Unknown statement: %s", trimmed),
-		})
-	}
-
-	flushNote()
-	flushChain()
-	flushRule()
-
-	if headerStatus != "" {
-		if strings.HasPrefix(headerBy(), "ai:") && headerStatus == "verified" {
-			doc.Diagnostics = append(doc.Diagnostics, Diagnostic{
-				Line: headerStatusLine, Severity: "error", Code: "E003",
-				Message: fmt.Sprintf("AI actor '%s' cannot claim 'status verified'", headerBy()),
-			})
-		} else {
-			doc.Diagnostics = append(doc.Diagnostics, Diagnostic{
-				Line: headerStatusLine, Severity: "warning", Code: "W005",
-				Message: fmt.Sprintf("Redundant file-level 'status %s'", headerStatus),
-			})
-		}
-	}
-
-	if doc.Header.By == nil && len(doc.Artifacts) == 0 && len(doc.Chains) == 0 && len(doc.Rules) == 0 && strings.TrimSpace(source) != "" {
-		doc.Diagnostics = append(doc.Diagnostics, Diagnostic{
-			Line: 1, Severity: "error", Code: "E001", Message: "Document must declare top-level 'by <actor>'",
-		})
-	}
-
-	return doc
+	return &doc
 }
 
-// Format serializes a Document into deterministic `.leaf` UTF-8 text matching Rust's workspace.rs.
+// MergeDocuments composes 1+ `.leaf` files into a single queryable Document without mutating files.
+func MergeDocuments(files []SourceFile) *Document {
+	if len(files) == 0 {
+		return &Document{Header: Header{V11n: "eng"}}
+	}
+	payload, _ := json.Marshal(files)
+	out, err := callWasm("wasm_merge_documents", string(payload))
+	if err != nil {
+		return &Document{
+			Header: Header{V11n: "eng"},
+			Diagnostics: []Diagnostic{{
+				Line: 1, Severity: "error", Code: "E000", Message: err.Error(),
+			}},
+		}
+	}
+	var doc Document
+	if err := json.Unmarshal([]byte(out), &doc); err != nil {
+		return &Document{
+			Header: Header{V11n: "eng"},
+			Diagnostics: []Diagnostic{{
+				Line: 1, Severity: "error", Code: "E000", Message: fmt.Sprintf("decode merged doc: %v", err),
+			}},
+		}
+	}
+	return &doc
+}
+
+// FormatSource formats raw `.leaf` text canonically via Rust `format_document`.
+func FormatSource(source string) string {
+	out, err := callWasm("wasm_format_document", source)
+	if err != nil {
+		return source
+	}
+	return out
+}
+
+// CanonicalizeSource returns strictly deterministic, permutation-invariant canonical `.leaf` text.
+func CanonicalizeSource(source string) string {
+	out, err := callWasm("wasm_canonicalize_document", source)
+	if err != nil {
+		return source
+	}
+	return out
+}
+
+// OrderSource reorders a `.leaf` document according to mode (`canonical|chronological|recent|date-added|date-modified`).
+func OrderSource(source, mode string) string {
+	payload, _ := json.Marshal(struct {
+		Source string `json:"source"`
+		Mode   string `json:"mode"`
+	}{Source: source, Mode: mode})
+	out, err := callWasm("wasm_order_document", string(payload))
+	if err != nil {
+		return source
+	}
+	return out
+}
+
+// Format serializes a Document into formatted `.leaf` UTF-8 text via Rust `serialize_document`.
 func Format(doc *Document) string {
 	if doc == nil {
 		return ""
 	}
-	var lines []string
-	docBy := strings.TrimSpace(deref(doc.Header.By))
-	if docBy == "" {
-		docBy = "human:reader"
-	}
-	docDate := deref(doc.Header.Date)
-	if t := strings.TrimSpace(deref(doc.Header.Title)); t != "" {
-		lines = append(lines, fmt.Sprintf(`title "%s"`, escapeQuoted(t)))
+	by := "human:reader"
+	if doc.Header.By != nil && strings.TrimSpace(*doc.Header.By) != "" {
+		by = strings.TrimSpace(*doc.Header.By)
 	}
 	v11n := strings.TrimSpace(doc.Header.V11n)
 	if v11n == "" {
 		v11n = "eng"
 	}
-	lines = append(lines, "v11n "+v11n)
-	lines = append(lines, "by "+docBy)
-	if docDate != "" {
-		lines = append(lines, "date "+docDate)
+	payload, err := json.Marshal(struct {
+		Title     *string    `json:"title"`
+		V11n      string     `json:"v11n"`
+		By        string     `json:"by"`
+		Date      *string    `json:"date"`
+		Artifacts []Artifact `json:"artifacts"`
+		Chains    []Chain    `json:"chains"`
+		Rules     []Rule     `json:"rules"`
+	}{
+		Title:     doc.Header.Title,
+		V11n:      v11n,
+		By:        by,
+		Date:      doc.Header.Date,
+		Artifacts: doc.Artifacts,
+		Chains:    doc.Chains,
+		Rules:     doc.Rules,
+	})
+	if err != nil {
+		return ""
+	}
+	out, err := callWasm("wasm_serialize_document", string(payload))
+	if err != nil {
+		return ""
+	}
+	return out
+}
+
+// CombineDocuments collapses 1+ `.leaf` files into one canonical `.leaf` document via Rust WASM.
+func CombineDocuments(files []SourceFile, opts CombineOptions) (CombineResult, error) {
+	payload, err := json.Marshal(struct {
+		Files   []SourceFile   `json:"files"`
+		Options CombineOptions `json:"options"`
+	}{Files: files, Options: opts})
+	if err != nil {
+		return CombineResult{}, err
+	}
+	out, err := callWasm("wasm_combine_documents", string(payload))
+	if err != nil {
+		return CombineResult{}, err
+	}
+	var res CombineResult
+	if err := json.Unmarshal([]byte(out), &res); err != nil {
+		return CombineResult{}, fmt.Errorf("decode combine result: %w", err)
+	}
+	return res, nil
+}
+
+// MergeForSync runs Rust's lossless 3-way (or 2-way union) semantic `.leaf` merge.
+func MergeForSync(local, remote string, base *string) (SyncMergeResult, error) {
+	payload, err := json.Marshal(struct {
+		LocalSource  string  `json:"localSource"`
+		RemoteSource string  `json:"remoteSource"`
+		BaseSource   *string `json:"baseSource"`
+	}{LocalSource: local, RemoteSource: remote, BaseSource: base})
+	if err != nil {
+		return SyncMergeResult{}, err
+	}
+	out, err := callWasm("wasm_merge_leaf_for_sync", string(payload))
+	if err != nil {
+		return SyncMergeResult{}, err
+	}
+	var res SyncMergeResult
+	if err := json.Unmarshal([]byte(out), &res); err != nil {
+		return SyncMergeResult{}, fmt.Errorf("decode sync merge result: %w", err)
+	}
+	return res, nil
+}
+
+// EvaluateQueryRaw runs Rust's full Part II query engine on a single source or multi-file set.
+func EvaluateQueryRaw(source string, files []SourceFile, expr string) (RawQueryResult, string, error) {
+	q := normalizeQueryShorthand(expr)
+	var payload []byte
+	var err error
+	if len(files) > 0 {
+		payload, err = json.Marshal(struct {
+			Files []SourceFile `json:"files"`
+			Query string       `json:"query"`
+		}{Files: files, Query: q})
+	} else {
+		payload, err = json.Marshal(struct {
+			Source string `json:"source"`
+			Query  string `json:"query"`
+		}{Source: source, Query: q})
+	}
+	if err != nil {
+		return RawQueryResult{}, "", err
+	}
+	raw, err := callWasm("wasm_evaluate_query", string(payload))
+	if err != nil {
+		return RawQueryResult{}, "", err
+	}
+	var res RawQueryResult
+	if err := json.Unmarshal([]byte(raw), &res); err != nil {
+		return RawQueryResult{}, raw, fmt.Errorf("decode query result: %w", err)
+	}
+	return res, raw, nil
+}
+
+// EvaluateQuery runs Rust's Part II query engine over a Document and resolves matching Artifacts.
+func EvaluateQuery(doc *Document, expr string) QueryResult {
+	if doc == nil {
+		return QueryResult{OK: false, Query: expr, Error: "Document is nil."}
+	}
+	src := Format(doc)
+	reDoc := Parse(src)
+	rawRes, _, err := EvaluateQueryRaw(src, nil, expr)
+	if err != nil {
+		return QueryResult{OK: false, Query: expr, Error: err.Error()}
+	}
+	if !rawRes.OK {
+		return QueryResult{
+			OK:      false,
+			Query:   expr,
+			Target:  rawRes.Target,
+			GroupBy: rawRes.GroupBy,
+			Error:   rawRes.Error,
+		}
 	}
 
-	refOrder := make([]string, 0)
-	byRef := make(map[string][]Artifact)
-	for _, a := range doc.Artifacts {
+	// Map Rust QueryResultItems back to full Artifacts (preserving doc IDs when possible).
+	usedDoc := make([]bool, len(doc.Artifacts))
+	usedRe := make([]bool, len(reDoc.Artifacts))
+	items := make([]Artifact, 0, len(rawRes.Items))
+	for _, it := range rawRes.Items {
+		if a, ok := matchArtifactFromQueryItem(doc.Artifacts, usedDoc, it, false); ok {
+			items = append(items, a)
+			continue
+		}
+		if a, ok := matchArtifactFromQueryItem(reDoc.Artifacts, usedRe, it, true); ok {
+			items = append(items, a)
+			continue
+		}
+		items = append(items, synthArtifactFromQueryItem(it))
+	}
+
+	return QueryResult{
+		OK:      true,
+		Query:   expr,
+		Count:   len(items),
+		Total:   rawRes.Total,
+		Target:  rawRes.Target,
+		GroupBy: rawRes.GroupBy,
+		Items:   items,
+		Raw:     rawRes.Items,
+	}
+}
+
+func normalizeQueryShorthand(expr string) string {
+	trimmed := strings.TrimSpace(expr)
+	if trimmed == "" {
+		return trimmed
+	}
+	fields := strings.Fields(trimmed)
+	first := strings.ToLower(fields[0])
+	switch first {
+	case "all":
+		return "artifacts" + trimmed[len(fields[0]):]
+	case "artifacts", "marks", "notes", "xrefs", "reads", "chains", "chapters", "verses":
+		return trimmed
+	case "where":
+		return "artifacts " + trimmed
+	default:
+		if strings.Contains(strings.ToLower(trimmed), " in ") ||
+			strings.Contains(trimmed, "=") ||
+			strings.Contains(trimmed, "~") ||
+			strings.Contains(trimmed, "->") ||
+			strings.Contains(trimmed, "--") {
+			return "artifacts where " + trimmed
+		}
+		return trimmed
+	}
+}
+
+func matchArtifactFromQueryItem(arts []Artifact, used []bool, it RawQueryItem, matchLine bool) (Artifact, bool) {
+	for i, a := range arts {
+		if used[i] || a.Kind != it.Kind {
+			continue
+		}
 		if a.Kind == "xref" && strings.HasPrefix(a.ID, "chain:") {
 			continue
 		}
-		r := a.PrimaryRef()
-		if _, exists := byRef[r]; !exists {
-			refOrder = append(refOrder, r)
+		if matchLine && it.Line != nil && a.Line != *it.Line {
+			continue
 		}
-		byRef[r] = append(byRef[r], a)
-	}
-
-	for _, ref := range refOrder {
-		lines = append(lines, "", "@"+ref)
-		for _, a := range byRef[ref] {
-			switch a.Kind {
-			case "read":
-				meta := formatMetaBracket(a.Blame, docBy, docDate, "", deref(a.Plan), deref(a.TR), false)
-				lines = append(lines, fmt.Sprintf("  read %s%s", a.Date, meta))
-			case "mark":
-				q := ""
-				if a.Quote != nil && *a.Quote != "" {
-					q = fmt.Sprintf(` "%s"`, escapeQuoted(*a.Quote))
-				}
-				t := formatTags(a.Tags)
-				meta := formatMetaBracket(a.Blame, docBy, docDate, "", "", deref(a.TR), true)
-				lines = append(lines, fmt.Sprintf("  mark %s%s%s%s", a.Style, q, t, meta))
-			case "xref":
-				arrow := "->"
-				if a.Bidirectional {
-					arrow = "<->"
-				}
-				meta := formatMetaBracket(a.Blame, docBy, docDate, a.Rel, "", "", true)
-				lines = append(lines, fmt.Sprintf("  xref %s %s%s", arrow, a.To, meta))
-			case "note":
-				t := formatTags(a.Tags)
-				meta := formatMetaBracket(a.Blame, docBy, docDate, "", "", "", true)
-				normText := strings.ReplaceAll(a.Text, "\r\n", "\n")
-				textLines := strings.Split(normText, "\n")
-				isSingle := len(textLines) == 1 &&
-					!strings.Contains(textLines[0], `"`) &&
-					!strings.HasPrefix(textLines[0], "- ") &&
-					!strings.HasPrefix(textLines[0], "  ") &&
-					len(textLines[0]) <= 160
-				if isSingle {
-					lines = append(lines, fmt.Sprintf(`  note "%s"%s%s`, escapeQuoted(textLines[0]), t, meta))
-				} else {
-					lines = append(lines, fmt.Sprintf("  note:%s%s", t, meta))
-					for _, tl := range textLines {
-						if strings.TrimSpace(tl) == "" {
-							lines = append(lines, "")
-						} else {
-							lines = append(lines, "    "+strings.TrimRight(tl, " \t"))
-						}
-					}
-				}
-			}
+		if a.PrimaryRef() != it.Ref {
+			continue
 		}
-	}
-
-	for _, c := range doc.Chains {
-		meta := formatMetaBracket(c.Blame, docBy, docDate, c.Rel, "", "", true)
-		lines = append(lines, "", fmt.Sprintf(`chain "%s"%s`, escapeQuoted(c.Name), meta))
-		lines = append(lines, "  "+strings.Join(c.Refs, " -> "))
-	}
-
-	for _, r := range doc.Rules {
-		meta := formatMetaBracket(r.Blame, docBy, docDate, "", "", "", true)
-		lines = append(lines, "", fmt.Sprintf(`rule "%s"%s`, escapeQuoted(r.Name), meta))
-		lines = append(lines, "  where "+r.WhereExpr)
-		if r.Style != nil && *r.Style != "" {
-			lines = append(lines, fmt.Sprintf("  mark %s%s", *r.Style, formatTags(r.Tags)))
+		if it.ToRef != "" && a.To != it.ToRef {
+			continue
 		}
-		if len(r.ApplyTags) > 0 {
-			lines = append(lines, "  tag"+formatTags(r.ApplyTags))
+		if it.Style != "" && a.Style != it.Style {
+			continue
 		}
+		if it.Date != "" && a.Kind == "read" && a.Date != it.Date {
+			continue
+		}
+		if it.Blame != nil && it.Blame.By != "" && a.Blame.By != it.Blame.By {
+			continue
+		}
+		if a.Kind == "note" && it.Snippet != "" && !strings.HasPrefix(strings.TrimSpace(a.Text), strings.TrimSuffix(it.Snippet, "…")) && strings.TrimSpace(a.Text) != it.Snippet {
+			continue
+		}
+		used[i] = true
+		return a, true
 	}
+	return Artifact{}, false
+}
 
-	return strings.Join(lines, "\n") + "\n"
+func synthArtifactFromQueryItem(it RawQueryItem) Artifact {
+	a := Artifact{
+		Kind:  it.Kind,
+		ID:    fmt.Sprintf("%s:%s", it.Kind, it.Ref),
+		Ref:   it.Ref,
+		Style: it.Style,
+		Rel:   it.Rel,
+		Date:  it.Date,
+	}
+	if it.Line != nil {
+		a.Line = *it.Line
+	}
+	if it.Kind == "xref" {
+		a.From = it.Ref
+		a.To = it.ToRef
+	} else if it.Kind == "note" {
+		a.Text = it.Snippet
+	}
+	if it.Blame != nil {
+		a.Blame = *it.Blame
+	}
+	return a
+}
+
+// ImportToLeaf converts any supported third-party Bible study format into `.leaf` via Rust WASM.
+func ImportToLeaf(content string, opts ImportOptions) (ImportResult, error) {
+	payload, err := json.Marshal(struct {
+		Content string        `json:"content"`
+		Options ImportOptions `json:"options"`
+	}{Content: content, Options: opts})
+	if err != nil {
+		return ImportResult{}, err
+	}
+	out, err := callWasm("wasm_import_to_leaf", string(payload))
+	if err != nil {
+		return ImportResult{}, err
+	}
+	var res ImportResult
+	if err := json.Unmarshal([]byte(out), &res); err != nil {
+		return ImportResult{}, fmt.Errorf("decode import result: %w", err)
+	}
+	return res, nil
+}
+
+// ExportMarkdown exports a parsed Document to Markdown via Rust `export_to_markdown`.
+func ExportMarkdown(doc *Document, wikilinks bool) string {
+	if doc == nil {
+		return ""
+	}
+	return ExportMarkdownSource(Format(doc), ExportMarkdownOptions{
+		Wikilinks:          wikilinks,
+		IncludeRules:       true,
+		IncludeFrontmatter: true,
+	})
+}
+
+// ExportMarkdownSource exports raw `.leaf` text to Markdown via Rust `export_to_markdown`.
+func ExportMarkdownSource(source string, opts ExportMarkdownOptions) string {
+	payload, err := json.Marshal(struct {
+		Source  string                `json:"source"`
+		Options ExportMarkdownOptions `json:"options"`
+	}{Source: source, Options: opts})
+	if err != nil {
+		return ""
+	}
+	out, err := callWasm("wasm_export_markdown", string(payload))
+	if err != nil {
+		return ""
+	}
+	return out
+}
+
+// ExportObsidianVault exports `.leaf` text into a folder-structured Obsidian vault via Rust WASM.
+func ExportObsidianVault(source string, opts ExportMarkdownOptions) (ObsidianVaultExport, error) {
+	payload, err := json.Marshal(struct {
+		Source  string                `json:"source"`
+		Options ExportMarkdownOptions `json:"options"`
+	}{Source: source, Options: opts})
+	if err != nil {
+		return ObsidianVaultExport{}, err
+	}
+	out, err := callWasm("wasm_export_obsidian", string(payload))
+	if err != nil {
+		return ObsidianVaultExport{}, err
+	}
+	var res ObsidianVaultExport
+	if err := json.Unmarshal([]byte(out), &res); err != nil {
+		return ObsidianVaultExport{}, fmt.Errorf("decode obsidian export: %w", err)
+	}
+	return res, nil
+}
+
+// ExportHTML exports `.leaf` text to printable standalone HTML via Rust WASM.
+func ExportHTML(source string, includeRules bool) string {
+	payload, err := json.Marshal(struct {
+		Source  string `json:"source"`
+		Options struct {
+			IncludeRules bool `json:"includeRules"`
+		} `json:"options"`
+	}{
+		Source: source,
+		Options: struct {
+			IncludeRules bool `json:"includeRules"`
+		}{IncludeRules: includeRules},
+	})
+	if err != nil {
+		return ""
+	}
+	out, err := callWasm("wasm_export_html", string(payload))
+	if err != nil {
+		return ""
+	}
+	return out
+}
+
+// ExportCSV exports `.leaf` text to RFC 4180 CSV via Rust WASM.
+func ExportCSV(source string) string {
+	out, err := callWasm("wasm_export_csv", source)
+	if err != nil {
+		return ""
+	}
+	return out
+}
+
+// ExportJSON exports `.leaf` text to structured JSON IR via Rust WASM.
+func ExportJSON(source string) string {
+	out, err := callWasm("wasm_export_json", source)
+	if err != nil {
+		return ""
+	}
+	return out
 }
 
 // UnionMerge adds non-duplicate artifacts, chains, and rules from fragment into base,
 // always preserving base's header (`title`, `v11n`, `by`, `date`).
 func UnionMerge(base, fragment *Document) (*Document, int) {
 	out := Clone(base)
+	if fragment == nil {
+		return out, 0
+	}
 	seen := make(map[string]bool, len(out.Artifacts))
 	for _, a := range out.Artifacts {
+		if a.Kind == "xref" && strings.HasPrefix(a.ID, "chain:") {
+			continue
+		}
 		seen[artifactKey(a)] = true
 	}
 	added := 0
 	for _, a := range fragment.Artifacts {
+		if a.Kind == "xref" && strings.HasPrefix(a.ID, "chain:") {
+			continue
+		}
 		k := artifactKey(a)
 		if seen[k] {
 			continue
@@ -1107,6 +834,28 @@ func UnionMerge(base, fragment *Document) (*Document, int) {
 	return out, added
 }
 
+func artifactKey(a Artifact) string {
+	switch a.Kind {
+	case "mark":
+		return fmt.Sprintf("mark|%s|%s|%s|%s|%s", a.Ref, a.Style, derefStr(a.Quote), derefStr(a.TR), a.Blame.By)
+	case "note":
+		return fmt.Sprintf("note|%s|%s|%s", a.Ref, strings.TrimSpace(a.Text), a.Blame.By)
+	case "xref":
+		return fmt.Sprintf("xref|%s|%v|%s|%s|%s", a.From, a.Bidirectional, a.To, a.Rel, a.Blame.By)
+	case "read":
+		return fmt.Sprintf("read|%s|%s|%s|%s|%s", a.Ref, a.Date, derefStr(a.Plan), derefStr(a.TR), a.Blame.By)
+	default:
+		return a.Kind + "|" + a.ID
+	}
+}
+
+func derefStr(p *string) string {
+	if p == nil {
+		return ""
+	}
+	return *p
+}
+
 // Clone returns a deep copy of a Document.
 func Clone(doc *Document) *Document {
 	if doc == nil {
@@ -1137,9 +886,11 @@ func VerifyArtifact(doc *Document, artifactID, humanActor, todayISO string) (*Do
 	for i := range out.Artifacts {
 		a := &out.Artifacts[i]
 		if a.ID == artifactID && a.IsProposed() {
+			vb := humanActor
+			vd := todayISO
 			a.Blame.Status = "verified"
-			a.Blame.VerifiedBy = strPtr(humanActor)
-			a.Blame.VerifiedDate = strPtr(todayISO)
+			a.Blame.VerifiedBy = &vb
+			a.Blame.VerifiedDate = &vd
 			return out, true
 		}
 	}
@@ -1149,8 +900,8 @@ func VerifyArtifact(doc *Document, artifactID, humanActor, todayISO string) (*Do
 // DeleteArtifact removes a single artifact by ID.
 func DeleteArtifact(doc *Document, artifactID string) (*Document, bool) {
 	out := Clone(doc)
-	for i, a := range out.Artifacts {
-		if a.ID == artifactID {
+	for i := range out.Artifacts {
+		if out.Artifacts[i].ID == artifactID {
 			out.Artifacts = append(out.Artifacts[:i], out.Artifacts[i+1:]...)
 			return out, true
 		}
@@ -1176,277 +927,33 @@ func BuildFragment(actor string, ref string, stmt string) string {
 	return b.String()
 }
 
-func artifactKey(a Artifact) string {
-	switch a.Kind {
-	case "mark":
-		return fmt.Sprintf("mark|%s|%s|%s|%s|%s", a.Ref, a.Style, deref(a.Quote), deref(a.TR), a.Blame.By)
-	case "note":
-		return fmt.Sprintf("note|%s|%s|%s", a.Ref, strings.TrimSpace(a.Text), a.Blame.By)
-	case "xref":
-		return fmt.Sprintf("xref|%s|%v|%s|%s|%s", a.From, a.Bidirectional, a.To, a.Rel, a.Blame.By)
-	case "read":
-		return fmt.Sprintf("read|%s|%s|%s|%s|%s", a.Ref, a.Date, deref(a.Plan), deref(a.TR), a.Blame.By)
-	default:
-		return a.Kind + "|" + a.ID
-	}
+// NormalizeRef upper-cases and trims an OSIS ref (e.g. "jhn.3.16" -> "JHN.3.16").
+func NormalizeRef(raw string) string {
+	return strings.ToUpper(strings.TrimSpace(raw))
 }
 
-func formatTags(tags []string) string {
-	if len(tags) == 0 {
-		return ""
-	}
-	seen := make(map[string]struct{}, len(tags))
-	sorted := make([]string, 0, len(tags))
-	for _, t := range tags {
-		t = strings.TrimSpace(t)
-		if t == "" {
-			continue
-		}
-		if _, dup := seen[t]; dup {
-			continue
-		}
-		seen[t] = struct{}{}
-		sorted = append(sorted, t)
-	}
-	if len(sorted) == 0 {
-		return ""
-	}
-	sort.Strings(sorted)
-	return " " + strings.Join(sorted, " ")
-}
-
-func formatMetaBracket(b Blame, docBy, docDate, rel, plan, tr string, includeDate bool) string {
-	var parts []string
-	if rel != "" && rel != "see" {
-		parts = append(parts, "rel "+rel)
-	}
-	if plan != "" {
-		parts = append(parts, fmt.Sprintf(`plan "%s"`, escapeQuoted(plan)))
-	}
-	if b.By != "" && b.By != docBy {
-		parts = append(parts, "by "+b.By)
-	}
-	if b.VerifiedBy != nil && *b.VerifiedBy != "" {
-		if b.VerifiedDate != nil && *b.VerifiedDate != "" {
-			parts = append(parts, fmt.Sprintf("verified %s %s", *b.VerifiedBy, *b.VerifiedDate))
-		} else {
-			parts = append(parts, "verified "+*b.VerifiedBy)
-		}
-	}
-	if includeDate && b.Date != nil && *b.Date != "" && *b.Date != docDate {
-		parts = append(parts, "date "+*b.Date)
-	}
-	if tr != "" {
-		parts = append(parts, "tr "+tr)
-	}
-	if len(parts) == 0 {
-		return ""
-	}
-	return " [" + strings.Join(parts, ", ") + "]"
-}
-
-// --- low-level lexing helpers ---
-
-type parsedMeta struct {
-	by               string
-	deprecatedStatus string
-	verifiedBy       *string
-	verifiedDate     *string
-	date             *string
-	rel              string
-	plan             *string
-	tr               *string
-}
-
-func countLeadingSpaces(s string) int {
-	n := 0
-	for i := 0; i < len(s); i++ {
-		if s[i] == ' ' {
-			n++
-		} else if s[i] == '\t' {
-			n += 2
-		} else {
-			break
-		}
-	}
-	return n
-}
-
-func cutPrefixWord(s, word string) (string, bool) {
-	if !strings.HasPrefix(s, word) {
-		return "", false
-	}
-	rest := s[len(word):]
-	if rest == "" || rest[0] == ' ' || rest[0] == '\t' {
-		return strings.TrimSpace(rest), true
-	}
-	return "", false
-}
-
-func parseQuotedString(s string) (string, string, error) {
-	s = strings.TrimSpace(s)
-	if !strings.HasPrefix(s, `"`) {
-		return "", s, fmt.Errorf("expected opening quote")
-	}
+// NormalizeTag normalizes a raw tag into a valid lowercase `.leaf` `#tag` matching Rust `normalize_tag`.
+func NormalizeTag(raw string) string {
+	trimmed := strings.TrimLeft(strings.TrimSpace(raw), "#")
 	var b strings.Builder
-	escaped := false
-	for i := 1; i < len(s); i++ {
-		ch := s[i]
-		if escaped {
-			switch ch {
-			case 'n':
-				b.WriteByte('\n')
-			case 't':
-				b.WriteByte('\t')
-			default:
-				b.WriteByte(ch)
-			}
-			escaped = false
-			continue
-		}
-		if ch == '\\' {
-			escaped = true
-			continue
-		}
-		if ch == '"' {
-			return b.String(), strings.TrimSpace(s[i+1:]), nil
-		}
-		b.WriteByte(ch)
-	}
-	return "", s, fmt.Errorf("unterminated quote")
-}
-
-func escapeQuoted(s string) string {
-	s = strings.ReplaceAll(s, `\`, `\\`)
-	s = strings.ReplaceAll(s, `"`, `\"`)
-	s = strings.ReplaceAll(s, "\r\n", " ")
-	s = strings.ReplaceAll(s, "\n", " ")
-	return s
-}
-
-func splitTrailingMeta(s string) (string, parsedMeta) {
-	// Find matching trailing `[...]` outside quotes.
-	if !strings.HasSuffix(s, "]") {
-		return s, parsedMeta{}
-	}
-	inQuote := false
-	escaped := false
-	bracketStart := -1
-	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if inQuote {
-			if escaped {
-				escaped = false
-			} else if ch == '\\' {
-				escaped = true
-			} else if ch == '"' {
-				inQuote = false
-			}
-			continue
-		}
-		if ch == '"' {
-			inQuote = true
-		} else if ch == '[' {
-			bracketStart = i
+	lastDash := false
+	for _, r := range strings.ToLower(trimmed) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_' || r == '-' {
+			b.WriteRune(r)
+			lastDash = false
+		} else if !lastDash && b.Len() > 0 {
+			b.WriteByte('-')
+			lastDash = true
 		}
 	}
-	if bracketStart < 0 {
-		return s, parsedMeta{}
+	clean := strings.Trim(b.String(), "-")
+	if clean == "" {
+		return ""
 	}
-	meta, ok := parseBracketMeta(s[bracketStart:])
-	if !ok {
-		return s, parsedMeta{}
+	if clean[0] >= 'a' && clean[0] <= 'z' {
+		return "#" + clean
 	}
-	return strings.TrimSpace(s[:bracketStart]), meta
-}
-
-func parseBracketMeta(s string) (parsedMeta, bool) {
-	var m parsedMeta
-	s = strings.TrimSpace(s)
-	if !strings.HasPrefix(s, "[") || !strings.HasSuffix(s, "]") {
-		return m, false
-	}
-	inner := strings.TrimSpace(s[1 : len(s)-1])
-	if inner == "" {
-		return m, true
-	}
-	// Split on commas outside quotes
-	var parts []string
-	var cur strings.Builder
-	inQuote := false
-	escaped := false
-	for i := 0; i < len(inner); i++ {
-		ch := inner[i]
-		if inQuote {
-			cur.WriteByte(ch)
-			if escaped {
-				escaped = false
-			} else if ch == '\\' {
-				escaped = true
-			} else if ch == '"' {
-				inQuote = false
-			}
-			continue
-		}
-		if ch == '"' {
-			inQuote = true
-			cur.WriteByte(ch)
-		} else if ch == ',' {
-			parts = append(parts, strings.TrimSpace(cur.String()))
-			cur.Reset()
-		} else {
-			cur.WriteByte(ch)
-		}
-	}
-	if cur.Len() > 0 {
-		parts = append(parts, strings.TrimSpace(cur.String()))
-	}
-
-	for _, part := range parts {
-		if rest, ok := cutPrefixWord(part, "by"); ok {
-			m.by = rest
-		} else if rest, ok := cutPrefixWord(part, "status"); ok {
-			m.deprecatedStatus = strings.ToLower(strings.TrimSpace(rest))
-		} else if rest, ok := cutPrefixWord(part, "verified"); ok {
-			fields := strings.Fields(rest)
-			if len(fields) >= 1 {
-				m.verifiedBy = strPtr(fields[0])
-			}
-			if len(fields) >= 2 && isValidISODate(fields[1]) {
-				m.verifiedDate = strPtr(fields[1])
-			}
-		} else if rest, ok := cutPrefixWord(part, "date"); ok && isValidISODate(rest) {
-			m.date = strPtr(rest)
-		} else if rest, ok := cutPrefixWord(part, "rel"); ok {
-			m.rel = strings.ToLower(rest)
-		} else if rest, ok := cutPrefixWord(part, "tr"); ok {
-			m.tr = strPtr(strings.ToUpper(rest))
-		} else if rest, ok := cutPrefixWord(part, "translation"); ok {
-			m.tr = strPtr(strings.ToUpper(rest))
-		} else if rest, ok := cutPrefixWord(part, "plan"); ok {
-			if q, _, err := parseQuotedString(rest); err == nil {
-				m.plan = strPtr(q)
-			} else {
-				m.plan = strPtr(rest)
-			}
-		}
-	}
-	return m, true
-}
-
-func extractTagsStrict(s string, lineNo int, diags *[]Diagnostic) []string {
-	var tags []string
-	for _, tok := range strings.Fields(s) {
-		if reTag.MatchString(tok) {
-			tags = append(tags, tok)
-		} else {
-			*diags = append(*diags, Diagnostic{
-				Line: lineNo, Severity: "error", Code: "E018",
-				Message: fmt.Sprintf("Unrecognized trailing token '%s'. Only #tags or [...] metadata are allowed here.", tok),
-			})
-		}
-	}
-	return tags
+	return "#t-" + clean
 }
 
 // BookNames maps OSIS 3-letter book codes to calm human-readable titles.
@@ -1512,13 +1019,13 @@ func RefInScope(ref, scope string) bool {
 		return false
 	}
 	if len(sp) == 1 {
-		return true // Whole book (e.g. ROM)
+		return true
 	}
 	if len(rp) < 2 || rp[1] != sp[1] {
 		return false
 	}
 	if len(sp) == 2 {
-		return true // Whole chapter (e.g. ROM.8)
+		return true
 	}
 	if len(rp) < 3 {
 		return false

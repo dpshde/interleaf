@@ -84,8 +84,8 @@ func TestUnionMergePreservesHeaderAndDedupes(t *testing.T) {
 	if added != 1 {
 		t.Fatalf("expected 1 added artifact (deduped GEN.1 read), got %d", added)
 	}
-	if deref(merged.Header.Title) != "Heirloom Study" {
-		t.Fatalf("header title lost: %q", deref(merged.Header.Title))
+	if derefStr(merged.Header.Title) != "Heirloom Study" {
+		t.Fatalf("header title lost: %q", derefStr(merged.Header.Title))
 	}
 	if merged.Summary().Marks != 2 {
 		t.Fatalf("expected 2 marks after merge, got %d", merged.Summary().Marks)
@@ -95,7 +95,7 @@ func TestUnionMergePreservesHeaderAndDedupes(t *testing.T) {
 func TestEvaluateQueryAndMarkdown(t *testing.T) {
 	doc := Parse(sampleLeaf)
 
-	q1 := EvaluateQuery(doc, "notes where ref in ROM.8 and status = proposed")
+	q1 := EvaluateQuery(doc, "notes where ref in ROM.8 and by = ai:* and verified = none")
 	if !q1.OK || q1.Count != 1 || q1.Items[0].Blame.By != "ai:study-agent" {
 		t.Fatalf("unexpected query result: %+v", q1)
 	}
@@ -105,13 +105,13 @@ func TestEvaluateQueryAndMarkdown(t *testing.T) {
 		t.Fatalf("unexpected marks query: %+v", q2)
 	}
 
-	q3 := EvaluateQuery(doc, `reads where plan ~ "Bible"`)
+	q3 := EvaluateQuery(doc, `reads where plan ~ /Bible/i`)
 	if !q3.OK || q3.Count != 1 || q3.Items[0].Ref != "GEN.1" {
 		t.Fatalf("unexpected reads query: %+v", q3)
 	}
 
 	md := ExportMarkdown(doc, true)
-	if !strings.Contains(md, "[[ROM.8.28|Romans 8:28]]") || !strings.Contains(md, "proposed by ai:study-agent") {
+	if !strings.Contains(md, "[[GEN.50.20") || !strings.Contains(md, "ai:study-agent · proposed") {
 		t.Fatalf("unexpected markdown export:\n%s", md)
 	}
 }

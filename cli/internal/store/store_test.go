@@ -34,7 +34,7 @@ func TestLocalStoreOfflineLifecycle(t *testing.T) {
 	}
 
 	// Local query works 100% offline
-	q, err := s.Query(ctx, "notes where status = proposed")
+	q, err := s.Query(ctx, "notes where by = ai:* and verified = none")
 	if err != nil || q.Count != 1 {
 		t.Fatalf("unexpected local query: %+v err=%v", q, err)
 	}

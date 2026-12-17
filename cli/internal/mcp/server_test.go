@@ -26,7 +26,7 @@ func TestStdioMCPOfflineLocalFile(t *testing.T) {
 		`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`,
 		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"leaf_propose","arguments":{"ref":"ROM.8.28","kind":"note","text":"Echoes Gen 50:20.","actor":"ai:claude","tags":["providence"]}}}`,
 		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"leaf_propose","arguments":{"ref":"ROM.8.28","kind":"note","text":"Forged","actor":"human:dylan"}}}`,
-		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"leaf_query","arguments":{"query":"notes where status = proposed"}}}`,
+		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"leaf_query","arguments":{"query":"notes where by = ai:* and verified = none"}}}`,
 		`{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"leaf_read","arguments":{"ref":"ROM.8"}}}`,
 		`{"jsonrpc":"2.0","id":7,"method":"resources/read","params":{"uri":"leaf://me/study.leaf"}}`,
 	}, "\n") + "\n"

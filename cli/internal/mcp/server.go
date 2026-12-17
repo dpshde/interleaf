@@ -390,7 +390,7 @@ func (s *Server) getPrompt(id json.RawMessage, name string, args map[string]stri
 					"role": "user",
 					"content": map[string]any{
 						"type": "text",
-						"text": `Call leaf_query with query="artifacts where status = proposed" and present each proposed artifact grouped by passage reference so I can decide which ones to verify or discard.`,
+						"text": `Call leaf_query with query="artifacts where by = ai:* and verified = none" and present each proposed artifact grouped by passage reference so I can decide which ones to verify or discard.`,
 					},
 				}},
 			},
