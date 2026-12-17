@@ -90,22 +90,38 @@ fn escape_yaml_str(s: &str) -> String {
     s.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
-fn format_blame_note(blame: &Blame, header_by: Option<&str>) -> Option<String> {
+fn format_blame_note(
+    blame: &Blame,
+    header_by: Option<&str>,
+    header_date: Option<&str>,
+    include_date: bool,
+) -> Option<String> {
+    let mut parts: Vec<String> = Vec::new();
     let is_ai = blame.by.starts_with("ai:");
     let is_diff_author = header_by.map(|h| h != blame.by).unwrap_or(true);
     if is_ai {
         if let Some(ref vb) = blame.verified_by {
             match blame.verified_date {
-                Some(ref vd) => Some(format!("{} · verified {} {}", blame.by, vb, vd)),
-                None => Some(format!("{} · verified {}", blame.by, vb)),
+                Some(ref vd) => parts.push(format!("{} · verified {} {}", blame.by, vb, vd)),
+                None => parts.push(format!("{} · verified {}", blame.by, vb)),
             }
         } else {
-            Some(format!("{} · proposed", blame.by))
+            parts.push(format!("{} · proposed", blame.by));
         }
     } else if is_diff_author {
-        Some(blame.by.clone())
-    } else {
+        parts.push(blame.by.clone());
+    }
+    if include_date {
+        if let Some(ref d) = blame.date {
+            if header_date != Some(d.as_str()) {
+                parts.push(d.clone());
+            }
+        }
+    }
+    if parts.is_empty() {
         None
+    } else {
+        Some(parts.join(" · "))
     }
 }
 
@@ -117,32 +133,222 @@ fn format_tag_md(tag: &str, wikilinks: bool) -> String {
     }
 }
 
+const ROUTE_BIBLE_BASE: &str = "https://route.bible";
+
+/// Builds the canonical `grab-bcv` / `route.bible` resolver URL for a canonical `.leaf` ref.
+/// Returns `None` for book-only refs (no chapter).
+pub fn route_bible_url(canon_ref: &str) -> Option<String> {
+    let p = parse_ref(canon_ref)?;
+    let ch = p.chapter?;
+    let book = p.book.to_ascii_lowercase();
+    let ech = p.end_chapter.unwrap_or(ch);
+    let path = match p.verse_start {
+        None => {
+            if ech != ch {
+                format!("{book}.{ch}-{ech}")
+            } else {
+                format!("{book}.{ch}")
+            }
+        }
+        Some(vs) => {
+            let ve = p.verse_end.unwrap_or(vs);
+            if ech != ch {
+                format!("{book}.{ch}.{vs}-{book}.{ech}.{ve}")
+            } else if ve != vs {
+                format!("{book}.{ch}.{vs}-{ve}")
+            } else {
+                format!("{book}.{ch}.{vs}")
+            }
+        }
+    };
+    Some(format!("{ROUTE_BIBLE_BASE}/{path}"))
+}
+
 fn format_ref_link(canon_ref: &str, wikilinks: bool) -> String {
     if wikilinks {
         format!("[[{canon_ref}]]")
     } else {
-        human_ref_label(canon_ref)
+        let label = human_ref_label(canon_ref);
+        match route_bible_url(canon_ref) {
+            Some(url) => format!("[{label}]({url})"),
+            None => label,
+        }
     }
 }
 
+/// Auto-links plain-text Bible references in a single Markdown line to `https://route.bible/<ref>`,
+/// skipping inline code spans, existing Markdown links, Obsidian wikilinks, and URLs.
+fn linkify_inline_refs_line(line: &str) -> String {
+    if !line.chars().any(|c| c.is_ascii_alphabetic()) || !line.chars().any(|c| c.is_ascii_digit()) {
+        return line.to_string();
+    }
+
+    // Collect protected byte ranges: `...`, [[...]], [...](...), https://...
+    let bytes = line.as_bytes();
+    let mut protected: Vec<(usize, usize)> = Vec::new();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'`' {
+            if let Some(rel) = line[i + 1..].find('`') {
+                protected.push((i, i + 1 + rel + 1));
+                i = i + 1 + rel + 1;
+                continue;
+            }
+        } else if line[i..].starts_with("[[") {
+            if let Some(rel) = line[i + 2..].find("]]") {
+                protected.push((i, i + 2 + rel + 2));
+                i = i + 2 + rel + 2;
+                continue;
+            }
+        } else if bytes[i] == b'[' {
+            if let Some(rel_close) = line[i + 1..].find("](") {
+                let after = i + 1 + rel_close + 2;
+                if let Some(rel_end) = line[after..].find(')') {
+                    protected.push((i, after + rel_end + 1));
+                    i = after + rel_end + 1;
+                    continue;
+                }
+            }
+        } else if line[i..].starts_with("http://") || line[i..].starts_with("https://") {
+            let mut end = i;
+            while end < bytes.len() && !bytes[end].is_ascii_whitespace() {
+                end += 1;
+            }
+            protected.push((i, end));
+            i = end;
+            continue;
+        }
+        let step = line[i..].chars().next().map(char::len_utf8).unwrap_or(1);
+        i += step;
+    }
+
+    let is_protected = |s: usize, e: usize| protected.iter().any(|&(a, b)| s < b && e > a);
+
+    // Tokenize into words with byte spans so we can test 2..5-word Bible ref phrases cleanly
+    let mut words: Vec<(usize, usize, &str)> = Vec::new();
+    let mut idx = 0usize;
+    while idx < bytes.len() {
+        while idx < bytes.len() && bytes[idx].is_ascii_whitespace() {
+            idx += 1;
+        }
+        let start = idx;
+        while idx < bytes.len() && !bytes[idx].is_ascii_whitespace() {
+            idx += 1;
+        }
+        if start < idx {
+            words.push((start, idx, &line[start..idx]));
+        }
+    }
+
+    let mut replacements: Vec<(usize, usize, String)> = Vec::new();
+    let mut wi = 0usize;
+    while wi < words.len() {
+        let mut matched: Option<(usize, usize, String, usize)> = None;
+        // Prefer longest valid match (up to 4 tokens, e.g. `Song of Solomon 2:1`, `1 Corinthians 5:13`)
+        let max_len = 4.min(words.len() - wi);
+        for span_len in (1..=max_len).rev() {
+            let raw_start = words[wi].0;
+            let raw_end = words[wi + span_len - 1].1;
+            let raw_slice = &line[raw_start..raw_end];
+
+            // Trim leading/trailing wrapper punctuation
+            let lead_trim = raw_slice
+                .bytes()
+                .take_while(|b| matches!(b, b'(' | b'[' | b'{' | b'"' | b'\'' | b'`'))
+                .count();
+            let trimmed_lead = &raw_slice[lead_trim..];
+            let trail_trim = trimmed_lead
+                .bytes()
+                .rev()
+                .take_while(|b| matches!(b, b')' | b']' | b'}' | b'"' | b',' | b';' | b'.' | b'!' | b'?' | b'\'' | b'`'))
+                .count();
+            let s = raw_start + lead_trim;
+            let e = raw_end - trail_trim;
+            if s >= e || is_protected(s, e) {
+                continue;
+            }
+            let candidate = &line[s..e];
+            // Must contain both a letter and a digit (skip pure words or bare numbers)
+            if !candidate.chars().any(|c| c.is_ascii_alphabetic())
+                || !candidate.chars().any(|c| c.is_ascii_digit())
+            {
+                continue;
+            }
+            // Skip single-token `Book` without a dot/colon/digit-after-book (e.g. `H2617`, `G4102`)
+            if span_len == 1 && !candidate.contains('.') && !candidate.contains(':') {
+                continue;
+            }
+            // Skip actors like `ai:gemini-4-neon` or `source:tsk`
+            if candidate.contains(':') && !candidate.chars().any(|c| c.is_ascii_whitespace()) && !candidate.contains('.') {
+                continue;
+            }
+            if let Some((canon, _)) = crate::normalize_external_ref(candidate) {
+                if let Some(url) = route_bible_url(&canon) {
+                    matched = Some((s, e, format!("[{candidate}]({url})"), span_len));
+                    break;
+                }
+            }
+        }
+        if let Some((s, e, md, span_len)) = matched {
+            replacements.push((s, e, md));
+            wi += span_len;
+        } else {
+            wi += 1;
+        }
+    }
+
+    if replacements.is_empty() {
+        return line.to_string();
+    }
+    let mut out = String::with_capacity(line.len() + replacements.len() * 32);
+    let mut cursor = 0usize;
+    for (s, e, md) in replacements {
+        if s > cursor {
+            out.push_str(&line[cursor..s]);
+        }
+        out.push_str(&md);
+        cursor = e;
+    }
+    if cursor < line.len() {
+        out.push_str(&line[cursor..]);
+    }
+    out
+}
+
 /// Converts legacy route.bible outline dashes (`-- text`, `--- text`) into standard
-/// indented Markdown nested bullets (`  - text`, `    - text`), while leaving true
-/// Markdown indentation, horizontal rules (`---`), and normal prose untouched.
+/// indented Markdown nested bullets (`  - text`, `    - text`), auto-links inline
+/// Bible references to `https://route.bible/<ref>`, and leaves fenced code blocks untouched.
 fn normalize_note_markdown(text: &str) -> String {
     let mut out_lines: Vec<String> = Vec::new();
+    let mut in_fence = false;
     for line in text.lines() {
-        if !line.starts_with(' ') && !line.starts_with('\t') {
+        let trimmed = line.trim();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_fence = !in_fence;
+            out_lines.push(line.trim_end().to_string());
+            continue;
+        }
+        if in_fence {
+            out_lines.push(line.trim_end().to_string());
+            continue;
+        }
+        let normalized = if !line.starts_with(' ') && !line.starts_with('\t') {
             let dash_count = line.bytes().take_while(|&b| b == b'-').count();
             if dash_count >= 2 && dash_count <= 6 {
                 let rest = &line[dash_count..];
                 if let Some(item) = rest.strip_prefix(' ') {
                     let indent = "  ".repeat(dash_count - 1);
-                    out_lines.push(format!("{indent}- {item}"));
-                    continue;
+                    format!("{indent}- {item}")
+                } else {
+                    line.trim_end().to_string()
                 }
+            } else {
+                line.trim_end().to_string()
             }
-        }
-        out_lines.push(line.trim_end().to_string());
+        } else {
+            line.trim_end().to_string()
+        };
+        out_lines.push(linkify_inline_refs_line(&normalized));
     }
     out_lines.join("\n")
 }
@@ -248,6 +454,7 @@ fn render_ref_section(
     ref_key: &str,
     sec: &RefSection<'_>,
     header_by: Option<&str>,
+    header_date: Option<&str>,
     wikilinks: bool,
     heading_level: usize,
 ) {
@@ -256,10 +463,13 @@ fn render_ref_section(
         out.push('#');
     }
     out.push(' ');
-    out.push_str(&heading);
+    match route_bible_url(ref_key) {
+        Some(url) => out.push_str(&format!("[{heading}]({url})")),
+        None => out.push_str(&heading),
+    }
     out.push_str("\n\n");
 
-    // 1. Highlights / marks
+    // 1. Highlights / marks (using standard `==highlight==` Markdown with color noted)
     for (style, quote, tr, tags, blame) in &sec.marks {
         let mut meta_parts: Vec<String> = Vec::new();
         if let Some(t) = tr {
@@ -272,12 +482,12 @@ fn render_ref_section(
                 .collect();
             meta_parts.push(formatted_tags.join(" "));
         }
-        if let Some(bn) = format_blame_note(blame, header_by) {
+        if let Some(bn) = format_blame_note(blame, header_by, header_date, true) {
             meta_parts.push(bn);
         }
 
         if let Some(q) = quote {
-            out.push_str(&format!("> \"{q}\"\n"));
+            out.push_str(&format!("> =={q}==\n"));
             if meta_parts.is_empty() {
                 out.push_str(&format!("> — *Highlight: {style}*\n\n"));
             } else {
@@ -287,10 +497,10 @@ fn render_ref_section(
                 ));
             }
         } else if meta_parts.is_empty() {
-            out.push_str(&format!("- **Highlight:** {style}\n\n"));
+            out.push_str(&format!("- ==Highlight== *({style})*\n\n"));
         } else {
             out.push_str(&format!(
-                "- **Highlight:** {style} *({})*\n\n",
+                "- ==Highlight== *({style} · {})*\n\n",
                 meta_parts.join(" · ")
             ));
         }
@@ -316,7 +526,7 @@ fn render_ref_section(
                 footer_parts.push(missing_tags.join(" "));
             }
         }
-        if let Some(bn) = format_blame_note(blame, header_by) {
+        if let Some(bn) = format_blame_note(blame, header_by, header_date, true) {
             footer_parts.push(format!("*({bn})*"));
         }
         if !footer_parts.is_empty() {
@@ -325,16 +535,17 @@ fn render_ref_section(
         }
     }
 
-    // 3. Cross-references (grouped by arrow + rel + blame + verification)
+    // 3. Cross-references (grouped by arrow + rel + blame + verification + date)
     let mut xref_groups: Vec<(String, bool, &str, Vec<&str>, &Blame)> = Vec::new();
     for (to, bidir, rel, blame) in &sec.xrefs {
         let gk = format!(
-            "{}|{}|{}|{}|{}",
+            "{}|{}|{}|{}|{}|{}",
             if *bidir { "<->" } else { "->" },
             rel,
             blame.by,
             blame.verified_by.as_deref().unwrap_or(""),
-            blame.verified_date.as_deref().unwrap_or("")
+            blame.verified_date.as_deref().unwrap_or(""),
+            blame.date.as_deref().unwrap_or("")
         );
         if let Some(g) = xref_groups.iter_mut().find(|x| x.0 == gk) {
             if !g.3.contains(to) {
@@ -355,7 +566,7 @@ fn render_ref_section(
             if rel != "see" {
                 details.push(rel.to_string());
             }
-            if let Some(bn) = format_blame_note(blame, header_by) {
+            if let Some(bn) = format_blame_note(blame, header_by, header_date, true) {
                 details.push(bn);
             }
             if details.is_empty() {
@@ -414,7 +625,7 @@ fn render_ref_section(
             if let Some(t) = tr {
                 details.push(t.to_string());
             }
-            if let Some(bn) = format_blame_note(blame, header_by) {
+            if let Some(bn) = format_blame_note(blame, header_by, header_date, false) {
                 details.push(bn);
             }
             if details.is_empty() {
@@ -458,7 +669,13 @@ fn collect_all_tags(doc: &ParsedDocument) -> Vec<String> {
     set.into_iter().collect()
 }
 
-fn render_chain_block(out: &mut String, c: &ChainDef, header_by: Option<&str>, wikilinks: bool) {
+fn render_chain_block(
+    out: &mut String,
+    c: &ChainDef,
+    header_by: Option<&str>,
+    header_date: Option<&str>,
+    wikilinks: bool,
+) {
     out.push_str(&format!("### {}\n\n", c.name));
     let hops: Vec<String> = c
         .refs
@@ -469,7 +686,7 @@ fn render_chain_block(out: &mut String, c: &ChainDef, header_by: Option<&str>, w
     if c.rel != "see" {
         details.push(c.rel.clone());
     }
-    if let Some(bn) = format_blame_note(&c.blame, header_by) {
+    if let Some(bn) = format_blame_note(&c.blame, header_by, header_date, true) {
         details.push(bn);
     }
     if details.is_empty() {
@@ -483,14 +700,28 @@ fn render_chain_block(out: &mut String, c: &ChainDef, header_by: Option<&str>, w
     }
 }
 
-fn render_rule_block(out: &mut String, r: &RuleDef, header_by: Option<&str>, wikilinks: bool) {
+fn render_rule_block(
+    out: &mut String,
+    r: &RuleDef,
+    header_by: Option<&str>,
+    header_date: Option<&str>,
+    wikilinks: bool,
+) {
     out.push_str(&format!("- **{}**", r.name));
-    if let Some(bn) = format_blame_note(&r.blame, header_by) {
+    if let Some(bn) = format_blame_note(&r.blame, header_by, header_date, true) {
         out.push_str(&format!(" *({bn})*"));
     }
     out.push_str(&format!(": `where {}`", r.where_expr));
     if let Some(ref st) = r.style {
         out.push_str(&format!(" → mark `{st}`"));
+        if !r.tags.is_empty() {
+            let formatted: Vec<String> = r
+                .tags
+                .iter()
+                .map(|t| format_tag_md(t, wikilinks))
+                .collect();
+            out.push_str(&format!(" {}", formatted.join(" ")));
+        }
     }
     if !r.apply_tags.is_empty() {
         let formatted: Vec<String> = r
@@ -622,6 +853,7 @@ pub fn export_to_markdown(source: &str, opts: &ExportMarkdownOptions) -> String 
                     r,
                     sec,
                     doc.header.by.as_deref(),
+                    doc.header.date.as_deref(),
                     opts.wikilinks,
                     3,
                 );
@@ -638,14 +870,26 @@ pub fn export_to_markdown(source: &str, opts: &ExportMarkdownOptions) -> String 
     if !doc.chains.is_empty() {
         out.push_str("## Chains\n\n");
         for c in &doc.chains {
-            render_chain_block(&mut out, c, doc.header.by.as_deref(), opts.wikilinks);
+            render_chain_block(
+                &mut out,
+                c,
+                doc.header.by.as_deref(),
+                doc.header.date.as_deref(),
+                opts.wikilinks,
+            );
         }
     }
 
     if has_rules {
         out.push_str("## Rules\n\n");
         for r in &doc.rules {
-            render_rule_block(&mut out, r, doc.header.by.as_deref(), opts.wikilinks);
+            render_rule_block(
+                &mut out,
+                r,
+                doc.header.by.as_deref(),
+                doc.header.date.as_deref(),
+                opts.wikilinks,
+            );
         }
         out.push('\n');
     }
@@ -726,7 +970,15 @@ pub fn export_to_obsidian_vault(
         }
         for r in refs.iter() {
             if let Some(sec) = sections.get(r) {
-                render_ref_section(&mut md, r, sec, doc.header.by.as_deref(), true, 2);
+                render_ref_section(
+                    &mut md,
+                    r,
+                    sec,
+                    doc.header.by.as_deref(),
+                    doc.header.date.as_deref(),
+                    true,
+                    2,
+                );
             }
         }
         files.push(ObsidianVaultFile {
@@ -752,7 +1004,7 @@ pub fn export_to_obsidian_vault(
             md.push_str("---\n\n");
         }
         md.push_str(&format!("# {}\n\n", c.name));
-        if let Some(bn) = format_blame_note(&c.blame, doc.header.by.as_deref()) {
+        if let Some(bn) = format_blame_note(&c.blame, doc.header.by.as_deref(), doc.header.date.as_deref(), true) {
             md.push_str(&format!("*Provenance: {bn}*\n\n"));
         }
         for (idx, r) in c.refs.iter().enumerate() {
@@ -812,7 +1064,13 @@ pub fn export_to_obsidian_vault(
     if opts.include_rules && !doc.rules.is_empty() {
         idx_md.push_str("## Rules\n\n");
         for r in &doc.rules {
-            render_rule_block(&mut idx_md, r, doc.header.by.as_deref(), true);
+            render_rule_block(
+                &mut idx_md,
+                r,
+                doc.header.by.as_deref(),
+                doc.header.date.as_deref(),
+                true,
+            );
         }
         idx_md.push('\n');
     }

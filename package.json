@@ -29,6 +29,7 @@
   },
   "dependencies": {
     "effect": "^4.2.1",
+    "grab-bcv": "^0.1.11",
     "pele": "^1.13.0"
   },
   "devDependencies": {

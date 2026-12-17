@@ -1,7 +1,10 @@
-use interleaf_core::{combine_documents_to_source, parse_document, CombineOptions, LeafSourceFile};
+use interleaf_core::{
+    combine_documents_to_source, parse_document, Artifact, CombineOptions, LeafSourceFile,
+    ParsedDocument,
+};
 use interleaf_import::{
-    export_to_markdown, export_to_obsidian_vault, import_to_leaf, ExportMarkdownOptions,
-    ImportOptions,
+    export_to_markdown, export_to_obsidian_vault, import_to_leaf, normalize_date,
+    ExportMarkdownOptions, ImportOptions,
 };
 
 #[test]
@@ -170,16 +173,19 @@ rule "Grace highlights"
     assert!(md.contains("> - [Chains](#chains) *(1)*"));
     assert!(md.contains("> - [Rules](#rules) *(1)*"));
     assert!(md.contains("\n</details>\n"));
-    assert!(md.contains("## Deuteronomy\n\n### Deuteronomy 21:21"));
-    assert!(md.contains("  - Like Deuteronomy 21:21 and 1 Corinthians 5:13"), "legacy -- bullets render as true nested Markdown bullets");
+    assert!(md.contains("## Deuteronomy\n\n### [Deuteronomy 21:21](https://route.bible/deu.21.21)"), "passage heading links to route.bible:\n{md}");
+    assert!(
+        md.contains("  - Like [Deuteronomy 21:21](https://route.bible/deu.21.21) and [1 Corinthians 5:13](https://route.bible/1co.5.13)"),
+        "legacy -- bullets become nested Markdown bullets with auto-linked Bible refs:\n{md}"
+    );
     assert!(md.contains("\n\n`#route-bible`\n"), "tags sit on clean footer line, never glued to bullets");
-    assert!(md.contains("> \"no condemnation\"\n> — *Highlight: blue · BSB · `#justification`*"));
-    assert!(md.contains("- **Highlight:** underline *(`#saved` · human:coauthor)*"));
-    assert!(md.contains("  - → Romans 5:1, John 3:18 *(parallel · source:tsk)*"));
-    assert!(md.contains("  - ↔ Isaiah 53:5 *(fulfills · ai:gemini-4-neon · verified human:dylan 2026-12-16)*"));
-    assert!(md.contains("  - → Galatians 5:16 *(parallel · ai:claude-sonnet-4 · proposed)*"));
+    assert!(md.contains("> ==no condemnation==\n> — *Highlight: blue · BSB · `#justification`*"), "quoted highlight uses ==MD== with color note:\n{md}");
+    assert!(md.contains("- ==Highlight== *(underline · `#saved` · human:coauthor)*"), "whole-verse highlight uses ==Highlight== with color note:\n{md}");
+    assert!(md.contains("  - → [Romans 5:1](https://route.bible/rom.5.1), [John 3:18](https://route.bible/jhn.3.18) *(parallel · source:tsk)*"));
+    assert!(md.contains("  - ↔ [Isaiah 53:5](https://route.bible/isa.53.5) *(fulfills · ai:gemini-4-neon · verified human:dylan 2026-12-16)*"));
+    assert!(md.contains("  - → [Galatians 5:16](https://route.bible/gal.5.16) *(parallel · ai:claude-sonnet-4 · proposed)*"));
     assert!(md.contains("- **Read:** 2026-12-15 *(plan \"Church 2026\" · BSB)*"));
-    assert!(md.contains("## Chains\n\n### Seed of the Woman\n\nGenesis 3:15 → Isaiah 53:5 → Romans 8:3 *(fulfills)*"));
+    assert!(md.contains("## Chains\n\n### Seed of the Woman\n\n[Genesis 3:15](https://route.bible/gen.3.15) → [Isaiah 53:5](https://route.bible/isa.53.5) → [Romans 8:3](https://route.bible/rom.8.3) *(fulfills)*"));
     assert!(md.contains("## Rules\n\n- **Grace highlights**: `where text ~ \"grace\"` → mark `gold` → tag `#grace`"));
 
     // 2. Lossless semantic round-trip import back into .leaf (with NO opts.by/opts.title overrides!)
@@ -235,8 +241,13 @@ rule "Grace highlights"
     // 3. Idempotent export -> import -> export cycle (`.md -> .leaf -> .md` is byte-identical)
     let md2 = export_to_markdown(&reimported.source, &ExportMarkdownOptions::markdown_default());
     assert!(
-        md2.contains("- **Highlight:** underline *(`#saved` · human:coauthor)*"),
+        md2.contains("- ==Highlight== *(underline · `#saved` · human:coauthor)*"),
         "whole-verse highlight tags & author preserved:\n{md2}"
+    );
+    assert!(
+        !reimported.source.contains("https://route.bible/"),
+        "auto-linked route.bible URLs unwrap cleanly back to plain refs in .leaf:\n{}",
+        reimported.source
     );
     let reimported2 = import_to_leaf(
         &md2,
@@ -321,4 +332,261 @@ rule "Grace highlights"
     assert_eq!(leg_re.imported_xrefs, 1);
     assert_eq!(leg_re.imported_reads, 1);
     assert!(leg_re.source.contains("[by human:other]"));
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct SemanticSnapshot {
+    title: Option<String>,
+    v11n: String,
+    by: Option<String>,
+    date: Option<String>,
+    marks: Vec<String>,
+    notes: Vec<String>,
+    xrefs: Vec<String>,
+    reads: Vec<String>,
+    chains: Vec<String>,
+    rules: Vec<String>,
+}
+
+fn semantic_snapshot(doc: &ParsedDocument) -> SemanticSnapshot {
+    let mut marks = Vec::new();
+    let mut notes = Vec::new();
+    let mut xrefs = Vec::new();
+    let mut reads = Vec::new();
+    for a in &doc.artifacts {
+        match a {
+            Artifact::Mark {
+                ref_str,
+                style,
+                quote,
+                tr,
+                tags,
+                blame,
+                ..
+            } => {
+                let mut t = tags.clone();
+                t.sort();
+                marks.push(format!(
+                    "{ref_str}|{style}|{:?}|{:?}|{:?}|{}|{:?}|{:?}|{:?}",
+                    quote, tr, t, blame.by, blame.verified_by, blame.verified_date, blame.date
+                ));
+            }
+            Artifact::Note {
+                ref_str,
+                text,
+                tags,
+                blame,
+                ..
+            } => {
+                let mut t = tags.clone();
+                t.sort();
+                notes.push(format!(
+                    "{ref_str}|{text}|{:?}|{}|{:?}|{:?}|{:?}",
+                    t, blame.by, blame.verified_by, blame.verified_date, blame.date
+                ));
+            }
+            Artifact::Xref {
+                from,
+                to,
+                bidirectional,
+                rel,
+                blame,
+                from_chain,
+                ..
+            } => {
+                xrefs.push(format!(
+                    "{from}|{to}|{bidirectional}|{rel}|{from_chain}|{}|{:?}|{:?}|{:?}",
+                    blame.by, blame.verified_by, blame.verified_date, blame.date
+                ));
+            }
+            Artifact::Read {
+                ref_str,
+                date,
+                plan,
+                tr,
+                blame,
+                ..
+            } => {
+                reads.push(format!("{ref_str}|{date}|{:?}|{:?}|{}", plan, tr, blame.by));
+            }
+        }
+    }
+    marks.sort();
+    notes.sort();
+    xrefs.sort();
+    reads.sort();
+
+    let mut chains: Vec<String> = doc
+        .chains
+        .iter()
+        .map(|c| {
+            format!(
+                "{}|{}|{:?}|{}|{:?}|{:?}|{:?}",
+                c.name, c.rel, c.refs, c.blame.by, c.blame.verified_by, c.blame.verified_date, c.blame.date
+            )
+        })
+        .collect();
+    chains.sort();
+
+    let mut rules: Vec<String> = doc
+        .rules
+        .iter()
+        .map(|r| {
+            let mut mt = r.tags.clone();
+            mt.sort();
+            let mut at = r.apply_tags.clone();
+            at.sort();
+            format!(
+                "{}|{}|{:?}|{:?}|{:?}|{}|{:?}|{:?}|{:?}",
+                r.name,
+                r.where_expr,
+                r.style,
+                mt,
+                at,
+                r.blame.by,
+                r.blame.verified_by,
+                r.blame.verified_date,
+                r.blame.date
+            )
+        })
+        .collect();
+    rules.sort();
+
+    SemanticSnapshot {
+        title: doc.header.title.clone(),
+        v11n: doc.header.v11n.clone(),
+        by: doc.header.by.clone(),
+        date: doc.header.date.clone(),
+        marks,
+        notes,
+        xrefs,
+        reads,
+        chains,
+        rules,
+    }
+}
+
+#[test]
+fn strict_100_percent_semantic_round_trip_and_date_normalization() {
+    // 1. Explicit calendar date standardization (zero relative-date rewriting)
+    assert_eq!(normalize_date(Some("2026-12-15")).as_deref(), Some("2026-12-15"));
+    assert_eq!(normalize_date(Some("2026-3-5")).as_deref(), Some("2026-03-05"));
+    assert_eq!(normalize_date(Some("2026/3/5")).as_deref(), Some("2026-03-05"));
+    assert_eq!(normalize_date(Some("12/15/2026")).as_deref(), Some("2026-12-15"));
+    assert_eq!(normalize_date(Some("12-15-2026")).as_deref(), Some("2026-12-15"));
+    assert_eq!(normalize_date(Some("Dec 15, 2026")).as_deref(), Some("2026-12-15"));
+    assert_eq!(normalize_date(Some("Dec. 15th, 2026")).as_deref(), Some("2026-12-15"));
+    assert_eq!(normalize_date(Some("15 Dec 2026")).as_deref(), Some("2026-12-15"));
+    assert_eq!(normalize_date(Some("1st September, 2025")).as_deref(), Some("2025-09-01"));
+    assert_eq!(normalize_date(Some("2026-02-30")), None);
+    assert_eq!(normalize_date(Some("yesterday")), None);
+    assert_eq!(normalize_date(Some("Dec 15")), None);
+
+    // 2. Kitchen-sink .leaf with per-artifact dates, rule mark tags, verified AI, nested bullets, <-> xrefs
+    let kitchen_sink = r#"title "Complete Round-Trip Study"
+v11n org
+by human:dylan
+date 2026-12-16
+
+@DEU.22.21
+  note: #route-bible [date 2025-08-19]
+    - "Purge the evil from among you"
+      - Like Deuteronomy 21:21 and 1 Corinthians 5:13
+    - Purging evil from around you is a recurring theme.
+
+@ROM.8
+  read 2026-12-15 [plan "Church 2026", tr BSB]
+  read 2026-12-16 [tr KJV, by human:coauthor]
+
+@ROM.8.1-2
+  mark blue "no condemnation" #justification [tr BSB, date 2025-09-02]
+  mark underline #saved [by human:coauthor, date 2026-01-10]
+  xref -> ROM.5.1, JHN.3.18 [rel parallel, by source:tsk, date 2025-11-01]
+  xref <-> ISA.53.5 [rel fulfills, by ai:gemini-4-neon, verified human:dylan 2026-12-16, date 2026-12-10]
+  note "Forensic acquittal in Christ." #justification [date 2025-09-03]
+  note "Second independent reflection." #spirit [by human:coauthor, date 2026-02-14]
+
+chain "Seed of the Woman" [rel fulfills, date 2026-06-01]
+  GEN.3.15 -> ISA.53.5 -> ROM.8.3
+
+rule "Promise highlights" [by human:coauthor, date 2026-07-04]
+  where text ~ "promise"
+  mark gold #promise
+  tag #covenant
+"#;
+
+    for (label, opts, import_fmt) in [
+        ("standard-md", ExportMarkdownOptions::markdown_default(), "markdown"),
+        ("obsidian-md", ExportMarkdownOptions::obsidian_default(), "obsidian"),
+    ] {
+        let before = parse_document(kitchen_sink);
+        assert!(before.diagnostics.iter().all(|d| d.severity != "error"));
+        let md = export_to_markdown(kitchen_sink, &opts);
+        let back = import_to_leaf(
+            &md,
+            &ImportOptions {
+                format: Some(import_fmt.into()),
+                ..Default::default()
+            },
+        );
+        let after = parse_document(&back.source);
+        assert!(
+            after.diagnostics.iter().all(|d| d.severity != "error"),
+            "{label} diags: {:?}\nmd:\n{md}\nback:\n{}",
+            after.diagnostics,
+            back.source
+        );
+        assert_eq!(
+            semantic_snapshot(&before),
+            semantic_snapshot(&after),
+            "{label} 100% semantic round-trip mismatch!\nmd:\n{md}\nback:\n{}",
+            back.source
+        );
+    }
+
+    // 3. Every repository example .leaf file must round-trip 100% semantically
+    let example_files = [
+        include_str!("../../../examples/romans-8-study.leaf"),
+        include_str!("../../../examples/strongs-chesed.leaf"),
+    ];
+    for (idx, src) in example_files.iter().enumerate() {
+        let before = parse_document(src);
+        let md = export_to_markdown(src, &ExportMarkdownOptions::markdown_default());
+        let back = import_to_leaf(
+            &md,
+            &ImportOptions {
+                format: Some("markdown".into()),
+                ..Default::default()
+            },
+        );
+        let after = parse_document(&back.source);
+        assert!(
+            after.diagnostics.iter().all(|d| d.severity != "error"),
+            "example[{idx}] diags: {:?}\nback:\n{}",
+            after.diagnostics,
+            back.source
+        );
+        assert_eq!(
+            semantic_snapshot(&before),
+            semantic_snapshot(&after),
+            "example[{idx}] 100% semantic round-trip mismatch!\nmd:\n{md}\nback:\n{}",
+            back.source
+        );
+    }
+
+    // 4. Explicit human-typed dates in Markdown metadata normalize cleanly to ISO YYYY-MM-DD
+    let human_dates_md = "---\ntitle: \"Human Dates\"\nby: human:dylan\ndate: Dec. 15th, 2026\n---\n\n## Romans\n\n### Romans 8:1\n\n> ==no condemnation==\n> — *Highlight: blue · 2 Sep 2025*\n\nNote written yesterday remains untouched.\n\n*(15th January, 2026)*\n\n- **Read:** 12/15/2026\n";
+    let imported = import_to_leaf(
+        human_dates_md,
+        &ImportOptions {
+            format: Some("markdown".into()),
+            ..Default::default()
+        },
+    );
+    let p = parse_document(&imported.source);
+    assert_eq!(p.header.date.as_deref(), Some("2026-12-15"));
+    assert!(imported.source.contains("Note written yesterday remains untouched."), "prose relative words never rewritten");
+    assert!(imported.source.contains("date 2025-09-02"), "mark explicit date normalized:\n{}", imported.source);
+    assert!(imported.source.contains("date 2026-01-15"), "note explicit date normalized:\n{}", imported.source);
+    assert!(imported.source.contains("read 2026-12-15"), "read explicit date normalized:\n{}", imported.source);
 }

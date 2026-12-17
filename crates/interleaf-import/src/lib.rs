@@ -65,6 +65,7 @@ struct RawChain {
     by: Option<String>,
     verified_by: Option<String>,
     verified_date: Option<String>,
+    date: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -72,10 +73,12 @@ struct RawRule {
     name: String,
     where_expr: String,
     style: Option<String>,
+    mark_tags: Vec<String>,
     apply_tags: Vec<String>,
     by: Option<String>,
     verified_by: Option<String>,
     verified_date: Option<String>,
+    date: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -148,6 +151,63 @@ pub fn map_color_to_style(raw: Option<&str>, fallback: &str) -> String {
     fallback.to_string()
 }
 
+fn parse_month_name(word: &str) -> Option<u8> {
+    let clean = word
+        .trim_matches(|c: char| c == ',' || c == '.')
+        .to_ascii_lowercase();
+    match clean.as_str() {
+        "jan" | "january" => Some(1),
+        "feb" | "february" => Some(2),
+        "mar" | "march" => Some(3),
+        "apr" | "april" => Some(4),
+        "may" => Some(5),
+        "jun" | "june" => Some(6),
+        "jul" | "july" => Some(7),
+        "aug" | "august" => Some(8),
+        "sep" | "sept" | "september" => Some(9),
+        "oct" | "october" => Some(10),
+        "nov" | "november" => Some(11),
+        "dec" | "december" => Some(12),
+        _ => None,
+    }
+}
+
+fn parse_day_token(word: &str) -> Option<u8> {
+    let stripped = word.trim_matches(|c: char| c == ',' || c == '.');
+    let low = stripped.to_ascii_lowercase();
+    let num = low
+        .strip_suffix("st")
+        .or_else(|| low.strip_suffix("nd"))
+        .or_else(|| low.strip_suffix("rd"))
+        .or_else(|| low.strip_suffix("th"))
+        .unwrap_or(&low);
+    let d: u8 = num.parse().ok()?;
+    if (1..=31).contains(&d) {
+        Some(d)
+    } else {
+        None
+    }
+}
+
+fn is_valid_calendar_date(year: u16, month: u8, day: u8) -> bool {
+    if year < 1000 || !(1..=12).contains(&month) || day == 0 {
+        return false;
+    }
+    let max_day = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 {
+                29
+            } else {
+                28
+            }
+        }
+        _ => return false,
+    };
+    day <= max_day
+}
+
 pub fn normalize_date(raw: Option<&str>) -> Option<String> {
     let s = raw?.trim();
     if s.len() >= 10 {
@@ -158,52 +218,54 @@ pub fn normalize_date(raw: Option<&str>) -> Option<String> {
             && b[7] == b'-'
             && b[8..10].iter().all(u8::is_ascii_digit)
         {
+            let yr: u16 = s[0..4].parse().ok()?;
             let mo: u8 = s[5..7].parse().ok()?;
             let dy: u8 = s[8..10].parse().ok()?;
-            if (1..=12).contains(&mo) && (1..=31).contains(&dy) {
+            if is_valid_calendar_date(yr, mo, dy) {
                 return Some(s[..10].to_string());
             }
         }
     }
-    // YYYY/M/D or M/D/YYYY
-    let slash: Vec<&str> = s.split(|c: char| c == '/' || c.is_whitespace()).collect();
-    if slash.len() >= 3 {
+    // YYYY/M/D, M/D/YYYY, YYYY-M-D, or MM-DD-YYYY
+    let sep_parts: Vec<&str> = s
+        .split(|c: char| c == '/' || c == '-' || c.is_whitespace())
+        .filter(|p| !p.is_empty())
+        .collect();
+    if sep_parts.len() == 3 {
         if let (Ok(a), Ok(b), Ok(c)) = (
-            slash[0].parse::<u16>(),
-            slash[1].parse::<u16>(),
-            slash[2].parse::<u16>(),
+            sep_parts[0].parse::<u16>(),
+            sep_parts[1].parse::<u16>(),
+            sep_parts[2].parse::<u16>(),
         ) {
-            if a >= 1000 && (1..=12).contains(&b) && (1..=31).contains(&c) {
+            if a >= 1000 && b <= 12 && c <= 31 && is_valid_calendar_date(a, b as u8, c as u8) {
                 return Some(format!("{a:04}-{b:02}-{c:02}"));
             }
-            if c >= 1000 && (1..=12).contains(&a) && (1..=31).contains(&b) {
+            if c >= 1000 && a <= 12 && b <= 31 && is_valid_calendar_date(c, a as u8, b as u8) {
                 return Some(format!("{c:04}-{a:02}-{b:02}"));
             }
         }
     }
-    // Month DD, YYYY
+    // Explicit named month: `Month DD, YYYY`, `Mon. 15th, 2026`, or `15 Dec 2026`
     let words: Vec<&str> = s.split_whitespace().collect();
-    if words.len() >= 3 {
-        let mo = match words[0].to_ascii_lowercase().as_str() {
-            "jan" | "january" => Some(1),
-            "feb" | "february" => Some(2),
-            "mar" | "march" => Some(3),
-            "apr" | "april" => Some(4),
-            "may" => Some(5),
-            "jun" | "june" => Some(6),
-            "jul" | "july" => Some(7),
-            "aug" | "august" => Some(8),
-            "sep" | "sept" | "september" => Some(9),
-            "oct" | "october" => Some(10),
-            "nov" | "november" => Some(11),
-            "dec" | "december" => Some(12),
-            _ => None,
-        };
-        if let Some(m) = mo {
-            let day: u8 = words[1].trim_end_matches(',').parse().ok()?;
-            let year: u16 = words[2].trim_end_matches(',').parse().ok()?;
-            if (1..=31).contains(&day) && year >= 1000 {
-                return Some(format!("{year:04}-{m:02}-{day:02}"));
+    if words.len() == 3 {
+        if let Some(m) = parse_month_name(words[0]) {
+            if let (Some(day), Ok(year)) = (
+                parse_day_token(words[1]),
+                words[2].trim_matches(|c: char| c == ',' || c == '.').parse::<u16>(),
+            ) {
+                if is_valid_calendar_date(year, m, day) {
+                    return Some(format!("{year:04}-{m:02}-{day:02}"));
+                }
+            }
+        }
+        if let Some(m) = parse_month_name(words[1]) {
+            if let (Some(day), Ok(year)) = (
+                parse_day_token(words[0]),
+                words[2].trim_matches(|c: char| c == ',' || c == '.').parse::<u16>(),
+            ) {
+                if is_valid_calendar_date(year, m, day) {
+                    return Some(format!("{year:04}-{m:02}-{day:02}"));
+                }
             }
         }
     }
@@ -1114,12 +1176,13 @@ fn try_extract_ref_line(trimmed: &str) -> Option<(String, Option<String>, String
     if trimmed.is_empty() {
         return None;
     }
-    // Markdown heading (`## Romans 8:1-2` or `## Romans 8:1 — Title`)
+    // Markdown heading (`## Romans 8:1-2`, `### [Romans 8:1–2](https://route.bible/rom.8.1-2)`, or `## Romans 8:1 — Title`)
     if trimmed.starts_with('#') && trimmed.trim_start_matches('#').starts_with(' ') {
-        let heading = trimmed.trim_start_matches('#').trim();
+        let heading = strip_md_link_or_wikilink(trimmed.trim_start_matches('#').trim());
         for sep in [" — ", " – ", " - "] {
             if let Some((lhs, rhs)) = heading.split_once(sep) {
-                if let Some((r, tr)) = normalize_external_ref(lhs) {
+                let lhs_clean = strip_md_link_or_wikilink(lhs);
+                if let Some((r, tr)) = normalize_external_ref(lhs_clean) {
                     return Some((r, tr, rhs.trim().to_string()));
                 }
             }
@@ -1151,6 +1214,39 @@ fn try_extract_ref_line(trimmed: &str) -> Option<(String, Option<String>, String
         }
     }
     None
+}
+
+/// Unwraps auto-linked `[Ref](https://route.bible/...)` back to plain `Ref` on `.md -> .leaf`
+/// round-trip while leaving any non-route.bible Markdown links untouched.
+fn unlinkify_route_bible_md(text: &str) -> String {
+    if !text.contains("https://route.bible/") {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0usize;
+    let bytes = text.as_bytes();
+    while i < bytes.len() {
+        if bytes[i] == b'[' {
+            if let Some(rel_mid) = text[i + 1..].find("](https://route.bible/") {
+                let label = &text[i + 1..i + 1 + rel_mid];
+                if !label.contains('\n') && !label.contains('[') && !label.contains(']') {
+                    let url_start = i + 1 + rel_mid + 2;
+                    if let Some(rel_end) = text[url_start..].find(')') {
+                        let url_body = &text[url_start..url_start + rel_end];
+                        if !url_body.contains('\n') && !url_body.chars().any(char::is_whitespace) {
+                            out.push_str(label);
+                            i = url_start + rel_end + 1;
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+        let step = text[i..].chars().next().map(char::len_utf8).unwrap_or(1);
+        out.push_str(&text[i..i + step]);
+        i += step;
+    }
+    out
 }
 
 fn strip_md_link_or_wikilink(raw: &str) -> &str {
@@ -1227,6 +1323,7 @@ struct ParsedMdMeta {
     by: Option<String>,
     verified_by: Option<String>,
     verified_date: Option<String>,
+    date: Option<String>,
     all_recognized: bool,
 }
 
@@ -1257,6 +1354,10 @@ fn parse_md_meta_pieces(raw: &str) -> ParsedMdMeta {
         }
         if parse_md_provenance_piece(piece, &mut out.by, &mut out.verified_by, &mut out.verified_date)
         {
+            continue;
+        }
+        if let Some(dt) = normalize_date(Some(piece)) {
+            out.date = Some(dt);
             continue;
         }
         // Check if every whitespace token in this piece is a tag (`#tag` or `` `#tag` ``)
@@ -1310,7 +1411,13 @@ fn split_trailing_italic_meta(raw: &str) -> (&str, Option<&str>) {
 /// `` `#justification` · *(ai:claude · verified human:dylan 2026-12-16)* ``.
 fn parse_md_note_footer(
     trimmed: &str,
-) -> Option<(Vec<String>, Option<String>, Option<String>, Option<String>)> {
+) -> Option<(
+    Vec<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+)> {
     if trimmed.is_empty() {
         return None;
     }
@@ -1318,6 +1425,7 @@ fn parse_md_note_footer(
     let mut by: Option<String> = None;
     let mut verified_by: Option<String> = None;
     let mut verified_date: Option<String> = None;
+    let mut date: Option<String> = None;
     let mut saw_any = false;
 
     // Split top-level ` · ` segments WITHOUT splitting inside `*(...)*`
@@ -1356,9 +1464,14 @@ fn parse_md_note_footer(
             let mut inner_any = false;
             for piece in inner.split('·').map(str::trim).filter(|p| !p.is_empty()) {
                 inner_any = true;
-                if !parse_md_provenance_piece(piece, &mut by, &mut verified_by, &mut verified_date) {
-                    return None;
+                if parse_md_provenance_piece(piece, &mut by, &mut verified_by, &mut verified_date) {
+                    continue;
                 }
+                if let Some(dt) = normalize_date(Some(piece)) {
+                    date = Some(dt);
+                    continue;
+                }
+                return None;
             }
             if !inner_any {
                 return None;
@@ -1383,8 +1496,8 @@ fn parse_md_note_footer(
         }
     }
 
-    if saw_any && (!tags.is_empty() || by.is_some()) {
-        Some((tags, by, verified_by, verified_date))
+    if saw_any && (!tags.is_empty() || by.is_some() || date.is_some()) {
+        Some((tags, by, verified_by, verified_date, date))
     } else {
         None
     }
@@ -1400,12 +1513,13 @@ fn parse_md_highlight_spec(
     Option<String>,
     Option<String>,
     Option<String>,
+    Option<String>,
 ) {
     let (raw_head, trailing_meta) = split_trailing_italic_meta(raw.trim());
     let head = raw_head.trim_matches('*').trim();
 
-    // Format A: `blue · BSB · `#justification` · ai:claude · verified human:dylan 2026-12-16`
-    // Format B: `blue` with trailing `*(BSB · `#justification` · human:other)*`
+    // Format A: `blue · BSB · `#justification` · ai:claude · verified human:dylan 2026-12-16 · 2025-09-02`
+    // Format B: `blue` with trailing `*(BSB · `#justification` · human:other · 2025-09-02)*`
     // Format C (legacy): `blue (BSB) #justification` with optional `*(human:other)*`
     let mut style = default_style.to_string();
     let mut tr: Option<String> = None;
@@ -1413,6 +1527,7 @@ fn parse_md_highlight_spec(
     let mut by: Option<String> = None;
     let mut verified_by: Option<String> = None;
     let mut verified_date: Option<String> = None;
+    let mut date: Option<String> = None;
 
     if head.contains('·') {
         let mut parts = head.split('·');
@@ -1429,6 +1544,7 @@ fn parse_md_highlight_spec(
         by = parsed.by;
         verified_by = parsed.verified_by;
         verified_date = parsed.verified_date;
+        date = parsed.date;
     } else {
         let first_tok = head.split_whitespace().next().unwrap_or(head);
         if !first_tok.is_empty() {
@@ -1450,7 +1566,19 @@ fn parse_md_highlight_spec(
     }
 
     if let Some(mp) = trailing_meta {
-        let parsed = parse_md_meta_pieces(mp);
+        let mut pieces = mp.split('·').map(str::trim).filter(|p| !p.is_empty());
+        let rest_owned: String;
+        let meta_to_parse = if head.is_empty() {
+            // Form: `- ==Highlight== *(blue · BSB · `#justification` · human:other · 2025-09-02)*`
+            if let Some(first_color) = pieces.next() {
+                style = map_color_to_style(Some(first_color), default_style);
+            }
+            rest_owned = pieces.collect::<Vec<_>>().join(" · ");
+            rest_owned.as_str()
+        } else {
+            mp
+        };
+        let parsed = parse_md_meta_pieces(meta_to_parse);
         if parsed.tr.is_some() {
             tr = parsed.tr;
         }
@@ -1468,9 +1596,12 @@ fn parse_md_highlight_spec(
         if parsed.verified_date.is_some() {
             verified_date = parsed.verified_date;
         }
+        if parsed.date.is_some() {
+            date = parsed.date;
+        }
     }
 
-    (style, tr, tags, by, verified_by, verified_date)
+    (style, tr, tags, by, verified_by, verified_date, date)
 }
 
 fn push_md_xref_group(
@@ -1520,6 +1651,7 @@ fn push_md_xref_group(
         let mut by_override: Option<String> = None;
         let mut verified_by: Option<String> = None;
         let mut verified_date: Option<String> = None;
+        let mut xref_date: Option<String> = None;
         if let Some(mp) = meta_part {
             let parsed = parse_md_meta_pieces(mp);
             if let Some(r) = parsed.rel {
@@ -1528,6 +1660,7 @@ fn push_md_xref_group(
             by_override = parsed.by;
             verified_by = parsed.verified_by;
             verified_date = parsed.verified_date;
+            xref_date = parsed.date;
         }
         // Legacy fallback if arrow was placed inside targets_part
         let targets_clean = if let Some(r) = targets_part.strip_prefix("↔") {
@@ -1545,7 +1678,7 @@ fn push_md_xref_group(
                     to: Some(to_ref),
                     bidirectional: bidir,
                     rel: Some(rel.clone()),
-                    date: current_date.clone(),
+                    date: xref_date.clone().or_else(|| current_date.clone()),
                     by: by_override.clone(),
                     verified_by: verified_by.clone(),
                     verified_date: verified_date.clone(),
@@ -1608,20 +1741,25 @@ fn parse_md_rule_line(trimmed: &str) -> Option<RawRule> {
         .or_else(|| trimmed.strip_prefix("* "))?
         .trim();
     let after_open = rest.strip_prefix("**")?;
-    let (name, after_name) = after_open.split_once("**")?;
-    let name = name.trim().to_string();
+    let (name_raw, after_name) = after_open.split_once("**")?;
+    let name = unlinkify_route_bible_md(name_raw.trim());
     if name.is_empty() {
         return None;
     }
-    let (before_colon, after_colon) = after_name.split_once(':')?;
+    let colon_idx = after_name
+        .find(": `")
+        .or_else(|| after_name.rfind(':'))?;
+    let (before_colon, after_colon) = (&after_name[..colon_idx], &after_name[colon_idx + 1..]);
     let mut by: Option<String> = None;
     let mut verified_by: Option<String> = None;
     let mut verified_date: Option<String> = None;
+    let mut date: Option<String> = None;
     if let Some(mp) = split_trailing_italic_meta(before_colon).1 {
         let parsed = parse_md_meta_pieces(mp);
         by = parsed.by;
         verified_by = parsed.verified_by;
         verified_date = parsed.verified_date;
+        date = parsed.date;
     }
 
     let body = after_colon.trim();
@@ -1634,14 +1772,24 @@ fn parse_md_rule_line(trimmed: &str) -> Option<RawRule> {
     }
 
     let mut style: Option<String> = None;
+    let mut mark_tags: Vec<String> = Vec::new();
     let mut apply_tags: Vec<String> = Vec::new();
     let tail = &after_where[where_end + 1..];
     for clause in tail.split(|c| c == '→').flat_map(|s| s.split("->")) {
         let c = clause.trim();
         if let Some(st) = c.strip_prefix("mark ") {
-            let clean = st.trim().trim_matches('`').trim();
-            if !clean.is_empty() {
-                style = Some(clean.to_string());
+            let mut toks = st.split_whitespace();
+            if let Some(first) = toks.next() {
+                let clean = first.trim_matches('`').trim();
+                if !clean.is_empty() {
+                    style = Some(clean.to_string());
+                }
+            }
+            let rest_str: String = toks.collect::<Vec<_>>().join(" ");
+            for t in extract_md_tags(&rest_str) {
+                if !mark_tags.contains(&t) {
+                    mark_tags.push(t);
+                }
             }
         } else if let Some(tg) = c.strip_prefix("tag ") {
             for t in extract_md_tags(tg) {
@@ -1656,10 +1804,12 @@ fn parse_md_rule_line(trimmed: &str) -> Option<RawRule> {
         name,
         where_expr,
         style,
+        mark_tags,
         apply_tags,
         by,
         verified_by,
         verified_date,
+        date,
     })
 }
 
@@ -1782,8 +1932,14 @@ fn import_markdown_or_text(
     let mut last_mark_idx: Option<usize> = None;
 
     // Pending chain state under `## Chains`
-    let mut pending_chain: Option<(String, String, Option<String>, Option<String>, Option<String>)> =
-        None;
+    let mut pending_chain: Option<(
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    )> = None;
 
     let flush_note_with = |cur_ref: &Option<String>,
                            cur_tr: &Option<String>,
@@ -1804,33 +1960,45 @@ fn import_markdown_or_text(
         }
         if let Some(r) = cur_ref {
             if !buf.is_empty() {
-                let mut text = buf.join("\n");
+                let mut text = unlinkify_route_bible_md(&buf.join("\n"));
                 let mut note_by = by_override;
                 let mut note_vb = verified_by;
                 let mut note_vd = verified_date;
 
-                // Strip legacy inline trailing provenance `*(human:other)*` on single-line notes
+                // Strip legacy inline trailing provenance `*(human:other · 2025-09-02)*` on single-line notes
+                let mut note_date = cur_date.clone();
                 if note_by.is_none() {
                     let (before, maybe_meta) = split_trailing_italic_meta(&text);
                     if let Some(mp) = maybe_meta {
                         let mut pb = None;
                         let mut pvb = None;
                         let mut pvd = None;
+                        let mut pdate = None;
                         let pieces: Vec<&str> = mp
                             .split('·')
                             .map(str::trim)
                             .filter(|p| !p.is_empty())
                             .collect();
                         if !pieces.is_empty()
-                            && pieces
-                                .iter()
-                                .all(|p| parse_md_provenance_piece(p, &mut pb, &mut pvb, &mut pvd))
-                            && pb.is_some()
+                            && pieces.iter().all(|p| {
+                                if parse_md_provenance_piece(p, &mut pb, &mut pvb, &mut pvd) {
+                                    true
+                                } else if let Some(dt) = normalize_date(Some(p)) {
+                                    pdate = Some(dt);
+                                    true
+                                } else {
+                                    false
+                                }
+                            })
+                            && (pb.is_some() || pdate.is_some())
                         {
                             text = before.to_string();
                             note_by = pb;
                             note_vb = pvb;
                             note_vd = pvd;
+                            if pdate.is_some() {
+                                note_date = pdate;
+                            }
                         }
                     }
                 }
@@ -1850,7 +2018,7 @@ fn import_markdown_or_text(
                     ref_str: r.clone(),
                     kind: "note",
                     text: Some(text),
-                    date: cur_date.clone(),
+                    date: note_date,
                     tags,
                     by: note_by,
                     verified_by: note_vb,
@@ -2003,11 +2171,13 @@ fn import_markdown_or_text(
             SectionMode::Contents | SectionMode::IgnoredSummary => continue,
             SectionMode::Chains => {
                 if let Some(h3) = trimmed.strip_prefix("### ") {
-                    let (name, maybe_meta) = split_trailing_italic_meta(h3);
+                    let (name_raw, maybe_meta) = split_trailing_italic_meta(h3);
+                    let name = unlinkify_route_bible_md(name_raw);
                     let mut rel = "see".to_string();
                     let mut by = None;
                     let mut vb = None;
                     let mut vd = None;
+                    let mut cdate = None;
                     if let Some(mp) = maybe_meta {
                         let parsed = parse_md_meta_pieces(mp);
                         if let Some(r) = parsed.rel {
@@ -2016,11 +2186,14 @@ fn import_markdown_or_text(
                         by = parsed.by;
                         vb = parsed.verified_by;
                         vd = parsed.verified_date;
+                        cdate = parsed.date;
                     }
-                    pending_chain = Some((name.to_string(), rel, by, vb, vd));
+                    pending_chain = Some((name, rel, by, vb, vd, cdate));
                     continue;
                 }
-                if let Some((name, mut rel, mut by, mut vb, mut vd)) = pending_chain.clone() {
+                if let Some((name, mut rel, mut by, mut vb, mut vd, mut cdate)) =
+                    pending_chain.clone()
+                {
                     let line_clean = trimmed
                         .strip_prefix("- ")
                         .or_else(|| trimmed.strip_prefix("* "))
@@ -2041,6 +2214,9 @@ fn import_markdown_or_text(
                             if parsed.verified_date.is_some() {
                                 vd = parsed.verified_date;
                             }
+                            if parsed.date.is_some() {
+                                cdate = parsed.date;
+                            }
                         }
                         let mut refs = Vec::new();
                         for seg in hops_part.split('→').flat_map(|s| s.split("->")) {
@@ -2057,6 +2233,7 @@ fn import_markdown_or_text(
                                 by,
                                 verified_by: vb,
                                 verified_date: vd,
+                                date: cdate,
                             });
                             pending_chain = None;
                         }
@@ -2157,7 +2334,8 @@ fn import_markdown_or_text(
         {
             let b = bullet_body.trim();
             if let Some(rest) = b
-                .strip_prefix("**Highlight:**")
+                .strip_prefix("==Highlight==")
+                .or_else(|| b.strip_prefix("**Highlight:**"))
                 .or_else(|| b.strip_prefix("**Highlight**:"))
             {
                 flush_note_with(
@@ -2174,7 +2352,7 @@ fn import_markdown_or_text(
                     &mut entries,
                 );
                 last_mark_idx = None;
-                let (style, tr, mut tags, by, vb, vd) =
+                let (style, tr, mut tags, by, vb, vd, mark_date) =
                     parse_md_highlight_spec(rest, default_style);
                 for t in &current_tags {
                     if !tags.contains(t) {
@@ -2185,7 +2363,7 @@ fn import_markdown_or_text(
                     ref_str: active_ref,
                     kind: "mark",
                     style: Some(style),
-                    date: current_date.clone(),
+                    date: mark_date.or_else(|| current_date.clone()),
                     tr: tr.or_else(|| current_tr.clone()),
                     tags,
                     by,
@@ -2266,7 +2444,7 @@ fn import_markdown_or_text(
                         ..Default::default()
                     });
                 }
-                let (style, tr, tags, _by, _vb, _vd) = parse_md_highlight_spec(val, default_style);
+                let (style, tr, tags, _by, _vb, _vd, _dt) = parse_md_highlight_spec(val, default_style);
                 current_style = Some(style);
                 if tr.is_some() {
                     current_tr = tr;
@@ -2350,7 +2528,7 @@ fn import_markdown_or_text(
                     .map(|_| attr[10..].trim())
                 {
                     if let Some(idx) = last_mark_idx.take() {
-                        let (style, tr, tags, by, vb, vd) =
+                        let (style, tr, tags, by, vb, vd, mark_date) =
                             parse_md_highlight_spec(spec, default_style);
                         if let Some(mark) = entries.get_mut(idx) {
                             mark.style = Some(style);
@@ -2371,14 +2549,25 @@ fn import_markdown_or_text(
                             if vd.is_some() {
                                 mark.verified_date = vd;
                             }
+                            if mark_date.is_some() {
+                                mark.date = mark_date;
+                            }
                         }
                         continue;
                     }
                 }
             }
-            let q = bq_trimmed
-                .trim_matches(|c| c == '"' || c == '“' || c == '”')
+            let q_inner = bq_trimmed
+                .strip_prefix("==")
+                .and_then(|s| s.strip_suffix("=="))
+                .unwrap_or(bq_trimmed)
                 .trim();
+            let q_clean = unlinkify_route_bible_md(
+                q_inner
+                    .trim_matches(|c| c == '"' || c == '“' || c == '”')
+                    .trim(),
+            );
+            let q = q_clean.trim();
             if !q.is_empty() {
                 entries.push(RawEntry {
                     ref_str: active_ref,
@@ -2428,13 +2617,14 @@ fn import_markdown_or_text(
             }
         }
 
-        // Standalone note metadata footer line (`#route-bible`, `` `#tag` · *(ai:claude · verified ...)* ``)
+        // Standalone note metadata footer line (`#route-bible`, `` `#tag` · *(ai:claude · verified ... · 2025-09-02)* ``)
         if !note_buf.is_empty() {
-            if let Some((footer_tags, by, vb, vd)) = parse_md_note_footer(trimmed) {
+            if let Some((footer_tags, by, vb, vd, footer_date)) = parse_md_note_footer(trimmed) {
+                let effective_date = footer_date.or_else(|| current_date.clone());
                 flush_note_with(
                     &current_ref,
                     &current_tr,
-                    &current_date,
+                    &effective_date,
                     &mut current_style,
                     &current_tags,
                     &mut note_buf,
@@ -3441,6 +3631,11 @@ fn entries_to_leaf_source(
                     None => meta.push(format!("verified {vb}")),
                 }
             }
+            if let Some(ref d) = c.date {
+                if header_date != Some(d.as_str()) {
+                    meta.push(format!("date {d}"));
+                }
+            }
             let meta_str = if meta.is_empty() {
                 String::new()
             } else {
@@ -3464,6 +3659,11 @@ fn entries_to_leaf_source(
                     None => meta.push(format!("verified {vb}")),
                 }
             }
+            if let Some(ref d) = r.date {
+                if header_date != Some(d.as_str()) {
+                    meta.push(format!("date {d}"));
+                }
+            }
             let meta_str = if meta.is_empty() {
                 String::new()
             } else {
@@ -3473,7 +3673,11 @@ fn entries_to_leaf_source(
             lines.push(format!("rule \"{}\"{meta_str}", escape_quoted(&r.name)));
             lines.push(format!("  where {}", r.where_expr));
             if let Some(ref st) = r.style {
-                lines.push(format!("  mark {st}"));
+                if r.mark_tags.is_empty() {
+                    lines.push(format!("  mark {st}"));
+                } else {
+                    lines.push(format!("  mark {st} {}", r.mark_tags.join(" ")));
+                }
             }
             if !r.apply_tags.is_empty() {
                 lines.push(format!("  tag {}", r.apply_tags.join(" ")));

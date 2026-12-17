@@ -1475,8 +1475,144 @@ date 2026-12-16
     mdOut.includes("<details>\n<summary><em>Contents") && mdOut.includes("> - [Romans](#romans)"),
     "exportToMarkdown emits collapsible muted Table of Contents",
   );
-  assert(mdOut.includes("## Romans\n\n") && (mdOut.includes("### Romans 8:1-2") || mdOut.includes("### Romans 8:1–2")), "exportToMarkdown emits book-grouped readable passage headings");
+  assert(
+    mdOut.includes("## Romans\n\n") &&
+      (mdOut.includes("### [Romans 8:1-2](https://route.bible/rom.8.1-2)") ||
+        mdOut.includes("### [Romans 8:1–2](https://route.bible/rom.8.1-2)")),
+    "exportToMarkdown emits book-grouped auto-linked passage headings",
+  );
+  assert(mdOut.includes("> ==") && mdOut.includes("> — *Highlight:"), "exportToMarkdown emits ==highlight== syntax with color note");
   assert(mdOut.includes("ai:gemini-4-neon · proposed"), "exportToMarkdown preserves strict AI provenance visibly");
+
+  // Verify grab-bcv inline auto-linking on natural-language refs inside notes
+  const inlineSample = `title "Inline Refs"\nv11n eng\nby human:dylan\n\n@DEU.22.21\n  note:\n    - Like Deuteronomy 21:21 and 1 Corinthians 5:13 (cf. Jude 24 and 2 John 1:5)\n`;
+  const inlineMd = exportToMarkdown(inlineSample, { wikilinks: false, includeFrontmatter: true });
+  assert(
+    inlineMd.includes("[Deuteronomy 21:21](https://route.bible/deu.21.21)") &&
+      inlineMd.includes("[1 Corinthians 5:13](https://route.bible/1co.5.13)") &&
+      inlineMd.includes("[Jude 24](https://route.bible/jud.1.24)") &&
+      inlineMd.includes("[2 John 1:5](https://route.bible/2jn.1.5)"),
+    `exportToMarkdown auto-links all inline Bible refs via grab-bcv (got:\n${inlineMd})`,
+  );
+  const inlineBack = importToLeaf(inlineMd, { format: "markdown" });
+  assert(
+    !inlineBack.source.includes("https://route.bible/") &&
+      inlineBack.source.includes("Like Deuteronomy 21:21 and 1 Corinthians 5:13"),
+    `route.bible auto-links unwrap cleanly on re-import (got:\n${inlineBack.source})`,
+  );
+
+  // Strict 100% field-by-field semantic round-trip (.leaf -> exportToMarkdown+grab-bcv -> importToLeaf) across EVERY valid preset
+  const presetSnapshot = (doc: ReturnType<typeof parseDocument>) => {
+    const marks: string[] = [];
+    const notes: string[] = [];
+    const xrefs: string[] = [];
+    const reads: string[] = [];
+    for (const a of doc.artifacts) {
+      if (a.kind === "mark") {
+        marks.push(
+          JSON.stringify([
+            a.ref,
+            a.style,
+            a.quote ?? null,
+            a.tr ?? null,
+            [...a.tags].sort(),
+            a.blame.by,
+            a.blame.verifiedBy ?? null,
+            a.blame.verifiedDate ?? null,
+            a.blame.date ?? null,
+          ]),
+        );
+      } else if (a.kind === "note") {
+        notes.push(
+          JSON.stringify([
+            a.ref,
+            a.text,
+            [...a.tags].sort(),
+            a.blame.by,
+            a.blame.verifiedBy ?? null,
+            a.blame.verifiedDate ?? null,
+            a.blame.date ?? null,
+          ]),
+        );
+      } else if (a.kind === "xref") {
+        xrefs.push(
+          JSON.stringify([
+            a.from,
+            a.to,
+            a.bidirectional,
+            a.rel,
+            a.fromChain,
+            a.blame.by,
+            a.blame.verifiedBy ?? null,
+            a.blame.verifiedDate ?? null,
+            a.blame.date ?? null,
+          ]),
+        );
+      } else if (a.kind === "read") {
+        reads.push(JSON.stringify([a.ref, a.date, a.plan ?? null, a.tr ?? null, a.blame.by]));
+      }
+    }
+    return JSON.stringify({
+      header: {
+        title: doc.header.title ?? null,
+        v11n: doc.header.v11n,
+        by: doc.header.by ?? null,
+        date: doc.header.date ?? null,
+      },
+      marks: marks.sort(),
+      notes: notes.sort(),
+      xrefs: xrefs.sort(),
+      reads: reads.sort(),
+      chains: doc.chains
+        .map((c) =>
+          JSON.stringify([
+            c.name,
+            c.rel,
+            c.refs,
+            c.blame.by,
+            c.blame.verifiedBy ?? null,
+            c.blame.verifiedDate ?? null,
+            c.blame.date ?? null,
+          ]),
+        )
+        .sort(),
+      rules: doc.rules
+        .map((r) =>
+          JSON.stringify([
+            r.name,
+            r.whereExpr,
+            r.style ?? null,
+            [...r.tags].sort(),
+            [...r.applyTags].sort(),
+            r.blame.by,
+            r.blame.verifiedBy ?? null,
+            r.blame.verifiedDate ?? null,
+            r.blame.date ?? null,
+          ]),
+        )
+        .sort(),
+    });
+  };
+
+  for (const preset of PRESETS) {
+    const beforeDoc = parseDocument(preset.source);
+    if (beforeDoc.diagnostics.some((d) => d.severity === "error")) continue;
+    const exportedMd = exportToMarkdown(preset.source, {
+      wikilinks: false,
+      includeRules: true,
+      includeFrontmatter: true,
+    });
+    const reimported = importToLeaf(exportedMd, { format: "markdown" });
+    const afterDoc = parseDocument(reimported.source);
+    assert(
+      afterDoc.diagnostics.filter((d) => d.severity === "error").length === 0,
+      `preset ${preset.id} MD round-trip has 0 parse errors`,
+    );
+    assert(
+      presetSnapshot(beforeDoc) === presetSnapshot(afterDoc),
+      `preset ${preset.id} 100% semantic .leaf -> .md -> .leaf round-trip mismatch!\nBEFORE: ${presetSnapshot(beforeDoc)}\nAFTER:  ${presetSnapshot(afterDoc)}`,
+    );
+  }
 
   const reimportMd = importToLeaf(mdOut, { format: "markdown" });
   const reimportDoc = parseDocument(reimportMd.source);
