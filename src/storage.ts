@@ -95,6 +95,8 @@ export interface SavedWorkspace {
   readonly font?: SavedReadingFont;
   readonly orderMode?: SavedOrderMode;
   readonly authorId?: string;
+  readonly keybindings?: Readonly<Record<string, string>>;
+  readonly omniHistory?: readonly string[];
 }
 
 export interface GitHubConnectionView {
@@ -377,6 +379,8 @@ export const SaveWorkspace = Command.make(
       font: Schema.Literals(["newsreader", "literata", "sans", "mono"]),
       orderMode: Schema.Literals(["canonical", "chronological", "recent", "date-added", "date-modified"]),
       authorId: Schema.String,
+      keybindings: Schema.optional(Schema.Record(Schema.String, Schema.String)),
+      omniHistory: Schema.optional(Schema.Array(Schema.String)),
     },
   },
   (args) =>
