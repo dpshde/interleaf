@@ -380,13 +380,24 @@ function resolveCanonicalRef(raw: string): string | null {
   return ext?.ref ?? null;
 }
 
-export function mountLandingPage(root: HTMLElement): void {
+export interface LandingMountOptions {
+  readonly onOpenReader?: () => void;
+  readonly isActive?: () => boolean;
+}
+
+export interface LandingHandle {
+  readonly pause: () => void;
+  readonly resume: () => void;
+}
+
+export function mountLandingPage(root: HTMLElement, options: LandingMountOptions = {}): LandingHandle {
   ensureLandingFonts();
   document.title = "Interleaf — The digital Bible you can actually pass on";
   document.documentElement.classList.remove("theme-ink");
   document.documentElement.classList.add("il-landing-snap");
 
   const prefersReducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+  const isLandingVisible = () => (options.isActive ? options.isActive() : !root.hidden);
 
   let demoSource = ILLUSTRATIVE_LEAF_SOURCE;
   let personalSource: string | null = null;
@@ -1232,17 +1243,6 @@ export function mountLandingPage(root: HTMLElement): void {
     }
   }
 
-  function triggerUnfold(el: HTMLElement): void {
-    if (prefersReducedMotion || typeof el.animate !== "function") return;
-    el.animate(
-      [
-        { opacity: 0.5, transform: "translateY(-4px)" },
-        { opacity: 1, transform: "translateY(0)" },
-      ],
-      { duration: 220, easing: "cubic-bezier(0.16, 1, 0.3, 1)" },
-    );
-  }
-
   function stopAutoCycle(): void {
     autoCycleEnabled = false;
     if (autoCycleTimer !== null) {
@@ -1251,22 +1251,7 @@ export function mountLandingPage(root: HTMLElement): void {
     }
   }
 
-  function triggerSyncPulse(): void {
-    if (prefersReducedMotion) return;
-    for (const el of [verseStageEl, resultsListEl]) {
-      if (typeof el.animate === "function") {
-        el.animate(
-          [
-            { opacity: 0.6, transform: "translateX(-6px)" },
-            { opacity: 1, transform: "translateX(0)" },
-          ],
-          { duration: 240, easing: "cubic-bezier(0.16, 1, 0.3, 1)" },
-        );
-      }
-    }
-  }
-
-  function selectFold(idx: number, animate = true, scrollScript = true): void {
+  function selectFold(idx: number, scrollScript = true): void {
     const fold = DECADE_FOLDS[idx];
     if (!fold) return;
     if (sourceMode !== "demo") {
@@ -1279,16 +1264,15 @@ export function mountLandingPage(root: HTMLElement): void {
     applyQueryPresetToBlocks(fold.query);
     activeRef = fold.ref;
     activeSourceLine = findLineMatching(fold.highlightLineMatch);
-    renderDecades(animate);
+    renderDecades();
     renderWorkbench(scrollScript);
-    if (animate) triggerSyncPulse();
   }
 
   function startAutoCycle(): void {
     if (prefersReducedMotion || !autoCycleEnabled) return;
     if (autoCycleTimer !== null) window.clearInterval(autoCycleTimer);
     autoCycleTimer = window.setInterval(() => {
-      if (!autoCycleEnabled || document.hidden) return;
+      if (!autoCycleEnabled || document.hidden || !isLandingVisible()) return;
       const focused = document.activeElement;
       if (
         focused === qbTargetEl ||
@@ -1301,11 +1285,11 @@ export function mountLandingPage(root: HTMLElement): void {
         return;
       }
       const next = (activeFoldIndex + 1) % DECADE_FOLDS.length;
-      selectFold(next, true, true);
+      selectFold(next, true);
     }, 5500);
   }
 
-  function renderDecades(animate = false): void {
+  function renderDecades(): void {
     const current = DECADE_FOLDS[activeFoldIndex] ?? DECADE_FOLDS[3];
     const autoVal = autoCycleEnabled ? "true" : "false";
 
@@ -1377,7 +1361,6 @@ export function mountLandingPage(root: HTMLElement): void {
         <p class="il-timeline-detail-text">${escapeHtml(current.summary)}</p>
         ${highlightedSnippet ? `<code class="il-timeline-snippet">${highlightedSnippet}</code>` : ""}
       `;
-      if (animate) triggerUnfold(timelineDetailEl);
     }
   }
 
@@ -1899,7 +1882,7 @@ export function mountLandingPage(root: HTMLElement): void {
     }
   }
 
-  function renderSyntaxAnatomy(animate = false): void {
+  function renderSyntaxAnatomy(): void {
     const active = SYNTAX_ANATOMY.find((item) => item.id === activeAnatomyId) ?? SYNTAX_ANATOMY[0];
 
     if (anatomyRowEls.length === 0) {
@@ -1962,7 +1945,6 @@ export function mountLandingPage(root: HTMLElement): void {
     }
 
     updateAnatomyPreview();
-    if (animate && anatomyAfterEl) triggerUnfold(anatomyAfterEl);
   }
 
   function renderQueryRecipes(): void {
@@ -2200,12 +2182,27 @@ export function mountLandingPage(root: HTMLElement): void {
     const target = ev.target as HTMLElement | null;
     if (!target) return;
 
+    const readerLink = target.closest<HTMLAnchorElement>('a[href="/"]');
+    if (
+      readerLink &&
+      options.onOpenReader &&
+      ev.button === 0 &&
+      !ev.metaKey &&
+      !ev.ctrlKey &&
+      !ev.shiftKey &&
+      !ev.altKey
+    ) {
+      ev.preventDefault();
+      options.onOpenReader();
+      return;
+    }
+
     const foldBtn = target.closest<HTMLElement>("[data-fold-index]");
     if (foldBtn) {
       const idx = Number(foldBtn.dataset.foldIndex);
       if (!Number.isNaN(idx) && DECADE_FOLDS[idx]) {
         stopAutoCycle();
-        selectFold(idx, true, true);
+        selectFold(idx, true);
       }
       return;
     }
@@ -2214,13 +2211,12 @@ export function mountLandingPage(root: HTMLElement): void {
     if (recipeBtn?.dataset.runRecipe) {
       stopAutoCycle();
       applyQueryPresetToBlocks(recipeBtn.dataset.runRecipe);
-      const doc = parseDocument(getActiveSource());
-      const res = evaluateQuery(composeQueryFromBlocks(), doc, [], "BSB");
+      const res = getCachedQuery(getActiveSource(), composeQueryFromBlocks());
       if (res.ok && res.items[0]) {
         activeRef = res.items[0].ref;
         activeSourceLine = res.items[0].sourceLine ?? null;
       }
-      renderDecades(false);
+      renderDecades();
       renderWorkbench(true);
       if (isDesktopSnapActive()) {
         snapToStop(0);
@@ -2422,7 +2418,7 @@ export function mountLandingPage(root: HTMLElement): void {
       } else if (action === "reset-anatomy-draft") {
         const active = SYNTAX_ANATOMY.find((item) => item.id === activeAnatomyId) ?? SYNTAX_ANATOMY[0];
         anatomyDraftText = active.sampleLine;
-        renderSyntaxAnatomy(false);
+        renderSyntaxAnatomy();
       } else if (action === "toggle-prov-demo") {
         provDemoVerified = !provDemoVerified;
         renderProvenanceDemo();
@@ -2466,7 +2462,7 @@ export function mountLandingPage(root: HTMLElement): void {
       activeAnatomyId = anatomyBtn.dataset.anatomyId;
       const active = SYNTAX_ANATOMY.find((item) => item.id === activeAnatomyId) ?? SYNTAX_ANATOMY[0];
       anatomyDraftText = active.sampleLine;
-      renderSyntaxAnatomy(true);
+      renderSyntaxAnatomy();
       return;
     }
 
@@ -2527,7 +2523,7 @@ export function mountLandingPage(root: HTMLElement): void {
       activeRef = res.items[0].ref;
       activeSourceLine = res.items[0].sourceLine ?? null;
     }
-    renderDecades(false);
+    renderDecades();
     renderWorkbench(true);
   };
 
@@ -2539,7 +2535,7 @@ export function mountLandingPage(root: HTMLElement): void {
   qlInputEl.addEventListener("input", () => {
     stopAutoCycle();
     customQlQuery = qlInputEl.value;
-    renderDecades(false);
+    renderDecades();
     renderWorkbench(false);
   });
 
@@ -2753,7 +2749,7 @@ export function mountLandingPage(root: HTMLElement): void {
   });
 
   window.addEventListener("keydown", (ev) => {
-    if (!isDesktopSnapActive()) return;
+    if (!isLandingVisible() || !isDesktopSnapActive()) return;
     const active = document.activeElement as HTMLElement | null;
     if (active && (active.tagName === "INPUT" || active.tagName === "TEXTAREA" || active.isContentEditable)) {
       return;
@@ -2840,4 +2836,25 @@ export function mountLandingPage(root: HTMLElement): void {
   renderProvenanceDemo();
   startAutoCycle();
   void initAccountSession();
+
+  return {
+    pause() {
+      if (autoCycleTimer !== null) {
+        window.clearInterval(autoCycleTimer);
+        autoCycleTimer = null;
+      }
+      if (snapRaf !== null) {
+        window.cancelAnimationFrame(snapRaf);
+        snapRaf = null;
+        snapAnimating = false;
+      }
+    },
+    resume() {
+      document.title = "Interleaf — The digital Bible you can actually pass on";
+      document.documentElement.classList.remove("theme-ink");
+      document.documentElement.classList.add("il-landing-snap");
+      refreshSnapOffsets();
+      startAutoCycle();
+    },
+  };
 }

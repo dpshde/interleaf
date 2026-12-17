@@ -624,7 +624,19 @@ export function mountGraphView(root: HTMLElement): void {
     const back = el("a", "gp-back-link");
     back.href = "/";
     back.append(svgIcon("M10 3L5 8l5 5", 13), document.createTextNode("Reader"));
-    left.append(back, el("span", "gp-brand-title", "Graph"));
+    const brandWrap = el("span", "gp-brand-wrap");
+    const mark = el("span", "gp-brand-mark");
+    mark.setAttribute("aria-hidden", "true");
+    mark.innerHTML =
+      '<svg viewBox="0 0 32 32" width="20" height="20" fill="none">' +
+      '<rect x="4.5" y="4.5" width="23" height="23" stroke="currentColor" stroke-width="1.9"/>' +
+      '<line x1="16" y1="4.5" x2="16" y2="27.5" stroke="currentColor" stroke-width="1.35" opacity="0.78"/>' +
+      '<line x1="4.5" y1="16" x2="27.5" y2="16" stroke="currentColor" stroke-width="1.35" opacity="0.78"/>' +
+      '<line x1="4.5" y1="4.5" x2="27.5" y2="27.5" stroke="currentColor" stroke-width="1.2" opacity="0.62"/>' +
+      '<line x1="27.5" y1="4.5" x2="4.5" y2="27.5" stroke="currentColor" stroke-width="1.2" opacity="0.62"/>' +
+      "</svg>";
+    brandWrap.append(mark, el("span", "gp-brand-title", "Graph"));
+    left.append(back, brandWrap);
 
     const seg = el("div", "gp-segmented");
     const addTab = (id: ViewTab, label: string, iconPath: string) => {

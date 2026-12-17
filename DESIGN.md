@@ -98,20 +98,20 @@ All Reader, Omnibox, Graph View, and Docs surfaces share the same vermilion / su
 
 | Token | Paper (Light) | Ink (Dark) | Contrast vs `--bg` | Role |
 |---|---|---|---|---|
-| `--bg` | `#fdfcfa` | `#181716` | — | Primary page & modal canvas; text on solid accent fills |
-| `--subtle` | `#f5f3ee` | `#211f1d` | — | Secondary surfaces, token bars, quiet pills, code blocks |
-| `--hover` | `#efece5` | `#292624` | — | Hover tint on quiet controls |
-| `--border` | `#e8e3d9` | `#2f2c28` | — | Standard 1px hairline dividers and borders |
-| `--border-strong` | `#d4cdc0` | `#46413b` | — | Emphasized borders, modals, inputs, hover borders |
-| `--ink` | `#221f1c` | `#ece9e3` | `>= 14:1` | Primary reading and UI ink |
-| `--ink-soft` | `#6c665d` | `#9e978d` | `>= 5.4:1` | Secondary labels, subtitles, metadata |
-| `--ink-faint` | `#a49d92` | `#6c665e` | — | Micro-labels, keyboard hints, placeholders |
-| `--accent` / `--accent-soft` | `#b8423e` | `#e06c68` | `5.2:1` / `6.4:1` | Primary human focus, active selection, `@` anchors, `#tags`, active CTA |
-| `--ai` / `--ai-soft` | `#774ab2` | `#c2a0f2` | `6.1:1` / `8.3:1` | AI-authored / `proposed` provenance **only** |
-| `--ok` / `--ok-soft` | `#237449` | `#6cd09a` | `5.6:1` / `10.6:1` | Human-`verified` state, read indicators, passing checks |
+| `--bg` | `#faf8f1` | `#1b1a18` | — | Primary page & modal canvas; text on solid accent fills |
+| `--subtle` | `#f2ede2` | `#23211e` | — | Secondary surfaces, token bars, quiet pills, ribbons |
+| `--hover` | `#eae3d4` | `#2c2925` | — | Hover tint on quiet controls |
+| `--border` | `rgba(26, 26, 26, 0.13)` | `rgba(242, 237, 226, 0.13)` | — | Standard 1px hairline dividers and borders |
+| `--border-strong` | `rgba(26, 26, 26, 0.24)` | `rgba(242, 237, 226, 0.24)` | — | Emphasized borders, modals, inputs, hover borders |
+| `--ink` | `#1a1a1a` | `#f2ede2` | `>= 14.5:1` | Primary reading and UI ink |
+| `--ink-soft` | `#5c5851` | `#a8a094` | `>= 6.4:1` | Secondary labels, subtitles, metadata |
+| `--ink-faint` | `#847e74` | `#787167` | — | Micro-labels, keyboard hints, placeholders |
+| `--accent` / `--accent-ink` | `#c33d29` / `#9d2b1b` | `#f07867` | `4.8:1` / `6.4:1` | Primary human focus, active selection, `@` anchors, `#tags`, solid primary CTA |
+| `--ai` / `--ai-soft` | `#683ea1` | `#c2a0f2` | `6.8:1` / `8.2:1` | AI-authored / `proposed` provenance **only** |
+| `--ok` / `--ok-soft` | `#1d6840` | `#6cd09a` | `6.5:1` / `10.5:1` | Human-`verified` state, read indicators, passing checks |
 | `--guide` / `--guide-soft` | `#8c5c19` | `#e2b868` | `5.4:1` / `10.1:1` | Calm syntax guidance, query helpers, Strong's chips |
 
-Every solid semantic fill in Reader/App uses `color: var(--bg)` (never hardcoded `#ffffff` or `#000000`). Paper highlights (`--hl-gold`, `--hl-blue`, `--hl-green`, `--hl-pink`, `--hl-purple`, `--hl-orange`) render inline as translucent pencil/highlighter washes with `box-decoration-break: clone`.
+Every solid semantic fill in Reader/App uses `color: var(--bg)` (never hardcoded `#ffffff` or `#000000`). Raw `.leaf` code surfaces in the Script Drawer (`.code-scroll`) and Docs (`.article .code-block pre`) render on full-bleed **Matte Sumi Ink (`#1b1a18`)** to maintain unmistakable separation between raw plain text and calm reading paper. Paper highlights (`--hl-gold`, `--hl-blue`, `--hl-green`, `--hl-pink`, `--hl-purple`, `--hl-orange`) render inline as translucent pencil/highlighter washes with `box-decoration-break: clone`.
 
 ---
 
@@ -132,8 +132,8 @@ Four deliberate families, each with one strict job:
 | Role | Token | Family | Usage |
 |---|---|---|---|
 | Reading text | `--font-serif` | `Newsreader` (optional `Literata`) | Long-form Scripture reading (`660px` measure), verse previews |
-| UI chrome | `--font-ui` | `Plus Jakarta Sans` | Sticky reader header, Omnibox, popovers, guidance |
-| Code & refs | `--font-mono` | `IBM Plex Mono` | Script Drawer, BCV refs, Strong's, query tokens, keycaps |
+| UI chrome | `--font-ui` | `Source Sans 3` | Sticky reader header, Omnibox, popovers, guidance |
+| Code & refs | `--font-mono` | `JetBrains Mono` | Script Drawer, BCV refs, Strong's, query tokens, keycaps |
 
 ### Universal Typographic Rules
 - **Tabular numerals:** Always apply `font-variant-numeric: tabular-nums` to dates, match counts, line numbers, decade years, and chapter grids.
@@ -219,7 +219,7 @@ Every button across Landing, Reader, Graph View, and Docs obeys one normalized s
 
 ### Shapes & Radii
 - **Landing (Uncut Washi Sheet):** Sharp fine-paper corners — `--w-rad-xs: 4px`, `--w-rad-sm: 4px`, `--w-btn-radius: 4px`.
-- **Reader / App (`src/styles.css`):** 5-token scale — `--radius-xs: 4px`, `--radius-sm: 6px`, `--radius-md: 10px`, `--radius-lg: 12px`, `--radius-pill: 999px`.
+- **Reader / App (`src/styles.css`):** 5-token fine-paper scale — `--radius-xs: 4px`, `--radius-sm: 4px`, `--radius-md: 6px`, `--radius-lg: 8px`, `--radius-pill: 999px`.
 
 ### Elevation & Z-Index Ladder (App Surfaces)
 Landing uses **zero drop shadows**—depth comes strictly from surface ground contrast (Vermilion vs Sumi Ink vs Washi Cream) and `1px` hairlines. Reader/App surfaces use warm ink shadows (`rgba(28, 24, 20, …)` in Paper; deep black in Ink) and a strict semantic z-index ladder:

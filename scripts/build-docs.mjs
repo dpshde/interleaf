@@ -289,7 +289,7 @@ const SEARCH_ICON_SVG =
   '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.75" fill="none" stroke="currentColor" stroke-width="1.5"></circle><path d="m10.5 10.5 3.25 3.25" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"></path></svg>';
 
 const BRAND_ICON_SVG =
-  '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 3.5h7.5a2 2 0 0 1 2 2v11l-4-2.2-4 2.2v-11a2 2 0 0 1 2-2z"></path><path d="M14 5.5h1.5a1.5 1.5 0 0 1 1.5 1.5v9.5l-3-1.6" opacity="0.55"></path></svg>';
+  '<svg viewBox="0 0 32 32" fill="none" aria-hidden="true"><rect x="4.5" y="4.5" width="23" height="23" stroke="currentColor" stroke-width="1.9"></rect><line x1="16" y1="4.5" x2="16" y2="27.5" stroke="currentColor" stroke-width="1.35" opacity="0.78"></line><line x1="4.5" y1="16" x2="27.5" y2="16" stroke="currentColor" stroke-width="1.35" opacity="0.78"></line><line x1="4.5" y1="4.5" x2="27.5" y2="27.5" stroke="currentColor" stroke-width="1.2" opacity="0.62"></line><line x1="27.5" y1="4.5" x2="4.5" y2="27.5" stroke="currentColor" stroke-width="1.2" opacity="0.62"></line></svg>';
 
 function parseMarkdown(body, pageSection) {
   const lines = body.split(/\r?\n/);
@@ -552,14 +552,14 @@ function renderDocPageHtml(page, pages, groups, isIndex = false) {
     <meta name="twitter:title" content="${escapeHtml(fullTitle)}" />
     <meta name="twitter:description" content="${escapeHtml(page.description)}" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <meta name="theme-color" content="#fdfcfa" media="(prefers-color-scheme: light)" />
-    <meta name="theme-color" content="#181716" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#faf8f1" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#1b1a18" media="(prefers-color-scheme: dark)" />
     <link rel="canonical" href="${canonicalUrl}" />
     <link rel="alternate" type="text/markdown" href="${mdHref}" title="Markdown mirror" />
     <link rel="describedby" href="/docs/llms-full.txt" type="text/plain" title="Full docs for LLMs" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600&display=swap" rel="stylesheet" media="print" onload="this.media='all'" />
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Puritan:wght@700&family=Source+Sans+3:wght@400;500;600;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'" />
     <link rel="stylesheet" href="/docs/docs.css" />
     <script type="speculationrules">{"prerender":[{"urls":["/"],"eagerness":"moderate"}],"prefetch":[{"urls":["/"],"eagerness":"immediate"}]}</script>
   </head>

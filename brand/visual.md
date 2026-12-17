@@ -25,13 +25,13 @@ Do not invent one-off hex colors, ad-hoc button sizes, or extra border wrappers 
 
 ## Typography
 - **Landing (Uncut Washi Sheet):** `Puritan` (display headlines & wordmark), `Source Sans 3` (UI chrome & copy), `Literata` (Scripture & inspected margin notes), `JetBrains Mono` (`.leaf` syntax, timestamps, refs, QL).
-- **Reader & App:** `Newsreader` (Scripture reading), `Plus Jakarta Sans` (UI chrome), `IBM Plex Mono` (code, refs, shortcuts).
+- **Reader & App:** `Newsreader` (Scripture reading), `Source Sans 3` (UI chrome), `JetBrains Mono` (code, refs, shortcuts).
 - Always use `font-variant-numeric: tabular-nums` on years, dates, match counts, and line numbers.
 
 ## Semantic Color Roles
 Colors carry the same meaning across Uncut Washi Sheet (`--w-*`) and Reader Paper/Ink (`--*`):
-- **Vermilion (`--w-vermilion` `#C33D29` / `--accent` `#B8423E`):** Editorial ground, primary human focus, `@` anchors, `#tags`, active controls.
-- **Sumi Ink (`--w-sumi` `#1A1A1A` / `--w-sumi-surface` `#1B1A18`):** Primary ink and full-bleed raw `.leaf` source surface.
-- **Violet (`--w-ai` `#683EA1` / `--ai` `#774AB2` / `#C2A0F2`):** AI-authored `proposed` provenance **only**. Never use violet for human actions.
-- **Green (`--w-ok` `#1D6840` / `--ok` `#237449`):** Human-`verified` state, live sync connected status, passing checks.
+- **Vermilion (`--w-vermilion` `#C33D29` / `--accent` `#C33D29`):** Editorial ground, primary human focus, `@` anchors, `#tags`, active controls.
+- **Sumi Ink (`--w-sumi` `#1A1A1A` / `--w-sumi-surface` `#1B1A18`):** Primary ink and full-bleed raw `.leaf` source surface (Landing workbench, Reader Script Drawer, Docs code blocks).
+- **Violet (`--w-ai` `#683EA1` / `--ai` `#683EA1` / `#C2A0F2`):** AI-authored `proposed` provenance **only**. Never use violet for human actions.
+- **Green (`--w-ok` `#1D6840` / `--ok` `#1D6840` / `#6CD09A`):** Human-`verified` state, live sync connected status, passing checks.
 - **Paper highlights (`--w-hl-blue`, `--w-hl-gold`, `--hl-*`):** Translucent inline washes with `box-decoration-break: clone`, never opaque pills.

@@ -3,113 +3,106 @@
 // tree-branch sidebar sub-TOC, and native <dialog> ⌘K search — rendered in
 // Interleaf's Paper (#fdfcfa) and Ink (#181716) semantic tokens.
 
-export const DOCS_CSS = `/* Interleaf Docs — Rex-inspired layout & surfaces in Interleaf Paper/Ink tokens */
+export const DOCS_CSS = `/* Interleaf Docs — Uncut Washi Sheet brand & Paper/Ink semantic tokens */
 :root {
   color-scheme: light dark;
-  --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Helvetica Neue", Helvetica, Arial, sans-serif;
+  --font-display: "Puritan", "Source Sans 3", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-sans: "Source Sans 3", -apple-system, BlinkMacSystemFont, "Helvetica Neue", Helvetica, Arial, sans-serif;
   --font-serif: "Newsreader", Georgia, "Times New Roman", serif;
-  --font-mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace;
+  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace;
 
-  /* Rex typographic scale */
-  --text-title: 1.75rem;
-  --text-title-lh: 1.15em;
+  /* Typographic scale */
+  --text-title: 1.9rem;
+  --text-title-lh: 1.14em;
   --text-title-ls: -0.02em;
-  --text-heading: 1.125rem;
-  --text-heading-lh: 1.3em;
+  --text-heading: 1.2rem;
+  --text-heading-lh: 1.28em;
   --text-heading-ls: -0.015em;
-  --text-body: 0.9375rem;
-  --text-body-lh: 1.56em;
+  --text-body: 0.96875rem;
+  --text-body-lh: 1.6em;
   --text-nav: 0.875rem;
-  --text-nav-lh: 1.2em;
-  --text-nav-ls: -0.01em;
+  --text-nav-lh: 1.25em;
+  --text-nav-ls: -0.005em;
 
   /* Layout metrics */
   --nav-height: 3.5rem;
   --docs-top: calc(var(--nav-height) + 2.75rem);
   --measure: clamp(38rem, calc(38rem + (100vw - 90rem) * 0.2667), 46rem);
-  --radius-panel: 0.75rem;
+  --radius-panel: 6px;
 
-  /* Interleaf Paper (light) palette mapped to Rex surface roles */
-  --color-paper: #fdfcfa;
-  --color-surface: #ffffff;
-  --color-ink: #221f1c;
-  --color-soft: #59534b;
-  --color-muted: #8f887e;
-  --color-faint: #d4cdc0;
-  --color-rule: rgba(34, 31, 28, 0.12);
-  --color-wash: rgba(34, 31, 28, 0.05);
-  --color-accent: #b8423e;
-  --color-selection: rgba(184, 66, 62, 0.18);
-  --color-ai: #774ab2;
-  --color-ok: #237449;
-  --color-focus: #b8423e;
-  --color-edge-top: rgba(34, 31, 28, 0.05);
-  --color-edge-bottom: rgba(34, 31, 28, 0.14);
-  --shadow-surface: 0 1px 1px rgba(34, 31, 28, 0.03), 0 2px 2px -1px rgba(34, 31, 28, 0.03), 0 4px 6px -3px rgba(34, 31, 28, 0.04);
+  /* Interleaf Paper (light — Uncut Washi Sheet) */
+  --color-paper: #faf8f1;
+  --color-paper-soft: #f2ede2;
+  --color-surface: #fffefa;
+  --color-ink: #1a1a1a;
+  --color-soft: #5c5851;
+  --color-muted: #7a746a;
+  --color-faint: rgba(26, 26, 26, 0.24);
+  --color-rule: rgba(26, 26, 26, 0.13);
+  --color-wash: rgba(26, 26, 26, 0.055);
+  --color-accent: #c33d29;
+  --color-accent-deep: #a32e1d;
+  --color-accent-ink: #9d2b1b;
+  --color-selection: rgba(195, 61, 41, 0.18);
+  --color-ai: #683ea1;
+  --color-ok: #1d6840;
+  --color-focus: #c33d29;
+  --color-edge-top: rgba(26, 26, 26, 0.08);
+  --color-edge-bottom: rgba(26, 26, 26, 0.16);
+  --shadow-surface: 0 1px 2px rgba(26, 24, 20, 0.05);
   --shadow-search:
-    0 0 0 1px rgba(34, 31, 28, 0.08),
-    0 1px 1px rgba(34, 31, 28, 0.03),
-    0 2px 2px -1px rgba(34, 31, 28, 0.04),
-    0 4px 4px -2px rgba(34, 31, 28, 0.04),
-    0 8px 8px -4px rgba(34, 31, 28, 0.05),
-    0 16px 16px -8px rgba(34, 31, 28, 0.06),
-    0 32px 32px -16px rgba(34, 31, 28, 0.08),
-    0 48px 64px -24px rgba(34, 31, 28, 0.11);
+    0 0 0 1px rgba(26, 26, 26, 0.14),
+    0 12px 28px -8px rgba(26, 24, 20, 0.14),
+    0 28px 56px -18px rgba(26, 24, 20, 0.18);
 
-  /* Interleaf syntax palette (Paper) */
-  --syn-kw: #2b5998;
-  --syn-header: #7d6d5b;
-  --syn-anchor: #b8423e;
-  --syn-ref: #1f6f78;
-  --syn-strongs: #9e6200;
-  --syn-str: #3b6e3c;
-  --syn-op: #9a5420;
-  --syn-tag: #b8423e;
-  --syn-comment: #9c958b;
-  --syn-date: #6f685f;
-  --syn-fn: #b8423e;
-  --syn-flag: #2b5998;
+  /* Matte Sumi Ink code block palette (consistent across Paper & Ink) */
+  --code-bg: #1b1a18;
+  --code-ink: #f2ede2;
+  --code-muted: #a8a094;
+  --syn-kw: #7db4f0;
+  --syn-header: #a8a094;
+  --syn-anchor: #f07867;
+  --syn-ref: #6bd4df;
+  --syn-strongs: #e2b868;
+  --syn-str: #8fd18b;
+  --syn-op: #f0a169;
+  --syn-tag: #f07867;
+  --syn-comment: #787167;
+  --syn-date: #a8a094;
+  --syn-fn: #f07867;
+  --syn-flag: #7db4f0;
+  --syn-ai: #c2a0f2;
+  --syn-ok: #6cd09a;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
     color-scheme: dark;
-    /* Interleaf Ink (dark) palette mapped to Rex surface roles */
-    --color-paper: #181716;
-    --color-surface: #211f1d;
-    --color-ink: #ece9e3;
-    --color-soft: rgba(236, 233, 227, 0.68);
-    --color-muted: #8a8379;
-    --color-faint: #46413b;
-    --color-rule: rgba(236, 233, 227, 0.14);
-    --color-wash: rgba(236, 233, 227, 0.07);
-    --color-accent: #e06c68;
-    --color-selection: rgba(224, 108, 104, 0.28);
+    /* Interleaf Ink (dark — Matte Sumi Ink) */
+    --color-paper: #1b1a18;
+    --color-paper-soft: #23211e;
+    --color-surface: #23211e;
+    --color-ink: #f2ede2;
+    --color-soft: #b8b0a3;
+    --color-muted: #8f887d;
+    --color-faint: rgba(242, 237, 226, 0.24);
+    --color-rule: rgba(242, 237, 226, 0.13);
+    --color-wash: rgba(242, 237, 226, 0.07);
+    --color-accent: #f07867;
+    --color-accent-deep: #df6453;
+    --color-accent-ink: #f07867;
+    --color-selection: rgba(240, 120, 103, 0.26);
     --color-ai: #c2a0f2;
     --color-ok: #6cd09a;
-    --color-focus: #e06c68;
-    --color-edge-top: rgba(236, 233, 227, 0.09);
+    --color-focus: #f07867;
+    --color-edge-top: rgba(242, 237, 226, 0.1);
     --color-edge-bottom: rgba(0, 0, 0, 0.36);
-    --shadow-surface: 0 1px 1px rgba(0, 0, 0, 0.18), 0 2px 3px -1px rgba(0, 0, 0, 0.2);
+    --shadow-surface: 0 1px 2px rgba(0, 0, 0, 0.24);
     --shadow-search:
-      0 0 0 1px rgba(236, 233, 227, 0.12),
-      0 4px 8px -2px rgba(0, 0, 0, 0.35),
-      0 16px 32px -8px rgba(0, 0, 0, 0.5),
-      0 40px 64px -20px rgba(0, 0, 0, 0.65);
-
-    /* Interleaf syntax palette (Ink) */
-    --syn-kw: #7db4f0;
-    --syn-header: #a89f93;
-    --syn-anchor: #f0807c;
-    --syn-ref: #6bd4df;
-    --syn-strongs: #f2be5c;
-    --syn-str: #8fd18b;
-    --syn-op: #f0a169;
-    --syn-tag: #f0807c;
-    --syn-comment: #767067;
-    --syn-date: #9e978d;
-    --syn-fn: #e06c68;
-    --syn-flag: #7db4f0;
+      0 0 0 1px rgba(242, 237, 226, 0.14),
+      0 12px 28px -8px rgba(0, 0, 0, 0.45),
+      0 32px 60px -16px rgba(0, 0, 0, 0.65);
+    --code-bg: #141311;
   }
 }
 
@@ -197,33 +190,33 @@ h1, h2, h3 {
   display: inline-flex;
   align-items: center;
   gap: 0.55rem;
-  font-size: 0.975rem;
-  font-weight: 500;
-  letter-spacing: -0.015em;
+  font-family: var(--font-display);
+  font-size: 0.95rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
   color: var(--color-ink);
-  transition: opacity 0.1s;
+  transition: opacity 0.12s;
 }
 
 .brand-link:hover {
-  opacity: 0.78;
+  opacity: 0.82;
 }
 
 .brand-mark {
   width: 1.5rem;
   height: 1.5rem;
-  border-radius: 0.42rem;
-  background: var(--color-surface);
-  border: 1px solid var(--color-rule);
-  box-shadow: var(--shadow-surface);
+  border-radius: 4px;
+  background: #c33d29;
   display: grid;
   place-items: center;
-  color: var(--color-accent);
+  color: #f8f6e7;
   flex-shrink: 0;
 }
 
 .brand-mark svg {
-  width: 0.95rem;
-  height: 0.95rem;
+  width: 1.15rem;
+  height: 1.15rem;
 }
 
 .nav-links-wrap {
@@ -237,12 +230,13 @@ h1, h2, h3 {
   gap: clamp(1rem, 2.5vw, 1.75rem);
   font-size: 14px;
   line-height: 20px;
+  font-weight: 600;
   letter-spacing: -0.005em;
 }
 
 .docs-links a {
   color: var(--color-soft);
-  transition: color 0.1s, opacity 0.1s;
+  transition: color 0.12s;
 }
 
 .docs-links a:hover,
@@ -257,17 +251,33 @@ h1, h2, h3 {
 }
 
 .docs-links a.nav-cta {
-  border-radius: 9999px;
-  background: var(--color-ink);
-  color: var(--color-paper);
-  padding: 5px 15px;
-  font-weight: 500;
-  transition: opacity 0.12s;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 32px;
+  border-radius: 4px;
+  border: 1px solid var(--color-accent);
+  background: var(--color-accent);
+  color: #f8f6e7;
+  padding: 0 14px;
+  font-size: 13px;
+  font-weight: 600;
+  transition: background-color 0.12s, border-color 0.12s;
 }
 
 .docs-links a.nav-cta:hover {
-  opacity: 0.82;
-  color: var(--color-paper);
+  background: var(--color-accent-deep);
+  border-color: var(--color-accent-deep);
+  color: #f8f6e7;
+}
+
+@media (prefers-color-scheme: dark) {
+  .docs-links a.nav-cta {
+    color: #1b1a18;
+  }
+  .docs-links a.nav-cta:hover {
+    color: #1b1a18;
+  }
 }
 
 .menu-toggle {
@@ -356,36 +366,36 @@ h1, h2, h3 {
   }
 }
 
-/* Pill search trigger with Rex edge-gradient border */
+/* Crisp architectural search trigger */
 .search-trigger {
-  --fill: var(--color-paper);
   display: flex;
   align-items: center;
   gap: 0.5rem;
-  width: calc(100% + 0.75rem);
-  margin-left: -0.75rem;
-  padding: 0.375rem 0.625rem;
-  border-radius: 9999px;
+  width: calc(100% + 0.5rem);
+  margin-left: -0.5rem;
+  height: 32px;
+  padding: 0 0.625rem;
+  border-radius: 4px;
   font-size: var(--text-nav);
-  line-height: var(--text-nav-lh);
+  font-weight: 500;
+  line-height: 1;
   color: var(--color-muted);
   cursor: pointer;
-  border: 1px solid transparent;
-  background:
-    linear-gradient(var(--fill), var(--fill)) padding-box,
-    linear-gradient(to bottom, var(--color-edge-top), var(--color-edge-bottom)) border-box;
-  transition: filter 0.1s, color 0.1s;
+  border: 1px solid var(--color-rule);
+  background: var(--color-surface);
+  transition: border-color 0.12s, color 0.12s, background-color 0.12s;
 }
 
 .search-trigger:hover {
-  filter: brightness(0.96);
-  color: var(--color-soft);
+  border-color: var(--color-faint);
+  color: var(--color-ink);
+  background: var(--color-paper-soft);
 }
 
-@media (prefers-color-scheme: dark) {
-  .search-trigger:hover {
-    filter: brightness(1.22);
-  }
+.search-trigger:focus-visible {
+  outline: none;
+  border-color: var(--color-focus);
+  box-shadow: inset 0 0 0 1px var(--color-focus);
 }
 
 .search-trigger svg {
@@ -397,8 +407,8 @@ h1, h2, h3 {
 
 .search-trigger kbd {
   margin-left: auto;
-  font-family: var(--font-sans);
-  font-size: 0.75rem;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
   color: var(--color-muted);
 }
 
@@ -535,10 +545,12 @@ h1, h2, h3 {
 
 .article :where(h1, h2, h3) {
   color: var(--color-ink);
-  font-weight: 500;
+  font-weight: 600;
 }
 
 .article h1 {
+  font-family: var(--font-display);
+  font-weight: 700;
   font-size: var(--text-title);
   line-height: var(--text-title-lh);
   letter-spacing: var(--text-title-ls);
@@ -681,15 +693,11 @@ h1, h2, h3 {
   overflow-wrap: break-word;
 }
 
-/* Elevated code panels & table panels (Rex edge-gradient border) */
-.article :where(.code-block pre, .table-panel) {
-  --fill: var(--color-surface);
-  background:
-    linear-gradient(var(--fill), var(--fill)) padding-box,
-    linear-gradient(to bottom, var(--color-edge-top), var(--color-edge-bottom)) border-box;
-  border: 1px solid transparent;
+/* Matte Sumi Ink code blocks & warm paper table panels (DESIGN.md §1–2) */
+.article .table-panel {
+  background: var(--color-surface);
+  border: 1px solid var(--color-rule);
   border-radius: var(--radius-panel);
-  box-shadow: var(--shadow-surface);
 }
 
 .article .code-block {
@@ -698,38 +706,50 @@ h1, h2, h3 {
 
 .article .code-block pre {
   margin-top: 0;
-  padding: 0.72rem 2.5rem 0.72rem 1rem;
+  padding: 0.85rem 2.75rem 0.85rem 1.05rem;
   overflow-x: auto;
   font-size: 0.845rem;
-  line-height: 1.58;
+  line-height: 1.62;
+  background: var(--code-bg);
+  color: var(--code-ink);
+  border: 1px solid rgba(242, 237, 226, 0.1);
+  border-radius: var(--radius-panel);
 }
 
 .article .code-block pre code {
   background: transparent;
   padding: 0;
   font-size: inherit;
-  color: var(--color-ink);
+  color: var(--code-ink);
 }
 
 .article .copy-code {
   position: absolute;
-  top: 0.42rem;
-  right: 0.42rem;
+  top: 0.5rem;
+  right: 0.5rem;
   width: 1.75rem;
   height: 1.75rem;
-  border-radius: 9999px;
-  background: var(--color-surface);
-  color: var(--color-muted);
+  border-radius: 4px;
+  border: 1px solid rgba(242, 237, 226, 0.16);
+  background: rgba(242, 237, 226, 0.06);
+  color: var(--code-muted);
   display: grid;
   place-items: center;
   cursor: pointer;
-  transition: color 0.1s, background-color 0.1s;
+  transition: color 0.12s, background-color 0.12s, border-color 0.12s;
 }
 
-.article .copy-code:hover,
+.article .copy-code:hover {
+  color: var(--code-ink);
+  background: rgba(242, 237, 226, 0.14);
+  border-color: rgba(242, 237, 226, 0.3);
+}
+
 .article .copy-code:focus-visible {
-  color: var(--color-ink);
-  background: var(--color-wash);
+  outline: none;
+  border-color: var(--code-ink);
+  box-shadow: inset 0 0 0 1px var(--code-ink);
+  color: var(--code-ink);
 }
 
 .article .copy-code svg {
@@ -744,10 +764,10 @@ h1, h2, h3 {
 
 .article .copy-code[data-copied] .copy-done {
   display: inline;
-  color: var(--color-ok);
+  color: var(--syn-ok);
 }
 
-/* Syntax token spans */
+/* Syntax token spans (Matte Sumi Ink ground) */
 .tok-kw { color: var(--syn-kw); font-weight: 500; }
 .tok-header { color: var(--syn-header); font-weight: 500; }
 .tok-anchor { color: var(--syn-anchor); font-weight: 600; }
@@ -760,8 +780,8 @@ h1, h2, h3 {
 .tok-date { color: var(--syn-date); }
 .tok-fn { color: var(--syn-fn); }
 .tok-flag { color: var(--syn-flag); }
-.tok-ai { color: var(--color-ai); }
-.tok-ok { color: var(--color-ok); }
+.tok-ai { color: var(--syn-ai); }
+.tok-ok { color: var(--syn-ok); }
 
 /* Tables */
 .article .table-panel {
@@ -791,8 +811,12 @@ h1, h2, h3 {
 }
 
 .article th {
-  font-weight: 500;
-  color: var(--color-muted);
+  font-weight: 600;
+  font-size: 0.78rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--color-soft);
+  background: var(--color-paper-soft);
   border-bottom: 1px solid var(--color-rule);
   white-space: nowrap;
 }
@@ -881,7 +905,7 @@ h1, h2, h3 {
 }
 
 /* =========================================================================
-   SEARCH DIALOG (Native <dialog>, Rex rounded 1.5rem modal)
+   SEARCH DIALOG (Native <dialog>, crisp paper geometry)
    ========================================================================= */
 dialog.search-dialog {
   --panel: var(--color-surface);
@@ -890,7 +914,8 @@ dialog.search-dialog {
   margin: 12vh auto auto;
   width: min(33rem, calc(100vw - 2rem));
   max-height: min(36rem, 76vh);
-  border-radius: 1.5rem;
+  border: 1px solid var(--color-faint);
+  border-radius: 8px;
   background: var(--panel);
   color: var(--color-ink);
   box-shadow: var(--shadow-search);
@@ -983,7 +1008,7 @@ dialog.search-dialog::backdrop {
   justify-content: space-between;
   gap: 0.75rem;
   padding: 0.625rem 0.75rem;
-  border-radius: 0.85rem;
+  border-radius: 4px;
   transition: background-color 0.08s;
 }
 
@@ -1049,6 +1074,18 @@ dialog.search-dialog::backdrop {
   border-top: 1px solid var(--color-rule);
   font-size: 0.75rem;
   color: var(--color-muted);
+}
+
+a:focus-visible,
+button:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+}
+
+.docs-links a.nav-cta:focus-visible {
+  outline: none;
+  border-color: var(--color-ink);
+  box-shadow: inset 0 0 0 1px var(--color-ink);
 }
 
 @media (prefers-reduced-motion: reduce) {

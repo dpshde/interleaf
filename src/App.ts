@@ -7919,7 +7919,14 @@ export const App = Html.component({
                                           : null,
                                         h.span
                                           .class("omni-hero-title")
-                                          .children(...renderOmniText(h, hero.title, omniHighlightSpec, `ot:${hero.id}`)),
+                                          .children(
+                                            ...renderOmniText(
+                                              h,
+                                              hero.title,
+                                              hero.kind === "action" ? null : omniHighlightSpec,
+                                              `ot:${hero.id}`,
+                                            ),
+                                          ),
                                         hero.blame ? blamePill(h, hero.blame, hero.sourceLine, undefined, hero.sourceFile) : null,
                                       ),
                                       hero.subtitle || hero.meta
@@ -7932,7 +7939,7 @@ export const App = Html.component({
                                                     hero.isVerse
                                                       ? makeKwicSnippet(hero.subtitle, omniHighlightSpec)
                                                       : hero.subtitle,
-                                                    omniHighlightSpec,
+                                                    hero.kind === "action" ? null : omniHighlightSpec,
                                                     `osub:${hero.id}`,
                                                   )
                                                 : []),
@@ -8032,7 +8039,14 @@ export const App = Html.component({
                                                 : null,
                                               h.span
                                                 .class("omni-title", entry.isVerse && "is-ref")
-                                                .children(...renderOmniText(h, entry.title, omniHighlightSpec, `ot:${entry.id}`)),
+                                                .children(
+                                                  ...renderOmniText(
+                                                    h,
+                                                    entry.title,
+                                                    entry.kind === "action" ? null : omniHighlightSpec,
+                                                    `ot:${entry.id}`,
+                                                  ),
+                                                ),
                                               entry.blame ? blamePill(h, entry.blame, entry.sourceLine, undefined, entry.sourceFile) : null,
                                             ),
                                             snippetText && !entry.compact
@@ -8042,7 +8056,7 @@ export const App = Html.component({
                                                     ...renderOmniTextWithAtRefs(
                                                       h,
                                                       snippetText,
-                                                      omniHighlightSpec,
+                                                      entry.kind === "action" ? null : omniHighlightSpec,
                                                       `osub:${entry.id}`,
                                                     ),
                                                   )
@@ -8101,7 +8115,7 @@ export const App = Html.component({
             h.div.class("file-drop-card").children(
               h.div.class("file-drop-title").children("Drop to read locally"),
               h.div.class("file-drop-sub").children(
-                "Supports Logos, YouVersion, route.bible (.jsonl), Obsidian/Markdown, CSV, TSK, and .leaf — zero accounts required.",
+                "Supports Logos, YouVersion, route.bible, Obsidian/Markdown, CSV, TSK, and .leaf — zero accounts required.",
               ),
             ),
           )

@@ -1,3 +1,14 @@
+/* Concealed pre-mounted Reader layer while on /landing so OPEN READER switches in <= 1ms */
+.il-view-concealed {
+  position: fixed;
+  inset: 0;
+  visibility: hidden;
+  pointer-events: none;
+  z-index: -1;
+  overflow: hidden;
+  contain: layout style paint;
+}
+
 /* Weighted full-viewport snap scroll on desktop landing viewports */
 @media (min-width: 1024px) and (min-height: 660px) {
   html.il-landing-snap,
@@ -710,20 +721,7 @@
   white-space: nowrap;
 }
 
-@keyframes il-sync-slide {
-  from {
-    opacity: 0.45;
-    transform: translateX(-8px);
-  }
-  to {
-    opacity: 1;
-    transform: translateX(0);
-  }
-}
-
-.il-sync-anim {
-  animation: il-sync-slide 280ms var(--w-ease) both;
-}
+/* Keep scroll/sync crisp and instant — no bounce keyframes */
 
 /* Conditional inline drawers (composer / create-account / notice) docked at bottom of workbench */
 .il-account-dock {
@@ -1935,20 +1933,7 @@
   line-height: 1.24;
 }
 
-@keyframes il-unfold {
-  from {
-    clip-path: inset(0 0 100% 0);
-    opacity: 0.4;
-  }
-  to {
-    clip-path: inset(0 0 0 0);
-    opacity: 1;
-  }
-}
-
-.il-unfold-anim {
-  animation: il-unfold 280ms var(--w-ease) both;
-}
+/* Instant panel swaps — zero vertical bounce */
 
 .il-timeline-detail {
   height: 174px;
