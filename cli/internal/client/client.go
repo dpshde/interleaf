@@ -1,0 +1,449 @@
+// Package client implements a zero-CGo HTTP + WebSocket client speaking
+// exclusively the minimal `/v1/leaf` Interleaf API.
+package client
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/dpshde/interleaf/cli/internal/leaf"
+	"github.com/gorilla/websocket"
+)
+
+var (
+	ErrUnauthorized       = errors.New("unauthorized: token expired or missing required scope")
+	ErrPreconditionFailed = errors.New("precondition failed: remote .leaf file changed concurrently")
+)
+
+// Client speaks `/v1/leaf` over HTTPS and `interleaf-poke-v1` over WSS.
+type Client struct {
+	Origin     string
+	Token      string
+	HTTPClient *http.Client
+}
+
+// New constructs a `/v1/leaf` client for the given origin and Bearer token.
+func New(origin, token string) *Client {
+	return &Client{
+		Origin:     strings.TrimRight(strings.TrimSpace(origin), "/"),
+		Token:      strings.TrimSpace(token),
+		HTTPClient: &http.Client{Timeout: 20 * time.Second},
+	}
+}
+
+func (c *Client) httpClient() *http.Client {
+	if c.HTTPClient != nil {
+		return c.HTTPClient
+	}
+	return http.DefaultClient
+}
+
+func (c *Client) newRequest(ctx context.Context, method, path string, body io.Reader) (*http.Request, error) {
+	req, err := http.NewRequestWithContext(ctx, method, c.Origin+path, body)
+	if err != nil {
+		return nil, err
+	}
+	if c.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.Token)
+	}
+	return req, nil
+}
+
+// Head checks credentials and returns the current `/v1/leaf` ETag.
+func (c *Client) Head(ctx context.Context) (string, error) {
+	req, err := c.newRequest(ctx, http.MethodHead, "/v1/leaf", nil)
+	if err != nil {
+		return "", err
+	}
+	resp, err := c.httpClient().Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return "", ErrUnauthorized
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", fmt.Errorf("HEAD /v1/leaf failed (HTTP %d)", resp.StatusCode)
+	}
+	return resp.Header.Get("ETag"), nil
+}
+
+// GetDocument fetches `GET /v1/leaf` (`Accept: application/json`), honoring `If-None-Match`.
+// When the server returns `304 Not Modified`, modified is false and doc is nil.
+func (c *Client) GetDocument(ctx context.Context, ifNoneMatch string) (doc *leaf.Document, etag string, modified bool, err error) {
+	req, err := c.newRequest(ctx, http.MethodGet, "/v1/leaf", nil)
+	if err != nil {
+		return nil, "", false, err
+	}
+	req.Header.Set("Accept", "application/json")
+	if ifNoneMatch != "" {
+		req.Header.Set("If-None-Match", ifNoneMatch)
+	}
+	resp, err := c.httpClient().Do(req)
+	if err != nil {
+		return nil, "", false, err
+	}
+	defer resp.Body.Close()
+
+	etag = resp.Header.Get("ETag")
+	if etag == "" {
+		etag = ifNoneMatch
+	}
+	if resp.StatusCode == http.StatusNotModified {
+		return nil, etag, false, nil
+	}
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return nil, "", false, ErrUnauthorized
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, "", false, readAPIError(resp, "GET /v1/leaf")
+	}
+	var parsed leaf.Document
+	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
+		return nil, "", false, fmt.Errorf("decode /v1/leaf JSON: %w", err)
+	}
+	if etag == "" {
+		etag = fmt.Sprintf(`"%d"`, parsed.Rev)
+	}
+	return &parsed, etag, true, nil
+}
+
+// GetText fetches raw or canonical `.leaf` UTF-8 text from `GET /v1/leaf`.
+func (c *Client) GetText(ctx context.Context, canonical bool, ifNoneMatch string) (text, etag string, modified bool, err error) {
+	path := "/v1/leaf"
+	if canonical {
+		path = "/v1/leaf?canonical=1"
+	}
+	req, err := c.newRequest(ctx, http.MethodGet, path, nil)
+	if err != nil {
+		return "", "", false, err
+	}
+	req.Header.Set("Accept", "text/plain")
+	if ifNoneMatch != "" {
+		req.Header.Set("If-None-Match", ifNoneMatch)
+	}
+	resp, err := c.httpClient().Do(req)
+	if err != nil {
+		return "", "", false, err
+	}
+	defer resp.Body.Close()
+
+	etag = resp.Header.Get("ETag")
+	if etag == "" {
+		etag = ifNoneMatch
+	}
+	if resp.StatusCode == http.StatusNotModified {
+		return "", etag, false, nil
+	}
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return "", "", false, ErrUnauthorized
+	}
+	if resp.StatusCode != http.StatusOK {
+		return "", "", false, readAPIError(resp, "GET /v1/leaf")
+	}
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return "", "", false, err
+	}
+	return string(raw), etag, true, nil
+}
+
+// GetMarkdown fetches `GET /v1/leaf` with `Accept: text/markdown`.
+func (c *Client) GetMarkdown(ctx context.Context, wikilinks bool) (string, error) {
+	path := "/v1/leaf"
+	if wikilinks {
+		path = "/v1/leaf?wikilinks=1"
+	}
+	req, err := c.newRequest(ctx, http.MethodGet, path, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Accept", "text/markdown")
+	resp, err := c.httpClient().Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return "", ErrUnauthorized
+	}
+	if resp.StatusCode != http.StatusOK {
+		return "", readAPIError(resp, "GET /v1/leaf markdown")
+	}
+	raw, err := io.ReadAll(resp.Body)
+	return string(raw), err
+}
+
+// Query executes a server-side WASM Part II query via `GET /v1/leaf?q=<expr>`.
+func (c *Client) Query(ctx context.Context, expr, ifNoneMatch string) (*leaf.QueryResult, string, bool, error) {
+	path := "/v1/leaf?q=" + url.QueryEscape(expr)
+	req, err := c.newRequest(ctx, http.MethodGet, path, nil)
+	if err != nil {
+		return nil, "", false, err
+	}
+	req.Header.Set("Accept", "application/json")
+	if ifNoneMatch != "" {
+		req.Header.Set("If-None-Match", ifNoneMatch)
+	}
+	resp, err := c.httpClient().Do(req)
+	if err != nil {
+		return nil, "", false, err
+	}
+	defer resp.Body.Close()
+
+	etag := resp.Header.Get("ETag")
+	if resp.StatusCode == http.StatusNotModified {
+		return nil, etag, false, nil
+	}
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return nil, "", false, ErrUnauthorized
+	}
+	var out leaf.QueryResult
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return nil, "", false, fmt.Errorf("decode query response: %w", err)
+	}
+	if resp.StatusCode != http.StatusOK || !out.OK {
+		if out.Error != "" {
+			return &out, etag, true, errors.New(out.Error)
+		}
+		return &out, etag, true, fmt.Errorf("query failed (HTTP %d)", resp.StatusCode)
+	}
+	return &out, etag, true, nil
+}
+
+// PatchResult is returned by `PATCH /v1/leaf`.
+type PatchResult struct {
+	OK       bool   `json:"ok"`
+	Rev      int    `json:"rev"`
+	Changed  bool   `json:"changed"`
+	Added    int    `json:"added"`
+	Strategy string `json:"strategy"`
+	ETag     string `json:"-"`
+}
+
+// Patch appends/merges a `.leaf` fragment via `PATCH /v1/leaf`.
+func (c *Client) Patch(ctx context.Context, fragment, idempotencyKey string) (*PatchResult, error) {
+	req, err := c.newRequest(ctx, http.MethodPatch, "/v1/leaf", strings.NewReader(fragment))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "text/plain; charset=utf-8")
+	req.Header.Set("Accept", "application/json")
+	if idempotencyKey != "" {
+		req.Header.Set("Idempotency-Key", idempotencyKey)
+	}
+	resp, err := c.httpClient().Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return nil, readAPIError(resp, "PATCH /v1/leaf")
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, readAPIError(resp, "PATCH /v1/leaf")
+	}
+	var out PatchResult
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return nil, err
+	}
+	out.ETag = resp.Header.Get("ETag")
+	if out.ETag == "" {
+		out.ETag = fmt.Sprintf(`"%d"`, out.Rev)
+	}
+	return &out, nil
+}
+
+// PutResult is returned by `PUT /v1/leaf`.
+type PutResult struct {
+	OK           bool   `json:"ok"`
+	Rev          int    `json:"rev"`
+	Changed      bool   `json:"changed"`
+	Merged       bool   `json:"merged"`
+	Strategy     string `json:"strategy"`
+	Source       string `json:"source,omitempty"`
+	ETag         string `json:"-"`
+	Precondition bool   `json:"-"`
+	RemoteSource string `json:"-"`
+}
+
+// Put replaces the `.leaf` document with optimistic concurrency (`If-Match`).
+func (c *Client) Put(ctx context.Context, source, ifMatch, idempotencyKey string) (*PutResult, error) {
+	req, err := c.newRequest(ctx, http.MethodPut, "/v1/leaf", strings.NewReader(source))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "text/plain; charset=utf-8")
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("If-Match", ifMatch)
+	if idempotencyKey != "" {
+		req.Header.Set("Idempotency-Key", idempotencyKey)
+	}
+	resp, err := c.httpClient().Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusPreconditionFailed {
+		remote, _ := io.ReadAll(resp.Body)
+		return &PutResult{
+			Precondition: true,
+			ETag:         resp.Header.Get("ETag"),
+			RemoteSource: string(remote),
+		}, ErrPreconditionFailed
+	}
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return nil, readAPIError(resp, "PUT /v1/leaf")
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, readAPIError(resp, "PUT /v1/leaf")
+	}
+	var out PutResult
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return nil, err
+	}
+	out.ETag = resp.Header.Get("ETag")
+	if out.ETag == "" {
+		out.ETag = fmt.Sprintf(`"%d"`, out.Rev)
+	}
+	return &out, nil
+}
+
+// PokeWSURL derives `wss://<host>/v1/leaf` from Origin.
+func (c *Client) PokeWSURL() (string, error) {
+	u, err := url.Parse(c.Origin + "/v1/leaf")
+	if err != nil {
+		return "", err
+	}
+	if u.Scheme == "https" {
+		u.Scheme = "wss"
+	} else {
+		u.Scheme = "ws"
+	}
+	return u.String(), nil
+}
+
+// WatchPokes connects to `wss://.../v1/leaf` (`interleaf-poke-v1`), invoking
+// onPoke whenever a `{"rev": N}` notification arrives. Reconnects with backoff
+// until ctx is cancelled or server closes with 4001 (revoked).
+func (c *Client) WatchPokes(ctx context.Context, onPoke func(rev int), onStatus func(status string)) {
+	wsURL, err := c.PokeWSURL()
+	if err != nil {
+		return
+	}
+	backoff := time.Second
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		if onStatus != nil {
+			onStatus("Connecting")
+		}
+		subprotocols := []string{"interleaf-poke-v1"}
+		if c.Token != "" {
+			subprotocols = append(subprotocols, "token."+c.Token)
+		}
+		dialer := websocket.Dialer{
+			Subprotocols:     subprotocols,
+			HandshakeTimeout: 10 * time.Second,
+		}
+		conn, _, err := dialer.DialContext(ctx, wsURL, nil)
+		if err != nil {
+			if onStatus != nil {
+				onStatus("Reconnecting")
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(backoff):
+				if backoff < 30*time.Second {
+					backoff *= 2
+				}
+				continue
+			}
+		}
+
+		backoff = time.Second
+		if onStatus != nil {
+			onStatus("Live")
+		}
+
+		done := make(chan struct{})
+		go func() {
+			select {
+			case <-ctx.Done():
+				_ = conn.Close()
+			case <-done:
+			}
+		}()
+
+		revoked := false
+		for {
+			_, data, err := conn.ReadMessage()
+			if err != nil {
+				var ce *websocket.CloseError
+				if errors.As(err, &ce) && ce.Code == 4001 {
+					revoked = true
+				}
+				break
+			}
+			var msg struct {
+				Type string `json:"type"`
+				Rev  *int   `json:"rev"`
+			}
+			if json.Unmarshal(data, &msg) == nil && msg.Rev != nil && (msg.Type == "" || msg.Type == "poke") {
+				if onPoke != nil {
+					onPoke(*msg.Rev)
+				}
+			}
+		}
+		close(done)
+		_ = conn.Close()
+
+		if revoked {
+			if onStatus != nil {
+				onStatus("Unauthorized")
+			}
+			return
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		if onStatus != nil {
+			onStatus("Reconnecting")
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(backoff):
+			if backoff < 30*time.Second {
+				backoff *= 2
+			}
+		}
+	}
+}
+
+func readAPIError(resp *http.Response, op string) error {
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	var e struct {
+		Error  string `json:"error"`
+		Detail string `json:"detail"`
+	}
+	if json.Unmarshal(raw, &e) == nil {
+		if e.Detail != "" {
+			return fmt.Errorf("%s (%d): %s", op, resp.StatusCode, e.Detail)
+		}
+		if e.Error != "" {
+			return fmt.Errorf("%s (%d): %s", op, resp.StatusCode, e.Error)
+		}
+	}
+	return fmt.Errorf("%s failed (HTTP %d)", op, resp.StatusCode)
+}

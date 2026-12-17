@@ -6,6 +6,8 @@ public/
 target/
 crates/target/
 crates/*/target/
+cli/bin/
+cli/dist/
 src/core/interleaf_wasm.wasm
 .DS_Store
 *.log

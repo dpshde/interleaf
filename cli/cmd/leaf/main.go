@@ -1,0 +1,871 @@
+// Command leaf is the Interleaf CLI and Bubbletea TUI.
+//
+// It works seamlessly with local `.leaf` files (100% offline, no account required)
+// AND remote Interleaf accounts over the minimal `/v1/leaf` API (`GET`/`PATCH`/`PUT`
+// + `interleaf-poke-v1` WebSocket pokes + PAT / OAuth 2.1 PKCE).
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/dpshde/interleaf/cli/internal/auth"
+	"github.com/dpshde/interleaf/cli/internal/client"
+	"github.com/dpshde/interleaf/cli/internal/leaf"
+	"github.com/dpshde/interleaf/cli/internal/store"
+	"github.com/dpshde/interleaf/cli/internal/tui"
+)
+
+const version = "0.1.0"
+
+type globalOpts struct {
+	file   string
+	remote bool
+	origin string
+	token  string
+}
+
+func main() {
+	if err := run(os.Args[1:]); err != nil {
+		fmt.Fprintf(os.Stderr, "leaf: %v\n", err)
+		os.Exit(1)
+	}
+}
+
+func run(argv []string) error {
+	var g globalOpts
+	// Parse leading global flags before subcommand
+	i := 0
+	for i < len(argv) {
+		arg := argv[i]
+		switch {
+		case arg == "-f" || arg == "--file":
+			if i+1 >= len(argv) {
+				return errors.New("missing path after --file")
+			}
+			g.file = argv[i+1]
+			i += 2
+		case strings.HasPrefix(arg, "--file="):
+			g.file = strings.TrimPrefix(arg, "--file=")
+			i++
+		case arg == "--remote":
+			g.remote = true
+			i++
+		case arg == "--origin":
+			if i+1 >= len(argv) {
+				return errors.New("missing URL after --origin")
+			}
+			g.origin = argv[i+1]
+			i += 2
+		case strings.HasPrefix(arg, "--origin="):
+			g.origin = strings.TrimPrefix(arg, "--origin=")
+			i++
+		case arg == "--token":
+			if i+1 >= len(argv) {
+				return errors.New("missing token after --token")
+			}
+			g.token = argv[i+1]
+			i += 2
+		case strings.HasPrefix(arg, "--token="):
+			g.token = strings.TrimPrefix(arg, "--token=")
+			i++
+		case arg == "-h" || arg == "--help":
+			printUsage()
+			return nil
+		case arg == "-v" || arg == "--version":
+			fmt.Printf("leaf %s (Interleaf CLI/TUI)\n", version)
+			return nil
+		default:
+			goto doneGlobal
+		}
+	}
+doneGlobal:
+	rest := argv[i:]
+
+	// Default invocation: `leaf` or `leaf study.leaf` opens the Bubbletea TUI.
+	if len(rest) == 0 {
+		return cmdTUI(g, nil)
+	}
+	if strings.HasSuffix(strings.ToLower(rest[0]), ".leaf") {
+		g.file = rest[0]
+		return cmdTUI(g, rest[1:])
+	}
+
+	cmd := rest[0]
+	args := rest[1:]
+	switch cmd {
+	case "tui", "open":
+		return cmdTUI(g, args)
+	case "read", "cat":
+		return cmdRead(g, args)
+	case "query", "q":
+		return cmdQuery(g, args)
+	case "info", "check":
+		return cmdInfo(g, cmd == "check", args)
+	case "mark":
+		return cmdMark(g, args)
+	case "note":
+		return cmdNote(g, args)
+	case "log":
+		return cmdLog(g, args)
+	case "xref":
+		return cmdXref(g, args)
+	case "verify":
+		return cmdVerify(g, args)
+	case "edit":
+		return cmdEdit(g, args)
+	case "pull":
+		return cmdPull(g, args)
+	case "push":
+		return cmdPush(g, args)
+	case "login", "auth":
+		return cmdLogin(g, args)
+	case "logout":
+		return cmdLogout()
+	case "status":
+		return cmdStatus(g)
+	case "help":
+		printUsage()
+		return nil
+	default:
+		return fmt.Errorf("unknown command %q (run 'leaf --help')", cmd)
+	}
+}
+
+// parseFlexFlags parses flags regardless of whether they appear before or after positional arguments.
+func parseFlexFlags(fs *flag.FlagSet, args []string) error {
+	var flags, pos []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			pos = append(pos, args[i+1:]...)
+			break
+		}
+		if strings.HasPrefix(a, "-") && len(a) > 1 {
+			flags = append(flags, a)
+			name := strings.TrimLeft(a, "-")
+			if !strings.Contains(name, "=") {
+				if f := fs.Lookup(name); f != nil {
+					if bf, ok := f.Value.(interface{ IsBoolFlag() bool }); !ok || !bf.IsBoolFlag() {
+						if i+1 >= len(args) {
+							return fmt.Errorf("flag needs an argument: %s", a)
+						}
+						i++
+						flags = append(flags, args[i])
+					}
+				}
+			}
+		} else {
+			pos = append(pos, a)
+		}
+	}
+	return fs.Parse(append(flags, pos...))
+}
+
+func openStore(g globalOpts, positionalFile string) (store.Store, error) {
+	file := g.file
+	if file == "" && positionalFile != "" && strings.HasSuffix(strings.ToLower(positionalFile), ".leaf") {
+		file = positionalFile
+	}
+	return store.Open(store.OpenOptions{
+		File:   file,
+		Remote: g.remote,
+		Origin: g.origin,
+		Token:  g.token,
+	})
+}
+
+func cmdTUI(g globalOpts, args []string) error {
+	posFile := ""
+	if len(args) > 0 && strings.HasSuffix(strings.ToLower(args[0]), ".leaf") {
+		posFile = args[0]
+	}
+	st, err := openStore(g, posFile)
+	if err != nil {
+		return err
+	}
+	m := tui.New(st)
+	p := tea.NewProgram(m, tea.WithAltScreen())
+	_, err = p.Run()
+	return err
+}
+
+func cmdRead(g globalOpts, args []string) error {
+	fs := flag.NewFlagSet("read", flag.ContinueOnError)
+	canonical := fs.Bool("canonical", false, "Format canonically")
+	asJSON := fs.Bool("json", false, "Output SPEC.md ParsedDocument JSON")
+	asMD := fs.Bool("md", false, "Export clean Markdown")
+	wikilinks := fs.Bool("wikilinks", false, "Use Obsidian [[REF]] wikilinks in Markdown")
+	if err := parseFlexFlags(fs, args); err != nil {
+		return err
+	}
+	posFile := ""
+	if fs.NArg() > 0 {
+		posFile = fs.Arg(0)
+	}
+	st, err := openStore(g, posFile)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	if *asMD {
+		md, err := st.ExportMarkdown(ctx, *wikilinks)
+		if err != nil {
+			return err
+		}
+		fmt.Print(md)
+		return nil
+	}
+	if *asJSON {
+		doc, _, err := st.Load(ctx)
+		if err != nil {
+			return err
+		}
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(doc)
+	}
+	if rs, ok := st.(*store.RemoteStore); ok {
+		txt, _, _, err := rs.Client().GetText(ctx, *canonical, "")
+		if err != nil {
+			return err
+		}
+		fmt.Print(txt)
+		return nil
+	}
+	doc, raw, err := st.Load(ctx)
+	if err != nil {
+		return err
+	}
+	if *canonical {
+		fmt.Print(leaf.Format(doc))
+		return nil
+	}
+	fmt.Print(raw)
+	return nil
+}
+
+func cmdQuery(g globalOpts, args []string) error {
+	fs := flag.NewFlagSet("query", flag.ContinueOnError)
+	asJSON := fs.Bool("json", false, "Print raw JSON query result")
+	countOnly := fs.Bool("count", false, "Print match count only")
+	if err := parseFlexFlags(fs, args); err != nil {
+		return err
+	}
+	if fs.NArg() == 0 {
+		return errors.New(`usage: leaf query "<expr>" (e.g. leaf query "notes where ref in ROM.8")`)
+	}
+	expr := strings.Join(fs.Args(), " ")
+	st, err := openStore(g, "")
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	res, err := st.Query(ctx, expr)
+	if err != nil {
+		return err
+	}
+	if *countOnly {
+		fmt.Println(res.Count)
+		return nil
+	}
+	if *asJSON {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(res)
+	}
+	for _, a := range res.Items {
+		prov := ""
+		if a.IsProposed() {
+			prov = fmt.Sprintf(" [proposed by %s]", a.Blame.By)
+		}
+		switch a.Kind {
+		case "mark":
+			q := ""
+			if a.Quote != nil && *a.Quote != "" {
+				q = fmt.Sprintf(" %q", *a.Quote)
+			}
+			fmt.Printf("@%-12s mark %-9s%s%s\n", a.Ref, a.Style, q, prov)
+		case "note":
+			first := strings.SplitN(strings.ReplaceAll(a.Text, "\r\n", "\n"), "\n", 2)[0]
+			fmt.Printf("@%-12s note %s%s\n", a.Ref, first, prov)
+		case "xref":
+			arrow := "->"
+			if a.Bidirectional {
+				arrow = "<->"
+			}
+			fmt.Printf("@%-12s xref %s @%s (%s)%s\n", a.From, arrow, a.To, a.Rel, prov)
+		case "read":
+			plan := ""
+			if a.Plan != nil && *a.Plan != "" {
+				plan = " [" + *a.Plan + "]"
+			}
+			fmt.Printf("@%-12s read %s%s\n", a.Ref, a.Date, plan)
+		}
+	}
+	return nil
+}
+
+func cmdInfo(g globalOpts, strictCheck bool, args []string) error {
+	posFile := ""
+	if len(args) > 0 {
+		posFile = args[0]
+	}
+	st, err := openStore(g, posFile)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	doc, _, err := st.Load(ctx)
+	if err != nil {
+		return err
+	}
+	info := st.Info()
+	s := doc.Summary()
+	title := ""
+	if doc.Header.Title != nil {
+		title = *doc.Header.Title
+	}
+	actor := ""
+	if doc.Header.By != nil {
+		actor = *doc.Header.By
+	}
+	fmt.Printf("Source:    %s (%s)\n", info.Target, info.Kind)
+	if title != "" {
+		fmt.Printf("Title:     %s\n", title)
+	}
+	if actor != "" {
+		fmt.Printf("Author:    %s\n", actor)
+	}
+	if info.Kind == store.KindRemote {
+		fmt.Printf("Revision:  %d (%s)\n", info.Rev, info.ETag)
+	}
+	fmt.Printf("Artifacts: %d marks, %d notes, %d xrefs, %d reads, %d chains, %d rules\n",
+		s.Marks, s.Notes, s.Xrefs, s.Reads, s.Chains, s.Rules)
+	fmt.Printf("Blame:     %d proposed (AI awaiting verification), %d human-verified\n", s.Proposed, s.Verified)
+	for _, d := range doc.Diagnostics {
+		fmt.Printf("  line %d [%s %s]: %s\n", d.Line, d.Severity, d.Code, d.Message)
+	}
+	if strictCheck && s.Errors > 0 {
+		return fmt.Errorf("%d validation error(s) found", s.Errors)
+	}
+	return nil
+}
+
+func cmdMark(g globalOpts, args []string) error {
+	fs := flag.NewFlagSet("mark", flag.ContinueOnError)
+	tagFlag := fs.String("tag", "", "Comma- or space-separated tags (e.g. #grace)")
+	trFlag := fs.String("tr", "", "Translation code (e.g. BSB, ESV)")
+	byFlag := fs.String("by", "", "Optional actor override (e.g. ai:helper)")
+	if err := parseFlexFlags(fs, args); err != nil {
+		return err
+	}
+	if fs.NArg() < 2 {
+		return errors.New(`usage: leaf mark <REF> <style> ["quote"] [--tag #grace] [--tr BSB]`)
+	}
+	ref := leaf.NormalizeRef(fs.Arg(0))
+	style := strings.ToLower(fs.Arg(1))
+	if !leaf.ValidStyles[style] {
+		return fmt.Errorf("unknown style %q (use gold, blue, green, pink, purple, orange, or underline)", style)
+	}
+	quote := ""
+	if fs.NArg() >= 3 {
+		quote = strings.Join(fs.Args()[2:], " ")
+	}
+	var stmt strings.Builder
+	stmt.WriteString("  mark " + style)
+	if quote != "" {
+		stmt.WriteString(fmt.Sprintf(" %q", quote))
+	}
+	for _, t := range splitTags(*tagFlag) {
+		stmt.WriteString(" " + t)
+	}
+	if tr := strings.ToUpper(strings.TrimSpace(*trFlag)); tr != "" {
+		stmt.WriteString(fmt.Sprintf(" [tr %s]", tr))
+	}
+	stmt.WriteByte('\n')
+
+	st, err := openStore(g, "")
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if _, _, err := st.AppendFragment(ctx, leaf.BuildFragment(*byFlag, ref, stmt.String())); err != nil {
+		return err
+	}
+	fmt.Printf("Marked @%s (%s)\n", ref, style)
+	return nil
+}
+
+func cmdNote(g globalOpts, args []string) error {
+	fs := flag.NewFlagSet("note", flag.ContinueOnError)
+	tagFlag := fs.String("tag", "", "Tags (e.g. #study)")
+	byFlag := fs.String("by", "", "Actor override (e.g. ai:study-agent for leaf:propose)")
+	if err := parseFlexFlags(fs, args); err != nil {
+		return err
+	}
+	if fs.NArg() < 2 {
+		return errors.New(`usage: leaf note <REF> "<text>" (or '-' to read stdin) [--tag #study] [--by ai:...]`)
+	}
+	ref := leaf.NormalizeRef(fs.Arg(0))
+	text := strings.Join(fs.Args()[1:], " ")
+	if text == "-" {
+		raw, err := io.ReadAll(os.Stdin)
+		if err != nil {
+			return err
+		}
+		text = strings.TrimSpace(string(raw))
+	}
+	if strings.TrimSpace(text) == "" {
+		return errors.New("note text cannot be empty")
+	}
+	tags := splitTags(*tagFlag)
+	tagPart := ""
+	if len(tags) > 0 {
+		tagPart = " " + strings.Join(tags, " ")
+	}
+	var stmt string
+	if strings.Contains(text, "\n") || strings.Contains(text, `"`) {
+		var b strings.Builder
+		b.WriteString("  note:" + tagPart + "\n")
+		for _, line := range strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
+			if strings.TrimSpace(line) == "" {
+				b.WriteByte('\n')
+			} else {
+				b.WriteString("    " + line + "\n")
+			}
+		}
+		stmt = b.String()
+	} else {
+		stmt = fmt.Sprintf("  note %q%s\n", text, tagPart)
+	}
+
+	st, err := openStore(g, "")
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if _, _, err := st.AppendFragment(ctx, leaf.BuildFragment(*byFlag, ref, stmt)); err != nil {
+		return err
+	}
+	fmt.Printf("Saved margin note on @%s\n", ref)
+	return nil
+}
+
+func cmdLog(g globalOpts, args []string) error {
+	fs := flag.NewFlagSet("log", flag.ContinueOnError)
+	dateFlag := fs.String("date", time.Now().Format("2006-01-02"), "ISO date YYYY-MM-DD")
+	planFlag := fs.String("plan", "", "Reading plan name")
+	trFlag := fs.String("tr", "", "Translation code")
+	if err := parseFlexFlags(fs, args); err != nil {
+		return err
+	}
+	if fs.NArg() == 0 {
+		return errors.New(`usage: leaf log <REF...> [--plan "Bible in a Year"] [--date YYYY-MM-DD]`)
+	}
+	var meta []string
+	if p := strings.TrimSpace(*planFlag); p != "" {
+		meta = append(meta, fmt.Sprintf("plan %q", p))
+	}
+	if tr := strings.ToUpper(strings.TrimSpace(*trFlag)); tr != "" {
+		meta = append(meta, "tr "+tr)
+	}
+	metaStr := ""
+	if len(meta) > 0 {
+		metaStr = " [" + strings.Join(meta, ", ") + "]"
+	}
+	var frag strings.Builder
+	for i, rawRef := range fs.Args() {
+		if i > 0 {
+			frag.WriteByte('\n')
+		}
+		fmt.Fprintf(&frag, "@%s\n  read %s%s\n", leaf.NormalizeRef(rawRef), *dateFlag, metaStr)
+	}
+	st, err := openStore(g, "")
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if _, _, err := st.AppendFragment(ctx, frag.String()); err != nil {
+		return err
+	}
+	fmt.Printf("Logged read on %s (%s)\n", strings.Join(fs.Args(), ", "), *dateFlag)
+	return nil
+}
+
+func cmdXref(g globalOpts, args []string) error {
+	fs := flag.NewFlagSet("xref", flag.ContinueOnError)
+	relFlag := fs.String("rel", "see", "Relation: quotes|alludes|fulfills|parallel|contrasts|see")
+	bidir := fs.Bool("bidir", false, "Bidirectional (<->)")
+	byFlag := fs.String("by", "", "Optional actor override")
+	if err := parseFlexFlags(fs, args); err != nil {
+		return err
+	}
+	if fs.NArg() < 2 {
+		return errors.New(`usage: leaf xref <FROM> <TO> [--rel fulfills] [--bidir]`)
+	}
+	from := leaf.NormalizeRef(fs.Arg(0))
+	to := leaf.NormalizeRef(fs.Arg(1))
+	rel := strings.ToLower(strings.TrimSpace(*relFlag))
+	if !leaf.ValidRels[rel] {
+		return fmt.Errorf("unknown relation %q", rel)
+	}
+	arrow := "->"
+	if *bidir {
+		arrow = "<->"
+	}
+	meta := ""
+	if rel != "see" {
+		meta = fmt.Sprintf(" [rel %s]", rel)
+	}
+	stmt := fmt.Sprintf("  xref %s %s%s\n", arrow, to, meta)
+	st, err := openStore(g, "")
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if _, _, err := st.AppendFragment(ctx, leaf.BuildFragment(*byFlag, from, stmt)); err != nil {
+		return err
+	}
+	fmt.Printf("Linked @%s %s @%s (%s)\n", from, arrow, to, rel)
+	return nil
+}
+
+func cmdVerify(g globalOpts, args []string) error {
+	fs := flag.NewFlagSet("verify", flag.ContinueOnError)
+	byFlag := fs.String("by", "", "Verifying human actor (defaults to document header by)")
+	if err := parseFlexFlags(fs, args); err != nil {
+		return err
+	}
+	if fs.NArg() == 0 {
+		return errors.New("usage: leaf verify <REF|artifact-id>")
+	}
+	target := strings.TrimSpace(fs.Arg(0))
+	st, err := openStore(g, "")
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	doc, _, err := st.Load(ctx)
+	if err != nil {
+		return err
+	}
+	actor := strings.TrimSpace(*byFlag)
+	if actor == "" && doc.Header.By != nil && strings.HasPrefix(*doc.Header.By, "human:") {
+		actor = *doc.Header.By
+	}
+	if actor == "" {
+		actor = "human:reader"
+	}
+	today := time.Now().Format("2006-01-02")
+	normRef := leaf.NormalizeRef(strings.TrimPrefix(target, "@"))
+
+	updated := leaf.Clone(doc)
+	count := 0
+	for _, a := range doc.VisibleArtifacts() {
+		if !a.IsProposed() {
+			continue
+		}
+		if a.ID == target || leaf.RefInScope(a.PrimaryRef(), normRef) {
+			var ok bool
+			updated, ok = leaf.VerifyArtifact(updated, a.ID, actor, today)
+			if ok {
+				count++
+			}
+		}
+	}
+	if count == 0 {
+		return fmt.Errorf("no proposed AI artifacts matched %q", target)
+	}
+	if _, _, err := st.SaveDocument(ctx, updated); err != nil {
+		return err
+	}
+	fmt.Printf("Verified %d proposed artifact(s) as %s (%s)\n", count, actor, today)
+	return nil
+}
+
+func cmdEdit(g globalOpts, args []string) error {
+	posFile := ""
+	if len(args) > 0 {
+		posFile = args[0]
+	}
+	st, err := openStore(g, posFile)
+	if err != nil {
+		return err
+	}
+	editor := strings.TrimSpace(os.Getenv("VISUAL"))
+	if editor == "" {
+		editor = strings.TrimSpace(os.Getenv("EDITOR"))
+	}
+	if editor == "" {
+		editor = "vi"
+	}
+	parts := strings.Fields(editor)
+
+	if ls, ok := st.(*store.LocalStore); ok {
+		ctx := context.Background()
+		if _, err := os.Stat(ls.Path()); os.IsNotExist(err) {
+			_, raw, _ := ls.Load(ctx)
+			_ = os.WriteFile(ls.Path(), []byte(raw), 0o644)
+		}
+		c := exec.Command(parts[0], append(parts[1:], ls.Path())...)
+		c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
+		return c.Run()
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	_, raw, err := st.Load(ctx)
+	if err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp("", "interleaf-*.leaf")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	_, _ = tmp.WriteString(raw)
+	_ = tmp.Close()
+
+	c := exec.Command(parts[0], append(parts[1:], tmp.Name())...)
+	c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
+	if err := c.Run(); err != nil {
+		return err
+	}
+	after, err := os.ReadFile(tmp.Name())
+	if err != nil {
+		return err
+	}
+	if string(after) == raw {
+		fmt.Println("No changes.")
+		return nil
+	}
+	saveCtx, saveCancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer saveCancel()
+	if _, _, err := st.SaveRaw(saveCtx, string(after)); err != nil {
+		return err
+	}
+	fmt.Println("Saved to remote /v1/leaf.")
+	return nil
+}
+
+func cmdPull(g globalOpts, args []string) error {
+	fs := flag.NewFlagSet("pull", flag.ContinueOnError)
+	canonical := fs.Bool("canonical", false, "Pull canonical formatted .leaf")
+	if err := parseFlexFlags(fs, args); err != nil {
+		return err
+	}
+	outPath := "study.leaf"
+	if fs.NArg() > 0 {
+		outPath = fs.Arg(0)
+	}
+	cfg, err := auth.Resolve(g.origin, g.token)
+	if err != nil {
+		return err
+	}
+	if cfg == nil {
+		return errors.New("not signed in; run 'leaf login' first")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	txt, etag, _, err := client.New(cfg.Origin, cfg.Token).GetText(ctx, *canonical, "")
+	if err != nil {
+		return err
+	}
+	ls := store.NewLocalStore(outPath)
+	if _, _, err := ls.SaveRaw(ctx, txt); err != nil {
+		return err
+	}
+	fmt.Printf("Pulled %s (%s) -> %s\n", cfg.Origin+"/v1/leaf", etag, outPath)
+	return nil
+}
+
+func cmdPush(g globalOpts, args []string) error {
+	fs := flag.NewFlagSet("push", flag.ContinueOnError)
+	patchMode := fs.Bool("patch", false, "Additive union merge via PATCH /v1/leaf instead of PUT")
+	if err := parseFlexFlags(fs, args); err != nil {
+		return err
+	}
+	inPath := "study.leaf"
+	if fs.NArg() > 0 {
+		inPath = fs.Arg(0)
+	}
+	raw, err := os.ReadFile(inPath)
+	if err != nil {
+		return err
+	}
+	cfg, err := auth.Resolve(g.origin, g.token)
+	if err != nil {
+		return err
+	}
+	if cfg == nil {
+		return errors.New("not signed in; run 'leaf login' first")
+	}
+	cli := client.New(cfg.Origin, cfg.Token)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	if *patchMode {
+		res, err := cli.Patch(ctx, string(raw), "")
+		if err != nil {
+			return err
+		}
+		fmt.Printf("Merged %s -> %s (rev %d, +%d artifacts)\n", inPath, cfg.Origin+"/v1/leaf", res.Rev, res.Added)
+		return nil
+	}
+	etag, err := cli.Head(ctx)
+	if err != nil {
+		return err
+	}
+	res, err := cli.Put(ctx, string(raw), etag, "")
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Pushed %s -> %s (rev %d, %s)\n", inPath, cfg.Origin+"/v1/leaf", res.Rev, res.Strategy)
+	return nil
+}
+
+func cmdLogin(g globalOpts, args []string) error {
+	fs := flag.NewFlagSet("login", flag.ContinueOnError)
+	tokenFlag := fs.String("token", g.token, "Save a Personal Access Token (sv2.*) directly without opening a browser")
+	originFlag := fs.String("origin", g.origin, "Interleaf API origin (default https://account.route.bible)")
+	scopeFlag := fs.String("scope", auth.DefaultScope, "OAuth scope (e.g. 'leaf:read leaf:write' or 'leaf:propose')")
+	if err := parseFlexFlags(fs, args); err != nil {
+		return err
+	}
+	origin := strings.TrimSpace(*originFlag)
+	if origin == "" {
+		origin = auth.DefaultOrigin
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+
+	if tok := strings.TrimSpace(*tokenFlag); tok != "" {
+		cli := client.New(origin, tok)
+		if _, err := cli.Head(ctx); err != nil {
+			return fmt.Errorf("token check failed: %w", err)
+		}
+		cfg := &auth.Config{Origin: origin, Token: tok, Scope: *scopeFlag}
+		if err := auth.Save(cfg); err != nil {
+			return err
+		}
+		p, _ := auth.ConfigPath()
+		fmt.Printf("Saved token for %s (%s)\n", origin, p)
+		return nil
+	}
+
+	cfg, err := auth.LoginBrowser(ctx, origin, *scopeFlag, func(authURL string) {
+		fmt.Printf("Opening browser to sign in:\n  %s\nWaiting for callback...\n", authURL)
+	})
+	if err != nil {
+		return err
+	}
+	if err := auth.Save(cfg); err != nil {
+		return err
+	}
+	who := cfg.UserName
+	if who == "" {
+		who = cfg.UserID
+	}
+	fmt.Printf("Signed in as %s on %s.\n", who, cfg.Origin)
+	return nil
+}
+
+func cmdLogout() error {
+	if err := auth.Clear(); err != nil {
+		return err
+	}
+	fmt.Println("Removed saved Interleaf credentials.")
+	return nil
+}
+
+func cmdStatus(g globalOpts) error {
+	st, err := openStore(g, "")
+	if err != nil {
+		return err
+	}
+	info := st.Info()
+	fmt.Printf("Active source: %s (%s)\n", info.Target, info.Kind)
+	cfg, _ := auth.Load()
+	if cfg == nil {
+		fmt.Println("Remote auth:   not signed in (local mode works offline; run 'leaf login' for remote sync)")
+	} else {
+		who := cfg.UserName
+		if who == "" {
+			who = cfg.UserID
+		}
+		if who == "" {
+			who = "PAT"
+		}
+		fmt.Printf("Remote auth:   %s on %s\n", who, cfg.Origin)
+	}
+	if cwd, err := os.Getwd(); err == nil {
+		matches, _ := filepath.Glob(filepath.Join(cwd, "*.leaf"))
+		if len(matches) > 0 {
+			names := make([]string, len(matches))
+			for i, m := range matches {
+				names[i] = filepath.Base(m)
+			}
+			fmt.Printf("Local files:   %s\n", strings.Join(names, ", "))
+		}
+	}
+	return nil
+}
+
+func splitTags(raw string) []string {
+	raw = strings.ReplaceAll(raw, ",", " ")
+	var out []string
+	for _, tok := range strings.Fields(raw) {
+		if nt := leaf.NormalizeTag(tok); nt != "" {
+			out = append(out, nt)
+		}
+	}
+	return out
+}
+
+func printUsage() {
+	fmt.Print(`leaf — Interleaf CLI and Bubbletea TUI (local .leaf files & remote /v1/leaf)
+
+Usage:
+  leaf [file.leaf]                      Open interactive TUI (auto-detects local .leaf or remote)
+  leaf read [file.leaf] [--canonical|--json|--md [--wikilinks]]
+  leaf query "<expr>" [--json|--count]  Run Part II query (local or /v1/leaf?q=)
+  leaf info | check [file.leaf]         Summary counts, provenance, and diagnostics
+  leaf mark <REF> <style> ["quote"]     Add a highlight (gold|blue|green|pink|purple|orange|underline)
+  leaf note <REF> "<text>"              Add a margin note (pass '-' for stdin)
+  leaf log <REF...> [--plan "..."]      Log a reading touch (chapter/passage read)
+  leaf xref <FROM> <TO> [--rel ...]     Add a cross-reference
+  leaf verify <REF|id>                  Stamp human verification on AI-proposed artifact(s)
+  leaf edit [file.leaf]                 Open in $EDITOR (with ETag/If-Match on remote)
+  leaf pull [out.leaf] [--canonical]    Download remote /v1/leaf to a local .leaf file
+  leaf push [in.leaf] [--patch]         Push local .leaf file to remote /v1/leaf
+  leaf login [--token sv2...]           Sign in via browser OAuth 2.1 PKCE or save a PAT
+  leaf logout | status                  Manage remote credentials and inspect active source
+
+Global flags (before subcommand):
+  -f, --file <path.leaf>                Use a specific local .leaf file (100% offline)
+  --remote                              Force remote /v1/leaf even when local .leaf files exist
+  --origin <url>                        Override API origin (default https://account.route.bible)
+  --token <sv2...>                      Use an explicit Bearer token (or set INTERLEAF_TOKEN)
+`)
+}

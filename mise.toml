@@ -1,5 +1,5 @@
 # Interleaf tasks. Run `mise tasks` to list them.
-# Each task is a thin shortcut over package.json / cargo commands, so nothing here needs mise to work.
+# Each task is a thin shortcut over package.json / cargo / go commands, so nothing here needs mise to work.
 
 [tasks.dev]
 description = "Run the local Effect UI reader dev server (port 4179)"
@@ -9,9 +9,17 @@ run = "bun run dev"
 description = "Verify only the zero-dependency Rust core & conformance vectors (no Node/Vite/Cloudflare)"
 run = "cargo test --manifest-path crates/Cargo.toml -p interleaf-core"
 
+[tasks."check:api"]
+description = "Verify donated auth, UserLeafDO, /v1/leaf HTTP+WS API, PATs, leaf:propose blame, and standalone WASM wrapper"
+run = "bun run scripts/verify-user-leaf.ts"
+
 [tasks.check]
 description = "Verify TypeScript, conformance vectors, Rust tests, production build, and agentic checks"
 run = "bun run check"
+
+[tasks."check:all"]
+description = "Full gate across Web, Rust, WASM, /v1/leaf Worker/DO API, and Go CLI/TUI"
+depends = ["check", "check:api", "tui:test"]
 
 [tasks.build]
 description = "Build production Cloudflare Worker and client assets"
@@ -24,6 +32,51 @@ run = "bun run build:cli"
 [tasks.wasm]
 description = "Build the zero-dependency WASM bridge (interleaf-wasm) for browser & JS hosts"
 run = "bun run build:wasm"
+
+[tasks."wasm:core"]
+description = "Rebuild interleaf_wasm.wasm and sync standalone public/interleaf-core.mjs + docs"
+run = "bun run build:wasm && bun run sync:agentic"
+
+[tasks."tui:build"]
+description = "Build the zero-CGo Go CLI & Bubbletea TUI binary into cli/bin/leaf"
+dir = "cli"
+env = { CGO_ENABLED = "0" }
+run = "mkdir -p bin && go build -ldflags='-s -w' -o bin/leaf ./cmd/leaf"
+
+[tasks."tui:install"]
+description = "Install the Go CLI & Bubbletea TUI binary (`leaf`) into ~/.local/bin (or $GOBIN)"
+dir = "cli"
+env = { CGO_ENABLED = "0" }
+run = 'BIN_DIR="${GOBIN:-$HOME/.local/bin}"; mkdir -p "$BIN_DIR" && go build -ldflags="-s -w" -o "$BIN_DIR/leaf" ./cmd/leaf && echo "Installed $BIN_DIR/leaf"'
+
+[tasks."tui:test"]
+description = "Run go vet and all Go CLI/TUI tests (local .leaf engine, /v1/leaf client, store, Bubbletea TUI)"
+dir = "cli"
+env = { CGO_ENABLED = "0" }
+run = "go vet ./... && go test -count=1 ./..."
+
+[tasks."tui:run"]
+description = "Run the Bubbletea TUI directly (pass `-- study.leaf` for local file or `-- --remote` for /v1/leaf)"
+dir = "cli"
+env = { CGO_ENABLED = "0" }
+run = "go run ./cmd/leaf"
+
+[tasks."tui:cross"]
+description = "Cross-compile static leaf CLI/TUI release tarballs (darwin/linux x arm64/amd64) into cli/dist/"
+dir = "cli"
+env = { CGO_ENABLED = "0" }
+run = """
+mkdir -p dist
+for target in darwin/arm64 darwin/amd64 linux/arm64 linux/amd64; do
+  os="${target%/*}"
+  arch="${target#*/}"
+  out="dist/leaf_${os}_${arch}"
+  GOOS="$os" GOARCH="$arch" go build -ldflags="-s -w" -o "$out/leaf" ./cmd/leaf
+  tar -czf "dist/leaf_${os}_${arch}.tar.gz" -C "$out" leaf
+  rm -rf "$out"
+done
+ls -lh dist/*.tar.gz
+"""
 
 [tasks.bench]
 description = "Run the 50-year lifelong study archive benchmark (20,000 annotations)"

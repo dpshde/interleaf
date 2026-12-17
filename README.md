@@ -48,7 +48,9 @@ Separated by change rate so the durable core stays small and finishable while br
   * **`crates/interleaf-import/`** — Consumable third-party bridges: multi-format importers (`route.bible` Selah Vault v2 `.jsonl` + `/v2/bootstrap`, Markdown/Obsidian, CSV/TSV/Readwise, YouVersion, Logos, TSK/OpenBible, JSON) and clean Markdown / Obsidian vault exporters.
   * **`crates/interleaf-cli/`** — Thin standalone `interleaf` binary (`check`, `fmt`, `info`, `query`, `merge`, `import`, `export`, `sync`, `bench`).
   * **`crates/interleaf-wasm/`** — Zero-dep WASM bridge running the **single-source-of-truth Rust engine** in both the browser and the Cloudflare Worker / SQLite Durable Object (`parse_document`, `format_document`, `merge_leaf_for_sync`, `order_document`, `combine_documents`, `validate_where`, `evaluate_query`, importers, and Markdown/Obsidian exporters—zero duplicate TS engine).
-* **`worker/`** — Cloudflare Worker + **SQLite Durable Object (`UserLeafDO`)** running `interleaf_wasm.wasm` + donated optional `route.bible` auth layer (`DB`: `selah-vault-auth`) for always-live personal `.leaf` sync over Hibernatable WebSockets, Rust WASM 3-way semantic merges, and canonical `.leaf`/Markdown export.
+* **`worker/`** — Cloudflare Worker + **SQLite Durable Object (`UserLeafDO`)** running `interleaf_wasm.wasm` + donated optional `route.bible` auth layer (`DB`: `selah-vault-auth`) exposing the minimal public **`/v1/leaf`** API (`GET`/`PATCH`/`PUT`, `ETag`/`304`, `?q=` queries, `interleaf-poke-v1` Hibernatable WebSocket pokes, Personal Access Tokens, and strict `leaf:propose` provenance enforcement).
+* **`cli/`** — **Zero-CGo Go CLI & Bubbletea TUI (`leaf`)** styled in Interleaf's Uncut Washi Sheet palette. Works **100% offline with local `.leaf` files** (pure-Go parser, canonical serializer, Part II query evaluator, Markdown export, `$EDITOR` integration) and syncs seamlessly over `/v1/leaf` with browser OAuth 2.1 PKCE or Personal Access Tokens.
+* **`scripts/interleaf-core.mjs`** — Zero-dependency standalone JS/TS client wrapper around `interleaf_wasm.wasm` (published at `/interleaf-core.mjs`).
 * **`editors/interleaf.tmLanguage.json`** — TextMate syntax grammar for VS Code, Shiki, Obsidian, and docs sites.
 * **`src/`** — **Interleaf Web Reader** (replaceable client built on **Effect UI**, consuming `interleaf-wasm`):
   * Flowing USFM book paragraphs + optional Verse-by-Verse (`VBV`) view
@@ -74,6 +76,44 @@ Interleaf's Worker remains 100% stateless—it only exchanges and refreshes GitH
 
 ---
 
+## Install CLI & Bubbletea TUI (`leaf`)
+
+`leaf` works offline with any local `.leaf` file (no account required) and optionally syncs with a remote `/v1/leaf` server.
+
+### With `mise`
+
+```bash
+mise use -g go:github.com/dpshde/interleaf/cli/cmd/leaf@latest
+```
+
+### With `curl`
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/dpshde/interleaf/main/scripts/install-leaf.sh | sh
+```
+
+### Usage (local or remote)
+
+```bash
+# Open a local .leaf file in the Bubbletea TUI (100% offline, no login needed)
+leaf study.leaf
+
+# Add marks, margin notes, reading logs, and queries from your shell
+leaf -f study.leaf mark ROM.8.28 gold "all things work together for good" --tag providence
+leaf -f study.leaf note ROM.8.28 "Anchored in God's eternal purpose." --tag suffering
+leaf -f study.leaf log GEN.1 GEN.2 --plan "Bible in a Year"
+leaf -f study.leaf query "notes where ref in ROM.8"
+leaf -f study.leaf verify ROM.8.28
+
+# Optional: sign in for live remote /v1/leaf sync (OAuth 2.1 PKCE or PAT)
+leaf login
+leaf --remote
+leaf pull study.leaf
+leaf push study.leaf --patch
+```
+
+---
+
 ## Install Agent Skill
 
 Install the official Interleaf skill into your global `~/.agents/skills/` directory with one command:
@@ -94,8 +134,16 @@ bun run dev
 # Verify only the zero-dependency Rust core & conformance vectors (no Node/Vite/Cloudflare)
 cargo test --manifest-path crates/Cargo.toml -p interleaf-core
 
-# Run full verification (TypeScript + WASM + conformance vectors + Rust workspace + production build + agentic checks)
-bun run check
+# Run full verification across Web, Rust, WASM, /v1/leaf API, and Go CLI/TUI
+mise run check:all
+
+# Or individual mise tasks (`mise tasks` to list all)
+mise run check        # TypeScript, conformance vectors, Rust tests, build, agentic checks
+mise run check:api    # UserLeafDO + /v1/leaf HTTP/WS, PATs, leaf:propose blame, standalone WASM
+mise run tui:test     # Go vet + unit tests for local .leaf engine, /v1/leaf client, and Bubbletea TUI
+mise run tui:install  # Install local `leaf` CLI/TUI binary into ~/.local/bin
+mise run tui:cross    # Cross-compile static darwin/linux release tarballs into cli/dist/
+mise run wasm:core    # Rebuild interleaf_wasm.wasm and sync standalone /interleaf-core.mjs
 
 # Build & run the zero-dependency Rust CLI (single-file OR multi-file/directory)
 bun run build:cli
