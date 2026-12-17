@@ -12,6 +12,11 @@ export default defineConfig(({ mode }) => ({
     entrypoint: "worker/index.ts",
     workersDev: true,
     domains: ["account.route.bible", "vault.selah.tools", "sync.selah.tools"],
+    observability: {
+      enabled: true,
+      redactQueryString: true,
+      issues: { enabled: true },
+    },
     ...(mode === "preview"
       ? {}
       : { triggers: [triggers.scheduled({ schedule: "0 4 * * *" })] }),

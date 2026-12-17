@@ -154,7 +154,14 @@ for (const m of llms.matchAll(/\]\((\/[^)]+)\)/g)) {
 
 // 5. Verify offline PWA artifacts (manifest, service worker caching /data/, icons)
 const manifest = JSON.parse(readDist("manifest.webmanifest"));
-assert(manifest.name === "Interleaf" && manifest.start_url === "/", "manifest.webmanifest invalid");
+assert(
+  manifest.name === "Interleaf" &&
+    manifest.start_url === "/" &&
+    manifest.lang === "en" &&
+    manifest.dir === "ltr" &&
+    manifest.launch_handler?.client_mode === "focus-existing",
+  "manifest.webmanifest invalid",
+);
 const swJs = readDist("sw.js");
 assert(
   swJs.includes('url.pathname.startsWith("/data/")') &&

@@ -63,6 +63,11 @@ description = "Verify Graph View cross-reference and Git history projections"
 depends = ["wasm"]
 run = "bun run scripts/verify-graph.ts"
 
+[tasks."check:share"]
+description = "Verify zero-server /s#v1. read-only share link slicing, compression, and round-trip decoding"
+depends = ["wasm"]
+run = "bun run scripts/verify-share.ts"
+
 [tasks."check:app"]
 description = "Verify pure Omnibox clause/rule helpers and headless App state transitions"
 depends = ["wasm"]
@@ -84,8 +89,8 @@ depends = ["wasm"]
 run = "bun run scripts/verify-user-leaf.ts"
 
 [tasks.check]
-description = "Verify TypeScript, conformance vectors, versification, Graph View, App transitions, Rust tests, production build, and agentic checks"
-depends = ["typecheck", "check:vectors", "check:v11n", "check:graph", "check:app", "check:rust", "check:agentic"]
+description = "Verify TypeScript, conformance vectors, versification, Graph View, share links, App transitions, Rust tests, production build, and agentic checks"
+depends = ["typecheck", "check:vectors", "check:v11n", "check:graph", "check:share", "check:app", "check:rust", "check:agentic"]
 
 [tasks."check:all"]
 description = "Full gate across Web, Rust, WASM, /v1/leaf + /mcp API, and Go CLI/TUI/MCP"
