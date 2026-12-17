@@ -967,7 +967,104 @@ async function run() {
     "schedule.day.set sidecar event must mirror into reading_circle_checks",
   );
 
-  // 11. Account deletion wipes D1 + DO
+  // 10c. Mini-Public Profiles & Avatars (/v2/profile*, /v2/profiles/:handle*, /u/:handle/avatar)
+  const webpStub = new Uint8Array([
+    0x52, 0x49, 0x46, 0x46, 0x24, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50,
+    0x56, 0x50, 0x38, 0x20, 0x18, 0x00, 0x00, 0x00, 0x30, 0x01, 0x00, 0x9d,
+    0x01, 0x2a, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+  ]);
+  const putAvatarRes = await workerDefault.fetch(
+    new Request("https://account.route.bible/v2/profile/avatar", {
+      method: "PUT",
+      headers: {
+        authorization: `Bearer ${ownerToken}`,
+        "content-type": "image/webp",
+      },
+      body: webpStub,
+    }),
+    workerEnv,
+  );
+  assert(putAvatarRes.status === 200, "PUT /v2/profile/avatar must store WebP avatar");
+
+  const putProfileRes = await workerDefault.fetch(
+    new Request("https://account.route.bible/v2/profile", {
+      method: "PUT",
+      headers: {
+        authorization: `Bearer ${ownerToken}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        handle: "dpshde",
+        displayName: "Dylan Shade",
+        isPublic: true,
+        nudgeContact: "+15025551234",
+      }),
+    }),
+    workerEnv,
+  );
+  assert(putProfileRes.status === 200, "PUT /v2/profile must save public profile + nudge contact");
+  const savedProfile = ((await putProfileRes.json()) as {
+    profile: { handle: string; avatarUrl: string | null };
+    nudgeContact: string | null;
+  });
+  assert(
+    savedProfile.profile.handle === "dpshde" &&
+      Boolean(savedProfile.profile.avatarUrl?.startsWith("/u/dpshde/avatar?v=")) &&
+      savedProfile.nudgeContact === "+15025551234",
+    "saved profile must return handle, versioned avatarUrl, and normalized nudgeContact",
+  );
+
+  // Public avatar must succeed unauthenticated on both /v2/profiles/:handle/avatar (web proxy) and /u/:handle/avatar (iOS)
+  const pubAvatarV2 = await workerDefault.fetch(
+    new Request("https://account.route.bible/v2/profiles/dpshde/avatar?v=1"),
+    workerEnv,
+  );
+  assert(
+    pubAvatarV2.status === 200 &&
+      pubAvatarV2.headers.get("content-type") === "image/webp" &&
+      pubAvatarV2.headers.get("cache-control")?.includes("immutable") === true,
+    "GET /v2/profiles/:handle/avatar must serve public image/webp unauthenticated",
+  );
+  const pubAvatarShort = await workerDefault.fetch(
+    new Request("https://account.route.bible/u/dpshde/avatar?v=1"),
+    workerEnv,
+  );
+  assert(
+    pubAvatarShort.status === 200 && pubAvatarShort.headers.get("content-type") === "image/webp",
+    "GET /u/:handle/avatar must serve public image/webp unauthenticated for iOS",
+  );
+
+  const pubProfileRes = await workerDefault.fetch(
+    new Request("https://account.route.bible/v2/profiles/dpshde?today=2026-12-17"),
+    workerEnv,
+  );
+  assert(pubProfileRes.status === 200, "GET /v2/profiles/:handle must succeed unauthenticated");
+  const pubProfile = ((await pubProfileRes.json()) as {
+    profile: { handle: string; avatarUrl: string | null; activePlans: Array<{ planId: string; daysCompleted: number }> };
+  }).profile;
+  assert(
+    pubProfile.handle === "dpshde" &&
+      Boolean(pubProfile.avatarUrl?.startsWith("/u/dpshde/avatar?v=")) &&
+      pubProfile.activePlans.some((p) => p.planId === "bible-in-a-year" && p.daysCompleted >= 2),
+    "public profile must include avatarUrl and merged circle reading plan progress",
+  );
+
+  const putContactRes = await workerDefault.fetch(
+    new Request("https://account.route.bible/v2/profile/contact", {
+      method: "PUT",
+      headers: {
+        authorization: `Bearer ${ownerToken}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ nudgeContact: "dylan@example.com" }),
+    }),
+    workerEnv,
+  );
+  assert(putContactRes.status === 200, "PUT /v2/profile/contact must update nudge contact");
+  const contactBody = (await putContactRes.json()) as { nudgeContact: string | null };
+  assert(contactBody.nudgeContact === "dylan@example.com", "nudge contact must accept email");
+
+  // 11. Account deletion wipes D1 (including profile & avatar) + DO
   const delAcctRes = await workerDefault.fetch(
     new Request("https://account.route.bible/api/me/account", {
       method: "DELETE",
@@ -976,6 +1073,11 @@ async function run() {
     workerEnv,
   );
   assert(delAcctRes.status === 200, "DELETE /api/me/account must succeed");
+  const avatarAfterDel = await workerDefault.fetch(
+    new Request("https://account.route.bible/v2/profiles/dpshde/avatar"),
+    workerEnv,
+  );
+  assert(avatarAfterDel.status === 404, "deleted account avatar must return 404");
   const afterDel = await workerDefault.fetch(
     new Request("https://account.route.bible/api/me/leaf", {
       headers: { authorization: `Bearer ${ownerToken}` },

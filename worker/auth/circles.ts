@@ -581,14 +581,14 @@ export async function handleCircles(request: Request, env: AuthEnv): Promise<Res
   if (inviteMatch && method === "GET") {
     const ip = clientIp(request);
     if (ip) {
-      const ok = await bumpRateLimit(
+      const limit = await bumpRateLimit(
         env.DB,
         `circle_preview_ip:${ip}`,
         CIRCLE_INVITE_PREVIEW_PER_IP_MAX,
         AUTH_IP_WINDOW_MS,
         nowMs,
       );
-      if (!ok) return json({ error: "Too many requests" }, 429, request);
+      if (!limit.ok) return json({ error: "Too many requests" }, 429, request);
     }
 
     const code = decodeURIComponent(inviteMatch[1]!);
@@ -670,8 +670,8 @@ export async function handleCircles(request: Request, env: AuthEnv): Promise<Res
   if (path === "/v2/circles" && method === "POST") {
     const ip = clientIp(request);
     if (ip) {
-      const ok = await bumpRateLimit(env.DB, `circle_mut_ip:${ip}`, CIRCLE_MUTATION_PER_IP_MAX, AUTH_IP_WINDOW_MS, nowMs);
-      if (!ok) return json({ error: "Too many requests" }, 429, request);
+      const limit = await bumpRateLimit(env.DB, `circle_mut_ip:${ip}`, CIRCLE_MUTATION_PER_IP_MAX, AUTH_IP_WINDOW_MS, nowMs);
+      if (!limit.ok) return json({ error: "Too many requests" }, 429, request);
     }
 
     const body = await readJsonBody(request);

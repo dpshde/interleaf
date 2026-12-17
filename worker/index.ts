@@ -7,6 +7,7 @@ import {
   type AuthEnv,
 } from "./auth/auth";
 import { eraseUserCircles, handleCircles, syncCircleChecksFromEvents } from "./auth/circles";
+import { eraseUserProfile, handleProfiles } from "./auth/profiles";
 import {
   clearSessionCookieHeaders,
   cookieWriteOriginError,
@@ -323,8 +324,9 @@ async function handleUserLeafApi(request: Request, url: URL, env: Env): Promise<
 
     try {
       await eraseUserCircles(authEnv.DB, parsed.userId, Date.now());
+      await eraseUserProfile(authEnv.DB, parsed.userId);
     } catch {
-      // Ignore if optional reading_circles tables have not been migrated yet
+      // Ignore if optional reading_circles / user_profiles tables have not been migrated yet
     }
     await authEnv.DB.batch([
       authEnv.DB.prepare("DELETE FROM passkeys WHERE user_id = ?").bind(parsed.userId),
@@ -501,6 +503,30 @@ export default {
       }
       const circleRes = await handleCircles(request, authEnv);
       if (circleRes) return withApiSecurityHeaders(request, circleRes);
+    }
+
+    // Opt-in Mini-Public Profiles & Avatars (`/v2/profile*`, `/v2/profiles/*`, `/u/:handle/avatar`) backed by shared D1
+    if (
+      url.pathname === "/v2/profile" ||
+      url.pathname.startsWith("/v2/profile/") ||
+      url.pathname.startsWith("/v2/profiles/") ||
+      /^\/u\/[^/]+\/avatar$/.test(url.pathname)
+    ) {
+      const authEnv = asAuthEnv(env);
+      if (!authEnv) {
+        if (request.method === "OPTIONS") {
+          return new Response(null, { status: 204, headers: corsHeadersFor(request) });
+        }
+        return withApiSecurityHeaders(
+          request,
+          withRequestCors(
+            noStoreJson({ error: "Accounts are not configured on this server." }, 503),
+            request,
+          ),
+        );
+      }
+      const profileRes = await handleProfiles(request, authEnv);
+      if (profileRes) return withApiSecurityHeaders(request, profileRes);
     }
 
     // Authenticated per-user `.leaf` Durable Object API (`/api/me/*` + zero-duplication `/v2/*` transition seam)
