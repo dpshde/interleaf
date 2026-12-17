@@ -170,6 +170,11 @@ void initInterleafWasm().then(() => {
         showReader(false);
       }
     });
+  } else if (pathname === "/s" || pathname === "/share") {
+    document.title = "Interleaf — Shared Study";
+    void import("./share/share-view").then(({ mountShareView }) => {
+      mountShareView(root);
+    });
   } else if (pathname === "/graph" || pathname === "/preview/graph") {
     document.title = "Interleaf — Graph View";
     void import("./extensions/graph-view").then(({ mountGraphView }) => {

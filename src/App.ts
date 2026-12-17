@@ -4,6 +4,7 @@ import { Html, HtmlCommand, HtmlKeyboard, HtmlSubscription } from "effect/ui/htm
 import {
   type AccountEvent,
   AnimatePrevChapter,
+  BuildShareLink,
   CaptureSelectedPhrase,
   CompleteGitHubOAuth,
   ConnectGitHubOAuthRepo,
@@ -39,6 +40,7 @@ import {
   loadSavedWorkspace,
   NavigateToUrl,
   type ObsidianSyncOutcome,
+  OpenUrlInNewTab,
   OrderWithWasm,
   PullGitHubStudy,
   PushGitHubStudy,
@@ -66,6 +68,7 @@ import {
   type ShortcutId,
 } from "./core/shortcuts";
 import { computeLayersSignature, makeBlankLeafSource, sanitizeLayerFilename } from "./core/github-sync";
+import { defaultShareTitle, type ShareScopeKind } from "./core/share";
 import { hasSemanticLeafChanges } from "./core/workspace";
 import {
   BOOK_BY_CODE,
@@ -297,6 +300,21 @@ const Model = Schema.Struct({
   pasteImportOpen: Schema.Boolean,
   pasteImportDraft: Schema.String,
   exportMenuOpen: Schema.Boolean,
+  // Read-only zero-server share link modal (`/s#v1.<payload>`)
+  shareModalOpen: Schema.Boolean,
+  shareScope: Schema.Literals(["full", "chapter", "book", "query"]),
+  shareQuery: Schema.String,
+  shareTitle: Schema.String,
+  shareReqSeq: Schema.Number,
+  shareBuilding: Schema.Boolean,
+  shareUrl: Schema.NullOr(Schema.String),
+  shareHashChars: Schema.Number,
+  shareTooLarge: Schema.Boolean,
+  shareSummary: Schema.String,
+  sharePreviewLeaf: Schema.String,
+  sharePreviewOpen: Schema.Boolean,
+  shareError: Schema.NullOr(Schema.String),
+  shareCopied: Schema.Boolean,
   // Infinite scroll stream of consecutive chapters
   visibleChapters: Schema.Array(Schema.String),
   currentChapter: Schema.String,
@@ -513,6 +531,28 @@ const Msg = UiSchema.TaggedEnum({
   ExportCsv: {},
   ExportJson: {},
   ExportGitRepo: {},
+  OpenShareModal: {
+    scope: Schema.optional(Schema.Literals(["full", "chapter", "book", "query"])),
+    query: Schema.optional(Schema.String),
+  },
+  CloseShareModal: {},
+  SetShareScope: { scope: Schema.Literals(["full", "chapter", "book", "query"]) },
+  SetShareQuery: { value: Schema.String },
+  SetShareTitle: { value: Schema.String },
+  ToggleSharePreview: {},
+  ShareLinkBuilt: {
+    ok: Schema.Boolean,
+    requestSeq: Schema.Number,
+    url: Schema.NullOr(Schema.String),
+    rawBytes: Schema.Number,
+    hashChars: Schema.Number,
+    tooLarge: Schema.Boolean,
+    summary: Schema.String,
+    leafSource: Schema.String,
+    error: Schema.NullOr(Schema.String),
+  },
+  CopyShareLink: {},
+  OpenSharePreview: {},
   ObsidianLinkFolder: {},
   ObsidianSyncNow: {},
   ObsidianUnlinkFolder: {},
@@ -1087,7 +1127,7 @@ const pullPrevChapterStream: Stream.Stream<Msg> = Stream.callback<Msg>(
       if (!(target instanceof Element)) return false;
       return Boolean(
         target.closest(
-          ".omni-backdrop, .omni-modal, .script-drawer, .popover-card, .passage-modal-backdrop, .passage-modal, .selection-dock, input, textarea, select",
+          ".omni-backdrop, .omni-modal, .script-drawer, .popover-card, .passage-modal-backdrop, .passage-modal, .selection-dock, .share-backdrop, .share-modal, input, textarea, select",
         ),
       );
     };
@@ -2517,6 +2557,20 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
         title: "New blank study",
         subtitle: "Start a fresh empty .leaf file",
         action: Msg.StartBlankStudy(),
+      },
+    },
+    {
+      match: ["share", "link", "preview", "send", "readonly", "read-only", "url", "export"],
+      entry: {
+        id: "a:share-link",
+        kind: "action",
+        badge: "",
+        icon: "arrowUpRight",
+        ctaLabel: "Share",
+        section: "Actions",
+        title: "Share read-only link",
+        subtitle: "Preview full study or any query subsection with pretty/raw toggle — zero accounts",
+        action: Msg.OpenShareModal({}),
       },
     },
     {
@@ -4207,6 +4261,20 @@ export const App = Html.component({
       pasteImportOpen: false,
       pasteImportDraft: "",
       exportMenuOpen: false,
+      shareModalOpen: false,
+      shareScope: "full",
+      shareQuery: "",
+      shareTitle: "",
+      shareReqSeq: 0,
+      shareBuilding: false,
+      shareUrl: null,
+      shareHashChars: 0,
+      shareTooLarge: false,
+      shareSummary: "",
+      sharePreviewLeaf: "",
+      sharePreviewOpen: false,
+      shareError: null,
+      shareCopied: false,
       visibleChapters: initialStreamFor(startChapter, startEndChapter),
       currentChapter: startChapter,
       navElevated: false,
@@ -4416,16 +4484,18 @@ export const App = Html.component({
               ...userShortcuts,
               {
                 key: "Escape",
-                whileTyping: model.xrefPreview !== null,
+                whileTyping: model.xrefPreview !== null || model.shareModalOpen,
                 whileModal: true,
                 message:
-                  model.exportMenuOpen
-                    ? Msg.CloseExportMenu()
-                    : model.xrefPreview !== null
-                      ? Msg.CloseXrefPreview()
-                      : model.openPanel !== "none"
-                        ? Msg.ClosePanels()
-                        : Msg.ClearSelection(),
+                  model.shareModalOpen
+                    ? Msg.CloseShareModal()
+                    : model.exportMenuOpen
+                      ? Msg.CloseExportMenu()
+                      : model.xrefPreview !== null
+                        ? Msg.CloseXrefPreview()
+                        : model.openPanel !== "none"
+                          ? Msg.ClosePanels()
+                          : Msg.ClearSelection(),
               },
               ...(model.openPanel === "omni"
                 ? [
@@ -4759,6 +4829,46 @@ export const App = Html.component({
       if (a._tag === "ExportJson") {
         return $.evolve(clearOmni).run(
           ExportJsonFile.make({ filename: "interleaf-study.json", source: $.model.source }),
+        );
+      }
+      if (a._tag === "OpenShareModal") {
+        const scope: ShareScopeKind = a.scope ?? "full";
+        const effectiveQ =
+          scope === "query"
+            ? (a.query ?? "")
+            : scope === "chapter"
+              ? $.model.currentChapter
+              : scope === "book"
+                ? (parseRef($.model.currentChapter)?.book ?? $.model.currentChapter)
+                : "";
+        const docTitle = parseDocument($.model.source).header.title;
+        const nextTitle = defaultShareTitle(docTitle, scope, $.model.currentChapter);
+        const nextSeq = $.model.shareReqSeq + 1;
+        return $.evolve({
+          ...clearOmni,
+          exportMenuOpen: false,
+          shareModalOpen: true,
+          shareScope: scope,
+          shareQuery: a.query ?? "",
+          shareTitle: nextTitle,
+          shareReqSeq: nextSeq,
+          shareBuilding: true,
+          shareUrl: null,
+          shareHashChars: 0,
+          shareTooLarge: false,
+          shareSummary: "",
+          sharePreviewLeaf: "",
+          sharePreviewOpen: false,
+          shareError: null,
+          shareCopied: false,
+        }).run(
+          BuildShareLink.make({
+            requestSeq: nextSeq,
+            source: $.model.source,
+            query: effectiveQ,
+            titleOverride: nextTitle,
+            translation: $.model.translation,
+          }).pipe(Command.map((res) => Msg.ShareLinkBuilt(res))),
         );
       }
       if (a._tag === "ObsidianLinkFolder") {
@@ -6042,6 +6152,144 @@ export const App = Html.component({
         $.evolve({ exportMenuOpen: false }).run(
           ExportJsonFile.make({ filename: "interleaf-study.json", source: $.model.source }),
         ),
+      OpenShareModal: ({ scope: optScope, query: optQuery }) => {
+        const scope: ShareScopeKind = optScope ?? "full";
+        const effectiveQ =
+          scope === "query"
+            ? (optQuery ?? "")
+            : scope === "chapter"
+              ? $.model.currentChapter
+              : scope === "book"
+                ? (parseRef($.model.currentChapter)?.book ?? $.model.currentChapter)
+                : "";
+        const docTitle = parseDocument($.model.source).header.title;
+        const nextTitle = defaultShareTitle(docTitle, scope, $.model.currentChapter);
+        const nextSeq = $.model.shareReqSeq + 1;
+        return $.evolve({
+          openPanel: "none",
+          exportMenuOpen: false,
+          shareModalOpen: true,
+          shareScope: scope,
+          shareQuery: optQuery ?? "",
+          shareTitle: nextTitle,
+          shareReqSeq: nextSeq,
+          shareBuilding: true,
+          shareUrl: null,
+          shareHashChars: 0,
+          shareTooLarge: false,
+          shareSummary: "",
+          sharePreviewLeaf: "",
+          sharePreviewOpen: false,
+          shareError: null,
+          shareCopied: false,
+        }).run(
+          BuildShareLink.make({
+            requestSeq: nextSeq,
+            source: $.model.source,
+            query: effectiveQ,
+            titleOverride: nextTitle,
+            translation: $.model.translation,
+          }).pipe(Command.map((res) => Msg.ShareLinkBuilt(res))),
+        );
+      },
+      CloseShareModal: () => $.evolve({ shareModalOpen: false, shareCopied: false }),
+      SetShareScope: ({ scope }) => {
+        const effectiveQ =
+          scope === "query"
+            ? $.model.shareQuery
+            : scope === "chapter"
+              ? $.model.currentChapter
+              : scope === "book"
+                ? (parseRef($.model.currentChapter)?.book ?? $.model.currentChapter)
+                : "";
+        const docTitle = parseDocument($.model.source).header.title;
+        const nextTitle = defaultShareTitle(docTitle, scope, $.model.currentChapter);
+        const nextSeq = $.model.shareReqSeq + 1;
+        return $.evolve({
+          shareScope: scope,
+          shareTitle: nextTitle,
+          shareReqSeq: nextSeq,
+          shareBuilding: true,
+          shareError: null,
+          shareCopied: false,
+        }).run(
+          BuildShareLink.make({
+            requestSeq: nextSeq,
+            source: $.model.source,
+            query: effectiveQ,
+            titleOverride: nextTitle,
+            translation: $.model.translation,
+          }).pipe(Command.map((res) => Msg.ShareLinkBuilt(res))),
+        );
+      },
+      SetShareQuery: ({ value }) => {
+        const nextSeq = $.model.shareReqSeq + 1;
+        return $.evolve({
+          shareScope: "query",
+          shareQuery: value,
+          shareReqSeq: nextSeq,
+          shareBuilding: true,
+          shareError: null,
+          shareCopied: false,
+        }).run(
+          BuildShareLink.make({
+            requestSeq: nextSeq,
+            source: $.model.source,
+            query: value,
+            titleOverride: $.model.shareTitle,
+            translation: $.model.translation,
+          }).pipe(Command.map((res) => Msg.ShareLinkBuilt(res))),
+        );
+      },
+      SetShareTitle: ({ value }) => {
+        const scope = $.model.shareScope;
+        const effectiveQ =
+          scope === "query"
+            ? $.model.shareQuery
+            : scope === "chapter"
+              ? $.model.currentChapter
+              : scope === "book"
+                ? (parseRef($.model.currentChapter)?.book ?? $.model.currentChapter)
+                : "";
+        const nextSeq = $.model.shareReqSeq + 1;
+        return $.evolve({
+          shareTitle: value,
+          shareReqSeq: nextSeq,
+          shareBuilding: true,
+          shareCopied: false,
+        }).run(
+          BuildShareLink.make({
+            requestSeq: nextSeq,
+            source: $.model.source,
+            query: effectiveQ,
+            titleOverride: value,
+            translation: $.model.translation,
+          }).pipe(Command.map((res) => Msg.ShareLinkBuilt(res))),
+        );
+      },
+      ToggleSharePreview: () => $.evolve({ sharePreviewOpen: !$.model.sharePreviewOpen }),
+      ShareLinkBuilt: (res) => {
+        if (res.requestSeq !== $.model.shareReqSeq) return $.model;
+        return $.evolve({
+          shareBuilding: false,
+          shareUrl: res.ok ? res.url : null,
+          shareHashChars: res.hashChars,
+          shareTooLarge: res.tooLarge,
+          shareSummary: res.summary,
+          sharePreviewLeaf: res.leafSource,
+          shareError: res.ok ? null : res.error,
+        });
+      },
+      CopyShareLink: () => {
+        const url = $.model.shareUrl;
+        if (!url || $.model.shareTooLarge) return $.model;
+        return $.evolve({ shareCopied: true }).run(CopyToClipboard.make({ text: url }));
+      },
+      OpenSharePreview: () => {
+        const url = $.model.shareUrl;
+        if (!url || $.model.shareTooLarge) return $.model;
+        return $.run(OpenUrlInNewTab.make({ url }));
+      },
       ObsidianLinkFolder: () =>
         $.evolve({ obsSyncing: true, obsError: null }).run(
           LinkObsidianFolder.make({ localSource: $.model.source }).pipe(
@@ -8362,6 +8610,14 @@ export const App = Html.component({
                               ),
                             )
                         : null,
+                      model.omniInput.trim().length > 0 && omniData.resultCount > 0
+                        ? h.button
+                            .class("qb-share-btn")
+                            .attr("type", "button")
+                            .attr("title", "Share matching study artifacts as a read-only link")
+                            .on("click", Msg.OpenShareModal({ scope: "query", query: model.omniInput.trim() }))
+                            .children("Share", icon(h, I.arrowUpRight, 11))
+                        : null,
                     );
                   })(),
 
@@ -9878,7 +10134,19 @@ export const App = Html.component({
                       : null,
                     model.exportMenuOpen
                       ? h.div.class("export-menu").attr("role", "menu").children(
-                          h.div.class("export-menu-head").children("Export format"),
+                          h.div.class("export-menu-head").children("Share & export"),
+                          h.button
+                            .class("export-menu-item")
+                            .attr("type", "button")
+                            .attr("role", "menuitem")
+                            .on("click", Msg.OpenShareModal({}))
+                            .children(
+                              h.span.class("export-menu-top").children(
+                                h.span.class("export-menu-name").children("Share read-only link"),
+                                h.span.class("export-menu-ext").children("/s#"),
+                              ),
+                              h.span.class("export-menu-desc").children("Full file or query slice · pretty & raw toggle"),
+                            ),
                           h.button
                             .class("export-menu-item")
                             .attr("type", "button")
@@ -11049,6 +11317,142 @@ export const App = Html.component({
                       .children(...renderTextWithAtRefs(h, model.skillMd ?? "Loading SKILL.md…", "skill")),
                   ),
           )
+        : null,
+
+      // =====================================================================
+      // READ-ONLY SHARE LINK MODAL (`/s#v1.<payload>`)
+      // =====================================================================
+      model.shareModalOpen
+        ? (() => {
+            const chapterLabel = humanRefLabel(model.currentChapter);
+            const bookCode = parseRef(model.currentChapter)?.book ?? "";
+            const bookLabel = BOOK_BY_CODE.get(bookCode)?.name ?? (bookCode || "Book");
+            const sizeKb =
+              model.shareHashChars > 0 ? `${(model.shareHashChars / 1024).toFixed(1)} KB link` : "";
+            const canCopy = Boolean(model.shareUrl && !model.shareTooLarge && !model.shareBuilding);
+            const scopeItems: ReadonlyArray<{ id: ShareScopeKind; label: string }> = [
+              { id: "full", label: "Full study" },
+              { id: "chapter", label: chapterLabel },
+              { id: "book", label: bookLabel },
+              { id: "query", label: "Query" },
+            ];
+            return h.div
+              .class("share-backdrop")
+              .on("mousedown", Msg.CloseShareModal())
+              .children(
+                h.div
+                  .class("share-modal")
+                  .attr("role", "dialog")
+                  .attr("aria-modal", "true")
+                  .attr("aria-label", "Share read-only link")
+                  .on("mousedown", Msg.Noop())
+                  .children(
+                    h.div.class("share-modal-head").children(
+                      h.div.class("share-modal-title-group").children(
+                        h.h2.class("share-modal-title").children("Share read-only link"),
+                        h.p.class("share-modal-sub").children(
+                          "Recipients see only the shared study with a Pretty / Raw .leaf toggle — never your query or account.",
+                        ),
+                      ),
+                      h.button
+                        .class("nav-ico-btn")
+                        .attr("type", "button")
+                        .attr("aria-label", "Close share dialog")
+                        .on("click", Msg.CloseShareModal())
+                        .children(icon(h, I.close, 16)),
+                    ),
+                    h.div
+                      .class("share-scope-seg")
+                      .attr("role", "group")
+                      .attr("aria-label", "Share scope")
+                      .children(
+                        ...scopeItems.map((item) =>
+                          h.button
+                            .key(`ss:${item.id}`)
+                            .class("share-scope-btn", model.shareScope === item.id && "is-active")
+                            .attr("type", "button")
+                            .attr("aria-pressed", model.shareScope === item.id ? "true" : "false")
+                            .on("click", Msg.SetShareScope({ scope: item.id }))
+                            .children(item.label),
+                        ),
+                      ),
+                    model.shareScope === "query"
+                      ? h.div.class("share-field").children(
+                          h.label.class("share-label").attr("for", "share-query-input").children("Subsection query"),
+                          h.input
+                            .class("share-input")
+                            .attr("id", "share-query-input")
+                            .attr("type", "text")
+                            .attr("spellcheck", "false")
+                            .attr(
+                              "placeholder",
+                              'Romans 8, #justification, verses where text ~ "grace", or strongs = G4151',
+                            )
+                            .value(model.shareQuery)
+                            .on("input", ({ value }) => Msg.SetShareQuery({ value })),
+                        )
+                      : null,
+                    h.div.class("share-field").children(
+                      h.label.class("share-label").attr("for", "share-title-input").children("Preview title"),
+                      h.input
+                        .class("share-input")
+                        .attr("id", "share-title-input")
+                        .attr("type", "text")
+                        .attr("placeholder", "Title shown to the reader")
+                        .value(model.shareTitle)
+                        .on("input", ({ value }) => Msg.SetShareTitle({ value })),
+                    ),
+                    model.shareError
+                      ? h.div.class("share-status is-err").attr("role", "alert").children(model.shareError)
+                      : model.shareTooLarge
+                        ? h.div.class("share-status is-err").children(
+                            h.span.children(
+                              `This selection (${sizeKb}) is too large for a URL link. Narrow with a chapter, book, or query — or download Printable HTML.`,
+                            ),
+                            h.button
+                              .class("drop-pill")
+                              .attr("type", "button")
+                              .on("click", Msg.ExportHtml())
+                              .children("Download .html"),
+                          )
+                        : h.div.class("share-status").children(
+                            h.span.class("share-status-meta").children(
+                              model.shareBuilding
+                                ? "Preparing read-only link…"
+                                : `${model.shareSummary}${sizeKb ? ` · ${sizeKb}` : ""}`,
+                            ),
+                            model.sharePreviewLeaf
+                              ? h.button
+                                  .class("share-preview-toggle")
+                                  .attr("type", "button")
+                                  .attr("aria-expanded", model.sharePreviewOpen ? "true" : "false")
+                                  .on("click", Msg.ToggleSharePreview())
+                                  .children(model.sharePreviewOpen ? "Hide .leaf" : "Inspect .leaf")
+                              : null,
+                          ),
+                    model.sharePreviewOpen && model.sharePreviewLeaf
+                      ? h.pre.class("share-raw-preview").children(model.sharePreviewLeaf)
+                      : null,
+                    h.div.class("share-modal-actions").children(
+                      h.button
+                        .class("share-cta-primary")
+                        .attr("type", "button")
+                        .attr("disabled", canCopy ? undefined : "true")
+                        .on("click", Msg.CopyShareLink())
+                        .children(
+                          icon(h, model.shareCopied ? I.check : I.copy, 13),
+                          model.shareCopied ? "Link copied" : "Copy share link",
+                        ),
+                      h.button
+                        .class("share-cta-secondary")
+                        .attr("type", "button")
+                        .attr("disabled", canCopy ? undefined : "true")
+                        .on("click", Msg.OpenSharePreview())
+                        .children("Open preview", icon(h, I.arrowUpRight, 13)),
+                    ),
+                  ),
+              );
+          })()
         : null,
     );
   },

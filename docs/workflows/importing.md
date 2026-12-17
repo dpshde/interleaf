@@ -74,6 +74,7 @@ Both paths show a live preview of detected format, artifact counts, and tags, le
 Leave Interleaf anytime or pass your study down to family with zero accounts:
 
 - **One-click Web Reader export (`Export` menu or `⌘K`):**
+  - **Read-only share link (`/s#v1.<payload>`)** — zero-server compressed URL fragment sharing your full `.leaf` file or any query-filtered subsection (whole chapter, whole book, `#tag`, Strong's code, or verse text search). The recipient sees only the shared study — never the query — with an instant **Pretty / Raw `.leaf`** toggle.
   - **Interleaf study (`.leaf`)** — canonical plain-text archive
   - **Printable HTML (`.html`)** — self-contained book layout with zero external dependencies that opens in any browser and prints cleanly to paper or PDF (`Cmd+P` also prints the active reader chapter cleanly via `@media print`)
   - **Markdown (`.md`)** and **Obsidian Markdown (`[[md]]`)** — lossless semantic round-trip

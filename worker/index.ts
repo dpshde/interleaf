@@ -256,6 +256,10 @@ const EXTRA_VIEW_SPA_ROUTES = new Set([
   "/preview/graph/",
   "/landing",
   "/landing/",
+  "/s",
+  "/s/",
+  "/share",
+  "/share/",
 ]);
 
 const MARKDOWN_ROUTES: Readonly<Record<string, string>> = {
@@ -609,11 +613,19 @@ export default {
       return handleGitHubApi(request, url, env);
     }
 
-    // Optional extra UI views (`/graph` and legacy `/preview/graph`) — serves the SPA shell cleanly
+    // Optional extra UI views (`/graph`, `/landing`, `/s`) — serves the SPA shell cleanly
     if (EXTRA_VIEW_SPA_ROUTES.has(url.pathname)) {
       if (accept.includes("text/markdown")) {
+        const isShareRoute =
+          url.pathname === "/s" ||
+          url.pathname === "/s/" ||
+          url.pathname === "/share" ||
+          url.pathname === "/share/";
+        const mdBody = isShareRoute
+          ? `# Interleaf Read-Only Share Preview\n\nSelf-contained, zero-server read-only preview at \`/s#v1.<payload>\`. Decodes a compressed \`.leaf\` study (full file or query-filtered subsection) directly in the browser with a toggle between pretty reading view and raw \`.leaf\` syntax.\n`
+          : `# Interleaf Graph View (Optional Extra View)\n\nInteractive browser view at \`/graph\` visualizing \`.leaf\` cross-references (\`flowchart\`) and study version history (\`gitGraph\`) via \`pele\` (pele.run), with clickable node inspection and one-way Mermaid, JSON Canvas (\`.canvas\`), and Git (\`.bundle\`) exports.\n`;
         return new Response(
-          `# Interleaf Graph View (Optional Extra View)\n\nInteractive browser view at \`/graph\` visualizing \`.leaf\` cross-references (\`flowchart\`) and study version history (\`gitGraph\`) via \`pele\` (pele.run), with clickable node inspection and one-way Mermaid, JSON Canvas (\`.canvas\`), and Git (\`.bundle\`) exports.\n`,
+          mdBody,
           {
             status: 200,
             headers: {

@@ -57,7 +57,15 @@ import {
 } from "./core/obsidian-sync";
 import { mergeLeafForSync } from "./core/sync-merge";
 import { hasSemanticLeafChanges } from "./core/workspace";
-import { loadBookBsb, loadBookKjv, loadFullBsbCorpus, loadKjvTranslation } from "./demo-provider";
+import {
+  demoStudyProvider,
+  loadBookBsb,
+  loadBookKjv,
+  loadFullBsbCorpus,
+  loadKjvTranslation,
+  loadStrongsLexicon,
+} from "./demo-provider";
+import { buildShareUrl, sliceLeafByQuery } from "./core/share";
 import { ensureFontStylesheet, ensureStudyTools, ensureWasmReady } from "./study-tools-loader";
 
 const STORAGE_KEY = "interleaf.workspace.v1";
@@ -2010,6 +2018,115 @@ export const ExportJsonFile = Command.make(
       const json = exportToJson(source);
       const outName = filename.endsWith(".json") ? filename : `${filename}.json`;
       downloadBlobFile(outName, json, "application/json;charset=utf-8");
+      return Component.noop;
+    }),
+);
+
+export interface BuiltShareLinkOutcome {
+  readonly ok: boolean;
+  readonly requestSeq: number;
+  readonly url: string | null;
+  readonly rawBytes: number;
+  readonly hashChars: number;
+  readonly tooLarge: boolean;
+  readonly summary: string;
+  readonly leafSource: string;
+  readonly error: string | null;
+}
+
+export const BuildShareLink = Command.make(
+  "BuildShareLink",
+  {
+    args: {
+      requestSeq: Schema.Number,
+      source: Schema.String,
+      query: Schema.String,
+      titleOverride: Schema.String,
+      translation: Schema.Literals(["BSB", "KJV"]),
+    },
+  },
+  ({ requestSeq, source, query, titleOverride, translation }) =>
+    Effect.promise<BuiltShareLinkOutcome>(async () => {
+      try {
+        await ensureWasmReady();
+        const trimmedQ = query.trim();
+        if (trimmedQ) {
+          const needsCorpus =
+            /text\s*~|verses\b|chapters\b/i.test(trimmedQ) ||
+            !/^(?:artifacts|marks|notes|xrefs|reads|chains)\b/i.test(trimmedQ);
+          if (needsCorpus) {
+            await loadFullBsbCorpus().catch(() => false);
+          }
+          if (/strongs\b|\b[GH]\d{1,5}\b/i.test(trimmedQ)) {
+            await loadStrongsLexicon().catch(() => false);
+          }
+        }
+        const sliced = sliceLeafByQuery(source, trimmedQ, {
+          translation,
+          provider: demoStudyProvider,
+          titleOverride,
+        });
+        if (!sliced.ok) {
+          return {
+            ok: false,
+            requestSeq,
+            url: null,
+            rawBytes: 0,
+            hashChars: 0,
+            tooLarge: false,
+            summary: "",
+            leafSource: "",
+            error: sliced.error ?? "No matching artifacts to share.",
+          };
+        }
+        const origin =
+          typeof window !== "undefined" ? window.location.origin : "https://interleaf.dpshade.workers.dev";
+        const encoded = await buildShareUrl(sliced.leafSource, origin);
+        const parts: string[] = [];
+        if (sliced.bookCount > 0) parts.push(`${sliced.bookCount} ${sliced.bookCount === 1 ? "book" : "books"}`);
+        if (sliced.passageCount > 0) {
+          parts.push(`${sliced.passageCount} ${sliced.passageCount === 1 ? "passage" : "passages"}`);
+        }
+        if (sliced.artifactCount > 0) {
+          parts.push(`${sliced.artifactCount} ${sliced.artifactCount === 1 ? "artifact" : "artifacts"}`);
+        }
+        if (sliced.chainCount > 0) parts.push(`${sliced.chainCount} ${sliced.chainCount === 1 ? "chain" : "chains"}`);
+        if (sliced.ruleCount > 0) parts.push(`${sliced.ruleCount} ${sliced.ruleCount === 1 ? "rule" : "rules"}`);
+        return {
+          ok: true,
+          requestSeq,
+          url: encoded.url,
+          rawBytes: encoded.rawBytes,
+          hashChars: encoded.hashChars,
+          tooLarge: encoded.tooLarge,
+          summary: parts.join(" · ") || "Empty study",
+          leafSource: sliced.leafSource,
+          error: null,
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          requestSeq,
+          url: null,
+          rawBytes: 0,
+          hashChars: 0,
+          tooLarge: false,
+          summary: "",
+          leafSource: "",
+          error: err instanceof Error ? err.message : "Could not build share link.",
+        };
+      }
+    }),
+);
+
+export const OpenUrlInNewTab = Command.make(
+  "OpenUrlInNewTab",
+  { args: { url: Schema.String } },
+  ({ url }) =>
+    Effect.sync(() => {
+      if (typeof window !== "undefined") {
+        window.open(url, "_blank", "noopener,noreferrer");
+      }
       return Component.noop;
     }),
 );
