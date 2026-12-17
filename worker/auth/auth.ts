@@ -1298,7 +1298,7 @@ async function handleOAuthRegister(request: Request, nowMs: number): Promise<Res
   );
 }
 
-function handleAuthorizeGet(request: Request, env: AuthEnv, url: URL): Response {
+async function handleAuthorizeGet(request: Request, env: AuthEnv, url: URL): Promise<Response> {
   const accept = request.headers.get("accept") ?? "";
   const wantsJson = accept.includes("application/json");
   const clientId = url.searchParams.get("client_id") ?? "";
@@ -1343,6 +1343,21 @@ function handleAuthorizeGet(request: Request, env: AuthEnv, url: URL): Response 
     return json({ client, client_id: clientId, redirect_uri: redirectUri, scopes, state });
   }
 
+  let initialUser: { id: string; name?: string | null; email?: string | null } | null = null;
+  if (readCookie(request.headers.get("cookie"), "selah_session")) {
+    try {
+      const verified = await verifyBearerOrCookie(env, request);
+      if (verified && verified.scopes.includes("*")) {
+        const row = await env.DB.prepare("SELECT id, name, email FROM users WHERE id = ?")
+          .bind(verified.parsed.userId)
+          .first<{ id: string; name: string | null; email: string | null }>();
+        initialUser = row ?? { id: verified.parsed.userId };
+      }
+    } catch {
+      initialUser = null;
+    }
+  }
+
   return renderOAuthConsentHtml({
     brand,
     valid: true,
@@ -1357,6 +1372,7 @@ function handleAuthorizeGet(request: Request, env: AuthEnv, url: URL): Response 
     googleConfigured: googleOAuthConfigured(env),
     emailConfigured: emailDeliveryConfigured(env),
     theme,
+    initialUser,
   });
 }
 

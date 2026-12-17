@@ -1455,7 +1455,7 @@ async function run() {
   assert(
     extConsentHtml.includes("greekreader.app") &&
       extConsentHtml.includes("leaf:propose") &&
-      extConsentHtml.includes("cannot edit or delete your notes"),
+      extConsentHtml.toLowerCase().includes("cannot edit or delete your notes"),
     "OAuth consent screen must display third-party host and leaf:propose guardrails",
   );
 
