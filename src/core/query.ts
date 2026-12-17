@@ -20,8 +20,7 @@ import type {
   XrefRel,
 } from "./parser";
 import { emptyStudyProvider, type StudyProvider } from "./provider";
-import { ENG_VERSE_COUNTS } from "./v11n-eng";
-import { callWasm } from "./wasm-bridge";
+import { callWasm, getEngVerseCounts } from "./wasm-bridge";
 
 export interface EvalContext {
   readonly ref: string;
@@ -1677,7 +1676,7 @@ export function evaluateQuery(
         const inV11n = v11n === "lxx" || (v11n === "cath" && CATHOLIC_DC_CODES.has(book.code));
         if (!inV11n) continue;
       }
-      const counts = ENG_VERSE_COUNTS[book.code] ?? [];
+      const counts = getEngVerseCounts()[book.code] ?? [];
       for (let ch = 1; ch <= counts.length; ch++) {
         const chapRef = `${book.code}.${ch}`;
         const matched = evalWhereAst(whereAst, {

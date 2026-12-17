@@ -1,5 +1,5 @@
 import { type StrongsEntry, type VerseEntry } from "./bible";
-import { engMaxVerse } from "./v11n-eng";
+import { engMaxVerse } from "./wasm-bridge";
 
 export interface SuggestedXref {
   readonly ref: string;

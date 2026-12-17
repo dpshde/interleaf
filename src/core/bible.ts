@@ -1,4 +1,4 @@
-import { engMaxVerse } from "./v11n-eng";
+import { engMaxVerse } from "./wasm-bridge";
 
 export type Testament = "OT" | "NT" | "DC";
 export type Section =

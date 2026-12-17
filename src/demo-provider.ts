@@ -13,7 +13,7 @@ import {
   type SuggestedEntity,
   type SuggestedXref,
 } from "./core/provider";
-import { engMaxVerse } from "./core/v11n-eng";
+import { engMaxVerse } from "./core/wasm-bridge";
 
 type CompactVerseTuple = readonly [string, string, (readonly string[])?, (readonly string[])?];
 type CompactFullTuple = readonly [string, string, string, (readonly string[])?, (readonly string[])?];

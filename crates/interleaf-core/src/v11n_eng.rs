@@ -1,7 +1,7 @@
 // Canonical Paratext eng.vrs chapter verse counts:
 // 66 Protestant books (1,189 chapters) + 19 standard USFM 3.0 Deuterocanonical/Apocryphal books (217 chapters).
-pub fn eng_max_verse(book: &str, chapter: u16) -> Option<u16> {
-    let counts: &[u8] = match book {
+pub fn eng_book_verse_counts(book: &str) -> Option<&'static [u8]> {
+    let counts: &'static [u8] = match book {
         "GEN" => &[31,25,24,26,32,22,24,22,29,32,32,20,18,24,21,16,27,33,38,18,34,24,20,67,34,35,46,22,35,43,55,32,20,31,29,43,36,30,23,23,57,38,34,34,28,34,31,22,33,26],
         "EXO" => &[22,25,22,31,23,30,25,32,35,29,10,51,22,31,27,36,16,27,25,26,36,31,33,18,40,37,21,43,46,38,18,35,23,35,35,38,29,31,43,38],
         "LEV" => &[17,16,17,35,19,30,38,36,24,20,47,8,59,57,33,34,16,30,37,27,24,33,44,23,55,46,34],
@@ -41,7 +41,7 @@ pub fn eng_max_verse(book: &str, chapter: u16) -> Option<u16> {
         "HAG" => &[15,23],
         "ZEC" => &[21,13,10,14,11,15,14,23,17,12,17,14,9,21],
         "MAL" => &[14,17,18,6],
-        "MAT" => &[25,23,17,25,48,34,29,34,38,42,30,49,58,36,39,28,27,35,30,34,46,46,39,51,46,75,66,20],
+        "MAT" => &[25,23,17,25,48,34,29,34,38,42,30,50,58,36,39,28,27,35,30,34,46,46,39,51,46,75,66,20],
         "MRK" => &[45,28,35,41,43,56,37,38,50,52,33,44,37,72,47,20],
         "LUK" => &[80,52,38,44,39,49,50,56,62,42,54,59,35,35,32,31,37,43,48,47,38,71,56,53],
         "JHN" => &[51,25,36,54,47,71,53,59,41,42,57,50,38,31,27,33,26,40,42,31,25],
@@ -90,6 +90,11 @@ pub fn eng_max_verse(book: &str, chapter: u16) -> Option<u16> {
         "DAG" => &[21,49,97,37,31,28,28,27,27,21,45,13,64,42],
         _ => return None,
     };
+    Some(counts)
+}
+
+pub fn eng_max_verse(book: &str, chapter: u16) -> Option<u16> {
+    let counts = eng_book_verse_counts(book)?;
     let idx = chapter.checked_sub(1)? as usize;
     counts.get(idx).map(|&v| v as u16)
 }

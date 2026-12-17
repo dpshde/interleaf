@@ -32,6 +32,7 @@ interface InterleafWasmExports {
   wasm_export_html(ptr: number, len: number): number;
   wasm_export_csv(ptr: number, len: number): number;
   wasm_export_json(ptr: number, len: number): number;
+  wasm_eng_verse_counts(ptr: number, len: number): number;
 }
 
 let encoder: TextEncoder | null = null;
@@ -126,7 +127,8 @@ export type WasmFnName =
   | "wasm_export_obsidian"
   | "wasm_export_html"
   | "wasm_export_csv"
-  | "wasm_export_json";
+  | "wasm_export_json"
+  | "wasm_eng_verse_counts";
 
 export function callWasm(fn: WasmFnName, input: string): string {
   const ex = getExports();
@@ -149,4 +151,23 @@ export function callWasm(fn: WasmFnName, input: string): string {
   const outCopy = new Uint8Array(ex.memory.buffer, outPtr, outLen).slice();
   ex.dealloc(outPtr, outLen);
   return dec.decode(outCopy);
+}
+
+let cachedEngVerseCounts: Readonly<Record<string, readonly number[]>> | null = null;
+
+/**
+ * Canonical Paratext eng.vrs chapter verse counts (66 Protestant + 19 USFM 3.0 DC books),
+ * loaded once from `interleaf-core` via WASM as the single source of truth.
+ */
+export function getEngVerseCounts(): Readonly<Record<string, readonly number[]>> {
+  if (!cachedEngVerseCounts) {
+    cachedEngVerseCounts = JSON.parse(callWasm("wasm_eng_verse_counts", "")) as Record<string, number[]>;
+  }
+  return cachedEngVerseCounts;
+}
+
+export function engMaxVerse(book: string, chapter: number): number | null {
+  const chs = getEngVerseCounts()[book];
+  if (!chs || chapter < 1 || chapter > chs.length) return null;
+  return chs[chapter - 1];
 }

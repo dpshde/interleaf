@@ -13,6 +13,8 @@
     { "input": "ROM.7.24-8.4", "canonical": "ROM.7.24-8.4", "label": "Romans 7:24–8:4", "minVerses": 6 },
     { "input": "ROM.13.14", "canonical": "ROM.13.14", "label": "Romans 13:14", "verses": ["ROM.13.14"] },
     { "input": "ROM.13.15", "invalid": true },
+    { "input": "MAT.12.50", "canonical": "MAT.12.50", "label": "Matthew 12:50", "verses": ["MAT.12.50"] },
+    { "input": "MAT.12.51", "invalid": true },
     { "input": "ROM.99.1", "invalid": true },
     { "input": "ROM.8.999", "invalid": true },
     { "input": "TOB.4.15", "canonical": "TOB.4.15", "label": "Tobit 4:15", "verses": ["TOB.4.15"] },

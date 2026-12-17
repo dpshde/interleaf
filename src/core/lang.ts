@@ -1,5 +1,4 @@
 export * from "./bible";
-export * from "./v11n-eng";
 export * from "./provider";
 export * from "./parser";
 export * from "./format";
@@ -11,4 +10,4 @@ export * from "./git-bundle";
 export * from "./complete";
 export * from "./guide";
 export * from "./highlight";
-export { initInterleafWasm } from "./wasm-bridge";
+export { engMaxVerse, getEngVerseCounts, initInterleafWasm } from "./wasm-bridge";

@@ -1,9 +1,10 @@
 use interleaf_core::json::{parse_json, JsonVal};
 use interleaf_core::{
-    canonicalize_document, combine_documents_to_source, evaluate_query, format_document,
-    merge_documents, merge_leaf_for_sync, order_document_with_history, parse_actor, parse_document,
-    serialize_document, validate_where_expr, ActorKind, Artifact, Blame, ChainDef, CombineOptions,
-    CommitHistorySnapshot, DocHeader, LeafSourceFile, OrderMode, ParsedDocument, RuleDef,
+    canonicalize_document, combine_documents_to_source, eng_book_verse_counts, evaluate_query,
+    format_document, merge_documents, merge_leaf_for_sync, order_document_with_history,
+    parse_actor, parse_document, serialize_document, validate_where_expr, ActorKind, Artifact,
+    Blame, ChainDef, CombineOptions, CommitHistorySnapshot, DocHeader, LeafSourceFile, OrderMode,
+    ParsedDocument, RuleDef, BOOKS,
 };
 use interleaf_import::{
     detect_import_format, export_to_csv, export_to_html, export_to_json, export_to_markdown,
@@ -637,5 +638,31 @@ pub extern "C" fn wasm_export_csv(ptr: *const u8, len: usize) -> *mut u8 {
 pub extern "C" fn wasm_export_json(ptr: *const u8, len: usize) -> *mut u8 {
     let src = read_input(ptr, len);
     let json = export_to_json(src);
+    write_output(&json)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_eng_verse_counts(_ptr: *const u8, _len: usize) -> *mut u8 {
+    let mut json = String::with_capacity(6144);
+    json.push('{');
+    let mut first_book = true;
+    for book in BOOKS {
+        if let Some(counts) = eng_book_verse_counts(book.code) {
+            if !first_book {
+                json.push(',');
+            }
+            first_book = false;
+            push_json_escaped(&mut json, book.code);
+            json.push_str(":[");
+            for (i, &v) in counts.iter().enumerate() {
+                if i > 0 {
+                    json.push(',');
+                }
+                push_usize(&mut json, v as usize);
+            }
+            json.push(']');
+        }
+    }
+    json.push('}');
     write_output(&json)
 }

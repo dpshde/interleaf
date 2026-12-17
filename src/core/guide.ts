@@ -22,7 +22,7 @@ import {
   VALID_ORDER_BY_FIELDS,
   type QueryTarget,
 } from "./query";
-import { engMaxVerse } from "./v11n-eng";
+import { engMaxVerse } from "./wasm-bridge";
 
 const STYLES: readonly MarkStyle[] = [
   "gold",

@@ -18,7 +18,7 @@ pub use refs::{
     classify_ref_scope, compare_canonical_ref, extract_inline_refs, human_ref_label, lookup_book,
     parse_ref, ref_in_scope, ref_overlaps, BookMeta, ParsedRef, BOOKS,
 };
-pub use v11n_eng::eng_max_verse;
+pub use v11n_eng::{eng_book_verse_counts, eng_max_verse};
 pub use workspace::{
     canonicalize_document, collect_leaf_paths, combine_documents_to_source, merge_documents,
     merge_leaf_for_sync, normalize_tag, order_document, order_document_with_history,
@@ -41,6 +41,13 @@ mod tests {
         assert_eq!(parse_ref("GEN.1.1-2.3").unwrap().canonical, "GEN.1.1-2.3");
         assert_eq!(parse_ref("ROM.13.14").unwrap().canonical, "ROM.13.14");
         assert!(parse_ref("ROM.13.15").is_none());
+        assert_eq!(parse_ref("MAT.12.50").unwrap().canonical, "MAT.12.50");
+        assert!(parse_ref("MAT.12.51").is_none());
+        assert_eq!(eng_max_verse("MAT", 12), Some(50));
+        for book in BOOKS {
+            let counts = eng_book_verse_counts(book.code).expect("missing v11n counts for book");
+            assert_eq!(counts.len(), book.chapters as usize, "chapter count mismatch for {}", book.code);
+        }
         assert!(parse_ref("ROM.99.1").is_none());
     }
 
