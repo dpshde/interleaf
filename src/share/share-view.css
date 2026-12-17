@@ -472,15 +472,19 @@
 .sh-prov.is-ai {
   color: var(--ai);
   background: var(--ai-soft);
+  border: 1px solid color-mix(in srgb, var(--ai) 28%, transparent);
+  font-weight: 600;
   padding: 1px 6px;
-  border-radius: 3px;
+  border-radius: 4px;
 }
 
 .sh-prov.is-verified {
   color: var(--ok);
   background: var(--ok-soft);
+  border: 1px solid color-mix(in srgb, var(--ok) 28%, transparent);
+  font-weight: 600;
   padding: 1px 6px;
-  border-radius: 3px;
+  border-radius: 4px;
 }
 
 /* Cross-references & Reading touch logs */

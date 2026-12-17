@@ -9,6 +9,7 @@
  * - JSON Canvas v1.0 (`.canvas`, jsoncanvas.org) for Obsidian & OSS canvas tools
  */
 
+import { formatActorDisplay } from "../core/actor-display";
 import {
   BOOK_BY_CODE,
   expandRefToVerses,
@@ -511,7 +512,7 @@ export function emitXrefJsonCanvas(graph: XrefGraph, translation: Translation = 
     fromEnd: e.bidirectional ? "arrow" : "none",
     toEnd: "arrow",
     color: colorFor(classifyBlame(e.blame)),
-    label: e.chainName ? `${e.rel} · ${e.chainName}` : `${e.rel} (${e.blame.by})`,
+    label: e.chainName ? `${e.rel} · ${e.chainName}` : `${e.rel} (${formatActorDisplay(e.blame.by)})`,
   }));
 
   return JSON.stringify({ nodes: canvasNodes, edges: canvasEdges }, null, 2);

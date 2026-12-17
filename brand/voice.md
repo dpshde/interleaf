@@ -16,6 +16,7 @@ Use these terms consistently:
 - **WASM** (never spell out `WebAssembly` in landing or UI copy)
 - **artifact** (not "item" or "record") for a `.leaf` statement (`mark`, `xref`, `note`, `read`, `chain`, `rule`)
 - **proposed** / **verified** for AI provenance state (never "approved by AI" or "auto-verified")
+- **Author display in UI:** Keep raw `.leaf` syntax explicit (`by human:dylan`, `by ai:claude`), but in all rendered UI surfaces show human authors by name alone (`dylan`, `clara`) without the `human:` prefix, and reserve prominent `ai:<model>` syntax pills for AI-authored artifacts.
 - **margin note** or **sidenote** (not "comment" or "card")
 - **Paper** (light theme) and **Ink** (dark theme)
 - **`.leaf` file** (not "project" or "database")

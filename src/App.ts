@@ -67,6 +67,7 @@ import {
   SHORTCUT_COMMANDS,
   type ShortcutId,
 } from "./core/shortcuts";
+import { formatActorDisplay } from "./core/actor-display";
 import { computeLayersSignature, makeBlankLeafSource, sanitizeLayerFilename } from "./core/github-sync";
 import { defaultShareTitle, type ShareScopeKind } from "./core/share";
 import { hasSemanticLeafChanges } from "./core/workspace";
@@ -893,14 +894,17 @@ function parseEnumClause(
   } else if (field === "by" && op !== "in") {
     const actors = new Set<string>([ctx.activeActor, "ai:*", "source:tsk"]);
     for (const a of ctx.doc.artifacts) actors.add(a.blame.by);
-    rawOptions = Array.from(actors).map((v) => ({ value: v, label: v }));
+    rawOptions = Array.from(actors).map((v) => ({ value: v, label: formatActorDisplay(v) }));
     customLabel = "+ Custom author…";
   } else if (field === "verified" && op !== "in") {
     const verifiers = new Set<string>(["none", ctx.activeActor, "human:*"]);
     for (const a of ctx.doc.artifacts) {
       if (a.blame.verifiedBy) verifiers.add(a.blame.verifiedBy);
     }
-    rawOptions = Array.from(verifiers).map((v) => ({ value: v, label: v }));
+    rawOptions = Array.from(verifiers).map((v) => ({
+      value: v,
+      label: v === "none" ? "unverified" : formatActorDisplay(v),
+    }));
     customLabel = "+ Custom verifier…";
   } else if (field === "plan" && op !== "in") {
     const plans = new Set<string>(["Church 2026", ...ctx.allPlans]);
@@ -942,7 +946,13 @@ function parseEnumClause(
   const currentKey = value.toLowerCase();
   const matched = options.find((o) => o.value.toLowerCase() === currentKey);
   if (!matched) {
-    options.unshift({ value, label: value.replace(/^"|"$/g, "") });
+    const cleanLabel =
+      field === "by" || field === "verified"
+        ? value === "none"
+          ? "unverified"
+          : formatActorDisplay(value)
+        : value.replace(/^"|"$/g, "");
+    options.unshift({ value, label: cleanLabel });
   }
   return {
     field,
@@ -1003,7 +1013,7 @@ function buildFilterOptions(
       action: Msg.OmniToggleClause({ clause: `ref in ${sec}`, defaultTarget: "verses" }),
     })),
     // Blame & Provenance
-    { id: "b:mine", category: "Blame", label: `Mine (${activeActor})`, detail: `by = ${activeActor}`, action: Msg.OmniToggleClause({ clause: `by = ${activeActor}`, defaultTarget: "artifacts" }) },
+    { id: "b:mine", category: "Blame", label: `Mine (${formatActorDisplay(activeActor)})`, detail: `by = ${activeActor}`, action: Msg.OmniToggleClause({ clause: `by = ${activeActor}`, defaultTarget: "artifacts" }) },
     { id: "b:ai", category: "Blame", label: "Unverified AI", detail: "by = ai:* and verified = none", action: Msg.OmniToggleClause({ clause: "by = ai:* and verified = none", defaultTarget: "artifacts" }) },
     { id: "b:verified", category: "Blame", label: "Trusted / verified", detail: "trusted = true", action: Msg.OmniToggleClause({ clause: "trusted = true", defaultTarget: "artifacts" }) },
     { id: "b:tsk", category: "Blame", label: "Treasury of Scripture Knowledge", detail: "by = source:tsk", action: Msg.OmniToggleClause({ clause: "by = source:tsk", defaultTarget: "xrefs" }) },
@@ -3680,14 +3690,12 @@ function blamePill(h: Html.H<Msg>, blame: Blame, line?: number, endLine?: number
   const effectiveLine = fromLayer ? undefined : line;
   const effectiveEnd = fromLayer ? undefined : endLine;
   const pending = isUnverifiedAi(blame);
-  const label =
-    blame.actorKind === "human"
-      ? blame.actorId
-      : blame.actorKind === "source"
-        ? blame.actorId
-        : blame.actorKind === "rule"
-          ? "rule"
-          : `ai · ${blame.actorId.split("-")[0]}`;
+  const label = formatActorDisplay(blame.by, { compactAi: true }) || blame.actorId;
+  const tip = blame.verifiedBy
+    ? `${formatActorDisplay(blame.by)} · Verified by ${formatActorDisplay(blame.verifiedBy)}`
+    : blame.actorKind === "ai"
+      ? `${formatActorDisplay(blame.by)} (${blame.status})`
+      : formatActorDisplay(blame.by);
 
   return h.span.class("blame-row").children(
     fromLayer && sourceFile
@@ -3695,12 +3703,7 @@ function blamePill(h: Html.H<Msg>, blame: Blame, line?: number, endLine?: number
       : null,
     h.span
       .class("blame-pill", pending ? "is-ai" : blame.verifiedBy ? "is-verified" : "is-quiet")
-      .attr(
-        "title",
-        blame.verifiedBy
-          ? `Origin: ${blame.by} · Verified by ${blame.verifiedBy}`
-          : `Origin: ${blame.by} (${blame.status})`,
-      )
+      .attr("title", tip)
       .children(label, blame.verifiedBy ? " ✓" : pending ? " · proposed" : ""),
     pending && effectiveLine !== undefined
       ? h.button
@@ -8159,14 +8162,13 @@ export const App = Html.component({
                 h.div.class("disp-row").children(
                   h.span.class("disp-lbl").children("Author"),
                   h.div.class("disp-author-wrap").children(
-                    h.span.class("disp-author-pfx").children("human:"),
                     h.input
                       .class("disp-author-input")
                       .attr("type", "text")
-                      .attr("aria-label", "Author handle (human:<id>)")
+                      .attr("aria-label", "Author name")
                       .attr("spellcheck", "false")
                       .attr("autocomplete", "off")
-                      .attr("placeholder", activeHumanActor(model).replace(/^human:/i, ""))
+                      .attr("placeholder", formatActorDisplay(activeHumanActor(model)))
                       .value(model.authorDraft)
                       .on("input", ({ value }) => Msg.AuthorDraftInput({ value }))
                       .on("blur", Msg.CommitAuthor())
@@ -8912,7 +8914,16 @@ export const App = Html.component({
                                             const prevSection = i > 0 ? listEntries[i - 1].section : undefined;
                                             const groupHeader =
                                               omniData.isGrouped && entry.groupKey && entry.groupKey !== prevGroup
-                                                ? [h.div.key(`og:${entry.groupKey}:${idx}`).class("omni-group-head").children(entry.groupKey)]
+                                                ? [
+                                                    h.div
+                                                      .key(`og:${entry.groupKey}:${idx}`)
+                                                      .class("omni-group-head")
+                                                      .children(
+                                                        /^(human|source|group):/i.test(entry.groupKey)
+                                                          ? formatActorDisplay(entry.groupKey)
+                                                          : entry.groupKey,
+                                                      ),
+                                                  ]
                                                 : showAutoSections && entry.section && entry.section !== prevSection
                                                   ? [
                                                       h.div

@@ -487,8 +487,8 @@ fs.writeFileSync(
   <rect x="910" y="422" width="188" height="32" rx="3" fill="#5494e0" fill-opacity="0.24"/>
   <text x="642" y="446" font-family="Georgia, serif" font-size="23" fill="#1a1a1a">Therefore, there is now no condemnation for</text>
   <text x="642" y="482" font-family="Georgia, serif" font-size="23" fill="#1a1a1a">those who are in Christ Jesus.</text>
-  <text x="642" y="520" font-family="ui-monospace, monospace" font-size="12" fill="#5c5851">human:dylan · 1998  ·  human:clara · 2058  ·  <tspan fill="#1d6840" font-weight="600">verified</tspan></text>
-  <text x="642" y="604" font-family="ui-monospace, monospace" font-size="12.5" fill="#5c5851">~2 MB · 60 years · instant query</text>
+  <text x="642" y="520" font-family="ui-monospace, monospace" font-size="12" fill="#5c5851">dylan · 1998  ·  clara · 2058  ·  <tspan fill="#1d6840" font-weight="600">ai:claude ✓</tspan></text>
+  <text x="642" y="604" font-family="ui-monospace, monospace" font-size="12.5" fill="#5c5851">~2 MB · plain text · built for a century</text>
   <text x="1126" y="604" font-family="ui-monospace, monospace" font-size="12.5" font-weight="600" fill="#9d2b1b">.leaf</text>
 </svg>\n`,
 );

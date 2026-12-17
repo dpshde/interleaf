@@ -17,7 +17,7 @@ Interleaf is modeled on **historic interleaved Bibles**—printed Scripture boun
 - **Prove permanence in one glance.** Never use SaaS phone mockups, stock photography, dashboard card walls, neon gradients, or developer-terminal clichés. Let paper texture, typography, hairlines, and live `.leaf` artifacts carry the page.
 - **Scripture is the page; UI is whisper-quiet.** Chrome recedes into warm paper/sumi margins. Keep controls compact, low-verbosity, and free of filler words or duplicate labels.
 - **Clear separation of raw text and reading UI.** Raw `.leaf` source sits on full-bleed **Matte Sumi Ink (`#1B1A18`)**; calm reading, querying, and inspection sit on **Fold White / Washi Cream (`#F7F4EA`)**. Never nest a grey code card inside a paper card.
-- **Strict human–AI boundary.** Human study artifacts and AI-authored `proposed` artifacts are always visually distinct (`--w-ai` / `--ai` violet strictly for AI-proposed, `--w-ok` / `--ok` green strictly for human-`verified`). Verifying never erases original `by ai:...` attribution.
+- **Strict human–AI boundary:** Raw `.leaf` syntax stays strictly explicit (`by human:<id>`, `by ai:<model>`, `verified human:<id> YYYY-MM-DD`). In rendered UIs, humans are the default and render simply as their name (`dylan`, `clara`, `pastor-mark`)—never prefixing human names with `human:`. Reserve explicit prefixed syntax (`ai:<model>`) and prominent semantic pills (`--w-ai` / `--ai` violet for AI-proposed, `--w-ok` / `--ok` green for human-`verified`) strictly for AI-authored artifacts. Verifying never erases original `by ai:...` attribution.
 - **Zero-layout-shift interactivity.** Hovering, focusing, expanding rows, or switching active states must never jump, wrap toolbars, widen chips, or reflow neighboring columns.
 
 ### Hard Banned Patterns (Never Ship)
@@ -249,7 +249,7 @@ Landing uses **zero drop shadows**—depth comes strictly from surface ground co
   4. **Inline Artifact / Note Inspector (`.il-results-list`):** Hairline-separated rows (`date · ref · summary · provenance · chevron`). Clicking or pressing `Enter`/`Space` unfolds the full artifact right inside the row (`aria-expanded="true"`):
      - Multi-line outline notes render as clean `Literata` bullets with formatted `[[REF]]` links and `(G2631)` Strong's codes.
      - Marks render with inline highlight washes; chains and xrefs render with crisp inline SVG arrows (`→` / `↔`, never ugly raw ASCII `->`).
-     - Quiet borderless mono footer shows `#tags`, full provenance (`human:dylan · 2006-09-18` / `proposed · ai:...` / `verified ...`), and exact source line range (`L08–10`).
+     - Quiet borderless mono footer shows `#tags`, provenance (`dylan · 2006-09-18` for humans; prominent `ai:... · proposed` or `ai:... · verified by dylan` pills for AI), and exact source line range (`L08–10`).
      - Expanding a row simultaneously scrolls the top Sumi Ink `.leaf` pane and highlights every line in `line..endLine` (`data-focus="true"`).
      - Clicking `Verify` on an AI-proposed row targets that specific line (`verifyLineInSource`) while preserving original `by ai:...` attribution.
 

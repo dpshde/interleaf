@@ -607,6 +607,23 @@
   color: var(--ink-faint);
 }
 
+.gp-ai-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid color-mix(in srgb, var(--ai) 28%, transparent);
+  background: var(--ai-soft);
+  color: var(--ai);
+  font-weight: 600;
+}
+
+.gp-ai-pill.is-verified {
+  border-color: color-mix(in srgb, var(--ok) 28%, transparent);
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+
 .gp-mark-quote {
   color: inherit;
   padding: 1px 3px;

@@ -1399,11 +1399,39 @@
   font-weight: 500;
 }
 
+.il-detail-prov {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
 .il-detail-prov[data-ai="true"] {
   color: var(--w-ai);
 }
 
 .il-detail-prov[data-verified="true"] {
+  color: var(--w-ok);
+}
+
+.il-ai-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: var(--w-rad-xs);
+  border: 1px solid rgba(104, 62, 161, 0.28);
+  background: var(--w-ai-soft);
+  color: var(--w-ai);
+  font-family: var(--w-font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.il-ai-pill.is-verified {
+  border-color: rgba(29, 104, 64, 0.28);
+  background: var(--w-ok-soft);
   color: var(--w-ok);
 }
 

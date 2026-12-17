@@ -7,6 +7,7 @@
  *   context with inline phrase highlights) and full-bleed Matte Sumi Ink Raw `.leaf` syntax.
  */
 
+import { formatActorDisplay } from "../core/actor-display";
 import {
   BOOK_BY_CODE,
   expandRefToVerses,
@@ -101,16 +102,17 @@ function formatProvenanceBadge(
   const diffAuthor = headerBy !== blame.by;
   if (isAi) {
     if (blame.verifiedBy) {
+      const verifier = formatActorDisplay(blame.verifiedBy);
       parts.push(
         blame.verifiedDate
-          ? `${blame.by} · verified ${blame.verifiedBy} ${blame.verifiedDate}`
-          : `${blame.by} · verified ${blame.verifiedBy}`,
+          ? `${formatActorDisplay(blame.by)} · verified ${verifier} ${blame.verifiedDate}`
+          : `${formatActorDisplay(blame.by)} · verified ${verifier}`,
       );
     } else {
-      parts.push(`${blame.by} · proposed`);
+      parts.push(`${formatActorDisplay(blame.by)} · proposed`);
     }
   } else if (diffAuthor) {
-    parts.push(blame.by);
+    parts.push(formatActorDisplay(blame.by));
   }
   if (includeDate && blame.date && blame.date !== headerDate) {
     parts.push(blame.date);
@@ -352,7 +354,7 @@ function renderPrettyView(doc: ParsedDocument): HTMLElement {
   head.append(el("h1", "sh-doc-title", title));
 
   const metaParts: string[] = [];
-  if (headerBy) metaParts.push(headerBy);
+  if (headerBy) metaParts.push(formatActorDisplay(headerBy));
   if (headerDate) metaParts.push(headerDate);
   if (books.length > 0) {
     metaParts.push(`${books.length} ${books.length === 1 ? "book" : "books"}`);

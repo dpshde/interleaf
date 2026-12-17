@@ -13,6 +13,7 @@
 import { register, render } from "pele/core";
 import flowchart from "pele/diagrams/flowchart";
 import gitGraph from "pele/diagrams/gitGraph";
+import { formatActorDisplay } from "../core/actor-display";
 import { humanRefLabel, parseRef, readerHrefForRef, splitTextWithAtRefs, type Translation } from "../core/bible";
 import { buildDiffHunks, styleLeafDiffLine, type DiffLine } from "../core/diff";
 import {
@@ -190,7 +191,7 @@ function appendVerseWithMarks(
     if (s.start > cursor) parent.append(document.createTextNode(text.slice(cursor, s.start)));
     const markEl = el("mark", `gp-mark-quote gp-mark-${s.mark.style}`, text.slice(s.start, s.end));
     const tagStr = s.mark.tags.length > 0 ? `${s.mark.tags.join(" ")} · ` : "";
-    markEl.title = `${tagStr}${s.mark.blame.by}`;
+    markEl.title = `${tagStr}${formatActorDisplay(s.mark.blame.by)}`;
     parent.append(markEl);
     matchedMarkIds.add(s.mark.id);
     cursor = s.end;
@@ -979,7 +980,7 @@ export function mountGraphView(root: HTMLElement): void {
       const markStrip = el("div", "gp-unmatched-marks");
       for (const m of unmatchedMarks) {
         const span = el("span", `gp-mark-quote gp-mark-${m.style}`, m.quote ?? `${m.style} mark`);
-        span.title = m.blame.by;
+        span.title = formatActorDisplay(m.blame.by);
         markStrip.append(span);
       }
       scriptureSec.append(markStrip);
@@ -1003,10 +1004,21 @@ export function mountGraphView(root: HTMLElement): void {
       sec.append(el("h3", "gp-section-title", "Margin Notes"));
       for (const n of node.notes) {
         const isAi = classifyBlame(n.blame) === "ai";
+        const isAiOrigin = n.blame.actorKind === "ai";
         const item = el("div", `gp-sidenote${isAi ? " is-ai" : ""}`);
         appendFormattedNote(item, n.text, focusGraphRef);
-        const byStr = n.blame.verifiedBy ? `${n.blame.by} · verified` : isAi ? `proposed · ${n.blame.by}` : n.blame.by;
-        item.append(el("div", "gp-sidenote-meta", byStr));
+        const actorLabel = formatActorDisplay(n.blame.by);
+        const metaRow = el("div", "gp-sidenote-meta");
+        if (isAiOrigin) {
+          const pillCls = n.blame.verifiedBy ? "gp-ai-pill is-verified" : "gp-ai-pill";
+          const pillText = n.blame.verifiedBy
+            ? `${actorLabel} · verified by ${formatActorDisplay(n.blame.verifiedBy)}`
+            : `${actorLabel} · proposed`;
+          metaRow.append(el("span", pillCls, pillText));
+        } else {
+          metaRow.textContent = actorLabel;
+        }
+        item.append(metaRow);
         sec.append(item);
       }
       inspector.append(sec);
@@ -1019,9 +1031,10 @@ export function mountGraphView(root: HTMLElement): void {
       for (const ch of node.chains) {
         const block = el("div", "gp-chain-block");
         const headRow = el("div", "gp-chain-head");
+        const chainActor = formatActorDisplay(ch.blame.by);
         headRow.append(
           el("span", "gp-chain-name", ch.name),
-          el("span", "gp-link-meta", ch.rel && ch.rel !== "see" ? `${ch.rel} · ${ch.blame.by}` : ch.blame.by),
+          el("span", "gp-link-meta", ch.rel && ch.rel !== "see" ? `${ch.rel} · ${chainActor}` : chainActor),
         );
         const stops = el("div", "gp-chain-stops");
         ch.refs.forEach((r, idx) => {
@@ -1048,7 +1061,8 @@ export function mountGraphView(root: HTMLElement): void {
         const prov = classifyBlame(e.blame);
         const row = el("button", "gp-edge-row");
         row.type = "button";
-        row.title = e.rel && e.rel !== "see" ? `${e.rel} · ${e.blame.by}` : e.blame.by;
+        const edgeActor = formatActorDisplay(e.blame.by);
+        row.title = e.rel && e.rel !== "see" ? `${e.rel} · ${edgeActor}` : edgeActor;
 
         const left = el("span", "gp-edge-left");
         left.append(

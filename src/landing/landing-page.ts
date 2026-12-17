@@ -7,6 +7,7 @@ import {
   type AccountGrant,
   type AccountSyncStatus,
 } from "../core/account-sync";
+import { formatActorDisplay } from "../core/actor-display";
 import { humanRefLabel, parseRef } from "../core/bible";
 import { exportToMarkdown } from "../core/exporters";
 import { tokenizeScriptLine } from "../core/highlight";
@@ -160,13 +161,14 @@ function renderResultDetailHtml(
   let provHtml = "";
   if (blame) {
     if (blame.actorKind === "ai" && blame.status === "verified") {
-      const verStamp = [blame.verifiedBy, blame.verifiedDate].filter(Boolean).join(" ");
-      provHtml = `<span class="il-detail-prov" data-verified="true">verified ${escapeHtml(verStamp)} · from ${escapeHtml(blame.by)}</span>`;
+      const verifier = formatActorDisplay(blame.verifiedBy);
+      const verStamp = [verifier, blame.verifiedDate].filter(Boolean).join(" ");
+      provHtml = `<span class="il-detail-prov" data-verified="true"><span class="il-ai-pill is-verified">${escapeHtml(formatActorDisplay(blame.by))}</span> · verified by ${escapeHtml(verStamp)}</span>`;
     } else if (blame.actorKind === "ai") {
-      provHtml = `<span class="il-detail-prov" data-ai="true">proposed · ${escapeHtml(blame.by)}</span>`;
+      provHtml = `<span class="il-detail-prov" data-ai="true"><span class="il-ai-pill">${escapeHtml(formatActorDisplay(blame.by))} · proposed</span></span>`;
     } else {
       const dateStr = blame.date ?? item.date ?? "";
-      provHtml = `<span class="il-detail-prov">${escapeHtml(blame.by)}${dateStr ? ` · ${escapeHtml(dateStr)}` : ""}</span>`;
+      provHtml = `<span class="il-detail-prov">${escapeHtml(formatActorDisplay(blame.by))}${dateStr ? ` · ${escapeHtml(dateStr)}` : ""}</span>`;
     }
   }
 
@@ -685,7 +687,7 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
               </div>
               <div class="il-contrast-row" role="row">
                 <span class="il-contrast-col-theirs" role="cell">Cannot hand down to children.</span>
-                <span class="il-contrast-col-ours" role="cell">Pass one file; they add <code>by human:clara</code>.</span>
+                <span class="il-contrast-col-ours" role="cell">Pass one file; they add their own notes beside yours.</span>
               </div>
             </div>
 
@@ -1353,7 +1355,7 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
         <div class="il-timeline-detail-top">
           <div class="il-timeline-detail-meta">
             <span>${current.index} · ${current.year}</span>
-            <span>${escapeHtml(current.actor)}</span>
+            <span>${escapeHtml(formatActorDisplay(current.actor))}</span>
             <span>${escapeHtml(humanRefLabel(current.ref))}</span>
           </div>
           <button type="button" class="il-link-btn" data-action="inspect-fold-top">Open in workbench ↑</button>
@@ -1438,7 +1440,7 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
       ]);
       for (const art of doc.artifacts) {
         if (art.blame.actorKind === "human" && !authors.has(art.blame.by)) {
-          authors.set(art.blame.by, art.blame.by);
+          authors.set(art.blame.by, formatActorDisplay(art.blame.by));
         }
       }
       qbAuthorEl.innerHTML = Array.from(authors.entries())
@@ -1458,7 +1460,7 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
     }
 
     ensureOptionPresent(qbScopeEl, qbScope, humanRefLabel(qbScope));
-    ensureOptionPresent(qbAuthorEl, qbAuthor, qbAuthor);
+    ensureOptionPresent(qbAuthorEl, qbAuthor, formatActorDisplay(qbAuthor));
     ensureOptionPresent(qbTagEl, qbTag, qbTag);
 
     if (qbTargetEl.value !== qbTarget) qbTargetEl.value = qbTarget;
@@ -1521,11 +1523,12 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
           const dateLabel = item.date ?? item.blame?.date ?? todayIsoDate();
           const isAi = item.blame?.actorKind === "ai";
           const isVerified = item.blame?.status === "verified" && isAi;
-          const provLabel = isAi
+          const aiLabel = formatActorDisplay(item.blame?.by, { compactAi: true }) || "ai";
+          const provHtml = isAi
             ? isVerified
-              ? "verified · ai"
-              : "proposed · ai"
-            : item.blame?.by ?? "human:dylan";
+              ? `<span class="il-ai-pill is-verified">${escapeHtml(aiLabel)} ✓</span>`
+              : `<span class="il-ai-pill">${escapeHtml(aiLabel)} · proposed</span><button type="button" class="il-inline-verify" data-action="verify-ai" data-verify-line="${item.sourceLine ?? ""}">Verify</button>`
+            : escapeHtml(formatActorDisplay(item.blame?.by ?? "human:dylan"));
           const isExpanded = expandedResultKey === itemKey;
           const isSelected = isExpanded || (activeSourceLine !== null && item.sourceLine === activeSourceLine);
           let backingArtifact: Artifact | null = null;
@@ -1561,11 +1564,7 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
                 <span class="il-res-ref">${escapeHtml(humanRefLabel(item.ref))}</span>
                 <span class="il-res-summary">${renderResultSummaryHtml(item)}</span>
                 <span class="il-res-prov" data-ai="${isAi && !isVerified ? "true" : "false"}" data-verified="${isVerified ? "true" : "false"}">
-                  ${
-                    isAi && !isVerified
-                      ? `<span>proposed · ai</span><button type="button" class="il-inline-verify" data-action="verify-ai" data-verify-line="${item.sourceLine ?? ""}">Verify</button>`
-                      : escapeHtml(provLabel)
-                  }
+                  ${provHtml}
                 </span>
                 ${renderChevronSvg()}
               </div>
@@ -1808,7 +1807,11 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
             <span>${targets}</span>
           </div>
           <div class="il-after-meta">
-            <span>${escapeHtml(art.blame.by)}</span>
+            ${
+              art.blame.actorKind === "ai"
+                ? `<span class="il-ai-pill${art.blame.status === "verified" ? " is-verified" : ""}">${escapeHtml(formatActorDisplay(art.blame.by))}</span>`
+                : `<span>${escapeHtml(formatActorDisplay(art.blame.by))}</span>`
+            }
             <span>${art.bidirectional ? "mutual" : "one-way"}</span>
           </div>
         `,
@@ -2011,12 +2014,17 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
             .map((item) => {
               const isAi = item.blame?.actorKind === "ai";
               const isVerified = isAi && item.blame?.status === "verified";
-              const provText = isAi ? (isVerified ? "verified · ai" : "proposed · ai") : item.blame?.by ?? "";
+              const aiLabel = formatActorDisplay(item.blame?.by, { compactAi: true }) || "ai";
+              const provInner = isAi
+                ? isVerified
+                  ? `<span class="il-ai-pill is-verified">${escapeHtml(aiLabel)} ✓</span>`
+                  : `<span class="il-ai-pill">${escapeHtml(aiLabel)} · proposed</span>`
+                : escapeHtml(formatActorDisplay(item.blame?.by));
               return `
                 <div class="il-recipe-hit">
                   <span class="il-res-ref">${escapeHtml(humanRefLabel(item.ref))}</span>
                   <span class="il-recipe-hit-text">${renderResultSummaryHtml(item)}</span>
-                  <span class="il-recipe-hit-by" data-ai="${isAi && !isVerified ? "true" : "false"}" data-verified="${isVerified ? "true" : "false"}">${escapeHtml(provText)}</span>
+                  <span class="il-recipe-hit-by" data-ai="${isAi && !isVerified ? "true" : "false"}" data-verified="${isVerified ? "true" : "false"}">${provInner}</span>
                 </div>
               `;
             })
@@ -2028,6 +2036,7 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
   function renderProvenanceDemo(): void {
     const baseDoc = `by human:dylan\nv11n eng\n@ROM.8.15-17\n  xref <-> GAL.4.6 [rel quotes, by ai:gemini-4-neon, date 2026-02-18]\n`;
     const handle = userHandleFor(accountGrant);
+    const displayHandle = formatActorDisplay(handle);
     const activeDoc = provDemoVerified ? verifyLineInSource(baseDoc, 4, handle) : baseDoc;
     const activeLine = activeDoc.split("\n")[3]?.trim() ?? "";
     const parsed = parseDocument(activeDoc);
@@ -2056,10 +2065,10 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
       <div class="il-prov-state">
         <div class="il-prov-state-head">
           <span class="il-prov-label ${verified ? "il-prov-label--ok" : "il-prov-label--ai"}">
-            ${verified ? `${checkSvg}Verified by ${escapeHtml(handle)} · AI Attribution Preserved` : "Proposed · AI Draft"}
+            ${verified ? `${checkSvg}Verified by ${escapeHtml(displayHandle)} · AI Attribution Preserved` : "Proposed · AI Draft"}
           </span>
           <button type="button" class="il-mini-action" data-action="toggle-prov-demo" data-active="${verified ? "true" : "false"}">
-            ${verified ? "Reset to proposed" : `Verify as ${escapeHtml(handle)}`}
+            ${verified ? "Reset to proposed" : `Verify as ${escapeHtml(displayHandle)}`}
           </button>
         </div>
         <code class="il-prov-code">${renderedLineHtml}</code>
