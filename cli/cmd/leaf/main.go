@@ -543,7 +543,7 @@ func cmdMark(g globalOpts, args []string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	if _, _, err := st.AppendFragment(ctx, leaf.BuildFragment(*byFlag, ref, stmt.String())); err != nil {
+	if err := st.PatchFragment(ctx, leaf.BuildFragment(*byFlag, ref, stmt.String())); err != nil {
 		return err
 	}
 	fmt.Printf("Marked @%s (%s)\n", ref, style)
@@ -599,7 +599,7 @@ func cmdNote(g globalOpts, args []string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	if _, _, err := st.AppendFragment(ctx, leaf.BuildFragment(*byFlag, ref, stmt)); err != nil {
+	if err := st.PatchFragment(ctx, leaf.BuildFragment(*byFlag, ref, stmt)); err != nil {
 		return err
 	}
 	fmt.Printf("Saved margin note on @%s\n", ref)
@@ -641,7 +641,7 @@ func cmdLog(g globalOpts, args []string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	if _, _, err := st.AppendFragment(ctx, frag.String()); err != nil {
+	if err := st.PatchFragment(ctx, frag.String()); err != nil {
 		return err
 	}
 	fmt.Printf("Logged read on %s (%s)\n", strings.Join(fs.Args(), ", "), *dateFlag)
@@ -680,7 +680,7 @@ func cmdXref(g globalOpts, args []string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	if _, _, err := st.AppendFragment(ctx, leaf.BuildFragment(*byFlag, from, stmt)); err != nil {
+	if err := st.PatchFragment(ctx, leaf.BuildFragment(*byFlag, from, stmt)); err != nil {
 		return err
 	}
 	fmt.Printf("Linked @%s %s @%s (%s)\n", from, arrow, to, rel)

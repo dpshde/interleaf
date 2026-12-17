@@ -359,9 +359,9 @@ function parseNoteTextToOutlineBlocks(
 export function applyLeafMutations(
   currentSource: string,
   ops: readonly LeafMutationOp[],
-  ctx: { actor: string; todayIso: string },
+  ctx: { actor: string; todayIso: string; parsedDoc?: WorkerParsedDoc },
 ): { source: string; changed: boolean; libraryName: string } {
-  const parsed = parseDocumentWasm(currentSource);
+  const parsed = ctx.parsedDoc ?? parseDocumentWasm(currentSource);
   let title = parsed.header.title ?? "Personal";
   const v11n = parsed.header.v11n || "eng";
   const docBy = parsed.header.by || ctx.actor || "human:reader";
@@ -986,8 +986,9 @@ export function projectUserSnapshot(input: {
   rev: number;
   leafSource: string;
   sidecarEvents: readonly SidecarEvent[];
+  parsedDoc?: WorkerParsedDoc;
 }): UserLeafSnapshot {
-  const parsed = parseDocumentWasm(input.leafSource);
+  const parsed = input.parsedDoc ?? parseDocumentWasm(input.leafSource);
   const sidecar = projectSidecarEvents(input.sidecarEvents);
   const fallbackTs = isoDateToMs(parsed.header.date, Date.now());
 

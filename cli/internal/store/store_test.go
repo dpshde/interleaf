@@ -2,10 +2,14 @@ package store
 
 import (
 	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/dpshde/interleaf/cli/internal/client"
 	"github.com/dpshde/interleaf/cli/internal/leaf"
 )
 
@@ -56,5 +60,70 @@ func TestLocalStoreOfflineLifecycle(t *testing.T) {
 	_, _, changed, err := s.Refresh(ctx)
 	if err != nil || changed {
 		t.Fatalf("expected unchanged refresh, got changed=%v err=%v", changed, err)
+	}
+
+	// PatchFragment persists cleanly in a single atomic write
+	if err := s.PatchFragment(ctx, "@JHN.3.16\n  note \"Quick CLI note\"\n"); err != nil {
+		t.Fatalf("PatchFragment failed: %v", err)
+	}
+	reloaded, _, err := s.Load(ctx)
+	if err != nil {
+		t.Fatalf("Load after PatchFragment failed: %v", err)
+	}
+	if reloaded.Summary().Notes != 2 {
+		t.Fatalf("expected 2 notes after PatchFragment, got %+v", reloaded.Summary())
+	}
+}
+
+func TestRemoteStorePatchAndAppendSingleRTT(t *testing.T) {
+	var methods []string
+	var accepts []string
+	rev := 1
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		methods = append(methods, r.Method)
+		accepts = append(accepts, r.Header.Get("Accept"))
+		if r.Method != http.MethodPatch || r.URL.Path != "/v1/leaf" {
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+			http.Error(w, "unexpected", http.StatusBadRequest)
+			return
+		}
+		_, _ = io.ReadAll(r.Body)
+		rev++
+		w.Header().Set("ETag", `"`+string(rune('0'+rev))+`"`)
+		if strings.Contains(r.Header.Get("Accept"), "text/plain") {
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			_, _ = w.Write([]byte("by human:dylan\n\n@JHN.3.16\n  note \"One RTT note\"\n"))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true,"rev":2,"changed":true,"added":1,"strategy":"union-merge"}`))
+	}))
+	defer srv.Close()
+
+	rs := NewRemoteStore(client.New(srv.URL, "tok_test"))
+	ctx := context.Background()
+
+	// PatchFragment must complete in exactly 1 PATCH RTT with no GET
+	if err := rs.PatchFragment(ctx, "@JHN.3.16\n  note \"One RTT note\"\n"); err != nil {
+		t.Fatalf("RemoteStore.PatchFragment failed: %v", err)
+	}
+	if len(methods) != 1 || methods[0] != http.MethodPatch {
+		t.Fatalf("expected exactly 1 PATCH request, got %v", methods)
+	}
+	if rs.Info().Rev != 2 || rs.Info().ETag != `"2"` {
+		t.Fatalf("unexpected store info after PatchFragment: %+v", rs.Info())
+	}
+
+	// AppendFragment must complete in exactly 1 PATCH (Accept: text/plain) RTT with no follow-up GET
+	doc, raw, err := rs.AppendFragment(ctx, "@JHN.3.16\n  note \"One RTT note\"\n")
+	if err != nil {
+		t.Fatalf("RemoteStore.AppendFragment failed: %v", err)
+	}
+	if len(methods) != 2 || methods[1] != http.MethodPatch || !strings.Contains(accepts[1], "text/plain") {
+		t.Fatalf("expected 1 text/plain PATCH request for AppendFragment, got methods=%v accepts=%v", methods, accepts)
+	}
+	if doc.Summary().Notes != 1 || doc.Rev != 3 || !strings.Contains(raw, "One RTT note") {
+		t.Fatalf("unexpected doc/raw from AppendFragment: summary=%+v rev=%d raw=%q", doc.Summary(), doc.Rev, raw)
 	}
 }

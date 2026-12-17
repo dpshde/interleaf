@@ -329,6 +329,9 @@ function extractStats(snap: ServerSnapshot | undefined): AccountLeafStats | unde
   };
 }
 
+const EDIT_COALESCE_MS = 350;
+const IN_FLIGHT_STALE_MS = 5_000;
+
 export class LiveAccountClient {
   private ws: WebSocket | null = null;
   private grant: AccountGrant | null = null;
@@ -339,6 +342,59 @@ export class LiveAccountClient {
   private opSeq = 0;
   private refreshing = false;
   private listeners = new Set<(ev: AccountEvent) => void>();
+  private pendingEdit: { source: string; forceUnion: boolean } | null = null;
+  private editTimer: ReturnType<typeof setTimeout> | null = null;
+  private inFlightOpId: string | null = null;
+  private inFlightSince = 0;
+  private lastSendAt = 0;
+  private lifecycleBound = false;
+
+  private readonly onPageHide = (): void => {
+    this.flushPendingEdit(true);
+  };
+
+  private readonly onVisibilityChange = (): void => {
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+      this.flushPendingEdit(true);
+    }
+  };
+
+  private bindLifecycleFlush(): void {
+    if (this.lifecycleBound || typeof window === "undefined") return;
+    window.addEventListener("pagehide", this.onPageHide);
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", this.onVisibilityChange);
+    }
+    this.lifecycleBound = true;
+  }
+
+  private unbindLifecycleFlush(): void {
+    if (!this.lifecycleBound || typeof window === "undefined") return;
+    window.removeEventListener("pagehide", this.onPageHide);
+    if (typeof document !== "undefined") {
+      document.removeEventListener("visibilitychange", this.onVisibilityChange);
+    }
+    this.lifecycleBound = false;
+  }
+
+  private hasActiveInFlight(): boolean {
+    if (this.inFlightOpId === null) return false;
+    if (Date.now() - this.inFlightSince >= IN_FLIGHT_STALE_MS) {
+      this.inFlightOpId = null;
+      this.inFlightSince = 0;
+      return false;
+    }
+    return true;
+  }
+
+  private clearInFlight(opId?: string): void {
+    if (opId && this.inFlightOpId && this.inFlightOpId !== opId) return;
+    this.inFlightOpId = null;
+    this.inFlightSince = 0;
+    if (this.pendingEdit && this.editTimer === null) {
+      this.flushPendingEdit(false);
+    }
+  }
 
   public subscribe(fn: (ev: AccountEvent) => void): () => void {
     this.listeners.add(fn);
@@ -388,6 +444,7 @@ export class LiveAccountClient {
     this.grant = grant;
     this.baseSource = initialBaseSource;
     this.backoffMs = 1000;
+    this.bindLifecycleFlush();
     this.openSocket();
   }
 
@@ -404,6 +461,7 @@ export class LiveAccountClient {
       if (this.ws !== ws) return;
       this.backoffMs = 1000;
       this.emit({ type: "status", status: "connected", userId: active.userId, userName: active.userName });
+      this.clearInFlight();
     };
 
     ws.onmessage = (event) => {
@@ -411,6 +469,7 @@ export class LiveAccountClient {
       try {
         const msg = JSON.parse(String(event.data)) as {
           type?: string;
+          opId?: string;
           rev?: number;
           originClientId?: string | null;
           snapshot?: ServerSnapshot;
@@ -441,6 +500,7 @@ export class LiveAccountClient {
             stats: extractStats(msg.snapshot),
             coldBackup: msg.snapshot.coldBackup,
           });
+          if (self) this.clearInFlight(msg.opId);
         } else if (msg.type === "ack" && typeof msg.snapshot?.leafSource === "string") {
           this.baseSource = msg.snapshot.leafSource;
           this.emit({
@@ -453,9 +513,12 @@ export class LiveAccountClient {
             stats: extractStats(msg.snapshot),
             coldBackup: msg.snapshot.coldBackup,
           });
+          this.clearInFlight(msg.opId);
         } else if (msg.type === "poke") {
+          this.clearInFlight(msg.opId);
           void this.fetchSnapshot();
         } else if (msg.type === "error") {
+          this.clearInFlight(msg.opId);
           this.emit({
             type: "error",
             error: msg.error || "route.bible account sync error.",
@@ -469,6 +532,7 @@ export class LiveAccountClient {
     ws.onclose = (ev) => {
       if (this.ws !== ws) return;
       this.ws = null;
+      this.clearInFlight();
       if (!this.grant || this.grant.userId !== active.userId) return;
 
       if (ev.code === 4001) {
@@ -548,6 +612,70 @@ export class LiveAccountClient {
     const active = this.grant;
     if (!active) return;
     const forceUnion = Boolean(opts.forceUnion);
+    if (forceUnion) {
+      if (this.editTimer !== null) {
+        clearTimeout(this.editTimer);
+        this.editTimer = null;
+      }
+      this.pendingEdit = null;
+      this.dispatchEdit(source, true, false);
+      return;
+    }
+
+    const inFlight = this.hasActiveInFlight();
+    if (
+      !inFlight &&
+      this.pendingEdit === null &&
+      this.baseSource !== null &&
+      source.replace(/\r\n/g, "\n").trim() === this.baseSource.replace(/\r\n/g, "\n").trim()
+    ) {
+      return;
+    }
+
+    const now = Date.now();
+    // Leading-edge immediate send for discrete actions (single note, highlight, xref);
+    // rapid typing bursts (Script/Raw EditorInput) and overlapping in-flight syncs coalesce cleanly.
+    if (!inFlight && this.editTimer === null && now - this.lastSendAt >= EDIT_COALESCE_MS) {
+      this.dispatchEdit(source, false, false);
+      return;
+    }
+
+    this.pendingEdit = {
+      source,
+      forceUnion: Boolean(this.pendingEdit?.forceUnion),
+    };
+    if (this.editTimer !== null) {
+      clearTimeout(this.editTimer);
+    }
+    this.editTimer = setTimeout(() => {
+      this.editTimer = null;
+      this.flushPendingEdit(false);
+    }, EDIT_COALESCE_MS);
+  }
+
+  public flushPendingEdit(forceImmediate = false): void {
+    if (!this.grant || !this.pendingEdit) return;
+    if (!forceImmediate && this.hasActiveInFlight()) {
+      if (this.editTimer === null) {
+        this.editTimer = setTimeout(() => {
+          this.editTimer = null;
+          this.flushPendingEdit(false);
+        }, EDIT_COALESCE_MS);
+      }
+      return;
+    }
+    if (this.editTimer !== null) {
+      clearTimeout(this.editTimer);
+      this.editTimer = null;
+    }
+    const next = this.pendingEdit;
+    this.pendingEdit = null;
+    this.dispatchEdit(next.source, next.forceUnion, forceImmediate);
+  }
+
+  private dispatchEdit(source: string, forceUnion: boolean, keepalive: boolean): void {
+    const active = this.grant;
+    if (!active) return;
     if (
       !forceUnion &&
       this.baseSource !== null &&
@@ -555,7 +683,8 @@ export class LiveAccountClient {
     ) {
       return;
     }
-    const opId = `${this.clientId}-${Date.now()}-${++this.opSeq}`;
+    const now = Date.now();
+    const opId = `${this.clientId}-${now}-${++this.opSeq}`;
     const baseSource = forceUnion ? null : this.baseSource;
     const framePayload = JSON.stringify({
       type: "sync",
@@ -563,6 +692,9 @@ export class LiveAccountClient {
       source,
       baseSource,
     });
+    this.lastSendAt = now;
+    this.inFlightOpId = opId;
+    this.inFlightSince = now;
 
     if (
       this.ws &&
@@ -580,6 +712,7 @@ export class LiveAccountClient {
     // HTTP /api/me/sync fallback when socket is connecting/reconnecting or payload is large
     void fetch(`${active.origin}/api/me/sync`, {
       method: "POST",
+      keepalive,
       headers: {
         "Content-Type": "application/json",
         Accept: "application/json",
@@ -623,6 +756,9 @@ export class LiveAccountClient {
       })
       .catch(() => {
         // IndexedDB holds the edit safely; reconnect will sync
+      })
+      .finally(() => {
+        this.clearInFlight(opId);
       });
   }
 
@@ -791,6 +927,15 @@ export class LiveAccountClient {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
+    if (this.editTimer !== null) {
+      clearTimeout(this.editTimer);
+      this.editTimer = null;
+    }
+    this.pendingEdit = null;
+    this.inFlightOpId = null;
+    this.inFlightSince = 0;
+    this.lastSendAt = 0;
+    this.unbindLifecycleFlush();
     if (this.ws) {
       const sock = this.ws;
       this.ws = null;

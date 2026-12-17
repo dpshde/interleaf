@@ -1021,12 +1021,34 @@ export function evalWhereExpression(
   return { ok: true, value: evalWhereAst(parsed.ast, ctx) };
 }
 
+function astDependsOnDoc(ast: WhereAst): boolean {
+  switch (ast.kind) {
+    case "true":
+      return false;
+    case "not":
+      return astDependsOnDoc(ast.expr);
+    case "and":
+    case "or":
+      return astDependsOnDoc(ast.left) || astDependsOnDoc(ast.right);
+    case "cmp": {
+      const f = ast.field.toLowerCase();
+      return f === "has" || f === "links";
+    }
+  }
+}
+
 export function evaluateRules(
   doc: ParsedDocument,
   activeTranslation: Translation,
   provider: StudyProvider = emptyStudyProvider,
 ): readonly MarkArtifact[] {
+  if (doc.rules.length === 0) return [];
   const out: MarkArtifact[] = [];
+  const verses = provider.verses;
+  const idx = verses.length > 0 ? getVerseSearchIndex(provider) : null;
+  const firstText = verses.length > 0 ? (verses[0].text[activeTranslation] ?? "") : "";
+  const lastText = verses.length > 0 ? (verses[verses.length - 1].text[activeTranslation] ?? "") : "";
+
   for (const rule of doc.rules) {
     if (!rule.style) continue;
     const parsed = parseWhereAst(rule.whereExpr);
@@ -1038,42 +1060,88 @@ export function evaluateRules(
     );
     const textMatch = /\btext(?:\[[A-Za-z0-9_-]+\])?\s*~\s*"([^"]+)"/.exec(rule.whereExpr);
     const rulePhraseQuote = strongsMentioned.length === 0 && textMatch ? textMatch[1] : null;
+    const cacheable = idx !== null && !astDependsOnDoc(parsed.ast);
+    const cacheKey = cacheable ? `${activeTranslation}\0${rule.whereExpr}` : "";
 
-    for (const verse of provider.verses) {
-      const matched = evalWhereAst(parsed.ast, {
-        ref: verse.ref,
-        verse,
+    let matchedVerses: readonly CachedRuleMatch[] | null = null;
+    if (cacheable && idx) {
+      const hit = idx.ruleMatches.get(cacheKey);
+      if (hit && hit.first === firstText && hit.last === lastText) {
+        matchedVerses = hit.matches;
+      }
+    }
+
+    if (matchedVerses === null) {
+      const requiredStrongs = extractRequiredStrongsCode(parsed.ast);
+      const candidates =
+        requiredStrongs && idx
+          ? (idx.byStrongs.get(requiredStrongs) ?? [])
+          : verses;
+      const computed: CachedRuleMatch[] = [];
+      const ctx: {
+        ref: string;
+        verse: VerseEntry | undefined;
+        activeTranslation: Translation;
+        docArtifacts: readonly Artifact[];
+        docChains: readonly ChainDef[];
+        provider: StudyProvider;
+      } = {
+        ref: "",
+        verse: undefined,
         activeTranslation,
         docArtifacts: doc.artifacts,
         docChains: doc.chains,
         provider,
-      });
-      if (matched) {
-        const matchedStrongs = strongsMentioned.filter((code) => verse.strongs.includes(code));
-        out.push({
-          kind: "mark",
-          id: rule.sourceFile ? `rule:${rule.sourceFile}:${rule.line}:${verse.ref}` : `rule:${rule.line}:${verse.ref}`,
-          line: rule.line,
-          endLine: rule.endLine,
-          ref: verse.ref,
-          style: rule.style,
-          quote: rulePhraseQuote,
-          tr: null,
-          tags: rule.tags,
-          sourceFile: rule.sourceFile,
-          blame: {
-            by: `rule:${ruleSlug || "unnamed"}`,
-            actorKind: "rule",
-            actorId: ruleSlug || "unnamed",
-            status: rule.blame.status,
-            verifiedBy: rule.blame.verifiedBy,
-            verifiedDate: rule.blame.verifiedDate,
-            date: rule.blame.date,
-          },
-          ruleName: rule.name,
-          matchedStrongs,
-        });
+      };
+      for (let i = 0; i < candidates.length; i++) {
+        const verse = candidates[i];
+        ctx.ref = verse.ref;
+        ctx.verse = verse;
+        if (evalWhereAst(parsed.ast, ctx)) {
+          const matchedStrongs =
+            strongsMentioned.length > 0
+              ? strongsMentioned.filter((code) => verse.strongs.includes(code))
+              : [];
+          computed.push({ ref: verse.ref, matchedStrongs });
+        }
       }
+      matchedVerses = computed;
+      if (cacheable && idx) {
+        if (idx.ruleMatches.size >= 64) {
+          const oldest = idx.ruleMatches.keys().next().value;
+          if (oldest !== undefined) idx.ruleMatches.delete(oldest);
+        }
+        idx.ruleMatches.set(cacheKey, { first: firstText, last: lastText, matches: computed });
+      }
+    }
+
+    const blame: Blame = {
+      by: `rule:${ruleSlug || "unnamed"}`,
+      actorKind: "rule",
+      actorId: ruleSlug || "unnamed",
+      status: rule.blame.status,
+      verifiedBy: rule.blame.verifiedBy,
+      verifiedDate: rule.blame.verifiedDate,
+      date: rule.blame.date,
+    };
+    const idPrefix = rule.sourceFile ? `rule:${rule.sourceFile}:${rule.line}:` : `rule:${rule.line}:`;
+    for (let i = 0; i < matchedVerses.length; i++) {
+      const m = matchedVerses[i];
+      out.push({
+        kind: "mark",
+        id: `${idPrefix}${m.ref}`,
+        line: rule.line,
+        endLine: rule.endLine,
+        ref: m.ref,
+        style: rule.style,
+        quote: rulePhraseQuote,
+        tr: null,
+        tags: rule.tags,
+        sourceFile: rule.sourceFile,
+        blame,
+        ruleName: rule.name,
+        matchedStrongs: m.matchedStrongs,
+      });
     }
   }
   return out;
@@ -1358,10 +1426,19 @@ function sortResultItems(items: QueryResultItem[], orderBy: QueryOrderBy): void 
   });
 }
 
+interface CachedRuleMatch {
+  readonly ref: string;
+  readonly matchedStrongs: readonly string[];
+}
+
 interface VerseSearchIndex {
   readonly len: number;
   readonly byStrongs: Map<string, VerseEntry[]>;
   readonly lowerByTr: Map<string, { readonly first: string; readonly last: string; readonly lower: string[] }>;
+  readonly ruleMatches: Map<
+    string,
+    { readonly first: string; readonly last: string; readonly matches: readonly CachedRuleMatch[] }
+  >;
   lastPlainTr: string;
   lastPlainQuery: string;
   lastPlainIndices: number[] | null;
@@ -1391,6 +1468,7 @@ function getVerseSearchIndex(provider: StudyProvider): VerseSearchIndex {
     len: verses.length,
     byStrongs,
     lowerByTr: new Map(),
+    ruleMatches: new Map(),
     lastPlainTr: "",
     lastPlainQuery: "",
     lastPlainIndices: null,

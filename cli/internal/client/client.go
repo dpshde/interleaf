@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -260,6 +261,49 @@ func (c *Client) Patch(ctx context.Context, fragment, idempotencyKey string) (*P
 		out.ETag = fmt.Sprintf(`"%d"`, out.Rev)
 	}
 	return &out, nil
+}
+
+func parseEtagRev(etag string) int {
+	trimmed := strings.TrimSpace(etag)
+	trimmed = strings.TrimPrefix(trimmed, "W/")
+	trimmed = strings.Trim(trimmed, `"`)
+	n, err := strconv.Atoi(trimmed)
+	if err != nil || n < 0 {
+		return 0
+	}
+	return n
+}
+
+// PatchText appends/merges a `.leaf` fragment via `PATCH /v1/leaf` with `Accept: text/plain`
+// and returns the merged `.leaf` text + ETag + rev in a single HTTP round-trip.
+func (c *Client) PatchText(ctx context.Context, fragment, idempotencyKey string) (raw, etag string, rev int, err error) {
+	req, err := c.newRequest(ctx, http.MethodPatch, "/v1/leaf", strings.NewReader(fragment))
+	if err != nil {
+		return "", "", 0, err
+	}
+	req.Header.Set("Content-Type", "text/plain; charset=utf-8")
+	req.Header.Set("Accept", "text/plain")
+	if idempotencyKey != "" {
+		req.Header.Set("Idempotency-Key", idempotencyKey)
+	}
+	resp, err := c.httpClient().Do(req)
+	if err != nil {
+		return "", "", 0, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return "", "", 0, readAPIError(resp, "PATCH /v1/leaf")
+	}
+	if resp.StatusCode != http.StatusOK {
+		return "", "", 0, readAPIError(resp, "PATCH /v1/leaf")
+	}
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return "", "", 0, err
+	}
+	etag = resp.Header.Get("ETag")
+	rev = parseEtagRev(etag)
+	return string(body), etag, rev, nil
 }
 
 // PutResult is returned by `PUT /v1/leaf`.

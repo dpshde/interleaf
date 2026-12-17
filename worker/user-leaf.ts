@@ -277,6 +277,8 @@ export class UserLeafEngine {
   private readonly fetchImpl?: typeof fetch;
   private readonly now: () => number;
   private initialized = false;
+  private cachedDocSource: string | null = null;
+  private cachedDoc: WorkerParsedDoc | null = null;
 
   constructor(opts: UserLeafEngineOptions) {
     this.sql = opts.sql;
@@ -462,12 +464,28 @@ export class UserLeafEngine {
     }));
   }
 
-  public buildSnapshot(userId: string): UserLeafSnapshot {
+  private getParsedDoc(source: string): WorkerParsedDoc {
+    if (this.cachedDocSource === source && this.cachedDoc !== null) {
+      return this.cachedDoc;
+    }
+    const parsed = parseDocumentWasm(source);
+    this.cachedDocSource = source;
+    this.cachedDoc = parsed;
+    return parsed;
+  }
+
+  private cacheParsedDoc(source: string, parsed: WorkerParsedDoc): void {
+    this.cachedDocSource = source;
+    this.cachedDoc = parsed;
+  }
+
+  public buildSnapshot(userId: string, preParsed?: WorkerParsedDoc): UserLeafSnapshot {
     this.ensureSchema();
     const leafSource = this.ensureInitializedLeaf(userId);
     const meta = this.libraryMeta(userId);
     const actor = this.getMeta("actor") || userActorFromName(meta.name, userId);
     const sidecarEvents = this.listSidecarEvents();
+    const parsedDoc = preParsed ?? this.getParsedDoc(leafSource);
     const snap = projectUserSnapshot({
       userId: meta.id || userId,
       libraryName: meta.name,
@@ -475,6 +493,7 @@ export class UserLeafEngine {
       rev: this.currentRev(),
       leafSource,
       sidecarEvents,
+      parsedDoc,
     });
     return {
       ...snap,
@@ -837,13 +856,37 @@ export class UserLeafEngine {
       };
     }
 
-    const merged = mergeLeafForSyncWasm(input.source, currentSource, input.baseSource);
-    const nextSource = formatDocumentWasm(merged.merged);
+    const normSrc = (s: string) => s.replace(/\r\n/g, "\n").trim();
+    const incomingNorm = normSrc(input.source);
+    const currentNorm = normSrc(currentSource);
+    const baseNorm = input.baseSource !== null ? normSrc(input.baseSource) : null;
+    const merged =
+      incomingNorm === currentNorm
+        ? {
+            merged: currentSource,
+            changed: false,
+            strategy: "identical",
+            stats: { keptLocal: 0, keptRemote: 0, respectedDeletions: 0 },
+          }
+        : baseNorm !== null && baseNorm === currentNorm
+          ? {
+              merged: input.source,
+              changed: false,
+              strategy: "fast-forward-local",
+              stats: { keptLocal: 1, keptRemote: 0, respectedDeletions: 0 },
+            }
+          : baseNorm !== null && baseNorm === incomingNorm
+            ? {
+                merged: currentSource,
+                changed: true,
+                strategy: "fast-forward-remote",
+                stats: { keptLocal: 0, keptRemote: 1, respectedDeletions: 0 },
+              }
+            : mergeLeafForSyncWasm(input.source, currentSource, input.baseSource);
 
-    // Ignore formatting-only syncs (tag swaps, block reordering, whitespace) from external clients
-    // so they never bump rev, wake cold-backup alarms, or produce fruitless Git commits.
-    if (!hasSemanticLeafChanges(currentSource, nextSource)) {
-      const snap = this.buildSnapshot(input.userId);
+    const prevDoc = this.getParsedDoc(currentSource);
+    if (merged.strategy === "identical" || merged.strategy === "fast-forward-remote") {
+      const snap = this.buildSnapshot(input.userId, prevDoc);
       return {
         ok: true,
         rev: snap.rev,
@@ -854,7 +897,28 @@ export class UserLeafEngine {
       };
     }
 
-    const parsedNext = parseDocumentWasm(nextSource);
+    const nextSource = formatDocumentWasm(merged.merged);
+    const parsedNext =
+      nextSource === input.source
+        ? parsedIncoming
+        : nextSource === currentSource
+          ? prevDoc
+          : parseDocumentWasm(nextSource);
+
+    // Ignore formatting-only syncs (tag swaps, block reordering, whitespace) from external clients
+    // so they never bump rev, wake cold-backup alarms, or produce fruitless Git commits.
+    if (!hasSemanticLeafChanges(currentSource, nextSource, { prevDoc, nextDoc: parsedNext })) {
+      const snap = this.buildSnapshot(input.userId, prevDoc);
+      return {
+        ok: true,
+        rev: snap.rev,
+        source: snap.leafSource,
+        strategy: "unchanged",
+        entryCount: snap.highlights.length + snap.blocks.length + snap.reads.length,
+        snapshot: snap,
+      };
+    }
+
     if (parsedNext.header.title?.trim()) {
       this.setMeta("library_name", parsedNext.header.title.trim().slice(0, 80));
     }
@@ -866,6 +930,7 @@ export class UserLeafEngine {
     const leafRev = this.bumpLeafRev();
     const entryCount = countParsedEntries(parsedNext);
     this.setMeta("source", nextSource);
+    this.cacheParsedDoc(nextSource, parsedNext);
     this.recordLeafRev(leafRev, nextSource);
     this.setMeta("last_direct_leaf_rev", String(rev));
     this.markColdBackupDirty();
@@ -878,7 +943,7 @@ export class UserLeafEngine {
       this.now(),
     );
 
-    const snapshot = this.buildSnapshot(input.userId);
+    const snapshot = this.buildSnapshot(input.userId, parsedNext);
     this.broadcastFn({ rev, leafRev, leafChanged: true, actor, snapshot, originClientId: input.originClientId });
     return {
       ok: true,
@@ -923,14 +988,18 @@ export class UserLeafEngine {
     let changedLeaf = false;
     let changedAnything = false;
 
+    let activeParsedDoc: WorkerParsedDoc | undefined;
     if (input.ops.length > 0) {
-      const res = applyLeafMutations(currentSource, input.ops, { actor, todayIso });
-      if (hasSemanticLeafChanges(currentSource, res.source)) {
+      const prevDoc = this.getParsedDoc(currentSource);
+      const res = applyLeafMutations(currentSource, input.ops, { actor, todayIso, parsedDoc: prevDoc });
+      const parsedNext = res.source === currentSource ? prevDoc : parseDocumentWasm(res.source);
+      if (hasSemanticLeafChanges(currentSource, res.source, { prevDoc, nextDoc: parsedNext })) {
         this.setMeta("library_name", res.libraryName);
         rev = this.bumpRev();
         const leafRev = this.bumpLeafRev();
-        const entryCount = countParsedEntries(parseDocumentWasm(res.source));
+        const entryCount = countParsedEntries(parsedNext);
         this.setMeta("source", res.source);
+        this.cacheParsedDoc(res.source, parsedNext);
         this.recordLeafRev(leafRev, res.source);
         this.setMeta("last_direct_leaf_rev", String(rev));
         this.markColdBackupDirty();
@@ -942,8 +1011,11 @@ export class UserLeafEngine {
           JSON.stringify({ opCount: input.ops.length, entryCount }),
           this.now(),
         );
+        activeParsedDoc = parsedNext;
         changedLeaf = true;
         changedAnything = true;
+      } else {
+        activeParsedDoc = prevDoc;
       }
     }
 
@@ -955,7 +1027,7 @@ export class UserLeafEngine {
       if (sideRes.accepted > 0) changedAnything = true;
     }
 
-    const snapshot = this.buildSnapshot(input.userId);
+    const snapshot = this.buildSnapshot(input.userId, activeParsedDoc);
     if (changedAnything) {
       this.broadcastFn({
         rev: snapshot.rev,
@@ -1464,7 +1536,7 @@ export class UserLeafEngine {
 
       const formatKind = negotiateLeafAccept(request.headers.get("accept"));
       if (formatKind === "json") {
-        const parsed = parseDocumentWasm(source);
+        const parsed = this.getParsedDoc(source);
         const bodyText = JSON.stringify({ rev: leafRev, ...parsed });
         const byteLen = new TextEncoder().encode(bodyText).length;
         return new Response(method === "HEAD" ? null : bodyText, {
@@ -1597,7 +1669,9 @@ export class UserLeafEngine {
       // Pass `currentSource` first so the owner's header (`title`, `v11n`, `by`, `date`) is never overwritten.
       const merged = mergeLeafForSyncWasm(currentSource, fragment, null);
       const nextSource = formatDocumentWasm(merged.merged);
-      if (!hasSemanticLeafChanges(currentSource, nextSource)) {
+      const prevDoc = this.getParsedDoc(currentSource);
+      const parsedNext = nextSource === currentSource ? prevDoc : parseDocumentWasm(nextSource);
+      if (!hasSemanticLeafChanges(currentSource, nextSource, { prevDoc, nextDoc: parsedNext })) {
         if (wantPlain) {
           return new Response(currentSource, {
             status: 200,
@@ -1620,12 +1694,12 @@ export class UserLeafEngine {
 
       const nextRev = this.bumpRev();
       const nextLeafRev = this.bumpLeafRev();
-      const parsedNext = parseDocumentWasm(nextSource);
       const entryCount = countParsedEntries(parsedNext);
       const actor = parsedFragment.header.by?.trim() || ownerActor;
       const opId = idempotencyKey || `v1-patch-${this.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
       this.setMeta("source", nextSource);
+      this.cacheParsedDoc(nextSource, parsedNext);
       this.recordLeafRev(nextLeafRev, nextSource);
       this.setMeta("last_direct_leaf_rev", String(nextRev));
       this.markColdBackupDirty();
@@ -1638,7 +1712,7 @@ export class UserLeafEngine {
         this.now(),
       );
 
-      const snapshot = this.buildSnapshot(userId);
+      const snapshot = this.buildSnapshot(userId, parsedNext);
       this.broadcastFn({
         rev: nextRev,
         leafRev: nextLeafRev,
@@ -1758,7 +1832,15 @@ export class UserLeafEngine {
         strategy = merged.strategy;
       }
 
-      if (!hasSemanticLeafChanges(currentSource, nextSource)) {
+      const prevDoc = this.getParsedDoc(currentSource);
+      const parsedNext =
+        nextSource === incoming
+          ? parsedIncoming
+          : nextSource === currentSource
+            ? prevDoc
+            : parseDocumentWasm(nextSource);
+
+      if (!hasSemanticLeafChanges(currentSource, nextSource, { prevDoc, nextDoc: parsedNext })) {
         if (wantPlain) {
           return new Response(currentSource, {
             status: 200,
@@ -1786,7 +1868,6 @@ export class UserLeafEngine {
         );
       }
 
-      const parsedNext = parseDocumentWasm(nextSource);
       if (parsedNext.header.title?.trim()) {
         this.setMeta("library_name", parsedNext.header.title.trim().slice(0, 80));
       }
@@ -1801,6 +1882,7 @@ export class UserLeafEngine {
       const opId = idempotencyKey || `v1-put-${this.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
       this.setMeta("source", nextSource);
+      this.cacheParsedDoc(nextSource, parsedNext);
       this.recordLeafRev(nextLeafRev, nextSource);
       this.setMeta("last_direct_leaf_rev", String(nextRev));
       this.markColdBackupDirty();
@@ -1813,7 +1895,7 @@ export class UserLeafEngine {
         this.now(),
       );
 
-      const snapshot = this.buildSnapshot(userId);
+      const snapshot = this.buildSnapshot(userId, parsedNext);
       this.broadcastFn({
         rev: nextRev,
         leafRev: nextLeafRev,

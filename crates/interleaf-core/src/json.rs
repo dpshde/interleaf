@@ -57,13 +57,14 @@ pub fn parse_json(s: &str) -> Result<JsonVal, String> {
 }
 
 struct JsonParser<'a> {
+    src: &'a str,
     bytes: &'a [u8],
     pos: usize,
 }
 
 impl<'a> JsonParser<'a> {
     fn new(s: &'a str) -> Self {
-        Self { bytes: s.as_bytes(), pos: 0 }
+        Self { src: s, bytes: s.as_bytes(), pos: 0 }
     }
     fn skip_ws(&mut self) {
         while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_whitespace() {
@@ -95,57 +96,98 @@ impl<'a> JsonParser<'a> {
             Err(format!("Invalid literal at {}", self.pos))
         }
     }
+    fn parse_hex4(&mut self) -> Result<u32, String> {
+        if self.pos + 4 > self.bytes.len() {
+            return Err("Truncated \\u escape".into());
+        }
+        let slice = &self.bytes[self.pos..self.pos + 4];
+        if !slice.iter().all(|b| b.is_ascii_hexdigit()) {
+            return Err("Invalid hex in \\u escape".into());
+        }
+        let hex = &self.src[self.pos..self.pos + 4];
+        let code = u32::from_str_radix(hex, 16)
+            .map_err(|_| "Invalid hex in \\u escape".to_string())?;
+        self.pos += 4;
+        Ok(code)
+    }
     fn parse_str(&mut self) -> Result<String, String> {
         if self.peek() != Some(b'"') {
             return Err("Expected '\"'".into());
         }
         self.pos += 1;
+        let mut chunk_start = self.pos;
+        let mut has_escape = false;
         let mut out = String::new();
         while self.pos < self.bytes.len() {
-            let b = self.bytes[self.pos];
-            if b == b'"' {
-                self.pos += 1;
-                return Ok(out);
-            }
-            if b == b'\\' {
-                self.pos += 1;
-                if self.pos >= self.bytes.len() {
-                    return Err("Unterminated escape".into());
-                }
-                match self.bytes[self.pos] {
-                    b'"' => { out.push('"'); self.pos += 1; }
-                    b'\\' => { out.push('\\'); self.pos += 1; }
-                    b'/' => { out.push('/'); self.pos += 1; }
-                    b'n' => { out.push('\n'); self.pos += 1; }
-                    b'r' => { out.push('\r'); self.pos += 1; }
-                    b't' => { out.push('\t'); self.pos += 1; }
-                    b'b' => { out.push('\u{0008}'); self.pos += 1; }
-                    b'f' => { out.push('\u{000C}'); self.pos += 1; }
-                    b'u' => {
-                        self.pos += 1;
-                        if self.pos + 4 > self.bytes.len() {
-                            return Err("Truncated \\u escape".into());
+            match self.bytes[self.pos] {
+                b'"' => {
+                    let result = if !has_escape {
+                        self.src[chunk_start..self.pos].to_string()
+                    } else {
+                        if self.pos > chunk_start {
+                            out.push_str(&self.src[chunk_start..self.pos]);
                         }
-                        let hex = std::str::from_utf8(&self.bytes[self.pos..self.pos + 4])
-                            .map_err(|_| "Invalid UTF-8 in \\u escape".to_string())?;
-                        let code = u32::from_str_radix(hex, 16)
-                            .map_err(|_| "Invalid hex in \\u escape".to_string())?;
-                        self.pos += 4;
-                        if let Some(ch) = char::from_u32(code) {
+                        out
+                    };
+                    self.pos += 1;
+                    return Ok(result);
+                }
+                b'\\' => {
+                    has_escape = true;
+                    if self.pos > chunk_start {
+                        out.push_str(&self.src[chunk_start..self.pos]);
+                    }
+                    self.pos += 1;
+                    if self.pos >= self.bytes.len() {
+                        return Err("Unterminated escape".into());
+                    }
+                    match self.bytes[self.pos] {
+                        b'"' => { out.push('"'); self.pos += 1; }
+                        b'\\' => { out.push('\\'); self.pos += 1; }
+                        b'/' => { out.push('/'); self.pos += 1; }
+                        b'n' => { out.push('\n'); self.pos += 1; }
+                        b'r' => { out.push('\r'); self.pos += 1; }
+                        b't' => { out.push('\t'); self.pos += 1; }
+                        b'b' => { out.push('\u{0008}'); self.pos += 1; }
+                        b'f' => { out.push('\u{000C}'); self.pos += 1; }
+                        b'u' => {
+                            self.pos += 1;
+                            let code = self.parse_hex4()?;
+                            if (0xD800..=0xDBFF).contains(&code)
+                                && self.pos + 6 <= self.bytes.len()
+                                && self.bytes[self.pos] == b'\\'
+                                && self.bytes[self.pos + 1] == b'u'
+                            {
+                                let saved = self.pos;
+                                self.pos += 2;
+                                if let Ok(low) = self.parse_hex4() {
+                                    if (0xDC00..=0xDFFF).contains(&low) {
+                                        let combined =
+                                            0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
+                                        if let Some(ch) = char::from_u32(combined) {
+                                            out.push(ch);
+                                        }
+                                    } else {
+                                        self.pos = saved;
+                                    }
+                                } else {
+                                    self.pos = saved;
+                                }
+                            } else if let Some(ch) = char::from_u32(code) {
+                                out.push(ch);
+                            }
+                        }
+                        _ => {
+                            let ch = self.src[self.pos..].chars().next().unwrap();
                             out.push(ch);
+                            self.pos += ch.len_utf8();
                         }
                     }
-                    other => {
-                        out.push(other as char);
-                        self.pos += 1;
-                    }
+                    chunk_start = self.pos;
                 }
-            } else {
-                let s = std::str::from_utf8(&self.bytes[self.pos..])
-                    .map_err(|_| "Invalid UTF-8 in JSON string".to_string())?;
-                let ch = s.chars().next().unwrap();
-                out.push(ch);
-                self.pos += ch.len_utf8();
+                _ => {
+                    self.pos += 1;
+                }
             }
         }
         Err("Unterminated JSON string".into())
@@ -160,7 +202,7 @@ impl<'a> JsonParser<'a> {
         {
             self.pos += 1;
         }
-        let s = std::str::from_utf8(&self.bytes[start..self.pos]).map_err(|_| "Bad number")?;
+        let s = &self.src[start..self.pos];
         let n: f64 = s.parse().map_err(|_| format!("Invalid number '{s}'"))?;
         Ok(JsonVal::Num(n))
     }
@@ -207,6 +249,40 @@ impl<'a> JsonParser<'a> {
                 _ => return Err(format!("Expected ',' or '}}' at {}", self.pos)),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_plain_escaped_utf8_and_surrogate_pairs() {
+        let raw = r#"{"plain":"hello world","utf8":"חֶסֶד — χάρις","esc":"line1\n\"quoted\"\\slash\t\u0041","emoji":"\uD83D\uDCD6"}"#;
+        let val = parse_json(raw).expect("valid JSON");
+        assert_eq!(val.get("plain").and_then(JsonVal::as_str), Some("hello world"));
+        assert_eq!(val.get("utf8").and_then(JsonVal::as_str), Some("חֶסֶד — χάρις"));
+        assert_eq!(val.get("esc").and_then(JsonVal::as_str), Some("line1\n\"quoted\"\\slash\tA"));
+        assert_eq!(val.get("emoji").and_then(JsonVal::as_str), Some("📖"));
+    }
+
+    #[test]
+    fn rejects_invalid_unicode_escape_without_panicking() {
+        assert!(parse_json(r#""\u12é4""#).is_err());
+        assert!(parse_json(r#""\u123""#).is_err());
+        // Unknown multi-byte escape stays on valid UTF-8 boundary
+        let v = parse_json("\"\\é ok\"").expect("parse unknown escape");
+        assert_eq!(v.as_str(), Some("é ok"));
+    }
+
+    #[test]
+    fn parses_large_json_string_in_linear_time() {
+        let body = "@JHN.3.16\\n  note \\\"For God so loved the world — ἀγάπη\\\"\\n".repeat(4000);
+        let raw = format!(r#"{{"source":"{body}"}}"#);
+        let val = parse_json(&raw).expect("large JSON");
+        let parsed = val.get("source").and_then(JsonVal::as_str).expect("source str");
+        assert!(parsed.contains("ἀγάπη"));
+        assert!(parsed.len() > 200_000);
     }
 }
 

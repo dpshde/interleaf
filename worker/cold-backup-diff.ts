@@ -10,7 +10,7 @@
  *    xrefs, chains, rules, and library metadata).
  */
 
-import { canonicalizeDocumentWasm, parseDocumentWasm, type WorkerArtifact, type WorkerParsedDoc } from "./wasm";
+import { parseDocumentWasm, type WorkerArtifact, type WorkerParsedDoc } from "./wasm";
 
 const BOOK_SHORT: Record<string, string> = {
   GEN: "Gen", EXO: "Exod", LEV: "Lev", NUM: "Num", DEU: "Deut",
@@ -357,9 +357,16 @@ function pairUpdates<T>(
  * Computes a semantic diff between two `.leaf` source strings.
  * Tag-order, whitespace, and statement-ordering differences produce `totalChanges === 0`.
  */
-export function diffLeafForCommit(prevSource: string | null, nextSource: string): LeafCommitDiff {
-  const nextDoc = parseDocumentWasm(nextSource);
-  const prevDoc = prevSource !== null ? parseDocumentWasm(prevSource) : null;
+export function diffLeafForCommit(
+  prevSource: string | null,
+  nextSource: string,
+  preParsed?: { readonly prevDoc?: WorkerParsedDoc | null; readonly nextDoc?: WorkerParsedDoc },
+): LeafCommitDiff {
+  const nextDoc = preParsed?.nextDoc ?? parseDocumentWasm(nextSource);
+  const prevDoc =
+    prevSource !== null
+      ? (preParsed?.prevDoc ?? parseDocumentWasm(prevSource))
+      : null;
 
   const headerChanges: HeaderChange[] = [];
   if (prevDoc) {
@@ -811,13 +818,14 @@ function buildMixedSubject(diff: LeafCommitDiff): string {
  * Tag-order swaps (`#saved #route-bible` vs `#route-bible #saved`), block/statement
  * reorderings, comments, and whitespace differences return `false`.
  */
-export function hasSemanticLeafChanges(prevSource: string, nextSource: string): boolean {
+export function hasSemanticLeafChanges(
+  prevSource: string,
+  nextSource: string,
+  preParsed?: { readonly prevDoc?: WorkerParsedDoc; readonly nextDoc?: WorkerParsedDoc },
+): boolean {
   const norm = (s: string) => s.replace(/\r\n/g, "\n").trim();
   if (norm(prevSource) === norm(nextSource)) return false;
-  if (norm(canonicalizeDocumentWasm(prevSource)) === norm(canonicalizeDocumentWasm(nextSource))) {
-    return false;
-  }
-  return diffLeafForCommit(prevSource, nextSource).totalChanges > 0;
+  return diffLeafForCommit(prevSource, nextSource, preParsed).totalChanges > 0;
 }
 
 /**

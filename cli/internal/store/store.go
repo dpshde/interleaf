@@ -44,6 +44,7 @@ type Store interface {
 	Query(ctx context.Context, expr string) (*leaf.QueryResult, error)
 	ExportMarkdown(ctx context.Context, wikilinks bool) (string, error)
 	AppendFragment(ctx context.Context, fragment string) (*leaf.Document, string, error)
+	PatchFragment(ctx context.Context, fragment string) error
 	SaveDocument(ctx context.Context, doc *leaf.Document) (*leaf.Document, string, error)
 	SaveRaw(ctx context.Context, raw string) (*leaf.Document, string, error)
 	Watch(ctx context.Context, onChange func(), onStatus func(string))
@@ -222,10 +223,10 @@ func (s *LocalStore) ExportMarkdown(ctx context.Context, wikilinks bool) (string
 	return leaf.ExportMarkdown(doc, wikilinks), nil
 }
 
-func (s *LocalStore) AppendFragment(ctx context.Context, fragment string) (*leaf.Document, string, error) {
+func (s *LocalStore) mergeFragment(ctx context.Context, fragment string) (*leaf.Document, error) {
 	doc, _, err := s.Load(ctx)
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
 	headerBy := "human:reader"
 	if doc.Header.By != nil && *doc.Header.By != "" {
@@ -237,36 +238,46 @@ func (s *LocalStore) AppendFragment(ctx context.Context, fragment string) (*leaf
 	fragDoc := leaf.Parse(fragment)
 	for _, d := range fragDoc.Diagnostics {
 		if d.Severity == "error" {
-			return nil, "", fmt.Errorf("fragment validation error (%s): %s", d.Code, d.Message)
+			return nil, fmt.Errorf("fragment validation error (%s): %s", d.Code, d.Message)
 		}
 	}
 	merged, _ := leaf.UnionMerge(doc, fragDoc)
+	return merged, nil
+}
+
+func (s *LocalStore) AppendFragment(ctx context.Context, fragment string) (*leaf.Document, string, error) {
+	merged, err := s.mergeFragment(ctx, fragment)
+	if err != nil {
+		return nil, "", err
+	}
 	return s.SaveDocument(ctx, merged)
+}
+
+func (s *LocalStore) PatchFragment(ctx context.Context, fragment string) error {
+	merged, err := s.mergeFragment(ctx, fragment)
+	if err != nil {
+		return err
+	}
+	return s.writeRawAtomic(leaf.Format(merged))
 }
 
 func (s *LocalStore) SaveDocument(ctx context.Context, doc *leaf.Document) (*leaf.Document, string, error) {
 	return s.SaveRaw(ctx, leaf.Format(doc))
 }
 
-func (s *LocalStore) SaveRaw(_ context.Context, raw string) (*leaf.Document, string, error) {
-	parsed := leaf.Parse(raw)
-	for _, d := range parsed.Diagnostics {
-		if d.Severity == "error" {
-			return nil, "", fmt.Errorf("line %d (%s): %s", d.Line, d.Code, d.Message)
-		}
-	}
+func (s *LocalStore) writeRawAtomic(raw string) error {
 	if dir := filepath.Dir(s.path); dir != "" && dir != "." {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return nil, "", err
+			return err
 		}
 	}
 	tmp := s.path + ".leaf.tmp"
 	if err := os.WriteFile(tmp, []byte(raw), 0o644); err != nil {
-		return nil, "", err
+		return err
 	}
 	if err := os.Rename(tmp, s.path); err != nil {
 		_ = os.Remove(tmp)
-		return nil, "", err
+		return err
 	}
 	st, _ := os.Stat(s.path)
 	s.mu.Lock()
@@ -276,6 +287,19 @@ func (s *LocalStore) SaveRaw(_ context.Context, raw string) (*leaf.Document, str
 		s.size = st.Size()
 	}
 	s.mu.Unlock()
+	return nil
+}
+
+func (s *LocalStore) SaveRaw(_ context.Context, raw string) (*leaf.Document, string, error) {
+	parsed := leaf.Parse(raw)
+	for _, d := range parsed.Diagnostics {
+		if d.Severity == "error" {
+			return nil, "", fmt.Errorf("line %d (%s): %s", d.Line, d.Code, d.Message)
+		}
+	}
+	if err := s.writeRawAtomic(raw); err != nil {
+		return nil, "", err
+	}
 	return parsed, raw, nil
 }
 
@@ -386,11 +410,34 @@ func (s *RemoteStore) ExportMarkdown(ctx context.Context, wikilinks bool) (strin
 	return s.cli.GetMarkdown(ctx, wikilinks)
 }
 
+func (s *RemoteStore) PatchFragment(ctx context.Context, fragment string) error {
+	res, err := s.cli.Patch(ctx, fragment, "")
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.etag = res.ETag
+	s.rev = res.Rev
+	s.doc = nil
+	s.raw = ""
+	s.mu.Unlock()
+	return nil
+}
+
 func (s *RemoteStore) AppendFragment(ctx context.Context, fragment string) (*leaf.Document, string, error) {
-	if _, err := s.cli.Patch(ctx, fragment, ""); err != nil {
+	raw, etag, rev, err := s.cli.PatchText(ctx, fragment, "")
+	if err != nil {
 		return nil, "", err
 	}
-	return s.Load(ctx)
+	doc := leaf.Parse(raw)
+	doc.Rev = rev
+	s.mu.Lock()
+	s.doc = doc
+	s.raw = raw
+	s.etag = etag
+	s.rev = rev
+	s.mu.Unlock()
+	return doc, raw, nil
 }
 
 func (s *RemoteStore) SaveDocument(ctx context.Context, doc *leaf.Document) (*leaf.Document, string, error) {
@@ -422,6 +469,17 @@ func (s *RemoteStore) SaveRaw(ctx context.Context, raw string) (*leaf.Document, 
 			return nil, "", err
 		}
 		if res.Merged {
+			if strings.TrimSpace(res.Source) != "" {
+				doc := leaf.Parse(res.Source)
+				doc.Rev = res.Rev
+				s.mu.Lock()
+				s.doc = doc
+				s.raw = res.Source
+				s.etag = res.ETag
+				s.rev = res.Rev
+				s.mu.Unlock()
+				return doc, res.Source, nil
+			}
 			return s.Load(ctx)
 		}
 		doc := leaf.Parse(raw)
