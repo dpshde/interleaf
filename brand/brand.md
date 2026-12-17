@@ -4,7 +4,7 @@ for: Every brand, copy, UI, or visual task for Interleaf.
 
 # Brand
 
-**Interleaf** is *"the digital Bible you can actually pass on"* — an open-source, plain-text Bible study format (`.leaf`), a zero-dependency Rust + WASM engine (`interleaf-core`), and a calm book-style web reader.
+**Interleaf** is *"digital notes you can pass on"* — the last home for your Bible annotations outside a physical Bible: an open-source, plain-text Bible study format (`.leaf`) readable in a hundred years, a zero-dependency Rust + WASM engine (`interleaf-core`), and a calm book-style web reader.
 
 ## Core Positioning & Metaphor
 - **Interleaved Bibles:** Named after historic Bibles bound with blank study leaves between printed Scripture pages. An entire 50-year study—highlights, margin notes, cross-reference chains, reading logs, and Strong's rules—lives in one readable, git-friendly UTF-8 text file (~2–3 MB).

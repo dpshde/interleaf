@@ -392,7 +392,7 @@ export interface LandingHandle {
 
 export function mountLandingPage(root: HTMLElement, options: LandingMountOptions = {}): LandingHandle {
   ensureLandingFonts();
-  document.title = "Interleaf — The digital Bible you can actually pass on";
+  document.title = "Interleaf — Digital notes you can pass on";
   document.documentElement.classList.remove("theme-ink");
   document.documentElement.classList.add("il-landing-snap");
 
@@ -510,9 +510,9 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
 
         <div class="il-left-main">
           <div class="il-hero-copy">
-            <h1 class="il-hero-title">The digital Bible you can actually pass on.</h1>
+            <h1 class="il-hero-title">Digital notes you can pass on.</h1>
             <p class="il-hero-lead">
-              One plain-text <code>.leaf</code> file for fifty years of study. Readable anywhere. Queryable in milliseconds.
+              The last home for your Bible annotations outside a physical Bible. One plain-text <code>.leaf</code> file—no lock-in, readable in a hundred years.
             </p>
             <div class="il-hero-actions">
               <button type="button" class="il-btn-primary" data-action="focus-workbench">Unfold a .leaf file</button>
@@ -2850,7 +2850,7 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
       }
     },
     resume() {
-      document.title = "Interleaf — The digital Bible you can actually pass on";
+      document.title = "Interleaf — Digital notes you can pass on";
       document.documentElement.classList.remove("theme-ink");
       document.documentElement.classList.add("il-landing-snap");
       refreshSnapOffsets();

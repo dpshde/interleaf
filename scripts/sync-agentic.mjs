@@ -468,13 +468,13 @@ fs.writeFileSync(
     <line x1="26" y1="2" x2="2" y2="26" stroke-width="1" opacity="0.58"/>
   </g>
   <text x="88" y="45" font-family="system-ui, sans-serif" font-size="18" font-weight="700" letter-spacing="3" fill="#f8f6e7">INTERLEAF</text>
-  <text x="48" y="226" font-family="system-ui, sans-serif" font-size="58" font-weight="700" fill="#f8f6e7">A digital Bible</text>
-  <text x="48" y="288" font-family="system-ui, sans-serif" font-size="58" font-weight="700" fill="#f8f6e7">you can pass</text>
-  <text x="48" y="350" font-family="system-ui, sans-serif" font-size="58" font-weight="700" fill="#f8f6e7">down.</text>
-  <text x="48" y="408" font-family="system-ui, sans-serif" font-size="21" fill="#f6dfd4">One plain-text .leaf file you own outright—</text>
-  <text x="48" y="438" font-family="system-ui, sans-serif" font-size="21" fill="#f6dfd4">zero lock-in, readable in fifty years.</text>
+  <text x="48" y="226" font-family="system-ui, sans-serif" font-size="58" font-weight="700" fill="#f8f6e7">Digital notes</text>
+  <text x="48" y="288" font-family="system-ui, sans-serif" font-size="58" font-weight="700" fill="#f8f6e7">you can</text>
+  <text x="48" y="350" font-family="system-ui, sans-serif" font-size="58" font-weight="700" fill="#f8f6e7">pass on.</text>
+  <text x="48" y="408" font-family="system-ui, sans-serif" font-size="20" fill="#f6dfd4">The last home for your Bible annotations outside</text>
+  <text x="48" y="438" font-family="system-ui, sans-serif" font-size="20" fill="#f6dfd4">a physical Bible. Readable in a hundred years.</text>
   <text x="48" y="604" font-family="ui-monospace, monospace" font-size="12.5" fill="#f6dfd4">ONE .LEAF FILE</text>
-  <text x="424" y="604" font-family="ui-monospace, monospace" font-size="12.5" fill="#f6dfd4">RUST + WASM · MIT</text>
+  <text x="424" y="604" font-family="ui-monospace, monospace" font-size="12.5" fill="#f6dfd4">NO LOCK-IN · MIT</text>
   <text x="642" y="45" font-family="ui-monospace, monospace" font-size="15" font-weight="600" fill="#1a1a1a">dylan-bible.leaf</text>
   <text x="1072" y="45" font-family="ui-monospace, monospace" font-size="13.5" font-weight="600" fill="#9d2b1b">1998 — 2058</text>
   <text x="642" y="146" font-family="ui-monospace, monospace" font-size="14" font-weight="600" fill="#f07867">@ROM.8.1-2</text>
