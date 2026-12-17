@@ -529,7 +529,9 @@ const Msg = UiSchema.TaggedEnum({
   ToggleGitHubSection: {},
   ToggleExportsSection: {},
   ToggleExportMenu: {},
+  OpenExportMenu: {},
   CloseExportMenu: {},
+  QuickAddChapterNote: {},
   DismissImportError: {},
   ColdBackupAction: { action: Schema.Literals(["backup", "pull"]) },
   ColdBackupDisconnect: {},
@@ -2159,28 +2161,71 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
   };
 
   if (!raw) {
+    const aiUnverifiedCount = doc.artifacts.filter((a) => isUnverifiedAi(a.blame)).length;
+    const humanArtCount = doc.artifacts.filter((a) => a.blame.by.startsWith("human:")).length;
+    const xrefCount = doc.artifacts.filter((a) => a.kind === "xref").length;
+
+    const firstTutorialEntry: OmniEntry =
+      aiUnverifiedCount > 0
+        ? {
+            id: "q:ai",
+            kind: "query",
+            badge: "",
+            icon: "sparkles",
+            ctaLabel: "Review",
+            tone: "ai",
+            title: "Unverified AI suggestions",
+            subtitle: "artifacts where by = ai:* and verified = none",
+            action: Msg.OmniSetQuery({ query: "artifacts where by = ai:* and verified = none" }),
+          }
+        : humanArtCount > 0
+          ? {
+              id: "q:human",
+              kind: "query",
+              badge: "",
+              icon: "note",
+              ctaLabel: "Browse",
+              title: "My notes & highlights",
+              subtitle: "artifacts where by = human:*",
+              action: Msg.OmniSetQuery({ query: "artifacts where by = human:*" }),
+            }
+          : {
+              id: "q:grace",
+              kind: "query",
+              badge: "",
+              icon: "sparkles",
+              ctaLabel: "Search",
+              title: 'Trace "grace" (G5485) across Scripture',
+              subtitle: "verses where strongs = G5485",
+              action: Msg.OmniSetQuery({ query: "verses where strongs = G5485" }),
+            };
+
+    const secondTutorialEntry: OmniEntry =
+      xrefCount > 0
+        ? {
+            id: "q:nt-ot",
+            kind: "query",
+            badge: "",
+            icon: "link",
+            ctaLabel: "Search",
+            title: "Cross-references: NT → OT",
+            subtitle: "xrefs where NT -> OT",
+            action: Msg.OmniSetQuery({ query: "xrefs where NT -> OT" }),
+          }
+        : {
+            id: "q:chesed",
+            kind: "query",
+            badge: "",
+            icon: "link",
+            ctaLabel: "Search",
+            title: 'Trace "chesed" (H2617) in the OT',
+            subtitle: "verses where strongs = H2617",
+            action: Msg.OmniSetQuery({ query: "verses where strongs = H2617" }),
+          };
+
     entries.push(
-      {
-        id: "q:ai",
-        kind: "query",
-        badge: "",
-        icon: "sparkles",
-        ctaLabel: "Review",
-        tone: "ai",
-        title: "Unverified AI suggestions",
-        subtitle: "artifacts where by = ai:* and verified = none",
-        action: Msg.OmniSetQuery({ query: "artifacts where by = ai:* and verified = none" }),
-      },
-      {
-        id: "q:nt-ot",
-        kind: "query",
-        badge: "",
-        icon: "link",
-        ctaLabel: "Search",
-        title: "Cross-references: NT → OT",
-        subtitle: "xrefs where NT -> OT",
-        action: Msg.OmniSetQuery({ query: "xrefs where NT -> OT" }),
-      },
+      firstTutorialEntry,
+      secondTutorialEntry,
       switchTrEntry,
       openScriptEntry,
     );
@@ -2362,24 +2407,6 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
       },
     },
     {
-      match: ["margin", "sidenote", "notes", "preview", "markers", "collapse", "expand"],
-      entry: {
-        id: "a:margins",
-        kind: "action",
-        badge: "",
-        icon: "note",
-        ctaLabel: model.marginNotes === "markers" ? "Expand" : "Collapse",
-        section: "Actions",
-        title:
-          model.marginNotes === "markers"
-            ? "Always preview margin notes"
-            : "Collapse margin notes to markers",
-        action: Msg.SetMarginNotes({
-          mode: model.marginNotes === "markers" ? "preview" : "markers",
-        }),
-      },
-    },
-    {
       match: ["dark", "light", "theme", "ink", "paper"],
       entry: {
         id: "a:theme",
@@ -2409,25 +2436,17 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
       },
     },
     {
-      match: ["font", "serif", "newsreader", "literata", "sans", "mono", "typeface"],
+      match: ["add note", "new note", "write note", "annotate", "comment"],
       entry: {
-        id: "a:font",
+        id: "a:new-note",
         kind: "action",
         badge: "",
-        icon: "textAa",
-        ctaLabel: "Cycle",
+        icon: "note",
+        ctaLabel: "Write",
         section: "Actions",
-        title: `Cycle reading typeface (current: ${model.font})`,
-        action: Msg.SetFont({
-          font:
-            model.font === "newsreader"
-              ? "literata"
-              : model.font === "literata"
-                ? "sans"
-                : model.font === "sans"
-                  ? "mono"
-                  : "newsreader",
-        }),
+        title: `Add note on ${humanRefLabel(model.currentChapter)}`,
+        subtitle: "Open the inline note composer on the current passage",
+        action: Msg.QuickAddChapterNote(),
       },
     },
     {
@@ -2445,42 +2464,6 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
         action: Msg.MarkReadToday({ ref: model.currentChapter }),
       },
     },
-    ...(prevChap
-      ? [
-          {
-            match: ["prev", "previous", "back", "above", "chapter"],
-            entry: {
-              id: "a:prev-chap",
-              kind: "action" as const,
-              badge: "",
-              icon: "arrowUp" as const,
-              ctaLabel: "Load",
-              section: "Actions",
-              shortcut: prevChapKey || undefined,
-              title: `Load previous chapter (${humanRefLabel(prevChap)})`,
-              action: Msg.PrependPrevChapter(),
-            },
-          },
-        ]
-      : []),
-    ...(nextChap
-      ? [
-          {
-            match: ["next", "continue", "below", "chapter"],
-            entry: {
-              id: "a:next-chap",
-              kind: "action" as const,
-              badge: "",
-              icon: "arrowDown" as const,
-              ctaLabel: "Load",
-              section: "Actions",
-              shortcut: nextChapKey || undefined,
-              title: `Continue to next chapter (${humanRefLabel(nextChap)})`,
-              action: Msg.AppendNextChapter(),
-            },
-          },
-        ]
-      : []),
     {
       match: ["format", "pretty", "clean", "tidy", "canonical", "leaf"],
       entry: {
@@ -2493,45 +2476,6 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
         title: "Format study script",
         subtitle: "Normalize .leaf indentation, anchors & spacing",
         action: Msg.FormatSource(),
-      },
-    },
-    {
-      match: ["order", "sort", "canonical", "chronological", "recent", "date"],
-      entry: {
-        id: "a:order-canonical",
-        kind: "action",
-        badge: "",
-        icon: "sortAsc",
-        ctaLabel: "Sort",
-        section: "Actions",
-        title: "Sort .leaf blocks canonically (Genesis → Revelation)",
-        action: Msg.ApplyOrder({ mode: "canonical" }),
-      },
-    },
-    {
-      match: ["order", "sort", "chronological", "recent", "modified", "added"],
-      entry: {
-        id: "a:order-recent",
-        kind: "action",
-        badge: "",
-        icon: "history",
-        ctaLabel: "Sort",
-        section: "Actions",
-        title: "Sort .leaf blocks by most recently modified",
-        action: Msg.ApplyOrder({ mode: "date-modified" }),
-      },
-    },
-    {
-      match: ["hebrew", "org", "v11n", "versification", "numbering"],
-      entry: {
-        id: "a:v11n",
-        kind: "action",
-        badge: "",
-        icon: "hash",
-        ctaLabel: "Toggle",
-        section: "Actions",
-        title: "Toggle Hebrew (org) verse numbering on Psalms 51",
-        action: Msg.SetV11n({ v11n: model.viewV11n === "eng" ? "org" : "eng" }),
       },
     },
     {
@@ -2575,6 +2519,20 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
       },
     },
     {
+      match: ["export", "download", "backup", "html", "print", "pdf", "markdown", "md", "obsidian", "csv", "excel", "anki", "json", "git", "bundle"],
+      entry: {
+        id: "a:export-menu",
+        kind: "action",
+        badge: "",
+        icon: "download",
+        ctaLabel: "Choose",
+        section: "Actions",
+        title: "Export study…",
+        subtitle: "Choose .leaf, printable HTML, Markdown, Obsidian, CSV, JSON, or Git bundle",
+        action: Msg.OpenExportMenu(),
+      },
+    },
+    {
       match: ["export", "download", "save", "leaf", "backup"],
       entry: {
         id: "a:export",
@@ -2584,82 +2542,12 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
         ctaLabel: "Export",
         section: "Actions",
         title: "Export study file (.leaf)",
-        subtitle: "Download your canonical plain-text .leaf archive",
+        subtitle: "Download your canonical plain-text .leaf archive directly",
         action: Msg.ExportLeaf(),
       },
     },
     {
-      match: ["markdown", "md", "export", "download", "notes", "obsidian", "backup"],
-      entry: {
-        id: "a:export-md",
-        kind: "action",
-        badge: "",
-        icon: "download",
-        ctaLabel: "Export",
-        section: "Actions",
-        title: "Export clean Markdown (.md)",
-        subtitle: "Readable Markdown with YAML frontmatter, highlights, notes, and cross-references",
-        action: Msg.ExportMarkdown({ wikilinks: false }),
-      },
-    },
-    {
-      match: ["obsidian", "wikilinks", "vault", "markdown", "md", "export"],
-      entry: {
-        id: "a:export-obsidian-md",
-        kind: "action",
-        badge: "",
-        icon: "download",
-        ctaLabel: "Export",
-        section: "Actions",
-        title: "Export Obsidian Markdown (.md with [[wikilinks]])",
-        subtitle: "Clean Obsidian note with [[REF]] links and YAML frontmatter",
-        action: Msg.ExportMarkdown({ wikilinks: true }),
-      },
-    },
-    {
-      match: ["html", "print", "pdf", "book", "heirloom", "family", "export", "download"],
-      entry: {
-        id: "a:export-html",
-        kind: "action",
-        badge: "",
-        icon: "download",
-        ctaLabel: "Export",
-        section: "Actions",
-        title: "Export printable HTML (.html)",
-        subtitle: "Self-contained book layout — opens in any browser and prints cleanly to PDF",
-        action: Msg.ExportHtml(),
-      },
-    },
-    {
-      match: ["csv", "spreadsheet", "excel", "sheets", "anki", "table", "export", "download"],
-      entry: {
-        id: "a:export-csv",
-        kind: "action",
-        badge: "",
-        icon: "download",
-        ctaLabel: "Export",
-        section: "Actions",
-        title: "Export spreadsheet (.csv)",
-        subtitle: "Highlights, notes, cross-references & reads for Excel, Sheets, and Anki",
-        action: Msg.ExportCsv(),
-      },
-    },
-    {
-      match: ["json", "ir", "data", "script", "export", "download"],
-      entry: {
-        id: "a:export-json",
-        kind: "action",
-        badge: "",
-        icon: "download",
-        ctaLabel: "Export",
-        section: "Actions",
-        title: "Export structured JSON (.json)",
-        subtitle: "Parsed document IR for scripts, tools, and round-trip import",
-        action: Msg.ExportJson(),
-      },
-    },
-    {
-      match: ["obsidian", "folder", "vault", "sync", "local", "markdown", "disk"],
+      match: ["obsidian", "folder", "vault", "sync", "local", "disk"],
       entry: model.obsFolderName
         ? {
             id: "a:obsidian-sync",
@@ -2712,20 +2600,6 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
             },
     },
     {
-      match: ["git", "bundle", "repo", "history", "backup", "version", "clone"],
-      entry: {
-        id: "a:export-git",
-        kind: "action",
-        badge: "",
-        icon: "gitBranch",
-        ctaLabel: "Export",
-        section: "Actions",
-        title: "Export Git repository (.bundle)",
-        subtitle: "Zero lock-in — run `git clone interleaf-study.bundle my-study` locally",
-        action: Msg.ExportGitRepo(),
-      },
-    },
-    {
       match: ["import", "open", "load", "file", "route.bible", "selah", "vault", "jsonl", "youversion", "logos", "olive", "readwise", "html", "obsidian", "csv", "tsk", "markdown", "layer"],
       entry: {
         id: "a:import",
@@ -2754,7 +2628,7 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
       },
     },
     {
-      match: ["graph", "xref", "xrefs", "network", "canvas", "obsidian", "pele", "mermaid", "map", "visual"],
+      match: ["graph", "xref", "xrefs", "network", "canvas", "mermaid", "map", "visual", "history", "timeline"],
       entry: {
         id: "a:graph-xrefs",
         kind: "action",
@@ -2763,23 +2637,9 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
         ctaLabel: "Open",
         section: "Actions",
         shortcut: graphKey || undefined,
-        title: "Graph View — Cross-References",
-        subtitle: "Clickable nodes, Mermaid & JSON Canvas export (/graph)",
+        title: "Graph View",
+        subtitle: "Cross-reference network & version history (/graph)",
         action: Msg.OpenGraphView({ tab: "xrefs" }),
-      },
-    },
-    {
-      match: ["graph", "history", "git", "timeline", "diff", "version", "commits", "snapshot"],
-      entry: {
-        id: "a:graph-history",
-        kind: "action",
-        badge: "",
-        icon: "history",
-        ctaLabel: "Open",
-        section: "Actions",
-        title: "Graph View — Version History",
-        subtitle: "Clickable gitGraph commits & .leaf diffs (/graph?tab=history)",
-        action: Msg.OpenGraphView({ tab: "history" }),
       },
     },
     {
@@ -3494,6 +3354,28 @@ function renderOmniPreviewPane(
     } else {
       secondaryText = "Every AI-proposed artifact in this study has been verified by a human reader.";
     }
+  } else if (active.id === "q:human") {
+    const humanArts = doc.artifacts.filter((a) => a.blame.by.startsWith("human:"));
+    kicker = `PREVIEW · ${humanArts.length} PERSONAL ARTIFACT${humanArts.length === 1 ? "" : "S"}`;
+    const sample = humanArts[0];
+    if (sample) {
+      codeLines = extractOmniLeafBlock(model.source, sample.line, tools, 3);
+      verseRef = firstVerseOfRef(artifactRef(sample));
+      verseText = VERSE_BY_REF.get(verseRef)?.text[model.translation] ?? null;
+    } else {
+      secondaryText = "Filter your own highlights, notes, cross-references, and reads.";
+    }
+  } else if (active.id === "q:grace" || active.id === "q:chesed") {
+    const code = active.id === "q:grace" ? "G5485" : "H2617";
+    const sampleRef = active.id === "q:grace" ? "LUK.1.30" : "PSA.51.1";
+    const count = tools ? tools.countStrongsVerses(code, null, demoStudyProvider) : 0;
+    kicker = count > 0 ? `PREVIEW · ${code} · ${count} VERSES` : `PREVIEW · ${code}`;
+    verseRef = sampleRef;
+    verseText = VERSE_BY_REF.get(sampleRef)?.text[model.translation] ?? null;
+    secondaryText =
+      active.id === "q:grace"
+        ? "Search every occurrence of Greek charis (G5485) and pin a live highlight rule."
+        : "Search every occurrence of Hebrew chesed (H2617) across the Old Testament.";
   } else if (active.id === "q:nt-ot") {
     const xrefs = doc.artifacts.filter((a) => a.kind === "xref");
     kicker = `PREVIEW · ${xrefs.length} CROSS-REFERENCE${xrefs.length === 1 ? "" : "S"}`;
@@ -4800,6 +4682,29 @@ export const App = Html.component({
           syncEditRev: nextRev,
           ghStatus: nextSyncStatusAfterEdit($.model, blank, []),
         }).run(...persistSourceCmds($.model, nextModel, nextRev));
+      }
+      if (a._tag === "OpenExportMenu") {
+        return $.evolve({
+          ...clearOmni,
+          openPanel: "script",
+          scriptTab: "source",
+          exportMenuOpen: true,
+        });
+      }
+      if (a._tag === "QuickAddChapterNote") {
+        const firstVerse = `${$.model.currentChapter}.1`;
+        return $.evolve({
+          ...clearOmni,
+          selAnchor: firstVerse,
+          selFocus: firstVerse,
+          isDragging: false,
+          selectedPhrase: null,
+          editingNoteStart: null,
+          editingNoteEnd: null,
+          inlineDraft: "",
+          inlineCursor: 0,
+          inlineCompleteOpen: false,
+        }).run(HtmlCommand.focus(InlineInputRef, () => Msg.Noop()));
       }
       if (a._tag === "ToggleTheme") {
         const nextTheme = $.model.theme === "paper" ? "ink" : "paper";
@@ -6203,7 +6108,23 @@ export const App = Html.component({
       ToggleGitHubSection: () => $.evolve({ ghSectionOpen: !$.model.ghSectionOpen, coldBackupError: null, ghError: null }),
       ToggleExportsSection: () => $.evolve({ exportsSectionOpen: !$.model.exportsSectionOpen }),
       ToggleExportMenu: () => $.evolve({ exportMenuOpen: !$.model.exportMenuOpen }),
+      OpenExportMenu: () => $.evolve({ openPanel: "script", scriptTab: "source", exportMenuOpen: true }),
       CloseExportMenu: () => $.evolve({ exportMenuOpen: false }),
+      QuickAddChapterNote: () => {
+        const firstVerse = `${$.model.currentChapter}.1`;
+        return $.evolve({
+          openPanel: "none",
+          selAnchor: firstVerse,
+          selFocus: firstVerse,
+          isDragging: false,
+          selectedPhrase: null,
+          editingNoteStart: null,
+          editingNoteEnd: null,
+          inlineDraft: "",
+          inlineCursor: 0,
+          inlineCompleteOpen: false,
+        }).run(HtmlCommand.focus(InlineInputRef, () => Msg.Noop()));
+      },
       DismissImportError: () => $.evolve({ importError: null }),
       ColdBackupAction: ({ action }) =>
         $.evolve({ coldBackupBusy: true, coldBackupError: null }).run(
