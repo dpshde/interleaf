@@ -2471,6 +2471,8 @@ body,
   overflow: hidden;
   display: flex;
   flex-direction: column;
+  contain: layout style paint;
+  transform: translateZ(0);
 }
 
 .omni-mode-btn {
@@ -2951,6 +2953,7 @@ body,
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
   background: var(--bg);
+  contain: layout style;
 }
 
 .omni-preview-col {
@@ -2964,6 +2967,7 @@ body,
   background: var(--subtle);
   border-left: 1px solid var(--border);
   padding: 15px 18px 13px;
+  contain: layout style;
 }
 
 .omni-preview-body {

@@ -1890,13 +1890,122 @@ function getCachedGuidedDiagnostics(
   return cachedGuideVal;
 }
 
-function buildOmniEntries(model: Model): {
+interface OmniEntriesResult {
   readonly entries: readonly OmniEntry[];
   readonly queryGuide: GuidedQuery | null;
   readonly isGrouped: boolean;
   readonly resultCount: number;
   readonly isEmpty: boolean;
-} {
+}
+
+let cachedOmniEntriesKey = "";
+let cachedOmniEntriesTools: StudyTools | null = null;
+let cachedOmniEntriesSource = "";
+let cachedOmniEntriesLayers: Model["layers"] | null = null;
+let cachedOmniEntriesKeybindings: Model["keybindings"] | null = null;
+let cachedOmniEntriesVal: OmniEntriesResult | null = null;
+
+let warmSearchScheduled = false;
+function scheduleWarmSearchIndexes(translation: Translation): void {
+  if (warmSearchScheduled || typeof window === "undefined") return;
+  const tools = getStudyTools();
+  if (!tools || demoStudyProvider.verses.length === 0) return;
+  warmSearchScheduled = true;
+  const run = () => {
+    warmSearchScheduled = false;
+    const t = getStudyTools();
+    if (t) t.warmSearchIndexes(demoStudyProvider, translation);
+  };
+  if (typeof window.requestIdleCallback === "function") {
+    window.requestIdleCallback(run, { timeout: 250 });
+  } else {
+    window.setTimeout(run, 16);
+  }
+}
+
+function getCachedOmniEntries(model: Model): OmniEntriesResult {
+  const tools = getStudyTools();
+  const firstVis = model.visibleChapters[0] ?? "";
+  const lastVis = model.visibleChapters[model.visibleChapters.length - 1] ?? "";
+  const key = [
+    model.omniInput,
+    model.translation,
+    model.dataRev,
+    demoStudyProvider.verses.length,
+    demoStudyProvider.strongsLexicon.length,
+    model.currentChapter,
+    firstVis,
+    lastVis,
+    model.theme,
+    model.layout,
+    model.marginNotes,
+    model.font,
+    model.viewV11n,
+    model.accountUserId ?? "",
+    model.accountUserName ?? "",
+    model.ghOwner,
+    model.ghRepo,
+    model.ghPath,
+    model.obsFolderName ?? "",
+    model.authorId,
+  ].join("\u0001");
+  if (
+    cachedOmniEntriesVal !== null &&
+    cachedOmniEntriesKey === key &&
+    cachedOmniEntriesTools === tools &&
+    cachedOmniEntriesSource === model.source &&
+    cachedOmniEntriesLayers === model.layers &&
+    cachedOmniEntriesKeybindings === model.keybindings
+  ) {
+    return cachedOmniEntriesVal;
+  }
+  const result = computeOmniEntries(model);
+  cachedOmniEntriesKey = key;
+  cachedOmniEntriesTools = tools;
+  cachedOmniEntriesSource = model.source;
+  cachedOmniEntriesLayers = model.layers;
+  cachedOmniEntriesKeybindings = model.keybindings;
+  cachedOmniEntriesVal = result;
+  return result;
+}
+
+let cachedOmniAcKey = "";
+let cachedOmniAcTools: StudyTools | null = null;
+let cachedOmniAcSource = "";
+let cachedOmniAcLayers: Model["layers"] | null = null;
+let cachedOmniAcVal: readonly CompletionItem[] = [];
+
+function getCachedOmniCompletions(
+  value: string,
+  cursor: number,
+  model: Model,
+  tools: StudyTools | null,
+): readonly CompletionItem[] {
+  if (!value.trim() || !tools) return [];
+  const actor = activeHumanActor(model);
+  const key = `${value}\u0001${cursor}\u0001${model.translation}\u0001${demoStudyProvider.verses.length}\u0001${demoStudyProvider.strongsLexicon.length}\u0001${actor}`;
+  if (
+    cachedOmniAcKey === key &&
+    cachedOmniAcTools === tools &&
+    cachedOmniAcSource === model.source &&
+    cachedOmniAcLayers === model.layers
+  ) {
+    return cachedOmniAcVal;
+  }
+  const ws = getDerivedWorkspace(model.source, model.layers, model.translation);
+  cachedOmniAcVal = tools.completeQuery(value, cursor, demoStudyProvider, withActiveActor(ws.queryCompleteCtx, actor));
+  cachedOmniAcKey = key;
+  cachedOmniAcTools = tools;
+  cachedOmniAcSource = model.source;
+  cachedOmniAcLayers = model.layers;
+  return cachedOmniAcVal;
+}
+
+function buildOmniEntries(model: Model): OmniEntriesResult {
+  return getCachedOmniEntries(model);
+}
+
+function computeOmniEntries(model: Model): OmniEntriesResult {
   const ws = getDerivedWorkspace(model.source, model.layers, model.translation);
   const { doc, computedMarks, allTags } = ws;
   const tools = getStudyTools();
@@ -1951,7 +2060,7 @@ function buildOmniEntries(model: Model): {
       {
         id: "q:ai",
         kind: "query",
-        badge: "AI",
+        badge: "",
         icon: "sparkles",
         ctaLabel: "Review",
         tone: "ai",
@@ -2519,8 +2628,13 @@ function buildOmniEntries(model: Model): {
       entry: openScriptEntry,
     },
   ];
+  let actionHits = 0;
+  const maxActionHits = lower.length <= 1 ? 4 : 8;
   for (const a of actions) {
-    if (a.match.some((k) => k.includes(lower) || lower.includes(k))) entries.push(a.entry);
+    if (a.match.some((k) => k.includes(lower) || lower.includes(k))) {
+      entries.push(a.entry);
+      if (++actionHits >= maxActionHits) break;
+    }
   }
 
   const isStructured = /^(artifacts|marks|xrefs|notes|reads|verses|chapters|chains)\b/i.test(raw);
@@ -2556,7 +2670,7 @@ function buildOmniEntries(model: Model): {
         : `verses where strongs = ${s.code}`;
       seenStrongsQueries.add(qStr);
       const hitCount = tools
-        ? tools.evaluateQuery(qStr, doc, computedMarks, model.translation, demoStudyProvider).items.length
+        ? tools.countStrongsVerses(s.code, scopeLabel || null, demoStudyProvider)
         : 0;
       const cleanedGloss = cleanStrongsGloss(s.gloss, s.translit);
       const primaryGloss = cleanedGloss.split(",")[0]?.trim() || s.translit;
@@ -2638,6 +2752,24 @@ function buildOmniEntries(model: Model): {
     }
   }
 
+  const isPlainTextSearch = !isStructured && !isTag && !isStrongs && !parsedRef && !isAtRef && raw.length > 0;
+  if (isPlainTextSearch && tools) {
+    const fast = tools.searchVersesPlainText(raw, model.translation, demoStudyProvider, 24);
+    for (const item of fast.items) {
+      entries.push({
+        id: `res:${item.id}`,
+        kind: "result",
+        section: "Verses",
+        isVerse: true,
+        badge: "",
+        title: humanRefLabel(item.ref),
+        subtitle: item.snippet,
+        action: Msg.JumpToRef({ ref: item.ref }),
+      });
+    }
+    return { entries, queryGuide: null, isGrouped: false, resultCount: fast.totalCount, isEmpty: false };
+  }
+
   const effectiveQuery = isStructured
     ? raw
     : isTag
@@ -2646,9 +2778,7 @@ function buildOmniEntries(model: Model): {
         : ""
       : isStrongs
         ? `verses where strongs = ${raw.toUpperCase()}`
-        : !parsedRef && !isAtRef
-          ? `verses where text ~ /${raw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/i`
-          : "";
+        : "";
 
   if (effectiveQuery && tools) {
     let res = tools.evaluateQuery(effectiveQuery, doc, computedMarks, model.translation, demoStudyProvider);
@@ -4627,6 +4757,7 @@ export const App = Html.component({
             cmds.push(LoadKjv.make().pipe(Command.map(() => Msg.DataHydrated())));
           }
           if (!getStudyTools()) cmds.push(LoadStudyTools.make().pipe(Command.map(() => Msg.DataHydrated())));
+          scheduleWarmSearchIndexes($.model.translation);
           cmds.push(
             HtmlCommand.focus(OmniInputRef, () => Msg.Noop()),
             HtmlCommand.select(OmniInputRef, () => Msg.Noop()),
@@ -5175,23 +5306,14 @@ export const App = Html.component({
       // ⌘K Omnibox handlers
       OmniInput: ({ value, cursor }) => {
         const tools = getStudyTools();
-        const ws = getDerivedWorkspace($.model.source, $.model.layers, $.model.translation);
-        const ac =
-          value.trim() && tools
-            ? tools.completeQuery(value, cursor, demoStudyProvider, withActiveActor(ws.queryCompleteCtx, activeHumanActor($.model)))
-            : [];
+        const ac = getCachedOmniCompletions(value, cursor, $.model, tools);
         return $.evolve({
           omniInput: value,
           omniCursor: cursor,
           omniIndex: 0,
           omniCompleteOpen: ac.length > 0,
           omniCompleteIndex: 0,
-        }).run(
-          HtmlCommand.scrollIntoView(OmniRowRef.at(0), () => Msg.Noop(), {
-            block: "nearest",
-            inline: "nearest",
-          }),
-        );
+        });
       },
 
       OmniMove: ({ delta }) => {
@@ -6955,6 +7077,7 @@ export const App = Html.component({
           recordingShortcutId: null,
         }).run(persistCmd({ ...$.model, keybindings: {} })),
       DataHydrated: () => {
+        scheduleWarmSearchIndexes($.model.translation);
         const pending = $.model.pendingScrollRef;
         if (pending && VERSE_BY_REF.has(pending)) {
           return $.evolve({ dataRev: $.model.dataRev + 1, pendingScrollRef: null }).run(
@@ -7286,12 +7409,7 @@ export const App = Html.component({
         : [];
     const omniCompletions =
       model.openPanel === "omni" && model.omniCompleteOpen && tools
-        ? tools.completeQuery(
-            model.omniInput,
-            model.omniCursor,
-            demoStudyProvider,
-            withActiveActor(queryCompleteCtx, activeHumanActor(model)),
-          )
+        ? getCachedOmniCompletions(model.omniInput, model.omniCursor, model, tools)
         : [];
     const omniData = model.openPanel === "omni" ? buildOmniEntries(model) : null;
     const omniHighlightSpec = model.openPanel === "omni" ? extractOmniHighlightSpec(model.omniInput) : null;

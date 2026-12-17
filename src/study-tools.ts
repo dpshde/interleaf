@@ -48,12 +48,15 @@ export { importToLeaf } from "./core/importers";
 export { exportToMarkdown, exportToObsidianVault } from "./core/exporters";
 export {
   composeQueryParts,
+  countStrongsVerses,
   evaluateQuery,
   extractQueryWhereExpr,
   liftShorthandToQuery,
   matchStrongsForPhrase,
   parseQueryParts,
   searchStrongsLexicon,
+  searchVersesPlainText,
+  warmSearchIndexes,
 } from "./core/query";
 export {
   applyDiagnosticFix,

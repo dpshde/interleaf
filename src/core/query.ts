@@ -1359,6 +1359,190 @@ function sortResultItems(items: QueryResultItem[], orderBy: QueryOrderBy): void 
   });
 }
 
+interface VerseSearchIndex {
+  readonly len: number;
+  readonly byStrongs: Map<string, VerseEntry[]>;
+  readonly lowerByTr: Map<string, { readonly first: string; readonly last: string; readonly lower: string[] }>;
+  lastPlainTr: string;
+  lastPlainQuery: string;
+  lastPlainIndices: number[] | null;
+}
+
+const verseSearchIndexCache = new WeakMap<readonly VerseEntry[], VerseSearchIndex>();
+
+function getVerseSearchIndex(provider: StudyProvider): VerseSearchIndex {
+  const verses = provider.verses;
+  const cached = verseSearchIndexCache.get(verses);
+  if (cached && cached.len === verses.length) return cached;
+  const byStrongs = new Map<string, VerseEntry[]>();
+  for (let i = 0; i < verses.length; i++) {
+    const v = verses[i];
+    const codes = v.strongs;
+    for (let j = 0; j < codes.length; j++) {
+      const up = codes[j].toUpperCase();
+      let bucket = byStrongs.get(up);
+      if (!bucket) {
+        bucket = [];
+        byStrongs.set(up, bucket);
+      }
+      bucket.push(v);
+    }
+  }
+  const next: VerseSearchIndex = {
+    len: verses.length,
+    byStrongs,
+    lowerByTr: new Map(),
+    lastPlainTr: "",
+    lastPlainQuery: "",
+    lastPlainIndices: null,
+  };
+  verseSearchIndexCache.set(verses, next);
+  return next;
+}
+
+function getLowerVerseTexts(provider: StudyProvider, translation: Translation): readonly string[] {
+  const idx = getVerseSearchIndex(provider);
+  const verses = provider.verses;
+  const len = verses.length;
+  const first = len > 0 ? verses[0].text[translation] : "";
+  const last = len > 0 ? verses[len - 1].text[translation] : "";
+  const cached = idx.lowerByTr.get(translation);
+  if (cached && cached.first === first && cached.last === last && cached.lower.length === len) {
+    return cached.lower;
+  }
+  const lower = new Array<string>(len);
+  for (let i = 0; i < len; i++) {
+    lower[i] = verses[i].text[translation].toLowerCase();
+  }
+  idx.lowerByTr.set(translation, { first, last, lower });
+  idx.lastPlainTr = "";
+  idx.lastPlainQuery = "";
+  idx.lastPlainIndices = null;
+  return lower;
+}
+
+function extractRequiredStrongsCode(ast: WhereAst): string | null {
+  if (ast.kind === "cmp") {
+    if (ast.field.toLowerCase() === "strongs" && ast.op === "=" && ast.rhs.kind === "scalar") {
+      const v = ast.rhs.value.trim().toUpperCase();
+      if (/^[GH]\d+$/.test(v)) return v;
+    }
+    return null;
+  }
+  if (ast.kind === "and") {
+    return extractRequiredStrongsCode(ast.left) ?? extractRequiredStrongsCode(ast.right);
+  }
+  return null;
+}
+
+/**
+ * O(hits) Strong's verse counter using the cached inverted Strong's index.
+ * Avoids scanning all 31,102 verses for Omnibox Strong's autosuggest counts.
+ */
+export function countStrongsVerses(
+  code: string,
+  scopeRef: string | null,
+  provider: StudyProvider = emptyStudyProvider,
+): number {
+  const bucket = getVerseSearchIndex(provider).byStrongs.get(code.toUpperCase());
+  if (!bucket || bucket.length === 0) return 0;
+  if (!scopeRef) return bucket.length;
+  const up = scopeRef.toUpperCase();
+  let count = 0;
+  for (let i = 0; i < bucket.length; i++) {
+    const v = bucket[i];
+    if (up === "OT" || up === "NT") {
+      const book = BOOK_BY_CODE.get(v.book);
+      if (book?.testament === up) count++;
+    } else if (refInScope(v.ref, scopeRef)) {
+      count++;
+    }
+  }
+  return count;
+}
+
+/**
+ * Fast plain-text substring search over pre-lowercased verse text arrays with
+ * incremental prefix narrowing (typing "l" -> "li" -> "lig" -> "light" narrows
+ * the previous match list instead of rescanning all 31,102 verses).
+ */
+export function searchVersesPlainText(
+  needle: string,
+  activeTranslation: Translation,
+  provider: StudyProvider = emptyStudyProvider,
+  maxItems = 24,
+): { readonly totalCount: number; readonly items: readonly QueryResultItem[] } {
+  const q = needle.toLowerCase();
+  if (!q) return { totalCount: 0, items: [] };
+  const verses = provider.verses;
+  const lower = getLowerVerseTexts(provider, activeTranslation);
+  const idx = getVerseSearchIndex(provider);
+  const items: QueryResultItem[] = [];
+  const matchedIndices: number[] = [];
+
+  if (
+    idx.lastPlainIndices !== null &&
+    idx.lastPlainTr === activeTranslation &&
+    idx.lastPlainQuery.length > 0 &&
+    q.indexOf(idx.lastPlainQuery) !== -1
+  ) {
+    const prev = idx.lastPlainIndices;
+    for (let k = 0; k < prev.length; k++) {
+      const i = prev[k];
+      if (lower[i].indexOf(q) !== -1) {
+        matchedIndices.push(i);
+        if (items.length < maxItems) {
+          const v = verses[i];
+          items.push({
+            kind: "verse",
+            id: `v:${v.ref}`,
+            ref: v.ref,
+            title: v.ref,
+            snippet: v.text[activeTranslation],
+            strongs: v.strongs,
+            groupKey: "All",
+          });
+        }
+      }
+    }
+  } else {
+    for (let i = 0; i < lower.length; i++) {
+      if (lower[i].indexOf(q) !== -1) {
+        matchedIndices.push(i);
+        if (items.length < maxItems) {
+          const v = verses[i];
+          items.push({
+            kind: "verse",
+            id: `v:${v.ref}`,
+            ref: v.ref,
+            title: v.ref,
+            snippet: v.text[activeTranslation],
+            strongs: v.strongs,
+            groupKey: "All",
+          });
+        }
+      }
+    }
+  }
+
+  idx.lastPlainTr = activeTranslation;
+  idx.lastPlainQuery = q;
+  idx.lastPlainIndices = matchedIndices;
+  return { totalCount: matchedIndices.length, items };
+}
+
+/**
+ * Lazily warms verse text, Strong's inverted index, and Strong's lexicon prefix index
+ * during idle time so the very first Omnibox keystroke has zero cold-start penalty.
+ */
+export function warmSearchIndexes(
+  provider: StudyProvider = emptyStudyProvider,
+  activeTranslation: Translation = "BSB",
+): void {
+  getLowerVerseTexts(provider, activeTranslation);
+  getIndexedStrongsLexicon(provider);
+}
+
 export function evaluateQuery(
   rawQuery: string,
   doc: ParsedDocument,
@@ -1447,16 +1631,30 @@ export function evaluateQuery(
   const items: QueryResultItem[] = [];
 
   if (target === "verses") {
-    for (const v of provider.verses) {
-      const matched = evalWhereAst(whereAst, {
-        ref: v.ref,
-        verse: v,
-        activeTranslation,
-        docArtifacts: allArtifacts,
-        docChains: doc.chains,
-        provider,
-      });
-      if (matched) {
+    const requiredStrongs = extractRequiredStrongsCode(whereAst);
+    const candidates = requiredStrongs
+      ? (getVerseSearchIndex(provider).byStrongs.get(requiredStrongs) ?? [])
+      : provider.verses;
+    const ctx: {
+      ref: string;
+      verse: VerseEntry | undefined;
+      activeTranslation: Translation;
+      docArtifacts: readonly Artifact[];
+      docChains: readonly ChainDef[];
+      provider: StudyProvider;
+    } = {
+      ref: "",
+      verse: undefined,
+      activeTranslation,
+      docArtifacts: allArtifacts,
+      docChains: doc.chains,
+      provider,
+    };
+    for (let i = 0; i < candidates.length; i++) {
+      const v = candidates[i];
+      ctx.ref = v.ref;
+      ctx.verse = v;
+      if (evalWhereAst(whereAst, ctx)) {
         items.push({
           kind: "verse",
           id: `v:${v.ref}`,
@@ -1780,10 +1978,15 @@ export function composeQueryParts(
 }
 
 function foldDiacritics(raw: string): string {
-  return raw
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .toLowerCase();
+  for (let i = 0; i < raw.length; i++) {
+    if (raw.charCodeAt(i) > 127) {
+      return raw
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .toLowerCase();
+    }
+  }
+  return raw.toLowerCase();
 }
 
 /**
@@ -1791,6 +1994,89 @@ function foldDiacritics(raw: string): string {
  * `agape` matches `agapē`), original Greek/Hebrew lemma, or Strong's code (`G4151`, `H2617`).
  * Ranks exact/prefix matches first so users never need to memorize Strong's numbers.
  */
+interface IndexedStrongsEntry {
+  readonly entry: StrongsEntry;
+  readonly order: number;
+  readonly code: string;
+  readonly translit: string;
+  readonly lemma: string;
+  readonly gloss: string;
+  readonly glossWords: readonly string[];
+}
+
+interface StrongsLexiconIndex {
+  readonly len: number;
+  readonly items: readonly IndexedStrongsEntry[];
+  readonly byPrefix2: Map<string, IndexedStrongsEntry[]>;
+}
+
+const strongsIndexCache = new WeakMap<readonly StrongsEntry[], StrongsLexiconIndex>();
+
+function addPrefix2(map: Map<string, IndexedStrongsEntry[]>, key: string, item: IndexedStrongsEntry): void {
+  if (key.length < 2) return;
+  const p = key.slice(0, 2);
+  let list = map.get(p);
+  if (!list) {
+    list = [item];
+    map.set(p, list);
+  } else if (list[list.length - 1] !== item) {
+    list.push(item);
+  }
+}
+
+function getIndexedStrongsLexicon(provider: StudyProvider): StrongsLexiconIndex {
+  const lexicon = provider.strongsLexicon;
+  const cached = strongsIndexCache.get(lexicon);
+  if (cached && cached.len === lexicon.length) return cached;
+  const items = new Array<IndexedStrongsEntry>(lexicon.length);
+  const byPrefix2 = new Map<string, IndexedStrongsEntry[]>();
+  for (let order = 0; order < lexicon.length; order++) {
+    const entry = lexicon[order];
+    const code = entry.code.toLowerCase();
+    const translit = foldDiacritics(entry.translit);
+    const lemma = foldDiacritics(entry.lemma);
+    const gloss = foldDiacritics(entry.gloss);
+    const glossWords = gloss.split(/[^a-z0-9]+/).filter(Boolean);
+    const indexedItem: IndexedStrongsEntry = {
+      entry,
+      order,
+      code,
+      translit,
+      lemma,
+      gloss,
+      glossWords,
+    };
+    items[order] = indexedItem;
+    addPrefix2(byPrefix2, code, indexedItem);
+    addPrefix2(byPrefix2, translit, indexedItem);
+    addPrefix2(byPrefix2, lemma, indexedItem);
+    for (let w = 0; w < glossWords.length; w++) {
+      addPrefix2(byPrefix2, glossWords[w], indexedItem);
+    }
+  }
+  const idx: StrongsLexiconIndex = { len: lexicon.length, items, byPrefix2 };
+  strongsIndexCache.set(lexicon, idx);
+  return idx;
+}
+
+function scoreStrongsCandidate(item: IndexedStrongsEntry, q: string): number {
+  if (item.code === q || item.translit === q) return 100;
+  const words = item.glossWords;
+  let startsWord = false;
+  for (let w = 0; w < words.length; w++) {
+    const word = words[w];
+    if (word === q) return 100;
+    if (!startsWord && word.startsWith(q)) startsWord = true;
+  }
+  if (startsWord) return 85;
+  if (item.translit.startsWith(q)) return 80;
+  if (item.code.startsWith(q)) return 75;
+  if (item.lemma.startsWith(q)) return 70;
+  if (item.gloss.indexOf(q) !== -1) return 55;
+  if (item.translit.indexOf(q) !== -1 || item.code.indexOf(q) !== -1 || item.lemma.indexOf(q) !== -1) return 45;
+  return 0;
+}
+
 export function searchStrongsLexicon(
   query: string,
   provider: StudyProvider = emptyStudyProvider,
@@ -1799,29 +2085,50 @@ export function searchStrongsLexicon(
   const q = foldDiacritics(query.trim());
   if (!q) return provider.strongsLexicon.slice(0, limit);
 
-  const scored: Array<{ entry: StrongsEntry; score: number; order: number }> = [];
-  for (let order = 0; order < provider.strongsLexicon.length; order++) {
-    const entry = provider.strongsLexicon[order];
-    const code = entry.code.toLowerCase();
-    const translit = foldDiacritics(entry.translit);
-    const lemma = foldDiacritics(entry.lemma);
-    const gloss = foldDiacritics(entry.gloss);
-    const glossWords = gloss.split(/[^a-z0-9]+/).filter(Boolean);
+  const index = getIndexedStrongsLexicon(provider);
+  const top: Array<{ entry: StrongsEntry; score: number; order: number }> = [];
+  const pushTop = (entry: StrongsEntry, score: number, order: number) => {
+    if (top.length < limit) {
+      top.push({ entry, score, order });
+      if (top.length === limit) {
+        top.sort((a, b) => b.score - a.score || a.order - b.order);
+      }
+      return;
+    }
+    const worst = top[limit - 1];
+    if (score > worst.score || (score === worst.score && order < worst.order)) {
+      top[limit - 1] = { entry, score, order };
+      top.sort((a, b) => b.score - a.score || a.order - b.order);
+    }
+  };
 
-    let score = 0;
-    if (code === q || translit === q || glossWords.includes(q)) score = 100;
-    else if (glossWords.some((w) => w.startsWith(q))) score = 85;
-    else if (translit.startsWith(q)) score = 80;
-    else if (code.startsWith(q)) score = 75;
-    else if (lemma.startsWith(q)) score = 70;
-    else if (gloss.includes(q)) score = 55;
-    else if (translit.includes(q) || code.includes(q) || lemma.includes(q)) score = 45;
-
-    if (score > 0) scored.push({ entry, score, order });
+  // Fast path: 2-char prefix bucket narrows 14,197 Strong's entries to ~40–200 candidates.
+  // Since prefix matches always score >= 70 (beating substring matches <= 55), once we have
+  // `limit` hits >= 70 we never need to scan non-prefix entries!
+  if (q.length >= 2) {
+    const bucket = index.byPrefix2.get(q.slice(0, 2));
+    if (bucket && bucket.length > 0) {
+      for (let i = 0; i < bucket.length; i++) {
+        const item = bucket[i];
+        const score = scoreStrongsCandidate(item, q);
+        if (score >= 70) pushTop(item.entry, score, item.order);
+      }
+      if (top.length >= limit) {
+        return top.map((x) => x.entry);
+      }
+    }
   }
 
-  scored.sort((a, b) => b.score - a.score || a.order - b.order);
-  return scored.slice(0, limit).map((x) => x.entry);
+  // Fallback full scan (only when fewer than `limit` prefix hits exist, e.g. 1-char or infix query)
+  top.length = 0;
+  const items = index.items;
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    const score = scoreStrongsCandidate(item, q);
+    if (score > 0) pushTop(item.entry, score, item.order);
+  }
+  top.sort((a, b) => b.score - a.score || a.order - b.order);
+  return top.map((x) => x.entry);
 }
 
 const PHRASE_STOPWORDS = new Set([
