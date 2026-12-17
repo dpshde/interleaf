@@ -2443,6 +2443,7 @@ body,
   justify-content: center;
   gap: 5px;
   box-sizing: border-box;
+  max-width: 100%;
   border: 1px solid var(--border);
   background: var(--bg);
   color: var(--ink-soft);
@@ -2976,7 +2977,7 @@ body,
 }
 
 .theme-ink .omni-head {
-  background: #141311;
+  background: var(--bg);
 }
 
 .omni-head .omni-input {
@@ -3200,12 +3201,16 @@ body,
 }
 
 .pick-chip.is-recent {
+  display: inline-block;
   font-family: var(--font-mono);
   font-size: 11.5px;
-  max-width: 240px;
+  line-height: 26px;
+  max-width: min(260px, 100%);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  text-align: left;
+  vertical-align: middle;
 }
 
 .omni-close-btn {
@@ -5024,6 +5029,12 @@ body,
     height: auto;
     padding: 6px 11px;
     font-size: 13px;
+  }
+
+  .pick-chip.is-recent {
+    max-width: 100%;
+    font-size: 12px;
+    line-height: 22px;
   }
 
   .study-modal-body {

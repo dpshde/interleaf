@@ -8084,7 +8084,7 @@ export const App = Html.component({
                         .attr("type", "text")
                         .attr("spellcheck", "false")
                         .attr("autocomplete", "off")
-                        .attr("placeholder", "Jump (rom8:15, ps 51), 'grace in romans', #tag, or query...")
+                        .attr("placeholder", "rom8:15, 'grace', #tag, or query…")
                         .value(model.omniInput)
                         .on("input", ({ value, selectionStart }) =>
                           Msg.OmniInput({ value, cursor: selectionStart ?? value.length }),
@@ -8984,8 +8984,26 @@ export const App = Html.component({
                           .key(vr)
                           .ref(VerseRef.at(vr))
                           .class("v-inline", isSelected && "is-selected")
-                          .on("pointerdown", ({ shift }) => Msg.VersePointerDown({ ref: vr, shift }))
-                          .on("pointerenter", () => Msg.VersePointerEnter({ ref: vr }))
+                          .on("pointerdown", ({ shift, button, pointerType }) =>
+                            pointerType === "touch" || button !== 0
+                              ? undefined
+                              : Msg.VersePointerDown({ ref: vr, shift }),
+                          )
+                          .on("pointerenter", ({ pointerType }) =>
+                            pointerType === "touch" ? undefined : Msg.VersePointerEnter({ ref: vr }),
+                          )
+                          .on("click", ({ pointerType }) => {
+                            if (pointerType !== "touch") return undefined;
+                            if (
+                              model.selAnchor === vr &&
+                              model.selFocus === vr &&
+                              !model.editingNoteStart &&
+                              !model.inlineDraft
+                            ) {
+                              return Msg.ClearSelection();
+                            }
+                            return Msg.OpenVerseDock({ ref: vr });
+                          })
                           .children(
                             h.sup
                               .class(
