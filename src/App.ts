@@ -110,6 +110,7 @@ import { renderSyncHistoryTab, syncHandlers } from "./app/sync";
 const CHAPTERS_BY_BOOK: ReadonlyArray<{
   readonly code: string;
   readonly name: string;
+  readonly testament: "OT" | "NT" | "DC";
   readonly chapters: readonly { readonly ref: string; readonly num: number }[];
 }> = (() => {
   const map = new Map<string, Array<{ ref: string; num: number }>>();
@@ -122,9 +123,14 @@ const CHAPTERS_BY_BOOK: ReadonlyArray<{
   return Array.from(map.entries()).map(([code, chapters]) => ({
     code,
     name: BOOK_BY_CODE.get(code)?.name ?? code,
+    testament: BOOK_BY_CODE.get(code)?.testament ?? "OT",
     chapters,
   }));
 })();
+
+const CHAPTERS_BY_BOOK_MAP = new Map(CHAPTERS_BY_BOOK.map((b) => [b.code, b]));
+const OT_BOOKS = CHAPTERS_BY_BOOK.filter((b) => b.testament === "OT");
+const NT_BOOKS = CHAPTERS_BY_BOOK.filter((b) => b.testament === "NT");
 
 let lastScrollAppendCheckMs = 0;
 
@@ -305,11 +311,8 @@ function checkScrollPosition(
   navShowTitle: boolean,
 ): Msg | undefined {
   if (typeof window === "undefined" || typeof document === "undefined") return undefined;
-  // Park Reader scroll tracking while full-page Raw mode (or mobile full-screen Script) is active.
-  if (
-    document.querySelector(".page.is-raw-mode") ||
-    (window.innerWidth <= 680 && document.querySelector(".page.is-script-open"))
-  ) {
+  // Park Reader scroll tracking while full-page Raw mode is active.
+  if (document.querySelector(".page.is-raw-mode")) {
     return undefined;
   }
 
@@ -541,14 +544,14 @@ function renderInlineNote(
   );
 }
 
-type ShellMsgTag = "TogglePanel" | "SetViewMode" | "ClosePanels" | "SelectChapter" | "JumpToRef" | "AppendNextChapter" | "PrependPrevChapter" | "ScrollViewportChanged" | "OpenShareModal" | "CloseShareModal" | "SetShareScope" | "SetShareQuery" | "SetShareTitle" | "ToggleSharePreview" | "ShareLinkBuilt" | "CopyShareLink" | "OpenSharePreview" | "DismissWelcome" | "FileDropHover" | "OpenGraphView" | "StartBlankStudy" | "SetTranslation" | "SetV11n" | "SetLayout" | "SetMarginNotes" | "ToggleMarginNote" | "SetFont" | "SetTheme" | "ToggleTheme" | "AuthorDraftInput" | "CommitAuthor" | "StartRecordShortcut" | "CancelRecordShortcut" | "SetShortcutBinding" | "ResetShortcuts" | "DataHydrated" | "Noop";
+type ShellMsgTag = "TogglePanel" | "SetViewMode" | "PickChapterBook" | "ClosePanels" | "SelectChapter" | "JumpToRef" | "AppendNextChapter" | "PrependPrevChapter" | "ScrollViewportChanged" | "OpenShareModal" | "CloseShareModal" | "SetShareScope" | "SetShareQuery" | "SetShareTitle" | "ToggleSharePreview" | "ShareLinkBuilt" | "CopyShareLink" | "OpenSharePreview" | "DismissWelcome" | "FileDropHover" | "OpenGraphView" | "OpenRoute" | "StartBlankStudy" | "SetTranslation" | "SetV11n" | "SetLayout" | "SetMarginNotes" | "ToggleMarginNote" | "SetFont" | "SetTheme" | "ToggleTheme" | "AuthorDraftInput" | "CommitAuthor" | "StartRecordShortcut" | "CancelRecordShortcut" | "SetShortcutBinding" | "ResetShortcuts" | "DataHydrated" | "Noop";
 
 const shellHandlers: AppHandlerMap<ShellMsgTag> = {
   TogglePanel: ($, { panel }) => {
     const next: Panel = $.model.openPanel === panel ? "none" : panel;
     const step = $.evolve({
       openPanel: next,
-      viewMode: next === "script" ? "reader" : $.model.viewMode,
+      chapterPickerBook: null,
       recordingShortcutId: null,
       omniIndex: 0,
       omniCompleteOpen: false,
@@ -581,6 +584,7 @@ const shellHandlers: AppHandlerMap<ShellMsgTag> = {
       const step = $.evolve({
         viewMode: "raw",
         openPanel: "none",
+        chapterPickerBook: null,
         selAnchor: null,
         selFocus: null,
         isDragging: false,
@@ -595,10 +599,12 @@ const shellHandlers: AppHandlerMap<ShellMsgTag> = {
     }
     return $.evolve({
       viewMode: "reader",
+      chapterPickerBook: null,
       editorCompleteOpen: false,
       editorCompleteIndex: 0,
     });
   },
+  PickChapterBook: ($, { book }) => $.evolve({ chapterPickerBook: book }),
   ClosePanels: ($) => {
     const nextHistory =
       $.model.openPanel === "omni"
@@ -609,6 +615,7 @@ const shellHandlers: AppHandlerMap<ShellMsgTag> = {
       nextHistory.some((h, i) => h !== $.model.omniHistory[i]);
     const step = $.evolve({
       openPanel: "none",
+      chapterPickerBook: null,
       recordingShortcutId: null,
       omniHistory: nextHistory,
       selAnchor: $.model.openPanel === "none" ? null : $.model.selAnchor,
@@ -645,6 +652,7 @@ const shellHandlers: AppHandlerMap<ShellMsgTag> = {
       chapterEditorDraft: $.model.currentChapter === chapter ? $.model.chapterEditorDraft : null,
       omniHistory: nextHistory,
       openPanel: "none",
+      chapterPickerBook: null,
       selAnchor: null,
       selFocus: null,
       isDragging: false,
@@ -840,6 +848,7 @@ const shellHandlers: AppHandlerMap<ShellMsgTag> = {
     const url = tab === "history" ? "/graph?tab=history" : "/graph";
     return $.run(persistCmd($.model), NavigateToUrl.make({ url }));
   },
+  OpenRoute: ($, { url }) => $.run(persistCmd($.model), NavigateToUrl.make({ url })),
   StartBlankStudy: ($) => {
     const blank = makeBlankLeafSource(blankStudyAuthorSlug($.model));
     const nextRev = $.model.syncEditRev + 1;
@@ -1024,6 +1033,7 @@ export const App = AppDef.make({
       pendingScrollRef: urlTarget?.vStart && !VERSE_BY_REF.has(urlTarget.vStart) ? urlTarget.vStart : null,
       openPanel: "none",
       viewMode: "reader",
+      chapterPickerBook: null,
       scriptTab: "source",
       scriptScope: "chapter",
       chapterEditorDraft: null,
@@ -1402,16 +1412,14 @@ export const App = AppDef.make({
       // LAYER 0 — FLOATING WHISPER-QUIET PILL + READER/RAW FAB & POPOVERS
       // =====================================================================
       !model.shareModalOpen &&
-      !model.pasteImportOpen &&
       model.selAnchor === null &&
       model.openPanel !== "omni" &&
-      model.openPanel !== "script" &&
       model.openPanel !== "shortcuts"
         ? h.nav
             .class(
               "float-dock",
-              model.viewMode === "raw" && "is-sumi",
-              (model.openPanel === "chapter" || model.openPanel === "display") && "has-popover",
+              (model.openPanel === "chapter" || model.openPanel === "display" || model.openPanel === "script") &&
+                "has-popover",
             )
             .attr("aria-label", "Reader navigation and controls")
             .children(
@@ -1440,16 +1448,6 @@ export const App = AppDef.make({
                     h.span.class("pill-passage-label").children(humanRefLabel(model.currentChapter)),
                   ),
                 h.span.class("pill-sep").attr("aria-hidden", "true"),
-                (() => {
-                  const omniKey = formatShortcutCombo(resolveShortcutCombo("omnibox", model.keybindings)) || "⌘K";
-                  return h.button
-                    .class("pill-ico-btn")
-                    .attr("type", "button")
-                    .attr("aria-label", `Search, jump to passage, or run command (${omniKey})`)
-                    .attr("title", `Search & jump (${omniKey})`)
-                    .on("click", Msg.TogglePanel({ panel: "omni" }))
-                    .children(icon(h, I.search, 15));
-                })(),
                 h.button
                   .class("pill-ico-btn pill-aa-btn", model.openPanel === "display" && "is-open")
                   .attr("type", "button")
@@ -1467,34 +1465,47 @@ export const App = AppDef.make({
                   .on("click", Msg.TogglePanel({ panel: "display" }))
                   .children("Aa"),
                 h.button
-                  .class("pill-ico-btn pill-sidebar-btn")
+                  .class("pill-ico-btn pill-controls-btn", model.openPanel === "script" && "is-open")
                   .attr("type", "button")
-                  .attr("aria-label", "Open study sidebar, history and sync")
+                  .attr("aria-expanded", model.openPanel === "script" ? "true" : "false")
+                  .attr("aria-label", "Study controls: files, sync, history, JSON and skill")
                   .attr(
                     "title",
                     (() => {
                       const k = formatShortcutCombo(resolveShortcutCombo("script", model.keybindings));
                       const suffix = k ? ` (${k})` : "";
                       return suggestionCount > 0
-                        ? `${suggestionCount} syntax suggestion${suggestionCount === 1 ? "" : "s"} in study sidebar${suffix}`
+                        ? `${suggestionCount} syntax suggestion${suggestionCount === 1 ? "" : "s"} · study controls${suffix}`
                         : model.accountUserId
                           ? `route.bible · ${model.accountStatus === "connected" ? "Live" : model.accountStatus}${suffix}`
                           : isGitHubConnected(model)
                             ? `GitHub sync (${model.ghOwner}/${model.ghRepo}) · ${model.ghStatus}${suffix}`
-                            : `Study sidebar, history & sync${suffix}`;
+                            : `Study controls, files & sync${suffix}`;
                     })(),
                   )
                   .on("click", Msg.TogglePanel({ panel: "script" }))
                   .children(
-                    icon(h, I.panelRight, 15),
-                    suggestionCount > 0
+                    icon(h, I.sliders, 15),
+                    model.openPanel !== "script" && suggestionCount > 0
                       ? h.span.class("guide-dot")
-                      : model.accountUserId && model.accountStatus === "reconnecting"
+                      : model.openPanel !== "script" && model.accountUserId && model.accountStatus === "reconnecting"
                         ? h.span.class("sync-dot is-warn")
-                        : isGitHubConnected(model) && (model.ghStatus === "error" || model.ghStatus === "offline")
+                        : model.openPanel !== "script" &&
+                            isGitHubConnected(model) &&
+                            (model.ghStatus === "error" || model.ghStatus === "offline")
                           ? h.span.class("sync-dot is-warn")
                           : null,
                   ),
+                (() => {
+                  const omniKey = formatShortcutCombo(resolveShortcutCombo("omnibox", model.keybindings)) || "⌘K";
+                  return h.button
+                    .class("pill-ico-btn pill-search-btn")
+                    .attr("type", "button")
+                    .attr("aria-label", `Search, jump to passage, or run command (${omniKey})`)
+                    .attr("title", `Search & jump (${omniKey})`)
+                    .on("click", Msg.TogglePanel({ panel: "omni" }))
+                    .children(icon(h, I.search, 15));
+                })(),
               ),
 
               // Whisper-quiet sibling FAB: toggles between Reader and Raw .leaf
@@ -1512,46 +1523,93 @@ export const App = AppDef.make({
                   .children(isRaw ? bookOpenIcon(h, 16) : icon(h, I.code, 16));
               })(),
 
-        // Compact floating Navigation Popover (Book + Chapter grid — never shoves Scripture down!)
+        // Compact floating Navigation Popover (Book grid -> Chapter grid)
         model.openPanel === "chapter"
-          ? h.div
-              .class("popover-card nav-popover")
-              .attr("role", "dialog")
-              .attr("aria-label", "Choose passage")
-              .children(
-                h.div.class("nav-pop-list").children(
-                  ...CHAPTERS_BY_BOOK.map((bk) =>
-                    h.div.key(`bk:${bk.code}`).class("nav-book-row").children(
-                      h.span.class("nav-book-name").children(bk.name),
-                      h.div.class("nav-chap-grid").children(
-                        ...bk.chapters.map((ch) => {
-                          const isRead = (readsByChapter.get(ch.ref)?.length ?? 0) > 0;
-                          return h.button
-                            .key(ch.ref)
-                            .class(
-                              "nav-chap-btn",
-                              model.currentChapter === ch.ref && "is-active",
-                              isRead && "is-read",
-                            )
-                            .attr("type", "button")
-                            .attr("title", isRead ? `${humanRefLabel(ch.ref)} · read` : humanRefLabel(ch.ref))
-                            .on("click", Msg.SelectChapter({ chapter: ch.ref }))
-                            .children(String(ch.num));
-                        }),
+          ? (() => {
+              const currentBookCode = model.currentChapter.split(".")[0] ?? "";
+              const pickedBook = model.chapterPickerBook
+                ? CHAPTERS_BY_BOOK_MAP.get(model.chapterPickerBook) ?? null
+                : null;
+              const renderBookGroup = (label: string, books: typeof CHAPTERS_BY_BOOK) =>
+                h.div.key(`grp:${label}`).class("nav-testament-group").children(
+                  h.div.class("nav-testament-label").children(label),
+                  h.div.class("nav-book-grid").children(
+                    ...books.map((bk) => {
+                      const isCurrent = bk.code === currentBookCode;
+                      const hasRead = bk.chapters.some((ch) => (readsByChapter.get(ch.ref)?.length ?? 0) > 0);
+                      return h.button
+                        .key(`bk:${bk.code}`)
+                        .class("nav-book-btn", isCurrent && "is-active", hasRead && "is-read")
+                        .attr("type", "button")
+                        .attr(
+                          "title",
+                          bk.chapters.length === 1
+                            ? `Jump to ${bk.name} 1`
+                            : `${bk.name} (${bk.chapters.length} chapters)`,
+                        )
+                        .on(
+                          "click",
+                          bk.chapters.length === 1
+                            ? Msg.SelectChapter({ chapter: bk.chapters[0].ref })
+                            : Msg.PickChapterBook({ book: bk.code }),
+                        )
+                        .children(h.span.class("nav-book-btn-lbl").children(bk.name));
+                    }),
+                  ),
+                );
+              return h.div
+                .class("popover-card nav-popover")
+                .attr("role", "dialog")
+                .attr("aria-label", pickedBook ? `Choose chapter in ${pickedBook.name}` : "Choose book")
+                .children(
+                  pickedBook
+                    ? h.div.class("nav-pop-head").children(
+                        h.button
+                          .class("nav-back-btn")
+                          .attr("type", "button")
+                          .on("click", Msg.PickChapterBook({ book: null }))
+                          .children(icon(h, I.arrowLeft, 13), "Books"),
+                        h.span.class("nav-pop-title").children(pickedBook.name),
+                        h.span.class("nav-pop-count").children(`${pickedBook.chapters.length} ch`),
+                      )
+                    : null,
+                  pickedBook
+                    ? h.div.class("nav-pop-list nav-pop-chapters").children(
+                        h.div.class("nav-chap-grid").children(
+                          ...pickedBook.chapters.map((ch) => {
+                            const isRead = (readsByChapter.get(ch.ref)?.length ?? 0) > 0;
+                            return h.button
+                              .key(ch.ref)
+                              .class(
+                                "nav-chap-btn",
+                                model.currentChapter === ch.ref && "is-active",
+                                isRead && "is-read",
+                              )
+                              .attr("type", "button")
+                              .attr("title", isRead ? `${humanRefLabel(ch.ref)} · read` : humanRefLabel(ch.ref))
+                              .on("click", Msg.SelectChapter({ chapter: ch.ref }))
+                              .children(String(ch.num));
+                          }),
+                        ),
+                      )
+                    : h.div.class("nav-pop-list nav-pop-books").children(
+                        renderBookGroup("Old Testament", OT_BOOKS),
+                        renderBookGroup("New Testament", NT_BOOKS),
                       ),
+                  h.button
+                    .class("nav-pop-foot")
+                    .attr("type", "button")
+                    .on("click", Msg.TogglePanel({ panel: "omni" }))
+                    .children(
+                      h.span.children("Jump to any verse or query"),
+                      h.span.class("omni-kbd").children("⌘K"),
                     ),
-                  ),
-                ),
-                h.button
-                  .class("nav-pop-foot")
-                  .attr("type", "button")
-                  .on("click", Msg.TogglePanel({ panel: "omni" }))
-                  .children(
-                    h.span.children("Jump to any verse or query"),
-                    h.span.class("omni-kbd").children("⌘K"),
-                  ),
-              )
+                );
+            })()
           : null,
+
+        // Compact floating Study Controls Popover (replaces legacy sidebar)
+        renderScriptDrawer(h, model, ws, tools, scriptState, () => renderSyncHistoryTab(h, model, tools)),
 
         // Compact floating Display Popover (4 clean segmented rows, live preview!)
         model.openPanel === "display"
@@ -1708,7 +1766,7 @@ export const App = AppDef.make({
         : null,
 
       // Transparent outside-click catcher for floating popovers (zero dimming of Scripture)
-      model.openPanel === "chapter" || model.openPanel === "display"
+      model.openPanel === "chapter" || model.openPanel === "display" || model.openPanel === "script"
         ? h.div.class("popover-backdrop").on("mousedown", Msg.ClosePanels())
         : null,
 
@@ -1900,6 +1958,14 @@ export const App = AppDef.make({
                     hasPendingChapAi ? h.span.class("chap-ai-dot").children("·") : null,
                   ),
                 h.div.class("chapter-head-actions").children(
+                  chapIdx === 0 && prevChap
+                    ? h.button
+                        .class("chapter-meta-btn prev-chap-inline-btn")
+                        .attr("type", "button")
+                        .attr("title", `Load previous chapter (${humanRefLabel(prevChap)})`)
+                        .on("click", Msg.PrependPrevChapter())
+                        .children(icon(h, I.arrowUp, 12), humanRefLabel(prevChap))
+                    : null,
                   isFirstChapOfBook && visibleBookNotes.length > 0
                     ? h.button
                         .class("chapter-meta-btn", sel?.canonical === chapBookCode && "is-selected")
@@ -2173,11 +2239,6 @@ export const App = AppDef.make({
       // LAYER 1 — UNIFIED FOCUSED PASSAGE MODAL (Study + Side-by-Side Compare)
       // =====================================================================
       renderPassageModal(h, model, ws, tools, sel, todayIso),
-
-      // =====================================================================
-      // LAYER 2 — SLIDE-OVER SCRIPT DRAWER
-      // =====================================================================
-      renderScriptDrawer(h, model, ws, tools, scriptState, () => renderSyncHistoryTab(h, model, tools)),
 
       // =====================================================================
       // READ-ONLY SHARE LINK MODAL (`/s#v1.<payload>`)

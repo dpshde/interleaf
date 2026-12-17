@@ -357,12 +357,12 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
     id: "a:script",
     kind: "action",
     badge: "",
-    icon: "code",
+    icon: "sliders",
     ctaLabel: "Open",
     section: "Actions",
     shortcut: scriptKey || undefined,
-    title: "Study script sidebar",
-    subtitle: "Side-by-side .leaf editor, history, sync & export",
+    title: "Study controls",
+    subtitle: "Files, import/export, sync, history, JSON & skill",
     action: Msg.TogglePanel({ panel: "script" }),
   };
 
@@ -867,8 +867,36 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
       entry: toggleRawEntry,
     },
     {
-      match: ["script", "sidebar", "drawer", "code", "agent", "spec"],
+      match: ["controls", "files", "export", "import", "sync", "history", "script", "agent", "spec", "json"],
       entry: openScriptEntry,
+    },
+    {
+      match: ["docs", "documentation", "manual", "reference", "syntax", "guide", "help"],
+      entry: {
+        id: "a:docs",
+        kind: "action",
+        badge: "",
+        icon: "book",
+        ctaLabel: "Open",
+        section: "Actions",
+        title: "Documentation",
+        subtitle: "Language spec, query guide, CLI & API reference (/docs)",
+        action: Msg.OpenRoute({ url: "/docs" }),
+      },
+    },
+    {
+      match: ["landing", "overview", "home", "about", "intro"],
+      entry: {
+        id: "a:landing",
+        kind: "action",
+        badge: "",
+        icon: "arrowUpRight",
+        ctaLabel: "Open",
+        section: "Actions",
+        title: "Interleaf landing page",
+        subtitle: "Interactive overview & live .leaf workbench (/landing)",
+        action: Msg.OpenRoute({ url: "/landing" }),
+      },
     },
   ];
   const isStructured = /^(artifacts|marks|xrefs|notes|reads|verses|chapters|chains)\b/i.test(raw);

@@ -190,17 +190,24 @@ assert(shared.model.shareModalOpen && shared.model.shareScope === "chapter" && s
 const closedShare = step(shared.model, { _tag: "CloseShareModal" });
 assert(!closedShare.model.shareModalOpen, "CloseShareModal closes modal");
 
-// Full-page Reader / Raw mode transitions (mutually exclusive with Script sidebar)
+// Full-page Reader / Raw mode & Book -> Chapter picker transitions
 let rawModel = step(booted.model, { _tag: "SetViewMode", mode: "raw" }).model;
 assert(rawModel.viewMode === "raw" && rawModel.openPanel === "none", "SetViewMode(raw) switches main canvas to raw .leaf");
 rawModel = step(rawModel, { _tag: "SelectChapter", chapter: "JHN.3" }).model;
 assert(rawModel.viewMode === "raw" && rawModel.currentChapter === "JHN.3", "SelectChapter preserves Raw view mode");
-const fromRawToSidebar = step(rawModel, { _tag: "TogglePanel", panel: "script" }).model;
-assert(fromRawToSidebar.openPanel === "script" && fromRawToSidebar.viewMode === "reader", "Opening script sidebar exits full-page Raw mode cleanly");
-const backToRaw = step(fromRawToSidebar, { _tag: "SetViewMode", mode: "raw" }).model;
-assert(backToRaw.viewMode === "raw" && backToRaw.openPanel === "none", "SetViewMode(raw) closes script sidebar");
+const controlsOverRaw = step(rawModel, { _tag: "TogglePanel", panel: "script" }).model;
+assert(controlsOverRaw.openPanel === "script" && controlsOverRaw.viewMode === "raw", "Opening Study Controls keeps Raw mode active underneath");
+const backToRaw = step(controlsOverRaw, { _tag: "SetViewMode", mode: "raw" }).model;
+assert(backToRaw.viewMode === "raw" && backToRaw.openPanel === "none", "SetViewMode(raw) closes Controls popover");
 const backToReader = step(backToRaw, { _tag: "SetViewMode", mode: "reader" }).model;
 assert(backToReader.viewMode === "reader", "SetViewMode(reader) returns to Reader");
+
+let chapPick = step(backToReader, { _tag: "TogglePanel", panel: "chapter" }).model;
+assert(chapPick.openPanel === "chapter" && chapPick.chapterPickerBook === null, "Chapter picker opens at Book grid");
+chapPick = step(chapPick, { _tag: "PickChapterBook", book: "ROM" }).model;
+assert(chapPick.chapterPickerBook === "ROM", "PickChapterBook switches to book's chapter grid");
+chapPick = step(chapPick, { _tag: "SelectChapter", chapter: "ROM.8" }).model;
+assert(chapPick.openPanel === "none" && chapPick.chapterPickerBook === null && chapPick.currentChapter === "ROM.8", "Selecting a chapter closes picker and resets book selection");
 
 // Script drawer & Sync/History slice transitions
 let sModel = step(booted.model, { _tag: "TogglePanel", panel: "script" }).model;

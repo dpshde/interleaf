@@ -303,7 +303,6 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
   SetScriptTab: ($, { tab }) => {
     const step = $.evolve({
       openPanel: "script",
-      viewMode: "reader",
       scriptTab: tab,
       copiedItem: null,
       exportMenuOpen: false,
@@ -556,7 +555,6 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
     const fromOmni = $.model.openPanel === "omni";
     return $.evolve({
       openPanel: "script",
-      viewMode: "reader",
       scriptTab: "source",
       pasteImportOpen: fromOmni ? true : !$.model.pasteImportOpen,
       ...(fromOmni ? { pendingImport: null } : {}),
@@ -809,8 +807,7 @@ export function computeScriptDrawerState(
   tools: StudyTools | null,
 ): ScriptDrawerState {
   const { primaryDoc, allTags, allPlans, errorCount } = ws;
-    const isScriptSourceOpen =
-    model.viewMode === "raw" || (model.openPanel === "script" && model.scriptTab === "source");
+    const isScriptSourceOpen = model.viewMode === "raw";
     const chapterSlice =
       isScriptSourceOpen && model.scriptScope === "chapter"
         ? extractChapterScript(model.source, model.currentChapter)
@@ -1137,447 +1134,440 @@ export function renderScriptDrawer(
   model: Model,
   ws: DerivedWorkspace,
   tools: StudyTools | null,
-  state: ScriptDrawerState,
+  _state: ScriptDrawerState,
   renderHistoryTab: () => View.Content<Msg>,
 ) {
   if (model.openPanel !== "script") return null;
   const { doc, allTags } = ws;
-  return (
-      model.openPanel === "script"
-        ? h.aside.class("script-drawer").children(
-            h.div.class("script-head").children(
-              h.div.class("script-head-top").children(
-                h.div.class("script-tabs").children(
-                  ...(
-                    [
-                      ["source", "Script", null],
-                      [
-                        "history",
-                        "History",
-                        isGitHubConnected(model) && model.ghRemoteCommits.length > 0
-                          ? model.ghRemoteCommits.length
-                          : model.commits.length,
-                      ],
-                      ["ir", "JSON", null],
-                      ["spec", "Skill", null],
-                    ] as ReadonlyArray<[ScriptTab, string, number | null]>
-                  ).map(([tab, label, count]) =>
-                    h.button
-                      .key(tab)
-                      .class("tab-btn", model.scriptTab === tab && "is-active")
-                      .attr("type", "button")
-                      .on("click", Msg.SetScriptTab({ tab }))
-                      .children(
-                        label,
-                        count !== null ? h.span.class("tab-count").children(String(count)) : null,
-                      ),
-                  ),
-                  h.a
-                    .class("tab-btn")
-                    .attr("href", "/graph")
-                    .attr("style", "text-decoration:none")
-                    .attr("title", "Open optional Graph View (cross-references & version history)")
-                    .children("Graph", icon(h, I.arrowUpRight, 12)),
-                ),
-                h.div.class("script-head-actions").children(
-                  h.button
-                    .class("script-head-btn")
-                    .attr("type", "button")
-                    .attr("aria-label", "Import study file")
-                    .attr("title", "Import .leaf, route.bible, Obsidian/MD, HTML, Olive Tree/Readwise CSV, YouVersion, Logos, TSK, or JSON (or press ⌘V to paste)")
-                    .on("click", Msg.ImportLeaf())
-                    .children(icon(h, I.upload, 14), h.span.class("script-head-lbl").children("Import")),
-                  h.div.class("export-menu-wrap").children(
-                    h.button
-                      .class("script-head-btn", model.exportMenuOpen && "is-active")
-                      .attr("type", "button")
-                      .attr("aria-haspopup", "menu")
-                      .attr("aria-expanded", model.exportMenuOpen ? "true" : "false")
-                      .attr("aria-label", "Export study file")
-                      .attr("title", "Choose export format")
-                      .on("click", Msg.ToggleExportMenu())
-                      .children(
-                        icon(h, I.download, 14),
-                        h.span.class("script-head-lbl").children("Export"),
-                        h.span.class("script-head-caret").children(icon(h, I.caret, 10)),
-                      ),
-                    model.exportMenuOpen
-                      ? h.div
-                          .class("export-menu-backdrop")
-                          .on("click", Msg.CloseExportMenu())
-                      : null,
-                    model.exportMenuOpen
-                      ? h.div.class("export-menu").attr("role", "menu").children(
-                          h.div.class("export-menu-head").children("Share & export"),
-                          h.button
-                            .class("export-menu-item")
-                            .attr("type", "button")
-                            .attr("role", "menuitem")
-                            .on("click", Msg.OpenShareModal({}))
-                            .children(
-                              h.span.class("export-menu-top").children(
-                                h.span.class("export-menu-name").children("Share read-only link"),
-                                h.span.class("export-menu-ext").children("/s#"),
-                              ),
-                              h.span.class("export-menu-desc").children("Full file or query slice · pretty & raw toggle"),
-                            ),
-                          h.button
-                            .class("export-menu-item")
-                            .attr("type", "button")
-                            .attr("role", "menuitem")
-                            .on("click", Msg.ExportLeaf())
-                            .children(
-                              h.span.class("export-menu-top").children(
-                                h.span.class("export-menu-name").children("Interleaf study"),
-                                h.span.class("export-menu-ext").children(".leaf"),
-                              ),
-                              h.span.class("export-menu-desc").children("Canonical plain-text archive (lossless)"),
-                            ),
-                          h.button
-                            .class("export-menu-item")
-                            .attr("type", "button")
-                            .attr("role", "menuitem")
-                            .on("click", Msg.ExportHtml())
-                            .children(
-                              h.span.class("export-menu-top").children(
-                                h.span.class("export-menu-name").children("Printable HTML"),
-                                h.span.class("export-menu-ext").children(".html"),
-                              ),
-                              h.span.class("export-menu-desc").children("Self-contained book layout (prints to paper or PDF)"),
-                            ),
-                          h.button
-                            .class("export-menu-item")
-                            .attr("type", "button")
-                            .attr("role", "menuitem")
-                            .on("click", Msg.ExportMarkdown({ wikilinks: false }))
-                            .children(
-                              h.span.class("export-menu-top").children(
-                                h.span.class("export-menu-name").children("Markdown"),
-                                h.span.class("export-menu-ext").children(".md"),
-                              ),
-                              h.span.class("export-menu-desc").children("Clean notes, highlights & cross-references"),
-                            ),
-                          h.button
-                            .class("export-menu-item")
-                            .attr("type", "button")
-                            .attr("role", "menuitem")
-                            .on("click", Msg.ExportMarkdown({ wikilinks: true }))
-                            .children(
-                              h.span.class("export-menu-top").children(
-                                h.span.class("export-menu-name").children("Obsidian Markdown"),
-                                h.span.class("export-menu-ext").children("[[md]]"),
-                              ),
-                              h.span.class("export-menu-desc").children("With [[wikilinks]] & YAML frontmatter"),
-                            ),
-                          h.button
-                            .class("export-menu-item")
-                            .attr("type", "button")
-                            .attr("role", "menuitem")
-                            .on("click", Msg.ExportCsv())
-                            .children(
-                              h.span.class("export-menu-top").children(
-                                h.span.class("export-menu-name").children("Spreadsheet CSV"),
-                                h.span.class("export-menu-ext").children(".csv"),
-                              ),
-                              h.span.class("export-menu-desc").children("For Excel, Numbers, Google Sheets & Anki"),
-                            ),
-                          h.button
-                            .class("export-menu-item")
-                            .attr("type", "button")
-                            .attr("role", "menuitem")
-                            .on("click", Msg.ExportJson())
-                            .children(
-                              h.span.class("export-menu-top").children(
-                                h.span.class("export-menu-name").children("Structured JSON"),
-                                h.span.class("export-menu-ext").children(".json"),
-                              ),
-                              h.span.class("export-menu-desc").children("Parsed document IR for scripts & agents"),
-                            ),
-                          h.button
-                            .class("export-menu-item")
-                            .attr("type", "button")
-                            .attr("role", "menuitem")
-                            .on("click", Msg.ExportGitRepo())
-                            .children(
-                              h.span.class("export-menu-top").children(
-                                h.span.class("export-menu-name").children("Git repository"),
-                                h.span.class("export-menu-ext").children(".bundle"),
-                              ),
-                              h.span.class("export-menu-desc").children("Full offline commit history (git clone)"),
-                            ),
-                        )
-                      : null,
-                  ),
-                  h.button
-                    .class("nav-ico-btn script-close-btn")
-                    .attr("type", "button")
-                    .attr("aria-label", "Close script drawer")
-                    .on("click", Msg.ClosePanels())
-                    .children(icon(h, I.close, 16)),
-                ),
+  const historyCount =
+    isGitHubConnected(model) && model.ghRemoteCommits.length > 0
+      ? model.ghRemoteCommits.length
+      : model.commits.length;
+  return h.div
+    .class("popover-card controls-popover")
+    .attr("role", "dialog")
+    .attr("aria-label", "Study controls")
+    .children(
+      h.div.class("controls-head").children(
+        h.div.class("script-tabs").children(
+          ...(
+            [
+              ["source", "Files", null],
+              ["history", "Sync", historyCount],
+              ["ir", "JSON", null],
+              ["spec", "Skill", null],
+            ] as ReadonlyArray<[ScriptTab, string, number | null]>
+          ).map(([tab, label, count]) =>
+            h.button
+              .key(tab)
+              .class("tab-btn", model.scriptTab === tab && "is-active")
+              .attr("type", "button")
+              .on("click", Msg.SetScriptTab({ tab }))
+              .children(
+                label,
+                count !== null ? h.span.class("tab-count").children(String(count)) : null,
               ),
-              model.scriptTab === "source" ? renderScriptScopeActions(h, model) : null,
+          ),
+        ),
+        h.button
+          .class("nav-ico-btn controls-close-btn")
+          .attr("type", "button")
+          .attr("aria-label", "Close study controls")
+          .on("click", Msg.ClosePanels())
+          .children(icon(h, I.close, 15)),
+      ),
+
+      model.pasteImportOpen
+        ? h.div.class("import-bar paste-import-bar").children(
+            h.div.class("import-bar-head").children(
+              h.span.class("import-bar-title").children("Paste study text"),
+              h.span.class("import-bar-meta").children("Auto-detects text, Markdown, HTML, CSV, JSON & .leaf"),
             ),
-
-            model.pasteImportOpen
-              ? h.div.class("import-bar paste-import-bar").children(
-                  h.div.class("import-bar-head").children(
-                    h.span.class("import-bar-title").children("Paste study text"),
-                    h.span.class("import-bar-meta").children("Auto-detects text, Markdown, HTML, CSV, JSON & .leaf"),
-                  ),
-                  h.textarea
-                    .class("paste-import-input")
-                    .attr("rows", "5")
-                    .attr("aria-label", "Paste highlights or notes to import")
-                    .attr(
-                      "placeholder",
-                      "Paste highlights or notes from YouVersion, Bible Gateway, ESV.org, Accordance, Logos, or Markdown…",
-                    )
-                    .value(model.pasteImportDraft)
-                    .on("input", ({ value }) => Msg.PasteImportInput({ value })),
-                  h.div.class("import-bar-controls").children(
-                    h.button
-                      .class("drop-pill is-active")
-                      .attr("type", "button")
-                      .on("click", Msg.SubmitPasteImport())
-                      .children("Preview import"),
-                    h.button
-                      .class("drop-pill")
-                      .attr("type", "button")
-                      .on("click", Msg.ImportLeaf())
-                      .children("Choose file…"),
-                    h.button
-                      .class("drop-pill")
-                      .attr("type", "button")
-                      .on("click", Msg.ClosePasteImport())
-                      .children("Cancel"),
-                  ),
-                )
-              : null,
-
-            model.importError
-              ? h.div.class("import-error-bar").attr("role", "alert").children(
-                  h.div.class("import-bar-head").children(
-                    h.span.class("import-error-title").children(
-                      icon(h, I.info, 14),
-                      h.span.children("Import could not be parsed"),
-                    ),
-                    h.span.class("import-fmt-pill is-err").children(model.importError.format),
-                  ),
-                  h.div.class("import-error-msg").children(model.importError.error),
-                  h.div.class("import-error-hint").children(model.importError.hint),
-                  (() => {
-                    const extraWarnings = model.importError.warnings.filter(
-                      (w) => !model.importError!.error.includes(w),
-                    );
-                    return extraWarnings.length > 0
-                      ? h.div.class("import-error-warns").children(
-                          ...extraWarnings.map((w, i) =>
-                            h.div.key(`iew:${i}`).class("import-error-warn-line").children(w),
-                          ),
-                        )
-                      : null;
-                  })(),
-                  h.div.class("import-error-formats").children(
-                    "Supported: .leaf · route.bible (.leaf, .jsonl) · Obsidian/Markdown (.md) · HTML (.html) · Olive Tree/Readwise CSV · YouVersion · Logos · TSK · JSON",
-                  ),
-                  h.div.class("import-bar-controls").children(
-                    h.button
-                      .class("drop-pill is-active")
-                      .attr("type", "button")
-                      .on("click", Msg.ImportLeaf())
-                      .children("Try another file"),
-                    h.button
-                      .class("drop-pill")
-                      .attr("type", "button")
-                      .on("click", Msg.OpenPasteImport())
-                      .children("Paste text"),
-                    h.button
-                      .class("drop-pill")
-                      .attr("type", "button")
-                      .on("click", Msg.DismissImportError())
-                      .children("Dismiss"),
-                  ),
-                )
-              : null,
-
-            model.pendingImport
-              ? (() => {
-                  const p = model.pendingImport;
-                  const activeTags = parseImportTags(p.tag);
-                  const formatTag =
-                    p.format !== "leaf" ? (tools?.normalizeTag ?? fallbackNormalizeTag)(p.format) : null;
-                  const fileTag = tools ? tools.tagFromFilename(p.filename) : fallbackNormalizeTag(p.filename.replace(/\.[^.]+$/, ""));
-                  const suggestedTags: Array<{ label: string; value: string; title: string }> = [
-                    { label: "No tag", value: "", title: "Omit import tag completely" },
-                  ];
-                  const seen = new Set<string>();
-                  const pushChoice = (tag: string | null, title: string) => {
-                    if (!tag || seen.has(tag)) return;
-                    seen.add(tag);
-                    suggestedTags.push({ label: tag, value: tag, title });
-                  };
-                  pushChoice(formatTag, `Tag with source format (${formatTag})`);
-                  pushChoice(fileTag, `Tag from filename (${fileTag})`);
-                  for (const { tag } of allTags.slice(0, 4)) {
-                    pushChoice(tag, `Tag with existing study tag (${tag})`);
-                  }
-                  return h.div.class("import-bar").children(
-                    h.div.class("import-bar-head").children(
-                      h.span.class("import-bar-title").children(
-                        `${p.filename} `,
-                        h.span.class("import-fmt-pill").children(p.format),
-                      ),
-                      h.span.class("import-bar-meta").children(p.summary),
-                    ),
-                    h.div.class("import-tag-section").children(
-                      h.div
-                        .class("import-tag-presets")
-                        .attr("role", "group")
-                        .attr("aria-label", "Import tag options")
-                        .children(
-                          h.span.class("import-tag-lbl").children("Tag"),
-                          ...suggestedTags.map((opt) => {
-                            const isSelected =
-                              opt.value === ""
-                                ? activeTags.length === 0
-                                : activeTags.length === 1 && activeTags[0] === opt.value;
-                            return h.button
-                              .key(`itp:${opt.label}`)
-                              .class("import-tag-chip", isSelected && "is-active")
-                              .attr("type", "button")
-                              .attr("title", opt.title)
-                              .on("click", Msg.SetImportTag({ tag: opt.value }))
-                              .children(opt.label);
-                          }),
-                        ),
-                      h.input
-                        .class("import-tag-input")
-                        .attr("type", "text")
-                        .attr("aria-label", "Import tag (leave blank to omit)")
-                        .attr("placeholder", "No tag — or type #custom-tag to rename/add")
-                        .value(p.tag)
-                        .on("input", ({ value }) => Msg.SetImportTag({ tag: value })),
-                    ),
-                    h.div.class("import-bar-controls").children(
-                      h.button
-                        .class("drop-pill is-active")
-                        .attr("type", "button")
-                        .attr(
-                          "title",
-                          activeTags.length > 0
-                            ? `Merge into your .leaf file tagged ${activeTags.join(" ")}`
-                            : "Merge into your .leaf file without adding a tag",
-                        )
-                        .on("click", Msg.CommitImportMerge())
-                        .children("Merge into file"),
-                      h.button
-                        .class("drop-pill")
-                        .attr("type", "button")
-                        .attr("title", "Keep separate as a toggleable overlay layer")
-                        .on("click", Msg.CommitImportLayer())
-                        .children("Mount layer"),
-                      h.button
-                        .class("drop-pill")
-                        .attr("type", "button")
-                        .on("click", Msg.CommitImportReplace())
-                        .children("Replace"),
-                      h.button
-                        .class("drop-pill")
-                        .attr("type", "button")
-                        .on("click", Msg.CancelImport())
-                        .children("Cancel"),
-                    ),
-                  );
-                })()
-              : null,
-
-            model.layers.length > 0
-              ? h.div.class("layers-bar").children(
-                  h.span.class("layers-label").children("Layers"),
-                  ...model.layers.map((layer) =>
-                    h.span.key(layer.id).class("layer-chip", layer.enabled && "is-active").children(
-                      h.button
-                        .class("layer-toggle")
-                        .attr("type", "button")
-                        .attr("title", layer.enabled ? "Click to hide layer" : "Click to show layer")
-                        .on("click", Msg.ToggleLayer({ id: layer.id }))
-                        .children(layer.name),
-                      h.button
-                        .class("layer-act")
-                        .attr("type", "button")
-                        .attr("aria-label", `Merge layer ${layer.name} into study file`)
-                        .attr("title", "Merge this layer into your single .leaf file (tagged by filename)")
-                        .on("click", Msg.FoldLayerIntoPrimary({ id: layer.id }))
-                        .children(icon(h, I.gitMerge, 12)),
-                      h.button
-                        .class("layer-act")
-                        .attr("type", "button")
-                        .attr("aria-label", `Remove layer ${layer.name}`)
-                        .attr("title", `Remove layer ${layer.name}`)
-                        .on("click", Msg.RemoveLayer({ id: layer.id }))
-                        .children(icon(h, I.close, 11)),
-                    ),
-                  ),
-                )
-              : null,
-
-            model.scriptTab === "source"
-              ? renderRawEditorBody(h, model, tools, state)
-              : model.scriptTab === "history"
-                ? renderHistoryTab()
-                : model.scriptTab === "ir"
-                ? (() => {
-                    const jsonStr = JSON.stringify(
-                      { header: doc.header, artifacts: doc.artifacts, chains: doc.chains, rules: doc.rules },
-                      null,
-                      2,
-                    );
-                    const jToks = tools ? tools.tokenizeJson(jsonStr) : [{ kind: "plain" as const, text: jsonStr }];
-                    return h.div.class("drawer-panel-col").children(
-                      h.div.class("drawer-caption").children(
-                        "Structured JSON parsed from your .leaf file — the canonical data contract consumed by apps, iOS, and MCP.",
-                      ),
-                      h.pre.class("script-pre json-pre").children(
-                        ...jToks.map((tok, i) =>
-                          tok.kind === "plain"
-                            ? h.text(tok.text)
-                            : h.span.key(`jt:${i}`).class(`jtok-${tok.kind}`).children(tok.text),
-                        ),
-                      ),
-                    );
-                  })()
-                : h.div.class("drawer-panel-col").children(
-                    h.div.class("skill-install-box").children(
-                      h.div.class("skill-install-head").children(
-                        h.span.class("skill-install-title").children("Install globally into ~/.agents/skills/interleaf"),
-                        h.div.class("skill-install-btns").children(
-                          h.a
-                            .class("drop-pill")
-                            .attr("href", "/docs")
-                            .attr("style", "text-decoration:none")
-                            .children("Docs", icon(h, I.arrowUpRight, 12)),
-                          h.button
-                            .class("drop-pill", model.copiedItem === "curl" && "is-active")
-                            .attr("type", "button")
-                            .attr("title", "Copy curl install command")
-                            .on("click", Msg.CopySkillCurl())
-                            .children(icon(h, model.copiedItem === "curl" ? I.check : I.copy, 12), "curl"),
-                          h.button
-                            .class("drop-pill", model.copiedItem === "skill" && "is-active")
-                            .attr("type", "button")
-                            .attr("title", "Copy SKILL.md")
-                            .on("click", Msg.CopySkillMd())
-                            .children(icon(h, model.copiedItem === "skill" ? I.check : I.copy, 12), "SKILL.md"),
-                        ),
-                      ),
-                      h.pre.class("skill-curl-pre").children(SKILL_INSTALL_CURL),
-                    ),
-                    h.pre
-                      .class("script-pre skill-md-pre")
-                      .children(...renderTextWithAtRefs(h, model.skillMd ?? "Loading SKILL.md…", "skill")),
-                  ),
+            h.textarea
+              .class("paste-import-input")
+              .attr("rows", "5")
+              .attr("aria-label", "Paste highlights or notes to import")
+              .attr(
+                "placeholder",
+                "Paste highlights or notes from YouVersion, Bible Gateway, ESV.org, Accordance, Logos, or Markdown…",
+              )
+              .value(model.pasteImportDraft)
+              .on("input", ({ value }) => Msg.PasteImportInput({ value })),
+            h.div.class("import-bar-controls").children(
+              h.button
+                .class("drop-pill is-active")
+                .attr("type", "button")
+                .on("click", Msg.SubmitPasteImport())
+                .children("Preview import"),
+              h.button
+                .class("drop-pill")
+                .attr("type", "button")
+                .on("click", Msg.ImportLeaf())
+                .children("Choose file…"),
+              h.button
+                .class("drop-pill")
+                .attr("type", "button")
+                .on("click", Msg.ClosePasteImport())
+                .children("Cancel"),
+            ),
           )
-        : null
-  );
+        : null,
+
+      model.importError
+        ? h.div.class("import-error-bar").attr("role", "alert").children(
+            h.div.class("import-bar-head").children(
+              h.span.class("import-error-title").children(
+                icon(h, I.info, 14),
+                h.span.children("Import could not be parsed"),
+              ),
+              h.span.class("import-fmt-pill is-err").children(model.importError.format),
+            ),
+            h.div.class("import-error-msg").children(model.importError.error),
+            h.div.class("import-error-hint").children(model.importError.hint),
+            (() => {
+              const extraWarnings = model.importError.warnings.filter(
+                (w) => !model.importError!.error.includes(w),
+              );
+              return extraWarnings.length > 0
+                ? h.div.class("import-error-warns").children(
+                    ...extraWarnings.map((w, i) =>
+                      h.div.key(`iew:${i}`).class("import-error-warn-line").children(w),
+                    ),
+                  )
+                : null;
+            })(),
+            h.div.class("import-error-formats").children(
+              "Supported: .leaf · route.bible (.leaf, .jsonl) · Obsidian/Markdown (.md) · HTML (.html) · Olive Tree/Readwise CSV · YouVersion · Logos · TSK · JSON",
+            ),
+            h.div.class("import-bar-controls").children(
+              h.button
+                .class("drop-pill is-active")
+                .attr("type", "button")
+                .on("click", Msg.ImportLeaf())
+                .children("Try another file"),
+              h.button
+                .class("drop-pill")
+                .attr("type", "button")
+                .on("click", Msg.OpenPasteImport())
+                .children("Paste text"),
+              h.button
+                .class("drop-pill")
+                .attr("type", "button")
+                .on("click", Msg.DismissImportError())
+                .children("Dismiss"),
+            ),
+          )
+        : null,
+
+      model.pendingImport
+        ? (() => {
+            const p = model.pendingImport;
+            const activeTags = parseImportTags(p.tag);
+            const formatTag =
+              p.format !== "leaf" ? (tools?.normalizeTag ?? fallbackNormalizeTag)(p.format) : null;
+            const fileTag = tools
+              ? tools.tagFromFilename(p.filename)
+              : fallbackNormalizeTag(p.filename.replace(/\.[^.]+$/, ""));
+            const suggestedTags: Array<{ label: string; value: string; title: string }> = [
+              { label: "No tag", value: "", title: "Omit import tag completely" },
+            ];
+            const seen = new Set<string>();
+            const pushChoice = (tag: string | null, title: string) => {
+              if (!tag || seen.has(tag)) return;
+              seen.add(tag);
+              suggestedTags.push({ label: tag, value: tag, title });
+            };
+            pushChoice(formatTag, `Tag with source format (${formatTag})`);
+            pushChoice(fileTag, `Tag from filename (${fileTag})`);
+            for (const { tag } of allTags.slice(0, 4)) {
+              pushChoice(tag, `Tag with existing study tag (${tag})`);
+            }
+            return h.div.class("import-bar").children(
+              h.div.class("import-bar-head").children(
+                h.span.class("import-bar-title").children(
+                  `${p.filename} `,
+                  h.span.class("import-fmt-pill").children(p.format),
+                ),
+                h.span.class("import-bar-meta").children(p.summary),
+              ),
+              h.div.class("import-tag-section").children(
+                h.div
+                  .class("import-tag-presets")
+                  .attr("role", "group")
+                  .attr("aria-label", "Import tag options")
+                  .children(
+                    h.span.class("import-tag-lbl").children("Tag"),
+                    ...suggestedTags.map((opt) => {
+                      const isSelected =
+                        opt.value === ""
+                          ? activeTags.length === 0
+                          : activeTags.length === 1 && activeTags[0] === opt.value;
+                      return h.button
+                        .key(`itp:${opt.label}`)
+                        .class("import-tag-chip", isSelected && "is-active")
+                        .attr("type", "button")
+                        .attr("title", opt.title)
+                        .on("click", Msg.SetImportTag({ tag: opt.value }))
+                        .children(opt.label);
+                    }),
+                  ),
+                h.input
+                  .class("import-tag-input")
+                  .attr("type", "text")
+                  .attr("aria-label", "Import tag (leave blank to omit)")
+                  .attr("placeholder", "No tag — or type #custom-tag to rename/add")
+                  .value(p.tag)
+                  .on("input", ({ value }) => Msg.SetImportTag({ tag: value })),
+              ),
+              h.div.class("import-bar-controls").children(
+                h.button
+                  .class("drop-pill is-active")
+                  .attr("type", "button")
+                  .attr(
+                    "title",
+                    activeTags.length > 0
+                      ? `Merge into your .leaf file tagged ${activeTags.join(" ")}`
+                      : "Merge into your .leaf file without adding a tag",
+                  )
+                  .on("click", Msg.CommitImportMerge())
+                  .children("Merge into file"),
+                h.button
+                  .class("drop-pill")
+                  .attr("type", "button")
+                  .attr("title", "Keep separate as a toggleable overlay layer")
+                  .on("click", Msg.CommitImportLayer())
+                  .children("Mount layer"),
+                h.button
+                  .class("drop-pill")
+                  .attr("type", "button")
+                  .on("click", Msg.CommitImportReplace())
+                  .children("Replace"),
+                h.button
+                  .class("drop-pill")
+                  .attr("type", "button")
+                  .on("click", Msg.CancelImport())
+                  .children("Cancel"),
+              ),
+            );
+          })()
+        : null,
+
+      model.layers.length > 0
+        ? h.div.class("layers-bar").children(
+            h.span.class("layers-label").children("Layers"),
+            ...model.layers.map((layer) =>
+              h.span.key(layer.id).class("layer-chip", layer.enabled && "is-active").children(
+                h.button
+                  .class("layer-toggle")
+                  .attr("type", "button")
+                  .attr("title", layer.enabled ? "Click to hide layer" : "Click to show layer")
+                  .on("click", Msg.ToggleLayer({ id: layer.id }))
+                  .children(layer.name),
+                h.button
+                  .class("layer-act")
+                  .attr("type", "button")
+                  .attr("aria-label", `Merge layer ${layer.name} into study file`)
+                  .attr("title", "Merge this layer into your single .leaf file (tagged by filename)")
+                  .on("click", Msg.FoldLayerIntoPrimary({ id: layer.id }))
+                  .children(icon(h, I.gitMerge, 12)),
+                h.button
+                  .class("layer-act")
+                  .attr("type", "button")
+                  .attr("aria-label", `Remove layer ${layer.name}`)
+                  .attr("title", `Remove layer ${layer.name}`)
+                  .on("click", Msg.RemoveLayer({ id: layer.id }))
+                  .children(icon(h, I.close, 11)),
+              ),
+            ),
+          )
+        : null,
+
+      model.scriptTab === "source"
+        ? h.div.class("controls-files-body").children(
+            h.div.class("controls-section").children(
+              h.div.class("controls-sec-label").children("Import"),
+              h.div.class("controls-import-row").children(
+                h.button
+                  .class("controls-action-btn")
+                  .attr("type", "button")
+                  .attr("title", "Import .leaf, route.bible, Obsidian/MD, HTML, CSV, YouVersion, Logos, TSK, or JSON")
+                  .on("click", Msg.ImportLeaf())
+                  .children(icon(h, I.upload, 14), "Import file…"),
+                h.button
+                  .class("controls-action-btn")
+                  .attr("type", "button")
+                  .attr("title", "Paste notes or highlights from clipboard")
+                  .on("click", Msg.OpenPasteImport())
+                  .children(icon(h, I.fileText, 14), "Paste text"),
+              ),
+              h.div.class("controls-sec-hint").children(
+                "Drop any .leaf, Logos, YouVersion, Obsidian, CSV, HTML, or route.bible file anywhere on the page.",
+              ),
+            ),
+            h.div.class("controls-section").children(
+              h.div.class("controls-sec-label").children("Share & export"),
+              h.div.class("controls-export-list").children(
+                h.button
+                  .class("export-menu-item")
+                  .attr("type", "button")
+                  .on("click", Msg.OpenShareModal({}))
+                  .children(
+                    h.span.class("export-menu-top").children(
+                      h.span.class("export-menu-name").children("Share read-only link"),
+                      h.span.class("export-menu-ext").children("/s#"),
+                    ),
+                    h.span.class("export-menu-desc").children("Full file or query slice · pretty & raw toggle"),
+                  ),
+                h.button
+                  .class("export-menu-item")
+                  .attr("type", "button")
+                  .on("click", Msg.ExportLeaf())
+                  .children(
+                    h.span.class("export-menu-top").children(
+                      h.span.class("export-menu-name").children("Interleaf study"),
+                      h.span.class("export-menu-ext").children(".leaf"),
+                    ),
+                    h.span.class("export-menu-desc").children("Canonical plain-text archive (lossless)"),
+                  ),
+                h.button
+                  .class("export-menu-item")
+                  .attr("type", "button")
+                  .on("click", Msg.ExportHtml())
+                  .children(
+                    h.span.class("export-menu-top").children(
+                      h.span.class("export-menu-name").children("Printable HTML"),
+                      h.span.class("export-menu-ext").children(".html"),
+                    ),
+                    h.span.class("export-menu-desc").children("Self-contained book layout (prints to paper or PDF)"),
+                  ),
+                h.button
+                  .class("export-menu-item")
+                  .attr("type", "button")
+                  .on("click", Msg.ExportMarkdown({ wikilinks: false }))
+                  .children(
+                    h.span.class("export-menu-top").children(
+                      h.span.class("export-menu-name").children("Markdown"),
+                      h.span.class("export-menu-ext").children(".md"),
+                    ),
+                    h.span.class("export-menu-desc").children("Clean notes, highlights & cross-references"),
+                  ),
+                h.button
+                  .class("export-menu-item")
+                  .attr("type", "button")
+                  .on("click", Msg.ExportMarkdown({ wikilinks: true }))
+                  .children(
+                    h.span.class("export-menu-top").children(
+                      h.span.class("export-menu-name").children("Obsidian Markdown"),
+                      h.span.class("export-menu-ext").children("[[md]]"),
+                    ),
+                    h.span.class("export-menu-desc").children("With [[wikilinks]] & YAML frontmatter"),
+                  ),
+                h.button
+                  .class("export-menu-item")
+                  .attr("type", "button")
+                  .on("click", Msg.ExportCsv())
+                  .children(
+                    h.span.class("export-menu-top").children(
+                      h.span.class("export-menu-name").children("Spreadsheet CSV"),
+                      h.span.class("export-menu-ext").children(".csv"),
+                    ),
+                    h.span.class("export-menu-desc").children("For Excel, Numbers, Google Sheets & Anki"),
+                  ),
+                h.button
+                  .class("export-menu-item")
+                  .attr("type", "button")
+                  .on("click", Msg.ExportJson())
+                  .children(
+                    h.span.class("export-menu-top").children(
+                      h.span.class("export-menu-name").children("Structured JSON"),
+                      h.span.class("export-menu-ext").children(".json"),
+                    ),
+                    h.span.class("export-menu-desc").children("Parsed document IR for scripts & agents"),
+                  ),
+                h.button
+                  .class("export-menu-item")
+                  .attr("type", "button")
+                  .on("click", Msg.ExportGitRepo())
+                  .children(
+                    h.span.class("export-menu-top").children(
+                      h.span.class("export-menu-name").children("Git repository"),
+                      h.span.class("export-menu-ext").children(".bundle"),
+                    ),
+                    h.span.class("export-menu-desc").children("Full offline commit history (git clone)"),
+                  ),
+              ),
+            ),
+          )
+        : model.scriptTab === "history"
+          ? renderHistoryTab()
+          : model.scriptTab === "ir"
+            ? (() => {
+                const jsonStr = JSON.stringify(
+                  { header: doc.header, artifacts: doc.artifacts, chains: doc.chains, rules: doc.rules },
+                  null,
+                  2,
+                );
+                const jToks = tools ? tools.tokenizeJson(jsonStr) : [{ kind: "plain" as const, text: jsonStr }];
+                return h.div.class("drawer-panel-col").children(
+                  h.div.class("drawer-caption").children(
+                    "Structured JSON parsed from your .leaf file — the canonical data contract consumed by apps, iOS, and MCP.",
+                  ),
+                  h.pre.class("script-pre json-pre").children(
+                    ...jToks.map((tok, i) =>
+                      tok.kind === "plain"
+                        ? h.text(tok.text)
+                        : h.span.key(`jt:${i}`).class(`jtok-${tok.kind}`).children(tok.text),
+                    ),
+                  ),
+                );
+              })()
+            : h.div.class("drawer-panel-col").children(
+                h.div.class("skill-install-box").children(
+                  h.div.class("skill-install-head").children(
+                    h.span.class("skill-install-title").children("Install globally into ~/.agents/skills/interleaf"),
+                    h.div.class("skill-install-btns").children(
+                      h.a
+                        .class("drop-pill")
+                        .attr("href", "/docs")
+                        .attr("style", "text-decoration:none")
+                        .children("Docs", icon(h, I.arrowUpRight, 12)),
+                      h.button
+                        .class("drop-pill", model.copiedItem === "curl" && "is-active")
+                        .attr("type", "button")
+                        .attr("title", "Copy curl install command")
+                        .on("click", Msg.CopySkillCurl())
+                        .children(icon(h, model.copiedItem === "curl" ? I.check : I.copy, 12), "curl"),
+                      h.button
+                        .class("drop-pill", model.copiedItem === "skill" && "is-active")
+                        .attr("type", "button")
+                        .attr("title", "Copy SKILL.md")
+                        .on("click", Msg.CopySkillMd())
+                        .children(icon(h, model.copiedItem === "skill" ? I.check : I.copy, 12), "SKILL.md"),
+                    ),
+                  ),
+                  h.pre.class("skill-curl-pre").children(SKILL_INSTALL_CURL),
+                ),
+                h.pre
+                  .class("script-pre skill-md-pre")
+                  .children(...renderTextWithAtRefs(h, model.skillMd ?? "Loading SKILL.md…", "skill")),
+              ),
+
+      h.div.class("controls-foot").children(
+        h.a
+          .class("controls-foot-link")
+          .attr("href", "/landing")
+          .attr("title", "Interleaf landing page & overview")
+          .children("Landing", icon(h, I.arrowUpRight, 12)),
+        h.a
+          .class("controls-foot-link")
+          .attr("href", "/docs")
+          .attr("title", "Language reference, query guide & CLI docs")
+          .children("Docs", icon(h, I.arrowUpRight, 12)),
+        h.a
+          .class("controls-foot-link")
+          .attr("href", "/graph")
+          .attr("title", "Cross-reference & version history graph")
+          .children("Graph", icon(h, I.arrowUpRight, 12)),
+      ),
+    );
 }

@@ -92,8 +92,8 @@ export const SHORTCUT_COMMANDS: readonly ShortcutCommandDef[] = [
   },
   {
     id: "script",
-    label: "Study script",
-    description: "Toggle the plain-text .leaf sidebar",
+    label: "Study controls",
+    description: "Open files, sync, history, JSON & agent skill panel",
     category: "Panels",
     defaultKey: "s",
   },
