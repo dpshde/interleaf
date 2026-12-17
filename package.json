@@ -15,7 +15,7 @@
     "sync:pwa": "node scripts/sync-pwa.mjs",
     "sync:route-bible": "node scripts/sync-route-bible-suggestions.mjs",
     "check:agentic": "node scripts/check-agentic.mjs",
-    "build:wasm": "cargo build --release --target wasm32-unknown-unknown --manifest-path crates/Cargo.toml -p interleaf-wasm && cp crates/target/wasm32-unknown-unknown/release/interleaf_wasm.wasm src/core/interleaf_wasm.wasm && (command -v wasm-opt >/dev/null 2>&1 && wasm-opt -Oz --all-features --strip-debug --strip-producers src/core/interleaf_wasm.wasm -o src/core/interleaf_wasm.wasm || true)",
+    "build:wasm": "cargo build --release --target wasm32-unknown-unknown --manifest-path crates/Cargo.toml -p interleaf-wasm && cp crates/target/wasm32-unknown-unknown/release/interleaf_wasm.wasm src/core/interleaf_wasm.wasm && (command -v wasm-opt >/dev/null 2>&1 && wasm-opt -Oz --all-features --strip-debug --strip-producers src/core/interleaf_wasm.wasm -o src/core/interleaf_wasm.wasm || true) && gzip -n -9 -c src/core/interleaf_wasm.wasm > cli/internal/leaf/interleaf_wasm.wasm.gz",
     "dev": "bun run build:wasm && bun run sync:agentic && vite --host 0.0.0.0 --port 4179",
     "build": "bun run build:wasm && bun run sync:agentic && vite build",
     "preview": "vite preview --host 0.0.0.0 --port 4179",
@@ -26,7 +26,7 @@
     "test:share": "bun run scripts/verify-share.ts",
     "test:rust": "cargo test --manifest-path crates/Cargo.toml",
     "test:go": "cd cli && CGO_ENABLED=0 go vet ./... && CGO_ENABLED=0 go test -count=1 ./...",
-    "build:cli": "cargo build --release --manifest-path crates/Cargo.toml -p interleaf-cli",
+    "build:cli": "cd cli && mkdir -p bin && CGO_ENABLED=0 go build -ldflags='-s -w' -o bin/leaf ./cmd/leaf",
     "check:core": "cargo test --manifest-path crates/Cargo.toml -p interleaf-core",
     "check": "bun run typecheck && bun run build:wasm && bun run scripts/verify-vectors.ts && bun run test:graph && bun run test:share && bun run test:rust && bun run test:go && bun run sync:agentic && vite build && bun run check:agentic"
   },

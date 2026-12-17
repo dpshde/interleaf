@@ -1,16 +1,16 @@
 ---
 title: "The CLI & TUI"
-description: "Study in the terminal with the offline-capable Go CLI, Bubbletea TUI, and stdio MCP server (leaf), and automate batch validation, imports, and benchmarks with the Rust CLI (interleaf)."
+description: "Study, validate, format, query, import, export, sync, and serve MCP from the terminal with leaf — one zero-CGo binary powered by Interleaf's embedded Rust WASM core."
 section: "Automate"
 order: 11
 ---
 
 # The CLI & TUI
 
-Interleaf ships two focused command-line tools so daily terminal study and batch automation each stay small and zero-friction:
+Interleaf ships a single command-line binary — **`leaf`** — powered by the same embedded Rust WASM core (`interleaf-core` + `interleaf-import`) that runs in the Web Reader and Worker:
 
-- **`leaf` (Go CLI, Bubbletea TUI & stdio MCP server):** Interactive paper-toned terminal TUI, quick annotation commands (`mark`, `note`, `log`, `xref`, `verify`, `edit`), local offline `.leaf` editing OR live `/v1/leaf` sync (`login`, `pull`, `push`), and an embedded stdio MCP server (`leaf mcp`). Zero CGo, single static binary.
-- **`interleaf` (Zero-Dependency Rust CLI):** Batch validation (`check`), canonical formatting and auto-ordering (`fmt`), multi-file/directory queries (`query`), merging (`merge`), third-party imports (`import`), Markdown/Obsidian export & two-way sync (`export`, `sync`), and the 50-year archive benchmark (`bench`).
+- **Interactive TUI & daily study:** Paper-toned Bubbletea reader with embedded offline BSB Scripture, quick annotation commands (`mark`, `note`, `log`, `xref`, `verify`, `edit`, `passage`), and optional live `/v1/leaf` sync (`login`, `pull`, `push`).
+- **Batch automation & migration:** Strict validation (`check`), canonical formatting and auto-ordering (`fmt`), multi-file/directory Part II queries (`query`), merging (`merge`), third-party imports (`import`), Markdown/Obsidian/HTML/CSV/JSON export & two-way sync (`export`, `sync`), embedded stdio MCP (`mcp`), and the 50-year archive benchmark (`bench`).
 
 Inspect every subcommand and flag in [CLI Commands](/docs/reference/cli).
 
@@ -66,25 +66,25 @@ leaf --remote mcp            # synced remote /v1/leaf server
 
 See [Agents & MCP](/docs/automate/agents) for Claude Desktop, Claude Code, and Cursor configs.
 
-## Batch Validation, Imports & Benchmarks (`interleaf`)
+## Batch Validation, Imports & Benchmarks
 
-The standalone Rust `interleaf` binary (~537 KB, zero external crates) embeds the full 1,189-chapter `v11n: eng` table and multi-format importers.
+Every batch command runs offline inside `leaf` via the embedded Rust WASM engine (`interleaf-core` + `interleaf-import`), including the full 1,189-chapter `v11n: eng` table and all 12 third-party importers.
 
 ### Validate in CI or Pre-Commit Hooks
 
-Pass one file, multiple files, or a directory. `interleaf check` exits `0` when all files have zero errors and exits `1` if any `E001`–`E019` diagnostic is found:
+Pass one file, multiple files, or a directory. `leaf check` exits `0` when all files have zero errors and exits `1` if any `E001`–`E019` diagnostic is found:
 
 ```bash
-interleaf check study.leaf
-interleaf check studies/
+leaf check study.leaf
+leaf check studies/
 ```
 
 ### Inspect Document Summary
 
-Print author, versification, parse time, and counts of artifacts, chains, rules, and warnings:
+Print author, artifact counts, blame breakdown, and diagnostics:
 
 ```bash
-interleaf info examples/romans-8-study.leaf
+leaf info examples/romans-8-study.leaf
 ```
 
 ### Format and Auto-Order
@@ -92,20 +92,20 @@ interleaf info examples/romans-8-study.leaf
 Format to stdout by default, or pass `--write` (`-w`) to update files in place. Add `--order` to sort `@REF` blocks deterministically:
 
 ```bash
-interleaf fmt study.leaf                         # print formatted .leaf to stdout
-interleaf fmt --write study.leaf                 # format in place
-interleaf fmt --write --order canonical studies/ # format & canonically sort a directory
+leaf fmt study.leaf                         # print formatted .leaf to stdout
+leaf fmt --write study.leaf                 # format in place
+leaf fmt --write --order canonical studies/ # format & canonically sort a directory
 ```
 
 ### Query Single or Multiple Files
 
-`interleaf query` supports human-readable grouped output, `--count`, and structured `--json` for scripts and agents:
+`leaf query` supports human-readable grouped output, `--count`, and structured `--json` for scripts and agents:
 
 ```bash
-interleaf query study.leaf 'artifacts where by = ai:* and verified = none'
-interleaf query study.leaf 'notes where tag = #justification' --json
-interleaf query personal.leaf tsk.leaf 'xrefs where ref in ROM.8 group by file'
-interleaf query study.leaf 'reads where date = 2026-*' --count
+leaf query study.leaf 'artifacts where by = ai:* and verified = none'
+leaf query study.leaf 'notes where tag = #justification' --json
+leaf query personal.leaf tsk.leaf 'xrefs where ref in ROM.8 group by file'
+leaf query study.leaf 'reads where date = 2026-*' --count
 ```
 
 ### Merge Layers, Import, Export & Sync Obsidian
@@ -113,20 +113,18 @@ interleaf query study.leaf 'reads where date = 2026-*' --count
 Collapse multiple `.leaf` files into one canonical file, import exports from `route.bible`, Obsidian, Logos `.html`/`.txt`, Olive Tree `.csv`, Readwise, YouVersion, or `stdin` (`-`), export to Markdown, Obsidian, printable HTML, CSV, or JSON, or run two-way Obsidian vault sync:
 
 ```bash
-interleaf merge personal.leaf sermons.leaf --tag-from-file --out master.leaf
-interleaf import route-bible-vault.jsonl --into master.leaf
-pbpaste | interleaf import - --into master.leaf
-interleaf export master.leaf --format html --out bible-study.html
-interleaf export master.leaf --format csv --out bible-study.csv
-interleaf sync master.leaf ~/Vault/Bible/
+leaf merge personal.leaf sermons.leaf --tag-from-file --out master.leaf
+leaf import route-bible-vault.jsonl --into master.leaf
+pbpaste | leaf import - --into master.leaf
+leaf export master.leaf --format html --out bible-study.html
+leaf export master.leaf --format csv --out bible-study.csv
+leaf sync master.leaf ~/Vault/Bible/
 ```
 
 ### Run the 50-Year Archive Benchmark
 
-Measure parsing speed on a synthetic 20,000-artifact (~1.3 MB) lifelong study file:
+Measure parsing speed on a synthetic 20,000-artifact (~1.2 MB) lifelong study file:
 
 ```bash
-interleaf bench   # or: mise run bench
+leaf bench   # or: mise run bench
 ```
-
-On Apple Silicon, `interleaf-core` parses and validates all 20,000 artifacts with zero errors in ~15–20 ms (>65 MB/s).

@@ -30,18 +30,18 @@ Every page in Interleaf Docs is published in clean, token-efficient Markdown alo
 
 ## The Validate-and-Repair Loop
 
-Because `interleaf check` catches invalid chapter/verse bounds (`E004`), stray trailing tokens (`E018`), invalid queries (`E016`), and forged AI verification (`E003`, `E005`) offline in milliseconds, agents should always run a tight validate-and-repair loop before delivering edits:
+Because `leaf check` catches invalid chapter/verse bounds (`E004`), stray trailing tokens (`E018`), invalid queries (`E016`), and forged AI verification (`E003`, `E005`) offline in milliseconds, agents should always run a tight validate-and-repair loop before delivering edits:
 
 ```bash
 # 1. Draft proposed annotations tagged [by ai:<model>]
 # 2. Validate strictly against v0.1 grammar and 1,189-chapter bounds
-interleaf check study.leaf
+leaf check study.leaf
 
 # 3. Inspect newly proposed AI items as JSON
-interleaf query study.leaf 'artifacts where by = ai:* and verified = none' --json
+leaf query study.leaf 'artifacts where by = ai:* and verified = none' --json
 
 # 4. Format canonically (idempotent)
-interleaf fmt --write study.leaf
+leaf fmt --write study.leaf
 ```
 
 ## Hosted Streamable HTTP MCP (`/mcp`)

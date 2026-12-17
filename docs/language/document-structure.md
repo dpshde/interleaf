@@ -29,7 +29,7 @@ date 2026-12-16
 
 Two legacy directives are intentionally excluded from canonical v0.1 syntax:
 
-- **`translation` at top level** emits warning `W002` and is removed by `interleaf fmt`. A `.leaf` file is translation-agnostic across a lifetime; record translation wording per statement with `[tr BSB]` instead.
+- **`translation` at top level** emits warning `W002` and is removed by `leaf fmt`. A `.leaf` file is translation-agnostic across a lifetime; record translation wording per statement with `[tr BSB]` instead.
 - **`status` at top level or per line** emits warning `W005`, and writing `status verified` on an `ai:*` actor fails with `E003`. Trust is derived strictly from `by` and `verified`. See [Human–AI Provenance](/docs/language/provenance).
 
 ## Indentation and Comments
@@ -48,7 +48,7 @@ Lines beginning with `#` (outside a `note:` body) are comments and are preserved
 
 ## Canonical Formatting
 
-`interleaf fmt` normalizes every valid `.leaf` file into canonical form:
+`leaf fmt` normalizes every valid `.leaf` file into canonical form:
 
 1. Header directives are emitted in canonical order (`title`, `v11n`, `by`, `date`), stripping deprecated `translation` headers (`W002`).
 2. Human reference aliases (`Rom 8:1-2`, `Isa 52:13-53:12`) are rewritten to canonical USFM coordinates (`ROM.8.1-2`, `ISA.52.13-53.12`).
@@ -59,7 +59,7 @@ For every valid document `x`, formatting is guaranteed idempotent: `fmt(fmt(x)) 
 
 ## Auto-Ordering Modes
 
-As a single `.leaf` file grows over months or years, you can reorder its `@REF` passage blocks deterministically from either the CLI (`interleaf fmt --order <mode>`) or the Web Reader's Script Drawer:
+As a single `.leaf` file grows over months or years, you can reorder its `@REF` passage blocks deterministically from either the CLI (`leaf fmt --order <mode>`) or the Web Reader's Script Drawer:
 
 | Mode | Sort Order | Best For |
 | --- | --- | --- |

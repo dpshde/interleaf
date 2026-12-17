@@ -46,10 +46,9 @@ Separated by change rate so the durable core stays small and finishable while br
 * **`crates/`** — **Zero-external-crate (`std`-only) Rust workspace:**
   * **`crates/interleaf-core/`** — Pure format engine (`v11n: eng` 1,189-chapter table, canonical refs, parser, strict blame, formatter, workspace merge/order, and corpus-free query engine). Zero external crates.
   * **`crates/interleaf-import/`** — Consumable third-party bridges: multi-format importers (`route.bible` Selah Vault v2 `.jsonl` + `/v2/bootstrap`, Markdown/Obsidian, HTML for Logos/AndBible, Olive Tree & Readwise CSV/TSV, YouVersion, TSK/OpenBible, JSON, and `stdin`/clipboard text) and zero-dependency Markdown, Obsidian vault, self-contained printable HTML, RFC 4180 CSV, and JSON exporters.
-  * **`crates/interleaf-cli/`** — Thin standalone `interleaf` binary (`check`, `fmt`, `info`, `query`, `merge`, `import`, `export`, `sync`, `bench`).
-  * **`crates/interleaf-wasm/`** — Zero-dep WASM bridge running the **single-source-of-truth Rust engine** in both the browser and the Cloudflare Worker / SQLite Durable Object (`parse_document`, `format_document`, `merge_leaf_for_sync`, `order_document`, `combine_documents`, `validate_where`, `evaluate_query`, importers, and Markdown/Obsidian exporters—zero duplicate TS engine).
+  * **`crates/interleaf-wasm/`** — Zero-dep WASM bridge running the **single-source-of-truth Rust engine** in the browser, the Cloudflare Worker / SQLite Durable Object, and the `leaf` CLI/TUI (`parse_document`, `format_document`, `canonicalize_document`, `serialize_document`, `merge_leaf_for_sync`, `order_document`, `combine_documents`, `validate_where`, `evaluate_query`, importers, and exporters—zero duplicate engine).
 * **`worker/`** — Cloudflare Worker + **SQLite Durable Object (`UserLeafDO`)** running `interleaf_wasm.wasm` + donated optional `route.bible` auth layer (`DB`: `selah-vault-auth`) exposing the minimal public **`/v1/leaf`** API (`GET`/`PATCH`/`PUT`, `ETag`/`304`, `?q=` queries, `interleaf-poke-v1` Hibernatable WebSocket pokes), **OpenAPI 3.1 (`/openapi.json`)**, **Streamable HTTP MCP (`/mcp`)**, Personal Access Tokens, RFC 9728 / stateless RFC 7591 OAuth 2.1 + PKCE, and strict `leaf:propose` provenance enforcement.
-* **`cli/`** — **Zero-CGo Go CLI, Bubbletea TUI, and stdio MCP server (`leaf`)** styled in Interleaf's Uncut Washi Sheet palette. Works **100% offline with local `.leaf` files** (pure-Go parser, canonical serializer, Part II query evaluator, Markdown export, `$EDITOR` integration, `leaf mcp` stdio server) and syncs seamlessly over `/v1/leaf` with browser OAuth 2.1 PKCE or Personal Access Tokens.
+* **`cli/`** — **The single zero-CGo Interleaf CLI, Bubbletea TUI, and stdio MCP server (`leaf`)**, styled in Interleaf's Uncut Washi Sheet palette and embedding `interleaf_wasm.wasm` via `wazero`. Works **100% offline with local `.leaf` files** (`check`, `info`, `fmt`, `query`, `merge`, `import`, `export`, `sync`, `bench`, `mark`, `note`, `log`, `xref`, `verify`, `edit`, `passage`, `leaf mcp`) and syncs seamlessly over `/v1/leaf` with browser OAuth 2.1 PKCE or Personal Access Tokens.
 * **`scripts/interleaf-core.mjs`** — Zero-dependency standalone JS/TS client wrapper around `interleaf_wasm.wasm` (published at `/interleaf-core.mjs`).
 * **`editors/interleaf.tmLanguage.json`** — TextMate syntax grammar for VS Code, Shiki, Obsidian, and docs sites.
 * **`src/`** — **Interleaf Web Reader** (replaceable client built on **Effect UI**, consuming `interleaf-wasm`):
@@ -173,30 +172,30 @@ mise run tui:install  # Install local `leaf` CLI/TUI binary into ~/.local/bin
 mise run tui:cross    # Cross-compile static darwin/linux release tarballs into cli/dist/
 mise run sync:agentic # Build WASM, /docs, /openapi.json, llms.txt, and standalone /interleaf-core.mjs
 
-# Build & run the zero-dependency Rust CLI (single-file OR multi-file/directory)
+# Build & run the single `leaf` CLI (single-file OR multi-file/directory, powered by embedded Rust WASM)
 bun run build:cli
-./crates/target/release/interleaf check examples/romans-8-study.leaf
-./crates/target/release/interleaf query examples/ 'artifacts where by = ai:* and verified = none group by file'
+./cli/bin/leaf check examples/romans-8-study.leaf
+./cli/bin/leaf query examples/ 'artifacts where by = ai:* and verified = none group by file'
 
 # Import from route.bible (.jsonl), Logos (.html/.txt), Olive Tree/Readwise (.csv), YouVersion, Obsidian/Markdown, TSK, JSON, or stdin (-)
 # Merge directly into ONE master file with a #tag:
-./crates/target/release/interleaf import route-bible-vault-2026-12-15.jsonl --into study.leaf
-./crates/target/release/interleaf import logos-notes.html --tag #logos --into study.leaf
-pbpaste | ./crates/target/release/interleaf import - --tag #youversion --into study.leaf
+./cli/bin/leaf import route-bible-vault-2026-12-15.jsonl --into study.leaf
+./cli/bin/leaf import logos-notes.html --tag #logos --into study.leaf
+pbpaste | ./cli/bin/leaf import - --tag #youversion --into study.leaf
 # Or emit a standalone overlay layer:
-./crates/target/release/interleaf import cross_references.txt --from tsk --min-votes 20 --out tsk.leaf
+./cli/bin/leaf import cross_references.txt --from tsk --min-votes 20 --out tsk.leaf
 # Or collapse multiple .leaf files into one canonical file tagged by filename:
-./crates/target/release/interleaf merge examples/ --tag-from-file --out all-in-one.leaf
+./cli/bin/leaf merge examples/ --tag-from-file --out all-in-one.leaf
 
 # Export Markdown (.md), printable heirloom HTML (.html), CSV (.csv), JSON (.json), Obsidian vault, or two-way local sync:
-./crates/target/release/interleaf export examples/romans-8-study.leaf --out study.md
-./crates/target/release/interleaf export examples/romans-8-study.leaf --format html --out study.html
-./crates/target/release/interleaf export examples/romans-8-study.leaf --format csv --out study.csv
-./crates/target/release/interleaf export examples/romans-8-study.leaf --format json --out study.json
-./crates/target/release/interleaf export examples/romans-8-study.leaf --format obsidian --out ./obsidian-vault
-./crates/target/release/interleaf sync study.leaf ./obsidian-vault
+./cli/bin/leaf export examples/romans-8-study.leaf --out study.md
+./cli/bin/leaf export examples/romans-8-study.leaf --format html --out study.html
+./cli/bin/leaf export examples/romans-8-study.leaf --format csv --out study.csv
+./cli/bin/leaf export examples/romans-8-study.leaf --format json --out study.json
+./cli/bin/leaf export examples/romans-8-study.leaf --format obsidian --out ./obsidian-vault
+./cli/bin/leaf sync study.leaf ./obsidian-vault
 
-./crates/target/release/interleaf bench
+./cli/bin/leaf bench
 ```
 
 ## License

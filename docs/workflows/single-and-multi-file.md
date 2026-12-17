@@ -28,9 +28,9 @@ Use [Auto-Ordering](/docs/language/document-structure#auto-ordering-modes) (`can
 When you do want separate files—for instance, keeping `source:tsk` cross-references out of your personal margin notes, or keeping a church study group file separate—pass multiple files or a directory directly to the CLI:
 
 ```bash
-interleaf check studies/
-interleaf query personal.leaf tsk.leaf 'xrefs where ref in ROM.8 group by file'
-interleaf query studies/ 'notes where file = sermons.leaf and tag = #grace'
+leaf check studies/
+leaf query personal.leaf tsk.leaf 'xrefs where ref in ROM.8 group by file'
+leaf query studies/ 'notes where file = sermons.leaf and tag = #grace'
 ```
 
 In the Web Reader, importing a second file lets you choose between:
@@ -40,10 +40,10 @@ In the Web Reader, importing a second file lets you choose between:
 
 ## Collapsing Multiple Files into One (`merge`)
 
-If you later decide you want a single master file after all, `interleaf merge` collapses any number of `.leaf` files or directories into one canonical document—deduplicating identical entries and optionally turning each source filename into a `#tag`:
+If you later decide you want a single master file after all, `leaf merge` collapses any number of `.leaf` files or directories into one canonical document—deduplicating identical entries and optionally turning each source filename into a `#tag`:
 
 ```bash
-interleaf merge studies/ --tag-from-file --order canonical --out all-in-one.leaf
+leaf merge studies/ --tag-from-file --order canonical --out all-in-one.leaf
 ```
 
 For example, notes from `romans-sermons.leaf` automatically gain `#romans-sermons` in the merged file.

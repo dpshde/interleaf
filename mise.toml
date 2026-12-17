@@ -16,7 +16,7 @@ sources = [
   "crates/interleaf-wasm/Cargo.toml",
   "crates/interleaf-wasm/src/**/*.rs",
 ]
-outputs = ["src/core/interleaf_wasm.wasm"]
+outputs = ["src/core/interleaf_wasm.wasm", "cli/internal/leaf/interleaf_wasm.wasm.gz"]
 run = "bun run build:wasm"
 
 [tasks."sync:agentic"]
@@ -80,28 +80,21 @@ depends = ["typecheck", "check:vectors", "check:graph", "check:rust", "check:age
 description = "Full gate across Web, Rust, WASM, /v1/leaf + /mcp API, and Go CLI/TUI/MCP"
 depends = ["check", "check:api", "tui:test"]
 
-# --- Rust CLI & benchmark ---
+# --- Single Interleaf CLI, Bubbletea TUI, and stdio MCP server (`leaf`) ---
 
 [tasks.cli]
-description = "Build the zero-dependency release Rust CLI binary"
-sources = [
-  "crates/Cargo.toml",
-  "crates/interleaf-core/src/**/*.rs",
-  "crates/interleaf-import/src/**/*.rs",
-  "crates/interleaf-cli/src/**/*.rs",
-]
-outputs = ["crates/target/release/interleaf"]
+description = "Build the single zero-CGo leaf CLI, Bubbletea TUI & MCP binary into cli/bin/leaf"
+depends = ["wasm"]
 run = "bun run build:cli"
 
 [tasks.bench]
 description = "Run the 50-year lifelong study archive benchmark (20,000 annotations)"
 depends = ["cli"]
-run = "./crates/target/release/interleaf bench"
-
-# --- Go CLI, Bubbletea TUI, and stdio MCP server (`leaf`) ---
+run = "./cli/bin/leaf bench"
 
 [tasks."tui:test"]
-description = "Run go vet and all Go CLI/TUI/MCP tests (local .leaf engine, /v1/leaf client, store, stdio MCP, Bubbletea TUI)"
+description = "Run go vet and all Go CLI/TUI/MCP tests (WASM .leaf engine, /v1/leaf client, store, stdio MCP, Bubbletea TUI)"
+depends = ["wasm"]
 dir = "cli"
 env = { CGO_ENABLED = "0" }
 run = "go vet ./... && go test -count=1 ./..."
@@ -111,7 +104,8 @@ description = "Pack embedded offline BSB corpus (cli/internal/bible/bsb.dat.gz) 
 run = "node scripts/sync-cli-bible.mjs"
 
 [tasks."tui:build"]
-description = "Build the zero-CGo Go CLI, Bubbletea TUI & MCP binary into cli/bin/leaf"
+description = "Build the single zero-CGo leaf CLI, Bubbletea TUI & MCP binary into cli/bin/leaf"
+depends = ["wasm"]
 dir = "cli"
 env = { CGO_ENABLED = "0" }
 run = "mkdir -p bin && go build -ldflags='-s -w' -o bin/leaf ./cmd/leaf"

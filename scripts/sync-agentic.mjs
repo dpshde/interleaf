@@ -214,10 +214,10 @@ leaf -f study.leaf mcp         # stdio MCP server against local .leaf
 # Hosted Streamable HTTP MCP: https://account.route.bible/mcp
 # OpenAPI 3.1.0 schema:       https://account.route.bible/openapi.json
 
-# Rust validation, formatting, queries, and benchmark
-interleaf check examples/romans-8-study.leaf
-interleaf query examples/romans-8-study.leaf 'artifacts where by = ai:* and verified = none' --json
-interleaf bench
+# Validation, formatting, queries, imports/exports, and benchmark (same single binary)
+leaf check examples/romans-8-study.leaf
+leaf query examples/romans-8-study.leaf 'artifacts where by = ai:* and verified = none' --json
+leaf bench
 \`\`\`
 
 ## Canonical Resources

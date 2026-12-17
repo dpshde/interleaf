@@ -7,7 +7,7 @@ order: 2
 
 # Quickstart
 
-You can start writing `.leaf` files in any plain-text editor, open them in the interactive terminal TUI (`leaf`), inspect them in the [Interleaf Web Reader](/), or validate and query them with the zero-dependency `interleaf` Rust CLI.
+You can start writing `.leaf` files in any plain-text editor, inspect them in the [Interleaf Web Reader](/), or study, validate, format, query, import, and export them with **`leaf`** — Interleaf's single zero-CGo CLI, Bubbletea TUI, and stdio MCP server powered by the embedded Rust WASM core.
 
 ## Install `leaf` (CLI, Bubbletea TUI & Stdio MCP)
 
@@ -35,18 +35,6 @@ leaf -f study.leaf log JHN.1 --plan "Gospels in 30 Days"
 leaf -f study.leaf query "notes where tag = #christology"
 ```
 
-## Build the Rust `interleaf` CLI (Optional)
-
-For batch multi-file validation, merging, third-party imports, Obsidian vault sync, and the 50-year benchmark, Interleaf's Rust workspace builds with zero external crate dependencies:
-
-```bash
-git clone https://github.com/dpshde/interleaf.git
-cd interleaf
-mise run cli   # or: bun run build:cli
-```
-
-This builds `./crates/target/release/interleaf` (~537 KB standalone binary). You can copy it anywhere on your `PATH`, such as `~/.local/bin/interleaf`.
-
 ## Write Your First `.leaf` File
 
 Create `study.leaf`. Every file begins with a required `by <actor>` header followed by `@REF` passage blocks:
@@ -70,22 +58,22 @@ date 2026-12-16
 
 ## Validate and Format
 
-Run `interleaf check` to verify canonical chapter/verse bounds against the embedded 1,189-chapter `v11n: eng` table, actor syntax, and strict blame rules:
+Run `leaf check` to verify canonical chapter/verse bounds against the embedded 1,189-chapter `v11n: eng` table, actor syntax, and strict blame rules:
 
 ```bash
-interleaf check study.leaf
+leaf check study.leaf
 ```
 
-Format and canonically normalize human reference aliases (`John 1:1-5` -> `@JHN.1.1-5`) with `interleaf fmt`. Formatting is guaranteed idempotent: `fmt(fmt(x)) == fmt(x)`.
+Format and canonically normalize human reference aliases (`John 1:1-5` -> `@JHN.1.1-5`) with `leaf fmt`. Formatting is guaranteed idempotent: `fmt(fmt(x)) == fmt(x)`.
 
 ```bash
-interleaf fmt --write study.leaf
+leaf fmt --write study.leaf
 ```
 
 You can also auto-order a `.leaf` file canonically, chronologically, or by recency:
 
 ```bash
-interleaf fmt --write --order canonical study.leaf
+leaf fmt --write --order canonical study.leaf
 ```
 
 ## Query Your Study
@@ -93,9 +81,9 @@ interleaf fmt --write --order canonical study.leaf
 Query artifacts directly from the terminal—no Bible text database required:
 
 ```bash
-interleaf query study.leaf 'notes where tag = #christology'
-interleaf query study.leaf 'artifacts where ref in JHN.1 group by kind'
-interleaf query study.leaf 'reads where date >= 2026-01-01 order by date desc' --json
+leaf query study.leaf 'notes where tag = #christology'
+leaf query study.leaf 'artifacts where ref in JHN.1 group by kind'
+leaf query study.leaf 'reads where date >= 2026-01-01 order by date desc' --json
 ```
 
 ## Open in the Web Reader

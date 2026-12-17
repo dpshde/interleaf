@@ -32,32 +32,32 @@ By default, `--from auto` inspects the file extension and contents to pick the r
 Merge a `route.bible` Selah Vault export directly into your single master `study.leaf` file:
 
 ```bash
-interleaf import route-bible-vault-2026-12-16.jsonl --into study.leaf
+leaf import route-bible-vault-2026-12-16.jsonl --into study.leaf
 ```
 
 Import a Logos `Print/Export -> Web Page (.html)` notebook or an Olive Tree `.csv` export:
 
 ```bash
-interleaf import logos-romans.html --tag #logos --into study.leaf
-interleaf import olive-tree-notes.csv --from olive-tree --into study.leaf
+leaf import logos-romans.html --tag #logos --into study.leaf
+leaf import olive-tree-notes.csv --from olive-tree --into study.leaf
 ```
 
 Pipe text copied from YouVersion (`my.bible.com`), Bible Gateway, ESV.org, or Accordance directly from `stdin` using `-`:
 
 ```bash
-pbpaste | interleaf import - --tag #youversion --into study.leaf
+pbpaste | leaf import - --tag #youversion --into study.leaf
 ```
 
 Import an entire Obsidian folder of Bible notes, automatically tagging each file's notes by filename stem:
 
 ```bash
-interleaf import ~/Vault/Bible/ --from obsidian --tag-from-file --into study.leaf
+leaf import ~/Vault/Bible/ --from obsidian --tag-from-file --into study.leaf
 ```
 
 Build a standalone OpenBible / TSK cross-reference overlay layer keeping only high-consensus links (`>= 20` votes):
 
 ```bash
-interleaf import cross_references.txt --from tsk --min-votes 20 --by source:tsk --out tsk.leaf
+leaf import cross_references.txt --from tsk --min-votes 20 --by source:tsk --out tsk.leaf
 ```
 
 ## Importing in the Web Reader
@@ -85,10 +85,10 @@ Leave Interleaf anytime or pass your study down to family with zero accounts:
 - **CLI export & two-way sync:**
 
 ```bash
-interleaf export study.leaf --out study.md
-interleaf export study.leaf --format html --out study.html
-interleaf export study.leaf --format csv --out study.csv
-interleaf export study.leaf --format json --out study.json
-interleaf export study.leaf --format obsidian --out ~/Vault/Bible/
-interleaf sync study.leaf ~/Vault/Bible/
+leaf export study.leaf --out study.md
+leaf export study.leaf --format html --out study.html
+leaf export study.leaf --format csv --out study.csv
+leaf export study.leaf --format json --out study.json
+leaf export study.leaf --format obsidian --out ~/Vault/Bible/
+leaf sync study.leaf ~/Vault/Bible/
 ```

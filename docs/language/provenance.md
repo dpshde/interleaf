@@ -41,7 +41,7 @@ Notice two invariants:
 2. **AI cannot self-verify.** Three parser rules guarantee this structurally:
    - `E003`: Attempting `status verified` on an `ai:*` actor fails validation.
    - `E005`: Listing a non-human actor in `verified` (such as `verified ai:claude-sonnet-4`) fails validation.
-   - `W005`: Writing a redundant `status` keyword warns and is stripped by `interleaf fmt`.
+   - `W005`: Writing a redundant `status` keyword warns and is stripped by `leaf fmt`.
 
 ## Auditing AI Suggestions with Queries
 
@@ -65,4 +65,4 @@ When an AI agent edits a human-owned `.leaf` file (`by human:dylan` at top level
 
 1. The agent MUST attach `[by ai:<model>]` to every line, `chain`, or `rule` it adds.
 2. The agent MUST NEVER write `verified human:<id>` unless the human explicitly instructed it to verify a specific artifact.
-3. The agent runs `interleaf check` before finishing to confirm zero `E001`–`E019` errors.
+3. The agent runs `leaf check` before finishing to confirm zero `E001`–`E019` errors.

@@ -93,15 +93,15 @@ rule "Auto-tag covenant notes" [by human:dylan]
 
 ## 5. Validate, Query, Merge, & Import Before Delivering
 
-Whenever `interleaf` CLI is available, operate on either a single `.leaf` file (default, organized by `#tags`) or multiple `.leaf` files / directories:
+Whenever the `leaf` CLI is available, operate on either a single `.leaf` file (default, organized by `#tags`) or multiple `.leaf` files / directories:
 
 ```bash
-interleaf check path/to/study.leaf
-interleaf query path/to/study.leaf 'artifacts where by = ai:* and verified = none' --json
-interleaf query personal.leaf tsk.leaf 'xrefs where ref in ROM.8 group by file'
-interleaf merge personal.leaf sermons.leaf --tag-from-file --out all.leaf
-interleaf import route-bible-vault-2026-12-15.jsonl --from auto --into study.leaf
-interleaf import export.json --from auto --tag #youversion --into study.leaf
+leaf check path/to/study.leaf
+leaf query path/to/study.leaf 'artifacts where by = ai:* and verified = none' --json
+leaf query personal.leaf tsk.leaf 'xrefs where ref in ROM.8 group by file'
+leaf merge personal.leaf sermons.leaf --tag-from-file --out all.leaf
+leaf import route-bible-vault-2026-12-15.jsonl --from auto --into study.leaf
+leaf import export.json --from auto --tag #youversion --into study.leaf
 ```
 
 Fix any `E001`–`E019` diagnostics before finishing.

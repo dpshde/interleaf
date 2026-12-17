@@ -7,7 +7,7 @@ order: 8
 
 # Query Language
 
-Interleaf includes a declarative query language that runs identically in the zero-dependency Rust CLI (`interleaf query`), the Web Reader's `⌘K` Omnibox, and `rule` `where` blocks.
+Interleaf includes a declarative query language that runs identically in the `leaf` CLI (`leaf query`), the Web Reader's `⌘K` Omnibox, and `rule` `where` blocks.
 
 ## Syntax
 

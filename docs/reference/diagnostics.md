@@ -8,7 +8,7 @@ reference: "diagnostics"
 
 # Diagnostics
 
-Interleaf parsers enforce a strict validate-and-repair contract: structural errors (`E001`–`E019`) always fail validation with a line number and code, while non-fatal normalization hints (`W002`–`W005`) warn and are fixed automatically by `interleaf fmt`.
+Interleaf parsers enforce a strict validate-and-repair contract: structural errors (`E001`–`E019`) always fail validation with a line number and code, while non-fatal normalization hints (`W002`–`W005`) warn and are fixed automatically by `leaf fmt`.
 
 ## Error Codes (`E001`–`E019`)
 
@@ -35,9 +35,9 @@ Interleaf parsers enforce a strict validate-and-repair contract: structural erro
 
 | Code | Meaning | Automatic `fmt` Fix |
 | --- | --- | --- |
-| `W002` | Deprecated file-level `translation` header | Stripped by `interleaf fmt`; use per-statement `[tr <CODE>]` instead |
+| `W002` | Deprecated file-level `translation` header | Stripped by `leaf fmt`; use per-statement `[tr <CODE>]` instead |
 | `W003` | Non-canonical reference alias (such as `Rom 8:1-4`) | Rewritten to canonical USFM form (`ROM.8.1-4`) |
-| `W005` | Redundant `status` keyword (`status proposed` or `status verified` on human/source) | Stripped by `interleaf fmt` (trust is derived from `by` + `verified`) |
+| `W005` | Redundant `status` keyword (`status proposed` or `status verified` on human/source) | Stripped by `leaf fmt` (trust is derived from `by` + `verified`) |
 
 ## Common Mistakes and Fixes
 

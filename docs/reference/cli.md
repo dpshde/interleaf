@@ -1,6 +1,6 @@
 ---
 title: "CLI Commands"
-description: "Complete command and flag reference for both the Go leaf CLI/TUI/MCP binary and the zero-dependency Rust interleaf CLI."
+description: "Complete command and flag reference for leaf — Interleaf's unified CLI, Bubbletea TUI, batch automation tool, and stdio MCP server."
 section: "Reference"
 order: 13
 reference: "commands"
@@ -8,9 +8,9 @@ reference: "commands"
 
 # CLI Commands
 
-This page lists every public command and flag for both **`leaf`** (Go CLI, Bubbletea TUI, and stdio MCP server) and **`interleaf`** (zero-dependency Rust validation, merge, import, export, and benchmark CLI). See [The CLI & TUI](/docs/automate/cli) for practical workflows.
+This page lists every public command and flag for **`leaf`** — Interleaf's single zero-CGo CLI, Bubbletea TUI, and stdio MCP server backed by Interleaf's embedded Rust WASM core. See [The CLI & TUI](/docs/automate/cli) for practical workflows.
 
-## `leaf` Commands (Go CLI, TUI & MCP)
+## Daily Study, TUI & Sync Commands
 
 ### Global Flags & Source Resolution
 
@@ -79,59 +79,59 @@ Run the stdio Model Context Protocol (MCP) JSON-RPC 2.0 server exposing 7 tools 
 
 Sign in with browser OAuth 2.1 + PKCE or save a PAT, remove saved credentials, or inspect active local/remote target.
 
-## `interleaf` Commands (Rust CLI)
+## Batch Validation, Formatting, Merge, Import & Export Commands
 
-### `interleaf check <path...>`
+### `leaf check <path...>`
 
 Validate one or more `.leaf` files or directories against the v0.1 grammar, canonical `v11n: eng` 1,189-chapter verse bounds, and strict human–AI blame rules.
 
-- Exits `0` if every file has zero errors (warnings are printed to `stderr` without failing).
+- Exits `0` if every file has zero errors (warnings are printed without failing).
 - Exits `1` if any `E001`–`E019` diagnostic is emitted or a path is unreadable.
 
 ```bash
-interleaf check examples/romans-8-study.leaf
-interleaf check studies/
+leaf check examples/romans-8-study.leaf
+leaf check studies/
 ```
 
-### `interleaf info <path...>`
+### `leaf info <path...>`
 
-Print parse duration, header author (`by`), versification (`v11n`), and counts of artifacts, chains, rules, and warnings for each `.leaf` file (plus totals when multiple files are passed).
+Print author, artifact counts, blame breakdown, and diagnostics for a `.leaf` file, multiple files, or a directory.
 
 ```bash
-interleaf info examples/
+leaf info examples/
 ```
 
-### `interleaf fmt [options] <path...>`
+### `leaf fmt [options] [path...]`
 
-Format `.leaf` files into canonical, idempotent v0.1 syntax (`fmt(fmt(x)) == fmt(x)`). Prints to `stdout` for a single file unless `--write` is passed.
+Format `.leaf` files into canonical, idempotent v0.1 syntax (`fmt(fmt(x)) == fmt(x)`). Prints to `stdout` unless `--write` is passed.
 
 | Flag | Values / Default | Description |
 | --- | --- | --- |
-| `--write`, `-w` | flag | Rewrite file(s) in place (required when formatting multiple files or a directory) |
+| `--write`, `-w` | flag | Rewrite file(s) in place |
 | `--order <mode>` | `canonical`, `chronological`, `recent`, `date-added`, `date-modified` | Reorder `@REF` passage blocks deterministically while formatting |
 
 ```bash
-interleaf fmt study.leaf
-interleaf fmt --write --order canonical study.leaf
+leaf fmt study.leaf
+leaf fmt --write --order canonical study.leaf
 ```
 
-### `interleaf query <path...> "<query>" [options]`
+### `leaf query [path...] "<query>" [options]`
 
-Evaluate an Interleaf query across one or more `.leaf` files or directories without needing Bible text loaded (for `artifacts`, `marks`, `notes`, `xrefs`, `reads`, `chains`, and `chapters`).
+Evaluate an Interleaf query across the active study, one or more `.leaf` files, or a directory without needing Bible text loaded (for `artifacts`, `marks`, `notes`, `xrefs`, `reads`, `chains`, and `chapters`).
 
 | Flag | Values / Default | Description |
 | --- | --- | --- |
 | `-q`, `--query <expr>` | string | Pass query explicitly instead of as trailing positional argument(s) |
-| `--json` | flag | Emit structured JSON output including `ok`, `items`, `group_by`, and `total_before_limit` |
+| `--json` | flag | Emit structured JSON output |
 | `--count` | flag | Print only the number of matching items |
 
 ```bash
-interleaf query study.leaf 'artifacts where by = ai:* and verified = none' --json
-interleaf query personal.leaf tsk.leaf 'xrefs where ref in ROM.8 group by file'
-interleaf query study.leaf --query 'chapters where ref in ROM and has no read' --count
+leaf query study.leaf 'artifacts where by = ai:* and verified = none' --json
+leaf query personal.leaf tsk.leaf 'xrefs where ref in ROM.8 group by file'
+leaf query study.leaf --query 'chapters where ref in ROM and has no read' --count
 ```
 
-### `interleaf merge <path...> [options]`
+### `leaf merge <path...> [options]`
 
 Collapse multiple `.leaf` files or directories into one canonical `.leaf` file.
 
@@ -147,10 +147,10 @@ Collapse multiple `.leaf` files or directories into one canonical `.leaf` file.
 | `--out`, `-o <file.leaf>` | path (default `stdout`) | Write merged `.leaf` document to disk |
 
 ```bash
-interleaf merge studies/ --tag-from-file --order canonical --out master.leaf
+leaf merge studies/ --tag-from-file --order canonical --out master.leaf
 ```
 
-### `interleaf import <path... | -> [options]`
+### `leaf import <path... | -> [options]`
 
 Convert third-party Bible study exports (or clipboard/piped text via `-`) into valid Part I `.leaf` documents.
 
@@ -168,13 +168,13 @@ Convert third-party Bible study exports (or clipboard/piped text via `-`) into v
 | `--out`, `-o <file.leaf>` | path (default `stdout`) | Write a standalone `.leaf` layer file |
 
 ```bash
-interleaf import route-bible-vault.jsonl --into study.leaf
-interleaf import logos-notes.html --tag #logos --into study.leaf
-pbpaste | interleaf import - --into study.leaf
-interleaf import cross_references.txt --from tsk --min-votes 20 --out tsk.leaf
+leaf import route-bible-vault.jsonl --into study.leaf
+leaf import logos-notes.html --tag #logos --into study.leaf
+pbpaste | leaf import - --into study.leaf
+leaf import cross_references.txt --from tsk --min-votes 20 --out tsk.leaf
 ```
 
-### `interleaf export <path...> [options]`
+### `leaf export [path...] [options]`
 
 Export one or more `.leaf` files into clean Markdown, a multi-file Obsidian vault (`Index.md`, `Books/<Book>.md`, `Chains/<Chain>.md`), self-contained printable HTML, RFC 4180 CSV, or structured JSON while keeping strict human–AI provenance visible.
 
@@ -187,25 +187,25 @@ Export one or more `.leaf` files into clean Markdown, a multi-file Obsidian vaul
 | `--out`, `-o <path>` | file or directory | Output file (default `stdout`) or vault directory (required for `obsidian`) |
 
 ```bash
-interleaf export study.leaf --out study.md
-interleaf export study.leaf --format html --out study.html
-interleaf export study.leaf --format csv --out study.csv
-interleaf export study.leaf --format json --out study.json
-interleaf export study.leaf --format obsidian --out ./vault
+leaf export study.leaf --out study.md
+leaf export study.leaf --format html --out study.html
+leaf export study.leaf --format csv --out study.csv
+leaf export study.leaf --format json --out study.json
+leaf export study.leaf --format obsidian --out ./vault
 ```
 
-### `interleaf sync <study.leaf> <vault-dir>`
+### `leaf sync <study.leaf> <vault-dir>`
 
 Perform a two-way local sync between a canonical `.leaf` file and an Obsidian / Markdown folder: imports user-authored `.md` notes into `<study.leaf>` with deduplication, then writes updated `Index.md`, `Books/<Book>.md`, and `Chains/<Chain>.md` notes.
 
 ```bash
-interleaf sync study.leaf ~/Vault/Bible/
+leaf sync study.leaf ~/Vault/Bible/
 ```
 
-### `interleaf bench`
+### `leaf bench`
 
-Generate and parse a synthetic 50-year lifelong Bible study archive (20,000 annotations, ~1.3 MB) in memory and print throughput in milliseconds and MB/s. Exits `1` if any parse error occurs.
+Generate and parse a synthetic 50-year lifelong Bible study archive (20,000 annotations, ~1.2 MB) via embedded Rust WASM and print throughput in milliseconds and MB/s. Exits `1` if any parse error occurs.
 
 ```bash
-interleaf bench
+leaf bench
 ```

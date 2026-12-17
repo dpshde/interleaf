@@ -1,8 +1,8 @@
-# Interleaf Go CLI & Bubbletea TUI (`leaf`)
+# Interleaf CLI, Bubbletea TUI & Stdio MCP (`leaf`)
 
-Zero-CGo Go CLI and [Bubbletea](https://github.com/charmbracelet/bubbletea) TUI for `.leaf` study files.
+Interleaf's single zero-CGo CLI, [Bubbletea](https://github.com/charmbracelet/bubbletea) TUI, and stdio MCP server — powered by Interleaf's embedded Rust WASM core (`interleaf-core` + `interleaf-import` via `wazero`).
 
-Works **100% offline with local `.leaf` files** (no account required) and syncs seamlessly with any remote Interleaf server over the minimal `/v1/leaf` API (`GET`/`PATCH`/`PUT`, `ETag`/`304`, `?q=` queries, and `interleaf-poke-v1` live WebSocket pokes).
+Works **100% offline with local `.leaf` files** (`check`, `info`, `fmt`, `query`, `merge`, `import`, `export`, `sync`, `bench`, `mark`, `note`, `log`, `xref`, `verify`, `edit`, `passage`, `leaf mcp` — no account required) and syncs seamlessly with any remote Interleaf server over `/v1/leaf` (`GET`/`PATCH`/`PUT`, `ETag`/`304`, `?q=` queries, and `interleaf-poke-v1` live WebSocket pokes).
 
 ## Build & Install
 

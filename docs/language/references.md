@@ -22,7 +22,7 @@ Canonical references use standard 3-letter USFM book codes separated by dots:
 | Same-chapter range | `ROM.8.1-4` | `Rom 8:1-4`, `Romans 8:1-4` |
 | Cross-chapter pericope | `ISA.52.13-53.12` | `Isa 52:13-53:12`, `GEN.1.1-2.3` |
 
-When you type a human alias like `@Rom 8:1-4`, the parser accepts it, emits a non-fatal `W003` warning, and `interleaf fmt` normalizes it to `@ROM.8.1-4`.
+When you type a human alias like `@Rom 8:1-4`, the parser accepts it, emits a non-fatal `W003` warning, and `leaf fmt` normalizes it to `@ROM.8.1-4`.
 
 ## Cross-Chapter Pericopes
 

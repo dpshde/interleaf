@@ -1,6 +1,7 @@
 import crypto from "crypto";
 import fs from "fs";
 import path from "path";
+import zlib from "zlib";
 
 const CF_ASSETS = path.join(process.cwd(), ".cloudflare/output/v1/workers/default/assets");
 const DIST = fs.existsSync(CF_ASSETS) ? CF_ASSETS : path.join(process.cwd(), "dist");
@@ -81,6 +82,15 @@ readDist("SPEC.md");
 readDist("vectors/v0.1.json");
 readDist("interleaf-core.mjs");
 assert(fs.existsSync(path.join(DIST, "interleaf_wasm.wasm")), "Missing dist/interleaf_wasm.wasm");
+const srcWasmBytes = fs.readFileSync(path.join(process.cwd(), "src/core/interleaf_wasm.wasm"));
+const cliWasmGzPath = path.join(process.cwd(), "cli/internal/leaf/interleaf_wasm.wasm.gz");
+assert(fs.existsSync(cliWasmGzPath), "Missing cli/internal/leaf/interleaf_wasm.wasm.gz");
+const cliWasmBytes = zlib.gunzipSync(fs.readFileSync(cliWasmGzPath));
+assert(
+  crypto.createHash("sha256").update(srcWasmBytes).digest("hex") ===
+    crypto.createHash("sha256").update(cliWasmBytes).digest("hex"),
+  "cli/internal/leaf/interleaf_wasm.wasm.gz is out of sync with src/core/interleaf_wasm.wasm (run bun run build:wasm)",
+);
 readDist("editors/interleaf.tmLanguage.json");
 readDist("examples/romans-8-study.leaf");
 
