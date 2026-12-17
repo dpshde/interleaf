@@ -249,7 +249,12 @@ function renderTrustHtml({ slug, title, description, bodyHtml }) {
     <meta property="og:description" content="${description}" />
     <meta property="og:type" content="website" />
     <meta property="og:url" content="${canonical}" />
-    <meta property="og:image" content="${SITE_ORIGIN}/og.svg" />
+    <meta property="og:image" content="${SITE_ORIGIN}/og.png" />
+    <meta property="og:image:type" content="image/png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:image" content="${SITE_ORIGIN}/og.png" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <meta name="theme-color" content="#faf8f1" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
@@ -441,15 +446,50 @@ for (const tp of TRUST_PAGES) {
   fs.writeFileSync(path.join(PUBLIC, `${tp.slug}.md`), tp.md);
 }
 
-// 7. Emit crisp minimal SVG OG image (/og.svg) and tentative folded-square favicon (/favicon.svg)
+// 7. Emit Uncut Washi Sheet SVG OG fallback (/og.svg) and tentative folded-square favicon (/favicon.svg)
 fs.writeFileSync(
   path.join(PUBLIC, "og.svg"),
   `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
-  <rect width="1200" height="630" fill="#fdfcfa"/>
-  <rect x="72" y="72" width="1056" height="486" rx="16" fill="none" stroke="#e8e3d9" stroke-width="2"/>
-  <text x="120" y="250" font-family="Georgia, serif" font-size="76" font-weight="500" fill="#221f1c">Interleaf</text>
-  <text x="120" y="325" font-family="system-ui, sans-serif" font-size="30" fill="#6c665d">Agent-first, human-editable plain-text Bible study language (.leaf)</text>
-  <text x="120" y="420" font-family="monospace" font-size="24" fill="#b8423e">@ROM.8.1-2  mark blue "no condemnation"  ·  strict human/AI blame</text>
+  <rect width="604" height="630" fill="#c33d29"/>
+  <rect x="604" width="596" height="630" fill="#f7f4ea"/>
+  <rect x="604" y="78" width="596" height="256" fill="#1b1a18"/>
+  <rect x="604" y="568" width="596" height="62" fill="#f0eade"/>
+  <line x1="604" y1="0" x2="604" y2="630" stroke="#1a1a1a" stroke-opacity="0.22"/>
+  <line x1="0" y1="78" x2="604" y2="78" stroke="#f8f6e7" stroke-opacity="0.22"/>
+  <line x1="604" y1="78" x2="1200" y2="78" stroke="#1a1a1a" stroke-opacity="0.14"/>
+  <line x1="604" y1="334" x2="1200" y2="334" stroke="#c33d29" stroke-width="2"/>
+  <line x1="0" y1="568" x2="604" y2="568" stroke="#f8f6e7" stroke-opacity="0.22"/>
+  <line x1="604" y1="568" x2="1200" y2="568" stroke="#1a1a1a" stroke-opacity="0.14"/>
+  <g transform="translate(48 25)" fill="none" stroke="#f8f6e7">
+    <rect x="2" y="2" width="24" height="24" stroke-width="1.5"/>
+    <line x1="14" y1="2" x2="14" y2="26" stroke-width="1.1" opacity="0.72"/>
+    <line x1="2" y1="14" x2="26" y2="14" stroke-width="1.1" opacity="0.72"/>
+    <line x1="2" y1="2" x2="26" y2="26" stroke-width="1" opacity="0.58"/>
+    <line x1="26" y1="2" x2="2" y2="26" stroke-width="1" opacity="0.58"/>
+  </g>
+  <text x="88" y="45" font-family="system-ui, sans-serif" font-size="18" font-weight="700" letter-spacing="3" fill="#f8f6e7">INTERLEAF</text>
+  <text x="48" y="226" font-family="system-ui, sans-serif" font-size="58" font-weight="700" fill="#f8f6e7">A digital Bible</text>
+  <text x="48" y="288" font-family="system-ui, sans-serif" font-size="58" font-weight="700" fill="#f8f6e7">you can pass</text>
+  <text x="48" y="350" font-family="system-ui, sans-serif" font-size="58" font-weight="700" fill="#f8f6e7">down.</text>
+  <text x="48" y="408" font-family="system-ui, sans-serif" font-size="21" fill="#f6dfd4">One plain-text .leaf file you own outright—</text>
+  <text x="48" y="438" font-family="system-ui, sans-serif" font-size="21" fill="#f6dfd4">zero lock-in, readable in fifty years.</text>
+  <text x="48" y="604" font-family="ui-monospace, monospace" font-size="12.5" fill="#f6dfd4">ONE .LEAF FILE</text>
+  <text x="424" y="604" font-family="ui-monospace, monospace" font-size="12.5" fill="#f6dfd4">RUST + WASM · MIT</text>
+  <text x="642" y="45" font-family="ui-monospace, monospace" font-size="15" font-weight="600" fill="#1a1a1a">dylan-bible.leaf</text>
+  <text x="1072" y="45" font-family="ui-monospace, monospace" font-size="13.5" font-weight="600" fill="#9d2b1b">1998 — 2058</text>
+  <text x="642" y="146" font-family="ui-monospace, monospace" font-size="14" font-weight="600" fill="#f07867">@ROM.8.1-2</text>
+  <text x="658" y="176" font-family="ui-monospace, monospace" font-size="14" fill="#f2ede2"><tspan fill="#89b8f6">mark</tspan> blue "no condemnation" <tspan fill="#f07867">#assurance</tspan></text>
+  <text x="674" y="204" font-family="ui-monospace, monospace" font-size="14" fill="#a8a094">[by human:dylan, date 1998-06-14]</text>
+  <text x="658" y="234" font-family="ui-monospace, monospace" font-size="14" fill="#f2ede2"><tspan fill="#89b8f6">note</tspan> "Dad passed me this file after graduation."</text>
+  <text x="674" y="262" font-family="ui-monospace, monospace" font-size="14" fill="#a8a094">[by human:clara, date 2058-05-04]</text>
+  <text x="658" y="292" font-family="ui-monospace, monospace" font-size="14" fill="#a8a094"><tspan fill="#89b8f6">xref</tspan> -&gt; <tspan fill="#f07867">ISA.53.5</tspan> [by <tspan fill="#c2a0f2">ai:claude</tspan>, <tspan fill="#6cd09a">verified human:dylan</tspan>]</text>
+  <text x="642" y="396" font-family="ui-monospace, monospace" font-size="12" font-weight="600" letter-spacing="1" fill="#9d2b1b">ROMANS 8:1 · BSB</text>
+  <rect x="910" y="422" width="188" height="32" rx="3" fill="#5494e0" fill-opacity="0.24"/>
+  <text x="642" y="446" font-family="Georgia, serif" font-size="23" fill="#1a1a1a">Therefore, there is now no condemnation for</text>
+  <text x="642" y="482" font-family="Georgia, serif" font-size="23" fill="#1a1a1a">those who are in Christ Jesus.</text>
+  <text x="642" y="520" font-family="ui-monospace, monospace" font-size="12" fill="#5c5851">human:dylan · 1998  ·  human:clara · 2058  ·  <tspan fill="#1d6840" font-weight="600">verified</tspan></text>
+  <text x="642" y="604" font-family="ui-monospace, monospace" font-size="12.5" fill="#5c5851">~2 MB · 60 years · instant query</text>
+  <text x="1126" y="604" font-family="ui-monospace, monospace" font-size="12.5" font-weight="600" fill="#9d2b1b">.leaf</text>
 </svg>\n`,
 );
 
