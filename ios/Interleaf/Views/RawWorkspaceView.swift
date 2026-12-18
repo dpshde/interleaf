@@ -130,6 +130,20 @@ struct RawWorkspaceView: View {
                         }
                         .buttonStyle(LiquidGlassCircleButtonStyle())
                         .accessibilityLabel("Format study script")
+
+                        // Docs & Syntax Help Liquid Glass Circle Icon Button
+                        Button {
+                            InterleafHaptics.tap()
+                            store.openPanel = .docs
+                        } label: {
+                            Image(systemName: "questionmark")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(p.inkSoft)
+                                .frame(width: 36, height: 36)
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(LiquidGlassCircleButtonStyle())
+                        .accessibilityLabel("Open syntax and AI documentation")
                     }
                 }
             }

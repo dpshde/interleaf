@@ -52,6 +52,7 @@ APP_SOURCES = [
     ("Interleaf/Views/RawWorkspaceView.swift", "RawWorkspaceView.swift"),
     ("Interleaf/Views/StudyControlsSheet.swift", "StudyControlsSheet.swift"),
     ("Interleaf/Views/EngraverSheetView.swift", "EngraverSheetView.swift"),
+    ("Interleaf/Views/DocsSheetView.swift", "DocsSheetView.swift"),
     ("Interleaf/Views/RootReaderView.swift", "RootReaderView.swift"),
 ]
 

@@ -217,6 +217,8 @@ struct RootReaderView: View {
                         .presentationCornerRadius(22)
                 }
         )
+        // Layer 1 — Dedicated Miniature Docs & Help Sheet
+        .background(docsSheetHost)
         // Layer 1 — Native Washi Note Engraver Sheet
         .background(
             Color.clear
@@ -412,6 +414,10 @@ struct RootReaderView: View {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
                 store.openPanel = .controls
             }
+        case "docs-sheet":
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                store.openPanel = .docs
+            }
         case "chapter-haggai":
             store.selectChapter("HAG.1")
             store.chapterPickerBook = "HAG"
@@ -434,6 +440,19 @@ struct RootReaderView: View {
         }
     }
     #endif
+
+    private var docsSheetHost: some View {
+        Color.clear
+            .sheet(isPresented: Binding(
+                get: { store.openPanel == .docs },
+                set: { if !$0 && store.openPanel == .docs { store.openPanel = .none } }
+            )) {
+                DocsSheetView(store: store)
+                    .presentationDetents([.large])
+                    .presentationDragIndicator(.visible)
+                    .presentationCornerRadius(22)
+            }
+    }
 
     private var chapterPickerDetents: Set<PresentationDetent> {
         guard let code = store.chapterPickerBook,

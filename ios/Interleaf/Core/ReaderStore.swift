@@ -8,6 +8,7 @@ enum ActivePanel: Equatable, Sendable {
     case display
     case controls
     case omnibox
+    case docs
 }
 
 enum ViewMode: String, Equatable, Sendable {

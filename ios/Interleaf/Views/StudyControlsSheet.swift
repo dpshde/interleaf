@@ -91,6 +91,20 @@ struct StudyControlsSheet: View {
             .navigationTitle("Study")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    NavigationLink {
+                        DocsSheetView(
+                            store: store,
+                            initialTopic: store.controlsTab == .skill ? .ai : .syntax,
+                            embedded: true
+                        )
+                    } label: {
+                        Image(systemName: "book.closed")
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundStyle(p.inkSoft)
+                    }
+                    .accessibilityLabel("Docs and syntax guide")
+                }
                 ToolbarItemGroup(placement: .keyboard) {
                     Spacer()
                     Button("Done") {

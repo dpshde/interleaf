@@ -91,6 +91,13 @@ struct FloatingDockView: View {
                                 Label("New blank .leaf study", systemImage: "doc.badge.plus")
                             }
                         }
+                        Divider()
+                        Button {
+                            InterleafHaptics.tap()
+                            store.openPanel = .docs
+                        } label: {
+                            Label("Docs & Syntax Guide", systemImage: "book.closed")
+                        }
                     } label: {
                         InterleafBrandMark(size: 22)
                             .frame(width: 40, height: 44)
