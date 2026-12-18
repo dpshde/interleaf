@@ -1,0 +1,50 @@
+name: Setup Interleaf Toolchain
+description: Install mise, Rust (wasm32), Node.js, Bun, Go, and JS dependencies once for CI and Release workflows.
+
+runs:
+  using: composite
+  steps:
+    - name: Setup mise
+      uses: jdx/mise-action@v2
+      with:
+        install: false
+
+    - name: Setup Rust (stable + wasm32-unknown-unknown)
+      uses: dtolnay/rust-toolchain@stable
+      with:
+        targets: wasm32-unknown-unknown
+
+    - name: Cache Cargo dependencies and artifacts
+      uses: Swatinem/rust-cache@v2
+      with:
+        workspaces: crates -> target
+
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: "22"
+
+    - name: Setup Bun
+      uses: oven-sh/setup-bun@v2
+      with:
+        bun-version: latest
+
+    - name: Setup Go
+      uses: actions/setup-go@v5
+      with:
+        go-version-file: cli/go.mod
+        cache: true
+        cache-dependency-path: cli/go.sum
+
+    - name: Cache compiled corpus packs (LZMA-9 + Brotli-11)
+      uses: actions/cache@v4
+      with:
+        path: |
+          public/data/corpus.ilpack
+          public/data/corpus-web.ilpack.br
+          public/data/.corpus-pack.sha256
+        key: corpus-pack-v1-${{ hashFiles('scripts/build-ios-corpus-pack.py', 'src/data/corpus.json', 'src/data/strongs-align.json', 'src/data/strongs-lexicon.json', 'src/data/route-bible-suggestions.json') }}
+
+    - name: Install JS dependencies
+      shell: bash
+      run: bun install --frozen-lockfile

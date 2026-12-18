@@ -3,7 +3,14 @@
 # (WASM compilation, agentic/docs sync, Vite production build, Go binary build)
 # run at most once per invocation with zero redundant rebuilds.
 
-# --- Foundational build artifacts ---
+[hooks]
+enter = "node scripts/install-hooks.mjs"
+
+# --- Git hooks & foundational build artifacts ---
+
+[tasks."hooks:install"]
+description = "Install tracked .githooks/ (pre-commit, pre-push) via git core.hooksPath"
+run = "node scripts/install-hooks.mjs --verbose"
 
 [tasks.wasm]
 description = "Build the zero-dependency WASM bridge (interleaf-wasm) for browser, Worker, and JS hosts"
@@ -16,13 +23,27 @@ sources = [
   "crates/interleaf-wasm/Cargo.toml",
   "crates/interleaf-wasm/src/**/*.rs",
 ]
-outputs = ["src/core/interleaf_wasm.wasm", "cli/internal/leaf/interleaf_wasm.wasm.gz"]
+outputs = ["src/core/interleaf_wasm.wasm", "packages/interleaf/interleaf_wasm.wasm", "cli/leaf/interleaf_wasm.wasm.gz"]
 run = "bun run build:wasm"
 
+[tasks."sync:packages"]
+description = "Sync WASM binary, MIT LICENSE, and version parity across Cargo crates, packages/interleaf, and cli/leaf"
+depends = ["wasm"]
+run = "node scripts/sync-packages.mjs"
+
 [tasks."sync:agentic"]
-description = "Build /docs, emit public/openapi.json, llms.txt, sitemap.xml, PWA assets, and sync WASM + JS wrapper"
+description = "Build /docs, emit public/openapi.json, llms.txt, sitemap.xml, PWA assets, and sync WASM + JS/TS wrapper"
 depends = ["wasm"]
 run = "node scripts/sync-agentic.mjs && node scripts/sync-pwa.mjs"
+
+[tasks.sync]
+description = "Keep every built package, WASM mirror, LICENSE, version, /docs, /openapi.json, and PWA asset in sync"
+depends = ["sync:packages", "sync:agentic"]
+run = "echo 'Interleaf packages, WASM bridges, and agentic/docs assets are in sync.'"
+
+[tasks."pkg:version"]
+description = "Bump version in lockstep across crates/Cargo.toml, interleaf-import, Cargo.lock, packages/interleaf, and root package.json (e.g. `mise run pkg:version -- 0.2.0`)"
+run = "node scripts/sync-packages.mjs --version"
 
 [tasks.build]
 description = "Build production Cloudflare Worker and client assets"
@@ -110,9 +131,35 @@ description = "Verify donated auth, UserLeafDO, /v1/leaf HTTP+WS, OpenAPI 3.1, /
 depends = ["wasm"]
 run = "bun run scripts/verify-user-leaf.ts"
 
+[tasks."check:pkg"]
+description = "Verify standalone zero-dependency npm package (packages/interleaf) conformance, TypeScript declarations, version parity, and pack list"
+depends = ["sync:packages"]
+run = "bun run scripts/verify-npm-pkg.ts"
+
+[tasks."check:crates"]
+description = "Verify crates.io workspace dry-run packaging for interleaf-core and interleaf-import (after check:rust doctests)"
+depends = ["sync:packages", "check:rust"]
+run = "cargo publish --dry-run --allow-dirty --manifest-path crates/Cargo.toml --workspace"
+
+[tasks."publish:crates"]
+description = "Publish interleaf-core and interleaf-import to crates.io in workspace order (enforces clean trunk + full verification)"
+depends = ["check:deploy", "check:all", "check:crates"]
+run = "cargo publish --manifest-path crates/Cargo.toml --workspace"
+
+[tasks."publish:npm"]
+description = "Publish standalone zero-dependency interleaf package to npm (enforces clean trunk + full verification)"
+depends = ["check:deploy", "check:all"]
+dir = "packages/interleaf"
+run = "npm publish --access public"
+
+[tasks."publish:packages"]
+description = "Publish both Rust crates (crates.io) and JS/WASM package (npm) in lockstep after full clean-trunk verification"
+depends = ["publish:crates", "publish:npm"]
+run = "echo 'Published interleaf-core, interleaf-import (crates.io), and interleaf (npm).'"
+
 [tasks.check]
-description = "Verify TypeScript, conformance vectors, versification, search parity, Graph View, share links, Note Engraver, App transitions, Rust tests, production build, and agentic checks"
-depends = ["typecheck", "check:vectors", "check:v11n", "check:search", "check:graph", "check:share", "check:engrave", "check:app", "check:rust", "check:agentic"]
+description = "Verify TypeScript, conformance vectors, versification, search parity, npm package, Graph View, share links, Note Engraver, App transitions, Rust tests, production build, and agentic checks"
+depends = ["typecheck", "check:vectors", "check:v11n", "check:search", "check:pkg", "check:graph", "check:share", "check:engrave", "check:app", "check:rust", "check:agentic"]
 
 [tasks."check:all"]
 description = "Full gate across Web, Rust, WASM, /v1/leaf + /mcp API, and Go CLI/TUI/MCP"
@@ -195,8 +242,8 @@ ls -lh dist/*.tar.gz dist/checksums.txt
 
 # --- Native Swift iOS App (iOS 26 Liquid Glass + Rust Core FFI) ---
 
-[tasks."ios:core"]
-description = "Build zero-dependency Rust interleaf-ffi static XCFramework for iOS device & simulator"
+[tasks."ios:core:sim"]
+description = "Build fast simulator-only Rust interleaf-ffi XCFramework (stable std, no LTO, ~2s) for ios:test and ios:sim"
 sources = [
   "crates/Cargo.toml",
   "crates/interleaf-core/src/**/*.rs",
@@ -204,7 +251,19 @@ sources = [
   "crates/interleaf-ffi/src/**/*.rs",
   "crates/interleaf-ffi/include/*",
 ]
-outputs = ["ios/Frameworks/InterleafCore.xcframework"]
+outputs = ["ios/Frameworks/InterleafCore.xcframework/ios-arm64-simulator/libinterleaf_ffi.a"]
+run = "./scripts/build-ios-core.sh --sim-only"
+
+[tasks."ios:core"]
+description = "Build full release Rust interleaf-ffi static XCFramework (device + simulator, -Z build-std) for Archive/OTA"
+sources = [
+  "crates/Cargo.toml",
+  "crates/interleaf-core/src/**/*.rs",
+  "crates/interleaf-import/src/**/*.rs",
+  "crates/interleaf-ffi/src/**/*.rs",
+  "crates/interleaf-ffi/include/*",
+]
+outputs = ["ios/Frameworks/InterleafCore.xcframework/ios-arm64/libinterleaf_ffi.a"]
 run = "./scripts/build-ios-core.sh"
 
 [tasks."ios:proj"]
@@ -212,13 +271,13 @@ description = "Regenerate ios/Interleaf.xcodeproj cleanly from ios/ source files
 run = "python3 scripts/generate-ios-xcodeproj.py"
 
 [tasks."ios:test"]
-description = "Build and run native Swift InterleafTests on the iOS 26 Simulator"
-depends = ["ios:core", "ios:proj"]
-run = 'SIM_ID=$(xcrun simctl list devices booted -j | python3 -c "import sys,json; d=json.load(sys.stdin)[\"devices\"]; devs=[x[\"udid\"] for v in d.values() for x in v if x.get(\"state\")==\"Booted\"]; print(devs[0] if devs else \"\")"); DEST=${SIM_ID:+"platform=iOS Simulator,id=$SIM_ID"}; DEST=${DEST:-"platform=iOS Simulator,name=iPhone 17 Pro"}; xcodebuild -project ios/Interleaf.xcodeproj -scheme Interleaf -destination "$DEST" -derivedDataPath ios/build test'
+description = "Build and run native Swift InterleafTests on the iOS 26 Simulator (fast incremental FFI + direct simctl XCTest)"
+depends = ["ios:core:sim", "ios:proj"]
+run = "./scripts/ios-test.sh"
 
 [tasks."ios:sim"]
 description = "Build, install, and launch Interleaf on the booted iOS 26 Simulator"
-depends = ["ios:core", "ios:proj"]
+depends = ["ios:core:sim", "ios:proj"]
 run = """
 SIM_ID=$(xcrun simctl list devices booted -j | python3 -c 'import sys,json; d=json.load(sys.stdin)["devices"]; devs=[x["udid"] for v in d.values() for x in v if x.get("state")=="Booted"]; print(devs[0] if devs else "")')
 if [ -z "$SIM_ID" ]; then

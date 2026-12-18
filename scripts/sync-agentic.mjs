@@ -30,7 +30,8 @@ copyFile("examples/strongs-chesed.leaf", "examples/strongs-chesed.leaf");
 const skillBytes = copyFile("skills/interleaf/SKILL.md", "skills/interleaf/SKILL.md");
 copyFile("skills/interleaf/SKILL.md", ".well-known/agent-skills/interleaf/SKILL.md");
 copyFile("src/core/interleaf_wasm.wasm", "interleaf_wasm.wasm");
-copyFile("scripts/interleaf-core.mjs", "interleaf-core.mjs");
+copyFile("packages/interleaf/index.js", "interleaf-core.mjs");
+copyFile("packages/interleaf/index.d.ts", "interleaf-core.d.ts");
 
 // 1a. Copy self-hosted subsetted Variable WOFF2 fonts into public/fonts/
 const FONTS_SRC_DIR = path.join(ROOT, "src/assets/fonts");
@@ -95,6 +96,7 @@ const pages = [
   "/.well-known/agent-skills/index.json",
   "/vectors/v0.1.json",
   "/interleaf-core.mjs",
+  "/interleaf-core.d.ts",
   "/interleaf_wasm.wasm",
   "/editors/interleaf.tmLanguage.json",
   "/examples/romans-8-study.leaf",
@@ -147,7 +149,7 @@ Interleaf stores a lifelong Bible study—highlights, cross-references, chains, 
 
 - [Conformance Test Vectors (v0.1)](/vectors/v0.1.json): Multi-client test suite covering refs, cross-chapter spans, strict blame, multi-line notes, read logs, and queries
 - [Standalone WASM Engine (interleaf_wasm.wasm)](/interleaf_wasm.wasm): Zero-dependency Rust core compiled to WASM for offline clients
-- [Zero-Dependency JS Wrapper (interleaf-core.mjs)](/interleaf-core.mjs): Single-file ESM wrapper (\`parse\`, \`format\`, \`canonicalize\`, \`query\`, \`mergeForSync\`) over \`interleaf_wasm.wasm\`
+- [Zero-Dependency JS/TS Wrapper (interleaf-core.mjs)](/interleaf-core.mjs): Single-file ESM wrapper (mirrors \`packages/interleaf\`, with TypeScript definitions at [\`/interleaf-core.d.ts\`](/interleaf-core.d.ts)) over \`interleaf_wasm.wasm\`
 - [TextMate Syntax Grammar](/editors/interleaf.tmLanguage.json): Syntax highlighting for VS Code, Shiki, and Obsidian
 - [Example: Romans 8 Study](/examples/romans-8-study.leaf): Mixed human, AI-proposed, and TSK annotations with cross-chapter pericope, chain, Strong's rule, and read log
 - [Example: Strong's Chesed Study](/examples/strongs-chesed.leaf): Cross-translation Strong's inductive layers (BSB & KJV)
@@ -718,7 +720,8 @@ if (fs.existsSync(path.join(ROOT, "src/data/search-pack.json.br"))) {
   );
 }
 
-// 7b. Build lossless binary corpus packs:
+// 7b. Build lossless binary corpus packs (content-hashed via SHA-256 stamp so git checkout mtimes
+//     and CI caches never trigger needless 28s LZMA-9 + Brotli-11 rebuilds):
 //   - iOS: `public/data/corpus.ilpack` (LZMA-9) + `ios/Interleaf/Resources/seed.ilpack`
 //   - Web: `public/data/corpus-web.ilpack.br` (Brotli-11 of exact uncompressed ILPK stream, served at `/pack/corpus-web.ilpack`)
 {
@@ -726,30 +729,35 @@ if (fs.existsSync(path.join(ROOT, "src/data/search-pack.json.br"))) {
   const fullPackPath = path.join(DATA_DIR, "corpus.ilpack");
   const webPackBrPath = path.join(DATA_DIR, "corpus-web.ilpack.br");
   const seedPackPath = path.join(ROOT, "ios/Interleaf/Resources/seed.ilpack");
+  const stampPath = path.join(DATA_DIR, ".corpus-pack.sha256");
   const packInputs = [
     packScript,
     path.join(ROOT, "src/data/corpus.json"),
-    path.join(ROOT, "src/data/corpus-seed.json"),
     path.join(ROOT, "src/data/strongs-align.json"),
+    path.join(ROOT, "src/data/strongs-lexicon.json"),
     path.join(ROOT, "src/data/route-bible-suggestions.json"),
   ];
+  const hash = crypto.createHash("sha256");
+  for (const p of packInputs) {
+    hash.update(path.relative(ROOT, p));
+    hash.update("\0");
+    if (fs.existsSync(p)) {
+      hash.update(fs.readFileSync(p));
+    }
+    hash.update("\0");
+  }
+  const expectedStamp = hash.digest("hex");
+  const storedStamp = fs.existsSync(stampPath) ? fs.readFileSync(stampPath, "utf8").trim() : "";
+  const stampMatches = storedStamp === expectedStamp;
+
   const needsPack =
     fs.existsSync(packScript) &&
-    (!fs.existsSync(fullPackPath) ||
-      !fs.existsSync(seedPackPath) ||
-      packInputs.some(
-        (p) =>
-          fs.existsSync(p) &&
-          (fs.statSync(p).mtimeMs > fs.statSync(fullPackPath).mtimeMs ||
-            fs.statSync(p).mtimeMs > fs.statSync(seedPackPath).mtimeMs),
-      ));
+    (!fs.existsSync(fullPackPath) || !fs.existsSync(seedPackPath) || !stampMatches);
   if (needsPack) {
     execFileSync("python3", [packScript], { cwd: ROOT, stdio: "inherit" });
   }
   const needsWebBr =
-    fs.existsSync(fullPackPath) &&
-    (!fs.existsSync(webPackBrPath) ||
-      fs.statSync(fullPackPath).mtimeMs > fs.statSync(webPackBrPath).mtimeMs);
+    fs.existsSync(fullPackPath) && (!fs.existsSync(webPackBrPath) || !stampMatches || needsPack);
   if (needsWebBr) {
     const rawIlpack = execFileSync(
       "python3",
@@ -767,6 +775,9 @@ if (fs.existsSync(path.join(ROOT, "src/data/search-pack.json.br"))) {
     console.log(
       `Built corpus-web.ilpack.br (${webBr.length.toLocaleString()} bytes Brotli-11 from ${rawIlpack.length.toLocaleString()} bytes raw ILPK)`,
     );
+  }
+  if (fs.existsSync(fullPackPath) && fs.existsSync(webPackBrPath) && !stampMatches) {
+    fs.writeFileSync(stampPath, expectedStamp + "\n");
   }
 }
 

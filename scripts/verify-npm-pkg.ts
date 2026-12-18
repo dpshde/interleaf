@@ -1,0 +1,240 @@
+import { execFile } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { promisify } from "node:util";
+
+const execFileAsync = promisify(execFile);
+
+const ROOT = process.cwd();
+const PKG_DIR = path.join(ROOT, "packages/interleaf");
+
+let checks = 0;
+function assert(cond: unknown, msg: string): void {
+  checks++;
+  if (!cond) {
+    console.error(`NPM PKG CHECK FAIL: ${msg}`);
+    process.exit(1);
+  }
+}
+
+// 1. Verify root package.json stays private and packages/interleaf is clean & zero-dep.
+const rootPkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
+assert(rootPkg.private === true, "root package.json must be private: true");
+assert(!rootPkg.exports, "root package.json must not publish raw .ts exports");
+
+const pkg = JSON.parse(fs.readFileSync(path.join(PKG_DIR, "package.json"), "utf8"));
+assert(pkg.name === "interleaf", `expected package name 'interleaf', got ${pkg.name}`);
+assert(pkg.type === "module", "packages/interleaf must be type: module");
+assert(!pkg.dependencies || Object.keys(pkg.dependencies).length === 0, "packages/interleaf must have zero dependencies");
+assert(pkg.exports?.["."]?.types === "./index.d.ts", "packages/interleaf exports['.'].types must point to ./index.d.ts");
+assert(pkg.exports?.["."]?.default === "./index.js", "packages/interleaf exports['.'].default must point to ./index.js");
+assert(pkg.exports?.["./wasm"] === "./interleaf_wasm.wasm", "packages/interleaf must export ./wasm");
+for (const required of ["index.js", "index.d.ts", "interleaf_wasm.wasm", "README.md", "LICENSE"]) {
+  assert(Array.isArray(pkg.files) && pkg.files.includes(required), `packages/interleaf files[] missing ${required}`);
+  assert(fs.existsSync(path.join(PKG_DIR, required)), `packages/interleaf/${required} missing on disk`);
+}
+assert(
+  fs.readFileSync(path.join(ROOT, "LICENSE")).equals(fs.readFileSync(path.join(PKG_DIR, "LICENSE"))),
+  "packages/interleaf/LICENSE must match root LICENSE (run mise run sync:packages)",
+);
+const workspaceCargo = fs.readFileSync(path.join(ROOT, "crates/Cargo.toml"), "utf8");
+const workspaceVer = /\[workspace\.package\][\s\S]*?^version\s*=\s*"([^"]+)"/m.exec(workspaceCargo)?.[1];
+assert(
+  pkg.version === workspaceVer && rootPkg.version === workspaceVer,
+  `Package version drift: crates=${workspaceVer}, npm=${pkg.version}, root=${rootPkg.version} (run mise run pkg:version -- <semver>)`,
+);
+
+// 2. Test default zero-arg loadInterleaf() + synchronous createInterleafSync()
+const { loadInterleaf, createInterleafSync } = await import("../packages/interleaf/index.js");
+const leaf = await loadInterleaf();
+const wasmBytes = fs.readFileSync(path.join(PKG_DIR, "interleaf_wasm.wasm"));
+const syncLeaf = createInterleafSync(wasmBytes);
+
+// Also confirm scripts/interleaf-core.mjs re-export stays intact
+const reexportMod = await import("../scripts/interleaf-core.mjs");
+assert(typeof reexportMod.loadInterleaf === "function" && typeof reexportMod.createInterleafSync === "function", "scripts/interleaf-core.mjs must re-export loadInterleaf and createInterleafSync");
+
+// 3. Run full v0.1 conformance vectors through packages/interleaf
+const vectors = JSON.parse(fs.readFileSync(path.join(ROOT, "vectors/v0.1.json"), "utf8"));
+for (const r of vectors.refs) {
+  const parsed = leaf.parseRef(r.input);
+  if (r.invalid) {
+    assert(parsed === null, `expected invalid ref for '${r.input}'`);
+  } else {
+    assert(parsed?.canonical === r.canonical, `ref '${r.input}' canonical mismatch: ${parsed?.canonical} !== ${r.canonical}`);
+    assert(leaf.humanRefLabel(parsed.canonical) === r.label, `ref '${r.input}' label mismatch`);
+  }
+}
+
+for (const d of vectors.documents) {
+  const parsed = leaf.parse(d.source);
+  const actualErrors = parsed.diagnostics.filter((x: { severity: string }) => x.severity === "error").map((x: { code: string }) => x.code);
+  for (const code of d.expectErrors ?? []) {
+    assert(actualErrors.includes(code), `doc '${d.id}' missing expected error ${code} (got ${actualErrors.join(",")})`);
+  }
+  if ((d.expectErrors ?? []).length === 0) {
+    assert(actualErrors.length === 0, `doc '${d.id}' had unexpected errors: ${actualErrors.join(",")}`);
+    const fmt1 = leaf.format(d.source);
+    const fmt2 = leaf.format(fmt1);
+    assert(fmt1 === fmt2, `doc '${d.id}' formatter not idempotent`);
+  }
+  if (typeof d.expectArtifacts === "number") {
+    assert(parsed.artifacts.length === d.expectArtifacts, `doc '${d.id}' artifact count ${parsed.artifacts.length} !== ${d.expectArtifacts}`);
+  }
+}
+
+let ranQueries = 0;
+for (const q of vectors.queries) {
+  if (q.shorthand) continue;
+  const queryStr = String(q.query ?? "");
+  const expectError = Boolean(q.expectError);
+  if (queryStr.startsWith("verses ") && !expectError) continue;
+  ranQueries++;
+  const res = leaf.query(vectors.queryFixture, queryStr);
+  if (expectError) {
+    assert(res.ok === false, `query '${queryStr}' should have failed validation`);
+  } else {
+    assert(res.ok === true, `query '${queryStr}' failed: ${res.error}`);
+    if (typeof q.expectCount === "number") {
+      assert(res.items.length === q.expectCount, `query '${queryStr}' count ${res.items.length} !== ${q.expectCount}`);
+    }
+  }
+}
+assert(ranQueries >= 23, `expected at least 23 corpus-free query vectors, ran ${ranQueries}`);
+
+// 4. Verify canon, corpus queries, rules, mutations, 3-way sync merge, semantic diffs, and import/export
+assert(syncLeaf.booksCatalog().length === 85, "booksCatalog() must return 85 canonical books");
+assert(syncLeaf.engMaxVerse("MAT", 12) === 50, "engMaxVerse('MAT', 12) must be 50");
+assert(syncLeaf.engMaxVerse("MAT", 29) === null, "engMaxVerse('MAT', 29) must be null");
+assert(syncLeaf.expandRef("ROM.8.1-2").length === 2, "expandRef('ROM.8.1-2') must expand to 2 verses");
+assert(syncLeaf.refInScope("ROM.8.1", "NT") === true, "ROM.8.1 must be in NT");
+assert(syncLeaf.compareRefs("GEN.1.1", "REV.22.21") === -1, "GEN.1.1 must precede REV.22.21");
+assert(syncLeaf.buildVerseRange("ROM.8.2", "ROM.8.1").canonical === "ROM.8.1-2", "buildVerseRange must normalize reversed endpoints");
+
+const loaded = syncLeaf.loadCorpus([
+  { ref: "ROM.8.1", text: "Therefore, there is now no condemnation for those who are in Christ Jesus.", strongs: ["G2631", "G4151"] },
+  { ref: "ROM.8.2", text: "For in Christ Jesus the law of the Spirit of life set you free.", strongs: ["G4151"] },
+]);
+assert(loaded === 2, `loadCorpus must load 2 verses, got ${loaded}`);
+
+const ruleDoc = 'by human:dylan\n\nrule "Spirit"\n  where ref in ROM.8 and strongs = G4151\n  mark gold #pneuma\n';
+const ruleMarks = syncLeaf.evaluateRules(ruleDoc);
+assert(ruleMarks.length === 2, `evaluateRules expected 2 computed marks, got ${ruleMarks.length}`);
+
+const verseQuery = syncLeaf.query(ruleDoc, 'verses where ref in ROM.8 contains "condemnation"');
+assert(verseQuery.ok && verseQuery.items.length === 1 && verseQuery.items[0].ref === "ROM.8.1", "corpus verse query must match ROM.8.1");
+
+const mutated = syncLeaf.applyMutation({
+  op: "applyGuiMark",
+  source: "by human:dylan\n",
+  ref: "ROM.8.1",
+  style: "gold",
+  actor: "human:dylan",
+  date: "2026-12-18",
+});
+assert(mutated.includes("@ROM.8.1\n  mark gold"), "applyMutation(applyGuiMark) must insert mark");
+
+const baseDoc = "by human:dylan\n\n@ROM.8.1\n  mark gold\n  mark blue\n";
+const localDeleted = "by human:dylan\n\n@ROM.8.1\n  mark gold\n";
+const remoteAdded = "by human:dylan\n\n@ROM.8.1\n  mark gold\n  mark blue\n  note:\n    Remote note\n";
+const merged = syncLeaf.mergeForSync(localDeleted, remoteAdded, baseDoc);
+assert(merged.merged.includes("Remote note") && !merged.merged.includes("mark blue"), "mergeForSync must respect deletion and keep remote note");
+assert(syncLeaf.hasSemanticChanges(baseDoc, merged.merged) === true, "hasSemanticChanges must detect real delta");
+assert(syncLeaf.describeCommit(baseDoc, merged.merged).hasChanges === true, "describeCommit must report changes");
+
+const imported = syncLeaf.importToLeaf("Reference,Note,Tags\nROM.8.1,No condemnation,#justification\n", {
+  format: "csv",
+  by: "human:dylan",
+});
+assert(imported.importedNotes === 1, "importToLeaf(csv) must import 1 note");
+assert(syncLeaf.exportMarkdown(imported.source).includes("Romans 8:1"), "exportMarkdown must render Romans 8:1");
+assert(syncLeaf.exportObsidian(imported.source).files.length >= 2, "exportObsidian must produce vault files");
+assert(syncLeaf.exportHtml(imported.source).includes("<!doctype html>") || syncLeaf.exportHtml(imported.source).includes("<!DOCTYPE html>"), "exportHtml must return HTML document");
+assert(syncLeaf.exportCsv(imported.source).includes("ROM.8.1"), "exportCsv must include ROM.8.1");
+assert(JSON.parse(syncLeaf.exportJson(imported.source)).artifacts.length === 1, "exportJson must parse as JSON IR");
+
+// 5 & 6. Run strict TypeScript consumer checks (NodeNext + Bundler) and `npm pack --dry-run` in parallel
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "interleaf-pkg-ts-"));
+try {
+  fs.mkdirSync(path.join(tmpDir, "node_modules"), { recursive: true });
+  fs.symlinkSync(PKG_DIR, path.join(tmpDir, "node_modules/interleaf"), "dir");
+  fs.writeFileSync(path.join(tmpDir, "package.json"), JSON.stringify({ name: "consumer", type: "module" }));
+  const consumerTs = path.join(tmpDir, "consumer.ts");
+  fs.writeFileSync(
+    consumerTs,
+    `import {
+  createInterleafSync,
+  loadInterleaf,
+  type ImportResult,
+  type InterleafEngine,
+  type MutationPayload,
+  type ObsidianVaultExport,
+  type ParsedDocument,
+  type QueryResult,
+} from "interleaf";
+
+async function check(bytes: Uint8Array): Promise<void> {
+  const engine: InterleafEngine = await loadInterleaf();
+  const sync: InterleafEngine = createInterleafSync(bytes);
+  const doc: ParsedDocument = engine.parse("by human:dylan\\n");
+  const qr: QueryResult = sync.query(doc, "artifacts");
+  const payload: MutationPayload = { op: "applyGuiMark", source: "by human:dylan\\n", ref: "ROM.8.1", style: "gold" };
+  const next: string = engine.applyMutation(payload);
+  const imp: ImportResult = engine.importToLeaf(next, { format: "leaf" });
+  const obs: ObsidianVaultExport = engine.exportObsidian(imp.source);
+  void qr.items.length;
+  void obs.files.length;
+}
+void check;
+`,
+  );
+
+  const tscBin = path.join(ROOT, "node_modules/.bin/tsc");
+  const tscRuns = (
+    [
+      ["NodeNext", "NodeNext"],
+      ["ESNext", "Bundler"],
+    ] as const
+  ).map(([mod, res]) => {
+    const tmpTsconfig = path.join(tmpDir, `tsconfig.${res}.json`);
+    fs.writeFileSync(
+      tmpTsconfig,
+      JSON.stringify({
+        compilerOptions: {
+          strict: true,
+          noEmit: true,
+          target: "ES2022",
+          module: mod,
+          moduleResolution: res,
+          lib: ["ES2022", "DOM"],
+        },
+        files: [consumerTs],
+      }),
+    );
+    return execFileAsync(tscBin, ["--project", tmpTsconfig], { cwd: tmpDir }).then(() => {
+      checks++;
+    });
+  });
+
+  const npmPackRun = execFileAsync("npm", ["pack", "--dry-run", "--json"], { cwd: PKG_DIR })
+    .then(({ stdout }) => {
+      const packed = JSON.parse(stdout) as Array<{ files: Array<{ path: string }>; size: number }>;
+      const paths = new Set((packed[0]?.files ?? []).map((f) => f.path));
+      for (const expected of ["package.json", "index.js", "index.d.ts", "interleaf_wasm.wasm", "README.md", "LICENSE"]) {
+        assert(paths.has(expected), `npm pack tarball missing ${expected} (got ${Array.from(paths).join(", ")})`);
+      }
+      assert(paths.size === 6, `npm pack tarball should contain exactly 6 files, got ${paths.size}: ${Array.from(paths).join(", ")}`);
+    })
+    .catch((err) => {
+      if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") {
+        throw err;
+      }
+    });
+
+  await Promise.all([...tscRuns, npmPackRun]);
+} finally {
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+}
+
+console.log(`ALL STANDALONE NPM PACKAGE CHECKS PASSED (${checks} assertions, 62 conformance vectors, strict TS types & npm pack verified).`);

@@ -3,9 +3,9 @@ use crate::parser::{
     push_json_blame_pub, ActorKind, Artifact, Blame, ChainDef, ParsedDocument,
 };
 use crate::refs::{
-    book_sections, classify_ref_scope, compare_canonical_ref, expand_ref_to_verses,
-    human_ref_label, is_catholic_dc_book, is_valid_section_name, lookup_book, parse_ref,
-    ref_in_scope, ref_overlaps, BOOKS,
+    book_matches_section, book_sections, classify_ref_scope, compare_canonical_ref,
+    expand_ref_to_verses, human_ref_label, is_catholic_dc_book, is_valid_section_name, lookup_book,
+    parse_ref, ref_in_scope, ref_overlaps, BOOKS,
 };
 use crate::v11n_eng::eng_max_verse;
 use std::cmp::Ordering;
@@ -2184,14 +2184,41 @@ pub struct CorpusIndex {
     pub verses: Vec<CorpusVerse>,
     pub by_ref: HashMap<String, usize>,
     pub by_strongs: HashMap<String, Vec<usize>>,
+    verse_coords: Vec<Option<(u8, u16, u16)>>,
+    by_book: Vec<Vec<usize>>,
+}
+
+fn fast_verse_coord(ref_str: &str) -> Option<(u8, u16, u16)> {
+    let mut parts = ref_str.split('.');
+    if let (Some(code), Some(ch_s), Some(v_s), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    {
+        if let (Ok(ch), Ok(v)) = (ch_s.parse::<u16>(), v_s.parse::<u16>()) {
+            if let Some(book) = lookup_book(code) {
+                return Some((book.order as u8, ch, v));
+            }
+        }
+    }
+    let p = parse_ref(ref_str)?;
+    let b = lookup_book(&p.book)?;
+    Some((b.order as u8, p.chapter.unwrap_or(0), p.verse_start.unwrap_or(0)))
 }
 
 impl CorpusIndex {
     pub fn from_verses(verses: Vec<CorpusVerse>) -> Self {
         let mut by_ref = HashMap::with_capacity(verses.len());
         let mut by_strongs: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut verse_coords = Vec::with_capacity(verses.len());
+        let mut by_book: Vec<Vec<usize>> = (0..BOOKS.len()).map(|_| Vec::new()).collect();
         for (i, v) in verses.iter().enumerate() {
             by_ref.insert(v.ref_str.clone(), i);
+            let coord = fast_verse_coord(&v.ref_str);
+            if let Some((order, _, _)) = coord {
+                if let Some(slot) = by_book.get_mut(order as usize) {
+                    slot.push(i);
+                }
+            }
+            verse_coords.push(coord);
             for s in &v.strongs {
                 by_strongs.entry(s.to_ascii_uppercase()).or_default().push(i);
             }
@@ -2200,6 +2227,8 @@ impl CorpusIndex {
             verses,
             by_ref,
             by_strongs,
+            verse_coords,
+            by_book,
         }
     }
 
@@ -2280,8 +2309,349 @@ pub fn computed_rule_marks_to_json(marks: &[ComputedRuleMark]) -> String {
     out
 }
 
+const HAS_ANY: u16 = 1 << 0;
+const HAS_MARK: u16 = 1 << 1;
+const HAS_NOTE: u16 = 1 << 2;
+const HAS_XREF: u16 = 1 << 3;
+const HAS_READ: u16 = 1 << 4;
+const HAS_AI: u16 = 1 << 5;
+const HAS_UNVERIFIED: u16 = 1 << 6;
+const HAS_BACKLINK: u16 = 1 << 7;
+const HAS_CHAIN: u16 = 1 << 8;
+const HAS_TAG: u16 = 1 << 9;
+const HAS_QUOTE: u16 = 1 << 10;
+const HAS_PLAN: u16 = 1 << 11;
+const HAS_DATE: u16 = 1 << 12;
+const HAS_TR: u16 = 1 << 13;
+
+fn has_bit_for(want: &str) -> u16 {
+    if want.eq_ignore_ascii_case("any") || want.eq_ignore_ascii_case("artifact") {
+        HAS_ANY
+    } else if want.eq_ignore_ascii_case("mark") || want.eq_ignore_ascii_case("highlight") {
+        HAS_MARK
+    } else if want.eq_ignore_ascii_case("note") {
+        HAS_NOTE
+    } else if want.eq_ignore_ascii_case("xref") {
+        HAS_XREF
+    } else if want.eq_ignore_ascii_case("read") {
+        HAS_READ
+    } else if want.eq_ignore_ascii_case("ai") {
+        HAS_AI
+    } else if want.eq_ignore_ascii_case("unverified") {
+        HAS_UNVERIFIED
+    } else if want.eq_ignore_ascii_case("backlink") {
+        HAS_BACKLINK
+    } else if want.eq_ignore_ascii_case("chain") {
+        HAS_CHAIN
+    } else if want.eq_ignore_ascii_case("tag") {
+        HAS_TAG
+    } else if want.eq_ignore_ascii_case("quote") {
+        HAS_QUOTE
+    } else if want.eq_ignore_ascii_case("plan") {
+        HAS_PLAN
+    } else if want.eq_ignore_ascii_case("date") {
+        HAS_DATE
+    } else if want.eq_ignore_ascii_case("tr") {
+        HAS_TR
+    } else {
+        0
+    }
+}
+
+#[inline]
+fn chap_key(order: u8, ch: u16) -> u32 {
+    ((order as u32) << 16) | (ch as u32)
+}
+
+#[inline]
+fn verse_key(order: u8, ch: u16, verse: u16) -> u32 {
+    ((order as u32) << 20) | ((ch as u32) << 10) | (verse as u32)
+}
+
+#[derive(Clone, Default)]
+struct ChapCounts {
+    reads: usize,
+    notes: usize,
+    marks: usize,
+    xrefs: usize,
+    latest_date: String,
+}
+
+/// Pre-indexed per-query bitmask & chapter summary tables built in O(N_artifacts),
+/// turning `verses where has ...` and `chapters where ...` from O(31k * N) into O(1) lookups.
+struct DocRefIndex {
+    book_whole: Vec<u16>,
+    chap_whole: HashMap<u32, u16>,
+    chap_any: HashMap<u32, u16>,
+    verse_masks: HashMap<u32, u16>,
+    book_counts: Vec<ChapCounts>,
+    chap_counts: HashMap<u32, ChapCounts>,
+}
+
+impl DocRefIndex {
+    fn build(doc: &ParsedDocument, extra_marks: &[ComputedRuleMark], with_chapter_counts: bool) -> Self {
+        let mut idx = Self {
+            book_whole: vec![0u16; BOOKS.len()],
+            chap_whole: HashMap::new(),
+            chap_any: HashMap::new(),
+            verse_masks: HashMap::new(),
+            book_counts: if with_chapter_counts {
+                vec![ChapCounts::default(); BOOKS.len()]
+            } else {
+                Vec::new()
+            },
+            chap_counts: HashMap::new(),
+        };
+
+        for art in &doc.artifacts {
+            let b = artifact_blame(art);
+            let mut mask = HAS_ANY;
+            match art {
+                Artifact::Mark { .. } => mask |= HAS_MARK,
+                Artifact::Note { .. } => mask |= HAS_NOTE,
+                Artifact::Xref { .. } => mask |= HAS_XREF,
+                Artifact::Read { .. } => mask |= HAS_READ,
+            }
+            if b.actor_kind == ActorKind::Ai {
+                mask |= HAS_AI;
+                if b.verified_by.is_none() {
+                    mask |= HAS_UNVERIFIED;
+                }
+            }
+            if artifact_has_metadata(art, "tag") {
+                mask |= HAS_TAG;
+            }
+            if artifact_has_metadata(art, "quote") {
+                mask |= HAS_QUOTE;
+            }
+            if artifact_has_metadata(art, "plan") {
+                mask |= HAS_PLAN;
+            }
+            if artifact_has_metadata(art, "date") {
+                mask |= HAS_DATE;
+            }
+            if artifact_has_metadata(art, "tr") {
+                mask |= HAS_TR;
+            }
+
+            match art {
+                Artifact::Xref { from, to, bidirectional, .. } => {
+                    idx.add_mask_for_ref(from, mask);
+                    idx.add_mask_for_ref(to, HAS_BACKLINK);
+                    if *bidirectional {
+                        idx.add_mask_for_ref(to, mask);
+                        idx.add_mask_for_ref(from, HAS_BACKLINK);
+                    }
+                    if with_chapter_counts {
+                        if *bidirectional {
+                            idx.add_chapter_count_refs(&[from.as_str(), to.as_str()], art);
+                        } else {
+                            idx.add_chapter_count_refs(&[from.as_str()], art);
+                        }
+                    }
+                }
+                Artifact::Note { ref_str, inline_refs, .. } => {
+                    idx.add_mask_for_ref(ref_str, mask);
+                    for ir in inline_refs {
+                        idx.add_mask_for_ref(ir, HAS_BACKLINK);
+                    }
+                    if with_chapter_counts {
+                        idx.add_chapter_count_refs(&[ref_str.as_str()], art);
+                    }
+                }
+                Artifact::Mark { ref_str, .. } | Artifact::Read { ref_str, .. } => {
+                    idx.add_mask_for_ref(ref_str, mask);
+                    if with_chapter_counts {
+                        idx.add_chapter_count_refs(&[ref_str.as_str()], art);
+                    }
+                }
+            }
+        }
+
+        for cm in extra_marks {
+            let mut mask = HAS_ANY | HAS_MARK;
+            if cm.blame.actor_kind == ActorKind::Ai {
+                mask |= HAS_AI;
+            }
+            if cm.blame.status == "proposed" {
+                mask |= HAS_UNVERIFIED;
+            }
+            if !cm.tags.is_empty() {
+                mask |= HAS_TAG;
+            }
+            if cm.quote.as_deref().is_some_and(|q| !q.is_empty()) {
+                mask |= HAS_QUOTE;
+            }
+            if cm.blame.date.as_deref().is_some_and(|d| !d.is_empty()) {
+                mask |= HAS_DATE;
+            }
+            idx.add_mask_for_ref(&cm.ref_str, mask);
+            if with_chapter_counts {
+                idx.add_chapter_mark_count(&cm.ref_str);
+            }
+        }
+
+        for c in &doc.chains {
+            for r in &c.refs {
+                idx.add_mask_for_ref(r, HAS_CHAIN | HAS_BACKLINK);
+            }
+        }
+
+        idx
+    }
+
+    fn add_mask_for_ref(&mut self, ref_str: &str, mask: u16) {
+        if mask == 0 {
+            return;
+        }
+        let Some(p) = parse_ref(ref_str) else {
+            return;
+        };
+        let Some(book) = lookup_book(&p.book) else {
+            return;
+        };
+        let order = book.order as u8;
+        let Some(start_ch) = p.chapter else {
+            self.book_whole[book.order] |= mask;
+            return;
+        };
+        let end_ch = p.end_chapter.unwrap_or(start_ch);
+        let Some(vs) = p.verse_start else {
+            for ch in start_ch..=end_ch {
+                let ck = chap_key(order, ch);
+                *self.chap_whole.entry(ck).or_insert(0) |= mask;
+                *self.chap_any.entry(ck).or_insert(0) |= mask;
+            }
+            return;
+        };
+        let ve = p.verse_end.unwrap_or(vs);
+        for ch in start_ch..=end_ch {
+            let ck = chap_key(order, ch);
+            *self.chap_any.entry(ck).or_insert(0) |= mask;
+            if start_ch < ch && ch < end_ch {
+                *self.chap_whole.entry(ck).or_insert(0) |= mask;
+            } else {
+                let v_lo = if ch == start_ch { vs } else { 1 };
+                let v_hi = if ch == end_ch {
+                    ve
+                } else {
+                    eng_max_verse(book.code, ch).unwrap_or(176)
+                };
+                for v in v_lo..=v_hi {
+                    *self.verse_masks.entry(verse_key(order, ch, v)).or_insert(0) |= mask;
+                }
+            }
+        }
+    }
+
+    fn apply_artifact_count(c: &mut ChapCounts, art: &Artifact) {
+        match art {
+            Artifact::Read { date, .. } => {
+                c.reads += 1;
+                if date.as_str() > c.latest_date.as_str() {
+                    c.latest_date = date.clone();
+                }
+            }
+            Artifact::Note { .. } => c.notes += 1,
+            Artifact::Mark { .. } => c.marks += 1,
+            Artifact::Xref { .. } => c.xrefs += 1,
+        }
+    }
+
+    fn add_chapter_count_refs(&mut self, refs: &[&str], art: &Artifact) {
+        let mut seen_books: Vec<usize> = Vec::new();
+        let mut seen_chaps: Vec<u32> = Vec::new();
+        for r in refs {
+            let Some(p) = parse_ref(r) else { continue };
+            let Some(book) = lookup_book(&p.book) else { continue };
+            let order = book.order as u8;
+            let Some(start_ch) = p.chapter else {
+                if !seen_books.contains(&book.order) {
+                    seen_books.push(book.order);
+                }
+                continue;
+            };
+            let end_ch = p.end_chapter.unwrap_or(start_ch);
+            for ch in start_ch..=end_ch {
+                if seen_books.contains(&book.order) {
+                    continue;
+                }
+                let ck = chap_key(order, ch);
+                if !seen_chaps.contains(&ck) {
+                    seen_chaps.push(ck);
+                }
+            }
+        }
+        for b in &seen_books {
+            Self::apply_artifact_count(&mut self.book_counts[*b], art);
+        }
+        for ck in seen_chaps {
+            let order = (ck >> 16) as usize;
+            if seen_books.contains(&order) {
+                continue;
+            }
+            Self::apply_artifact_count(self.chap_counts.entry(ck).or_default(), art);
+        }
+    }
+
+    fn add_chapter_mark_count(&mut self, ref_str: &str) {
+        let Some(p) = parse_ref(ref_str) else { return };
+        let Some(book) = lookup_book(&p.book) else { return };
+        let order = book.order as u8;
+        let Some(start_ch) = p.chapter else {
+            self.book_counts[book.order].marks += 1;
+            return;
+        };
+        let end_ch = p.end_chapter.unwrap_or(start_ch);
+        for ch in start_ch..=end_ch {
+            self.chap_counts.entry(chap_key(order, ch)).or_default().marks += 1;
+        }
+    }
+
+    #[inline]
+    fn mask_for_coord(&self, order: u8, ch: u16, verse: u16) -> u16 {
+        let bw = self.book_whole.get(order as usize).copied().unwrap_or(0);
+        let ck = chap_key(order, ch);
+        if verse == 0 {
+            bw | self.chap_any.get(&ck).copied().unwrap_or(0)
+        } else {
+            bw | self.chap_whole.get(&ck).copied().unwrap_or(0)
+                | self.verse_masks.get(&verse_key(order, ch, verse)).copied().unwrap_or(0)
+        }
+    }
+
+    fn chapter_totals(&self, order: u8, ch: u16) -> (usize, usize, usize, usize, Option<String>) {
+        let b = &self.book_counts[order as usize];
+        let ck = chap_key(order, ch);
+        match self.chap_counts.get(&ck) {
+            Some(c) => {
+                let latest = if b.latest_date.as_str() >= c.latest_date.as_str() {
+                    b.latest_date.as_str()
+                } else {
+                    c.latest_date.as_str()
+                };
+                (
+                    b.reads + c.reads,
+                    b.notes + c.notes,
+                    b.marks + c.marks,
+                    b.xrefs + c.xrefs,
+                    if latest.is_empty() { None } else { Some(latest.to_string()) },
+                )
+            }
+            None => (
+                b.reads,
+                b.notes,
+                b.marks,
+                b.xrefs,
+                if b.latest_date.is_empty() { None } else { Some(b.latest_date.clone()) },
+            ),
+        }
+    }
+}
+
 struct EvalCtx<'a> {
     ref_str: &'a str,
+    ref_coord: Option<(u8, u16, u16)>,
     from: Option<&'a str>,
     to: Option<&'a str>,
     verse: Option<&'a CorpusVerse>,
@@ -2292,6 +2662,7 @@ struct EvalCtx<'a> {
     extra_marks: &'a [ComputedRuleMark],
     chain: Option<&'a ChainDef>,
     doc: &'a ParsedDocument,
+    doc_index: Option<&'a DocRefIndex>,
 }
 
 fn extract_words(text: &str) -> Vec<String> {
@@ -2515,6 +2886,12 @@ fn computed_mark_has_metadata(m: &ComputedRuleMark, field: &str) -> bool {
 }
 
 fn eval_has_value(want: &str, ctx: &EvalCtx<'_>) -> bool {
+    if ctx.artifact.is_none() && ctx.computed_mark.is_none() && ctx.chain.is_none() {
+        if let (Some(idx), Some((order, ch, verse))) = (ctx.doc_index, ctx.ref_coord) {
+            let bit = has_bit_for(want);
+            return bit != 0 && (idx.mask_for_coord(order, ch, verse) & bit) != 0;
+        }
+    }
     let w = want.to_ascii_lowercase();
     if matches!(w.as_str(), "tag" | "quote" | "plan" | "date" | "tr") {
         if let Some(a) = ctx.artifact {
@@ -2702,7 +3079,66 @@ fn haystack_for_text_field<'a>(field_lower: &str, base: &str, ctx: &EvalCtx<'a>)
     }
 }
 
+fn coord_in_scope(order: u8, ch: u16, verse: u16, scope: &str) -> bool {
+    let Some(book) = BOOKS.get(order as usize) else {
+        return false;
+    };
+    let s = scope.trim();
+    if s.eq_ignore_ascii_case("OT") || s.eq_ignore_ascii_case("NT") || s.eq_ignore_ascii_case("DC") {
+        return book.testament.eq_ignore_ascii_case(s);
+    }
+    if book_matches_section(book, s) {
+        return true;
+    }
+    let Some(target) = parse_ref(s) else {
+        return false;
+    };
+    if book.code != target.book {
+        return false;
+    }
+    let Some(t_start_ch) = target.chapter else {
+        return true;
+    };
+    if ch == 0 {
+        return false;
+    }
+    let t_end_ch = target.end_chapter.unwrap_or(t_start_ch);
+    if ch < t_start_ch || ch > t_end_ch {
+        return false;
+    }
+    let Some(t_vs) = target.verse_start else {
+        return true;
+    };
+    if verse == 0 {
+        return true;
+    }
+    let p_pos = (ch as u32) * 1000 + (verse as u32);
+    let t_start_pos = (t_start_ch as u32) * 1000 + (t_vs as u32);
+    let t_end_pos = (t_end_ch as u32) * 1000 + (target.verse_end.unwrap_or(t_vs) as u32);
+    p_pos >= t_start_pos && p_pos <= t_end_pos
+}
+
 fn eval_cmp(field: &str, op: CompareOp, rhs: &RhsValue, ctx: &EvalCtx<'_>) -> bool {
+    if field.eq_ignore_ascii_case("has") {
+        return match op {
+            CompareOp::In | CompareOp::NotIn => {
+                let hit = match rhs {
+                    RhsValue::List(vs) => vs.iter().any(|v| eval_has_value(v, ctx)),
+                    RhsValue::Scalar(s) => eval_has_value(s, ctx),
+                    RhsValue::Regex { .. } => false,
+                };
+                if op == CompareOp::NotIn { !hit } else { hit }
+            }
+            CompareOp::Eq | CompareOp::Ne => {
+                let hit = match rhs {
+                    RhsValue::Scalar(s) => eval_has_value(s, ctx),
+                    _ => false,
+                };
+                if op == CompareOp::Ne { !hit } else { hit }
+            }
+            _ => false,
+        };
+    }
     let f = field.to_ascii_lowercase();
     if is_text_field(&f) {
         let haystack = haystack_for_text_field(&f, "text", ctx);
@@ -2716,6 +3152,16 @@ fn eval_cmp(field: &str, op: CompareOp, rhs: &RhsValue, ctx: &EvalCtx<'_>) -> bo
 
     match f.as_str() {
         "ref" => {
+            if ctx.chain.is_none() && matches!(op, CompareOp::In | CompareOp::NotIn) {
+                if let Some((order, ch, verse)) = ctx.ref_coord {
+                    let hit = match rhs {
+                        RhsValue::List(vs) => vs.iter().any(|s| coord_in_scope(order, ch, verse, s)),
+                        RhsValue::Scalar(s) => coord_in_scope(order, ch, verse, s),
+                        RhsValue::Regex { .. } => false,
+                    };
+                    return if op == CompareOp::NotIn { !hit } else { hit };
+                }
+            }
             let refs = if let Some(c) = ctx.chain {
                 c.refs.clone()
             } else if !ctx.ref_str.is_empty() {
@@ -2754,21 +3200,38 @@ fn eval_cmp(field: &str, op: CompareOp, rhs: &RhsValue, ctx: &EvalCtx<'_>) -> bo
             match_set_op(&scopes, op, rhs, |s| s.to_string())
         }
         "book" | "testament" | "section" => {
-            let refs: Vec<&str> = if let Some(c) = ctx.chain {
-                c.refs.iter().map(String::as_str).collect()
-            } else {
-                vec![ctx.ref_str]
-            };
             let mut actuals = Vec::new();
-            for r in refs {
-                if let Some(p) = parse_ref(r) {
-                    if let Some(b) = lookup_book(&p.book) {
+            if ctx.chain.is_none() {
+                if let Some((order, _, _)) = ctx.ref_coord {
+                    if let Some(b) = BOOKS.get(order as usize) {
                         match f.as_str() {
                             "book" => actuals.push(b.code.to_string()),
                             "testament" => actuals.push(b.testament.to_string()),
                             _ => {
                                 for sec in book_sections(b) {
                                     actuals.push(sec.to_string());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if actuals.is_empty() {
+                let refs: Vec<&str> = if let Some(c) = ctx.chain {
+                    c.refs.iter().map(String::as_str).collect()
+                } else {
+                    vec![ctx.ref_str]
+                };
+                for r in refs {
+                    if let Some(p) = parse_ref(r) {
+                        if let Some(b) = lookup_book(&p.book) {
+                            match f.as_str() {
+                                "book" => actuals.push(b.code.to_string()),
+                                "testament" => actuals.push(b.testament.to_string()),
+                                _ => {
+                                    for sec in book_sections(b) {
+                                        actuals.push(sec.to_string());
+                                    }
                                 }
                             }
                         }
@@ -3066,6 +3529,51 @@ fn sort_items(items: &mut [QueryResultItem], order_by: &QueryOrderBy) {
     });
 }
 
+fn extract_required_book_order(ast: &WhereAst) -> Option<u8> {
+    match ast {
+        WhereAst::Cmp { field, op, rhs } => {
+            if field.eq_ignore_ascii_case("ref") && matches!(*op, CompareOp::In | CompareOp::Eq) {
+                if let RhsValue::Scalar(s) = rhs {
+                    if !s.ends_with('*') {
+                        if let Some(p) = parse_ref(s) {
+                            if let Some(b) = lookup_book(&p.book) {
+                                return Some(b.order as u8);
+                            }
+                        }
+                    }
+                }
+            } else if field.eq_ignore_ascii_case("book") && matches!(*op, CompareOp::Eq | CompareOp::In) {
+                if let RhsValue::Scalar(s) = rhs {
+                    if !s.ends_with('*') {
+                        if let Some(b) = lookup_book(s) {
+                            return Some(b.order as u8);
+                        }
+                    }
+                }
+            }
+            None
+        }
+        WhereAst::And(l, r) => {
+            extract_required_book_order(l).or_else(|| extract_required_book_order(r))
+        }
+        _ => None,
+    }
+}
+
+fn select_verse_candidates<'a>(ast: &WhereAst, corpus: &'a CorpusIndex) -> Option<&'a [usize]> {
+    let by_strongs = extract_required_strongs_code(ast)
+        .as_deref()
+        .map(|code| corpus.by_strongs.get(code).map(Vec::as_slice).unwrap_or(&[]));
+    let by_book = extract_required_book_order(ast)
+        .map(|order| corpus.by_book.get(order as usize).map(Vec::as_slice).unwrap_or(&[]));
+    match (by_strongs, by_book) {
+        (Some(a), Some(b)) => Some(if a.len() <= b.len() { a } else { b }),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    }
+}
+
 fn extract_required_strongs_code(ast: &WhereAst) -> Option<String> {
     match ast {
         WhereAst::Cmp { field, op, rhs } => {
@@ -3200,14 +3708,13 @@ pub fn evaluate_rules_with_corpus(
             None => format!("rule:{}:", rule.line),
         };
 
-        let required_strongs = extract_required_strongs_code(&ast);
-        let candidate_indices: Option<&[usize]> = required_strongs
-            .as_deref()
-            .map(|code| corpus.by_strongs.get(code).map(Vec::as_slice).unwrap_or(&[]));
+        let candidate_indices = select_verse_candidates(&ast, corpus);
+        let doc_index = DocRefIndex::build(doc, &[], false);
 
-        let mut push_if_match = |v: &CorpusVerse| {
+        let mut push_if_match = |i: usize, v: &CorpusVerse| {
             let ctx = EvalCtx {
                 ref_str: &v.ref_str,
+                ref_coord: corpus.verse_coords.get(i).copied().flatten(),
                 from: None,
                 to: None,
                 verse: Some(v),
@@ -3218,6 +3725,7 @@ pub fn evaluate_rules_with_corpus(
                 extra_marks: &[],
                 chain: None,
                 doc,
+                doc_index: Some(&doc_index),
             };
             if eval_ast(&ast, &ctx) {
                 let matched_strongs: Vec<String> = if strongs_mentioned.is_empty() {
@@ -3248,12 +3756,12 @@ pub fn evaluate_rules_with_corpus(
         if let Some(indices) = candidate_indices {
             for &idx in indices {
                 if let Some(v) = corpus.verses.get(idx) {
-                    push_if_match(v);
+                    push_if_match(idx, v);
                 }
             }
         } else {
-            for v in &corpus.verses {
-                push_if_match(v);
+            for (idx, v) in corpus.verses.iter().enumerate() {
+                push_if_match(idx, v);
             }
         }
     }
@@ -3297,6 +3805,7 @@ pub fn apply_tag_rules_with_corpus(
                     let verse = corpus.and_then(|c| c.get(ref_str.as_str()));
                     let ctx = EvalCtx {
                         ref_str: ref_str.as_str(),
+                        ref_coord: None,
                         from: None,
                         to: None,
                         verse,
@@ -3307,6 +3816,7 @@ pub fn apply_tag_rules_with_corpus(
                         extra_marks: &[],
                         chain: None,
                         doc: &snapshot,
+                        doc_index: None,
                     };
                     if eval_ast(&ast, &ctx) {
                         for t in &rule.apply_tags {
@@ -3425,14 +3935,13 @@ pub fn evaluate_query_with_index(
             };
         };
 
-        let required_strongs = extract_required_strongs_code(&ast);
-        let candidate_indices: Option<&[usize]> = required_strongs
-            .as_deref()
-            .map(|code| corpus_idx.by_strongs.get(code).map(Vec::as_slice).unwrap_or(&[]));
+        let candidate_indices = select_verse_candidates(&ast, corpus_idx);
+        let doc_index = DocRefIndex::build(doc, &computed_marks, false);
 
-        let mut push_verse = |v: &CorpusVerse| {
+        let mut push_verse = |i: usize, v: &CorpusVerse| {
             let ctx = EvalCtx {
                 ref_str: &v.ref_str,
+                ref_coord: corpus_idx.verse_coords.get(i).copied().flatten(),
                 from: None,
                 to: None,
                 verse: Some(v),
@@ -3443,6 +3952,7 @@ pub fn evaluate_query_with_index(
                 extra_marks: &computed_marks,
                 chain: None,
                 doc,
+                doc_index: Some(&doc_index),
             };
             if !eval_ast(&ast, &ctx) {
                 return;
@@ -3469,12 +3979,12 @@ pub fn evaluate_query_with_index(
         if let Some(indices) = candidate_indices {
             for &idx in indices {
                 if let Some(v) = corpus_idx.verses.get(idx) {
-                    push_verse(v);
+                    push_verse(idx, v);
                 }
             }
         } else {
-            for v in &corpus_idx.verses {
-                push_verse(v);
+            for (idx, v) in corpus_idx.verses.iter().enumerate() {
+                push_verse(idx, v);
             }
         }
 
@@ -3537,7 +4047,14 @@ pub fn evaluate_query_with_index(
     if parsed.target == "chapters" {
         let v11n = doc.header.v11n.as_str();
         let query_mentions_dc = ast_mentions_deuterocanon(&ast);
+        let doc_index = DocRefIndex::build(doc, &computed_marks, true);
+        let required_book = extract_required_book_order(&ast);
         for book in BOOKS {
+            if let Some(req_order) = required_book {
+                if book.order as u8 != req_order {
+                    continue;
+                }
+            }
             if book.testament == "DC" && !query_mentions_dc {
                 let in_v11n = match v11n {
                     "lxx" => true,
@@ -3548,10 +4065,12 @@ pub fn evaluate_query_with_index(
                     continue;
                 }
             }
+            let order = book.order as u8;
             for ch in 1..=book.chapters {
                 let chap_ref = format!("{}.{}", book.code, ch);
                 let ctx = EvalCtx {
                     ref_str: &chap_ref,
+                    ref_coord: Some((order, ch, 0)),
                     from: None,
                     to: None,
                     verse: None,
@@ -3562,44 +4081,12 @@ pub fn evaluate_query_with_index(
                     extra_marks: &computed_marks,
                     chain: None,
                     doc,
+                    doc_index: Some(&doc_index),
                 };
                 if !eval_ast(&ast, &ctx) {
                     continue;
                 }
-                let mut reads = 0usize;
-                let mut notes = 0usize;
-                let mut marks = 0usize;
-                let mut xrefs = 0usize;
-                let mut latest_date = String::new();
-                for a in &doc.artifacts {
-                    let touches = match a {
-                        Artifact::Xref { from, to, bidirectional, .. } => {
-                            ref_overlaps(&chap_ref, from) || (*bidirectional && ref_overlaps(&chap_ref, to))
-                        }
-                        Artifact::Mark { ref_str, .. }
-                        | Artifact::Note { ref_str, .. }
-                        | Artifact::Read { ref_str, .. } => ref_overlaps(&chap_ref, ref_str),
-                    };
-                    if !touches {
-                        continue;
-                    }
-                    match a {
-                        Artifact::Read { date, .. } => {
-                            reads += 1;
-                            if date.as_str() > latest_date.as_str() {
-                                latest_date = date.clone();
-                            }
-                        }
-                        Artifact::Note { .. } => notes += 1,
-                        Artifact::Mark { .. } => marks += 1,
-                        Artifact::Xref { .. } => xrefs += 1,
-                    }
-                }
-                for cm in &computed_marks {
-                    if ref_overlaps(&chap_ref, &cm.ref_str) {
-                        marks += 1;
-                    }
-                }
+                let (reads, notes, marks, xrefs, date_opt) = doc_index.chapter_totals(order, ch);
                 let vv = eng_max_verse(book.code, ch).unwrap_or(0);
                 let mut parts = vec![format!("{vv} vv")];
                 if reads > 0 {
@@ -3617,12 +4104,11 @@ pub fn evaluate_query_with_index(
                 if reads == 0 && notes == 0 && marks == 0 && xrefs == 0 {
                     parts.push("unread".into());
                 }
-                let date_opt = if latest_date.is_empty() { None } else { Some(latest_date) };
                 let group_key = group_key_for(gb, &chap_ref, None, None, None, None, None, date_opt.as_deref(), None, "chapter", None);
                 items.push(QueryResultItem {
                     kind: "chapter".into(),
                     id: format!("ch:{chap_ref}"),
-                    title: human_ref_label(&chap_ref),
+                    title: format!("{} {}", book.name, ch),
                     ref_str: chap_ref,
                     to_ref: None,
                     snippet: parts.join(" · "),
@@ -3642,6 +4128,7 @@ pub fn evaluate_query_with_index(
             let first = c.refs.first().map(String::as_str).unwrap_or("");
             let ctx = EvalCtx {
                 ref_str: first,
+                ref_coord: None,
                 from: None,
                 to: None,
                 verse: None,
@@ -3652,6 +4139,7 @@ pub fn evaluate_query_with_index(
                 extra_marks: &computed_marks,
                 chain: Some(c),
                 doc,
+                doc_index: None,
             };
             if !eval_ast(&ast, &ctx) {
                 continue;
@@ -3711,6 +4199,7 @@ pub fn evaluate_query_with_index(
             let verse = corpus.and_then(|c| c.get(ref_str));
             let ctx = EvalCtx {
                 ref_str,
+                ref_coord: None,
                 from,
                 to,
                 verse,
@@ -3721,6 +4210,7 @@ pub fn evaluate_query_with_index(
                 extra_marks: &computed_marks,
                 chain: None,
                 doc,
+                doc_index: None,
             };
             if !eval_ast(&ast, &ctx) {
                 continue;
@@ -3880,6 +4370,7 @@ pub fn evaluate_query_with_index(
                 let verse = corpus.and_then(|c| c.get(cm.ref_str.as_str()));
                 let ctx = EvalCtx {
                     ref_str: &cm.ref_str,
+                    ref_coord: None,
                     from: None,
                     to: None,
                     verse,
@@ -3890,6 +4381,7 @@ pub fn evaluate_query_with_index(
                     extra_marks: &computed_marks,
                     chain: None,
                     doc,
+                    doc_index: None,
                 };
                 if !eval_ast(&ast, &ctx) {
                     continue;

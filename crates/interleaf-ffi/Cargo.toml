@@ -1,9 +1,12 @@
 [package]
 name = "interleaf-ffi"
-version = "0.1.0"
-edition = "2024"
-description = "Zero-dependency C ABI static library exposing interleaf-core and interleaf-import for native iOS/macOS Swift clients."
-license = "MIT"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "Zero-dependency C ABI static library exposing interleaf-core and interleaf-import for native Swift/C clients."
 
 [lib]
 name = "interleaf_ffi"

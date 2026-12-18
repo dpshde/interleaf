@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dpshde/interleaf/cli/internal/leaf"
+	"github.com/dpshde/interleaf/cli/leaf"
 	"github.com/dpshde/interleaf/cli/internal/store"
 )
 

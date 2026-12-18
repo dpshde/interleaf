@@ -13,7 +13,24 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/dpshde/interleaf/cli/leaf"
 )
+
+func init() {
+	leaf.SetDefaultCorpusLoader(func() string {
+		verses := AllVerses()
+		var sb strings.Builder
+		sb.Grow(len(verses) * 140)
+		for _, v := range verses {
+			sb.WriteString(v.Ref)
+			sb.WriteByte('\t')
+			sb.WriteString(v.Text)
+			sb.WriteByte('\n')
+		}
+		return sb.String()
+	})
+}
 
 //go:embed bsb.dat.gz
 var rawBSBGz []byte

@@ -88,15 +88,23 @@ assert(indexMd.includes("# Interleaf") && indexMd.includes("curl -fsSL"), "index
 readDist("SPEC.md");
 readDist("vectors/v0.1.json");
 readDist("interleaf-core.mjs");
+readDist("interleaf-core.d.ts");
 assert(fs.existsSync(path.join(DIST, "interleaf_wasm.wasm")), "Missing dist/interleaf_wasm.wasm");
 const srcWasmBytes = fs.readFileSync(path.join(process.cwd(), "src/core/interleaf_wasm.wasm"));
-const cliWasmGzPath = path.join(process.cwd(), "cli/internal/leaf/interleaf_wasm.wasm.gz");
-assert(fs.existsSync(cliWasmGzPath), "Missing cli/internal/leaf/interleaf_wasm.wasm.gz");
+const pkgWasmPath = path.join(process.cwd(), "packages/interleaf/interleaf_wasm.wasm");
+assert(fs.existsSync(pkgWasmPath), "Missing packages/interleaf/interleaf_wasm.wasm");
+assert(
+  crypto.createHash("sha256").update(srcWasmBytes).digest("hex") ===
+    crypto.createHash("sha256").update(fs.readFileSync(pkgWasmPath)).digest("hex"),
+  "packages/interleaf/interleaf_wasm.wasm is out of sync with src/core/interleaf_wasm.wasm (run bun run build:wasm)",
+);
+const cliWasmGzPath = path.join(process.cwd(), "cli/leaf/interleaf_wasm.wasm.gz");
+assert(fs.existsSync(cliWasmGzPath), "Missing cli/leaf/interleaf_wasm.wasm.gz");
 const cliWasmBytes = zlib.gunzipSync(fs.readFileSync(cliWasmGzPath));
 assert(
   crypto.createHash("sha256").update(srcWasmBytes).digest("hex") ===
     crypto.createHash("sha256").update(cliWasmBytes).digest("hex"),
-  "cli/internal/leaf/interleaf_wasm.wasm.gz is out of sync with src/core/interleaf_wasm.wasm (run bun run build:wasm)",
+  "cli/leaf/interleaf_wasm.wasm.gz is out of sync with src/core/interleaf_wasm.wasm (run bun run build:wasm)",
 );
 readDist("editors/interleaf.tmLanguage.json");
 readDist("examples/romans-8-study.leaf");
@@ -229,6 +237,7 @@ for (const [label, content] of [
   ["docs/index.html", docsHome],
   ["about/index.html", readDist("about/index.html")],
   ["about.md", readDist("about.md")],
+  ["SPEC.md", readDist("SPEC.md")],
   ["skills/interleaf/SKILL.md", readDist("skills/interleaf/SKILL.md")],
 ]) {
   assert(!/tentative\b/i.test(content), `${label} still contains stale "tentative" branding`);

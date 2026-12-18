@@ -11,7 +11,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/dpshde/interleaf/cli/internal/leaf"
+	"github.com/dpshde/interleaf/cli/leaf"
 )
 
 func TestCLILocalOfflineAndRemotePullPush(t *testing.T) {

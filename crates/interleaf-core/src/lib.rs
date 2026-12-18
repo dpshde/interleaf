@@ -1,3 +1,5 @@
+#![doc = include_str!("../README.md")]
+
 pub mod commit_diff;
 pub mod intellisense;
 pub mod json;

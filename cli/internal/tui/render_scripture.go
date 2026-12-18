@@ -8,7 +8,7 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/dpshde/interleaf/cli/internal/bible"
-	"github.com/dpshde/interleaf/cli/internal/leaf"
+	"github.com/dpshde/interleaf/cli/leaf"
 )
 
 type verseRenderMeta struct {

@@ -12,7 +12,7 @@ import (
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/dpshde/interleaf/cli/internal/bible"
-	"github.com/dpshde/interleaf/cli/internal/leaf"
+	"github.com/dpshde/interleaf/cli/leaf"
 	"github.com/dpshde/interleaf/cli/internal/store"
 )
 

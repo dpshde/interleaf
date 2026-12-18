@@ -1,0 +1,62 @@
+#!/bin/sh
+set -eu
+
+if [ "${SKIP_INTERLEAF_HOOKS:-0}" = "1" ]; then
+  echo "[pre-commit] WARNING: SKIP_INTERLEAF_HOOKS=1 — skipping Interleaf sync & package checks." >&2
+  exit 0
+fi
+
+STAGED="$(git diff --cached --name-only --diff-filter=ACMRD)"
+[ -z "$STAGED" ] && exit 0
+
+RUST_CHANGED=0
+PKG_CHANGED=0
+AGENTIC_CHANGED=0
+
+printf '%s\n' "$STAGED" | grep -Eq '^crates/(Cargo\.toml|Cargo\.lock|interleaf-core/|interleaf-import/|interleaf-wasm/)' && RUST_CHANGED=1 || true
+printf '%s\n' "$STAGED" | grep -Eq '^(packages/interleaf/|crates/Cargo\.toml|crates/interleaf-[^/]+/Cargo\.toml|package\.json|LICENSE$|scripts/interleaf-core\.mjs|scripts/sync-packages\.mjs)' && PKG_CHANGED=1 || true
+printf '%s\n' "$STAGED" | grep -Eq '^(SPEC\.md$|docs/|skills/interleaf/SKILL\.md$|vectors/v0\.1\.json$|editors/interleaf\.tmLanguage\.json$|scripts/sync-agentic\.mjs$|scripts/openapi-spec\.mjs$|packages/interleaf/index\.(js|d\.ts)$)' && AGENTIC_CHANGED=1 || true
+
+if [ "$RUST_CHANGED" -eq 0 ] && [ "$PKG_CHANGED" -eq 0 ] && [ "$AGENTIC_CHANGED" -eq 0 ]; then
+  exit 0
+fi
+
+if ! command -v mise >/dev/null 2>&1; then
+  echo "[pre-commit] ERROR: 'mise' not found in PATH; install mise or run 'bun run check' manually." >&2
+  exit 1
+fi
+
+if [ "$RUST_CHANGED" -eq 1 ] || [ "$PKG_CHANGED" -eq 1 ]; then
+  echo "[pre-commit] Syncing WASM, LICENSE, and package versions (mise run sync:packages)..."
+  mise run sync:packages
+
+  DRIFTED=""
+  for f in cli/leaf/interleaf_wasm.wasm.gz packages/interleaf/LICENSE crates/Cargo.lock; do
+    if [ -e "$f" ] && ! git diff --quiet -- "$f"; then
+      DRIFTED="$DRIFTED $f"
+    fi
+  done
+  if [ -n "$DRIFTED" ]; then
+    echo "" >&2
+    echo "[pre-commit] REFUSING COMMIT: synced artifacts were updated on disk and must be staged:" >&2
+    for f in $DRIFTED; do
+      echo "  $f" >&2
+    done
+    echo "Run: git add$DRIFTED && git commit" >&2
+    echo "" >&2
+    exit 1
+  fi
+
+  if [ "$RUST_CHANGED" -eq 1 ]; then
+    echo "[pre-commit] Verifying single-source-of-truth parity (mise run check:v11n)..."
+    mise run check:v11n
+  fi
+
+  echo "[pre-commit] Verifying standalone npm package & types (mise run check:pkg)..."
+  mise run check:pkg
+fi
+
+if [ "$AGENTIC_CHANGED" -eq 1 ]; then
+  echo "[pre-commit] Syncing docs, OpenAPI, and public/ discovery mirrors (mise run sync:agentic)..."
+  mise run sync:agentic
+fi

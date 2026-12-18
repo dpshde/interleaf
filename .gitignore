@@ -9,6 +9,7 @@ crates/*/target/
 cli/bin/
 cli/dist/
 src/core/interleaf_wasm.wasm
+packages/interleaf/interleaf_wasm.wasm
 
 # Local environment, secrets, and tool overrides
 .env

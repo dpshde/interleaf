@@ -1,13 +1,19 @@
 [package]
 name = "interleaf-core"
-version = "0.1.0"
-edition = "2024"
-description = "Zero-dependency Rust core for Interleaf, an open-source plain-text Bible study language (.leaf)."
-license = "MIT"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/interleaf-core"
+readme = "README.md"
+description = "Zero-dependency Rust core for Interleaf (.leaf), an open-source plain-text Bible study language."
+keywords = ["bible", "scripture", "parser", "plain-text", "interleaf"]
+categories = ["parser-implementations", "text-processing"]
 
 [lib]
 name = "interleaf_core"
 path = "src/lib.rs"
 
 [dependencies]
-# Intentionally zero external crates (std-only calculator core)
+# Intentionally zero external crates (std-only core)

@@ -1,0 +1,49 @@
+{
+  "name": "interleaf",
+  "version": "0.1.0",
+  "description": "Zero-dependency Rust/WASM parser, formatter, canonicalizer, query engine, 3-way sync merger, and importer/exporter for Interleaf (.leaf) plain-text Bible study files.",
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": false,
+  "main": "./index.js",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    },
+    "./wasm": "./interleaf_wasm.wasm",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "index.d.ts",
+    "interleaf_wasm.wasm",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "keywords": [
+    "interleaf",
+    "leaf",
+    "bible",
+    "scripture",
+    "parser",
+    "wasm",
+    "plain-text",
+    "obsidian",
+    "study",
+    "v11n"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/dpshde/interleaf.git",
+    "directory": "packages/interleaf"
+  },
+  "homepage": "https://github.com/dpshde/interleaf#readme",
+  "bugs": {
+    "url": "https://github.com/dpshde/interleaf/issues"
+  }
+}

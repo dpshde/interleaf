@@ -1,9 +1,12 @@
 [package]
 name = "interleaf-wasm"
-version = "0.1.0"
-edition = "2024"
-description = "Zero-dependency WASM bridge exposing interleaf-core and interleaf-import to JavaScript/TypeScript hosts."
-license = "MIT"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "Zero-dependency WASM bridge exposing interleaf-core and interleaf-import to JS/TS and wazero hosts."
 
 [lib]
 crate-type = ["cdylib"]

@@ -15,14 +15,25 @@ Interleaf is organized by **change rate** so the durable Part I format remains s
 | --- | --- | --- |
 | [`SPEC.md`](/SPEC.md) | Formal v0.1 specification (Part I Core, Part II Rules & Queries, Part III Diagnostics) | None |
 | [`vectors/v0.1.json`](/vectors/v0.1.json) | Self-contained multi-client conformance suite (refs, blame, diagnostics, queries) | None |
-| `crates/interleaf-core/` | Pure Rust format engine (`v11n: eng` table, parser, blame, formatter, orderer, query engine) | Zero (`std`-only) |
-| `crates/interleaf-import/` | Non-normative importers (`route.bible`, Obsidian/Markdown, YouVersion, Logos, CSV, TSK, JSON) | `interleaf-core` only |
-| `crates/interleaf-wasm/` | WASM bridge exposing the single-source-of-truth Rust parser, formatter, serializer, merge, query, importers, and exporters to browser, Worker, and CLI hosts | `interleaf-core`, `interleaf-import` |
+| `crates/interleaf-core/` | Pure Rust format engine (`v11n: eng` 85-book table, parser, provenance, formatter, canonicalizer, 3-way sync merge, mutations, query engine) | Zero (`std`-only) |
+| `crates/interleaf-import/` | Non-normative importers (`route.bible`, Obsidian/Markdown, YouVersion, Logos, CSV, TSK, JSON) and Markdown/Obsidian/HTML/CSV/JSON exporters | `interleaf-core` only |
+| `crates/interleaf-wasm/` | Internal WASM bridge exposing the single-source-of-truth Rust engine to JS/TS, Worker, and `wazero` hosts | `interleaf-core`, `interleaf-import` |
+| `crates/interleaf-ffi/` | C ABI static library (`include/interleaf_ffi.h`) for native Swift/iOS/macOS and C FFI hosts | `interleaf-core`, `interleaf-import` |
+| `packages/interleaf/` | Standalone zero-dependency npm/WASM package (`index.js`, `index.d.ts`, `interleaf_wasm.wasm`) also mirrored at [`/interleaf-core.mjs`](/interleaf-core.mjs) and [`/interleaf-core.d.ts`](/interleaf-core.d.ts) | None |
 | `worker/` | Cloudflare Worker + `UserLeafDO` SQLite Durable Object (`/v1/leaf`, `/openapi.json`, `/mcp`, OAuth 2.1 + PKCE, RFC 9728/7591) | `interleaf-wasm` |
-| `cli/` | The single zero-CGo Go CLI, Bubbletea TUI, and stdio MCP server (`leaf`), embedding `interleaf_wasm.wasm` via `wazero` | Pure Go (`CGO_ENABLED=0`), `interleaf-wasm` |
-| [`scripts/interleaf-core.mjs`](/interleaf-core.mjs) | Zero-dependency standalone JS/TS client wrapper around [`interleaf_wasm.wasm`](/interleaf_wasm.wasm) | None |
+| `cli/` | Zero-CGo Go CLI, Bubbletea TUI, stdio MCP server (`leaf`), and importable Go library (`github.com/dpshde/interleaf/cli/leaf`) embedding `interleaf_wasm.wasm` via `wazero` | Pure Go (`CGO_ENABLED=0`), `interleaf-wasm` |
 | [`editors/interleaf.tmLanguage.json`](/editors/interleaf.tmLanguage.json) | TextMate grammar for VS Code, Shiki, Obsidian, and editors | None |
-| `src/` | Replaceable Effect UI Web Reader consuming `interleaf-wasm` | Effect, Vite |
+| `src/` & `ios/` | Replaceable Web (Effect UI) and native SwiftUI iOS readers consuming the Rust core | Effect/Vite (Web), SwiftUI/FFI (iOS) |
+
+## Embedding Interleaf in Your App
+
+Rather than re-implementing the parser or `v11n` tables, embed the single-source-of-truth engine directly:
+
+- **JavaScript / TypeScript (Node, Bun, Deno, Browser, Obsidian, VS Code, Cloudflare Workers):** Use the zero-dependency `packages/interleaf` package (`loadInterleaf()` or `createInterleafSync(wasmModule)` with `interleaf/wasm`), or load [`/interleaf-core.mjs`](/interleaf-core.mjs) + [`/interleaf_wasm.wasm`](/interleaf_wasm.wasm) directly.
+- **Rust:** Depend on `interleaf-core` (`std`-only, zero external crates) and optionally `interleaf-import`.
+- **Go:** Import `github.com/dpshde/interleaf/cli/leaf` (pure Go + `wazero`, zero CGo, no embedded Bible corpus bloat).
+- **C / Swift / native mobile:** Link `crates/interleaf-ffi` (`include/interleaf_ffi.h`, or build `InterleafCore.xcframework` via `mise run ios:core`).
+- **Any other language:** Shell out to `leaf check` / `leaf fmt` / `leaf query --json`, connect via `leaf mcp`, or implement **Part I** from [`/SPEC.md`](/SPEC.md) against [`/vectors/v0.1.json`](/vectors/v0.1.json).
 
 ## Conformance Suite (`vectors/v0.1.json`)
 

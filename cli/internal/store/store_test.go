@@ -10,7 +10,7 @@ import (
 	"testing"
 
 	"github.com/dpshde/interleaf/cli/internal/client"
-	"github.com/dpshde/interleaf/cli/internal/leaf"
+	"github.com/dpshde/interleaf/cli/leaf"
 )
 
 func TestLocalStoreOfflineLifecycle(t *testing.T) {

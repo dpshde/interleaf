@@ -22,7 +22,7 @@ import (
 	"github.com/dpshde/interleaf/cli/internal/auth"
 	"github.com/dpshde/interleaf/cli/internal/bible"
 	"github.com/dpshde/interleaf/cli/internal/client"
-	"github.com/dpshde/interleaf/cli/internal/leaf"
+	"github.com/dpshde/interleaf/cli/leaf"
 	"github.com/dpshde/interleaf/cli/internal/mcp"
 	"github.com/dpshde/interleaf/cli/internal/store"
 	"github.com/dpshde/interleaf/cli/internal/tui"

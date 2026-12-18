@@ -604,16 +604,25 @@ def write_scheme():
    <ArchiveAction buildConfiguration = "Release" revealArchiveInOrganizer = "YES"></ArchiveAction>
 </Scheme>
 """
-    with open(os.path.join(scheme_dir, "Interleaf.xcscheme"), "w", encoding="utf-8") as f:
-        f.write(scheme)
+    write_if_changed(os.path.join(scheme_dir, "Interleaf.xcscheme"), scheme)
+
+
+def write_if_changed(path, content):
+    if os.path.exists(path):
+        with open(path, "r", encoding="utf-8") as f:
+            if f.read() == content:
+                return False
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(content)
+    return True
 
 
 def main():
     os.makedirs(PROJ_DIR, exist_ok=True)
-    with open(PBXPROJ, "w", encoding="utf-8") as f:
-        f.write(build_pbxproj())
+    changed = write_if_changed(PBXPROJ, build_pbxproj())
     write_scheme()
-    print(f"Generated {PBXPROJ} ({len(APP_SOURCES)} app files, {len(FONT_FILES)} fonts, {len(DATA_RESOURCES)} data files)")
+    verb = "Generated" if changed else "Up-to-date"
+    print(f"{verb} {PBXPROJ} ({len(APP_SOURCES)} app files, {len(FONT_FILES)} fonts, {len(DATA_RESOURCES)} data files)")
 
 
 if __name__ == "__main__":

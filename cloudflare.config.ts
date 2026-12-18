@@ -34,6 +34,7 @@ export default defineConfig(({ mode }) => ({
         "!/skills/*",
         "!/interleaf_wasm.wasm",
         "!/interleaf-core.mjs",
+        "!/interleaf-core.d.ts",
         "!/sw.js",
         "!/manifest.webmanifest",
         "!/favicon*",

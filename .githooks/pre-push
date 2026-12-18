@@ -1,0 +1,32 @@
+#!/bin/sh
+set -eu
+
+if [ "${SKIP_INTERLEAF_HOOKS:-0}" = "1" ]; then
+  echo "[pre-push] WARNING: SKIP_INTERLEAF_HOOKS=1 — skipping Interleaf sync guard." >&2
+  exit 0
+fi
+
+if ! command -v mise >/dev/null 2>&1; then
+  echo "[pre-push] ERROR: 'mise' not found in PATH; install mise or set SKIP_INTERLEAF_HOOKS=1." >&2
+  exit 1
+fi
+
+# Fast (<1s warm) sync & tracked-artifact drift check; CI runs full check:all on every push.
+mise run sync:packages
+
+DRIFTED=""
+for f in cli/leaf/interleaf_wasm.wasm.gz packages/interleaf/LICENSE crates/Cargo.lock; do
+  if [ -e "$f" ] && ! git diff --quiet -- "$f"; then
+    DRIFTED="$DRIFTED $f"
+  fi
+done
+if [ -n "$DRIFTED" ]; then
+  echo "" >&2
+  echo "[pre-push] REFUSING PUSH: synced artifacts drifted out of date:" >&2
+  for f in $DRIFTED; do
+    echo "  $f" >&2
+  done
+  echo "Commit the updated files before pushing (git add$DRIFTED)." >&2
+  echo "" >&2
+  exit 1
+fi

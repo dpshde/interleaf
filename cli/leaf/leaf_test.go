@@ -110,7 +110,15 @@ func TestEvaluateQueryAndMarkdown(t *testing.T) {
 		t.Fatalf("unexpected reads query: %+v", q3)
 	}
 
-	// Offline BSB corpus `verses` queries + targetless `ref in X contains "..."` + whole-word `word`
+	// Corpus-backed `verses` queries via LoadCorpusTSV + targetless `ref in X contains "..."` + whole-word `word`
+	loaded, err := LoadCorpusTSV(strings.Join([]string{
+		"ROM.8.1\tTherefore, there is now no condemnation for those who are in Christ Jesus.",
+		"ROM.8.3\tFor what the law was powerless to do, God did by sending His own Son in the likeness of sinful man, as an offering for sin.",
+		"ROM.8.28\tAnd we know that God works all things together for the good of those who love Him.",
+	}, "\n"))
+	if err != nil || loaded != 3 {
+		t.Fatalf("LoadCorpusTSV failed: loaded=%d err=%v", loaded, err)
+	}
 	q4 := EvaluateQuery(doc, `ref in Rom 8 contains "condemnation"`)
 	if !q4.OK || q4.Target != "verses" || q4.Count < 1 || q4.Raw[0].Ref != "ROM.8.1" {
 		t.Fatalf("unexpected targetless verses contains query: %+v", q4)
@@ -172,7 +180,7 @@ func TestTagOrderCanonicalizationAndConformanceVectors(t *testing.T) {
 	}
 
 	// Verify shared conformance vectors (vectors/v0.1.json)
-	vecPath := filepath.Join("..", "..", "..", "vectors", "v0.1.json")
+	vecPath := filepath.Join("..", "..", "vectors", "v0.1.json")
 	raw, err := os.ReadFile(vecPath)
 	if err != nil {
 		t.Fatalf("read %s: %v", vecPath, err)

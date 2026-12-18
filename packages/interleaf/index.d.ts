@@ -1,0 +1,560 @@
+export type Testament = "OT" | "NT" | "DC";
+export type Section =
+  | "Torah"
+  | "History"
+  | "Wisdom"
+  | "Prophets"
+  | "Gospels"
+  | "Acts"
+  | "Epistles"
+  | "Apocalyptic"
+  | "Deuterocanon";
+export type Versification = "eng" | "org" | "lxx" | "cath";
+export type ActorKind = "human" | "source" | "ai" | "group" | "rule";
+export type BlameStatus = "verified" | "proposed";
+export type MarkStyle = "gold" | "blue" | "green" | "pink" | "purple" | "orange" | "underline";
+export type XrefRel = "quotes" | "alludes" | "fulfills" | "parallel" | "contrasts" | "see";
+export type OrderMode = "recent" | "canonical" | "chronological";
+
+export interface BookMeta {
+  readonly code: string;
+  readonly name: string;
+  readonly aliases: readonly string[];
+  readonly testament: Testament;
+  readonly section: Section;
+  readonly sections: readonly string[];
+  readonly chapters: number;
+  readonly order: number;
+  readonly catholicDc: boolean;
+}
+
+export interface ParsedRef {
+  readonly book: string;
+  readonly chapter: number | null;
+  readonly verseStart: number | null;
+  readonly endChapter: number | null;
+  readonly verseEnd: number | null;
+  readonly canonical: string;
+}
+
+export interface VerseRangeResult {
+  readonly canonical: string;
+  readonly verses: readonly string[];
+}
+
+export interface Blame {
+  readonly by: string;
+  readonly actorKind: ActorKind;
+  readonly actorId: string;
+  readonly status: BlameStatus;
+  readonly verifiedBy: string | null;
+  readonly verifiedDate: string | null;
+  readonly date: string | null;
+}
+
+export interface MarkArtifact {
+  readonly kind: "mark";
+  readonly id: string;
+  readonly line: number;
+  readonly endLine: number;
+  readonly ref: string;
+  readonly style: MarkStyle;
+  readonly quote: string | null;
+  readonly tr: string | null;
+  readonly tags: readonly string[];
+  readonly computedTags?: readonly string[];
+  readonly blame: Blame;
+  readonly sourceFile?: string;
+  readonly ruleName?: string;
+  readonly matchedStrongs?: readonly string[];
+}
+
+export interface XrefArtifact {
+  readonly kind: "xref";
+  readonly id: string;
+  readonly line: number;
+  readonly endLine: number;
+  readonly from: string;
+  readonly to: string;
+  readonly bidirectional: boolean;
+  readonly rel: XrefRel;
+  readonly blame: Blame;
+  readonly sourceFile?: string;
+}
+
+export interface NoteArtifact {
+  readonly kind: "note";
+  readonly id: string;
+  readonly line: number;
+  readonly endLine: number;
+  readonly ref: string;
+  readonly text: string;
+  readonly outlineLines?: readonly string[];
+  readonly inlineRefs: readonly string[];
+  readonly tags: readonly string[];
+  readonly computedTags?: readonly string[];
+  readonly blame: Blame;
+  readonly sourceFile?: string;
+}
+
+export interface ReadArtifact {
+  readonly kind: "read";
+  readonly id: string;
+  readonly line: number;
+  readonly endLine: number;
+  readonly ref: string;
+  readonly date: string;
+  readonly plan: string | null;
+  readonly tr: string | null;
+  readonly blame: Blame;
+  readonly sourceFile?: string;
+}
+
+export type Artifact = MarkArtifact | XrefArtifact | NoteArtifact | ReadArtifact;
+
+export interface ChainDef {
+  readonly name: string;
+  readonly line: number;
+  readonly endLine: number;
+  readonly refs: readonly string[];
+  readonly rel: XrefRel;
+  readonly blame: Blame;
+  readonly sourceFile?: string;
+}
+
+export interface RuleDef {
+  readonly name: string;
+  readonly line: number;
+  readonly endLine: number;
+  readonly whereExpr: string;
+  readonly style: MarkStyle | null;
+  readonly tags: readonly string[];
+  readonly applyTags: readonly string[];
+  readonly blame: Blame;
+  readonly sourceFile?: string;
+}
+
+export interface Diagnostic {
+  readonly line: number;
+  readonly severity: "error" | "warning";
+  readonly code: string;
+  readonly message: string;
+  readonly sourceFile?: string;
+}
+
+export interface DocHeader {
+  readonly title: string | null;
+  readonly v11n: Versification;
+  readonly by: string | null;
+  readonly date: string | null;
+}
+
+export interface ParsedDocument {
+  readonly header: DocHeader;
+  readonly artifacts: readonly Artifact[];
+  readonly chains: readonly ChainDef[];
+  readonly rules: readonly RuleDef[];
+  readonly diagnostics: readonly Diagnostic[];
+}
+
+export interface LeafSourceFile {
+  readonly name: string;
+  readonly source: string;
+}
+
+export interface CombineOptions {
+  readonly title?: string;
+  readonly by?: string;
+  readonly date?: string;
+  readonly extraTags?: readonly string[];
+  readonly tagFromFilename?: boolean;
+  readonly dedupe?: boolean;
+  readonly order?: OrderMode;
+}
+
+export interface CombineResult {
+  readonly source: string;
+  readonly added: number;
+  readonly skippedDuplicates: number;
+  readonly filesMerged: number;
+}
+
+export interface SyncMergeStats {
+  readonly keptLocal: number;
+  readonly keptRemote: number;
+  readonly respectedDeletions: number;
+}
+
+export interface SyncMergeResult {
+  readonly merged: string;
+  readonly changed: boolean;
+  readonly strategy: string;
+  readonly stats: SyncMergeStats;
+}
+
+export interface HeaderChange {
+  readonly field: string;
+  readonly before: string;
+  readonly after: string;
+}
+
+export interface LeafCommitCounts {
+  readonly header: number;
+  readonly readsAdded: number;
+  readonly readsRemoved: number;
+  readonly marksAdded: number;
+  readonly marksUpdated: number;
+  readonly marksRemoved: number;
+  readonly notesAdded: number;
+  readonly notesUpdated: number;
+  readonly notesRemoved: number;
+  readonly xrefsAdded: number;
+  readonly xrefsRemoved: number;
+  readonly chainsAdded: number;
+  readonly chainsUpdated: number;
+  readonly chainsRemoved: number;
+  readonly rulesAdded: number;
+  readonly rulesUpdated: number;
+  readonly rulesRemoved: number;
+}
+
+export interface LeafCommitDescription {
+  readonly subject: string;
+  readonly body: readonly string[];
+  readonly message: string;
+  readonly hasChanges: boolean;
+  readonly isInitial: boolean;
+  readonly totalChanges: number;
+  readonly headerChanges: readonly HeaderChange[];
+  readonly counts: LeafCommitCounts;
+}
+
+export interface CorpusVerseInput {
+  readonly ref: string;
+  readonly text?: string;
+  readonly bsb?: string;
+  readonly kjv?: string;
+  readonly strongs?: readonly string[] | string;
+  readonly entities?: readonly string[] | string;
+}
+
+export interface QueryOrderBy {
+  readonly field: string;
+  readonly direction: "asc" | "desc";
+}
+
+export interface QueryParts {
+  readonly ok: boolean;
+  readonly isStructured: boolean;
+  readonly target: string;
+  readonly whereExpr: string;
+  readonly clauses: readonly string[];
+  readonly groupBy: string | null;
+  readonly orderBy: QueryOrderBy | null;
+  readonly limit: number | null;
+}
+
+export interface QueryOptions {
+  readonly activeTranslation?: string;
+  readonly includeComputedRules?: boolean;
+}
+
+export interface QueryResultItem {
+  readonly kind: "verse" | "chapter" | "mark" | "xref" | "note" | "read" | "chain";
+  readonly id: string;
+  readonly ref: string;
+  readonly toRef?: string;
+  readonly title: string;
+  readonly snippet: string;
+  readonly style?: MarkStyle;
+  readonly rel?: XrefRel;
+  readonly blame?: Blame;
+  readonly date?: string;
+  readonly strongs?: readonly string[];
+  readonly groupKey: string;
+  readonly sourceLine?: number;
+  readonly sourceFile?: string;
+}
+
+export interface QueryResult {
+  readonly ok: boolean;
+  readonly error?: string;
+  readonly target: string;
+  readonly groupBy: string | null;
+  readonly orderBy: QueryOrderBy | null;
+  readonly limit: number | null;
+  readonly total: number;
+  readonly totalBeforeLimit?: number;
+  readonly count: number;
+  readonly items: readonly QueryResultItem[];
+}
+
+export type BatchLineAction = "addTag" | "removeTag" | "addMark" | "addXref" | "stampDate";
+
+export type MutationPayload =
+  | { readonly op: "insertIntoRefBlock"; readonly source: string; readonly ref: string; readonly stmt: string }
+  | { readonly op: "stampStatementLineDate"; readonly source: string; readonly lineNum: number; readonly date: string }
+  | {
+      readonly op: "batchApplyLines";
+      readonly source: string;
+      readonly lines: readonly number[];
+      readonly action: BatchLineAction;
+      readonly value: string;
+      readonly actor?: string;
+      readonly date?: string | null;
+    }
+  | {
+      readonly op: "applyGuiMark";
+      readonly source: string;
+      readonly ref: string;
+      readonly style: MarkStyle;
+      readonly actor?: string;
+      readonly date?: string | null;
+    }
+  | {
+      readonly op: "applyGuiPhraseMark";
+      readonly source: string;
+      readonly ref: string;
+      readonly style: MarkStyle;
+      readonly phrase: string;
+      readonly actor?: string;
+      readonly tr?: string | null;
+      readonly date?: string | null;
+    }
+  | {
+      readonly op: "applyGuiXref";
+      readonly source: string;
+      readonly anchorRef: string;
+      readonly targetRef: string;
+      readonly actor?: string;
+      readonly bidirectional?: boolean;
+      readonly date?: string | null;
+    }
+  | {
+      readonly op: "applyGuiRead";
+      readonly source: string;
+      readonly ref: string;
+      readonly date: string;
+      readonly plan?: string | null;
+      readonly actor?: string;
+    }
+  | {
+      readonly op: "updateNoteLines";
+      readonly source: string;
+      readonly startLine: number;
+      readonly endLine: number;
+      readonly nextText: string;
+    }
+  | { readonly op: "deleteLines"; readonly source: string; readonly startLine: number; readonly endLine?: number }
+  | {
+      readonly op: "verifyLine";
+      readonly source: string;
+      readonly lineNum: number;
+      readonly verifier: string;
+      readonly date: string;
+    }
+  | {
+      readonly op: "applyRule";
+      readonly source: string;
+      readonly ruleName: string;
+      readonly whereExpr: string;
+      readonly style: MarkStyle;
+      readonly actor?: string;
+      readonly tags?: readonly string[];
+    }
+  | {
+      readonly op: "appendRefToChain";
+      readonly source: string;
+      readonly chainName: string;
+      readonly ref: string;
+      readonly actor?: string;
+    }
+  | {
+      readonly op: "applyDiagnosticFix";
+      readonly source: string;
+      readonly fixKind: "add-header-by" | "strip-status" | "strip-translation" | "normalize-ref";
+      readonly lineNum?: number;
+      readonly actor?: string;
+    }
+  | { readonly op: "updateHumanHeaderActor"; readonly source: string; readonly actor: string }
+  | { readonly op: "sanitizeAuthorSlug"; readonly raw: string }
+  | {
+      readonly op: "extractScopedScript";
+      readonly source: string;
+      readonly scopeKind: "chapter" | "book";
+      readonly scopeRef: string;
+    }
+  | {
+      readonly op: "spliceScopedScript";
+      readonly source: string;
+      readonly scopeKind: "chapter" | "book";
+      readonly scopeRef: string;
+      readonly editedText: string;
+    }
+  | { readonly op: "passageTouchHistory"; readonly doc: ParsedDocument; readonly ref: string }
+  | { readonly op: "chainsContainingVerse"; readonly doc: ParsedDocument; readonly ref: string };
+
+export interface IntelliSenseItem {
+  readonly label: string;
+  readonly insertText: string;
+  readonly detail: string;
+  readonly kind: string;
+  readonly styleName?: string;
+  readonly replaceStart: number;
+  readonly replaceEnd: number;
+  readonly caretOffset: number;
+  readonly chain: boolean;
+}
+
+export interface IntelliSenseResult {
+  readonly context: string;
+  readonly label: string;
+  readonly items: readonly IntelliSenseItem[];
+}
+
+export interface ScriptLegendItem {
+  readonly token: string;
+  readonly insert: string;
+  readonly kind: string;
+  readonly hint: string;
+  readonly replaceStart: number;
+  readonly replaceEnd: number;
+  readonly caretOffset: number;
+}
+
+export interface ScriptLegend {
+  readonly context: string;
+  readonly label: string;
+  readonly items: readonly ScriptLegendItem[];
+}
+
+export type ImportFormat =
+  | "auto"
+  | "leaf"
+  | "route-bible"
+  | "markdown"
+  | "obsidian"
+  | "html"
+  | "csv"
+  | "tsv"
+  | "youversion"
+  | "logos"
+  | "tsk"
+  | "json";
+
+export interface ImportOptions {
+  readonly format?: ImportFormat;
+  readonly filename?: string;
+  readonly by?: string;
+  readonly title?: string;
+  readonly defaultStyle?: MarkStyle;
+  readonly defaultTr?: string;
+  readonly extraTags?: readonly string[];
+  readonly tagFromFilename?: boolean;
+  readonly minVotes?: number;
+}
+
+export interface ImportResult {
+  readonly format: Exclude<ImportFormat, "auto">;
+  readonly source: string;
+  readonly importedMarks: number;
+  readonly importedNotes: number;
+  readonly importedXrefs: number;
+  readonly importedReads: number;
+  readonly skipped: number;
+  readonly warnings: readonly string[];
+}
+
+export interface ExportMarkdownOptions {
+  readonly wikilinks?: boolean;
+  readonly includeRules?: boolean;
+  readonly includeFrontmatter?: boolean;
+}
+
+export interface ObsidianVaultFile {
+  readonly path: string;
+  readonly content: string;
+}
+
+export interface ObsidianVaultExport {
+  readonly files: readonly ObsidianVaultFile[];
+  readonly bookCount: number;
+  readonly chainCount: number;
+  readonly artifactCount: number;
+}
+
+export type DocumentInput = string | readonly LeafSourceFile[] | ParsedDocument;
+
+export type WasmInput =
+  | URL
+  | string
+  | Response
+  | ArrayBuffer
+  | ArrayBufferView
+  | WebAssembly.Module
+  | WebAssembly.Instance;
+
+export interface InterleafEngine {
+  parse(source: string): ParsedDocument;
+  mergeDocuments(files: readonly LeafSourceFile[]): ParsedDocument;
+  format(source: string): string;
+  canonicalize(source: string): string;
+  safeCanonicalize(source: string): string;
+  serialize(doc: ParsedDocument): string;
+  order(source: string, mode?: OrderMode): string;
+  combine(files: readonly LeafSourceFile[], options?: CombineOptions): CombineResult;
+  mergeForSync(localSource: string, remoteSource: string, baseSource?: string | null): SyncMergeResult;
+  hasSemanticChanges(before: string, after: string): boolean;
+  prepareSemanticDiffPair(before: string, after: string): { readonly before: string; readonly after: string };
+  describeCommit(before: string | null | undefined, after: string, path?: string): LeafCommitDescription;
+  resolveCommitMessage(
+    before: string | null | undefined,
+    after: string,
+    options?: { readonly message?: string | null; readonly path?: string; readonly includeBody?: boolean },
+  ): string;
+
+  booksCatalog(): readonly BookMeta[];
+  engVerseCounts(): Readonly<Record<string, readonly number[]>>;
+  engMaxVerse(book: string, chapter: number): number | null;
+  parseRef(raw: string): ParsedRef | null;
+  expandRef(ref: string): readonly string[];
+  refInScope(ref: string, scope: string): boolean;
+  humanRefLabel(ref: string): string;
+  compareRefs(a: string, b: string): -1 | 0 | 1;
+  buildVerseRange(anchor: string, focus: string): VerseRangeResult;
+
+  validateWhere(expr: string): string | null;
+  liftQuery(raw: string): string | null;
+  parseQueryParts(raw: string): QueryParts;
+  loadCorpus(tsvOrVerses: string | readonly CorpusVerseInput[]): number;
+  query(sourceOrFilesOrDoc: DocumentInput, expr: string, options?: QueryOptions): QueryResult;
+  evaluateRules(
+    sourceOrFilesOrDoc: DocumentInput,
+    options?: { readonly activeTranslation?: string },
+  ): readonly MarkArtifact[];
+  applyTagRules(
+    sourceOrFilesOrDoc: DocumentInput,
+    options?: { readonly activeTranslation?: string },
+  ): ParsedDocument;
+
+  applyMutation(payload: MutationPayload): string;
+  completeLeaf(request: Record<string, unknown>): IntelliSenseResult;
+  suggestKeywords(request: Record<string, unknown>): ScriptLegend;
+
+  detectImportFormat(content: string, filename?: string | null): Exclude<ImportFormat, "auto">;
+  mapColorToStyle(raw: string | null | undefined, fallback?: MarkStyle): MarkStyle;
+  normalizeDate(raw: string | null | undefined): string | null;
+  normalizeExternalRef(raw: string): { readonly ref: string; readonly tr: string | null } | null;
+  importToLeaf(content: string, options?: ImportOptions): ImportResult;
+  exportMarkdown(source: string, options?: ExportMarkdownOptions): string;
+  exportObsidian(source: string, options?: ExportMarkdownOptions): ObsidianVaultExport;
+  exportHtml(source: string, options?: { readonly includeRules?: boolean }): string;
+  exportCsv(source: string): string;
+  exportJson(source: string): string;
+}
+
+export function createInterleafSync(
+  wasmModuleOrBytes: WebAssembly.Module | WebAssembly.Instance | ArrayBuffer | ArrayBufferView,
+): InterleafEngine;
+
+export function loadInterleaf(wasmInput?: WasmInput): Promise<InterleafEngine>;

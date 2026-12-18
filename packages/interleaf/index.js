@@ -1,0 +1,345 @@
+/**
+ * Zero-dependency standalone Interleaf (.leaf) WASM client for Node, Bun, Deno,
+ * browsers, Obsidian/VS Code extensions, and Cloudflare Workers.
+ *
+ * Wraps `interleaf_wasm.wasm` (compiled from `crates/interleaf-core` and
+ * `crates/interleaf-import`) as the single source of truth for parsing,
+ * formatting, canonicalization, canon/v11n references, Part II queries & rules,
+ * 2-way document mutations, 3-way sync merges, IntelliSense, and importers/exporters.
+ */
+
+const enc = new TextEncoder();
+const dec = new TextDecoder();
+
+function toBytes(input) {
+  if (input instanceof ArrayBuffer) return new Uint8Array(input);
+  if (ArrayBuffer.isView(input)) {
+    return new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
+  }
+  return null;
+}
+
+async function instantiateWasm(input) {
+  if (input instanceof WebAssembly.Instance) {
+    return input;
+  }
+  if (input instanceof WebAssembly.Module) {
+    return new WebAssembly.Instance(input, {});
+  }
+  const rawBytes = toBytes(input);
+  if (rawBytes) {
+    const { instance } = await WebAssembly.instantiate(rawBytes, {});
+    return instance;
+  }
+  if (typeof Response !== "undefined" && input instanceof Response) {
+    if (typeof WebAssembly.instantiateStreaming === "function") {
+      try {
+        const { instance } = await WebAssembly.instantiateStreaming(input.clone(), {});
+        return instance;
+      } catch {
+        // Fall through to arrayBuffer instantiation when MIME header is absent
+      }
+    }
+    const { instance } = await WebAssembly.instantiate(await input.arrayBuffer(), {});
+    return instance;
+  }
+  const url = input instanceof URL ? input : new URL(String(input), import.meta.url);
+  if (url.protocol === "file:") {
+    const fsSpecifier = "node:" + "fs/promises";
+    const fs = await import(/* @vite-ignore */ fsSpecifier);
+    const bytes = await fs.readFile(url);
+    const { instance } = await WebAssembly.instantiate(bytes, {});
+    return instance;
+  }
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`Failed to fetch interleaf_wasm.wasm (${res.status})`);
+  return instantiateWasm(res);
+}
+
+function serializeCorpusInput(tsvOrVerses) {
+  if (typeof tsvOrVerses === "string") return tsvOrVerses;
+  if (!Array.isArray(tsvOrVerses)) return "";
+  const clean = (s) => String(s ?? "").replace(/[\t\r\n]+/g, " ");
+  const lines = [];
+  for (const v of tsvOrVerses) {
+    if (!v || !v.ref) continue;
+    const primary = v.text ?? v.bsb ?? "";
+    const kjv = v.kjv ?? "";
+    const strongs = Array.isArray(v.strongs) ? v.strongs.join(",") : String(v.strongs ?? "");
+    const entities = Array.isArray(v.entities) ? v.entities.join("|") : String(v.entities ?? "");
+    lines.push(`${clean(v.ref)}\t${clean(primary)}\t${clean(kjv)}\t${clean(strongs)}\t${clean(entities)}`);
+  }
+  return lines.join("\n");
+}
+
+function buildEngine(instance) {
+  const ex = instance.exports;
+  let cachedBooks = null;
+  let cachedEngCounts = null;
+
+  function call(fnName, input = "") {
+    const inBytes = enc.encode(input);
+    const inPtr = inBytes.length > 0 ? ex.alloc(inBytes.length) : 0;
+    if (inBytes.length > 0) {
+      new Uint8Array(ex.memory.buffer, inPtr, inBytes.length).set(inBytes);
+    }
+    const outPtr = ex[fnName](inPtr, inBytes.length);
+    const outLen = ex.last_result_len();
+    if (inBytes.length > 0) ex.dealloc(inPtr, inBytes.length);
+    if (outPtr === 0 || outLen === 0) return "";
+    const outCopy = new Uint8Array(ex.memory.buffer, outPtr, outLen).slice();
+    ex.dealloc(outPtr, outLen);
+    return dec.decode(outCopy);
+  }
+
+  function docRequest(sourceOrFilesOrDoc, extra = {}) {
+    if (typeof sourceOrFilesOrDoc === "string") {
+      return { source: sourceOrFilesOrDoc, ...extra };
+    }
+    if (Array.isArray(sourceOrFilesOrDoc)) {
+      return { files: sourceOrFilesOrDoc, ...extra };
+    }
+    if (sourceOrFilesOrDoc && typeof sourceOrFilesOrDoc === "object") {
+      return { doc: sourceOrFilesOrDoc, ...extra };
+    }
+    return { source: "", ...extra };
+  }
+
+  function engVerseCounts() {
+    if (!cachedEngCounts) {
+      cachedEngCounts = JSON.parse(call("wasm_eng_verse_counts", ""));
+    }
+    return cachedEngCounts;
+  }
+
+  return Object.freeze({
+    // --- Documents, formatting, canonicalization, merge & semantic diffs ---
+    parse(source) {
+      return JSON.parse(call("wasm_parse_document", String(source ?? "")));
+    },
+    mergeDocuments(files) {
+      return JSON.parse(call("wasm_merge_documents", JSON.stringify(files ?? [])));
+    },
+    format(source) {
+      return call("wasm_format_document", String(source ?? ""));
+    },
+    canonicalize(source) {
+      return call("wasm_canonicalize_document", String(source ?? ""));
+    },
+    safeCanonicalize(source) {
+      return call("wasm_safe_canonicalize_document", String(source ?? ""));
+    },
+    serialize(doc) {
+      return call("wasm_serialize_document", JSON.stringify(doc ?? {}));
+    },
+    order(source, mode = "recent") {
+      return call("wasm_order_document", JSON.stringify({ source: String(source ?? ""), mode }));
+    },
+    combine(files, options = {}) {
+      return JSON.parse(call("wasm_combine_documents", JSON.stringify({ files: files ?? [], options })));
+    },
+    mergeForSync(localSource, remoteSource, baseSource = null) {
+      return JSON.parse(
+        call(
+          "wasm_merge_leaf_for_sync",
+          JSON.stringify({
+            localSource: String(localSource ?? ""),
+            remoteSource: String(remoteSource ?? ""),
+            baseSource: baseSource === null || baseSource === undefined ? null : String(baseSource),
+          }),
+        ),
+      );
+    },
+    hasSemanticChanges(before, after) {
+      return (
+        call(
+          "wasm_has_semantic_leaf_changes",
+          JSON.stringify({ before: String(before ?? ""), after: String(after ?? "") }),
+        ) === "1"
+      );
+    },
+    prepareSemanticDiffPair(before, after) {
+      return JSON.parse(
+        call(
+          "wasm_prepare_semantic_leaf_diff_pair",
+          JSON.stringify({ before: String(before ?? ""), after: String(after ?? "") }),
+        ),
+      );
+    },
+    describeCommit(before, after, path = "study.leaf") {
+      return JSON.parse(
+        call(
+          "wasm_describe_leaf_commit",
+          JSON.stringify({
+            before: before === null || before === undefined ? null : String(before),
+            after: String(after ?? ""),
+            path: String(path ?? "study.leaf"),
+          }),
+        ),
+      );
+    },
+    resolveCommitMessage(before, after, options = {}) {
+      return call(
+        "wasm_resolve_commit_message",
+        JSON.stringify({
+          before: before === null || before === undefined ? null : String(before),
+          after: String(after ?? ""),
+          message: options.message ?? null,
+          path: options.path ?? "study.leaf",
+          includeBody: Boolean(options.includeBody),
+        }),
+      );
+    },
+
+    // --- Canon & References (v11n: eng, 85 books) ---
+    booksCatalog() {
+      if (!cachedBooks) {
+        cachedBooks = JSON.parse(call("wasm_books_catalog", ""));
+      }
+      return cachedBooks;
+    },
+    engVerseCounts,
+    engMaxVerse(book, chapter) {
+      const counts = engVerseCounts()[String(book ?? "").toUpperCase()];
+      if (!counts || chapter < 1 || chapter > counts.length) return null;
+      return counts[chapter - 1] ?? null;
+    },
+    parseRef(raw) {
+      const out = call("wasm_parse_ref", String(raw ?? ""));
+      return out === "null" || !out ? null : JSON.parse(out);
+    },
+    expandRef(ref) {
+      const out = call("wasm_expand_ref", String(ref ?? ""));
+      return out ? JSON.parse(out) : [];
+    },
+    refInScope(ref, scope) {
+      return call("wasm_ref_in_scope", JSON.stringify({ ref: String(ref ?? ""), scope: String(scope ?? "") })) === "1";
+    },
+    humanRefLabel(ref) {
+      return call("wasm_human_ref_label", String(ref ?? ""));
+    },
+    compareRefs(a, b) {
+      const n = Number(call("wasm_compare_canonical_ref", JSON.stringify({ a: String(a ?? ""), b: String(b ?? "") })));
+      return n < 0 ? -1 : n > 0 ? 1 : 0;
+    },
+    buildVerseRange(anchor, focus) {
+      return JSON.parse(
+        call("wasm_build_verse_range", JSON.stringify({ anchor: String(anchor ?? ""), focus: String(focus ?? "") })),
+      );
+    },
+
+    // --- Part II Queries & Declarative Rules ---
+    validateWhere(expr) {
+      const err = call("wasm_validate_where", String(expr ?? ""));
+      return err ? err : null;
+    },
+    liftQuery(raw) {
+      const out = call("wasm_lift_query", String(raw ?? ""));
+      return out ? out : null;
+    },
+    parseQueryParts(raw) {
+      return JSON.parse(call("wasm_parse_query_parts", String(raw ?? "")));
+    },
+    loadCorpus(tsvOrVerses) {
+      const tsv = serializeCorpusInput(tsvOrVerses);
+      return Number(call("wasm_load_corpus", tsv)) || 0;
+    },
+    query(sourceOrFilesOrDoc, expr, options = {}) {
+      const payload = docRequest(sourceOrFilesOrDoc, {
+        query: String(expr ?? ""),
+        activeTranslation: options.activeTranslation ?? "BSB",
+        includeComputedRules: Boolean(options.includeComputedRules),
+      });
+      return JSON.parse(call("wasm_evaluate_query", JSON.stringify(payload)));
+    },
+    evaluateRules(sourceOrFilesOrDoc, options = {}) {
+      const payload = docRequest(sourceOrFilesOrDoc, {
+        activeTranslation: options.activeTranslation ?? "BSB",
+      });
+      const out = call("wasm_evaluate_rules", JSON.stringify(payload));
+      return out ? JSON.parse(out) : [];
+    },
+    applyTagRules(sourceOrFilesOrDoc, options = {}) {
+      const payload = docRequest(sourceOrFilesOrDoc, {
+        activeTranslation: options.activeTranslation ?? "BSB",
+      });
+      return JSON.parse(call("wasm_apply_tag_rules", JSON.stringify(payload)));
+    },
+
+    // --- 2-Way Document Mutations & IntelliSense ---
+    applyMutation(payload) {
+      return call("wasm_apply_mutation", JSON.stringify(payload ?? {}));
+    },
+    completeLeaf(request) {
+      return JSON.parse(call("wasm_complete_leaf", JSON.stringify(request ?? {})));
+    },
+    suggestKeywords(request) {
+      return JSON.parse(call("wasm_suggest_script_keywords", JSON.stringify(request ?? {})));
+    },
+
+    // --- Importers & Exporters (interleaf-import) ---
+    detectImportFormat(content, filename = null) {
+      return call("wasm_detect_import_format", JSON.stringify({ content: String(content ?? ""), filename }));
+    },
+    mapColorToStyle(raw, fallback = "gold") {
+      return call("wasm_map_color_to_style", JSON.stringify({ raw: raw ?? null, fallback }));
+    },
+    normalizeDate(raw) {
+      if (!raw) return null;
+      const out = call("wasm_normalize_date", String(raw));
+      return out ? out : null;
+    },
+    normalizeExternalRef(raw) {
+      const out = call("wasm_normalize_external_ref", String(raw ?? ""));
+      return out === "null" || !out ? null : JSON.parse(out);
+    },
+    importToLeaf(content, options = {}) {
+      return JSON.parse(call("wasm_import_to_leaf", JSON.stringify({ content: String(content ?? ""), options })));
+    },
+    exportMarkdown(source, options = {}) {
+      return call("wasm_export_markdown", JSON.stringify({ source: String(source ?? ""), options }));
+    },
+    exportObsidian(source, options = {}) {
+      return JSON.parse(call("wasm_export_obsidian", JSON.stringify({ source: String(source ?? ""), options })));
+    },
+    exportHtml(source, options = {}) {
+      return call("wasm_export_html", JSON.stringify({ source: String(source ?? ""), options }));
+    },
+    exportCsv(source) {
+      return call("wasm_export_csv", String(source ?? ""));
+    },
+    exportJson(source) {
+      return call("wasm_export_json", String(source ?? ""));
+    },
+  });
+}
+
+/**
+ * Synchronously instantiates an Interleaf engine from a precompiled
+ * `WebAssembly.Module`, `WebAssembly.Instance`, or `ArrayBuffer`/`Uint8Array`.
+ *
+ * Ideal for Cloudflare Workers (`import wasm from "interleaf/wasm"`) and Node/Bun.
+ */
+export function createInterleafSync(wasmModuleOrBytes) {
+  if (wasmModuleOrBytes instanceof WebAssembly.Instance) {
+    return buildEngine(wasmModuleOrBytes);
+  }
+  if (wasmModuleOrBytes instanceof WebAssembly.Module) {
+    return buildEngine(new WebAssembly.Instance(wasmModuleOrBytes, {}));
+  }
+  const bytes = toBytes(wasmModuleOrBytes);
+  if (!bytes) {
+    throw new TypeError("createInterleafSync expects a WebAssembly.Module, WebAssembly.Instance, or ArrayBuffer/Uint8Array");
+  }
+  return buildEngine(new WebAssembly.Instance(new WebAssembly.Module(bytes), {}));
+}
+
+/**
+ * Loads `interleaf_wasm.wasm` from the bundled package binary (default) or a
+ * custom URL, `Response`, `ArrayBuffer`/`Uint8Array`, `WebAssembly.Module`, or
+ * `WebAssembly.Instance`, returning an isolated synchronous `.leaf` engine.
+ */
+export async function loadInterleaf(wasmInput = new URL("./interleaf_wasm.wasm", import.meta.url)) {
+  const instance = await instantiateWasm(wasmInput);
+  return buildEngine(instance);
+}

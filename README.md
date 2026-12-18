@@ -44,12 +44,13 @@ Separated by change rate so the durable core stays small and finishable while br
 * **`SPEC.md`** — Formal v0.1 specification split into **Part I (Core Data Format)** and **Part II (Optional Rules & Query Layer)**, plus diagnostic codes and conformance rules.
 * **`vectors/v0.1.json`** — Self-contained, language-agnostic conformance test suite (118 vectors + `queryFixture` across refs, cross-chapter spans, strict blame, multi-line `note:`, read logs, per-statement `[tr]`, and positive + negative queries), verified by both Rust (`cargo test`) and TypeScript (`bun run test:vectors`).
 * **`crates/`** — **Zero-external-crate (`std`-only) Rust workspace:**
-  * **`crates/interleaf-core/`** — Pure format engine (`v11n: eng` 1,189-chapter table, canonical refs, parser, strict blame, formatter, workspace merge/order, and corpus-free query engine). Zero external crates.
+  * **`crates/interleaf-core/`** — Pure format engine (`v11n: eng` 85-book table, canonical refs, parser, strict blame, formatter, canonicalizer, 3-way sync merge, 2-way mutators, and query engine). Zero external crates.
   * **`crates/interleaf-import/`** — Consumable third-party bridges: multi-format importers (`route.bible` Selah Vault v2 `.jsonl` + `/v2/bootstrap`, Markdown/Obsidian, HTML for Logos/AndBible, Olive Tree & Readwise CSV/TSV, YouVersion, TSK/OpenBible, JSON, and `stdin`/clipboard text) and zero-dependency Markdown, Obsidian vault, self-contained printable HTML, RFC 4180 CSV, and JSON exporters.
-  * **`crates/interleaf-wasm/`** — Zero-dep WASM bridge running the **single-source-of-truth Rust engine** in the browser, the Cloudflare Worker / SQLite Durable Object, and the `leaf` CLI/TUI (`parse_document`, `format_document`, `canonicalize_document`, `serialize_document`, `merge_leaf_for_sync`, `order_document`, `combine_documents`, `validate_where`, `evaluate_query`, importers, and exporters—zero duplicate engine).
+  * **`crates/interleaf-wasm/`** — Internal WASM bridge running the **single-source-of-truth Rust engine** in the browser, the Cloudflare Worker / SQLite Durable Object, the `interleaf` npm package, and the `leaf` Go CLI/library.
+  * **`crates/interleaf-ffi/`** — C ABI static library (`include/interleaf_ffi.h`) exposing the exact same Rust core to native Swift/iOS/macOS and C FFI hosts.
+* **`packages/interleaf/`** — **Standalone zero-dependency npm/WASM package** (`index.js`, `index.d.ts`, `interleaf_wasm.wasm`, plus `interleaf/wasm` export for Cloudflare Workers and bundlers; also mirrored at `/interleaf-core.mjs` and `/interleaf-core.d.ts`).
 * **`worker/`** — Cloudflare Worker + **SQLite Durable Object (`UserLeafDO`)** running `interleaf_wasm.wasm` + donated optional `route.bible` auth layer (`DB`: `selah-vault-auth`) exposing the minimal public **`/v1/leaf`** API (`GET`/`PATCH`/`PUT`, `ETag`/`304`, `?q=` queries, `interleaf-poke-v1` Hibernatable WebSocket pokes), **OpenAPI 3.1 (`/openapi.json`)**, **Streamable HTTP MCP (`/mcp`)**, Personal Access Tokens, RFC 9728 / stateless RFC 7591 OAuth 2.1 + PKCE, and strict `leaf:propose` provenance enforcement.
-* **`cli/`** — **The single zero-CGo Interleaf CLI, Bubbletea TUI, and stdio MCP server (`leaf`)**, styled in Interleaf's Uncut Washi Sheet palette and embedding `interleaf_wasm.wasm` via `wazero`. Works **100% offline with local `.leaf` files** (`check`, `info`, `fmt`, `query`, `merge`, `import`, `export`, `sync`, `bench`, `mark`, `note`, `log`, `xref`, `verify`, `edit`, `passage`, `leaf mcp`) and syncs seamlessly over `/v1/leaf` with browser OAuth 2.1 PKCE or Personal Access Tokens.
-* **`scripts/interleaf-core.mjs`** — Zero-dependency standalone JS/TS client wrapper around `interleaf_wasm.wasm` (published at `/interleaf-core.mjs`).
+* **`cli/`** — **The single zero-CGo Interleaf CLI, Bubbletea TUI, stdio MCP server (`leaf`), and importable Go library (`github.com/dpshde/interleaf/cli/leaf`)**, embedding `interleaf_wasm.wasm` via `wazero`. Works **100% offline with local `.leaf` files** (`check`, `info`, `fmt`, `query`, `merge`, `import`, `export`, `sync`, `bench`, `mark`, `note`, `log`, `xref`, `verify`, `edit`, `passage`, `leaf mcp`) and syncs seamlessly over `/v1/leaf` with browser OAuth 2.1 PKCE or Personal Access Tokens.
 * **`editors/interleaf.tmLanguage.json`** — TextMate syntax grammar for VS Code, Shiki, Obsidian, and docs sites.
 * **`src/`** — **Interleaf Web Reader** (replaceable client built on **Effect UI**, consuming `interleaf-wasm`):
   * Flowing USFM book paragraphs + optional Verse-by-Verse (`VBV`) view
@@ -72,6 +73,17 @@ bunx cf workers secrets update GITHUB_CLIENT_SECRET --worker interleaf --type se
 bunx cf workers secrets update GITHUB_APP_SLUG --worker interleaf --type secret_text --text "<app-slug>"
 bunx cf workers secrets update BACKUP_ENCRYPTION_KEY --worker interleaf --type secret_text --text "<random-secret>"
 ```
+
+---
+
+## Libraries & Embedding
+
+Every platform embeds the same zero-dependency Rust core rather than duplicating parser or versification logic:
+
+- **JavaScript / TypeScript (`packages/interleaf`):** Zero-dependency ESM + TypeScript definitions wrapping `interleaf_wasm.wasm` for Node 18+, Bun, Deno, browsers, Obsidian plugins, VS Code extensions, and Cloudflare Workers (`loadInterleaf()` or `createInterleafSync(wasmModule)` via `interleaf/wasm`).
+- **Rust (`crates/interleaf-core`, `crates/interleaf-import`):** `std`-only crates (`interleaf-core` has zero external dependencies).
+- **Go (`github.com/dpshde/interleaf/cli/leaf`):** Pure Go (`CGO_ENABLED=0`) wrapper over embedded `interleaf_wasm.wasm` via `wazero`, decoupled from the CLI's offline BSB corpus.
+- **C / Swift (`crates/interleaf-ffi`):** C ABI header (`crates/interleaf-ffi/include/interleaf_ffi.h`) and iOS/macOS `InterleafCore.xcframework` (`mise run ios:core`).
 
 ---
 
@@ -163,7 +175,12 @@ cargo test --manifest-path crates/Cargo.toml -p interleaf-core
 mise run check:all
 
 # Or individual mise tasks (`mise tasks` to list all)
-mise run check        # TypeScript, conformance vectors, Rust tests, build, agentic checks
+mise run check        # TypeScript, conformance vectors, npm package, Rust tests, build, agentic checks
+mise run check:all    # Full gate: Web, Rust, WASM, npm package, /v1/leaf + /mcp API, and Go CLI/library
+mise run check:crates # Rust doctests + crates.io workspace dry-run (interleaf-core & interleaf-import)
+mise run sync         # Keep WASM, packages/interleaf, cli/leaf, LICENSE, versions, /docs, and PWA in sync
+mise run pkg:version -- 0.2.0 # Bump version in lockstep across Cargo, Cargo.lock, npm, and root workspace
+mise run publish:packages     # Publish interleaf-core, interleaf-import (crates.io), and interleaf (npm)
 mise run check:api    # UserLeafDO + /v1/leaf, /openapi.json, /mcp, RFC 9728/7591, PATs, WASM
 mise run tui:test     # Go vet + unit tests for local .leaf engine, /v1/leaf client, MCP, and TUI
 mise run mcp          # Run local/remote stdio MCP server (`mise run mcp -- ../examples/romans-8-study.leaf`)

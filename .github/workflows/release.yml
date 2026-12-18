@@ -19,51 +19,21 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup mise
-        uses: jdx/mise-action@v2
-        with:
-          install: false
+      - name: Setup toolchain
+        uses: ./.github/actions/setup
 
-      - name: Setup Rust (stable + wasm32-unknown-unknown)
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: wasm32-unknown-unknown
+      - name: Verify tag matches package version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          TAG_VER="${GITHUB_REF_NAME#v}"
+          PKG_VER="$(node -p 'JSON.parse(require("fs").readFileSync("packages/interleaf/package.json","utf8")).version')"
+          if [ "$TAG_VER" != "$PKG_VER" ]; then
+            echo "Tag v${TAG_VER} does not match package version ${PKG_VER} (run 'mise run pkg:version -- ${TAG_VER}')" >&2
+            exit 1
+          fi
 
-      - name: Cache Cargo dependencies and artifacts
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: crates -> target
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: latest
-
-      - name: Cache Bun packages
-        uses: actions/cache@v4
-        with:
-          path: ~/.bun/install/cache
-          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-bun-
-
-      - name: Setup Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: cli/go.mod
-          cache: true
-          cache-dependency-path: cli/go.sum
-
-      - name: Install JS dependencies
-        run: bun install --frozen-lockfile
-
-      - name: Verify full test & conformance suite
-        run: mise run check:all
+      - name: Verify full suite & crates.io packaging
+        run: mise run check:all check:crates
 
       - name: Cross-compile static leaf release tarballs
         env:

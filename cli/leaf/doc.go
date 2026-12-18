@@ -11,8 +11,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/dpshde/interleaf/cli/internal/bible"
 )
 
 // Blame records strict authorship and human verification provenance.
@@ -508,21 +506,46 @@ func MergeForSync(local, remote string, base *string) (SyncMergeResult, error) {
 	return res, nil
 }
 
-var corpusLoadOnce sync.Once
+var (
+	corpusMu            sync.Mutex
+	corpusLoaded        bool
+	defaultCorpusLoader func() string
+)
+
+// SetDefaultCorpusLoader registers an optional lazy TSV corpus provider invoked
+// once before evaluating `verses` queries when no corpus has been loaded yet.
+func SetDefaultCorpusLoader(fn func() string) {
+	corpusMu.Lock()
+	defer corpusMu.Unlock()
+	defaultCorpusLoader = fn
+}
+
+// LoadCorpusTSV loads a tab-separated verse corpus (`ref\tbsb[\tkjv[\tstrongs[\tentities]]]`)
+// into the embedded Rust WASM engine for `verses` queries and rule evaluation.
+func LoadCorpusTSV(tsv string) (int, error) {
+	out, err := callWasm("wasm_load_corpus", tsv)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := strconv.Atoi(strings.TrimSpace(out))
+	corpusMu.Lock()
+	corpusLoaded = n > 0
+	corpusMu.Unlock()
+	return n, nil
+}
 
 func ensureWasmCorpusLoaded() {
-	corpusLoadOnce.Do(func() {
-		verses := bible.AllVerses()
-		var sb strings.Builder
-		sb.Grow(len(verses) * 140)
-		for _, v := range verses {
-			sb.WriteString(v.Ref)
-			sb.WriteByte('\t')
-			sb.WriteString(v.Text)
-			sb.WriteByte('\n')
-		}
-		_, _ = callWasm("wasm_load_corpus", sb.String())
-	})
+	corpusMu.Lock()
+	if corpusLoaded || defaultCorpusLoader == nil {
+		corpusMu.Unlock()
+		return
+	}
+	loader := defaultCorpusLoader
+	corpusMu.Unlock()
+
+	if tsv := loader(); tsv != "" {
+		_, _ = LoadCorpusTSV(tsv)
+	}
 }
 
 // LiftQuery lifts a targetless or `all` Part II query (e.g. `ref in ROM.8 contains "condemnation"`,

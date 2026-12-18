@@ -29,17 +29,24 @@ assert(
   "Duplicate TS versification table src/core/v11n-eng.ts must not exist; Rust interleaf-core via WASM is the single source of truth",
 );
 
-// 2. Embedded CLI WASM must match freshly built browser/JS WASM byte-for-byte.
+// 2. Embedded CLI WASM and standalone npm package WASM must match freshly built browser/JS WASM byte-for-byte.
 const srcWasmPath = path.join(ROOT, "src/core/interleaf_wasm.wasm");
-const cliWasmGzPath = path.join(ROOT, "cli/internal/leaf/interleaf_wasm.wasm.gz");
+const pkgWasmPath = path.join(ROOT, "packages/interleaf/interleaf_wasm.wasm");
+const cliWasmGzPath = path.join(ROOT, "cli/leaf/interleaf_wasm.wasm.gz");
 assert(fs.existsSync(srcWasmPath), "Missing src/core/interleaf_wasm.wasm (run bun run build:wasm)");
-assert(fs.existsSync(cliWasmGzPath), "Missing cli/internal/leaf/interleaf_wasm.wasm.gz (run bun run build:wasm)");
+assert(fs.existsSync(pkgWasmPath), "Missing packages/interleaf/interleaf_wasm.wasm (run bun run build:wasm)");
+assert(fs.existsSync(cliWasmGzPath), "Missing cli/leaf/interleaf_wasm.wasm.gz (run bun run build:wasm)");
 
 const srcWasmHash = crypto.createHash("sha256").update(fs.readFileSync(srcWasmPath)).digest("hex");
+const pkgWasmHash = crypto.createHash("sha256").update(fs.readFileSync(pkgWasmPath)).digest("hex");
 const cliWasmHash = crypto
   .createHash("sha256")
   .update(zlib.gunzipSync(fs.readFileSync(cliWasmGzPath)))
   .digest("hex");
+assert(
+  srcWasmHash === pkgWasmHash,
+  `packages/interleaf/interleaf_wasm.wasm hash (${pkgWasmHash.slice(0, 12)}) does not match src/core/interleaf_wasm.wasm (${srcWasmHash.slice(0, 12)})`,
+);
 assert(
   srcWasmHash === cliWasmHash,
   `Embedded CLI WASM hash (${cliWasmHash.slice(0, 12)}) does not match src/core/interleaf_wasm.wasm (${srcWasmHash.slice(0, 12)})`,
