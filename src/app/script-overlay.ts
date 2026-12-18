@@ -1,0 +1,479 @@
+import type { View } from "effect/ui";
+import type { Html } from "effect/ui/html";
+import { expandRefToVerses, humanRefLabel, parseRef, type Translation } from "../core/bible";
+import type { FindMatch } from "../core/find-replace";
+import type { LineCursorOverlay } from "../core/multi-cursor";
+import { VERSE_BY_REF } from "../demo-provider";
+import type { HighlightToken } from "../study-tools-types";
+import { type Model, type Msg, renderRefLink, renderTextWithAtRefs } from "./def";
+
+export interface CaretAnchorPos {
+  readonly left: number;
+  readonly top: number;
+  readonly flipUp: boolean;
+}
+
+const MIRROR_STYLE_PROPS = [
+  "direction",
+  "box-sizing",
+  "width",
+  "overflow-x",
+  "overflow-y",
+  "border-top-width",
+  "border-right-width",
+  "border-bottom-width",
+  "border-left-width",
+  "padding-top",
+  "padding-right",
+  "padding-bottom",
+  "padding-left",
+  "font-style",
+  "font-variant",
+  "font-weight",
+  "font-stretch",
+  "font-size",
+  "line-height",
+  "font-family",
+  "text-align",
+  "text-transform",
+  "text-indent",
+  "letter-spacing",
+  "word-spacing",
+  "tab-size",
+] as const;
+
+let cachedCaretMirror: HTMLDivElement | null = null;
+
+export function measureEditorCaretAnchor(
+  text: string,
+  anchorIndex: number,
+  itemCount: number,
+): CaretAnchorPos | null {
+  if (typeof document === "undefined" || typeof window === "undefined") return null;
+  const ta = document.querySelector<HTMLTextAreaElement>(
+    ".raw-editor-host .code-raw-layer, .code-stage .code-raw-layer",
+  );
+  if (!ta) return null;
+
+  // Snapshot computed styles BEFORE touching the DOM so we never interleave
+  // live getComputedStyle reads with style mutations (avoids 26x layout thrash
+  // and Blink's first-append style-recalc staleness).
+  const cs = window.getComputedStyle(ta);
+  const styleSnap: Record<string, string> = {};
+  for (const prop of MIRROR_STYLE_PROPS) {
+    styleSnap[prop] = cs.getPropertyValue(prop);
+  }
+  const parsedLh = parseFloat(styleSnap["line-height"]);
+  const parsedFs = parseFloat(styleSnap["font-size"]) || 13.5;
+  const lineHeight = Number.isFinite(parsedLh) ? parsedLh : parsedFs * 1.72;
+  const taWidth = ta.clientWidth;
+  const taScrollLeft = ta.scrollLeft;
+  const taScrollTop = ta.scrollTop;
+
+  const isFresh = !cachedCaretMirror || !cachedCaretMirror.isConnected;
+  const mirror = isFresh ? document.createElement("div") : cachedCaretMirror!;
+  if (isFresh) {
+    mirror.setAttribute("aria-hidden", "true");
+    mirror.style.position = "fixed";
+    mirror.style.top = "-9999px";
+    mirror.style.left = "-9999px";
+    mirror.style.visibility = "hidden";
+    mirror.style.pointerEvents = "none";
+    mirror.style.whiteSpace = "pre-wrap";
+    mirror.style.wordWrap = "break-word";
+    mirror.style.overflowWrap = "break-word";
+    cachedCaretMirror = mirror;
+  }
+  for (const prop of MIRROR_STYLE_PROPS) {
+    mirror.style.setProperty(prop, styleSnap[prop]);
+  }
+  if (taWidth > 0) {
+    mirror.style.width = `${taWidth}px`;
+  }
+
+  const clamped = Math.max(0, Math.min(anchorIndex, text.length));
+  mirror.textContent = text.slice(0, clamped);
+  const marker = document.createElement("span");
+  const nextCh = text.slice(clamped, clamped + 1);
+  // Use a real glyph (next character or NBSP) so Chromium never collapses an empty/ZWSP inline box to (0,0)
+  marker.textContent = nextCh && nextCh !== "\n" && nextCh !== "\r" ? nextCh : "\u00a0";
+  mirror.appendChild(marker);
+  if (isFresh) {
+    document.body.appendChild(mirror);
+  }
+
+  const mirrorRect = mirror.getBoundingClientRect();
+  const markerRect = marker.getBoundingClientRect();
+  const rawLeft = markerRect.left - mirrorRect.left - taScrollLeft;
+  const rawTop = markerRect.top - mirrorRect.top - taScrollTop;
+
+  const taRect = ta.getBoundingClientRect();
+  const scrollEl = ta.closest<HTMLElement>(".code-scroll");
+  const scrollRect = scrollEl?.getBoundingClientRect();
+  const vvHeight = window.visualViewport?.height ?? window.innerHeight;
+  const dockReserve = window.innerWidth <= 640 ? 24 : 92;
+  const safeBottom = Math.min(scrollRect ? scrollRect.bottom : vvHeight, vvHeight - dockReserve);
+  const safeTop = Math.max(scrollRect ? scrollRect.top : 0, 68);
+
+  const estimatedPopHeight = Math.min(286, Math.max(1, Math.min(itemCount, 8)) * 31 + 38);
+  const caretViewportTop = taRect.top + rawTop;
+  const caretViewportBottom = caretViewportTop + lineHeight;
+
+  const spaceBelow = safeBottom - caretViewportBottom;
+  const spaceAbove = caretViewportTop - safeTop;
+  const flipUp = spaceBelow < estimatedPopHeight && spaceAbove > spaceBelow;
+
+  const stageWidth = ta.clientWidth || 320;
+  const popWidth = Math.min(360, Math.max(220, window.innerWidth - 24));
+  const maxLeft = Math.max(8, stageWidth - popWidth - 8);
+  const left = Math.max(8, Math.min(rawLeft, maxLeft));
+  const top = flipUp ? Math.max(8, rawTop - 5) : rawTop + lineHeight + 5;
+
+  return {
+    left: Math.round(left),
+    top: Math.round(top),
+    flipUp,
+  };
+}
+
+export interface RawRefPreview {
+  readonly label: string;
+  readonly translation: Translation;
+  readonly chaptersToLoad: readonly string[];
+  readonly verses: readonly { readonly ref: string; readonly verse: number; readonly text: string }[];
+  readonly remaining: number;
+  readonly loading: boolean;
+}
+
+export function resolveRawRefPreview(
+  canonicalRef: string,
+  translation: Translation,
+): RawRefPreview | null {
+  const parsed = parseRef(canonicalRef);
+  if (!parsed) return null;
+  const maxShown =
+    parsed.chapter === null
+      ? 3
+      : parsed.verseStart === null
+        ? 4
+        : (parsed.verseEnd !== null && parsed.verseEnd !== parsed.verseStart) ||
+            (parsed.endChapter !== null && parsed.endChapter !== parsed.chapter)
+          ? 6
+          : 1;
+  const allRefs = expandRefToVerses(parsed.chapter === null ? `${parsed.book}.1` : parsed.canonical);
+  const sliceRefs = allRefs.slice(0, maxShown);
+  const chapters = new Set<string>();
+  const verses: { ref: string; verse: number; text: string }[] = [];
+  let missingActive = false;
+
+  for (const vr of sliceRefs) {
+    const parts = vr.split(".");
+    if (parts.length >= 2) chapters.add(`${parts[0]}.${parts[1]}`);
+    const entry = VERSE_BY_REF.get(vr);
+    const trText = entry?.text[translation];
+    if (!trText) missingActive = true;
+    const text = trText ?? entry?.text.BSB ?? "";
+    if (entry && text) verses.push({ ref: vr, verse: entry.verse, text });
+  }
+  if (chapters.size === 0) chapters.add(`${parsed.book}.${parsed.chapter ?? 1}`);
+
+  return {
+    label: humanRefLabel(parsed.canonical),
+    translation,
+    chaptersToLoad: Array.from(chapters),
+    verses,
+    remaining: Math.max(0, allRefs.length - verses.length),
+    loading: sliceRefs.length > 0 && (verses.length === 0 || missingActive),
+  };
+}
+
+export function renderRawRefHoverPopover(h: Html.H<Msg>, model: Model) {
+  const hover = model.rawRefHover;
+  if (!hover || model.viewMode !== "raw" || model.editorCursors.length > 1) return null;
+  const preview = resolveRawRefPreview(hover.ref, model.translation);
+  if (!preview) return null;
+
+  const winW = typeof window !== "undefined" ? window.innerWidth : 1280;
+  const winH = typeof window !== "undefined" ? window.innerHeight : 800;
+  const popW = Math.min(376, Math.max(240, winW - 24));
+  const left = Math.round(Math.max(12, Math.min(hover.x - 16, winW - popW - 12)));
+  const flipUp = winH - hover.y < 220 && hover.y > winH - hover.y;
+  const posStyle = flipUp
+    ? `left:${left}px;bottom:${Math.round(Math.max(12, winH - hover.y + 14))}px;width:${popW}px`
+    : `left:${left}px;top:${Math.round(Math.max(12, hover.y + 16))}px;width:${popW}px`;
+
+  return h.aside
+    .class("raw-ref-hover-card")
+    .attr("role", "tooltip")
+    .attr("style", posStyle)
+    .children(
+      h.div.class("raw-ref-hover-head").children(
+        h.span.class("raw-ref-hover-ref").children(preview.label),
+        h.span.class("raw-ref-hover-tr").children(preview.translation),
+      ),
+      h.div.class("raw-ref-hover-body").children(
+        ...(preview.verses.length > 0
+          ? preview.verses.map((v) =>
+              h.span.key(`rhv:${v.ref}`).children(
+                h.sup.class("raw-ref-hover-vnum").children(String(v.verse)),
+                `${v.text} `,
+              ),
+            )
+          : [h.span.class("raw-ref-hover-muted").children(preview.loading ? `Loading ${preview.label}…` : "Text unavailable")]),
+        preview.verses.length > 0 && preview.remaining > 0
+          ? h.div.class("raw-ref-hover-more").children(`+ ${preview.remaining} more verse${preview.remaining === 1 ? "" : "s"}`)
+          : null,
+      ),
+    );
+}
+
+export interface LineMatchSpan {
+  readonly colStart: number;
+  readonly colEnd: number;
+  readonly active: boolean;
+}
+
+export function buildLineMatchMap(
+  text: string,
+  matches: readonly FindMatch[],
+  activeIdx: number,
+): Map<number, LineMatchSpan[]> {
+  const byLine = new Map<number, LineMatchSpan[]>();
+  const pushSpan = (line: number, colStart: number, colEnd: number, active: boolean) => {
+    if (colEnd <= colStart) return;
+    let arr = byLine.get(line);
+    if (!arr) {
+      arr = [];
+      byLine.set(line, arr);
+    }
+    arr.push({ colStart, colEnd, active });
+  };
+  for (let i = 0; i < matches.length; i++) {
+    const m = matches[i];
+    const active = i === activeIdx;
+    if (m.end <= m.start) continue;
+    const raw = text.slice(m.start, m.end);
+    if (!raw.includes("\n")) {
+      pushSpan(m.line, m.col - 1, m.col - 1 + raw.length, active);
+    } else {
+      const segs = raw.split("\n");
+      for (let si = 0; si < segs.length; si++) {
+        const c0 = si === 0 ? m.col - 1 : 0;
+        pushSpan(m.line + si, c0, c0 + segs[si].length, active);
+      }
+    }
+  }
+  return byLine;
+}
+
+function renderScriptStringToken(
+  h: Html.H<Msg>,
+  text: string,
+  keyPrefix: string,
+): Array<View.Content<Msg>> {
+  if (!text.includes("[[") && !text.includes("@")) return [h.text(text)];
+  const parts: Array<View.Content<Msg>> = [];
+  const re = /\[\[([^\]]+)\]\]/g;
+  let last = 0;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) !== null) {
+    const start = m.index;
+    if (start > last) {
+      parts.push(
+        ...renderTextWithAtRefs(h, text.slice(last, start), `${keyPrefix}:a:${last}`, "tok-anchor-link", true),
+      );
+    }
+    const inner = m[1];
+    const parsed = parseRef(inner);
+    if (parsed) {
+      parts.push(
+        h.text("[["),
+        renderRefLink(h, `${keyPrefix}:w:${start}`, parsed.canonical, inner, "tok-ref-link", {
+          hoverPreview: true,
+        }),
+        h.text("]]"),
+      );
+    } else {
+      parts.push(h.text(m[0]));
+    }
+    last = start + m[0].length;
+  }
+  if (last < text.length) {
+    parts.push(...renderTextWithAtRefs(h, text.slice(last), `${keyPrefix}:a:${last}`, "tok-anchor-link", true));
+  }
+  return parts;
+}
+
+function renderTextWithOverlays(
+  h: Html.H<Msg>,
+  text: string,
+  tokStart: number,
+  lineMatches: readonly LineMatchSpan[] | null,
+  lineCursors: LineCursorOverlay | null,
+  keyPrefix: string,
+): Array<View.Content<Msg>> {
+  const tokEnd = tokStart + text.length;
+  const ptSet = new Set<number>([tokStart, tokEnd]);
+  if (lineMatches) {
+    for (const m of lineMatches) {
+      if (m.colEnd <= tokStart || m.colStart >= tokEnd) continue;
+      ptSet.add(Math.max(tokStart, m.colStart));
+      ptSet.add(Math.min(tokEnd, m.colEnd));
+    }
+  }
+  const sels = lineCursors?.selections ?? [];
+  for (const s of sels) {
+    if (s.colEnd <= tokStart || s.colStart >= tokEnd) continue;
+    ptSet.add(Math.max(tokStart, s.colStart));
+    ptSet.add(Math.min(tokEnd, s.colEnd));
+  }
+  const caretSet = new Set<number>();
+  if (lineCursors) {
+    for (const c of lineCursors.carets) {
+      if (c >= tokStart && c < tokEnd) {
+        ptSet.add(c);
+        caretSet.add(c);
+      }
+    }
+  }
+  const pts = Array.from(ptSet).sort((a, b) => a - b);
+  const out: Array<View.Content<Msg>> = [];
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i];
+    if (a < tokEnd && caretSet.has(a)) {
+      out.push(
+        h.span
+          .key(`${keyPrefix}:mc:${a}`)
+          .class("code-mc-caret")
+          .attr("aria-hidden", "true"),
+      );
+    }
+    if (i + 1 < pts.length) {
+      const b = pts[i + 1];
+      if (b > a) {
+        const seg = text.slice(a - tokStart, b - tokStart);
+        const inMcSel = sels.some((s) => s.colStart <= a && s.colEnd >= b);
+        const match = lineMatches?.find((m) => m.colStart <= a && m.colEnd >= b) ?? null;
+        if (inMcSel) {
+          out.push(
+            h.mark
+              .key(`${keyPrefix}:ms:${a}`)
+              .class("code-mc-sel", match && "code-find-match")
+              .children(seg),
+          );
+        } else if (match) {
+          out.push(
+            h.mark
+              .key(`${keyPrefix}:fm:${a}`)
+              .class("code-find-match", match.active && "is-active")
+              .children(seg),
+          );
+        } else {
+          out.push(h.text(seg));
+        }
+      }
+    }
+  }
+  return out.length > 0 ? out : [h.text(text)];
+}
+
+export function renderCodeHighlightLayer(
+  h: Html.H<Msg>,
+  tokenLines: ReadonlyArray<readonly HighlightToken[]>,
+  guideKey: string,
+  lineMatchesByLine: ReadonlyMap<number, readonly LineMatchSpan[]> | null = null,
+  lineCursorsByLine: ReadonlyMap<number, LineCursorOverlay> | null = null,
+) {
+  const guideLines = guideKey ? new Set(guideKey.split(",").map(Number)) : null;
+  let lineOffset = 0;
+  return h.pre.class("code-hl-layer").children(
+    ...tokenLines.flatMap((lineToks, li) => {
+      const lineNum = li + 1;
+      const curLineStart = lineOffset;
+      const lineMatches = lineMatchesByLine?.get(lineNum) ?? null;
+      const lineCursors = lineCursorsByLine?.get(lineNum) ?? null;
+      let col = 0;
+      const children: Array<View.Content<Msg>> =
+        lineToks.length > 0
+          ? lineToks.map((tok, ti) => {
+              const tokStart = col;
+              const tokEnd = tokStart + tok.text.length;
+              col = tokEnd;
+              const hasMatch =
+                lineMatches !== null &&
+                lineMatches.some((m) => m.colStart < tokEnd && m.colEnd > tokStart);
+              const hasCursor =
+                lineCursors !== null &&
+                (lineCursors.selections.some((s) => s.colStart < tokEnd && s.colEnd > tokStart) ||
+                  lineCursors.carets.some((c) => c >= tokStart && c < tokEnd));
+              if (hasMatch || hasCursor) {
+                const pieces = renderTextWithOverlays(
+                  h,
+                  tok.text,
+                  tokStart,
+                  lineMatches,
+                  lineCursors,
+                  `t:${li}:${ti}`,
+                );
+                return tok.kind === "plain"
+                  ? h.span.key(`t:${li}:${ti}`).children(...pieces)
+                  : h.span.key(`t:${li}:${ti}`).class(`tok-${tok.kind}`).children(...pieces);
+              }
+              if (tok.kind === "plain") return h.text(tok.text);
+              if (tok.kind === "anchor" && tok.text.startsWith("@")) {
+                const parsedAnchor = parseRef(tok.text.slice(1));
+                if (parsedAnchor) {
+                  return renderRefLink(
+                    h,
+                    `t:${li}:${ti}`,
+                    parsedAnchor.canonical,
+                    tok.text,
+                    "tok-anchor tok-anchor-link",
+                    { altClickOffset: curLineStart + tokEnd, hoverPreview: true },
+                  );
+                }
+              }
+              if (tok.kind === "ref") {
+                const parsedRef = parseRef(tok.text);
+                if (parsedRef) {
+                  return renderRefLink(
+                    h,
+                    `t:${li}:${ti}`,
+                    parsedRef.canonical,
+                    tok.text,
+                    "tok-ref tok-ref-link",
+                    { altClickOffset: curLineStart + tokEnd, hoverPreview: true },
+                  );
+                }
+              }
+              if (tok.kind === "string" && (tok.text.includes("[[") || tok.text.includes("@"))) {
+                return h.span
+                  .key(`t:${li}:${ti}`)
+                  .class("tok-string")
+                  .children(...renderScriptStringToken(h, tok.text, `ts:${li}:${ti}`));
+              }
+              return h.span.key(`t:${li}:${ti}`).class(`tok-${tok.kind}`).children(tok.text);
+            })
+          : [h.text("")];
+      if (lineCursors && lineCursors.carets.includes(col)) {
+        children.push(
+          h.span
+            .key(`ln:${li}:eol`)
+            .class("code-mc-caret")
+            .attr("aria-hidden", "true"),
+        );
+      }
+      lineOffset += col + 1;
+      const row = h.span
+        .key(`ln:${li}`)
+        .class(
+          "code-line",
+          guideLines !== null && guideLines.has(lineNum) && "has-guide",
+          lineCursors !== null && "has-mc-line",
+        )
+        .attr("data-line", String(lineNum))
+        .children(...children);
+      return [row, h.text("\n")];
+    }),
+  );
+}
