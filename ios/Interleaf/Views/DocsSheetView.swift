@@ -141,7 +141,8 @@ struct DocsSheetView: View {
               where ref in ROM.8 and strongs = G4151
               mark gold #pneuma
             """,
-            palette: p
+            palette: p,
+            highlightLeaf: true
         )
 
         sectionHeader("ARTIFACTS AT A GLANCE", palette: p)
@@ -395,7 +396,7 @@ struct DocsSheetView: View {
     }
 
     @ViewBuilder
-    private func codeBlock(id: String, title: String, code: String, palette p: ThemePalette) -> some View {
+    private func codeBlock(id: String, title: String, code: String, palette p: ThemePalette, highlightLeaf: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text(title)
@@ -435,13 +436,19 @@ struct DocsSheetView: View {
                 .frame(height: 1)
 
             ScrollView(.horizontal, showsIndicators: false) {
-                Text(code)
-                    .font(InterleafFonts.mono(12))
-                    .foregroundStyle(ThemePalette.sumiInk)
-                    .lineSpacing(3.5)
-                    .textSelection(.enabled)
-                    .padding(12)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                Group {
+                    if highlightLeaf {
+                        Text(AttributedString(LeafHighlighter.highlightSource(code, palette: .ink, fontSize: 12, lineSpacing: 3.5)))
+                    } else {
+                        Text(code)
+                            .font(InterleafFonts.mono(12))
+                            .foregroundStyle(ThemePalette.sumiInk)
+                            .lineSpacing(3.5)
+                    }
+                }
+                .textSelection(.enabled)
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .background(ThemePalette.sumiSurface)

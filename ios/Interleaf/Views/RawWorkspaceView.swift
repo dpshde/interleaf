@@ -24,7 +24,13 @@ struct RawWorkspaceView: View {
     @State private var findUseRegex: Bool = false
     @State private var findActiveIndex: Int = 0
     @State private var findNotice: String? = nil
+    @FocusState private var findFocus: FindField?
     @State private var guideShowAll: Bool = false
+
+    private enum FindField: Hashable {
+        case query
+        case replace
+    }
     @State private var guideActiveIndex: Int = 0
     @State private var jumpedDiagLine: Int? = nil
 
@@ -105,6 +111,9 @@ struct RawWorkspaceView: View {
                                 if findOpen {
                                     store.rawScope = .all
                                     findNotice = nil
+                                    findFocus = .query
+                                } else {
+                                    findFocus = nil
                                 }
                             }
                         } label: {
@@ -255,6 +264,8 @@ struct RawWorkspaceView: View {
                     placeholder: editorPlaceholder,
                     keyboardVisible: keyboardVisible,
                     bridge: editorBridge,
+                    findMatches: findOpen ? findResult.matches : [],
+                    findActiveIndex: safeFindIdx,
                     onOpenRef: { canonicalRef in
                         store.openRefFromRaw(canonicalRef)
                     }
@@ -272,8 +283,8 @@ struct RawWorkspaceView: View {
                 }
             }
 
-            // While typing, dock the tappable IntelliSense + Open Ref chips directly above the native keyboard for 1-thumb reach.
-            if keyboardVisible && (cursorRef != nil || !intelliSense.items.isEmpty) {
+            // While typing in the editor (not in Find/Replace), dock the tappable IntelliSense + Open Ref chips above the keyboard.
+            if keyboardVisible && findFocus == nil && (cursorRef != nil || !intelliSense.items.isEmpty) {
                 ScriptKeywordLegendBar(
                     result: intelliSense,
                     palette: p,
@@ -698,9 +709,12 @@ struct RawWorkspaceView: View {
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled(true)
                             .submitLabel(.search)
+                            .focused($findFocus, equals: .query)
+                            .frame(maxWidth: .infinity)
                             .onChange(of: findQuery) { _, _ in
                                 findActiveIndex = 0
                                 findNotice = nil
+                                scrollToFirstMatchIfNeeded(in: activeText)
                             }
                             .onSubmit {
                                 stepFindMatch(delta: 1, matches: result.matches)
@@ -710,16 +724,19 @@ struct RawWorkspaceView: View {
                             findCaseSensitive.toggle()
                             findActiveIndex = 0
                             findNotice = nil
+                            scrollToFirstMatchIfNeeded(in: activeText)
                         }
                         findOptionChip("ab", isOn: findWholeWord, palette: p, label: "Whole word") {
                             findWholeWord.toggle()
                             findActiveIndex = 0
                             findNotice = nil
+                            scrollToFirstMatchIfNeeded(in: activeText)
                         }
                         findOptionChip(".*", isOn: findUseRegex, palette: p, label: "Use regular expression") {
                             findUseRegex.toggle()
                             findActiveIndex = 0
                             findNotice = nil
+                            scrollToFirstMatchIfNeeded(in: activeText)
                         }
                     }
                     .padding(.horizontal, 8)
@@ -736,6 +753,7 @@ struct RawWorkspaceView: View {
                             .monospacedDigit()
                             .foregroundStyle(result.error != nil || count == 0 ? p.accent : p.inkSoft)
                             .lineLimit(1)
+                            .fixedSize()
                     }
 
                     Button {
@@ -771,6 +789,7 @@ struct RawWorkspaceView: View {
                         .foregroundStyle(p.ink)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled(true)
+                        .focused($findFocus, equals: .replace)
                         .padding(.horizontal, 8)
                         .frame(height: 32)
                         .background(p.bg, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
@@ -797,7 +816,7 @@ struct RawWorkspaceView: View {
                         .opacity(count == 0 || result.error != nil ? 0.4 : 1)
 
                         Button(count > 0 ? "All (\(count))" : "All") {
-                            replaceAllInScript()
+                            replaceAllInActiveScope(activeText)
                         }
                         .font(InterleafFonts.ui(12, weight: .semibold))
                         .monospacedDigit()
@@ -853,12 +872,36 @@ struct RawWorkspaceView: View {
         .accessibilityLabel(label)
     }
 
+    private func scrollToFirstMatchIfNeeded(in activeText: String) {
+        guard findOpen, !findQuery.isEmpty else { return }
+        let res = ScriptFindReplaceEngine.findAll(
+            in: activeText,
+            query: findQuery,
+            caseSensitive: findCaseSensitive,
+            wholeWord: findWholeWord,
+            useRegex: findUseRegex
+        )
+        if let first = res.matches.first {
+            editorBridge.scrollToRange(first)
+        }
+    }
+
     private func stepFindMatch(delta: Int, matches: [NSRange]) {
         guard !matches.isEmpty else { return }
         InterleafHaptics.tap()
         let next = ((findActiveIndex + delta) % matches.count + matches.count) % matches.count
         findActiveIndex = next
         editorBridge.scrollToRange(matches[next])
+    }
+
+    private func applyReplacedText(_ updated: String) {
+        store.presetId = "saved"
+        if store.rawScope == .all {
+            store.source = updated
+            syncChapterDraft(force: true)
+        } else {
+            activeTextBinding.wrappedValue = updated
+        }
     }
 
     private func replaceCurrentMatch(in activeText: String, matches: [NSRange], activeIdx: Int) {
@@ -872,11 +915,6 @@ struct RawWorkspaceView: View {
             wholeWord: findWholeWord,
             useRegex: findUseRegex
         ) else { return }
-        store.rawScope = .all
-        store.presetId = "saved"
-        store.source = updated
-        syncChapterDraft(force: true)
-        InterleafHaptics.tap()
         let remaining = ScriptFindReplaceEngine.findAll(
             in: updated,
             query: findQuery,
@@ -887,16 +925,19 @@ struct RawWorkspaceView: View {
         if remaining.isEmpty {
             findActiveIndex = 0
             findNotice = "Replaced last match"
+            editorBridge.pendingScrollRange = nil
         } else {
             let nextIdx = min(activeIdx, remaining.count - 1)
             findActiveIndex = nextIdx
-            editorBridge.scrollToRange(remaining[nextIdx])
+            editorBridge.pendingScrollRange = remaining[nextIdx]
         }
+        applyReplacedText(updated)
+        InterleafHaptics.tap()
     }
 
-    private func replaceAllInScript() {
+    private func replaceAllInActiveScope(_ activeText: String) {
         let res = ScriptFindReplaceEngine.replaceAll(
-            in: store.source,
+            in: activeText,
             query: findQuery,
             replacement: findReplace,
             caseSensitive: findCaseSensitive,
@@ -904,12 +945,11 @@ struct RawWorkspaceView: View {
             useRegex: findUseRegex
         )
         guard res.error == nil, res.count > 0 else { return }
-        store.rawScope = .all
-        store.presetId = "saved"
-        store.source = res.text
-        syncChapterDraft(force: true)
+        editorBridge.pendingScrollRange = nil
+        applyReplacedText(res.text)
         findActiveIndex = 0
-        findNotice = "Replaced \(res.count) occurrence\(res.count == 1 ? "" : "s")"
+        let scopeSuffix = store.rawScope == .chapter ? " in chapter" : ""
+        findNotice = "Replaced \(res.count) occurrence\(res.count == 1 ? "" : "s")\(scopeSuffix)"
         InterleafHaptics.success()
     }
 }
@@ -943,6 +983,7 @@ final class LeafEditorBridge {
         let clampedLen = max(0, min(range.length, len - clampedLoc))
         let safe = NSRange(location: clampedLoc, length: clampedLen)
         tv.selectedRange = safe
+        tv.layoutIfNeeded()
         tv.scrollRangeToVisible(safe)
         if let startPos = tv.position(from: tv.beginningOfDocument, offset: safe.location) {
             let caret = tv.caretRect(for: startPos)
@@ -1268,6 +1309,8 @@ struct LeafSyntaxEditor: UIViewRepresentable {
     let placeholder: String
     let keyboardVisible: Bool
     var bridge: LeafEditorBridge? = nil
+    var findMatches: [NSRange] = []
+    var findActiveIndex: Int = 0
     var onOpenRef: ((String) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {
@@ -1321,6 +1364,8 @@ struct LeafSyntaxEditor: UIViewRepresentable {
             let prevSelection = tv.selectedRange
             tv.text = text
             LeafHighlighter.applyHighlightingInPlace(to: tv.textStorage, range: nil, palette: palette, fontSize: 14.5)
+            context.coordinator.lastFindSignature = nil
+            context.coordinator.applyFindHighlights(in: tv, matches: findMatches, activeIndex: findActiveIndex, palette: palette)
             tv.typingAttributes = LeafHighlighter.baseSourceAttributes(palette: palette, fontSize: 14.5)
             let maxLoc = (tv.text as NSString).length
             tv.selectedRange = NSRange(location: min(prevSelection.location, maxLoc), length: 0)
@@ -1336,9 +1381,13 @@ struct LeafSyntaxEditor: UIViewRepresentable {
         } else if themeChanged {
             context.coordinator.isUpdating = true
             LeafHighlighter.applyHighlightingInPlace(to: tv.textStorage, range: nil, palette: palette, fontSize: 14.5)
+            context.coordinator.lastFindSignature = nil
+            context.coordinator.applyFindHighlights(in: tv, matches: findMatches, activeIndex: findActiveIndex, palette: palette)
             tv.typingAttributes = LeafHighlighter.baseSourceAttributes(palette: palette, fontSize: 14.5)
             context.coordinator.lastIsDark = palette.isDark
             context.coordinator.isUpdating = false
+        } else {
+            context.coordinator.applyFindHighlights(in: tv, matches: findMatches, activeIndex: findActiveIndex, palette: palette)
         }
     }
 
@@ -1350,7 +1399,53 @@ struct LeafSyntaxEditor: UIViewRepresentable {
         var lastIsDark: Bool
         var lastSyncedText: String = ""
         var lastConsumedInsertId: UUID?
+        var lastFindSignature: FindHighlightSignature? = nil
         private var lastScrollY: CGFloat = 0
+
+        struct FindHighlightSignature: Equatable {
+            let matches: [NSRange]
+            let activeIndex: Int
+            let isDark: Bool
+            let textLength: Int
+        }
+
+        func applyFindHighlights(in tv: UITextView, matches: [NSRange], activeIndex: Int, palette: ThemePalette) {
+            let capped = matches.count > 500 ? Array(matches.prefix(500)) : matches
+            let fullLen = tv.textStorage.length
+            let sig = FindHighlightSignature(
+                matches: capped,
+                activeIndex: activeIndex,
+                isDark: palette.isDark,
+                textLength: fullLen
+            )
+            if sig == lastFindSignature { return }
+            let hadHighlights = !(lastFindSignature?.matches.isEmpty ?? true)
+            lastFindSignature = sig
+            guard fullLen > 0, (hadHighlights || !capped.isEmpty) else { return }
+
+            let wasUpdating = isUpdating
+            isUpdating = true
+            tv.textStorage.beginEditing()
+            tv.textStorage.removeAttribute(.backgroundColor, range: NSRange(location: 0, length: fullLen))
+            if !capped.isEmpty {
+                let inactiveColor = palette.isDark
+                    ? UIColor(hex: 0xE2B868, alpha: 0.28)
+                    : UIColor(hex: 0xF0C648, alpha: 0.36)
+                let activeColor = palette.isDark
+                    ? UIColor(hex: 0xF07867, alpha: 0.44)
+                    : UIColor(hex: 0xC33D29, alpha: 0.28)
+                for (idx, match) in capped.enumerated() {
+                    guard match.location >= 0, match.length > 0, match.location + match.length <= fullLen else { continue }
+                    tv.textStorage.addAttribute(
+                        .backgroundColor,
+                        value: idx == activeIndex ? activeColor : inactiveColor,
+                        range: match
+                    )
+                }
+            }
+            tv.textStorage.endEditing()
+            isUpdating = wasUpdating
+        }
         private var anchorY: CGFloat = 0
         private var scrollingDown = false
         private var userClearedDateLines: Set<String> = []

@@ -310,10 +310,11 @@ enum LeafHighlighter {
     static func highlightSource(
         _ source: String,
         palette: ThemePalette,
-        fontSize: CGFloat = 14.5
+        fontSize: CGFloat = 14.5,
+        lineSpacing: CGFloat = 5.5
     ) -> NSAttributedString {
         let storage = NSTextStorage(string: source)
-        applyHighlightingInPlace(to: storage, range: nil, palette: palette, fontSize: fontSize)
+        applyHighlightingInPlace(to: storage, range: nil, palette: palette, fontSize: fontSize, lineSpacing: lineSpacing)
         return NSAttributedString(attributedString: storage)
     }
 
@@ -334,7 +335,8 @@ enum LeafHighlighter {
         to textStorage: NSTextStorage,
         range targetRange: NSRange? = nil,
         palette: ThemePalette,
-        fontSize: CGFloat = 14.5
+        fontSize: CGFloat = 14.5,
+        lineSpacing: CGFloat = 5.5
     ) {
         let text = textStorage.string
         let ns = text as NSString
@@ -368,7 +370,7 @@ enum LeafHighlighter {
         let baseFont = InterleafFonts.uiMonoFont(fontSize, weight: .regular)
         let boldFont = InterleafFonts.uiMonoFont(fontSize, weight: .bold)
         let paraStyle = NSMutableParagraphStyle()
-        paraStyle.lineSpacing = 5.5
+        paraStyle.lineSpacing = lineSpacing
         let baseAttrs: [NSAttributedString.Key: Any] = [
             .font: baseFont,
             .foregroundColor: palette.uiInk,
