@@ -428,6 +428,52 @@ assert(
   "Pressing Escape in focused Raw script blurs textarea so R toggles back to Reader",
 );
 
+// Double-Esc from RAW opens Reader (single Esc blurs and arms; second Esc within 500ms opens Reader)
+const escBase = step(booted.model, { _tag: "SetViewMode", mode: "raw" }).model;
+const esc1 = step({ ...escBase, editorFocused: true }, { _tag: "RawEscape", nowMs: 1000 });
+assert(
+  esc1.model.viewMode === "raw" && !esc1.model.editorFocused && esc1.commands.length === 1,
+  "First Esc in focused Raw blurs textarea and stays in Raw",
+);
+const esc2 = step(esc1.model, { _tag: "RawEscape", nowMs: 1300 });
+assert(
+  esc2.model.viewMode === "reader" && !esc2.model.editorFocused,
+  "Second Esc within 500ms in Raw switches back to Reader",
+);
+const escSlow1 = step(escBase, { _tag: "RawEscape", nowMs: 2000 });
+const escSlow2 = step(escSlow1.model, { _tag: "RawEscape", nowMs: 2600 });
+assert(
+  escSlow2.model.viewMode === "raw",
+  "Second Esc after >500ms stays in Raw",
+);
+const escReset1 = step(escBase, { _tag: "RawEscape", nowMs: 4000 });
+assert(escReset1.model.viewMode === "raw", "Fresh Esc after >500ms stays in Raw");
+const escResetMid = step(escReset1.model, { _tag: "EditorCompleteClose" }).model;
+const escReset2 = step(escResetMid, { _tag: "RawEscape", nowMs: 4200 });
+assert(
+  escReset2.model.viewMode === "raw",
+  "Dismissing IntelliSense resets the Raw double-Esc timer",
+);
+const escFind1 = step(escBase, { _tag: "RawEscape", nowMs: 6000 });
+const escFindMid = step(escFind1.model, { _tag: "CloseScriptFind" }).model;
+const escFind2 = step(escFindMid, { _tag: "RawEscape", nowMs: 6200 });
+assert(
+  escFind2.model.viewMode === "raw",
+  "Closing Raw Find resets the Raw double-Esc timer",
+);
+const escInput1 = step(escBase, { _tag: "RawEscape", nowMs: 8000 });
+const escInputMid = step(escInput1.model, { _tag: "EditorInput", value: escBase.source, cursor: 0 }).model;
+const escInput2 = step(escInputMid, { _tag: "RawEscape", nowMs: 8200 });
+assert(
+  escInput2.model.viewMode === "raw",
+  "Typing in Raw resets the Raw double-Esc timer",
+);
+const escInput3 = step(escInput2.model, { _tag: "RawEscape", nowMs: 8400 });
+assert(
+  escInput3.model.viewMode === "reader",
+  "Two consecutive Esc presses after reset switch from Raw to Reader",
+);
+
 // Notes `/` inline composer IntelliSense: slash palette, chained /mark -> style -> phrase, /link -> [[|]], prose silence
 let notesModel = step(booted.model, { _tag: "OpenVerseDock", ref: "ROM.8.1" }).model;
 notesModel = step(notesModel, { _tag: "InlineOpenSlash" }).model;

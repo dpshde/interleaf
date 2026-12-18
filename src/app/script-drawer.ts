@@ -102,6 +102,7 @@ import {
   renderRefLink,
   renderTextWithAtRefs,
   ReplaceInputRef,
+  resetRawEscape,
   ScriptEditorRef,
   type ScriptScope,
   type ScriptTab,
@@ -937,6 +938,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       editorCompleteIndex: 0,
     }),
   EditorInput: ($, { value, cursor }) => {
+    resetRawEscape();
     const tools = getStudyTools();
     const isScoped = $.model.scriptScope !== "all";
     const prevActive = getActiveEditorText($.model);
@@ -1255,8 +1257,10 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       syncEditRev: nextRev,
     }).run(...persistSourceCmds($.model, nextAllModel, nextRev, focusCmds));
   },
-  EditorCompleteClose: ($) =>
-    $.evolve({ editorCompleteOpen: false, editorCompleteManual: false, editorCompleteIndex: 0 }),
+  EditorCompleteClose: ($) => {
+    resetRawEscape();
+    return $.evolve({ editorCompleteOpen: false, editorCompleteManual: false, editorCompleteIndex: 0 });
+  },
   OpenScriptFind: ($, { withReplace }) => {
     const selectedQuery = readSelectedEditorQuery();
     const nextQuery = selectedQuery ?? $.model.findQuery;
@@ -1284,11 +1288,13 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       editorCompleteOpen: false,
     }).run(...cmds);
   },
-  CloseScriptFind: ($) =>
-    $.evolve({
+  CloseScriptFind: ($) => {
+    resetRawEscape();
+    return $.evolve({
       findOpen: false,
       findNotice: null,
-    }).run(HtmlCommand.focus(ScriptEditorRef, () => Msg.Noop())),
+    }).run(HtmlCommand.focus(ScriptEditorRef, () => Msg.Noop()));
+  },
   ToggleScriptFindReplace: ($) => {
     const nextExpanded = !$.model.findReplaceExpanded;
     const step = $.evolve({
@@ -1430,6 +1436,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
   },
   ClearMultiCursors: ($, { offset }) => {
     if ($.model.editorCursors.length === 0) return $.model;
+    resetRawEscape();
     const fallback = $.model.editorCursors[$.model.editorCursors.length - 1]?.head ?? $.model.editorCursor;
     const nextPos = offset !== undefined ? offset : fallback;
     return $.evolve({
@@ -2940,7 +2947,7 @@ function renderRawEditorBody(
             )
             .on(
               "keydown",
-              ({ key, shift, ctrl, alt, meta, composing, selectionStart, selectionEnd }) => {
+              ({ key, shift, ctrl, alt, meta, composing, repeat, selectionStart, selectionEnd }) => {
                 if (composing) return undefined;
                 const mod = meta || ctrl;
                 const s0 = selectionStart ?? model.editorCursor;
@@ -3022,7 +3029,7 @@ function renderRawEditorBody(
                   }
                   if (key === "Escape") return Msg.EditorCompleteClose();
                 } else if (key === "Escape") {
-                  return Msg.EditorBlur();
+                  return repeat ? undefined : Msg.RawEscape({});
                 }
                 return undefined;
               },

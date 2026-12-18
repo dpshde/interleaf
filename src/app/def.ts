@@ -369,6 +369,7 @@ export type Model = typeof Model.Type;
 export const Msg = UiSchema.TaggedEnum({
   TogglePanel: { panel: Panel },
   SetViewMode: { mode: ViewMode },
+  RawEscape: { nowMs: Schema.optional(Schema.Number) },
   SetDockEdge: { edge: DockEdge },
   PickChapterBook: { book: Schema.NullOr(Schema.String) },
   ClosePanels: {},
@@ -1764,4 +1765,20 @@ export function buildJumpToRefTransition(model: Model, ref: string) {
     },
     cmds,
   };
+}
+
+export const RAW_DOUBLE_ESC_WINDOW_MS = 500;
+let lastRawEscapeAtMs: number | null = null;
+
+export function resetRawEscape(): void {
+  lastRawEscapeAtMs = null;
+}
+
+export function consumeRawEscape(nowMs = performance.now()): boolean {
+  if (lastRawEscapeAtMs !== null && nowMs - lastRawEscapeAtMs <= RAW_DOUBLE_ESC_WINDOW_MS) {
+    lastRawEscapeAtMs = null;
+    return true;
+  }
+  lastRawEscapeAtMs = nowMs;
+  return false;
 }

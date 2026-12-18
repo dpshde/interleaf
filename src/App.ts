@@ -83,6 +83,7 @@ import {
   blankStudyAuthorSlug,
   bookOpenIcon,
   buildJumpToRefTransition,
+  consumeRawEscape,
   currentNavOrigin,
   type DockEdge,
   getDerivedWorkspace,
@@ -103,9 +104,11 @@ import {
   pushOmniHistory,
   ReaderTopRef,
   renderNoteInlineSegments,
+  resetRawEscape,
   resolveLoadedChapterForRef,
   sanitizeAuthorSlug,
   scheduleWarmSearchIndexes,
+  ScriptEditorRef,
   updateHumanHeaderActor,
   VerseRef,
 } from "./app/def";
@@ -805,7 +808,42 @@ function renderInlineNote(
   );
 }
 
-type ShellMsgTag = "TogglePanel" | "SetViewMode" | "SetDockEdge" | "PickChapterBook" | "ClosePanels" | "SelectChapter" | "JumpToRef" | "NavBack" | "NavForward" | "AppendNextChapter" | "PrependPrevChapter" | "ScrollViewportChanged" | "OpenShareModal" | "CloseShareModal" | "SetShareScope" | "SetShareQuery" | "SetShareTitle" | "ToggleSharePreview" | "ShareLinkBuilt" | "CopyShareLink" | "OpenSharePreview" | "DismissWelcome" | "PreviewChapterStarter" | "DismissChapterStarter" | "RestoreChapterStarter" | "FileDropHover" | "OpenGraphView" | "OpenRoute" | "StartBlankStudy" | "SetTranslation" | "SetV11n" | "SetLayout" | "SetMarginNotes" | "ToggleMarginNote" | "SetFont" | "SetTheme" | "ToggleTheme" | "AuthorDraftInput" | "CommitAuthor" | "StartRecordShortcut" | "CancelRecordShortcut" | "SetShortcutBinding" | "ResetShortcuts" | "DataHydrated" | "Noop";
+const clearSelectionPatch = {
+  selAnchor: null,
+  selFocus: null,
+  isDragging: false,
+  selectedPhrase: null,
+  editingNoteStart: null,
+  editingNoteEnd: null,
+  editingNoteDraft: "",
+  touchHistoryOpen: false,
+  quickRule: null,
+  xrefPreview: null,
+  inlineDraft: "",
+  inlineCompleteOpen: false,
+};
+
+function enterReaderFromRaw($: AppUpdate) {
+  resetRawEscape();
+  resetPillScrollState(true);
+  return $.evolve({
+    viewMode: "reader" as const,
+    pillHidden: false,
+    findOpen: false,
+    findNotice: null,
+    openPanel:
+      $.model.openPanel === "order" || $.model.openPanel === "scope"
+        ? ("none" as const)
+        : $.model.openPanel,
+    chapterPickerBook: null,
+    editorFocused: false,
+    editorCompleteOpen: false,
+    editorCompleteManual: false,
+    editorCompleteIndex: 0,
+  });
+}
+
+type ShellMsgTag = "TogglePanel" | "SetViewMode" | "RawEscape" | "SetDockEdge" | "PickChapterBook" | "ClosePanels" | "SelectChapter" | "JumpToRef" | "NavBack" | "NavForward" | "AppendNextChapter" | "PrependPrevChapter" | "ScrollViewportChanged" | "OpenShareModal" | "CloseShareModal" | "SetShareScope" | "SetShareQuery" | "SetShareTitle" | "ToggleSharePreview" | "ShareLinkBuilt" | "CopyShareLink" | "OpenSharePreview" | "DismissWelcome" | "PreviewChapterStarter" | "DismissChapterStarter" | "RestoreChapterStarter" | "FileDropHover" | "OpenGraphView" | "OpenRoute" | "StartBlankStudy" | "SetTranslation" | "SetV11n" | "SetLayout" | "SetMarginNotes" | "ToggleMarginNote" | "SetFont" | "SetTheme" | "ToggleTheme" | "AuthorDraftInput" | "CommitAuthor" | "StartRecordShortcut" | "CancelRecordShortcut" | "SetShortcutBinding" | "ResetShortcuts" | "DataHydrated" | "Noop";
 
 const shellHandlers: AppHandlerMap<ShellMsgTag> = {
   TogglePanel: ($, { panel }) => {
@@ -845,6 +883,7 @@ const shellHandlers: AppHandlerMap<ShellMsgTag> = {
     return cmds.length > 0 ? step.run(...cmds) : step;
   },
   SetViewMode: ($, { mode }) => {
+    resetRawEscape();
     if (mode === "raw") {
       let nextSource = $.model.source;
       const cmds: AppCmd[] = [];
@@ -889,19 +928,29 @@ const shellHandlers: AppHandlerMap<ShellMsgTag> = {
       });
       return cmds.length > 0 ? step.run(...cmds) : step;
     }
-    resetPillScrollState(true);
-    return $.evolve({
-      viewMode: "reader",
-      pillHidden: false,
-      findOpen: false,
-      findNotice: null,
-      openPanel: $.model.openPanel === "order" || $.model.openPanel === "scope" ? ("none" as const) : $.model.openPanel,
-      chapterPickerBook: null,
+    return enterReaderFromRaw($);
+  },
+  RawEscape: ($, { nowMs }) => {
+    if ($.model.viewMode !== "raw") {
+      resetRawEscape();
+      return $.evolve(clearSelectionPatch);
+    }
+    if (consumeRawEscape(nowMs)) {
+      const step = enterReaderFromRaw($);
+      return $.model.editorFocused
+        ? step.run(HtmlCommand.blur(ScriptEditorRef, () => Msg.Noop()))
+        : step;
+    }
+    const step = $.evolve({
+      ...clearSelectionPatch,
       editorFocused: false,
       editorCompleteOpen: false,
       editorCompleteManual: false,
       editorCompleteIndex: 0,
     });
+    return $.model.editorFocused
+      ? step.run(HtmlCommand.blur(ScriptEditorRef, () => Msg.Noop()))
+      : step;
   },
   SetDockEdge: ($, { edge }) => {
     if ($.model.dockEdge === edge) return $.model;
@@ -913,6 +962,7 @@ const shellHandlers: AppHandlerMap<ShellMsgTag> = {
   },
   PickChapterBook: ($, { book }) => $.evolve({ chapterPickerBook: book }),
   ClosePanels: ($) => {
+    resetRawEscape();
     const nextHistory =
       $.model.openPanel === "omni"
         ? pushOmniHistory($.model.omniHistory, $.model.omniInput)
@@ -1753,7 +1803,9 @@ export const App = AppDef.make({
                               ? Msg.CloseScriptFind()
                               : model.openPanel !== "none"
                                 ? Msg.ClosePanels()
-                                : Msg.ClearSelection(),
+                                : model.viewMode === "raw"
+                                  ? Msg.RawEscape({})
+                                  : Msg.ClearSelection(),
               },
               ...(model.openPanel === "omni"
                 ? [
