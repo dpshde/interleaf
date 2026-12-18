@@ -29,10 +29,48 @@ if (!fs.existsSync(RB)) {
 }
 
 const corpus = JSON.parse(fs.readFileSync(CORPUS_PATH, "utf8"));
-const loadedChapters = [...new Set(corpus.verses.map((v) => `${v.book}.${v.chapter}`))];
+const parsedVerses = corpus.verses.map((v) => {
+  if (Array.isArray(v)) {
+    const ref = String(v[0] || "");
+    const parts = ref.split(".");
+    return { ref, book: parts[0], chapter: Number(parts[1]), entities: v[3] || [] };
+  }
+  return { ref: v.ref, book: v.book, chapter: v.chapter, entities: v.entities || [] };
+});
+const allCorpusChapters = [...new Set(parsedVerses.map((v) => `${v.book}.${v.chapter}`))];
+
+// Curated showcase chapters for dense verse-level xrefs, sections & verseTopics (keeps bundle compact)
+const DETAIL_CHAPTER_SET = new Set([
+  "GEN.1", "GEN.2", "GEN.3",
+  "PSA.23", "PSA.50", "PSA.51", "PSA.52",
+  "ISA.52", "ISA.53", "ISA.54",
+  "JHN.1", "JHN.2", "JHN.3",
+  "ROM.1", "ROM.2", "ROM.3", "ROM.4", "ROM.5", "ROM.6", "ROM.7", "ROM.8",
+  "ROM.9", "ROM.10", "ROM.11", "ROM.12", "ROM.13", "ROM.14", "ROM.15", "ROM.16",
+  "GAL.4", "GAL.5",
+  "EPH.2",
+  "HEB.11",
+  "REV.12",
+]);
+const loadedChapters = allCorpusChapters.filter((ch) => DETAIL_CHAPTER_SET.has(ch));
 const loadedChapterSet = new Set(loadedChapters);
-const loadedVerseSet = new Set(corpus.verses.map((v) => v.ref));
-const corpusEntityNames = new Set(corpus.verses.flatMap((v) => v.entities || []).map((e) => e.toLowerCase()));
+const loadedVerseSet = new Set(
+  parsedVerses.filter((v) => DETAIL_CHAPTER_SET.has(`${v.book}.${v.chapter}`)).map((v) => v.ref),
+);
+const corpusEntityNames = new Set(
+  parsedVerses
+    .filter((v) => DETAIL_CHAPTER_SET.has(`${v.book}.${v.chapter}`))
+    .flatMap((v) => v.entities || [])
+    .map((e) => e.toLowerCase()),
+);
+
+const OT_BOOKS = new Set([
+  "GEN", "EXO", "LEV", "NUM", "DEU", "JOS", "JDG", "RUT", "1SA", "2SA", "1KI", "2KI",
+  "1CH", "2CH", "EZR", "NEH", "EST", "JOB", "PSA", "PRO", "ECC", "SNG", "ISA", "JER",
+  "LAM", "EZK", "DAN", "HOS", "JOL", "AMO", "OBA", "JON", "MIC", "NAM", "HAB", "ZEP",
+  "HAG", "ZEC", "MAL",
+]);
+const isOT = (book) => OT_BOOKS.has(book);
 
 // Extra key anchor verses frequently used in study presets / chains even outside loaded slice
 const EXTRA_ANCHOR_VERSES = new Set([
@@ -129,6 +167,7 @@ const pushXref = (from, to, votes) => {
 };
 
 const openbibleXrefsPath = path.join(RB, ".tmp/openbible/cross_references.txt");
+const crossTestamentByChap = new Map();
 if (fs.existsSync(openbibleXrefsPath)) {
   const lines = fs.readFileSync(openbibleXrefsPath, "utf8").split("\n");
   for (let i = 1; i < lines.length; i++) {
@@ -137,9 +176,25 @@ if (fs.existsSync(openbibleXrefsPath)) {
     const votes = Number(votesRaw) || 0;
     if (votes < 2) continue;
     const from = normOsisRef(fromRaw);
-    if (!from || (!loadedVerseSet.has(from) && !EXTRA_ANCHOR_VERSES.has(from))) continue;
+    if (!from) continue;
     const to = normOsisRef(toRaw);
-    pushXref(from, to, votes);
+    if (!to) continue;
+    if (loadedVerseSet.has(from) || EXTRA_ANCHOR_VERSES.has(from)) {
+      pushXref(from, to, votes);
+    }
+    // Track top cross-testament (OT <-> NT) targets for EVERY chapter across all 66 books
+    const fromBook = from.split(".")[0];
+    const fromChap = from.split(".").slice(0, 2).join(".");
+    const toBook = to.split(".")[0];
+    if (fromBook && toBook && isOT(fromBook) !== isOT(toBook)) {
+      let m = crossTestamentByChap.get(fromChap);
+      if (!m) {
+        m = new Map();
+        crossTestamentByChap.set(fromChap, m);
+      }
+      const prev = m.get(to) || 0;
+      if (votes > prev) m.set(to, votes);
+    }
   }
 }
 
@@ -193,15 +248,15 @@ for (const [ref, arr] of [...xrefsByVerse.entries()].sort((a, b) => a[0].localeC
 }
 
 // ---------------------------------------------------------------------------
-// 2. Chapter Key Verses & OT<->NT Complements
+// 2. Chapter Key Verses, OT<->NT Complements & Cross-Testament Starters (all 1,189 chapters)
 // ---------------------------------------------------------------------------
 const keyVersesRaw = JSON.parse(
   fs.readFileSync(path.join(RB, "ios/RouteBible/Resources/Data/chapter-key-verses.json"), "utf8"),
 );
 const keyVerses = {};
-for (const chap of loadedChapters) {
-  if (typeof keyVersesRaw[chap] === "number") {
-    keyVerses[chap] = `${chap}.${keyVersesRaw[chap]}`;
+for (const [chap, vNum] of Object.entries(keyVersesRaw)) {
+  if (typeof vNum === "number") {
+    keyVerses[chap] = `${chap}.${vNum}`;
   }
 }
 
@@ -209,11 +264,40 @@ const complementsRaw = JSON.parse(
   fs.readFileSync(path.join(RB, "ios/RouteBible/Resources/Data/chapter-complements.json"), "utf8"),
 );
 const complements = {};
-for (const chap of loadedChapters) {
-  const echo = complementsRaw[chap]?.echo;
+for (const [chap, row] of Object.entries(complementsRaw)) {
+  const echo = row?.echo;
   if (typeof echo === "string" && echo.length > 0) {
     complements[chap] = echo;
   }
+}
+
+const crossTestament = {};
+for (const [chap, targetMap] of [...crossTestamentByChap.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+  const echo = complements[chap];
+  const echoBase = echo ? echo.split("-")[0] : "";
+  const sorted = [...targetMap.entries()]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .map(([ref]) => ref)
+    .filter((ref) => ref !== echo && ref.split("-")[0] !== echoBase);
+  const picked = [];
+  const seenChapters = new Set();
+  if (echo) seenChapters.add(echo.split(".").slice(0, 2).join("."));
+  // Prefer distinct target chapters for broader cross-testament resonance
+  for (const ref of sorted) {
+    const ch = ref.split(".").slice(0, 2).join(".");
+    if (seenChapters.has(ch)) continue;
+    seenChapters.add(ch);
+    picked.push(ref);
+    if (picked.length >= 2) break;
+  }
+  if (picked.length < 2) {
+    for (const ref of sorted) {
+      if (picked.includes(ref)) continue;
+      picked.push(ref);
+      if (picked.length >= 2) break;
+    }
+  }
+  if (picked.length > 0) crossTestament[chap] = picked;
 }
 
 // ---------------------------------------------------------------------------
@@ -405,6 +489,7 @@ const output = {
   source: "route.bible datasets (OpenBible.info CC-BY xrefs & topics, BSB chapter overviews, BC1695 proofs, biblical entities, reading plans)",
   xrefs,
   complements,
+  crossTestament,
   sections,
   keyVerses,
   canonicalTopics,
@@ -414,10 +499,15 @@ const output = {
 };
 
 fs.writeFileSync(OUT_PATH, JSON.stringify(output), "utf8");
+const publicOutPath = path.join(ROOT, "public/data/rb-suggestions.json");
+if (fs.existsSync(path.dirname(publicOutPath))) {
+  fs.writeFileSync(publicOutPath, JSON.stringify(output), "utf8");
+}
 const bytes = fs.statSync(OUT_PATH).size;
 console.log(
   `Wrote ${path.relative(ROOT, OUT_PATH)} (${(bytes / 1024).toFixed(1)} KB): ` +
     `${Object.keys(xrefs).length} verse xrefs, ${Object.keys(sections).length} chapter section outlines, ` +
-    `${Object.keys(complements).length} OT/NT echoes, ${Object.keys(verseTopics).length} topical verse maps, ` +
+    `${Object.keys(complements).length} OT/NT echoes, ${Object.keys(crossTestament).length} cross-testament chapter maps, ` +
+    `${Object.keys(keyVerses).length} key verses, ${Object.keys(verseTopics).length} topical verse maps, ` +
     `${canonicalTopics.length} canonical #tags, ${entities.length} entities, ${readingPlans.length} reading plans.`,
 );

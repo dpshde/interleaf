@@ -18,6 +18,7 @@ import {
 } from "../storage";
 import { BOOK_BY_CODE, humanRefLabel, parseRef, type Translation } from "../core/bible";
 import { formatDocument } from "../core/format";
+import { isWasmReady, suggestScriptKeywords } from "../core/wasm-bridge";
 import { sanitizeLayerFilename } from "../core/github-sync";
 import { canonicalizeDocument, orderDocument } from "../core/workspace";
 import { demoStudyProvider } from "../demo-provider";
@@ -345,7 +346,7 @@ function resolveChapterSliceLineMap(
   return chapterSlice?.lineMap ?? null;
 }
 
-export type ScriptDrawerMsgTag = "VerifyLine" | "DeleteLines" | "ApplyGuideFix" | "ApplyAllGuideFixes" | "SetScriptTab" | "SetScriptScope" | "EditorInput" | "EditorCursorMoved" | "EditorCompleteMove" | "EditorCompleteAccept" | "EditorCompleteClose" | "FormatSource" | "FormattedSource" | "ApplyOrder" | "OrderedSource" | "ExportLeaf" | "ExportMarkdown" | "ExportHtml" | "ExportCsv" | "ExportJson" | "ToggleExportMenu" | "OpenExportMenu" | "CloseExportMenu" | "DismissImportError" | "ExportGitRepo" | "ImportLeaf" | "OpenPasteImport" | "ClosePasteImport" | "PasteImportInput" | "SubmitPasteImport" | "LoadedLeafFile" | "ImportReady" | "SetImportTag" | "CommitImportMerge" | "CommitImportLayer" | "CommitImportReplace" | "CancelImport" | "ToggleLayer" | "RemoveLayer" | "FoldLayerIntoPrimary" | "CopySkillCurl" | "CopySkillMd" | "SkillMdLoaded";
+export type ScriptDrawerMsgTag = "VerifyLine" | "DeleteLines" | "ApplyGuideFix" | "ApplyAllGuideFixes" | "SetScriptTab" | "SetScriptScope" | "EditorInput" | "EditorCursorMoved" | "EditorInsertLegendToken" | "EditorCompleteMove" | "EditorCompleteAccept" | "EditorCompleteClose" | "FormatSource" | "FormattedSource" | "ApplyOrder" | "OrderedSource" | "ExportLeaf" | "ExportMarkdown" | "ExportHtml" | "ExportCsv" | "ExportJson" | "ToggleExportMenu" | "OpenExportMenu" | "CloseExportMenu" | "DismissImportError" | "ExportGitRepo" | "ImportLeaf" | "OpenPasteImport" | "ClosePasteImport" | "PasteImportInput" | "SubmitPasteImport" | "LoadedLeafFile" | "ImportReady" | "SetImportTag" | "CommitImportMerge" | "CommitImportLayer" | "CommitImportReplace" | "CancelImport" | "ToggleLayer" | "RemoveLayer" | "FoldLayerIntoPrimary" | "CopySkillCurl" | "CopySkillMd" | "SkillMdLoaded";
 
 export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
   VerifyLine: ($, { line }) => {
@@ -499,6 +500,51 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
     }).run(...persistSourceCmds($.model, { ...$.model, source: value, presetId: "saved", syncEditRev: nextRev }, nextRev));
   },
   EditorCursorMoved: ($, { cursor }) => $.evolve({ editorCursor: cursor }),
+  EditorInsertLegendToken: ($, { insert, replaceStart, replaceEnd }) => {
+    const activeText = getActiveEditorText($.model);
+    const start = Math.max(0, Math.min(replaceStart, activeText.length));
+    const end = Math.max(start, Math.min(replaceEnd, activeText.length));
+    const nextActiveText = activeText.slice(0, start) + insert + activeText.slice(end);
+    const nextCur = insert.endsWith("[[]]")
+      ? start + insert.length - 2
+      : smartCaretAfterInsert(start, insert);
+    const isScoped = $.model.scriptScope !== "all";
+    const nextSource = isScoped
+      ? spliceScopedScript($.model.source, $.model.scriptScope, $.model.currentChapter, nextActiveText)
+      : nextActiveText;
+    const nextRev = $.model.syncEditRev + 1;
+    const nextModel = { ...$.model, source: nextSource, presetId: "saved", syncEditRev: nextRev };
+    const focusCmds: AppCmd[] = [
+      HtmlCommand.focus(ScriptEditorRef, () => Msg.Noop()),
+      HtmlCommand.select(ScriptEditorRef, () => Msg.Noop(), { start: nextCur, end: nextCur }),
+    ];
+    if (isScoped) {
+      return $.evolve({
+        source: nextSource,
+        presetId: "saved",
+        chapterEditorDraft: {
+          chapter: scopeDraftKey($.model.scriptScope, $.model.currentChapter),
+          sourceSnapshot: nextSource,
+          text: nextActiveText,
+        },
+        editorCursor: nextCur,
+        editorCompleteOpen: false,
+        editorCompleteIndex: 0,
+        syncEditRev: nextRev,
+        ghStatus: nextSyncStatusAfterEdit($.model, nextSource),
+      }).run(...persistSourceCmds($.model, nextModel, nextRev, focusCmds));
+    }
+    return $.evolve({
+      source: nextActiveText,
+      presetId: "saved",
+      chapterEditorDraft: null,
+      editorCursor: nextCur,
+      editorCompleteOpen: false,
+      editorCompleteIndex: 0,
+      syncEditRev: nextRev,
+      ghStatus: nextSyncStatusAfterEdit($.model, nextActiveText),
+    }).run(...persistSourceCmds($.model, nextModel, nextRev, focusCmds));
+  },
   EditorCompleteMove: ($, { delta }) => {
     const tools = getStudyTools();
     if (!tools) return $.model;
@@ -1311,6 +1357,10 @@ function renderRawEditorBody(
   const fixableCount = visibleGuided.filter(
     (g) => g.tone !== "typing" && g.fixes.length > 0,
   ).length;
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const keywordLegend = isWasmReady()
+    ? suggestScriptKeywords(activeEditorText, model.editorCursor, model.currentChapter, todayIso)
+    : null;
 
   return h.div.class("script-body").children(
     h.div.class("code-editor-wrap").children(
@@ -1341,6 +1391,9 @@ function renderRawEditorBody(
             .on("selectionchange", ({ selectionStart }) =>
               selectionStart !== null ? Msg.EditorCursorMoved({ cursor: selectionStart }) : undefined,
             )
+            .on("keyup", ({ selectionStart }) =>
+              selectionStart !== null ? Msg.EditorCursorMoved({ cursor: selectionStart }) : undefined,
+            )
             .on(
               "keydown",
               ({ key, composing }) => {
@@ -1366,6 +1419,34 @@ function renderRawEditorBody(
         (i) => Msg.EditorCompleteAccept({ index: i }),
         "ac-bottom",
       ),
+      keywordLegend && keywordLegend.items.length > 0
+        ? h.div
+            .class("script-legend-bar")
+            .attr("role", "toolbar")
+            .attr("aria-label", `Acceptable keywords: ${keywordLegend.label}`)
+            .children(
+              h.span.class("script-legend-ctx").children(keywordLegend.label),
+              h.div.class("script-legend-chips").children(
+                ...keywordLegend.items.map((item) =>
+                  h.button
+                    .key(`${item.token}:${item.replaceStart}:${item.replaceEnd}`)
+                    .class("script-legend-chip", `is-${item.kind}`)
+                    .attr("type", "button")
+                    .attr("title", item.hint)
+                    .on(
+                      "mousedown",
+                      Msg.EditorInsertLegendToken({
+                        insert: item.insert,
+                        replaceStart: item.replaceStart,
+                        replaceEnd: item.replaceEnd,
+                      }),
+                      { preventDefault: true },
+                    )
+                    .children(item.token),
+                ),
+              ),
+            )
+        : null,
     ),
     visibleGuided.length > 0 || otherCount > 0
       ? h.div.class("guide-tray").children(

@@ -249,6 +249,22 @@ struct ReaderStreamView: View {
                     }
                 }
                 .padding(.bottom, 18)
+            } else if !blocks.isEmpty && !store.dismissedChapterStarters.contains(chapKey) {
+                ChapterNoteStarterCardView(
+                    starters: store.corpus.chapterNoteStarters(for: chapKey),
+                    palette: p,
+                    onPickStarter: { starter in
+                        InterleafHaptics.tap()
+                        store.openScopeSelection(ref: chapKey, prefillNote: starter.prefill)
+                    },
+                    onDismiss: {
+                        InterleafHaptics.soft()
+                        withAnimation(.easeOut(duration: 0.18)) {
+                            store.dismissedChapterStarters.insert(chapKey)
+                        }
+                    }
+                )
+                .padding(.bottom, 18)
             }
 
             if blocks.isEmpty && !store.corpus.isChapterHydrated(chapKey) {
@@ -495,5 +511,83 @@ struct InterleavedNoteCardView: View {
             }
         }
         return out
+    }
+}
+
+/// Floating empty-chapter starter card surfacing route.bible OT↔NT echoes, cross-testament verses,
+/// and key verses as 1-tap prefillable prompts to kick-start a chapter note.
+private struct ChapterNoteStarterCardView: View {
+    let starters: [ChapterNoteStarter]
+    let palette: ThemePalette
+    let onPickStarter: (ChapterNoteStarter) -> Void
+    let onDismiss: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Image(systemName: "square.and.pencil")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(palette.inkFaint)
+
+                Text("No chapter notes yet — consider:")
+                    .font(InterleafFonts.ui(12.5, weight: .medium))
+                    .foregroundStyle(palette.inkSoft)
+                    .lineLimit(1)
+
+                Spacer(minLength: 4)
+
+                Button(action: onDismiss) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(palette.inkFaint)
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Dismiss chapter note suggestions")
+            }
+
+            FlowLayout(spacing: 7) {
+                ForEach(starters) { starter in
+                    let isEcho = starter.kind == .echo
+                    Button {
+                        onPickStarter(starter)
+                    } label: {
+                        HStack(spacing: 5) {
+                            Text(starter.label)
+                                .font(InterleafFonts.ui(12.5, weight: .medium))
+                                .foregroundStyle(isEcho ? palette.accentInk : palette.ink)
+                            Text(starter.badge)
+                                .font(InterleafFonts.mono(10, weight: .medium))
+                                .foregroundStyle(isEcho ? palette.accentInk.opacity(0.82) : palette.inkFaint)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(
+                            Capsule()
+                                .fill(isEcho ? palette.accentSoft : palette.subtle)
+                        )
+                        .overlay(
+                            Capsule()
+                                .stroke(isEcho ? palette.accent.opacity(0.28) : palette.border, lineWidth: 0.75)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Start note with \(starter.label), \(starter.badge)")
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                .fill(palette.cardBg)
+                .shadow(color: palette.cardShadow, radius: 8, x: 0, y: 3)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                .stroke(palette.cardBorder, lineWidth: 1)
+        )
     }
 }

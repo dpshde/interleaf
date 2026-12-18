@@ -78,10 +78,12 @@ final class ReaderStore {
 
     // Passage modal / sheet state
     var selection: PassageSelection?
+    var pendingNotePrefill: String?
     var selectedPhrase: String?
     var quickRule: QuickRuleDraft?
     var xrefCompare: XrefCompareTarget?
     var touchHistoryOpen: Bool = false
+    var dismissedChapterStarters: Set<String> = []
 
     // Omnibox state
     var omniInput: String = ""
@@ -402,9 +404,10 @@ final class ReaderStore {
         openPanel = .none
     }
 
-    func openScopeSelection(ref: String) {
+    func openScopeSelection(ref: String, prefillNote: String? = nil) {
         let parsed = BibleCanon.parseRef(ref)
         let isScope = parsed?.verseStart == nil
+        pendingNotePrefill = prefillNote
         selection = PassageSelection(
             anchor: ref,
             focus: ref,
@@ -440,6 +443,7 @@ final class ReaderStore {
 
     func clearSelection() {
         selection = nil
+        pendingNotePrefill = nil
         selectedPhrase = nil
         quickRule = nil
         xrefCompare = nil

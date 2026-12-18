@@ -1,5 +1,6 @@
 pub mod commit_diff;
 pub mod json;
+pub mod legend;
 pub mod mutations;
 pub mod parser;
 pub mod query;
@@ -16,6 +17,9 @@ pub use commit_diff::{
 pub use json::{
     parse_json, push_hex4, push_json_escaped, push_json_opt_str, push_json_str_array,
     push_json_usize, JsonVal,
+};
+pub use legend::{
+    suggest_script_keywords, suggest_script_keywords_json, ScriptLegend, ScriptLegendItem,
 };
 pub use mutations::{
     append_ref_to_chain, apply_diagnostic_fix, apply_gui_mark, apply_gui_phrase_mark,

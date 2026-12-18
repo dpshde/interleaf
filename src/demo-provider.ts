@@ -1,13 +1,16 @@
 import corpusSeed from "./data/corpus-seed.json";
 import {
+  BOOK_BY_CODE,
   PROTESTANT_BOOKS,
   expandRefToVerses,
+  humanRefLabel,
   parseRef,
   type ChapterBlock,
   type StrongsEntry,
   type VerseEntry,
 } from "./core/bible";
 import {
+  type ChapterNoteStarter,
   type PericopeSection,
   type StudyProvider,
   type SuggestedEntity,
@@ -50,6 +53,7 @@ interface BsbShardPayload {
 interface RouteBibleSuggestionBundle {
   readonly xrefs: Record<string, ReadonlyArray<readonly [string, number]>>;
   readonly complements: Record<string, string>;
+  readonly crossTestament?: Record<string, readonly string[]>;
   readonly sections: Record<string, ReadonlyArray<readonly [string, string]>>;
   readonly keyVerses: Record<string, string>;
   readonly canonicalTopics: readonly string[];
@@ -646,6 +650,7 @@ export const demoStudyProvider: StudyProvider = {
   sectionsForChapter,
   keyVerseForChapter: (chap) => rbBundle?.keyVerses[chap],
   chapterEcho: (chap) => rbBundle?.complements[chap],
+  crossTestamentForChapter: (chap) => rbBundle?.crossTestament?.[chap] ?? [],
   get entities() {
     return rbEntities;
   },
@@ -653,3 +658,75 @@ export const demoStudyProvider: StudyProvider = {
     return rbReadingPlans;
   },
 };
+
+export function getChapterNoteStarters(chapKey: string): readonly ChapterNoteStarter[] {
+  const bookCode = chapKey.split(".")[0] ?? "";
+  const bookMeta = BOOK_BY_CODE.get(bookCode);
+  const isOT = bookMeta?.testament === "OT";
+  const otherTestament = isOT ? "NT" : "OT";
+  const out: ChapterNoteStarter[] = [];
+  const seenRefs = new Set<string>();
+
+  const echoRef = rbBundle?.complements[chapKey];
+  if (echoRef) {
+    seenRefs.add(echoRef);
+    out.push({
+      id: `echo:${echoRef}`,
+      kind: "echo",
+      ref: echoRef,
+      label: humanRefLabel(echoRef),
+      badge: `${otherTestament} echo`,
+      prefill: isOT ? `Echoes [[${echoRef}]] — ` : `Rooted in [[${echoRef}]] — `,
+    });
+  }
+
+  const ctRefs = rbBundle?.crossTestament?.[chapKey] ?? [];
+  for (const ref of ctRefs) {
+    if (seenRefs.has(ref)) continue;
+    seenRefs.add(ref);
+    out.push({
+      id: `cross:${ref}`,
+      kind: "cross",
+      ref,
+      label: humanRefLabel(ref),
+      badge: otherTestament,
+      prefill: `Compare with [[${ref}]] — `,
+    });
+    if (out.length >= 3) break;
+  }
+
+  const keyVerse = rbBundle?.keyVerses[chapKey];
+  if (keyVerse && !seenRefs.has(keyVerse) && out.length < 4) {
+    seenRefs.add(keyVerse);
+    out.push({
+      id: `key:${keyVerse}`,
+      kind: "key",
+      ref: keyVerse,
+      label: humanRefLabel(keyVerse),
+      badge: "Key verse",
+      prefill: `Key verse [[${keyVerse}]]: `,
+    });
+  }
+
+  if (out.length === 0) {
+    const chapLabel = humanRefLabel(chapKey);
+    out.push(
+      {
+        id: `prompt:theme:${chapKey}`,
+        kind: "prompt",
+        label: `Key theme`,
+        badge: "Overview",
+        prefill: `Key theme of ${chapLabel}: `,
+      },
+      {
+        id: `prompt:cross:${chapKey}`,
+        kind: "prompt",
+        label: `${otherTestament} connection`,
+        badge: otherTestament,
+        prefill: `${otherTestament} connection in ${chapLabel}: `,
+      },
+    );
+  }
+
+  return out;
+}

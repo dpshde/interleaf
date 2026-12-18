@@ -10,7 +10,8 @@ use interleaf_core::{
     merge_documents, merge_leaf_for_sync, order_document_with_history, parse_document,
     parse_query_parts_json, parse_ref, parsed_document_from_json, parsed_ref_to_json,
     prepare_semantic_leaf_diff_pair, ref_in_scope, resolve_commit_message,
-    safe_canonicalize_document, serialize_document, validate_where_expr, CombineOptions,
+    safe_canonicalize_document, serialize_document, suggest_script_keywords_json,
+    validate_where_expr, CombineOptions,
     CommitHistorySnapshot, CorpusIndex, LeafSourceFile, OrderMode, ParsedDocument, BOOKS,
 };
 use interleaf_import::{
@@ -595,6 +596,11 @@ pub extern "C" fn interleaf_eng_verse_counts() -> *mut c_char {
     }
     json.push('}');
     string_to_cptr(json)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn interleaf_suggest_script_keywords(input_json: *const c_char) -> *mut c_char {
+    string_to_cptr(suggest_script_keywords_json(cstr_to_str(input_json)))
 }
 
 #[cfg(test)]

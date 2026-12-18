@@ -51,6 +51,7 @@ interface InterleafWasmExports {
   wasm_export_csv(ptr: number, len: number): number;
   wasm_export_json(ptr: number, len: number): number;
   wasm_eng_verse_counts(ptr: number, len: number): number;
+  wasm_suggest_script_keywords(ptr: number, len: number): number;
 }
 
 let encoder: TextEncoder | null = null;
@@ -122,6 +123,10 @@ export async function initInterleafWasm(): Promise<void> {
   return initPromise;
 }
 
+export function isWasmReady(): boolean {
+  return instance !== null;
+}
+
 function getExports(): InterleafWasmExports {
   if (!instance) {
     instance = loadSyncNode();
@@ -167,7 +172,8 @@ export type WasmFnName =
   | "wasm_export_html"
   | "wasm_export_csv"
   | "wasm_export_json"
-  | "wasm_eng_verse_counts";
+  | "wasm_eng_verse_counts"
+  | "wasm_suggest_script_keywords";
 
 export function callWasm(fn: WasmFnName, input: string): string {
   const ex = getExports();
@@ -290,4 +296,40 @@ export function ensureWasmCorpusSynced(verses: readonly CorpusSyncVerseLike[]): 
   callWasm("wasm_load_corpus", lines.join("\n"));
   lastSyncedCorpusSig = sig;
   return sig;
+}
+
+export interface ScriptLegendItem {
+  readonly token: string;
+  readonly insert: string;
+  readonly kind: "keyword" | "style" | "operator" | "field" | "meta" | "sigil" | "value";
+  readonly hint: string;
+  readonly replaceStart: number;
+  readonly replaceEnd: number;
+}
+
+export interface ScriptLegend {
+  readonly context: string;
+  readonly label: string;
+  readonly items: readonly ScriptLegendItem[];
+}
+
+export function suggestScriptKeywords(
+  source: string,
+  cursor: number,
+  currentChapter?: string,
+  todayIso?: string,
+): ScriptLegend {
+  if (!isWasmReady() && isBrowser()) {
+    return { context: "top_level", label: "Keywords", items: [] };
+  }
+  const raw = callWasm(
+    "wasm_suggest_script_keywords",
+    JSON.stringify({
+      source,
+      cursor,
+      ...(currentChapter ? { currentChapter } : {}),
+      ...(todayIso ? { todayIso } : {}),
+    }),
+  );
+  return JSON.parse(raw) as ScriptLegend;
 }

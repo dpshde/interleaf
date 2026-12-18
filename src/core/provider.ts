@@ -19,6 +19,15 @@ export interface SuggestedEntity {
   readonly verses?: number;
 }
 
+export interface ChapterNoteStarter {
+  readonly id: string;
+  readonly kind: "echo" | "cross" | "key" | "topic" | "prompt";
+  readonly ref?: string;
+  readonly label: string;
+  readonly badge: string;
+  readonly prefill: string;
+}
+
 /**
  * Pure pluggable data boundary between the zero-data Interleaf core and any host client
  * (route.bible Web/iOS, Obsidian, CLI, MCP server, or the demo showcase).
@@ -39,6 +48,7 @@ export interface StudyProvider {
   sectionsForChapter?(chapterRef: string): readonly PericopeSection[];
   keyVerseForChapter?(chapterRef: string): string | undefined;
   chapterEcho?(chapterRef: string): string | undefined;
+  crossTestamentForChapter?(chapterRef: string): readonly string[];
   readonly entities?: readonly SuggestedEntity[];
   readonly readingPlans?: readonly string[];
 }

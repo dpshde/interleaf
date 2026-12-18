@@ -11,6 +11,16 @@ struct RawWorkspaceView: View {
     @State private var chapterDraft: String = ""
     @State private var lastSyncedSource: String = ""
     @State private var lastSyncedChapter: String = ""
+    @State private var cursorUTF16: Int = 0
+    @State private var pendingInsert: PendingLegendInsert? = nil
+
+    private static let isoDayFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.calendar = Calendar(identifier: .gregorian)
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.dateFormat = "yyyy-MM-dd"
+        return df
+    }()
 
     var body: some View {
         let p = store.palette
@@ -96,20 +106,58 @@ struct RawWorkspaceView: View {
 
             Rectangle().fill(p.border).frame(height: 1)
 
+            let activeText = store.rawScope == .all ? store.source : chapterDraft
+            let legend = InterleafFFI.suggestScriptKeywords(
+                source: activeText,
+                cursor: cursorUTF16,
+                currentChapter: store.currentChapter,
+                todayIso: Self.isoDayFormatter.string(from: Date())
+            )
+
+            // When viewing (keyboard hidden), show the live keyword legend neatly under the top toolbar
+            // so the script scrolls full-bleed behind the floating Liquid Glass dock.
+            if !keyboardVisible && !legend.items.isEmpty {
+                ScriptKeywordLegendBar(
+                    legend: legend,
+                    palette: p,
+                    edge: .top,
+                    onTapItem: { item in
+                        InterleafHaptics.detent()
+                        pendingInsert = PendingLegendInsert(id: UUID(), item: item)
+                    }
+                )
+            }
+
             // Syntax-Highlighted Editable `.leaf` Editor (tapping any Bible ref while viewing opens it in the Reader)
             LeafSyntaxEditor(
                 text: activeTextBinding,
+                cursorUTF16: $cursorUTF16,
                 dockHidden: $dockHidden,
                 palette: p,
                 placeholder: store.rawScope == .chapter
                     ? "No annotations in \(BibleCanon.humanRefLabel(store.currentChapter)) yet — type @\(store.currentChapter).1 or switch to All"
                     : "by human:reader",
                 keyboardVisible: keyboardVisible,
+                pendingInsert: pendingInsert,
+                onConsumeInsert: { pendingInsert = nil },
                 onOpenRef: { canonicalRef in
                     store.openRefFromRaw(canonicalRef)
                 }
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            // While typing, dock the tappable keyword chips directly above the native keyboard for 1-thumb reach.
+            if keyboardVisible && !legend.items.isEmpty {
+                ScriptKeywordLegendBar(
+                    legend: legend,
+                    palette: p,
+                    edge: .bottom,
+                    onTapItem: { item in
+                        InterleafHaptics.detent()
+                        pendingInsert = PendingLegendInsert(id: UUID(), item: item)
+                    }
+                )
+            }
 
             // Live Diagnostics & Syntax Suggestions Tray
             if !diags.isEmpty {
@@ -242,14 +290,84 @@ struct RawWorkspaceView: View {
     }
 }
 
+struct PendingLegendInsert: Equatable {
+    let id: UUID
+    let item: ScriptLegendItem
+}
+
+/// Compact context-aware `.leaf` keyword legend powered by `interleaf-core` Rust FFI.
+/// Updates live with the cursor/character and lets users tap any acceptable keyword to insert it.
+private struct ScriptKeywordLegendBar: View {
+    enum Edge { case top, bottom }
+    let legend: ScriptLegend
+    let palette: ThemePalette
+    let edge: Edge
+    let onTapItem: (ScriptLegendItem) -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if edge == .bottom {
+                Rectangle().fill(palette.border).frame(height: 0.5)
+            }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    Text(legend.label)
+                        .font(InterleafFonts.mono(10.5, weight: .medium))
+                        .foregroundStyle(palette.inkFaint)
+                        .padding(.trailing, 4)
+
+                    Rectangle()
+                        .fill(palette.border)
+                        .frame(width: 1, height: 14)
+
+                    ForEach(legend.items) { item in
+                        Button {
+                            onTapItem(item)
+                        } label: {
+                            Text(item.token)
+                                .font(InterleafFonts.mono(12, weight: .semibold))
+                                .foregroundStyle(chipTint(for: item.kind))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5.5)
+                                .background(palette.cardBg, in: Capsule())
+                                .overlay(Capsule().stroke(palette.cardBorder, lineWidth: 0.75))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("\(item.token), \(item.hint)")
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 7)
+            }
+            .background(palette.subtle)
+            if edge == .top {
+                Rectangle().fill(palette.border).frame(height: 0.5)
+            }
+        }
+    }
+
+    private func chipTint(for kind: String) -> Color {
+        switch kind {
+        case "sigil": return palette.accentInk
+        case "style": return palette.guide
+        case "meta", "field": return palette.ai
+        case "operator": return palette.inkSoft
+        default: return palette.ink
+        }
+    }
+}
+
 /// Live syntax-highlighted `UITextView` for editing `.leaf` plain text in `JetBrains Mono`
 /// with cursor preservation and native interactive keyboard dismissal.
 struct LeafSyntaxEditor: UIViewRepresentable {
     @Binding var text: String
+    @Binding var cursorUTF16: Int
     @Binding var dockHidden: Bool
     let palette: ThemePalette
     let placeholder: String
     let keyboardVisible: Bool
+    var pendingInsert: PendingLegendInsert? = nil
+    var onConsumeInsert: (() -> Void)? = nil
     var onOpenRef: ((String) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {
@@ -258,7 +376,6 @@ struct LeafSyntaxEditor: UIViewRepresentable {
 
     func makeUIView(context: Context) -> UITextView {
         let tv = UITextView()
-        tv.delegate = context.coordinator
         tv.backgroundColor = palette.uiBg
         tv.tintColor = palette.uiAccent
         tv.autocorrectionType = .no
@@ -271,7 +388,9 @@ struct LeafSyntaxEditor: UIViewRepresentable {
         tv.textContainerInset = UIEdgeInsets(top: 16, left: 16, bottom: 112, right: 16)
         tv.typingAttributes = LeafHighlighter.baseSourceAttributes(palette: palette, fontSize: 14.5)
         tv.text = text
+        tv.selectedRange = NSRange(location: 0, length: 0)
         LeafHighlighter.applyHighlightingInPlace(to: tv.textStorage, range: nil, palette: palette, fontSize: 14.5)
+        tv.delegate = context.coordinator
         context.coordinator.textView = tv
         context.coordinator.lastSyncedText = text
 
@@ -289,9 +408,19 @@ struct LeafSyntaxEditor: UIViewRepresentable {
         if tv.backgroundColor != palette.uiBg { tv.backgroundColor = palette.uiBg }
         if tv.tintColor != palette.uiAccent { tv.tintColor = palette.uiAccent }
 
-        let desiredInset = UIEdgeInsets(top: 16, left: 16, bottom: keyboardVisible ? 28 : 112, right: 16)
+        let desiredInset = UIEdgeInsets(top: 16, left: 16, bottom: keyboardVisible ? 20 : 112, right: 16)
         if tv.textContainerInset != desiredInset {
             tv.textContainerInset = desiredInset
+        }
+
+        // Apply any tapped keyword legend chip cleanly in-place without scroll jumps
+        if let pending = pendingInsert, pending.id != context.coordinator.lastConsumedInsertId {
+            context.coordinator.lastConsumedInsertId = pending.id
+            context.coordinator.applyLegendInsert(pending.item, in: tv)
+            DispatchQueue.main.async {
+                self.onConsumeInsert?()
+            }
+            return
         }
 
         // Ignore echo updates triggered by our own local keystrokes (prevents cursor & scroll jumps)
@@ -328,6 +457,7 @@ struct LeafSyntaxEditor: UIViewRepresentable {
         var isUpdating = false
         var lastIsDark: Bool
         var lastSyncedText: String = ""
+        var lastConsumedInsertId: UUID?
         private var lastScrollY: CGFloat = 0
         private var anchorY: CGFloat = 0
         private var scrollingDown = false
@@ -425,11 +555,70 @@ struct LeafSyntaxEditor: UIViewRepresentable {
             }
         }
 
+        func textViewDidChangeSelection(_ textView: UITextView) {
+            guard !isUpdating else { return }
+            let loc = textView.selectedRange.location
+            if parent.cursorUTF16 != loc {
+                DispatchQueue.main.async { [weak self] in
+                    self?.parent.cursorUTF16 = loc
+                }
+            }
+        }
+
+        func applyLegendInsert(_ item: ScriptLegendItem, in tv: UITextView) {
+            let ns = (tv.text ?? "") as NSString
+            let start = max(0, min(item.replaceStart, ns.length))
+            let end = max(start, min(item.replaceEnd, ns.length))
+            let range = NSRange(location: start, length: end - start)
+            let insertNS = item.insert as NSString
+            let updated = ns.replacingCharacters(in: range, with: item.insert)
+
+            let caretOffset: Int
+            if item.insert.hasSuffix("[[]]") {
+                caretOffset = start + insertNS.length - 2
+            } else if item.insert.hasSuffix("\"\"") {
+                caretOffset = start + insertNS.length - 1
+            } else if item.insert.hasSuffix("\"\" ") {
+                caretOffset = start + insertNS.length - 2
+            } else {
+                caretOffset = start + insertNS.length
+            }
+
+            isUpdating = true
+            let savedOffset = tv.contentOffset
+            tv.textStorage.replaceCharacters(in: range, with: item.insert)
+            let highlightRange = NSRange(
+                location: max(0, start - 1),
+                length: min((tv.textStorage.length) - max(0, start - 1), max(1, insertNS.length + 2))
+            )
+            LeafHighlighter.applyHighlightingInPlace(
+                to: tv.textStorage,
+                range: highlightRange,
+                palette: parent.palette,
+                fontSize: 14.5
+            )
+            tv.typingAttributes = LeafHighlighter.baseSourceAttributes(palette: parent.palette, fontSize: 14.5)
+            tv.selectedRange = NSRange(location: min(caretOffset, tv.textStorage.length), length: 0)
+            tv.contentOffset = savedOffset
+            lastSyncedText = updated
+            isUpdating = false
+
+            if !tv.isFirstResponder {
+                tv.becomeFirstResponder()
+            }
+            parent.text = updated
+            parent.cursorUTF16 = tv.selectedRange.location
+        }
+
         func textViewDidChange(_ textView: UITextView) {
             guard !isUpdating else { return }
             let raw = textView.text ?? ""
             lastSyncedText = raw
             parent.text = raw
+            let loc = textView.selectedRange.location
+            if parent.cursorUTF16 != loc {
+                parent.cursorUTF16 = loc
+            }
 
             // Skip attribute pass during active IME composition
             guard textView.markedTextRange == nil else { return }

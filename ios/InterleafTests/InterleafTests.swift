@@ -371,4 +371,70 @@ by human:dylan
         XCTAssertTrue(store.appendCommit(message: ""), "Blank manual snapshot after real edit must succeed")
         XCTAssertEqual(store.commits.first?.message, "Mark Rom 8:2 (blue)")
     }
+
+    @MainActor
+    func testChapterNoteStartersUseRouteBibleAndCrossTestament() {
+        let corpus = BibleCorpus()
+
+        // OT chapter (Genesis 1) should surface its NT echo (John 1:1) + NT cross-testament verses + key verse
+        let gen1 = corpus.chapterNoteStarters(for: "GEN.1")
+        XCTAssertGreaterThanOrEqual(gen1.count, 3)
+        XCTAssertEqual(gen1.first?.kind, .echo)
+        XCTAssertEqual(gen1.first?.ref, "JHN.1.1")
+        XCTAssertEqual(gen1.first?.badge, "NT echo")
+        XCTAssertTrue(gen1.first?.prefill.contains("[[JHN.1.1]]") == true)
+        XCTAssertTrue(gen1.contains { $0.kind == .cross && $0.badge == "NT" })
+
+        // NT chapter (Romans 8) should surface its OT echo (Genesis 50:20) + OT cross-testament verses
+        let rom8 = corpus.chapterNoteStarters(for: "ROM.8")
+        XCTAssertGreaterThanOrEqual(rom8.count, 3)
+        XCTAssertEqual(rom8.first?.kind, .echo)
+        XCTAssertEqual(rom8.first?.ref, "GEN.50.20")
+        XCTAssertEqual(rom8.first?.badge, "OT echo")
+        XCTAssertTrue(rom8.first?.prefill.contains("[[GEN.50.20]]") == true)
+        XCTAssertTrue(rom8.contains { $0.kind == .cross && $0.badge == "OT" })
+
+        // Non-showcase chapter (Exodus 12) should also get full route.bible OT<->NT starters across all 1,189 chapters
+        let exo12 = corpus.chapterNoteStarters(for: "EXO.12")
+        XCTAssertEqual(exo12.first?.kind, .echo)
+        XCTAssertEqual(exo12.first?.ref, "HEB.11.28")
+        XCTAssertTrue(exo12.contains { $0.kind == .key && $0.ref == "EXO.12.13" })
+
+        // ReaderStore.openScopeSelection(ref:prefillNote:) stores the prefill for PassageSheetView
+        let store = ReaderStore()
+        store.openScopeSelection(ref: "GEN.1", prefillNote: gen1[0].prefill)
+        XCTAssertEqual(store.selection?.canonical, "GEN.1")
+        XCTAssertEqual(store.pendingNotePrefill, gen1[0].prefill)
+        store.clearSelection()
+        XCTAssertNil(store.pendingNotePrefill)
+    }
+
+    func testRustScriptKeywordLegendBridge() {
+        let blockSrc = "by human:dylan\n@ROM.8.1\n  "
+        let stmt = InterleafFFI.suggestScriptKeywords(
+            source: blockSrc,
+            cursor: blockSrc.utf16.count,
+            currentChapter: "ROM.8",
+            todayIso: "2026-12-17"
+        )
+        XCTAssertEqual(stmt.context, "statement")
+        XCTAssertTrue(stmt.items.contains { $0.token == "mark" })
+        XCTAssertTrue(stmt.items.contains { $0.token == "note" })
+        XCTAssertTrue(stmt.items.contains { $0.token == "xref" })
+
+        let styleSrc = "by human:dylan\n@ROM.8.1\n  mark g"
+        let style = InterleafFFI.suggestScriptKeywords(source: styleSrc, cursor: styleSrc.utf16.count)
+        XCTAssertEqual(style.context, "mark_style")
+        XCTAssertEqual(style.items.map(\.token), ["gold", "green"])
+
+        let metaSrc = "by human:dylan\n@ROM.8.1\n  mark gold ["
+        let meta = InterleafFFI.suggestScriptKeywords(source: metaSrc, cursor: metaSrc.utf16.count, todayIso: "2026-12-17")
+        XCTAssertEqual(meta.context, "metadata")
+        XCTAssertTrue(meta.items.contains { $0.token == "date" && $0.insert == "date 2026-12-17" })
+
+        let atSrc = "by human:dylan\n@R"
+        let anchor = InterleafFFI.suggestScriptKeywords(source: atSrc, cursor: atSrc.utf16.count, currentChapter: "ROM.8")
+        XCTAssertEqual(anchor.context, "anchor")
+        XCTAssertTrue(anchor.items.contains { $0.token == "@ROM." })
+    }
 }

@@ -333,6 +333,7 @@ export const Model = Schema.Struct({
   recordingShortcutId: Schema.NullOr(Schema.String),
   dataRev: Schema.Number,
   skillMd: Schema.NullOr(Schema.String),
+  dismissedChapterStarters: Schema.Array(Schema.String),
 });
 export type Model = typeof Model.Type;
 
@@ -355,6 +356,8 @@ export const Msg = UiSchema.TaggedEnum({
   VersePointerDown: { ref: Schema.String, shift: Schema.Boolean },
   OpenVerseDock: { ref: Schema.String },
   SelectScopeRef: { ref: Schema.String },
+  StartChapterNote: { ref: Schema.String, prefill: Schema.String },
+  DismissChapterStarter: { chapter: Schema.String },
   VersePointerEnter: { ref: Schema.String },
   DocumentPointerUp: {},
   CapturedPhrase: { phrase: Schema.NullOr(Schema.String) },
@@ -420,6 +423,11 @@ export const Msg = UiSchema.TaggedEnum({
   SetScriptScope: { scope: ScriptScope },
   EditorInput: { value: Schema.String, cursor: Schema.Number },
   EditorCursorMoved: { cursor: Schema.Number },
+  EditorInsertLegendToken: {
+    insert: Schema.String,
+    replaceStart: Schema.Number,
+    replaceEnd: Schema.Number,
+  },
   EditorCompleteMove: { delta: Schema.Number },
   EditorCompleteAccept: { index: Schema.Number },
   EditorCompleteClose: {},

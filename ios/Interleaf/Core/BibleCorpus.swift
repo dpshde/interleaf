@@ -48,6 +48,22 @@ struct SuggestedXref: Sendable, Hashable, Identifiable {
     let source: String
 }
 
+struct ChapterNoteStarter: Sendable, Hashable, Identifiable {
+    enum Kind: Sendable, Hashable {
+        case echo
+        case cross
+        case key
+        case prompt
+    }
+
+    let id: String
+    let kind: Kind
+    let ref: String?
+    let label: String
+    let badge: String
+    let prefill: String
+}
+
 @MainActor
 @Observable
 final class BibleCorpus {
@@ -65,6 +81,8 @@ final class BibleCorpus {
     private(set) var strongsWordsByRef: [String: [(word: String, code: String)]] = [:]
     private(set) var suggestedXrefsByRef: [String: [(String, Int)]] = [:]
     private(set) var chapterComplements: [String: String] = [:]
+    private(set) var chapterCrossTestament: [String: [String]] = [:]
+    private(set) var chapterKeyVerses: [String: String] = [:]
 
     private var curatedLayouts: [String: [ChapterBlock]] = [:]
     private var chapterHeadings: [String: [(Int, String)]] = [:]
@@ -76,6 +94,7 @@ final class BibleCorpus {
     init() {
         loadSeedSynchronously()
         loadBundledBsbSynchronously()
+        loadRouteBibleSuggestionsSynchronously()
     }
 
     func verse(_ ref: String) -> VerseEntry? {
@@ -227,12 +246,110 @@ final class BibleCorpus {
                         self.strongsWordsByRef[k] = v
                     }
                 }
-                self.suggestedXrefsByRef = loaded.suggestedXrefs
-                self.chapterComplements = loaded.complements
                 self.isBsbLoaded = true
                 self.isFullCorpusLoaded = true
                 self.revision += 1
             }
+        }
+    }
+
+    func chapterNoteStarters(for chapKey: String) -> [ChapterNoteStarter] {
+        let bookCode = chapKey.split(separator: ".").first.map(String.init) ?? ""
+        let isOT = BibleCanon.bookByCode[bookCode]?.testament == .ot
+        let otherTestament = isOT ? "NT" : "OT"
+
+        var out: [ChapterNoteStarter] = []
+        var seenRefs: Set<String> = []
+
+        if let echoRef = chapterComplements[chapKey], !echoRef.isEmpty {
+            seenRefs.insert(echoRef)
+            out.append(ChapterNoteStarter(
+                id: "echo:\(echoRef)",
+                kind: .echo,
+                ref: echoRef,
+                label: BibleCanon.humanRefLabel(echoRef),
+                badge: "\(otherTestament) echo",
+                prefill: isOT ? "Echoes [[\(echoRef)]] — " : "Rooted in [[\(echoRef)]] — "
+            ))
+        }
+
+        for ref in chapterCrossTestament[chapKey] ?? [] {
+            guard !seenRefs.contains(ref) else { continue }
+            seenRefs.insert(ref)
+            out.append(ChapterNoteStarter(
+                id: "cross:\(ref)",
+                kind: .cross,
+                ref: ref,
+                label: BibleCanon.humanRefLabel(ref),
+                badge: otherTestament,
+                prefill: "Compare with [[\(ref)]] — "
+            ))
+            if out.count >= 3 { break }
+        }
+
+        if let keyVerse = chapterKeyVerses[chapKey], !keyVerse.isEmpty,
+           !seenRefs.contains(keyVerse), out.count < 4 {
+            seenRefs.insert(keyVerse)
+            out.append(ChapterNoteStarter(
+                id: "key:\(keyVerse)",
+                kind: .key,
+                ref: keyVerse,
+                label: BibleCanon.humanRefLabel(keyVerse),
+                badge: "Key verse",
+                prefill: "Key verse [[\(keyVerse)]]: "
+            ))
+        }
+
+        if out.isEmpty {
+            let chapLabel = BibleCanon.humanRefLabel(chapKey)
+            out = [
+                ChapterNoteStarter(
+                    id: "prompt:theme:\(chapKey)",
+                    kind: .prompt,
+                    ref: nil,
+                    label: "Key theme",
+                    badge: "Overview",
+                    prefill: "Key theme of \(chapLabel): "
+                ),
+                ChapterNoteStarter(
+                    id: "prompt:cross:\(chapKey)",
+                    kind: .prompt,
+                    ref: nil,
+                    label: "\(otherTestament) connection",
+                    badge: otherTestament,
+                    prefill: "\(otherTestament) connection in \(chapLabel): "
+                ),
+            ]
+        }
+
+        return out
+    }
+
+    private func loadRouteBibleSuggestionsSynchronously() {
+        guard let url = Self.resourceURL(name: "route-bible-suggestions", ext: "json"),
+              let data = try? Data(contentsOf: url),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return }
+
+        if let xrefs = root["xrefs"] as? [String: [[Any]]] {
+            var parsed: [String: [(String, Int)]] = [:]
+            parsed.reserveCapacity(xrefs.count)
+            for (ref, rows) in xrefs {
+                parsed[ref] = rows.compactMap { r in
+                    guard r.count >= 2, let to = r[0] as? String, let votes = r[1] as? Int else { return nil }
+                    return (to, votes)
+                }
+            }
+            self.suggestedXrefsByRef = parsed
+        }
+        if let comp = root["complements"] as? [String: String] {
+            self.chapterComplements = comp
+        }
+        if let ct = root["crossTestament"] as? [String: [String]] {
+            self.chapterCrossTestament = ct
+        }
+        if let kv = root["keyVerses"] as? [String: String] {
+            self.chapterKeyVerses = kv
         }
     }
 
@@ -487,8 +604,6 @@ final class BibleCorpus {
         var lexicon: [StrongsEntry] = []
         var strongsByCode: [String: StrongsEntry] = [:]
         var strongsWords: [String: [(word: String, code: String)]] = [:]
-        var suggestedXrefs: [String: [(String, Int)]] = [:]
-        var complements: [String: String] = [:]
     }
 
     nonisolated private static func resourceURL(name: String, ext: String) -> URL? {
@@ -589,22 +704,6 @@ final class BibleCorpus {
                         pair.count >= 2 ? (pair[0], pair[1].uppercased()) : nil
                     }
                 }
-            }
-        }
-
-        if let url = resourceURL(name: "route-bible-suggestions", ext: "json"),
-           let data = try? Data(contentsOf: url),
-           let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-            if let xrefs = root["xrefs"] as? [String: [[Any]]] {
-                for (ref, rows) in xrefs {
-                    payload.suggestedXrefs[ref] = rows.compactMap { r in
-                        guard r.count >= 2, let to = r[0] as? String, let votes = r[1] as? Int else { return nil }
-                        return (to, votes)
-                    }
-                }
-            }
-            if let comp = root["complements"] as? [String: String] {
-                payload.complements = comp
             }
         }
 

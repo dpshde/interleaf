@@ -32,9 +32,13 @@ struct PassageSheetView: View {
         .preferredColorScheme(store.theme.colorScheme)
         .onAppear {
             syncDetentForCompare(store.xrefCompare)
+            consumePendingNotePrefill()
         }
         .onChange(of: store.xrefCompare) { _, next in
             syncDetentForCompare(next)
+        }
+        .onChange(of: store.pendingNotePrefill) { _, _ in
+            consumePendingNotePrefill()
         }
         .onChange(of: composerFocused) { _, focused in
             if focused {
@@ -45,6 +49,19 @@ struct PassageSheetView: View {
             if focused {
                 withAnimation(.easeOut(duration: 0.2)) { detent = .large }
             }
+        }
+    }
+
+    private func consumePendingNotePrefill() {
+        guard let prefill = store.pendingNotePrefill, !prefill.isEmpty else { return }
+        inlineDraft = prefill
+        store.pendingNotePrefill = nil
+        withAnimation(.easeOut(duration: 0.2)) {
+            detent = .large
+        }
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(160))
+            composerFocused = true
         }
     }
 

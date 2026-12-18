@@ -944,6 +944,120 @@ body,
   color: var(--ink-soft);
 }
 
+.chapter-note-starter {
+  margin: 0 0 22px;
+  padding: 11px 13px 12px;
+  background: var(--subtle);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  transition: border-color var(--dur-fast) var(--ease);
+}
+
+.chapter-note-starter:hover {
+  border-color: var(--border-strong);
+}
+
+.chapter-starter-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.chapter-starter-lead {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-ui);
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink-soft);
+}
+
+.chapter-starter-lead svg {
+  color: var(--ink-faint);
+  flex-shrink: 0;
+}
+
+.chapter-starter-dismiss {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--ink-faint);
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-sm);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+
+.chapter-starter-dismiss:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.chapter-starter-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.chapter-starter-chip {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  font-family: var(--font-ui);
+  font-size: 12.5px;
+  line-height: 1.25;
+  color: var(--ink);
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+
+.chapter-starter-chip:hover {
+  background: var(--hover);
+  border-color: var(--border-strong);
+}
+
+.chapter-starter-chip.is-echo {
+  background: var(--accent-soft);
+  border-color: transparent;
+  color: var(--accent-ink);
+}
+
+.chapter-starter-chip.is-echo:hover {
+  border-color: var(--accent);
+}
+
+.chapter-starter-label {
+  font-weight: 500;
+}
+
+.chapter-starter-badge {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--ink-faint);
+  letter-spacing: 0.01em;
+}
+
+.chapter-starter-chip.is-echo .chapter-starter-badge {
+  color: var(--accent-ink);
+  opacity: 0.8;
+}
+
 .section-heading {
   margin: 28px 0 10px;
   font-family: var(--font-serif);
@@ -4868,6 +4982,79 @@ body,
   min-height: 0;
   display: flex;
   flex-direction: column;
+}
+
+.script-legend-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 14px;
+  background: var(--sumi-surface);
+  border-top: 1px solid var(--sumi-border);
+  flex-shrink: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.script-legend-bar::-webkit-scrollbar {
+  display: none;
+}
+
+.script-legend-ctx {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 500;
+  letter-spacing: 0.03em;
+  color: var(--sumi-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+  padding-right: 4px;
+  border-right: 1px solid var(--sumi-border);
+}
+
+.script-legend-chips {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.script-legend-chip {
+  appearance: none;
+  border: 1px solid var(--sumi-border);
+  background: var(--sumi-subtle);
+  color: var(--sumi-ink);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1;
+  padding: 5px 9px;
+  border-radius: var(--radius-pill);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
+}
+
+.script-legend-chip:hover {
+  background: var(--sumi-hover);
+  border-color: var(--sumi-muted);
+}
+
+.script-legend-chip.is-sigil {
+  color: #f07867;
+}
+
+.script-legend-chip.is-style {
+  color: #e2b868;
+}
+
+.script-legend-chip.is-meta,
+.script-legend-chip.is-field {
+  color: #c2a0f2;
+}
+
+.script-legend-chip.is-operator {
+  color: var(--sumi-muted);
 }
 
 /* Floating Study Controls — Option 1 Colophon Slip (compact pill-width ledger + clean drill-in) */

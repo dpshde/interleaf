@@ -477,4 +477,48 @@ enum InterleafFFI {
     static func exportJSON(_ source: String) -> String {
         source.withCString { takeString(interleaf_export_json($0)) }
     }
+
+    nonisolated static func suggestScriptKeywords(
+        source: String,
+        cursor: Int,
+        currentChapter: String? = nil,
+        todayIso: String? = nil
+    ) -> ScriptLegend {
+        var payload: [String: Any] = [
+            "source": source,
+            "cursor": max(0, cursor),
+        ]
+        if let currentChapter, !currentChapter.isEmpty {
+            payload["currentChapter"] = currentChapter
+        }
+        if let todayIso, !todayIso.isEmpty {
+            payload["todayIso"] = todayIso
+        }
+        guard let str = encodeJSON(payload) else {
+            return ScriptLegend(context: "top_level", label: "Keywords", items: [])
+        }
+        let out = str.withCString { takeString(interleaf_suggest_script_keywords($0)) }
+        guard let outData = out.data(using: .utf8),
+              let res = try? decoder.decode(ScriptLegend.self, from: outData)
+        else {
+            return ScriptLegend(context: "top_level", label: "Keywords", items: [])
+        }
+        return res
+    }
+}
+
+struct ScriptLegendItem: Codable, Sendable, Hashable, Identifiable {
+    var id: String { "\(token):\(replaceStart):\(replaceEnd)" }
+    let token: String
+    let insert: String
+    let kind: String
+    let hint: String
+    let replaceStart: Int
+    let replaceEnd: Int
+}
+
+struct ScriptLegend: Codable, Sendable, Hashable {
+    let context: String
+    let label: String
+    let items: [ScriptLegendItem]
 }

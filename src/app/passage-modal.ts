@@ -118,7 +118,7 @@ function summarizeTouchDates(
     }));
 }
 
-export type PassageMsgTag = "VersePointerDown" | "OpenVerseDock" | "SelectScopeRef" | "VersePointerEnter" | "DocumentPointerUp" | "CapturedPhrase" | "ClearPhrase" | "ClearSelection" | "ToggleTouchHistory" | "StartEditNote" | "EditNoteInput" | "SaveEditNote" | "CancelEditNote" | "InlineInput" | "InlineOpenSlash" | "InlineCompleteMove" | "InlineCompleteAccept" | "InlineCompleteClose" | "SubmitInline" | "QuickMark" | "QuickAddXref" | "OpenXrefPreview" | "CloseXrefPreview" | "OpenQuickRule" | "SetQuickRuleScope" | "SetQuickRuleMode" | "CloseQuickRule" | "ApplyQuickRule" | "MarkReadToday" | "QuickAddChapterNote";
+export type PassageMsgTag = "VersePointerDown" | "OpenVerseDock" | "SelectScopeRef" | "StartChapterNote" | "VersePointerEnter" | "DocumentPointerUp" | "CapturedPhrase" | "ClearPhrase" | "ClearSelection" | "ToggleTouchHistory" | "StartEditNote" | "EditNoteInput" | "SaveEditNote" | "CancelEditNote" | "InlineInput" | "InlineOpenSlash" | "InlineCompleteMove" | "InlineCompleteAccept" | "InlineCompleteClose" | "SubmitInline" | "QuickMark" | "QuickAddXref" | "OpenXrefPreview" | "CloseXrefPreview" | "OpenQuickRule" | "SetQuickRuleScope" | "SetQuickRuleMode" | "CloseQuickRule" | "ApplyQuickRule" | "MarkReadToday" | "QuickAddChapterNote";
 
 export const passageModalHandlers: AppHandlerMap<PassageMsgTag> = {
   VersePointerDown: ($, { ref, shift }) => {
@@ -183,6 +183,28 @@ export const passageModalHandlers: AppHandlerMap<PassageMsgTag> = {
       inlineDraft: "",
       inlineCursor: 0,
       inlineCompleteOpen: false,
+    }).run(...cmds);
+  },
+  StartChapterNote: ($, { ref, prefill }) => {
+    const caret = prefill.length;
+    const cmds: AppCmd[] = [
+      HtmlCommand.focus(InlineInputRef, () => Msg.Noop()),
+      HtmlCommand.select(InlineInputRef, () => Msg.Noop(), { start: caret, end: caret }),
+    ];
+    if (!getStudyTools()) cmds.push(LoadStudyTools.make().pipe(Command.map(() => Msg.DataHydrated())));
+    return $.evolve({
+      selAnchor: ref,
+      selFocus: ref,
+      isDragging: false,
+      selectedPhrase: null,
+      editingNoteStart: null,
+      quickRule: null,
+      xrefPreview: null,
+      openPanel: "none",
+      inlineDraft: prefill,
+      inlineCursor: caret,
+      inlineCompleteOpen: false,
+      inlineCompleteIndex: 0,
     }).run(...cmds);
   },
   VersePointerEnter: ($, { ref }) => {

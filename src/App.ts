@@ -10,6 +10,7 @@ import {
   LoadFontStyle,
   LoadFullBsb,
   LoadKjv,
+  LoadRouteBibleSuggestions,
   LoadSkillMd,
   LoadStudyTools,
   loadSavedWorkspace,
@@ -43,9 +44,11 @@ import {
 } from "./core/bible";
 import {
   demoStudyProvider,
+  getChapterNoteStarters,
   isChapterHydrated,
   isFullBsbLoaded,
   isKjvLoaded,
+  isSuggestionsLoaded,
   layoutForChapter,
   LOADED_CHAPTER_SET,
   LOADED_CHAPTERS,
@@ -547,7 +550,7 @@ function renderInlineNote(
   );
 }
 
-type ShellMsgTag = "TogglePanel" | "SetViewMode" | "PickChapterBook" | "ClosePanels" | "SelectChapter" | "JumpToRef" | "AppendNextChapter" | "PrependPrevChapter" | "ScrollViewportChanged" | "OpenShareModal" | "CloseShareModal" | "SetShareScope" | "SetShareQuery" | "SetShareTitle" | "ToggleSharePreview" | "ShareLinkBuilt" | "CopyShareLink" | "OpenSharePreview" | "DismissWelcome" | "FileDropHover" | "OpenGraphView" | "OpenRoute" | "StartBlankStudy" | "SetTranslation" | "SetV11n" | "SetLayout" | "SetMarginNotes" | "ToggleMarginNote" | "SetFont" | "SetTheme" | "ToggleTheme" | "AuthorDraftInput" | "CommitAuthor" | "StartRecordShortcut" | "CancelRecordShortcut" | "SetShortcutBinding" | "ResetShortcuts" | "DataHydrated" | "Noop";
+type ShellMsgTag = "TogglePanel" | "SetViewMode" | "PickChapterBook" | "ClosePanels" | "SelectChapter" | "JumpToRef" | "AppendNextChapter" | "PrependPrevChapter" | "ScrollViewportChanged" | "OpenShareModal" | "CloseShareModal" | "SetShareScope" | "SetShareQuery" | "SetShareTitle" | "ToggleSharePreview" | "ShareLinkBuilt" | "CopyShareLink" | "OpenSharePreview" | "DismissWelcome" | "DismissChapterStarter" | "FileDropHover" | "OpenGraphView" | "OpenRoute" | "StartBlankStudy" | "SetTranslation" | "SetV11n" | "SetLayout" | "SetMarginNotes" | "ToggleMarginNote" | "SetFont" | "SetTheme" | "ToggleTheme" | "AuthorDraftInput" | "CommitAuthor" | "StartRecordShortcut" | "CancelRecordShortcut" | "SetShortcutBinding" | "ResetShortcuts" | "DataHydrated" | "Noop";
 
 const shellHandlers: AppHandlerMap<ShellMsgTag> = {
   TogglePanel: ($, { panel }) => {
@@ -855,6 +858,10 @@ const shellHandlers: AppHandlerMap<ShellMsgTag> = {
     return $.run(OpenUrlInNewTab.make({ url }));
   },
   DismissWelcome: ($) => $.evolve({ welcomeDismissed: true }),
+  DismissChapterStarter: ($, { chapter }) =>
+    $.model.dismissedChapterStarters.includes(chapter)
+      ? $.model
+      : $.evolve({ dismissedChapterStarters: [...$.model.dismissedChapterStarters, chapter] }),
   FileDropHover: ($, { active }) => $.evolve({ fileDropActive: active }),
   OpenGraphView: ($, { tab }) => {
     const url = tab === "history" ? "/graph?tab=history" : "/graph";
@@ -1138,6 +1145,7 @@ export const App = AppDef.make({
       recordingShortcutId: null,
       dataRev: 0,
       skillMd: null,
+      dismissedChapterStarters: [],
     };
 
     const cmds: AppCmd[] = [
@@ -1164,6 +1172,9 @@ export const App = AppDef.make({
       cmds.push(HtmlCommand.scrollIntoView(VerseRef.at(urlTarget.vStart), () => Msg.Noop(), { block: "center" }));
     }
     cmds.push(...loadBooksForChapters(initialModel.visibleChapters, startTranslation));
+    if (!isSuggestionsLoaded()) {
+      cmds.push(LoadRouteBibleSuggestions.make().pipe(Command.map(() => Msg.DataHydrated())));
+    }
     if (startLayers.length > 0 || urlTarget?.vStart) {
       cmds.push(LoadStudyTools.make().pipe(Command.map(() => Msg.DataHydrated())));
     }
@@ -2038,7 +2049,43 @@ export const App = AppDef.make({
                         h.div.key(cn.id).class("chapter-note-item").children(renderInlineNote(h, cn.text, cn.tags, cn.computedTags)),
                       ),
                     )
-                : null,
+                : blocks.length > 0 && !model.dismissedChapterStarters.includes(chapKey)
+                  ? (() => {
+                      const starters = getChapterNoteStarters(chapKey);
+                      return h.div
+                        .key(`starter:${chapKey}`)
+                        .class("chapter-note-starter")
+                        .children(
+                          h.div.class("chapter-starter-head").children(
+                            h.span.class("chapter-starter-lead").children(
+                              icon(h, I.note, 13),
+                              h.span.children("No chapter notes yet — consider:"),
+                            ),
+                            h.button
+                              .class("chapter-starter-dismiss")
+                              .attr("type", "button")
+                              .attr("aria-label", `Hide note suggestions for ${humanRefLabel(chapKey)}`)
+                              .attr("title", "Dismiss")
+                              .on("click", Msg.DismissChapterStarter({ chapter: chapKey }))
+                              .children(icon(h, I.close, 12)),
+                          ),
+                          h.div.class("chapter-starter-chips").children(
+                            ...starters.map((st) =>
+                              h.button
+                                .key(st.id)
+                                .class("chapter-starter-chip", st.kind === "echo" && "is-echo")
+                                .attr("type", "button")
+                                .attr("title", `Start a chapter note prefilled with: ${st.prefill}`)
+                                .on("click", Msg.StartChapterNote({ ref: chapKey, prefill: st.prefill }))
+                                .children(
+                                  h.span.class("chapter-starter-label").children(st.label),
+                                  h.span.class("chapter-starter-badge").children(st.badge),
+                                ),
+                            ),
+                          ),
+                        );
+                    })()
+                  : null,
 
               blocks.length === 0 && !isChapterHydrated(chapKey)
                 ? h.p.class("chapter-loading").children(`Loading ${humanRefLabel(chapKey)}…`)

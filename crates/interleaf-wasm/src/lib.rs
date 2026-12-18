@@ -10,7 +10,8 @@ use interleaf_core::{
     merge_documents, merge_leaf_for_sync, order_document_with_history, parse_document,
     parse_query_parts_json, parse_ref, parsed_document_from_json, parsed_ref_to_json,
     prepare_semantic_leaf_diff_pair, ref_in_scope, resolve_commit_message,
-    safe_canonicalize_document, serialize_document, validate_where_expr, CombineOptions,
+    safe_canonicalize_document, serialize_document, suggest_script_keywords_json,
+    validate_where_expr, CombineOptions,
     CommitHistorySnapshot, CorpusIndex, LeafSourceFile, OrderMode, ParsedDocument, BOOKS,
 };
 use interleaf_import::{
@@ -704,4 +705,10 @@ pub extern "C" fn wasm_eng_verse_counts(_ptr: *const u8, _len: usize) -> *mut u8
     }
     json.push('}');
     write_output(&json)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_suggest_script_keywords(ptr: *const u8, len: usize) -> *mut u8 {
+    let raw = read_input(ptr, len);
+    write_output(&suggest_script_keywords_json(raw))
 }

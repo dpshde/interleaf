@@ -256,6 +256,15 @@ struct RootReaderView: View {
             break
         case "reader-ink":
             store.theme = .ink
+        case "empty-chapter-paper":
+            store.source = StudyPresets.makeBlankSource(authorSlug: "dylan")
+            store.currentChapter = "GEN.1"
+            store.visibleChapters = ReaderStore.initialStream(around: "GEN.1")
+        case "empty-chapter-ink":
+            store.theme = .ink
+            store.source = StudyPresets.makeBlankSource(authorSlug: "dylan")
+            store.currentChapter = "GEN.1"
+            store.visibleChapters = ReaderStore.initialStream(around: "GEN.1")
         case "reader-vbv-margins":
             store.layout = .vbv
             store.marginNotes = .preview
