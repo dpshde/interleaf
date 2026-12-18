@@ -3849,8 +3849,8 @@ body.is-dock-dragging * {
   width: 820px;
   max-width: 100%;
   max-height: min(620px, 86dvh);
-  background: var(--bg);
-  border: 1px solid var(--border-strong);
+  background: linear-gradient(to bottom, var(--sumi-surface) 0 40px, var(--bg) 40px 100%);
+  border: none;
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-lg);
   overflow: hidden;
@@ -3861,7 +3861,6 @@ body.is-dock-dragging * {
 }
 
 .theme-ink .omni-modal {
-  border-color: var(--border-strong);
   box-shadow: 0 24px 64px rgba(0, 0, 0, 0.72), 0 6px 20px rgba(0, 0, 0, 0.45);
 }
 
