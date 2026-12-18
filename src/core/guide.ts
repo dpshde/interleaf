@@ -1389,6 +1389,7 @@ export function guideDocumentDiagnostics(
   const defaultAnchor = options.currentChapter ? `${options.currentChapter}.1` : "ROM.8.1";
   const out: GuidedDiagnostic[] = [];
   const consumedLines = new Set<number>();
+  const seenE018Lines = new Set<number>();
   // Suppress cascading `E010` notices on indented lines beneath an already-guided broken top-level header (`E004`/`E009`)
   const brokenHeaderLines = new Set(
     diagnostics
@@ -2171,33 +2172,68 @@ export function guideDocumentDiagnostics(
       }
 
       case "E018": {
-        const tokM = /token '([^']+)'/.exec(d.message);
-        const badTok = tokM?.[1] ?? "";
+        if (seenE018Lines.has(d.line)) break;
+        seenE018Lines.add(d.line);
+        const lineBadTokens = diagnostics
+          .filter((item) => item.line === d.line && item.code === "E018")
+          .map((item) => /token '([^']+)'/.exec(item.message)?.[1] ?? "")
+          .filter(Boolean);
+        const badTok = lineBadTokens[0] ?? (/token '([^']+)'/.exec(d.message)?.[1] ?? "");
         const fixes: GuideFix[] = [];
-        if (badTok && /^[A-Za-z][A-Za-z0-9_-]*$/.test(badTok)) {
-          // Replace the unprefixed trailing token with `#token`
-          const re = new RegExp(`(\\s)${badTok.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?=\\s|$)`);
-          const nextLine = rawLine.replace(re, `$1#${badTok}`);
-          if (nextLine !== rawLine) {
-            fixes.push({
-              id: `fix:E018:tag:${d.line}:${badTok}`,
-              label: `Make #${badTok}`,
-              preview: nextLine.trim(),
-              startLine: d.line,
-              endLine: d.line,
-              replacement: [nextLine],
-            });
+        if (lineBadTokens.length <= 1) {
+          if (badTok && /^[A-Za-z][A-Za-z0-9_-]*$/.test(badTok)) {
+            // Replace the unprefixed trailing token with `#token`
+            const re = new RegExp(`(\\s)${badTok.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?=\\s|$)`);
+            const nextLine = rawLine.replace(re, `$1#${badTok}`);
+            if (nextLine !== rawLine) {
+              fixes.push({
+                id: `fix:E018:tag:${d.line}:${badTok}`,
+                label: `Make #${badTok}`,
+                preview: nextLine.trim(),
+                startLine: d.line,
+                endLine: d.line,
+                replacement: [nextLine],
+              });
+            }
           }
+          out.push({
+            line: d.line,
+            code: d.code,
+            tone: "suggestion",
+            message: badTok
+              ? `Tags start with '#' — prefix '${badTok}' as '#${badTok}', or keep extra words inside quotes.`
+              : "Only #tags and trailing [metadata] belong after a statement.",
+            fixes,
+          });
+        } else {
+          const taggable = lineBadTokens.every((tok) => /^[A-Za-z][A-Za-z0-9_-]*$/.test(tok));
+          if (taggable) {
+            let nextLine = rawLine;
+            for (const tok of lineBadTokens) {
+              const re = new RegExp(`(\\s)${tok.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?=\\s|$)`);
+              nextLine = nextLine.replace(re, `$1#${tok}`);
+            }
+            if (nextLine !== rawLine) {
+              fixes.push({
+                id: `fix:E018:tags:${d.line}`,
+                label: `Prefix ${lineBadTokens.length} tags`,
+                preview: nextLine.trim(),
+                startLine: d.line,
+                endLine: d.line,
+                replacement: [nextLine],
+              });
+            }
+          }
+          const shown = lineBadTokens.slice(0, 3).map((tok) => `'${tok}'`).join(", ");
+          const extra = lineBadTokens.length > 3 ? ` (+${lineBadTokens.length - 3} more)` : "";
+          out.push({
+            line: d.line,
+            code: d.code,
+            tone: "suggestion",
+            message: `Tags start with '#' — prefix ${shown}${extra} with '#', or keep extra words inside quotes.`,
+            fixes,
+          });
         }
-        out.push({
-          line: d.line,
-          code: d.code,
-          tone: "suggestion",
-          message: badTok
-            ? `Tags start with '#' — prefix '${badTok}' as '#${badTok}', or keep extra words inside quotes.`
-            : "Only #tags and trailing [metadata] belong after a statement.",
-          fixes,
-        });
         break;
       }
 

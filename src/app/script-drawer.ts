@@ -17,6 +17,7 @@ import {
   LoadStudyTools,
   OrderWithWasm,
   ScrollRawFindMatch,
+  ScrollRawToLine,
 } from "../storage";
 import { BOOK_BY_CODE, humanRefLabel, parseRef, type Translation } from "../core/bible";
 import {
@@ -339,7 +340,21 @@ function resolveChapterSliceLineMap(
   return chapterSlice?.lineMap ?? null;
 }
 
-export type ScriptDrawerMsgTag = "VerifyLine" | "DeleteLines" | "ApplyGuideFix" | "ApplyAllGuideFixes" | "SetScriptTab" | "SetScriptScope" | "EditorInput" | "EditorCursorMoved" | "EditorFocusChanged" | "EditorInsertLegendToken" | "EditorCompleteMove" | "EditorCompleteAccept" | "EditorCompleteClose" | "OpenScriptFind" | "CloseScriptFind" | "ToggleScriptFindReplace" | "SetScriptFindQuery" | "SetScriptFindReplace" | "ToggleScriptFindOption" | "StepScriptFindMatch" | "ReplaceScriptFindCurrent" | "ReplaceScriptFindAll" | "FormatSource" | "FormattedSource" | "ApplyOrder" | "OrderedSource" | "ExportLeaf" | "ExportMarkdown" | "ExportHtml" | "ExportCsv" | "ExportJson" | "ToggleExportMenu" | "OpenExportMenu" | "CloseExportMenu" | "DismissImportError" | "ExportGitRepo" | "ImportLeaf" | "OpenPasteImport" | "ClosePasteImport" | "PasteImportInput" | "SubmitPasteImport" | "LoadedLeafFile" | "ImportReady" | "SetImportTag" | "CommitImportMerge" | "CommitImportLayer" | "CommitImportReplace" | "CancelImport" | "ToggleLayer" | "RemoveLayer" | "FoldLayerIntoPrimary" | "CopySkillCurl" | "CopySkillMd" | "SkillMdLoaded";
+export function lineStartOffset(text: string, oneBasedLine: number): number {
+  const target = Math.max(1, Math.floor(oneBasedLine));
+  if (target <= 1) return 0;
+  let curLine = 1;
+  let pos = 0;
+  while (curLine < target && pos < text.length) {
+    const nl = text.indexOf("\n", pos);
+    if (nl === -1) return text.length;
+    pos = nl + 1;
+    curLine++;
+  }
+  return pos;
+}
+
+export type ScriptDrawerMsgTag = "VerifyLine" | "DeleteLines" | "ApplyGuideFix" | "ApplyAllGuideFixes" | "JumpToScriptLine" | "StepGuideSuggestion" | "ToggleGuideShowAll" | "SetScriptTab" | "SetScriptScope" | "EditorInput" | "EditorCursorMoved" | "EditorFocusChanged" | "EditorInsertLegendToken" | "EditorCompleteMove" | "EditorCompleteAccept" | "EditorCompleteClose" | "OpenScriptFind" | "CloseScriptFind" | "ToggleScriptFindReplace" | "SetScriptFindQuery" | "SetScriptFindReplace" | "ToggleScriptFindOption" | "StepScriptFindMatch" | "ReplaceScriptFindCurrent" | "ReplaceScriptFindAll" | "FormatSource" | "FormattedSource" | "ApplyOrder" | "OrderedSource" | "ExportLeaf" | "ExportMarkdown" | "ExportHtml" | "ExportCsv" | "ExportJson" | "ToggleExportMenu" | "OpenExportMenu" | "CloseExportMenu" | "DismissImportError" | "ExportGitRepo" | "ImportLeaf" | "OpenPasteImport" | "ClosePasteImport" | "PasteImportInput" | "SubmitPasteImport" | "LoadedLeafFile" | "ImportReady" | "SetImportTag" | "CommitImportMerge" | "CommitImportLayer" | "CommitImportReplace" | "CancelImport" | "ToggleLayer" | "RemoveLayer" | "FoldLayerIntoPrimary" | "CopySkillCurl" | "CopySkillMd" | "SkillMdLoaded";
 
 function findOptionsFromModel(m: Model): FindReplaceOptions {
   return {
@@ -444,6 +459,63 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       syncEditRev: nextRev,
     }).run(...persistSourceCmds($.model, nextModel, nextRev));
   },
+  JumpToScriptLine: ($, { line }) => {
+    const targetFullLine = Math.max(1, Math.floor(line));
+    let nextScope = $.model.scriptScope;
+    let nextDraft = $.model.chapterEditorDraft;
+    let targetLocalLine = targetFullLine;
+    let targetText = $.model.source;
+    if ($.model.scriptScope !== "all") {
+      const slice = extractScopedScript($.model.source, $.model.scriptScope, $.model.currentChapter);
+      const lineMap = resolveChapterSliceLineMap($.model, slice);
+      const sliceIdx = lineMap ? lineMap.indexOf(targetFullLine) : -1;
+      if (sliceIdx !== -1) {
+        targetLocalLine = sliceIdx + 1;
+        targetText = getActiveEditorText($.model, slice.text);
+      } else {
+        nextScope = "all";
+        nextDraft = null;
+      }
+    }
+    const offset = lineStartOffset(targetText, targetLocalLine);
+    return $.evolve({
+      scriptScope: nextScope,
+      chapterEditorDraft: nextDraft,
+      editorCursor: offset,
+      editorFocused: false,
+      editorCompleteOpen: false,
+      openPanel: $.model.openPanel === "scope" || $.model.openPanel === "order" ? ("none" as const) : $.model.openPanel,
+    }).run(ScrollRawToLine.make({ line: targetLocalLine, smooth: true }));
+  },
+  StepGuideSuggestion: ($, { delta }) => {
+    const tools = getStudyTools();
+    if (!tools) return $.model;
+    const ws = getDerivedWorkspace($.model.source, $.model.layers, $.model.translation);
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const state = computeScriptDrawerState($.model, ws, todayIso, tools);
+    const origToSliceLine =
+      state.chapterLineMap !== null
+        ? new Map(
+            state.chapterLineMap
+              .map((origLine, idx) => (origLine !== null ? ([origLine, idx + 1] as const) : null))
+              .filter((entry): entry is readonly [number, number] => entry !== null),
+          )
+        : null;
+    const visibleGuided = (
+      origToSliceLine !== null
+        ? state.primaryGuided.filter((g) => origToSliceLine.has(g.line))
+        : state.primaryGuided
+    ).filter((g) => !($.model.editorFocused && g.line === state.activeFullLine));
+    const count = visibleGuided.length;
+    if (count <= 1) return $.model;
+    const cur = Math.min(Math.max(0, $.model.guideActiveIndex), count - 1);
+    const nextIdx = (((cur + delta) % count) + count) % count;
+    return $.evolve({ guideActiveIndex: nextIdx });
+  },
+  ToggleGuideShowAll: ($) =>
+    $.evolve({
+      guideShowAll: !$.model.guideShowAll,
+    }),
   SetScriptTab: ($, { tab }) => {
     const shouldFetchHistory =
       tab === "history" && $.model.coldBackupConnected && !$.model.coldBackupHistoryLoading;
@@ -1628,6 +1700,7 @@ function renderCodeHighlightLayer(
       const row = h.span
         .key(`ln:${li}`)
         .class("code-line", guideLines !== null && guideLines.has(lineNum) && "has-guide")
+        .attr("data-line", String(lineNum))
         .children(
           ...(lineToks.length > 0
             ? lineToks.map((tok, ti) => {
@@ -2030,81 +2103,126 @@ function renderRawEditorBody(
         : null,
     ),
     visibleGuided.length > 0 || otherCount > 0
-      ? h.div.class("guide-tray").children(
-          h.div.class("guide-tray-head").children(
-            h.span.class("guide-tray-title").children(
-              icon(h, I.info, 13),
-              visibleGuided.every((g) => g.tone === "typing") && otherCount === 0
-                ? "Writing guide"
-                : "Syntax suggestions",
-            ),
-            fixableCount >= 2
-              ? h.button
-                  .class("guide-fix-btn is-all")
-                  .attr("type", "button")
-                  .on("click", Msg.ApplyAllGuideFixes())
-                  .children(icon(h, I.sparkles, 12), `Fix all (${fixableCount})`)
-              : null,
-          ),
-          ...visibleGuided.map((g: GuidedDiagnostic, i) => {
-            const displayLine = origToSliceLine?.get(g.line) ?? g.line;
-            const preview = g.fixes[0]?.preview ?? g.example;
-            return h.div
-              .key(`gd:${i}:${g.line}:${g.code}`)
-              .class(
-                "guide-item",
-                g.tone === "typing" && "is-typing",
-                g.tone === "style" && "is-style",
-              )
-              .children(
-                h.div.class("guide-item-main").children(
-                  h.div.class("guide-item-top").children(
-                    h.span
-                      .class("guide-line-pill")
-                      .attr("title", `Line ${displayLine} (${g.code})`)
-                      .children(`L${displayLine}`),
-                    h.span
-                      .class("guide-msg")
-                      .children(...renderTextWithAtRefs(h, g.message, `gdm:${i}:${g.line}`)),
-                  ),
-                  preview
-                    ? h.code.class("guide-preview").children(`→ ${preview}`)
-                    : null,
-                ),
-                g.fixes.length > 0
-                  ? h.div.class("guide-actions").children(
-                      ...g.fixes.map((fix) =>
-                        h.button
-                          .key(fix.id)
-                          .class("guide-fix-btn")
-                          .attr("type", "button")
-                          .on(
-                            "click",
-                            Msg.ApplyGuideFix({ line: g.line, code: g.code, fixId: fix.id }),
-                          )
-                          .children(fix.label),
-                      ),
+      ? (() => {
+          const totalGuided = visibleGuided.length;
+          const safeGuideIdx =
+            totalGuided > 0 ? Math.min(Math.max(0, model.guideActiveIndex), totalGuided - 1) : 0;
+          const showOneByOne = !model.guideShowAll && totalGuided > 1;
+          const displayedGuided = showOneByOne ? [visibleGuided[safeGuideIdx]] : visibleGuided;
+          return h.div.class("guide-tray", showOneByOne ? "is-single" : "is-all").children(
+            h.div.class("guide-tray-head").children(
+              h.span.class("guide-tray-title").children(
+                icon(h, I.info, 13),
+                visibleGuided.every((g) => g.tone === "typing") && otherCount === 0
+                  ? "Writing guide"
+                  : "Syntax suggestions",
+                model.guideShowAll && totalGuided > 1
+                  ? h.span.class("guide-tray-count").children(`${totalGuided}`)
+                  : null,
+              ),
+              h.div.class("guide-tray-controls").children(
+                showOneByOne
+                  ? h.div.class("guide-pager").attr("role", "group").attr("aria-label", "Step through syntax suggestions").children(
+                      h.button
+                        .class("guide-pager-btn")
+                        .attr("type", "button")
+                        .attr("aria-label", "Previous suggestion")
+                        .attr("title", "Previous suggestion")
+                        .on("click", Msg.StepGuideSuggestion({ delta: -1 }))
+                        .children(icon(h, I.chevLeft, 12)),
+                      h.span.class("guide-pager-count").children(`${safeGuideIdx + 1} / ${totalGuided}`),
+                      h.button
+                        .class("guide-pager-btn")
+                        .attr("type", "button")
+                        .attr("aria-label", "Next suggestion")
+                        .attr("title", "Next suggestion")
+                        .on("click", Msg.StepGuideSuggestion({ delta: 1 }))
+                        .children(icon(h, I.chevRight, 12)),
                     )
                   : null,
-              );
-          }),
-          otherCount > 0
-            ? h.div.key("gd:other").class("guide-item is-style").children(
-                h.div.class("guide-item-main").children(
-                  h.span.class("guide-msg").children(
-                    `${otherCount} suggestion${otherCount === 1 ? "" : "s"} elsewhere in this file`,
-                  ),
-                ),
-                h.div.class("guide-actions").children(
-                  h.button
-                    .class("guide-fix-btn")
-                    .attr("type", "button")
-                    .on("click", Msg.SetScriptScope({ scope: "all" }))
-                    .children(icon(h, I.fileText, 12), "Show full file"),
-                ),
-              )
-            : null,
-        )
+                totalGuided > 1
+                  ? h.button
+                      .class("guide-mode-btn")
+                      .attr("type", "button")
+                      .attr("aria-pressed", model.guideShowAll ? "true" : "false")
+                      .attr("title", model.guideShowAll ? "Focus on one suggestion at a time" : "Show all suggestions")
+                      .on("click", Msg.ToggleGuideShowAll())
+                      .children(model.guideShowAll ? "One by one" : "Show all")
+                  : null,
+                fixableCount >= 2
+                  ? h.button
+                      .class("guide-fix-btn is-all")
+                      .attr("type", "button")
+                      .on("click", Msg.ApplyAllGuideFixes())
+                      .children(icon(h, I.sparkles, 12), `Fix all (${fixableCount})`)
+                  : null,
+              ),
+            ),
+            h.div.class("guide-list", model.guideShowAll && totalGuided > 1 && "is-all").children(
+              ...displayedGuided.map((g: GuidedDiagnostic, i) => {
+                const displayLine = origToSliceLine?.get(g.line) ?? g.line;
+                const preview = g.fixes[0]?.preview ?? g.example;
+                return h.div
+                  .key(`gd:${showOneByOne ? safeGuideIdx : i}:${g.line}:${g.code}`)
+                  .class(
+                    "guide-item",
+                    g.tone === "typing" && "is-typing",
+                    g.tone === "style" && "is-style",
+                  )
+                  .children(
+                    h.div.class("guide-item-main").children(
+                      h.div.class("guide-item-top").children(
+                        h.button
+                          .class("guide-line-pill")
+                          .attr("type", "button")
+                          .attr("title", `Jump to line ${displayLine} (${g.code})`)
+                          .attr("aria-label", `Jump to line ${displayLine}`)
+                          .on("click", Msg.JumpToScriptLine({ line: g.line }))
+                          .children(`L${displayLine}`),
+                        h.span
+                          .class("guide-msg")
+                          .children(...renderTextWithAtRefs(h, g.message, `gdm:${i}:${g.line}`)),
+                      ),
+                      preview
+                        ? h.code.class("guide-preview").children(`→ ${preview}`)
+                        : null,
+                    ),
+                    g.fixes.length > 0
+                      ? h.div.class("guide-actions").children(
+                          ...g.fixes.map((fix) =>
+                            h.button
+                              .key(fix.id)
+                              .class("guide-fix-btn")
+                              .attr("type", "button")
+                              .on(
+                                "click",
+                                Msg.ApplyGuideFix({ line: g.line, code: g.code, fixId: fix.id }),
+                              )
+                              .children(fix.label),
+                          ),
+                        )
+                      : null,
+                  );
+              }),
+              otherCount > 0
+                ? h.div.key("gd:other").class("guide-item is-style").children(
+                    h.div.class("guide-item-main").children(
+                      h.span.class("guide-msg").children(
+                        `${otherCount} suggestion${otherCount === 1 ? "" : "s"} elsewhere in this file`,
+                      ),
+                    ),
+                    h.div.class("guide-actions").children(
+                      h.button
+                        .class("guide-fix-btn")
+                        .attr("type", "button")
+                        .on("click", Msg.SetScriptScope({ scope: "all" }))
+                        .children(icon(h, I.fileText, 12), "Show full file"),
+                    ),
+                  )
+                : null,
+            ),
+          );
+        })()
       : null,
   );
 }

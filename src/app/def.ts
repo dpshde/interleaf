@@ -289,6 +289,8 @@ export const Model = Schema.Struct({
   findUseRegex: Schema.Boolean,
   findActiveIndex: Schema.Number,
   findNotice: Schema.NullOr(Schema.String),
+  guideShowAll: Schema.Boolean,
+  guideActiveIndex: Schema.Number,
   copiedItem: Schema.NullOr(Schema.Literals(["curl", "skill"])),
   // Zero-account front door & whole-window migration drop wedge
   welcomeDismissed: Schema.Boolean,
@@ -454,6 +456,9 @@ export const Msg = UiSchema.TaggedEnum({
   DeleteLines: { startLine: Schema.Number, endLine: Schema.Number },
   ApplyGuideFix: { line: Schema.Number, code: Schema.String, fixId: Schema.String },
   ApplyAllGuideFixes: {},
+  JumpToScriptLine: { line: Schema.Number },
+  StepGuideSuggestion: { delta: Schema.Number },
+  ToggleGuideShowAll: {},
   // Layer 2 Script drawer
   SetScriptTab: { tab: ScriptTab },
   SetScriptScope: { scope: ScriptScope },
@@ -823,6 +828,8 @@ export const I = {
     "M213.66,101.66l-80,80a8,8,0,0,1-11.32,0l-80-80A8,8,0,0,1,53.66,90.34L128,164.69l74.34-74.35a8,8,0,0,1,11.32,11.32Z",
   caretUp:
     "M213.66,165.66a8,8,0,0,1-11.32,0L128,91.31,53.66,165.66a8,8,0,0,1-11.32-11.32l80-80a8,8,0,0,1,11.32,0l80,80A8,8,0,0,1,213.66,165.66Z",
+  chevLeft:
+    "M165.66,202.34a8,8,0,0,1-11.32,11.32l-80-80a8,8,0,0,1,0-11.32l80-80a8,8,0,0,1,11.32,11.32L91.31,128Z",
   chevRight:
     "M181.66,133.66l-80,80a8,8,0,0,1-11.32-11.32L164.69,128,90.34,53.66a8,8,0,0,1,11.32-11.32l80,80A8,8,0,0,1,181.66,133.66Z",
   search:

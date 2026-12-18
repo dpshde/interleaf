@@ -5,6 +5,9 @@ import { Effect } from "effect";
 import { HtmlServer } from "effect/ui/html";
 import { App, resolveNearestDockEdge } from "../src/App";
 import { collectPassageTags } from "../src/app/passage-modal";
+import { lineStartOffset } from "../src/app/script-drawer";
+import { guideDocumentDiagnostics } from "../src/core/guide";
+import { ensureStudyTools } from "../src/study-tools-loader";
 import { summarizeDiffHunks } from "../src/core/diff";
 import { findAllMatches, replaceAllMatches, replaceMatchAt } from "../src/core/find-replace";
 import { formatDocument } from "../src/core/format";
@@ -758,6 +761,89 @@ assert(
     typoFormatted.includes("  xref -> MAT.6.33\n") &&
     !typoFormatted.includes('note "'),
   `WASM formatDocument must auto-convert common typos and rewrite note "..." into note: (got:\n${typoFormatted})`,
+);
+
+// Verify legacy quoted note with inner double quotes parses cleanly & formats without E018 spam
+const innerQuotesSrc =
+  'by human:dylan\n@MAT.6.33\n  note ""God\'s kingdom is His sovereign rule" - Frank Stagg" #route-bible [date 2026-10-12]\n';
+const innerQuotesDoc = parseDocument(innerQuotesSrc);
+assert(
+  innerQuotesDoc.diagnostics.length === 0,
+  `Legacy quoted note with inner double quotes must parse cleanly (got ${innerQuotesDoc.diagnostics.length} diagnostics)`,
+);
+const innerQuotesFmt = formatDocument(innerQuotesSrc);
+assert(
+  innerQuotesFmt.includes('  note: #route-bible [date 2026-10-12]\n    "God\'s kingdom is His sovereign rule" - Frank Stagg'),
+  `formatDocument must preserve inner quotes when rewriting to note: (got:\n${innerQuotesFmt})`,
+);
+
+// Verify multiple E018 tokens on a single line collapse to one calm suggestion card
+const noisyE018Src = 'by human:dylan\n@ROM.8.1\n  mark gold "grace" stray_one stray_two stray_three\n';
+const noisyE018Guided = guideDocumentDiagnostics(noisyE018Src, parseDocument(noisyE018Src).diagnostics);
+assert(
+  noisyE018Guided.length === 1 && noisyE018Guided[0].line === 3 && noisyE018Guided[0].fixes.length === 1,
+  `Multiple E018 stray tokens on one line must collapse into a single suggestion (got ${noisyE018Guided.length})`,
+);
+
+// Verify lineStartOffset, clickable JumpToScriptLine (including scope switch), and 1-at-a-time syntax suggestion pager
+await ensureStudyTools();
+const multiIssueSrc = [
+  "by human:dylan",
+  "",
+  "@GEN.1.1",
+  "  read 2026-99-99",
+  "",
+  "@ROM.8.1",
+  "  mark magenta #grace",
+  "  read 2026-88-88",
+].join("\n");
+assert(
+  lineStartOffset(multiIssueSrc, 1) === 0 &&
+    multiIssueSrc.slice(lineStartOffset(multiIssueSrc, 4)).startsWith("  read 2026-99-99") &&
+    multiIssueSrc.slice(lineStartOffset(multiIssueSrc, 7)).startsWith("  mark magenta #grace"),
+  "lineStartOffset must map 1-based line numbers to exact UTF-16 character offsets",
+);
+const rawWithIssues = {
+  ...step(booted.model, { _tag: "SetViewMode", mode: "raw" }).model,
+  source: multiIssueSrc,
+  scriptScope: "all" as const,
+  chapterEditorDraft: null,
+  editorFocused: false,
+};
+assert(
+  rawWithIssues.guideShowAll === false && rawWithIssues.guideActiveIndex === 0,
+  "Syntax suggestions must default to calm 1-at-a-time mode at index 0",
+);
+const singleTrayJson = JSON.stringify(App.view(rawWithIssues, {}));
+assert(
+  singleTrayJson.includes("guide-pager") &&
+    singleTrayJson.includes("1 / 3") &&
+    singleTrayJson.includes("Show all") &&
+    singleTrayJson.includes("Jump to line 4") &&
+    !singleTrayJson.includes("Jump to line 7"),
+  "1-at-a-time guide tray must render pager (1 / 3), Show all toggle, and only the active suggestion's jump button",
+);
+const steppedNext = step(rawWithIssues, { _tag: "StepGuideSuggestion", delta: 1 }).model;
+assert(steppedNext.guideActiveIndex === 1, "StepGuideSuggestion(+1) advances to suggestion 2");
+const steppedPrevWrap = step(rawWithIssues, { _tag: "StepGuideSuggestion", delta: -1 }).model;
+assert(steppedPrevWrap.guideActiveIndex === 2, "StepGuideSuggestion(-1) wraps cleanly from first to last suggestion");
+const toggledAll = step(rawWithIssues, { _tag: "ToggleGuideShowAll" }).model;
+assert(toggledAll.guideShowAll === true, "ToggleGuideShowAll expands to full list");
+const allTrayJson = JSON.stringify(App.view(toggledAll, {}));
+assert(
+  allTrayJson.includes("One by one") &&
+    allTrayJson.includes("Jump to line 4") &&
+    allTrayJson.includes("Jump to line 7") &&
+    allTrayJson.includes("Jump to line 8"),
+  "Show all guide tray must display all suggestions with clickable line jump buttons and One by one toggle",
+);
+const scopedForJump = { ...rawWithIssues, currentChapter: "ROM.8", scriptScope: "chapter" as const };
+const jumpedCrossScope = step(scopedForJump, { _tag: "JumpToScriptLine", line: 4 });
+assert(
+  jumpedCrossScope.model.scriptScope === "all" &&
+    jumpedCrossScope.model.editorCursor === lineStartOffset(multiIssueSrc, 4) &&
+    jumpedCrossScope.model.editorFocused === false,
+  "JumpToScriptLine outside active chapter scope must switch to full file, set caret offset, and keep suggestion visible",
 );
 
 console.log(`PASS verify-app (${assertions} assertions)`);

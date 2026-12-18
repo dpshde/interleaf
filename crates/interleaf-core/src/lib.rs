@@ -142,6 +142,26 @@ mod tests {
 
         let stray = parse_document("by human:dylan\n@ROM.8.1\n  mark blue \"no condemnation\" stray_word #tag\n");
         assert!(stray.diagnostics.iter().any(|d| d.code == "E018"));
+
+        // Legacy quoted notes containing unescaped inner double quotes recover cleanly without E018 spam
+        let inner_quotes_src = "by human:dylan\n@MAT.6.33\n  note \"\"God's kingdom is His sovereign rule\" - Frank Stagg\" #route-bible [date 2026-10-12]\n";
+        let inner_parsed = parse_document(inner_quotes_src);
+        assert!(inner_parsed.diagnostics.is_empty(), "unexpected diagnostics: {:?}", inner_parsed.diagnostics);
+        if let Artifact::Note { text, tags, blame, .. } = &inner_parsed.artifacts[0] {
+            assert_eq!(text, "\"God's kingdom is His sovereign rule\" - Frank Stagg");
+            assert_eq!(tags, &vec!["#route-bible".to_string()]);
+            assert_eq!(blame.date.as_deref(), Some("2026-10-12"));
+        } else {
+            panic!("expected note artifact");
+        }
+        let formatted = format_document(inner_quotes_src);
+        assert_eq!(
+            formatted,
+            "by human:dylan\n\n@MAT.6.33\n  note: #route-bible [date 2026-10-12]\n    \"God's kingdom is His sovereign rule\" - Frank Stagg\n"
+        );
+        // True stray words after a legacy quoted note still fail strictly with E018
+        let bad_note_tail = parse_document("by human:dylan\n@MAT.6.33\n  note \"Plain note\" stray_word #route-bible\n");
+        assert!(bad_note_tail.diagnostics.iter().any(|d| d.code == "E018"));
     }
 
     #[test]

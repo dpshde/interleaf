@@ -1193,4 +1193,43 @@ By Human:dylan
         let markColor = attr.attribute(.foregroundColor, at: markRange.location, effectiveRange: nil) as? UIColor
         XCTAssertEqual(markColor, palette.uiSyntaxColor(for: .kw), "Statements after note: resume syntax highlighting")
     }
+
+    func testSyntaxSuggestionsLineJumpPagerAndInnerQuotes() {
+        // 1. Legacy quoted notes with unescaped inner double quotes parse cleanly via Rust C-FFI and rewrite to `note:`
+        let quotedNoteSrc = """
+by human:dylan
+@MAT.6.33
+  note ""God's kingdom is His sovereign rule" - Frank Stagg" #route-bible [date 2026-10-12]
+"""
+        let parsed = InterleafFFI.parseDocument(quotedNoteSrc)
+        XCTAssertTrue(parsed.diagnostics.isEmpty, "Inner quotes in legacy note must not emit E018 spam: \(parsed.diagnostics)")
+        let formatted = InterleafFFI.formatDocument(quotedNoteSrc)
+        XCTAssertTrue(formatted.contains("  note: #route-bible [date 2026-10-12]\n    \"God's kingdom is His sovereign rule\" - Frank Stagg"))
+
+        // 2. UTF-16 line range helper maps 1-based lines accurately for jumping
+        let multi = "by human:dylan\n@ROM.8.1\n  mark gold #grace\n  read 2026-12-18"
+        let r1 = RawWorkspaceView.lineRange(forOneBasedLine: 1, in: multi)
+        XCTAssertEqual((multi as NSString).substring(with: r1), "by human:dylan")
+        let r3 = RawWorkspaceView.lineRange(forOneBasedLine: 3, in: multi)
+        XCTAssertEqual((multi as NSString).substring(with: r3), "  mark gold #grace")
+        let r4 = RawWorkspaceView.lineRange(forOneBasedLine: 4, in: multi)
+        XCTAssertEqual((multi as NSString).substring(with: r4), "  read 2026-12-18")
+
+        // 3. Pager wraps cleanly in both directions and deduplicates per-line E018 while preserving jumped line
+        XCTAssertEqual(RawWorkspaceView.steppedDiagnosticIndex(current: 0, delta: 1, count: 3), 1)
+        XCTAssertEqual(RawWorkspaceView.steppedDiagnosticIndex(current: 0, delta: -1, count: 3), 2)
+        XCTAssertEqual(RawWorkspaceView.steppedDiagnosticIndex(current: 2, delta: 1, count: 3), 0)
+
+        let noisy = [
+            Diagnostic(line: 5, severity: "error", code: "E018", message: "token 'one'", sourceFile: nil),
+            Diagnostic(line: 5, severity: "error", code: "E018", message: "token 'two'", sourceFile: nil),
+            Diagnostic(line: 8, severity: "error", code: "E019", message: "bad date", sourceFile: nil),
+        ]
+        let deduped = RawWorkspaceView.filteredVisibleDiagnostics(noisy, activeFullLine: nil, isEditing: false, jumpedLine: nil)
+        XCTAssertEqual(deduped.count, 2, "Repeated E018 diagnostics on line 5 must collapse to one item")
+        let keepJumped = RawWorkspaceView.filteredVisibleDiagnostics(noisy, activeFullLine: 5, isEditing: true, jumpedLine: 5)
+        XCTAssertEqual(keepJumped.count, 2, "Jumping to a diagnostic line must not hide that suggestion")
+        let hideTyped = RawWorkspaceView.filteredVisibleDiagnostics(noisy, activeFullLine: 5, isEditing: true, jumpedLine: nil)
+        XCTAssertEqual(hideTyped.map(\.line), [8], "Actively edited line stays hidden until committed")
+    }
 }

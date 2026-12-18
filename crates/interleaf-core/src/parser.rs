@@ -736,6 +736,59 @@ fn parse_quoted_prefix(s: &str) -> Option<(String, &str)> {
     None
 }
 
+/// Parses legacy inline `note "..." [#tags]` while recovering unescaped inner double quotes
+/// (e.g. `note ""God's kingdom is His sovereign rule" - Frank Stagg" #route-bible`)
+/// by peeling valid trailing `#tags` from the end when the first closing quote leaves non-tag prose.
+fn parse_legacy_note_quoted(s: &str) -> Option<(String, &str)> {
+    let first = parse_quoted_prefix(s)?;
+    if first.1.is_empty() || first.1.split_whitespace().all(is_valid_tag) {
+        return Some(first);
+    }
+    let trimmed = s.trim_end();
+    let mut end = trimmed.len();
+    while end > 1 {
+        let trimmed_slice = trimmed[..end].trim_end();
+        if trimmed_slice.is_empty() {
+            break;
+        }
+        let tok_start = trimmed_slice
+            .rfind(|c: char| c.is_ascii_whitespace())
+            .map(|i| i + 1)
+            .unwrap_or(0);
+        let tok = &trimmed_slice[tok_start..];
+        if is_valid_tag(tok) {
+            end = tok_start;
+        } else {
+            end = trimmed_slice.len();
+            break;
+        }
+    }
+    let before_tags = trimmed[..end].trim_end();
+    if before_tags.len() >= 2 && before_tags.starts_with('"') && before_tags.ends_with('"') {
+        let inner_raw = &before_tags[1..before_tags.len() - 1];
+        let text = if inner_raw.contains('\\') {
+            let mut out = String::with_capacity(inner_raw.len());
+            let mut escaped = false;
+            for ch in inner_raw.chars() {
+                if escaped {
+                    out.push(ch);
+                    escaped = false;
+                } else if ch == '\\' {
+                    escaped = true;
+                } else {
+                    out.push(ch);
+                }
+            }
+            out
+        } else {
+            inner_raw.to_string()
+        };
+        let tag_tail = trimmed[before_tags.len()..].trim();
+        return Some((text, tag_tail));
+    }
+    Some(first)
+}
+
 fn resolve_blame(header: &DocHeader, meta: Option<&Meta>, line: usize, diags: &mut Vec<Diagnostic>) -> Blame {
     let raw_by_str = meta
         .and_then(|m| m.by.as_deref())
@@ -1215,7 +1268,7 @@ pub fn parse_document(source: &str) -> ParsedDocument {
                         lines: Vec::new(),
                     });
                 } else if let Some(rest) = body.strip_prefix("note ") {
-                    match parse_quoted_prefix(rest.trim()) {
+                    match parse_legacy_note_quoted(rest.trim()) {
                         Some((text, tag_str)) => {
                             let tags = parse_tags_strict(tag_str, line_num, &mut diags);
                             let inline_refs = extract_inline_refs(&text);
@@ -1459,7 +1512,7 @@ pub fn format_document(source: &str) -> String {
 
         // Auto-convert legacy inline quoted `note "..." [#tags] [meta]` -> canonical `note:` block
         if let Some(rest) = body.strip_prefix("note ") {
-            if let Some((text, tag_tail)) = parse_quoted_prefix(rest.trim()) {
+            if let Some((text, tag_tail)) = parse_legacy_note_quoted(rest.trim()) {
                 if !text.trim().is_empty() {
                     if let Some(sorted_tags) = canonicalize_tag_tail(tag_tail) {
                         let tag_part = if sorted_tags.is_empty() {

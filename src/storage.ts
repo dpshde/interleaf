@@ -1540,6 +1540,36 @@ export const ScrollRawFindMatch = Command.make(
     }),
 );
 
+export const ScrollRawToLine = Command.make(
+  "ScrollRawToLine",
+  { args: { line: Schema.Number, smooth: Schema.Boolean } },
+  ({ line, smooth }) =>
+    Effect.sync(() => {
+      if (typeof window !== "undefined" && typeof document !== "undefined") {
+        const scrollAndFlash = (): boolean => {
+          const target = document.querySelector<HTMLElement>(
+            `.raw-editor-host .code-hl-layer .code-line[data-line="${Math.max(1, Math.floor(line))}"]`,
+          );
+          if (!target) return false;
+          target.scrollIntoView({ block: "center", inline: "nearest", behavior: smooth ? "smooth" : "auto" });
+          target.classList.remove("is-jump-flash");
+          void target.offsetWidth;
+          target.classList.add("is-jump-flash");
+          window.setTimeout(() => target.classList.remove("is-jump-flash"), 1400);
+          return true;
+        };
+        window.requestAnimationFrame(() => {
+          if (!scrollAndFlash()) {
+            window.requestAnimationFrame(() => {
+              scrollAndFlash();
+            });
+          }
+        });
+      }
+      return Component.noop;
+    }),
+);
+
 export const CopySkillFromUrl = Command.make("CopySkillFromUrl", {}, () =>
   Effect.promise(async () => {
     let text = cachedSkillMd;

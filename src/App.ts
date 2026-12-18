@@ -1520,6 +1520,8 @@ export const App = AppDef.make({
       findUseRegex: false,
       findActiveIndex: 0,
       findNotice: null,
+      guideShowAll: false,
+      guideActiveIndex: 0,
       copiedItem: null,
       welcomeDismissed: false,
       fileDropActive: false,

@@ -24,6 +24,9 @@ struct RawWorkspaceView: View {
     @State private var findUseRegex: Bool = false
     @State private var findActiveIndex: Int = 0
     @State private var findNotice: String? = nil
+    @State private var guideShowAll: Bool = false
+    @State private var guideActiveIndex: Int = 0
+    @State private var jumpedDiagLine: Int? = nil
 
     private static let isoDayFormatter: DateFormatter = {
         let df = DateFormatter()
@@ -165,9 +168,13 @@ struct RawWorkspaceView: View {
             let activeFullLine = resolvedActiveFullLine(in: activeText)
             let isEditing = keyboardVisible || editorBridge.isEditing
             // Only show syntax hits on finished lines (never flag the line the user is actively typing on)
-            let visibleDiags = diags.filter { d in
-                !(isEditing && activeFullLine != nil && d.line == activeFullLine)
-            }
+            // and deduplicate repeated E018 diagnostics on the same line so one line never floods the tray.
+            let visibleDiags = Self.filteredVisibleDiagnostics(
+                diags,
+                activeFullLine: activeFullLine,
+                isEditing: isEditing,
+                jumpedLine: jumpedDiagLine
+            )
             let legend = InterleafFFI.suggestScriptKeywords(
                 source: activeText,
                 cursor: cursorUTF16,
@@ -246,6 +253,7 @@ struct RawWorkspaceView: View {
                 store.rawScope == .all ? store.source : chapterDraft
             },
             set: { newValue in
+                jumpedDiagLine = nil
                 store.presetId = "saved"
                 if store.rawScope == .all {
                     editorBridge.lastLocalSource = newValue
@@ -356,19 +364,207 @@ struct RawWorkspaceView: View {
         return fullLine <= fullLines.count ? fullLine : nil
     }
 
+    static func lineRange(forOneBasedLine line: Int, in text: String) -> NSRange {
+        let ns = text as NSString
+        let target = max(1, line)
+        var curLine = 1
+        var pos = 0
+        while curLine < target && pos < ns.length {
+            let searchRange = NSRange(location: pos, length: ns.length - pos)
+            let nl = ns.range(of: "\n", options: [], range: searchRange)
+            if nl.location == NSNotFound {
+                return NSRange(location: ns.length, length: 0)
+            }
+            pos = nl.location + 1
+            curLine += 1
+        }
+        if pos >= ns.length {
+            return NSRange(location: ns.length, length: 0)
+        }
+        let rest = NSRange(location: pos, length: ns.length - pos)
+        let nl = ns.range(of: "\n", options: [], range: rest)
+        let lineLen = nl.location == NSNotFound ? (ns.length - pos) : (nl.location - pos)
+        return NSRange(location: pos, length: max(0, lineLen))
+    }
+
+    static func filteredVisibleDiagnostics(
+        _ diags: [Diagnostic],
+        activeFullLine: Int?,
+        isEditing: Bool,
+        jumpedLine: Int?
+    ) -> [Diagnostic] {
+        var seenE018Lines = Set<Int>()
+        return diags.filter { d in
+            if isEditing, let active = activeFullLine, d.line == active, jumpedLine != d.line {
+                return false
+            }
+            if d.code == "E018" {
+                if seenE018Lines.contains(d.line) { return false }
+                seenE018Lines.insert(d.line)
+            }
+            return true
+        }
+    }
+
+    static func steppedDiagnosticIndex(current: Int, delta: Int, count: Int) -> Int {
+        guard count > 1 else { return 0 }
+        let clamped = max(0, min(current, count - 1))
+        return ((clamped + delta) % count + count) % count
+    }
+
+    private func jumpToScriptLine(_ fullLine: Int) {
+        let targetFull = max(1, fullLine)
+        jumpedDiagLine = targetFull
+        InterleafHaptics.tap()
+        if store.rawScope == .chapter {
+            let lineMap = chapterLineMap.isEmpty
+                ? LeafMutations.extractChapterScriptSlice(source: store.source, chapterRef: store.currentChapter).lineMap
+                : chapterLineMap
+            if let sliceIdx = lineMap.firstIndex(of: targetFull) {
+                let range = Self.lineRange(forOneBasedLine: sliceIdx + 1, in: chapterDraft)
+                editorBridge.scrollToRange(range)
+                return
+            }
+            let fullRange = Self.lineRange(forOneBasedLine: targetFull, in: store.source)
+            editorBridge.pendingScrollRange = fullRange
+            store.rawScope = .all
+            return
+        }
+        let range = Self.lineRange(forOneBasedLine: targetFull, in: store.source)
+        editorBridge.scrollToRange(range)
+    }
+
+    @ViewBuilder
+    private func diagnosticRow(_ d: Diagnostic, palette p: ThemePalette) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Button {
+                jumpToScriptLine(d.line)
+            } label: {
+                Text("L\(d.line)")
+                    .font(InterleafFonts.mono(11, weight: .semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(d.severity == "error" ? p.accent : p.guide)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2.5)
+                    .background(
+                        d.severity == "error" ? p.accentSoft : p.guideSoft,
+                        in: RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    )
+                    .contentShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Jump to line \(d.line)")
+
+            Text(d.message)
+                .font(InterleafFonts.ui(12.5))
+                .foregroundStyle(p.inkSoft)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Spacer(minLength: 4)
+
+            if let fix = d.fixLabel {
+                Button {
+                    store.applyDiagnosticFix(d)
+                    syncChapterDraft(force: true)
+                } label: {
+                    Image(systemName: "wand.and.stars")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(p.accentInk)
+                        .frame(width: 32, height: 32)
+                        .background(p.accentSoft, in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(fix)
+            }
+        }
+        .padding(10)
+        .background(p.cardBg, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(p.cardBorder, lineWidth: 1)
+        )
+    }
+
     @ViewBuilder
     private func diagnosticsTray(diags: [Diagnostic], palette p: ThemePalette) -> some View {
+        let total = diags.count
+        let safeIdx = total > 0 ? max(0, min(guideActiveIndex, total - 1)) : 0
+        let showOneByOne = !guideShowAll && total > 1
+
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Image(systemName: "info.circle")
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(p.guide)
-                Text("Syntax suggestions (\(diags.count))")
+                Text(guideShowAll && total > 1 ? "Suggestions (\(total))" : "Syntax suggestions")
                     .font(InterleafFonts.ui(12.5, weight: .semibold))
                     .foregroundStyle(p.ink)
-                Spacer()
+                    .lineLimit(1)
+
+                Spacer(minLength: 4)
+
+                if showOneByOne {
+                    HStack(spacing: 2) {
+                        Button {
+                            InterleafHaptics.tap()
+                            guideActiveIndex = Self.steppedDiagnosticIndex(current: safeIdx, delta: -1, count: total)
+                        } label: {
+                            Image(systemName: "chevron.left")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(p.inkSoft)
+                                .frame(width: 26, height: 26)
+                                .background(p.cardBg, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .stroke(p.cardBorder, lineWidth: 1)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Previous suggestion")
+
+                        Text("\(safeIdx + 1)/\(total)")
+                            .font(InterleafFonts.mono(11, weight: .semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(p.inkSoft)
+                            .padding(.horizontal, 4)
+
+                        Button {
+                            InterleafHaptics.tap()
+                            guideActiveIndex = Self.steppedDiagnosticIndex(current: safeIdx, delta: 1, count: total)
+                        } label: {
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(p.inkSoft)
+                                .frame(width: 26, height: 26)
+                                .background(p.cardBg, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .stroke(p.cardBorder, lineWidth: 1)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Next suggestion")
+                    }
+                }
+
+                if total > 1 {
+                    Button(guideShowAll ? "One" : "All") {
+                        InterleafHaptics.select()
+                        withAnimation(.easeOut(duration: 0.14)) {
+                            guideShowAll.toggle()
+                        }
+                    }
+                    .font(InterleafFonts.ui(11.5, weight: .semibold))
+                    .foregroundStyle(p.inkSoft)
+                    .padding(.horizontal, 7)
+                    .frame(height: 26)
+                    .background(p.hover, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(guideShowAll ? "Show one suggestion at a time" : "Show all suggestions")
+                }
+
                 if store.rawScope == .chapter {
-                    Button("Show full file") {
+                    Button("Full file") {
                         InterleafHaptics.select()
                         store.rawScope = .all
                     }
@@ -378,53 +574,18 @@ struct RawWorkspaceView: View {
                 }
             }
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: 6) {
-                    ForEach(diags) { d in
-                        HStack(alignment: .top, spacing: 8) {
-                            Text("L\(d.line)")
-                                .font(InterleafFonts.mono(11, weight: .semibold))
-                                .monospacedDigit()
-                                .foregroundStyle(d.severity == "error" ? p.accent : p.guide)
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 2)
-                                .background(
-                                    d.severity == "error" ? p.accentSoft : p.guideSoft,
-                                    in: RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                )
-
-                            Text(d.message)
-                                .font(InterleafFonts.ui(12.5))
-                                .foregroundStyle(p.inkSoft)
-                                .fixedSize(horizontal: false, vertical: true)
-
-                            Spacer(minLength: 4)
-
-                            if let fix = d.fixLabel {
-                                Button {
-                                    store.applyDiagnosticFix(d)
-                                    syncChapterDraft(force: true)
-                                } label: {
-                                    Image(systemName: "wand.and.stars")
-                                        .font(.system(size: 13.5, weight: .semibold))
-                                        .foregroundStyle(p.accentInk)
-                                        .frame(width: 32, height: 32)
-                                        .background(p.accentSoft, in: Circle())
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel(fix)
-                            }
+            if showOneByOne {
+                diagnosticRow(diags[safeIdx], palette: p)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(diags) { d in
+                            diagnosticRow(d, palette: p)
                         }
-                        .padding(10)
-                        .background(p.cardBg, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .stroke(p.cardBorder, lineWidth: 1)
-                        )
                     }
                 }
+                .frame(maxHeight: keyboardVisible ? 120 : 205)
             }
-            .frame(maxHeight: keyboardVisible ? 120 : 205)
         }
         .padding(.horizontal, 14)
         .padding(.top, 10)
@@ -699,9 +860,15 @@ struct RawWorkspaceView: View {
 final class LeafEditorBridge {
     weak var coordinator: LeafSyntaxEditor.Coordinator?
     var lastLocalSource: String = ""
+    var pendingScrollRange: NSRange? = nil
 
     var isEditing: Bool {
         coordinator?.textView?.isFirstResponder == true
+    }
+
+    func consumePendingScrollRange() -> NSRange? {
+        defer { pendingScrollRange = nil }
+        return pendingScrollRange
     }
 
     func applyLegendInsert(_ item: ScriptLegendItem) {
@@ -717,6 +884,15 @@ final class LeafEditorBridge {
         let safe = NSRange(location: clampedLoc, length: clampedLen)
         tv.selectedRange = safe
         tv.scrollRangeToVisible(safe)
+        if let startPos = tv.position(from: tv.beginningOfDocument, offset: safe.location) {
+            let caret = tv.caretRect(for: startPos)
+            if caret.origin.y.isFinite && !caret.isNull && tv.bounds.height > 0 {
+                let minY = -tv.adjustedContentInset.top
+                let maxY = max(minY, tv.contentSize.height + tv.adjustedContentInset.bottom - tv.bounds.height)
+                let targetY = max(minY, min(maxY, caret.midY - tv.bounds.height * 0.42))
+                tv.setContentOffset(CGPoint(x: tv.contentOffset.x, y: targetY), animated: true)
+            }
+        }
     }
 }
 
@@ -1057,6 +1233,11 @@ struct LeafSyntaxEditor: UIViewRepresentable {
             context.coordinator.lastSyncedText = text
             context.coordinator.lastIsDark = palette.isDark
             context.coordinator.isUpdating = false
+            if let pending = bridge?.consumePendingScrollRange() {
+                DispatchQueue.main.async {
+                    bridge?.scrollToRange(pending)
+                }
+            }
         } else if themeChanged {
             context.coordinator.isUpdating = true
             LeafHighlighter.applyHighlightingInPlace(to: tv.textStorage, range: nil, palette: palette, fontSize: 14.5)
