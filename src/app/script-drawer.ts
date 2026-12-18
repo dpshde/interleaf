@@ -16,6 +16,7 @@ import {
   LoadSkillMd,
   LoadStudyTools,
   OrderWithWasm,
+  ScrollActiveIntelliSenseItem,
   ScrollRawFindMatch,
   ScrollRawToLine,
 } from "../storage";
@@ -86,6 +87,7 @@ import {
   getDerivedWorkspace,
   I,
   icon,
+  INTELLISENSE_MAX_ITEMS,
   loadBooksForChapters,
   type Model,
   Msg,
@@ -1144,10 +1146,11 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       tools,
       $.model.editorCompleteManual,
     );
-    if (items.length === 0) return $.model;
+    const visibleCount = Math.min(items.length, INTELLISENSE_MAX_ITEMS);
+    if (visibleCount === 0) return $.model;
     return $.evolve({
-      editorCompleteIndex: ($.model.editorCompleteIndex + delta + items.length) % items.length,
-    });
+      editorCompleteIndex: ($.model.editorCompleteIndex + delta + visibleCount) % visibleCount,
+    }).run(ScrollActiveIntelliSenseItem.make());
   },
   EditorCompleteAccept: ($, { index }) => {
     const tools = getStudyTools();
@@ -2815,7 +2818,7 @@ function renderRawEditorBody(
   const fixableCount = visibleGuided.filter(
     (g) => g.tone !== "typing" && g.fixes.length > 0,
   ).length;
-  const isItems = editorIntelliSense.items;
+  const isItems = editorIntelliSense.items.slice(0, INTELLISENSE_MAX_ITEMS);
   const activeIsIndex = isItems.length > 0 ? Math.min(model.editorCompleteIndex, isItems.length - 1) : 0;
   const caretAnchorPos =
     isItems.length > 0

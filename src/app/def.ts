@@ -1378,6 +1378,8 @@ function intelliSenseKindBadge(h: Html.H<Msg>, item: CompletionItem) {
     .children(badgeText);
 }
 
+export const INTELLISENSE_MAX_ITEMS = 8;
+
 export function renderIntelliSensePopover(
   h: Html.H<Msg>,
   result: CompletionResult,
@@ -1389,7 +1391,7 @@ export function renderIntelliSensePopover(
     readonly maxItems?: number;
   } = {},
 ) {
-  const items = result.items.slice(0, opts.maxItems ?? 8);
+  const items = result.items.slice(0, opts.maxItems ?? INTELLISENSE_MAX_ITEMS);
   if (items.length === 0) return null;
   const clampedActive = Math.max(0, Math.min(activeIdx, items.length - 1));
   const ctxLabel = result.label || "Syntax";

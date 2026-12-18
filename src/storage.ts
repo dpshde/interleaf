@@ -1570,6 +1570,30 @@ export const ScrollRawToLine = Command.make(
     }),
 );
 
+export const ScrollActiveIntelliSenseItem = Command.make(
+  "ScrollActiveIntelliSenseItem",
+  {},
+  () =>
+    Effect.sync(() => {
+      if (typeof window !== "undefined" && typeof document !== "undefined") {
+        window.requestAnimationFrame(() => {
+          const active = document.querySelector<HTMLElement>(".intellisense-list .is-opt.is-active");
+          const list = active?.closest<HTMLElement>(".intellisense-list");
+          if (!active || !list) return;
+          const listRect = list.getBoundingClientRect();
+          const itemRect = active.getBoundingClientRect();
+          const pad = 4;
+          if (itemRect.top < listRect.top + pad) {
+            list.scrollTop = Math.max(0, list.scrollTop - (listRect.top + pad - itemRect.top));
+          } else if (itemRect.bottom > listRect.bottom - pad) {
+            list.scrollTop += itemRect.bottom - (listRect.bottom - pad);
+          }
+        });
+      }
+      return Component.noop;
+    }),
+);
+
 export const CopySkillFromUrl = Command.make("CopySkillFromUrl", {}, () =>
   Effect.promise(async () => {
     let text = cachedSkillMd;

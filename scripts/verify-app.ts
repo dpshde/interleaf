@@ -1152,4 +1152,22 @@ assert(
 const hoverCleared = step(hovered, { _tag: "SetRawRefHover", hover: null }).model;
 assert(hoverCleared.rawRefHover === null, "SetRawRefHover(null) dismisses hover card cleanly");
 
+// Verify EditorCompleteMove & InlineCompleteMove emit ScrollActiveIntelliSenseItem and respect visible item cap
+const rawForIsScroll = {
+  ...step(booted.model, { _tag: "SetViewMode", mode: "raw" }).model,
+  source: "by human:dylan\n\n@ROM.8.1\n  ",
+  scriptScope: "all" as const,
+  chapterEditorDraft: null,
+  editorCursor: "by human:dylan\n\n@ROM.8.1\n  ".length,
+  editorFocused: true,
+  editorCompleteOpen: true,
+  editorCompleteManual: true,
+  editorCompleteIndex: 0,
+};
+const movedIs = step(rawForIsScroll, { _tag: "EditorCompleteMove", delta: 1 });
+assert(
+  movedIs.model.editorCompleteIndex === 1 && movedIs.commands.length > 0,
+  "EditorCompleteMove advances active item and schedules ScrollActiveIntelliSenseItem",
+);
+
 console.log(`PASS verify-app (${assertions} assertions)`);

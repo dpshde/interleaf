@@ -4,6 +4,7 @@ import {
   CaptureSelectedPhrase,
   LoadFullBsb,
   LoadStudyTools,
+  ScrollActiveIntelliSenseItem,
 } from "../storage";
 import { ClearEngraveDeckCache } from "../engrave/commands";
 import {
@@ -52,6 +53,7 @@ import {
   I,
   icon,
   InlineInputRef,
+  INTELLISENSE_MAX_ITEMS,
   isPrimaryFile,
   loadBooksForChapters,
   type Model,
@@ -405,10 +407,11 @@ export const passageModalHandlers: AppHandlerMap<PassageMsgTag> = {
       todayIso,
       tools,
     );
-    if (items.length === 0) return $.model;
+    const visibleCount = Math.min(items.length, INTELLISENSE_MAX_ITEMS);
+    if (visibleCount === 0) return $.model;
     return $.evolve({
-      inlineCompleteIndex: ($.model.inlineCompleteIndex + delta + items.length) % items.length,
-    });
+      inlineCompleteIndex: ($.model.inlineCompleteIndex + delta + visibleCount) % visibleCount,
+    }).run(ScrollActiveIntelliSenseItem.make());
   },
   InlineCompleteAccept: ($, { index }) => {
     const sel = activeSelection($.model);
