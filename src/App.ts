@@ -2178,6 +2178,7 @@ export const App = AppDef.make({
                   h.button
                     .class("chapter-meta-btn")
                     .attr("type", "button")
+                    .attr("aria-label", `Engrave ${humanRefLabel(chapKey)}`)
                     .attr(
                       "title",
                       chapTotalNoteCount > 0
@@ -2191,7 +2192,7 @@ export const App = AppDef.make({
                         chapter: chapKey,
                       }),
                     )
-                    .children(icon(h, I.export, 12), "Engrave"),
+                    .children(icon(h, I.export, 13)),
                   h.button
                     .class("chapter-read-btn", chapReadToday && "is-done", chapReads.length > 0 && "has-reads")
                     .attr("type", "button")

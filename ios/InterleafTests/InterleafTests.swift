@@ -839,4 +839,125 @@ by human:dylan
         let links = attr.runs.compactMap(\.link).map(\.absoluteString)
         XCTAssertEqual(links, ["interleaf-ref://ISA.53.5", "interleaf-ref://GEN.1.1"])
     }
+
+    func testPngLeafMetaRoundTripAndSafety() {
+        // Minimal valid 1x1 PNG generated via UIKit
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 2, height: 2))
+        let img = renderer.image { ctx in
+            UIColor(hex: 0xC33D29).setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 2, height: 2))
+        }
+        guard let basePng = img.pngData() else {
+            XCTFail("Expected valid base PNG data")
+            return
+        }
+
+        XCTAssertTrue(PngLeafMeta.isPng(basePng))
+        XCTAssertNil(PngLeafMeta.extractLeaf(from: basePng), "Plain PNG has no embedded .leaf")
+        XCTAssertNil(PngLeafMeta.extractLeaf(from: Data("not a png".utf8)))
+
+        let sampleLeaf = """
+        title "Romans 8 — πνεῦμα & מֶלֶךְ"
+        v11n eng
+        by human:dylan
+
+        @ROM.8.1
+          note "No condemnation — πνεῦμα (G4151) & מֶלֶךְ (H4428)" #grace #spirit
+        """
+
+        let embedded = PngLeafMeta.embedLeaf(sampleLeaf, in: basePng)
+        XCTAssertTrue(PngLeafMeta.isPng(embedded))
+        XCTAssertGreaterThan(embedded.count, basePng.count)
+        XCTAssertEqual(PngLeafMeta.extractLeaf(from: embedded), sampleLeaf, "UTF-8 Greek/Hebrew .leaf must round-trip losslessly")
+
+        // Idempotent re-embed replaces prior interleaf chunk cleanly without growing twice
+        let updatedLeaf = "title \"Updated\"\nv11n eng\nby human:dylan\n\n@GEN.1.1\n  note \"Creation\"\n"
+        let reembedded = PngLeafMeta.embedLeaf(updatedLeaf, in: embedded)
+        XCTAssertEqual(PngLeafMeta.extractLeaf(from: reembedded), updatedLeaf)
+        XCTAssertLessThan(reembedded.count, embedded.count + 8, "Re-embedding must replace prior interleaf chunk")
+    }
+
+    @MainActor
+    func testEngraverWashiRenderingAndEmbeddedLeafParsing() {
+        let store = ReaderStore(corpus: .shared)
+        store.source = DebugPreviewFixtures.romans8.source
+        store.currentChapter = "ROM.8"
+
+        // 1. Default options match Old Growth floor (Vermilion, 4:5 portrait)
+        XCTAssertEqual(EngraveOptions.default.theme, .vermilion)
+        XCTAssertEqual(EngraveOptions.default.shape, .portrait)
+
+        // 2. Chapter with notes auto-opens in .chapter mode
+        store.openEngraver(chapter: "ROM.8")
+        XCTAssertEqual(store.engraveRequest?.initialMode, .chapter)
+
+        // 3. Render chapter deck at 2x Retina and verify embedded .leaf parses with 0 diagnostics
+        let chapterData = EngraveDataBuilder.build(
+            doc: store.mergedDoc,
+            marksByVerse: store.marksByVerse,
+            corpus: store.corpus,
+            translation: .bsb,
+            v11n: .eng,
+            mode: .chapter,
+            chapterKey: "ROM.8",
+            selectedNoteId: nil,
+            passageStartVerse: nil,
+            passageEndVerse: nil,
+            options: .default,
+            activeHumanActor: "human:dylan"
+        )
+        XCTAssertGreaterThanOrEqual(chapterData.totalVisibleChapterNotes, 2)
+        XCTAssertGreaterThanOrEqual(chapterData.hiddenAiNoteCount, 1, "Unverified AI notes hidden by default")
+
+        let chapterSlides = WashiCardRenderer.renderDeck(data: chapterData, options: .default, readingFont: .serif)
+        XCTAssertFalse(chapterSlides.isEmpty)
+        for slide in chapterSlides {
+            XCTAssertEqual(slide.widthPx, 1200)
+            XCTAssertEqual(slide.heightPx, 1500)
+            guard let extracted = PngLeafMeta.extractLeaf(from: slide.pngData) else {
+                XCTFail("Rendered chapter slide must embed lossless .leaf metadata")
+                return
+            }
+            let parsed = InterleafFFI.parseDocument(extracted)
+            XCTAssertTrue(parsed.diagnostics.isEmpty, "Embedded chapter .leaf must parse cleanly: \(parsed.diagnostics)")
+            XCTAssertFalse(parsed.artifacts.isEmpty)
+        }
+
+        // 4. Fit shape produces a single continuous Washi sheet
+        var fitOpts = EngraveOptions.default
+        fitOpts.shape = .fit
+        let fitSlides = WashiCardRenderer.renderDeck(data: chapterData, options: fitOpts, readingFont: .serif)
+        XCTAssertEqual(fitSlides.count, 1)
+        XCTAssertEqual(fitSlides[0].widthPx, 1200)
+
+        // 5. Chapter with 0 notes auto-opens in .passage mode & embeds valid standalone passage .leaf
+        store.source = StudyPresets.makeBlankSource(authorSlug: "dylan")
+        store.currentChapter = "GEN.1"
+        store.openEngraver(chapter: "GEN.1")
+        XCTAssertEqual(store.engraveRequest?.initialMode, .passage)
+
+        let passageData = EngraveDataBuilder.build(
+            doc: store.mergedDoc,
+            marksByVerse: store.marksByVerse,
+            corpus: store.corpus,
+            translation: .bsb,
+            v11n: .eng,
+            mode: .passage,
+            chapterKey: "GEN.1",
+            selectedNoteId: nil,
+            passageStartVerse: 1,
+            passageEndVerse: 2,
+            options: .default,
+            activeHumanActor: "human:dylan"
+        )
+        XCTAssertEqual(passageData.selectedPassage?.ref, "GEN.1.1-2")
+        let passageSlides = WashiCardRenderer.renderDeck(data: passageData, options: .default, readingFont: .serif)
+        XCTAssertEqual(passageSlides.count, 1)
+        guard let passageLeaf = PngLeafMeta.extractLeaf(from: passageSlides[0].pngData) else {
+            XCTFail("Rendered passage slide must embed .leaf metadata")
+            return
+        }
+        XCTAssertTrue(passageLeaf.contains("@GEN.1.1-2"))
+        XCTAssertTrue(InterleafFFI.parseDocument(passageLeaf).diagnostics.isEmpty)
+    }
 }

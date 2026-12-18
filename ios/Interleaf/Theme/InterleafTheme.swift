@@ -365,6 +365,14 @@ enum InterleafFonts {
             ?? UIFont.systemFont(ofSize: 11, weight: .semibold)
     }
 
+    static func uiSerifFont(_ size: CGFloat, weight: UIFont.Weight = .regular, italic: Bool = false) -> UIFont {
+        let psName = italic ? "Newsreader16pt-Italic" : "Newsreader16pt-Regular"
+        let maxWght: CGFloat = italic ? 500 : 600
+        let wght = min(maxWght, uiWghtValue(for: weight))
+        return variableUIFont(postScriptName: psName, size: size, wght: wght)
+            ?? UIFont.systemFont(ofSize: size, weight: weight)
+    }
+
     static func uiSansFont(_ size: CGFloat, weight: UIFont.Weight = .regular) -> UIFont {
         variableUIFont(postScriptName: "SourceSans3-Roman", size: size, wght: uiWghtValue(for: weight))
             ?? UIFont.systemFont(ofSize: size, weight: weight)

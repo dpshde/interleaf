@@ -1009,9 +1009,10 @@ export function renderPassageModal(
                                   h.button
                                     .class("dock-scope-btn")
                                     .attr("type", "button")
+                                    .attr("aria-label", `Engrave ${humanRefLabel(sel.canonical)}`)
                                     .attr("title", `Engrave ${humanRefLabel(sel.canonical)} as an image card`)
                                     .on("click", Msg.OpenEngraver({ chapter: sel.canonical }))
-                                    .children(icon(h, I.export, 11), "Engrave"),
+                                    .children(icon(h, I.export, 12)),
                                 ];
                               }
                               const curChapMatchesBook = model.currentChapter.startsWith(`${scopeBook}.`);

@@ -107,6 +107,7 @@ final class ReaderStore {
 
     // Passage modal / sheet state
     var selection: PassageSelection?
+    var engraveRequest: EngraveRequest?
     var pendingNotePrefill: String?
     var selectedPhrase: String?
     var quickRule: QuickRuleDraft?
@@ -513,6 +514,52 @@ final class ReaderStore {
             corpus.loadFullCorpusIfNeeded()
         }
         persistState()
+    }
+
+    /// Opens the native Washi Note Engraver sheet for a specific note, verse range, or chapter.
+    /// When a chapter has zero notes and no specific note was requested, defaults automatically to `Passage` mode.
+    func openEngraver(chapter: String? = nil, noteId: String? = nil, passageRef: String? = nil) {
+        let targetChap: String
+        var startV: Int? = nil
+        var endV: Int? = nil
+
+        if let passageRef, let parsed = BibleCanon.parseRef(passageRef) {
+            targetChap = parsed.chapter.map { "\(parsed.book).\($0)" } ?? "\(parsed.book).1"
+            startV = parsed.verseStart
+            endV = parsed.verseEnd ?? parsed.verseStart
+        } else {
+            targetChap = chapter ?? currentChapter
+        }
+
+        let initialMode: EngraveMode
+        if noteId != nil {
+            initialMode = .note
+        } else if startV != nil {
+            initialMode = .passage
+        } else {
+            let hasChapterNotes = !(chapterNotesByChapter[targetChap]?.filter { !$0.blame.isUnverifiedAi }.isEmpty ?? true)
+            let hasVerseNotes = mergedDoc.artifacts.contains { art in
+                guard case .note(let n) = art, !n.blame.isUnverifiedAi else { return false }
+                guard let p = BibleCanon.parseRef(n.ref), let ch = p.chapter else { return false }
+                return "\(p.book).\(ch)" == targetChap
+            }
+            initialMode = (hasChapterNotes || hasVerseNotes) ? .chapter : .passage
+        }
+
+        if !corpus.isFullCorpusLoaded && !corpus.isChapterHydrated(targetChap) {
+            corpus.loadFullCorpusIfNeeded()
+        }
+
+        openPanel = .none
+        selection = nil
+        xrefCompare = nil
+        engraveRequest = EngraveRequest(
+            initialMode: initialMode,
+            chapterKey: targetChap,
+            noteId: noteId,
+            passageStartVerse: startV,
+            passageEndVerse: endV
+        )
     }
 
     func appendNextChapter() {

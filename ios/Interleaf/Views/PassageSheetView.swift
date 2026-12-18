@@ -551,8 +551,8 @@ struct PassageSheetView: View {
                 }
             }
 
-            if !touches.isEmpty && store.selectedPhrase == nil {
-                ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if !touches.isEmpty && store.selectedPhrase == nil {
                     Button {
                         InterleafHaptics.soft()
                         withAnimation(.easeOut(duration: 0.16)) {
@@ -564,6 +564,24 @@ struct PassageSheetView: View {
                     }
                     .accessibilityLabel("Passage history (\(touches.count))")
                 }
+
+                Button {
+                    InterleafHaptics.tap()
+                    let ref = selection.canonical
+                    let isScope = selection.isChapterOrBook
+                    store.clearSelection()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
+                        if isScope {
+                            store.openEngraver(chapter: ref)
+                        } else {
+                            store.openEngraver(passageRef: ref)
+                        }
+                    }
+                } label: {
+                    Image(systemName: "square.and.arrow.up")
+                        .foregroundStyle(p.inkSoft)
+                }
+                .accessibilityLabel("Engrave \(BibleCanon.humanRefLabel(selection.canonical))")
             }
 
             ToolbarItemGroup(placement: .keyboard) {
@@ -1369,6 +1387,27 @@ struct PassageSheetView: View {
                         .accessibilityLabel(tagsOpen ? "Hide tags" : "Show \(note.tags.count) tags")
                     }
                     Spacer()
+                    Button {
+                        InterleafHaptics.tap()
+                        let noteId = note.id
+                        let noteChap: String = {
+                            if let p = BibleCanon.parseRef(note.ref), let ch = p.chapter {
+                                return "\(p.book).\(ch)"
+                            }
+                            return store.currentChapter
+                        }()
+                        store.clearSelection()
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
+                            store.openEngraver(chapter: noteChap, noteId: noteId)
+                        }
+                    } label: {
+                        Image(systemName: "square.and.arrow.up")
+                            .font(.system(size: 12))
+                            .foregroundStyle(p.inkFaint)
+                            .frame(width: 24, height: 24)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Engrave note")
                     if canEdit {
                         Button {
                             InterleafHaptics.tap()

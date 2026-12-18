@@ -30,6 +30,8 @@ APP_SOURCES = [
     ("Interleaf/Core/StudyQueryEngine.swift", "StudyQueryEngine.swift"),
     ("Interleaf/Core/Presets.swift", "Presets.swift"),
     ("Interleaf/Core/RouteBibleAccount.swift", "RouteBibleAccount.swift"),
+    ("Interleaf/Core/PngLeafMeta.swift", "PngLeafMeta.swift"),
+    ("Interleaf/Core/NoteEngraver.swift", "NoteEngraver.swift"),
     ("Interleaf/Core/ReaderStore.swift", "ReaderStore.swift"),
     ("Interleaf/Views/FlowingParagraphView.swift", "FlowingParagraphView.swift"),
     ("Interleaf/Views/LiquidGlassSegmentedControl.swift", "LiquidGlassSegmentedControl.swift"),
@@ -39,6 +41,7 @@ APP_SOURCES = [
     ("Interleaf/Views/OmniboxView.swift", "OmniboxView.swift"),
     ("Interleaf/Views/RawWorkspaceView.swift", "RawWorkspaceView.swift"),
     ("Interleaf/Views/StudyControlsSheet.swift", "StudyControlsSheet.swift"),
+    ("Interleaf/Views/EngraverSheetView.swift", "EngraverSheetView.swift"),
     ("Interleaf/Views/RootReaderView.swift", "RootReaderView.swift"),
 ]
 
@@ -54,6 +57,8 @@ FONT_FILES = sorted(
 DATA_RESOURCES = [
     ("Interleaf/Resources/seed.ilpack", "seed.ilpack", "file"),
     ("../skills/interleaf/SKILL.md", "SKILL.md", "net.daringfireball.markdown"),
+    ("../assets/plates/washi-cream.png", "washi-cream.png", "image.png"),
+    ("../assets/plates/vermilion-kozo.png", "vermilion-kozo.png", "image.png"),
 ]
 
 

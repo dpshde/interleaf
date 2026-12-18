@@ -444,6 +444,19 @@ struct ReaderStreamView: View {
             Spacer(minLength: 6)
 
             Button {
+                InterleafHaptics.tap()
+                store.openEngraver(chapter: chapKey)
+            } label: {
+                Image(systemName: "square.and.arrow.up")
+                    .font(.system(size: 14.5, weight: .medium))
+                    .foregroundStyle(p.inkFaint)
+                    .frame(width: 30, height: 30)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Engrave \(BibleCanon.chapterDisplayTitle(chapKey, v11n: store.v11n))")
+
+            Button {
                 store.markReadToday(ref: chapKey)
             } label: {
                 HStack(spacing: 4) {

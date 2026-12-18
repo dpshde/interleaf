@@ -19,6 +19,8 @@
 		07F71515FBB5541D7C1E4BB0 /* StudyQueryEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F7BBFDF55AD0ABF6C3859A2 /* StudyQueryEngine.swift */; };
 		A6B710515B4A60DF2FA3357F /* Presets.swift in Sources */ = {isa = PBXBuildFile; fileRef = 290042B8276207C7F0BA9055 /* Presets.swift */; };
 		9CE6B6DA6B18C168B78CD339 /* RouteBibleAccount.swift in Sources */ = {isa = PBXBuildFile; fileRef = DA8481C538299D2372F04AF7 /* RouteBibleAccount.swift */; };
+		903A30A317025FE461CA6B74 /* PngLeafMeta.swift in Sources */ = {isa = PBXBuildFile; fileRef = 682230AC1A92A4C700AFA371 /* PngLeafMeta.swift */; };
+		33E296E0AEAD834026EBD68B /* NoteEngraver.swift in Sources */ = {isa = PBXBuildFile; fileRef = 86FDC8F14D95968350419E15 /* NoteEngraver.swift */; };
 		4651DF68664B220C73F33886 /* ReaderStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = E02F967D28F2FDA445C5E212 /* ReaderStore.swift */; };
 		95549116E61FF0DF6797E26B /* FlowingParagraphView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A02AB53442366EF92FB2CA53 /* FlowingParagraphView.swift */; };
 		46EBBDF56E4B29AE565EB84E /* LiquidGlassSegmentedControl.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1FCB9E2CA556F05014FB034 /* LiquidGlassSegmentedControl.swift */; };
@@ -28,6 +30,7 @@
 		5F992FF3E579AD9B344F7EFB /* OmniboxView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 278A65C8DAA7F8DF32DA7E2B /* OmniboxView.swift */; };
 		406170D970D25476C0A9CE12 /* RawWorkspaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6B79FB8D096350FE87F2AFB9 /* RawWorkspaceView.swift */; };
 		52BE94EFC77D4C345DF85858 /* StudyControlsSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 925DC1203D3619AE377A708D /* StudyControlsSheet.swift */; };
+		E3D5F9D630E18A5D8D6B5F23 /* EngraverSheetView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B43345E0B334462B0F5A444 /* EngraverSheetView.swift */; };
 		1639209ED76F61B5826EE3C8 /* RootReaderView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD340FA15C0E0225D24B9D72 /* RootReaderView.swift */; };
 		D6F8D35A667A8D459D83E6BE /* InterleafTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 800F4D75F1C717F5F257BAB1 /* InterleafTests.swift */; };
 		1003C56686D9D2122DCCEF8B /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 0F5634211760CD9CE38512DF /* Assets.xcassets */; };
@@ -37,6 +40,8 @@
 		3237E59326AFF631EB34DC81 /* SourceSans3-Variable.ttf in Resources */ = {isa = PBXBuildFile; fileRef = E7A2925CB00F5A3B63C6F952 /* SourceSans3-Variable.ttf */; };
 		A820E1DDC2607B870AB3E3E5 /* seed.ilpack in Resources */ = {isa = PBXBuildFile; fileRef = 2CE3E94D92244CA15C1EF492 /* seed.ilpack */; };
 		C433415D58F83E69E665D099 /* SKILL.md in Resources */ = {isa = PBXBuildFile; fileRef = E2B2C7855E31CD4CD630CB02 /* SKILL.md */; };
+		3FD162D2974DCFB1C505C49A /* washi-cream.png in Resources */ = {isa = PBXBuildFile; fileRef = 1EB658A20979C1ACCFFE7581 /* washi-cream.png */; };
+		7C95DB94F41BC1C62A46BE09 /* vermilion-kozo.png in Resources */ = {isa = PBXBuildFile; fileRef = 1CE4B44BDAFA4A6920A41399 /* vermilion-kozo.png */; };
 		88E8B6B46173DFFD8B2BCAAD /* InterleafCore.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 5A7E208389C3C9FB5DDFE129 /* InterleafCore.xcframework */; };
 /* End PBXBuildFile section */
 
@@ -63,6 +68,8 @@
 		0F7BBFDF55AD0ABF6C3859A2 /* StudyQueryEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "StudyQueryEngine.swift"; path = "Interleaf/Core/StudyQueryEngine.swift"; sourceTree = "<group>"; };
 		290042B8276207C7F0BA9055 /* Presets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "Presets.swift"; path = "Interleaf/Core/Presets.swift"; sourceTree = "<group>"; };
 		DA8481C538299D2372F04AF7 /* RouteBibleAccount.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "RouteBibleAccount.swift"; path = "Interleaf/Core/RouteBibleAccount.swift"; sourceTree = "<group>"; };
+		682230AC1A92A4C700AFA371 /* PngLeafMeta.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "PngLeafMeta.swift"; path = "Interleaf/Core/PngLeafMeta.swift"; sourceTree = "<group>"; };
+		86FDC8F14D95968350419E15 /* NoteEngraver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "NoteEngraver.swift"; path = "Interleaf/Core/NoteEngraver.swift"; sourceTree = "<group>"; };
 		E02F967D28F2FDA445C5E212 /* ReaderStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ReaderStore.swift"; path = "Interleaf/Core/ReaderStore.swift"; sourceTree = "<group>"; };
 		A02AB53442366EF92FB2CA53 /* FlowingParagraphView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "FlowingParagraphView.swift"; path = "Interleaf/Views/FlowingParagraphView.swift"; sourceTree = "<group>"; };
 		A1FCB9E2CA556F05014FB034 /* LiquidGlassSegmentedControl.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "LiquidGlassSegmentedControl.swift"; path = "Interleaf/Views/LiquidGlassSegmentedControl.swift"; sourceTree = "<group>"; };
@@ -72,6 +79,7 @@
 		278A65C8DAA7F8DF32DA7E2B /* OmniboxView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "OmniboxView.swift"; path = "Interleaf/Views/OmniboxView.swift"; sourceTree = "<group>"; };
 		6B79FB8D096350FE87F2AFB9 /* RawWorkspaceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "RawWorkspaceView.swift"; path = "Interleaf/Views/RawWorkspaceView.swift"; sourceTree = "<group>"; };
 		925DC1203D3619AE377A708D /* StudyControlsSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "StudyControlsSheet.swift"; path = "Interleaf/Views/StudyControlsSheet.swift"; sourceTree = "<group>"; };
+		8B43345E0B334462B0F5A444 /* EngraverSheetView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "EngraverSheetView.swift"; path = "Interleaf/Views/EngraverSheetView.swift"; sourceTree = "<group>"; };
 		BD340FA15C0E0225D24B9D72 /* RootReaderView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "RootReaderView.swift"; path = "Interleaf/Views/RootReaderView.swift"; sourceTree = "<group>"; };
 		800F4D75F1C717F5F257BAB1 /* InterleafTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "InterleafTests.swift"; path = "InterleafTests/InterleafTests.swift"; sourceTree = "<group>"; };
 		0F5634211760CD9CE38512DF /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; name = Assets.xcassets; path = Interleaf/Resources/Assets.xcassets; sourceTree = "<group>"; };
@@ -82,6 +90,8 @@
 		E7A2925CB00F5A3B63C6F952 /* SourceSans3-Variable.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; name = "SourceSans3-Variable.ttf"; path = "Interleaf/Resources/Fonts/SourceSans3-Variable.ttf"; sourceTree = "<group>"; };
 		2CE3E94D92244CA15C1EF492 /* seed.ilpack */ = {isa = PBXFileReference; lastKnownFileType = file; name = "seed.ilpack"; path = "Interleaf/Resources/seed.ilpack"; sourceTree = "<group>"; };
 		E2B2C7855E31CD4CD630CB02 /* SKILL.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; name = "SKILL.md"; path = "../skills/interleaf/SKILL.md"; sourceTree = "<group>"; };
+		1EB658A20979C1ACCFFE7581 /* washi-cream.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; name = "washi-cream.png"; path = "../assets/plates/washi-cream.png"; sourceTree = "<group>"; };
+		1CE4B44BDAFA4A6920A41399 /* vermilion-kozo.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; name = "vermilion-kozo.png"; path = "../assets/plates/vermilion-kozo.png"; sourceTree = "<group>"; };
 		5A7E208389C3C9FB5DDFE129 /* InterleafCore.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = InterleafCore.xcframework; path = Frameworks/InterleafCore.xcframework; sourceTree = "<group>"; };
 		A574263A5DF0A56EF53F018D /* Interleaf.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Interleaf.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		D998C0ABE780D24D69FAB2B6 /* InterleafTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = InterleafTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -131,6 +141,8 @@
 				0F7BBFDF55AD0ABF6C3859A2 /* StudyQueryEngine.swift */,
 				290042B8276207C7F0BA9055 /* Presets.swift */,
 				DA8481C538299D2372F04AF7 /* RouteBibleAccount.swift */,
+				682230AC1A92A4C700AFA371 /* PngLeafMeta.swift */,
+				86FDC8F14D95968350419E15 /* NoteEngraver.swift */,
 				E02F967D28F2FDA445C5E212 /* ReaderStore.swift */,
 				A02AB53442366EF92FB2CA53 /* FlowingParagraphView.swift */,
 				A1FCB9E2CA556F05014FB034 /* LiquidGlassSegmentedControl.swift */,
@@ -140,6 +152,7 @@
 				278A65C8DAA7F8DF32DA7E2B /* OmniboxView.swift */,
 				6B79FB8D096350FE87F2AFB9 /* RawWorkspaceView.swift */,
 				925DC1203D3619AE377A708D /* StudyControlsSheet.swift */,
+				8B43345E0B334462B0F5A444 /* EngraverSheetView.swift */,
 				BD340FA15C0E0225D24B9D72 /* RootReaderView.swift */,
 				0F5634211760CD9CE38512DF /* Assets.xcassets */,
 				F2BE7F381111A31CC9E2E6F1 /* Info.plist */,
@@ -165,6 +178,8 @@
 			children = (
 				2CE3E94D92244CA15C1EF492 /* seed.ilpack */,
 				E2B2C7855E31CD4CD630CB02 /* SKILL.md */,
+				1EB658A20979C1ACCFFE7581 /* washi-cream.png */,
+				1CE4B44BDAFA4A6920A41399 /* vermilion-kozo.png */,
 			);
 			name = Data;
 			sourceTree = "<group>";
@@ -281,6 +296,8 @@
 				3237E59326AFF631EB34DC81 /* SourceSans3-Variable.ttf */,
 				A820E1DDC2607B870AB3E3E5 /* seed.ilpack */,
 				C433415D58F83E69E665D099 /* SKILL.md */,
+				3FD162D2974DCFB1C505C49A /* washi-cream.png */,
+				7C95DB94F41BC1C62A46BE09 /* vermilion-kozo.png */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -303,6 +320,8 @@
 				07F71515FBB5541D7C1E4BB0 /* StudyQueryEngine.swift */,
 				A6B710515B4A60DF2FA3357F /* Presets.swift */,
 				9CE6B6DA6B18C168B78CD339 /* RouteBibleAccount.swift */,
+				903A30A317025FE461CA6B74 /* PngLeafMeta.swift */,
+				33E296E0AEAD834026EBD68B /* NoteEngraver.swift */,
 				4651DF68664B220C73F33886 /* ReaderStore.swift */,
 				95549116E61FF0DF6797E26B /* FlowingParagraphView.swift */,
 				46EBBDF56E4B29AE565EB84E /* LiquidGlassSegmentedControl.swift */,
@@ -312,6 +331,7 @@
 				5F992FF3E579AD9B344F7EFB /* OmniboxView.swift */,
 				406170D970D25476C0A9CE12 /* RawWorkspaceView.swift */,
 				52BE94EFC77D4C345DF85858 /* StudyControlsSheet.swift */,
+				E3D5F9D630E18A5D8D6B5F23 /* EngraverSheetView.swift */,
 				1639209ED76F61B5826EE3C8 /* RootReaderView.swift */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

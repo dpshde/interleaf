@@ -17,7 +17,7 @@ struct RootReaderView: View {
 
     var body: some View {
         let p = store.palette
-        let isDockHidden = dockHiddenByScroll || keyboardVisible || store.selection != nil || store.openPanel != .none
+        let isDockHidden = dockHiddenByScroll || keyboardVisible || store.selection != nil || store.openPanel != .none || store.engraveRequest != nil
 
         ZStack(alignment: .bottom) {
             // Layer 0 / 0B — Book Reader or Full-Page Raw `.leaf`
@@ -212,10 +212,23 @@ struct RootReaderView: View {
                         .presentationCornerRadius(22)
                 }
         )
-        // Native iOS Files Importer (supports .leaf, .txt, .md, .html, .csv, .json)
+        // Layer 1 — Native Washi Note Engraver Sheet
+        .background(
+            Color.clear
+                .sheet(item: Binding(
+                    get: { store.engraveRequest },
+                    set: { if $0 == nil { store.engraveRequest = nil } }
+                )) { req in
+                    EngraverSheetView(store: store, request: req)
+                        .presentationDetents([.large])
+                        .presentationDragIndicator(.visible)
+                        .presentationCornerRadius(22)
+                }
+        )
+        // Native iOS Files Importer (supports .leaf, engraved .png, .txt, .md, .html, .csv, .json)
         .fileImporter(
             isPresented: $fileImporterPresented,
-            allowedContentTypes: [.plainText, .html, .commaSeparatedText, .json, .data],
+            allowedContentTypes: [.plainText, .html, .commaSeparatedText, .json, .png, .data],
             allowsMultipleSelection: false
         ) { result in
             switch result {
@@ -223,12 +236,23 @@ struct RootReaderView: View {
                 guard let url = urls.first else { return }
                 let accessed = url.startAccessingSecurityScopedResource()
                 defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-                if let content = try? String(contentsOf: url, encoding: .utf8) {
+                let rawData = try? Data(contentsOf: url)
+                if let rawData, PngLeafMeta.isPng(rawData) {
+                    store.controlsTab = .files
+                    store.openPanel = .controls
+                    if let embeddedLeaf = PngLeafMeta.extractLeaf(from: rawData) {
+                        let baseName = url.deletingPathExtension().lastPathComponent
+                        store.prepareImport(content: embeddedLeaf, filename: "\(baseName).leaf")
+                    } else {
+                        store.importError = "\"\(url.lastPathComponent)\" is a PNG image without embedded Interleaf .leaf metadata."
+                        InterleafHaptics.warning()
+                    }
+                } else if let rawData, let content = String(data: rawData, encoding: .utf8) {
                     store.controlsTab = .files
                     store.openPanel = .controls
                     store.prepareImport(content: content, filename: url.lastPathComponent)
                 } else {
-                    store.importError = "Could not read \"\(url.lastPathComponent)\" as UTF-8 text."
+                    store.importError = "Could not read \"\(url.lastPathComponent)\" as UTF-8 text or an engraved Interleaf PNG."
                     InterleafHaptics.warning()
                     store.controlsTab = .files
                     store.openPanel = .controls
@@ -388,6 +412,17 @@ struct RootReaderView: View {
             store.chapterPickerBook = "HAG"
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
                 store.openPanel = .chapter
+            }
+        case "engraver-chapter":
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                store.openEngraver(chapter: "ROM.8")
+            }
+        case "engraver-passage":
+            store.source = StudyPresets.makeBlankSource(authorSlug: "dylan")
+            store.currentChapter = "GEN.1"
+            store.visibleChapters = ReaderStore.initialStream(around: "GEN.1")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                store.openEngraver(chapter: "GEN.1")
             }
         default:
             break

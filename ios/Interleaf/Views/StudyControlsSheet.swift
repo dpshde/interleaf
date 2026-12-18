@@ -392,7 +392,7 @@ struct StudyControlsSheet: View {
                         }
                         .buttonStyle(.plain)
                     }
-                    Text("Supports .leaf, Logos, YouVersion, Olive Tree CSV, Obsidian/Markdown, HTML, TSK, route.bible, and JSON.")
+                    Text("Supports .leaf, engraved .png cards, Logos, YouVersion, Olive Tree CSV, Obsidian/Markdown, HTML, TSK, route.bible, and JSON.")
                         .font(InterleafFonts.ui(12))
                         .foregroundStyle(p.inkFaint)
                 }
@@ -401,6 +401,45 @@ struct StudyControlsSheet: View {
                 VStack(alignment: .leading, spacing: 8) {
                     sectionHeader("SHARE & EXPORT", palette: p)
                     VStack(spacing: 6) {
+                        Button {
+                            InterleafHaptics.tap()
+                            store.openPanel = .none
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
+                                store.openEngraver(chapter: store.currentChapter)
+                            }
+                        } label: {
+                            HStack(spacing: 10) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    HStack(spacing: 6) {
+                                        Text("Engrave Washi card")
+                                            .font(InterleafFonts.ui(14, weight: .semibold))
+                                            .foregroundStyle(p.ink)
+                                        Text(".png")
+                                            .font(InterleafFonts.mono(11, weight: .medium))
+                                            .foregroundStyle(p.accentInk)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(p.accentSoft, in: Capsule())
+                                    }
+                                    Text("Share verse, note, or chapter card (.leaf embedded)")
+                                        .font(InterleafFonts.ui(12))
+                                        .foregroundStyle(p.inkFaint)
+                                }
+                                Spacer(minLength: 6)
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(p.inkFaint)
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 10)
+                            .background(p.cardBg, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .stroke(p.cardBorder, lineWidth: 1)
+                            )
+                        }
+                        .buttonStyle(.plain)
+
                         exportRow(
                             title: "Interleaf study",
                             ext: ".leaf",
