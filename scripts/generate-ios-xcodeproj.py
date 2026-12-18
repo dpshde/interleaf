@@ -50,13 +50,9 @@ FONT_FILES = sorted(
     f for f in os.listdir(os.path.join(IOS_DIR, "Interleaf/Resources/Fonts")) if f.endswith(".ttf")
 )
 
-# Direct relative paths from ios/ to git-tracked data & skill files (zero duplication in git!)
+# Bundled seed corpus pack (~66 KB LZMA) & SKILL.md (full 66-book corpus.ilpack is fetched & cached offline on first launch)
 DATA_RESOURCES = [
-    ("../cli/internal/bible/bsb.dat.gz", "bsb.dat.gz", "archive.gzip"),
-    ("../src/data/corpus-seed.json", "corpus-seed.json", "text.json"),
-    ("../src/data/corpus.json", "corpus.json", "text.json"),
-    ("../src/data/strongs-align.json", "strongs-align.json", "text.json"),
-    ("../src/data/route-bible-suggestions.json", "route-bible-suggestions.json", "text.json"),
+    ("Interleaf/Resources/seed.ilpack", "seed.ilpack", "file"),
     ("../skills/interleaf/SKILL.md", "SKILL.md", "net.daringfireball.markdown"),
 ]
 
@@ -416,16 +412,42 @@ def build_pbxproj() -> str:
 			isa = XCBuildConfiguration;
 			buildSettings = {{
 				ALWAYS_SEARCH_USER_PATHS = NO;
+				ASSETCATALOG_COMPILER_OPTIMIZATION = space;
 				CLANG_ENABLE_MODULES = YES;
 				CLANG_ENABLE_OBJC_ARC = YES;
-				COPY_PHASE_STRIP = NO;
+				COPY_PHASE_STRIP = YES;
+				DEAD_CODE_STRIPPING = YES;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				DEPLOYMENT_POSTPROCESSING = YES;
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_OPTIMIZATION_LEVEL = z;
+				GCC_SYMBOLS_PRIVATE_EXTERN = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				LD_EXPORT_SYMBOLS = NO;
+				LLVM_LTO = YES;
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-Wl,-dead_strip",
+					"-Wl,-dead_strip_dylibs",
+					"-Wl,-x",
+				);
+				OTHER_SWIFT_FLAGS = (
+					"$(inherited)",
+					"-num-threads",
+					"1",
+					"-Xfrontend",
+					"-internalize-at-link",
+					"-Xllvm",
+					"-enable-machine-outliner=always",
+				);
 				SDKROOT = iphoneos;
+				STRIP_INSTALLED_PRODUCT = YES;
+				STRIP_STYLE = all;
+				STRIP_SWIFT_SYMBOLS = YES;
 				SWIFT_COMPILATION_MODE = wholemodule;
-				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_OPTIMIZATION_LEVEL = "-Osize";
+				SWIFT_REFLECTION_METADATA_LEVEL = none;
 				SWIFT_VERSION = 6.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			}};
@@ -477,7 +499,7 @@ def build_pbxproj() -> str:
 				MARKETING_VERSION = 0.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = dev.dpshade.interleaf;
 				PRODUCT_NAME = "$(TARGET_NAME)";
-				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_EMIT_LOC_STRINGS = NO;
 			}};
 			name = Release;
 		}};

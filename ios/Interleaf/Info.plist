@@ -37,19 +37,10 @@
 	<true/>
 	<key>UIAppFonts</key>
 	<array>
-		<string>Newsreader-Regular.ttf</string>
-		<string>Newsreader-Medium.ttf</string>
-		<string>Newsreader-SemiBold.ttf</string>
-		<string>Newsreader-Italic.ttf</string>
-		<string>Newsreader-MediumItalic.ttf</string>
-		<string>SourceSans3-Regular.ttf</string>
-		<string>SourceSans3-Medium.ttf</string>
-		<string>SourceSans3-SemiBold.ttf</string>
-		<string>SourceSans3-Bold.ttf</string>
-		<string>JetBrainsMono-Regular.ttf</string>
-		<string>JetBrainsMono-Medium.ttf</string>
-		<string>JetBrainsMono-SemiBold.ttf</string>
-		<string>JetBrainsMono-Bold.ttf</string>
+		<string>Newsreader-Variable.ttf</string>
+		<string>Newsreader-Italic-Variable.ttf</string>
+		<string>SourceSans3-Variable.ttf</string>
+		<string>JetBrainsMono-Variable.ttf</string>
 	</array>
 	<key>UIApplicationSceneManifest</key>
 	<dict>

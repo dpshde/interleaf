@@ -31,24 +31,11 @@
 		1639209ED76F61B5826EE3C8 /* RootReaderView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD340FA15C0E0225D24B9D72 /* RootReaderView.swift */; };
 		D6F8D35A667A8D459D83E6BE /* InterleafTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 800F4D75F1C717F5F257BAB1 /* InterleafTests.swift */; };
 		1003C56686D9D2122DCCEF8B /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 0F5634211760CD9CE38512DF /* Assets.xcassets */; };
-		F04D80C4435D84CBEADE1C64 /* JetBrainsMono-Bold.ttf in Resources */ = {isa = PBXBuildFile; fileRef = CC01BE4C1E8733CDC9D5B13E /* JetBrainsMono-Bold.ttf */; };
-		DE1C2A69AC6839203B42F593 /* JetBrainsMono-Medium.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 976D8DF49BA56AE50CBD0B1A /* JetBrainsMono-Medium.ttf */; };
-		56B34227F02CF97C655D4C60 /* JetBrainsMono-Regular.ttf in Resources */ = {isa = PBXBuildFile; fileRef = B493DA408AD539CBCA89D12E /* JetBrainsMono-Regular.ttf */; };
-		C7875AE43C5A18B075C52D6D /* JetBrainsMono-SemiBold.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 61CA945C1B32D210FE7F92CD /* JetBrainsMono-SemiBold.ttf */; };
-		1E65D7566A0CF75262C35E8F /* Newsreader-Italic.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 2D4B45727DA6183DF63E71CE /* Newsreader-Italic.ttf */; };
-		DE4CEC52E0D7F38F42915F6F /* Newsreader-Medium.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 94332D93984D015307728DAD /* Newsreader-Medium.ttf */; };
-		2F828DE0B481510BD57D144A /* Newsreader-MediumItalic.ttf in Resources */ = {isa = PBXBuildFile; fileRef = EDD5943C308D5BDBA263C6D5 /* Newsreader-MediumItalic.ttf */; };
-		D724239DC4669EF2EA3FEC18 /* Newsreader-Regular.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 07A722B161A2BCB99481958A /* Newsreader-Regular.ttf */; };
-		FA82F2FAE4FC0B8B793961F7 /* Newsreader-SemiBold.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 66121E5219428562AF15DCB8 /* Newsreader-SemiBold.ttf */; };
-		C296F8BF867E3BF528194EF2 /* SourceSans3-Bold.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 3B2EE8C4A971868B8DC1BF17 /* SourceSans3-Bold.ttf */; };
-		35B0740C4D52CECEAD66FAC8 /* SourceSans3-Medium.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 9EF0D2322C820BC6752FCBA9 /* SourceSans3-Medium.ttf */; };
-		F8E065E4D6005D6DB156CFB7 /* SourceSans3-Regular.ttf in Resources */ = {isa = PBXBuildFile; fileRef = FADD8AD1A4E4105E006922FB /* SourceSans3-Regular.ttf */; };
-		D5E32B7DD2863DB77C27CE97 /* SourceSans3-SemiBold.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 2C415CD0C5F6C85E18FB00BF /* SourceSans3-SemiBold.ttf */; };
-		B86F8B37662C13281BBF1C24 /* bsb.dat.gz in Resources */ = {isa = PBXBuildFile; fileRef = DC13671E2BAFAA1517390275 /* bsb.dat.gz */; };
-		C425458BC56DE8BD4BD552FF /* corpus-seed.json in Resources */ = {isa = PBXBuildFile; fileRef = 52E961C1C16D8231C10E48A9 /* corpus-seed.json */; };
-		8045D43ED983D68921D41447 /* corpus.json in Resources */ = {isa = PBXBuildFile; fileRef = 8C96EEA62A50A6369E1F1F6A /* corpus.json */; };
-		CB3823E28D7F28C9807D173C /* strongs-align.json in Resources */ = {isa = PBXBuildFile; fileRef = 2CB71088D9894F1784C74048 /* strongs-align.json */; };
-		B1CC0DAA00C5C2B7DD13B24A /* route-bible-suggestions.json in Resources */ = {isa = PBXBuildFile; fileRef = 1EC602B0627E3DEE8BE594FB /* route-bible-suggestions.json */; };
+		D4A5BF7D73FAF6C1038B7454 /* JetBrainsMono-Variable.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 26798E4DD10E62DFD5BE66E4 /* JetBrainsMono-Variable.ttf */; };
+		374245D24FF18E53AA38E9CA /* Newsreader-Italic-Variable.ttf in Resources */ = {isa = PBXBuildFile; fileRef = B9F2E3AC0EE56C33A2A70563 /* Newsreader-Italic-Variable.ttf */; };
+		6E9742400E68AC0FE963394A /* Newsreader-Variable.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 0864F641E589E291D74016B3 /* Newsreader-Variable.ttf */; };
+		3237E59326AFF631EB34DC81 /* SourceSans3-Variable.ttf in Resources */ = {isa = PBXBuildFile; fileRef = E7A2925CB00F5A3B63C6F952 /* SourceSans3-Variable.ttf */; };
+		A820E1DDC2607B870AB3E3E5 /* seed.ilpack in Resources */ = {isa = PBXBuildFile; fileRef = 2CE3E94D92244CA15C1EF492 /* seed.ilpack */; };
 		C433415D58F83E69E665D099 /* SKILL.md in Resources */ = {isa = PBXBuildFile; fileRef = E2B2C7855E31CD4CD630CB02 /* SKILL.md */; };
 		88E8B6B46173DFFD8B2BCAAD /* InterleafCore.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 5A7E208389C3C9FB5DDFE129 /* InterleafCore.xcframework */; };
 /* End PBXBuildFile section */
@@ -89,24 +76,11 @@
 		800F4D75F1C717F5F257BAB1 /* InterleafTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "InterleafTests.swift"; path = "InterleafTests/InterleafTests.swift"; sourceTree = "<group>"; };
 		0F5634211760CD9CE38512DF /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; name = Assets.xcassets; path = Interleaf/Resources/Assets.xcassets; sourceTree = "<group>"; };
 		F2BE7F381111A31CC9E2E6F1 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; name = Info.plist; path = Interleaf/Info.plist; sourceTree = "<group>"; };
-		CC01BE4C1E8733CDC9D5B13E /* JetBrainsMono-Bold.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; name = "JetBrainsMono-Bold.ttf"; path = "Interleaf/Resources/Fonts/JetBrainsMono-Bold.ttf"; sourceTree = "<group>"; };
-		976D8DF49BA56AE50CBD0B1A /* JetBrainsMono-Medium.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; name = "JetBrainsMono-Medium.ttf"; path = "Interleaf/Resources/Fonts/JetBrainsMono-Medium.ttf"; sourceTree = "<group>"; };
-		B493DA408AD539CBCA89D12E /* JetBrainsMono-Regular.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; name = "JetBrainsMono-Regular.ttf"; path = "Interleaf/Resources/Fonts/JetBrainsMono-Regular.ttf"; sourceTree = "<group>"; };
-		61CA945C1B32D210FE7F92CD /* JetBrainsMono-SemiBold.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; name = "JetBrainsMono-SemiBold.ttf"; path = "Interleaf/Resources/Fonts/JetBrainsMono-SemiBold.ttf"; sourceTree = "<group>"; };
-		2D4B45727DA6183DF63E71CE /* Newsreader-Italic.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; name = "Newsreader-Italic.ttf"; path = "Interleaf/Resources/Fonts/Newsreader-Italic.ttf"; sourceTree = "<group>"; };
-		94332D93984D015307728DAD /* Newsreader-Medium.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; name = "Newsreader-Medium.ttf"; path = "Interleaf/Resources/Fonts/Newsreader-Medium.ttf"; sourceTree = "<group>"; };
-		EDD5943C308D5BDBA263C6D5 /* Newsreader-MediumItalic.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; name = "Newsreader-MediumItalic.ttf"; path = "Interleaf/Resources/Fonts/Newsreader-MediumItalic.ttf"; sourceTree = "<group>"; };
-		07A722B161A2BCB99481958A /* Newsreader-Regular.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; name = "Newsreader-Regular.ttf"; path = "Interleaf/Resources/Fonts/Newsreader-Regular.ttf"; sourceTree = "<group>"; };
-		66121E5219428562AF15DCB8 /* Newsreader-SemiBold.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; name = "Newsreader-SemiBold.ttf"; path = "Interleaf/Resources/Fonts/Newsreader-SemiBold.ttf"; sourceTree = "<group>"; };
-		3B2EE8C4A971868B8DC1BF17 /* SourceSans3-Bold.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; name = "SourceSans3-Bold.ttf"; path = "Interleaf/Resources/Fonts/SourceSans3-Bold.ttf"; sourceTree = "<group>"; };
-		9EF0D2322C820BC6752FCBA9 /* SourceSans3-Medium.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; name = "SourceSans3-Medium.ttf"; path = "Interleaf/Resources/Fonts/SourceSans3-Medium.ttf"; sourceTree = "<group>"; };
-		FADD8AD1A4E4105E006922FB /* SourceSans3-Regular.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; name = "SourceSans3-Regular.ttf"; path = "Interleaf/Resources/Fonts/SourceSans3-Regular.ttf"; sourceTree = "<group>"; };
-		2C415CD0C5F6C85E18FB00BF /* SourceSans3-SemiBold.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; name = "SourceSans3-SemiBold.ttf"; path = "Interleaf/Resources/Fonts/SourceSans3-SemiBold.ttf"; sourceTree = "<group>"; };
-		DC13671E2BAFAA1517390275 /* bsb.dat.gz */ = {isa = PBXFileReference; lastKnownFileType = archive.gzip; name = "bsb.dat.gz"; path = "../cli/internal/bible/bsb.dat.gz"; sourceTree = "<group>"; };
-		52E961C1C16D8231C10E48A9 /* corpus-seed.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; name = "corpus-seed.json"; path = "../src/data/corpus-seed.json"; sourceTree = "<group>"; };
-		8C96EEA62A50A6369E1F1F6A /* corpus.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; name = "corpus.json"; path = "../src/data/corpus.json"; sourceTree = "<group>"; };
-		2CB71088D9894F1784C74048 /* strongs-align.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; name = "strongs-align.json"; path = "../src/data/strongs-align.json"; sourceTree = "<group>"; };
-		1EC602B0627E3DEE8BE594FB /* route-bible-suggestions.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; name = "route-bible-suggestions.json"; path = "../src/data/route-bible-suggestions.json"; sourceTree = "<group>"; };
+		26798E4DD10E62DFD5BE66E4 /* JetBrainsMono-Variable.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; name = "JetBrainsMono-Variable.ttf"; path = "Interleaf/Resources/Fonts/JetBrainsMono-Variable.ttf"; sourceTree = "<group>"; };
+		B9F2E3AC0EE56C33A2A70563 /* Newsreader-Italic-Variable.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; name = "Newsreader-Italic-Variable.ttf"; path = "Interleaf/Resources/Fonts/Newsreader-Italic-Variable.ttf"; sourceTree = "<group>"; };
+		0864F641E589E291D74016B3 /* Newsreader-Variable.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; name = "Newsreader-Variable.ttf"; path = "Interleaf/Resources/Fonts/Newsreader-Variable.ttf"; sourceTree = "<group>"; };
+		E7A2925CB00F5A3B63C6F952 /* SourceSans3-Variable.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; name = "SourceSans3-Variable.ttf"; path = "Interleaf/Resources/Fonts/SourceSans3-Variable.ttf"; sourceTree = "<group>"; };
+		2CE3E94D92244CA15C1EF492 /* seed.ilpack */ = {isa = PBXFileReference; lastKnownFileType = file; name = "seed.ilpack"; path = "Interleaf/Resources/seed.ilpack"; sourceTree = "<group>"; };
 		E2B2C7855E31CD4CD630CB02 /* SKILL.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; name = "SKILL.md"; path = "../skills/interleaf/SKILL.md"; sourceTree = "<group>"; };
 		5A7E208389C3C9FB5DDFE129 /* InterleafCore.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = InterleafCore.xcframework; path = Frameworks/InterleafCore.xcframework; sourceTree = "<group>"; };
 		A574263A5DF0A56EF53F018D /* Interleaf.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Interleaf.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -178,19 +152,10 @@
 		A42D719B29B6FD4DF63F6038 /* Fonts */ = {
 			isa = PBXGroup;
 			children = (
-				CC01BE4C1E8733CDC9D5B13E /* JetBrainsMono-Bold.ttf */,
-				976D8DF49BA56AE50CBD0B1A /* JetBrainsMono-Medium.ttf */,
-				B493DA408AD539CBCA89D12E /* JetBrainsMono-Regular.ttf */,
-				61CA945C1B32D210FE7F92CD /* JetBrainsMono-SemiBold.ttf */,
-				2D4B45727DA6183DF63E71CE /* Newsreader-Italic.ttf */,
-				94332D93984D015307728DAD /* Newsreader-Medium.ttf */,
-				EDD5943C308D5BDBA263C6D5 /* Newsreader-MediumItalic.ttf */,
-				07A722B161A2BCB99481958A /* Newsreader-Regular.ttf */,
-				66121E5219428562AF15DCB8 /* Newsreader-SemiBold.ttf */,
-				3B2EE8C4A971868B8DC1BF17 /* SourceSans3-Bold.ttf */,
-				9EF0D2322C820BC6752FCBA9 /* SourceSans3-Medium.ttf */,
-				FADD8AD1A4E4105E006922FB /* SourceSans3-Regular.ttf */,
-				2C415CD0C5F6C85E18FB00BF /* SourceSans3-SemiBold.ttf */,
+				26798E4DD10E62DFD5BE66E4 /* JetBrainsMono-Variable.ttf */,
+				B9F2E3AC0EE56C33A2A70563 /* Newsreader-Italic-Variable.ttf */,
+				0864F641E589E291D74016B3 /* Newsreader-Variable.ttf */,
+				E7A2925CB00F5A3B63C6F952 /* SourceSans3-Variable.ttf */,
 			);
 			name = Fonts;
 			sourceTree = "<group>";
@@ -198,11 +163,7 @@
 		CCE6C8BBE5E89DD8AD51CDC2 /* Data */ = {
 			isa = PBXGroup;
 			children = (
-				DC13671E2BAFAA1517390275 /* bsb.dat.gz */,
-				52E961C1C16D8231C10E48A9 /* corpus-seed.json */,
-				8C96EEA62A50A6369E1F1F6A /* corpus.json */,
-				2CB71088D9894F1784C74048 /* strongs-align.json */,
-				1EC602B0627E3DEE8BE594FB /* route-bible-suggestions.json */,
+				2CE3E94D92244CA15C1EF492 /* seed.ilpack */,
 				E2B2C7855E31CD4CD630CB02 /* SKILL.md */,
 			);
 			name = Data;
@@ -314,24 +275,11 @@
 			buildActionMask = 2147483647;
 			files = (
 				1003C56686D9D2122DCCEF8B /* Assets.xcassets */,
-				F04D80C4435D84CBEADE1C64 /* JetBrainsMono-Bold.ttf */,
-				DE1C2A69AC6839203B42F593 /* JetBrainsMono-Medium.ttf */,
-				56B34227F02CF97C655D4C60 /* JetBrainsMono-Regular.ttf */,
-				C7875AE43C5A18B075C52D6D /* JetBrainsMono-SemiBold.ttf */,
-				1E65D7566A0CF75262C35E8F /* Newsreader-Italic.ttf */,
-				DE4CEC52E0D7F38F42915F6F /* Newsreader-Medium.ttf */,
-				2F828DE0B481510BD57D144A /* Newsreader-MediumItalic.ttf */,
-				D724239DC4669EF2EA3FEC18 /* Newsreader-Regular.ttf */,
-				FA82F2FAE4FC0B8B793961F7 /* Newsreader-SemiBold.ttf */,
-				C296F8BF867E3BF528194EF2 /* SourceSans3-Bold.ttf */,
-				35B0740C4D52CECEAD66FAC8 /* SourceSans3-Medium.ttf */,
-				F8E065E4D6005D6DB156CFB7 /* SourceSans3-Regular.ttf */,
-				D5E32B7DD2863DB77C27CE97 /* SourceSans3-SemiBold.ttf */,
-				B86F8B37662C13281BBF1C24 /* bsb.dat.gz */,
-				C425458BC56DE8BD4BD552FF /* corpus-seed.json */,
-				8045D43ED983D68921D41447 /* corpus.json */,
-				CB3823E28D7F28C9807D173C /* strongs-align.json */,
-				B1CC0DAA00C5C2B7DD13B24A /* route-bible-suggestions.json */,
+				D4A5BF7D73FAF6C1038B7454 /* JetBrainsMono-Variable.ttf */,
+				374245D24FF18E53AA38E9CA /* Newsreader-Italic-Variable.ttf */,
+				6E9742400E68AC0FE963394A /* Newsreader-Variable.ttf */,
+				3237E59326AFF631EB34DC81 /* SourceSans3-Variable.ttf */,
+				A820E1DDC2607B870AB3E3E5 /* seed.ilpack */,
 				C433415D58F83E69E665D099 /* SKILL.md */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -413,16 +361,42 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
+				ASSETCATALOG_COMPILER_OPTIMIZATION = space;
 				CLANG_ENABLE_MODULES = YES;
 				CLANG_ENABLE_OBJC_ARC = YES;
-				COPY_PHASE_STRIP = NO;
+				COPY_PHASE_STRIP = YES;
+				DEAD_CODE_STRIPPING = YES;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				DEPLOYMENT_POSTPROCESSING = YES;
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_OPTIMIZATION_LEVEL = z;
+				GCC_SYMBOLS_PRIVATE_EXTERN = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				LD_EXPORT_SYMBOLS = NO;
+				LLVM_LTO = YES;
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-Wl,-dead_strip",
+					"-Wl,-dead_strip_dylibs",
+					"-Wl,-x",
+				);
+				OTHER_SWIFT_FLAGS = (
+					"$(inherited)",
+					"-num-threads",
+					"1",
+					"-Xfrontend",
+					"-internalize-at-link",
+					"-Xllvm",
+					"-enable-machine-outliner=always",
+				);
 				SDKROOT = iphoneos;
+				STRIP_INSTALLED_PRODUCT = YES;
+				STRIP_STYLE = all;
+				STRIP_SWIFT_SYMBOLS = YES;
 				SWIFT_COMPILATION_MODE = wholemodule;
-				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_OPTIMIZATION_LEVEL = "-Osize";
+				SWIFT_REFLECTION_METADATA_LEVEL = none;
 				SWIFT_VERSION = 6.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
@@ -474,7 +448,7 @@
 				MARKETING_VERSION = 0.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = dev.dpshade.interleaf;
 				PRODUCT_NAME = "$(TARGET_NAME)";
-				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_EMIT_LOC_STRINGS = NO;
 			};
 			name = Release;
 		};

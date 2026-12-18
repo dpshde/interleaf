@@ -87,6 +87,23 @@ struct ChapterNoteStarter: Sendable, Hashable, Identifiable {
     }
 }
 
+/// Lossless decoded payload from an `ILPK` v1 LZMA-compressed corpus archive.
+struct CorpusPackPayload: Sendable {
+    var isFull: Bool = false
+    var verses: [VerseEntry] = []
+    var verseByRef: [String: VerseEntry] = [:]
+    var versesByChapter: [String: [VerseEntry]] = [:]
+    var curatedLayouts: [String: [ChapterBlock]] = [:]
+    var chapterHeadings: [String: [(Int, String)]] = [:]
+    var lexicon: [StrongsEntry] = []
+    var strongsByCode: [String: StrongsEntry] = [:]
+    var strongsWords: [String: [(word: String, code: String)]] = [:]
+    var suggestedXrefsByRef: [String: [(String, Int)]] = [:]
+    var chapterComplements: [String: String] = [:]
+    var chapterCrossTestament: [String: [String]] = [:]
+    var chapterKeyVerses: [String: String] = [:]
+}
+
 @MainActor
 @Observable
 final class BibleCorpus {
@@ -94,6 +111,8 @@ final class BibleCorpus {
 
     private(set) var isBsbLoaded = false
     private(set) var isFullCorpusLoaded = false
+    private(set) var isDownloadingFullCorpus = false
+    private(set) var fullLoadError: String?
     private(set) var revision: Int = 0
 
     private(set) var verses: [VerseEntry] = []
@@ -110,14 +129,16 @@ final class BibleCorpus {
     private var curatedLayouts: [String: [ChapterBlock]] = [:]
     private var chapterHeadings: [String: [(Int, String)]] = [:]
     private var generatedLayoutCache: [String: [ChapterBlock]] = [:]
-    private var fullLoadStarted = false
+    private var fullLoadInFlight = false
 
     private static let poetryBooks: Set<String> = ["PSA", "PRO", "SNG", "LAM"]
+    nonisolated private static let remotePackURLs: [URL] = [
+        URL(string: "https://account.route.bible/data/corpus.ilpack")!,
+        URL(string: "https://interleaf.dpshade.workers.dev/data/corpus.ilpack")!,
+    ]
 
     init() {
-        loadSeedSynchronously()
-        loadBundledBsbSynchronously()
-        loadRouteBibleSuggestionsSynchronously()
+        loadBundledSeedSynchronously()
     }
 
     func verse(_ ref: String) -> VerseEntry? {
@@ -244,39 +265,6 @@ final class BibleCorpus {
         return scored.prefix(limit).map(\.entry)
     }
 
-    func loadFullCorpusIfNeeded() {
-        guard !fullLoadStarted else { return }
-        fullLoadStarted = true
-
-        Task.detached(priority: .userInitiated) {
-            let loaded = Self.parseFullCorpusBundle()
-            await MainActor.run {
-                if !loaded.verses.isEmpty {
-                    self.verses = loaded.verses
-                    self.verseByRef = loaded.verseByRef
-                    self.versesByChapter = loaded.versesByChapter
-                    for (k, v) in loaded.curatedLayouts {
-                        self.curatedLayouts[k] = v
-                    }
-                    self.chapterHeadings = loaded.chapterHeadings
-                    self.generatedLayoutCache.removeAll()
-                }
-                if !loaded.lexicon.isEmpty {
-                    self.strongsLexicon = loaded.lexicon
-                    self.strongsByCode = loaded.strongsByCode
-                }
-                if !loaded.strongsWords.isEmpty {
-                    for (k, v) in loaded.strongsWords {
-                        self.strongsWordsByRef[k] = v
-                    }
-                }
-                self.isBsbLoaded = true
-                self.isFullCorpusLoaded = true
-                self.revision += 1
-            }
-        }
-    }
-
     func chapterNoteStarters(for chapKey: String) -> [ChapterNoteStarter] {
         let bookCode = chapKey.split(separator: ".").first.map(String.init) ?? ""
         let isOT = BibleCanon.bookByCode[bookCode]?.testament == .ot
@@ -349,294 +337,153 @@ final class BibleCorpus {
         return out
     }
 
-    private func loadRouteBibleSuggestionsSynchronously() {
-        guard let url = Self.resourceURL(name: "route-bible-suggestions", ext: "json"),
-              let data = try? Data(contentsOf: url),
-              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-        else { return }
+    /// Loads the full 66-book BSB + KJV + Strong's archive from local device cache (offline forever
+    /// once cached), or fetches the single ~3.2 MB lossless `corpus.ilpack` from Cloudflare edge on
+    /// first launch and caches it permanently in Application Support.
+    func loadFullCorpusIfNeeded(forceRetry: Bool = false) {
+        if isFullCorpusLoaded { return }
+        if fullLoadInFlight && !forceRetry { return }
+        fullLoadInFlight = true
+        fullLoadError = nil
 
-        if let xrefs = root["xrefs"] as? [String: [[Any]]] {
-            var parsed: [String: [(String, Int)]] = [:]
-            parsed.reserveCapacity(xrefs.count)
-            for (ref, rows) in xrefs {
-                parsed[ref] = rows.compactMap { r in
-                    guard r.count >= 2, let to = r[0] as? String, let votes = r[1] as? Int else { return nil }
-                    return (to, votes)
-                }
-            }
-            self.suggestedXrefsByRef = parsed
-        }
-        if let comp = root["complements"] as? [String: String] {
-            self.chapterComplements = comp
-        }
-        if let ct = root["crossTestament"] as? [String: [String]] {
-            self.chapterCrossTestament = ct
-        }
-        if let kv = root["keyVerses"] as? [String: String] {
-            self.chapterKeyVerses = kv
-        }
-    }
-
-    /// Synchronously decompresses and parses the bundled `bsb.dat.gz` archive (~1.3 MB -> 31,086 BSB verses
-    /// + curated chapter layouts) so every chapter in Scripture renders immediately on frame 0.
-    private func loadBundledBsbSynchronously() {
-        guard let url = Self.resourceURL(name: "bsb.dat", ext: "gz"),
-              let compressed = try? Data(contentsOf: url),
-              let raw = Self.gunzip(compressed)
-        else { return }
-
-        let seedByRef = verseByRef
-        var list: [VerseEntry] = []
-        list.reserveCapacity(31_200)
-        var byRef: [String: VerseEntry] = [:]
-        byRef.reserveCapacity(31_200)
-        var byChapter: [String: [VerseEntry]] = [:]
-        byChapter.reserveCapacity(1_200)
-        var layouts: [String: [ChapterBlock]] = curatedLayouts
-
-        var activeChapter = ""
-        var activeBlocks: [ChapterBlock] = []
-        var activeBlockIdx = 0
-
-        func flushChapterLayout() {
-            if !activeChapter.isEmpty && !activeBlocks.isEmpty {
-                layouts[activeChapter] = activeBlocks
-            }
-            activeBlocks = []
-            activeBlockIdx = 0
+        let cacheURL = Self.cachedFullPackURL()
+        let bundledFullURL = Self.resourceURL(name: "corpus", ext: "ilpack")
+        let hasLocalPack = (bundledFullURL != nil) || (cacheURL.map { FileManager.default.fileExists(atPath: $0.path) } ?? false)
+        if !hasLocalPack {
+            isDownloadingFullCorpus = true
         }
 
-        raw.withUnsafeBytes { rawBuf in
-            guard let base = rawBuf.bindMemory(to: UInt8.self).baseAddress else { return }
-            let count = rawBuf.count
-            var pos = 0
-
-            while pos < count {
-                var lineEnd = pos
-                while lineEnd < count && base[lineEnd] != 0x0A { // '\n'
-                    lineEnd += 1
-                }
-                var trimmedEnd = lineEnd
-                if trimmedEnd > pos && base[trimmedEnd - 1] == 0x0D { // '\r'
-                    trimmedEnd -= 1
-                }
-
-                if trimmedEnd - pos >= 2 && base[pos + 1] == 0x09 { // '<TAG>\t'
-                    let tag = base[pos]
-                    let payloadStart = pos + 2
-
-                    switch tag {
-                    case 0x56: // 'V' -> V\t<REF>\t<TEXT>
-                        var tab = payloadStart
-                        while tab < trimmedEnd && base[tab] != 0x09 {
-                            tab += 1
-                        }
-                        if tab > payloadStart && tab + 1 <= trimmedEnd {
-                            let ref = String(decoding: UnsafeBufferPointer(start: base + payloadStart, count: tab - payloadStart), as: UTF8.self)
-                            let textStart = tab + 1
-                            let text = String(decoding: UnsafeBufferPointer(start: base + textStart, count: trimmedEnd - textStart), as: UTF8.self)
-                            if byRef[ref] == nil {
-                                let parts = ref.split(separator: ".")
-                                if parts.count == 3, let ch = Int(parts[1]), let vn = Int(parts[2]) {
-                                    let book = String(parts[0])
-                                    let seed = seedByRef[ref]
-                                    let entry = VerseEntry(
-                                        ref: ref,
-                                        book: book,
-                                        chapter: ch,
-                                        verse: vn,
-                                        bsb: text,
-                                        kjv: seed?.kjv ?? text,
-                                        entities: seed?.entities ?? [],
-                                        strongs: seed?.strongs ?? []
-                                    )
-                                    list.append(entry)
-                                    byRef[ref] = entry
-                                    byChapter["\(book).\(ch)", default: []].append(entry)
-                                }
-                            }
-                        }
-
-                    case 0x43: // 'C' -> C\t<CHAPTER>
-                        flushChapterLayout()
-                        activeChapter = String(decoding: UnsafeBufferPointer(start: base + payloadStart, count: trimmedEnd - payloadStart), as: UTF8.self)
-
-                    case 0x48: // 'H' -> H\t<HEADING>
-                        if !activeChapter.isEmpty {
-                            let heading = String(decoding: UnsafeBufferPointer(start: base + payloadStart, count: trimmedEnd - payloadStart), as: UTF8.self)
-                            activeBlocks.append(.heading(id: "h:\(activeChapter):\(activeBlockIdx)", text: heading))
-                            activeBlockIdx += 1
-                        }
-
-                    case 0x50, 0x51: // 'P' (prose) or 'Q' (poetry) -> P\tREF1,REF2,...
-                        if !activeChapter.isEmpty {
-                            let refsStr = String(decoding: UnsafeBufferPointer(start: base + payloadStart, count: trimmedEnd - payloadStart), as: UTF8.self)
-                            let refs = refsStr.split(separator: ",").map(String.init)
-                            if !refs.isEmpty {
-                                activeBlocks.append(.para(id: "p:\(activeChapter):\(activeBlockIdx)", poetry: tag == 0x51, verses: refs))
-                                activeBlockIdx += 1
-                            }
-                        }
-
-                    default:
-                        break
+        Task.detached(priority: .userInitiated) {
+            // 1. Try local cached (or bundled) full pack first — zero network, 100% offline.
+            for localURL in [cacheURL, bundledFullURL].compactMap({ $0 }) {
+                if let raw = try? Data(contentsOf: localURL),
+                   let payload = Self.decodePack(raw),
+                   payload.isFull,
+                   !payload.verses.isEmpty {
+                    await MainActor.run {
+                        self.applyPayload(payload)
+                        self.isBsbLoaded = true
+                        self.isFullCorpusLoaded = true
+                        self.isDownloadingFullCorpus = false
+                        self.fullLoadInFlight = false
+                        self.fullLoadError = nil
+                        self.revision += 1
                     }
+                    return
                 }
+            }
 
-                pos = lineEnd + 1
+            // 2. First launch: fetch single ~3.2 MB lossless LZMA pack and cache permanently on device.
+            let fetched = await Self.downloadAndDecodeFullPack(saveTo: cacheURL)
+            await MainActor.run {
+                self.isDownloadingFullCorpus = false
+                self.fullLoadInFlight = false
+                if let payload = fetched {
+                    self.applyPayload(payload)
+                    self.isBsbLoaded = true
+                    self.isFullCorpusLoaded = true
+                    self.fullLoadError = nil
+                    self.revision += 1
+                } else {
+                    self.fullLoadError = "Connect to download the full offline Bible (3.2 MB)."
+                }
             }
         }
-        flushChapterLayout()
-
-        guard !list.isEmpty else { return }
-
-        // Keep each chapter ordered by verse number so layoutForChapter is deterministic.
-        for (chap, chapVerses) in byChapter {
-            if chapVerses.count > 1 {
-                byChapter[chap] = chapVerses.sorted { $0.verse < $1.verse }
-            }
-        }
-
-        verses = list
-        verseByRef = byRef
-        versesByChapter = byChapter
-        curatedLayouts = layouts
-        generatedLayoutCache.removeAll()
-        isBsbLoaded = true
     }
 
-    nonisolated private static func gunzip(_ data: Data) -> Data? {
-        guard data.count >= 18, data[0] == 0x1F, data[1] == 0x8B, data[2] == 0x08 else { return nil }
-        let flags = data[3]
-        var idx = 10
-        if (flags & 0x04) != 0 { // FEXTRA
-            guard idx + 2 <= data.count else { return nil }
-            let xlen = Int(data[idx]) | (Int(data[idx + 1]) << 8)
-            idx += 2 + xlen
+    func applyPayload(_ payload: CorpusPackPayload) {
+        if !payload.verses.isEmpty {
+            verses = payload.verses
+            verseByRef = payload.verseByRef
+            versesByChapter = payload.versesByChapter
+            generatedLayoutCache.removeAll()
         }
-        if (flags & 0x08) != 0 { // FNAME
-            while idx < data.count && data[idx] != 0 { idx += 1 }
-            idx += 1
-        }
-        if (flags & 0x10) != 0 { // FCOMMENT
-            while idx < data.count && data[idx] != 0 { idx += 1 }
-            idx += 1
-        }
-        if (flags & 0x02) != 0 { // FHCRC
-            idx += 2
-        }
-        guard idx < data.count - 8 else { return nil }
-
-        let isize = UInt32(data[data.count - 4])
-            | (UInt32(data[data.count - 3]) << 8)
-            | (UInt32(data[data.count - 2]) << 16)
-            | (UInt32(data[data.count - 1]) << 24)
-        var dstCap = max(Int(isize) + 64, data.count * 4)
-        let deflateCount = (data.count - 8) - idx
-
-        for _ in 0..<2 {
-            var dst = Data(count: dstCap)
-            let written = data.withUnsafeBytes { srcRaw -> Int in
-                guard let srcBase = srcRaw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return 0 }
-                return dst.withUnsafeMutableBytes { dstRaw -> Int in
-                    guard let dstBase = dstRaw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return 0 }
-                    return compression_decode_buffer(dstBase, dstCap, srcBase + idx, deflateCount, nil, COMPRESSION_ZLIB)
-                }
+        if !payload.curatedLayouts.isEmpty {
+            for (k, v) in payload.curatedLayouts {
+                curatedLayouts[k] = v
             }
-            if written > 0 && written < dstCap {
-                dst.count = written
-                return dst
+            generatedLayoutCache.removeAll()
+        }
+        if !payload.chapterHeadings.isEmpty {
+            chapterHeadings = payload.chapterHeadings
+            generatedLayoutCache.removeAll()
+        }
+        if !payload.lexicon.isEmpty {
+            strongsLexicon = payload.lexicon
+            strongsByCode = payload.strongsByCode
+        }
+        if !payload.strongsWords.isEmpty {
+            for (k, v) in payload.strongsWords {
+                strongsWordsByRef[k] = v
             }
-            dstCap *= 2
+        }
+        if !payload.suggestedXrefsByRef.isEmpty {
+            suggestedXrefsByRef = payload.suggestedXrefsByRef
+        }
+        if !payload.chapterComplements.isEmpty {
+            chapterComplements = payload.chapterComplements
+        }
+        if !payload.chapterCrossTestament.isEmpty {
+            chapterCrossTestament = payload.chapterCrossTestament
+        }
+        if !payload.chapterKeyVerses.isEmpty {
+            chapterKeyVerses = payload.chapterKeyVerses
+        }
+    }
+
+    private func loadBundledSeedSynchronously() {
+        guard let url = Self.resourceURL(name: "seed", ext: "ilpack"),
+              let raw = try? Data(contentsOf: url),
+              let payload = Self.decodePack(raw)
+        else { return }
+        applyPayload(payload)
+        isBsbLoaded = !payload.verses.isEmpty
+        if payload.isFull {
+            isFullCorpusLoaded = true
+        }
+    }
+
+    nonisolated private static func cachedFullPackURL() -> URL? {
+        guard let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
+            return nil
+        }
+        return base
+            .appendingPathComponent("Interleaf", isDirectory: true)
+            .appendingPathComponent("corpus-v1.ilpack")
+    }
+
+    nonisolated private static func downloadAndDecodeFullPack(saveTo cacheURL: URL?) async -> CorpusPackPayload? {
+        let cfg = URLSessionConfiguration.default
+        cfg.timeoutIntervalForRequest = 20
+        cfg.timeoutIntervalForResource = 60
+        let session = URLSession(configuration: cfg)
+        defer { session.finishTasksAndInvalidate() }
+
+        for url in remotePackURLs {
+            var req = URLRequest(url: url)
+            req.cachePolicy = .reloadIgnoringLocalCacheData
+            guard let (data, resp) = try? await session.data(for: req),
+                  let http = resp as? HTTPURLResponse,
+                  (200..<300).contains(http.statusCode),
+                  let payload = decodePack(data),
+                  payload.isFull,
+                  payload.verses.count >= 30_000
+            else {
+                continue
+            }
+
+            if let cacheURL {
+                let dir = cacheURL.deletingLastPathComponent()
+                try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                try? data.write(to: cacheURL, options: .atomic)
+                var mutableURL = cacheURL
+                var values = URLResourceValues()
+                values.isExcludedFromBackup = true
+                try? mutableURL.setResourceValues(values)
+            }
+            return payload
         }
         return nil
-    }
-
-    private func loadSeedSynchronously() {
-        guard let url = Self.resourceURL(name: "corpus-seed", ext: "json"),
-              let data = try? Data(contentsOf: url),
-              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-        else { return }
-
-        if let lexArr = root["strongsLexicon"] as? [[String: Any]] {
-            for item in lexArr {
-                if let code = item["code"] as? String,
-                   let lemma = item["lemma"] as? String,
-                   let translit = item["translit"] as? String,
-                   let gloss = item["gloss"] as? String {
-                    let up = code.uppercased()
-                    let rawDef = (item["definition"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let rawDeriv = (item["derivation"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let entry = StrongsEntry(
-                        code: up,
-                        lemma: lemma,
-                        translit: translit,
-                        gloss: gloss,
-                        definition: rawDef?.isEmpty == false ? rawDef : nil,
-                        derivation: rawDeriv?.isEmpty == false ? rawDeriv : nil
-                    )
-                    strongsLexicon.append(entry)
-                    strongsByCode[up] = entry
-                }
-            }
-        }
-
-        if let wordsMap = root["strongsWords"] as? [String: [[String]]] {
-            for (ref, pairs) in wordsMap {
-                strongsWordsByRef[ref] = pairs.compactMap { pair in
-                    pair.count >= 2 ? (pair[0], pair[1].uppercased()) : nil
-                }
-            }
-        }
-
-        if let layouts = root["chapterLayout"] as? [String: [[String: Any]]] {
-            for (chap, rawBlocks) in layouts {
-                curatedLayouts[chap] = Self.parseChapterBlocks(chap: chap, rawBlocks: rawBlocks)
-            }
-        }
-
-        if let rawVerses = root["verses"] as? [[Any]] {
-            var list: [VerseEntry] = []
-            list.reserveCapacity(rawVerses.count)
-            for row in rawVerses {
-                guard row.count >= 2,
-                      let ref = row[0] as? String,
-                      let bsb = row[1] as? String
-                else { continue }
-                let entities = (row.count > 2 ? row[2] as? [String] : nil) ?? []
-                let strongs = (row.count > 3 ? row[3] as? [String] : nil) ?? []
-                let parts = ref.split(separator: ".")
-                guard parts.count == 3,
-                      let ch = Int(parts[1]),
-                      let vn = Int(parts[2])
-                else { continue }
-                let entry = VerseEntry(
-                    ref: ref,
-                    book: String(parts[0]),
-                    chapter: ch,
-                    verse: vn,
-                    bsb: bsb,
-                    kjv: bsb,
-                    entities: entities,
-                    strongs: strongs
-                )
-                list.append(entry)
-                verseByRef[ref] = entry
-                versesByChapter["\(entry.book).\(ch)", default: []].append(entry)
-            }
-            verses = list
-        }
-    }
-
-    private struct FullBundlePayload: Sendable {
-        var verses: [VerseEntry] = []
-        var verseByRef: [String: VerseEntry] = [:]
-        var versesByChapter: [String: [VerseEntry]] = [:]
-        var curatedLayouts: [String: [ChapterBlock]] = [:]
-        var chapterHeadings: [String: [(Int, String)]] = [:]
-        var lexicon: [StrongsEntry] = []
-        var strongsByCode: [String: StrongsEntry] = [:]
-        var strongsWords: [String: [(word: String, code: String)]] = [:]
     }
 
     nonisolated private static func resourceURL(name: String, ext: String) -> URL? {
@@ -645,110 +492,456 @@ final class BibleCorpus {
         return nil
     }
 
-    nonisolated private static func parseChapterBlocks(chap: String, rawBlocks: [[String: Any]]) -> [ChapterBlock] {
-        var out: [ChapterBlock] = []
-        for (idx, b) in rawBlocks.enumerated() {
-            let kind = b["kind"] as? String ?? ""
-            if kind == "heading", let text = b["text"] as? String {
-                out.append(.heading(id: "h:\(chap):\(idx)", text: text))
-            } else if kind == "para", let verses = b["verses"] as? [String] {
-                let poetry = b["poetry"] as? Bool ?? false
-                out.append(.para(id: "p:\(chap):\(idx)", poetry: poetry, verses: verses))
-            }
+    // MARK: - ILPK v1 Lossless LZMA Binary Decoder
+
+    nonisolated static func decodePack(_ raw: Data) -> CorpusPackPayload? {
+        guard raw.count > 10,
+              raw[0] == 0x49, raw[1] == 0x4C, raw[2] == 0x50, raw[3] == 0x4B, // "ILPK"
+              raw[4] == 1
+        else { return nil }
+
+        let flags = raw[5]
+        let uncompLen = Int(
+            UInt32(raw[6])
+                | (UInt32(raw[7]) << 8)
+                | (UInt32(raw[8]) << 16)
+                | (UInt32(raw[9]) << 24)
+        )
+        guard uncompLen > 0, uncompLen <= 64 * 1024 * 1024 else { return nil }
+
+        guard let data = decompressXZ(raw, offset: 10, expectedLength: uncompLen) else {
+            return nil
         }
-        return out
+
+        return data.withUnsafeBytes { rawBuf -> CorpusPackPayload? in
+            guard let base = rawBuf.bindMemory(to: UInt8.self).baseAddress else { return nil }
+            let total = rawBuf.count
+            var pos = 0
+
+            @inline(__always)
+            func readByte() -> UInt8? {
+                guard pos < total else { return nil }
+                let b = base[pos]
+                pos += 1
+                return b
+            }
+
+            @inline(__always)
+            func readUVarint() -> Int? {
+                var shift = 0
+                var result: UInt64 = 0
+                while pos < total {
+                    let b = base[pos]
+                    pos += 1
+                    result |= UInt64(b & 0x7F) << shift
+                    if (b & 0x80) == 0 {
+                        return Int(result)
+                    }
+                    shift += 7
+                    if shift >= 63 { return nil }
+                }
+                return nil
+            }
+
+            @inline(__always)
+            func readString() -> String? {
+                guard let len = readUVarint(), len >= 0, pos + len <= total else { return nil }
+                let s = String(decoding: UnsafeBufferPointer(start: base + pos, count: len), as: UTF8.self)
+                pos += len
+                return s
+            }
+
+            @inline(__always)
+            func decodeStrongs(_ val: Int) -> String {
+                let prefix = (val & 1) == 1 ? "G" : "H"
+                return "\(prefix)\(val >> 1)"
+            }
+
+            // 1. Book table
+            guard let bookCount = readUVarint() else { return nil }
+            var books: [String] = []
+            books.reserveCapacity(bookCount)
+            for _ in 0..<bookCount {
+                guard let b = readString() else { return nil }
+                books.append(b)
+            }
+
+            // 2. Entity table
+            guard let entCount = readUVarint() else { return nil }
+            var entityTable: [String] = []
+            entityTable.reserveCapacity(entCount)
+            for _ in 0..<entCount {
+                guard let e = readString() else { return nil }
+                entityTable.append(e)
+            }
+
+            // 3a. Verse coordinates
+            guard let verseCount = readUVarint() else { return nil }
+            var vBooks: [String] = []
+            var vChaps: [Int] = []
+            var vNums: [Int] = []
+            var vRefs: [String] = []
+            vBooks.reserveCapacity(verseCount)
+            vChaps.reserveCapacity(verseCount)
+            vNums.reserveCapacity(verseCount)
+            vRefs.reserveCapacity(verseCount)
+            for _ in 0..<verseCount {
+                guard let bIdxByte = readByte(), Int(bIdxByte) < books.count,
+                      let ch = readUVarint(), let vn = readUVarint()
+                else { return nil }
+                let bk = books[Int(bIdxByte)]
+                vBooks.append(bk)
+                vChaps.append(ch)
+                vNums.append(vn)
+                vRefs.append("\(bk).\(ch).\(vn)")
+            }
+
+            // 3b. Interleaved BSB + KJV UTF-8 text (recording BSB byte slices for zero-copy alignment lookup)
+            var bsbStarts: [Int] = []
+            var bsbLens: [Int] = []
+            var bsbStrings: [String] = []
+            var kjvStrings: [String] = []
+            bsbStarts.reserveCapacity(verseCount)
+            bsbLens.reserveCapacity(verseCount)
+            bsbStrings.reserveCapacity(verseCount)
+            kjvStrings.reserveCapacity(verseCount)
+            for _ in 0..<verseCount {
+                guard let blen = readUVarint(), blen >= 0, pos + blen <= total else { return nil }
+                bsbStarts.append(pos)
+                bsbLens.append(blen)
+                let bsb = String(decoding: UnsafeBufferPointer(start: base + pos, count: blen), as: UTF8.self)
+                pos += blen
+                bsbStrings.append(bsb)
+
+                guard let klen = readUVarint(), klen >= 0, pos + klen <= total else { return nil }
+                if klen == 0 {
+                    kjvStrings.append(bsb)
+                } else {
+                    let kjv = String(decoding: UnsafeBufferPointer(start: base + pos, count: klen), as: UTF8.self)
+                    pos += klen
+                    kjvStrings.append(kjv)
+                }
+            }
+
+            // 3c. Entity IDs per verse
+            var vEntities: [[String]] = []
+            vEntities.reserveCapacity(verseCount)
+            for _ in 0..<verseCount {
+                guard let ec = readUVarint() else { return nil }
+                if ec == 0 {
+                    vEntities.append([])
+                } else {
+                    var arr: [String] = []
+                    arr.reserveCapacity(ec)
+                    for _ in 0..<ec {
+                        guard let eid = readUVarint(), eid >= 0, eid < entityTable.count else { return nil }
+                        arr.append(entityTable[eid])
+                    }
+                    vEntities.append(arr)
+                }
+            }
+
+            // 3d. Strong's alignments (counts -> tags -> literals -> codes -> extra delta)
+            var alignCounts: [Int] = []
+            alignCounts.reserveCapacity(verseCount)
+            var totalPairs = 0
+            for _ in 0..<verseCount {
+                guard let pc = readUVarint(), pc >= 0 else { return nil }
+                alignCounts.append(pc)
+                totalPairs += pc
+            }
+
+            var pairIsSlice: [Bool] = []
+            var pairOff: [Int] = []
+            var pairLen: [Int] = []
+            pairIsSlice.reserveCapacity(totalPairs)
+            pairOff.reserveCapacity(totalPairs)
+            pairLen.reserveCapacity(totalPairs)
+            for _ in 0..<totalPairs {
+                guard let tag = readUVarint() else { return nil }
+                if (tag & 1) == 1 {
+                    guard let wlen = readUVarint() else { return nil }
+                    pairIsSlice.append(true)
+                    pairOff.append(tag >> 1)
+                    pairLen.append(wlen)
+                } else {
+                    pairIsSlice.append(false)
+                    pairOff.append(0)
+                    pairLen.append(tag >> 1)
+                }
+            }
+
+            var pairWords: [String] = []
+            pairWords.reserveCapacity(totalPairs)
+            var specIdx = 0
+            for vi in 0..<verseCount {
+                let bStart = bsbStarts[vi]
+                let bLen = bsbLens[vi]
+                for _ in 0..<alignCounts[vi] {
+                    let isSlice = pairIsSlice[specIdx]
+                    let off = pairOff[specIdx]
+                    let wlen = pairLen[specIdx]
+                    specIdx += 1
+                    if isSlice {
+                        guard off >= 0, wlen >= 0, off + wlen <= bLen else { return nil }
+                        let word = String(decoding: UnsafeBufferPointer(start: base + bStart + off, count: wlen), as: UTF8.self)
+                        pairWords.append(word)
+                    } else {
+                        guard wlen >= 0, pos + wlen <= total else { return nil }
+                        let word = String(decoding: UnsafeBufferPointer(start: base + pos, count: wlen), as: UTF8.self)
+                        pos += wlen
+                        pairWords.append(word)
+                    }
+                }
+            }
+
+            var pairCodes: [String] = []
+            pairCodes.reserveCapacity(totalPairs)
+            for _ in 0..<totalPairs {
+                guard let cid = readUVarint() else { return nil }
+                pairCodes.append(decodeStrongs(cid))
+            }
+
+            var payload = CorpusPackPayload()
+            payload.isFull = (flags & 1) != 0
+            payload.verses.reserveCapacity(verseCount)
+            payload.verseByRef.reserveCapacity(verseCount)
+            payload.versesByChapter.reserveCapacity(min(1200, max(16, verseCount / 20)))
+            payload.strongsWords.reserveCapacity(verseCount)
+
+            var pCursor = 0
+            for vi in 0..<verseCount {
+                let ref = vRefs[vi]
+                let pc = alignCounts[vi]
+                var pairs: [(word: String, code: String)] = []
+                var vStrongs: [String] = []
+                var seenStrongs: Set<String> = []
+                if pc > 0 {
+                    pairs.reserveCapacity(pc)
+                    vStrongs.reserveCapacity(pc)
+                    for _ in 0..<pc {
+                        let w = pairWords[pCursor]
+                        let c = pairCodes[pCursor]
+                        pCursor += 1
+                        pairs.append((w, c))
+                        if seenStrongs.insert(c).inserted {
+                            vStrongs.append(c)
+                        }
+                    }
+                    payload.strongsWords[ref] = pairs
+                }
+
+                guard let exc = readUVarint(), exc >= 0 else { return nil }
+                for _ in 0..<exc {
+                    guard let cid = readUVarint() else { return nil }
+                    let c = decodeStrongs(cid)
+                    if seenStrongs.insert(c).inserted {
+                        vStrongs.append(c)
+                    }
+                }
+
+                let bk = vBooks[vi]
+                let ch = vChaps[vi]
+                let entry = VerseEntry(
+                    ref: ref,
+                    book: bk,
+                    chapter: ch,
+                    verse: vNums[vi],
+                    bsb: bsbStrings[vi],
+                    kjv: kjvStrings[vi],
+                    entities: vEntities[vi],
+                    strongs: vStrongs
+                )
+                payload.verses.append(entry)
+                payload.verseByRef[ref] = entry
+                payload.versesByChapter["\(bk).\(ch)", default: []].append(entry)
+            }
+
+            // 4. Curated chapter layouts
+            guard let layoutCount = readUVarint() else { return nil }
+            payload.curatedLayouts.reserveCapacity(layoutCount)
+            for _ in 0..<layoutCount {
+                guard let bIdx = readByte(), Int(bIdx) < books.count,
+                      let ch = readUVarint(),
+                      let bc = readUVarint()
+                else { return nil }
+                let chap = "\(books[Int(bIdx)]).\(ch)"
+                var blocks: [ChapterBlock] = []
+                blocks.reserveCapacity(bc)
+                for bi in 0..<bc {
+                    guard let kind = readByte() else { return nil }
+                    if kind == 0 {
+                        guard let txt = readString() else { return nil }
+                        blocks.append(.heading(id: "h:\(chap):\(bi)", text: txt))
+                    } else {
+                        guard let vc = readUVarint(), let mode = readByte() else { return nil }
+                        var vrefs: [String] = []
+                        vrefs.reserveCapacity(vc)
+                        if mode == 0 {
+                            guard let firstV = readUVarint() else { return nil }
+                            for i in 0..<vc {
+                                vrefs.append("\(chap).\(firstV + i)")
+                            }
+                        } else {
+                            for _ in 0..<vc {
+                                guard let r = readString() else { return nil }
+                                vrefs.append(r)
+                            }
+                        }
+                        blocks.append(.para(id: "p:\(chap):\(bi)", poetry: kind == 2, verses: vrefs))
+                    }
+                }
+                payload.curatedLayouts[chap] = blocks
+            }
+
+            // 5. Chapter headings
+            guard let hchapCount = readUVarint() else { return nil }
+            payload.chapterHeadings.reserveCapacity(hchapCount)
+            for _ in 0..<hchapCount {
+                guard let bIdx = readByte(), Int(bIdx) < books.count,
+                      let ch = readUVarint(),
+                      let hc = readUVarint()
+                else { return nil }
+                let chap = "\(books[Int(bIdx)]).\(ch)"
+                var rows: [(Int, String)] = []
+                rows.reserveCapacity(hc)
+                for _ in 0..<hc {
+                    guard let vn = readUVarint(), let title = readString() else { return nil }
+                    rows.append((vn, title))
+                }
+                payload.chapterHeadings[chap] = rows
+            }
+
+            // 6. Columnar Strong's lexicon
+            guard let lexCount = readUVarint() else { return nil }
+            var lexCodes: [String] = []
+            var lexLemmas: [String] = []
+            var lexTranslits: [String] = []
+            var lexGlosses: [String] = []
+            var lexDefs: [String] = []
+            var lexDerivs: [String] = []
+            lexCodes.reserveCapacity(lexCount)
+            lexLemmas.reserveCapacity(lexCount)
+            lexTranslits.reserveCapacity(lexCount)
+            lexGlosses.reserveCapacity(lexCount)
+            lexDefs.reserveCapacity(lexCount)
+            lexDerivs.reserveCapacity(lexCount)
+            for _ in 0..<lexCount {
+                guard let cid = readUVarint() else { return nil }
+                lexCodes.append(decodeStrongs(cid))
+            }
+            for _ in 0..<lexCount {
+                guard let s = readString() else { return nil }
+                lexLemmas.append(s)
+            }
+            for _ in 0..<lexCount {
+                guard let s = readString() else { return nil }
+                lexTranslits.append(s)
+            }
+            for _ in 0..<lexCount {
+                guard let s = readString() else { return nil }
+                lexGlosses.append(s)
+            }
+            for _ in 0..<lexCount {
+                guard let s = readString() else { return nil }
+                lexDefs.append(s)
+            }
+            for _ in 0..<lexCount {
+                guard let s = readString() else { return nil }
+                lexDerivs.append(s)
+            }
+            payload.lexicon.reserveCapacity(lexCount)
+            payload.strongsByCode.reserveCapacity(lexCount)
+            for i in 0..<lexCount {
+                let code = lexCodes[i]
+                let entry = StrongsEntry(
+                    code: code,
+                    lemma: lexLemmas[i],
+                    translit: lexTranslits[i],
+                    gloss: lexGlosses[i],
+                    definition: lexDefs[i].isEmpty ? nil : lexDefs[i],
+                    derivation: lexDerivs[i].isEmpty ? nil : lexDerivs[i]
+                )
+                payload.lexicon.append(entry)
+                payload.strongsByCode[code] = entry
+            }
+
+            // 7. Route.bible suggestions
+            guard let xrefCount = readUVarint() else { return nil }
+            payload.suggestedXrefsByRef.reserveCapacity(xrefCount)
+            for _ in 0..<xrefCount {
+                guard let ref = readString(), let rc = readUVarint() else { return nil }
+                var rows: [(String, Int)] = []
+                rows.reserveCapacity(rc)
+                for _ in 0..<rc {
+                    guard let toRef = readString(), let votes = readUVarint() else { return nil }
+                    rows.append((toRef, votes))
+                }
+                payload.suggestedXrefsByRef[ref] = rows
+            }
+
+            guard let compCount = readUVarint() else { return nil }
+            payload.chapterComplements.reserveCapacity(compCount)
+            for _ in 0..<compCount {
+                guard let bIdx = readByte(), Int(bIdx) < books.count,
+                      let ch = readUVarint(),
+                      let target = readString()
+                else { return nil }
+                payload.chapterComplements["\(books[Int(bIdx)]).\(ch)"] = target
+            }
+
+            guard let ctCount = readUVarint() else { return nil }
+            payload.chapterCrossTestament.reserveCapacity(ctCount)
+            for _ in 0..<ctCount {
+                guard let bIdx = readByte(), Int(bIdx) < books.count,
+                      let ch = readUVarint(),
+                      let rc = readUVarint()
+                else { return nil }
+                var refs: [String] = []
+                refs.reserveCapacity(rc)
+                for _ in 0..<rc {
+                    guard let r = readString() else { return nil }
+                    refs.append(r)
+                }
+                payload.chapterCrossTestament["\(books[Int(bIdx)]).\(ch)"] = refs
+            }
+
+            guard let kvCount = readUVarint() else { return nil }
+            payload.chapterKeyVerses.reserveCapacity(kvCount)
+            for _ in 0..<kvCount {
+                guard let bIdx = readByte(), Int(bIdx) < books.count,
+                      let ch = readUVarint(),
+                      let kv = readString()
+                else { return nil }
+                payload.chapterKeyVerses["\(books[Int(bIdx)]).\(ch)"] = kv
+            }
+
+            guard pos == total else { return nil }
+            return payload
+        }
     }
 
-    nonisolated private static func parseFullCorpusBundle() -> FullBundlePayload {
-        var payload = FullBundlePayload()
-
-        if let url = resourceURL(name: "corpus", ext: "json"),
-           let data = try? Data(contentsOf: url),
-           let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-
-            if let layouts = root["chapterLayout"] as? [String: [[String: Any]]] {
-                for (chap, rawBlocks) in layouts {
-                    payload.curatedLayouts[chap] = parseChapterBlocks(chap: chap, rawBlocks: rawBlocks)
-                }
-            }
-
-            if let headings = root["chapterHeadings"] as? [String: [[Any]]] {
-                for (chap, list) in headings {
-                    payload.chapterHeadings[chap] = list.compactMap { pair in
-                        guard pair.count >= 2,
-                              let v = pair[0] as? Int,
-                              let title = pair[1] as? String
-                        else { return nil }
-                        return (v, title)
-                    }
-                }
-            }
-
-            if let rawVerses = root["verses"] as? [[Any]] {
-                payload.verses.reserveCapacity(rawVerses.count)
-                payload.verseByRef.reserveCapacity(rawVerses.count)
-                for row in rawVerses {
-                    guard row.count >= 3,
-                          let ref = row[0] as? String,
-                          let bsb = row[1] as? String,
-                          let kjv = row[2] as? String
-                    else { continue }
-                    let entities = (row.count > 3 ? row[3] as? [String] : nil) ?? []
-                    let strongs = (row.count > 4 ? row[4] as? [String] : nil) ?? []
-                    let parts = ref.split(separator: ".")
-                    guard parts.count == 3,
-                          let ch = Int(parts[1]),
-                          let vn = Int(parts[2])
-                    else { continue }
-                    let book = String(parts[0])
-                    let entry = VerseEntry(
-                        ref: ref,
-                        book: book,
-                        chapter: ch,
-                        verse: vn,
-                        bsb: bsb,
-                        kjv: kjv,
-                        entities: entities,
-                        strongs: strongs
-                    )
-                    payload.verses.append(entry)
-                    payload.verseByRef[ref] = entry
-                    payload.versesByChapter["\(book).\(ch)", default: []].append(entry)
-                }
+    nonisolated private static func decompressXZ(_ raw: Data, offset: Int, expectedLength: Int) -> Data? {
+        guard offset < raw.count else { return nil }
+        let srcCount = raw.count - offset
+        let dstCap = expectedLength + 16
+        var dst = Data(count: dstCap)
+        let written = raw.withUnsafeBytes { srcRaw -> Int in
+            guard let srcBase = srcRaw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return 0 }
+            return dst.withUnsafeMutableBytes { dstRaw -> Int in
+                guard let dstBase = dstRaw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return 0 }
+                return compression_decode_buffer(
+                    dstBase,
+                    dstCap,
+                    srcBase + offset,
+                    srcCount,
+                    nil,
+                    COMPRESSION_LZMA
+                )
             }
         }
-
-        if let url = resourceURL(name: "strongs-align", ext: "json"),
-           let data = try? Data(contentsOf: url),
-           let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-            if let lexRows = root["lexicon"] as? [[String]] {
-                payload.lexicon.reserveCapacity(lexRows.count)
-                for row in lexRows where row.count >= 4 {
-                    let up = row[0].uppercased()
-                    let rawDef = row.count > 4 ? row[4].trimmingCharacters(in: .whitespacesAndNewlines) : ""
-                    let rawDeriv = row.count > 5 ? row[5].trimmingCharacters(in: .whitespacesAndNewlines) : ""
-                    let entry = StrongsEntry(
-                        code: up,
-                        lemma: row[1],
-                        translit: row[2],
-                        gloss: row[3],
-                        definition: rawDef.isEmpty ? nil : rawDef,
-                        derivation: rawDeriv.isEmpty ? nil : rawDeriv
-                    )
-                    payload.lexicon.append(entry)
-                    payload.strongsByCode[up] = entry
-                }
-            }
-            if let alignMap = root["verses"] as? [String: [[String]]] {
-                payload.strongsWords.reserveCapacity(alignMap.count)
-                for (ref, pairs) in alignMap {
-                    payload.strongsWords[ref] = pairs.compactMap { pair in
-                        pair.count >= 2 ? (pair[0], pair[1].uppercased()) : nil
-                    }
-                }
-            }
-        }
-
-        return payload
+        guard written == expectedLength else { return nil }
+        dst.count = written
+        return dst
     }
 }

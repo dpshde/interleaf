@@ -1,3 +1,4 @@
+import CoreText
 import SwiftUI
 import UIKit
 
@@ -292,86 +293,86 @@ struct ThemePalette: Sendable {
 }
 
 enum InterleafFonts {
-    // SwiftUI fonts
-    static func serif(_ size: CGFloat, weight: Font.Weight = .regular, italic: Bool = false) -> Font {
-        let name: String
-        if italic {
-            name = weight == .medium || weight == .semibold || weight == .bold
-                ? "Newsreader-MediumItalic"
-                : "Newsreader-Italic"
-        } else {
-            switch weight {
-            case .medium: name = "Newsreader-Medium"
-            case .semibold, .bold: name = "Newsreader-SemiBold"
-            default: name = "Newsreader-Regular"
-            }
+    private static let wghtAxisKey = NSNumber(value: 0x77676874) // 'wght'
+
+    private static func variableUIFont(postScriptName: String, size: CGFloat, wght: CGFloat) -> UIFont? {
+        guard let base = UIFont(name: postScriptName, size: size) else { return nil }
+        let desc = base.fontDescriptor.addingAttributes([
+            kCTFontVariationAttribute as UIFontDescriptor.AttributeName: [wghtAxisKey: wght]
+        ])
+        return UIFont(descriptor: desc, size: size)
+    }
+
+    private static func wghtValue(for weight: Font.Weight) -> CGFloat {
+        switch weight {
+        case .medium: return 500
+        case .semibold: return 600
+        case .bold, .heavy, .black: return 700
+        default: return 400
         }
-        return .custom(name, size: size)
+    }
+
+    private static func uiWghtValue(for weight: UIFont.Weight) -> CGFloat {
+        if weight.rawValue >= UIFont.Weight.bold.rawValue - 0.01 { return 700 }
+        if weight.rawValue >= UIFont.Weight.semibold.rawValue - 0.01 { return 600 }
+        if weight.rawValue >= UIFont.Weight.medium.rawValue - 0.01 { return 500 }
+        return 400
+    }
+
+    // SwiftUI fonts (backed by 4 subsetted Variable Fonts)
+    static func serif(_ size: CGFloat, weight: Font.Weight = .regular, italic: Bool = false) -> Font {
+        let psName = italic ? "Newsreader16pt-Italic" : "Newsreader16pt-Regular"
+        let maxWght: CGFloat = italic ? 500 : 600
+        let wght = min(maxWght, wghtValue(for: weight))
+        if let ui = variableUIFont(postScriptName: psName, size: size, wght: wght) {
+            return Font(ui)
+        }
+        return .system(size: size, weight: weight, design: .serif)
     }
 
     static func ui(_ size: CGFloat, weight: Font.Weight = .regular) -> Font {
-        let name: String
-        switch weight {
-        case .medium: name = "SourceSans3-Medium"
-        case .semibold: name = "SourceSans3-SemiBold"
-        case .bold: name = "SourceSans3-Bold"
-        default: name = "SourceSans3-Regular"
+        if let ui = variableUIFont(postScriptName: "SourceSans3-Roman", size: size, wght: wghtValue(for: weight)) {
+            return Font(ui)
         }
-        return .custom(name, size: size)
+        return .system(size: size, weight: weight)
     }
 
     static func mono(_ size: CGFloat, weight: Font.Weight = .regular) -> Font {
-        let name: String
-        switch weight {
-        case .medium: name = "JetBrainsMono-Medium"
-        case .semibold: name = "JetBrainsMono-SemiBold"
-        case .bold: name = "JetBrainsMono-Bold"
-        default: name = "JetBrainsMono-Regular"
+        if let ui = variableUIFont(postScriptName: "JetBrainsMono-Regular", size: size, wght: wghtValue(for: weight)) {
+            return Font(ui)
         }
-        return .custom(name, size: size)
+        return .system(size: size, weight: weight, design: .monospaced)
     }
 
     // UIKit fonts for TextKit
     static func uiReadingFont(family: ReaderFontFamily, size: CGFloat) -> UIFont {
         switch family {
         case .serif:
-            return UIFont(name: "Newsreader-Regular", size: size)
+            return variableUIFont(postScriptName: "Newsreader16pt-Regular", size: size, wght: 400)
                 ?? UIFont.systemFont(ofSize: size, weight: .regular)
         case .sans:
-            return UIFont(name: "SourceSans3-Regular", size: size - 1.0)
+            return variableUIFont(postScriptName: "SourceSans3-Roman", size: size - 1.0, wght: 400)
                 ?? UIFont.systemFont(ofSize: size - 1.0, weight: .regular)
         }
     }
 
     static func uiVerseNumberFont(vbv: Bool) -> UIFont {
         if vbv {
-            return UIFont(name: "JetBrainsMono-SemiBold", size: 11.5)
+            return variableUIFont(postScriptName: "JetBrainsMono-Regular", size: 11.5, wght: 600)
                 ?? UIFont.monospacedSystemFont(ofSize: 11.5, weight: .semibold)
         }
-        return UIFont(name: "SourceSans3-SemiBold", size: 11)
+        return variableUIFont(postScriptName: "SourceSans3-Roman", size: 11, wght: 600)
             ?? UIFont.systemFont(ofSize: 11, weight: .semibold)
     }
 
     static func uiSansFont(_ size: CGFloat, weight: UIFont.Weight = .regular) -> UIFont {
-        let name: String
-        switch weight {
-        case .medium: name = "SourceSans3-Medium"
-        case .semibold: name = "SourceSans3-SemiBold"
-        case .bold: name = "SourceSans3-Bold"
-        default: name = "SourceSans3-Regular"
-        }
-        return UIFont(name: name, size: size) ?? UIFont.systemFont(ofSize: size, weight: weight)
+        variableUIFont(postScriptName: "SourceSans3-Roman", size: size, wght: uiWghtValue(for: weight))
+            ?? UIFont.systemFont(ofSize: size, weight: weight)
     }
 
     static func uiMonoFont(_ size: CGFloat, weight: UIFont.Weight = .regular) -> UIFont {
-        let name: String
-        switch weight {
-        case .medium: name = "JetBrainsMono-Medium"
-        case .semibold: name = "JetBrainsMono-SemiBold"
-        case .bold: name = "JetBrainsMono-Bold"
-        default: name = "JetBrainsMono-Regular"
-        }
-        return UIFont(name: name, size: size) ?? UIFont.monospacedSystemFont(ofSize: size, weight: weight)
+        variableUIFont(postScriptName: "JetBrainsMono-Regular", size: size, wght: uiWghtValue(for: weight))
+            ?? UIFont.monospacedSystemFont(ofSize: size, weight: weight)
     }
 }
 

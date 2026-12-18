@@ -529,10 +529,38 @@ struct ReaderStreamView: View {
         }
 
         if blocks.isEmpty && !store.corpus.isChapterHydrated(chapKey) {
-            Text("Loading \(BibleCanon.humanRefLabel(chapKey))…")
-                .font(InterleafFonts.ui(13.5))
-                .foregroundStyle(p.inkFaint)
+            if let err = store.corpus.fullLoadError {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(err)
+                        .font(InterleafFonts.ui(13.5))
+                        .foregroundStyle(p.inkSoft)
+                    Button {
+                        InterleafHaptics.tap()
+                        store.corpus.loadFullCorpusIfNeeded(forceRetry: true)
+                    } label: {
+                        Text("Retry download")
+                            .font(InterleafFonts.ui(13, weight: .semibold))
+                            .foregroundStyle(p.accentInk)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(p.accentSoft, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
                 .padding(.vertical, 14)
+            } else {
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.small)
+                        .tint(p.inkFaint)
+                    Text(store.corpus.isDownloadingFullCorpus
+                         ? "Downloading offline Bible…"
+                         : "Loading \(BibleCanon.humanRefLabel(chapKey))…")
+                        .font(InterleafFonts.ui(13.5))
+                        .foregroundStyle(p.inkFaint)
+                }
+                .padding(.vertical, 14)
+            }
         }
 
         // Paragraphs & section headings — direct children of LazyVStack so each paragraph materializes lazily
@@ -704,16 +732,18 @@ struct InterleavedNoteCardView: View {
                             Text("–")
                                 .font(InterleafFonts.mono(11.5, weight: .semibold))
                                 .foregroundStyle(palette.accent)
-                            Text(formattedNoteText(body))
+                            Text(LeafHighlighter.attributedNoteLine(body, palette: palette))
                                 .font(InterleafFonts.ui(13.5))
                                 .foregroundStyle(palette.ink.opacity(0.88))
+                                .tint(palette.accentInk)
                                 .lineSpacing(3.5)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     } else {
-                        Text(formattedNoteText(line))
+                        Text(LeafHighlighter.attributedNoteLine(line, palette: palette))
                             .font(InterleafFonts.ui(13.5))
                             .foregroundStyle(palette.ink.opacity(0.88))
+                            .tint(palette.accentInk)
                             .lineSpacing(3.5)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -759,20 +789,6 @@ struct InterleavedNoteCardView: View {
             InterleafHaptics.tap()
             onTapCard()
         }
-    }
-
-    private func formattedNoteText(_ raw: String) -> String {
-        let ns = raw as NSString
-        guard let re = try? NSRegularExpression(pattern: #"\[\[([^\]]+)\]\]"#) else { return raw }
-        var out = raw
-        for m in re.matches(in: raw, range: NSRange(location: 0, length: ns.length)).reversed() {
-            let inner = ns.substring(with: m.range(at: 1))
-            let label = BibleCanon.humanRefLabel(inner)
-            if let r = Range(m.range, in: out) {
-                out.replaceSubrange(r, with: label)
-            }
-        }
-        return out
     }
 }
 

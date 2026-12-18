@@ -30,6 +30,15 @@ struct PassageSheetView: View {
         }
         .tint(p.accent)
         .preferredColorScheme(store.theme.colorScheme)
+        .environment(\.openURL, OpenURLAction { url in
+            if url.scheme == "interleaf-ref", let host = url.host, !host.isEmpty {
+                let canon = host.removingPercentEncoding ?? host
+                InterleafHaptics.tap()
+                store.jumpToRef(canon)
+                return .handled
+            }
+            return .systemAction
+        })
         .onAppear {
             syncDetentForCompare(store.xrefCompare)
             consumePendingNotePrefill()
@@ -498,6 +507,28 @@ struct PassageSheetView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .topBarLeading) {
+                if store.canNavigateBack {
+                    Button {
+                        InterleafHaptics.soft()
+                        store.navigateBack()
+                    } label: {
+                        Image(systemName: "chevron.left")
+                    }
+                    .accessibilityLabel("Back to \(store.navBackLabel ?? "previous passage")")
+                    .contextMenu {
+                        ForEach(Array(store.navBackStack.enumerated().reversed()), id: \.element.id) { idx, entry in
+                            Button {
+                                InterleafHaptics.soft()
+                                store.navigateBack(toIndex: idx)
+                            } label: {
+                                Label(
+                                    idx == 0 ? "\(entry.label) · Origin" : entry.label,
+                                    systemImage: idx == 0 ? "arrow.uturn.backward" : "book"
+                                )
+                            }
+                        }
+                    }
+                }
                 if !selection.isChapterOrBook {
                     if selection.verses.count > 1 {
                         Button {
@@ -1225,15 +1256,17 @@ struct PassageSheetView: View {
                                     Text("–")
                                         .font(InterleafFonts.mono(12, weight: .semibold))
                                         .foregroundStyle(p.accent)
-                                    Text(formatInlineRefs(String(trimmed.dropFirst(2))))
+                                    Text(LeafHighlighter.attributedNoteLine(String(trimmed.dropFirst(2)), palette: p))
                                         .font(InterleafFonts.serif(15.5))
                                         .foregroundStyle(p.ink)
+                                        .tint(p.accentInk)
                                         .lineSpacing(4)
                                 }
                             } else {
-                                Text(formatInlineRefs(trimmed))
+                                Text(LeafHighlighter.attributedNoteLine(trimmed, palette: p))
                                     .font(InterleafFonts.serif(15.5))
                                     .foregroundStyle(p.ink)
+                                    .tint(p.accentInk)
                                     .lineSpacing(4)
                             }
                         }
@@ -1475,19 +1508,6 @@ struct PassageSheetView: View {
         for x in d.incomingXrefs { d.existingLinkedRefs.insert(x.from); d.existingLinkedRefs.insert(x.to) }
         for n in d.notes { for r in n.inlineRefs { d.existingLinkedRefs.insert(r) } }
         return d
-    }
-
-    private func formatInlineRefs(_ raw: String) -> String {
-        let ns = raw as NSString
-        guard let re = try? NSRegularExpression(pattern: #"\[\[([^\]]+)\]\]"#) else { return raw }
-        var out = raw
-        for m in re.matches(in: raw, range: NSRange(location: 0, length: ns.length)).reversed() {
-            let inner = ns.substring(with: m.range(at: 1))
-            if let r = Range(m.range, in: out) {
-                out.replaceSubrange(r, with: BibleCanon.humanRefLabel(inner))
-            }
-        }
-        return out
     }
 }
 

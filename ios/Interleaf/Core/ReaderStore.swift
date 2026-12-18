@@ -37,6 +37,21 @@ struct PassageSelection: Equatable, Sendable, Identifiable {
     let isChapterOrBook: Bool
 }
 
+struct NavHistoryEntry: Equatable, Hashable, Identifiable, Sendable {
+    let id: UUID
+    let chapter: String
+    let ref: String?
+
+    init(chapter: String, ref: String? = nil) {
+        self.id = UUID()
+        self.chapter = chapter
+        self.ref = ref
+    }
+
+    var targetRef: String { ref ?? chapter }
+    var label: String { BibleCanon.humanRefLabel(targetRef) }
+}
+
 @MainActor
 @Observable
 final class ReaderStore {
@@ -82,6 +97,13 @@ final class ReaderStore {
     var rawScope: RawScope = .chapter
     var orderMode: OrderMode = .recent { didSet { persistState() } }
     var chapterPickerBook: String?
+
+    // Passage navigation stack (back/forward across wiki links, xrefs, chains, omnibox, and chapter jumps)
+    var navBackStack: [NavHistoryEntry] = []
+    var navForwardStack: [NavHistoryEntry] = []
+    var canNavigateBack: Bool { !navBackStack.isEmpty }
+    var canNavigateForward: Bool { !navForwardStack.isEmpty }
+    var navBackLabel: String? { navBackStack.last?.label }
 
     // Passage modal / sheet state
     var selection: PassageSelection?
@@ -320,7 +342,93 @@ final class ReaderStore {
         return list
     }
 
-    func selectChapter(_ chapter: String) {
+    private func currentNavOrigin() -> NavHistoryEntry {
+        if let sel = selection,
+           let parsed = BibleCanon.parseRef(sel.canonical) {
+            let ch = parsed.chapter.map { "\(parsed.book).\($0)" } ?? currentChapter
+            return NavHistoryEntry(chapter: ch, ref: sel.isChapterOrBook ? nil : parsed.canonical)
+        }
+        return NavHistoryEntry(chapter: currentChapter, ref: nil)
+    }
+
+    private func pushNavOrigin(_ origin: NavHistoryEntry, targetChapter: String, targetRef: String?) {
+        let normalizedTargetRef = targetRef == targetChapter ? nil : targetRef
+        if origin.chapter == targetChapter && origin.ref == normalizedTargetRef { return }
+        if let last = navBackStack.last, last.chapter == origin.chapter && last.ref == origin.ref {
+            navForwardStack.removeAll()
+            return
+        }
+        navBackStack.append(origin)
+        if navBackStack.count > 40 {
+            navBackStack.removeFirst(navBackStack.count - 40)
+        }
+        navForwardStack.removeAll()
+    }
+
+    private func applyNavEntry(_ entry: NavHistoryEntry) {
+        let chapChanged = entry.chapter != currentChapter || visibleChapters.first != entry.chapter
+        currentChapter = entry.chapter
+        visibleChapters = Self.initialStream(around: entry.chapter)
+        if chapChanged {
+            streamEpoch += 1
+        }
+        viewMode = .reader
+        openPanel = .none
+        chapterPickerBook = nil
+        selection = nil
+        xrefCompare = nil
+        scrollToRef = entry.ref
+        if !corpus.isFullCorpusLoaded && !corpus.isChapterHydrated(entry.chapter) {
+            corpus.loadFullCorpusIfNeeded()
+        }
+        persistPrefsDebounced()
+    }
+
+    @discardableResult
+    func navigateBack() -> Bool {
+        guard let target = navBackStack.popLast() else { return false }
+        let cur = currentNavOrigin()
+        if cur.chapter != target.chapter || cur.ref != target.ref {
+            navForwardStack.append(cur)
+            if navForwardStack.count > 40 {
+                navForwardStack.removeFirst(navForwardStack.count - 40)
+            }
+        }
+        applyNavEntry(target)
+        return true
+    }
+
+    @discardableResult
+    func navigateForward() -> Bool {
+        guard let target = navForwardStack.popLast() else { return false }
+        let cur = currentNavOrigin()
+        if cur.chapter != target.chapter || cur.ref != target.ref {
+            navBackStack.append(cur)
+        }
+        applyNavEntry(target)
+        return true
+    }
+
+    func navigateBack(toIndex idx: Int) {
+        guard idx >= 0 && idx < navBackStack.count else { return }
+        let target = navBackStack[idx]
+        let cur = currentNavOrigin()
+        if cur.chapter != target.chapter || cur.ref != target.ref {
+            navForwardStack.append(cur)
+        }
+        navBackStack.removeSubrange(idx...)
+        applyNavEntry(target)
+    }
+
+    func clearNavHistory() {
+        navBackStack.removeAll()
+        navForwardStack.removeAll()
+    }
+
+    func selectChapter(_ chapter: String, recordHistory: Bool = false) {
+        if recordHistory {
+            pushNavOrigin(currentNavOrigin(), targetChapter: chapter, targetRef: nil)
+        }
         currentChapter = chapter
         visibleChapters = Self.initialStream(around: chapter)
         streamEpoch += 1
@@ -348,9 +456,13 @@ final class ReaderStore {
         return true
     }
 
-    func jumpToRef(_ rawRef: String) {
+    func jumpToRef(_ rawRef: String, recordHistory: Bool = true) {
         guard let parsed = BibleCanon.parseRef(rawRef) else { return }
         let chap = parsed.chapter.map { "\(parsed.book).\($0)" } ?? "\(parsed.book).1"
+        if recordHistory {
+            let targetRef = parsed.verseStart != nil ? parsed.canonical : nil
+            pushNavOrigin(currentNavOrigin(), targetChapter: chap, targetRef: targetRef)
+        }
         let chapChanged = chap != currentChapter || visibleChapters.first != chap
         currentChapter = chap
         visibleChapters = Self.initialStream(around: chap)
@@ -377,9 +489,13 @@ final class ReaderStore {
     }
 
     /// Opens a clicked Bible reference from the Raw `.leaf` viewer directly in the Reader.
-    func openRefFromRaw(_ rawRef: String) {
+    func openRefFromRaw(_ rawRef: String, recordHistory: Bool = true) {
         guard let parsed = BibleCanon.parseRef(rawRef) else { return }
         let chap = parsed.chapter.map { "\(parsed.book).\($0)" } ?? "\(parsed.book).1"
+        if recordHistory {
+            let targetRef = parsed.verseStart != nil ? parsed.canonical : nil
+            pushNavOrigin(currentNavOrigin(), targetChapter: chap, targetRef: targetRef)
+        }
         let chapChanged = chap != currentChapter || visibleChapters.first != chap
         currentChapter = chap
         visibleChapters = Self.initialStream(around: chap)
@@ -393,6 +509,9 @@ final class ReaderStore {
             xrefCompare = nil
         }
         scrollToRef = parsed.canonical
+        if !corpus.isFullCorpusLoaded && !corpus.isChapterHydrated(chap) {
+            corpus.loadFullCorpusIfNeeded()
+        }
         persistState()
     }
 

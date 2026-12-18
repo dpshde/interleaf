@@ -137,6 +137,46 @@ enum LeafHighlighter {
 
     private static let nonPassageRefTokens: Set<String> = ["BSB", "KJV", "OT", "NT", "DC"]
     private static let wikilinkRegex = try! NSRegularExpression(pattern: #"\[\[([^\]]+)\]\]"#)
+    private static let inlineNoteRefRegex = try! NSRegularExpression(
+        pattern: #"\[\[([^\]]+)\]\]|@([A-Z0-9]{2,4}\.\d+(?:\.\d+(?:-(?:[A-Z0-9]{2,4}\.)?\d+(?:\.\d+)?)?)?)"#
+    )
+
+    /// Builds a SwiftUI `AttributedString` for rendered note prose turning every `[[ref]]` wiki link
+    /// and `@BOOK.CH.V` mention into a tappable `interleaf-ref://<CANONICAL>` link.
+    static func attributedNoteLine(_ raw: String, palette: ThemePalette) -> AttributedString {
+        let ns = raw as NSString
+        let matches = inlineNoteRefRegex.matches(in: raw, range: NSRange(location: 0, length: ns.length))
+        guard !matches.isEmpty else {
+            return AttributedString(raw)
+        }
+
+        var result = AttributedString()
+        var cursor = 0
+        for m in matches {
+            if m.range.location > cursor {
+                result.append(AttributedString(ns.substring(with: NSRange(location: cursor, length: m.range.location - cursor))))
+            }
+            let isWiki = m.range(at: 1).location != NSNotFound
+            let rawTarget = isWiki ? ns.substring(with: m.range(at: 1)) : ns.substring(with: m.range(at: 2))
+            if let parsed = BibleCanon.parseRef(rawTarget),
+               let encoded = parsed.canonical.addingPercentEncoding(withAllowedCharacters: .urlHostAllowed),
+               let url = URL(string: "interleaf-ref://\(encoded)") {
+                let label = isWiki ? BibleCanon.humanRefLabel(parsed.canonical) : "@\(parsed.canonical)"
+                var linkAttr = AttributedString(label)
+                linkAttr.link = url
+                linkAttr.foregroundColor = palette.accentInk
+                linkAttr.underlineStyle = .single
+                result.append(linkAttr)
+            } else {
+                result.append(AttributedString(ns.substring(with: m.range)))
+            }
+            cursor = m.range.location + m.range.length
+        }
+        if cursor < ns.length {
+            result.append(AttributedString(ns.substring(from: cursor)))
+        }
+        return result
+    }
 
     static func highlightSource(
         _ source: String,

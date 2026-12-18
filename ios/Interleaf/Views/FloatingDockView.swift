@@ -9,8 +9,59 @@ struct FloatingDockView: View {
     var body: some View {
         let p = store.palette
 
-        GlassEffectContainer(spacing: 10) {
-            HStack(spacing: 10) {
+        GlassEffectContainer(spacing: 8) {
+            HStack(spacing: 8) {
+                // Sibling Circular Native Liquid Glass Back FAB when a jump nav stack is active
+                // Single tap steps back; long-press shows the full trail back to origin.
+                if store.viewMode == .reader && store.canNavigateBack {
+                    Button {
+                        InterleafHaptics.soft()
+                        withAnimation(.spring(duration: 0.28, bounce: 0.12)) {
+                            store.navigateBack()
+                        }
+                    } label: {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(p.accentInk)
+                            .frame(width: 46, height: 50)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .glassEffect(.regular.interactive(), in: .circle)
+                    .glassEffectID("navBackFab", in: glassNamespace)
+                    .accessibilityLabel("Back to \(store.navBackLabel ?? "previous passage")")
+                    .contextMenu {
+                        ForEach(Array(store.navBackStack.enumerated().reversed()), id: \.element.id) { idx, entry in
+                            Button {
+                                InterleafHaptics.soft()
+                                store.navigateBack(toIndex: idx)
+                            } label: {
+                                Label(
+                                    idx == 0 ? "\(entry.label) · Origin" : entry.label,
+                                    systemImage: idx == 0 ? "arrow.uturn.backward" : "book"
+                                )
+                            }
+                        }
+                        if store.canNavigateForward, let fwd = store.navForwardStack.last {
+                            Divider()
+                            Button {
+                                InterleafHaptics.soft()
+                                store.navigateForward()
+                            } label: {
+                                Label("Forward to \(fwd.label)", systemImage: "chevron.right")
+                            }
+                        }
+                        Divider()
+                        Button(role: .destructive) {
+                            InterleafHaptics.soft()
+                            store.clearNavHistory()
+                        } label: {
+                            Label("Clear history", systemImage: "xmark.circle")
+                        }
+                    }
+                    .transition(.scale(scale: 0.82).combined(with: .opacity))
+                }
+
                 // Main Reader Pill — Native iOS 26 interactive Liquid Glass capsule
                 HStack(spacing: 2) {
                     // Vermilion Interleaf brand mark -> route.bible sync & personal study menu
@@ -58,6 +109,7 @@ struct FloatingDockView: View {
                             .font(InterleafFonts.ui(14, weight: .semibold))
                             .foregroundStyle(store.openPanel == .chapter ? p.accent : p.ink)
                             .lineLimit(1)
+                            .minimumScaleFactor(0.84)
                             .padding(.horizontal, 10)
                             .frame(height: 44)
                             .contentShape(Rectangle())
@@ -194,7 +246,7 @@ struct ChapterPickerSheetView: View {
                                 let isRead = !(store.readsByChapter[ref]?.isEmpty ?? true)
                                 Button {
                                     InterleafHaptics.select()
-                                    store.selectChapter(ref)
+                                    store.selectChapter(ref, recordHistory: true)
                                 } label: {
                                     ZStack(alignment: .bottom) {
                                         Text("\(num)")
@@ -288,7 +340,7 @@ struct ChapterPickerSheetView: View {
                     Button {
                         InterleafHaptics.select()
                         if bk.chapters == 1 {
-                            store.selectChapter("\(bk.code).1")
+                            store.selectChapter("\(bk.code).1", recordHistory: true)
                         } else {
                             withAnimation(.easeOut(duration: 0.16)) {
                                 store.chapterPickerBook = bk.code

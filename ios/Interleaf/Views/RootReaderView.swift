@@ -82,6 +82,15 @@ struct RootReaderView: View {
             }
         }
         .preferredColorScheme(store.theme.colorScheme)
+        .environment(\.openURL, OpenURLAction { url in
+            if url.scheme == "interleaf-ref", let host = url.host, !host.isEmpty {
+                let canon = host.removingPercentEncoding ?? host
+                InterleafHaptics.tap()
+                store.jumpToRef(canon)
+                return .handled
+            }
+            return .systemAction
+        })
         .onAppear {
             InterleafHaptics.warmUp()
             #if DEBUG
@@ -94,6 +103,9 @@ struct RootReaderView: View {
                 store.flushAccountSync()
             case .active:
                 store.refreshAccountConnectionIfNeeded()
+                if !store.corpus.isFullCorpusLoaded {
+                    store.corpus.loadFullCorpusIfNeeded()
+                }
             default:
                 break
             }

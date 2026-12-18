@@ -289,18 +289,37 @@ No condemnation in Christ Jesus.
     }
 
     @MainActor
-    func testBundledBsbLoadsSynchronouslyForInstantRendering() {
+    func testBundledSeedAndFullIlpackDecodeLosslessly() throws {
+        // 1. Bundled ~66 KB seed.ilpack loads synchronously at frame 0 (offline) with full GEN.1 + ROM.8 + all echoes
         let corpus = BibleCorpus()
-        XCTAssertTrue(corpus.isBsbLoaded, "Bundled bsb.dat.gz must load synchronously at launch")
-        XCTAssertGreaterThan(corpus.verses.count, 31_000, "Full BSB Bible must be immediately available")
+        XCTAssertTrue(corpus.isBsbLoaded, "Bundled seed.ilpack must load synchronously at launch")
         XCTAssertTrue(corpus.isChapterHydrated("GEN.1"))
-        XCTAssertTrue(corpus.isChapterHydrated("PSA.23"))
         XCTAssertTrue(corpus.isChapterHydrated("ROM.8"))
-        XCTAssertTrue(corpus.isChapterHydrated("REV.22"))
         XCTAssertTrue(corpus.verse("GEN.1.1")?.bsb.contains("In the beginning") == true)
-        XCTAssertFalse(corpus.verse("REV.22.21")?.bsb.isEmpty ?? true)
+        XCTAssertFalse(corpus.verse("GEN.1.1")?.kjv.isEmpty ?? true)
         XCTAssertFalse(corpus.layoutForChapter("GEN.1").isEmpty)
+        XCTAssertFalse(corpus.layoutForChapter("ROM.8").isEmpty)
+
+        // 2. Full 66-book corpus.ilpack decodes 100% losslessly via native Apple COMPRESSION_LZMA
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let fullPackURL = repoRoot.appendingPathComponent("public/data/corpus.ilpack")
+        let fullData = try Data(contentsOf: fullPackURL)
+        let decoded = try XCTUnwrap(BibleCorpus.decodePack(fullData), "Full corpus.ilpack must decode cleanly via COMPRESSION_LZMA")
+        XCTAssertTrue(decoded.isFull)
+        XCTAssertEqual(decoded.verses.count, 31_086, "All 31,086 BSB + KJV verses must decode losslessly")
+        XCTAssertGreaterThanOrEqual(decoded.lexicon.count, 13_000, "All Strong's lexicon entries must decode losslessly")
+        XCTAssertGreaterThan(decoded.strongsWords.count, 30_000, "All Strong's word alignments must decode losslessly")
+
+        corpus.applyPayload(decoded)
+        XCTAssertTrue(corpus.isChapterHydrated("PSA.23"))
+        XCTAssertTrue(corpus.isChapterHydrated("REV.22"))
+        XCTAssertFalse(corpus.verse("REV.22.21")?.bsb.isEmpty ?? true)
+        XCTAssertFalse(corpus.verse("REV.22.21")?.kjv.isEmpty ?? true)
         XCTAssertFalse(corpus.layoutForChapter("REV.22").isEmpty)
+        XCTAssertTrue(corpus.strongsWords(for: "GEN.1.1").contains { $0.word == "beginning" && $0.code == "H7225" })
     }
 
     @MainActor
@@ -754,5 +773,70 @@ by human:dylan
         XCTAssertGreaterThan(genesis ?? 0, romans ?? 0)
         XCTAssertNil(isaiah, "66-chapter book should expand to .large scrollable detent")
         XCTAssertNil(psalms, "150-chapter book should expand to .large scrollable detent")
+    }
+
+    func testVariableFontsResolveAllFamiliesAndWeights() {
+        let serif = InterleafFonts.uiReadingFont(family: .serif, size: 19)
+        let sans = InterleafFonts.uiSansFont(14, weight: .semibold)
+        let mono = InterleafFonts.uiMonoFont(13, weight: .bold)
+        XCTAssertTrue(serif.fontName.lowercased().contains("newsreader"), "Expected Newsreader, got \(serif.fontName)")
+        XCTAssertTrue(sans.fontName.lowercased().contains("sourcesans"), "Expected SourceSans3, got \(sans.fontName)")
+        XCTAssertTrue(mono.fontName.lowercased().contains("jetbrains"), "Expected JetBrainsMono, got \(mono.fontName)")
+    }
+
+    @MainActor
+    func testPassageNavigationStackAndNoteWikiLinks() {
+        let store = ReaderStore()
+        store.clearNavHistory()
+        store.selectChapter("ROM.8")
+        store.openVerseSelection(anchor: "ROM.8.1", focus: "ROM.8.1")
+
+        // Jump 1: ROM.8.1 -> ISA.53.5 via wiki link / xref
+        store.jumpToRef("ISA.53.5")
+        XCTAssertEqual(store.currentChapter, "ISA.53")
+        XCTAssertEqual(store.selection?.canonical, "ISA.53.5")
+        XCTAssertEqual(store.navBackStack.count, 1)
+        XCTAssertEqual(store.navBackStack.last?.chapter, "ROM.8")
+        XCTAssertEqual(store.navBackStack.last?.ref, "ROM.8.1")
+
+        // Jump 2: ISA.53.5 -> PSA.51.1
+        store.jumpToRef("PSA.51.1")
+        XCTAssertEqual(store.currentChapter, "PSA.51")
+        XCTAssertEqual(store.navBackStack.count, 2)
+        XCTAssertEqual(store.navBackStack[0].targetRef, "ROM.8.1")
+        XCTAssertEqual(store.navBackStack[1].targetRef, "ISA.53.5")
+
+        // Step back once -> returns to ISA.53.5
+        XCTAssertTrue(store.navigateBack())
+        XCTAssertEqual(store.currentChapter, "ISA.53")
+        XCTAssertEqual(store.scrollToRef, "ISA.53.5")
+        XCTAssertEqual(store.navBackStack.count, 1)
+        XCTAssertEqual(store.navForwardStack.count, 1)
+
+        // Step forward -> returns to PSA.51
+        XCTAssertTrue(store.navigateForward())
+        XCTAssertEqual(store.currentChapter, "PSA.51")
+        XCTAssertEqual(store.navBackStack.count, 2)
+
+        // Jump straight back to origin (index 0) -> returns to ROM.8.1 and clears stack
+        store.navigateBack(toIndex: 0)
+        XCTAssertEqual(store.currentChapter, "ROM.8")
+        XCTAssertEqual(store.scrollToRef, "ROM.8.1")
+        XCTAssertTrue(store.navBackStack.isEmpty)
+
+        // Linear chapter swipe must NOT clutter back stack
+        XCTAssertTrue(store.goToNextChapter())
+        XCTAssertTrue(store.navBackStack.isEmpty)
+
+        // Note wiki links render as tappable `interleaf-ref://` URLs with human labels
+        let attr = LeafHighlighter.attributedNoteLine(
+            "Echoes [[ISA.53.5]] and @GEN.1.1 in creation",
+            palette: .paper
+        )
+        let plain = String(attr.characters)
+        XCTAssertTrue(plain.contains("Isaiah 53:5"))
+        XCTAssertTrue(plain.contains("@GEN.1.1"))
+        let links = attr.runs.compactMap(\.link).map(\.absoluteString)
+        XCTAssertEqual(links, ["interleaf-ref://ISA.53.5", "interleaf-ref://GEN.1.1"])
     }
 }

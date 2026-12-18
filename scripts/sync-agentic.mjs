@@ -1,3 +1,4 @@
+import { execFileSync } from "child_process";
 import crypto from "crypto";
 import fs from "fs";
 import path from "path";
@@ -690,6 +691,33 @@ if (fs.existsSync(path.join(ROOT, "src/data/route-bible-suggestions.json"))) {
   );
 }
 
+// 7b. Build lossless LZMA binary corpus packs for iOS (`public/data/corpus.ilpack` + `ios/Interleaf/Resources/seed.ilpack`)
+{
+  const packScript = path.join(ROOT, "scripts/build-ios-corpus-pack.py");
+  const fullPackPath = path.join(DATA_DIR, "corpus.ilpack");
+  const seedPackPath = path.join(ROOT, "ios/Interleaf/Resources/seed.ilpack");
+  const packInputs = [
+    packScript,
+    path.join(ROOT, "src/data/corpus.json"),
+    path.join(ROOT, "src/data/corpus-seed.json"),
+    path.join(ROOT, "src/data/strongs-align.json"),
+    path.join(ROOT, "src/data/route-bible-suggestions.json"),
+  ];
+  const needsPack =
+    fs.existsSync(packScript) &&
+    (!fs.existsSync(fullPackPath) ||
+      !fs.existsSync(seedPackPath) ||
+      packInputs.some(
+        (p) =>
+          fs.existsSync(p) &&
+          (fs.statSync(p).mtimeMs > fs.statSync(fullPackPath).mtimeMs ||
+            fs.statSync(p).mtimeMs > fs.statSync(seedPackPath).mtimeMs),
+      ));
+  if (needsPack) {
+    execFileSync("python3", [packScript], { cwd: ROOT, stdio: "inherit" });
+  }
+}
+
 // 8. Cloudflare static headers for clean agent content-types & CORS
 fs.writeFileSync(
   path.join(PUBLIC, "_headers"),
@@ -707,6 +735,11 @@ fs.writeFileSync(
     "",
     "/data/*",
     "  Content-Type: application/json; charset=utf-8",
+    "  Cache-Control: public, max-age=86400",
+    "  Access-Control-Allow-Origin: *",
+    "",
+    "/data/*.ilpack",
+    "  Content-Type: application/octet-stream",
     "  Cache-Control: public, max-age=86400",
     "  Access-Control-Allow-Origin: *",
     "",
