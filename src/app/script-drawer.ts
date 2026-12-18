@@ -444,8 +444,18 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
   EditorInput: ($, { value, cursor }) => {
     const tools = getStudyTools();
     const isScoped = $.model.scriptScope !== "all";
+    const key = scopeDraftKey($.model.scriptScope, $.model.currentChapter);
+    const existingBase =
+      isScoped &&
+      $.model.chapterEditorDraft &&
+      $.model.chapterEditorDraft.chapter === key &&
+      $.model.chapterEditorDraft.sourceSnapshot === $.model.source
+        ? $.model.chapterEditorDraft.baseSource
+        : isScoped
+          ? spliceScopedScript($.model.source, $.model.scriptScope, $.model.currentChapter, "")
+          : "";
     const nextSource = isScoped
-      ? spliceScopedScript($.model.source, $.model.scriptScope, $.model.currentChapter, value)
+      ? spliceScopedScript(existingBase, $.model.scriptScope, $.model.currentChapter, value)
       : value;
     const scriptCtx = buildScriptCompleteContext(
       nextSource,
@@ -462,7 +472,8 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
         source: nextSource,
         presetId: "saved",
         chapterEditorDraft: {
-          chapter: scopeDraftKey($.model.scriptScope, $.model.currentChapter),
+          chapter: key,
+          baseSource: existingBase,
           sourceSnapshot: nextSource,
           text: value,
         },
@@ -497,8 +508,18 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       ? start + insert.length - 2
       : smartCaretAfterInsert(start, insert);
     const isScoped = $.model.scriptScope !== "all";
+    const key = scopeDraftKey($.model.scriptScope, $.model.currentChapter);
+    const existingBase =
+      isScoped &&
+      $.model.chapterEditorDraft &&
+      $.model.chapterEditorDraft.chapter === key &&
+      $.model.chapterEditorDraft.sourceSnapshot === $.model.source
+        ? $.model.chapterEditorDraft.baseSource
+        : isScoped
+          ? spliceScopedScript($.model.source, $.model.scriptScope, $.model.currentChapter, "")
+          : "";
     const nextSource = isScoped
-      ? spliceScopedScript($.model.source, $.model.scriptScope, $.model.currentChapter, nextActiveText)
+      ? spliceScopedScript(existingBase, $.model.scriptScope, $.model.currentChapter, nextActiveText)
       : nextActiveText;
     const nextRev = $.model.syncEditRev + 1;
     const nextModel = { ...$.model, source: nextSource, presetId: "saved", syncEditRev: nextRev };
@@ -511,7 +532,8 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
         source: nextSource,
         presetId: "saved",
         chapterEditorDraft: {
-          chapter: scopeDraftKey($.model.scriptScope, $.model.currentChapter),
+          chapter: key,
+          baseSource: existingBase,
           sourceSnapshot: nextSource,
           text: nextActiveText,
         },
@@ -570,8 +592,18 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       activeText.slice(picked.replaceEnd);
     const nextCur = smartCaretAfterInsert(picked.replaceStart, picked.insertText);
     const isScoped = $.model.scriptScope !== "all";
+    const key = scopeDraftKey($.model.scriptScope, $.model.currentChapter);
+    const existingBase =
+      isScoped &&
+      $.model.chapterEditorDraft &&
+      $.model.chapterEditorDraft.chapter === key &&
+      $.model.chapterEditorDraft.sourceSnapshot === $.model.source
+        ? $.model.chapterEditorDraft.baseSource
+        : isScoped
+          ? spliceScopedScript($.model.source, $.model.scriptScope, $.model.currentChapter, "")
+          : "";
     const nextSource = isScoped
-      ? spliceScopedScript($.model.source, $.model.scriptScope, $.model.currentChapter, nextActiveText)
+      ? spliceScopedScript(existingBase, $.model.scriptScope, $.model.currentChapter, nextActiveText)
       : nextActiveText;
     const nextCtx = buildScriptCompleteContext(
       nextSource,
@@ -594,7 +626,8 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
         source: nextSource,
         presetId: "saved",
         chapterEditorDraft: {
-          chapter: scopeDraftKey($.model.scriptScope, $.model.currentChapter),
+          chapter: key,
+          baseSource: existingBase,
           sourceSnapshot: nextSource,
           text: nextActiveText,
         },
@@ -1335,7 +1368,13 @@ function renderRawEditorBody(
   ).length;
   const todayIso = new Date().toISOString().slice(0, 10);
   const keywordLegend = isWasmReady()
-    ? suggestScriptKeywords(activeEditorText, model.editorCursor, model.currentChapter, todayIso)
+    ? suggestScriptKeywords(
+        activeEditorText,
+        model.editorCursor,
+        model.currentChapter,
+        todayIso,
+        model.scriptScope,
+      )
     : null;
 
   return h.div.class("script-body").children(
@@ -1403,7 +1442,6 @@ function renderRawEditorBody(
             .attr("role", "toolbar")
             .attr("aria-label", `Acceptable keywords: ${keywordLegend.label}`)
             .children(
-              h.span.class("script-legend-ctx").children(keywordLegend.label),
               h.div.class("script-legend-chips").children(
                 ...keywordLegend.items.map((item) =>
                   h.button

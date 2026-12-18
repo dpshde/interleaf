@@ -47,7 +47,8 @@ final class ReaderStore {
             if source != oldValue {
                 recomputeWorkspace()
                 persistState()
-                if !isApplyingRemoteSync && isAccountWorkspace && accountGrant != nil &&
+                let hasSyntaxErrors = primaryDoc.diagnostics.contains(where: { $0.severity == "error" })
+                if !isApplyingRemoteSync && !hasSyntaxErrors && isAccountWorkspace && accountGrant != nil &&
                     InterleafFFI.hasSemanticLeafChanges(before: oldValue, after: source) {
                     accountSync.sendEdit(source, forceUnion: false)
                 }
@@ -781,8 +782,10 @@ final class ReaderStore {
             if let stats { accountStats = stats }
             accountError = nil
             if isAccountWorkspace && !remoteSource.isEmpty {
-                // Never overwrite active Raw `.leaf` buffer on our own self-ack echo
-                if isSelf && viewMode == .raw { return }
+                // Never overwrite active Raw `.leaf` buffer on self-ack echo or while user is mid-syntax edit
+                if viewMode == .raw && (isSelf || primaryDoc.diagnostics.contains(where: { $0.severity == "error" })) {
+                    return
+                }
                 let changed = InterleafFFI.hasSemanticLeafChanges(before: source, after: remoteSource)
                 if changed {
                     let nextText: String

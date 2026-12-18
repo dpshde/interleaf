@@ -318,6 +318,7 @@ export function suggestScriptKeywords(
   cursor: number,
   currentChapter?: string,
   todayIso?: string,
+  scope?: "chapter" | "book" | "all",
 ): ScriptLegend {
   if (!isWasmReady() && isBrowser()) {
     return { context: "top_level", label: "Keywords", items: [] };
@@ -329,6 +330,7 @@ export function suggestScriptKeywords(
       cursor,
       ...(currentChapter ? { currentChapter } : {}),
       ...(todayIso ? { todayIso } : {}),
+      ...(scope ? { scope } : {}),
     }),
   );
   return JSON.parse(raw) as ScriptLegend;

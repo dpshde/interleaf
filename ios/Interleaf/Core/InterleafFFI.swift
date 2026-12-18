@@ -480,7 +480,8 @@ enum InterleafFFI {
         source: String,
         cursor: Int,
         currentChapter: String? = nil,
-        todayIso: String? = nil
+        todayIso: String? = nil,
+        scope: String? = nil
     ) -> ScriptLegend {
         var payload: [String: Any] = [
             "source": source,
@@ -491,6 +492,9 @@ enum InterleafFFI {
         }
         if let todayIso, !todayIso.isEmpty {
             payload["todayIso"] = todayIso
+        }
+        if let scope, !scope.isEmpty {
+            payload["scope"] = scope
         }
         guard let str = encodeJSON(payload) else {
             return ScriptLegend(context: "top_level", label: "Keywords", items: [])

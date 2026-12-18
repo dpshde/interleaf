@@ -69,6 +69,7 @@ export type ScriptScope = typeof ScriptScope.Type;
 
 export const ChapterEditorDraft = Schema.Struct({
   chapter: Schema.String,
+  baseSource: Schema.String,
   sourceSnapshot: Schema.String,
   text: Schema.String,
 });
@@ -1355,7 +1356,9 @@ export function persistSourceCmds(
   const changed =
     sourceChanged ||
     computeLayersSignature(next.layers) !== computeLayersSignature(prev.layers);
-  if (prev.accountUserId && sourceChanged) {
+  const hasSyntaxErrors =
+    sourceChanged && parseDocument(next.source).diagnostics.some((d) => d.severity === "error");
+  if (prev.accountUserId && sourceChanged && !hasSyntaxErrors) {
     cmds.push(SendAccountEdit.make({ source: next.source }));
   }
   if (

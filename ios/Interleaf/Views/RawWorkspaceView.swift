@@ -9,6 +9,7 @@ struct RawWorkspaceView: View {
     @Binding var dockHidden: Bool
     var keyboardVisible: Bool = false
     @State private var chapterDraft: String = ""
+    @State private var chapterBaseSource: String = ""
     @State private var chapterLineMap: [Int?] = []
     @State private var lastSyncedSource: String = ""
     @State private var lastSyncedChapter: String = ""
@@ -117,7 +118,8 @@ struct RawWorkspaceView: View {
                 source: activeText,
                 cursor: cursorUTF16,
                 currentChapter: store.currentChapter,
-                todayIso: Self.isoDayFormatter.string(from: Date())
+                todayIso: Self.isoDayFormatter.string(from: Date()),
+                scope: store.rawScope.rawValue
             )
 
             // When viewing (keyboard hidden), show the live keyword legend neatly under the top toolbar
@@ -197,8 +199,16 @@ struct RawWorkspaceView: View {
                     store.source = newValue
                 } else {
                     chapterDraft = newValue
+                    let base = chapterBaseSource.isEmpty
+                        ? LeafMutations.spliceChapterScript(
+                            fullSource: store.source,
+                            chapterRef: store.currentChapter,
+                            editedChapterText: ""
+                        )
+                        : chapterBaseSource
+                    chapterBaseSource = base
                     let spliced = LeafMutations.spliceChapterScript(
-                        fullSource: store.source,
+                        fullSource: base,
                         chapterRef: store.currentChapter,
                         editedChapterText: newValue
                     )
@@ -214,6 +224,11 @@ struct RawWorkspaceView: View {
             let slice = LeafMutations.extractChapterScriptSlice(source: store.source, chapterRef: store.currentChapter)
             chapterDraft = slice.text
             chapterLineMap = slice.lineMap
+            chapterBaseSource = LeafMutations.spliceChapterScript(
+                fullSource: store.source,
+                chapterRef: store.currentChapter,
+                editedChapterText: ""
+            )
             lastSyncedSource = store.source
             lastSyncedChapter = store.currentChapter
         }
@@ -334,45 +349,48 @@ private struct ScriptKeywordLegendBar: View {
                 Rectangle().fill(palette.border).frame(height: 0.5)
             }
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    Text(legend.label)
-                        .font(InterleafFonts.mono(10.5, weight: .medium))
-                        .foregroundStyle(palette.inkFaint)
-                        .padding(.trailing, 4)
-
-                    Rectangle()
-                        .fill(palette.border)
-                        .frame(width: 1, height: 14)
-
+                HStack(spacing: 7) {
                     ForEach(legend.items) { item in
+                        let isToday = item.token == "today"
                         Button {
                             onTapItem(item)
                         } label: {
-                            HStack(spacing: 4) {
-                                if item.token == "today" {
+                            HStack(spacing: 5) {
+                                if isToday {
                                     Image(systemName: "calendar")
-                                        .font(.system(size: 10.5, weight: .semibold))
+                                        .font(.system(size: 11.5, weight: .semibold))
                                 }
                                 Text(item.token)
-                                    .font(InterleafFonts.mono(12, weight: .semibold))
+                                    .font(InterleafFonts.mono(13.5, weight: .semibold))
                             }
                             .foregroundStyle(chipTint(for: item))
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5.5)
-                            .background(item.token == "today" ? palette.okSoft : palette.cardBg, in: Capsule())
-                            .overlay(
-                                Capsule().stroke(
-                                    item.token == "today" ? palette.ok.opacity(0.32) : palette.cardBorder,
-                                    lineWidth: 0.75
-                                )
+                            .padding(.horizontal, 12)
+                            .frame(minWidth: 42, minHeight: 36)
+                            .background(
+                                RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+                                    .fill(isToday ? palette.okSoft : palette.cardBg)
+                                    .shadow(
+                                        color: palette.isDark ? Color.black.opacity(0.65) : Color.black.opacity(0.14),
+                                        radius: 0.5,
+                                        x: 0,
+                                        y: 1
+                                    )
                             )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+                                    .stroke(
+                                        isToday ? palette.ok.opacity(0.35) : palette.cardBorder,
+                                        lineWidth: 0.75
+                                    )
+                            )
+                            .contentShape(RoundedRectangle(cornerRadius: 8.5, style: .continuous))
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("\(item.token), \(item.hint)")
                     }
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 7)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
             }
             .background(palette.subtle)
             if edge == .top {

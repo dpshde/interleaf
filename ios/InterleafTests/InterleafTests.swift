@@ -446,6 +446,18 @@ by human:dylan
         let bracketLine = "by human:dylan\n@ROM.8.1\n  xref -> ISA.53.5 [rel fulfills]"
         let withBracketToday = InterleafFFI.suggestScriptKeywords(source: bracketLine, cursor: bracketLine.utf16.count, todayIso: "2026-12-18")
         XCTAssertEqual(withBracketToday.items.first { $0.token == "today" }?.insert, ", date 2026-12-18]")
+
+        // In chapter view, `@` shortcut fills the full chapter (`@ROM.8`) directly
+        let chapLegend = InterleafFFI.suggestScriptKeywords(
+            source: "",
+            cursor: 0,
+            currentChapter: "ROM.8",
+            todayIso: "2026-12-18",
+            scope: "chapter"
+        )
+        let chapAt = chapLegend.items.first { $0.kind == "sigil" }
+        XCTAssertEqual(chapAt?.token, "@ROM.8")
+        XCTAssertEqual(chapAt?.insert, "@ROM.8")
     }
 
     func testOrderModeDefaultsToRecentAndMigratesLegacyModes() throws {

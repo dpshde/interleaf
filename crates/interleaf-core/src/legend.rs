@@ -700,6 +700,16 @@ pub fn suggest_script_keywords(
     current_chapter: Option<&str>,
     today_iso: Option<&str>,
 ) -> ScriptLegend {
+    suggest_script_keywords_scoped(source, cursor_utf16, current_chapter, today_iso, None)
+}
+
+pub fn suggest_script_keywords_scoped(
+    source: &str,
+    cursor_utf16: usize,
+    current_chapter: Option<&str>,
+    today_iso: Option<&str>,
+    scope: Option<&str>,
+) -> ScriptLegend {
     let today = today_iso.filter(|s| !s.is_empty()).unwrap_or("2026-01-01");
     let (cursor_byte, clamped_u16) = utf16_to_byte(source, cursor_utf16);
     let line_start_byte = source[..cursor_byte].rfind('\n').map(|i| i + 1).unwrap_or(0);
@@ -720,6 +730,7 @@ pub fn suggest_script_keywords(
         line_start_utf16,
         current_chapter,
         today,
+        scope,
     );
 
     // Attach 1-tap `today` chip on any statement/read/date line that doesn't have today's date yet
@@ -750,9 +761,19 @@ fn suggest_script_keywords_inner(
     line_start_utf16: usize,
     current_chapter: Option<&str>,
     today: &str,
+    scope: Option<&str>,
 ) -> ScriptLegend {
     let line_prefix = &source[line_start_byte..cursor_byte];
     let before_line = &source[..line_start_byte];
+
+    let scoped_at = match (scope, current_chapter.filter(|c| !c.is_empty())) {
+        (Some("chapter"), Some(ch)) => (format!("@{}", ch), format!("@{}", ch), format!("New block in {}", ch)),
+        (Some("book"), Some(ch)) => {
+            let bk = ch.split('.').next().unwrap_or(ch);
+            (format!("@{}.", bk), format!("@{}.", bk), format!("New block in {}", bk))
+        }
+        _ => ("@".to_string(), "@".to_string(), "Passage block".to_string()),
+    };
 
     let (active_anchor, seen_body) = find_active_anchor(before_line);
     let (partial_word, word_start_u16, word_end_u16) =
@@ -765,10 +786,10 @@ fn suggest_script_keywords_inner(
             label: "Comment".to_string(),
             items: vec![
                 ScriptLegendItem {
-                    token: "↵ @".to_string(),
-                    insert: "\n@".to_string(),
+                    token: format!("↵ {}", scoped_at.0),
+                    insert: format!("\n{}", scoped_at.1),
                     kind: "sigil",
-                    hint: "New passage block".to_string(),
+                    hint: scoped_at.2,
                     replace_start_utf16: clamped_u16,
                     replace_end_utf16: clamped_u16,
                 },
@@ -1497,27 +1518,27 @@ fn suggest_script_keywords_inner(
         ]);
     }
 
-    let top_candidates: Vec<(&str, String, &'static str, &str)> = {
+    let top_candidates: Vec<(String, String, &'static str, String)> = {
         let mut v = vec![
-            ("@", "@".to_string(), "sigil", "Passage block"),
-            ("rule", "rule ".to_string(), "keyword", "Smart highlight/tag rule"),
-            ("chain", "chain ".to_string(), "keyword", "Passage study chain"),
+            (scoped_at.0, scoped_at.1, "sigil", scoped_at.2),
+            ("rule".to_string(), "rule ".to_string(), "keyword", "Smart highlight/tag rule".to_string()),
+            ("chain".to_string(), "chain ".to_string(), "keyword", "Passage study chain".to_string()),
         ];
         if !seen_body {
-            v.push(("title", "title \"\"".to_string(), "keyword", "Study title"));
-            v.push(("by", "by human:".to_string(), "keyword", "Default author"));
-            v.push(("v11n", "v11n eng".to_string(), "keyword", "Versification"));
+            v.push(("title".to_string(), "title \"\"".to_string(), "keyword", "Study title".to_string()));
+            v.push(("by".to_string(), "by human:".to_string(), "keyword", "Default author".to_string()));
+            v.push(("v11n".to_string(), "v11n eng".to_string(), "keyword", "Versification".to_string()));
         }
         v
     };
 
     for (tok, ins, kind, hint) in top_candidates {
-        if matches_prefix(tok, p) {
+        if matches_prefix(&tok, p) {
             items.push(ScriptLegendItem {
-                token: tok.to_string(),
+                token: tok,
                 insert: ins,
                 kind,
-                hint: hint.to_string(),
+                hint,
                 replace_start_utf16: word_start_u16,
                 replace_end_utf16: word_end_u16,
             });
@@ -1553,7 +1574,8 @@ pub fn suggest_script_keywords_json(input_json: &str) -> String {
         .unwrap_or(0);
     let current_chapter = val.get("currentChapter").and_then(JsonVal::as_str);
     let today_iso = val.get("todayIso").and_then(JsonVal::as_str);
-    suggest_script_keywords(source, cursor, current_chapter, today_iso).to_json()
+    let scope = val.get("scope").and_then(JsonVal::as_str);
+    suggest_script_keywords_scoped(source, cursor, current_chapter, today_iso, scope).to_json()
 }
 
 #[cfg(test)]
@@ -1654,5 +1676,11 @@ mod tests {
         let l_read = suggest_script_keywords(s_read, s_read.encode_utf16().count(), None, Some("2026-12-18"));
         let today_read = l_read.items.iter().find(|i| i.token == "today").expect("today chip on read");
         assert_eq!(today_read.insert, ", 2026-12-18");
+
+        // Chapter-scoped `@` shortcut fills the full chapter (`@ROM.8`) directly
+        let l_chap = suggest_script_keywords_scoped("", 0, Some("ROM.8"), Some("2026-12-18"), Some("chapter"));
+        let at_chap = l_chap.items.iter().find(|i| i.kind == "sigil").expect("chapter @ shortcut");
+        assert_eq!(at_chap.token, "@ROM.8");
+        assert_eq!(at_chap.insert, "@ROM.8");
     }
 }
