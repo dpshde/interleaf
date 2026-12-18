@@ -476,14 +476,10 @@ enum LeafHighlighter {
                 let rawRef = tok.text.hasPrefix("@") ? String(tok.text.dropFirst()) : tok.text
                 if let parsed = BibleCanon.parseRef(rawRef) {
                     attrs[refLinkKey] = parsed.canonical
-                    attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue
-                    attrs[.underlineColor] = color.withAlphaComponent(0.35)
                 }
             } else if tok.kind == .ref && !nonPassageRefTokens.contains(tok.text.uppercased()) {
                 if let parsed = BibleCanon.parseRef(tok.text) {
                     attrs[refLinkKey] = parsed.canonical
-                    attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue
-                    attrs[.underlineColor] = color.withAlphaComponent(0.35)
                 }
             }
 
@@ -508,11 +504,75 @@ enum LeafHighlighter {
                     .font: boldFont,
                     .foregroundColor: refColor,
                     refLinkKey: parsed.canonical,
-                    .underlineStyle: NSUnderlineStyle.single.rawValue,
-                    .underlineColor: refColor.withAlphaComponent(0.4),
                 ], range: absRange)
             }
         }
+    }
+
+    /// Resolves the canonical Bible reference under or immediately adjacent to `utf16Offset`
+    /// in a `.leaf` source string (`@REF` anchor, `xref` target, or `[[REF]]` wikilink).
+    /// Runs strictly on the single line containing `utf16Offset` via the Rust-backed `BibleCanon.parseRef`.
+    static func refAtUTF16Offset(_ utf16Offset: Int, in source: String) -> String? {
+        let ns = source as NSString
+        guard ns.length > 0 else { return nil }
+        let clamped = max(0, min(utf16Offset, ns.length))
+        var lineStart = 0
+        var lineEnd = 0
+        var contentsEnd = 0
+        let probe = clamped == ns.length ? max(0, ns.length - 1) : clamped
+        ns.getLineStart(&lineStart, end: &lineEnd, contentsEnd: &contentsEnd, for: NSRange(location: probe, length: 0))
+        // If caret sits right after a trailing newline at EOF, it's on a new empty line (not the previous line's ref).
+        if clamped == ns.length && contentsEnd < lineEnd {
+            return nil
+        }
+        let lineLen = contentsEnd - lineStart
+        guard lineLen > 0 else { return nil }
+        let lineStr = ns.substring(with: NSRange(location: lineStart, length: lineLen))
+        let localOffset = clamped - lineStart
+        guard localOffset >= 0 && localOffset <= lineLen else { return nil }
+
+        let (inNote, noteIndent) = noteBodyState(before: lineStart, in: ns)
+        let trimmed = lineStr.trimmingCharacters(in: .whitespaces)
+        let indent = leadingIndentCount(lineStr)
+        let isNoteBody = inNote && !trimmed.isEmpty && indent > noteIndent
+
+        let tokens = isNoteBody ? tokenizeNoteBodyLine(lineStr) : tokenizeLine(lineStr)
+        var cursor = 0
+        for tok in tokens {
+            let tokLen = (tok.text as NSString).length
+            guard tokLen > 0 else { continue }
+            let start = cursor
+            let end = cursor + tokLen
+            cursor = end
+
+            if (tok.kind == .string || tok.kind == .plain) && tok.text.contains("[[") {
+                let tokNS = tok.text as NSString
+                for m in wikilinkRegex.matches(in: tok.text, range: NSRange(location: 0, length: tokNS.length)) {
+                    let absStart = start + m.range.location
+                    let absEnd = absStart + m.range.length
+                    if localOffset >= absStart && localOffset <= absEnd {
+                        let inner = tokNS.substring(with: m.range(at: 1))
+                        if let parsed = BibleCanon.parseRef(inner) {
+                            return parsed.canonical
+                        }
+                    }
+                }
+                continue
+            }
+
+            guard localOffset >= start && localOffset <= end else { continue }
+            if tok.kind == .anchor {
+                let rawRef = tok.text.hasPrefix("@") ? String(tok.text.dropFirst()) : tok.text
+                if let parsed = BibleCanon.parseRef(rawRef) {
+                    return parsed.canonical
+                }
+            } else if tok.kind == .ref && !nonPassageRefTokens.contains(tok.text.uppercased()) {
+                if let parsed = BibleCanon.parseRef(tok.text) {
+                    return parsed.canonical
+                }
+            }
+        }
+        return nil
     }
 
     // MARK: - Live Omnibox Query Syntax Highlighting (matching src/core/highlight.ts `tokenizeQueryInput`)

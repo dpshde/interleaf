@@ -23,11 +23,10 @@ struct FloatingDockView: View {
                         Image(systemName: "chevron.left")
                             .font(.system(size: 16, weight: .semibold))
                             .foregroundStyle(p.accentInk)
-                            .frame(width: 46, height: 50)
+                            .frame(width: 50, height: 50)
                             .contentShape(Circle())
                     }
-                    .buttonStyle(.plain)
-                    .glassEffect(.regular.interactive(), in: .circle)
+                    .buttonStyle(LiquidGlassCircleButtonStyle())
                     .glassEffectID("navBackFab", in: glassNamespace)
                     .accessibilityLabel("Back to \(store.navBackLabel ?? "previous passage")")
                     .contextMenu {
@@ -176,7 +175,7 @@ struct FloatingDockView: View {
                 }
                 .padding(.horizontal, 6)
                 .frame(height: 50)
-                .glassEffect(.regular.interactive(), in: .capsule)
+                .glassEffect(.regular, in: .capsule)
                 .glassEffectID("readerPill", in: glassNamespace)
 
                 // Sibling Circular Native Liquid Glass FAB: Toggles Reader <-> Raw `.leaf`
@@ -190,18 +189,29 @@ struct FloatingDockView: View {
                     Image(systemName: store.viewMode == .raw ? "book" : "chevron.left.forwardslash.chevron.right")
                         .font(.system(size: 16, weight: .semibold))
                         .foregroundStyle(store.viewMode == .raw ? p.accent : p.inkSoft)
-                        .contentTransition(.symbolEffect(.replace))
                         .frame(width: 50, height: 50)
                         .contentShape(Circle())
                 }
-                .buttonStyle(.plain)
-                .glassEffect(.regular.interactive(), in: .circle)
+                .buttonStyle(LiquidGlassCircleButtonStyle())
                 .glassEffectID("modeFab", in: glassNamespace)
                 .accessibilityLabel(store.viewMode == .raw ? "Switch to Reader view" : "Switch to Raw .leaf view")
             }
         }
         .padding(.horizontal, 12)
         .padding(.bottom, 8)
+    }
+}
+
+/// Native iOS 26 circular Liquid Glass button style that avoids gesture competition between
+/// `.buttonStyle(.plain)` and an outer `.glassEffect(.regular.interactive())` wrapper,
+/// guaranteeing reliable 1-tap activation while retaining crisp glass press feedback.
+struct LiquidGlassCircleButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.93 : 1.0)
+            .glassEffect(.regular, in: .circle)
+            .contentShape(Circle())
+            .animation(.easeOut(duration: 0.14), value: configuration.isPressed)
     }
 }
 

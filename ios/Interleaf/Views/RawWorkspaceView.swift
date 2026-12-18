@@ -114,8 +114,7 @@ struct RawWorkspaceView: View {
                                 .frame(width: 36, height: 36)
                                 .contentShape(Circle())
                         }
-                        .buttonStyle(.plain)
-                        .glassEffect(.regular.interactive(), in: .circle)
+                        .buttonStyle(LiquidGlassCircleButtonStyle())
                         .accessibilityLabel(findOpen ? "Close find and replace" : "Find and replace in script")
 
                         // Format Liquid Glass Circle Icon Button
@@ -129,8 +128,7 @@ struct RawWorkspaceView: View {
                                 .frame(width: 36, height: 36)
                                 .contentShape(Circle())
                         }
-                        .buttonStyle(.plain)
-                        .glassEffect(.regular.interactive(), in: .circle)
+                        .buttonStyle(LiquidGlassCircleButtonStyle())
                         .accessibilityLabel("Format study script")
                     }
                 }
@@ -185,6 +183,9 @@ struct RawWorkspaceView: View {
                 return prefix
             }()
             let intelliSense: LeafIntelliSenseResult = {
+                guard keyboardVisible else {
+                    return LeafIntelliSenseResult(context: "idle", label: "", items: [])
+                }
                 var verseTexts: [String: String] = [:]
                 for ref in BibleCanon.extractProseRefs(activeLineText).prefix(4) {
                     for v in InterleafFFI.expandRef(ref).prefix(6) {
@@ -213,7 +214,7 @@ struct RawWorkspaceView: View {
                     mode: "script",
                     text: activeText,
                     cursor: cursorUTF16,
-                    manual: !keyboardVisible,
+                    manual: false,
                     scope: store.rawScope.rawValue,
                     currentChapter: store.currentChapter,
                     todayIso: Self.isoDayFormatter.string(from: Date()),
@@ -222,44 +223,52 @@ struct RawWorkspaceView: View {
                     provider: providerPayload
                 )
             }()
+            let cursorRef: String? = keyboardVisible
+                ? LeafHighlighter.refAtUTF16Offset(cursorUTF16, in: activeText)
+                : nil
+            let editorPlaceholder = store.rawScope == .chapter
+                ? "No annotations in \(BibleCanon.humanRefLabel(store.currentChapter)) yet — tap to type @\(store.currentChapter).1 or switch to All"
+                : "by human:reader"
 
-            // When viewing (keyboard hidden), show the live IntelliSense rail neatly under the top toolbar
-            // so the script scrolls full-bleed behind the floating Liquid Glass dock.
-            if !keyboardVisible && !intelliSense.items.isEmpty {
-                ScriptKeywordLegendBar(
-                    result: intelliSense,
+            // Syntax-Highlighted Editable `.leaf` Editor (tapping always focuses the editor;
+            // open any Bible ref in Reader via the keyboard bar chip or native long-press menu)
+            ZStack(alignment: .topLeading) {
+                LeafSyntaxEditor(
+                    text: activeTextBinding,
+                    cursorUTF16: $cursorUTF16,
+                    dockHidden: $dockHidden,
                     palette: p,
-                    edge: .top,
-                    onTapItem: { item in
-                        InterleafHaptics.detent()
-                        editorBridge.applyIntelliSenseInsert(item)
+                    placeholder: editorPlaceholder,
+                    keyboardVisible: keyboardVisible,
+                    bridge: editorBridge,
+                    onOpenRef: { canonicalRef in
+                        store.openRefFromRaw(canonicalRef)
                     }
                 )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                if activeText.isEmpty {
+                    Text(editorPlaceholder)
+                        .font(InterleafFonts.mono(14.5))
+                        .lineSpacing(5.5)
+                        .foregroundStyle(p.inkFaint)
+                        .padding(.horizontal, 21)
+                        .padding(.top, 16)
+                        .allowsHitTesting(false)
+                }
             }
 
-            // Syntax-Highlighted Editable `.leaf` Editor (tapping any Bible ref while viewing opens it in the Reader)
-            LeafSyntaxEditor(
-                text: activeTextBinding,
-                cursorUTF16: $cursorUTF16,
-                dockHidden: $dockHidden,
-                palette: p,
-                placeholder: store.rawScope == .chapter
-                    ? "No annotations in \(BibleCanon.humanRefLabel(store.currentChapter)) yet — type @\(store.currentChapter).1 or switch to All"
-                    : "by human:reader",
-                keyboardVisible: keyboardVisible,
-                bridge: editorBridge,
-                onOpenRef: { canonicalRef in
-                    store.openRefFromRaw(canonicalRef)
-                }
-            )
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-            // While typing, dock the tappable IntelliSense chips directly above the native keyboard for 1-thumb reach.
-            if keyboardVisible && !intelliSense.items.isEmpty {
+            // While typing, dock the tappable IntelliSense + Open Ref chips directly above the native keyboard for 1-thumb reach.
+            if keyboardVisible && (cursorRef != nil || !intelliSense.items.isEmpty) {
                 ScriptKeywordLegendBar(
                     result: intelliSense,
                     palette: p,
                     edge: .bottom,
+                    openRef: cursorRef,
+                    onOpenRef: { canonicalRef in
+                        InterleafHaptics.tap()
+                        store.openRefFromRaw(canonicalRef)
+                    },
                     onTapItem: { item in
                         InterleafHaptics.detent()
                         editorBridge.applyIntelliSenseInsert(item)
@@ -274,7 +283,6 @@ struct RawWorkspaceView: View {
         }
         .background(p.bg)
         .onAppear {
-            store.syncRawOrderIfClean()
             syncChapterDraft(force: true)
         }
         .onChange(of: store.currentChapter) { _, _ in
@@ -1097,6 +1105,8 @@ private struct ScriptKeywordLegendBar: View {
     let result: LeafIntelliSenseResult
     let palette: ThemePalette
     let edge: Edge
+    var openRef: String? = nil
+    var onOpenRef: ((String) -> Void)? = nil
     let onTapItem: (LeafIntelliSenseItem) -> Void
 
     var body: some View {
@@ -1106,6 +1116,37 @@ private struct ScriptKeywordLegendBar: View {
             }
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 0) {
+                    if let openRef, let onOpenRef {
+                        Button {
+                            onOpenRef(openRef)
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "book")
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                Text(BibleCanon.humanRefLabel(openRef))
+                                    .font(InterleafFonts.ui(14, weight: .semibold))
+                            }
+                            .foregroundStyle(palette.accentInk)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4)
+                            .background(
+                                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                    .fill(palette.accentSoft)
+                            )
+                            .padding(.horizontal, 10)
+                            .frame(minWidth: 48, minHeight: 46)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(WashiRailSegmentButtonStyle(pressedFill: palette.accentSoft))
+                        .accessibilityLabel("Open \(BibleCanon.humanRefLabel(openRef)) in Reader")
+
+                        if !result.items.isEmpty {
+                            Rectangle()
+                                .fill(palette.borderStrong.opacity(0.55))
+                                .frame(width: 0.75, height: 18)
+                        }
+                    }
+
                     ForEach(Array(result.items.enumerated()), id: \.element.id) { idx, item in
                         let isToday = item.label == "today"
                         let isQuote = item.kind == "quote"
@@ -1240,11 +1281,6 @@ struct LeafSyntaxEditor: UIViewRepresentable {
         context.coordinator.lastSyncedText = text
         bridge?.coordinator = context.coordinator
 
-        let refTap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleRefTap(_:)))
-        refTap.cancelsTouchesInView = true
-        refTap.delegate = context.coordinator
-        tv.addGestureRecognizer(refTap)
-
         return tv
     }
 
@@ -1293,7 +1329,7 @@ struct LeafSyntaxEditor: UIViewRepresentable {
     }
 
     @MainActor
-    final class Coordinator: NSObject, UITextViewDelegate, UIGestureRecognizerDelegate {
+    final class Coordinator: NSObject, UITextViewDelegate {
         var parent: LeafSyntaxEditor
         weak var textView: UITextView?
         var isUpdating = false
@@ -1303,7 +1339,6 @@ struct LeafSyntaxEditor: UIViewRepresentable {
         private var lastScrollY: CGFloat = 0
         private var anchorY: CGFloat = 0
         private var scrollingDown = false
-        private var pendingTappedRef: String?
         private var userClearedDateLines: Set<String> = []
 
         init(_ parent: LeafSyntaxEditor) {
@@ -1311,43 +1346,45 @@ struct LeafSyntaxEditor: UIViewRepresentable {
             self.lastIsDark = parent.palette.isDark
         }
 
-        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-            guard let tv = textView, !tv.isFirstResponder else { return false }
-            let point = gestureRecognizer.location(in: tv)
-            if let ref = refAtPoint(point, in: tv) {
-                pendingTappedRef = ref
-                return true
+        func textView(
+            _ textView: UITextView,
+            editMenuForTextIn range: NSRange,
+            suggestedActions: [UIMenuElement]
+        ) -> UIMenu? {
+            guard let ref = refInRange(range, of: textView) else {
+                return UIMenu(children: suggestedActions)
             }
-            pendingTappedRef = nil
-            return false
+            let openAction = UIAction(
+                title: "Open \(BibleCanon.humanRefLabel(ref))",
+                image: UIImage(systemName: "book")
+            ) { [weak self] _ in
+                InterleafHaptics.tap()
+                self?.parent.onOpenRef?(ref)
+            }
+            return UIMenu(children: [openAction] + suggestedActions)
         }
 
-        @objc func handleRefTap(_ gesture: UITapGestureRecognizer) {
-            guard gesture.state == .ended else { return }
-            let ref = pendingTappedRef ?? textView.flatMap { refAtPoint(gesture.location(in: $0), in: $0) }
-            pendingTappedRef = nil
-            guard let ref else { return }
-            InterleafHaptics.tap()
-            parent.onOpenRef?(ref)
-        }
-
-        private func refAtPoint(_ point: CGPoint, in tv: UITextView) -> String? {
-            guard let attr = tv.attributedText, attr.length > 0,
-                  let pos = tv.closestPosition(to: point) else {
-                return nil
+        private func refInRange(_ range: NSRange, of tv: UITextView) -> String? {
+            guard let attr = tv.attributedText, attr.length > 0 else { return nil }
+            let candidates = [range.location, max(0, range.location - 1)]
+            for idx in candidates where idx >= 0 && idx < attr.length {
+                if let ref = attr.attribute(LeafHighlighter.refLinkKey, at: idx, effectiveRange: nil) as? String {
+                    return ref
+                }
             }
-            let idx = tv.offset(from: tv.beginningOfDocument, to: pos)
-            for candidate in [idx, idx - 1] where candidate >= 0 && candidate < attr.length {
-                var effRange = NSRange(location: 0, length: 0)
-                if let ref = attr.attribute(LeafHighlighter.refLinkKey, at: candidate, effectiveRange: &effRange) as? String,
-                   let startPos = tv.position(from: tv.beginningOfDocument, offset: effRange.location),
-                   let endPos = tv.position(from: startPos, offset: effRange.length),
-                   let textRange = tv.textRange(from: startPos, to: endPos) {
-                    let rects = tv.selectionRects(for: textRange).map(\.rect)
-                    if rects.contains(where: { $0.insetBy(dx: -6, dy: -6).contains(point) }) {
-                        return ref
+            if range.length > 0 {
+                let end = min(attr.length, range.location + range.length)
+                var found: String? = nil
+                attr.enumerateAttribute(
+                    LeafHighlighter.refLinkKey,
+                    in: NSRange(location: max(0, min(range.location, end)), length: max(0, end - max(0, range.location)))
+                ) { val, _, stop in
+                    if let ref = val as? String {
+                        found = ref
+                        stop.pointee = true
                     }
                 }
+                return found
             }
             return nil
         }

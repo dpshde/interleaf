@@ -1309,4 +1309,42 @@ by human:dylan
         XCTAssertTrue(parsedFuture.diagnostics.contains(where: { $0.code == "W004" }))
         XCTAssertTrue(InterleafFFI.formatDocument(futureMeta).contains("lemma G2631"))
     }
+
+    func testRawEditorCaretRefResolution() {
+        let src = """
+by human:dylan
+
+@ROM.8.1-2
+  xref -> ISA.53.5 [rel fulfills]
+  note: #justification
+    Answers [[ROM.5.16]] and echoes @GAL.4.6 directly.
+"""
+        let ns = src as NSString
+
+        // 1. Anchor ref on `@ROM.8.1-2` resolves cleanly
+        let anchorRange = ns.range(of: "@ROM.8.1-2")
+        XCTAssertEqual(LeafHighlighter.refAtUTF16Offset(anchorRange.location, in: src), "ROM.8.1-2")
+        XCTAssertEqual(LeafHighlighter.refAtUTF16Offset(anchorRange.location + 4, in: src), "ROM.8.1-2")
+        XCTAssertEqual(LeafHighlighter.refAtUTF16Offset(anchorRange.location + anchorRange.length, in: src), "ROM.8.1-2")
+
+        // 2. Xref target resolves while surrounding keyword does not
+        let xrefRange = ns.range(of: "ISA.53.5")
+        XCTAssertEqual(LeafHighlighter.refAtUTF16Offset(xrefRange.location + 2, in: src), "ISA.53.5")
+        let xrefKw = ns.range(of: "xref")
+        XCTAssertNil(LeafHighlighter.refAtUTF16Offset(xrefKw.location + 1, in: src))
+
+        // 3. Note body `[[REF]]` and `@REF` resolve while regular prose does not
+        let wikiRange = ns.range(of: "ROM.5.16")
+        XCTAssertEqual(LeafHighlighter.refAtUTF16Offset(wikiRange.location + 2, in: src), "ROM.5.16")
+        let atRange = ns.range(of: "@GAL.4.6")
+        XCTAssertEqual(LeafHighlighter.refAtUTF16Offset(atRange.location + 3, in: src), "GAL.4.6")
+        let proseRange = ns.range(of: "directly")
+        XCTAssertNil(LeafHighlighter.refAtUTF16Offset(proseRange.location + 2, in: src))
+
+        // 4. Trailing newline after an anchor does not falsely match the previous line
+        let trailing = "@GEN.1.1\n"
+        XCTAssertEqual(LeafHighlighter.refAtUTF16Offset(3, in: trailing), "GEN.1.1")
+        XCTAssertNil(LeafHighlighter.refAtUTF16Offset((trailing as NSString).length, in: trailing))
+        XCTAssertNil(LeafHighlighter.refAtUTF16Offset(0, in: ""))
+    }
 }
