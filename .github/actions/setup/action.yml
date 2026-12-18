@@ -42,6 +42,7 @@ runs:
         path: |
           public/data/corpus.ilpack
           public/data/corpus-web.ilpack.br
+          public/data/corpus-pack.json
           public/data/.corpus-pack.sha256
         key: corpus-pack-v1-${{ hashFiles('scripts/build-ios-corpus-pack.py', 'src/data/corpus.json', 'src/data/strongs-align.json', 'src/data/strongs-lexicon.json', 'src/data/route-bible-suggestions.json') }}
 

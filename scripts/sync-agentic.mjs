@@ -721,7 +721,9 @@ if (fs.existsSync(path.join(ROOT, "src/data/search-pack.json.br"))) {
 }
 
 // 7b. Build lossless binary corpus packs (content-hashed via SHA-256 stamp so git checkout mtimes
-//     and CI caches never trigger needless 28s LZMA-9 + Brotli-11 rebuilds):
+//     and CI caches never trigger needless 40s LZMA-9 + Brotli-11 rebuilds; on fresh CI/Cloudflare
+//     Workers Builds without a local pack cache, downloads & SHA-256-verifies unchanged packs from
+//     the live edge in <1s and falls back to local build whenever any input changes):
 //   - iOS: `public/data/corpus.ilpack` (LZMA-9) + `ios/Interleaf/Resources/seed.ilpack`
 //   - Web: `public/data/corpus-web.ilpack.br` (Brotli-11 of exact uncompressed ILPK stream, served at `/pack/corpus-web.ilpack`)
 {
@@ -730,6 +732,7 @@ if (fs.existsSync(path.join(ROOT, "src/data/search-pack.json.br"))) {
   const webPackBrPath = path.join(DATA_DIR, "corpus-web.ilpack.br");
   const seedPackPath = path.join(ROOT, "ios/Interleaf/Resources/seed.ilpack");
   const stampPath = path.join(DATA_DIR, ".corpus-pack.sha256");
+  const manifestPath = path.join(DATA_DIR, "corpus-pack.json");
   const packInputs = [
     packScript,
     path.join(ROOT, "src/data/corpus.json"),
@@ -737,6 +740,7 @@ if (fs.existsSync(path.join(ROOT, "src/data/search-pack.json.br"))) {
     path.join(ROOT, "src/data/strongs-lexicon.json"),
     path.join(ROOT, "src/data/route-bible-suggestions.json"),
   ];
+  const sha256Buf = (buf) => crypto.createHash("sha256").update(buf).digest("hex");
   const hash = crypto.createHash("sha256");
   for (const p of packInputs) {
     hash.update(path.relative(ROOT, p));
@@ -748,7 +752,78 @@ if (fs.existsSync(path.join(ROOT, "src/data/search-pack.json.br"))) {
   }
   const expectedStamp = hash.digest("hex");
   const storedStamp = fs.existsSync(stampPath) ? fs.readFileSync(stampPath, "utf8").trim() : "";
-  const stampMatches = storedStamp === expectedStamp;
+  const forceRebuild = process.env.INTERLEAF_REBUILD_CORPUS === "1";
+  let stampMatches = !forceRebuild && storedStamp === expectedStamp;
+
+  const missingLocalPack =
+    !fs.existsSync(fullPackPath) || !fs.existsSync(webPackBrPath) || !stampMatches;
+
+  if (
+    missingLocalPack &&
+    !forceRebuild &&
+    process.env.INTERLEAF_OFFLINE !== "1" &&
+    fs.existsSync(seedPackPath)
+  ) {
+    const origins = (
+      process.env.INTERLEAF_CORPUS_CACHE_ORIGIN
+        ? [process.env.INTERLEAF_CORPUS_CACHE_ORIGIN]
+        : ["https://interleaf.bible", "https://interleaf.dpshade.workers.dev"]
+    ).map((u) => u.replace(/\/+$/, ""));
+    const tag = expectedStamp.slice(0, 12);
+    const t0 = Date.now();
+    for (const origin of origins) {
+      try {
+        const metaRes = await fetch(`${origin}/data/corpus-pack.json?v=${tag}`, {
+          signal: AbortSignal.timeout(4000),
+        });
+        if (!metaRes.ok) continue;
+        const manifest = await metaRes.json();
+        if (
+          !manifest ||
+          manifest.version !== 1 ||
+          manifest.inputSha256 !== expectedStamp ||
+          typeof manifest.corpusIlpackSha256 !== "string" ||
+          typeof manifest.corpusWebBrSha256 !== "string"
+        ) {
+          continue;
+        }
+        const [corpusRes, webBrRes] = await Promise.all([
+          fetch(`${origin}/data/corpus.ilpack?v=${tag}`, {
+            signal: AbortSignal.timeout(15000),
+          }),
+          fetch(`${origin}/data/corpus-web.ilpack.br?v=${tag}`, {
+            signal: AbortSignal.timeout(15000),
+          }),
+        ]);
+        if (!corpusRes.ok || !webBrRes.ok) continue;
+        const [corpusBuf, webBrBuf] = await Promise.all([
+          corpusRes.arrayBuffer().then((b) => Buffer.from(b)),
+          webBrRes.arrayBuffer().then((b) => Buffer.from(b)),
+        ]);
+        if (
+          corpusBuf.length !== manifest.corpusIlpackBytes ||
+          corpusBuf.length <= 10 ||
+          corpusBuf.subarray(0, 4).toString("ascii") !== "ILPK" ||
+          sha256Buf(corpusBuf) !== manifest.corpusIlpackSha256 ||
+          webBrBuf.length !== manifest.corpusWebBrBytes ||
+          sha256Buf(webBrBuf) !== manifest.corpusWebBrSha256
+        ) {
+          continue;
+        }
+        fs.writeFileSync(fullPackPath, corpusBuf);
+        fs.writeFileSync(webPackBrPath, webBrBuf);
+        fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + "\n");
+        fs.writeFileSync(stampPath, expectedStamp + "\n");
+        stampMatches = true;
+        console.log(
+          `Fetched cached corpus packs from ${origin} in ${Date.now() - t0}ms (input ${tag}, corpus.ilpack ${corpusBuf.length.toLocaleString()} bytes, corpus-web.ilpack.br ${webBrBuf.length.toLocaleString()} bytes)`,
+        );
+        break;
+      } catch {
+        // Network unavailable or origin unreachable; try next origin or fall back to local build.
+      }
+    }
+  }
 
   const needsPack =
     fs.existsSync(packScript) &&
@@ -776,8 +851,23 @@ if (fs.existsSync(path.join(ROOT, "src/data/search-pack.json.br"))) {
       `Built corpus-web.ilpack.br (${webBr.length.toLocaleString()} bytes Brotli-11 from ${rawIlpack.length.toLocaleString()} bytes raw ILPK)`,
     );
   }
-  if (fs.existsSync(fullPackPath) && fs.existsSync(webPackBrPath) && !stampMatches) {
-    fs.writeFileSync(stampPath, expectedStamp + "\n");
+  if (fs.existsSync(fullPackPath) && fs.existsSync(webPackBrPath)) {
+    if (!stampMatches) {
+      fs.writeFileSync(stampPath, expectedStamp + "\n");
+    }
+    if (!stampMatches || !fs.existsSync(manifestPath)) {
+      const corpusBuf = fs.readFileSync(fullPackPath);
+      const webBrBuf = fs.readFileSync(webPackBrPath);
+      const manifest = {
+        version: 1,
+        inputSha256: expectedStamp,
+        corpusIlpackSha256: sha256Buf(corpusBuf),
+        corpusIlpackBytes: corpusBuf.length,
+        corpusWebBrSha256: sha256Buf(webBrBuf),
+        corpusWebBrBytes: webBrBuf.length,
+      };
+      fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + "\n");
+    }
   }
 }
 
@@ -808,6 +898,11 @@ fs.writeFileSync(
     "/data/*.ilpack",
     "  Content-Type: application/octet-stream",
     "  Cache-Control: public, max-age=86400",
+    "  Access-Control-Allow-Origin: *",
+    "",
+    "/data/corpus-pack.json",
+    "  Content-Type: application/json; charset=utf-8",
+    "  Cache-Control: no-cache",
     "  Access-Control-Allow-Origin: *",
     "",
     "/data/corpus-web.ilpack.br",
