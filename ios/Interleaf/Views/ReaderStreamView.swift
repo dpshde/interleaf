@@ -97,6 +97,21 @@ private struct HorizontalChapterSwipeGesture: UIGestureRecognizerRepresentable {
             self.shouldAllow = shouldAllow
         }
 
+        private static func isHorizontalScrollView(_ view: UIView?) -> Bool {
+            var cur = view
+            while let v = cur {
+                if let sv = v as? UIScrollView, sv.isScrollEnabled, sv.contentSize.width > sv.bounds.width + 2 {
+                    return true
+                }
+                cur = v.superview
+            }
+            return false
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            !Self.isHorizontalScrollView(touch.view)
+        }
+
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
             shouldAllow()
         }
@@ -105,7 +120,7 @@ private struct HorizontalChapterSwipeGesture: UIGestureRecognizerRepresentable {
             _ gestureRecognizer: UIGestureRecognizer,
             shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
         ) -> Bool {
-            true
+            !Self.isHorizontalScrollView(otherGestureRecognizer.view)
         }
     }
 
