@@ -68,7 +68,7 @@ struct RootReaderView: View {
                     value: isDockHidden
                 )
         }
-        .onChange(of: store.currentChapter) { _, _ in
+        .onChange(of: store.streamEpoch) { _, _ in
             dockHiddenByScroll = false
         }
         .onChange(of: store.viewMode) { _, _ in

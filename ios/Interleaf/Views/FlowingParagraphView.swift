@@ -9,6 +9,19 @@ extension NSAttributedString.Key {
 /// with tight inline translucent highlighter washes, Strong's word alignment, superscript verse numbers,
 /// and exact per-verse tap detection — zero verse boxes.
 struct FlowingParagraphView: UIViewRepresentable {
+    fileprivate struct RenderKey: Equatable {
+        let firstRef: String
+        let count: Int
+        let translation: BibleTranslation
+        let v11n: VersificationMode
+        let layout: ReaderLayout
+        let fontFamily: ReaderFontFamily
+        let isDark: Bool
+        let workspaceRevision: Int
+        let corpusRevision: Int
+        let selectedSubset: [String]
+    }
+
     let verses: [VerseEntry]
     let translation: BibleTranslation
     let v11n: VersificationMode
@@ -19,8 +32,27 @@ struct FlowingParagraphView: UIViewRepresentable {
     let notesByVerse: [String: [NoteArtifact]]
     let xrefsByVerse: [String: [XrefArtifact]]
     let selectedVerses: Set<String>
+    let workspaceRevision: Int
     let corpus: BibleCorpus
     let onTapVerse: (String) -> Void
+
+    private func currentRenderKey() -> RenderKey {
+        let selSub = selectedVerses.isEmpty
+            ? []
+            : verses.compactMap { selectedVerses.contains($0.ref) ? $0.ref : nil }
+        return RenderKey(
+            firstRef: verses.first?.ref ?? "",
+            count: verses.count,
+            translation: translation,
+            v11n: v11n,
+            layout: layout,
+            fontFamily: fontFamily,
+            isDark: palette.isDark,
+            workspaceRevision: workspaceRevision,
+            corpusRevision: corpus.revision,
+            selectedSubset: selSub
+        )
+    }
 
     func makeCoordinator() -> Coordinator {
         Coordinator(onTapVerse: onTapVerse)
@@ -44,14 +76,28 @@ struct FlowingParagraphView: UIViewRepresentable {
 
     func updateUIView(_ tv: VerseTextView, context: Context) {
         context.coordinator.onTapVerse = onTapVerse
+        let key = currentRenderKey()
+        if context.coordinator.lastRenderKey == key {
+            return
+        }
+        context.coordinator.lastRenderKey = key
+        context.coordinator.lastMeasuredWidth = 0
+        context.coordinator.lastMeasuredHeight = 0
         tv.attributedText = buildAttributedText()
         tv.invalidateIntrinsicContentSize()
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: VerseTextView, context: Context) -> CGSize? {
         let width = proposal.width ?? max(280, uiView.bounds.width > 0 ? uiView.bounds.width : 350)
+        let roundedW = width.rounded()
+        if context.coordinator.lastMeasuredWidth == roundedW, context.coordinator.lastMeasuredHeight > 0 {
+            return CGSize(width: width, height: context.coordinator.lastMeasuredHeight)
+        }
         let fitting = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
-        return CGSize(width: width, height: ceil(fitting.height))
+        let height = ceil(fitting.height)
+        context.coordinator.lastMeasuredWidth = roundedW
+        context.coordinator.lastMeasuredHeight = height
+        return CGSize(width: width, height: height)
     }
 
     private func buildAttributedText() -> NSAttributedString {
@@ -250,6 +296,9 @@ struct FlowingParagraphView: UIViewRepresentable {
     @MainActor
     final class Coordinator: NSObject {
         var onTapVerse: (String) -> Void
+        fileprivate var lastRenderKey: RenderKey?
+        var lastMeasuredWidth: CGFloat = 0
+        var lastMeasuredHeight: CGFloat = 0
 
         init(onTapVerse: @escaping (String) -> Void) {
             self.onTapVerse = onTapVerse

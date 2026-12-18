@@ -187,7 +187,7 @@ struct ReaderStreamView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    // Flowing visible chapters
+                    // Flowing visible chapters (flattened directly into LazyVStack for true paragraph-level laziness)
                     ForEach(Array(store.visibleChapters.enumerated()), id: \.element) { chapIdx, chapKey in
                         chapterSection(
                             chapKey: chapKey,
@@ -196,7 +196,6 @@ struct ReaderStreamView: View {
                             selectedSet: selectedSet,
                             palette: p
                         )
-                        .id(chapKey)
                     }
 
                     // Infinite-scroll bottom sentinel
@@ -270,9 +269,9 @@ struct ReaderStreamView: View {
                 let offsetY = geo.contentOffset.y + geo.contentInsets.top
                 let maxOffsetY = max(0, geo.contentSize.height + geo.contentInsets.top + geo.contentInsets.bottom - geo.containerSize.height)
                 return ScrollMetrics(
-                    offsetY: Int((offsetY / 2).rounded()) * 2,
-                    visibleMinY: Int((geo.visibleRect.minY / 2).rounded()) * 2,
-                    maxOffsetY: Int((maxOffsetY / 2).rounded()) * 2
+                    offsetY: Int((offsetY / 8).rounded()) * 8,
+                    visibleMinY: Int((geo.visibleRect.minY / 8).rounded()) * 8,
+                    maxOffsetY: Int((maxOffsetY / 8).rounded()) * 8
                 )
             } action: { oldM, newM in
                 handleScrollMetricsChange(old: oldM, new: newM)
@@ -403,179 +402,180 @@ struct ReaderStreamView: View {
         let chapReads = store.readsByChapter[chapKey] ?? []
         let chapReadToday = chapReads.contains { $0.date == todayIso }
 
-        VStack(alignment: .leading, spacing: 0) {
-            if isNewBookBreak {
-                Rectangle()
-                    .fill(p.border)
-                    .frame(height: 1)
-                    .padding(.bottom, 28)
-            }
+        if isNewBookBreak {
+            Rectangle()
+                .fill(p.border)
+                .frame(height: 1)
+                .padding(.bottom, 28)
+        }
 
-            // Chapter header row (clean book title + quiet read status)
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
-                Button {
+        // Chapter header row (clean book title + quiet read status)
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Button {
+                InterleafHaptics.tap()
+                store.openScopeSelection(ref: chapKey)
+            } label: {
+                Text(BibleCanon.chapterDisplayTitle(chapKey, v11n: store.v11n))
+                    .font(InterleafFonts.serif(31, weight: .medium))
+                    .tracking(-0.6)
+                    .foregroundStyle(store.selection?.canonical == chapKey ? p.accent : p.ink)
+            }
+            .buttonStyle(.plain)
+
+            Spacer(minLength: 6)
+
+            Button {
+                store.markReadToday(ref: chapKey)
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: chapReadToday ? "checkmark.circle.fill" : "checkmark.circle")
+                        .font(.system(size: 16, weight: .medium))
+                    if chapReads.count > 0 {
+                        Text("\(chapReads.count)×")
+                            .font(InterleafFonts.mono(11.5, weight: chapReadToday ? .semibold : .medium))
+                            .monospacedDigit()
+                    }
+                }
+                .foregroundStyle(chapReadToday ? p.ok : p.inkFaint)
+                .frame(height: 30)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(chapReadToday ? "Read today" : "Mark chapter read")
+        }
+        .id(chapKey)
+        .padding(.bottom, 14)
+        .onGeometryChange(for: Int.self) { geo in
+            Int(geo.frame(in: .named("readerStreamContent")).minY.rounded())
+        } action: { contentMinY in
+            snapMetrics.chapterTopY[chapKey] = CGFloat(contentMinY)
+        }
+
+        // Chapter notes recessed Washi Paper card (distinct from Scripture prose)
+        if !visibleChapNotes.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(visibleChapNotes) { cn in
+                    InterleavedNoteCardView(
+                        eyebrow: "CHAPTER NOTE",
+                        eyebrowTint: p.inkFaint,
+                        note: cn,
+                        palette: p,
+                        onTapCard: {
+                            store.openScopeSelection(ref: chapKey)
+                        },
+                        onTapTag: { tag in
+                            store.omniInput = "artifacts where tag = \(tag)"
+                            store.openPanel = .omnibox
+                        }
+                    )
+                }
+            }
+            .padding(.bottom, 18)
+        } else if !blocks.isEmpty && !store.dismissedChapterStarters.contains(chapKey) {
+            ChapterNoteStarterCardView(
+                chapterKey: chapKey,
+                starters: store.corpus.chapterNoteStarters(for: chapKey),
+                translation: store.translation,
+                corpus: store.corpus,
+                palette: p,
+                onStartNote: { starter in
                     InterleafHaptics.tap()
-                    store.openScopeSelection(ref: chapKey)
-                } label: {
-                    Text(BibleCanon.chapterDisplayTitle(chapKey, v11n: store.v11n))
-                        .font(InterleafFonts.serif(31, weight: .medium))
-                        .tracking(-0.6)
-                        .foregroundStyle(store.selection?.canonical == chapKey ? p.accent : p.ink)
-                }
-                .buttonStyle(.plain)
-
-                Spacer(minLength: 6)
-
-                Button {
-                    store.markReadToday(ref: chapKey)
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: chapReadToday ? "checkmark.circle.fill" : "checkmark.circle")
-                            .font(.system(size: 16, weight: .medium))
-                        if chapReads.count > 0 {
-                            Text("\(chapReads.count)×")
-                                .font(InterleafFonts.mono(11.5, weight: chapReadToday ? .semibold : .medium))
-                                .monospacedDigit()
-                        }
+                    store.openScopeSelection(ref: chapKey, prefillNote: starter.prefill)
+                },
+                onCompare: { anchorRef, targetRef, targetRole, prefill in
+                    InterleafHaptics.tap()
+                    store.openStarterCompare(
+                        chapterRef: chapKey,
+                        anchorRef: anchorRef,
+                        targetRef: targetRef,
+                        targetRole: targetRole,
+                        prefillNote: prefill
+                    )
+                },
+                onJumpToRef: { targetRef in
+                    InterleafHaptics.tap()
+                    store.jumpToRef(targetRef)
+                },
+                onDismiss: {
+                    InterleafHaptics.soft()
+                    withAnimation(.easeOut(duration: 0.18)) {
+                        store.dismissedChapterStarters.insert(chapKey)
                     }
-                    .foregroundStyle(chapReadToday ? p.ok : p.inkFaint)
-                    .frame(height: 30)
-                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(chapReadToday ? "Read today" : "Mark chapter read")
-            }
-            .padding(.bottom, 14)
-            .onGeometryChange(for: Int.self) { geo in
-                Int(geo.frame(in: .named("readerStreamContent")).minY.rounded())
-            } action: { contentMinY in
-                snapMetrics.chapterTopY[chapKey] = CGFloat(contentMinY)
-            }
+            )
+            .padding(.bottom, 18)
+        }
 
-            // Chapter notes recessed Washi Paper card (distinct from Scripture prose)
-            if !visibleChapNotes.isEmpty {
-                VStack(alignment: .leading, spacing: 8) {
-                    ForEach(visibleChapNotes) { cn in
-                        InterleavedNoteCardView(
-                            eyebrow: "CHAPTER NOTE",
-                            eyebrowTint: p.inkFaint,
-                            note: cn,
+        if blocks.isEmpty && !store.corpus.isChapterHydrated(chapKey) {
+            Text("Loading \(BibleCanon.humanRefLabel(chapKey))…")
+                .font(InterleafFonts.ui(13.5))
+                .foregroundStyle(p.inkFaint)
+                .padding(.vertical, 14)
+        }
+
+        // Paragraphs & section headings — direct children of LazyVStack so each paragraph materializes lazily
+        ForEach(blocks) { block in
+            switch block {
+            case .heading(_, let text):
+                Text(text)
+                    .font(InterleafFonts.serif(17.5, weight: .medium, italic: true))
+                    .foregroundStyle(p.inkSoft)
+                    .padding(.top, 16)
+                    .padding(.bottom, 10)
+
+            case .para(_, let poetry, let verseRefs):
+                let loadedVerses = verseRefs.compactMap { store.corpus.verse($0) }
+                if !loadedVerses.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        FlowingParagraphView(
+                            verses: loadedVerses,
+                            translation: store.translation,
+                            v11n: store.v11n,
+                            layout: store.layout,
+                            fontFamily: store.fontFamily,
                             palette: p,
-                            onTapCard: {
-                                store.openScopeSelection(ref: chapKey)
-                            },
-                            onTapTag: { tag in
-                                store.omniInput = "artifacts where tag = \(tag)"
-                                store.openPanel = .omnibox
-                            }
-                        )
-                    }
-                }
-                .padding(.bottom, 18)
-            } else if !blocks.isEmpty && !store.dismissedChapterStarters.contains(chapKey) {
-                ChapterNoteStarterCardView(
-                    chapterKey: chapKey,
-                    starters: store.corpus.chapterNoteStarters(for: chapKey),
-                    translation: store.translation,
-                    corpus: store.corpus,
-                    palette: p,
-                    onStartNote: { starter in
-                        InterleafHaptics.tap()
-                        store.openScopeSelection(ref: chapKey, prefillNote: starter.prefill)
-                    },
-                    onCompare: { anchorRef, targetRef, targetRole, prefill in
-                        InterleafHaptics.tap()
-                        store.openStarterCompare(
-                            chapterRef: chapKey,
-                            anchorRef: anchorRef,
-                            targetRef: targetRef,
-                            targetRole: targetRole,
-                            prefillNote: prefill
-                        )
-                    },
-                    onJumpToRef: { targetRef in
-                        InterleafHaptics.tap()
-                        store.jumpToRef(targetRef)
-                    },
-                    onDismiss: {
-                        InterleafHaptics.soft()
-                        withAnimation(.easeOut(duration: 0.18)) {
-                            store.dismissedChapterStarters.insert(chapKey)
+                            marksByVerse: store.marksByVerse,
+                            notesByVerse: store.notesByVerse,
+                            xrefsByVerse: store.xrefsByVerse,
+                            selectedVerses: selectedSet,
+                            workspaceRevision: store.workspaceRevision,
+                            corpus: store.corpus
+                        ) { tappedRef in
+                            store.openVerseSelection(anchor: tappedRef)
                         }
-                    }
-                )
-                .padding(.bottom, 18)
-            }
+                        .padding(.leading, poetry ? 14 : 0)
 
-            if blocks.isEmpty && !store.corpus.isChapterHydrated(chapKey) {
-                Text("Loading \(BibleCanon.humanRefLabel(chapKey))…")
-                    .font(InterleafFonts.ui(13.5))
-                    .foregroundStyle(p.inkFaint)
-                    .padding(.vertical, 14)
-            }
-
-            // Paragraphs & section headings
-            ForEach(blocks) { block in
-                switch block {
-                case .heading(_, let text):
-                    Text(text)
-                        .font(InterleafFonts.serif(17.5, weight: .medium, italic: true))
-                        .foregroundStyle(p.inkSoft)
-                        .padding(.top, 16)
-                        .padding(.bottom, 10)
-
-                case .para(_, let poetry, let verseRefs):
-                    let loadedVerses = verseRefs.compactMap { store.corpus.verse($0) }
-                    if !loadedVerses.isEmpty {
-                        VStack(alignment: .leading, spacing: 8) {
-                            FlowingParagraphView(
-                                verses: loadedVerses,
-                                translation: store.translation,
-                                v11n: store.v11n,
-                                layout: store.layout,
-                                fontFamily: store.fontFamily,
-                                palette: p,
-                                marksByVerse: store.marksByVerse,
-                                notesByVerse: store.notesByVerse,
-                                xrefsByVerse: store.xrefsByVerse,
-                                selectedVerses: selectedSet,
-                                corpus: store.corpus
-                            ) { tappedRef in
-                                store.openVerseSelection(anchor: tappedRef)
-                            }
-                            .padding(.leading, poetry ? 14 : 0)
-
-                            if store.marginNotes == .preview {
-                                let previewNotes = collectParagraphMarginNotes(verseRefs: verseRefs)
-                                if !previewNotes.isEmpty {
-                                    VStack(alignment: .leading, spacing: 8) {
-                                        ForEach(previewNotes, id: \.note.id) { item in
-                                            InterleavedNoteCardView(
-                                                eyebrow: "NOTE · \(item.verseLabel)",
-                                                eyebrowTint: p.accentInk,
-                                                note: item.note,
-                                                palette: p,
-                                                onTapCard: {
-                                                    store.openVerseSelection(anchor: item.verseRef)
-                                                },
-                                                onTapTag: { tag in
-                                                    store.omniInput = "artifacts where tag = \(tag)"
-                                                    store.openPanel = .omnibox
-                                                }
-                                            )
-                                        }
+                        if store.marginNotes == .preview {
+                            let previewNotes = collectParagraphMarginNotes(verseRefs: verseRefs)
+                            if !previewNotes.isEmpty {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    ForEach(previewNotes, id: \.note.id) { item in
+                                        InterleavedNoteCardView(
+                                            eyebrow: "NOTE · \(item.verseLabel)",
+                                            eyebrowTint: p.accentInk,
+                                            note: item.note,
+                                            palette: p,
+                                            onTapCard: {
+                                                store.openVerseSelection(anchor: item.verseRef)
+                                            },
+                                            onTapTag: { tag in
+                                                store.omniInput = "artifacts where tag = \(tag)"
+                                                store.openPanel = .omnibox
+                                            }
+                                        )
                                     }
-                                    .padding(.top, 4)
-                                    .padding(.bottom, 4)
                                 }
+                                .padding(.top, 4)
+                                .padding(.bottom, 4)
                             }
                         }
-                        .padding(.bottom, store.layout == .vbv ? 10 : 18)
                     }
+                    .padding(.bottom, store.layout == .vbv ? 10 : 18)
                 }
             }
         }
-        .padding(.bottom, 42)
+
+        Color.clear.frame(height: 42)
     }
 
     private func readLabel(today: Bool, count: Int) -> String {
@@ -817,7 +817,7 @@ private struct ChapterNoteStarterCardView: View {
                     Button {
                         if starter.ref != nil {
                             InterleafHaptics.select()
-                            withAnimation(.spring(duration: 0.24, bounce: 0.08)) {
+                            withAnimation(.easeOut(duration: 0.18)) {
                                 activeStarterId = isActive ? nil : starter.id
                             }
                         } else {
@@ -859,21 +859,19 @@ private struct ChapterNoteStarterCardView: View {
 
             if let starter = activeStarter, let ref = starter.ref {
                 starterPreviewPanel(starter: starter, ref: ref)
-                    .transition(.opacity.combined(with: .move(edge: .top)))
+                    .transition(.opacity)
             }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 13, style: .continuous)
-                .fill(palette.cardBg)
-                .shadow(color: palette.cardShadow, radius: 8, x: 0, y: 3)
-        )
+        .background(palette.cardBg)
+        .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 13, style: .continuous)
                 .stroke(palette.cardBorder, lineWidth: 1)
         )
+        .shadow(color: palette.cardShadow, radius: 8, x: 0, y: 3)
         .onChange(of: chapterKey) { _, _ in
             activeStarterId = nil
         }

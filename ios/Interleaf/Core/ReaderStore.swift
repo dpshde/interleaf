@@ -126,6 +126,7 @@ final class ReaderStore {
     private(set) var primaryDoc: ParsedDocument = .empty
     private(set) var mergedDoc: ParsedDocument = .empty
     private(set) var computedMarks: [MarkArtifact] = []
+    private(set) var workspaceRevision: Int = 0
     private(set) var marksByVerse: [String: [MarkArtifact]] = [:]
     private(set) var notesByVerse: [String: [NoteArtifact]] = [:]
     private(set) var xrefsByVerse: [String: [XrefArtifact]] = [:]
@@ -139,6 +140,7 @@ final class ReaderStore {
 
     private var lastCorpusRevision: Int = -1
     private var toastDismissTask: Task<Void, Never>?
+    private var prefsPersistTask: Task<Void, Never>?
     private let accountOAuth = RouteBibleOAuthCoordinator()
     private let accountSync = RouteBibleLiveSyncClient()
     private var isApplyingRemoteSync: Bool = false
@@ -299,6 +301,7 @@ final class ReaderStore {
         self.allTags = tagCounts
             .map { (tag: $0.key, count: $0.value) }
             .sorted { $0.count != $1.count ? $0.count > $1.count : $0.tag < $1.tag }
+        self.workspaceRevision &+= 1
     }
 
     // MARK: - Navigation & Infinite Scroll
@@ -319,7 +322,7 @@ final class ReaderStore {
         openPanel = .none
         chapterPickerBook = nil
         selection = nil
-        persistState()
+        persistPrefsDebounced()
     }
 
     @discardableResult
@@ -403,7 +406,7 @@ final class ReaderStore {
         guard chapter != currentChapter else { return }
         currentChapter = chapter
         InterleafHaptics.soft(intensity: 0.45)
-        persistState()
+        persistPrefsDebounced()
     }
 
     // MARK: - Passage Selection & Study Mutations
@@ -1141,6 +1144,19 @@ final class ReaderStore {
             try? data.write(to: layersURL, options: .atomic)
         }
 
+        persistPrefsNow()
+    }
+
+    private func persistPrefsDebounced() {
+        prefsPersistTask?.cancel()
+        prefsPersistTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled else { return }
+            self?.persistPrefsNow()
+        }
+    }
+
+    private func persistPrefsNow() {
         let prefs = SavedPrefs(
             presetId: presetId,
             currentChapter: currentChapter,
