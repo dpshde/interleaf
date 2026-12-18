@@ -166,8 +166,9 @@ final class ReaderStore {
         let isPreviewLaunch = ProcessInfo.processInfo.arguments.contains("--preview-state")
         if !isPreviewLaunch, let savedGrant = RouteBibleKeychain.load() {
             self.accountGrant = savedGrant
-            let base = isAccountWorkspace ? source : nil
-            accountSync.connect(grant: savedGrant, initialBaseSource: base)
+            self.isAccountWorkspace = true
+            self.presetId = "account"
+            accountSync.connect(grant: savedGrant, initialBaseSource: source)
         }
     }
 
@@ -695,14 +696,9 @@ final class ReaderStore {
     }
 
     func refreshAccountConnectionIfNeeded() {
-        guard let grant = accountGrant else { return }
-        if accountSyncStatus == .disconnected {
-            accountSync.connect(grant: grant, initialBaseSource: isAccountWorkspace ? source : nil)
-        } else if isAccountWorkspace {
-            Task { @MainActor [weak self] in
-                await self?.accountSync.fetchSnapshot()
-            }
-        }
+        guard accountGrant != nil else { return }
+        isAccountWorkspace = true
+        accountSync.ensureConnectedAndFresh()
     }
 
     private func handleAccountEvent(_ event: RouteBibleEvent) {

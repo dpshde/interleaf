@@ -393,7 +393,16 @@ final class RouteBibleOAuthCoordinator: NSObject, ASWebAuthenticationPresentatio
 
 // MARK: - Live Personal `.leaf` Durable Object Sync Client
 
-private struct ServerSnapshotPayload: Decodable {
+struct AnyCodablePlaceholder: Decodable {
+    init(from decoder: Decoder) throws {
+        // Accept any JSON element without failing on unknown/nested shapes
+        if let container = try? decoder.singleValueContainer() {
+            _ = container.decodeNil()
+        }
+    }
+}
+
+struct ServerSnapshotPayload: Decodable {
     struct Library: Decodable {
         let id: String?
         let name: String?
@@ -405,25 +414,41 @@ private struct ServerSnapshotPayload: Decodable {
         let reads: Int?
     }
     let rev: Int?
+    let seq: Int?
     let leafSource: String?
     let library: Library?
     let stats: Stats?
+    let highlights: [AnyCodablePlaceholder]?
+    let blocks: [AnyCodablePlaceholder]?
+    let xrefs: [AnyCodablePlaceholder]?
+    let reads: [AnyCodablePlaceholder]?
 
     func extractStats() -> RouteBibleLeafStats? {
-        guard let stats else { return nil }
-        return RouteBibleLeafStats(
-            marks: stats.marks ?? 0,
-            notes: stats.notes ?? 0,
-            xrefs: stats.xrefs ?? 0,
-            reads: stats.reads ?? 0
-        )
+        if let stats {
+            return RouteBibleLeafStats(
+                marks: stats.marks ?? 0,
+                notes: stats.notes ?? 0,
+                xrefs: stats.xrefs ?? 0,
+                reads: stats.reads ?? 0
+            )
+        }
+        if highlights != nil || blocks != nil || xrefs != nil || reads != nil {
+            return RouteBibleLeafStats(
+                marks: highlights?.count ?? 0,
+                notes: blocks?.count ?? 0,
+                xrefs: xrefs?.count ?? 0,
+                reads: reads?.count ?? 0
+            )
+        }
+        return nil
     }
 }
 
-private struct WSMessageEnvelope: Decodable {
+struct WSMessageEnvelope: Decodable {
     let type: String?
     let opId: String?
     let rev: Int?
+    let seq: Int?
     let originClientId: String?
     let snapshot: ServerSnapshotPayload?
     let error: String?
@@ -436,6 +461,38 @@ private struct HTTPSyncResponse: Decodable {
     let error: String?
 }
 
+/// Bridges `URLSessionWebSocketDelegate` callbacks cleanly back to `@MainActor`.
+private final class WSDelegateBridge: NSObject, URLSessionWebSocketDelegate, @unchecked Sendable {
+    var onOpen: (@Sendable (URLSessionWebSocketTask, String?) -> Void)?
+    var onClose: (@Sendable (URLSessionWebSocketTask, URLSessionWebSocketTask.CloseCode, Data?) -> Void)?
+    var onComplete: (@Sendable (URLSessionTask, Error?) -> Void)?
+
+    func urlSession(
+        _ session: URLSession,
+        webSocketTask: URLSessionWebSocketTask,
+        didOpenWithProtocol protocol: String?
+    ) {
+        onOpen?(webSocketTask, `protocol`)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        webSocketTask: URLSessionWebSocketTask,
+        didCloseWith closeCode: URLSessionWebSocketTask.CloseCode,
+        reason: Data?
+    ) {
+        onClose?(webSocketTask, closeCode, reason)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        didCompleteWithError error: Error?
+    ) {
+        onComplete?(task, error)
+    }
+}
+
 @MainActor
 final class RouteBibleLiveSyncClient {
     var onEvent: ((RouteBibleEvent) -> Void)?
@@ -443,8 +500,13 @@ final class RouteBibleLiveSyncClient {
     private var grant: RouteBibleGrant?
     private let clientId = "ios-\(UUID().uuidString.prefix(8).lowercased())"
     private var baseSource: String?
+    private var lastKnownRev: Int = 0
+    private var wsSession: URLSession?
+    private var wsDelegate: WSDelegateBridge?
     private var wsTask: URLSessionWebSocketTask?
     private var receiveTask: Task<Void, Never>?
+    private var keepaliveTask: Task<Void, Never>?
+    private var snapshotFallbackTask: Task<Void, Never>?
     private var reconnectTask: Task<Void, Never>?
     private var editCoalesceTask: Task<Void, Never>?
     private var pendingEdit: (source: String, forceUnion: Bool)?
@@ -454,8 +516,10 @@ final class RouteBibleLiveSyncClient {
     private var opSeq: Int = 0
     private var backoffSec: TimeInterval = 1.0
     private var refreshing = false
+    private var receivedInitialSnapshot = false
 
     private let editCoalesceNs: UInt64 = 350_000_000
+    private let keepaliveIntervalNs: UInt64 = 25_000_000_000
     private let inFlightStaleSec: TimeInterval = 5.0
 
     func currentGrant() -> RouteBibleGrant? { grant }
@@ -464,7 +528,8 @@ final class RouteBibleLiveSyncClient {
         if let current = self.grant,
            current.userId == grant.userId,
            current.accessToken == grant.accessToken,
-           wsTask != nil {
+           let existing = wsTask,
+           existing.state == .running {
             return
         }
         disconnect(emitEvent: false)
@@ -474,20 +539,57 @@ final class RouteBibleLiveSyncClient {
         openSocket()
     }
 
+    /// Verifies the WebSocket is genuinely alive after foregrounding / network changes,
+    /// reopening immediately if dead or suspended by iOS, and pulling the latest snapshot.
+    func ensureConnectedAndFresh() {
+        guard let active = grant else { return }
+        if let task = wsTask, task.state == .running {
+            // Probe live socket with a ping; if the OS killed it while backgrounded, reopen immediately
+            task.sendPing { [weak self] error in
+                Task { @MainActor [weak self] in
+                    guard let self, self.grant?.userId == active.userId else { return }
+                    if error != nil {
+                        self.teardownSocketOnly()
+                        self.backoffSec = 1.0
+                        self.openSocket()
+                    } else {
+                        await self.fetchSnapshot()
+                    }
+                }
+            }
+        } else {
+            teardownSocketOnly()
+            backoffSec = 1.0
+            openSocket()
+        }
+    }
+
+    private func teardownSocketOnly() {
+        reconnectTask?.cancel()
+        reconnectTask = nil
+        receiveTask?.cancel()
+        receiveTask = nil
+        keepaliveTask?.cancel()
+        keepaliveTask = nil
+        snapshotFallbackTask?.cancel()
+        snapshotFallbackTask = nil
+        wsTask?.cancel(with: .normalClosure, reason: nil)
+        wsTask = nil
+        wsSession?.invalidateAndCancel()
+        wsSession = nil
+        wsDelegate = nil
+    }
+
     func disconnect(emitEvent: Bool = true) {
         let hadGrant = grant != nil
         grant = nil
-        reconnectTask?.cancel()
-        reconnectTask = nil
+        lastKnownRev = 0
         editCoalesceTask?.cancel()
         editCoalesceTask = nil
-        receiveTask?.cancel()
-        receiveTask = nil
         pendingEdit = nil
         inFlightOpId = nil
         inFlightSince = nil
-        wsTask?.cancel(with: .normalClosure, reason: nil)
-        wsTask = nil
+        teardownSocketOnly()
         if emitEvent && hadGrant {
             onEvent?(.status(.disconnected, userId: nil, userName: nil))
         }
@@ -511,30 +613,74 @@ final class RouteBibleLiveSyncClient {
 
     private func openSocket() {
         guard let active = grant, let url = wsURL(origin: active.origin) else { return }
+        teardownSocketOnly()
+        receivedInitialSnapshot = false
         onEvent?(.status(.connecting, userId: active.userId, userName: active.userName))
 
-        let task = URLSession.shared.webSocketTask(
-            with: url,
-            protocols: ["interleaf-v1", "token.\(active.accessToken)"]
-        )
-        wsTask = task
-        task.resume()
+        // Native iOS can send standard RFC 6750 Bearer auth directly (checked first by worker/auth/clients.ts)
+        // plus clean `Sec-WebSocket-Protocol: interleaf-v1` (avoids token-in-subprotocol issues on CFNetwork).
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 20
+        req.setValue("Bearer \(active.accessToken)", forHTTPHeaderField: "Authorization")
+        req.setValue("interleaf-v1", forHTTPHeaderField: "Sec-WebSocket-Protocol")
 
-        // Mark connected once first ping or message succeeds; send a ping immediately to confirm handshake
-        task.sendPing { [weak self] error in
+        let bridge = WSDelegateBridge()
+        let config = URLSessionConfiguration.default
+        config.waitsForConnectivity = true
+        let session = URLSession(configuration: config, delegate: bridge, delegateQueue: nil)
+        let task = session.webSocketTask(with: req)
+        // Default URLSessionWebSocketTask limit is 1MB; raise to 16MB for large personal `.leaf` snapshots
+        task.maximumMessageSize = 16 * 1024 * 1024
+
+        bridge.onOpen = { [weak self] openedTask, _ in
             Task { @MainActor [weak self] in
-                guard let self, self.wsTask === task else { return }
-                if error == nil {
-                    self.backoffSec = 1.0
-                    self.onEvent?(.status(.connected, userId: active.userId, userName: active.userName))
-                    self.clearInFlight(opId: nil)
+                guard let self, self.wsTask === openedTask else { return }
+                self.backoffSec = 1.0
+                self.onEvent?(.status(.connected, userId: active.userId, userName: active.userName))
+                self.clearInFlight(opId: nil)
+                self.startKeepaliveLoop(task: openedTask, active: active)
+
+                // Safety net: if initial snapshot frame wasn't pushed within 2s, pull via HTTP
+                self.snapshotFallbackTask?.cancel()
+                self.snapshotFallbackTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: 2_000_000_000)
+                    guard !Task.isCancelled, let self, self.wsTask === openedTask, !self.receivedInitialSnapshot else { return }
+                    await self.fetchSnapshot()
                 }
             }
         }
 
-        receiveTask?.cancel()
+        bridge.onClose = { [weak self] closedTask, closeCode, _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.wsTask === closedTask else { return }
+                await self.handleSocketDrop(task: closedTask, active: active, closeCode: closeCode.rawValue)
+            }
+        }
+
+        self.wsDelegate = bridge
+        self.wsSession = session
+        self.wsTask = task
+        task.resume()
+
         receiveTask = Task { @MainActor [weak self] in
             await self?.runReceiveLoop(task: task, active: active)
+        }
+    }
+
+    private func startKeepaliveLoop(task: URLSessionWebSocketTask, active: RouteBibleGrant) {
+        keepaliveTask?.cancel()
+        keepaliveTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: self?.keepaliveIntervalNs ?? 25_000_000_000)
+                guard !Task.isCancelled, let self, self.wsTask === task else { return }
+                // Application-level `"ping"` wakes the Hibernatable Durable Object and returns `{"type":"pong","rev":N}`
+                do {
+                    try await task.send(.string("ping"))
+                } catch {
+                    await self.handleSocketDrop(task: task, active: active, closeCode: task.closeCode.rawValue)
+                    return
+                }
+            }
         }
     }
 
@@ -554,45 +700,57 @@ final class RouteBibleLiveSyncClient {
                 }
             } catch {
                 guard wsTask === task else { return }
-                let closeCode = task.closeCode.rawValue
-                wsTask = nil
-                clearInFlight(opId: nil)
-                guard grant?.userId == active.userId else { return }
-
-                if closeCode == 4001 {
-                    await tryRefreshOrDisconnect(expired: active)
-                    return
-                }
-
-                onEvent?(.status(.reconnecting, userId: active.userId, userName: active.userName))
-                let delay = backoffSec
-                backoffSec = min(backoffSec * 2.0, 15.0)
-                reconnectTask?.cancel()
-                reconnectTask = Task { @MainActor [weak self] in
-                    try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
-                    guard !Task.isCancelled, let self, self.grant?.userId == active.userId else { return }
-                    self.openSocket()
-                }
+                await handleSocketDrop(task: task, active: active, closeCode: task.closeCode.rawValue)
                 return
             }
         }
     }
 
-    private func handleWSFrame(_ text: String, active: RouteBibleGrant) {
-        guard let data = text.data(using: .utf8),
-              let msg = try? JSONDecoder().decode(WSMessageEnvelope.self, from: data) else {
+    private func handleSocketDrop(task: URLSessionWebSocketTask, active: RouteBibleGrant, closeCode: Int) async {
+        guard wsTask === task else { return }
+        let httpStatus = (task.response as? HTTPURLResponse)?.statusCode ?? 0
+        teardownSocketOnly()
+        clearInFlight(opId: nil)
+        guard grant?.userId == active.userId else { return }
+
+        if closeCode == 4001 || httpStatus == 401 {
+            await tryRefreshOrDisconnect(expired: active)
             return
         }
+
+        onEvent?(.status(.reconnecting, userId: active.userId, userName: active.userName))
+        let delay = backoffSec
+        backoffSec = min(backoffSec * 2.0, 15.0)
+        reconnectTask?.cancel()
+        reconnectTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard !Task.isCancelled, let self, self.grant?.userId == active.userId else { return }
+            self.openSocket()
+        }
+    }
+
+    nonisolated static func decodeWSFrame(_ text: String) -> WSMessageEnvelope? {
+        guard let data = text.data(using: .utf8) else { return nil }
+        return try? JSONDecoder().decode(WSMessageEnvelope.self, from: data)
+    }
+
+    private func handleWSFrame(_ text: String, active: RouteBibleGrant) {
+        guard let msg = Self.decodeWSFrame(text) else { return }
         switch msg.type {
         case "snapshot":
             guard let snap = msg.snapshot, let leaf = snap.leafSource else { return }
+            receivedInitialSnapshot = true
+            snapshotFallbackTask?.cancel()
+            snapshotFallbackTask = nil
             baseSource = leaf
             backoffSec = 1.0
+            let rev = msg.rev ?? snap.rev ?? snap.seq ?? 0
+            lastKnownRev = max(lastKnownRev, rev)
             let uid = snap.library?.id ?? active.userId
             let uname = snap.library?.name ?? active.userName
             onEvent?(.status(.connected, userId: uid, userName: uname))
             onEvent?(.snapshot(
-                rev: msg.rev ?? snap.rev ?? 0,
+                rev: rev,
                 source: leaf,
                 userId: uid,
                 userName: uname,
@@ -601,10 +759,13 @@ final class RouteBibleLiveSyncClient {
 
         case "sync_update":
             guard let snap = msg.snapshot, let leaf = snap.leafSource else { return }
+            receivedInitialSnapshot = true
             baseSource = leaf
+            let rev = msg.rev ?? snap.rev ?? snap.seq ?? 0
+            lastKnownRev = max(lastKnownRev, rev)
             let isSelf = msg.originClientId == clientId
             onEvent?(.syncUpdate(
-                rev: msg.rev ?? snap.rev ?? 0,
+                rev: rev,
                 source: leaf,
                 userId: snap.library?.id ?? active.userId,
                 userName: snap.library?.name ?? active.userName,
@@ -616,8 +777,10 @@ final class RouteBibleLiveSyncClient {
         case "ack":
             guard let snap = msg.snapshot, let leaf = snap.leafSource else { return }
             baseSource = leaf
+            let rev = msg.rev ?? snap.rev ?? snap.seq ?? 0
+            lastKnownRev = max(lastKnownRev, rev)
             onEvent?(.syncUpdate(
-                rev: msg.rev ?? snap.rev ?? 0,
+                rev: rev,
                 source: leaf,
                 userId: snap.library?.id ?? active.userId,
                 userName: snap.library?.name ?? active.userName,
@@ -630,6 +793,14 @@ final class RouteBibleLiveSyncClient {
             clearInFlight(opId: msg.opId)
             Task { @MainActor [weak self] in
                 await self?.fetchSnapshot()
+            }
+
+        case "pong":
+            let serverRev = msg.rev ?? msg.seq ?? 0
+            if serverRev > lastKnownRev {
+                Task { @MainActor [weak self] in
+                    await self?.fetchSnapshot()
+                }
             }
 
         case "error":
@@ -678,9 +849,12 @@ final class RouteBibleLiveSyncClient {
               let leaf = snap.leafSource else {
             return
         }
+        receivedInitialSnapshot = true
         baseSource = leaf
+        let rev = snap.rev ?? snap.seq ?? 0
+        lastKnownRev = max(lastKnownRev, rev)
         onEvent?(.syncUpdate(
-            rev: snap.rev ?? 0,
+            rev: rev,
             source: leaf,
             userId: snap.library?.id ?? active.userId,
             userName: snap.library?.name ?? active.userName,

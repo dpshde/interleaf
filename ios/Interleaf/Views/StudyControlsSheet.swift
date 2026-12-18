@@ -141,6 +141,12 @@ struct StudyControlsSheet: View {
                                     .font(InterleafFonts.mono(11.5, weight: .medium))
                                     .foregroundStyle(p.inkSoft)
 
+                                if store.accountRev > 0 {
+                                    Text("· r\(store.accountRev)")
+                                        .font(InterleafFonts.mono(11))
+                                        .foregroundStyle(p.inkFaint)
+                                }
+
                                 if let stats = store.accountStats {
                                     Text("· \(stats.notes)n \(stats.marks)m \(stats.xrefs)x")
                                         .font(InterleafFonts.mono(11))

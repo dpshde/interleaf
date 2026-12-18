@@ -220,6 +220,37 @@ No condemnation in Christ Jesus.
         XCTAssertEqual(q["state"], "rb_teststate1234")
     }
 
+    func testRouteBibleWSSnapshotAndSyncUpdateDecoding() {
+        let doSnapshotJSON = """
+        {
+          "type": "snapshot",
+          "rev": 42,
+          "snapshot": {
+            "seq": 42,
+            "rev": 42,
+            "library": { "id": "u_123", "name": "Dylan" },
+            "actor": "human:dylan",
+            "leafSource": "by human:dylan\\n\\n@ROM.8.1\\n  mark gold\\n",
+            "highlights": [{"ref": "ROM.8.1", "color": "yellow"}],
+            "blocks": [{"id": "b1"}, {"id": "b2"}],
+            "xrefs": [{"from": "ROM.8.1", "to": "ISA.53.5"}],
+            "reads": [{"ref": "ROM.8"}]
+          }
+        }
+        """
+        let msg = RouteBibleLiveSyncClient.decodeWSFrame(doSnapshotJSON)
+        XCTAssertEqual(msg?.type, "snapshot")
+        XCTAssertEqual(msg?.rev, 42)
+        XCTAssertEqual(msg?.snapshot?.library?.name, "Dylan")
+        XCTAssertTrue(msg?.snapshot?.leafSource?.contains("@ROM.8.1") == true)
+        let stats = msg?.snapshot?.extractStats()
+        XCTAssertEqual(stats, RouteBibleLeafStats(marks: 1, notes: 2, xrefs: 1, reads: 1))
+
+        let pong = RouteBibleLiveSyncClient.decodeWSFrame(#"{"type":"pong","rev":43,"seq":43}"#)
+        XCTAssertEqual(pong?.type, "pong")
+        XCTAssertEqual(pong?.rev, 43)
+    }
+
     @MainActor
     func testRouteBibleSyncExclusivityGuards() {
         let store = ReaderStore()
