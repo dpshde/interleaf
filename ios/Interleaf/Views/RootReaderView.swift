@@ -353,11 +353,6 @@ struct RootReaderView: View {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
                 store.openPanel = .controls
             }
-        case "controls-json":
-            store.controlsTab = .json
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                store.openPanel = .controls
-            }
         case "controls-skill":
             store.controlsTab = .skill
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {

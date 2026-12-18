@@ -18,7 +18,6 @@ enum ViewMode: String, Equatable, Sendable {
 enum ControlsTab: String, CaseIterable, Identifiable, Sendable {
     case files = "Files"
     case history = "History"
-    case json = "JSON"
     case skill = "Skill"
 
     var id: String { rawValue }

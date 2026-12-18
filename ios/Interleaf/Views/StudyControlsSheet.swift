@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Study Controls Sheet (`Files` | `History` | `JSON` | `Skill`) matching `src/app/script-drawer.ts`.
+/// Study Controls Sheet (`Files` | `History` | `Skill`) with thumb-reachable bottom Liquid Glass tab bar.
 struct StudyControlsSheet: View {
     @Bindable var store: ReaderStore
     let onOpenFileImporter: () -> Void
@@ -18,19 +18,6 @@ struct StudyControlsSheet: View {
 
         NavigationStack {
             VStack(spacing: 0) {
-                // Liquid Glass segmented tab bar
-                LiquidGlassSegmentedControl(
-                    selection: $store.controlsTab,
-                    palette: p,
-                    height: 36,
-                    options: ControlsTab.allCases.map { tab in
-                        (tab, { Text(tab.rawValue) })
-                    }
-                )
-                .padding(.horizontal, 16)
-                .padding(.top, 4)
-                .padding(.bottom, 12)
-
                 // Active Import Error / Paste Bar / Pending Import Review
                 if let err = store.importError {
                     VStack(alignment: .leading, spacing: 6) {
@@ -75,11 +62,31 @@ struct StudyControlsSheet: View {
                     filesTab(palette: p)
                 case .history:
                     historyTab(palette: p)
-                case .json:
-                    jsonTab(palette: p)
                 case .skill:
                     skillTab(palette: p)
                 }
+            }
+            .safeAreaInset(edge: .bottom) {
+                LiquidGlassSegmentedControl(
+                    selection: $store.controlsTab,
+                    palette: p,
+                    height: 40,
+                    options: ControlsTab.allCases.map { tab in
+                        (tab, { Text(tab.rawValue) })
+                    }
+                )
+                .padding(.horizontal, 16)
+                .padding(.top, 10)
+                .padding(.bottom, 8)
+                .background(
+                    LinearGradient(
+                        colors: [p.sheetBg.opacity(0), p.sheetBg.opacity(0.92), p.sheetBg],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .ignoresSafeArea(edges: .bottom)
+                    .allowsHitTesting(false)
+                )
             }
             .background(p.sheetBg.ignoresSafeArea())
             .navigationTitle("Study")
@@ -727,57 +734,6 @@ struct StudyControlsSheet: View {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .stroke(p.cardBorder, lineWidth: 1)
         )
-    }
-
-    // MARK: - JSON Tab
-
-    private static func prettyJSON(_ raw: String) -> String {
-        guard let data = raw.data(using: .utf8),
-              let obj = try? JSONSerialization.jsonObject(with: data),
-              let pretty = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys]),
-              let str = String(data: pretty, encoding: .utf8)
-        else { return raw }
-        return str
-    }
-
-    @ViewBuilder
-    private func jsonTab(palette p: ThemePalette) -> some View {
-        let jsonStr = Self.prettyJSON(InterleafFFI.exportJSON(store.source))
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("Structured JSON parsed from your .leaf file — the canonical contract consumed by iOS, Web, CLI, and MCP.")
-                    .font(InterleafFonts.ui(12.5))
-                    .foregroundStyle(p.inkSoft)
-                Spacer()
-                Button {
-                    UIPasteboard.general.string = jsonStr
-                    copiedKind = "json"
-                    InterleafHaptics.success()
-                    store.showToast("Copied JSON IR")
-                } label: {
-                    Image(systemName: copiedKind == "json" ? "checkmark" : "doc.on.doc")
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(p.accentInk)
-                        .frame(width: 34, height: 34)
-                        .background(p.accentSoft, in: Circle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Copy JSON")
-            }
-            .padding(.horizontal, 16)
-            .padding(.top, 12)
-
-            ScrollView([.vertical, .horizontal]) {
-                Text(jsonStr)
-                    .font(InterleafFonts.mono(12))
-                    .foregroundStyle(ThemePalette.sumiInk)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .topLeading)
-                    .padding(14)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .background(ThemePalette.sumiSurface)
-        }
     }
 
     // MARK: - Skill Tab
