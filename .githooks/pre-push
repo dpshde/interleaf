@@ -63,7 +63,15 @@ if [ -n "$PUSHED_MAIN_SHA" ] \
     BG_TMP="/tmp/interleaf-ios-ota-bg.sh"
     git show "${PUSHED_MAIN_SHA}:scripts/ios-ota-bg.sh" > "$BG_TMP"
     chmod +x "$BG_TMP"
-    (cd "$COMMON_ROOT" && nohup "$BG_TMP" "$PUSHED_MAIN_SHA" "$COMMON_ROOT" >>/tmp/interleaf-ios-ota.log 2>&1 </dev/null &)
+    if command -v python3 >/dev/null 2>&1; then
+      python3 -c '
+import subprocess, sys
+log = open("/tmp/interleaf-ios-ota.log", "a")
+subprocess.Popen(sys.argv[1:], cwd=sys.argv[3], stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+' "$BG_TMP" "$PUSHED_MAIN_SHA" "$COMMON_ROOT"
+    else
+      (cd "$COMMON_ROOT" && nohup "$BG_TMP" "$PUSHED_MAIN_SHA" "$COMMON_ROOT" >>/tmp/interleaf-ios-ota.log 2>&1 </dev/null &)
+    fi
     echo "[pre-push] Queued background iOS OTA IPA upload for ${SHORT_SHA} (log: /tmp/interleaf-ios-ota.log; INTERLEAF_SKIP_IOS_OTA=1 to skip)." >&2
   else
     echo "[pre-push] Skipping iOS OTA upload for ${SHORT_SHA} (no iOS/Rust changes in pushed range)." >&2
