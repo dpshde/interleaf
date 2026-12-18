@@ -614,6 +614,7 @@ struct LeafSyntaxEditor: UIViewRepresentable {
         private var anchorY: CGFloat = 0
         private var scrollingDown = false
         private var pendingTappedRef: String?
+        private var userClearedDateLines: Set<String> = []
 
         init(_ parent: LeafSyntaxEditor) {
             self.parent = parent
@@ -754,6 +755,91 @@ struct LeafSyntaxEditor: UIViewRepresentable {
 
             parent.text = updated
             parent.cursorUTF16 = clampedCaret
+        }
+
+        private static func lineContainsDateTag(_ line: String) -> Bool {
+            line.range(of: #"\bdate\s+\d{4}-\d{2}-\d{2}\b"#, options: .regularExpression) != nil
+        }
+
+        func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
+            guard !isUpdating, textView.markedTextRange == nil else { return true }
+            let raw = textView.text ?? ""
+            let ns = raw as NSString
+
+            // Track explicit user date removals so pressing Enter later never fights an override.
+            if text.isEmpty && range.length > 0 && range.location + range.length <= ns.length {
+                let lineRange = ns.lineRange(for: range)
+                let oldLine = ns.substring(with: lineRange)
+                if Self.lineContainsDateTag(oldLine) {
+                    let updated = ns.replacingCharacters(in: range, with: "") as NSString
+                    let clampedLoc = min(range.location, updated.length)
+                    let newLineRange = updated.lineRange(for: NSRange(location: clampedLoc, length: 0))
+                    let newLine = updated.substring(with: newLineRange)
+                    if !Self.lineContainsDateTag(newLine) {
+                        let key = newLine.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !key.isEmpty {
+                            if userClearedDateLines.count >= 64 { userClearedDateLines.removeAll() }
+                            userClearedDateLines.insert(key)
+                        }
+                    }
+                }
+                return true
+            }
+
+            // Auto-stamp `[date YYYY-MM-DD]` once when pressing Return at the end of a completed statement line.
+            guard text == "\n", range.length == 0, range.location <= ns.length else { return true }
+            let lineRange = ns.lineRange(for: NSRange(location: range.location, length: 0))
+            let afterCaretLen = max(0, (lineRange.location + lineRange.length) - range.location)
+            let trailing = ns.substring(with: NSRange(location: range.location, length: afterCaretLen))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard trailing.isEmpty else { return true }
+
+            let finishedLineRange = NSRange(location: lineRange.location, length: range.location - lineRange.location)
+            let finishedLine = ns.substring(with: finishedLineRange)
+            let finishedTrimmed = finishedLine.trimmingCharacters(in: .whitespaces)
+            guard !finishedTrimmed.isEmpty, !userClearedDateLines.contains(finishedTrimmed) else { return true }
+
+            let prefixBeforeCaret = ns.substring(to: range.location)
+            let lineNum = prefixBeforeCaret.reduce(1) { $0 + ($1 == "\n" ? 1 : 0) }
+            let stampedSource = LeafMutations.stampStatementLineDate(source: raw, lineNum: lineNum)
+            guard stampedSource != raw else { return true }
+
+            let stampedLines = stampedSource.components(separatedBy: "\n")
+            guard lineNum - 1 < stampedLines.count else { return true }
+            let stampedLine = stampedLines[lineNum - 1]
+            let replacement = stampedLine + "\n"
+            let replacementNS = replacement as NSString
+
+            isUpdating = true
+            let savedOffset = textView.contentOffset
+            if let startPos = textView.position(from: textView.beginningOfDocument, offset: finishedLineRange.location),
+               let endPos = textView.position(from: startPos, offset: finishedLineRange.length),
+               let uiRange = textView.textRange(from: startPos, to: endPos) {
+                textView.replace(uiRange, withText: replacement)
+            } else {
+                textView.textStorage.replaceCharacters(in: finishedLineRange, with: replacement)
+            }
+            let updatedText = textView.text ?? ""
+            let newCaret = min(finishedLineRange.location + replacementNS.length, (updatedText as NSString).length)
+            let hlRange = NSRange(
+                location: finishedLineRange.location,
+                length: min((updatedText as NSString).length - finishedLineRange.location, max(1, replacementNS.length + 1))
+            )
+            LeafHighlighter.applyHighlightingInPlace(
+                to: textView.textStorage,
+                range: hlRange,
+                palette: parent.palette,
+                fontSize: 14.5
+            )
+            textView.typingAttributes = LeafHighlighter.baseSourceAttributes(palette: parent.palette, fontSize: 14.5)
+            textView.selectedRange = NSRange(location: newCaret, length: 0)
+            textView.contentOffset = savedOffset
+            lastSyncedText = updatedText
+            isUpdating = false
+
+            parent.text = updatedText
+            parent.cursorUTF16 = newCaret
+            return false
         }
 
         func textViewDidChange(_ textView: UITextView) {

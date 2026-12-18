@@ -120,6 +120,28 @@ pub fn insert_into_ref_block(source: &str, ref_str: &str, stmt: &str) -> String 
             return lines.join("\n");
         }
     }
+    // Insert brand-new @REF blocks right after the document header (before the first top-level
+    // @REF / chain / rule block) so fresh study entries surface at the top and win same-day ties
+    // in Recent order without disturbing canonical Git ordering.
+    let first_block_idx = lines.iter().position(|line| {
+        let t = line.trim();
+        !line.starts_with(' ')
+            && !line.starts_with('\t')
+            && (t.starts_with('@') || t.starts_with("chain ") || t.starts_with("rule "))
+    });
+    if let Some(idx) = first_block_idx {
+        let mut new_block_lines: Vec<String> = Vec::new();
+        new_block_lines.push(block_header);
+        for l in stmt.split('\n') {
+            new_block_lines.push(l.to_string());
+        }
+        new_block_lines.push(String::new());
+        let mut out = Vec::with_capacity(lines.len() + new_block_lines.len());
+        out.extend_from_slice(&lines[..idx]);
+        out.extend(new_block_lines);
+        out.extend_from_slice(&lines[idx..]);
+        return out.join("\n");
+    }
     let base = source.trim_end();
     if base.is_empty() {
         format!("{block_header}\n{stmt}\n")
@@ -128,11 +150,136 @@ pub fn insert_into_ref_block(source: &str, ref_str: &str, stmt: &str) -> String 
     }
 }
 
+fn is_valid_iso_date(s: &str) -> bool {
+    let b = s.as_bytes();
+    if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
+        return false;
+    }
+    if !b[0..4].iter().all(|c| c.is_ascii_digit())
+        || !b[5..7].iter().all(|c| c.is_ascii_digit())
+        || !b[8..10].iter().all(|c| c.is_ascii_digit())
+    {
+        return false;
+    }
+    let month: u32 = s[5..7].parse().unwrap_or(0);
+    let day: u32 = s[8..10].parse().unwrap_or(0);
+    (1..=12).contains(&month) && (1..=31).contains(&day)
+}
+
+/// Appends `[date YYYY-MM-DD]` (or `, date YYYY-MM-DD` inside an existing `[...]`) onto a
+/// completed `.leaf` statement line (`mark`, `xref`, `note`, `note:`) inside an `@REF` block
+/// when the line parses cleanly and has no existing explicit or verified date.
+///
+/// Designed to run once when a user finishes a line with Enter/newline; never alters
+/// hand-stamped dates, `read` lines, incomplete lines, comments, headers, or `rule`/`chain` blocks.
+pub fn stamp_statement_line_date(source: &str, line_num: usize, date: &str) -> String {
+    let clean_date = date.trim();
+    if line_num == 0 || !is_valid_iso_date(clean_date) {
+        return source.to_string();
+    }
+    let mut lines = split_lines_owned(source);
+    let idx = line_num.saturating_sub(1);
+    if idx >= lines.len() {
+        return source.to_string();
+    }
+
+    // Must be inside an `@REF` block (never header, `rule`, or `chain`).
+    let mut enclosing_at: Option<String> = None;
+    let mut scan = idx;
+    while scan > 0 {
+        scan -= 1;
+        let cur = &lines[scan];
+        let trimmed = cur.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if !cur.starts_with(' ') && !cur.starts_with('\t') {
+            if trimmed.starts_with('@') {
+                enclosing_at = Some(trimmed.to_string());
+            }
+            break;
+        }
+    }
+    let Some(at_header) = enclosing_at else {
+        return source.to_string();
+    };
+
+    let raw_line = &lines[idx];
+    let trimmed_end = raw_line.trim_end_matches(|c| c == ' ' || c == '\t');
+    let indent_len = trimmed_end
+        .bytes()
+        .take_while(|b| *b == b' ' || *b == b'\t')
+        .count();
+    let indent = &trimmed_end[..indent_len];
+    let trimmed = &trimmed_end[indent_len..];
+    if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('@') {
+        return source.to_string();
+    }
+
+    let is_multiline_note_header = trimmed == "note:" || trimmed.starts_with("note: ");
+    let is_stampable_stmt = is_multiline_note_header
+        || trimmed.starts_with("mark ")
+        || trimmed.starts_with("xref ")
+        || trimmed.starts_with("note ");
+    if !is_stampable_stmt {
+        return source.to_string();
+    }
+
+    // Validate the statement with the real parser so incomplete lines, unclosed quotes,
+    // or already-dated lines are handled with 100% accuracy.
+    let probe = if is_multiline_note_header {
+        format!("by human:reader\n\n{at_header}\n  {trimmed}\n    _\n")
+    } else {
+        format!("by human:reader\n\n{at_header}\n  {trimmed}\n")
+    };
+    let parsed = parse_document(&probe);
+    if parsed.diagnostics.iter().any(|d| d.severity == "error") || parsed.artifacts.len() != 1 {
+        return source.to_string();
+    }
+    let blame = match &parsed.artifacts[0] {
+        Artifact::Mark { blame, .. }
+        | Artifact::Xref { blame, .. }
+        | Artifact::Note { blame, .. } => blame,
+        Artifact::Read { .. } => return source.to_string(),
+    };
+    if blame.date.is_some() || blame.verified_date.is_some() {
+        return source.to_string();
+    }
+
+    let (body, bracket) = split_trailing_bracket(trimmed);
+    let stamped = if bracket.is_empty() {
+        format!("{indent}{body} [date {clean_date}]")
+    } else {
+        let inner = bracket
+            .trim()
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .trim();
+        if inner.is_empty() {
+            format!("{indent}{body} [date {clean_date}]")
+        } else {
+            format!("{indent}{body} [{inner}, date {clean_date}]")
+        }
+    };
+    lines[idx] = stamped;
+    lines.join("\n")
+}
+
 /// True 2-way highlight toggle/replace:
 /// - Same style on an existing whole-verse human mark -> removes it.
-/// - Different style -> replaces style in place.
-/// - Otherwise -> inserts `  mark <style>`.
+/// - Different style -> replaces style in place (preserving any existing date/tags).
+/// - Otherwise -> inserts `  mark <style>` (with optional `[date YYYY-MM-DD]`).
 pub fn apply_gui_mark(source: &str, ref_str: &str, style: &str, actor: &str) -> String {
+    apply_gui_mark_dated(source, ref_str, style, actor, None)
+}
+
+pub fn apply_gui_mark_dated(
+    source: &str,
+    ref_str: &str,
+    style: &str,
+    actor: &str,
+    date: Option<&str>,
+) -> String {
     let doc = parse_document(source);
     for a in &doc.artifacts {
         if let Artifact::Mark {
@@ -179,10 +326,17 @@ pub fn apply_gui_mark(source: &str, ref_str: &str, style: &str, actor: &str) -> 
             }
         }
     }
-    let meta = if doc.header.by.as_deref() != Some(actor) {
-        format!(" [by {actor}]")
-    } else {
+    let mut meta_parts = Vec::new();
+    if doc.header.by.as_deref() != Some(actor) {
+        meta_parts.push(format!("by {actor}"));
+    }
+    if let Some(d) = date.map(str::trim).filter(|d| is_valid_iso_date(d)) {
+        meta_parts.push(format!("date {d}"));
+    }
+    let meta = if meta_parts.is_empty() {
         String::new()
+    } else {
+        format!(" [{}]", meta_parts.join(", "))
     };
     insert_into_ref_block(source, ref_str, &format!("  mark {style}{meta}"))
 }
@@ -208,9 +362,21 @@ pub fn apply_gui_phrase_mark(
     actor: &str,
     tr: Option<&str>,
 ) -> String {
+    apply_gui_phrase_mark_dated(source, ref_str, style, phrase, actor, tr, None)
+}
+
+pub fn apply_gui_phrase_mark_dated(
+    source: &str,
+    ref_str: &str,
+    style: &str,
+    phrase: &str,
+    actor: &str,
+    tr: Option<&str>,
+    date: Option<&str>,
+) -> String {
     let clean_phrase = phrase.trim().replace('"', "\\\"");
     if clean_phrase.is_empty() {
-        return apply_gui_mark(source, ref_str, style, actor);
+        return apply_gui_mark_dated(source, ref_str, style, actor, date);
     }
     let doc = parse_document(source);
     let mut meta_parts = Vec::new();
@@ -222,6 +388,9 @@ pub fn apply_gui_phrase_mark(
         if is_valid_tr_code(t_clean) {
             meta_parts.push(format!("tr {}", t_clean.to_ascii_uppercase()));
         }
+    }
+    if let Some(d) = date.map(str::trim).filter(|d| is_valid_iso_date(d)) {
+        meta_parts.push(format!("date {d}"));
     }
     let meta = if meta_parts.is_empty() {
         String::new()
@@ -242,6 +411,18 @@ pub fn apply_gui_xref(
     actor: &str,
     bidirectional: bool,
     rel: Option<&str>,
+) -> String {
+    apply_gui_xref_dated(source, anchor_ref, target_ref, actor, bidirectional, rel, None)
+}
+
+pub fn apply_gui_xref_dated(
+    source: &str,
+    anchor_ref: &str,
+    target_ref: &str,
+    actor: &str,
+    bidirectional: bool,
+    rel: Option<&str>,
+    date: Option<&str>,
 ) -> String {
     let doc = parse_document(source);
     let exists = doc.artifacts.iter().any(|a| {
@@ -270,6 +451,9 @@ pub fn apply_gui_xref(
     }
     if doc.header.by.as_deref() != Some(actor) {
         meta_parts.push(format!("by {actor}"));
+    }
+    if let Some(d) = date.map(str::trim).filter(|d| is_valid_iso_date(d)) {
+        meta_parts.push(format!("date {d}"));
     }
     let meta = if meta_parts.is_empty() {
         String::new()
@@ -1152,17 +1336,28 @@ pub fn apply_mutation_json(raw: &str) -> String {
             let stmt = val.get("stmt").and_then(JsonVal::as_str).unwrap_or("");
             insert_into_ref_block(source, ref_str, stmt)
         }
+        "stampStatementLineDate" => {
+            let line_num = val
+                .get("lineNum")
+                .and_then(JsonVal::as_i64)
+                .unwrap_or(0)
+                .max(0) as usize;
+            let date = val.get("date").and_then(JsonVal::as_str).unwrap_or("");
+            stamp_statement_line_date(source, line_num, date)
+        }
         "applyGuiMark" => {
             let ref_str = val.get("ref").and_then(JsonVal::as_str).unwrap_or("");
             let style = val.get("style").and_then(JsonVal::as_str).unwrap_or("gold");
-            apply_gui_mark(source, ref_str, style, actor)
+            let date = val.get("date").and_then(JsonVal::as_str);
+            apply_gui_mark_dated(source, ref_str, style, actor, date)
         }
         "applyGuiPhraseMark" => {
             let ref_str = val.get("ref").and_then(JsonVal::as_str).unwrap_or("");
             let style = val.get("style").and_then(JsonVal::as_str).unwrap_or("gold");
             let phrase = val.get("phrase").and_then(JsonVal::as_str).unwrap_or("");
             let tr = val.get("tr").and_then(JsonVal::as_str);
-            apply_gui_phrase_mark(source, ref_str, style, phrase, actor, tr)
+            let date = val.get("date").and_then(JsonVal::as_str);
+            apply_gui_phrase_mark_dated(source, ref_str, style, phrase, actor, tr, date)
         }
         "applyGuiXref" => {
             let anchor_ref = val.get("anchorRef").and_then(JsonVal::as_str).unwrap_or("");
@@ -1172,7 +1367,8 @@ pub fn apply_mutation_json(raw: &str) -> String {
                 .and_then(JsonVal::as_bool)
                 .unwrap_or(false);
             let rel = val.get("rel").and_then(JsonVal::as_str);
-            apply_gui_xref(source, anchor_ref, target_ref, actor, bidirectional, rel)
+            let date = val.get("date").and_then(JsonVal::as_str);
+            apply_gui_xref_dated(source, anchor_ref, target_ref, actor, bidirectional, rel, date)
         }
         "applyGuiRead" => {
             let ref_str = val.get("ref").and_then(JsonVal::as_str).unwrap_or("");

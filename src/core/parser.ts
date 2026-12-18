@@ -204,7 +204,7 @@ export function parseDocument(source: string): ParsedDocument {
 // True 2-Way GUI ↔ Source Mutations (delegated to Rust `interleaf-core::mutations`)
 // ---------------------------------------------------------------------------
 
-function todayIsoDate(): string {
+export function todayIsoDate(): string {
   const d = new Date();
   const y = d.getFullYear();
   const m = String(d.getMonth() + 1).padStart(2, "0");
@@ -220,13 +220,22 @@ export function insertIntoRefBlock(source: string, ref: string, stmt: string): s
   return callMutation({ op: "insertIntoRefBlock", source, ref, stmt });
 }
 
+export function stampStatementLineDateInSource(
+  source: string,
+  lineNum: number,
+  date = todayIsoDate(),
+): string {
+  return callMutation({ op: "stampStatementLineDate", source, lineNum, date });
+}
+
 export function applyGuiMarkToSource(
   source: string,
   ref: string,
   style: MarkStyle,
   actor = "human:reader",
+  date: string | null = todayIsoDate(),
 ): string {
-  return callMutation({ op: "applyGuiMark", source, ref, style, actor });
+  return callMutation({ op: "applyGuiMark", source, ref, style, actor, date });
 }
 
 export function applyGuiXrefToSource(
@@ -235,8 +244,9 @@ export function applyGuiXrefToSource(
   targetRef: string,
   actor = "human:reader",
   bidirectional = false,
+  date: string | null = todayIsoDate(),
 ): string {
-  return callMutation({ op: "applyGuiXref", source, anchorRef, targetRef, actor, bidirectional });
+  return callMutation({ op: "applyGuiXref", source, anchorRef, targetRef, actor, bidirectional, date });
 }
 
 export function applyGuiPhraseMarkToSource(
@@ -246,8 +256,9 @@ export function applyGuiPhraseMarkToSource(
   phrase: string,
   actor = "human:reader",
   tr?: string | null,
+  date: string | null = todayIsoDate(),
 ): string {
-  return callMutation({ op: "applyGuiPhraseMark", source, ref, style, phrase, actor, tr: tr ?? null });
+  return callMutation({ op: "applyGuiPhraseMark", source, ref, style, phrase, actor, tr: tr ?? null, date });
 }
 
 export function updateNoteLinesInSource(

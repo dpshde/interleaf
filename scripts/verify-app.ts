@@ -405,6 +405,63 @@ const renderedBackupDiff = App.view(instantExpand, {});
 const tDiffMs = performance.now() - tDiffStart;
 assert(renderedBackupDiff !== null && tDiffMs < 10, `App.view renders expanded inline backup commit diff in < 10ms (got ${tDiffMs.toFixed(2)}ms)`);
 
+// Raw .leaf editor auto-stamps [date YYYY-MM-DD] on newline while respecting hand-stamped dates and manual date deletions
+{
+  const rawBase = "by human:dylan\n\n@ROM.8.28\n  note \"Fresh thought\"";
+  const rawStartModel = {
+    ...booted.model,
+    viewMode: "raw" as const,
+    scriptScope: "all" as const,
+    source: rawBase,
+    chapterEditorDraft: null,
+  };
+  const withNewline = `${rawBase}\n`;
+  const afterEnter = step(rawStartModel, {
+    _tag: "EditorInput",
+    value: withNewline,
+    cursor: withNewline.length,
+  }).model;
+  assert(
+    /note "Fresh thought" \[date \d{4}-\d{2}-\d{2}\]\n$/.test(afterEnter.source),
+    `Raw EditorInput auto-stamps [date YYYY-MM-DD] on newline (got: ${JSON.stringify(afterEnter.source)})`,
+  );
+  assert(
+    afterEnter.editorCursor === afterEnter.source.length,
+    "Raw EditorInput advances cursor cleanly onto the new line after stamping date",
+  );
+
+  // Hand-stamped date is preserved untouched on Enter
+  const handBase = "by human:dylan\n\n@ROM.8.28\n  note \"Old memory\" [date 2023-05-01]";
+  const handModel = { ...rawStartModel, source: handBase };
+  const afterHandEnter = step(handModel, {
+    _tag: "EditorInput",
+    value: `${handBase}\n`,
+    cursor: handBase.length + 1,
+  }).model;
+  assert(
+    afterHandEnter.source === `${handBase}\n`,
+    "Raw EditorInput preserves hand-stamped [date 2023-05-01] untouched on newline",
+  );
+
+  // User override: deleting the auto-stamped date keeps the line undated even on subsequent Enter
+  const stripped = "by human:dylan\n\n@ROM.8.28\n  note \"Fresh thought\"\n";
+  const afterDelete = step(afterEnter, {
+    _tag: "EditorInput",
+    value: stripped,
+    cursor: stripped.length - 1,
+  }).model;
+  assert(afterDelete.source === stripped, "User can delete auto-stamped date cleanly");
+  const afterReEnter = step(afterDelete, {
+    _tag: "EditorInput",
+    value: `${stripped.slice(0, -1)}\n\n`,
+    cursor: stripped.length,
+  }).model;
+  assert(
+    !/\[date /.test(afterReEnter.source),
+    "Editor remembers explicit date removal and does not re-stamp on subsequent Enter",
+  );
+}
+
 // Headless SSR render sanity check of initial Reader view + all 4 view slices via App.view
 const ssr = await Effect.runPromise(HtmlServer.renderToHtml(App, {}));
 assert(ssr.failures.length === 0, `SSR render had failures: ${JSON.stringify(ssr.failures)}`);

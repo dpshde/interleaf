@@ -10,6 +10,8 @@ import {
   applyGuiReadToSource,
   insertIntoRefBlock,
   parseDocument,
+  stampStatementLineDateInSource,
+  todayIsoDate,
   type Diagnostic,
   type MarkStyle,
   type XrefRel,
@@ -845,7 +847,10 @@ export function applyInlineInputToSource(
       ? `${first.slice(0, bm.index)} [${bm[1].trim()}, by ${actor}]`
       : `${first} [by ${actor}]`;
   }
-  const indented = [`  ${first}`, ...lines.slice(1).map((l) => `    ${l.trim()}`)].join("\n");
+  const probe = `by ${actor}\n\n@${ref}\n  ${first}${lines.length > 1 ? "\n    _" : ""}\n`;
+  const stampedProbe = stampStatementLineDateInSource(probe, 4, todayIsoDate());
+  const stampedFirst = stampedProbe.split("\n")[3] ?? `  ${first}`;
+  const indented = [stampedFirst, ...lines.slice(1).map((l) => `    ${l.trim()}`)].join("\n");
   return insertIntoRefBlock(source, ref, indented);
 }
 

@@ -31,6 +31,8 @@ import {
   parseDocument,
   spliceBookScript,
   spliceChapterScript,
+  stampStatementLineDateInSource,
+  todayIsoDate,
   verifyLineInSource,
 } from "../core/parser";
 import type {
@@ -175,6 +177,7 @@ function countRefBlocks(text: string): number {
 
 let cachedGuideKey = "";
 let cachedGuideVal: readonly GuidedDiagnostic[] = [];
+const userClearedDateLines = new Set<string>();
 
 function getCachedGuidedDiagnostics(
   source: string,
@@ -455,6 +458,61 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
   EditorInput: ($, { value, cursor }) => {
     const tools = getStudyTools();
     const isScoped = $.model.scriptScope !== "all";
+    const prevActive = getActiveEditorText($.model);
+
+    // Track explicit user date removals so the editor never fights a manual override.
+    if (value.length < prevActive.length) {
+      const prevLineStart = Math.max(0, prevActive.lastIndexOf("\n", Math.max(0, cursor) - 1) + 1);
+      const prevLineEndRaw = prevActive.indexOf("\n", prevLineStart);
+      const prevLine = prevActive.slice(prevLineStart, prevLineEndRaw < 0 ? prevActive.length : prevLineEndRaw);
+      const nextLineStart = Math.max(0, value.lastIndexOf("\n", Math.max(0, cursor) - 1) + 1);
+      const nextLineEndRaw = value.indexOf("\n", nextLineStart);
+      const nextLine = value.slice(nextLineStart, nextLineEndRaw < 0 ? value.length : nextLineEndRaw);
+      if (/\bdate\s+\d{4}-\d{2}-\d{2}\b/.test(prevLine) && !/\bdate\s+\d{4}-\d{2}-\d{2}\b/.test(nextLine)) {
+        const keyLine = nextLine.trim();
+        if (keyLine) {
+          if (userClearedDateLines.size >= 64) {
+            const oldest = userClearedDateLines.values().next().value;
+            if (oldest !== undefined) userClearedDateLines.delete(oldest);
+          }
+          userClearedDateLines.add(keyLine);
+        }
+      }
+    }
+
+    // Auto-stamp `[date YYYY-MM-DD]` once when the user finishes a valid statement line with Enter
+    // (unless they already hand-stamped a date or explicitly deleted the date from this line).
+    let effectiveValue = value;
+    let effectiveCursor = cursor;
+    let stampedOnNewline = false;
+    if (
+      value.length === prevActive.length + 1 &&
+      cursor >= 1 &&
+      value.charCodeAt(cursor - 1) === 10 &&
+      value.slice(0, cursor - 1) === prevActive.slice(0, cursor - 1) &&
+      value.slice(cursor) === prevActive.slice(cursor - 1)
+    ) {
+      const nextNlRaw = prevActive.indexOf("\n", cursor - 1);
+      const nextNl = nextNlRaw < 0 ? prevActive.length : nextNlRaw;
+      if (prevActive.slice(cursor - 1, nextNl).trim().length === 0) {
+        const prevNl = prevActive.lastIndexOf("\n", cursor - 2);
+        const lineStart = prevNl < 0 ? 0 : prevNl + 1;
+        const finishedLine = prevActive.slice(lineStart, cursor - 1).trim();
+        if (finishedLine && !userClearedDateLines.has(finishedLine)) {
+          let lineNum = 1;
+          for (let i = 0; i < cursor - 1; i++) {
+            if (value.charCodeAt(i) === 10) lineNum++;
+          }
+          const stamped = stampStatementLineDateInSource(value, lineNum, todayIsoDate());
+          if (stamped !== value) {
+            effectiveValue = stamped;
+            effectiveCursor = cursor + (stamped.length - value.length);
+            stampedOnNewline = true;
+          }
+        }
+      }
+    }
+
     const key = scopeDraftKey($.model.scriptScope, $.model.currentChapter);
     const existingBase =
       isScoped &&
@@ -466,8 +524,8 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
           ? spliceScopedScript($.model.source, $.model.scriptScope, $.model.currentChapter, "")
           : "";
     const nextSource = isScoped
-      ? spliceScopedScript(existingBase, $.model.scriptScope, $.model.currentChapter, value)
-      : value;
+      ? spliceScopedScript(existingBase, $.model.scriptScope, $.model.currentChapter, effectiveValue)
+      : effectiveValue;
     const scriptCtx = buildScriptCompleteContext(
       nextSource,
       $.model.layers,
@@ -475,9 +533,19 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       $.model.currentChapter,
       activeHumanActor({ ...$.model, source: nextSource, presetId: "saved" }),
     );
-    const items = tools ? tools.completeScript(value, cursor, $.model.translation, demoStudyProvider, scriptCtx) : [];
+    const items = tools
+      ? tools.completeScript(effectiveValue, effectiveCursor, $.model.translation, demoStudyProvider, scriptCtx)
+      : [];
     const nextRev = $.model.syncEditRev + 1;
     const nextModel = { ...$.model, source: nextSource, presetId: "saved", syncEditRev: nextRev };
+    const extraCmds: AppCmd[] = stampedOnNewline
+      ? [
+          HtmlCommand.select(ScriptEditorRef, () => Msg.Noop(), {
+            start: effectiveCursor,
+            end: effectiveCursor,
+          }),
+        ]
+      : [];
     if (isScoped) {
       return $.evolve({
         source: nextSource,
@@ -486,25 +554,28 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
           chapter: key,
           baseSource: existingBase,
           sourceSnapshot: nextSource,
-          text: value,
+          text: effectiveValue,
         },
-        editorCursor: cursor,
+        editorCursor: effectiveCursor,
         editorFocused: true,
         editorCompleteOpen: items.length > 0,
         editorCompleteIndex: 0,
         syncEditRev: nextRev,
-      }).run(...persistSourceCmds($.model, nextModel, nextRev));
+      }).run(...persistSourceCmds($.model, nextModel, nextRev), ...extraCmds);
     }
     return $.evolve({
-      source: value,
+      source: effectiveValue,
       presetId: "saved",
       chapterEditorDraft: null,
-      editorCursor: cursor,
+      editorCursor: effectiveCursor,
       editorFocused: true,
       editorCompleteOpen: items.length > 0,
       editorCompleteIndex: 0,
       syncEditRev: nextRev,
-    }).run(...persistSourceCmds($.model, { ...$.model, source: value, presetId: "saved", syncEditRev: nextRev }, nextRev));
+    }).run(
+      ...persistSourceCmds($.model, { ...$.model, source: effectiveValue, presetId: "saved", syncEditRev: nextRev }, nextRev),
+      ...extraCmds,
+    );
   },
   EditorCursorMoved: ($, { cursor }) => $.evolve({ editorCursor: cursor }),
   EditorFocusChanged: ($, { focused }) => $.evolve({ editorFocused: focused }),

@@ -22,12 +22,13 @@ pub use legend::{
     suggest_script_keywords, suggest_script_keywords_json, ScriptLegend, ScriptLegendItem,
 };
 pub use mutations::{
-    append_ref_to_chain, apply_diagnostic_fix, apply_gui_mark, apply_gui_phrase_mark,
-    apply_gui_read, apply_gui_xref, apply_mutation_json, apply_rule, chain_hops_to_json,
+    append_ref_to_chain, apply_diagnostic_fix, apply_gui_mark, apply_gui_mark_dated,
+    apply_gui_phrase_mark, apply_gui_phrase_mark_dated, apply_gui_read, apply_gui_xref,
+    apply_gui_xref_dated, apply_mutation_json, apply_rule, chain_hops_to_json,
     chains_containing_verse, delete_lines, extract_scoped_script, insert_into_ref_block,
     passage_touch_history, sanitize_author_slug, splice_scoped_script, split_trailing_bracket,
-    touch_history_to_json, update_human_header_actor, update_note_lines, verify_line, ChainHop,
-    ScopedScriptSlice, TouchEvent,
+    stamp_statement_line_date, touch_history_to_json, update_human_header_actor, update_note_lines,
+    verify_line, ChainHop, ScopedScriptSlice, TouchEvent,
 };
 pub use parser::{
     blame_from_json, format_document, parse_actor, parse_document, parsed_document_from_json,
@@ -500,6 +501,52 @@ chain "Beta"
         let r1 = order_document(undated, OrderMode::Recent);
         let r2 = order_document(&r1, OrderMode::Recent);
         assert_eq!(r1, r2, "Recent must be idempotent on undated blocks");
+
+        // Same-day ties in Recent preserve top-to-bottom document order instead of Genesis->Revelation
+        let same_day = "v11n eng\nby human:dylan\n\n@REV.22.20\n  note \"Latest today\" [date 2026-12-18]\n\n@GEN.1.1\n  note \"Earlier today\" [date 2026-12-18]\n\n@PSA.23.1\n  note \"Yesterday\" [date 2026-12-17]\n";
+        let recent_same = order_document(same_day, OrderMode::Recent);
+        assert!(
+            recent_same.find("@REV.22.20").unwrap() < recent_same.find("@GEN.1.1").unwrap()
+                && recent_same.find("@GEN.1.1").unwrap() < recent_same.find("@PSA.23.1").unwrap(),
+            "Recent preserves same-day document order while keeping newer dates above older dates"
+        );
+    }
+
+    #[test]
+    fn newline_date_stamping_and_overrides() {
+        let src = "by human:dylan\n\n@ROM.8.28\n  mark gold\n  note \"All things work together\" #grace\n  xref -> GEN.50.20 [rel parallel]\n  note \"Hand dated\" [date 2023-05-01]\n  note \"AI verified\" [by ai:claude, verified human:dylan 2025-04-01]\n  read 2026-12-15\n  note: #study\n    - bullet line\n  note \"Unclosed quote\n\nrule \"Auto\"\n  where text ~ /grace/i\n  mark gold #grace\n";
+        // Line 4: `  mark gold` -> stamped
+        let s1 = stamp_statement_line_date(src, 4, "2026-12-18");
+        assert!(s1.contains("  mark gold [date 2026-12-18]"));
+        // Line 5: `  note "..." #grace` -> stamped
+        let s2 = stamp_statement_line_date(&s1, 5, "2026-12-18");
+        assert!(s2.contains("  note \"All things work together\" #grace [date 2026-12-18]"));
+        // Line 6: existing `[rel parallel]` -> merges `, date 2026-12-18`
+        let s3 = stamp_statement_line_date(&s2, 6, "2026-12-18");
+        assert!(s3.contains("  xref -> GEN.50.20 [rel parallel, date 2026-12-18]"));
+        // Line 7: hand-stamped `[date 2023-05-01]` -> untouched
+        assert_eq!(stamp_statement_line_date(&s3, 7, "2026-12-18"), s3);
+        // Line 8: verified date -> untouched
+        assert_eq!(stamp_statement_line_date(&s3, 8, "2026-12-18"), s3);
+        // Line 9: read line -> untouched
+        assert_eq!(stamp_statement_line_date(&s3, 9, "2026-12-18"), s3);
+        // Line 10: multiline note header `note: #study` -> stamped
+        let s4 = stamp_statement_line_date(&s3, 10, "2026-12-18");
+        assert!(s4.contains("  note: #study [date 2026-12-18]"));
+        // Line 11: multiline note body bullet -> untouched
+        assert_eq!(stamp_statement_line_date(&s4, 11, "2026-12-18"), s4);
+        // Line 12: incomplete unclosed quote -> untouched
+        assert_eq!(stamp_statement_line_date(&s4, 12, "2026-12-18"), s4);
+        // Line 16: `mark gold #grace` inside `rule` block -> untouched!
+        assert_eq!(stamp_statement_line_date(&s4, 16, "2026-12-18"), s4);
+
+        // GUI mark creation stamps date & places new @REF block at top, while in-place style swap preserves existing date
+        let existing = "by human:dylan\n\n@GEN.1.1\n  note \"Earlier\" [date 2026-12-18]\n";
+        let m1 = apply_gui_mark_dated(existing, "REV.22.20", "gold", "human:dylan", Some("2026-12-18"));
+        assert!(m1.contains("  mark gold [date 2026-12-18]"));
+        assert!(m1.find("@REV.22.20").unwrap() < m1.find("@GEN.1.1").unwrap(), "new GUI @REF block inserts at top");
+        let m2 = apply_gui_mark_dated(&m1, "REV.22.20", "blue", "human:dylan", Some("2026-12-20"));
+        assert!(m2.contains("  mark blue [date 2026-12-18]"), "in-place style replace preserves original date");
     }
 
     #[test]

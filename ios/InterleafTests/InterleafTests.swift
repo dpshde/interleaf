@@ -960,4 +960,37 @@ by human:dylan
         XCTAssertTrue(passageLeaf.contains("@GEN.1.1-2"))
         XCTAssertTrue(InterleafFFI.parseDocument(passageLeaf).diagnostics.isEmpty)
     }
+
+    func testNewlineDateStampingAndSameDayRecentOrdering() {
+        let raw = """
+by human:dylan
+
+@ROM.8.28
+  mark gold
+  note "Hand dated" [date 2023-05-01]
+  note "Fresh thought" #grace
+
+rule "Auto"
+  where text ~ /grace/i
+  mark gold #grace
+"""
+        let s1 = LeafMutations.stampStatementLineDate(source: raw, lineNum: 4, date: "2026-12-18")
+        XCTAssertTrue(s1.contains("  mark gold [date 2026-12-18]"))
+        // Hand-stamped date must never be overwritten
+        XCTAssertEqual(LeafMutations.stampStatementLineDate(source: s1, lineNum: 5, date: "2026-12-18"), s1)
+        // Fresh undated note gets stamped
+        let s2 = LeafMutations.stampStatementLineDate(source: s1, lineNum: 6, date: "2026-12-18")
+        XCTAssertTrue(s2.contains("  note \"Fresh thought\" #grace [date 2026-12-18]"))
+        // Statement inside `rule` block must NOT be stamped
+        XCTAssertEqual(LeafMutations.stampStatementLineDate(source: s2, lineNum: 10, date: "2026-12-18"), s2)
+
+        // GUI mark stamps date and inserts new @REF block at top, preserving same-day Recent order
+        let base = "v11n eng\nby human:dylan\n\n@GEN.1.1\n  note \"Earlier today\" [date 2026-12-18]\n"
+        let withRev = LeafMutations.applyGuiMark(source: base, ref: "REV.22.20", style: .gold, actor: "human:dylan", date: "2026-12-18")
+        XCTAssertTrue(withRev.contains("  mark gold [date 2026-12-18]"))
+        let ordered = InterleafFFI.orderDocument(withRev, mode: .recent)
+        let revPos = ordered.range(of: "@REV.22.20")!.lowerBound
+        let genPos = ordered.range(of: "@GEN.1.1")!.lowerBound
+        XCTAssertTrue(revPos < genPos, "Recent ordering preserves same-day top-most block instead of Genesis->Revelation")
+    }
 }

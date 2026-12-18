@@ -246,6 +246,7 @@ fn merge_tags(base: &[String], extra: &[String]) -> Vec<String> {
 
 #[derive(Default)]
 struct RefBucket {
+    first_pos: usize,
     marks: Vec<(String, Option<String>, Option<String>, Vec<String>, Blame)>,
     xrefs: Vec<(String, bool, String, Blame)>,
     notes: Vec<(String, Vec<String>, Blame)>,
@@ -662,6 +663,7 @@ pub fn combine_documents_to_source(
         .collect();
 
     let mut buckets: BTreeMap<String, RefBucket> = BTreeMap::new();
+    let mut next_bucket_pos = 0usize;
     let mut seen_marks = HashSet::new();
     let mut seen_xrefs = HashSet::new();
     let mut seen_notes = HashSet::new();
@@ -697,7 +699,11 @@ pub fn combine_documents_to_source(
                         skipped_duplicates += 1;
                         continue;
                     }
-                    let entry = buckets.entry(ref_str.clone()).or_default();
+                    let entry = buckets.entry(ref_str.clone()).or_insert_with(|| {
+                        let pos = next_bucket_pos;
+                        next_bucket_pos += 1;
+                        RefBucket { first_pos: pos, ..Default::default() }
+                    });
                     entry.marks.push((
                         style.clone(),
                         quote.clone(),
@@ -717,7 +723,11 @@ pub fn combine_documents_to_source(
                         skipped_duplicates += 1;
                         continue;
                     }
-                    let entry = buckets.entry(from.clone()).or_default();
+                    let entry = buckets.entry(from.clone()).or_insert_with(|| {
+                        let pos = next_bucket_pos;
+                        next_bucket_pos += 1;
+                        RefBucket { first_pos: pos, ..Default::default() }
+                    });
                     entry.xrefs.push((
                         to.clone(),
                         *bidirectional,
@@ -733,7 +743,11 @@ pub fn combine_documents_to_source(
                         skipped_duplicates += 1;
                         continue;
                     }
-                    let entry = buckets.entry(ref_str.clone()).or_default();
+                    let entry = buckets.entry(ref_str.clone()).or_insert_with(|| {
+                        let pos = next_bucket_pos;
+                        next_bucket_pos += 1;
+                        RefBucket { first_pos: pos, ..Default::default() }
+                    });
                     entry.notes.push((
                         text.clone(),
                         merged,
@@ -752,7 +766,11 @@ pub fn combine_documents_to_source(
                         skipped_duplicates += 1;
                         continue;
                     }
-                    let entry = buckets.entry(ref_str.clone()).or_default();
+                    let entry = buckets.entry(ref_str.clone()).or_insert_with(|| {
+                        let pos = next_bucket_pos;
+                        next_bucket_pos += 1;
+                        RefBucket { first_pos: pos, ..Default::default() }
+                    });
                     entry.reads.push((
                         date.clone(),
                         plan.clone(),
@@ -807,10 +825,10 @@ pub fn combine_documents_to_source(
                 let (_, la) = ba.date_bounds();
                 let (_, lb) = bb.date_bounds();
                 match (la.is_empty(), lb.is_empty()) {
-                    (true, true) => compare_canonical_ref(a, b),
+                    (true, true) => ba.first_pos.cmp(&bb.first_pos),
                     (true, false) => std::cmp::Ordering::Greater,
                     (false, true) => std::cmp::Ordering::Less,
-                    (false, false) => lb.cmp(&la).then_with(|| compare_canonical_ref(a, b)),
+                    (false, false) => lb.cmp(&la).then_with(|| ba.first_pos.cmp(&bb.first_pos)),
                 }
             }
             OrderMode::Canonical => compare_canonical_ref(a, b),
@@ -818,10 +836,10 @@ pub fn combine_documents_to_source(
                 let (ea, _) = ba.date_bounds();
                 let (eb, _) = bb.date_bounds();
                 match (ea.is_empty(), eb.is_empty()) {
-                    (true, true) => compare_canonical_ref(a, b),
+                    (true, true) => ba.first_pos.cmp(&bb.first_pos),
                     (true, false) => std::cmp::Ordering::Greater,
                     (false, true) => std::cmp::Ordering::Less,
-                    (false, false) => ea.cmp(&eb).then_with(|| compare_canonical_ref(a, b)),
+                    (false, false) => ea.cmp(&eb).then_with(|| ba.first_pos.cmp(&bb.first_pos)),
                 }
             }
         }

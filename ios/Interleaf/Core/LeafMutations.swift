@@ -26,14 +26,31 @@ enum LeafMutations {
         InterleafFFI.applyMutation(["op": "insertIntoRefBlock", "source": source, "ref": ref, "stmt": stmt])
     }
 
-    static func applyGuiMark(source: String, ref: String, style: MarkStyle, actor: String = "human:reader") -> String {
+    static func stampStatementLineDate(source: String, lineNum: Int, date: String = todayISO()) -> String {
         InterleafFFI.applyMutation([
+            "op": "stampStatementLineDate",
+            "source": source,
+            "lineNum": lineNum,
+            "date": date,
+        ])
+    }
+
+    static func applyGuiMark(
+        source: String,
+        ref: String,
+        style: MarkStyle,
+        actor: String = "human:reader",
+        date: String? = todayISO()
+    ) -> String {
+        var payload: [String: Any] = [
             "op": "applyGuiMark",
             "source": source,
             "ref": ref,
             "style": style.rawValue,
             "actor": actor,
-        ])
+        ]
+        if let date { payload["date"] = date }
+        return InterleafFFI.applyMutation(payload)
     }
 
     static func applyGuiPhraseMark(
@@ -42,7 +59,8 @@ enum LeafMutations {
         style: MarkStyle,
         phrase: String,
         actor: String = "human:reader",
-        translation: BibleTranslation? = nil
+        translation: BibleTranslation? = nil,
+        date: String? = todayISO()
     ) -> String {
         var payload: [String: Any] = [
             "op": "applyGuiPhraseMark",
@@ -53,6 +71,7 @@ enum LeafMutations {
             "actor": actor,
         ]
         if let tr = translation { payload["tr"] = tr.rawValue }
+        if let date { payload["date"] = date }
         return InterleafFFI.applyMutation(payload)
     }
 
@@ -62,7 +81,8 @@ enum LeafMutations {
         targetRef: String,
         actor: String = "human:reader",
         bidirectional: Bool = false,
-        rel: String? = nil
+        rel: String? = nil,
+        date: String? = todayISO()
     ) -> String {
         var payload: [String: Any] = [
             "op": "applyGuiXref",
@@ -73,6 +93,7 @@ enum LeafMutations {
             "bidirectional": bidirectional,
         ]
         if let rel { payload["rel"] = rel }
+        if let date { payload["date"] = date }
         return InterleafFFI.applyMutation(payload)
     }
 
@@ -180,7 +201,11 @@ enum LeafMutations {
                     if remainder.hasPrefix("\"") {
                         let doc = InterleafFFI.parseDocument(source)
                         let meta = doc.header.by != actor && !remainder.contains("[") ? " [by \(actor)]" : ""
-                        return insertIntoRefBlock(source: source, ref: ref, stmt: "  mark \(style.rawValue) \(remainder)\(meta)")
+                        let rawStmt = "  mark \(style.rawValue) \(remainder)\(meta)"
+                        let probe = "by \(actor)\n\n@\(ref)\n\(rawStmt)\n"
+                        let probeLines = stampStatementLineDate(source: probe, lineNum: 4).components(separatedBy: "\n")
+                        let stampedLine = probeLines.count > 3 ? probeLines[3] : rawStmt
+                        return insertIntoRefBlock(source: source, ref: ref, stmt: stampedLine)
                     }
                     return applyGuiPhraseMark(source: source, ref: ref, style: style, phrase: remainder, actor: actor)
                 }
@@ -210,7 +235,8 @@ enum LeafMutations {
         }
 
         let doc = InterleafFFI.parseDocument(source)
-        let meta = doc.header.by != actor ? " [by \(actor)]" : ""
+        let today = todayISO()
+        let meta = doc.header.by != actor ? " [by \(actor), date \(today)]" : " [date \(today)]"
         var textBody = trimmed
         if lower.hasPrefix("note ") {
             textBody = String(input.dropFirst(5)).trimmingCharacters(in: CharacterSet(charactersIn: " \""))
