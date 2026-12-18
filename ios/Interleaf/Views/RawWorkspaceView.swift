@@ -14,7 +14,7 @@ struct RawWorkspaceView: View {
     @State private var lastSyncedSource: String = ""
     @State private var lastSyncedChapter: String = ""
     @State private var cursorUTF16: Int = 0
-    @State private var pendingInsert: PendingLegendInsert? = nil
+    @State private var editorBridge = LeafEditorBridge()
 
     private static let isoDayFormatter: DateFormatter = {
         let df = DateFormatter()
@@ -131,7 +131,7 @@ struct RawWorkspaceView: View {
                     edge: .top,
                     onTapItem: { item in
                         InterleafHaptics.detent()
-                        pendingInsert = PendingLegendInsert(id: UUID(), item: item)
+                        editorBridge.applyLegendInsert(item)
                     }
                 )
             }
@@ -146,8 +146,7 @@ struct RawWorkspaceView: View {
                     ? "No annotations in \(BibleCanon.humanRefLabel(store.currentChapter)) yet — type @\(store.currentChapter).1 or switch to All"
                     : "by human:reader",
                 keyboardVisible: keyboardVisible,
-                pendingInsert: pendingInsert,
-                onConsumeInsert: { pendingInsert = nil },
+                bridge: editorBridge,
                 onOpenRef: { canonicalRef in
                     store.openRefFromRaw(canonicalRef)
                 }
@@ -162,7 +161,7 @@ struct RawWorkspaceView: View {
                     edge: .bottom,
                     onTapItem: { item in
                         InterleafHaptics.detent()
-                        pendingInsert = PendingLegendInsert(id: UUID(), item: item)
+                        editorBridge.applyLegendInsert(item)
                     }
                 )
             }
@@ -181,7 +180,7 @@ struct RawWorkspaceView: View {
             syncChapterDraft(force: true)
         }
         .onChange(of: store.source) { _, newVal in
-            if newVal != lastSyncedSource {
+            if newVal != lastSyncedSource && newVal != editorBridge.lastLocalSource {
                 syncChapterDraft(force: true)
             }
         }
@@ -195,6 +194,7 @@ struct RawWorkspaceView: View {
             set: { newValue in
                 store.presetId = "saved"
                 if store.rawScope == .all {
+                    editorBridge.lastLocalSource = newValue
                     lastSyncedSource = newValue
                     store.source = newValue
                 } else {
@@ -212,6 +212,7 @@ struct RawWorkspaceView: View {
                         chapterRef: store.currentChapter,
                         editedChapterText: newValue
                     )
+                    editorBridge.lastLocalSource = spliced
                     lastSyncedSource = spliced
                     store.source = spliced
                 }
@@ -229,6 +230,7 @@ struct RawWorkspaceView: View {
                 chapterRef: store.currentChapter,
                 editedChapterText: ""
             )
+            editorBridge.lastLocalSource = store.source
             lastSyncedSource = store.source
             lastSyncedChapter = store.currentChapter
         }
@@ -329,9 +331,17 @@ struct RawWorkspaceView: View {
     }
 }
 
-struct PendingLegendInsert: Equatable {
-    let id: UUID
-    let item: ScriptLegendItem
+/// Direct imperative bridge from keyword rail taps into `LeafSyntaxEditor.Coordinator`,
+/// avoiding synchronous `@State` mutations inside `updateUIView` and preventing trimmed chapter-splice echoes.
+@MainActor
+final class LeafEditorBridge {
+    weak var coordinator: LeafSyntaxEditor.Coordinator?
+    var lastLocalSource: String = ""
+
+    func applyLegendInsert(_ item: ScriptLegendItem) {
+        guard let coordinator, let tv = coordinator.textView else { return }
+        coordinator.applyLegendInsert(item, in: tv)
+    }
 }
 
 /// Flat, tactile Uncut Washi rail cell press feedback (zero bounce, zero drop shadow).
@@ -461,8 +471,7 @@ struct LeafSyntaxEditor: UIViewRepresentable {
     let palette: ThemePalette
     let placeholder: String
     let keyboardVisible: Bool
-    var pendingInsert: PendingLegendInsert? = nil
-    var onConsumeInsert: (() -> Void)? = nil
+    var bridge: LeafEditorBridge? = nil
     var onOpenRef: ((String) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {
@@ -488,6 +497,7 @@ struct LeafSyntaxEditor: UIViewRepresentable {
         tv.delegate = context.coordinator
         context.coordinator.textView = tv
         context.coordinator.lastSyncedText = text
+        bridge?.coordinator = context.coordinator
 
         let refTap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleRefTap(_:)))
         refTap.cancelsTouchesInView = true
@@ -500,22 +510,13 @@ struct LeafSyntaxEditor: UIViewRepresentable {
     func updateUIView(_ tv: UITextView, context: Context) {
         context.coordinator.parent = self
         context.coordinator.textView = tv
+        bridge?.coordinator = context.coordinator
         if tv.backgroundColor != palette.uiBg { tv.backgroundColor = palette.uiBg }
         if tv.tintColor != palette.uiAccent { tv.tintColor = palette.uiAccent }
 
         let desiredInset = UIEdgeInsets(top: 16, left: 16, bottom: keyboardVisible ? 20 : 112, right: 16)
         if tv.textContainerInset != desiredInset {
             tv.textContainerInset = desiredInset
-        }
-
-        // Apply any tapped keyword legend chip cleanly in-place without scroll jumps
-        if let pending = pendingInsert, pending.id != context.coordinator.lastConsumedInsertId {
-            context.coordinator.lastConsumedInsertId = pending.id
-            context.coordinator.applyLegendInsert(pending.item, in: tv)
-            DispatchQueue.main.async {
-                self.onConsumeInsert?()
-            }
-            return
         }
 
         // Ignore echo updates triggered by our own local keystrokes (prevents cursor & scroll jumps)
@@ -673,11 +674,14 @@ struct LeafSyntaxEditor: UIViewRepresentable {
             let caretOffset = max(0, min(rawCaret, updatedNS.length))
 
             isUpdating = true
+            if !tv.isFirstResponder {
+                tv.becomeFirstResponder()
+            }
             let savedOffset = tv.contentOffset
             tv.textStorage.replaceCharacters(in: range, with: item.insert)
             let highlightRange = NSRange(
                 location: max(0, start - 1),
-                length: min((tv.textStorage.length) - max(0, start - 1), max(1, insertNS.length + 2))
+                length: min(tv.textStorage.length - max(0, start - 1), max(1, insertNS.length + 2))
             )
             LeafHighlighter.applyHighlightingInPlace(
                 to: tv.textStorage,
@@ -686,16 +690,14 @@ struct LeafSyntaxEditor: UIViewRepresentable {
                 fontSize: 14.5
             )
             tv.typingAttributes = LeafHighlighter.baseSourceAttributes(palette: parent.palette, fontSize: 14.5)
-            tv.selectedRange = NSRange(location: min(caretOffset, tv.textStorage.length), length: 0)
+            let clampedCaret = min(caretOffset, tv.textStorage.length)
+            tv.selectedRange = NSRange(location: clampedCaret, length: 0)
             tv.contentOffset = savedOffset
             lastSyncedText = updated
             isUpdating = false
 
-            if !tv.isFirstResponder {
-                tv.becomeFirstResponder()
-            }
             parent.text = updated
-            parent.cursorUTF16 = tv.selectedRange.location
+            parent.cursorUTF16 = clampedCaret
         }
 
         func textViewDidChange(_ textView: UITextView) {
