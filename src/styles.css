@@ -1572,6 +1572,24 @@ body.is-dock-dragging * {
   margin: 4px 0 14px;
 }
 
+.chapter-head-row:has(> .prev-chap-inline-btn) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+}
+
+.chapter-head-row:has(> .prev-chap-inline-btn) > .chapter-heading {
+  justify-self: start;
+}
+
+.chapter-head-row:has(> .prev-chap-inline-btn) > .prev-chap-inline-btn {
+  justify-self: center;
+}
+
+.chapter-head-row:has(> .prev-chap-inline-btn) > .chapter-head-actions {
+  justify-self: end;
+}
+
 .chapter-head-actions {
   display: inline-flex;
   align-items: center;
@@ -7255,6 +7273,15 @@ body.is-dock-dragging * {
   .chapter-head-row {
     flex-wrap: wrap;
     row-gap: 6px;
+  }
+
+  .chapter-head-row:has(> .prev-chap-inline-btn) {
+    display: flex;
+    align-items: baseline;
+  }
+
+  .chapter-head-row:has(> .prev-chap-inline-btn) > .prev-chap-inline-btn {
+    margin: 0 auto;
   }
 
   .chapter-heading {

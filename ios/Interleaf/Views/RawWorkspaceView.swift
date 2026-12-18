@@ -1502,10 +1502,12 @@ struct LeafSyntaxEditor: UIViewRepresentable {
                     let newLineRange = updated.lineRange(for: NSRange(location: clampedLoc, length: 0))
                     let newLine = updated.substring(with: newLineRange)
                     if !Self.lineContainsDateTag(newLine) {
-                        let key = newLine.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if !key.isEmpty {
+                        let keyTrimmed = newLine.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !keyTrimmed.isEmpty {
+                            let prefixBeforeLine = updated.substring(to: newLineRange.location)
+                            let clearedLineNum = prefixBeforeLine.reduce(1) { $0 + ($1 == "\n" ? 1 : 0) }
                             if userClearedDateLines.count >= 64 { userClearedDateLines.removeAll() }
-                            userClearedDateLines.insert(key)
+                            userClearedDateLines.insert("\(clearedLineNum):\(keyTrimmed)")
                         }
                     }
                 }
@@ -1523,10 +1525,9 @@ struct LeafSyntaxEditor: UIViewRepresentable {
             let finishedLineRange = NSRange(location: lineRange.location, length: range.location - lineRange.location)
             let finishedLine = ns.substring(with: finishedLineRange)
             let finishedTrimmed = finishedLine.trimmingCharacters(in: .whitespaces)
-            guard !finishedTrimmed.isEmpty, !userClearedDateLines.contains(finishedTrimmed) else { return true }
-
             let prefixBeforeCaret = ns.substring(to: range.location)
             let lineNum = prefixBeforeCaret.reduce(1) { $0 + ($1 == "\n" ? 1 : 0) }
+            guard !finishedTrimmed.isEmpty, !userClearedDateLines.contains("\(lineNum):\(finishedTrimmed)") else { return true }
             let stampedSource = LeafMutations.stampStatementLineDate(source: raw, lineNum: lineNum)
             guard stampedSource != raw else { return true }
 

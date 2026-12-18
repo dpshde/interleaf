@@ -2536,15 +2536,15 @@ export const App = AppDef.make({
                     chapterDisplayTitle(chapKey, model.viewV11n),
                     hasPendingChapAi ? h.span.class("chap-ai-dot").children("·") : null,
                   ),
+                chapIdx === 0 && prevChap
+                  ? h.button
+                      .class("chapter-meta-btn prev-chap-inline-btn")
+                      .attr("type", "button")
+                      .attr("title", `Load previous chapter (${humanRefLabel(prevChap)})`)
+                      .on("click", Msg.PrependPrevChapter())
+                      .children(icon(h, I.arrowUp, 12), humanRefLabel(prevChap))
+                  : null,
                 h.div.class("chapter-head-actions").children(
-                  chapIdx === 0 && prevChap
-                    ? h.button
-                        .class("chapter-meta-btn prev-chap-inline-btn")
-                        .attr("type", "button")
-                        .attr("title", `Load previous chapter (${humanRefLabel(prevChap)})`)
-                        .on("click", Msg.PrependPrevChapter())
-                        .children(icon(h, I.arrowUp, 12), humanRefLabel(prevChap))
-                    : null,
                   isFirstChapOfBook && visibleBookNotes.length > 0
                     ? h.button
                         .class("chapter-meta-btn", sel?.canonical === chapBookCode && "is-selected")

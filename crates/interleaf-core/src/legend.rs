@@ -459,7 +459,7 @@ fn book_ref_items(
                         items.push(
                             ScriptLegendItem::new(
                                 "↳ note:",
-                                "\n  note:\n    ",
+                                format!("\n  note: [date {}]\n    ", today),
                                 "keyword",
                                 "Start note in block",
                                 replace_end,
@@ -523,7 +523,7 @@ fn book_ref_items(
                         items.push(
                             ScriptLegendItem::new(
                                 "↳ note:",
-                                "\n  note:\n    ",
+                                format!("\n  note: [date {}]\n    ", today),
                                 "keyword",
                                 "Add study note",
                                 replace_end,
@@ -1510,9 +1510,10 @@ fn suggest_script_keywords_inner(
                 None => "Statement".to_string(),
             };
             let read_insert = format!("read {} ", today);
+            let note_insert = format!("note: [date {}]\n    ", today);
             let candidates: [(&str, &str, &str, usize); 4] = [
                 ("mark", "mark ", "Highlight verse or phrase", 0),
-                ("note:", "note:\n    ", "Add study note", 0),
+                ("note:", note_insert.as_str(), "Add study note", 0),
                 ("xref", "xref -> ", "Link another passage", 0),
                 ("read", read_insert.as_str(), "Log reading date", 0),
             ];
@@ -1784,7 +1785,7 @@ fn suggest_script_keywords_inner(
             ),
             ScriptLegendItem::new(
                 "note:",
-                "  note:\n    ",
+                format!("  note: [date {}]\n    ", today),
                 "keyword",
                 "Note in block",
                 clamped_u16,
@@ -1906,7 +1907,7 @@ mod tests {
         let leg = suggest_script_keywords(src, src.encode_utf16().count(), Some("ROM.8"), Some("2026-12-17"));
         assert_eq!(leg.context, "statement");
         assert!(leg.items.iter().any(|i| i.token == "mark"));
-        assert!(leg.items.iter().any(|i| i.token == "note:" && i.insert == "note:\n    "));
+        assert!(leg.items.iter().any(|i| i.token == "note:" && i.insert == "note: [date 2026-12-17]\n    "));
         assert!(!leg.items.iter().any(|i| i.token == "note"), "only single canonical note: chip is offered");
         assert!(leg.items.iter().any(|i| i.token == "xref"));
         assert!(leg.items.iter().any(|i| i.token == "read" && i.insert == "read 2026-12-17 "));

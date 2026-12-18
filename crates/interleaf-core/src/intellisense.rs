@@ -3289,7 +3289,7 @@ fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSenseResult {
                         true,
                     ),
                     ("xref <->", "xref <-> ".to_string(), "bidirectional cross-reference".to_string(), true),
-                    ("note:", "note:\n    ".to_string(), "study note (prose or - outline)".to_string(), false),
+                    ("note:", format!("note: [date {}]\n    ", today), "study note (prose or - outline)".to_string(), false),
                     ("read", read_ins, "log date you read this passage".to_string(), false),
                 ];
                 let items: Vec<IntelliSenseItem> = candidates
@@ -3669,7 +3669,7 @@ fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSenseResult {
                                         .with_chain(true),
                                         IntelliSenseItem::new(
                                             "note:",
-                                            "note:\n    ",
+                                            format!("note: [date {}]\n    ", today),
                                             format!("Note on {}", human),
                                             "quote",
                                             trimmed_start_u16,
@@ -3820,7 +3820,7 @@ fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSenseResult {
                     let in_scope = ref_in_scope(&parsed.canonical, anchor);
                     let new_block_note = IntelliSenseItem::new(
                         format!("@{} → note:", parsed.canonical),
-                        format!("@{}\n  note:{}\n    {}", parsed.canonical, tag_suffix, body),
+                        format!("@{}\n  note:{} [date {}]\n    {}", parsed.canonical, tag_suffix, today, body),
                         format!("Note on {} — \"{}\"", human, preview),
                         "sigil",
                         line_start_u16,
@@ -3829,7 +3829,7 @@ fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSenseResult {
                     .with_chain(false);
                     let linked_note = IntelliSenseItem::new(
                         format!("note: [[{}]] …", parsed.canonical),
-                        format!("note:{}\n    [[{}]] {}", tag_suffix, parsed.canonical, body),
+                        format!("note:{} [date {}]\n    [[{}]] {}", tag_suffix, today, parsed.canonical, body),
                         format!("Note in @{} linking {}", anchor, human),
                         "quote",
                         trimmed_start_u16,
@@ -3857,7 +3857,7 @@ fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSenseResult {
                             label: "Outline note:".to_string(),
                             items: vec![IntelliSenseItem::new(
                                 "note: (outline)",
-                                format!("note:\n    - {}", linked_b),
+                                format!("note: [date {}]\n    - {}", today, linked_b),
                                 "Start multi-line note: with this bullet",
                                 "keyword",
                                 trimmed_start_u16,
@@ -3876,7 +3876,7 @@ fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSenseResult {
                     let mut items = vec![
                         IntelliSenseItem::new(
                             "note:",
-                            format!("note:{}\n    {}", tag_suffix, linked_body),
+                            format!("note:{} [date {}]\n    {}", tag_suffix, today, linked_body),
                             format!("Wrap as study note — \"{}\"", preview),
                             "quote",
                             trimmed_start_u16,
@@ -3885,7 +3885,7 @@ fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSenseResult {
                         .with_chain(false),
                         IntelliSenseItem::new(
                             "note: (outline)",
-                            format!("note:{}\n    - {}", tag_suffix, linked_body),
+                            format!("note:{} [date {}]\n    - {}", tag_suffix, today, linked_body),
                             "Wrap as bulleted outline note",
                             "keyword",
                             trimmed_start_u16,
@@ -4091,7 +4091,7 @@ fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSenseResult {
                         items: vec![
                             IntelliSenseItem::new(
                                 format!("@{} → note:", parsed.canonical),
-                                format!("@{}\n  note:{}\n    {}", parsed.canonical, tag_suffix, linked_body),
+                                format!("@{}\n  note:{} [date {}]\n    {}", parsed.canonical, tag_suffix, today, linked_body),
                                 format!("Note on {} — \"{}\"", human, preview),
                                 "quote",
                                 line_start_u16,
@@ -4100,7 +4100,7 @@ fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSenseResult {
                             .with_chain(false),
                             IntelliSenseItem::new(
                                 format!("@{} → note: (outline)", parsed.canonical),
-                                format!("@{}\n  note:{}\n    - {}", parsed.canonical, tag_suffix, linked_body),
+                                format!("@{}\n  note:{} [date {}]\n    - {}", parsed.canonical, tag_suffix, today, linked_body),
                                 format!("Bulleted outline note on {}", human),
                                 "keyword",
                                 line_start_u16,
@@ -4123,7 +4123,7 @@ fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSenseResult {
                         label: "Outline note:".to_string(),
                         items: vec![IntelliSenseItem::new(
                             "note: (outline)",
-                            format!("  note:\n    - {}", linked_b),
+                            format!("  note: [date {}]\n    - {}", today, linked_b),
                             "Start indented multi-line note: with this bullet",
                             "keyword",
                             line_start_u16,
@@ -4156,7 +4156,7 @@ fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSenseResult {
         if blk.active_anchor.is_some() && (line_prefix.is_empty() || single_word_alpha) {
             let block_cands: [(&str, String, &str, bool); 5] = [
                 ("mark", "  mark ".to_string(), "Highlight in block", true),
-                ("note:", "  note:\n    ".to_string(), "Add study note in block", false),
+                ("note:", format!("  note: [date {}]\n    ", today), "Add study note in block", false),
                 ("xref ->", "  xref -> ".to_string(), "Cross-reference in block", true),
                 ("xref <->", "  xref <-> ".to_string(), "Bidirectional cross-reference in block", true),
                 ("read", format!("  read {} ", today), "Log reading date", false),
@@ -6375,8 +6375,8 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(rn.context, "grab_bcv_note");
-        assert_eq!(rn.items[0].insert_text, "@HAG.1\n  note: #obedience\n    God calls them to rebuild");
-        assert_eq!(rn.items[1].insert_text, "@HAG.1\n  note: #obedience\n    - God calls them to rebuild");
+        assert_eq!(rn.items[0].insert_text, "@HAG.1\n  note: #obedience [date 2026-12-18]\n    God calls them to rebuild");
+        assert_eq!(rn.items[1].insert_text, "@HAG.1\n  note: #obedience [date 2026-12-18]\n    - God calls them to rebuild");
 
         // 2. `ref` under `@`: external -> xref, same -> highlight, narrower sub-ref -> `@sub\n  mark gold`
         let ext = "@HAG.1\n  Mat 6:33";
@@ -6472,7 +6472,7 @@ mod tests {
             cursor_utf16: bullet.encode_utf16().count(),
             ..Default::default()
         });
-        assert_eq!(bul_res.items[0].insert_text, "note:\n    - Consider your ways");
+        assert_eq!(bul_res.items[0].insert_text, "note: [date 2026-12-18]\n    - Consider your ways");
 
         let prose_under = "@HAG.1\n  Echoes Mat 6:33";
         let pu_res = complete_leaf(&IntelliSenseRequest {
@@ -6481,7 +6481,7 @@ mod tests {
             cursor_utf16: prose_under.encode_utf16().count(),
             ..Default::default()
         });
-        assert_eq!(pu_res.items[0].insert_text, "note:\n    Echoes [[MAT.6.33]]");
+        assert_eq!(pu_res.items[0].insert_text, "note: [date 2026-12-18]\n    Echoes [[MAT.6.33]]");
         assert!(pu_res.items.iter().any(|i| i.insert_text == "xref -> MAT.6.33 "));
 
         // 7. Inline Notes composer: bare `gold` -> `mark gold `; same ref `Rom 8:1` -> `mark gold `
@@ -6598,14 +6598,14 @@ mod tests {
         for (line, expected, expect_prefix_label) in [
             ("ma", "@ROM.8.1\n  mark ", "mark"),
             ("mark", "@ROM.8.1\n  mark ", "mark"),
-            ("no", "@ROM.8.1\n  note:\n    ", "note:"),
-            ("note", "@ROM.8.1\n  note:\n    ", "note:"),
+            ("no", "@ROM.8.1\n  note: [date 2026-12-18]\n    ", "note:"),
+            ("note", "@ROM.8.1\n  note: [date 2026-12-18]\n    ", "note:"),
             ("xr", "@ROM.8.1\n  xref -> ", "xref ->"),
             ("xref", "@ROM.8.1\n  xref -> ", "xref ->"),
             ("re", "@ROM.8.1\n  read 2026-12-18 ", "read"),
             ("read", "@ROM.8.1\n  read 2026-12-18 ", "read"),
             ("gold", "@ROM.8.1\n  mark gold ", "mark gold"),
-            ("- Consider your ways", "@ROM.8.1\n  note:\n    - Consider your ways", "note: (outline)"),
+            ("- Consider your ways", "@ROM.8.1\n  note: [date 2026-12-18]\n    - Consider your ways", "note: (outline)"),
         ] {
             let src = format!("@ROM.8.1\n{}", line);
             let res = complete_leaf(&IntelliSenseRequest {

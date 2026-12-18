@@ -529,7 +529,7 @@ by human:dylan
         )
         XCTAssertEqual(stmt.context, "statement")
         XCTAssertTrue(stmt.items.contains { $0.token == "mark" })
-        XCTAssertTrue(stmt.items.contains { $0.token == "note:" && $0.insert == "note:\n    " })
+        XCTAssertTrue(stmt.items.contains { $0.token == "note:" && $0.insert == "note: [date 2026-12-17]\n    " })
         XCTAssertFalse(stmt.items.contains { $0.token == "note" })
         XCTAssertTrue(stmt.items.contains { $0.token == "xref" })
 

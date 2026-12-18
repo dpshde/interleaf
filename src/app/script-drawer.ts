@@ -950,8 +950,13 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       const nextLineEndRaw = value.indexOf("\n", nextLineStart);
       const nextLine = value.slice(nextLineStart, nextLineEndRaw < 0 ? value.length : nextLineEndRaw);
       if (/\bdate\s+\d{4}-\d{2}-\d{2}\b/.test(prevLine) && !/\bdate\s+\d{4}-\d{2}-\d{2}\b/.test(nextLine)) {
-        const keyLine = nextLine.trim();
-        if (keyLine) {
+        const keyTrimmed = nextLine.trim();
+        if (keyTrimmed) {
+          let clearedLineNum = 1;
+          for (let i = 0; i < nextLineStart; i++) {
+            if (value.charCodeAt(i) === 10) clearedLineNum++;
+          }
+          const keyLine = `${clearedLineNum}:${keyTrimmed}`;
           if (userClearedDateLines.size >= 64) {
             const oldest = userClearedDateLines.values().next().value;
             if (oldest !== undefined) userClearedDateLines.delete(oldest);
@@ -979,11 +984,11 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
         const prevNl = prevActive.lastIndexOf("\n", cursor - 2);
         const lineStart = prevNl < 0 ? 0 : prevNl + 1;
         const finishedLine = prevActive.slice(lineStart, cursor - 1).trim();
-        if (finishedLine && !userClearedDateLines.has(finishedLine)) {
-          let lineNum = 1;
-          for (let i = 0; i < cursor - 1; i++) {
-            if (value.charCodeAt(i) === 10) lineNum++;
-          }
+        let lineNum = 1;
+        for (let i = 0; i < cursor - 1; i++) {
+          if (value.charCodeAt(i) === 10) lineNum++;
+        }
+        if (finishedLine && !userClearedDateLines.has(`${lineNum}:${finishedLine}`)) {
           const stamped = stampStatementLineDateInSource(value, lineNum, todayIsoDate());
           if (stamped !== value) {
             effectiveValue = stamped;
