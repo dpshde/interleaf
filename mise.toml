@@ -42,7 +42,7 @@ depends = ["sync:packages", "sync:agentic"]
 run = "echo 'Interleaf packages, WASM bridges, and agentic/docs assets are in sync.'"
 
 [tasks."pkg:version"]
-description = "Bump version in lockstep across crates/Cargo.toml, interleaf-import, Cargo.lock, packages/interleaf, and root package.json (e.g. `mise run pkg:version -- 0.2.0`)"
+description = "Bump SemVer in lockstep across Cargo, Cargo.lock, npm, root package.json, and iOS Xcode project (e.g. `mise run pkg:version -- patch|minor|major|0.2.0`)"
 run = "node scripts/sync-packages.mjs --version"
 
 [tasks.build]
@@ -193,7 +193,7 @@ description = "Build the single zero-CGo leaf CLI, Bubbletea TUI & MCP binary in
 depends = ["wasm"]
 dir = "cli"
 env = { CGO_ENABLED = "0" }
-run = "mkdir -p bin && go build -ldflags='-s -w' -o bin/leaf ./cmd/leaf"
+run = 'mkdir -p bin && ver="${LEAF_VERSION:-$(node ../scripts/version.mjs --full)}" && go build -ldflags="-s -w -X main.version=${ver}" -o bin/leaf ./cmd/leaf'
 
 [tasks."tui:install"]
 description = "Install the Go CLI, Bubbletea TUI & MCP binary (`leaf`) into ~/.local/bin (or $GOBIN)"
@@ -220,7 +220,7 @@ dir = "cli"
 env = { CGO_ENABLED = "0" }
 run = """
 rm -rf dist && mkdir -p dist
-ver="${LEAF_VERSION:-0.1.0}"
+ver="${LEAF_VERSION:-$(node ../scripts/version.mjs --semver)}"
 for target in darwin/arm64 darwin/amd64 linux/arm64 linux/amd64; do
   os="${target%/*}"
   arch="${target#*/}"

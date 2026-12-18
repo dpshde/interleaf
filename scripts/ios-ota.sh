@@ -163,7 +163,11 @@ if [[ "$SERVE_ONLY" -eq 0 ]]; then
     PROV_ARGS=()
   fi
 
-  echo "==> Archiving Interleaf for iOS (team: $TEAM_ID, bundle: $BUNDLE_ID)..."
+  DERIVED_VERSION="${IOS_MARKETING_VERSION:-$(node "$ROOT_DIR/scripts/version.mjs" --semver 2>/dev/null || echo "0.1.0")}"
+  DERIVED_BUILD="${IOS_BUILD_NUMBER:-$(node "$ROOT_DIR/scripts/version.mjs" --build 2>/dev/null || git -C "$ROOT_DIR" rev-list --count HEAD 2>/dev/null || echo "1")}"
+  GIT_SHA="$(node "$ROOT_DIR/scripts/version.mjs" --sha 2>/dev/null || git -C "$ROOT_DIR" rev-parse --short HEAD 2>/dev/null || echo "unknown")"
+
+  echo "==> Archiving Interleaf v${DERIVED_VERSION} (${DERIVED_BUILD}) [${GIT_SHA}] for iOS (team: $TEAM_ID, bundle: $BUNDLE_ID)..."
   rm -rf "$ARCHIVE_PATH" "$EXPORT_DIR"
   xcodebuild \
     -project "$PROJ" \
@@ -171,6 +175,8 @@ if [[ "$SERVE_ONLY" -eq 0 ]]; then
     -configuration Release \
     -destination "generic/platform=iOS" \
     -archivePath "$ARCHIVE_PATH" \
+    MARKETING_VERSION="$DERIVED_VERSION" \
+    CURRENT_PROJECT_VERSION="$DERIVED_BUILD" \
     ${SIGN_ARGS[@]+"${SIGN_ARGS[@]}"} \
     ${AUTH_ARGS[@]+"${AUTH_ARGS[@]}"} \
     ${PROV_ARGS[@]+"${PROV_ARGS[@]}"} \
@@ -246,15 +252,20 @@ if [[ ! -f "$OTA_DIR/Interleaf.ipa" ]]; then
   exit 1
 fi
 
-# 3. Read version metadata from archive (or fallback to Info.plist)
+# 3. Read version metadata from archive (or fallback to deterministic git version)
+DERIVED_VERSION="${DERIVED_VERSION:-${IOS_MARKETING_VERSION:-$(node "$ROOT_DIR/scripts/version.mjs" --semver 2>/dev/null || echo "0.1.0")}}"
+DERIVED_BUILD="${DERIVED_BUILD:-${IOS_BUILD_NUMBER:-$(node "$ROOT_DIR/scripts/version.mjs" --build 2>/dev/null || git -C "$ROOT_DIR" rev-list --count HEAD 2>/dev/null || echo "1")}}"
+GIT_SHA="${GIT_SHA:-$(node "$ROOT_DIR/scripts/version.mjs" --sha 2>/dev/null || git -C "$ROOT_DIR" rev-parse --short HEAD 2>/dev/null || echo "unknown")}"
 INFO_PLIST="$ARCHIVE_PATH/Products/Applications/Interleaf.app/Info.plist"
 if [[ ! -f "$INFO_PLIST" ]]; then
   INFO_PLIST="$IOS_DIR/Interleaf/Info.plist"
 fi
 APP_BUNDLE_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$INFO_PLIST" 2>/dev/null || echo "$BUNDLE_ID")"
 if [[ "$APP_BUNDLE_ID" == *'$('* ]]; then APP_BUNDLE_ID="$BUNDLE_ID"; fi
-APP_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$INFO_PLIST" 2>/dev/null || echo "0.1.0")"
-APP_BUILD="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$INFO_PLIST" 2>/dev/null || echo "1")"
+APP_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$INFO_PLIST" 2>/dev/null || echo "$DERIVED_VERSION")"
+if [[ -z "$APP_VERSION" || "$APP_VERSION" == *'$('* ]]; then APP_VERSION="$DERIVED_VERSION"; fi
+APP_BUILD="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$INFO_PLIST" 2>/dev/null || echo "$DERIVED_BUILD")"
+if [[ -z "$APP_BUILD" || "$APP_BUILD" == *'$('* ]]; then APP_BUILD="$DERIVED_BUILD"; fi
 APP_TITLE="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' "$INFO_PLIST" 2>/dev/null || echo "Interleaf")"
 IPA_SIZE="$(du -h "$OTA_DIR/Interleaf.ipa" | awk '{print $1}')"
 
@@ -354,7 +365,7 @@ cat > "$OTA_DIR/index.html" <<EOF
       <img class="icon" src="./icon-512.png" alt="Interleaf icon" />
       <div>
         <h1>${APP_TITLE}</h1>
-        <p class="meta">v${APP_VERSION} (${APP_BUILD}) · ${IPA_SIZE}</p>
+        <p class="meta">v${APP_VERSION} (${APP_BUILD}) · ${GIT_SHA} · ${IPA_SIZE}</p>
       </div>
     </div>
     <a class="cta" href="${ITMS_URL}">Install on iPhone</a>

@@ -50,6 +50,7 @@ export default defineConfig(({ mode }) => ({
         "!/robots.txt",
         "!/sitemap.xml",
         "!/llms.txt",
+        "!/version.json",
         "!/SPEC.md",
         "!/docs/docs.css",
         "!/docs/docs.js",

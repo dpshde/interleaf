@@ -11,6 +11,25 @@ const NPM_PKG_PATH = path.join(ROOT, "packages/interleaf/package.json");
 const ROOT_PKG_PATH = path.join(ROOT, "package.json");
 const ROOT_LICENSE_PATH = path.join(ROOT, "LICENSE");
 const NPM_LICENSE_PATH = path.join(ROOT, "packages/interleaf/LICENSE");
+const IOS_PBXPROJ_PATH = path.join(ROOT, "ios/Interleaf.xcodeproj/project.pbxproj");
+const IOS_PROJ_GEN_SCRIPT = path.join(ROOT, "scripts/generate-ios-xcodeproj.py");
+
+function bumpSemver(current, spec) {
+  const m = /^(\d+)\.(\d+)\.(\d+)/.exec(current || "");
+  if (!m) throw new Error(`Cannot bump non-semver current version: "${current}"`);
+  const [major, minor, patch] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  if (spec === "patch") return `${major}.${minor}.${patch + 1}`;
+  if (spec === "minor") return `${major}.${minor + 1}.0`;
+  if (spec === "major") return `${major + 1}.0.0`;
+  return spec;
+}
+
+function readIosMarketingVersion(pbxproj) {
+  const matches = Array.from(pbxproj.matchAll(/MARKETING_VERSION = ([^;]+);/g), (m) => m[1].trim());
+  if (matches.length === 0) return null;
+  const unique = new Set(matches);
+  return unique.size === 1 ? matches[0] : `MISMATCH(${Array.from(unique).join(", ")})`;
+}
 
 function parseArgs(argv) {
   let nextVersion = null;
@@ -70,11 +89,13 @@ function syncLicense() {
   return false;
 }
 
-const { nextVersion } = parseArgs(process.argv.slice(2));
+const { nextVersion: rawNextVersion } = parseArgs(process.argv.slice(2));
 
-if (nextVersion !== null) {
+if (rawNextVersion !== null) {
+  const currentVersion = readWorkspaceVersion(fs.readFileSync(CARGO_WORKSPACE_PATH, "utf8"));
+  const nextVersion = bumpSemver(currentVersion, rawNextVersion);
   if (!SEMVER_RE.test(nextVersion)) {
-    console.error(`Invalid semver version: "${nextVersion}" (expected e.g. 0.2.0)`);
+    console.error(`Invalid semver version: "${rawNextVersion}" (expected patch | minor | major | e.g. 0.2.0)`);
     process.exit(1);
   }
 
@@ -92,13 +113,18 @@ if (nextVersion !== null) {
 
   syncLicense();
 
+  // Keep ios/Interleaf.xcodeproj MARKETING_VERSION aligned with package.json
+  if (fs.existsSync(IOS_PROJ_GEN_SCRIPT)) {
+    execFileSync("python3", [IOS_PROJ_GEN_SCRIPT], { cwd: ROOT, stdio: "inherit" });
+  }
+
   // Keep crates/Cargo.lock aligned with the bumped workspace version
   execFileSync("cargo", ["metadata", "--manifest-path", CARGO_WORKSPACE_PATH, "--format-version", "1"], {
     stdio: ["ignore", "ignore", "inherit"],
   });
 
   console.log(
-    `Updated Interleaf package version to ${nextVersion} across crates/Cargo.toml, crates/interleaf-import/Cargo.toml, crates/Cargo.lock, packages/interleaf/package.json, and package.json.`,
+    `Updated Interleaf version to ${nextVersion} across crates/Cargo.toml, crates/interleaf-import/Cargo.toml, crates/Cargo.lock, packages/interleaf/package.json, package.json, and ios/Interleaf.xcodeproj.`,
   );
   process.exit(0);
 }
@@ -112,6 +138,9 @@ const versions = {
   ),
   "packages/interleaf/package.json": JSON.parse(fs.readFileSync(NPM_PKG_PATH, "utf8")).version,
   "package.json": JSON.parse(fs.readFileSync(ROOT_PKG_PATH, "utf8")).version,
+  ...(fs.existsSync(IOS_PBXPROJ_PATH)
+    ? { "ios/Interleaf.xcodeproj (MARKETING_VERSION)": readIosMarketingVersion(fs.readFileSync(IOS_PBXPROJ_PATH, "utf8")) }
+    : {}),
 };
 
 const unique = new Set(Object.values(versions));
@@ -120,11 +149,11 @@ if (unique.size !== 1 || unique.has(null) || unique.has(undefined)) {
   for (const [k, v] of Object.entries(versions)) {
     console.error(`  ${k}: ${v}`);
   }
-  console.error("Run `mise run pkg:version -- <semver>` to align all packages cleanly.");
+  console.error("Run `mise run pkg:version -- <patch|minor|major|semver>` to align all packages cleanly.");
   process.exit(1);
 }
 
 const [ver] = Array.from(unique);
 console.log(
-  `Packages synced at v${ver} (Cargo crates, packages/interleaf, root workspace${licenseUpdated ? ", LICENSE refreshed" : ""}).`,
+  `Packages synced at v${ver} (Cargo crates, packages/interleaf, root workspace, iOS project${licenseUpdated ? ", LICENSE refreshed" : ""}).`,
 );

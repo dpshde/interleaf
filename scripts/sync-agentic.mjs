@@ -5,6 +5,7 @@ import path from "path";
 import zlib from "zlib";
 import { buildDocs } from "./build-docs.mjs";
 import { buildOpenApiSpec } from "./openapi-spec.mjs";
+import { getVersionInfo } from "./version.mjs";
 
 const ROOT = process.cwd();
 const PUBLIC = path.join(ROOT, "public");
@@ -28,6 +29,22 @@ copyFile("editors/interleaf.tmLanguage.json", "editors/interleaf.tmLanguage.json
 copyFile("examples/romans-8-study.leaf", "examples/romans-8-study.leaf");
 copyFile("examples/strongs-chesed.leaf", "examples/strongs-chesed.leaf");
 const skillBytes = copyFile("skills/interleaf/SKILL.md", "skills/interleaf/SKILL.md");
+
+// 1b. Emit deterministic build version manifest (`/version.json`) derived from package.json + git
+const versionInfo = getVersionInfo();
+fs.writeFileSync(
+  path.join(PUBLIC, "version.json"),
+  JSON.stringify(
+    {
+      version: versionInfo.version,
+      build: versionInfo.build,
+      sha: versionInfo.sha,
+      full: versionInfo.full,
+    },
+    null,
+    2,
+  ) + "\n",
+);
 copyFile("skills/interleaf/SKILL.md", ".well-known/agent-skills/interleaf/SKILL.md");
 copyFile("src/core/interleaf_wasm.wasm", "interleaf_wasm.wasm");
 copyFile("packages/interleaf/index.js", "interleaf-core.mjs");
@@ -882,6 +899,11 @@ fs.writeFileSync(
     "/sw.js",
     "  Cache-Control: no-cache",
     "  Service-Worker-Allowed: /",
+    "",
+    "/version.json",
+    "  Content-Type: application/json; charset=utf-8",
+    "  Cache-Control: no-cache",
+    "  Access-Control-Allow-Origin: *",
     "",
     "/assets/*",
     "  Cache-Control: public, max-age=31536000, immutable",

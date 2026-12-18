@@ -30,3 +30,24 @@ if [ -n "$DRIFTED" ]; then
   echo "" >&2
   exit 1
 fi
+
+# Non-blocking background iOS IPA archive + Ad-Hoc sign + Cloudflare R2 upload on push to main (macOS only).
+# Set INTERLEAF_SKIP_IOS_OTA=1 to skip for a push.
+PUSHED_MAIN_SHA=""
+ZERO_SHA="0000000000000000000000000000000000000000"
+while read -r _local_ref local_sha remote_ref _remote_sha; do
+  if [ "$remote_ref" = "refs/heads/main" ] && [ -n "$local_sha" ] && [ "$local_sha" != "$ZERO_SHA" ]; then
+    PUSHED_MAIN_SHA="$local_sha"
+  fi
+done
+
+if [ -n "$PUSHED_MAIN_SHA" ] \
+  && [ "$(uname -s)" = "Darwin" ] \
+  && [ "${CI:-0}" != "1" ] \
+  && [ "${CI:-false}" != "true" ] \
+  && [ "${INTERLEAF_SKIP_IOS_OTA:-0}" != "1" ] \
+  && [ -x "scripts/ios-ota-bg.sh" ]; then
+  SHORT_SHA="$(printf '%s' "$PUSHED_MAIN_SHA" | cut -c1-7)"
+  nohup ./scripts/ios-ota-bg.sh "$PUSHED_MAIN_SHA" >>/tmp/interleaf-ios-ota.log 2>&1 </dev/null &
+  echo "[pre-push] Queued background iOS OTA IPA upload for ${SHORT_SHA} (log: /tmp/interleaf-ios-ota.log; INTERLEAF_SKIP_IOS_OTA=1 to skip)." >&2
+fi

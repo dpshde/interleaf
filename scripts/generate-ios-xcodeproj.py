@@ -5,12 +5,22 @@ targeting iOS 26.0 (Liquid Glass) with InterleafCore.xcframework, bundled fonts,
 and direct references to git-tracked src/data/ JSON datasets (zero asset duplication).
 """
 import hashlib
+import json
 import os
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 IOS_DIR = os.path.join(ROOT, "ios")
 PROJ_DIR = os.path.join(IOS_DIR, "Interleaf.xcodeproj")
 PBXPROJ = os.path.join(PROJ_DIR, "project.pbxproj")
+
+
+def read_marketing_version() -> str:
+    pkg_path = os.path.join(ROOT, "package.json")
+    with open(pkg_path, "r", encoding="utf-8") as f:
+        return str(json.load(f).get("version", "0.1.0")).strip()
+
+
+MARKETING_VERSION = read_marketing_version()
 
 
 def uid(seed: str) -> str:
@@ -476,7 +486,7 @@ def build_pbxproj() -> str:
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.1.0;
+				MARKETING_VERSION = {MARKETING_VERSION};
 				PRODUCT_BUNDLE_IDENTIFIER = dev.dpshade.interleaf;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -501,7 +511,7 @@ def build_pbxproj() -> str:
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.1.0;
+				MARKETING_VERSION = {MARKETING_VERSION};
 				PRODUCT_BUNDLE_IDENTIFIER = dev.dpshade.interleaf;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = NO;
