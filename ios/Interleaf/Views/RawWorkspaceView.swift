@@ -110,9 +110,10 @@ struct RawWorkspaceView: View {
 
             let activeText = store.rawScope == .all ? store.source : chapterDraft
             let activeFullLine = resolvedActiveFullLine(in: activeText)
+            let isEditing = keyboardVisible || editorBridge.isEditing
             // Only show syntax hits on finished lines (never flag the line the user is actively typing on)
             let visibleDiags = diags.filter { d in
-                !(keyboardVisible && activeFullLine != nil && d.line == activeFullLine)
+                !(isEditing && activeFullLine != nil && d.line == activeFullLine)
             }
             let legend = InterleafFFI.suggestScriptKeywords(
                 source: activeText,
@@ -215,6 +216,10 @@ struct RawWorkspaceView: View {
                     editorBridge.lastLocalSource = spliced
                     lastSyncedSource = spliced
                     store.source = spliced
+                    chapterLineMap = LeafMutations.extractChapterScriptSlice(
+                        source: spliced,
+                        chapterRef: store.currentChapter
+                    ).lineMap
                 }
             }
         )
@@ -237,14 +242,38 @@ struct RawWorkspaceView: View {
     }
 
     private func resolvedActiveFullLine(in activeText: String) -> Int? {
+        let lineMap: [Int?] = store.rawScope == .all
+            ? []
+            : (chapterLineMap.isEmpty
+                ? LeafMutations.extractChapterScriptSlice(source: store.source, chapterRef: store.currentChapter).lineMap
+                : chapterLineMap)
+        return Self.resolveActiveFullLine(
+            activeText: activeText,
+            cursorUTF16: cursorUTF16,
+            isAllScope: store.rawScope == .all,
+            chapterLineMap: lineMap
+        )
+    }
+
+    static func resolveActiveFullLine(
+        activeText: String,
+        cursorUTF16: Int,
+        isAllScope: Bool,
+        chapterLineMap: [Int?]
+    ) -> Int? {
         let ns = activeText as NSString
         let clamped = max(0, min(cursorUTF16, ns.length))
         let prefix = ns.substring(to: clamped)
         let localLine = prefix.reduce(1) { $0 + ($1 == "\n" ? 1 : 0) }
-        if store.rawScope == .all {
+        if isAllScope {
             return localLine
         }
-        let idx = localLine - 1
+        // Account for leading blank lines in chapterDraft that `splice_scoped_script` trims
+        let leadingBlankLines = activeText
+            .split(separator: "\n", omittingEmptySubsequences: false)
+            .prefix(while: { $0.trimmingCharacters(in: .whitespaces).isEmpty })
+            .count
+        let idx = localLine - 1 - leadingBlankLines
         if idx >= 0 && idx < chapterLineMap.count {
             return chapterLineMap[idx]
         }
@@ -337,6 +366,10 @@ struct RawWorkspaceView: View {
 final class LeafEditorBridge {
     weak var coordinator: LeafSyntaxEditor.Coordinator?
     var lastLocalSource: String = ""
+
+    var isEditing: Bool {
+        coordinator?.textView?.isFirstResponder == true
+    }
 
     func applyLegendInsert(_ item: ScriptLegendItem) {
         guard let coordinator, let tv = coordinator.textView else { return }
