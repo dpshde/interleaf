@@ -10,7 +10,7 @@
 }
 
 /* Weighted full-viewport snap scroll on desktop landing viewports */
-@media (min-width: 1024px) and (min-height: 660px) {
+@media (min-width: 1121px) and (min-height: 660px) {
   html.il-landing-snap,
   html.il-landing-snap body,
   html.il-landing-snap #app {
@@ -2972,6 +2972,27 @@
     min-height: auto;
   }
 
+  .il-sheet-right {
+    grid-template-rows: auto auto auto;
+  }
+
+  .il-right-stage {
+    height: auto;
+  }
+
+  .il-workbench {
+    grid-template-rows: auto auto;
+    height: auto;
+  }
+
+  .il-script-pane {
+    height: 300px;
+  }
+
+  .il-ui-pane {
+    overflow-y: visible;
+  }
+
   .il-mobile-reader-link {
     display: inline-flex;
   }
@@ -3007,11 +3028,19 @@
   }
 
   .il-left-main {
-    padding: 24px 20px 30px;
+    padding: 32px 20px 36px;
+  }
+
+  .il-sheet-right {
+    grid-template-rows: auto auto;
   }
 
   .il-right-stage {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .il-script-pane {
+    height: 270px;
   }
 
   .il-decade-rail {
@@ -3077,7 +3106,7 @@
   }
 
   .il-hero-copy {
-    padding-left: 0;
+    padding: 0;
     min-width: 0;
   }
 
@@ -3122,6 +3151,10 @@
     padding: 2px 0;
   }
 
+  .il-qblocks {
+    display: contents;
+  }
+
   .il-qselect {
     font-size: 15px;
     min-height: 34px;
@@ -3132,6 +3165,13 @@
   .il-compose-input,
   .il-ql-input {
     font-size: 16px;
+  }
+
+  .il-port-textarea,
+  .il-port-output {
+    height: 220px;
+    min-height: 220px;
+    max-height: 220px;
   }
 
   .il-port-tabs--sources {
@@ -3187,6 +3227,15 @@
     grid-column: 3;
   }
 
+  .il-res-prov[data-ai="true"],
+  .il-res-prov[data-verified="true"] {
+    grid-column: 1 / -1;
+    grid-row: 3;
+    justify-self: start;
+    flex-wrap: wrap;
+    margin-top: 2px;
+  }
+
   .il-res-chevron {
     grid-row: 1;
     grid-column: 4;
@@ -3219,8 +3268,29 @@
     border-top: 1px solid var(--w-rule-sumi);
   }
 
+  .il-section {
+    padding: 44px 20px;
+  }
+
+  .il-section-head {
+    margin-bottom: 28px;
+  }
+
+  .il-provenance-band {
+    padding: 44px 20px;
+  }
+
+  .il-footer {
+    padding: 40px 20px 48px;
+  }
+
   .il-timeline-steps {
     grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
+
+  .il-step-cell {
+    height: auto;
+    padding: 12px 8px;
   }
 
   .il-step-label {
@@ -3240,6 +3310,10 @@
 
   .il-anatomy-desc {
     white-space: normal;
+  }
+
+  .il-anatomy-stage:not(.il-anatomy-stage--after) .il-anatomy-stage-body {
+    height: auto;
   }
 
   .il-anatomy-detail,

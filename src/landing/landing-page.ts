@@ -1275,6 +1275,8 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
     if (autoCycleTimer !== null) window.clearInterval(autoCycleTimer);
     autoCycleTimer = window.setInterval(() => {
       if (!autoCycleEnabled || document.hidden || !isLandingVisible()) return;
+      const railRect = railEl.getBoundingClientRect();
+      if (railRect.bottom < 0 || railRect.top > window.innerHeight) return;
       const focused = document.activeElement;
       if (
         focused === qbTargetEl ||
@@ -2606,7 +2608,7 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
   let wheelResetTimer: number | null = null;
 
   function isDesktopSnapActive(): boolean {
-    return window.innerWidth >= 1024 && window.innerHeight >= 660;
+    return window.innerWidth > 1120 && window.innerHeight >= 660;
   }
 
   function currentNearestStop(): number {
