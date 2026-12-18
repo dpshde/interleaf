@@ -13,6 +13,7 @@ import {
   ExportMarkdownFile,
   ImportLeafFile,
   ImportWithWasm,
+  StartYouVersionOAuth,
 } from "../storage";
 import { getStudyTools } from "../study-tools-loader";
 import type { StudyTools } from "../study-tools-types";
@@ -63,6 +64,9 @@ export type ScriptImportExportMsgTag =
   | "CommitImportLayer"
   | "CommitImportReplace"
   | "CancelImport"
+  | "ImportYouVersion"
+  | "YouVersionOAuthFailed"
+  | "YouVersionImportCompleted"
   | "ToggleLayer"
   | "RemoveLayer"
   | "FoldLayerIntoPrimary"
@@ -145,6 +149,54 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
     $.evolve({ exportMenuOpen: false, pasteImportOpen: false }).run(
       ImportLeafFile.make().pipe(Command.map((file) => Msg.LoadedLeafFile({ file }))),
     ),
+  ImportYouVersion: ($) =>
+    $.evolve({
+      openPanel: "script",
+      scriptTab: "source",
+      exportMenuOpen: false,
+      pasteImportOpen: false,
+      pendingImport: null,
+      importError: null,
+      yvImporting: true,
+    }).run(
+      StartYouVersionOAuth.make().pipe(
+        Command.map((res) => (res.error ? Msg.YouVersionOAuthFailed({ error: res.error }) : Msg.Noop())),
+      ),
+    ),
+  YouVersionOAuthFailed: ($, { error }) =>
+    $.evolve({
+      yvImporting: false,
+      openPanel: "script",
+      scriptTab: "source",
+      importError: {
+        filename: "youversion-account.json",
+        format: "youversion-oauth",
+        error,
+        hint: "You can retry YouVersion OAuth, choose an exported file, or paste text directly.",
+        warnings: [],
+      },
+    }),
+  YouVersionImportCompleted: ($, { ok, filename, jsonText, error }) => {
+    if (!ok || !jsonText) {
+      return $.evolve({
+        yvImporting: false,
+        openPanel: "script",
+        scriptTab: "source",
+        importError: {
+          filename,
+          format: "youversion-oauth",
+          error: error ?? "Could not import notes from YouVersion.",
+          hint: "Try connecting YouVersion again, or paste/upload an exported file.",
+          warnings: [],
+        },
+      });
+    }
+    return $.evolve({ yvImporting: false, importError: null }).run(
+      ImportWithWasm.make({ filename, content: jsonText }).pipe(
+        Command.map((pending) => Msg.ImportReady({ pending })),
+      ),
+    );
+  },
   OpenPasteImport: ($) => {
     const fromOmni = $.model.openPanel === "omni";
     return $.evolve({
@@ -277,7 +329,7 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
       { commitSummary: `Replace with ${p.filename} (${p.format})` },
     );
   },
-  CancelImport: ($) => $.evolve({ pendingImport: null }),
+  CancelImport: ($) => $.evolve({ pendingImport: null, yvImporting: false }),
   ToggleLayer: ($, { id }) => {
     const nextLayers = $.model.layers.map((l) => (l.id === id ? { ...l, enabled: !l.enabled } : l));
     return $.evolve({ layers: nextLayers }).run(persistCmd({ ...$.model, layers: nextLayers }));
@@ -356,17 +408,31 @@ export function renderPasteImportBar(h: Html.H<Msg>, model: Model) {
   );
 }
 
+export function renderYouVersionImportingBar(h: Html.H<Msg>, model: Model) {
+  if (!model.yvImporting) return null;
+  return h.div.class("import-bar").attr("role", "status").children(
+    h.div.class("import-bar-head").children(
+      h.span.class("import-bar-title").children(
+        "Importing from YouVersion… ",
+        h.span.class("import-fmt-pill").children("oauth"),
+      ),
+      h.span.class("import-bar-meta").children("One-time read · token discarded immediately"),
+    ),
+  );
+}
+
 export function renderImportErrorBar(h: Html.H<Msg>, model: Model) {
   if (!model.importError) return null;
   const err = model.importError;
+  const isYvOAuth = err.format === "youversion-oauth";
   const extraWarnings = err.warnings.filter((w) => !err.error.includes(w));
   return h.div.class("import-error-bar").attr("role", "alert").children(
     h.div.class("import-bar-head").children(
       h.span.class("import-error-title").children(
         icon(h, I.info, 14),
-        h.span.children("Import could not be parsed"),
+        h.span.children(isYvOAuth ? "YouVersion import" : "Import could not be parsed"),
       ),
-      h.span.class("import-fmt-pill is-err").children(err.format),
+      h.span.class("import-fmt-pill is-err").children(isYvOAuth ? "youversion" : err.format),
     ),
     h.div.class("import-error-msg").children(err.error),
     h.div.class("import-error-hint").children(err.hint),
@@ -381,11 +447,24 @@ export function renderImportErrorBar(h: Html.H<Msg>, model: Model) {
       "Supported: .leaf · route.bible (.leaf, .jsonl) · Obsidian/Markdown (.md) · HTML (.html) · Olive Tree/Readwise CSV · YouVersion · Logos · TSK · JSON",
     ),
     h.div.class("import-bar-controls").children(
-      h.button
-        .class("drop-pill is-active")
-        .attr("type", "button")
-        .on("click", Msg.ImportLeaf())
-        .children("Try another file"),
+      isYvOAuth
+        ? h.button
+            .class("drop-pill is-active")
+            .attr("type", "button")
+            .on("click", Msg.ImportYouVersion())
+            .children("Retry YouVersion")
+        : h.button
+            .class("drop-pill is-active")
+            .attr("type", "button")
+            .on("click", Msg.ImportLeaf())
+            .children("Try another file"),
+      isYvOAuth
+        ? h.button
+            .class("drop-pill")
+            .attr("type", "button")
+            .on("click", Msg.ImportLeaf())
+            .children("Choose file…")
+        : null,
       h.button
         .class("drop-pill")
         .attr("type", "button")

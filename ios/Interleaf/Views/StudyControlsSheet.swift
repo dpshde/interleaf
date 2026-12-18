@@ -2,6 +2,7 @@ import SwiftUI
 
 /// Study Controls Sheet (`Files` | `History` | `Skill`) with thumb-reachable bottom Liquid Glass tab bar.
 struct StudyControlsSheet: View {
+    @Environment(\.openURL) private var openURL
     @Bindable var store: ReaderStore
     let onOpenFileImporter: () -> Void
 
@@ -10,6 +11,7 @@ struct StudyControlsSheet: View {
     @State private var copiedKind: String?
     @State private var expandedCommitIds: Set<String> = []
     @State private var cachedLocalDiffs: [String: LeafDiff] = [:]
+    @State private var youVersionOAuthEnabled = false
     @FocusState private var pasteFocused: Bool
 
     var body: some View {
@@ -118,6 +120,9 @@ struct StudyControlsSheet: View {
         }
         .tint(p.accent)
         .preferredColorScheme(store.theme.colorScheme)
+        .task {
+            await refreshYouVersionConfig()
+        }
     }
 
     // MARK: - Files Tab
@@ -396,6 +401,35 @@ struct StudyControlsSheet: View {
                                     .font(InterleafFonts.ui(13.5, weight: .semibold))
                             }
                             .foregroundStyle(p.ink)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 42)
+                            .background(p.cardBg, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                    .stroke(p.cardBorder, lineWidth: 1)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    if youVersionOAuthEnabled {
+                        Button {
+                            InterleafHaptics.tap()
+                            if let url = URL(string: "https://interleaf.bible/landing#portability") {
+                                openURL(url)
+                            }
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "book.closed")
+                                    .font(.system(size: 13))
+                                Text("Import from YouVersion")
+                                    .font(InterleafFonts.ui(13.5, weight: .semibold))
+                                Spacer(minLength: 0)
+                                Image(systemName: "arrow.up.right")
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundStyle(p.inkFaint)
+                            }
+                            .foregroundStyle(p.ink)
+                            .padding(.horizontal, 14)
                             .frame(maxWidth: .infinity)
                             .frame(height: 42)
                             .background(p.cardBg, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
@@ -1213,5 +1247,25 @@ struct StudyControlsSheet: View {
         let rel = RelativeDateTimeFormatter()
         rel.unitsStyle = .abbreviated
         return rel.localizedString(for: date, relativeTo: Date())
+    }
+
+    private struct YouVersionServerConfigPayload: Decodable {
+        let enabled: Bool
+    }
+
+    @MainActor
+    private func refreshYouVersionConfig() async {
+        guard let url = URL(string: "https://interleaf.bible/api/youversion/config") else { return }
+        var req = URLRequest(url: url)
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        req.timeoutInterval = 5
+        do {
+            let (data, response) = try await URLSession.shared.data(for: req)
+            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { return }
+            let decoded = try JSONDecoder().decode(YouVersionServerConfigPayload.self, from: data)
+            youVersionOAuthEnabled = decoded.enabled
+        } catch {
+            // Keep hidden quietly when offline or unavailable.
+        }
     }
 }

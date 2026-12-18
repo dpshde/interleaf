@@ -93,6 +93,7 @@ import {
   renderPasteImportBar,
   renderPendingImportBar,
   renderSkillTab,
+  renderYouVersionImportingBar,
   scriptImportExportHandlers,
   type ScriptImportExportMsgTag,
 } from "./script-import-export";
@@ -1474,7 +1475,15 @@ export function renderScriptDrawer(
     model.coldBackupConnected && model.coldBackupCommits.length > 0
       ? model.coldBackupCommits.length
       : model.commits.length;
-  const hasImportOverlay = Boolean(model.pasteImportOpen || model.importError || model.pendingImport);
+  const hasImportOverlay = Boolean(
+    model.pasteImportOpen || model.importError || model.pendingImport || model.yvImporting,
+  );
+  const isLocalHost =
+    typeof window !== "undefined" &&
+    (window.location.hostname.toLowerCase() === "localhost" ||
+      window.location.hostname === "127.0.0.1" ||
+      window.location.hostname === "[::1]");
+  const showYouVersionImport = model.yvOAuthEnabled || isLocalHost || model.yvImporting;
   const isDrilledIn = model.scriptTab !== "source" || hasImportOverlay;
   const isWide =
     model.scriptTab === "history" ||
@@ -1494,7 +1503,7 @@ export function renderScriptDrawer(
 
   const backMsg = model.pasteImportOpen
     ? Msg.ClosePasteImport()
-    : model.pendingImport
+    : model.pendingImport || model.yvImporting
       ? Msg.CancelImport()
       : model.importError
         ? Msg.DismissImportError()
@@ -1531,6 +1540,7 @@ export function renderScriptDrawer(
           )
         : null,
 
+      renderYouVersionImportingBar(h, model),
       renderPasteImportBar(h, model),
       renderImportErrorBar(h, model),
       renderPendingImportBar(h, model, allTags, tools),
@@ -1583,6 +1593,20 @@ export function renderScriptDrawer(
                     .attr("title", "Paste study text from clipboard")
                     .on("click", Msg.OpenPasteImport())
                     .children("Paste"),
+                  ...(showYouVersionImport
+                    ? [
+                        h.span.class("slip-dot").attr("aria-hidden", "true").children("·"),
+                        h.button
+                          .class("slip-inline-btn")
+                          .attr("type", "button")
+                          .attr(
+                            "title",
+                            "One-time OAuth import of your YouVersion notes and chapter highlights (token discarded immediately)",
+                          )
+                          .on("click", Msg.ImportYouVersion())
+                          .children("YouVersion"),
+                      ]
+                    : []),
                 ),
               ),
               h.div.class("slip-row").children(

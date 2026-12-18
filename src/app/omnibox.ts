@@ -981,6 +981,28 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
         action: Msg.OpenPasteImport(),
       },
     },
+    ...(model.yvOAuthEnabled ||
+    (typeof window !== "undefined" &&
+      (window.location.hostname.toLowerCase() === "localhost" ||
+        window.location.hostname === "127.0.0.1" ||
+        window.location.hostname === "[::1]"))
+      ? [
+          {
+            match: ["youversion", "oauth", "import", "bible.com", "highlights", "notes", "connect"],
+            entry: {
+              id: "a:import-youversion",
+              kind: "action" as const,
+              badge: "",
+              icon: "upload" as const,
+              ctaLabel: "Connect",
+              section: "Actions",
+              title: "Import from YouVersion",
+              subtitle: "One-time OAuth import of your YouVersion notes and chapter highlights",
+              action: Msg.ImportYouVersion(),
+            },
+          },
+        ]
+      : []),
     {
       match: ["graph", "xref", "xrefs", "network", "canvas", "mermaid", "map", "visual", "history", "timeline"],
       entry: {

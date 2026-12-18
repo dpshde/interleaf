@@ -324,6 +324,8 @@ export const App = AppDef.make({
       ghLogin: null,
       ghRepos: [],
       ghError: null,
+      yvOAuthEnabled: false,
+      yvImporting: false,
       syncEditRev: 0,
       translation: startTranslation,
       viewV11n: saved?.viewV11n ?? "eng",
@@ -358,6 +360,16 @@ export const App = AppDef.make({
             oauthCode: res.oauthCallback?.code ?? null,
             oauthInstallationId: res.oauthCallback?.installationId ?? null,
             oauthError: res.oauthError,
+            yvOAuthEnabled: res.yvOAuthEnabled,
+            yvCallback: res.yvCallback
+              ? {
+                  code: res.yvCallback.code,
+                  codeVerifier: res.yvCallback.codeVerifier,
+                  redirectUri: res.yvCallback.redirectUri,
+                  grantedPermissions: [...res.yvCallback.grantedPermissions],
+                }
+              : null,
+            yvError: res.yvError,
           }),
         ),
       ),

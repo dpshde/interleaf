@@ -2,6 +2,7 @@ import { Command } from "effect/ui";
 import { Html } from "effect/ui/html";
 import {
   CompleteGitHubOAuth,
+  CompleteYouVersionImport,
   ConnectRouteBibleAccount,
   DisconnectColdBackup,
   EnableColdBackupOAuthRepo,
@@ -650,6 +651,9 @@ export const syncHandlers: AppHandlerMap<SyncMsgTag> = {
     oauthCode,
     oauthInstallationId,
     oauthError,
+    yvOAuthEnabled,
+    yvCallback,
+    yvError,
   }) => {
     const nextSource = source && source.trim() ? source : $.model.source;
     const nextLayers = layers.length > 0 ? [...layers] : [...$.model.layers];
@@ -694,10 +698,65 @@ export const syncHandlers: AppHandlerMap<SyncMsgTag> = {
         ghOAuthEnabled: oauthEnabled,
         ghOAuthStep: "connecting",
         ghError: null,
+        yvOAuthEnabled,
+        yvImporting: false,
         openPanel: "script",
         scriptTab: "history",
       }).run(...cmds);
     }
+
+    if (yvCallback) {
+      cmds.push(
+        CompleteYouVersionImport.make({
+          code: yvCallback.code,
+          codeVerifier: yvCallback.codeVerifier,
+          redirectUri: yvCallback.redirectUri,
+          grantedPermissions: [...yvCallback.grantedPermissions],
+        }).pipe(
+          Command.map((res) =>
+            Msg.YouVersionImportCompleted({
+              ok: res.ok,
+              filename: res.filename,
+              jsonText: res.jsonText,
+              error: res.error,
+            }),
+          ),
+        ),
+      );
+      return $.evolve({
+        source: nextSource,
+        layers: nextLayers,
+        commits: nextCommits,
+        presetId: source && source.trim() ? "saved" : $.model.presetId,
+        obsFolderName: obsName,
+        obsLastSyncedAt: obsSyncedAt,
+        accountUserId: account?.userId ?? $.model.accountUserId,
+        accountUserName: account?.userName ?? $.model.accountUserName,
+        accountStatus: nextAccountStatus,
+        accountJustSignedIn,
+        accountError,
+        ghOAuthEnabled: oauthEnabled,
+        ghOAuthStep: "idle",
+        ghError: oauthError,
+        yvOAuthEnabled,
+        yvImporting: true,
+        importError: null,
+        pendingImport: null,
+        pasteImportOpen: false,
+        openPanel: "script",
+        scriptTab: "source",
+      }).run(...cmds);
+    }
+
+    const yvImportErr = yvError
+      ? {
+          filename: "youversion-account.json",
+          format: "youversion-oauth",
+          error: yvError,
+          hint: "Try connecting YouVersion again, or paste/upload a YouVersion export.",
+          warnings: [] as string[],
+        }
+      : $.model.importError;
 
     const fallbackStep = $.evolve({
       source: nextSource,
@@ -714,8 +773,11 @@ export const syncHandlers: AppHandlerMap<SyncMsgTag> = {
       ghOAuthEnabled: oauthEnabled,
       ghOAuthStep: "idle",
       ghError: oauthError,
-      openPanel: oauthError ? "script" : $.model.openPanel,
-      scriptTab: oauthError ? "history" : $.model.scriptTab,
+      yvOAuthEnabled,
+      yvImporting: false,
+      importError: yvImportErr,
+      openPanel: oauthError || yvError ? "script" : $.model.openPanel,
+      scriptTab: oauthError ? "history" : yvError ? "source" : $.model.scriptTab,
     });
     return cmds.length > 0 ? fallbackStep.run(...cmds) : fallbackStep;
   },

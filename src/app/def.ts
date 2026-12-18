@@ -346,6 +346,9 @@ export const Model = Schema.Struct({
   ghLogin: Schema.NullOr(Schema.String),
   ghRepos: Schema.Array(GitHubRepoItem),
   ghError: Schema.NullOr(Schema.String),
+  // Stateless one-shot YouVersion OAuth import state
+  yvOAuthEnabled: Schema.Boolean,
+  yvImporting: Schema.Boolean,
   syncEditRev: Schema.Number,
   // Reading preferences & lazy hydration state
   translation: Schema.Literals(["BSB", "KJV"]),
@@ -693,6 +696,14 @@ export const Msg = UiSchema.TaggedEnum({
   CommitImportLayer: {},
   CommitImportReplace: {},
   CancelImport: {},
+  ImportYouVersion: {},
+  YouVersionOAuthFailed: { error: Schema.String },
+  YouVersionImportCompleted: {
+    ok: Schema.Boolean,
+    filename: Schema.String,
+    jsonText: Schema.NullOr(Schema.String),
+    error: Schema.NullOr(Schema.String),
+  },
   ToggleLayer: { id: Schema.String },
   RemoveLayer: { id: Schema.String },
   FoldLayerIntoPrimary: { id: Schema.String },
@@ -723,6 +734,16 @@ export const Msg = UiSchema.TaggedEnum({
     oauthCode: Schema.NullOr(Schema.String),
     oauthInstallationId: Schema.NullOr(Schema.Number),
     oauthError: Schema.NullOr(Schema.String),
+    yvOAuthEnabled: Schema.Boolean,
+    yvCallback: Schema.NullOr(
+      Schema.Struct({
+        code: Schema.String,
+        codeVerifier: Schema.String,
+        redirectUri: Schema.String,
+        grantedPermissions: Schema.Array(Schema.String),
+      }),
+    ),
+    yvError: Schema.NullOr(Schema.String),
   },
   GitHubStartOAuth: { intent: Schema.Literals(["install", "signin"]) },
   GitHubOAuthFailed: { error: Schema.String },

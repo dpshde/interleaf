@@ -1526,4 +1526,50 @@ assert(
   "ToggleStrongsExpand must reveal all remaining Strong's chips and switch to Show fewer",
 );
 
+// Study Controls & Omnibox YouVersion OAuth discovery + state transitions
+const yvHydrated = step(booted.model, {
+  _tag: "VaultHydrated",
+  source: null,
+  layers: [],
+  commits: [],
+  oauthEnabled: false,
+  obsidianFolder: null,
+  account: null,
+  accountJustSignedIn: false,
+  accountError: null,
+  oauthCode: null,
+  oauthInstallationId: null,
+  oauthError: null,
+  yvOAuthEnabled: true,
+  yvCallback: null,
+  yvError: null,
+}).model;
+const yvControlsOpen = step(yvHydrated, { _tag: "TogglePanel", panel: "script" }).model;
+const yvControlsHtml = JSON.stringify(App.view(yvControlsOpen, {}));
+assert(
+  yvControlsHtml.includes('"YouVersion"') && yvControlsHtml.includes('"File"') && yvControlsHtml.includes('"Paste"'),
+  "Study Controls Import row must surface YouVersion alongside File and Paste when enabled",
+);
+const yvOmniOpen = step(step(yvHydrated, { _tag: "TogglePanel", panel: "omni" }).model, {
+  _tag: "OmniInput",
+  value: "youversion",
+}).model;
+const yvOmniHtml = JSON.stringify(App.view(yvOmniOpen, {}));
+assert(
+  yvOmniHtml.includes("Import from YouVersion"),
+  "Omnibox must surface Import from YouVersion when enabled",
+);
+const yvBusyState = step(yvHydrated, { _tag: "ImportYouVersion" }).model;
+assert(
+  yvBusyState.yvImporting === true && yvBusyState.openPanel === "script",
+  "ImportYouVersion must open Study Controls in importing state",
+);
+const yvErrState = step(yvBusyState, { _tag: "YouVersionOAuthFailed", error: "Cancelled by user." }).model;
+assert(
+  yvErrState.yvImporting === false &&
+    yvErrState.importError?.format === "youversion-oauth" &&
+    yvErrState.importError?.error === "Cancelled by user.",
+  "YouVersionOAuthFailed must clear importing state and surface calm error in Study Controls",
+);
+
 console.log(`PASS verify-app (${assertions} assertions)`);

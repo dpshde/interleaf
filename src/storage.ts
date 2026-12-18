@@ -31,6 +31,15 @@ import {
   type ColdBackupCommit,
   type ColdBackupStatus,
 } from "./core/account-sync";
+import {
+  completeYouVersionImport,
+  fetchYouVersionConfig,
+  formatYouVersionImportJson,
+  inspectYouVersionOAuthCallback,
+  startYouVersionOAuthImport,
+  stripYouVersionCallbackParams,
+  type YouVersionServerConfig,
+} from "./core/youversion-import";
 import { exportToCsv, exportToHtml, exportToJson, exportToMarkdown } from "./core/exporters";
 import {
   loadCachedRemoteSnapshot,
@@ -249,6 +258,7 @@ export function ensureFileDropBridge(): void {
 }
 
 let cachedOAuthServerCfg: GitHubOAuthServerConfig = { oauthEnabled: false, clientId: null, appSlug: null };
+let cachedYouVersionCfg: YouVersionServerConfig = { enabled: false, appKey: null, apiHost: "api.youversion.com" };
 let pendingOAuthSession: {
   readonly tokens: GitHubTokenBundle;
   readonly login: string;
@@ -409,6 +419,13 @@ export interface AccountConnectionView {
   readonly origin: string;
 }
 
+export interface YouVersionOAuthCallbackData {
+  readonly code: string;
+  readonly codeVerifier: string;
+  readonly redirectUri: string;
+  readonly grantedPermissions: readonly string[];
+}
+
 export interface VaultHydrationResult {
   readonly workspace: SavedWorkspace | null;
   readonly commits: readonly SavedCommit[];
@@ -419,13 +436,21 @@ export interface VaultHydrationResult {
   readonly accountError: string | null;
   readonly oauthCallback: { readonly code: string; readonly installationId: number | null } | null;
   readonly oauthError: string | null;
+  readonly yvOAuthEnabled: boolean;
+  readonly yvCallback: YouVersionOAuthCallbackData | null;
+  readonly yvError: string | null;
 }
 
 export const HydrateVault = Command.make("HydrateVault", {}, () =>
   Effect.promise<VaultHydrationResult>(async () => {
     ensureFileDropBridge();
-    const [idb, serverCfg] = await Promise.all([loadIdbVault(), fetchGitHubOAuthConfig()]);
+    const [idb, serverCfg, yvCfg] = await Promise.all([
+      loadIdbVault(),
+      fetchGitHubOAuthConfig(),
+      fetchYouVersionConfig(),
+    ]);
     cachedOAuthServerCfg = serverCfg;
+    cachedYouVersionCfg = yvCfg;
 
     if (idb?.github) {
       // Clear legacy browser-direct GitHub sync config; UserLeafDO owns automatic GitHub backup.
@@ -436,69 +461,97 @@ export const HydrateVault = Command.make("HydrateVault", {}, () =>
       activeObsidianConfig = idb.obsidianFolder.config;
     }
 
-    // Detect OAuth callback query parameters (route.bible ?rb_auth=1 or GitHub ?code=...) and clean URL immediately
+    // Detect OAuth callback query parameters (YouVersion two-hop, route.bible ?rb_auth=1, or GitHub ?code=...) and clean URL immediately
     let oauthCallback: { readonly code: string; readonly installationId: number | null } | null = null;
     let oauthError: string | null = null;
+    let yvCallback: YouVersionOAuthCallbackData | null = null;
+    let yvError: string | null = null;
     let accountGrant: AccountGrant | null = loadSavedAccountGrant();
     let accountJustSignedIn = false;
     let accountError: string | null = null;
     if (typeof window !== "undefined") {
-      const params = new URLSearchParams(window.location.search);
-      const isRbAuth = params.get("rb_auth") === "1";
-      const code = params.get("code");
-      const state = params.get("state");
-      const ghErr = params.get("error");
-      const ghErrDesc = params.get("error_description");
-      const instRaw = params.get("installation_id");
-
-      if (isRbAuth && (code || ghErr)) {
-        params.delete("rb_auth");
-        params.delete("code");
-        params.delete("state");
-        params.delete("error");
-        params.delete("error_description");
-        const nextQuery = params.toString();
-        const nextUrl = `${window.location.pathname}${nextQuery ? `?${nextQuery}` : ""}${window.location.hash}`;
+      const yvAction = inspectYouVersionOAuthCallback(window.location.search);
+      if (yvAction.kind === "hop1_redirect") {
+        window.location.assign(yvAction.url);
+      } else if (yvAction.kind === "error" || yvAction.kind === "ready") {
+        const cleanUrl = stripYouVersionCallbackParams(
+          window.location.pathname,
+          window.location.search,
+          window.location.hash,
+        );
         try {
-          window.history.replaceState(null, "", nextUrl);
+          window.history.replaceState(null, "", cleanUrl);
         } catch {
           // Ignore restricted history APIs
         }
-        if (ghErr) {
-          accountError = ghErrDesc || "route.bible sign-in was cancelled.";
-        } else if (code) {
-          const exchanged = await exchangeAccountOAuthCode(code, state);
-          if (exchanged.ok && exchanged.grant) {
-            accountGrant = exchanged.grant;
-            accountJustSignedIn = true;
-          } else {
-            accountError = exchanged.error || "Could not finish route.bible sign-in.";
+        if (yvAction.kind === "error") {
+          yvError = yvAction.message;
+        } else {
+          yvCallback = {
+            code: yvAction.code,
+            codeVerifier: yvAction.codeVerifier,
+            redirectUri: yvAction.redirectUri,
+            grantedPermissions: yvAction.grantedPermissions,
+          };
+        }
+      } else {
+        const params = new URLSearchParams(window.location.search);
+        const isRbAuth = params.get("rb_auth") === "1";
+        const code = params.get("code");
+        const state = params.get("state");
+        const ghErr = params.get("error");
+        const ghErrDesc = params.get("error_description");
+        const instRaw = params.get("installation_id");
+
+        if (isRbAuth && (code || ghErr)) {
+          params.delete("rb_auth");
+          params.delete("code");
+          params.delete("state");
+          params.delete("error");
+          params.delete("error_description");
+          const nextQuery = params.toString();
+          const nextUrl = `${window.location.pathname}${nextQuery ? `?${nextQuery}` : ""}${window.location.hash}`;
+          try {
+            window.history.replaceState(null, "", nextUrl);
+          } catch {
+            // Ignore restricted history APIs
           }
-        }
-      } else if (code || ghErr) {
-        // Strip OAuth params from the address bar so reloads never replay an authorization code
-        params.delete("code");
-        params.delete("state");
-        params.delete("installation_id");
-        params.delete("setup_action");
-        params.delete("error");
-        params.delete("error_description");
-        const nextQuery = params.toString();
-        const nextUrl = `${window.location.pathname}${nextQuery ? `?${nextQuery}` : ""}${window.location.hash}`;
-        try {
-          window.history.replaceState(null, "", nextUrl);
-        } catch {
-          // Ignore restricted history APIs
-        }
+          if (ghErr) {
+            accountError = ghErrDesc || "route.bible sign-in was cancelled.";
+          } else if (code) {
+            const exchanged = await exchangeAccountOAuthCode(code, state);
+            if (exchanged.ok && exchanged.grant) {
+              accountGrant = exchanged.grant;
+              accountJustSignedIn = true;
+            } else {
+              accountError = exchanged.error || "Could not finish route.bible sign-in.";
+            }
+          }
+        } else if (code || ghErr) {
+          // Strip OAuth params from the address bar so reloads never replay an authorization code
+          params.delete("code");
+          params.delete("state");
+          params.delete("installation_id");
+          params.delete("setup_action");
+          params.delete("error");
+          params.delete("error_description");
+          const nextQuery = params.toString();
+          const nextUrl = `${window.location.pathname}${nextQuery ? `?${nextQuery}` : ""}${window.location.hash}`;
+          try {
+            window.history.replaceState(null, "", nextUrl);
+          } catch {
+            // Ignore restricted history APIs
+          }
 
-        if (ghErr) {
-          oauthError = ghErrDesc || "GitHub sign-in was cancelled.";
-        } else if (code) {
-          if (state && !consumeOAuthState(state)) {
-            oauthError = "GitHub sign-in state expired. Click Connect GitHub to try again.";
-          } else {
-            const parsedInst = instRaw && /^\d+$/.test(instRaw) ? Number(instRaw) : null;
-            oauthCallback = { code, installationId: parsedInst };
+          if (ghErr) {
+            oauthError = ghErrDesc || "GitHub sign-in was cancelled.";
+          } else if (code) {
+            if (state && !consumeOAuthState(state)) {
+              oauthError = "GitHub sign-in state expired. Click Connect GitHub to try again.";
+            } else {
+              const parsedInst = instRaw && /^\d+$/.test(instRaw) ? Number(instRaw) : null;
+              oauthCallback = { code, installationId: parsedInst };
+            }
           }
         }
       }
@@ -530,8 +583,85 @@ export const HydrateVault = Command.make("HydrateVault", {}, () =>
       accountError,
       oauthCallback,
       oauthError,
+      yvOAuthEnabled: yvCfg.enabled,
+      yvCallback,
+      yvError,
     };
   }),
+);
+
+export const StartYouVersionOAuth = Command.make("StartYouVersionOAuth", {}, () =>
+  Effect.promise<{ readonly error: string | null }>(async () => {
+    await flushPendingSaveAsync();
+    if (!cachedYouVersionCfg.enabled) {
+      cachedYouVersionCfg = await fetchYouVersionConfig(fetch, true);
+    }
+    if (typeof window === "undefined") {
+      return { error: "Browser window is unavailable." };
+    }
+    if (!cachedYouVersionCfg.enabled) {
+      return {
+        error: `Set YOUVERSION_APP_KEY on the server and register ${window.location.origin} at platform.youversion.com to enable live OAuth import, or import a file/paste text instead.`,
+      };
+    }
+    const res = await startYouVersionOAuthImport({
+      redirectPath: "/",
+      config: cachedYouVersionCfg,
+    });
+    return { error: res.ok ? null : (res.error ?? "Could not start YouVersion sign-in.") };
+  }),
+);
+
+export interface YouVersionCompleteResult {
+  readonly ok: boolean;
+  readonly filename: string;
+  readonly jsonText: string | null;
+  readonly error: string | null;
+}
+
+export const CompleteYouVersionImport = Command.make(
+  "CompleteYouVersionImport",
+  {
+    args: {
+      code: Schema.String,
+      codeVerifier: Schema.String,
+      redirectUri: Schema.String,
+      grantedPermissions: Schema.Array(Schema.String),
+    },
+  },
+  ({ code, codeVerifier, redirectUri, grantedPermissions }) =>
+    Effect.promise<YouVersionCompleteResult>(async () => {
+      const res = await completeYouVersionImport({
+        code,
+        codeVerifier,
+        redirectUri,
+        grantedPermissions,
+      });
+      if (!res.ok) {
+        return {
+          ok: false,
+          filename: "youversion-account.json",
+          jsonText: null,
+          error: res.error,
+        };
+      }
+      if (res.data.notes.length === 0 && res.data.highlights.length === 0) {
+        const who = res.data.user.name ? ` (${res.data.user.name})` : "";
+        const warnTail = res.data.warnings.length > 0 ? ` ${res.data.warnings[0]}` : "";
+        return {
+          ok: false,
+          filename: "youversion-account.json",
+          jsonText: null,
+          error: `Connected to YouVersion${who}, but no notes were found on this account · token discarded.${warnTail}`,
+        };
+      }
+      return {
+        ok: true,
+        filename: "youversion-account.json",
+        jsonText: formatYouVersionImportJson(res.data),
+        error: null,
+      };
+    }),
 );
 
 export const StartGitHubOAuth = Command.make(
