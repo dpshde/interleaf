@@ -449,6 +449,23 @@ struct ReaderStreamView: View {
 
             Spacer(minLength: 6)
 
+            if visibleChapNotes.isEmpty && !blocks.isEmpty && store.dismissedChapterStarters.contains(chapKey) {
+                Button {
+                    InterleafHaptics.tap()
+                    withAnimation(.easeOut(duration: 0.18)) {
+                        store.restoreChapterStarter(chapKey)
+                    }
+                } label: {
+                    Image(systemName: "arrow.left.arrow.right")
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(p.inkFaint)
+                        .frame(width: 30, height: 30)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Show key verse and echo for \(BibleCanon.chapterDisplayTitle(chapKey, v11n: store.v11n))")
+            }
+
             Button {
                 InterleafHaptics.tap()
                 store.openEngraver(chapter: chapKey)

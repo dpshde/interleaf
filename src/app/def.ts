@@ -403,6 +403,7 @@ export const Msg = UiSchema.TaggedEnum({
     prefill: Schema.String,
   },
   DismissChapterStarter: { chapter: Schema.String },
+  RestoreChapterStarter: { chapter: Schema.String },
   VersePointerEnter: { ref: Schema.String },
   DocumentPointerUp: {},
   CapturedPhrase: { phrase: Schema.NullOr(Schema.String) },

@@ -650,6 +650,8 @@ struct OmniboxView: View {
     private enum OmniAction {
         case jump(String)
         case query(String)
+        case comparePair(ChapterComparePair)
+        case restoreChapterStarter(String)
         case toggleTheme
         case setTranslation(BibleTranslation)
         case toggleLayout
@@ -907,6 +909,40 @@ struct OmniboxView: View {
 
         var entries: [OmniEntry] = []
 
+        // 1b. Instant Key Verse <-> OT/NT Echo pair lookup for any chapter (e.g. `echo Rom 8`, `pair Gen 1`, `key Ps 51`)
+        if let pairParsed = BibleCorpus.parsePairCommandRef(raw) {
+            let targetChapKey = "\(pairParsed.book).\(pairParsed.chapter ?? 1)"
+            if let pair = store.corpus.chapterComparePair(for: targetChapKey) {
+                let firstVerse = pairParsed.verseStart != nil
+                    ? "\(targetChapKey).\(pairParsed.verseStart!)"
+                    : "\(targetChapKey).1"
+                let preview = store.corpus.verse(firstVerse)?.text(for: store.translation)
+                entries.append(OmniEntry(
+                    id: "pair:cmd:\(pair.chapterKey)",
+                    section: "Passages",
+                    icon: "arrow.left.arrow.right",
+                    title: "\(pair.anchorLabel) ↔ \(pair.targetLabel)",
+                    subtitle: "Key verse & \(pair.targetRole) for \(BibleCanon.humanRefLabel(pair.chapterKey))",
+                    isSerifSubtitle: false,
+                    blame: nil,
+                    line: nil,
+                    action: .comparePair(pair)
+                ))
+                entries.append(OmniEntry(
+                    id: "pair:jump:\(pairParsed.canonical)",
+                    section: "Passages",
+                    icon: "book",
+                    title: BibleCanon.humanRefLabel(pairParsed.canonical),
+                    subtitle: preview ?? "Open \(BibleCanon.humanRefLabel(pairParsed.canonical)) in reader",
+                    isSerifSubtitle: true,
+                    blame: nil,
+                    line: nil,
+                    action: .jump(pairParsed.canonical)
+                ))
+                return OmniResults(entries: entries, totalMatches: entries.count, error: nil)
+            }
+        }
+
         // 2. Direct BCV reference jump (`rom8:15`, `ps 51 1`, `isa 53`, `@ROM.8.1`)
         let refCandidate = raw.hasPrefix("@") ? String(raw.dropFirst()).trimmingCharacters(in: .whitespaces) : raw
         if let parsed = BibleCanon.parseRef(refCandidate) {
@@ -925,6 +961,54 @@ struct OmniboxView: View {
                 line: nil,
                 action: .jump(parsed.canonical)
             ))
+            if let ch = parsed.chapter,
+               let pair = store.corpus.chapterComparePair(for: "\(parsed.book).\(ch)") {
+                entries.append(OmniEntry(
+                    id: "pair:ref:\(pair.chapterKey)",
+                    section: "Passages",
+                    icon: "arrow.left.arrow.right",
+                    title: "\(pair.anchorLabel) ↔ \(pair.targetLabel)",
+                    subtitle: "Key verse & \(pair.targetRole) for \(BibleCanon.humanRefLabel(pair.chapterKey))",
+                    isSerifSubtitle: false,
+                    blame: nil,
+                    line: nil,
+                    action: .comparePair(pair)
+                ))
+            }
+        }
+
+        // 2b. Instant current-chapter Key Verse <-> Echo & restore suggestions (`echo`, `key verse`, `pair`, `compare`, `restore`)
+        if lower.count >= 2 && !raw.hasPrefix("#") && !raw.hasPrefix("@") {
+            if ["echo", "key verse", "pair", "compare"].contains(where: { $0.contains(lower) || lower.contains($0) }),
+               let pair = store.corpus.chapterComparePair(for: store.currentChapter) {
+                entries.append(OmniEntry(
+                    id: "act:pair:\(pair.chapterKey)",
+                    section: "Actions",
+                    icon: "arrow.left.arrow.right",
+                    title: "\(pair.anchorLabel) ↔ \(pair.targetLabel)",
+                    subtitle: "Compare \(BibleCanon.humanRefLabel(pair.chapterKey)) key verse & \(pair.targetRole)",
+                    isSerifSubtitle: false,
+                    blame: nil,
+                    line: nil,
+                    action: .comparePair(pair)
+                ))
+            }
+            let currentChapNotes = (store.chapterNotesByChapter[store.currentChapter] ?? []).filter { !$0.blame.isUnverifiedAi }
+            if currentChapNotes.isEmpty &&
+                store.dismissedChapterStarters.contains(store.currentChapter) &&
+                ["echo", "key verse", "pair", "suggestions", "starters", "restore"].contains(where: { $0.contains(lower) || lower.contains($0) }) {
+                entries.append(OmniEntry(
+                    id: "act:restore-starter:\(store.currentChapter)",
+                    section: "Actions",
+                    icon: "arrow.left.arrow.right",
+                    title: "Show \(BibleCanon.humanRefLabel(store.currentChapter)) key verse & echo",
+                    subtitle: "Restore the dismissed chapter suggestions card",
+                    isSerifSubtitle: false,
+                    blame: nil,
+                    line: nil,
+                    action: .restoreChapterStarter(store.currentChapter)
+                ))
+            }
         }
 
         // 3. Matching #tag suggestions (appear once typing `#...` or 2+ chars matching a tag name)
@@ -1103,6 +1187,12 @@ struct OmniboxView: View {
             store.jumpToRef(ref)
         case .query(let q):
             store.omniInput = q
+        case .comparePair(let pair):
+            store.queueOmniboxComparePair(pair)
+            closeOmnibox()
+        case .restoreChapterStarter(let chapKey):
+            store.restoreChapterStarter(chapKey)
+            closeOmnibox()
         case .toggleTheme:
             store.theme = store.theme == .paper ? .ink : .paper
             closeOmnibox()

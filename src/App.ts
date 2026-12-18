@@ -803,7 +803,7 @@ function renderInlineNote(
   );
 }
 
-type ShellMsgTag = "TogglePanel" | "SetViewMode" | "SetDockEdge" | "PickChapterBook" | "ClosePanels" | "SelectChapter" | "JumpToRef" | "NavBack" | "NavForward" | "AppendNextChapter" | "PrependPrevChapter" | "ScrollViewportChanged" | "OpenShareModal" | "CloseShareModal" | "SetShareScope" | "SetShareQuery" | "SetShareTitle" | "ToggleSharePreview" | "ShareLinkBuilt" | "CopyShareLink" | "OpenSharePreview" | "DismissWelcome" | "PreviewChapterStarter" | "DismissChapterStarter" | "FileDropHover" | "OpenGraphView" | "OpenRoute" | "StartBlankStudy" | "SetTranslation" | "SetV11n" | "SetLayout" | "SetMarginNotes" | "ToggleMarginNote" | "SetFont" | "SetTheme" | "ToggleTheme" | "AuthorDraftInput" | "CommitAuthor" | "StartRecordShortcut" | "CancelRecordShortcut" | "SetShortcutBinding" | "ResetShortcuts" | "DataHydrated" | "Noop";
+type ShellMsgTag = "TogglePanel" | "SetViewMode" | "SetDockEdge" | "PickChapterBook" | "ClosePanels" | "SelectChapter" | "JumpToRef" | "NavBack" | "NavForward" | "AppendNextChapter" | "PrependPrevChapter" | "ScrollViewportChanged" | "OpenShareModal" | "CloseShareModal" | "SetShareScope" | "SetShareQuery" | "SetShareTitle" | "ToggleSharePreview" | "ShareLinkBuilt" | "CopyShareLink" | "OpenSharePreview" | "DismissWelcome" | "PreviewChapterStarter" | "DismissChapterStarter" | "RestoreChapterStarter" | "FileDropHover" | "OpenGraphView" | "OpenRoute" | "StartBlankStudy" | "SetTranslation" | "SetV11n" | "SetLayout" | "SetMarginNotes" | "ToggleMarginNote" | "SetFont" | "SetTheme" | "ToggleTheme" | "AuthorDraftInput" | "CommitAuthor" | "StartRecordShortcut" | "CancelRecordShortcut" | "SetShortcutBinding" | "ResetShortcuts" | "DataHydrated" | "Noop";
 
 const shellHandlers: AppHandlerMap<ShellMsgTag> = {
   TogglePanel: ($, { panel }) => {
@@ -1270,6 +1270,11 @@ const shellHandlers: AppHandlerMap<ShellMsgTag> = {
           previewedStarter: nextPreview,
         });
   },
+  RestoreChapterStarter: ($, { chapter }) =>
+    $.evolve({
+      dismissedChapterStarters: $.model.dismissedChapterStarters.filter((c) => c !== chapter),
+      openPanel: $.model.openPanel === "omni" ? "none" : $.model.openPanel,
+    }),
   FileDropHover: ($, { active }) => $.evolve({ fileDropActive: active }),
   OpenGraphView: ($, { tab }) => {
     const url = tab === "history" ? "/graph?tab=history" : "/graph";
@@ -2553,6 +2558,17 @@ export const App = AppDef.make({
                           icon(h, I.note, 12),
                           `${visibleBookNotes.length} book ${visibleBookNotes.length === 1 ? "note" : "notes"}`,
                         )
+                    : null,
+                  visibleChapNotes.length === 0 &&
+                  blocks.length > 0 &&
+                  model.dismissedChapterStarters.includes(chapKey)
+                    ? h.button
+                        .class("chapter-meta-btn")
+                        .attr("type", "button")
+                        .attr("aria-label", `Show key verse and echo for ${humanRefLabel(chapKey)}`)
+                        .attr("title", `Show key verse & echo for ${humanRefLabel(chapKey)}`)
+                        .on("click", Msg.RestoreChapterStarter({ chapter: chapKey }))
+                        .children(icon(h, I.arrowsLeftRight, 12), "Echo")
                     : null,
                   h.button
                     .class("chapter-meta-btn")

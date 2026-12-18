@@ -1170,4 +1170,92 @@ assert(
   "EditorCompleteMove advances active item and schedules ScrollActiveIntelliSenseItem",
 );
 
+// ---------------------------------------------------------------------------
+// 9. Chapter Key Verse <-> Echo Compare Pair, Dismiss/Restore & Omnibox Instant Fetch
+// ---------------------------------------------------------------------------
+const rom8Pair = demoMod.getChapterComparePair("ROM.8");
+assert(
+  rom8Pair !== null &&
+    rom8Pair.anchorRef === "ROM.8.28" &&
+    rom8Pair.targetRef === "GEN.50.20" &&
+    rom8Pair.targetRole === "OT echo",
+  `getChapterComparePair(ROM.8) must pair ROM.8.28 with GEN.50.20 (got ${JSON.stringify(rom8Pair)})`,
+);
+const gen1Pair = demoMod.getChapterComparePair("GEN.1");
+assert(
+  gen1Pair !== null &&
+    gen1Pair.anchorRef === "GEN.1.1" &&
+    gen1Pair.targetRef === "JHN.1.1" &&
+    gen1Pair.targetRole === "NT echo",
+  `getChapterComparePair(GEN.1) must pair GEN.1.1 with JHN.1.1 (got ${JSON.stringify(gen1Pair)})`,
+);
+
+// Dismissing a chapter starter shows a quiet reopen button; restoring brings the starter card back
+const cleanReaderForStarter = {
+  ...booted.model,
+  source: "by human:dylan\n",
+  currentChapter: "ROM.8",
+  visibleChapters: ["ROM.8"],
+  dismissedChapterStarters: [] as string[],
+};
+const dismissedStarter = step(cleanReaderForStarter, { _tag: "DismissChapterStarter", chapter: "ROM.8" }).model;
+assert(
+  dismissedStarter.dismissedChapterStarters.includes("ROM.8"),
+  "DismissChapterStarter must record the dismissed chapter",
+);
+const dismissedViewJson = JSON.stringify(App.view(dismissedStarter, {}));
+assert(
+  dismissedViewJson.includes("Show key verse and echo for Romans 8") &&
+    !dismissedViewJson.includes("No chapter notes yet"),
+  "Dismissed chapter header must render quiet Echo reopen control while hiding the starter card",
+);
+const restoredStarter = step(dismissedStarter, { _tag: "RestoreChapterStarter", chapter: "ROM.8" }).model;
+assert(
+  !restoredStarter.dismissedChapterStarters.includes("ROM.8"),
+  "RestoreChapterStarter must clear the chapter from dismissedChapterStarters",
+);
+const restoredViewJson = JSON.stringify(App.view(restoredStarter, {}));
+assert(
+  restoredViewJson.includes("No chapter notes yet"),
+  "Restoring chapter starter must render the starter card again",
+);
+
+// Omnibox prefix command `echo Gen 1` while reading ROM.8 opens Genesis 1:1 <-> John 1:1 immediately on Enter
+const omniOpen = step(dismissedStarter, { _tag: "TogglePanel", panel: "omni" }).model;
+const omniEchoGen1 = step(omniOpen, { _tag: "OmniInput", value: "echo Gen 1", cursor: 10 }).model;
+const omniEchoGen1Confirmed = step(omniEchoGen1, { _tag: "OmniConfirm" }).model;
+assert(
+  omniEchoGen1Confirmed.openPanel === "none" &&
+    omniEchoGen1Confirmed.xrefPreview?.anchorRef === "GEN.1.1" &&
+    omniEchoGen1Confirmed.xrefPreview?.targetRef === "JHN.1.1" &&
+    omniEchoGen1Confirmed.xrefPreview?.targetRole === "NT echo",
+  `Omnibox 'echo Gen 1' + Enter must open Genesis 1:1 <-> John 1:1 Compare directly (got ${JSON.stringify(omniEchoGen1Confirmed.xrefPreview)})`,
+);
+
+// Omnibox direct chapter ref `Gen 1` keeps Jump at index 0 and offers Compare pair at index 1
+const omniDirectGen1 = step(omniOpen, { _tag: "OmniInput", value: "Gen 1", cursor: 5 }).model;
+const omniDirectGen1Pair = step(omniDirectGen1, { _tag: "OmniConfirmAt", index: 1 }).model;
+assert(
+  omniDirectGen1Pair.xrefPreview?.anchorRef === "GEN.1.1" &&
+    omniDirectGen1Pair.xrefPreview?.targetRef === "JHN.1.1",
+  `Omnibox 'Gen 1' row 1 must open Genesis 1:1 <-> John 1:1 Compare (got ${JSON.stringify(omniDirectGen1Pair.xrefPreview)})`,
+);
+
+// Omnibox `echo` on current chapter (even after dismissing starter card) opens ROM.8.28 <-> GEN.50.20 at index 0 and offers restore at index 1
+const omniCurrentEcho = step(omniOpen, { _tag: "OmniInput", value: "echo", cursor: 4 }).model;
+const omniCurrentEchoConfirmed = step(omniCurrentEcho, { _tag: "OmniConfirm" }).model;
+assert(
+  omniCurrentEchoConfirmed.openPanel === "none" &&
+    omniCurrentEchoConfirmed.xrefPreview?.anchorRef === "ROM.8.28" &&
+    omniCurrentEchoConfirmed.xrefPreview?.targetRef === "GEN.50.20" &&
+    omniCurrentEchoConfirmed.xrefPreview?.targetRole === "OT echo",
+  `Omnibox 'echo' + Enter on ROM.8 must open ROM.8.28 <-> GEN.50.20 Compare (got ${JSON.stringify(omniCurrentEchoConfirmed.xrefPreview)})`,
+);
+const omniRestoreFromDismissed = step(omniCurrentEcho, { _tag: "OmniConfirmAt", index: 1 }).model;
+assert(
+  omniRestoreFromDismissed.openPanel === "none" &&
+    !omniRestoreFromDismissed.dismissedChapterStarters.includes("ROM.8"),
+  "Omnibox 'echo' secondary action when starter is dismissed must restore the chapter starter card and close Omnibox",
+);
+
 console.log(`PASS verify-app (${assertions} assertions)`);

@@ -773,3 +773,32 @@ export function getChapterNoteStarters(chapKey: string): readonly ChapterNoteSta
 
   return out;
 }
+
+export interface ChapterComparePair {
+  readonly chapterKey: string;
+  readonly chapterRef: string;
+  readonly anchorRef: string;
+  readonly targetRef: string;
+  readonly anchorLabel: string;
+  readonly targetLabel: string;
+  readonly targetRole: string;
+  readonly prefill: string;
+}
+
+export function getChapterComparePair(chapKey: string): ChapterComparePair | null {
+  const starters = getChapterNoteStarters(chapKey);
+  const keyStarter = starters.find((s) => s.kind === "key" && s.ref);
+  const echoStarter = starters.find((s) => (s.kind === "echo" || s.kind === "cross") && s.ref);
+  if (!echoStarter?.ref) return null;
+  const anchorRef = keyStarter?.ref ?? chapKey;
+  return {
+    chapterKey: chapKey,
+    chapterRef: chapKey,
+    anchorRef,
+    targetRef: echoStarter.ref,
+    anchorLabel: humanRefLabel(anchorRef),
+    targetLabel: humanRefLabel(echoStarter.ref),
+    targetRole: echoStarter.badge,
+    prefill: echoStarter.prefill,
+  };
+}

@@ -197,15 +197,20 @@ struct RootReaderView: View {
         // Layer 1 — Native Search / Omnibox Sheet (matches Books, Display, Passage, Study sheets)
         .background(
             Color.clear
-                .sheet(isPresented: Binding(
-                    get: { store.openPanel == .omnibox },
-                    set: {
-                        if !$0 && store.openPanel == .omnibox {
-                            store.filterPickerOpen = false
-                            store.openPanel = .none
+                .sheet(
+                    isPresented: Binding(
+                        get: { store.openPanel == .omnibox },
+                        set: {
+                            if !$0 && store.openPanel == .omnibox {
+                                store.filterPickerOpen = false
+                                store.openPanel = .none
+                            }
                         }
+                    ),
+                    onDismiss: {
+                        store.flushPendingOmniboxCompare()
                     }
-                )) {
+                ) {
                     OmniboxView(store: store)
                         .presentationDetents([.large])
                         .presentationDragIndicator(.visible)

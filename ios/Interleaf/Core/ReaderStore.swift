@@ -114,6 +114,7 @@ final class ReaderStore {
     var xrefCompare: XrefCompareTarget?
     var touchHistoryOpen: Bool = false
     var dismissedChapterStarters: Set<String> = []
+    var pendingOmniboxCompare: ChapterComparePair?
 
     // Omnibox state
     var omniInput: String = ""
@@ -631,6 +632,7 @@ final class ReaderStore {
         targetRole: String,
         prefillNote: String
     ) {
+        corpus.loadFullCorpusIfNeeded()
         let parsed = BibleCanon.parseRef(chapterRef)
         let isScope = parsed?.verseStart == nil
         pendingNotePrefill = nil
@@ -651,6 +653,30 @@ final class ReaderStore {
         )
         touchHistoryOpen = false
         openPanel = .none
+    }
+
+    func openChapterComparePair(_ pair: ChapterComparePair) {
+        openStarterCompare(
+            chapterRef: pair.chapterRef,
+            anchorRef: pair.anchorRef,
+            targetRef: pair.targetRef,
+            targetRole: pair.targetRole,
+            prefillNote: pair.prefill
+        )
+    }
+
+    func queueOmniboxComparePair(_ pair: ChapterComparePair) {
+        pendingOmniboxCompare = pair
+    }
+
+    func flushPendingOmniboxCompare() {
+        guard let pair = pendingOmniboxCompare else { return }
+        pendingOmniboxCompare = nil
+        openChapterComparePair(pair)
+    }
+
+    func restoreChapterStarter(_ chapKey: String) {
+        dismissedChapterStarters.remove(chapKey)
     }
 
     func extendSelection(by delta: Int) {

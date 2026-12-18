@@ -87,6 +87,17 @@ struct ChapterNoteStarter: Sendable, Hashable, Identifiable {
     }
 }
 
+struct ChapterComparePair: Sendable, Hashable {
+    let chapterKey: String
+    let chapterRef: String
+    let anchorRef: String
+    let targetRef: String
+    let anchorLabel: String
+    let targetLabel: String
+    let targetRole: String
+    let prefill: String
+}
+
 /// Lossless decoded payload from an `ILPK` v1 LZMA-compressed corpus archive.
 struct CorpusPackPayload: Sendable {
     var isFull: Bool = false
@@ -332,6 +343,44 @@ final class BibleCorpus {
         }
 
         return out
+    }
+
+    func chapterComparePair(for chapKey: String) -> ChapterComparePair? {
+        let starters = chapterNoteStarters(for: chapKey)
+        let keyStarter = starters.first { $0.kind == .key && $0.ref != nil }
+        guard let echoStarter = starters.first(where: { ($0.kind == .echo || $0.kind == .cross) && $0.ref != nil }),
+              let targetRef = echoStarter.ref
+        else { return nil }
+        let anchorRef = keyStarter?.ref ?? chapKey
+        return ChapterComparePair(
+            chapterKey: chapKey,
+            chapterRef: chapKey,
+            anchorRef: anchorRef,
+            targetRef: targetRef,
+            anchorLabel: BibleCanon.humanRefLabel(anchorRef),
+            targetLabel: BibleCanon.humanRefLabel(targetRef),
+            targetRole: echoStarter.badge,
+            prefill: echoStarter.prefill
+        )
+    }
+
+    /// Parses Omnibox shorthand like `echo Rom 8`, `pair Gen 1`, `key verse Ps 51`, or `compare @ISA.53`.
+    /// Delegates Scripture reference parsing strictly to `BibleCanon.parseRef` (Rust FFI).
+    static func parsePairCommandRef(_ raw: String) -> ParsedRef? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let re = try? NSRegularExpression(
+                pattern: #"^(?:echo|pair|compare|key(?:\s+verse)?)\s+@?(.+)$"#,
+                options: [.caseInsensitive]
+              )
+        else { return nil }
+        let ns = trimmed as NSString
+        guard let match = re.firstMatch(in: trimmed, range: NSRange(location: 0, length: ns.length)),
+              match.numberOfRanges > 1
+        else { return nil }
+        let candidate = ns.substring(with: match.range(at: 1)).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !candidate.isEmpty else { return nil }
+        return BibleCanon.parseRef(candidate)
     }
 
     /// Loads the full 66-book BSB + KJV + Strong's archive from local device cache (offline forever

@@ -481,6 +481,42 @@ by human:dylan
         XCTAssertNotNil(corpus.verse("ROM.8.28"))
         XCTAssertNotNil(corpus.verse("GEN.50.20"))
         store.clearSelection()
+
+        // ChapterComparePair & Omnibox shorthand parsing (`echo Rom 8`, `pair Gen 1`, `key verse Ps 51`)
+        let romPair = corpus.chapterComparePair(for: "ROM.8")
+        XCTAssertEqual(romPair?.anchorRef, "ROM.8.28")
+        XCTAssertEqual(romPair?.targetRef, "GEN.50.20")
+        XCTAssertEqual(romPair?.targetRole, "OT echo")
+
+        let genPair = corpus.chapterComparePair(for: "GEN.1")
+        XCTAssertEqual(genPair?.anchorRef, "GEN.1.1")
+        XCTAssertEqual(genPair?.targetRef, "JHN.1.1")
+        XCTAssertEqual(genPair?.targetRole, "NT echo")
+
+        XCTAssertEqual(BibleCorpus.parsePairCommandRef("echo Rom 8")?.canonical, "ROM.8")
+        XCTAssertEqual(BibleCorpus.parsePairCommandRef("pair Gen 1")?.canonical, "GEN.1")
+        XCTAssertEqual(BibleCorpus.parsePairCommandRef("key verse Ps 51")?.canonical, "PSA.51")
+        XCTAssertEqual(BibleCorpus.parsePairCommandRef("compare @ISA.53")?.canonical, "ISA.53")
+        XCTAssertNil(BibleCorpus.parsePairCommandRef("Rom 8"))
+        XCTAssertNil(BibleCorpus.parsePairCommandRef("echo"))
+
+        // Dismiss + restore chapter starter card and queued Omnibox compare handoff
+        store.dismissedChapterStarters.insert("ROM.8")
+        XCTAssertTrue(store.dismissedChapterStarters.contains("ROM.8"))
+        store.restoreChapterStarter("ROM.8")
+        XCTAssertFalse(store.dismissedChapterStarters.contains("ROM.8"))
+
+        if let pair = genPair {
+            store.queueOmniboxComparePair(pair)
+            XCTAssertEqual(store.pendingOmniboxCompare, pair)
+            store.flushPendingOmniboxCompare()
+            XCTAssertNil(store.pendingOmniboxCompare)
+            XCTAssertEqual(store.selection?.canonical, "GEN.1")
+            XCTAssertEqual(store.xrefCompare?.anchorRef, "GEN.1.1")
+            XCTAssertEqual(store.xrefCompare?.targetRef, "JHN.1.1")
+            XCTAssertEqual(store.xrefCompare?.targetRole, "NT echo")
+            store.clearSelection()
+        }
     }
 
     func testRustScriptKeywordLegendBridge() {

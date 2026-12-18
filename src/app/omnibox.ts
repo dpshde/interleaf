@@ -14,8 +14,10 @@ import {
 } from "../core/bible";
 import {
   demoStudyProvider,
+  getChapterComparePair,
   isFullBsbLoaded,
   isSearchPackLoaded,
+  isSuggestionsLoaded,
   LOADED_CHAPTER_SET,
   LOADED_CHAPTERS,
   STRONGS_BY_CODE,
@@ -233,9 +235,11 @@ function getCachedOmniEntries(model: Model): OmniEntriesResult {
     model.translation,
     model.dataRev,
     isSearchPackLoaded() ? "1" : "0",
+    isSuggestionsLoaded() ? "1" : "0",
     demoStudyProvider.verses.length,
     demoStudyProvider.strongsLexicon.length,
     model.currentChapter,
+    model.dismissedChapterStarters.includes(model.currentChapter) ? "1" : "0",
     firstVis,
     lastVis,
     model.theme,
@@ -467,6 +471,51 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
     }
     return { entries, queryGuide: null, isGrouped: false, resultCount: 0, isEmpty: false };
   }
+
+  // Instant Key Verse <-> OT/NT Echo pair lookup for any chapter (e.g. `echo Rom 8`, `pair Gen 1`, `key Ps 51`)
+  const pairCmdMatch = /^(?:echo|pair|compare|key(?:\s+verse)?)\s+@?(.+)$/i.exec(raw);
+  const pairCmdRef = pairCmdMatch ? parseRef(pairCmdMatch[1].trim()) : null;
+  if (pairCmdRef) {
+    const targetChapKey = `${pairCmdRef.book}.${pairCmdRef.chapter ?? 1}`;
+    const pair = getChapterComparePair(targetChapKey);
+    if (pair) {
+      entries.push({
+        id: `pair:cmd:${pair.chapterKey}`,
+        kind: "action",
+        badge: pair.targetRole,
+        icon: "arrowsLeftRight",
+        ctaLabel: "Compare",
+        section: "Passages",
+        title: `${pair.anchorLabel} ↔ ${pair.targetLabel}`,
+        subtitle: `Key verse & ${pair.targetRole} for ${humanRefLabel(pair.chapterKey)}`,
+        action: Msg.OpenStarterCompare({
+          chapterRef: pair.chapterRef,
+          anchorRef: pair.anchorRef,
+          targetRef: pair.targetRef,
+          targetRole: pair.targetRole,
+          prefill: pair.prefill,
+        }),
+      });
+      const firstVerse =
+        pairCmdRef.verseStart !== null ? `${targetChapKey}.${pairCmdRef.verseStart}` : `${targetChapKey}.1`;
+      entries.push({
+        id: `pair:jump:${pairCmdRef.canonical}`,
+        kind: "jump",
+        badge: "",
+        icon: "book",
+        ctaLabel: "Go",
+        section: "Passages",
+        compact: true,
+        title: humanRefLabel(pairCmdRef.canonical),
+        subtitle:
+          VERSE_BY_REF.get(firstVerse)?.text[model.translation] ??
+          `Open ${humanRefLabel(pairCmdRef.canonical)} in reader`,
+        action: Msg.JumpToRef({ ref: pairCmdRef.canonical }),
+      });
+      return { entries, queryGuide: null, isGrouped: false, resultCount: 0, isEmpty: false };
+    }
+  }
+
   if (parsedRef) {
     if (parsedRef.chapter !== null) {
       const chapKey = `${parsedRef.book}.${parsedRef.chapter}`;
@@ -489,6 +538,27 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
             : `Valid canonical ref (${parsedRef.canonical})`,
         action: Msg.JumpToRef({ ref: parsedRef.canonical }),
       });
+      const chapPair = getChapterComparePair(chapKey);
+      if (chapPair) {
+        entries.push({
+          id: `pair:ref:${chapKey}`,
+          kind: "action",
+          badge: chapPair.targetRole,
+          icon: "arrowsLeftRight",
+          ctaLabel: "Compare",
+          section: "Passages",
+          compact: true,
+          title: `${chapPair.anchorLabel} ↔ ${chapPair.targetLabel}`,
+          subtitle: `Key verse & ${chapPair.targetRole} for ${humanRefLabel(chapKey)}`,
+          action: Msg.OpenStarterCompare({
+            chapterRef: chapPair.chapterRef,
+            anchorRef: chapPair.anchorRef,
+            targetRef: chapPair.targetRef,
+            targetRole: chapPair.targetRole,
+            prefill: chapPair.prefill,
+          }),
+        });
+      }
     } else {
       const matchingChaps = LOADED_CHAPTERS.filter((c) => c.startsWith(`${parsedRef.book}.`)).slice(0, 8);
       for (const ch of matchingChaps) {
@@ -654,6 +724,55 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
         action: Msg.QuickAddChapterNote(),
       },
     },
+    ...(() => {
+      const currentPair = getChapterComparePair(model.currentChapter);
+      const currentChapNotes = (ws.chapterNotesByChapter.get(model.currentChapter) ?? []).filter(
+        (n) => !isUnverifiedAi(n.blame),
+      );
+      const extra: Array<{ match: string[]; entry: OmniEntry }> = [];
+      if (currentPair) {
+        extra.push({
+          match: ["echo", "key verse", "pair", "compare"],
+          entry: {
+            id: `a:pair:${currentPair.chapterKey}`,
+            kind: "action",
+            badge: currentPair.targetRole,
+            icon: "arrowsLeftRight",
+            ctaLabel: "Compare",
+            section: "Actions",
+            title: `${currentPair.anchorLabel} ↔ ${currentPair.targetLabel}`,
+            subtitle: `Compare ${humanRefLabel(currentPair.chapterKey)} key verse & ${currentPair.targetRole}`,
+            action: Msg.OpenStarterCompare({
+              chapterRef: currentPair.chapterRef,
+              anchorRef: currentPair.anchorRef,
+              targetRef: currentPair.targetRef,
+              targetRole: currentPair.targetRole,
+              prefill: currentPair.prefill,
+            }),
+          },
+        });
+      }
+      if (
+        currentChapNotes.length === 0 &&
+        model.dismissedChapterStarters.includes(model.currentChapter)
+      ) {
+        extra.push({
+          match: ["echo", "key verse", "pair", "suggestions", "starters", "restore"],
+          entry: {
+            id: `a:restore-starter:${model.currentChapter}`,
+            kind: "action",
+            badge: "",
+            icon: "arrowsLeftRight",
+            ctaLabel: "Show",
+            section: "Actions",
+            title: `Show ${humanRefLabel(model.currentChapter)} key verse & echo`,
+            subtitle: "Restore the dismissed chapter suggestions card",
+            action: Msg.RestoreChapterStarter({ chapter: model.currentChapter }),
+          },
+        });
+      }
+      return extra;
+    })(),
     {
       match: ["read", "mark read", "log", "check", "done", "complete"],
       entry: {
