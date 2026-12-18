@@ -14,6 +14,7 @@ import {
   YOUVERSION_PKCE_STORAGE_KEY,
   buildYouVersionAuthorizeUrl,
   formatYouVersionImportJson,
+  handleEarlyYouVersionHandoff,
   inspectYouVersionOAuthCallback,
   parseGrantedPermissions,
   stripYouVersionCallbackParams,
@@ -83,12 +84,48 @@ async function run(): Promise<void> {
     JSON.stringify({
       codeVerifier: "verifier_secret_value",
       state: "yv_state_42",
-      redirectUri: "https://interleaf.bible/landing",
+      redirectUri: "https://interleaf.bible",
+      returnPath: "/landing",
       apiHost: "api.youversion.com",
       grantedPermissions: [],
       createdAt: 1_000_000,
     }),
   );
+
+  // Early handoff on `/` during Hop 1 redirects immediately to YouVersion /auth/callback
+  let earlyNavUrl: string | null = null;
+  const abortedOnHop1 = handleEarlyYouVersionHandoff({
+    pathname: "/",
+    search: "?state=yv_state_42&granted_permissions[]=highlights",
+    storage,
+    navigate: (u) => {
+      earlyNavUrl = u;
+    },
+    nowMs: 1_001_000,
+  });
+  assert(abortedOnHop1 === true, "early handoff aborts boot on Hop 1");
+  assert(
+    earlyNavUrl !== null && String(earlyNavUrl).startsWith("https://api.youversion.com/auth/callback?"),
+    `early handoff hop1 target: ${earlyNavUrl}`,
+  );
+
+  // Early handoff on `/` during Hop 2 rewrites URL to `/landing?...#portability` without consuming PKCE state
+  let earlyReplacedUrl: string | null = null;
+  const abortedOnHop2 = handleEarlyYouVersionHandoff({
+    pathname: "/",
+    search: "?code=auth_code_99&state=yv_state_42",
+    storage,
+    replaceUrl: (u) => {
+      earlyReplacedUrl = u;
+    },
+    nowMs: 1_002_000,
+  });
+  assert(abortedOnHop2 === false, "early handoff continues boot on Hop 2");
+  assert(
+    earlyReplacedUrl === "/landing?code=auth_code_99&state=yv_state_42#portability",
+    `early handoff hop2 rewrite: ${earlyReplacedUrl}`,
+  );
+  assert(storage.getItem(YOUVERSION_PKCE_STORAGE_KEY) !== null, "early handoff preserves PKCE state for Landing");
 
   // Must ignore route.bible OAuth callbacks even if state collides
   const rbIgnored = inspectYouVersionOAuthCallback("?rb_auth=1&code=foo&state=yv_state_42", storage, 1_001_000);

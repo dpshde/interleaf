@@ -1769,7 +1769,7 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
         stopAutoCycle();
         if (youversionBusy) return;
         if (!youversionConfig.enabled) {
-          const redirectUri = `${window.location.origin}/landing`;
+          const redirectUri = window.location.origin;
           importFeedbackKind = "info";
           importFeedbackShowWorkbench = false;
           importFeedback = `Set YOUVERSION_APP_KEY on the server and register ${redirectUri} at platform.youversion.com to enable live OAuth import, or paste/upload an export below.`;
@@ -1783,7 +1783,8 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
           "Redirecting to YouVersion for one-time notes and highlights import… Interleaf only reads your data and discards the token immediately.";
         withWasm(() => renderPortability());
         void startYouVersionOAuthImport({
-          redirectPath: "/landing",
+          redirectPath: "/",
+          returnPath: "/landing",
           config: youversionConfig,
         }).then((res) => {
           if (!res.ok) {

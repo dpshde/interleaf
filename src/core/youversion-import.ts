@@ -32,6 +32,7 @@ export interface PendingYouVersionPkce {
   readonly codeVerifier: string;
   readonly state: string;
   readonly redirectUri: string;
+  readonly returnPath: string;
   readonly apiHost: string;
   readonly grantedPermissions: readonly string[];
   readonly createdAt: number;
@@ -222,6 +223,7 @@ export function readPendingYouVersionPkce(
       codeVerifier: parsed.codeVerifier,
       state: parsed.state,
       redirectUri: parsed.redirectUri,
+      returnPath: typeof parsed.returnPath === "string" && parsed.returnPath.startsWith("/") ? parsed.returnPath : "/",
       apiHost: parsed.apiHost,
       grantedPermissions,
       createdAt: parsed.createdAt,
@@ -234,6 +236,7 @@ export function readPendingYouVersionPkce(
 
 export async function startYouVersionOAuthImport(options?: {
   readonly redirectPath?: string;
+  readonly returnPath?: string;
   readonly config?: YouVersionServerConfig;
   readonly storage?: StorageLike | null;
   readonly navigate?: (url: string) => void;
@@ -254,7 +257,10 @@ export async function startYouVersionOAuthImport(options?: {
     };
   }
 
-  const redirectPath = options?.redirectPath ?? "/landing";
+  // Always use the origin root (`https://interleaf.bible`) by default as `redirect_uri`
+  // so YouVersion's single primary registered callback URL works for both Landing and Reader.
+  const redirectPath = options?.redirectPath ?? "/";
+  const returnPath = options?.returnPath ?? "/";
   const redirectUri = normalizeRedirectUri(`${window.location.origin}${redirectPath}`);
   const codeVerifier = randomB64u(32);
   const codeChallenge = await sha256B64u(codeVerifier);
@@ -265,6 +271,7 @@ export async function startYouVersionOAuthImport(options?: {
     codeVerifier,
     state,
     redirectUri,
+    returnPath,
     apiHost: cfg.apiHost,
     grantedPermissions: [],
     createdAt: Date.now(),
@@ -357,6 +364,66 @@ export function inspectYouVersionOAuthCallback(
     redirectUri: pending.redirectUri,
     grantedPermissions: mergedGrants,
   };
+}
+
+/**
+ * Synchronous pre-boot handoff called in `src/main.ts` before WASM or Reader boots:
+ *   - On Hop 1 (`?state=...` without `code`/`error`), immediately navigates to
+ *     `https://<apiHost>/auth/callback?...` without paying Reader boot cost.
+ *   - On Hop 2 (`?code=...&state=...`) or error when the flow started from `/landing`,
+ *     rewrites the URL from `/` to `/landing?...#portability` so Landing mounts directly
+ *     and completes the import in `#portability`.
+ *
+ * Returns `true` when navigation has started and normal app boot should abort.
+ */
+export function handleEarlyYouVersionHandoff(options?: {
+  readonly pathname?: string;
+  readonly search?: string;
+  readonly storage?: StorageLike | null;
+  readonly navigate?: (url: string) => void;
+  readonly replaceUrl?: (url: string) => void;
+  readonly nowMs?: number;
+}): boolean {
+  const pathname = (options?.pathname ?? (typeof window !== "undefined" ? window.location.pathname : "/"))
+    .replace(/\/+$/, "") || "/";
+  const search = options?.search ?? (typeof window !== "undefined" ? window.location.search : "");
+  if (!search) return false;
+
+  const params = new URLSearchParams(search);
+  if (params.get("rb_auth") === "1") return false;
+  const state = params.get("state");
+  if (!state) return false;
+
+  const storage = options?.storage !== undefined ? options.storage : getBrowserSessionStorage();
+  const pending = readPendingYouVersionPkce(storage, options?.nowMs ?? Date.now());
+  if (!pending || pending.state !== state) return false;
+
+  const hasCode = Boolean(params.get("code")?.trim());
+  const hasError = Boolean(params.get("error"));
+
+  if (!hasCode && !hasError) {
+    const hop1 = inspectYouVersionOAuthCallback(search, storage, options?.nowMs ?? Date.now());
+    if (hop1.kind === "hop1_redirect") {
+      if (options?.navigate) options.navigate(hop1.url);
+      else if (typeof window !== "undefined") window.location.assign(hop1.url);
+      return true;
+    }
+    return false;
+  }
+
+  if (pending.returnPath === "/landing" && pathname !== "/landing") {
+    const targetUrl = `/landing${search}#portability`;
+    if (options?.replaceUrl) {
+      options.replaceUrl(targetUrl);
+    } else if (typeof window !== "undefined") {
+      try {
+        window.history.replaceState(null, "", targetUrl);
+      } catch {
+        // Ignore restricted history APIs
+      }
+    }
+  }
+  return false;
 }
 
 export function stripYouVersionCallbackParams(pathname: string, search: string, hash: string): string {

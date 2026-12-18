@@ -1,6 +1,7 @@
 import { Effect, Layer } from "effect";
 import { BrowserHost } from "effect/ui/html";
 import { initInterleafWasm } from "./core/wasm-bridge";
+import { handleEarlyYouVersionHandoff } from "./core/youversion-import";
 import "./styles.css";
 
 const READER_TITLE = "Interleaf | Plain-Text Bible Study Language & Reader";
@@ -167,6 +168,9 @@ if (win.__INTERLEAF_DOCS_SHELL__) {
     throw new Error("Missing #app mount container");
   }
 
+  if (handleEarlyYouVersionHandoff()) {
+    // Hop 1 top-level navigation to YouVersion /auth/callback is in flight; skip app boot.
+  } else {
   const pathname = window.location.pathname.replace(/\/+$/, "") || "/";
   void initInterleafWasm().then(() => {
     if (pathname === "/landing") {
@@ -299,4 +303,5 @@ if (win.__INTERLEAF_DOCS_SHELL__) {
       });
     }
   });
+  }
 }
