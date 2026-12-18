@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import fs from "fs";
 import path from "path";
 
@@ -75,13 +76,30 @@ if (fs.existsSync(seedPath)) {
   }
 }
 
-const swJs = `const CACHE_NAME = "interleaf-pwa-v3-${corpusVersion}";
+const assetHash = crypto.createHash("sha256");
+for (const file of [
+  path.join(PUBLIC_DIR, "manifest.webmanifest"),
+  path.join(PUBLIC_DIR, "favicon.svg"),
+  path.join(PUBLIC_DIR, "favicon-32.png"),
+  path.join(PUBLIC_DIR, "favicon.ico"),
+  path.join(PUBLIC_DIR, "apple-touch-icon.png"),
+  path.join(PUBLIC_DIR, "icon-192.png"),
+  path.join(PUBLIC_DIR, "icon-512.png"),
+  path.join(PUBLIC_DIR, "icon-maskable-512.png"),
+]) {
+  if (fs.existsSync(file)) {
+    assetHash.update(path.basename(file)).update(fs.readFileSync(file));
+  }
+}
+const assetVersion = assetHash.digest("hex").slice(0, 8);
+
+const swJs = `const CACHE_NAME = "interleaf-pwa-v4-${corpusVersion}-${assetVersion}";
 const PRECACHE_URLS = [
   "/",
   "/manifest.webmanifest",
-  "/favicon.svg",
-  "/favicon-32.png",
-  "/apple-touch-icon.png",
+  "/favicon.svg?v=9i",
+  "/favicon-32.png?v=9i",
+  "/apple-touch-icon.png?v=9i",
   "/icon-192.png",
   "/icon-512.png",
   "/fonts/Newsreader-Variable.woff2",

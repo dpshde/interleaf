@@ -270,10 +270,10 @@ function renderTrustHtml({ slug, title, description, bodyHtml }) {
     <meta name="twitter:image" content="${SITE_ORIGIN}/og.png" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <meta name="theme-color" content="#fdfcf9" />
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png" />
-    <link rel="shortcut icon" href="/favicon.ico" />
-    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=9i" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png?v=9i" />
+    <link rel="shortcut icon" href="/favicon.ico?v=9i" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png?v=9i" />
     <link rel="canonical" href="${canonical}" />
     <link rel="alternate" type="text/markdown" href="/${slug}.md" title="Markdown mirror" />
     <style>
