@@ -399,38 +399,109 @@ enum InterleafFonts {
     }
 }
 
-// MARK: - Brand & Minimal Stroke Vector Icons (Zero Emojis — DESIGN.md §1)
+// MARK: - Brand Mark (Canonical 9I Nib — 100×100 viewBox)
 
 struct InterleafBrandMark: View {
     var size: CGFloat = 22
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: size * 0.22, style: .continuous)
-                .fill(ThemePalette.vermilion)
-            InterleafCreaseGlyph()
-                .stroke(ThemePalette.foldWhite, style: StrokeStyle(lineWidth: max(1.1, size * 0.065), lineCap: .square))
-                .padding(size * 0.16)
+        Canvas { ctx, canvasSize in
+            let s = min(canvasSize.width, canvasSize.height) / 100.0
+            let tileRect = CGRect(x: 0, y: 0, width: 100 * s, height: 100 * s)
+            ctx.fill(
+                Path(roundedRect: tileRect, cornerRadius: 22 * s),
+                with: .color(ThemePalette.foldWhite)
+            )
+
+            ctx.drawLayer { layer in
+                layer.translateBy(x: (-0.34 + 50.0) * s, y: (0.15 + 50.0) * s)
+                layer.rotate(by: .degrees(14))
+                layer.translateBy(x: -50.0 * s, y: -50.0 * s)
+
+                func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                    CGPoint(x: x * s, y: y * s)
+                }
+
+                // Sumi ferrule collar
+                let collar = CGMutablePath()
+                collar.move(to: pt(36, 15))
+                collar.addArc(tangent1End: pt(36, 12), tangent2End: pt(61, 12), radius: 3 * s)
+                collar.addArc(tangent1End: pt(64, 12), tangent2End: pt(64, 18.7), radius: 3 * s)
+                collar.addArc(tangent1End: pt(64, 20.5), tangent2End: pt(37.8, 20.5), radius: 1.8 * s)
+                collar.addArc(tangent1End: pt(36, 20.5), tangent2End: pt(36, 15), radius: 1.8 * s)
+                collar.closeSubpath()
+                layer.fill(Path(collar), with: .color(ThemePalette.sumiInk))
+
+                // Clipped faceted nib silhouette
+                let nibClip = CGMutablePath()
+                nibClip.move(to: pt(35.947, 25.383))
+                nibClip.addArc(tangent1End: pt(36.5, 24), tangent2End: pt(63.5, 24), radius: 2.2 * s)
+                nibClip.addArc(tangent1End: pt(63.5, 24), tangent2End: pt(73.5, 49), radius: 2.2 * s)
+                nibClip.addArc(tangent1End: pt(73.5, 49), tangent2End: pt(50, 88.5), radius: 3.6 * s)
+                nibClip.addArc(tangent1End: pt(50, 88.5), tangent2End: pt(26.5, 49), radius: 2.2 * s)
+                nibClip.addArc(tangent1End: pt(26.5, 49), tangent2End: pt(36.5, 24), radius: 3.6 * s)
+                nibClip.closeSubpath()
+
+                layer.drawLayer { nib in
+                    nib.clip(to: Path(nibClip))
+
+                    // Two-tone Vermilion left & Deep Vermilion right planes
+                    var leftBody = Path()
+                    leftBody.addLines([pt(15, 20), pt(50, 20), pt(50, 69), pt(15, 63.5)])
+                    leftBody.closeSubpath()
+                    nib.fill(leftBody, with: .color(ThemePalette.vermilion))
+
+                    var rightBody = Path()
+                    rightBody.addLines([pt(50, 20), pt(85, 20), pt(85, 63.5), pt(50, 69)])
+                    rightBody.closeSubpath()
+                    nib.fill(rightBody, with: .color(Color(hex: 0x942818)))
+
+                    // 14k Gold nib tip
+                    var tip = Path()
+                    tip.addLines([pt(15, 63.5), pt(50, 69), pt(85, 63.5), pt(50, 92)])
+                    tip.closeSubpath()
+                    nib.fill(tip, with: .color(Color(hex: 0xC9A24E)))
+
+                    // Fold-White chevron crease
+                    var seam = Path()
+                    seam.move(to: pt(20, 63.5))
+                    seam.addLine(to: pt(50, 69))
+                    seam.addLine(to: pt(80, 63.5))
+                    nib.stroke(seam, with: .color(ThemePalette.foldWhite), lineWidth: 3 * s)
+
+                    // Budding flame-leaf breather (75% scale centered at 50, 46.5)
+                    func fpt(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                        pt(50 + (x - 50) * 0.75, 46.5 + (y - 46.5) * 0.75)
+                    }
+                    var flame = Path()
+                    flame.move(to: fpt(51.5, 30.5))
+                    flame.addCurve(to: fpt(58.8, 49), control1: fpt(56.2, 37.5), control2: fpt(59, 43))
+                    flame.addCurve(to: fpt(50, 59.4), control1: fpt(58.6, 54.8), control2: fpt(54.6, 58.4))
+                    flame.addCurve(to: fpt(41.2, 48.5), control1: fpt(44.8, 58.4), control2: fpt(40.8, 54.4))
+                    flame.addCurve(to: fpt(43.8, 41.2), control1: fpt(41.4, 45.5), control2: fpt(42.4, 43))
+                    flame.addCurve(to: fpt(45.6, 45.4), control1: fpt(43.8, 44), control2: fpt(45, 45.2))
+                    flame.addCurve(to: fpt(51.5, 30.5), control1: fpt(45.2, 41.2), control2: fpt(47.6, 35.5))
+                    flame.closeSubpath()
+                    nib.fill(flame, with: .color(ThemePalette.foldWhite))
+
+                    // Tapered ink slit
+                    var slit = Path()
+                    slit.addLines([pt(48.4, 53.63), pt(51.6, 53.63), pt(51.0, 90), pt(49.0, 90)])
+                    slit.closeSubpath()
+                    nib.fill(slit, with: .color(ThemePalette.foldWhite))
+                }
+            }
         }
         .frame(width: size, height: size)
-    }
-}
-
-struct InterleafCreaseGlyph: Shape {
-    func path(in rect: CGRect) -> Path {
-        var p = Path()
-        p.addRect(rect)
-        // Vertical & horizontal fold creases
-        p.move(to: CGPoint(x: rect.midX, y: rect.minY))
-        p.addLine(to: CGPoint(x: rect.midX, y: rect.maxY))
-        p.move(to: CGPoint(x: rect.minX, y: rect.midY))
-        p.addLine(to: CGPoint(x: rect.maxX, y: rect.midY))
-        // Diagonal fold lines
-        p.move(to: CGPoint(x: rect.minX, y: rect.minY))
-        p.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
-        p.move(to: CGPoint(x: rect.maxX, y: rect.minY))
-        p.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
-        return p
+        .overlay {
+            RoundedRectangle(cornerRadius: size * 0.22, style: .continuous)
+                .strokeBorder(
+                    Color(hex: 0x1A1A1A, alpha: colorScheme == .dark ? 0.25 : 0.12),
+                    lineWidth: max(0.5, size * 0.015)
+                )
+        }
+        .accessibilityHidden(true)
     }
 }
 

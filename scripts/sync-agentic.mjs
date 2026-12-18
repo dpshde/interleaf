@@ -457,10 +457,15 @@ for (const tp of TRUST_PAGES) {
   fs.writeFileSync(path.join(PUBLIC, `${tp.slug}.md`), tp.md);
 }
 
-// 7. Emit Uncut Washi Sheet SVG OG fallback (/og.svg) and tentative folded-square favicon (/favicon.svg)
+// 7. Emit Uncut Washi Sheet SVG OG fallback (/og.svg) and Interleaf 9I nib favicon (/favicon.svg)
 fs.writeFileSync(
   path.join(PUBLIC, "og.svg"),
   `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
+  <defs>
+    <clipPath id="il-og-nib">
+      <path d="M 35.947 25.383 A 2.2 2.2 0 0 1 37.989 24 L 62.011 24 A 2.2 2.2 0 0 1 64.053 25.383 L 72.84 47.35 A 3.6 3.6 0 0 1 72.591 50.527 L 51.891 85.322 A 2.2 2.2 0 0 1 48.109 85.322 L 27.409 50.527 A 3.6 3.6 0 0 1 27.16 47.35 Z"/>
+    </clipPath>
+  </defs>
   <rect width="604" height="630" fill="#c33d29"/>
   <rect x="604" width="596" height="630" fill="#f7f4ea"/>
   <rect x="604" y="78" width="596" height="256" fill="#1b1a18"/>
@@ -471,12 +476,21 @@ fs.writeFileSync(
   <line x1="604" y1="334" x2="1200" y2="334" stroke="#c33d29" stroke-width="2"/>
   <line x1="0" y1="568" x2="604" y2="568" stroke="#f8f6e7" stroke-opacity="0.22"/>
   <line x1="604" y1="568" x2="1200" y2="568" stroke="#1a1a1a" stroke-opacity="0.14"/>
-  <g transform="translate(48 25)" fill="none" stroke="#f8f6e7">
-    <rect x="2" y="2" width="24" height="24" stroke-width="1.5"/>
-    <line x1="14" y1="2" x2="14" y2="26" stroke-width="1.1" opacity="0.72"/>
-    <line x1="2" y1="14" x2="26" y2="14" stroke-width="1.1" opacity="0.72"/>
-    <line x1="2" y1="2" x2="26" y2="26" stroke-width="1" opacity="0.58"/>
-    <line x1="26" y1="2" x2="2" y2="26" stroke-width="1" opacity="0.58"/>
+  <g transform="translate(48 24) scale(0.3)">
+    <rect width="100" height="100" rx="22" fill="#F8F6E7"/>
+    <g transform="translate(-0.34 0.15) rotate(14 50 50)">
+      <path d="M 36 15 A 3 3 0 0 1 39 12 L 61 12 A 3 3 0 0 1 64 15 L 64 18.7 A 1.8 1.8 0 0 1 62.2 20.5 L 37.8 20.5 A 1.8 1.8 0 0 1 36 18.7 Z" fill="#1B1A18"/>
+      <g clip-path="url(#il-og-nib)">
+        <polygon points="15,20 50,20 50,69 15,63.5" fill="#C33D29"/>
+        <polygon points="50,20 85,20 85,63.5 50,69" fill="#942818"/>
+        <polygon points="15,63.5 50,69 85,63.5 50,92" fill="#C9A24E"/>
+        <polyline points="20,63.5 50,69 80,63.5" fill="none" stroke="#F8F6E7" stroke-width="3"/>
+        <g transform="translate(50 46.5) scale(0.75) translate(-50 -46.5)">
+          <path d="M 51.5 30.5 C 56.2 37.5 59 43 58.8 49 C 58.6 54.8 54.6 58.4 50 59.4 C 44.8 58.4 40.8 54.4 41.2 48.5 C 41.4 45.5 42.4 43 43.8 41.2 C 43.8 44 45 45.2 45.6 45.4 C 45.2 41.2 47.6 35.5 51.5 30.5 Z" fill="#F8F6E7"/>
+        </g>
+        <polygon points="48.40,53.63 51.60,53.63 51.00,90 49.00,90" fill="#F8F6E7"/>
+      </g>
+    </g>
   </g>
   <text x="88" y="45" font-family="system-ui, sans-serif" font-size="18" font-weight="700" letter-spacing="3" fill="#f8f6e7">INTERLEAF</text>
   <text x="48" y="226" font-family="system-ui, sans-serif" font-size="58" font-weight="700" fill="#f8f6e7">Digital notes</text>
@@ -506,13 +520,27 @@ fs.writeFileSync(
 
 fs.writeFileSync(
   path.join(PUBLIC, "favicon.svg"),
-  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none">
-  <rect width="32" height="32" rx="5" fill="#c33d29" />
-  <rect x="4.5" y="4.5" width="23" height="23" stroke="#f8f6e7" stroke-width="1.6" />
-  <line x1="16" y1="4.5" x2="16" y2="27.5" stroke="#f8f6e7" stroke-width="1.2" opacity="0.72" />
-  <line x1="4.5" y1="16" x2="27.5" y2="16" stroke="#f8f6e7" stroke-width="1.2" opacity="0.72" />
-  <line x1="4.5" y1="4.5" x2="27.5" y2="27.5" stroke="#f8f6e7" stroke-width="1.1" opacity="0.6" />
-  <line x1="27.5" y1="4.5" x2="4.5" y2="27.5" stroke="#f8f6e7" stroke-width="1.1" opacity="0.6" />
+  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" fill="none">
+  <rect width="100" height="100" rx="22" fill="#F8F6E7" />
+  <g transform="translate(-0.34 0.15) rotate(14 50 50)">
+    <path d="M 36 15 A 3 3 0 0 1 39 12 L 61 12 A 3 3 0 0 1 64 15 L 64 18.7 A 1.8 1.8 0 0 1 62.2 20.5 L 37.8 20.5 A 1.8 1.8 0 0 1 36 18.7 Z" fill="#1B1A18" />
+    <defs>
+      <clipPath id="il-favicon-nib">
+        <path d="M 35.947 25.383 A 2.2 2.2 0 0 1 37.989 24 L 62.011 24 A 2.2 2.2 0 0 1 64.053 25.383 L 72.84 47.35 A 3.6 3.6 0 0 1 72.591 50.527 L 51.891 85.322 A 2.2 2.2 0 0 1 48.109 85.322 L 27.409 50.527 A 3.6 3.6 0 0 1 27.16 47.35 Z" />
+      </clipPath>
+    </defs>
+    <g clip-path="url(#il-favicon-nib)">
+      <polygon points="15,20 50,20 50,69 15,63.5" fill="#C33D29" />
+      <polygon points="50,20 85,20 85,63.5 50,69" fill="#942818" />
+      <polygon points="15,63.5 50,69 85,63.5 50,92" fill="#C9A24E" />
+      <polyline points="20,63.5 50,69 80,63.5" fill="none" stroke="#F8F6E7" stroke-width="3" />
+      <g transform="translate(50 46.5) scale(0.75) translate(-50 -46.5)">
+        <path d="M 51.5 30.5 C 56.2 37.5 59 43 58.8 49 C 58.6 54.8 54.6 58.4 50 59.4 C 44.8 58.4 40.8 54.4 41.2 48.5 C 41.4 45.5 42.4 43 43.8 41.2 C 43.8 44 45 45.2 45.6 45.4 C 45.2 41.2 47.6 35.5 51.5 30.5 Z" fill="#F8F6E7" />
+      </g>
+      <polygon points="48.40,53.63 51.60,53.63 51.00,90 49.00,90" fill="#F8F6E7" />
+    </g>
+  </g>
+  <rect x="0.75" y="0.75" width="98.5" height="98.5" rx="21.25" fill="none" stroke="rgba(26,26,26,0.12)" stroke-width="1.5" />
 </svg>\n`,
 );
 
