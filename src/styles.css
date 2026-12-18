@@ -1047,11 +1047,6 @@ body.is-dock-dragging * {
   transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
 }
 
-.raw-find-toggle.is-word {
-  box-shadow: inset 0 -1.5px 0 0 currentColor;
-  padding-bottom: 1px;
-}
-
 .raw-find-toggle:hover {
   background: var(--sumi-hover);
   color: var(--sumi-ink);

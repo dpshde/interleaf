@@ -689,7 +689,7 @@ struct RawWorkspaceView: View {
                             findActiveIndex = 0
                             findNotice = nil
                         }
-                        findOptionChip("ab", isOn: findWholeWord, palette: p, label: "Whole word", underline: true) {
+                        findOptionChip("ab", isOn: findWholeWord, palette: p, label: "Whole word") {
                             findWholeWord.toggle()
                             findActiveIndex = 0
                             findNotice = nil
@@ -807,7 +807,6 @@ struct RawWorkspaceView: View {
         isOn: Bool,
         palette p: ThemePalette,
         label: String,
-        underline: Bool = false,
         action: @escaping () -> Void
     ) -> some View {
         Button {
@@ -817,7 +816,6 @@ struct RawWorkspaceView: View {
             Text(title)
                 .font(InterleafFonts.mono(11, weight: .semibold))
                 .foregroundStyle(isOn ? p.accentInk : p.inkSoft)
-                .underline(underline, color: isOn ? p.accentInk : p.inkSoft)
                 .padding(.horizontal, 5)
                 .frame(height: 22)
                 .background(

@@ -2023,7 +2023,7 @@ function renderRawFindWidget(
                 .on("click", Msg.ToggleScriptFindOption({ option: "case" }))
                 .children("Aa"),
               h.button
-                .class("raw-find-toggle is-word", model.findWholeWord && "is-on")
+                .class("raw-find-toggle", model.findWholeWord && "is-on")
                 .attr("type", "button")
                 .attr("aria-pressed", model.findWholeWord ? "true" : "false")
                 .attr("title", "Match Whole Word")
