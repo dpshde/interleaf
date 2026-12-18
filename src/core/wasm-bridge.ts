@@ -12,7 +12,7 @@ const wasmHash =
   typeof import.meta !== "undefined" && typeof import.meta.env?.VITE_WASM_HASH === "string"
     ? import.meta.env.VITE_WASM_HASH
     : "";
-const wasmAssetUrl = wasmHash ? `/interleaf_wasm.wasm?v=${wasmHash}` : "/interleaf_wasm.wasm";
+export const wasmAssetUrl = wasmHash ? `/interleaf_wasm.wasm?v=${wasmHash}` : "/interleaf_wasm.wasm";
 
 interface InterleafWasmExports {
   memory: WebAssembly.Memory;
@@ -192,6 +192,26 @@ export type WasmFnName =
   | "wasm_load_search_pack"
   | "wasm_search_scripture";
 
+export function callWasmBytes(fn: WasmFnName, inBytes: Uint8Array): string {
+  const ex = getExports();
+  const dec = (decoder ??= new TextDecoder());
+  const inPtr = inBytes.length > 0 ? ex.alloc(inBytes.length) : 0;
+  if (inBytes.length > 0) {
+    new Uint8Array(ex.memory.buffer, inPtr, inBytes.length).set(inBytes);
+  }
+  const outPtr = ex[fn](inPtr, inBytes.length);
+  const outLen = ex.last_result_len();
+  if (inBytes.length > 0) {
+    ex.dealloc(inPtr, inBytes.length);
+  }
+  if (outPtr === 0 || outLen === 0) {
+    return "";
+  }
+  const outCopy = new Uint8Array(ex.memory.buffer, outPtr, outLen).slice();
+  ex.dealloc(outPtr, outLen);
+  return dec.decode(outCopy);
+}
+
 export function callWasm(fn: WasmFnName, input: string): string {
   const ex = getExports();
   const enc = (encoder ??= new TextEncoder());
@@ -276,6 +296,38 @@ export interface CorpusSyncVerseLike {
 
 let lastSyncedCorpusSig = "";
 
+function sanitizeTsvCell(s: string): string {
+  if (s.indexOf("\t") === -1 && s.indexOf("\n") === -1 && s.indexOf("\r") === -1) {
+    return s;
+  }
+  return s.replace(/[\t\r\n]+/g, " ");
+}
+
+export function buildCorpusTsv(verses: readonly CorpusSyncVerseLike[]): string {
+  const lines = new Array<string>(verses.length);
+  for (let i = 0; i < verses.length; i++) {
+    const v = verses[i];
+    const bsb = sanitizeTsvCell(v.text.BSB ?? "");
+    const kjv = sanitizeTsvCell(v.text.KJV ?? "");
+    const strongs = v.strongs.length > 0 ? v.strongs.join(",") : "";
+    const entities = v.entities.length > 0 ? v.entities.join("|") : "";
+    lines[i] = `${v.ref}\t${bsb}\t${kjv}\t${strongs}\t${entities}`;
+  }
+  return lines.join("\n");
+}
+
+/** Lightweight 3-column TSV (`ref\tbsb\tkjv`) for `v6-Det` Scripture search (omits unused Strong's/entities). */
+export function buildSearchCorpusTsv(verses: readonly CorpusSyncVerseLike[]): string {
+  const lines = new Array<string>(verses.length);
+  for (let i = 0; i < verses.length; i++) {
+    const v = verses[i];
+    const bsb = sanitizeTsvCell(v.text.BSB ?? "");
+    const kjv = sanitizeTsvCell(v.text.KJV ?? "");
+    lines[i] = `${v.ref}\t${bsb}\t${kjv}`;
+  }
+  return lines.join("\n");
+}
+
 /**
  * Synchronizes the active Bible corpus (BSB, KJV, Strong's codes, entities) into the
  * WASM `CorpusIndex` whenever the loaded corpus changes. Returns the stable corpus signature.
@@ -301,16 +353,7 @@ export function ensureWasmCorpusSynced(verses: readonly CorpusSyncVerseLike[]): 
     return sig;
   }
 
-  const lines = new Array<string>(verses.length);
-  for (let i = 0; i < verses.length; i++) {
-    const v = verses[i];
-    const bsb = (v.text.BSB ?? "").replace(/[\t\r\n]+/g, " ");
-    const kjv = (v.text.KJV ?? "").replace(/[\t\r\n]+/g, " ");
-    const strongs = v.strongs.length > 0 ? v.strongs.join(",") : "";
-    const entities = v.entities.length > 0 ? v.entities.join("|") : "";
-    lines[i] = `${v.ref}\t${bsb}\t${kjv}\t${strongs}\t${entities}`;
-  }
-  callWasm("wasm_load_corpus", lines.join("\n"));
+  callWasm("wasm_load_corpus", buildCorpusTsv(verses));
   lastSyncedCorpusSig = sig;
   return sig;
 }
@@ -476,6 +519,26 @@ export function loadWasmSearchPack(packJson: string): { ok: boolean; v?: number;
     : { ok: false, error: "Empty response" };
   if (parsed.ok) {
     searchPackLoadedSig = packJson.length > 0 ? sig : "";
+  }
+  return parsed;
+}
+
+export function loadWasmSearchPackBytes(
+  packBytes: Uint8Array,
+): { ok: boolean; v?: number; n?: number; error?: string } {
+  let head = "";
+  const headLen = Math.min(packBytes.length, 64);
+  for (let i = 0; i < headLen; i++) head += String.fromCharCode(packBytes[i]);
+  const sig = `b:${packBytes.length}:${head}`;
+  if (packBytes.length > 0 && sig === searchPackLoadedSig) {
+    return { ok: true };
+  }
+  const raw = callWasmBytes("wasm_load_search_pack", packBytes);
+  const parsed = raw
+    ? (JSON.parse(raw) as { ok: boolean; v?: number; n?: number; error?: string })
+    : { ok: false, error: "Empty response" };
+  if (parsed.ok) {
+    searchPackLoadedSig = packBytes.length > 0 ? sig : "";
   }
   return parsed;
 }

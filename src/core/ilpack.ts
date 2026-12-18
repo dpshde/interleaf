@@ -14,6 +14,7 @@ export interface DecodedIlpack {
   readonly isFull: boolean;
   readonly verses: VerseEntry[];
   readonly strongsWords: Record<string, ReadonlyArray<readonly [string, string]>>;
+  readonly resolveStrongsWords?: (ref: string) => ReadonlyArray<readonly [string, string]> | undefined;
   readonly chapterLayout: Record<string, ChapterBlock[]>;
   readonly chapterHeadings: Record<string, ReadonlyArray<readonly [number, string]>>;
   readonly lexicon: StrongsEntry[];
@@ -23,18 +24,30 @@ export interface DecodedIlpack {
   readonly keyVerses: Record<string, string>;
 }
 
+export interface DecodeIlpackOptions {
+  /** Skip eagerly materializing 263k `[word, code]` tuples; resolve per-verse on demand via `resolveStrongsWords`. */
+  readonly lazyStrongsWords?: boolean;
+}
+
 const ILPK_VERSION = 1;
 const FLAG_FULL = 1;
 
+const strongsCodeCache: string[] = [];
+
 function decodeStrongsCode(val: number): string {
-  return `${(val & 1) === 1 ? "G" : "H"}${val >>> 1}`;
+  let cached = strongsCodeCache[val];
+  if (cached !== undefined) return cached;
+  cached = `${(val & 1) === 1 ? "G" : "H"}${val >>> 1}`;
+  strongsCodeCache[val] = cached;
+  return cached;
 }
 
 /**
  * Decodes an uncompressed `ILPK` v1 payload preceded by its 10-byte header
  * (`"ILPK"`, u8 version=1, u8 flags, u32 LE uncompressed byte length).
  */
-export function decodeIlpackRaw(bytes: Uint8Array): DecodedIlpack {
+export function decodeIlpackRaw(bytes: Uint8Array, options?: DecodeIlpackOptions): DecodedIlpack {
+  const lazyStrongs = options?.lazyStrongsWords === true;
   if (bytes.length < 10) {
     throw new Error("ILPK: truncated header");
   }
@@ -81,6 +94,7 @@ export function decodeIlpackRaw(bytes: Uint8Array): DecodedIlpack {
   function readStr(): string {
     const n = readUvarint();
     if (pos + n > data.length) throw new Error("ILPK: truncated string");
+    if (n === 0) return "";
     const s = decoder.decode(data.subarray(pos, pos + n));
     pos += n;
     return s;
@@ -118,13 +132,16 @@ export function decodeIlpackRaw(bytes: Uint8Array): DecodedIlpack {
 
   // 3b. Interleaved BSB + KJV UTF-8 text
   const bsbStarts = new Uint32Array(verseCount);
+  const bsbIsAscii = new Uint8Array(verseCount);
   const bsbList: string[] = new Array(verseCount);
   const kjvList: string[] = new Array(verseCount);
   for (let i = 0; i < verseCount; i++) {
     const bsbLen = readUvarint();
     if (pos + bsbLen > data.length) throw new Error("ILPK: truncated BSB text");
     bsbStarts[i] = pos;
-    const bsb = decoder.decode(data.subarray(pos, pos + bsbLen));
+    const bsb = bsbLen === 0 ? "" : decoder.decode(data.subarray(pos, pos + bsbLen));
+    // For valid UTF-8, decoded UTF-16 length === byte length iff every byte is < 0x80 (pure ASCII)
+    bsbIsAscii[i] = bsb.length === bsbLen ? 1 : 0;
     pos += bsbLen;
     bsbList[i] = bsb;
 
@@ -177,19 +194,33 @@ export function decodeIlpackRaw(bytes: Uint8Array): DecodedIlpack {
     }
   }
 
-  const pairWords: string[] = new Array(totalPairs);
+  const pairLitOff = lazyStrongs ? new Uint32Array(totalPairs) : null;
+  const pairWords: string[] | null = lazyStrongs ? null : new Array(totalPairs);
   let specIdx = 0;
   for (let vi = 0; vi < verseCount; vi++) {
     const bsbBase = bsbStarts[vi];
+    const bsbAscii = bsbIsAscii[vi] === 1;
+    const bsbStr = bsbList[vi];
     const pc = alignCounts[vi];
     for (let k = 0; k < pc; k++) {
       const wlen = pairLen[specIdx];
       if (pairIsSlice[specIdx] === 1) {
-        const start = bsbBase + pairOff[specIdx];
-        pairWords[specIdx] = decoder.decode(data.subarray(start, start + wlen));
+        if (!lazyStrongs) {
+          if (bsbAscii) {
+            const off = pairOff[specIdx];
+            pairWords![specIdx] = bsbStr.slice(off, off + wlen);
+          } else {
+            const start = bsbBase + pairOff[specIdx];
+            pairWords![specIdx] = decoder.decode(data.subarray(start, start + wlen));
+          }
+        }
       } else {
         if (pos + wlen > data.length) throw new Error("ILPK: truncated align literal");
-        pairWords[specIdx] = decoder.decode(data.subarray(pos, pos + wlen));
+        if (lazyStrongs) {
+          pairLitOff![specIdx] = pos;
+        } else {
+          pairWords![specIdx] = wlen === 0 ? "" : decoder.decode(data.subarray(pos, pos + wlen));
+        }
         pos += wlen;
       }
       specIdx++;
@@ -204,34 +235,43 @@ export function decodeIlpackRaw(bytes: Uint8Array): DecodedIlpack {
   // Assemble verses + Strong's word pairs + extra Strong's delta
   const verses: VerseEntry[] = new Array(verseCount);
   const strongsWords: Record<string, ReadonlyArray<readonly [string, string]>> = {};
+  const versePairStarts = lazyStrongs ? new Uint32Array(verseCount) : null;
+  const verseIndexByRef = lazyStrongs ? new Map<string, number>() : null;
   let pCursor = 0;
   for (let vi = 0; vi < verseCount; vi++) {
     const ref = vRefs[vi];
     const pc = alignCounts[vi];
     const vStrongs: string[] = [];
-    const seen = pc > 0 ? new Set<string>() : null;
     if (pc > 0) {
-      const pairs: Array<readonly [string, string]> = new Array(pc);
-      for (let k = 0; k < pc; k++) {
-        const word = pairWords[pCursor];
-        const code = pairCodes[pCursor];
-        pCursor++;
-        pairs[k] = [word, code];
-        if (!seen!.has(code)) {
-          seen!.add(code);
-          vStrongs.push(code);
+      if (lazyStrongs) {
+        versePairStarts![vi] = pCursor;
+        verseIndexByRef!.set(ref, vi);
+        for (let k = 0; k < pc; k++) {
+          const code = pairCodes[pCursor++];
+          if (vStrongs.indexOf(code) === -1) {
+            vStrongs.push(code);
+          }
         }
+      } else {
+        const pairs: Array<readonly [string, string]> = new Array(pc);
+        for (let k = 0; k < pc; k++) {
+          const word = pairWords![pCursor];
+          const code = pairCodes[pCursor];
+          pCursor++;
+          pairs[k] = [word, code];
+          if (vStrongs.indexOf(code) === -1) {
+            vStrongs.push(code);
+          }
+        }
+        strongsWords[ref] = pairs;
       }
-      strongsWords[ref] = pairs;
     }
 
     const exc = readUvarint();
     if (exc > 0) {
-      const exSeen = seen ?? new Set<string>();
       for (let k = 0; k < exc; k++) {
         const code = decodeStrongsCode(readUvarint());
-        if (!exSeen.has(code)) {
-          exSeen.add(code);
+        if (vStrongs.indexOf(code) === -1) {
           vStrongs.push(code);
         }
       }
@@ -247,6 +287,39 @@ export function decodeIlpackRaw(bytes: Uint8Array): DecodedIlpack {
       strongs: vStrongs,
     };
   }
+
+  const resolveStrongsWords = lazyStrongs
+    ? (ref: string): ReadonlyArray<readonly [string, string]> | undefined => {
+        const vi = verseIndexByRef!.get(ref);
+        if (vi === undefined) return undefined;
+        const pc = alignCounts[vi];
+        if (pc === 0) return [];
+        const startCursor = versePairStarts![vi];
+        const bsbBase = bsbStarts[vi];
+        const bsbAscii = bsbIsAscii[vi] === 1;
+        const bsbStr = bsbList[vi];
+        const pairs: Array<readonly [string, string]> = new Array(pc);
+        for (let k = 0; k < pc; k++) {
+          const idx = startCursor + k;
+          const wlen = pairLen[idx];
+          let word: string;
+          if (pairIsSlice[idx] === 1) {
+            if (bsbAscii) {
+              const off = pairOff[idx];
+              word = bsbStr.slice(off, off + wlen);
+            } else {
+              const s = bsbBase + pairOff[idx];
+              word = decoder.decode(data.subarray(s, s + wlen));
+            }
+          } else {
+            const s = pairLitOff![idx];
+            word = wlen === 0 ? "" : decoder.decode(data.subarray(s, s + wlen));
+          }
+          pairs[k] = [word, pairCodes[idx]];
+        }
+        return pairs;
+      }
+    : undefined;
 
   // 4. Curated chapter layouts
   const layoutCount = readUvarint();
@@ -379,6 +452,7 @@ export function decodeIlpackRaw(bytes: Uint8Array): DecodedIlpack {
     isFull: (flags & FLAG_FULL) !== 0,
     verses,
     strongsWords,
+    resolveStrongsWords,
     chapterLayout,
     chapterHeadings,
     lexicon,

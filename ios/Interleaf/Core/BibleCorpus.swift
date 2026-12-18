@@ -416,6 +416,7 @@ final class BibleCorpus {
                         self.fullLoadInFlight = false
                         self.fullLoadError = nil
                         self.revision += 1
+                        self.prewarmCachedSearchPackIfAvailable()
                     }
                     return
                 }
@@ -432,6 +433,7 @@ final class BibleCorpus {
                     self.isFullCorpusLoaded = true
                     self.fullLoadError = nil
                     self.revision += 1
+                    self.prewarmCachedSearchPackIfAvailable()
                 } else {
                     self.fullLoadError = "Connect to download the full offline Bible (3.2 MB)."
                 }
@@ -532,6 +534,42 @@ final class BibleCorpus {
             return payload
         }
         return nil
+    }
+
+    /// Quietly warms the `v6-Det` search engine at `.utility` priority after the full corpus
+    /// hydrates ONLY when `search-pack.json` is already cached/bundled locally (zero network).
+    private func prewarmCachedSearchPackIfAvailable() {
+        if isSearchPackLoaded || InterleafFFI.isSearchPackLoaded || searchPackLoadInFlight { return }
+        let cacheURL = Self.cachedSearchPackURL()
+        let bundledURL = Self.resourceURL(name: "search-pack", ext: "json")
+        let localURLs = [cacheURL, bundledURL].compactMap { $0 }.filter {
+            FileManager.default.fileExists(atPath: $0.path)
+        }
+        guard !localURLs.isEmpty else { return }
+        searchPackLoadInFlight = true
+        let snapshotVerses = self.verses
+
+        Task.detached(priority: .utility) {
+            var loaded = false
+            for localURL in localURLs {
+                if let data = try? Data(contentsOf: localURL),
+                   let str = String(data: data, encoding: .utf8),
+                   InterleafFFI.loadSearchPack(str) {
+                    if snapshotVerses.count >= 30_000 {
+                        _ = InterleafFFI.searchScripture(query: "hope", verses: snapshotVerses, activeTranslation: .bsb, limit: 1)
+                    }
+                    loaded = true
+                    break
+                }
+            }
+            await MainActor.run {
+                if loaded {
+                    self.isSearchPackLoaded = true
+                    self.revision += 1
+                }
+                self.searchPackLoadInFlight = false
+            }
+        }
     }
 
     /// Lazy-loads the 0-ML `v6-Det` `SearchPackV3` (`search-pack.json`, ~1.11 MB Brotli over wire,

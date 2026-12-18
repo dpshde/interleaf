@@ -577,6 +577,7 @@ export const App = AppDef.make({
           model.openPanel !== "none",
         ),
       ),
+      HtmlSubscription.onCustomEvent("interleaf:search-updated", () => Msg.DataHydrated()),
       HtmlSubscription.onCustomEvent("interleaf:drop-hover", ({ detail }) =>
         typeof detail === "boolean" ? Msg.FileDropHover({ active: detail }) : undefined,
       ),

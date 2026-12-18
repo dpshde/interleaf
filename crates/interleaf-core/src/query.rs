@@ -2143,7 +2143,7 @@ impl CorpusVerse {
     /// Parses either 2-column TSV (`REF\tBSB`) or 5-column rich TSV
     /// (`REF\tBSB\tKJV\tG4151,G2631\tChrist Jesus|Spirit`).
     pub fn parse_tsv(raw: &str) -> Vec<CorpusVerse> {
-        let mut verses = Vec::new();
+        let mut verses = Vec::with_capacity(if raw.len() > 1_000_000 { 31_200 } else { 64 });
         for line in raw.lines() {
             if line.is_empty() {
                 continue;
@@ -2160,27 +2160,42 @@ impl CorpusVerse {
             let kjv = cols.next().unwrap_or("");
             let strongs_raw = cols.next().unwrap_or("");
             let entities_raw = cols.next().unwrap_or("");
-            let mut translations = Vec::new();
-            if !kjv.is_empty() {
-                translations.push(("KJV".to_string(), kjv.to_string()));
-            }
+            let translations = if kjv.is_empty() {
+                Vec::new()
+            } else {
+                vec![("KJV".to_string(), kjv.to_string())]
+            };
             let strongs: Vec<String> = if strongs_raw.is_empty() {
                 Vec::new()
             } else {
-                strongs_raw
-                    .split(',')
-                    .map(|s| s.trim().to_ascii_uppercase())
-                    .filter(|s| !s.is_empty())
-                    .collect()
+                let mut list = Vec::with_capacity(
+                    strongs_raw.as_bytes().iter().filter(|&&b| b == b',').count() + 1,
+                );
+                for part in strongs_raw.split(',') {
+                    let trimmed = part.trim();
+                    if !trimmed.is_empty() {
+                        if trimmed.bytes().all(|b| !b.is_ascii_lowercase()) {
+                            list.push(trimmed.to_string());
+                        } else {
+                            list.push(trimmed.to_ascii_uppercase());
+                        }
+                    }
+                }
+                list
             };
             let entities: Vec<String> = if entities_raw.is_empty() {
                 Vec::new()
             } else {
-                entities_raw
-                    .split('|')
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty())
-                    .collect()
+                let mut list = Vec::with_capacity(
+                    entities_raw.as_bytes().iter().filter(|&&b| b == b'|').count() + 1,
+                );
+                for part in entities_raw.split('|') {
+                    let trimmed = part.trim();
+                    if !trimmed.is_empty() {
+                        list.push(trimmed.to_string());
+                    }
+                }
+                list
             };
             verses.push(CorpusVerse {
                 ref_str: ref_str.to_string(),
@@ -2203,14 +2218,27 @@ pub struct CorpusIndex {
     by_book: Vec<Vec<usize>>,
 }
 
-fn fast_verse_coord(ref_str: &str) -> Option<(u8, u16, u16)> {
+#[inline]
+fn fast_verse_coord_cached<'a>(
+    ref_str: &'a str,
+    last_book: &mut &'a str,
+    last_order: &mut Option<u8>,
+) -> Option<(u8, u16, u16)> {
     let mut parts = ref_str.split('.');
     if let (Some(code), Some(ch_s), Some(v_s), None) =
         (parts.next(), parts.next(), parts.next(), parts.next())
     {
         if let (Ok(ch), Ok(v)) = (ch_s.parse::<u16>(), v_s.parse::<u16>()) {
-            if let Some(book) = lookup_book(code) {
-                return Some((book.order as u8, ch, v));
+            let order = if code == *last_book {
+                *last_order
+            } else {
+                let ord = lookup_book(code).map(|b| b.order as u8);
+                *last_book = code;
+                *last_order = ord;
+                ord
+            };
+            if let Some(ord) = order {
+                return Some((ord, ch, v));
             }
         }
     }
@@ -2222,12 +2250,15 @@ fn fast_verse_coord(ref_str: &str) -> Option<(u8, u16, u16)> {
 impl CorpusIndex {
     pub fn from_verses(verses: Vec<CorpusVerse>) -> Self {
         let mut by_ref = HashMap::with_capacity(verses.len());
-        let mut by_strongs: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut by_strongs: HashMap<String, Vec<usize>> =
+            HashMap::with_capacity(if verses.len() > 1000 { 14_000 } else { 64 });
         let mut verse_coords = Vec::with_capacity(verses.len());
         let mut by_book: Vec<Vec<usize>> = (0..BOOKS.len()).map(|_| Vec::new()).collect();
+        let mut last_book: &str = "";
+        let mut last_order: Option<u8> = None;
         for (i, v) in verses.iter().enumerate() {
             by_ref.insert(v.ref_str.clone(), i);
-            let coord = fast_verse_coord(&v.ref_str);
+            let coord = fast_verse_coord_cached(&v.ref_str, &mut last_book, &mut last_order);
             if let Some((order, _, _)) = coord {
                 if let Some(slot) = by_book.get_mut(order as usize) {
                     slot.push(i);
@@ -2235,7 +2266,15 @@ impl CorpusIndex {
             }
             verse_coords.push(coord);
             for s in &v.strongs {
-                by_strongs.entry(s.to_ascii_uppercase()).or_default().push(i);
+                if s.bytes().all(|b| !b.is_ascii_lowercase()) {
+                    if let Some(list) = by_strongs.get_mut(s.as_str()) {
+                        list.push(i);
+                    } else {
+                        by_strongs.insert(s.clone(), vec![i]);
+                    }
+                } else {
+                    by_strongs.entry(s.to_ascii_uppercase()).or_default().push(i);
+                }
             }
         }
         Self {

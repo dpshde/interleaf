@@ -427,29 +427,64 @@ fn fold_latin_char(ch: char) -> Option<char> {
     }
 }
 
-pub fn normalize_text(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
+fn normalize_text_into(input: &str, out: &mut String) -> u16 {
     let mut prev_space = true;
-    for ch in input.chars() {
-        if matches!(ch, '\'' | '`' | '\u{2018}' | '\u{2019}') {
-            continue;
+    let mut tokens: u16 = 0;
+    if input.is_ascii() {
+        for &b in input.as_bytes() {
+            if b == b'\'' || b == b'`' {
+                continue;
+            }
+            if b.is_ascii_alphanumeric() {
+                if prev_space {
+                    tokens = tokens.saturating_add(1);
+                    prev_space = false;
+                }
+                out.push(b.to_ascii_lowercase() as char);
+            } else if !prev_space {
+                out.push(' ');
+                prev_space = true;
+            }
         }
-        // Combining diacritical marks vanish cleanly (matches NFKD strip)
-        if ('\u{0300}'..='\u{036F}').contains(&ch) {
-            continue;
-        }
-        if let Some(folded) = fold_latin_char(ch) {
-            out.push(folded);
-            prev_space = false;
-        } else if !prev_space {
-            out.push(' ');
-            prev_space = true;
+    } else {
+        for ch in input.chars() {
+            if matches!(ch, '\'' | '`' | '\u{2018}' | '\u{2019}') {
+                continue;
+            }
+            // Combining diacritical marks vanish cleanly (matches NFKD strip)
+            if ('\u{0300}'..='\u{036F}').contains(&ch) {
+                continue;
+            }
+            if let Some(folded) = fold_latin_char(ch) {
+                if prev_space {
+                    tokens = tokens.saturating_add(1);
+                    prev_space = false;
+                }
+                out.push(folded);
+            } else if !prev_space {
+                out.push(' ');
+                prev_space = true;
+            }
         }
     }
     if out.ends_with(' ') {
         out.pop();
     }
+    tokens
+}
+
+pub fn normalize_text(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    normalize_text_into(input, &mut out);
     out
+}
+
+fn normalize_text_padded(input: &str) -> (String, u16) {
+    let mut out = String::with_capacity(input.len() + 2);
+    out.push(' ');
+    let tokens = normalize_text_into(input, &mut out);
+    out.push(' ');
+    (out, tokens)
 }
 
 pub fn raw_tokens(input: &str) -> Vec<String> {
@@ -1577,12 +1612,18 @@ pub fn parse_search_pack_json(raw: &str) -> Result<SearchPack, String> {
 // WAND-Unified Index & Reusable Scratch Buffers
 // ---------------------------------------------------------------------------
 
+#[derive(Clone, Copy)]
+struct PostingEntry {
+    sc: f32,
+    cr: f32,
+    id: u16,
+    sc2: u8,
+}
+
 struct UnifiedPostings {
-    ids: Vec<u16>,
-    sc: Vec<f32>,
-    sc2: Vec<u8>,
-    cr: Vec<f32>,
+    entries: Vec<PostingEntry>,
     raw_df: usize,
+    bsb_df: usize,
     dense_pack: Option<Vec<u8>>,
     sc_scale: f32,
 }
@@ -1781,7 +1822,6 @@ pub struct ScriptureSearchEngine {
     cg_bad_speaker: Vec<u8>,
     unified: HashMap<String, UnifiedPostings>,
     vocab_freq: HashMap<String, u32>,
-    bsb_df_map: HashMap<String, usize>,
     raw_by_char_len: HashMap<(u8, u8), Vec<RawVocabEntry>>,
     label_list: Vec<LabelRecord>,
     label_by_token: HashMap<String, Vec<u32>>,
@@ -1790,26 +1830,95 @@ pub struct ScriptureSearchEngine {
     synonym_map: HashMap<String, Vec<String>>,
 }
 
-#[inline]
-fn add_posting_max(map: &mut HashMap<String, HashMap<u16, f32>>, term: String, idx: u16, weight: f32) {
-    let dm = map.entry(term).or_default();
-    let e = dm.entry(idx).or_insert(0.0);
-    if weight > *e {
-        *e = weight;
+const CHAN_BSB: u8 = 0;
+const CHAN_TOPIC: u8 = 1;
+const CHAN_GOLD: u8 = 2;
+const CHAN_CORE_T: u8 = 3;
+const CHAN_CORE_Q: u8 = 4;
+const CHAN_ENT_EV: u8 = 5;
+const CHAN_NAVES: u8 = 6;
+const CHAN_SPARSE: u8 = 7;
+
+#[derive(Clone, Copy)]
+struct RawPosting {
+    tid: u32,
+    weight: f32,
+    doc_idx: u16,
+    chan: u8,
+}
+
+struct TermInterner {
+    map: HashMap<String, u32>,
+    terms: Vec<String>,
+}
+
+impl TermInterner {
+    fn with_capacity(cap: usize) -> Self {
+        Self {
+            map: HashMap::with_capacity_and_hasher(cap, Default::default()),
+            terms: Vec::with_capacity(cap),
+        }
+    }
+
+    #[inline]
+    fn intern_str(&mut self, s: &str) -> u32 {
+        if let Some(&id) = self.map.get(s) {
+            return id;
+        }
+        let id = self.terms.len() as u32;
+        let owned = s.to_string();
+        self.map.insert(owned.clone(), id);
+        self.terms.push(owned);
+        id
+    }
+
+    #[inline]
+    fn intern_owned(&mut self, s: String) -> u32 {
+        if let Some(&id) = self.map.get(s.as_str()) {
+            return id;
+        }
+        let id = self.terms.len() as u32;
+        self.map.insert(s.clone(), id);
+        self.terms.push(s);
+        id
     }
 }
 
 #[inline]
-fn add_posting_max_ref(map: &mut HashMap<String, HashMap<u16, f32>>, term: &str, idx: u16, weight: f32) {
-    if let Some(dm) = map.get_mut(term) {
-        let e = dm.entry(idx).or_insert(0.0);
-        if weight > *e {
-            *e = weight;
-        }
+fn resolve_raw_word(
+    raw_cache: &mut HashMap<String, (u32, u32)>,
+    interner: &mut TermInterner,
+    rw: &str,
+    freq_delta: u32,
+) -> u32 {
+    if let Some(entry) = raw_cache.get_mut(rw) {
+        entry.0 += freq_delta;
+        return entry.1;
+    }
+    let st = stem(rw);
+    let stem_tid = if st.len() >= 2 {
+        interner.intern_owned(st)
     } else {
-        let mut dm = HashMap::default();
-        dm.insert(idx, weight);
-        map.insert(term.to_string(), dm);
+        u32::MAX
+    };
+    raw_cache.insert(rw.to_string(), (freq_delta, stem_tid));
+    stem_tid
+}
+
+#[inline]
+fn resolve_stem_tid_no_freq(
+    raw_cache: &HashMap<String, (u32, u32)>,
+    interner: &mut TermInterner,
+    rw: &str,
+) -> u32 {
+    if let Some(&(_, stem_tid)) = raw_cache.get(rw) {
+        return stem_tid;
+    }
+    let st = stem(rw);
+    if st.len() >= 2 {
+        interner.intern_owned(st)
+    } else {
+        u32::MAX
     }
 }
 
@@ -1826,18 +1935,28 @@ fn encode_credit_code(cr: f32) -> u8 {
     }
 }
 
-fn parse_bcv_parts(ref_str: &str) -> (String, u16, u16) {
+#[inline]
+fn parse_bcv_slices(ref_str: &str) -> (&str, u16, u16) {
     let mut it = ref_str.split('.');
-    let book = it.next().unwrap_or("").to_ascii_uppercase();
+    let book = it.next().unwrap_or("");
     let ch = it.next().and_then(|s| s.parse::<u16>().ok()).unwrap_or(0);
     let v = it.next().and_then(|s| s.parse::<u16>().ok()).unwrap_or(0);
     (book, ch, v)
 }
 
-fn canonical_sort_key(ref_str: &str) -> (u16, u16, u16) {
-    let (book, ch, v) = parse_bcv_parts(ref_str);
-    let order = lookup_book(&book).map_or(999, |b| b.order as u16);
-    (order, ch, v)
+#[inline]
+fn lookup_book_order_cached<'a>(
+    book: &'a str,
+    last_book: &mut &'a str,
+    last_order: &mut u16,
+) -> u16 {
+    if book == *last_book {
+        return *last_order;
+    }
+    let order = lookup_book(book).map_or(999, |b| b.order as u16);
+    *last_book = book;
+    *last_order = order;
+    order
 }
 
 impl ScriptureSearchEngine {
@@ -1846,8 +1965,12 @@ impl ScriptureSearchEngine {
         let mut corpus_idx: Vec<usize> = (0..n).collect();
         let mut already_canonical = true;
         let mut prev_key = (0u16, 0u16, 0u16);
+        let mut last_book: &str = "";
+        let mut last_order: u16 = 999;
         for (i, v) in verses.iter().take(n).enumerate() {
-            let key = canonical_sort_key(&v.ref_str);
+            let (bk, ch, vn) = parse_bcv_slices(&v.ref_str);
+            let order = lookup_book_order_cached(bk, &mut last_book, &mut last_order);
+            let key = (order, ch, vn);
             if i > 0 && key < prev_key {
                 already_canonical = false;
                 break;
@@ -1855,7 +1978,15 @@ impl ScriptureSearchEngine {
             prev_key = key;
         }
         if !already_canonical {
-            corpus_idx.sort_by_key(|&ci| canonical_sort_key(&verses[ci].ref_str));
+            let mut sort_keys: Vec<(u16, u16, u16)> = Vec::with_capacity(n);
+            last_book = "";
+            last_order = 999;
+            for v in verses.iter().take(n) {
+                let (bk, ch, vn) = parse_bcv_slices(&v.ref_str);
+                let order = lookup_book_order_cached(bk, &mut last_book, &mut last_order);
+                sort_keys.push((order, ch, vn));
+            }
+            corpus_idx.sort_by_key(|&ci| sort_keys[ci]);
         }
 
         let pack_aligned = pack.map_or(false, |p| p.n == n && n > 0);
@@ -1865,55 +1996,88 @@ impl ScriptureSearchEngine {
         let mut docs: Vec<SearchDoc> = Vec::with_capacity(n);
         let mut doc_prior: Vec<f32> = vec![1.0; n];
         let mut chap_id_of: Vec<i32> = vec![0; n];
-        let mut by_chapter: HashMap<String, Vec<u16>> = HashMap::default();
-        let mut chap_key_to_id: HashMap<String, i32> = HashMap::default();
+        let mut by_chapter: HashMap<String, Vec<u16>> =
+            HashMap::with_capacity_and_hasher(if n > 1000 { 1200 } else { 32 }, Default::default());
+        let mut chap_key_to_id: HashMap<String, i32> =
+            HashMap::with_capacity_and_hasher(if n > 1000 { 1200 } else { 32 }, Default::default());
 
-        let mut raw_bsb: HashMap<String, HashMap<u16, f32>> = HashMap::default();
-        let mut raw_topic: HashMap<String, HashMap<u16, f32>> = HashMap::default();
-        let mut raw_gold: HashMap<String, HashMap<u16, f32>> = HashMap::default();
-        let mut raw_core_t: HashMap<String, HashMap<u16, f32>> = HashMap::default();
-        let mut raw_core_q: HashMap<String, HashMap<u16, f32>> = HashMap::default();
-        let mut raw_ent_ev: HashMap<String, HashMap<u16, f32>> = HashMap::default();
-        let mut raw_naves: HashMap<String, HashMap<u16, f32>> = HashMap::default();
-        let mut raw_sparse: HashMap<String, HashMap<u16, f32>> = HashMap::default();
-        let mut raw_word_freq: HashMap<String, u32> = HashMap::default();
+        let est_terms = if n > 1000 { 24_000 } else { 256 };
+        let mut interner = TermInterner::with_capacity(est_terms);
+        let mut raw_cache: HashMap<String, (u32, u32)> =
+            HashMap::with_capacity_and_hasher(if n > 1000 { 24_000 } else { 256 }, Default::default());
+        let mut postings: Vec<RawPosting> =
+            Vec::with_capacity(if n > 1000 { 1_400_000 } else { n * 16 });
 
-        // First pass: normalize BSB text and compute average verse token length
+        // First pass: normalize BSB text directly into padded `" <norm> "` strings and count tokens
         let mut sum_len: usize = 0;
-        let mut norm_texts: Vec<String> = Vec::with_capacity(n);
+        let mut padded_texts: Vec<String> = Vec::with_capacity(n);
+        let mut token_counts: Vec<u16> = Vec::with_capacity(n);
         for &ci in &corpus_idx {
-            let norm = normalize_text(&verses[ci].text);
-            if !norm.is_empty() {
-                sum_len += norm.split(' ').count();
-            }
-            norm_texts.push(norm);
+            let (padded, tc) = normalize_text_padded(&verses[ci].text);
+            sum_len += tc as usize;
+            padded_texts.push(padded);
+            token_counts.push(tc);
         }
         let avg_len = (sum_len as f64 / (n.max(1) as f64)).max(1.0);
 
         let pop_bytes = pack.filter(|_| pack_aligned).map(|p| p.pop.as_slice());
         let prom_bytes = pack.filter(|_| pack_aligned).and_then(|p| p.prom.as_deref());
 
-        for (i, &ci) in corpus_idx.iter().enumerate() {
+        // Generation-stamped per-verse TF table (0 allocations per verse)
+        let mut tf_mark: Vec<u32> = Vec::with_capacity(est_terms);
+        let mut tf_count: Vec<u32> = Vec::with_capacity(est_terms);
+        let mut tf_ids: Vec<u32> = Vec::with_capacity(64);
+        let mut tf_gen: u32 = 0;
+
+        let mut prev_book_str = String::new();
+        let mut prev_chap_num: u16 = u16::MAX;
+        let mut prev_chap_key = String::new();
+        let mut prev_cid: i32 = -1;
+
+        for (i, (&ci, padded)) in corpus_idx.iter().zip(padded_texts.into_iter()).enumerate() {
             let v = &verses[ci];
-            let norm = &norm_texts[i];
-            let token_count = if norm.is_empty() { 0 } else { norm.split(' ').count() };
+            let token_count = token_counts[i] as usize;
             let len_norm = 1.0 / (1.0 - BM25_B + BM25_B * (token_count as f64 / avg_len));
-            let mut tf: HashMap<String, u32> = HashMap::default();
-            if !norm.is_empty() {
+
+            if token_count > 0 {
+                tf_gen = tf_gen.wrapping_add(1);
+                if tf_gen == 0 {
+                    tf_mark.fill(0);
+                    tf_gen = 1;
+                }
+                tf_ids.clear();
+                let norm = &padded[1..padded.len() - 1];
                 for rw in norm.split(' ') {
                     if rw.len() < 2 {
                         continue;
                     }
-                    *raw_word_freq.entry(rw.to_string()).or_insert(0) += 1;
-                    let st = stem(rw);
-                    if st.len() >= 2 {
-                        *tf.entry(st).or_insert(0) += 1;
+                    let stem_tid = resolve_raw_word(&mut raw_cache, &mut interner, rw, 1);
+                    if stem_tid != u32::MAX {
+                        let ut = stem_tid as usize;
+                        if ut >= tf_mark.len() {
+                            let new_len = (ut + 1).max(tf_mark.len() + 1024);
+                            tf_mark.resize(new_len, 0);
+                            tf_count.resize(new_len, 0);
+                        }
+                        if tf_mark[ut] != tf_gen {
+                            tf_mark[ut] = tf_gen;
+                            tf_count[ut] = 1;
+                            tf_ids.push(stem_tid);
+                        } else {
+                            tf_count[ut] += 1;
+                        }
                     }
                 }
-            }
-            for (t, c) in tf {
-                let w = ((1.0 + (c as f64).ln()).min(1.4) * len_norm) as f32;
-                add_posting_max(&mut raw_bsb, t, i as u16, w);
+                for &tid in &tf_ids {
+                    let c = tf_count[tid as usize];
+                    let w = ((1.0 + (c as f64).ln()).min(1.4) * len_norm) as f32;
+                    postings.push(RawPosting {
+                        tid,
+                        weight: w,
+                        doc_idx: i as u16,
+                        chan: CHAN_BSB,
+                    });
+                }
             }
 
             let pop_byte = pop_bytes.and_then(|b| b.get(i).copied()).unwrap_or(0);
@@ -1925,20 +2089,41 @@ impl ScriptureSearchEngine {
             };
             doc_prior[i] = ((1.0 + (pop_byte as f64 / 255.0) * pop_weight) * prom_mult) as f32;
 
-            let (book, chapter, verse) = parse_bcv_parts(&v.ref_str);
-            let ch_key = format!("{book}.{chapter}");
-            let next_cid = chap_key_to_id.len() as i32;
-            let cid = *chap_key_to_id.entry(ch_key.clone()).or_insert(next_cid);
+            let (bk_slice, chapter, verse) = parse_bcv_slices(&v.ref_str);
+            let book = if bk_slice.bytes().all(|b| !b.is_ascii_lowercase()) {
+                bk_slice.to_string()
+            } else {
+                bk_slice.to_ascii_uppercase()
+            };
+            let cid = if chapter == prev_chap_num && book == prev_book_str {
+                prev_cid
+            } else {
+                prev_book_str.clear();
+                prev_book_str.push_str(&book);
+                prev_chap_num = chapter;
+                prev_chap_key.clear();
+                prev_chap_key.push_str(&book);
+                prev_chap_key.push('.');
+                push_json_usize(&mut prev_chap_key, chapter as usize);
+                if let Some(&existing) = chap_key_to_id.get(prev_chap_key.as_str()) {
+                    prev_cid = existing;
+                } else {
+                    let next_cid = chap_key_to_id.len() as i32;
+                    chap_key_to_id.insert(prev_chap_key.clone(), next_cid);
+                    prev_cid = next_cid;
+                }
+                prev_cid
+            };
             chap_id_of[i] = cid;
 
-            let mut padded = String::with_capacity(norm.len() + 2);
-            padded.push(' ');
-            padded.push_str(norm);
-            padded.push(' ');
-
+            let canonical_ref = if v.ref_str.bytes().all(|b| !b.is_ascii_lowercase()) {
+                v.ref_str.clone()
+            } else {
+                v.ref_str.to_ascii_uppercase()
+            };
             docs.push(SearchDoc {
                 idx: i as u16,
-                canonical_ref: v.ref_str.to_ascii_uppercase(),
+                canonical_ref,
                 book,
                 chapter,
                 verse,
@@ -1947,7 +2132,11 @@ impl ScriptureSearchEngine {
                 pop_byte,
                 prom,
             });
-            by_chapter.entry(ch_key).or_default().push(i as u16);
+            if let Some(list) = by_chapter.get_mut(prev_chap_key.as_str()) {
+                list.push(i as u16);
+            } else {
+                by_chapter.insert(prev_chap_key.clone(), vec![i as u16]);
+            }
         }
 
         // Context Guard (`cg`): 1 byte/verse `(risk7 << 1) | badSpeaker`
@@ -1967,30 +2156,55 @@ impl ScriptureSearchEngine {
         }
 
         // Unified Label Index + Pack Channels
-        let mut label_list: Vec<LabelRecord> = Vec::new();
-        let mut label_by_token: HashMap<String, Vec<u32>> = HashMap::default();
-        let mut sparse_pair_map: HashMap<String, Vec<u16>> = HashMap::default();
-        let mut xref_map: HashMap<u16, Vec<u16>> = HashMap::default();
+        let mut label_list: Vec<LabelRecord> = Vec::with_capacity(
+            pack.filter(|_| pack_aligned).map_or(0, |p| p.topics.len()),
+        );
+        let mut label_by_tid: Vec<Vec<u32>> = Vec::new();
+        let mut sparse_pair_map: HashMap<String, Vec<u16>> = HashMap::with_capacity_and_hasher(
+            pack.filter(|_| pack_aligned).map_or(0, |p| p.bi.len()),
+            Default::default(),
+        );
+        let mut xref_map: HashMap<u16, Vec<u16>> = HashMap::with_capacity_and_hasher(
+            pack.filter(|_| pack_aligned).map_or(0, |p| p.xr.len()),
+            Default::default(),
+        );
 
         if let Some(p) = pack.filter(|_| pack_aligned) {
-            let mut verse_topic_bags: HashMap<u16, HashMap<String, f64>> = HashMap::default();
+            let mut topic_triples: Vec<(u16, u32, f64)> = Vec::with_capacity(p.topics.len() * 12);
+            let mut norm_buf = String::with_capacity(128);
+            let mut t_tids: Vec<u32> = Vec::with_capacity(8);
 
             for (label, flat, kind_code) in &p.topics {
-                let raw_ct = content_tokens(label, false);
-                let mut t_tokens: Vec<String> = Vec::new();
-                let mut seen = HashSet::default();
-                for tok in raw_ct {
-                    if seen.insert(tok.clone()) {
-                        t_tokens.push(tok);
+                if flat.len() < 2 {
+                    continue;
+                }
+                norm_buf.clear();
+                let tc = normalize_text_into(label, &mut norm_buf);
+                if tc == 0 {
+                    continue;
+                }
+                t_tids.clear();
+                for rw in norm_buf.split(' ') {
+                    if rw.len() < 2 || is_stopword(rw) {
+                        continue;
+                    }
+                    let tid = resolve_stem_tid_no_freq(&raw_cache, &mut interner, rw);
+                    if tid == u32::MAX || is_stopword(&interner.terms[tid as usize]) {
+                        continue;
+                    }
+                    if !t_tids.contains(&tid) {
+                        t_tids.push(tid);
                     }
                 }
-                if t_tokens.is_empty() || flat.len() < 2 {
+                if t_tids.is_empty() {
                     continue;
                 }
 
                 if *kind_code == 0 {
-                    for rw in raw_tokens(label) {
-                        *raw_word_freq.entry(rw).or_insert(0) += 3;
+                    for rw in norm_buf.split(' ') {
+                        if rw.len() >= 2 {
+                            resolve_raw_word(&mut raw_cache, &mut interner, rw, 3);
+                        }
                     }
                     let count = (flat.len() >> 1).min(10);
                     let mut top_ids: Vec<u16> = Vec::with_capacity(count);
@@ -2009,15 +2223,19 @@ impl ScriptureSearchEngine {
                             top_ws.push((1.0 / (1.0 + (pos as f64) * 0.25)) as f32);
                         }
                         let log_votes = w_byte / 35.0;
-                        let bag = verse_topic_bags.entry(idx).or_default();
-                        for tok in &t_tokens {
-                            *bag.entry(tok.clone()).or_insert(0.0) += log_votes;
+                        for &tid in &t_tids {
+                            topic_triples.push((idx, tid, log_votes));
                         }
                     }
                     if !top_ids.is_empty() {
                         let rec_idx = label_list.len() as u32;
-                        for tok in &t_tokens {
-                            label_by_token.entry(tok.clone()).or_default().push(rec_idx);
+                        let mut t_tokens: Vec<String> = Vec::with_capacity(t_tids.len());
+                        if label_by_tid.len() < interner.terms.len() {
+                            label_by_tid.resize_with(interner.terms.len(), Vec::new);
+                        }
+                        for &tid in &t_tids {
+                            label_by_tid[tid as usize].push(rec_idx);
+                            t_tokens.push(interner.terms[tid as usize].clone());
                         }
                         label_list.push(LabelRecord {
                             tokens: t_tokens,
@@ -2029,14 +2247,16 @@ impl ScriptureSearchEngine {
                     }
                 } else {
                     if *kind_code == 1 {
-                        for rw in raw_tokens(label) {
-                            *raw_word_freq.entry(rw).or_insert(0) += 2;
+                        for rw in norm_buf.split(' ') {
+                            if rw.len() >= 2 {
+                                resolve_raw_word(&mut raw_cache, &mut interner, rw, 2);
+                            }
                         }
                     }
                     let count = (flat.len() >> 1).min(5);
                     let mut ids: Vec<u16> = Vec::with_capacity(count);
                     let mut ws: Vec<f32> = Vec::with_capacity(count);
-                    let inv_sqrt_tok = 1.0 / (t_tokens.len() as f64).sqrt();
+                    let inv_sqrt_tok = 1.0 / (t_tids.len() as f64).sqrt();
                     let rank_decay = if *kind_code == 3 { 0.24 } else { 0.22 };
                     let base_w = match *kind_code {
                         1 => 0.6,
@@ -2050,7 +2270,7 @@ impl ScriptureSearchEngine {
                         2 => (4.6 * ENT_EV_W) as f32,
                         _ => (4.0 * NAVES_W) as f32,
                     };
-                    let target_map = if *kind_code == 3 { &mut raw_naves } else { &mut raw_ent_ev };
+                    let target_chan = if *kind_code == 3 { CHAN_NAVES } else { CHAN_ENT_EV };
 
                     let mut k = 0;
                     while k + 1 < flat.len() && ids.len() < count {
@@ -2065,14 +2285,24 @@ impl ScriptureSearchEngine {
                         ids.push(idx);
                         ws.push((sc / (1.0 + (pos as f64) * rank_decay)) as f32);
                         let posting_w = ((base_w + sc * slope_w) * chan_w * inv_sqrt_tok) as f32;
-                        for tok in &t_tokens {
-                            add_posting_max_ref(target_map, tok, idx, posting_w);
+                        for &tid in &t_tids {
+                            postings.push(RawPosting {
+                                tid,
+                                weight: posting_w,
+                                doc_idx: idx,
+                                chan: target_chan,
+                            });
                         }
                     }
                     if !ids.is_empty() {
                         let rec_idx = label_list.len() as u32;
-                        for tok in &t_tokens {
-                            label_by_token.entry(tok.clone()).or_default().push(rec_idx);
+                        let mut t_tokens: Vec<String> = Vec::with_capacity(t_tids.len());
+                        if label_by_tid.len() < interner.terms.len() {
+                            label_by_tid.resize_with(interner.terms.len(), Vec::new);
+                        }
+                        for &tid in &t_tids {
+                            label_by_tid[tid as usize].push(rec_idx);
+                            t_tokens.push(interner.terms[tid as usize].clone());
                         }
                         label_list.push(LabelRecord {
                             tokens: t_tokens,
@@ -2085,12 +2315,68 @@ impl ScriptureSearchEngine {
                 }
             }
 
-            for (idx, bag) in verse_topic_bags {
-                let breadth_norm = 1.0 / (1.0 + (bag.len() as f64).ln_1p() * 0.1);
-                for (tok, weight) in bag {
-                    let lw = weight.ln_1p();
-                    let val = ((lw / (1.0 + 0.18 * lw)) * breadth_norm) as f32;
-                    add_posting_max(&mut raw_topic, tok, idx, val);
+            // Aggregate per-verse topic bags in O(T) via counting sort by doc_idx (zero sorting, exact f64 sum order)
+            if !topic_triples.is_empty() {
+                let mut doc_counts = vec![0u32; n];
+                for &(idx, _, _) in &topic_triples {
+                    doc_counts[idx as usize] += 1;
+                }
+                let mut doc_offsets = vec![0u32; n + 1];
+                let mut acc_t: u32 = 0;
+                for i in 0..n {
+                    doc_offsets[i] = acc_t;
+                    acc_t += doc_counts[i];
+                }
+                doc_offsets[n] = acc_t;
+                let mut doc_cursor = doc_offsets[..n].to_vec();
+                let mut by_doc: Vec<(u32, f64)> = vec![(0, 0.0); topic_triples.len()];
+                for (idx, tid, w) in topic_triples {
+                    let dst = doc_cursor[idx as usize] as usize;
+                    doc_cursor[idx as usize] = (dst + 1) as u32;
+                    by_doc[dst] = (tid, w);
+                }
+                drop(doc_cursor);
+                drop(doc_counts);
+
+                let t_cap = interner.terms.len();
+                let mut t_mark = vec![0u32; t_cap];
+                let mut t_sum = vec![0.0_f64; t_cap];
+                let mut t_touched: Vec<u32> = Vec::with_capacity(64);
+                let mut t_gen: u32 = 0;
+
+                for idx in 0..n {
+                    let s = doc_offsets[idx] as usize;
+                    let e = doc_offsets[idx + 1] as usize;
+                    if s == e {
+                        continue;
+                    }
+                    t_gen = t_gen.wrapping_add(1);
+                    if t_gen == 0 {
+                        t_mark.fill(0);
+                        t_gen = 1;
+                    }
+                    t_touched.clear();
+                    for &(tid, w) in &by_doc[s..e] {
+                        let ut = tid as usize;
+                        if t_mark[ut] != t_gen {
+                            t_mark[ut] = t_gen;
+                            t_sum[ut] = w;
+                            t_touched.push(tid);
+                        } else {
+                            t_sum[ut] += w;
+                        }
+                    }
+                    let breadth_norm = 1.0 / (1.0 + (t_touched.len() as f64).ln_1p() * 0.1);
+                    for &tid in &t_touched {
+                        let lw = t_sum[tid as usize].ln_1p();
+                        let val = ((lw / (1.0 + 0.18 * lw)) * breadth_norm) as f32;
+                        postings.push(RawPosting {
+                            tid,
+                            weight: val,
+                            doc_idx: idx as u16,
+                            chan: CHAN_TOPIC,
+                        });
+                    }
                 }
             }
 
@@ -2100,11 +2386,18 @@ impl ScriptureSearchEngine {
                 }
                 for tok in term_str.split(' ') {
                     if tok.len() >= 2 {
-                        add_posting_max_ref(&mut raw_gold, tok, *idx, 1.35);
+                        let tid = interner.intern_str(tok);
+                        postings.push(RawPosting {
+                            tid,
+                            weight: 1.35,
+                            doc_idx: *idx,
+                            chan: CHAN_GOLD,
+                        });
                     }
                 }
             }
 
+            let mut q_tids: Vec<u32> = Vec::with_capacity(16);
             for (idx, t_str, q_str) in &p.core {
                 let ui = *idx as usize;
                 if ui >= n {
@@ -2112,11 +2405,17 @@ impl ScriptureSearchEngine {
                 }
                 let is_high = docs[ui].prom >= 3;
                 if !t_str.is_empty() {
-                    let toks: Vec<&str> = t_str.split(' ').collect();
-                    let nw = (1.0 / (1.0 + (toks.len().saturating_sub(5) as f64) * 0.06)) as f32;
-                    for tok in toks {
+                    let tok_count = t_str.as_bytes().iter().filter(|&&b| b == b' ').count() + 1;
+                    let nw = (1.0 / (1.0 + (tok_count.saturating_sub(5) as f64) * 0.06)) as f32;
+                    for tok in t_str.split(' ') {
                         if tok.len() >= 2 {
-                            add_posting_max_ref(&mut raw_core_t, tok, *idx, nw);
+                            let tid = interner.intern_str(tok);
+                            postings.push(RawPosting {
+                                tid,
+                                weight: nw,
+                                doc_idx: *idx,
+                                chan: CHAN_CORE_T,
+                            });
                         }
                     }
                 }
@@ -2127,28 +2426,47 @@ impl ScriptureSearchEngine {
                         padded.push_str(q_str);
                         padded.push(' ');
                         docs[ui].norm_q = padded;
-                        let mut q_toks: Vec<String> = Vec::new();
-                        let mut seen = HashSet::default();
-                        for tok in content_tokens(q_str, false) {
-                            if seen.insert(tok.clone()) {
-                                q_toks.push(tok);
+                        norm_buf.clear();
+                        normalize_text_into(q_str, &mut norm_buf);
+                        q_tids.clear();
+                        for rw in norm_buf.split(' ') {
+                            if rw.len() < 2 || is_stopword(rw) {
+                                continue;
+                            }
+                            let tid = resolve_stem_tid_no_freq(&raw_cache, &mut interner, rw);
+                            if tid == u32::MAX || is_stopword(&interner.terms[tid as usize]) {
+                                continue;
+                            }
+                            if !q_tids.contains(&tid) {
+                                q_tids.push(tid);
                             }
                         }
-                        let nw = (1.0 / (1.0 + (q_toks.len().saturating_sub(7) as f64) * 0.05)) as f32;
-                        for tok in q_toks {
-                            add_posting_max(&mut raw_core_q, tok, *idx, nw);
+                        let nw = (1.0 / (1.0 + (q_tids.len().saturating_sub(7) as f64) * 0.05)) as f32;
+                        for &tid in &q_tids {
+                            postings.push(RawPosting {
+                                tid,
+                                weight: nw,
+                                doc_idx: *idx,
+                                chan: CHAN_CORE_Q,
+                            });
                         }
                         for rw in q_str.split(' ') {
                             if rw.len() >= 4 {
-                                *raw_word_freq.entry(rw.to_string()).or_insert(0) += 1;
+                                resolve_raw_word(&mut raw_cache, &mut interner, rw, 1);
                             }
                         }
                     } else {
-                        let toks: Vec<&str> = q_str.split(' ').collect();
-                        let nw = (1.0 / (1.0 + (toks.len().saturating_sub(7) as f64) * 0.05)) as f32;
-                        for tok in toks {
+                        let tok_count = q_str.as_bytes().iter().filter(|&&b| b == b' ').count() + 1;
+                        let nw = (1.0 / (1.0 + (tok_count.saturating_sub(7) as f64) * 0.05)) as f32;
+                        for tok in q_str.split(' ') {
                             if tok.len() >= 2 {
-                                add_posting_max_ref(&mut raw_core_q, tok, *idx, nw);
+                                let tid = interner.intern_str(tok);
+                                postings.push(RawPosting {
+                                    tid,
+                                    weight: nw,
+                                    doc_idx: *idx,
+                                    chan: CHAN_CORE_Q,
+                                });
                             }
                         }
                     }
@@ -2157,8 +2475,8 @@ impl ScriptureSearchEngine {
 
             let inv_sp = inv_log_sp();
             for (raw_term, flat) in &p.sp {
-                let tok = stem(raw_term);
-                if tok.len() < 2 {
+                let tid = resolve_stem_tid_no_freq(&raw_cache, &mut interner, raw_term);
+                if tid == u32::MAX {
                     continue;
                 }
                 let mut k = 0;
@@ -2170,7 +2488,12 @@ impl ScriptureSearchEngine {
                         continue;
                     }
                     let w = ((qb / 12.0).ln_1p() * inv_sp * 1.45 * SPARSE_UNI_W) as f32;
-                    add_posting_max_ref(&mut raw_sparse, &tok, idx, w);
+                    postings.push(RawPosting {
+                        tid,
+                        weight: w,
+                        doc_idx: idx,
+                        chan: CHAN_SPARSE,
+                    });
                 }
             }
 
@@ -2179,9 +2502,34 @@ impl ScriptureSearchEngine {
                 if sp_idx == 0 {
                     continue;
                 }
-                let a = stem(&pk[..sp_idx]);
-                let b = stem(&pk[sp_idx + 1..]);
-                let key = if a < b { format!("{a} {b}") } else { format!("{b} {a}") };
+                let raw_a = &pk[..sp_idx];
+                let raw_b = &pk[sp_idx + 1..];
+                let a_owned;
+                let a: &str = match raw_cache.get(raw_a) {
+                    Some(&(_, stid)) if stid != u32::MAX => interner.terms[stid as usize].as_str(),
+                    _ => {
+                        a_owned = stem(raw_a);
+                        a_owned.as_str()
+                    }
+                };
+                let b_owned;
+                let b: &str = match raw_cache.get(raw_b) {
+                    Some(&(_, stid)) if stid != u32::MAX => interner.terms[stid as usize].as_str(),
+                    _ => {
+                        b_owned = stem(raw_b);
+                        b_owned.as_str()
+                    }
+                };
+                let mut key = String::with_capacity(a.len() + b.len() + 1);
+                if a < b {
+                    key.push_str(a);
+                    key.push(' ');
+                    key.push_str(b);
+                } else {
+                    key.push_str(b);
+                    key.push(' ');
+                    key.push_str(a);
+                }
                 sparse_pair_map.entry(key).or_insert_with(|| flat.clone());
             }
 
@@ -2192,24 +2540,55 @@ impl ScriptureSearchEngine {
             }
         }
 
-        // Pre-merge all 8 channels into impact-sorted UnifiedPostings
-        let idf = |df: usize| -> f64 { (((n + 1) as f64) / ((df + 1) as f64)).ln() + 0.5 };
-        let mut all_terms: HashSet<String> = HashSet::default();
-        for map in [
-            &raw_bsb, &raw_topic, &raw_gold, &raw_core_t, &raw_core_q, &raw_ent_ev, &raw_naves,
-            &raw_sparse,
-        ] {
-            for k in map.keys() {
-                all_terms.insert(k.clone());
+        // Convert label_by_tid -> label_by_token
+        let mut label_by_token: HashMap<String, Vec<u32>> =
+            HashMap::with_capacity_and_hasher(label_by_tid.len(), Default::default());
+        for (tid, list) in label_by_tid.into_iter().enumerate() {
+            if !list.is_empty() {
+                label_by_token.insert(interner.terms[tid].clone(), list);
             }
         }
 
+        // O(P) counting-sort all postings by term_id (zero inner HashMaps!)
+        let num_terms = interner.terms.len();
+        let mut counts = vec![0u32; num_terms];
+        for p in &postings {
+            counts[p.tid as usize] += 1;
+        }
+        let mut offsets = vec![0u32; num_terms + 1];
+        let mut total_p: u32 = 0;
+        for tid in 0..num_terms {
+            offsets[tid] = total_p;
+            total_p += counts[tid];
+        }
+        offsets[num_terms] = total_p;
+
+        let mut cursor = offsets[..num_terms].to_vec();
+        let mut grouped = vec![
+            RawPosting {
+                tid: 0,
+                weight: 0.0,
+                doc_idx: 0,
+                chan: 0,
+            };
+            postings.len()
+        ];
+        for p in postings {
+            let dst = cursor[p.tid as usize] as usize;
+            cursor[p.tid as usize] = (dst + 1) as u32;
+            grouped[dst] = p;
+        }
+        drop(cursor);
+        drop(counts);
+
+        // Pre-merge all 8 channels into impact-sorted UnifiedPostings
+        let idf = |df: usize| -> f64 { (((n + 1) as f64) / ((df + 1) as f64)).ln() + 0.5 };
+        let active_terms = (0..num_terms).filter(|&t| offsets[t] < offsets[t + 1]).count();
         let mut unified: HashMap<String, UnifiedPostings> =
-            HashMap::with_capacity_and_hasher(all_terms.len(), Default::default());
+            HashMap::with_capacity_and_hasher(active_terms, Default::default());
         let mut vocab_freq: HashMap<String, u32> =
-            HashMap::with_capacity_and_hasher(all_terms.len(), Default::default());
-        let mut bsb_df_map: HashMap<String, usize> =
-            HashMap::with_capacity_and_hasher(raw_bsb.len(), Default::default());
+            HashMap::with_capacity_and_hasher(active_terms, Default::default());
+        let mut has_canon_vocab = vec![false; num_terms];
 
         let mut acc_b1 = vec![0.0_f32; n];
         let mut acc_b2 = vec![0.0_f32; n];
@@ -2218,28 +2597,26 @@ impl ScriptureSearchEngine {
         let mut acc_ids = vec![0_u16; n];
         let mut acc_gen: u32 = 1;
 
-        for term in all_terms {
-            let b = raw_bsb.get(&term);
-            let tp = raw_topic.get(&term);
-            let g = raw_gold.get(&term);
-            let ct = raw_core_t.get(&term);
-            let cq = raw_core_q.get(&term);
-            let ee = raw_ent_ev.get(&term);
-            let nv = raw_naves.get(&term);
-            let sp = raw_sparse.get(&term);
+        // Reusable per-channel dedup buffers (zero allocations per term)
+        let mut dedup_mark = vec![0_u32; n];
+        let mut dedup_val = vec![0.0_f32; n];
+        let mut dedup_ids: Vec<u16> = Vec::with_capacity(256);
+        let mut dedup_gen: u32 = 1;
+        let mut chan_buckets: [Vec<(u16, f32)>; 8] = Default::default();
+        let mut sort_buf: Vec<(f32, u16, f32, u8, f32)> = Vec::with_capacity(256);
 
-            if let Some(bm) = b {
-                bsb_df_map.insert(term.clone(), bm.len());
+        let terms_owned = interner.terms;
+        for (tid, term) in terms_owned.into_iter().enumerate() {
+            let start = offsets[tid] as usize;
+            let end = offsets[tid + 1] as usize;
+            if start == end {
+                continue;
             }
-            let canon_freq = b.map_or(0, HashMap::len)
-                + tp.map_or(0, HashMap::len)
-                + g.map_or(0, HashMap::len)
-                + ct.map_or(0, HashMap::len)
-                + cq.map_or(0, HashMap::len)
-                + ee.map_or(0, HashMap::len)
-                + nv.map_or(0, HashMap::len);
-            if canon_freq > 0 {
-                vocab_freq.insert(term.clone(), canon_freq as u32);
+            for b in &mut chan_buckets {
+                b.clear();
+            }
+            for p in &grouped[start..end] {
+                chan_buckets[p.chan as usize].push((p.doc_idx, p.weight));
             }
 
             acc_gen = acc_gen.wrapping_add(1);
@@ -2273,95 +2650,104 @@ impl ScriptureSearchEngine {
                 }
             };
 
-            if let Some(m) = b {
-                let k = idf(m.len()) as f32;
-                for (&i, &w) in m {
-                    push(i, k * w, 1.0);
-                }
-            }
-            if let Some(m) = tp {
-                let k = (idf(m.len()) * 0.9) as f32;
-                for (&i, &w) in m {
-                    push(i, k * w, if w >= 0.65 { 0.85 } else { 0.45 });
-                }
-            }
-            if let Some(m) = g {
-                let k = (idf(m.len()) * 0.92) as f32;
-                for (&i, &w) in m {
-                    push(i, k * w, 0.9);
-                }
-            }
-            if let Some(m) = ct {
-                let k = (idf(m.len()) * 0.82) as f32;
-                for (&i, &w) in m {
-                    push(i, k * w, 0.82);
-                }
-            }
-            if let Some(m) = cq {
-                let k = idf(m.len()) as f32;
-                for (&i, &w) in m {
-                    push(i, k * w, 0.95);
-                }
-            }
-            if let Some(m) = ee {
-                let k = (idf(m.len()) * 0.88) as f32;
-                for (&i, &w) in m {
-                    push(i, k * w, 0.88);
-                }
-            }
-            if let Some(m) = nv {
-                let k = (idf(m.len()) * 0.72) as f32;
-                for (&i, &w) in m {
-                    push(i, k * w, 0.72);
-                }
-            }
-            if let Some(m) = sp {
-                let eff_df = (m.len() * 3).max(b.map_or(0, HashMap::len) + m.len());
-                let k = (idf(eff_df).min(7.2) * 0.84) as f32;
-                for (&i, &w) in m {
-                    push(i, k * w, 0.78);
+            let mut bsb_df: usize = 0;
+            let mut canon_freq: usize = 0;
+
+            // Channel 0 (BSB): already deduplicated per doc_idx during verse scan
+            if !chan_buckets[CHAN_BSB as usize].is_empty() {
+                bsb_df = chan_buckets[CHAN_BSB as usize].len();
+                canon_freq += bsb_df;
+                let k = idf(bsb_df) as f32;
+                for &(idx, w) in &chan_buckets[CHAN_BSB as usize] {
+                    push(idx, k * w, 1.0);
                 }
             }
 
-            let mut order: Vec<usize> = (0..len).collect();
-            let mut impact: Vec<f32> = Vec::with_capacity(len);
-            let mut sc_tmp: Vec<f32> = Vec::with_capacity(len);
-            let mut sc2_tmp: Vec<u8> = Vec::with_capacity(len);
-            let mut cr_tmp: Vec<f32> = Vec::with_capacity(len);
+            // Channel 1 (Topic): already deduplicated per doc_idx during verse_topic_bags scan
+            if !chan_buckets[CHAN_TOPIC as usize].is_empty() {
+                let df = chan_buckets[CHAN_TOPIC as usize].len();
+                canon_freq += df;
+                let k = (idf(df) * 0.9) as f32;
+                for &(idx, w) in &chan_buckets[CHAN_TOPIC as usize] {
+                    push(idx, k * w, if w >= 0.65 { 0.85 } else { 0.45 });
+                }
+            }
+
+            // Channels 2..=7: deduplicate max weight per doc_idx with generation stamp
+            for c in 2..8usize {
+                if chan_buckets[c].is_empty() {
+                    continue;
+                }
+                dedup_gen = dedup_gen.wrapping_add(1);
+                if dedup_gen == 0 {
+                    dedup_mark.fill(0);
+                    dedup_gen = 1;
+                }
+                dedup_ids.clear();
+                for &(idx, w) in &chan_buckets[c] {
+                    let ui = idx as usize;
+                    if dedup_mark[ui] != dedup_gen {
+                        dedup_mark[ui] = dedup_gen;
+                        dedup_val[ui] = w;
+                        dedup_ids.push(idx);
+                    } else if w > dedup_val[ui] {
+                        dedup_val[ui] = w;
+                    }
+                }
+                let df = dedup_ids.len();
+                if c < CHAN_SPARSE as usize {
+                    canon_freq += df;
+                }
+                let (k, cr) = match c as u8 {
+                    CHAN_GOLD => ((idf(df) * 0.92) as f32, 0.9_f32),
+                    CHAN_CORE_T => ((idf(df) * 0.82) as f32, 0.82_f32),
+                    CHAN_CORE_Q => (idf(df) as f32, 0.95_f32),
+                    CHAN_ENT_EV => ((idf(df) * 0.88) as f32, 0.88_f32),
+                    CHAN_NAVES => ((idf(df) * 0.72) as f32, 0.72_f32),
+                    _ => {
+                        let eff_df = (df * 3).max(bsb_df + df);
+                        ((idf(eff_df).min(7.2) * 0.84) as f32, 0.78_f32)
+                    }
+                };
+                for &idx in &dedup_ids {
+                    push(idx, k * dedup_val[idx as usize], cr);
+                }
+            }
+
+            if canon_freq > 0 {
+                has_canon_vocab[tid] = true;
+                vocab_freq.insert(term.clone(), canon_freq as u32);
+            }
+
+            sort_buf.clear();
             let mut max_sc: f32 = 0.0;
             for j in 0..len {
-                let idx = acc_ids[j] as usize;
+                let doc_idx = acc_ids[j];
+                let idx = doc_idx as usize;
                 let b1 = acc_b1[idx];
                 let b2 = acc_b2[idx];
                 let combined = b1 + b2 * 0.22;
-                sc_tmp.push(b1);
                 let q2 = if b1 > 0.0 && b2 > 0.0 {
                     ((b2 / b1) * 255.0).round().clamp(0.0, 255.0) as u8
                 } else {
                     0
                 };
-                sc2_tmp.push(q2);
-                cr_tmp.push(acc_cr[idx]);
-                impact.push(combined * doc_prior[idx]);
+                let impact = combined * doc_prior[idx];
                 if combined > max_sc {
                     max_sc = combined;
                 }
+                sort_buf.push((impact, doc_idx, b1, q2, acc_cr[idx]));
             }
-            order.sort_by(|&a_i, &b_i| {
-                impact[b_i]
-                    .total_cmp(&impact[a_i])
-                    .then_with(|| acc_ids[a_i].cmp(&acc_ids[b_i]))
-            });
+            sort_buf.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
 
-            let mut ids = Vec::with_capacity(len);
-            let mut sc = Vec::with_capacity(len);
-            let mut sc2 = Vec::with_capacity(len);
-            let mut cr = Vec::with_capacity(len);
-            for o in order {
-                ids.push(acc_ids[o]);
-                sc.push(sc_tmp[o]);
-                sc2.push(sc2_tmp[o]);
-                cr.push(cr_tmp[o]);
+            let mut entries = Vec::with_capacity(len);
+            for &(_, doc_idx, b1, q2, cr_v) in &sort_buf {
+                entries.push(PostingEntry {
+                    sc: b1,
+                    cr: cr_v,
+                    id: doc_idx,
+                    sc2: q2,
+                });
             }
 
             let mut dense_pack: Option<Vec<u8>> = None;
@@ -2370,10 +2756,10 @@ impl ScriptureSearchEngine {
                 sc_scale = max_sc / 63.0;
                 let inv = 63.0 / max_sc;
                 let mut dp = vec![0u8; n];
-                for j in 0..len {
-                    let comb = sc[j] * (1.0 + (sc2[j] as f32 * 0.22) / 255.0);
+                for e in &entries {
+                    let comb = e.sc * (1.0 + (e.sc2 as f32 * 0.22) / 255.0);
                     let q_sc = (comb * inv).round().clamp(1.0, 63.0) as u8;
-                    dp[ids[j] as usize] = (q_sc << 2) | encode_credit_code(cr[j]);
+                    dp[e.id as usize] = (q_sc << 2) | encode_credit_code(e.cr);
                 }
                 dense_pack = Some(dp);
             }
@@ -2381,11 +2767,9 @@ impl ScriptureSearchEngine {
             unified.insert(
                 term,
                 UnifiedPostings {
-                    ids,
-                    sc,
-                    sc2,
-                    cr,
+                    entries,
                     raw_df: len,
+                    bsb_df,
                     dense_pack,
                     sc_scale,
                 },
@@ -2394,14 +2778,18 @@ impl ScriptureSearchEngine {
 
         // Length-bucketed raw vocabulary for fast Damerau-Levenshtein typo snapping
         let mut raw_by_char_len: HashMap<(u8, u8), Vec<RawVocabEntry>> = HashMap::default();
-        for (raw, freq) in raw_word_freq {
+        for (raw, (freq, stem_tid)) in raw_cache {
             if raw.len() < 4 || raw.len() > 22 || freq < 2 {
                 continue;
             }
-            let st = stem(&raw);
-            if !vocab_freq.contains_key(&st) {
+            let st = if stem_tid != u32::MAX && (stem_tid as usize) < has_canon_vocab.len() {
+                if !has_canon_vocab[stem_tid as usize] {
+                    continue;
+                }
+                stem(&raw)
+            } else {
                 continue;
-            }
+            };
             let key = (raw.as_bytes()[0], raw.len() as u8);
             raw_by_char_len.entry(key).or_default().push(RawVocabEntry { raw, st, freq });
         }
@@ -2410,14 +2798,19 @@ impl ScriptureSearchEngine {
         }
 
         // Precompute top-30 popular verses per book for instant bare-book browse
-        let mut by_book_tmp: HashMap<String, Vec<u16>> = HashMap::default();
+        let mut by_book_tmp: HashMap<String, Vec<u16>> =
+            HashMap::with_capacity_and_hasher(66, Default::default());
         for d in &docs {
-            by_book_tmp.entry(d.book.clone()).or_default().push(d.idx);
+            if let Some(list) = by_book_tmp.get_mut(d.book.as_str()) {
+                list.push(d.idx);
+            } else {
+                by_book_tmp.insert(d.book.clone(), vec![d.idx]);
+            }
         }
         let mut top_by_book: HashMap<String, Vec<u16>> =
             HashMap::with_capacity_and_hasher(by_book_tmp.len(), Default::default());
         for (b, mut arr) in by_book_tmp {
-            arr.sort_by(|&a, &c| {
+            arr.sort_unstable_by(|&a, &c| {
                 docs[c as usize]
                     .pop_byte
                     .cmp(&docs[a as usize].pop_byte)
@@ -2447,7 +2840,6 @@ impl ScriptureSearchEngine {
             cg_bad_speaker,
             unified,
             vocab_freq,
-            bsb_df_map,
             raw_by_char_len,
             label_list,
             label_by_token,
@@ -2594,8 +2986,10 @@ impl ScriptureSearchEngine {
         syns: Option<&'a [String]>,
         weight: f64,
     ) -> QuerySlot<'a> {
-        let df = self.unified.get(&label).map_or(99_999, |u| u.raw_df);
-        let bsb_df = self.bsb_df_map.get(&label).copied().unwrap_or(0);
+        let (df, bsb_df) = self
+            .unified
+            .get(&label)
+            .map_or((99_999, 0), |u| (u.raw_df, u.bsb_df));
         let eff_df = if bsb_df > 0 {
             df.min(bsb_df + 15)
         } else {
@@ -2814,7 +3208,8 @@ impl ScriptureSearchEngine {
                 let (ref term, tw) = slot.primary[0];
                 if let Some(up) = self.unified.get(term) {
                     let mult = (tw * sw) as f32;
-                    if use_dense_probe && up.dense_pack.is_some() && touched_len * 2 < up.ids.len() {
+                    let entries = &up.entries;
+                    if use_dense_probe && up.dense_pack.is_some() && touched_len * 2 < entries.len() {
                         let dp = up.dense_pack.as_deref().unwrap();
                         let sc_k = up.sc_scale * mult;
                         for k in 0..touched_len {
@@ -2826,14 +3221,14 @@ impl ScriptureSearchEngine {
                                 scratch.doc_slot_mask[idx] |= bit;
                             }
                         }
-                        let lim = 180.min(up.ids.len());
-                        for k in 0..lim {
-                            let idx = up.ids[k] as usize;
+                        let lim = 180.min(entries.len());
+                        for e in &entries[..lim] {
+                            let idx = e.id as usize;
                             if scratch.doc_mark[idx] != doc_gen {
                                 scratch.doc_mark[idx] = doc_gen;
                                 scratch.doc_score[idx] =
-                                    up.sc[k] * (1.0 + (up.sc2[k] as f32 * 0.22) / 255.0) * mult;
-                                scratch.doc_cov[idx] = up.cr[k] * cov_mult;
+                                    e.sc * (1.0 + (e.sc2 as f32 * 0.22) / 255.0) * mult;
+                                scratch.doc_cov[idx] = e.cr * cov_mult;
                                 scratch.doc_direct_label[idx] = 0.0;
                                 scratch.doc_slot_mask[idx] = bit;
                                 scratch.touched[touched_len] = idx as u16;
@@ -2842,24 +3237,24 @@ impl ScriptureSearchEngine {
                         }
                     } else {
                         let lim = if si > 0 && up.dense_pack.is_some() {
-                            600.min(up.ids.len())
+                            600.min(entries.len())
                         } else {
-                            up.ids.len()
+                            entries.len()
                         };
-                        for k in 0..lim {
-                            let idx = up.ids[k] as usize;
-                            let s = up.sc[k] * (1.0 + (up.sc2[k] as f32 * 0.22) / 255.0) * mult;
+                        for e in &entries[..lim] {
+                            let idx = e.id as usize;
+                            let s = e.sc * (1.0 + (e.sc2 as f32 * 0.22) / 255.0) * mult;
                             if scratch.doc_mark[idx] != doc_gen {
                                 scratch.doc_mark[idx] = doc_gen;
                                 scratch.doc_score[idx] = s;
-                                scratch.doc_cov[idx] = up.cr[k] * cov_mult;
+                                scratch.doc_cov[idx] = e.cr * cov_mult;
                                 scratch.doc_direct_label[idx] = 0.0;
                                 scratch.doc_slot_mask[idx] = bit;
                                 scratch.touched[touched_len] = idx as u16;
                                 touched_len += 1;
                             } else {
                                 scratch.doc_score[idx] += s;
-                                scratch.doc_cov[idx] += up.cr[k] * cov_mult;
+                                scratch.doc_cov[idx] += e.cr * cov_mult;
                                 scratch.doc_slot_mask[idx] |= bit;
                             }
                         }
@@ -2881,7 +3276,8 @@ impl ScriptureSearchEngine {
                                      cr_mult: f32,
                                      dense_lim: usize,
                                      scan_lim: usize| {
-                if use_dense_probe && up.dense_pack.is_some() && touched_len * 2 < up.ids.len() {
+                let entries = &up.entries;
+                if use_dense_probe && up.dense_pack.is_some() && touched_len * 2 < entries.len() {
                     let dp = up.dense_pack.as_deref().unwrap();
                     let sc_k = up.sc_scale * mult;
                     for k in 0..touched_len {
@@ -2914,35 +3310,35 @@ impl ScriptureSearchEngine {
                             }
                         }
                     }
-                    let lim = dense_lim.min(up.ids.len());
-                    for k in 0..lim {
-                        let idx = up.ids[k] as usize;
+                    let lim = dense_lim.min(entries.len());
+                    for e in &entries[..lim] {
+                        let idx = e.id as usize;
                         if scratch.slot_mark[idx] == slot_gen {
                             continue;
                         }
-                        let s1 = up.sc[k] * mult;
+                        let s1 = e.sc * mult;
                         scratch.slot_mark[idx] = slot_gen;
                         scratch.slot_best[idx] = s1;
-                        scratch.slot_second[idx] = if up.sc2[k] > 0 {
-                            (s1 * up.sc2[k] as f32) / 255.0
+                        scratch.slot_second[idx] = if e.sc2 > 0 {
+                            (s1 * e.sc2 as f32) / 255.0
                         } else {
                             0.0
                         };
-                        scratch.slot_credit[idx] = up.cr[k] * cr_mult;
+                        scratch.slot_credit[idx] = e.cr * cr_mult;
                         scratch.slot_touched[s_len] = idx as u16;
                         s_len += 1;
                     }
                 } else {
-                    let lim = scan_lim.min(up.ids.len());
-                    for k in 0..lim {
-                        let idx = up.ids[k] as usize;
-                        let s1 = up.sc[k] * mult;
-                        let s2 = if up.sc2[k] > 0 {
-                            (s1 * up.sc2[k] as f32) / 255.0
+                    let lim = scan_lim.min(entries.len());
+                    for e in &entries[..lim] {
+                        let idx = e.id as usize;
+                        let s1 = e.sc * mult;
+                        let s2 = if e.sc2 > 0 {
+                            (s1 * e.sc2 as f32) / 255.0
                         } else {
                             0.0
                         };
-                        let c = up.cr[k] * cr_mult;
+                        let c = e.cr * cr_mult;
                         if scratch.slot_mark[idx] != slot_gen {
                             scratch.slot_mark[idx] = slot_gen;
                             scratch.slot_best[idx] = s1;
@@ -2974,7 +3370,7 @@ impl ScriptureSearchEngine {
 
             for (term, tw) in &slot.primary {
                 if let Some(up) = self.unified.get(term) {
-                    let scan_lim = if si > 0 && up.dense_pack.is_some() { 600 } else { up.ids.len() };
+                    let scan_lim = if si > 0 && up.dense_pack.is_some() { 600 } else { up.entries.len() };
                     score_posting(up, (tw * sw) as f32, cov_mult, 180, scan_lim);
                 }
             }

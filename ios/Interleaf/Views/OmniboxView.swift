@@ -44,7 +44,7 @@ struct OmniboxView: View {
         .preferredColorScheme(store.theme.colorScheme)
         .onAppear {
             store.corpus.loadSearchPackIfNeeded()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
                 if store.filterPickerOpen {
                     filterFocused = true
                 } else {

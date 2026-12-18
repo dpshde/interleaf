@@ -21,8 +21,14 @@ import {
   ensureWasmCorpusSynced,
   initInterleafWasm,
   isWasmSearchPackLoaded,
-  loadWasmSearchPack,
+  loadWasmSearchPackBytes,
 } from "./core/wasm-bridge";
+import {
+  canUseSearchWorker,
+  isSearchWorkerReady,
+  startSearchWorker,
+  syncSearchWorkerCorpus,
+} from "./core/search-client";
 import { decodeIlpackRaw, type DecodedIlpack } from "./core/ilpack";
 
 type CompactVerseTuple = readonly [string, string, (readonly string[])?, (readonly string[])?];
@@ -81,6 +87,7 @@ const strongsByCode = new Map<string, StrongsEntry>(
 const strongsWordsByRef = new Map<string, ReadonlyArray<readonly [string, string]>>(
   Object.entries(SEED.strongsWords ?? {}),
 );
+let lazyIlpackStrongsResolver: ((ref: string) => ReadonlyArray<readonly [string, string]> | undefined) | null = null;
 
 export const STRONGS_LEXICON: readonly StrongsEntry[] = strongsList;
 export const STRONGS_BY_CODE: ReadonlyMap<string, StrongsEntry> = strongsByCode;
@@ -151,8 +158,8 @@ function hydrateStrongsLexiconRows(
 function hydrateStrongsVerses(
   verses: Record<string, ReadonlyArray<readonly [string, string]>>,
 ): void {
-  for (const [ref, pairs] of Object.entries(verses)) {
-    strongsWordsByRef.set(ref, pairs);
+  for (const ref in verses) {
+    strongsWordsByRef.set(ref, verses[ref]);
   }
 }
 
@@ -360,22 +367,48 @@ export function isStrongsLexiconLoaded(): boolean {
 }
 
 export function isSearchPackLoaded(): boolean {
-  return searchPackLoaded || isWasmSearchPackLoaded();
+  return searchPackLoaded || isSearchWorkerReady() || isWasmSearchPackLoaded();
 }
 
 function hydrateFromIlpack(pack: DecodedIlpack): void {
-  for (const v of pack.verses) {
+  let lastBook = "";
+  let lastChapter = -1;
+  let lastChapList: VerseEntry[] | null = null;
+  for (let i = 0; i < pack.verses.length; i++) {
+    const v = pack.verses[i];
     const existing = verseByRef.get(v.ref);
     if (existing) {
       (existing.text as { BSB: string; KJV: string }).KJV = v.text.KJV;
     } else {
-      indexVerseEntry(v);
+      versesList.push(v);
+      verseByRef.set(v.ref, v);
+      if (v.book !== lastBook || v.chapter !== lastChapter || lastChapList === null) {
+        lastBook = v.book;
+        lastChapter = v.chapter;
+        const chapKey = `${v.book}.${v.chapter}`;
+        let list = versesByChapter.get(chapKey);
+        if (!list) {
+          list = [];
+          versesByChapter.set(chapKey, list);
+        }
+        lastChapList = list;
+        hydratedChapters.add(chapKey);
+        generatedLayoutCache.delete(chapKey);
+      }
+      lastChapList.push(v);
+      if (lastChapList.length > 1 && lastChapList[lastChapList.length - 2].verse > v.verse) {
+        lastChapList.sort((a, b) => a.verse - b.verse);
+      }
     }
   }
   Object.assign(chapterLayout, pack.chapterLayout);
   Object.assign(chapterHeadings, pack.chapterHeadings);
   hydrateStrongsEntries(pack.lexicon);
-  hydrateStrongsVerses(pack.strongsWords);
+  if (pack.resolveStrongsWords) {
+    lazyIlpackStrongsResolver = pack.resolveStrongsWords;
+  } else {
+    hydrateStrongsVerses(pack.strongsWords);
+  }
   if (!rbBundle) {
     // Provide xrefs, OT/NT echoes, cross-testament echoes, and key verses immediately from ILPK;
     // keep `suggestionsLoaded = false` so `loadRouteBibleSuggestions()` still fills topics/entities/sections.
@@ -416,7 +449,7 @@ export function loadFullCorpusPack(): Promise<boolean> {
     .then((r) => (r.ok ? r.arrayBuffer() : null))
     .then((buf) => {
       if (!buf) return false;
-      hydrateFromIlpack(decodeIlpackRaw(new Uint8Array(buf)));
+      hydrateFromIlpack(decodeIlpackRaw(new Uint8Array(buf), { lazyStrongsWords: true }));
       return true;
     })
     .catch(() => {
@@ -496,14 +529,29 @@ const SEARCH_PACK_HASH =
  * Automatically waits for WASM + full 31,086-verse BSB corpus so verse indices align 1:1.
  */
 export function loadSearchPack(): Promise<boolean> {
-  if (searchPackLoaded || isWasmSearchPackLoaded() || !isBrowserRuntime) {
+  if (searchPackLoaded || isSearchWorkerReady() || isWasmSearchPackLoaded() || !isBrowserRuntime) {
     return Promise.resolve(false);
   }
   if (searchPackPromise) return searchPackPromise;
+  const packUrl = `/pack/search-pack.json?v=${SEARCH_PACK_HASH}`;
   searchPackPromise = (async () => {
+    // Preferred path: run WASM + SearchPackV3 load + ScriptureSearchEngine::build off main thread
+    if (canUseSearchWorker()) {
+      const workerReadyPromise = startSearchWorker(packUrl);
+      await loadFullCorpusPack();
+      syncSearchWorkerCorpus(versesList);
+      const ok = await workerReadyPromise;
+      if (ok) {
+        searchPackLoaded = true;
+        providerRevision++;
+        return true;
+      }
+      // Fall through to main-thread WASM if Worker failed (e.g. restricted CSP)
+    }
+
     try {
       const [resp] = await Promise.all([
-        fetch(`/pack/search-pack.json?v=${SEARCH_PACK_HASH}`),
+        fetch(packUrl),
         initInterleafWasm(),
         loadFullCorpusPack(),
       ]);
@@ -511,9 +559,9 @@ export function loadSearchPack(): Promise<boolean> {
         searchPackPromise = null;
         return false;
       }
-      const rawJson = await resp.text();
+      const rawBytes = new Uint8Array(await resp.arrayBuffer());
       ensureWasmCorpusSynced(versesList);
-      const res = loadWasmSearchPack(rawJson);
+      const res = loadWasmSearchPackBytes(rawBytes);
       if (res.ok) {
         searchPackLoaded = true;
         providerRevision++;
@@ -696,7 +744,18 @@ export const demoStudyProvider: StudyProvider = {
   strongsLexicon: STRONGS_LEXICON,
   getVerse: (ref) => verseByRef.get(ref),
   lookupStrongs: (code) => STRONGS_BY_CODE.get(code.toUpperCase()),
-  strongsWordsForVerse: (ref) => strongsWordsByRef.get(ref) ?? [],
+  strongsWordsForVerse: (ref) => {
+    const cached = strongsWordsByRef.get(ref);
+    if (cached !== undefined) return cached;
+    if (lazyIlpackStrongsResolver) {
+      const resolved = lazyIlpackStrongsResolver(ref);
+      if (resolved !== undefined) {
+        strongsWordsByRef.set(ref, resolved);
+        return resolved;
+      }
+    }
+    return [];
+  },
   chapterVerseCount: (book, chapter) => engMaxVerse(book, chapter) ?? 176,
   suggestXrefs: suggestXrefsForRef,
   suggestTopicsForRef,

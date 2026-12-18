@@ -54,6 +54,7 @@ import type {
   QueryCompleteContext,
   StudyTools,
 } from "../study-tools-types";
+import { isSearchWorkerActive } from "../core/search-client";
 import { getStudyTools } from "../study-tools-loader";
 
 export const Panel = Schema.Literals(["none", "chapter", "display", "omni", "script", "shortcuts", "scope", "order"]);
@@ -1226,21 +1227,44 @@ export function getCachedScriptTokens(text: string, tools: StudyTools | null): R
 }
 
 let warmSearchScheduled = false;
+let warmedSearchKey = "";
+
+function scheduleIdleTask(fn: () => void): void {
+  if (typeof window.requestIdleCallback === "function") {
+    window.requestIdleCallback(fn, { timeout: 1000 });
+  } else {
+    window.setTimeout(fn, 24);
+  }
+}
+
 export function scheduleWarmSearchIndexes(translation: Translation): void {
   if (warmSearchScheduled || typeof window === "undefined") return;
   const tools = getStudyTools();
   if (!tools || demoStudyProvider.verses.length === 0) return;
+  const key = `${demoStudyProvider.verses.length}:${demoStudyProvider.strongsLexicon.length}:${translation}:${isSearchWorkerActive() ? 1 : 0}`;
+  if (key === warmedSearchKey) return;
   warmSearchScheduled = true;
-  const run = () => {
-    warmSearchScheduled = false;
+  scheduleIdleTask(() => {
     const t = getStudyTools();
-    if (t) t.warmSearchIndexes(demoStudyProvider, translation);
-  };
-  if (typeof window.requestIdleCallback === "function") {
-    window.requestIdleCallback(run, { timeout: 250 });
-  } else {
-    window.setTimeout(run, 16);
-  }
+    if (!t) {
+      warmSearchScheduled = false;
+      return;
+    }
+    t.warmStrongsLexiconIndex(demoStudyProvider);
+    scheduleIdleTask(() => {
+      warmSearchScheduled = false;
+      const t2 = getStudyTools();
+      if (!t2) return;
+      t2.warmPlainTextIndex(demoStudyProvider, translation);
+      if (!isSearchWorkerActive()) {
+        scheduleIdleTask(() => {
+          const t3 = getStudyTools();
+          if (t3) t3.warmSearchIndexes(demoStudyProvider, translation);
+        });
+      }
+      warmedSearchKey = `${demoStudyProvider.verses.length}:${demoStudyProvider.strongsLexicon.length}:${translation}:${isSearchWorkerActive() ? 1 : 0}`;
+    });
+  });
 }
 
 export function resolveLoadedChapterForRef(

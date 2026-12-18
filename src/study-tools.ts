@@ -72,7 +72,9 @@ export {
   searchStrongsLexicon,
   searchVersesDeterministic,
   searchVersesPlainText,
+  warmPlainTextIndex,
   warmSearchIndexes,
+  warmStrongsLexiconIndex,
 } from "./core/query";
 export {
   applyDiagnosticFix,
