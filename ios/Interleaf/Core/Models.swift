@@ -450,6 +450,8 @@ struct XrefCompareTarget: Sendable, Hashable, Identifiable {
     var id: String { "\(anchorRef)->\(targetRef)" }
     let anchorRef: String
     let targetRef: String
+    var targetRole: String? = nil
+    var notePrefill: String? = nil
 }
 
 enum QuickRuleMode: String, CaseIterable, Sendable {

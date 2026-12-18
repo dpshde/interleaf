@@ -118,7 +118,7 @@ function summarizeTouchDates(
     }));
 }
 
-export type PassageMsgTag = "VersePointerDown" | "OpenVerseDock" | "SelectScopeRef" | "StartChapterNote" | "VersePointerEnter" | "DocumentPointerUp" | "CapturedPhrase" | "ClearPhrase" | "ClearSelection" | "ToggleTouchHistory" | "StartEditNote" | "EditNoteInput" | "SaveEditNote" | "CancelEditNote" | "InlineInput" | "InlineOpenSlash" | "InlineCompleteMove" | "InlineCompleteAccept" | "InlineCompleteClose" | "SubmitInline" | "QuickMark" | "QuickAddXref" | "OpenXrefPreview" | "CloseXrefPreview" | "OpenQuickRule" | "SetQuickRuleScope" | "SetQuickRuleMode" | "CloseQuickRule" | "ApplyQuickRule" | "MarkReadToday" | "QuickAddChapterNote";
+export type PassageMsgTag = "VersePointerDown" | "OpenVerseDock" | "SelectScopeRef" | "StartChapterNote" | "OpenStarterCompare" | "VersePointerEnter" | "DocumentPointerUp" | "CapturedPhrase" | "ClearPhrase" | "ClearSelection" | "ToggleTouchHistory" | "StartEditNote" | "EditNoteInput" | "SaveEditNote" | "CancelEditNote" | "InlineInput" | "InlineOpenSlash" | "InlineCompleteMove" | "InlineCompleteAccept" | "InlineCompleteClose" | "SubmitInline" | "QuickMark" | "QuickAddXref" | "OpenXrefPreview" | "CloseXrefPreview" | "OpenQuickRule" | "SetQuickRuleScope" | "SetQuickRuleMode" | "CloseQuickRule" | "ApplyQuickRule" | "MarkReadToday" | "QuickAddChapterNote";
 
 export const passageModalHandlers: AppHandlerMap<PassageMsgTag> = {
   VersePointerDown: ($, { ref, shift }) => {
@@ -206,6 +206,26 @@ export const passageModalHandlers: AppHandlerMap<PassageMsgTag> = {
       inlineCompleteOpen: false,
       inlineCompleteIndex: 0,
     }).run(...cmds);
+  },
+  OpenStarterCompare: ($, { chapterRef, anchorRef, targetRef, targetRole, prefill }) => {
+    const step = $.evolve({
+      selAnchor: chapterRef,
+      selFocus: chapterRef,
+      isDragging: false,
+      selectedPhrase: null,
+      editingNoteStart: null,
+      quickRule: null,
+      openPanel: "none",
+      xrefPreview: { anchorRef, targetRef, targetRole, notePrefill: prefill },
+    });
+    const chapters: string[] = [];
+    for (const ref of [anchorRef, targetRef]) {
+      const p = parseRef(ref);
+      if (p) chapters.push(`${p.book}.${p.chapter ?? 1}`);
+    }
+    const cmds = loadBooksForChapters(chapters, $.model.translation);
+    if (!getStudyTools()) cmds.push(LoadStudyTools.make().pipe(Command.map(() => Msg.DataHydrated())));
+    return cmds.length > 0 ? step.run(...cmds) : step;
   },
   VersePointerEnter: ($, { ref }) => {
     if (!$.model.isDragging || !$.model.selAnchor) return $.model;
@@ -861,11 +881,32 @@ export function renderPassageModal(
                         ),
                         h.div.class("xc-spread").children(
                           renderPreviewPassage(activeXrefPreview.anchorRef, "Reading"),
-                          renderPreviewPassage(activeXrefPreview.targetRef, "Mentioned"),
+                          renderPreviewPassage(
+                            activeXrefPreview.targetRef,
+                            activeXrefPreview.targetRole ?? "Mentioned",
+                          ),
                         ),
                         h.div.class("xc-modal-foot").children(
-                          h.span.class("xc-foot-label").children("Add cross-reference"),
+                          h.span.class("xc-foot-label").children(
+                            activeXrefPreview.notePrefill ? "Study actions" : "Add cross-reference",
+                          ),
                           h.div.class("xc-actions").children(
+                            ...(activeXrefPreview.notePrefill
+                              ? [
+                                  h.button
+                                    .class("xc-dir-btn is-primary")
+                                    .attr("type", "button")
+                                    .attr("title", `Start a chapter note prefilled with: ${activeXrefPreview.notePrefill}`)
+                                    .on(
+                                      "click",
+                                      Msg.StartChapterNote({
+                                        ref: sel.canonical,
+                                        prefill: activeXrefPreview.notePrefill,
+                                      }),
+                                    )
+                                    .children(icon(h, I.note, 13), "Start note"),
+                                ]
+                              : []),
                             h.button
                               .class("xc-dir-btn")
                               .attr("type", "button")

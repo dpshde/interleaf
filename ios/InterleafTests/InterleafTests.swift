@@ -407,6 +407,24 @@ by human:dylan
         XCTAssertEqual(store.pendingNotePrefill, gen1[0].prefill)
         store.clearSelection()
         XCTAssertNil(store.pendingNotePrefill)
+
+        // ReaderStore.openStarterCompare opens side-by-side Compare pairing key verse <-> echo without popping keyboard
+        store.openStarterCompare(
+            chapterRef: "ROM.8",
+            anchorRef: "ROM.8.28",
+            targetRef: "GEN.50.20",
+            targetRole: "OT echo",
+            prefillNote: rom8[0].prefill
+        )
+        XCTAssertEqual(store.selection?.canonical, "ROM.8")
+        XCTAssertEqual(store.xrefCompare?.anchorRef, "ROM.8.28")
+        XCTAssertEqual(store.xrefCompare?.targetRef, "GEN.50.20")
+        XCTAssertEqual(store.xrefCompare?.targetRole, "OT echo")
+        XCTAssertEqual(store.xrefCompare?.notePrefill, rom8[0].prefill)
+        XCTAssertNil(store.pendingNotePrefill)
+        XCTAssertNotNil(corpus.verse("ROM.8.28"))
+        XCTAssertNotNil(corpus.verse("GEN.50.20"))
+        store.clearSelection()
     }
 
     func testRustScriptKeywordLegendBridge() {

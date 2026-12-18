@@ -251,11 +251,28 @@ struct ReaderStreamView: View {
                 .padding(.bottom, 18)
             } else if !blocks.isEmpty && !store.dismissedChapterStarters.contains(chapKey) {
                 ChapterNoteStarterCardView(
+                    chapterKey: chapKey,
                     starters: store.corpus.chapterNoteStarters(for: chapKey),
+                    translation: store.translation,
+                    corpus: store.corpus,
                     palette: p,
-                    onPickStarter: { starter in
+                    onStartNote: { starter in
                         InterleafHaptics.tap()
                         store.openScopeSelection(ref: chapKey, prefillNote: starter.prefill)
+                    },
+                    onCompare: { anchorRef, targetRef, targetRole, prefill in
+                        InterleafHaptics.tap()
+                        store.openStarterCompare(
+                            chapterRef: chapKey,
+                            anchorRef: anchorRef,
+                            targetRef: targetRef,
+                            targetRole: targetRole,
+                            prefillNote: prefill
+                        )
+                    },
+                    onJumpToRef: { targetRef in
+                        InterleafHaptics.tap()
+                        store.jumpToRef(targetRef)
                     },
                     onDismiss: {
                         InterleafHaptics.soft()
@@ -515,12 +532,35 @@ struct InterleavedNoteCardView: View {
 }
 
 /// Floating empty-chapter starter card surfacing route.bible OT↔NT echoes, cross-testament verses,
-/// and key verses as 1-tap prefillable prompts to kick-start a chapter note.
+/// and key verses with inline Scripture preview, 1-tap Compare, Jump, and prefilled note creation.
 private struct ChapterNoteStarterCardView: View {
+    let chapterKey: String
     let starters: [ChapterNoteStarter]
+    let translation: BibleTranslation
+    let corpus: BibleCorpus
     let palette: ThemePalette
-    let onPickStarter: (ChapterNoteStarter) -> Void
+    let onStartNote: (ChapterNoteStarter) -> Void
+    let onCompare: (_ anchorRef: String, _ targetRef: String, _ targetRole: String, _ prefill: String) -> Void
+    let onJumpToRef: (String) -> Void
     let onDismiss: () -> Void
+
+    @State private var activeStarterId: String?
+
+    private var activeStarter: ChapterNoteStarter? {
+        guard let activeStarterId else { return nil }
+        return starters.first { $0.id == activeStarterId }
+    }
+
+    private func comparePair(for starter: ChapterNoteStarter) -> (anchorRef: String, targetRef: String, targetRole: String)? {
+        guard let ref = starter.ref else { return nil }
+        let keyStarter = starters.first { $0.kind == .key && $0.ref != nil }
+        let crossStarter = starters.first { ($0.kind == .echo || $0.kind == .cross) && $0.ref != nil }
+        if starter.kind == .key {
+            guard let other = crossStarter, let otherRef = other.ref else { return nil }
+            return (ref, otherRef, other.badge)
+        }
+        return (keyStarter?.ref ?? chapterKey, ref, starter.badge)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -550,31 +590,53 @@ private struct ChapterNoteStarterCardView: View {
             FlowLayout(spacing: 7) {
                 ForEach(starters) { starter in
                     let isEcho = starter.kind == .echo
+                    let isActive = activeStarterId == starter.id
                     Button {
-                        onPickStarter(starter)
+                        if starter.ref != nil {
+                            InterleafHaptics.select()
+                            withAnimation(.spring(duration: 0.24, bounce: 0.08)) {
+                                activeStarterId = isActive ? nil : starter.id
+                            }
+                        } else {
+                            onStartNote(starter)
+                        }
                     } label: {
                         HStack(spacing: 5) {
                             Text(starter.label)
                                 .font(InterleafFonts.ui(12.5, weight: .medium))
-                                .foregroundStyle(isEcho ? palette.accentInk : palette.ink)
+                                .foregroundStyle(isActive ? palette.bg : (isEcho ? palette.accentInk : palette.ink))
                             Text(starter.badge)
                                 .font(InterleafFonts.mono(10, weight: .medium))
-                                .foregroundStyle(isEcho ? palette.accentInk.opacity(0.82) : palette.inkFaint)
+                                .foregroundStyle(
+                                    isActive
+                                        ? palette.bg.opacity(0.84)
+                                        : (isEcho ? palette.accentInk.opacity(0.82) : palette.inkFaint)
+                                )
                         }
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)
                         .background(
                             Capsule()
-                                .fill(isEcho ? palette.accentSoft : palette.subtle)
+                                .fill(isActive ? palette.accent : (isEcho ? palette.accentSoft : palette.subtle))
                         )
                         .overlay(
                             Capsule()
-                                .stroke(isEcho ? palette.accent.opacity(0.28) : palette.border, lineWidth: 0.75)
+                                .stroke(
+                                    isActive
+                                        ? palette.accent
+                                        : (isEcho ? palette.accent.opacity(0.28) : palette.border),
+                                    lineWidth: 0.75
+                                )
                         )
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Start note with \(starter.label), \(starter.badge)")
+                    .accessibilityLabel("Preview \(starter.label), \(starter.badge)")
                 }
+            }
+
+            if let starter = activeStarter, let ref = starter.ref {
+                starterPreviewPanel(starter: starter, ref: ref)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
             }
         }
         .padding(.horizontal, 14)
@@ -589,5 +651,92 @@ private struct ChapterNoteStarterCardView: View {
             RoundedRectangle(cornerRadius: 13, style: .continuous)
                 .stroke(palette.cardBorder, lineWidth: 1)
         )
+        .onChange(of: chapterKey) { _, _ in
+            activeStarterId = nil
+        }
+    }
+
+    @ViewBuilder
+    private func starterPreviewPanel(starter: ChapterNoteStarter, ref: String) -> some View {
+        let allVerses = BibleCanon.expandRefToVerses(ref)
+        let loaded = allVerses.prefix(4).compactMap { corpus.verse($0) }
+        let pair = comparePair(for: starter)
+
+        VStack(alignment: .leading, spacing: 9) {
+            Rectangle()
+                .fill(palette.border)
+                .frame(height: 0.75)
+
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(starter.label)
+                    .font(InterleafFonts.serif(15, weight: .semibold))
+                    .foregroundStyle(palette.ink)
+                Text(starter.badge)
+                    .font(InterleafFonts.mono(10, weight: .semibold))
+                    .foregroundStyle(palette.accentInk)
+                Spacer(minLength: 4)
+                Text(translation.rawValue)
+                    .font(InterleafFonts.mono(10, weight: .medium))
+                    .foregroundStyle(palette.inkFaint)
+            }
+
+            if !loaded.isEmpty {
+                let text = loaded.map { "\($0.verse) \($0.text(for: translation))" }.joined(separator: " ")
+                Text(text + (allVerses.count > 4 ? " …" : ""))
+                    .font(InterleafFonts.serif(15.5))
+                    .foregroundStyle(palette.ink)
+                    .lineSpacing(4.5)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text("Loading \(starter.label)…")
+                    .font(InterleafFonts.ui(13))
+                    .foregroundStyle(palette.inkFaint)
+            }
+
+            HStack(spacing: 8) {
+                Button {
+                    onStartNote(starter)
+                } label: {
+                    Label("Note", systemImage: "square.and.pencil")
+                        .font(InterleafFonts.ui(12.5, weight: .semibold))
+                        .foregroundStyle(palette.bg)
+                        .padding(.horizontal, 12)
+                        .frame(height: 32)
+                        .background(palette.accent, in: Capsule())
+                }
+                .buttonStyle(.plain)
+
+                if let pair {
+                    Button {
+                        onCompare(pair.anchorRef, pair.targetRef, pair.targetRole, starter.prefill)
+                    } label: {
+                        Label("Compare", systemImage: "rectangle.split.2x1")
+                            .font(InterleafFonts.ui(12.5, weight: .semibold))
+                            .foregroundStyle(palette.ink)
+                            .padding(.horizontal, 11)
+                            .frame(height: 32)
+                            .background(palette.subtle, in: Capsule())
+                            .overlay(Capsule().stroke(palette.borderStrong, lineWidth: 0.75))
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                Spacer(minLength: 4)
+
+                Button {
+                    onJumpToRef(ref)
+                } label: {
+                    Image(systemName: "arrow.up.right")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(palette.inkSoft)
+                        .frame(width: 32, height: 32)
+                        .background(palette.subtle, in: Circle())
+                        .overlay(Circle().stroke(palette.border, lineWidth: 0.75))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Open \(starter.label)")
+            }
+            .padding(.top, 1)
+        }
     }
 }

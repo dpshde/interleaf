@@ -429,6 +429,35 @@ final class ReaderStore {
         openPanel = .none
     }
 
+    func openStarterCompare(
+        chapterRef: String,
+        anchorRef: String,
+        targetRef: String,
+        targetRole: String,
+        prefillNote: String
+    ) {
+        let parsed = BibleCanon.parseRef(chapterRef)
+        let isScope = parsed?.verseStart == nil
+        pendingNotePrefill = nil
+        selection = PassageSelection(
+            anchor: chapterRef,
+            focus: chapterRef,
+            canonical: parsed?.canonical ?? chapterRef,
+            verses: isScope ? [] : BibleCanon.expandRefToVerses(chapterRef),
+            isChapterOrBook: isScope
+        )
+        selectedPhrase = nil
+        quickRule = nil
+        xrefCompare = XrefCompareTarget(
+            anchorRef: anchorRef,
+            targetRef: targetRef,
+            targetRole: targetRole,
+            notePrefill: prefillNote
+        )
+        touchHistoryOpen = false
+        openPanel = .none
+    }
+
     func extendSelection(by delta: Int) {
         guard let sel = selection, !sel.isChapterOrBook,
               let parsed = BibleCanon.parseRef(sel.focus),

@@ -554,7 +554,7 @@ function renderInlineNote(
   );
 }
 
-type ShellMsgTag = "TogglePanel" | "SetViewMode" | "PickChapterBook" | "ClosePanels" | "SelectChapter" | "JumpToRef" | "AppendNextChapter" | "PrependPrevChapter" | "ScrollViewportChanged" | "OpenShareModal" | "CloseShareModal" | "SetShareScope" | "SetShareQuery" | "SetShareTitle" | "ToggleSharePreview" | "ShareLinkBuilt" | "CopyShareLink" | "OpenSharePreview" | "DismissWelcome" | "DismissChapterStarter" | "FileDropHover" | "OpenGraphView" | "OpenRoute" | "StartBlankStudy" | "SetTranslation" | "SetV11n" | "SetLayout" | "SetMarginNotes" | "ToggleMarginNote" | "SetFont" | "SetTheme" | "ToggleTheme" | "AuthorDraftInput" | "CommitAuthor" | "StartRecordShortcut" | "CancelRecordShortcut" | "SetShortcutBinding" | "ResetShortcuts" | "DataHydrated" | "Noop";
+type ShellMsgTag = "TogglePanel" | "SetViewMode" | "PickChapterBook" | "ClosePanels" | "SelectChapter" | "JumpToRef" | "AppendNextChapter" | "PrependPrevChapter" | "ScrollViewportChanged" | "OpenShareModal" | "CloseShareModal" | "SetShareScope" | "SetShareQuery" | "SetShareTitle" | "ToggleSharePreview" | "ShareLinkBuilt" | "CopyShareLink" | "OpenSharePreview" | "DismissWelcome" | "PreviewChapterStarter" | "DismissChapterStarter" | "FileDropHover" | "OpenGraphView" | "OpenRoute" | "StartBlankStudy" | "SetTranslation" | "SetV11n" | "SetLayout" | "SetMarginNotes" | "ToggleMarginNote" | "SetFont" | "SetTheme" | "ToggleTheme" | "AuthorDraftInput" | "CommitAuthor" | "StartRecordShortcut" | "CancelRecordShortcut" | "SetShortcutBinding" | "ResetShortcuts" | "DataHydrated" | "Noop";
 
 const shellHandlers: AppHandlerMap<ShellMsgTag> = {
   TogglePanel: ($, { panel }) => {
@@ -886,10 +886,27 @@ const shellHandlers: AppHandlerMap<ShellMsgTag> = {
     return $.run(OpenUrlInNewTab.make({ url }));
   },
   DismissWelcome: ($) => $.evolve({ welcomeDismissed: true }),
-  DismissChapterStarter: ($, { chapter }) =>
-    $.model.dismissedChapterStarters.includes(chapter)
-      ? $.model
-      : $.evolve({ dismissedChapterStarters: [...$.model.dismissedChapterStarters, chapter] }),
+  PreviewChapterStarter: ($, { chapter, starterId, ref }) => {
+    const cur = $.model.previewedStarter;
+    const isSame = cur !== null && cur.chapter === chapter && cur.starterId === starterId;
+    if (isSame) return $.evolve({ previewedStarter: null });
+    const step = $.evolve({ previewedStarter: { chapter, starterId } });
+    const parsed = parseRef(ref);
+    if (!parsed) return step;
+    const targetChap = `${parsed.book}.${parsed.chapter ?? 1}`;
+    const cmds = loadBooksForChapters([targetChap], $.model.translation);
+    return cmds.length > 0 ? step.run(...cmds) : step;
+  },
+  DismissChapterStarter: ($, { chapter }) => {
+    const nextPreview =
+      $.model.previewedStarter?.chapter === chapter ? null : $.model.previewedStarter;
+    return $.model.dismissedChapterStarters.includes(chapter)
+      ? $.evolve({ previewedStarter: nextPreview })
+      : $.evolve({
+          dismissedChapterStarters: [...$.model.dismissedChapterStarters, chapter],
+          previewedStarter: nextPreview,
+        });
+  },
   FileDropHover: ($, { active }) => $.evolve({ fileDropActive: active }),
   OpenGraphView: ($, { tab }) => {
     const url = tab === "history" ? "/graph?tab=history" : "/graph";
@@ -1175,6 +1192,7 @@ export const App = AppDef.make({
       dataRev: 0,
       skillMd: null,
       dismissedChapterStarters: [],
+      previewedStarter: null,
     };
 
     const cmds: AppCmd[] = [
@@ -2081,6 +2099,31 @@ export const App = AppDef.make({
                 : blocks.length > 0 && !model.dismissedChapterStarters.includes(chapKey)
                   ? (() => {
                       const starters = getChapterNoteStarters(chapKey);
+                      const activeStarter =
+                        model.previewedStarter?.chapter === chapKey
+                          ? starters.find((s) => s.id === model.previewedStarter?.starterId) ?? null
+                          : null;
+                      const keyStarter = starters.find((s) => s.kind === "key" && s.ref);
+                      const crossStarter = starters.find(
+                        (s) => (s.kind === "echo" || s.kind === "cross") && s.ref,
+                      );
+                      const activeRef = activeStarter?.ref;
+                      const comparePair = activeStarter && activeRef
+                        ? activeStarter.kind === "key"
+                          ? crossStarter?.ref
+                            ? {
+                                anchorRef: activeRef,
+                                targetRef: crossStarter.ref,
+                                targetRole: crossStarter.badge,
+                              }
+                            : null
+                          : {
+                              anchorRef: keyStarter?.ref ?? chapKey,
+                              targetRef: activeRef,
+                              targetRole: activeStarter.badge,
+                            }
+                        : null;
+
                       return h.div
                         .key(`starter:${chapKey}`)
                         .class("chapter-note-starter")
@@ -2099,19 +2142,108 @@ export const App = AppDef.make({
                               .children(icon(h, I.close, 12)),
                           ),
                           h.div.class("chapter-starter-chips").children(
-                            ...starters.map((st) =>
-                              h.button
+                            ...starters.map((st) => {
+                              const isActive = activeStarter?.id === st.id;
+                              return h.button
                                 .key(st.id)
-                                .class("chapter-starter-chip", st.kind === "echo" && "is-echo")
+                                .class(
+                                  "chapter-starter-chip",
+                                  st.kind === "echo" && "is-echo",
+                                  isActive && "is-active",
+                                )
                                 .attr("type", "button")
-                                .attr("title", `Start a chapter note prefilled with: ${st.prefill}`)
-                                .on("click", Msg.StartChapterNote({ ref: chapKey, prefill: st.prefill }))
+                                .attr("aria-expanded", st.ref ? (isActive ? "true" : "false") : undefined)
+                                .attr(
+                                  "title",
+                                  st.ref
+                                    ? `Preview ${st.label} (${st.badge})`
+                                    : `Start a chapter note prefilled with: ${st.prefill}`,
+                                )
+                                .on(
+                                  "click",
+                                  st.ref
+                                    ? Msg.PreviewChapterStarter({
+                                        chapter: chapKey,
+                                        starterId: st.id,
+                                        ref: st.ref,
+                                      })
+                                    : Msg.StartChapterNote({ ref: chapKey, prefill: st.prefill }),
+                                )
                                 .children(
                                   h.span.class("chapter-starter-label").children(st.label),
                                   h.span.class("chapter-starter-badge").children(st.badge),
-                                ),
-                            ),
+                                );
+                            }),
                           ),
+                          activeStarter && activeRef
+                            ? (() => {
+                                const allVerses = expandRefToVerses(activeRef);
+                                const slice = allVerses.slice(0, 4);
+                                const loaded = slice
+                                  .map((vr) => VERSE_BY_REF.get(vr))
+                                  .filter((v): v is VerseEntry => v !== undefined);
+                                const truncated = allVerses.length > 4;
+                                const parsed = parseRef(activeRef);
+                                const targetChap = parsed ? `${parsed.book}.${parsed.chapter ?? 1}` : "";
+                                const loading =
+                                  loaded.length === 0 && targetChap !== "" && !isChapterHydrated(targetChap);
+                                return h.div.class("chapter-starter-preview").children(
+                                  h.div.class("chapter-starter-preview-head").children(
+                                    h.div.class("chapter-starter-preview-meta").children(
+                                      h.span.class("chapter-starter-preview-ref").children(activeStarter.label),
+                                      h.span.class("chapter-starter-preview-role").children(activeStarter.badge),
+                                    ),
+                                    h.span.class("chapter-starter-preview-tr").children(model.translation),
+                                  ),
+                                  loading
+                                    ? h.p.class("chapter-starter-preview-loading").children(`Loading ${activeStarter.label}…`)
+                                    : loaded.length > 0
+                                      ? h.p.class("chapter-starter-preview-text").children(
+                                          ...loaded.flatMap((v, idx) => [
+                                            ...(idx > 0 ? [h.text(" ")] : []),
+                                            h.sup.class("chapter-starter-vnum").children(String(v.verse)),
+                                            h.text(v.text[model.translation]),
+                                          ]),
+                                          ...(truncated ? [h.text(" …")] : []),
+                                        )
+                                      : h.p.class("chapter-starter-preview-loading").children("Verse text unavailable."),
+                                  h.div.class("chapter-starter-preview-actions").children(
+                                    h.button
+                                      .class("chapter-starter-btn is-primary")
+                                      .attr("type", "button")
+                                      .on("click", Msg.StartChapterNote({ ref: chapKey, prefill: activeStarter.prefill }))
+                                      .children(icon(h, I.note, 12), "Start note"),
+                                    comparePair
+                                      ? h.button
+                                          .class("chapter-starter-btn")
+                                          .attr("type", "button")
+                                          .attr(
+                                            "title",
+                                            `Compare ${humanRefLabel(comparePair.anchorRef)} and ${humanRefLabel(comparePair.targetRef)}`,
+                                          )
+                                          .on(
+                                            "click",
+                                            Msg.OpenStarterCompare({
+                                              chapterRef: chapKey,
+                                              anchorRef: comparePair.anchorRef,
+                                              targetRef: comparePair.targetRef,
+                                              targetRole: comparePair.targetRole,
+                                              prefill: activeStarter.prefill,
+                                            }),
+                                          )
+                                          .children(icon(h, I.arrowsLeftRight, 12), "Compare")
+                                      : null,
+                                    h.button
+                                      .class("chapter-starter-btn is-icon")
+                                      .attr("type", "button")
+                                      .attr("aria-label", `Open ${activeStarter.label} in reader`)
+                                      .attr("title", `Open ${activeStarter.label} in reader`)
+                                      .on("click", Msg.JumpToRef({ ref: activeRef }))
+                                      .children(icon(h, I.arrowUpRight, 12)),
+                                  ),
+                                );
+                              })()
+                            : null,
                         );
                     })()
                   : null,

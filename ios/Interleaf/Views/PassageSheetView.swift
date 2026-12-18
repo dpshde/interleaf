@@ -36,6 +36,9 @@ struct PassageSheetView: View {
         }
         .onChange(of: store.xrefCompare) { _, next in
             syncDetentForCompare(next)
+            if next == nil {
+                consumePendingNotePrefill()
+            }
         }
         .onChange(of: store.pendingNotePrefill) { _, _ in
             consumePendingNotePrefill()
@@ -53,7 +56,10 @@ struct PassageSheetView: View {
     }
 
     private func consumePendingNotePrefill() {
-        guard let prefill = store.pendingNotePrefill, !prefill.isEmpty else { return }
+        guard store.xrefCompare == nil,
+              let prefill = store.pendingNotePrefill,
+              !prefill.isEmpty
+        else { return }
         inlineDraft = prefill
         store.pendingNotePrefill = nil
         withAnimation(.easeOut(duration: 0.2)) {
@@ -544,38 +550,85 @@ struct PassageSheetView: View {
                         .foregroundStyle(p.accent.opacity(0.75))
                         .padding(.vertical, 2)
 
-                    comparePassageCard(ref: compare.targetRef, role: "LINKED", accentRole: true, palette: p)
+                    comparePassageCard(
+                        ref: compare.targetRef,
+                        role: (compare.targetRole ?? "LINKED").uppercased(),
+                        accentRole: true,
+                        palette: p
+                    )
                 }
                 .padding(16)
             }
             .scrollDismissesKeyboard(.interactively)
 
-            // Crisp icon-first bottom link actions
-            HStack(spacing: 10) {
-                Button {
-                    store.addXref(anchorRef: compare.anchorRef, targetRef: compare.targetRef, bidirectional: false)
-                } label: {
-                    Label("Link", systemImage: "arrow.right")
-                        .font(InterleafFonts.ui(14.5, weight: .semibold))
-                        .foregroundStyle(p.bg)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 44)
-                        .background(p.accent, in: Capsule())
-                }
-                .buttonStyle(.plain)
+            // Crisp icon-first bottom actions (Note + Link)
+            HStack(spacing: 8) {
+                if let prefill = compare.notePrefill, !prefill.isEmpty {
+                    Button {
+                        InterleafHaptics.tap()
+                        store.pendingNotePrefill = prefill
+                        store.xrefCompare = nil
+                    } label: {
+                        Label("Start note", systemImage: "square.and.pencil")
+                            .font(InterleafFonts.ui(14.5, weight: .semibold))
+                            .foregroundStyle(p.bg)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 44)
+                            .background(p.accent, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
 
-                Button {
-                    store.addXref(anchorRef: compare.anchorRef, targetRef: compare.targetRef, bidirectional: true)
-                } label: {
-                    Label("Both ways", systemImage: "arrow.left.arrow.right")
-                        .font(InterleafFonts.ui(14.5, weight: .semibold))
-                        .foregroundStyle(p.ink)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 44)
-                        .background(p.cardBg, in: Capsule())
-                        .overlay(Capsule().stroke(p.borderStrong, lineWidth: 1))
+                    Button {
+                        store.addXref(anchorRef: compare.anchorRef, targetRef: compare.targetRef, bidirectional: false)
+                    } label: {
+                        Image(systemName: "arrow.right")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(p.ink)
+                            .frame(width: 44, height: 44)
+                            .background(p.cardBg, in: Circle())
+                            .overlay(Circle().stroke(p.borderStrong, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Link one-way")
+
+                    Button {
+                        store.addXref(anchorRef: compare.anchorRef, targetRef: compare.targetRef, bidirectional: true)
+                    } label: {
+                        Image(systemName: "arrow.left.arrow.right")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(p.ink)
+                            .frame(width: 44, height: 44)
+                            .background(p.cardBg, in: Circle())
+                            .overlay(Circle().stroke(p.borderStrong, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Link both ways")
+                } else {
+                    Button {
+                        store.addXref(anchorRef: compare.anchorRef, targetRef: compare.targetRef, bidirectional: false)
+                    } label: {
+                        Label("Link", systemImage: "arrow.right")
+                            .font(InterleafFonts.ui(14.5, weight: .semibold))
+                            .foregroundStyle(p.bg)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 44)
+                            .background(p.accent, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        store.addXref(anchorRef: compare.anchorRef, targetRef: compare.targetRef, bidirectional: true)
+                    } label: {
+                        Label("Both ways", systemImage: "arrow.left.arrow.right")
+                            .font(InterleafFonts.ui(14.5, weight: .semibold))
+                            .foregroundStyle(p.ink)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 44)
+                            .background(p.cardBg, in: Capsule())
+                            .overlay(Capsule().stroke(p.borderStrong, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
@@ -624,12 +677,40 @@ struct PassageSheetView: View {
             }
 
             if !loaded.isEmpty {
-                let focusText = loaded.map { "\($0.verse) \($0.text(for: store.translation))" }.joined(separator: " ")
-                Text(focusText + (allVerses.count > 4 ? " …" : ""))
-                    .font(InterleafFonts.serif(16.5))
-                    .foregroundStyle(p.ink)
-                    .lineSpacing(5)
-                    .fixedSize(horizontal: false, vertical: true)
+                let firstV = loaded.first
+                let lastV = loaded.last
+                let showSurrounding = allVerses.count <= 2
+                let prevCtx = showSurrounding && (firstV?.verse ?? 0) > 1
+                    ? store.corpus.verse("\(firstV!.book).\(firstV!.chapter).\(firstV!.verse - 1)")
+                    : nil
+                let nextCtx = showSurrounding && lastV != nil
+                    ? store.corpus.verse("\(lastV!.book).\(lastV!.chapter).\(lastV!.verse + 1)")
+                    : nil
+
+                VStack(alignment: .leading, spacing: 6) {
+                    if let prevCtx {
+                        Text("\(prevCtx.verse) \(prevCtx.text(for: store.translation))")
+                            .font(InterleafFonts.serif(14))
+                            .foregroundStyle(p.inkSoft.opacity(0.78))
+                            .lineSpacing(3.5)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    let focusText = loaded.map { "\($0.verse) \($0.text(for: store.translation))" }.joined(separator: " ")
+                    Text(focusText + (allVerses.count > 4 ? " …" : ""))
+                        .font(InterleafFonts.serif(16.5))
+                        .foregroundStyle(p.ink)
+                        .lineSpacing(5)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    if let nextCtx {
+                        Text("\(nextCtx.verse) \(nextCtx.text(for: store.translation))")
+                            .font(InterleafFonts.serif(14))
+                            .foregroundStyle(p.inkSoft.opacity(0.78))
+                            .lineSpacing(3.5)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
             } else {
                 Text("Loading passage…")
                     .font(InterleafFonts.ui(13.5))

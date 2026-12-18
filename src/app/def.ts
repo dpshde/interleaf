@@ -190,6 +190,8 @@ export type QuickRuleDraft = typeof QuickRuleDraftSchema.Type;
 export const XrefPreviewSchema = Schema.Struct({
   anchorRef: Schema.String,
   targetRef: Schema.String,
+  targetRole: Schema.optional(Schema.String),
+  notePrefill: Schema.optional(Schema.String),
 });
 
 export const Model = Schema.Struct({
@@ -334,6 +336,12 @@ export const Model = Schema.Struct({
   dataRev: Schema.Number,
   skillMd: Schema.NullOr(Schema.String),
   dismissedChapterStarters: Schema.Array(Schema.String),
+  previewedStarter: Schema.NullOr(
+    Schema.Struct({
+      chapter: Schema.String,
+      starterId: Schema.String,
+    }),
+  ),
 });
 export type Model = typeof Model.Type;
 
@@ -357,6 +365,18 @@ export const Msg = UiSchema.TaggedEnum({
   OpenVerseDock: { ref: Schema.String },
   SelectScopeRef: { ref: Schema.String },
   StartChapterNote: { ref: Schema.String, prefill: Schema.String },
+  PreviewChapterStarter: {
+    chapter: Schema.String,
+    starterId: Schema.String,
+    ref: Schema.String,
+  },
+  OpenStarterCompare: {
+    chapterRef: Schema.String,
+    anchorRef: Schema.String,
+    targetRef: Schema.String,
+    targetRole: Schema.String,
+    prefill: Schema.String,
+  },
   DismissChapterStarter: { chapter: Schema.String },
   VersePointerEnter: { ref: Schema.String },
   DocumentPointerUp: {},
