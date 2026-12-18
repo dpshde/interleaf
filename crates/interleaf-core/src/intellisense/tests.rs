@@ -707,3 +707,67 @@ fn accepting_intellisense_auto_indents_block_statements_when_needed() {
     let (rr_after, _) = apply(col0_read_ref, &rr_res.items[0]);
     assert_eq!(rr_after, "@ROM.8.1\n@HAG.1\n  read 2026-12-18 ");
 }
+
+#[test]
+fn auto_intellisense_suppressed_before_existing_token() {
+    let mut provider = IntelliSenseProvider::default();
+    provider.xrefs.push(ProviderXref {
+        ref_str: "1PE.5.10".into(),
+        votes: 590,
+        source: "tsk".into(),
+    });
+    provider.xrefs.push(ProviderXref {
+        ref_str: "GEN.50.20".into(),
+        votes: 395,
+        source: "tsk".into(),
+    });
+
+    // Cursor immediately before existing xref target (`xref <-> |GEN.50.20 [date 2026-12-18]`)
+    let line = "@ROM.8.28\n  xref <-> GEN.50.20 [date 2026-12-18]";
+    let cursor = "@ROM.8.28\n  xref <-> ".encode_utf16().count();
+    let auto_res = complete_leaf(&IntelliSenseRequest {
+        mode: IntelliSenseMode::Script,
+        text: line.into(),
+        cursor_utf16: cursor,
+        manual: false,
+        provider: provider.clone(),
+        ..Default::default()
+    });
+    assert!(auto_res.items.is_empty(), "expected no auto suggestions before existing token");
+
+    // Explicit Ctrl+Space (`manual: true`) still works in that position
+    let manual_res = complete_leaf(&IntelliSenseRequest {
+        mode: IntelliSenseMode::Script,
+        text: line.into(),
+        cursor_utf16: cursor,
+        manual: true,
+        provider: provider.clone(),
+        ..Default::default()
+    });
+    assert!(!manual_res.items.is_empty(), "expected manual Ctrl+Space suggestions");
+
+    // Empty slot before trailing metadata (`xref <-> | [date 2026-12-18]`) still auto-suggests
+    let empty_slot = "@ROM.8.28\n  xref <->  [date 2026-12-18]";
+    let slot_res = complete_leaf(&IntelliSenseRequest {
+        mode: IntelliSenseMode::Script,
+        text: empty_slot.into(),
+        cursor_utf16: cursor,
+        manual: false,
+        provider: provider.clone(),
+        ..Default::default()
+    });
+    assert!(!slot_res.items.is_empty(), "expected auto suggestions in empty slot before space");
+
+    // Auto-closed delimiters (`[[ROM.8|]]`, `[date |]`) still auto-suggest
+    let wl = "@ROM.8.28\n  note: see [[ROM.8]]";
+    let wl_cursor = "@ROM.8.28\n  note: see [[ROM.8".encode_utf16().count();
+    let wl_res = complete_leaf(&IntelliSenseRequest {
+        mode: IntelliSenseMode::Script,
+        text: wl.into(),
+        cursor_utf16: wl_cursor,
+        manual: false,
+        provider,
+        ..Default::default()
+    });
+    assert!(!wl_res.items.is_empty(), "expected auto suggestions before closing ]]");
+}

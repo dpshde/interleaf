@@ -881,7 +881,19 @@ fn today_chip_for_line(
     )
 }
 
+fn suffix_blocks_auto_complete(text: &str, cursor_utf16: usize) -> bool {
+    let (cursor_byte, _) = utf16_to_byte(text, cursor_utf16);
+    match text[cursor_byte..].chars().next() {
+        None => false,
+        Some(c) if c.is_whitespace() || matches!(c, ']' | ')' | '"' | ',' | ';') => false,
+        Some(_) => true,
+    }
+}
+
 pub fn complete_leaf(req: &IntelliSenseRequest) -> IntelliSenseResult {
+    if !req.manual && suffix_blocks_auto_complete(&req.text, req.cursor_utf16) {
+        return IntelliSenseResult::empty();
+    }
     match req.mode {
         IntelliSenseMode::Script => complete_script_mode(req),
         IntelliSenseMode::Inline => complete_inline_mode(req),
