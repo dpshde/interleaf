@@ -1,7 +1,8 @@
 import SwiftUI
 
-/// Reusable iOS 26 Liquid Glass segmented capsule control with a spring-animated
-/// matched-geometry sliding glass thumb and tactile selection haptics.
+/// Reusable Paper & Ink segmented control for sheets and inline cards
+/// (flat recessed track, single-hairline active thumb, zero Liquid Glass gloss).
+/// Reserves iOS 26 Liquid Glass strictly for the floating dock pill and FAB over scrolling content.
 struct LiquidGlassSegmentedControl<Value: Hashable, Label: View>: View {
     struct Option: Identifiable {
         let value: Value
@@ -32,40 +33,50 @@ struct LiquidGlassSegmentedControl<Value: Hashable, Label: View>: View {
     }
 
     var body: some View {
-        GlassEffectContainer(spacing: 2) {
-            HStack(spacing: 2) {
-                ForEach(options) { opt in
-                    let isSelected = selection == opt.value
-                    Button {
-                        guard selection != opt.value else { return }
-                        InterleafHaptics.select()
-                        withAnimation(.spring(duration: 0.28, bounce: 0.14)) {
-                            selection = opt.value
-                        }
-                    } label: {
-                        opt.label()
-                            .font(InterleafFonts.ui(compact ? 12.5 : 13.5, weight: isSelected ? .semibold : .medium))
-                            .foregroundStyle(isSelected ? palette.ink : palette.inkSoft)
-                            .lineLimit(1)
-                            .padding(.horizontal, compact ? 11 : 12)
-                            .frame(maxWidth: compact ? nil : .infinity)
-                            .frame(height: height - 4)
-                            .background {
-                                if isSelected {
-                                    Capsule()
-                                        .fill(.clear)
-                                        .glassEffect(.regular.interactive(), in: .capsule)
-                                        .matchedGeometryEffect(id: "glassThumb", in: thumbNS)
-                                }
-                            }
-                            .contentShape(Capsule())
+        let trackRadius: CGFloat = compact ? 8 : 9
+        let thumbRadius: CGFloat = compact ? 6 : 7
+        let trackFill = palette.isDark
+            ? Color(hex: 0x0D0D12)
+            : palette.hover.opacity(0.85)
+        let thumbFill = palette.isDark
+            ? Color(hex: 0x262630)
+            : palette.cardBg
+
+        HStack(spacing: 2) {
+            ForEach(options) { opt in
+                let isSelected = selection == opt.value
+                Button {
+                    guard selection != opt.value else { return }
+                    InterleafHaptics.select()
+                    withAnimation(.easeOut(duration: 0.16)) {
+                        selection = opt.value
                     }
-                    .buttonStyle(.plain)
+                } label: {
+                    opt.label()
+                        .font(InterleafFonts.ui(compact ? 12.5 : 13.5, weight: .medium))
+                        .foregroundStyle(isSelected ? palette.ink : palette.inkSoft)
+                        .lineLimit(1)
+                        .padding(.horizontal, compact ? 10 : 12)
+                        .frame(maxWidth: compact ? nil : .infinity)
+                        .frame(height: height - 4)
+                        .background {
+                            if isSelected {
+                                RoundedRectangle(cornerRadius: thumbRadius, style: .continuous)
+                                    .fill(thumbFill)
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: thumbRadius, style: .continuous)
+                                            .stroke(palette.border, lineWidth: 1)
+                                    )
+                                    .matchedGeometryEffect(id: "segThumb", in: thumbNS)
+                            }
+                        }
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
             }
-            .padding(2)
-            .frame(height: height)
-            .glassEffect(.regular, in: .capsule)
         }
+        .padding(2)
+        .frame(height: height)
+        .background(trackFill, in: RoundedRectangle(cornerRadius: trackRadius, style: .continuous))
     }
 }
