@@ -207,12 +207,13 @@ export const Model = Schema.Struct({
   sharePreviewOpen: Schema.Boolean,
   shareError: Schema.NullOr(Schema.String),
   shareCopied: Schema.Boolean,
-  // Inline typographic Washi Note Engraver Studio
+  // Inline typographic Note & Passage Engraver Studio
   engraveOpen: Schema.Boolean,
-  engraveMode: Schema.Literals(["note", "chapter"]),
+  engraveMode: Schema.Literals(["passage", "note", "chapter"]),
   engraveNoteId: Schema.NullOr(Schema.String),
   engraveChapter: Schema.String,
-  engraveTheme: Schema.Literals(["paper", "ink", "vermilion", "custom"]),
+  engravePassageRef: Schema.NullOr(Schema.String),
+  engraveTheme: Schema.Literals(["vermilion", "paper", "ink", "custom"]),
   engraveCustomBg: Schema.String,
   engraveCustomBgInput: Schema.String,
   engraveShape: Schema.Literals(["fit", "portrait", "square", "story", "slide"]),
@@ -464,6 +465,7 @@ export const Msg = UiSchema.TaggedEnum({
   OpenShareModal: {
     scope: Schema.optional(Schema.Literals(["full", "chapter", "book", "query"])),
     query: Schema.optional(Schema.String),
+    forceLink: Schema.optional(Schema.Boolean),
   },
   CloseShareModal: {},
   SetShareScope: { scope: Schema.Literals(["full", "chapter", "book", "query"]) },
@@ -483,17 +485,19 @@ export const Msg = UiSchema.TaggedEnum({
   },
   CopyShareLink: {},
   OpenSharePreview: {},
-  // Inline Washi Note Engraver Studio
+  // Inline Note & Passage Engraver Studio
   OpenEngraver: {
-    mode: Schema.optional(Schema.Literals(["note", "chapter"])),
+    mode: Schema.optional(Schema.Literals(["passage", "note", "chapter"])),
     noteId: Schema.optional(Schema.NullOr(Schema.String)),
     chapter: Schema.optional(Schema.String),
+    passageRef: Schema.optional(Schema.NullOr(Schema.String)),
   },
   CloseEngraver: {},
-  SetEngraveMode: { mode: Schema.Literals(["note", "chapter"]) },
+  SetEngraveMode: { mode: Schema.Literals(["passage", "note", "chapter"]) },
   SetEngraveNote: { noteId: Schema.String },
   SetEngraveChapter: { chapter: Schema.String },
-  SetEngraveTheme: { theme: Schema.Literals(["paper", "ink", "vermilion", "custom"]) },
+  SetEngravePassageRef: { ref: Schema.String },
+  SetEngraveTheme: { theme: Schema.Literals(["vermilion", "paper", "ink", "custom"]) },
   SetEngraveCustomBg: { hex: Schema.String },
   EditEngraveCustomBg: { value: Schema.String },
   SetEngraveShape: { shape: Schema.Literals(["fit", "portrait", "square", "story", "slide"]) },

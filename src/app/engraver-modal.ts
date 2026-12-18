@@ -7,7 +7,8 @@
 
 import { Command, type View } from "effect/ui";
 import { Html } from "effect/ui/html";
-import { VERSE_BY_REF } from "../demo-provider";
+import { humanRefLabel, parseRef } from "../core/bible";
+import { demoStudyProvider, VERSE_BY_REF } from "../demo-provider";
 import {
   CopyEngraveImage,
   CopyEngraveShareLink,
@@ -43,9 +44,13 @@ import {
   type EngraveTheme,
 } from "../engrave/model";
 import {
+  activeSelection,
   type AppCmd,
   type AppHandlerMap,
+  type AppStep,
+  type AppUpdate,
   type DerivedWorkspace,
+  getDerivedWorkspace,
   I,
   icon,
   interleafBrandIcon,
@@ -59,6 +64,7 @@ export type EngraverMsgTag =
   | "SetEngraveMode"
   | "SetEngraveNote"
   | "SetEngraveChapter"
+  | "SetEngravePassageRef"
   | "SetEngraveTheme"
   | "SetEngraveCustomBg"
   | "EditEngraveCustomBg"
@@ -105,8 +111,91 @@ function renderDeckCmd(model: Model, nextSeq: number): AppCmd {
     mode: model.engraveMode,
     targetNoteId: model.engraveNoteId,
     targetChapter: model.engraveChapter || model.currentChapter,
+    targetPassageRef: model.engravePassageRef,
     options: currentEngraveOptions(model),
   }).pipe(Command.map((res) => Msg.EngraveDeckRendered(res)));
+}
+
+function defaultPassageRefForChapter(model: Model, chapter: string): string {
+  const sel = activeSelection(model);
+  if (sel && !sel.isChapterOrBook) {
+    const parsed = parseRef(sel.canonical);
+    if (parsed && parsed.chapter !== null && `${parsed.book}.${parsed.chapter}` === chapter) {
+      return sel.canonical;
+    }
+  }
+  const keyVerse = demoStudyProvider.keyVerseForChapter?.(chapter);
+  if (keyVerse) {
+    const parsedKey = parseRef(keyVerse);
+    if (parsedKey && parsedKey.chapter !== null && parsedKey.verseStart !== null) {
+      return parsedKey.canonical;
+    }
+  }
+  return `${chapter}.1`;
+}
+
+function chapterHasNotes(ws: DerivedWorkspace, chapter: string): boolean {
+  return ws.allNotes.some((n) => {
+    const p = parseRef(n.ref);
+    return p !== null && p.chapter !== null && `${p.book}.${p.chapter}` === chapter;
+  });
+}
+
+export function openEngraverStep(
+  $: AppUpdate,
+  params: {
+    readonly mode?: EngraveMode;
+    readonly noteId?: string | null;
+    readonly chapter?: string;
+    readonly passageRef?: string | null;
+  },
+): AppStep {
+  const ws = getDerivedWorkspace($.model.source, $.model.layers, $.model.translation);
+  const nextChapter = params.chapter ?? $.model.currentChapter;
+  const chapHasNotes = chapterHasNotes(ws, nextChapter);
+  const anyNotes = ws.allNotes.length > 0;
+  const nextNoteId = params.noteId !== undefined ? params.noteId : $.model.engraveNoteId;
+
+  let nextMode: EngraveMode;
+  if (params.mode === "passage") {
+    nextMode = "passage";
+  } else if (params.mode === "note") {
+    nextMode = nextNoteId || anyNotes ? "note" : "passage";
+  } else if (params.mode === "chapter") {
+    nextMode = chapHasNotes ? "chapter" : "passage";
+  } else {
+    nextMode = chapHasNotes ? "chapter" : "passage";
+  }
+
+  let nextPassageRef =
+    params.passageRef !== undefined ? params.passageRef : $.model.engravePassageRef;
+  if (nextPassageRef) {
+    const p = parseRef(nextPassageRef);
+    const sameChapter = p && p.chapter !== null && `${p.book}.${p.chapter}` === nextChapter;
+    if (!sameChapter && params.passageRef === undefined) {
+      nextPassageRef = null;
+    }
+  }
+  if (!nextPassageRef) {
+    nextPassageRef = defaultPassageRefForChapter($.model, nextChapter);
+  }
+
+  const nextSeq = $.model.engraveReqSeq + 1;
+  const nextModel: Model = {
+    ...$.model,
+    engraveOpen: true,
+    shareModalOpen: false,
+    openPanel: "none",
+    engraveMode: nextMode,
+    engraveNoteId: nextNoteId,
+    engraveChapter: nextChapter,
+    engravePassageRef: nextPassageRef,
+    engraveReqSeq: nextSeq,
+    engraveRendering: true,
+    engraveError: null,
+    engraveNotice: null,
+  };
+  return $.set(nextModel).run(renderDeckCmd(nextModel, nextSeq));
 }
 
 function triggerNoticeCmd(message: string): AppCmd[] {
@@ -115,28 +204,7 @@ function triggerNoticeCmd(message: string): AppCmd[] {
 }
 
 export const engraverHandlers: AppHandlerMap<EngraverMsgTag> = {
-  OpenEngraver: ($, { mode, noteId, chapter }) => {
-    const nextMode: EngraveMode = mode ?? $.model.engraveMode;
-    const nextChapter = chapter ?? $.model.currentChapter;
-    const nextNoteId = noteId !== undefined ? noteId : $.model.engraveNoteId;
-    const nextSeq = $.model.engraveReqSeq + 1;
-    // Default chapter mode to Fit if opening chapter notes from a verse card? Keep user's chosen shape
-    // unless they haven't set one; user controls shape with one click right in the studio.
-    const nextModel: Model = {
-      ...$.model,
-      engraveOpen: true,
-      shareModalOpen: false,
-      openPanel: "none",
-      engraveMode: nextMode,
-      engraveNoteId: nextNoteId,
-      engraveChapter: nextChapter,
-      engraveReqSeq: nextSeq,
-      engraveRendering: true,
-      engraveError: null,
-      engraveNotice: null,
-    };
-    return $.set(nextModel).run(renderDeckCmd(nextModel, nextSeq));
-  },
+  OpenEngraver: ($, params) => openEngraverStep($, params),
 
   CloseEngraver: ($) =>
     $.evolve({
@@ -149,9 +217,15 @@ export const engraverHandlers: AppHandlerMap<EngraverMsgTag> = {
 
   SetEngraveMode: ($, { mode }) => {
     const nextSeq = $.model.engraveReqSeq + 1;
+    const chapter = $.model.engraveChapter || $.model.currentChapter;
+    const nextPassageRef =
+      mode === "passage"
+        ? $.model.engravePassageRef || defaultPassageRefForChapter($.model, chapter)
+        : $.model.engravePassageRef;
     const nextModel: Model = {
       ...$.model,
       engraveMode: mode,
+      engravePassageRef: nextPassageRef,
       engraveReqSeq: nextSeq,
       engraveRendering: true,
       engraveError: null,
@@ -178,6 +252,25 @@ export const engraverHandlers: AppHandlerMap<EngraverMsgTag> = {
       ...$.model,
       engraveMode: "chapter",
       engraveChapter: chapter,
+      engraveReqSeq: nextSeq,
+      engraveRendering: true,
+      engraveError: null,
+    };
+    return $.set(nextModel).run(renderDeckCmd(nextModel, nextSeq));
+  },
+
+  SetEngravePassageRef: ($, { ref }) => {
+    const parsed = parseRef(ref);
+    const nextChapter =
+      parsed && parsed.chapter !== null
+        ? `${parsed.book}.${parsed.chapter}`
+        : $.model.engraveChapter || $.model.currentChapter;
+    const nextSeq = $.model.engraveReqSeq + 1;
+    const nextModel: Model = {
+      ...$.model,
+      engraveMode: "passage",
+      engraveChapter: nextChapter,
+      engravePassageRef: parsed ? parsed.canonical : ref,
       engraveReqSeq: nextSeq,
       engraveRendering: true,
       engraveError: null,
@@ -375,6 +468,7 @@ export const engraverHandlers: AppHandlerMap<EngraverMsgTag> = {
         mode: $.model.engraveMode,
         targetNoteId: $.model.engraveNoteId,
         targetChapter: $.model.engraveChapter || $.model.currentChapter,
+        targetPassageRef: $.model.engravePassageRef,
         includeAi: $.model.engraveIncludeAi,
       }).pipe(Command.map((message) => Msg.EngraveNoticed({ message }))),
     ),
@@ -439,21 +533,28 @@ export function renderEngraverModal(
     mode: model.engraveMode,
     targetNoteId: model.engraveNoteId,
     targetChapter: model.engraveChapter || model.currentChapter,
+    targetPassageRef: model.engravePassageRef,
     includeAi: model.engraveIncludeAi,
   });
 
   const changedAdv = countChangedAdvancedOptions(opts);
   const hasSlides = model.engraveSlides.length > 0;
   const isMulti = model.engraveSlides.length > 1;
+  const isPassageMode = model.engraveMode === "passage";
+  const hasAnyNotes = data.allNotes.length > 0;
+  const currentChapHasNotes = chapterHasNotes(ws, model.currentChapter);
+  const currentChapLabel = humanRefLabel(model.currentChapter);
   const totalNotesInChapter = data.chapterOverviewNotes.length + data.chapterVerseNotes.length;
   const hasChapterAi =
     data.hiddenAiCount > 0 ||
     data.chapterOverviewNotes.some((n) => n.blame.by.startsWith("ai:") && !n.blame.verifiedBy) ||
     data.chapterVerseNotes.some((n) => n.blame.by.startsWith("ai:") && !n.blame.verifiedBy);
   const shareTitle =
-    model.engraveMode === "note" && data.selectedNote
-      ? `${data.selectedNote.refLabel} — ${data.studyTitle}`
-      : `${data.chapterLabel} Notes — ${data.studyTitle}`;
+    isPassageMode && data.selectedPassage
+      ? `${data.selectedPassage.refLabel} (${model.translation})`
+      : model.engraveMode === "note" && data.selectedNote
+        ? `${data.selectedNote.refLabel} — ${data.studyTitle}`
+        : `${data.chapterLabel} Notes — ${data.studyTitle}`;
   const canCopyImg = canCopyPngToClipboard();
   const canShareFiles = canShareFilesNative();
 
@@ -469,7 +570,7 @@ export function renderEngraverModal(
         .class("engrave-modal")
         .attr("role", "dialog")
         .attr("aria-modal", "true")
-        .attr("aria-label", "Engrave study notes")
+        .attr("aria-label", isPassageMode ? "Engrave passage" : "Engrave study notes")
         .on("mousedown", Msg.Noop())
         .children(
           model.engraveNotice
@@ -485,7 +586,6 @@ export function renderEngraverModal(
             h.div.class("engrave-head-left").children(
               interleafBrandIcon(h, 18),
               h.h2.class("engrave-title").children("Engrave"),
-              h.span.class("engrave-head-badge").children("Washi sheet"),
             ),
             h.div
               .class("share-top-seg")
@@ -507,6 +607,7 @@ export function renderEngraverModal(
                     "click",
                     Msg.OpenShareModal({
                       scope: model.engraveMode === "chapter" ? "chapter" : "full",
+                      forceLink: true,
                     }),
                   )
                   .children("Read-only link"),
@@ -526,82 +627,180 @@ export function renderEngraverModal(
           h.div.class("engrave-body").children(
             // Left Control Rail
             h.aside.class("engrave-controls").children(
-              // 1. Source: One Note vs Chapter Notes + Selector
+              // 1. Source: Passage / One note / Chapter notes + Selector + Quiet Start Notes CTA
               h.div.class("engrave-group").children(
-                h.div
-                  .class("engrave-seg")
-                  .attr("role", "group")
-                  .attr("aria-label", "Engrave scope")
-                  .children(
-                    h.button
-                      .class("engrave-seg-btn", model.engraveMode === "note" && "is-active")
-                      .attr("type", "button")
-                      .attr("aria-pressed", model.engraveMode === "note" ? "true" : "false")
-                      .on("click", Msg.SetEngraveMode({ mode: "note" }))
-                      .children("One note"),
-                    h.button
-                      .class("engrave-seg-btn", model.engraveMode === "chapter" && "is-active")
-                      .attr("type", "button")
-                      .attr("aria-pressed", model.engraveMode === "chapter" ? "true" : "false")
-                      .on("click", Msg.SetEngraveMode({ mode: "chapter" }))
-                      .children("Chapter notes"),
-                  ),
+                hasAnyNotes
+                  ? h.div
+                      .class("engrave-seg")
+                      .attr("role", "group")
+                      .attr("aria-label", "Engrave scope")
+                      .children(
+                        h.button
+                          .class("engrave-seg-btn", model.engraveMode === "passage" && "is-active")
+                          .attr("type", "button")
+                          .attr("aria-pressed", model.engraveMode === "passage" ? "true" : "false")
+                          .on("click", Msg.SetEngraveMode({ mode: "passage" }))
+                          .children("Passage"),
+                        h.button
+                          .class("engrave-seg-btn", model.engraveMode === "note" && "is-active")
+                          .attr("type", "button")
+                          .attr("aria-pressed", model.engraveMode === "note" ? "true" : "false")
+                          .on("click", Msg.SetEngraveMode({ mode: "note" }))
+                          .children("One note"),
+                        h.button
+                          .class("engrave-seg-btn", model.engraveMode === "chapter" && "is-active")
+                          .attr("type", "button")
+                          .attr("aria-pressed", model.engraveMode === "chapter" ? "true" : "false")
+                          .on("click", Msg.SetEngraveMode({ mode: "chapter" }))
+                          .children("Chapter"),
+                      )
+                  : null,
 
-                model.engraveMode === "note"
-                  ? h.div.class("engrave-field is-stacked").children(
-                      h.label
-                        .class("engrave-label")
-                        .attr("for", "engrave-note-select")
-                        .children("Note"),
-                      data.allNotes.length > 0
-                        ? h.select
+                isPassageMode
+                  ? (() => {
+                      const p = data.selectedPassage;
+                      const chapKey = p?.chapterKey ?? data.chapterKey;
+                      const maxV = p?.chapterVerseCount ?? 1;
+                      const startV = p?.startVerse ?? 1;
+                      const endV = p?.endVerse ?? startV;
+                      const verseNums = Array.from({ length: maxV }, (_, idx) => idx + 1);
+                      const maxEndV = Math.min(maxV, startV + 7);
+                      const endVerseNums = Array.from(
+                        { length: Math.max(1, maxEndV - startV + 1) },
+                        (_, idx) => startV + idx,
+                      );
+                      return h.div.class("engrave-field is-stacked").children(
+                        h.div.class("engrave-field-head").children(
+                          h.label
+                            .class("engrave-label")
+                            .attr("for", "engrave-vstart-select")
+                            .children("Passage"),
+                          h.span.class("engrave-passage-chap").children(
+                            p ? p.refLabel : data.chapterLabel,
+                          ),
+                        ),
+                        h.div.class("engrave-verse-range").children(
+                          h.select
                             .class("engrave-select")
-                            .attr("id", "engrave-note-select")
-                            .on("change", ({ value }) => Msg.SetEngraveNote({ noteId: value }))
+                            .attr("id", "engrave-vstart-select")
+                            .attr("aria-label", "Start verse")
+                            .on("change", ({ value }) => {
+                              const nextStart = Math.max(1, Math.min(maxV, Number(value) || 1));
+                              const nextEnd = Math.max(nextStart, Math.min(nextStart + 7, endV));
+                              return Msg.SetEngravePassageRef({
+                                ref:
+                                  nextStart === nextEnd
+                                    ? `${chapKey}.${nextStart}`
+                                    : `${chapKey}.${nextStart}-${nextEnd}`,
+                              });
+                            })
                             .children(
-                              ...data.allNotes.map((n) =>
+                              ...verseNums.map((v) =>
                                 h.option
-                                  .key(`en:${n.id}`)
-                                  .attr("value", n.id)
-                                  .attr(
-                                    "selected",
-                                    data.selectedNote?.id === n.id ? "selected" : undefined,
-                                  )
-                                  .children(
-                                    `${n.refLabel}${n.isAi ? " (ai)" : ""} — ${n.preview || "Note"}`,
-                                  ),
+                                  .key(`evs:${v}`)
+                                  .attr("value", String(v))
+                                  .attr("selected", v === startV ? "selected" : undefined)
+                                  .children(`v. ${v}`),
                               ),
-                            )
-                        : h.div.class("engrave-meta-bar").children("No notes in this study yet"),
-                    )
-                  : h.div.class("engrave-field is-stacked").children(
-                      h.label
-                        .class("engrave-label")
-                        .attr("for", "engrave-chapter-select")
-                        .children("Chapter"),
-                      data.chaptersWithNotes.length > 0
-                        ? h.select
+                            ),
+                          h.span.class("engrave-range-dash").attr("aria-hidden", "true").children("–"),
+                          h.select
                             .class("engrave-select")
-                            .attr("id", "engrave-chapter-select")
-                            .on("change", ({ value }) => Msg.SetEngraveChapter({ chapter: value }))
+                            .attr("id", "engrave-vend-select")
+                            .attr("aria-label", "End verse")
+                            .on("change", ({ value }) => {
+                              const nextEnd = Math.max(startV, Math.min(maxEndV, Number(value) || startV));
+                              return Msg.SetEngravePassageRef({
+                                ref:
+                                  startV === nextEnd
+                                    ? `${chapKey}.${startV}`
+                                    : `${chapKey}.${startV}-${nextEnd}`,
+                              });
+                            })
                             .children(
-                              ...data.chaptersWithNotes.map((ch) =>
+                              ...endVerseNums.map((v) =>
                                 h.option
-                                  .key(`ec:${ch.chapter}`)
-                                  .attr("value", ch.chapter)
-                                  .attr(
-                                    "selected",
-                                    data.chapterKey === ch.chapter ? "selected" : undefined,
-                                  )
-                                  .children(
-                                    `${ch.label} · ${ch.noteCount} ${ch.noteCount === 1 ? "note" : "notes"}`,
-                                  ),
+                                  .key(`eve:${v}`)
+                                  .attr("value", String(v))
+                                  .attr("selected", v === endV ? "selected" : undefined)
+                                  .children(`v. ${v}`),
                               ),
-                            )
-                        : h.div
-                            .class("engrave-meta-bar")
-                            .children(`No notes in ${data.chapterLabel} yet`),
-                    ),
+                            ),
+                        ),
+                      );
+                    })()
+                  : model.engraveMode === "note"
+                    ? h.div.class("engrave-field is-stacked").children(
+                        h.label
+                          .class("engrave-label")
+                          .attr("for", "engrave-note-select")
+                          .children("Note"),
+                        data.allNotes.length > 0
+                          ? h.select
+                              .class("engrave-select")
+                              .attr("id", "engrave-note-select")
+                              .on("change", ({ value }) => Msg.SetEngraveNote({ noteId: value }))
+                              .children(
+                                ...data.allNotes.map((n) =>
+                                  h.option
+                                    .key(`en:${n.id}`)
+                                    .attr("value", n.id)
+                                    .attr(
+                                      "selected",
+                                      data.selectedNote?.id === n.id ? "selected" : undefined,
+                                    )
+                                    .children(
+                                      `${n.refLabel}${n.isAi ? " (ai)" : ""} — ${n.preview || "Note"}`,
+                                    ),
+                                ),
+                              )
+                          : h.div.class("engrave-meta-bar").children("No notes in this study yet"),
+                      )
+                    : h.div.class("engrave-field is-stacked").children(
+                        h.label
+                          .class("engrave-label")
+                          .attr("for", "engrave-chapter-select")
+                          .children("Chapter"),
+                        data.chaptersWithNotes.length > 0
+                          ? h.select
+                              .class("engrave-select")
+                              .attr("id", "engrave-chapter-select")
+                              .on("change", ({ value }) => Msg.SetEngraveChapter({ chapter: value }))
+                              .children(
+                                ...data.chaptersWithNotes.map((ch) =>
+                                  h.option
+                                    .key(`ec:${ch.chapter}`)
+                                    .attr("value", ch.chapter)
+                                    .attr(
+                                      "selected",
+                                      data.chapterKey === ch.chapter ? "selected" : undefined,
+                                    )
+                                    .children(
+                                      `${ch.label} · ${ch.noteCount} ${ch.noteCount === 1 ? "note" : "notes"}`,
+                                    ),
+                                ),
+                              )
+                          : h.div
+                              .class("engrave-meta-bar")
+                              .children(`No notes in ${data.chapterLabel} yet`),
+                      ),
+
+                !currentChapHasNotes
+                  ? h.button
+                      .class("engrave-start-notes-cta")
+                      .attr("type", "button")
+                      .on(
+                        "click",
+                        Msg.StartChapterNote({ ref: model.currentChapter, prefill: "" }),
+                      )
+                      .children(
+                        h.span.class("engrave-cta-left").children(
+                          icon(h, I.note, 13),
+                          `Start notes on ${currentChapLabel}`,
+                        ),
+                        icon(h, I.chevRight, 12),
+                      )
+                  : null,
               ),
 
               // 2. Washi Theme + Custom Color
@@ -705,47 +904,49 @@ export function renderEngraverModal(
                 ),
               ),
 
-              // 4. Content Toggles
-              h.div.class("engrave-group").children(
-                h.div.class("engrave-field is-stacked").children(
-                  h.span.class("engrave-label").children("Include"),
-                  h.div.class("engrave-chips").attr("role", "group").attr("aria-label", "Content").children(
-                    h.button
-                      .class("engrave-chip", model.engraveShowScripture && "is-on")
-                      .attr("type", "button")
-                      .attr("aria-pressed", model.engraveShowScripture ? "true" : "false")
-                      .attr("title", "Show anchored Scripture excerpt and inline highlights above notes")
-                      .on("click", Msg.ToggleEngraveFlag({ flag: "showScripture" }))
-                      .children(model.engraveShowScripture ? icon(h, I.check, 11) : null, "Scripture"),
-                    h.button
-                      .class("engrave-chip", model.engraveShowTags && "is-on")
-                      .attr("type", "button")
-                      .attr("aria-pressed", model.engraveShowTags ? "true" : "false")
-                      .attr("title", "Show #tags on notes")
-                      .on("click", Msg.ToggleEngraveFlag({ flag: "showTags" }))
-                      .children(model.engraveShowTags ? icon(h, I.check, 11) : null, "Tags"),
-                    h.button
-                      .class("engrave-chip", model.engraveShowAuthor && "is-on")
-                      .attr("type", "button")
-                      .attr("aria-pressed", model.engraveShowAuthor ? "true" : "false")
-                      .attr("title", "Show author and date attribution")
-                      .on("click", Msg.ToggleEngraveFlag({ flag: "showAuthor" }))
-                      .children(model.engraveShowAuthor ? icon(h, I.check, 11) : null, "Author"),
-                    model.engraveMode === "chapter" && hasChapterAi
-                      ? h.button
-                          .class("engrave-chip is-ai", model.engraveIncludeAi && "is-on")
+              // 4. Content Toggles (note & chapter modes only)
+              !isPassageMode
+                ? h.div.class("engrave-group").children(
+                    h.div.class("engrave-field is-stacked").children(
+                      h.span.class("engrave-label").children("Include"),
+                      h.div.class("engrave-chips").attr("role", "group").attr("aria-label", "Content").children(
+                        h.button
+                          .class("engrave-chip", model.engraveShowScripture && "is-on")
                           .attr("type", "button")
-                          .attr("aria-pressed", model.engraveIncludeAi ? "true" : "false")
-                          .attr("title", "Include unverified AI-proposed notes in this chapter")
-                          .on("click", Msg.ToggleEngraveFlag({ flag: "includeAi" }))
-                          .children(
-                            model.engraveIncludeAi ? icon(h, I.check, 11) : null,
-                            data.hiddenAiCount > 0 ? `AI notes (+${data.hiddenAiCount})` : "AI notes",
-                          )
-                      : null,
-                  ),
-                ),
-              ),
+                          .attr("aria-pressed", model.engraveShowScripture ? "true" : "false")
+                          .attr("title", "Show anchored Scripture excerpt and inline highlights above notes")
+                          .on("click", Msg.ToggleEngraveFlag({ flag: "showScripture" }))
+                          .children(model.engraveShowScripture ? icon(h, I.check, 11) : null, "Scripture"),
+                        h.button
+                          .class("engrave-chip", model.engraveShowTags && "is-on")
+                          .attr("type", "button")
+                          .attr("aria-pressed", model.engraveShowTags ? "true" : "false")
+                          .attr("title", "Show #tags on notes")
+                          .on("click", Msg.ToggleEngraveFlag({ flag: "showTags" }))
+                          .children(model.engraveShowTags ? icon(h, I.check, 11) : null, "Tags"),
+                        h.button
+                          .class("engrave-chip", model.engraveShowAuthor && "is-on")
+                          .attr("type", "button")
+                          .attr("aria-pressed", model.engraveShowAuthor ? "true" : "false")
+                          .attr("title", "Show author and date attribution")
+                          .on("click", Msg.ToggleEngraveFlag({ flag: "showAuthor" }))
+                          .children(model.engraveShowAuthor ? icon(h, I.check, 11) : null, "Author"),
+                        model.engraveMode === "chapter" && hasChapterAi
+                          ? h.button
+                              .class("engrave-chip is-ai", model.engraveIncludeAi && "is-on")
+                              .attr("type", "button")
+                              .attr("aria-pressed", model.engraveIncludeAi ? "true" : "false")
+                              .attr("title", "Include unverified AI-proposed notes in this chapter")
+                              .on("click", Msg.ToggleEngraveFlag({ flag: "includeAi" }))
+                              .children(
+                                model.engraveIncludeAi ? icon(h, I.check, 11) : null,
+                                data.hiddenAiCount > 0 ? `AI notes (+${data.hiddenAiCount})` : "AI notes",
+                              )
+                          : null,
+                      ),
+                    ),
+                  )
+                : null,
 
               // 5. Collapsible Advanced Controls
               h.div.class("engrave-group").children(
@@ -874,19 +1075,21 @@ export function renderEngraverModal(
                         .children(icon(h, I.copy, 15))
                     : null,
 
-                  h.button
-                    .class("engrave-btn-ico")
-                    .attr("type", "button")
-                    .attr(
-                      "disabled",
-                      (model.engraveMode === "note" ? Boolean(data.selectedNote) : totalNotesInChapter > 0)
-                        ? undefined
-                        : "true",
-                    )
-                    .attr("aria-label", "Copy read-only share link")
-                    .attr("title", "Copy zero-server /s#v1. read-only link")
-                    .on("click", Msg.CopyEngraveLink())
-                    .children(icon(h, I.link, 15)),
+                  !isPassageMode
+                    ? h.button
+                        .class("engrave-btn-ico")
+                        .attr("type", "button")
+                        .attr(
+                          "disabled",
+                          (model.engraveMode === "note" ? Boolean(data.selectedNote) : totalNotesInChapter > 0)
+                            ? undefined
+                            : "true",
+                        )
+                        .attr("aria-label", "Copy read-only share link")
+                        .attr("title", "Copy zero-server /s#v1. read-only link")
+                        .on("click", Msg.CopyEngraveLink())
+                        .children(icon(h, I.link, 15))
+                    : null,
 
                   canShareFiles
                     ? h.button
@@ -962,8 +1165,8 @@ export function renderEngraverModal(
                     )
                   : h.div.class("engrave-empty-stage").children(
                       model.engraveRendering
-                        ? "Preparing Washi sheet…"
-                        : "Select a note or chapter to preview your engraved card.",
+                        ? "Preparing card…"
+                        : "Select a passage, note, or chapter to preview your engraved card.",
                     ),
               ),
           ),

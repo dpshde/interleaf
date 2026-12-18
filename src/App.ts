@@ -114,7 +114,7 @@ import {
   scriptDrawerHandlers,
 } from "./app/script-drawer";
 import { renderSyncHistoryTab, syncHandlers } from "./app/sync";
-import { engraverHandlers, renderEngraverModal } from "./app/engraver-modal";
+import { engraverHandlers, openEngraverStep, renderEngraverModal } from "./app/engraver-modal";
 import { loadSavedEngraveOptions } from "./engrave/model";
 import "./engrave/engraver.css";
 
@@ -741,7 +741,13 @@ const shellHandlers: AppHandlerMap<ShellMsgTag> = {
         }),
 
   // Effortless drag-to-select multiple verses in sequence (plus Shift+Click!)
-  OpenShareModal: ($, { scope: optScope, query: optQuery }) => {
+  OpenShareModal: ($, { scope: optScope, query: optQuery, forceLink }) => {
+    const ws = getDerivedWorkspace($.model.source, $.model.layers, $.model.translation);
+    // If a user tries to share without any notes (and didn't explicitly pick the Read-only link tab),
+    // assume they want to share a verse or passage card from the current chapter.
+    if (!forceLink && ws.allNotes.length === 0) {
+      return openEngraverStep($, { mode: "passage", chapter: $.model.currentChapter });
+    }
     const scope: ShareScopeKind = optScope ?? "full";
     const defaultQuery = `artifacts where ref in ${$.model.currentChapter}`;
     const nextQuery = optQuery !== undefined && optQuery.trim() ? optQuery : defaultQuery;
@@ -753,7 +759,7 @@ const shellHandlers: AppHandlerMap<ShellMsgTag> = {
           : scope === "book"
             ? (parseRef($.model.currentChapter)?.book ?? $.model.currentChapter)
             : "";
-    const docTitle = parseDocument($.model.source).header.title;
+    const docTitle = ws.doc.header.title;
     const nextTitle = defaultShareTitle(docTitle, scope, $.model.currentChapter);
     const nextSeq = $.model.shareReqSeq + 1;
     return $.evolve({
@@ -1095,6 +1101,7 @@ export const App = AppDef.make({
       engraveMode: "note",
       engraveNoteId: null,
       engraveChapter: startChapter,
+      engravePassageRef: null,
       engraveTheme: savedEngrave.theme,
       engraveCustomBg: savedEngrave.customBg,
       engraveCustomBgInput: savedEngrave.customBg,
@@ -2063,17 +2070,23 @@ export const App = AppDef.make({
                           `${visibleBookNotes.length} book ${visibleBookNotes.length === 1 ? "note" : "notes"}`,
                         )
                     : null,
-                  chapTotalNoteCount > 0
-                    ? h.button
-                        .class("chapter-meta-btn")
-                        .attr("type", "button")
-                        .attr(
-                          "title",
-                          `Engrave all ${chapTotalNoteCount} ${chapTotalNoteCount === 1 ? "note" : "notes"} in ${humanRefLabel(chapKey)} as shareable Washi image cards`,
-                        )
-                        .on("click", Msg.OpenEngraver({ mode: "chapter", chapter: chapKey }))
-                        .children(icon(h, I.export, 12), "Engrave")
-                    : null,
+                  h.button
+                    .class("chapter-meta-btn")
+                    .attr("type", "button")
+                    .attr(
+                      "title",
+                      chapTotalNoteCount > 0
+                        ? `Engrave all ${chapTotalNoteCount} ${chapTotalNoteCount === 1 ? "note" : "notes"} in ${humanRefLabel(chapKey)} as shareable image cards`
+                        : `Engrave a passage from ${humanRefLabel(chapKey)} as a shareable image card`,
+                    )
+                    .on(
+                      "click",
+                      Msg.OpenEngraver({
+                        mode: chapTotalNoteCount > 0 ? "chapter" : "passage",
+                        chapter: chapKey,
+                      }),
+                    )
+                    .children(icon(h, I.export, 12), "Engrave"),
                   h.button
                     .class("chapter-read-btn", chapReadToday && "is-done", chapReads.length > 0 && "has-reads")
                     .attr("type", "button")
@@ -2519,7 +2532,7 @@ export const App = AppDef.make({
                       h.div.class("share-modal-title-group").children(
                         h.h2.class("share-modal-title").children("Share study"),
                         h.p.class("share-modal-sub").children(
-                          "Send a self-contained read-only link with Pretty / Raw .leaf toggle — or engrave Washi note cards.",
+                          "Send a self-contained read-only link with Pretty / Raw .leaf toggle — or engrave shareable image cards.",
                         ),
                       ),
                       h.button
@@ -2539,7 +2552,7 @@ export const App = AppDef.make({
                           .attr("type", "button")
                           .attr("role", "tab")
                           .attr("aria-selected", "false")
-                          .on("click", Msg.OpenEngraver({ mode: "chapter", chapter: model.currentChapter }))
+                          .on("click", Msg.OpenEngraver({ chapter: model.currentChapter }))
                           .children("Image card"),
                         h.button
                           .class("share-top-seg-btn is-active")
@@ -2619,6 +2632,25 @@ export const App = AppDef.make({
                           ),
                     model.sharePreviewOpen && model.sharePreviewLeaf
                       ? h.pre.class("share-raw-preview").children(model.sharePreviewLeaf)
+                      : null,
+                    !ws.allNotes.some((n) => {
+                      const p = parseRef(n.ref);
+                      return p !== null && p.chapter !== null && `${p.book}.${p.chapter}` === model.currentChapter;
+                    })
+                      ? h.button
+                          .class("engrave-start-notes-cta")
+                          .attr("type", "button")
+                          .on(
+                            "click",
+                            Msg.StartChapterNote({ ref: model.currentChapter, prefill: "" }),
+                          )
+                          .children(
+                            h.span.class("engrave-cta-left").children(
+                              icon(h, I.note, 13),
+                              `Start notes on ${humanRefLabel(model.currentChapter)}`,
+                            ),
+                            icon(h, I.chevRight, 12),
+                          )
                       : null,
                     h.div.class("share-modal-actions").children(
                       h.button

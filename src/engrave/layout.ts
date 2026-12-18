@@ -734,6 +734,224 @@ function buildFooterLeft(data: EngraveSourceData, options: EngraveOptions, note?
 }
 
 // =========================================================================
+// MODE 0 — STANDALONE VERSE / PASSAGE LAYOUT (ZERO-NOTES DEFAULT & PASSAGE MODE)
+// =========================================================================
+
+function translationFullName(tr: EngraveSourceData["translation"]): string {
+  return tr === "KJV" ? "KING JAMES VERSION" : "BEREAN STANDARD BIBLE";
+}
+
+function layoutPassageCard(
+  data: EngraveSourceData,
+  options: EngraveOptions,
+  measure: TextMeasurer,
+): EngraveDeckLayout {
+  const passage = data.selectedPassage;
+  const spec = SHAPE_SPECS[options.shape];
+  const width = spec.width;
+  const isSlide = options.shape === "slide";
+  const paddingX = isSlide ? 68 : 50;
+  const paddingY = isSlide ? 44 : 46;
+  const contentWidth = width - paddingX * 2;
+  const footerHeight = 46;
+
+  if (!passage || passage.verses.length === 0) {
+    const h = spec.height ?? 440;
+    return {
+      noteCount: 0,
+      slides: [
+        {
+          index: 0,
+          total: 1,
+          width,
+          height: h,
+          paddingX,
+          paddingY,
+          label: data.chapterLabel,
+          isCover: false,
+          elements: [
+            {
+              kind: "eyebrow",
+              x: paddingX,
+              y: paddingY + 12,
+              text: translationFullName(data.translation),
+              size: 10.5,
+            },
+            {
+              kind: "title",
+              x: paddingX,
+              y: paddingY + 28,
+              lines: wrapPlainText(
+                data.chapterLabel,
+                contentWidth,
+                { family: "serif", size: 28, weight: 600 },
+                measure,
+              ),
+              size: 28,
+              lineHeight: 33,
+            },
+            {
+              kind: "subtitle",
+              x: paddingX,
+              y: paddingY + 76,
+              lines: wrapPlainText(
+                "Loading Scripture text for this chapter…",
+                contentWidth,
+                { family: "serif", size: 17, weight: 400 },
+                measure,
+              ),
+              size: 17,
+              lineHeight: 26,
+            },
+          ],
+          footer: {
+            ruleY: h - paddingY - 26,
+            baselineY: h - paddingY - 4,
+            leftText: data.translation,
+            rightText: "INTERLEAF",
+            folioText: null,
+          },
+        },
+      ],
+    };
+  }
+
+  const mult = sizeMultiplier(options.textSize);
+  const quoteTokens = buildScriptureTokens(passage.verses, passage.truncatedVerseCount);
+  const citeSize = Math.round((isSlide ? 23 : 22) * (options.textSize === "small" ? 0.92 : 1));
+  const citeLines = wrapPlainText(
+    passage.refLabel,
+    contentWidth,
+    { family: "serif", size: citeSize, weight: 600 },
+    measure,
+  );
+  const citeLineH = citeSize * 1.18;
+  const eyebrowBlockH = 30;
+  const citationBlockH = 22 + 16 + citeLines.length * citeLineH;
+
+  const measurePassageAt = (verseSize: number) => {
+    const lineHeight = verseSize * (verseSize >= 24 ? 1.46 : verseSize >= 18 ? 1.52 : 1.56);
+    const lines = wrapTokens(
+      quoteTokens,
+      contentWidth,
+      { family: "serif", size: verseSize, weight: 400 },
+      measure,
+    );
+    return {
+      verseSize,
+      lineHeight,
+      lines,
+      totalHeight: eyebrowBlockH + lines.length * lineHeight + citationBlockH,
+    };
+  };
+
+  let chosen: ReturnType<typeof measurePassageAt>;
+  let height: number;
+  let topY: number;
+
+  if (spec.height === null) {
+    const verseSize = Math.round(21.5 * mult * 10) / 10;
+    chosen = measurePassageAt(verseSize);
+    const minH = 440;
+    const rawH = Math.ceil(paddingY * 2 + chosen.totalHeight + footerHeight + 24);
+    height = Math.max(minH, rawH);
+    const extraSlack = Math.max(0, height - rawH);
+    topY = paddingY + Math.round(extraSlack * 0.4);
+  } else {
+    height = spec.height;
+    const availableH = height - paddingY * 2 - footerHeight - 16;
+    const minSize = isSlide ? 12.5 : 12;
+    const maxSize = Math.min(33, (isSlide ? 27 : 29) * mult);
+    let lo = minSize;
+    let hi = maxSize;
+    let best = measurePassageAt(minSize);
+    for (let iter = 0; iter < 14; iter++) {
+      const mid = (lo + hi) / 2;
+      const cand = measurePassageAt(mid);
+      if (cand.totalHeight <= availableH) {
+        best = cand;
+        lo = mid;
+      } else {
+        hi = mid;
+      }
+    }
+    chosen = best;
+    const slack = Math.max(0, availableH - chosen.totalHeight);
+    topY = paddingY + Math.round(slack * 0.42);
+  }
+
+  const verseY = topY + eyebrowBlockH;
+  const ruleY = verseY + chosen.lines.length * chosen.lineHeight + 22;
+  const citeY = ruleY + 16;
+  const footerLeft =
+    passage.truncatedVerseCount > 0
+      ? `${data.translation} · +${passage.truncatedVerseCount} more`
+      : data.translation;
+
+  const elements: CardElement[] = [
+    {
+      kind: "eyebrow",
+      x: paddingX,
+      y: topY + 10,
+      text: translationFullName(data.translation),
+      rightText: `@${passage.ref}`,
+      rightX: width - paddingX,
+      size: 10.5,
+    },
+    {
+      kind: "noteLines",
+      x: paddingX,
+      y: verseY,
+      lines: chosen.lines,
+      size: chosen.verseSize,
+      lineHeight: chosen.lineHeight,
+    },
+    {
+      kind: "rule",
+      x: paddingX,
+      y: ruleY,
+      width: contentWidth,
+      thickness: 1,
+      tone: "hairline",
+      accentTickWidth: 38,
+    },
+    {
+      kind: "title",
+      x: paddingX,
+      y: citeY,
+      lines: citeLines,
+      size: citeSize,
+      lineHeight: citeLineH,
+      accent: false,
+    },
+  ];
+
+  return {
+    noteCount: 0,
+    slides: [
+      {
+        index: 0,
+        total: 1,
+        width,
+        height,
+        paddingX,
+        paddingY,
+        label: passage.refLabel,
+        isCover: false,
+        elements,
+        footer: {
+          ruleY: height - paddingY - 26,
+          baselineY: height - paddingY - 4,
+          leftText: footerLeft,
+          rightText: "INTERLEAF",
+          folioText: null,
+        },
+      },
+    ],
+  };
+}
+
+// =========================================================================
 // MODE 1 — SINGLE NOTE LAYOUT
 // =========================================================================
 
@@ -1607,21 +1825,30 @@ function paginateNotesIntoDeck(params: {
   };
 }
 
-/** Master layout entry point for both One Note and Full Chapter Notes modes. */
+/** Master layout entry point for Passage, One Note, and Full Chapter Notes modes. */
 export function layoutEngravedDeck(
   data: EngraveSourceData,
   options: EngraveOptions,
   measure: TextMeasurer = fallbackTextMeasurer,
 ): EngraveDeckLayout {
-  if (data.mode === "note") {
-    return layoutSingleNote(data, options, measure);
+  if (data.mode === "passage") {
+    return layoutPassageCard(data, options, measure);
   }
-  if (options.shape === "fit") {
-    return layoutChapterFitSheet(data, options, measure);
+  if (data.mode === "note") {
+    if (!data.selectedNote && data.selectedPassage && data.selectedPassage.verses.length > 0) {
+      return layoutPassageCard(data, options, measure);
+    }
+    return layoutSingleNote(data, options, measure);
   }
   const allCount = data.chapterOverviewNotes.length + data.chapterVerseNotes.length;
   if (allCount === 0) {
+    if (data.selectedPassage && data.selectedPassage.verses.length > 0) {
+      return layoutPassageCard(data, options, measure);
+    }
     return layoutEmptyChapter(data, options, measure);
+  }
+  if (options.shape === "fit") {
+    return layoutChapterFitSheet(data, options, measure);
   }
   return paginateNotesIntoDeck({
     data,

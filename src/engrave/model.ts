@@ -25,11 +25,12 @@ import {
 } from "../core/parser";
 import { compareCanonicalRef } from "../core/query";
 import { slugifyFilename } from "../core/share";
+import { engMaxVerse } from "../core/wasm-bridge";
 
-export const ENGRAVE_MODES = ["note", "chapter"] as const;
+export const ENGRAVE_MODES = ["passage", "note", "chapter"] as const;
 export type EngraveMode = (typeof ENGRAVE_MODES)[number];
 
-export const ENGRAVE_THEMES = ["paper", "ink", "vermilion", "custom"] as const;
+export const ENGRAVE_THEMES = ["vermilion", "paper", "ink", "custom"] as const;
 export type EngraveTheme = (typeof ENGRAVE_THEMES)[number];
 
 export const ENGRAVE_SHAPES = ["fit", "portrait", "square", "story", "slide"] as const;
@@ -72,7 +73,7 @@ export interface EngraveOptions {
 }
 
 export const DEFAULT_ENGRAVE_OPTIONS: EngraveOptions = {
-  theme: "paper",
+  theme: "vermilion",
   customBg: DEFAULT_CUSTOM_BG,
   shape: "portrait",
   font: "newsreader",
@@ -362,6 +363,18 @@ export interface EngraveChapterOption {
   readonly aiCount: number;
 }
 
+export interface EngravePassageData {
+  readonly ref: string;
+  readonly refLabel: string;
+  readonly chapterKey: string;
+  readonly startVerse: number;
+  readonly endVerse: number;
+  readonly chapterVerseCount: number;
+  readonly verses: readonly EngraveScriptureVerse[];
+  readonly truncatedVerseCount: number;
+  readonly translation: Translation;
+}
+
 export interface EngraveSourceData {
   readonly studyTitle: string;
   readonly headerBy: string | null;
@@ -370,6 +383,8 @@ export interface EngraveSourceData {
   readonly mode: EngraveMode;
   readonly chapterKey: string;
   readonly chapterLabel: string;
+  /** Standalone Scripture verse or verse range for `passage` mode (or zero-notes fallback). */
+  readonly selectedPassage: EngravePassageData | null;
   /** Book-level notes are supported in `note` mode too. */
   readonly selectedNote: EngraveNoteEntry | null;
   /** Chapter-level overview notes for `chapterKey`. */
@@ -391,6 +406,7 @@ export interface EngraveSourceData {
 }
 
 const MAX_QUOTE_VERSES = 4;
+const MAX_PASSAGE_VERSES = 8;
 
 /** Computes non-overlapping inline phrase highlight spans inside one verse string. */
 export function computeVerseHighlightSpans(
@@ -424,13 +440,14 @@ function buildScriptureExcerpt(
   marksByVerse: ReadonlyMap<string, readonly MarkArtifact[]>,
   verseLookup: ReadonlyMap<string, VerseEntry>,
   translation: Translation,
+  maxVerses = MAX_QUOTE_VERSES,
 ): { readonly verses: readonly EngraveScriptureVerse[]; readonly truncatedVerseCount: number } {
   const parsed = parseRef(ref);
   if (!parsed || parsed.verseStart === null) {
     return { verses: [], truncatedVerseCount: 0 };
   }
   const allRefs = expandRefToVerses(ref);
-  const slice = allRefs.slice(0, MAX_QUOTE_VERSES);
+  const slice = allRefs.slice(0, maxVerses);
   const verses: EngraveScriptureVerse[] = [];
   for (const vr of slice) {
     const entry = verseLookup.get(vr);
@@ -496,9 +513,54 @@ function toEngraveNoteEntry(
   };
 }
 
+function buildPassageData(
+  targetPassageRef: string | null | undefined,
+  activeChapter: string,
+  marksByVerse: ReadonlyMap<string, readonly MarkArtifact[]>,
+  verseLookup: ReadonlyMap<string, VerseEntry>,
+  translation: Translation,
+): EngravePassageData | null {
+  let parsed = targetPassageRef ? parseRef(targetPassageRef) : null;
+  if (!parsed || parsed.chapter === null || parsed.verseStart === null) {
+    const fallbackChap = parseRef(activeChapter);
+    if (!fallbackChap || fallbackChap.chapter === null) return null;
+    parsed = parseRef(`${fallbackChap.book}.${fallbackChap.chapter}.1`);
+  }
+  if (!parsed || parsed.chapter === null || parsed.verseStart === null) return null;
+
+  const chapterKey = `${parsed.book}.${parsed.chapter}`;
+  const chapterVerseCount = engMaxVerse(parsed.book, parsed.chapter) ?? 176;
+  const startVerse = Math.max(1, Math.min(chapterVerseCount, parsed.verseStart));
+  const rawEnd =
+    parsed.endChapter !== null && parsed.endChapter !== parsed.chapter
+      ? chapterVerseCount
+      : (parsed.verseEnd ?? startVerse);
+  const endVerse = Math.max(startVerse, Math.min(chapterVerseCount, rawEnd));
+  const canonicalRef =
+    startVerse === endVerse ? `${chapterKey}.${startVerse}` : `${chapterKey}.${startVerse}-${endVerse}`;
+  const excerpt = buildScriptureExcerpt(
+    canonicalRef,
+    marksByVerse,
+    verseLookup,
+    translation,
+    MAX_PASSAGE_VERSES,
+  );
+  return {
+    ref: canonicalRef,
+    refLabel: humanRefLabel(canonicalRef),
+    chapterKey,
+    startVerse,
+    endVerse,
+    chapterVerseCount,
+    verses: excerpt.verses,
+    truncatedVerseCount: excerpt.truncatedVerseCount,
+    translation,
+  };
+}
+
 /**
- * Extracts structured single-note and full-chapter note payloads for the Engraver Studio
- * from Interleaf's already-parsed `ParsedDocument` and hydrated verse corpus.
+ * Extracts structured passage, single-note, and full-chapter note payloads for the
+ * Engraver Studio from Interleaf's already-parsed `ParsedDocument` and hydrated verse corpus.
  */
 export function buildEngraveSourceData(params: {
   readonly doc: ParsedDocument;
@@ -508,9 +570,20 @@ export function buildEngraveSourceData(params: {
   readonly mode: EngraveMode;
   readonly targetNoteId: string | null;
   readonly targetChapter: string;
+  readonly targetPassageRef?: string | null;
   readonly includeAi: boolean;
 }): EngraveSourceData {
-  const { doc, marksByVerse, verseLookup, translation, mode, targetNoteId, targetChapter, includeAi } = params;
+  const {
+    doc,
+    marksByVerse,
+    verseLookup,
+    translation,
+    mode,
+    targetNoteId,
+    targetChapter,
+    targetPassageRef,
+    includeAi,
+  } = params;
   const rawNotes = doc.artifacts.filter((a): a is NoteArtifact => a.kind === "note");
 
   // Sort all notes in canonical Bible order (preserving document order within same ref)
@@ -589,6 +662,14 @@ export function buildEngraveSourceData(params: {
       ? `${chapBookName} ${parsedChap.chapter}`
       : humanRefLabel(activeChapter);
 
+  const selectedPassage = buildPassageData(
+    targetPassageRef,
+    activeChapter,
+    marksByVerse,
+    verseLookup,
+    translation,
+  );
+
   return {
     studyTitle: doc.header.title?.trim() || "Interleaf Study",
     headerBy: doc.header.by,
@@ -597,6 +678,7 @@ export function buildEngraveSourceData(params: {
     mode,
     chapterKey: activeChapter,
     chapterLabel,
+    selectedPassage,
     selectedNote,
     chapterOverviewNotes,
     chapterVerseNotes,
@@ -718,9 +800,11 @@ export function buildEngraveFileBase(
   options: EngraveOptions,
 ): string {
   const refSlug =
-    data.mode === "note" && data.selectedNote
-      ? slugifyFilename(data.selectedNote.ref.toLowerCase().replace(/\./g, "-"))
-      : `${slugifyFilename(data.chapterKey.toLowerCase().replace(/\./g, "-"))}-notes`;
+    data.mode === "passage" && data.selectedPassage
+      ? slugifyFilename(data.selectedPassage.ref.toLowerCase().replace(/\./g, "-"))
+      : data.mode === "note" && data.selectedNote
+        ? slugifyFilename(data.selectedNote.ref.toLowerCase().replace(/\./g, "-"))
+        : `${slugifyFilename(data.chapterKey.toLowerCase().replace(/\./g, "-"))}-notes`;
   return `interleaf-${refSlug}-${options.theme}-${options.shape}-${options.scale}x`;
 }
 
@@ -735,7 +819,7 @@ export function countChangedAdvancedOptions(options: EngraveOptions): number {
   return n;
 }
 
-const PREFS_KEY = "interleaf.engraver.v1";
+const PREFS_KEY = "interleaf.engraver.v2";
 
 export function loadSavedEngraveOptions(): EngraveOptions {
   try {

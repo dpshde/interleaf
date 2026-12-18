@@ -5,6 +5,7 @@ import {
   LoadFullBsb,
   LoadStudyTools,
 } from "../storage";
+import { ClearEngraveDeckCache } from "../engrave/commands";
 import {
   BOOK_BY_CODE,
   expandRefToVerses,
@@ -190,6 +191,7 @@ export const passageModalHandlers: AppHandlerMap<PassageMsgTag> = {
       HtmlCommand.focus(InlineInputRef, () => Msg.Noop()),
       HtmlCommand.select(InlineInputRef, () => Msg.Noop(), { start: caret, end: caret }),
     ];
+    if ($.model.engraveOpen) cmds.push(ClearEngraveDeckCache.make());
     if (!getStudyTools()) cmds.push(LoadStudyTools.make().pipe(Command.map(() => Msg.DataHydrated())));
     return $.evolve({
       selAnchor: ref,
@@ -200,6 +202,12 @@ export const passageModalHandlers: AppHandlerMap<PassageMsgTag> = {
       quickRule: null,
       xrefPreview: null,
       openPanel: "none",
+      engraveOpen: false,
+      engraveRendering: false,
+      engraveSlides: [],
+      engraveError: null,
+      engraveNotice: null,
+      shareModalOpen: false,
       inlineDraft: prefill,
       inlineCursor: caret,
       inlineCompleteOpen: false,
@@ -988,8 +996,8 @@ export function renderPassageModal(
                                   h.button
                                     .class("dock-scope-btn")
                                     .attr("type", "button")
-                                    .attr("title", `Engrave all notes in ${humanRefLabel(sel.canonical)} as Washi image cards`)
-                                    .on("click", Msg.OpenEngraver({ mode: "chapter", chapter: sel.canonical }))
+                                    .attr("title", `Engrave ${humanRefLabel(sel.canonical)} as an image card`)
+                                    .on("click", Msg.OpenEngraver({ chapter: sel.canonical }))
                                     .children(icon(h, I.export, 11), "Engrave"),
                                 ];
                               }
@@ -1075,6 +1083,27 @@ export function renderPassageModal(
                                   .children(st === "underline" ? "U" : ""),
                               ),
                             ),
+                            !sel.isChapterOrBook
+                              ? h.button
+                                  .class("ico-pill")
+                                  .attr("type", "button")
+                                  .attr("aria-label", `Engrave ${humanRefLabel(sel.canonical)}`)
+                                  .attr("title", `Engrave ${humanRefLabel(sel.canonical)} as a shareable image card`)
+                                  .on(
+                                    "click",
+                                    Msg.OpenEngraver({
+                                      mode: "passage",
+                                      chapter: (() => {
+                                        const p = parseRef(sel.canonical);
+                                        return p && p.chapter !== null
+                                          ? `${p.book}.${p.chapter}`
+                                          : model.currentChapter;
+                                      })(),
+                                      passageRef: sel.canonical,
+                                    }),
+                                  )
+                                  .children(icon(h, I.export, 14))
+                              : null,
                             h.button
                               .class("ico-pill")
                               .attr("type", "button")

@@ -55,6 +55,7 @@ assert(
 );
 
 // 2. Palette contrast & theme tokens
+assert(DEFAULT_ENGRAVE_OPTIONS.theme === "vermilion", "Default Engraver theme must be Vermilion");
 assert(resolveCardPalette("paper", "#000000").bg === "#FAF8F1", "Paper theme uses DESIGN.md Fold White");
 assert(resolveCardPalette("ink", "#000000").bg === "#1B1A18", "Ink theme uses DESIGN.md Matte Sumi Ink");
 assert(resolveCardPalette("vermilion", "#000000").bg === "#C33D29", "Vermilion theme uses DESIGN.md Vermilion Kozo");
@@ -258,12 +259,49 @@ assert(
   "Chapter-notes .leaf slice must parse cleanly with zero errors",
 );
 assert(
-  buildEngraveFileBase(singleData, DEFAULT_ENGRAVE_OPTIONS) === "interleaf-rom-8-1-2-paper-portrait-2x",
-  "Deterministic filename slug for single note",
+  buildEngraveFileBase(singleData, DEFAULT_ENGRAVE_OPTIONS) === "interleaf-rom-8-1-2-vermilion-portrait-2x",
+  "Deterministic filename slug for single note (default Vermilion)",
 );
 assert(
   countChangedAdvancedOptions({ ...DEFAULT_ENGRAVE_OPTIONS, font: "literata", scale: 3 }) === 2,
   "countChangedAdvancedOptions counts modified advanced settings accurately",
+);
+
+// 12. Standalone passage mode & zero-notes fallback (share a verse/passage cleanly!)
+const blankDoc = parseDocument("v11n eng\nby human:dylan\n");
+const passageData = buildEngraveSourceData({
+  doc: blankDoc,
+  marksByVerse: new Map(),
+  verseLookup: VERSE_BY_REF,
+  translation: "BSB",
+  mode: "passage",
+  targetNoteId: null,
+  targetChapter: "ROM.8",
+  targetPassageRef: "ROM.8.1-2",
+  includeAi: false,
+});
+assert(
+  passageData.selectedPassage !== null &&
+    passageData.selectedPassage.ref === "ROM.8.1-2" &&
+    passageData.selectedPassage.verses.length === 2,
+  "Passage mode extracts requested verse range from hydrated corpus",
+);
+for (const shape of ["fit", "portrait", "square", "story", "slide"] as const) {
+  const deck = layoutEngravedDeck(
+    passageData,
+    { ...DEFAULT_ENGRAVE_OPTIONS, shape },
+    fallbackTextMeasurer,
+  );
+  assert(deck.slides.length === 1, `Passage card renders on 1 slide for shape=${shape}`);
+  const sl = deck.slides[0];
+  assert(
+    sl.elements.some((e) => e.kind === "noteLines") && sl.elements.some((e) => e.kind === "title"),
+    `Passage card (${shape}) renders verse body and bold Scripture citation`,
+  );
+}
+assert(
+  buildEngraveFileBase(passageData, DEFAULT_ENGRAVE_OPTIONS) === "interleaf-rom-8-1-2-vermilion-portrait-2x",
+  "Deterministic filename slug for standalone passage",
 );
 
 console.log(`ALL NOTE ENGRAVER CHECKS PASSED (${assertions} assertions).`);

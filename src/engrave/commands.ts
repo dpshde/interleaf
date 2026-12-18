@@ -51,7 +51,7 @@ const EngraveLayerArg = Schema.Struct({
 });
 
 const EngraveOptionsArg = Schema.Struct({
-  theme: Schema.Literals(["paper", "ink", "vermilion", "custom"]),
+  theme: Schema.Literals(["vermilion", "paper", "ink", "custom"]),
   customBg: Schema.String,
   shape: Schema.Literals(["fit", "portrait", "square", "story", "slide"]),
   font: Schema.Literals(["newsreader", "literata", "sans"]),
@@ -91,9 +91,10 @@ export const RenderEngraveDeck = Command.make(
       source: Schema.String,
       layers: Schema.Array(EngraveLayerArg),
       translation: Schema.Literals(["BSB", "KJV"]),
-      mode: Schema.Literals(["note", "chapter"]),
+      mode: Schema.Literals(["passage", "note", "chapter"]),
       targetNoteId: Schema.NullOr(Schema.String),
       targetChapter: Schema.String,
+      targetPassageRef: Schema.NullOr(Schema.String),
       options: EngraveOptionsArg,
     },
   },
@@ -105,8 +106,9 @@ export const RenderEngraveDeck = Command.make(
           args.layers as readonly OverlayLayer[],
           args.translation,
         );
-        // Hydrate Scripture verses for the target chapter/note if not yet loaded
+        // Hydrate Scripture verses for the target chapter/note/passage if not yet loaded
         const refsToHydrate: string[] = [args.targetChapter];
+        if (args.targetPassageRef) refsToHydrate.push(args.targetPassageRef);
         if (args.targetNoteId) {
           const hit = ws.allNotes.find((n) => n.id === args.targetNoteId);
           if (hit) refsToHydrate.push(hit.ref);
@@ -121,6 +123,7 @@ export const RenderEngraveDeck = Command.make(
           mode: args.mode,
           targetNoteId: args.targetNoteId,
           targetChapter: args.targetChapter,
+          targetPassageRef: args.targetPassageRef,
           includeAi: args.options.includeAi,
         });
 
@@ -237,9 +240,10 @@ export const CopyEngraveShareLink = Command.make(
       source: Schema.String,
       layers: Schema.Array(EngraveLayerArg),
       translation: Schema.Literals(["BSB", "KJV"]),
-      mode: Schema.Literals(["note", "chapter"]),
+      mode: Schema.Literals(["passage", "note", "chapter"]),
       targetNoteId: Schema.NullOr(Schema.String),
       targetChapter: Schema.String,
+      targetPassageRef: Schema.NullOr(Schema.String),
       includeAi: Schema.Boolean,
     },
   },
@@ -258,6 +262,7 @@ export const CopyEngraveShareLink = Command.make(
         mode: args.mode,
         targetNoteId: args.targetNoteId,
         targetChapter: args.targetChapter,
+        targetPassageRef: args.targetPassageRef,
         includeAi: args.includeAi,
       });
       const leaf = buildEngravedLeafSlice(data);

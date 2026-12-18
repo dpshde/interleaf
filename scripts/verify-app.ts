@@ -192,8 +192,29 @@ assert(marked.commands.length >= 1, "QuickMark emits persistence command");
 const blanked = step(marked.model, { _tag: "StartBlankStudy" });
 assert(blanked.model.presetId === "saved" && blanked.model.layers.length === 0, "StartBlankStudy creates blank study");
 
-const shared = step(blanked.model, { _tag: "OpenShareModal", scope: "chapter" });
-assert(shared.model.shareModalOpen && shared.model.shareScope === "chapter" && shared.model.shareBuilding, "OpenShareModal opens & starts build");
+// Sharing with zero notes automatically assumes the user wants to engrave a verse/passage (default Vermilion)
+const blankShare = step(blanked.model, { _tag: "OpenShareModal", scope: "chapter" });
+assert(
+  blankShare.model.engraveOpen &&
+    !blankShare.model.shareModalOpen &&
+    blankShare.model.engraveMode === "passage" &&
+    blankShare.model.engraveTheme === "vermilion",
+  "OpenShareModal with zero notes opens Engraver in passage mode on Vermilion",
+);
+const changedPassage = step(blankShare.model, { _tag: "SetEngravePassageRef", ref: "ROM.8.1-2" }).model;
+assert(
+  changedPassage.engraveMode === "passage" && changedPassage.engravePassageRef === "ROM.8.1-2",
+  "SetEngravePassageRef updates passage selection",
+);
+const startedNotes = step(changedPassage, { _tag: "StartChapterNote", ref: changedPassage.currentChapter, prefill: "" }).model;
+assert(
+  !startedNotes.engraveOpen && startedNotes.selAnchor === changedPassage.currentChapter,
+  "StartChapterNote from Engraver CTA closes Engraver and opens chapter note composer",
+);
+
+// Explicit Read-only link tab (forceLink) or sharing with notes opens the Read-only link modal
+const shared = step(blanked.model, { _tag: "OpenShareModal", scope: "chapter", forceLink: true });
+assert(shared.model.shareModalOpen && shared.model.shareScope === "chapter" && shared.model.shareBuilding, "OpenShareModal(forceLink) opens & starts build");
 assert(
   shared.model.shareQuery === `artifacts where ref in ${blanked.model.currentChapter}`,
   "OpenShareModal preloads shareQuery with the current chapter query",
@@ -207,13 +228,18 @@ assert(
 const closedShare = step(shared.model, { _tag: "CloseShareModal" });
 assert(!closedShare.model.shareModalOpen, "CloseShareModal closes modal");
 
-// Inline Note Engraver Studio transitions (one note <-> full chapter, theme, shape, advanced)
+// Inline Note Engraver Studio transitions (default Vermilion, chapter <-> note <-> passage, theme, shape, advanced)
 let eng = step(booted.model, { _tag: "OpenEngraver", mode: "chapter", chapter: "ROM.8" }).model;
-assert(eng.engraveOpen && eng.engraveMode === "chapter" && eng.engraveChapter === "ROM.8", "OpenEngraver opens chapter notes studio");
-eng = step(eng, { _tag: "SetEngraveTheme", theme: "vermilion" }).model;
-assert(eng.engraveTheme === "vermilion", "SetEngraveTheme switches to Vermilion Kozo");
+assert(
+  eng.engraveOpen && eng.engraveMode === "chapter" && eng.engraveChapter === "ROM.8" && eng.engraveTheme === "vermilion",
+  "OpenEngraver opens chapter notes studio defaulting to Vermilion",
+);
+eng = step(eng, { _tag: "SetEngraveTheme", theme: "paper" }).model;
+assert(eng.engraveTheme === "paper", "SetEngraveTheme switches to Paper");
 eng = step(eng, { _tag: "SetEngraveShape", shape: "fit" }).model;
 assert(eng.engraveShape === "fit", "SetEngraveShape switches to Fit study sheet");
+eng = step(eng, { _tag: "SetEngraveMode", mode: "passage" }).model;
+assert(eng.engraveMode === "passage", "SetEngraveMode switches to Passage");
 eng = step(eng, { _tag: "SetEngraveMode", mode: "note" }).model;
 assert(eng.engraveMode === "note", "SetEngraveMode switches to One note");
 eng = step(eng, { _tag: "ToggleEngraveAdvanced" }).model;

@@ -722,7 +722,7 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
       },
     },
     {
-      match: ["engrave", "card", "image", "png", "share", "notes", "chapter", "washi", "sheet", "carousel", "zip"],
+      match: ["engrave", "card", "image", "png", "share", "notes", "chapter", "passage", "verse", "sheet", "carousel", "zip"],
       entry: {
         id: "a:engrave-notes",
         kind: "action",
@@ -730,9 +730,9 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
         icon: "export",
         ctaLabel: "Engrave",
         section: "Actions",
-        title: "Engrave study notes",
-        subtitle: "Turn one note or a full chapter's notes into shareable Washi image cards",
-        action: Msg.OpenEngraver({ mode: "chapter", chapter: model.currentChapter }),
+        title: "Engrave passage or notes",
+        subtitle: "Turn a passage, one note, or a chapter's notes into shareable image cards",
+        action: Msg.OpenEngraver({ chapter: model.currentChapter }),
       },
     },
     {
