@@ -1,23 +1,19 @@
 /**
- * Automatic GitHub Cold-Storage Backup engine for `UserLeafDO.alarm()`.
+ * Automatic one-way GitHub Backup engine for `UserLeafDO.alarm()`.
  *
- * - Encrypts the user's GitHub OAuth / fine-grained token at rest in SQLite (`leaf_meta`)
+ * - `UserLeafDO` remains the sole primary source of truth for sync across devices.
+ * - GitHub integration is exclusively backup-only (DO -> GitHub): edits are never
+ *   pulled or merged back from GitHub into `UserLeafDO`.
+ * - Encrypts the user's GitHub OAuth token at rest in SQLite (`leaf_meta`)
  *   using AES-256-GCM derived from `env.BACKUP_ENCRYPTION_KEY`.
- * - Debounces backups via Cloudflare Durable Object Alarms (`5m` idle, `30m` max wait) so
- *   every edit from `route.bible`, `/schedule`, Interleaf web, or iOS is backed up to Git
- *   automatically — even after every browser tab closes — with zero commit spam.
- * - Uses Rust WASM 3-way semantic merge (`mergeLeafForSyncWasm`) + canonical formatting
- *   (`canonicalizeDocumentWasm`) so external Git/CLI/Obsidian edits are never clobbered.
+ * - Debounces incremental commits via Cloudflare Durable Object Alarms (`5m` idle,
+ *   `30m` max wait) so edits from Interleaf web, iOS, `route.bible`, CLI, or MCP
+ *   are committed automatically with clean semantic commit messages and zero spam.
  */
 
 import { b64uDecode, b64uEncode, sha256Bytes } from "./auth/clients";
 import { buildColdBackupCommitMessage, hasSemanticLeafChanges } from "./cold-backup-diff";
-import {
-  canonicalizeDocumentWasm,
-  formatDocumentWasm,
-  mergeLeafForSyncWasm,
-  parseDocumentWasm,
-} from "./wasm";
+import { canonicalizeDocumentWasm } from "./wasm";
 
 const GITHUB_API = "https://api.github.com";
 const GITHUB_API_VERSION = "2022-11-28";
@@ -79,14 +75,21 @@ export interface ColdBackupConnectInput {
   accessToken: string;
   refreshToken?: string | null;
   expiresAt?: number | null;
-  initialMode?: "merge" | "pull" | "push";
+}
+
+export interface ColdBackupCommit {
+  readonly sha: string;
+  readonly shortSha: string;
+  readonly message: string;
+  readonly author: string;
+  readonly timestampSec: number;
+  readonly htmlUrl: string;
 }
 
 export interface ColdBackupRunResult {
   ok: boolean;
-  action: "backed_up" | "merged" | "pulled" | "unchanged" | "skipped" | "error";
+  action: "backed_up" | "unchanged" | "skipped" | "error";
   status: ColdBackupStatus;
-  mergedSource?: string;
   commitSha?: string | null;
   error?: string;
 }
@@ -438,25 +441,19 @@ async function ensureFreshGitHubToken(
   };
 }
 
-function normLeaf(s: string): string {
-  return s.replace(/\r\n/g, "\n").trim();
-}
-
-function hasLeafArtifacts(s: string): boolean {
-  const d = parseDocumentWasm(s);
-  return d.artifacts.length > 0 || d.chains.length > 0 || d.rules.length > 0;
-}
-
 /**
- * Executes a single automatic cold-backup or pull cycle against GitHub.
- * Handles 3-way semantic merge, canonical formatting, 409 conflict retry,
- * and exponential backoff scheduling on transient failures.
+ * Executes a single automatic one-way backup commit from `UserLeafDO` to GitHub.
+ *
+ * - Never pulls or merges remote GitHub edits back into `UserLeafDO`.
+ * - Fetches remote file metadata/content solely to obtain the current blob SHA
+ *   required by GitHub's Contents API, skip semantically identical commits, and
+ *   generate an accurate incremental semantic commit message.
+ * - Retries once on 409 SHA mismatch and schedules exponential backoff on transient errors.
  */
-export async function executeColdBackupSync(input: {
+export async function executeColdBackupPush(input: {
   record: StoredColdBackupRecord;
   localSource: string;
   currentRev: number;
-  mode: "backup" | "pull" | "connect_merge" | "connect_pull" | "connect_push";
   env: ColdBackupEnv;
   nowMs: number;
   fetchImpl?: typeof fetch;
@@ -469,7 +466,10 @@ export async function executeColdBackupSync(input: {
   const encConfigured = Boolean(input.env.BACKUP_ENCRYPTION_KEY?.trim());
   let rec = { ...input.record };
 
-  const fail = (message: string, transient: boolean): { record: StoredColdBackupRecord; result: ColdBackupRunResult; retryAfterMs?: number } => {
+  const fail = (
+    message: string,
+    transient: boolean,
+  ): { record: StoredColdBackupRecord; result: ColdBackupRunResult; retryAfterMs?: number } => {
     const nextRetryCount = transient ? rec.retryCount + 1 : rec.retryCount;
     const retryAfterMs =
       transient && nextRetryCount <= RETRY_BACKOFFS_MS.length
@@ -502,6 +502,8 @@ export async function executeColdBackupSync(input: {
     return fail(err instanceof Error ? err.message : "Could not unlock backup credentials.", false);
   }
 
+  const canonical = canonicalizeDocumentWasm(input.localSource);
+
   for (let attempt = 0; attempt < 2; attempt++) {
     let remote: Awaited<ReturnType<typeof fetchRemoteFile>>;
     try {
@@ -515,84 +517,14 @@ export async function executeColdBackupSync(input: {
       return fail(remote.message, transient);
     }
 
-    // Pure pull mode: pull & merge remote into local `.leaf` without pushing unless needed
-    if (input.mode === "pull" || input.mode === "connect_pull") {
-      if (remote.status === "missing") {
-        const cleanRec: StoredColdBackupRecord = {
-          ...rec,
-          lastError: null,
-          retryCount: 0,
-        };
-        return {
-          record: cleanRec,
-          result: {
-            ok: true,
-            action: "unchanged",
-            status: toPublicColdBackupStatus(cleanRec, encConfigured),
-          },
-        };
-      }
-      const nextLocal =
-        input.mode === "connect_pull"
-          ? formatDocumentWasm(remote.content)
-          : formatDocumentWasm(
-              mergeLeafForSyncWasm(input.localSource, remote.content, rec.lastBackedUpSource).merged,
-            );
-      const changedLocal = hasSemanticLeafChanges(input.localSource, nextLocal);
-      const cleanRec: StoredColdBackupRecord = {
-        ...rec,
-        lastRemoteSha: remote.sha,
-        lastBackedUpSource: nextLocal,
-        lastBackedUpAt: input.nowMs,
-        lastError: null,
-        retryCount: 0,
-        dirty: false,
-        dirtySince: null,
-        nextBackupAt: null,
-        lastRevBackedUp: input.currentRev,
-      };
-      return {
-        record: cleanRec,
-        result: {
-          ok: true,
-          action: changedLocal ? "pulled" : "unchanged",
-          status: toPublicColdBackupStatus(cleanRec, encConfigured),
-          mergedSource: changedLocal ? nextLocal : undefined,
-        },
-      };
-    }
-
-    // Backup / connect_merge / connect_push:
-    let targetSource = input.localSource;
-    let mergedFromRemote = false;
-
-    if (remote.status === "ok") {
-      const remoteChanged =
-        rec.lastRemoteSha !== remote.sha && hasSemanticLeafChanges(remote.content, input.localSource);
-      if (input.mode === "connect_merge" || (input.mode === "backup" && remoteChanged)) {
-        // If local is empty header and remote has study content, adopt remote cleanly;
-        // otherwise run lossless Rust WASM 3-way (or 2-way union) semantic merge!
-        if (!hasLeafArtifacts(input.localSource) && hasLeafArtifacts(remote.content)) {
-          targetSource = formatDocumentWasm(remote.content);
-          mergedFromRemote = true;
-        } else {
-          const base = input.mode === "connect_merge" ? null : rec.lastBackedUpSource;
-          const m = mergeLeafForSyncWasm(input.localSource, remote.content, base);
-          targetSource = formatDocumentWasm(m.merged);
-          mergedFromRemote = hasSemanticLeafChanges(input.localSource, targetSource);
-        }
-      }
-    }
-
-    const canonical = canonicalizeDocumentWasm(targetSource);
     const commitInfo = buildColdBackupCommitMessage(
       remote.status === "ok" ? remote.content : null,
       canonical,
       rec.path,
     );
 
-    // If remote is already semantically identical (e.g. only tag-order, block-order,
-    // comments, or whitespace formatting differs), skip committing so Git history stays clean!
+    // If the backed-up file on GitHub is already semantically identical, skip committing
+    // so Git history stays clean without formatting-only churn.
     if (
       remote.status === "ok" &&
       (!hasSemanticLeafChanges(remote.content, canonical) || !commitInfo.hasChanges)
@@ -613,21 +545,19 @@ export async function executeColdBackupSync(input: {
         record: cleanRec,
         result: {
           ok: true,
-          action: mergedFromRemote ? "merged" : "unchanged",
+          action: "unchanged",
           status: toPublicColdBackupStatus(cleanRec, encConfigured),
-          mergedSource: mergedFromRemote ? canonical : undefined,
         },
       };
     }
 
-    const commitMessage = commitInfo.message;
     let putRes: Awaited<ReturnType<typeof putRemoteFile>>;
     try {
       putRes = await putRemoteFile(
         rec,
         token,
         canonical,
-        commitMessage,
+        commitInfo.message,
         remote.status === "ok" ? remote.sha : null,
         fetchImpl,
       );
@@ -636,7 +566,7 @@ export async function executeColdBackupSync(input: {
     }
 
     if (!putRes.ok) {
-      // Concurrent push on GitHub -> re-fetch & merge once cleanly!
+      // Stale remote blob SHA -> re-fetch latest SHA once and re-commit DO's authoritative source.
       if (putRes.httpStatus === 409 && attempt === 0) {
         continue;
       }
@@ -662,13 +592,87 @@ export async function executeColdBackupSync(input: {
       record: cleanRec,
       result: {
         ok: true,
-        action: mergedFromRemote ? "merged" : "backed_up",
+        action: "backed_up",
         status: toPublicColdBackupStatus(cleanRec, encConfigured),
-        mergedSource: mergedFromRemote ? canonical : undefined,
         commitSha: putRes.commitSha,
       },
     };
   }
 
   return fail("GitHub backup conflicted repeatedly; will retry automatically.", true);
+}
+
+/**
+ * Fetches the read-only commit history log for the backed-up `.leaf` file on GitHub.
+ */
+export async function fetchColdBackupHistory(input: {
+  record: StoredColdBackupRecord;
+  env: ColdBackupEnv;
+  nowMs: number;
+  limit?: number;
+  fetchImpl?: typeof fetch;
+}): Promise<{
+  ok: boolean;
+  commits: ColdBackupCommit[];
+  record: StoredColdBackupRecord;
+  error?: string;
+}> {
+  const fetchImpl = input.fetchImpl ?? fetch;
+  let rec = { ...input.record };
+  let token: string;
+  try {
+    const refreshed = await ensureFreshGitHubToken(rec, input.env, input.nowMs, fetchImpl);
+    token = refreshed.token;
+    rec = refreshed.updatedRecord;
+  } catch (err) {
+    return {
+      ok: false,
+      commits: [],
+      record: rec,
+      error: err instanceof Error ? err.message : "Could not unlock backup credentials.",
+    };
+  }
+
+  const perPage = Math.max(1, Math.min(50, input.limit ?? 25));
+  const url = `${GITHUB_API}/repos/${encodeURIComponent(rec.owner)}/${encodeURIComponent(rec.repo)}/commits?path=${encodeURIComponent(rec.path)}&sha=${encodeURIComponent(rec.branch)}&per_page=${perPage}`;
+  let res: Response;
+  try {
+    res = await fetchImpl(url, { headers: githubHeaders(token) });
+  } catch {
+    return { ok: false, commits: [], record: rec, error: "Network error reading GitHub backup history." };
+  }
+
+  if (res.status === 404 || res.status === 409) {
+    return { ok: true, commits: [], record: rec };
+  }
+  if (!res.ok) {
+    const txt = await res.text().catch(() => "");
+    return { ok: false, commits: [], record: rec, error: extractGitHubErr(res.status, txt) };
+  }
+
+  const rawList = (await res.json().catch(() => [])) as Array<{
+    sha?: string;
+    html_url?: string;
+    commit?: {
+      message?: string;
+      author?: { name?: string; date?: string };
+    };
+  }>;
+
+  const commits: ColdBackupCommit[] = [];
+  for (const item of rawList) {
+    if (!item.sha) continue;
+    const iso = item.commit?.author?.date;
+    const ts = iso ? Math.floor(Date.parse(iso) / 1000) : Math.floor(input.nowMs / 1000);
+    commits.push({
+      sha: item.sha,
+      shortSha: item.sha.slice(0, 7),
+      message: (item.commit?.message ?? "Backup commit").split("\n")[0] ?? "Backup commit",
+      author: item.commit?.author?.name ?? rec.login ?? "Interleaf",
+      timestampSec: Number.isFinite(ts) ? ts : Math.floor(input.nowMs / 1000),
+      htmlUrl: item.html_url ?? `https://github.com/${rec.owner}/${rec.repo}/commit/${item.sha}`,
+    });
+  }
+
+  return { ok: true, commits, record: rec };
 }

@@ -7,11 +7,9 @@ struct StudyControlsSheet: View {
 
     @State private var pasteOpen = false
     @State private var pasteDraft = ""
-    @State private var snapshotMessage = ""
     @State private var copiedKind: String?
     @State private var expandedCommitIds: Set<String> = []
     @FocusState private var pasteFocused: Bool
-    @FocusState private var snapshotFocused: Bool
 
     var body: some View {
         let p = store.palette
@@ -97,7 +95,6 @@ struct StudyControlsSheet: View {
                     Button("Done") {
                         InterleafHaptics.soft()
                         pasteFocused = false
-                        snapshotFocused = false
                     }
                     .font(InterleafFonts.ui(14, weight: .semibold))
                     .foregroundStyle(p.accent)
@@ -200,6 +197,34 @@ struct StudyControlsSheet: View {
                                     .font(InterleafFonts.ui(11.5, weight: .medium))
                                     .monospacedDigit()
                                     .foregroundStyle(p.inkFaint)
+                            }
+                        }
+                    }
+
+                    if let cb = store.coldBackupStatus, cb.connected, let slug = cb.repoSlug {
+                        Rectangle()
+                            .fill(p.border.opacity(0.65))
+                            .frame(height: 0.5)
+
+                        HStack(spacing: 8) {
+                            Image(systemName: "arrow.triangle.branch")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(p.inkSoft)
+                            Text(slug)
+                                .font(InterleafFonts.mono(12, weight: .medium))
+                                .foregroundStyle(p.ink)
+                                .lineLimit(1)
+                            Spacer(minLength: 4)
+                            Text(cb.lastError != nil ? "Error" : "Auto backup")
+                                .font(InterleafFonts.mono(11, weight: .medium))
+                                .foregroundStyle(cb.lastError != nil ? p.accentInk : p.ok)
+                            if let url = cb.repoFileURL {
+                                Link(destination: url) {
+                                    Image(systemName: "arrow.up.right")
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundStyle(p.inkFaint)
+                                }
+                                .accessibilityLabel("Open backup repository on GitHub")
                             }
                         }
                     }
@@ -496,76 +521,65 @@ struct StudyControlsSheet: View {
                     statBox("Reads", count: reads, palette: p)
                 }
 
-                // Save Snapshot input
+                // Strictly read-only History Log
                 VStack(alignment: .leading, spacing: 8) {
-                    sectionHeader("SAVE SNAPSHOT", palette: p)
-                    HStack(spacing: 8) {
-                        TextField("Snapshot note (e.g. Romans 8 study)…", text: $snapshotMessage)
-                            .font(InterleafFonts.ui(14))
-                            .foregroundStyle(p.ink)
-                            .tint(p.accent)
-                            .focused($snapshotFocused)
-                            .submitLabel(.done)
-                            .onSubmit {
-                                let msg = snapshotMessage.trimmingCharacters(in: .whitespacesAndNewlines)
-                                let saved = store.appendCommit(message: msg)
-                                snapshotMessage = ""
-                                snapshotFocused = false
-                                if saved {
-                                    InterleafHaptics.success()
-                                    store.showToast("Saved snapshot")
-                                } else {
-                                    InterleafHaptics.soft()
-                                    store.showToast("No substantive changes to save")
-                                }
-                            }
-                            .padding(.horizontal, 12)
-                            .frame(height: 40)
-                            .background(p.cardBg, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .stroke(p.cardBorder, lineWidth: 1)
+                    sectionHeader("HISTORY", palette: p)
+                    if store.coldBackupStatus?.connected == true {
+                        if store.coldBackupCommits.isEmpty {
+                            Text(
+                                store.coldBackupHistoryLoading
+                                    ? "Loading backup history…"
+                                    : "Changes are committed automatically in the background."
                             )
-
-                        Button {
-                            let msg = snapshotMessage.trimmingCharacters(in: .whitespacesAndNewlines)
-                            let saved = store.appendCommit(message: msg)
-                            snapshotMessage = ""
-                            snapshotFocused = false
-                            if saved {
-                                InterleafHaptics.success()
-                                store.showToast("Saved snapshot")
-                            } else {
-                                InterleafHaptics.soft()
-                                store.showToast("No substantive changes to save")
-                            }
-                        } label: {
-                            Image(systemName: "plus")
-                                .font(.system(size: 15, weight: .bold))
-                                .foregroundStyle(p.bg)
-                                .frame(width: 40, height: 40)
-                                .background(p.accent, in: Circle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Save snapshot")
-                    }
-                }
-
-                // Expandable Local Snapshots with live `.leaf` diff view
-                VStack(alignment: .leading, spacing: 8) {
-                    sectionHeader("LOCAL SNAPSHOTS", palette: p)
-                    if store.isRouteBibleConnected {
-                        Text("Synced live with route.bible — snapshot restore is paused while connected.")
-                            .font(InterleafFonts.ui(12))
+                            .font(InterleafFonts.ui(13))
                             .foregroundStyle(p.inkFaint)
-                    }
-                    ForEach(Array(store.commits.enumerated()), id: \.element.id) { idx, commit in
-                        let prevSource = idx + 1 < store.commits.count ? store.commits[idx + 1].source : ""
-                        let diff = Self.computeLeafDiff(before: prevSource, after: commit.source)
-                        let isExpanded = expandedCommitIds.contains(commit.id)
+                            .padding(.vertical, 6)
+                        } else {
+                            ForEach(store.coldBackupCommits.prefix(25)) { commit in
+                                HStack(alignment: .center, spacing: 10) {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(commit.message)
+                                            .font(InterleafFonts.ui(14, weight: .semibold))
+                                            .foregroundStyle(p.ink)
+                                            .multilineTextAlignment(.leading)
 
-                        VStack(alignment: .leading, spacing: 0) {
-                            HStack(alignment: .center, spacing: 10) {
+                                        HStack(spacing: 8) {
+                                            Text(relativeTime(commit.timestampSec))
+                                                .font(InterleafFonts.mono(11))
+                                                .foregroundStyle(p.inkFaint)
+                                            Text(commit.shortSha)
+                                                .font(InterleafFonts.mono(11))
+                                                .foregroundStyle(p.inkFaint)
+                                        }
+                                    }
+                                    Spacer(minLength: 4)
+                                    if let url = URL(string: commit.htmlUrl) {
+                                        Link(destination: url) {
+                                            Image(systemName: "arrow.up.right")
+                                                .font(.system(size: 12.5, weight: .semibold))
+                                                .foregroundStyle(p.inkSoft)
+                                                .frame(width: 30, height: 30)
+                                                .background(p.subtle, in: Circle())
+                                        }
+                                        .accessibilityLabel("View \(commit.shortSha) on GitHub")
+                                    }
+                                }
+                                .padding(13)
+                                .background(p.cardBg, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .stroke(p.cardBorder, lineWidth: 1)
+                                )
+                            }
+                        }
+                    } else {
+                        ForEach(Array(store.commits.enumerated()), id: \.element.id) { idx, commit in
+                            let prevSource = idx + 1 < store.commits.count ? store.commits[idx + 1].source : ""
+                            let diff = Self.computeLeafDiff(before: prevSource, after: commit.source)
+                            let isExpanded = expandedCommitIds.contains(commit.id)
+
+                            VStack(alignment: .leading, spacing: 0) {
                                 Button {
                                     InterleafHaptics.select()
                                     withAnimation(.spring(duration: 0.24, bounce: 0.1)) {
@@ -616,76 +630,62 @@ struct StudyControlsSheet: View {
                                         Spacer(minLength: 4)
                                     }
                                     .contentShape(Rectangle())
+                                    .padding(13)
                                 }
                                 .buttonStyle(.plain)
 
-                                if !store.isRouteBibleConnected {
-                                    Button {
-                                        store.restoreCommit(commit)
-                                    } label: {
-                                        Image(systemName: "arrow.counterclockwise")
-                                            .font(.system(size: 13.5, weight: .semibold))
-                                            .foregroundStyle(p.accentInk)
-                                            .frame(width: 34, height: 34)
-                                            .background(p.accentSoft, in: Circle())
-                                    }
-                                    .buttonStyle(.plain)
-                                    .accessibilityLabel("Restore snapshot")
-                                }
-                            }
-                            .padding(13)
+                                if isExpanded {
+                                    Rectangle().fill(p.border.opacity(0.65)).frame(height: 0.5)
 
-                            if isExpanded {
-                                Rectangle().fill(p.border.opacity(0.65)).frame(height: 0.5)
-
-                                if diff.lines.isEmpty {
-                                    Text("No textual changes from previous snapshot.")
-                                        .font(InterleafFonts.ui(12.5))
-                                        .foregroundStyle(p.inkFaint)
-                                        .padding(12)
-                                } else {
-                                    ScrollView(.horizontal, showsIndicators: false) {
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            ForEach(Array(diff.lines.prefix(28).enumerated()), id: \.offset) { _, line in
-                                                HStack(spacing: 6) {
-                                                    Text(line.prefix)
-                                                        .font(InterleafFonts.mono(11.5, weight: .bold))
-                                                        .foregroundStyle(line.kind == .added ? p.ok : (line.kind == .removed ? p.accentInk : p.inkFaint))
-                                                        .frame(width: 11, alignment: .center)
-                                                    Text(line.text)
-                                                        .font(InterleafFonts.mono(11.5))
-                                                        .foregroundStyle(line.kind == .context ? p.inkSoft : p.ink)
-                                                }
-                                                .padding(.horizontal, 8)
-                                                .padding(.vertical, 2.5)
-                                                .frame(maxWidth: .infinity, alignment: .leading)
-                                                .background(
-                                                    line.kind == .added
-                                                        ? p.okSoft
-                                                        : (line.kind == .removed ? p.accentSoft : Color.clear),
-                                                    in: RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                                )
-                                            }
-                                            if diff.lines.count > 28 {
-                                                Text("… \(diff.lines.count - 28) more changed lines")
-                                                    .font(InterleafFonts.mono(10.5))
-                                                    .foregroundStyle(p.inkFaint)
+                                    if diff.lines.isEmpty {
+                                        Text("No textual changes from previous entry.")
+                                            .font(InterleafFonts.ui(12.5))
+                                            .foregroundStyle(p.inkFaint)
+                                            .padding(12)
+                                    } else {
+                                        ScrollView(.horizontal, showsIndicators: false) {
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                ForEach(Array(diff.lines.prefix(28).enumerated()), id: \.offset) { _, line in
+                                                    HStack(spacing: 6) {
+                                                        Text(line.prefix)
+                                                            .font(InterleafFonts.mono(11.5, weight: .bold))
+                                                            .foregroundStyle(line.kind == .added ? p.ok : (line.kind == .removed ? p.accentInk : p.inkFaint))
+                                                            .frame(width: 11, alignment: .center)
+                                                        Text(line.text)
+                                                            .font(InterleafFonts.mono(11.5))
+                                                            .foregroundStyle(line.kind == .context ? p.inkSoft : p.ink)
+                                                    }
                                                     .padding(.horizontal, 8)
-                                                    .padding(.top, 4)
+                                                    .padding(.vertical, 2.5)
+                                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                                    .background(
+                                                        line.kind == .added
+                                                            ? p.okSoft
+                                                            : (line.kind == .removed ? p.accentSoft : Color.clear),
+                                                        in: RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                                    )
+                                                }
+                                                if diff.lines.count > 28 {
+                                                    Text("… \(diff.lines.count - 28) more changed lines")
+                                                        .font(InterleafFonts.mono(10.5))
+                                                        .foregroundStyle(p.inkFaint)
+                                                        .padding(.horizontal, 8)
+                                                        .padding(.top, 4)
+                                                }
                                             }
+                                            .padding(10)
                                         }
-                                        .padding(10)
+                                        .background(p.sheetBg.opacity(0.65))
                                     }
-                                    .background(p.sheetBg.opacity(0.65))
                                 }
                             }
+                            .background(p.cardBg, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .stroke(p.cardBorder, lineWidth: 1)
+                            )
                         }
-                        .background(p.cardBg, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .stroke(p.cardBorder, lineWidth: 1)
-                        )
                     }
                 }
             }
@@ -693,7 +693,9 @@ struct StudyControlsSheet: View {
         }
         .scrollDismissesKeyboard(.interactively)
         .onAppear {
-            if expandedCommitIds.isEmpty, let first = store.commits.first {
+            if store.coldBackupStatus?.connected == true {
+                store.loadColdBackupHistory()
+            } else if expandedCommitIds.isEmpty, let first = store.commits.first {
                 expandedCommitIds.insert(first.id)
             }
         }

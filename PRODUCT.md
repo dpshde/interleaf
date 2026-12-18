@@ -30,7 +30,7 @@ A digital Bible you can actually pass on:
 
 - Daily and lifelong Scripture study across translations (anchored to canonical Book–Chapter–Verse coordinates under `v11n eng`, 1,189 chapters—never locked to one Bible translation).
 - Passing down a personal study archive to children, family members, small groups, or migrating into future apps.
-- Local-first by default in the web reader (`IndexedDB`, zero account required), with optional `route.bible` live sync, local folder/Obsidian sync, or optional private GitHub repo sync.
+- Local-first by default in the web reader (`IndexedDB`, zero account required), with optional `route.bible` live sync (`UserLeafDO` as primary sync), local folder/Obsidian sync, and optional one-way automatic GitHub backup.
 - Standalone `interleaf` CLI for checking, formatting, querying, merging, importing, and exporting `.leaf` files.
 
 ## Capabilities and Constraints

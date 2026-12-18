@@ -11,7 +11,7 @@ import { resolve } from "node:path";
 import { handleAuthAndOAuth, type AuthEnv, type D1DatabaseLike, type D1PreparedStatementLike } from "../worker/auth/auth";
 import { sha256B64u, validateOAuthClient } from "../worker/auth/clients";
 import type { DurableObjectNamespaceLike, DurableObjectStubLike, SqlStorageLike } from "../worker/auth/types";
-import { decryptBackupSecret, encryptBackupSecret, executeColdBackupSync } from "../worker/cold-backup";
+import { decryptBackupSecret, encryptBackupSecret, executeColdBackupPush } from "../worker/cold-backup";
 import { buildColdBackupCommitMessage, diffLeafForCommit } from "../worker/cold-backup-diff";
 import { UserLeafEngine } from "../worker/user-leaf";
 import { setWorkerWasmInstanceForTest } from "../worker/wasm";
@@ -198,20 +198,42 @@ async function run() {
           mockGitHubRepo.commitCount += 1;
           mockGitHubRepo.sha = `sha_${mockGitHubRepo.commitCount}`;
           mockGitHubRepo.lastMessage = body.message ?? "";
+          mockGitHubRepo.commits.unshift({
+            sha: `commit_${mockGitHubRepo.commitCount}abcdef`,
+            html_url: `https://github.com/dpshde/study-backup/commit/commit_${mockGitHubRepo.commitCount}abcdef`,
+            commit: {
+              message: mockGitHubRepo.lastMessage,
+              author: { name: "dpshde", date: "2026-12-16T12:00:00Z" },
+            },
+          });
           return Response.json({
-            commit: { sha: `commit_${mockGitHubRepo.commitCount}` },
+            commit: { sha: `commit_${mockGitHubRepo.commitCount}abcdef` },
             content: { sha: mockGitHubRepo.sha },
           });
         }
       }
+      if (url.includes("api.github.com/repos/dpshde/study-backup/commits")) {
+        return Response.json(mockGitHubRepo.commits);
+      }
       return new Response("unexpected fetch", { status: 500 });
     }) as typeof fetch,
   });
-  const mockGitHubRepo: { content: string | null; sha: string; commitCount: number; lastMessage: string } = {
+  const mockGitHubRepo: {
+    content: string | null;
+    sha: string;
+    commitCount: number;
+    lastMessage: string;
+    commits: Array<{
+      sha: string;
+      html_url: string;
+      commit: { message: string; author: { name: string; date: string } };
+    }>;
+  } = {
     content: null,
     sha: "",
     commitCount: 0,
     lastMessage: "",
+    commits: [],
   };
   let lastCode = "";
   const now = 1797400000000; // 2026-12-16
@@ -700,24 +722,51 @@ async function run() {
   assert(mutForAlarmRes.status === 200, "mutate must succeed and schedule cold backup alarm");
   assert((scheduledAlarms.get(userId) ?? 0) > Date.now(), "UserLeafDO must schedule a future DO alarm after .leaf write");
 
-  // Simulate an external Git edit (e.g. CLI / Obsidian) landing on GitHub before the DO alarm fires!
+  // Simulate an external Git edit landing on GitHub before the DO alarm fires.
+  // Because GitHub integration is strictly one-way backup-only (DO -> GitHub),
+  // DO remains the sole primary source of truth and must NOT pull/merge remote edits back into DO!
   mockGitHubRepo.content = `${mockGitHubRepo.content}\n@PSA.119.105\n  mark purple\n`;
   mockGitHubRepo.sha = "sha_external_cli_edit";
 
-  // Fire UserLeafDO.alarm() -> must 3-way merge BOTH external GitHub edit AND local ROM.8 read, commit, and broadcast!
+  // Fire UserLeafDO.alarm() -> must commit DO's authoritative study.leaf one-way to GitHub without pulling @PSA.119.105 into DO!
   const userEngine = engines.get(userId)!;
   const alarmOutcome = await userEngine.handleAlarm();
   assert(alarmOutcome?.ok === true, "UserLeafDO.alarm() must succeed");
-  assert(mockGitHubRepo.commitCount === 2, "DO alarm must commit merged study.leaf to GitHub");
+  assert(mockGitHubRepo.commitCount === 2, "DO alarm must commit study.leaf one-way to GitHub");
   assert(
-    Boolean(mockGitHubRepo.content?.includes("@ROM.8") && mockGitHubRepo.content?.includes("@PSA.119.105")),
-    "DO alarm 3-way merge must preserve both local route.bible read and external GitHub mark",
+    Boolean(mockGitHubRepo.content?.includes("@ROM.8") && !mockGitHubRepo.content?.includes("@PSA.119.105")),
+    "one-way backup alarm must push DO's authoritative study.leaf without adopting external GitHub edits",
   );
+
+  // Pull action must be rejected because GitHub integration is exclusively backup-only
+  const pullRejectRes = await workerDefault.fetch(
+    new Request("https://account.route.bible/api/me/backup/github/run", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${ownerToken}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ action: "pull" }),
+    }),
+    workerEnv,
+  );
+  assert(pullRejectRes.status === 400, "POST /api/me/backup/github/run with action=pull must be rejected (400)");
+
+  // Read-only backup history log endpoint must return recent commits
+  const historyRes = await workerDefault.fetch(
+    new Request("https://account.route.bible/api/me/backup/github/history", {
+      headers: { authorization: `Bearer ${ownerToken}` },
+    }),
+    workerEnv,
+  );
+  assert(historyRes.status === 200, "GET /api/me/backup/github/history must return 200");
+  const historyJson = (await historyRes.json()) as {
+    ok: boolean;
+    commits: Array<{ sha: string; shortSha: string; message: string; htmlUrl: string }>;
+  };
   assert(
-    mockGitHubRepo.lastMessage.startsWith("Read Rom 8 (Bible in a Year)") &&
-      mockGitHubRepo.lastMessage.includes('+ read @ROM.8 (2026-12-16, plan "Bible in a Year")') &&
-      !mockGitHubRepo.lastMessage.includes("@PSA.119.105"),
-    `DO alarm commit message must describe only the real semantic delta (got: ${mockGitHubRepo.lastMessage})`,
+    historyJson.ok && historyJson.commits.length === 2 && historyJson.commits[0]!.shortSha.length === 7,
+    "GET /api/me/backup/github/history must return read-only commit log",
   );
 
   // 10c. Regression tests for formatting-only tag-order churn (ff9b8784) & semantic commit messages
@@ -778,18 +827,17 @@ async function run() {
     }
     return new Response("unexpected", { status: 500 });
   };
-  const tagOnlyRun = await executeColdBackupSync({
+  const tagOnlyRun = await executeColdBackupPush({
     record: tagOnlyRec,
     localSource: legacyUnsortedRemote,
     currentRev: 1,
-    mode: "connect_merge",
     env: { BACKUP_ENCRYPTION_KEY: "test-cold-backup-secret-key-256bit" },
     nowMs: now,
     fetchImpl: tagOnlyFetch,
   });
   assert(
     tagOnlyRun.result.ok && tagOnlyRun.result.action === "unchanged" && tagOnlyPutCalls === 0,
-    "connect_merge must NOT push a spurious tag-reordering commit when semantically identical",
+    "one-way backup must NOT push a spurious tag-reordering commit when semantically identical",
   );
 
   // Real edit on top of legacy unsorted remote must report ONLY the real edit in commit message
@@ -870,7 +918,7 @@ async function run() {
     leafSource: string;
     coldBackup?: { connected: boolean; dirty: boolean; lastCommitSha: string | null };
   };
-  assert(afterAlarmSnap.leafSource.includes("@PSA.119.105"), "UserLeafDO must adopt merged external GitHub mark");
+  assert(!afterAlarmSnap.leafSource.includes("@PSA.119.105"), "UserLeafDO must NOT adopt external GitHub edits (backup-only)");
   assert(afterAlarmSnap.coldBackup?.connected && !afterAlarmSnap.coldBackup.dirty, "coldBackup must be clean after alarm");
 
   // 10b-ii. Ensure neither route.bible nor external clients can trigger fruitless formatting commits!

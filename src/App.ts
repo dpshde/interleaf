@@ -87,12 +87,10 @@ import {
   initialPreset,
   initialStreamFor,
   interleafBrandIcon,
-  isGitHubConnected,
   layersSignature,
   loadBooksForChapters,
   type Model,
   Msg,
-  nextSyncStatusAfterEdit,
   OmniInputRef,
   type Panel,
   persistCmd,
@@ -927,7 +925,6 @@ const shellHandlers: AppHandlerMap<ShellMsgTag> = {
       presetId: "saved",
       chapterEditorDraft: null,
       syncEditRev: nextRev,
-      ghStatus: nextSyncStatusAfterEdit($.model, blank, []),
     }).run(...persistSourceCmds($.model, nextModel, nextRev));
   },
   SetTranslation: ($, { translation }) => {
@@ -992,7 +989,6 @@ const shellHandlers: AppHandlerMap<ShellMsgTag> = {
       source: nextSource,
       presetId: nextModel.presetId,
       syncEditRev: nextRev,
-      ghStatus: sourceChanged ? nextSyncStatusAfterEdit($.model, nextSource) : $.model.ghStatus,
     }).run(...(sourceChanged ? persistSourceCmds($.model, nextModel, nextRev) : [persistCmd(nextModel)]));
   },
   StartRecordShortcut: ($, { id }) =>
@@ -1075,7 +1071,6 @@ export const App = AppDef.make({
       source: startSource,
       layers: startLayers,
       commits: startCommits,
-      commitDraft: "",
       expandedCommitId: null,
       pendingImport: null,
       importError: null,
@@ -1177,36 +1172,22 @@ export const App = AppDef.make({
       coldBackupPath: "study.leaf",
       coldBackupDirty: false,
       coldBackupLastAt: null,
+      coldBackupLastCommitSha: null,
       coldBackupBusy: false,
       coldBackupError: null,
+      coldBackupCommits: [],
+      coldBackupHistoryLoading: false,
+      coldBackupHistoryLoaded: false,
       exportsSectionOpen: false,
       obsFolderName: null,
       obsLastSyncedAt: null,
       obsSyncing: false,
       obsError: null,
-      ghSectionOpen: false,
       ghOAuthEnabled: false,
-      ghStatus: "disconnected",
+      ghOAuthStep: "idle",
       ghLogin: null,
-      ghOwner: null,
-      ghRepo: null,
-      ghBranch: "main",
-      ghPath: "study.leaf",
-      ghAutoSync: false,
-      ghRemoteExists: false,
-      ghSyncedSource: null,
-      ghSyncedLayersSig: "",
-      ghError: null,
       ghRepos: [],
-      ghRemoteCommits: [],
-      ghLoadedDiff: null,
-      ghLoadingDiffSha: null,
-      ghRestoringSha: null,
-      ghTokenFormOpen: false,
-      ghRepoDraft: "",
-      ghBranchDraft: "main",
-      ghPathDraft: "study.leaf",
-      ghTokenDraft: "",
+      ghError: null,
       syncEditRev: 0,
       translation: startTranslation,
       viewV11n: saved?.viewV11n ?? "eng",
@@ -1234,7 +1215,6 @@ export const App = AppDef.make({
             layers: res.workspace?.layers ? [...res.workspace.layers] : [],
             commits: res.commits.length > 0 ? sanitizeStudyCommits(res.commits, layersSignature) : [],
             oauthEnabled: res.oauthEnabled,
-            connection: res.connection,
             obsidianFolder: res.obsidianFolder,
             account: res.account,
             accountJustSignedIn: res.accountJustSignedIn,
@@ -1435,6 +1415,7 @@ export const App = AppDef.make({
                 path: ev.coldBackup.path,
                 dirty: ev.coldBackup.dirty,
                 lastBackedUpAt: ev.coldBackup.lastBackedUpAt,
+                lastCommitSha: ev.coldBackup.lastCommitSha,
                 nextBackupAt: ev.coldBackup.nextBackupAt,
                 lastError: ev.coldBackup.lastError,
               }
@@ -1448,18 +1429,6 @@ export const App = AppDef.make({
       model.visibleChapters[0] &&
       prevLoadedChapter(model.visibleChapters[0])
         ? [Subscription.make("pull-prev-chapter", pullPrevChapterStream)]
-        : []),
-      ...(isGitHubConnected(model)
-        ? [
-            HtmlSubscription.onWindow("focus", () => Msg.GitHubBackgroundPull()),
-            HtmlSubscription.onVisibility((visible) =>
-              visible
-                ? Msg.GitHubBackgroundPull()
-                : model.ghAutoSync && model.ghStatus === "pending"
-                  ? Msg.GitHubSyncNow()
-                  : undefined,
-            ),
-          ]
         : []),
     ];
   },
@@ -1591,9 +1560,7 @@ export const App = AppDef.make({
                         ? `${suggestionCount} syntax suggestion${suggestionCount === 1 ? "" : "s"} · study controls${suffix}`
                         : model.accountUserId
                           ? `route.bible · ${model.accountStatus === "connected" ? "Live" : model.accountStatus}${suffix}`
-                          : isGitHubConnected(model)
-                            ? `GitHub sync (${model.ghOwner}/${model.ghRepo}) · ${model.ghStatus}${suffix}`
-                            : `Study controls, files & sync${suffix}`;
+                          : `Study controls, files & history${suffix}`;
                     })(),
                   )
                   .on("click", Msg.TogglePanel({ panel: "script" }))
@@ -1603,11 +1570,7 @@ export const App = AppDef.make({
                       ? h.span.class("guide-dot")
                       : model.openPanel !== "script" && model.accountUserId && model.accountStatus === "reconnecting"
                         ? h.span.class("sync-dot is-warn")
-                        : model.openPanel !== "script" &&
-                            isGitHubConnected(model) &&
-                            (model.ghStatus === "error" || model.ghStatus === "offline")
-                          ? h.span.class("sync-dot is-warn")
-                          : null,
+                        : null,
                   ),
                 (() => {
                   const omniKey = formatShortcutCombo(resolveShortcutCombo("omnibox", model.keybindings)) || "⌘K";
@@ -1842,7 +1805,7 @@ export const App = AppDef.make({
                   h.button
                     .class("disp-sync-btn")
                     .attr("type", "button")
-                    .attr("title", "Live route.bible sync, local snapshots, Obsidian folder sync, and optional GitHub backup")
+                    .attr("title", "Live route.bible sync, automatic GitHub backup, and history log")
                     .on("click", Msg.OpenSyncPanel())
                     .children(
                       h.span.class("disp-sync-label").children(
@@ -1852,9 +1815,7 @@ export const App = AppDef.make({
                             : "Syncing…"
                           : model.obsFolderName
                             ? `${model.obsFolderName}/`
-                            : isGitHubConnected(model)
-                              ? `${model.ghRepo}`
-                              : "Sign in…",
+                            : "Sign in…",
                       ),
                     ),
                 ),
@@ -1996,7 +1957,6 @@ export const App = AppDef.make({
       h.main.class("book-main").children(
         !model.welcomeDismissed &&
         !model.accountUserId &&
-        !isGitHubConnected(model) &&
         PRESETS.some((p) => p.id === model.presetId)
           ? h.div.class("migration-ribbon").children(
               h.span.class("migration-ribbon-text").children(

@@ -4,27 +4,16 @@ import type { StudyCommitInput } from "./core/git-bundle";
 import { parseDocument } from "./core/parser";
 import {
   buildGitHubConnectUrl,
-  computeLayersSignature,
   consumeOAuthState,
   createOAuthState,
   exchangeGitHubOAuthCode,
   fetchGitHubOAuthConfig,
-  fetchRemoteCommitLog,
-  fetchRemoteFileAtRef,
   type GitHubOAuthServerConfig,
-  type GitHubRemoteCommit,
   type GitHubRepoOption,
-  type GitHubSyncConfig,
   type GitHubTokenBundle,
   listAccessibleGitHubRepos,
-  makeBlankLeafSource,
   normalizeRepoFilePath,
   normalizeRepoSlug,
-  pullRemoteLayers,
-  pullRemoteLeaf,
-  pushRemoteStudyAndLayers,
-  type RemoteLayerFile,
-  sanitizeLayerFilename,
   verifyGitHubToken,
 } from "./core/github-sync";
 import {
@@ -37,13 +26,12 @@ import {
   type AccountGrant,
   type AccountLeafStats,
   type AccountSyncStatus,
+  type ColdBackupCommit,
   type ColdBackupStatus,
 } from "./core/account-sync";
 import { exportToCsv, exportToHtml, exportToJson, exportToMarkdown } from "./core/exporters";
 import {
-  loadCachedRemoteSnapshot,
   loadIdbVault,
-  saveCachedRemoteSnapshot,
   saveIdbGitHubConfig,
   saveIdbObsidianFolder,
   saveIdbWorkspace,
@@ -56,7 +44,6 @@ import {
   type ObsidianFolderHandleLike,
   type ObsidianSyncOutcome,
 } from "./core/obsidian-sync";
-import { mergeLeafForSync } from "./core/sync-merge";
 import { hasSemanticLeafChanges, resolveCommitMessage } from "./core/workspace";
 import {
   demoStudyProvider,
@@ -124,41 +111,10 @@ export interface SavedWorkspace {
   readonly omniHistory?: readonly string[];
 }
 
-export interface GitHubConnectionView {
-  readonly login: string;
-  readonly owner: string;
-  readonly repo: string;
-  readonly branch: string;
-  readonly path: string;
-  readonly lastSyncedAt: number | null;
-  readonly autoSync: boolean;
-  readonly remoteExists: boolean;
-  readonly syncedSource: string | null;
-  readonly syncedLayersSig: string;
-}
-
-function toConnectionView(cfg: GitHubSyncConfig): GitHubConnectionView {
-  return {
-    login: cfg.login,
-    owner: cfg.owner,
-    repo: cfg.repo,
-    branch: cfg.branch,
-    path: cfg.path,
-    lastSyncedAt: cfg.lastSyncedAt,
-    autoSync: Boolean(cfg.autoSync),
-    remoteExists: cfg.remoteSha !== null,
-    syncedSource: cfg.baseSource,
-    syncedLayersSig: cfg.syncedLayersSig ?? "",
-  };
-}
-
-// Active GitHub sync config, linked Obsidian folder handle, hydrated account grant & pending OAuth session (held in memory + IndexedDB)
-let activeGitHubConfig: GitHubSyncConfig | null = null;
+// Linked Obsidian folder handle, hydrated account grant & pending GitHub OAuth session
 let activeObsidianHandle: ObsidianFolderHandleLike | null = null;
 let activeObsidianConfig: ObsidianFolderConfig | null = null;
 let activeAccountGrant: AccountGrant | null = null;
-let pendingRemoteContent: string | null = null;
-let pendingRemoteLayers: readonly SavedOverlayLayer[] | null = null;
 
 export interface ObsidianFolderView {
   readonly folderName: string;
@@ -172,6 +128,7 @@ export {
   type AccountGrant,
   type AccountLeafStats,
   type AccountSyncStatus,
+  type ColdBackupCommit,
   type ColdBackupStatus,
   type ObsidianSyncOutcome,
 };
@@ -270,32 +227,6 @@ export function ensureFileDropBridge(): void {
   });
 }
 
-function remoteLayersToSaved(remote: readonly RemoteLayerFile[]): SavedOverlayLayer[] {
-  return remote.map((r) => ({
-    id: `layer:${sanitizeLayerFilename(r.name)}`,
-    name: sanitizeLayerFilename(r.name),
-    source: r.source,
-    enabled: true,
-  }));
-}
-
-function mergeOverlayLayers(
-  local: readonly SavedOverlayLayer[],
-  remote: readonly SavedOverlayLayer[],
-): SavedOverlayLayer[] {
-  const byName = new Map<string, SavedOverlayLayer>();
-  for (const r of remote) {
-    byName.set(sanitizeLayerFilename(r.name), r);
-  }
-  for (const l of local) {
-    byName.set(sanitizeLayerFilename(l.name), l);
-  }
-  return [...byName.values()];
-}
-
-function snapshotCacheKey(cfg: Pick<GitHubSyncConfig, "owner" | "repo" | "path">, ref: string): string {
-  return `${cfg.owner}/${cfg.repo}@${ref}:${normalizeRepoFilePath(cfg.path)}`;
-}
 let cachedOAuthServerCfg: GitHubOAuthServerConfig = { oauthEnabled: false, clientId: null, appSlug: null };
 let pendingOAuthSession: {
   readonly tokens: GitHubTokenBundle;
@@ -460,7 +391,6 @@ export interface VaultHydrationResult {
   readonly workspace: SavedWorkspace | null;
   readonly commits: readonly SavedCommit[];
   readonly oauthEnabled: boolean;
-  readonly connection: GitHubConnectionView | null;
   readonly obsidianFolder: ObsidianFolderView | null;
   readonly account: AccountConnectionView | null;
   readonly accountJustSignedIn: boolean;
@@ -476,7 +406,8 @@ export const HydrateVault = Command.make("HydrateVault", {}, () =>
     cachedOAuthServerCfg = serverCfg;
 
     if (idb?.github) {
-      activeGitHubConfig = idb.github;
+      // Clear legacy browser-direct GitHub sync config; UserLeafDO owns automatic GitHub backup.
+      void saveIdbGitHubConfig(null);
     }
     if (idb?.obsidianFolder) {
       activeObsidianHandle = idb.obsidianFolder.handle;
@@ -560,7 +491,6 @@ export const HydrateVault = Command.make("HydrateVault", {}, () =>
       workspace: idb?.workspace ?? null,
       commits: idb?.commits ?? [],
       oauthEnabled: serverCfg.oauthEnabled,
-      connection: activeGitHubConfig ? toConnectionView(activeGitHubConfig) : null,
       obsidianFolder: activeObsidianConfig
         ? {
             folderName: activeObsidianConfig.folderName,
@@ -598,7 +528,7 @@ export const StartGitHubOAuth = Command.make(
       const connectUrl = buildGitHubConnectUrl(cachedOAuthServerCfg, window.location.origin, state, intent);
       if (!connectUrl) {
         return {
-          error: "GitHub App OAuth is not configured on this server. Connect using a fine-grained GitHub token below.",
+          error: "GitHub OAuth is not configured on this server.",
         };
       }
       window.location.href = connectUrl;
@@ -648,1017 +578,6 @@ export const CompleteGitHubOAuth = Command.make(
         };
       }
     }),
-);
-
-export interface GitHubSyncOutcome {
-  readonly ok: boolean;
-  readonly offline: boolean;
-  readonly action:
-    | "connected"
-    | "needs_init"
-    | "needs_choice"
-    | "pulled"
-    | "pushed"
-    | "merged"
-    | "unchanged"
-    | "error";
-  readonly source: string | null;
-  readonly layers: readonly SavedOverlayLayer[] | null;
-  readonly remoteLineCount: number;
-  readonly connection: GitHubConnectionView | null;
-  readonly commits: readonly GitHubRemoteCommit[];
-  readonly error: string | null;
-}
-
-async function getOptionalWasmFormatter(): Promise<((s: string) => string) | undefined> {
-  try {
-    const tools = await ensureWasmReady();
-    return tools.formatDocument;
-  } catch {
-    return undefined;
-  }
-}
-
-function isNetworkError(err: unknown): boolean {
-  if (typeof navigator !== "undefined" && navigator.onLine === false) return true;
-  if (err instanceof TypeError) return true;
-  const msg = err instanceof Error ? err.message.toLowerCase() : "";
-  return msg.includes("failed to fetch") || msg.includes("network") || msg.includes("offline");
-}
-
-function countNonEmptyLines(text: string): number {
-  return text.split(/\r?\n/).filter((l) => l.trim()).length;
-}
-
-async function connectAndInitialSync(
-  config: GitHubSyncConfig,
-  localSource: string,
-  isDefaultDemo: boolean,
-): Promise<GitHubSyncOutcome> {
-  try {
-    // Pure read-only inspect on connect — NEVER silently push sample/local data to the user's repo!
-    const pull = await pullRemoteLeaf(config, { ignoreEtag: true });
-
-    if (pull.status === "missing") {
-      pendingRemoteContent = null;
-      pendingRemoteLayers = null;
-      activeGitHubConfig = {
-        ...pull.config,
-        autoSync: false,
-        remoteSha: null,
-        baseSource: null,
-        syncedLayerNames: [],
-        syncedLayersSig: "",
-      };
-      await saveIdbGitHubConfig(activeGitHubConfig);
-      return {
-        ok: true,
-        offline: false,
-        action: "needs_init",
-        source: null,
-        layers: null,
-        remoteLineCount: 0,
-        connection: toConnectionView(activeGitHubConfig),
-        commits: [],
-        error: null,
-      };
-    }
-
-    if (pull.status === "pulled") {
-      const sameText = localSource.replace(/\r\n/g, "\n").trim() === pull.content.replace(/\r\n/g, "\n").trim();
-      const [log, layersRes] = await Promise.all([
-        fetchRemoteCommitLog(pull.config).catch(() => ({
-          commits: [] as GitHubRemoteCommit[],
-          config: pull.config,
-        })),
-        pullRemoteLayers(pull.config).catch(() => ({
-          layers: [] as RemoteLayerFile[],
-          config: pull.config,
-        })),
-      ]);
-      const finalCfg: GitHubSyncConfig = {
-        ...log.config,
-        syncedLayerNames: layersRes.config.syncedLayerNames ?? [],
-        syncedLayersSig: layersRes.config.syncedLayersSig ?? "",
-        autoSync: false,
-      };
-      activeGitHubConfig = finalCfg;
-      await saveIdbGitHubConfig(activeGitHubConfig);
-      if (log.commits[0]?.sha) {
-        void saveCachedRemoteSnapshot(snapshotCacheKey(activeGitHubConfig, log.commits[0].sha), pull.content);
-      }
-      const remoteLayers = remoteLayersToSaved(layersRes.layers);
-
-      // If this device only holds the untouched demo preset (or matches remote already),
-      // safely adopt remote read-only with zero writes to GitHub.
-      if (isDefaultDemo || sameText) {
-        pendingRemoteContent = null;
-        pendingRemoteLayers = null;
-        return {
-          ok: true,
-          offline: false,
-          action: "connected",
-          source: pull.content,
-          layers: remoteLayers.length > 0 ? remoteLayers : null,
-          remoteLineCount: countNonEmptyLines(pull.content),
-          connection: toConnectionView(activeGitHubConfig),
-          commits: log.commits,
-          error: null,
-        };
-      }
-
-      // Both local (user-edited) and remote have distinct content — pause and let the user choose!
-      pendingRemoteContent = pull.content;
-      pendingRemoteLayers = remoteLayers;
-      return {
-        ok: true,
-        offline: false,
-        action: "needs_choice",
-        source: null,
-        layers: null,
-        remoteLineCount: countNonEmptyLines(pull.content),
-        connection: toConnectionView(activeGitHubConfig),
-        commits: log.commits,
-        error: null,
-      };
-    }
-
-    activeGitHubConfig = { ...pull.config, autoSync: false };
-    await saveIdbGitHubConfig(activeGitHubConfig);
-    return {
-      ok: true,
-      offline: false,
-      action: "connected",
-      source: null,
-      layers: null,
-      remoteLineCount: 0,
-      connection: toConnectionView(activeGitHubConfig),
-      commits: [],
-      error: null,
-    };
-  } catch (err) {
-    return {
-      ok: false,
-      offline: isNetworkError(err),
-      action: "error",
-      source: null,
-      layers: null,
-      remoteLineCount: 0,
-      connection: activeGitHubConfig ? toConnectionView(activeGitHubConfig) : null,
-      commits: [],
-      error: err instanceof Error ? err.message : "Could not connect to GitHub repository.",
-    };
-  }
-}
-
-export const ResolveGitHubInit = Command.make(
-  "ResolveGitHubInit",
-  {
-    args: {
-      mode: Schema.Literals(["blank", "push_current", "load_remote", "merge_push", "keep_local"]),
-      localSource: Schema.String,
-      layers: Schema.Array(OverlayLayerSchema),
-    },
-  },
-  ({ mode, localSource, layers }) =>
-    Effect.promise<GitHubSyncOutcome>(async () => {
-      if (!activeGitHubConfig) {
-        return {
-          ok: false,
-          offline: false,
-          action: "error",
-          source: null,
-          layers: null,
-          remoteLineCount: 0,
-          connection: null,
-          commits: [],
-          error: "No GitHub repository is connected.",
-        };
-      }
-      try {
-        if (mode === "blank") {
-          const blankSource = makeBlankLeafSource(activeGitHubConfig.login);
-          const pushed = await pushRemoteStudyAndLayers(activeGitHubConfig, blankSource, [], "Initialize study.leaf");
-          activeGitHubConfig = pushed.config;
-          pendingRemoteContent = null;
-          pendingRemoteLayers = null;
-          await saveIdbGitHubConfig(activeGitHubConfig);
-          if (pushed.commitSha) {
-            void saveCachedRemoteSnapshot(snapshotCacheKey(activeGitHubConfig, pushed.commitSha), pushed.source);
-          }
-          const log = await fetchRemoteCommitLog(activeGitHubConfig).catch(() => ({
-            commits: [] as GitHubRemoteCommit[],
-            config: activeGitHubConfig!,
-          }));
-          activeGitHubConfig = log.config;
-          return {
-            ok: true,
-            offline: false,
-            action: "pushed",
-            source: pushed.source,
-            layers: [],
-            remoteLineCount: countNonEmptyLines(pushed.source),
-            connection: toConnectionView(activeGitHubConfig),
-            commits: log.commits,
-            error: null,
-          };
-        }
-
-        if (mode === "push_current") {
-          const pushed = await pushRemoteStudyAndLayers(
-            activeGitHubConfig,
-            localSource,
-            layers,
-            "Initial study.leaf commit",
-          );
-          activeGitHubConfig = pushed.config;
-          pendingRemoteContent = null;
-          pendingRemoteLayers = null;
-          await saveIdbGitHubConfig(activeGitHubConfig);
-          if (pushed.commitSha) {
-            void saveCachedRemoteSnapshot(snapshotCacheKey(activeGitHubConfig, pushed.commitSha), pushed.source);
-          }
-          const log = await fetchRemoteCommitLog(activeGitHubConfig).catch(() => ({
-            commits: [] as GitHubRemoteCommit[],
-            config: activeGitHubConfig!,
-          }));
-          activeGitHubConfig = log.config;
-          return {
-            ok: true,
-            offline: false,
-            action: "pushed",
-            source: pushed.source,
-            layers: null,
-            remoteLineCount: countNonEmptyLines(pushed.source),
-            connection: toConnectionView(activeGitHubConfig),
-            commits: log.commits,
-            error: null,
-          };
-        }
-
-        // Remaining modes operate on an existing remote `study.leaf`
-        let remoteText = pendingRemoteContent;
-        let remoteLayers = pendingRemoteLayers;
-        if (remoteText === null) {
-          const freshPull = await pullRemoteLeaf(activeGitHubConfig, { ignoreEtag: true });
-          if (freshPull.status === "pulled") {
-            activeGitHubConfig = freshPull.config;
-            remoteText = freshPull.content;
-          }
-        }
-        if (remoteText === null) {
-          return {
-            ok: false,
-            offline: false,
-            action: "needs_init",
-            source: null,
-            layers: null,
-            remoteLineCount: 0,
-            connection: toConnectionView(activeGitHubConfig),
-            commits: [],
-            error: null,
-          };
-        }
-        if (remoteLayers === null) {
-          const lr = await pullRemoteLayers(activeGitHubConfig).catch(() => ({
-            layers: [] as RemoteLayerFile[],
-            config: activeGitHubConfig!,
-          }));
-          activeGitHubConfig = lr.config;
-          remoteLayers = remoteLayersToSaved(lr.layers);
-        }
-
-        if (mode === "load_remote") {
-          activeGitHubConfig = { ...activeGitHubConfig, baseSource: remoteText };
-          pendingRemoteContent = null;
-          pendingRemoteLayers = null;
-          await saveIdbGitHubConfig(activeGitHubConfig);
-          const log = await fetchRemoteCommitLog(activeGitHubConfig).catch(() => ({
-            commits: [] as GitHubRemoteCommit[],
-            config: activeGitHubConfig!,
-          }));
-          activeGitHubConfig = log.config;
-          return {
-            ok: true,
-            offline: false,
-            action: "pulled",
-            source: remoteText,
-            layers: remoteLayers,
-            remoteLineCount: countNonEmptyLines(remoteText),
-            connection: toConnectionView(activeGitHubConfig),
-            commits: log.commits,
-            error: null,
-          };
-        }
-
-        if (mode === "keep_local") {
-          activeGitHubConfig = { ...activeGitHubConfig, baseSource: remoteText };
-          pendingRemoteContent = null;
-          pendingRemoteLayers = null;
-          await saveIdbGitHubConfig(activeGitHubConfig);
-          return {
-            ok: true,
-            offline: false,
-            action: "unchanged",
-            source: null,
-            layers: null,
-            remoteLineCount: countNonEmptyLines(remoteText),
-            connection: toConnectionView(activeGitHubConfig),
-            commits: [],
-            error: null,
-          };
-        }
-
-        // mode === "merge_push"
-        const formatFn = await getOptionalWasmFormatter();
-        const merged = mergeLeafForSync(localSource, remoteText, null, formatFn);
-        const mergedLayers = mergeOverlayLayers(layers, remoteLayers);
-        const pushed = await pushRemoteStudyAndLayers(
-          activeGitHubConfig,
-          merged.merged,
-          mergedLayers,
-          "Merge local study.leaf with GitHub",
-          { formatFn },
-        );
-        activeGitHubConfig = pushed.config;
-        pendingRemoteContent = null;
-        pendingRemoteLayers = null;
-        await saveIdbGitHubConfig(activeGitHubConfig);
-        if (pushed.commitSha) {
-          void saveCachedRemoteSnapshot(snapshotCacheKey(activeGitHubConfig, pushed.commitSha), pushed.source);
-        }
-        const log = await fetchRemoteCommitLog(activeGitHubConfig).catch(() => ({
-          commits: [] as GitHubRemoteCommit[],
-          config: activeGitHubConfig!,
-        }));
-        activeGitHubConfig = log.config;
-        return {
-          ok: true,
-          offline: false,
-          action: "merged",
-          source: pushed.source,
-          layers: mergedLayers,
-          remoteLineCount: countNonEmptyLines(pushed.source),
-          connection: toConnectionView(activeGitHubConfig),
-          commits: log.commits,
-          error: null,
-        };
-      } catch (err) {
-        return {
-          ok: false,
-          offline: isNetworkError(err),
-          action: "error",
-          source: null,
-          layers: null,
-          remoteLineCount: 0,
-          connection: activeGitHubConfig ? toConnectionView(activeGitHubConfig) : null,
-          commits: [],
-          error: err instanceof Error ? err.message : "Could not initialize repository.",
-        };
-      }
-    }),
-);
-
-export const SetGitHubAutoSync = Command.make(
-  "SetGitHubAutoSync",
-  { args: { enabled: Schema.Boolean } },
-  ({ enabled }) =>
-    Effect.promise(async () => {
-      if (activeGitHubConfig) {
-        activeGitHubConfig = { ...activeGitHubConfig, autoSync: enabled };
-        await saveIdbGitHubConfig(activeGitHubConfig);
-      }
-      if (!enabled && debouncePushTimer !== null) {
-        clearTimeout(debouncePushTimer);
-        debouncePushTimer = null;
-      }
-      return Component.noop;
-    }),
-);
-
-export const ConnectGitHubToken = Command.make(
-  "ConnectGitHubToken",
-  {
-    args: {
-      repoSlug: Schema.String,
-      branch: Schema.String,
-      path: Schema.String,
-      token: Schema.String,
-      localSource: Schema.String,
-      isDefaultDemo: Schema.Boolean,
-    },
-  },
-  ({ repoSlug, branch, path, token, localSource, isDefaultDemo }) =>
-    Effect.promise<GitHubSyncOutcome>(async () => {
-      const slug = normalizeRepoSlug(repoSlug);
-      if (!slug) {
-        return {
-          ok: false,
-          offline: false,
-          action: "error",
-          source: null,
-          layers: null,
-          remoteLineCount: 0,
-          connection: null,
-          commits: [],
-          error: "Enter a GitHub repository in owner/repo format (for example, yourname/bible-study).",
-        };
-      }
-      const cleanToken = token.trim();
-      if (!cleanToken) {
-        return {
-          ok: false,
-          offline: false,
-          action: "error",
-          source: null,
-          layers: null,
-          remoteLineCount: 0,
-          connection: null,
-          commits: [],
-          error: "Paste a fine-grained GitHub token with Contents (Read & Write) on that repository.",
-        };
-      }
-
-      try {
-        const user = await verifyGitHubToken(cleanToken);
-        const cfg: GitHubSyncConfig = {
-          mode: "token",
-          login: user.login,
-          owner: slug.owner,
-          repo: slug.repo,
-          branch: branch.trim() || "main",
-          path: normalizeRepoFilePath(path),
-          accessToken: cleanToken,
-          refreshToken: null,
-          expiresAt: null,
-          installationId: null,
-          remoteSha: null,
-          etag: null,
-          lastSyncedAt: null,
-          baseSource: null,
-          autoSync: false,
-        };
-        return await connectAndInitialSync(cfg, localSource, isDefaultDemo);
-      } catch (err) {
-        return {
-          ok: false,
-          offline: isNetworkError(err),
-          action: "error",
-          source: null,
-          layers: null,
-          remoteLineCount: 0,
-          connection: null,
-          commits: [],
-          error: err instanceof Error ? err.message : "Could not verify GitHub token.",
-        };
-      }
-    }),
-);
-
-export const ConnectGitHubOAuthRepo = Command.make(
-  "ConnectGitHubOAuthRepo",
-  {
-    args: {
-      repoSlug: Schema.String,
-      branch: Schema.String,
-      path: Schema.String,
-      localSource: Schema.String,
-      isDefaultDemo: Schema.Boolean,
-    },
-  },
-  ({ repoSlug, branch, path, localSource, isDefaultDemo }) =>
-    Effect.promise<GitHubSyncOutcome>(async () => {
-      if (!pendingOAuthSession) {
-        return {
-          ok: false,
-          offline: false,
-          action: "error",
-          source: null,
-          layers: null,
-          remoteLineCount: 0,
-          connection: null,
-          commits: [],
-          error: "GitHub sign-in session expired. Click Connect GitHub to sign in again.",
-        };
-      }
-      const slug = normalizeRepoSlug(repoSlug);
-      if (!slug) {
-        return {
-          ok: false,
-          offline: false,
-          action: "error",
-          source: null,
-          layers: null,
-          remoteLineCount: 0,
-          connection: null,
-          commits: [],
-          error: "Choose or enter a repository in owner/repo format.",
-        };
-      }
-      const cfg: GitHubSyncConfig = {
-        mode: "app",
-        login: pendingOAuthSession.login,
-        owner: slug.owner,
-        repo: slug.repo,
-        branch: branch.trim() || "main",
-        path: normalizeRepoFilePath(path),
-        accessToken: pendingOAuthSession.tokens.accessToken,
-        refreshToken: pendingOAuthSession.tokens.refreshToken,
-        expiresAt: pendingOAuthSession.tokens.expiresAt,
-        installationId: pendingOAuthSession.installationId,
-        remoteSha: null,
-        etag: null,
-        lastSyncedAt: null,
-        baseSource: null,
-        autoSync: false,
-      };
-      const outcome = await connectAndInitialSync(cfg, localSource, isDefaultDemo);
-      if (outcome.ok) {
-        pendingOAuthSession = null;
-      }
-      return outcome;
-    }),
-);
-
-export const PullGitHubStudy = Command.make(
-  "PullGitHubStudy",
-  {
-    args: {
-      localSource: Schema.String,
-      localLayers: Schema.Array(OverlayLayerSchema),
-      ignoreEtag: Schema.Boolean,
-    },
-  },
-  ({ localSource, localLayers, ignoreEtag }) =>
-    Effect.promise<GitHubSyncOutcome>(async () => {
-      if (!activeGitHubConfig) {
-        return {
-          ok: false,
-          offline: false,
-          action: "unchanged",
-          source: null,
-          layers: null,
-          remoteLineCount: 0,
-          connection: null,
-          commits: [],
-          error: null,
-        };
-      }
-      try {
-        const prevSyncedLayersSig = activeGitHubConfig.syncedLayersSig ?? "";
-        const localLayersSig = computeLayersSignature(localLayers);
-        const pull = await pullRemoteLeaf(activeGitHubConfig, { ignoreEtag });
-
-        if (pull.status === "unchanged") {
-          activeGitHubConfig = pull.config;
-          let pulledLayers: readonly SavedOverlayLayer[] | null = null;
-          if (ignoreEtag) {
-            const lr = await pullRemoteLayers(activeGitHubConfig).catch(() => ({
-              layers: [] as RemoteLayerFile[],
-              config: activeGitHubConfig!,
-            }));
-            activeGitHubConfig = lr.config;
-            const remoteSig = lr.config.syncedLayersSig ?? "";
-            if (remoteSig !== prevSyncedLayersSig && localLayersSig === prevSyncedLayersSig) {
-              pulledLayers = remoteLayersToSaved(lr.layers);
-            }
-          }
-          await saveIdbGitHubConfig(activeGitHubConfig);
-          const log = await fetchRemoteCommitLog(activeGitHubConfig).catch(() => ({
-            commits: [] as GitHubRemoteCommit[],
-            config: activeGitHubConfig!,
-          }));
-          activeGitHubConfig = log.config;
-          return {
-            ok: true,
-            offline: false,
-            action: pulledLayers !== null ? "pulled" : "unchanged",
-            source: null,
-            layers: pulledLayers,
-            remoteLineCount: 0,
-            connection: toConnectionView(activeGitHubConfig),
-            commits: log.commits,
-            error: null,
-          };
-        }
-
-        if (pull.status === "missing") {
-          // Never silently push on pull when remote file does not exist — let user initialize explicitly
-          activeGitHubConfig = {
-            ...pull.config,
-            remoteSha: null,
-            baseSource: null,
-            syncedLayerNames: [],
-            syncedLayersSig: "",
-          };
-          await saveIdbGitHubConfig(activeGitHubConfig);
-          return {
-            ok: true,
-            offline: false,
-            action: "needs_init",
-            source: null,
-            layers: null,
-            remoteLineCount: 0,
-            connection: toConnectionView(activeGitHubConfig),
-            commits: [],
-            error: null,
-          };
-        }
-
-        const [layersRes, formatFn] = await Promise.all([
-          pullRemoteLayers(pull.config).catch(() => ({
-            layers: [] as RemoteLayerFile[],
-            config: pull.config,
-          })),
-          getOptionalWasmFormatter(),
-        ]);
-        const remoteLayers = remoteLayersToSaved(layersRes.layers);
-        const remoteLayersSig = layersRes.config.syncedLayersSig ?? "";
-        const pulledCfg: GitHubSyncConfig = {
-          ...pull.config,
-          accessToken: layersRes.config.accessToken,
-          refreshToken: layersRes.config.refreshToken,
-          expiresAt: layersRes.config.expiresAt,
-          syncedLayerNames: layersRes.config.syncedLayerNames ?? [],
-          syncedLayersSig: remoteLayersSig,
-        };
-
-        const localLayersDirty = localLayersSig !== prevSyncedLayersSig;
-        const remoteLayersChanged = remoteLayersSig !== prevSyncedLayersSig;
-        const resolvedLayers: readonly SavedOverlayLayer[] | null =
-          remoteLayersChanged && !localLayersDirty
-            ? remoteLayers
-            : remoteLayersChanged && localLayersDirty
-              ? mergeOverlayLayers(localLayers, remoteLayers)
-              : null;
-
-        const mergeRes = mergeLeafForSync(localSource, pull.content, activeGitHubConfig.baseSource, formatFn);
-
-        if (
-          (mergeRes.strategy === "fast-forward-remote" || mergeRes.strategy === "identical") &&
-          !localLayersDirty
-        ) {
-          activeGitHubConfig = pulledCfg;
-          await saveIdbGitHubConfig(activeGitHubConfig);
-          const log = await fetchRemoteCommitLog(activeGitHubConfig).catch(() => ({
-            commits: [] as GitHubRemoteCommit[],
-            config: activeGitHubConfig!,
-          }));
-          activeGitHubConfig = log.config;
-          if (log.commits[0]?.sha) {
-            void saveCachedRemoteSnapshot(snapshotCacheKey(activeGitHubConfig, log.commits[0].sha), pull.content);
-          }
-          return {
-            ok: true,
-            offline: false,
-            action: mergeRes.changed || resolvedLayers !== null ? "pulled" : "unchanged",
-            source: mergeRes.changed ? pull.content : null,
-            layers: resolvedLayers,
-            remoteLineCount: countNonEmptyLines(pull.content),
-            connection: toConnectionView(activeGitHubConfig),
-            commits: log.commits,
-            error: null,
-          };
-        }
-
-        // Manual commit mode (default): never silently push during a pull!
-        // Keep local edits ahead of remote as UNPUSHED (rebasing cleanly via 3-way merge if remote also moved).
-        if (!activeGitHubConfig.autoSync) {
-          activeGitHubConfig = pulledCfg;
-          await saveIdbGitHubConfig(activeGitHubConfig);
-          const log = await fetchRemoteCommitLog(activeGitHubConfig).catch(() => ({
-            commits: [] as GitHubRemoteCommit[],
-            config: activeGitHubConfig!,
-          }));
-          activeGitHubConfig = log.config;
-          if (log.commits[0]?.sha) {
-            void saveCachedRemoteSnapshot(snapshotCacheKey(activeGitHubConfig, log.commits[0].sha), pull.content);
-          }
-          return {
-            ok: true,
-            offline: false,
-            action: mergeRes.changed || resolvedLayers !== null ? "pulled" : "unchanged",
-            source: mergeRes.changed ? mergeRes.merged : null,
-            layers: resolvedLayers,
-            remoteLineCount: countNonEmptyLines(pull.content),
-            connection: toConnectionView(activeGitHubConfig),
-            commits: log.commits,
-            error: null,
-          };
-        }
-
-        // Auto-sync enabled: push local edits + layers atomically
-        const layersToPush = resolvedLayers ?? localLayers;
-        const pushed = await pushRemoteStudyAndLayers(
-          pulledCfg,
-          mergeRes.merged,
-          layersToPush,
-          resolveCommitMessage(
-            pull.content,
-            mergeRes.merged,
-            null,
-            pulledCfg.path || "study.leaf",
-            true,
-          ),
-          { formatFn },
-        );
-        activeGitHubConfig = pushed.config;
-        await saveIdbGitHubConfig(activeGitHubConfig);
-        if (pushed.commitSha) {
-          void saveCachedRemoteSnapshot(snapshotCacheKey(activeGitHubConfig, pushed.commitSha), pushed.source);
-        }
-        const log = await fetchRemoteCommitLog(activeGitHubConfig).catch(() => ({
-          commits: [] as GitHubRemoteCommit[],
-          config: activeGitHubConfig!,
-        }));
-        activeGitHubConfig = log.config;
-        return {
-          ok: true,
-          offline: false,
-          action: mergeRes.strategy === "fast-forward-local" ? "pushed" : "merged",
-          source: pushed.source,
-          layers: resolvedLayers,
-          remoteLineCount: countNonEmptyLines(pushed.source),
-          connection: toConnectionView(activeGitHubConfig),
-          commits: log.commits,
-          error: null,
-        };
-      } catch (err) {
-        return {
-          ok: false,
-          offline: isNetworkError(err),
-          action: "error",
-          source: null,
-          layers: null,
-          remoteLineCount: 0,
-          connection: activeGitHubConfig ? toConnectionView(activeGitHubConfig) : null,
-          commits: [],
-          error: err instanceof Error ? err.message : "Could not pull from GitHub.",
-        };
-      }
-    }),
-);
-
-export const PushGitHubStudy = Command.make(
-  "PushGitHubStudy",
-  {
-    args: {
-      localSource: Schema.String,
-      layers: Schema.Array(OverlayLayerSchema),
-      message: Schema.String,
-    },
-  },
-  ({ localSource, layers, message }) =>
-    Effect.promise<GitHubSyncOutcome>(async () => {
-      if (!activeGitHubConfig) {
-        return {
-          ok: false,
-          offline: false,
-          action: "unchanged",
-          source: null,
-          layers: null,
-          remoteLineCount: 0,
-          connection: null,
-          commits: [],
-          error: null,
-        };
-      }
-      const sameSource =
-        activeGitHubConfig.baseSource !== null &&
-        !hasSemanticLeafChanges(activeGitHubConfig.baseSource, localSource);
-      const sameLayers = (activeGitHubConfig.syncedLayersSig ?? "") === computeLayersSignature(layers);
-      if (sameSource && sameLayers) {
-        return {
-          ok: true,
-          offline: false,
-          action: "unchanged",
-          source: null,
-          layers: null,
-          remoteLineCount: countNonEmptyLines(localSource),
-          connection: toConnectionView(activeGitHubConfig),
-          commits: [],
-          error: null,
-        };
-      }
-      try {
-        const formatFn = await getOptionalWasmFormatter();
-        const pushed = await pushRemoteStudyAndLayers(activeGitHubConfig, localSource, layers, message, {
-          formatFn,
-        });
-        activeGitHubConfig = pushed.config;
-        pendingRemoteContent = null;
-        pendingRemoteLayers = null;
-        await saveIdbGitHubConfig(activeGitHubConfig);
-        if (pushed.commitSha) {
-          void saveCachedRemoteSnapshot(snapshotCacheKey(activeGitHubConfig, pushed.commitSha), pushed.source);
-        }
-        const log = await fetchRemoteCommitLog(activeGitHubConfig).catch(() => ({
-          commits: [] as GitHubRemoteCommit[],
-          config: activeGitHubConfig!,
-        }));
-        activeGitHubConfig = log.config;
-        return {
-          ok: true,
-          offline: false,
-          action: pushed.status,
-          source: pushed.source,
-          layers: null,
-          remoteLineCount: countNonEmptyLines(pushed.source),
-          connection: toConnectionView(activeGitHubConfig),
-          commits: log.commits,
-          error: null,
-        };
-      } catch (err) {
-        return {
-          ok: false,
-          offline: isNetworkError(err),
-          action: "error",
-          source: null,
-          layers: null,
-          remoteLineCount: 0,
-          connection: activeGitHubConfig ? toConnectionView(activeGitHubConfig) : null,
-          commits: [],
-          error: err instanceof Error ? err.message : "Could not push commit to GitHub.",
-        };
-      }
-    }),
-);
-
-export interface GitHubCommitDiffResult {
-  readonly ok: boolean;
-  readonly sha: string;
-  readonly currentSource: string;
-  readonly parentSource: string;
-  readonly error: string | null;
-}
-
-export const FetchGitHubCommitDiff = Command.make(
-  "FetchGitHubCommitDiff",
-  {
-    args: {
-      sha: Schema.String,
-      parentSha: Schema.NullOr(Schema.String),
-    },
-  },
-  ({ sha, parentSha }) =>
-    Effect.promise<GitHubCommitDiffResult>(async () => {
-      if (!activeGitHubConfig) {
-        return { ok: false, sha, currentSource: "", parentSource: "", error: "No GitHub repository connected." };
-      }
-      try {
-        let cfg = activeGitHubConfig;
-        const curKey = snapshotCacheKey(cfg, sha);
-        let currentSource = await loadCachedRemoteSnapshot(curKey);
-        if (currentSource === null) {
-          const fetched = await fetchRemoteFileAtRef(cfg, sha);
-          cfg = fetched.config;
-          currentSource = fetched.content ?? "";
-          void saveCachedRemoteSnapshot(curKey, currentSource);
-        }
-
-        let parentSource = "";
-        if (parentSha) {
-          const parentKey = snapshotCacheKey(cfg, parentSha);
-          const cachedParent = await loadCachedRemoteSnapshot(parentKey);
-          if (cachedParent !== null) {
-            parentSource = cachedParent;
-          } else {
-            const fetchedParent = await fetchRemoteFileAtRef(cfg, parentSha);
-            cfg = fetchedParent.config;
-            parentSource = fetchedParent.content ?? "";
-            void saveCachedRemoteSnapshot(parentKey, parentSource);
-          }
-        }
-
-        if (cfg !== activeGitHubConfig) {
-          activeGitHubConfig = cfg;
-          await saveIdbGitHubConfig(activeGitHubConfig);
-        }
-        return { ok: true, sha, currentSource, parentSource, error: null };
-      } catch (err) {
-        return {
-          ok: false,
-          sha,
-          currentSource: "",
-          parentSource: "",
-          error: err instanceof Error ? err.message : "Could not load commit diff from GitHub.",
-        };
-      }
-    }),
-);
-
-export interface GitHubCommitRestoreResult {
-  readonly ok: boolean;
-  readonly sha: string;
-  readonly shortSha: string;
-  readonly message: string;
-  readonly source: string | null;
-  readonly error: string | null;
-}
-
-export const RestoreGitHubCommit = Command.make(
-  "RestoreGitHubCommit",
-  {
-    args: {
-      sha: Schema.String,
-      shortSha: Schema.String,
-      message: Schema.String,
-    },
-  },
-  ({ sha, shortSha, message }) =>
-    Effect.promise<GitHubCommitRestoreResult>(async () => {
-      if (!activeGitHubConfig) {
-        return {
-          ok: false,
-          sha,
-          shortSha,
-          message,
-          source: null,
-          error: "No GitHub repository connected.",
-        };
-      }
-      try {
-        let cfg = activeGitHubConfig;
-        const key = snapshotCacheKey(cfg, sha);
-        let content = await loadCachedRemoteSnapshot(key);
-        if (content === null) {
-          const fetched = await fetchRemoteFileAtRef(cfg, sha);
-          cfg = fetched.config;
-          content = fetched.content;
-          if (content !== null) {
-            void saveCachedRemoteSnapshot(key, content);
-          }
-        }
-        if (cfg !== activeGitHubConfig) {
-          activeGitHubConfig = cfg;
-          await saveIdbGitHubConfig(activeGitHubConfig);
-        }
-        if (content === null) {
-          return {
-            ok: false,
-            sha,
-            shortSha,
-            message,
-            source: null,
-            error: `File ${cfg.path} did not exist at commit ${shortSha}.`,
-          };
-        }
-        return { ok: true, sha, shortSha, message, source: content, error: null };
-      } catch (err) {
-        return {
-          ok: false,
-          sha,
-          shortSha,
-          message,
-          source: null,
-          error: err instanceof Error ? err.message : "Could not load historical commit from GitHub.",
-        };
-      }
-    }),
-);
-
-let debouncePushTimer: ReturnType<typeof setTimeout> | null = null;
-let debouncePushResolver: ((v: { readonly rev: number; readonly flush: boolean }) => void) | null = null;
-
-export const DebounceGitHubPush = Command.make(
-  "DebounceGitHubPush",
-  { args: { rev: Schema.Number, delayMs: Schema.Number } },
-  ({ rev, delayMs }) =>
-    Effect.promise<{ readonly rev: number; readonly flush: boolean }>(
-      () =>
-        new Promise((resolve) => {
-          if (debouncePushTimer !== null) {
-            clearTimeout(debouncePushTimer);
-            debouncePushTimer = null;
-          }
-          if (debouncePushResolver) {
-            debouncePushResolver({ rev: -1, flush: false });
-            debouncePushResolver = null;
-          }
-          debouncePushResolver = resolve;
-          debouncePushTimer = setTimeout(() => {
-            debouncePushTimer = null;
-            const r = debouncePushResolver;
-            debouncePushResolver = null;
-            r?.({ rev, flush: true });
-          }, delayMs);
-        }),
-    ),
-);
-
-export const DisconnectGitHub = Command.make("DisconnectGitHub", {}, () =>
-  Effect.promise(async () => {
-    activeGitHubConfig = null;
-    pendingRemoteContent = null;
-    pendingRemoteLayers = null;
-    pendingOAuthSession = null;
-    if (debouncePushTimer !== null) {
-      clearTimeout(debouncePushTimer);
-      debouncePushTimer = null;
-    }
-    await saveIdbGitHubConfig(null);
-    return Component.noop;
-  }),
 );
 
 export const LoadBookBsb = Command.make(
@@ -2302,11 +1221,11 @@ export const EnableColdBackupOAuthRepo = Command.make(
   ({ repoSlug, branch, path }) =>
     Effect.promise<ColdBackupActionOutcome>(async () => {
       if (!pendingOAuthSession) {
-        return { ok: false, status: null, source: null, error: "GitHub sign-in session expired. Click Connect GitHub again." };
+        return { ok: false, status: null, source: null, error: "GitHub sign-in session expired. Click Connect again." };
       }
       const slug = normalizeRepoSlug(repoSlug);
       if (!slug) {
-        return { ok: false, status: null, source: null, error: "Use owner/repo format (for example, yourname/bible-study)." };
+        return { ok: false, status: null, source: null, error: "Invalid repository selection." };
       }
       const session = pendingOAuthSession;
       const res = await liveAccountClient.configureColdBackup({
@@ -2318,12 +1237,9 @@ export const EnableColdBackupOAuthRepo = Command.make(
         accessToken: session.tokens.accessToken,
         refreshToken: session.tokens.refreshToken,
         expiresAt: session.tokens.expiresAt,
-        initialMode: "merge",
       });
       if (res.ok) {
         pendingOAuthSession = null;
-        // Clear any legacy browser-side GitHub sync config so UserLeafDO.alarm() is the single engine
-        activeGitHubConfig = null;
         await saveIdbGitHubConfig(null);
       }
       return {
@@ -2335,75 +1251,27 @@ export const EnableColdBackupOAuthRepo = Command.make(
     }),
 );
 
-export const EnableColdBackupToken = Command.make(
-  "EnableColdBackupToken",
-  {
-    args: {
-      repoSlug: Schema.String,
-      branch: Schema.String,
-      path: Schema.String,
-      token: Schema.String,
-    },
-  },
-  ({ repoSlug, branch, path, token }) =>
-    Effect.promise<ColdBackupActionOutcome>(async () => {
-      const slug = normalizeRepoSlug(repoSlug);
-      if (!slug) {
-        return { ok: false, status: null, source: null, error: "Use owner/repo format (for example, yourname/bible-study)." };
-      }
-      const cleanToken = token.trim();
-      if (!cleanToken) {
-        return { ok: false, status: null, source: null, error: "Paste a fine-grained GitHub token with Contents (Read & Write)." };
-      }
-      let login: string | null = null;
-      try {
-        login = (await verifyGitHubToken(cleanToken)).login;
-      } catch (err) {
-        return { ok: false, status: null, source: null, error: err instanceof Error ? err.message : "Invalid GitHub token." };
-      }
-      const res = await liveAccountClient.configureColdBackup({
-        owner: slug.owner,
-        repo: slug.repo,
-        branch: branch.trim() || "main",
-        path: normalizeRepoFilePath(path),
-        login,
-        accessToken: cleanToken,
-        refreshToken: null,
-        expiresAt: null,
-        initialMode: "merge",
-      });
-      if (res.ok) {
-        activeGitHubConfig = null;
-        await saveIdbGitHubConfig(null);
-      }
-      return {
-        ok: res.ok,
-        status: res.status ?? null,
-        source: res.source ?? null,
-        error: res.error ?? null,
-      };
-    }),
-);
+export interface ColdBackupHistoryOutcome {
+  readonly ok: boolean;
+  readonly commits: readonly ColdBackupCommit[];
+  readonly error: string | null;
+}
 
-export const RunColdBackupAction = Command.make(
-  "RunColdBackupAction",
-  { args: { action: Schema.Literals(["backup", "pull"]) } },
-  ({ action }) =>
-    Effect.promise<ColdBackupActionOutcome>(async () => {
-      const res = await liveAccountClient.runColdBackup(action);
-      return {
-        ok: res.ok,
-        status: res.status ?? null,
-        source: res.source ?? null,
-        error: res.error ?? null,
-      };
-    }),
+export const FetchColdBackupHistory = Command.make("FetchColdBackupHistory", {}, () =>
+  Effect.promise<ColdBackupHistoryOutcome>(async () => {
+    const res = await liveAccountClient.fetchColdBackupHistory(25);
+    return {
+      ok: res.ok,
+      commits: res.commits,
+      error: res.error ?? null,
+    };
+  }),
 );
 
 export const DisconnectColdBackup = Command.make("DisconnectColdBackup", {}, () =>
   Effect.promise<ColdBackupActionOutcome>(async () => {
     const res = await liveAccountClient.disconnectColdBackup();
-    activeGitHubConfig = null;
+    pendingOAuthSession = null;
     await saveIdbGitHubConfig(null);
     return {
       ok: res.ok,

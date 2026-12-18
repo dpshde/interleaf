@@ -49,12 +49,14 @@ import {
   COLD_BACKUP_META_KEY,
   computeNextBackupTime,
   encryptBackupSecret,
-  executeColdBackupSync,
+  executeColdBackupPush,
+  fetchColdBackupHistory,
   parseStoredColdBackup,
   sanitizeBranch,
   sanitizeRepoPath,
   sanitizeRepoSegment,
   toPublicColdBackupStatus,
+  type ColdBackupCommit,
   type ColdBackupConnectInput,
   type ColdBackupEnv,
   type ColdBackupRunResult,
@@ -546,24 +548,6 @@ export class UserLeafEngine {
     }
   }
 
-  private applyColdBackupMergedSource(userId: string, nextSource: string, kind: string): void {
-    const actor = this.getMeta("actor") || userActorFromName(this.getMeta("library_name"), userId);
-    const rev = this.bumpRev();
-    const leafRev = this.bumpLeafRev();
-    const entryCount = countParsedEntries(parseDocumentWasm(nextSource));
-    this.setMeta("source", nextSource);
-    this.recordLeafRev(leafRev, nextSource);
-    this.setMeta("last_direct_leaf_rev", String(rev));
-    this.sql.exec(
-      "INSERT INTO leaf_ops (op_id, actor, kind, summary, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-      `cold-${this.now()}-${Math.random().toString(36).slice(2, 8)}`,
-      actor,
-      kind,
-      JSON.stringify({ entryCount }),
-      this.now(),
-    );
-  }
-
   public async configureColdBackup(
     userId: string,
     input: ColdBackupConnectInput,
@@ -571,7 +555,7 @@ export class UserLeafEngine {
     this.ensureSchema();
     const encKey = this.coldBackupEnv.BACKUP_ENCRYPTION_KEY?.trim();
     if (!encKey) {
-      return { ok: false, error: "Automatic cold backup encryption is not configured on this server." };
+      return { ok: false, error: "Automatic backup encryption is not configured on this server." };
     }
     const owner = sanitizeRepoSegment(input.owner);
     const repo = sanitizeRepoSegment(input.repo);
@@ -610,18 +594,10 @@ export class UserLeafEngine {
       retryCount: 0,
     };
 
-    const mode =
-      input.initialMode === "pull"
-        ? "connect_pull"
-        : input.initialMode === "push"
-          ? "connect_push"
-          : "connect_merge";
-
-    const out = await executeColdBackupSync({
+    const out = await executeColdBackupPush({
       record: rec,
       localSource: currentSource,
       currentRev: this.currentRev(),
-      mode,
       env: this.coldBackupEnv,
       nowMs: this.now(),
       fetchImpl: this.fetchImpl,
@@ -629,13 +605,9 @@ export class UserLeafEngine {
 
     if (!out.result.ok) {
       // Do not persist broken credentials on initial connect failure
-      return { ok: false, error: out.result.error ?? "Could not connect GitHub cold backup." };
+      return { ok: false, error: out.result.error ?? "Could not connect GitHub backup." };
     }
 
-    if (out.result.mergedSource) {
-      this.applyColdBackupMergedSource(userId, out.result.mergedSource, "cold-backup-connect");
-      out.record.lastRevBackedUp = this.currentRev();
-    }
     this.writeColdBackupRecord(out.record);
     if (this.deleteAlarmFn) await Promise.resolve(this.deleteAlarmFn()).catch(() => undefined);
 
@@ -644,7 +616,7 @@ export class UserLeafEngine {
     this.broadcastFn({
       rev: snapshot.rev,
       leafRev: this.currentLeafRev(),
-      leafChanged: Boolean(out.result.mergedSource),
+      leafChanged: false,
       actor,
       snapshot,
     });
@@ -653,27 +625,21 @@ export class UserLeafEngine {
 
   public async runColdBackupNow(
     userId: string,
-    action: "backup" | "pull" = "backup",
   ): Promise<{ ok: boolean; result?: ColdBackupRunResult; snapshot?: UserLeafSnapshot; error?: string }> {
     this.ensureSchema();
     const rec = this.readColdBackupRecord();
-    if (!rec) return { ok: false, error: "GitHub cold backup is not connected." };
+    if (!rec) return { ok: false, error: "GitHub backup is not connected." };
     const currentSource = this.ensureInitializedLeaf(userId);
 
-    const out = await executeColdBackupSync({
+    const out = await executeColdBackupPush({
       record: rec,
       localSource: currentSource,
       currentRev: this.currentRev(),
-      mode: action,
       env: this.coldBackupEnv,
       nowMs: this.now(),
       fetchImpl: this.fetchImpl,
     });
 
-    if (out.result.ok && out.result.mergedSource) {
-      this.applyColdBackupMergedSource(userId, out.result.mergedSource, action === "pull" ? "cold-backup-pull" : "cold-backup-merge");
-      out.record.lastRevBackedUp = this.currentRev();
-    }
     this.writeColdBackupRecord(out.record);
     if (out.retryAfterMs && this.setAlarmFn) {
       await Promise.resolve(this.setAlarmFn(this.now() + out.retryAfterMs)).catch(() => undefined);
@@ -686,7 +652,7 @@ export class UserLeafEngine {
     this.broadcastFn({
       rev: snapshot.rev,
       leafRev: this.currentLeafRev(),
-      leafChanged: Boolean(out.result.ok && out.result.mergedSource),
+      leafChanged: false,
       actor,
       snapshot,
     });
@@ -695,6 +661,30 @@ export class UserLeafEngine {
       result: out.result,
       snapshot,
       ...(out.result.error ? { error: out.result.error } : {}),
+    };
+  }
+
+  public async getColdBackupHistory(
+    limit = 25,
+  ): Promise<{ ok: boolean; commits: ColdBackupCommit[]; error?: string }> {
+    this.ensureSchema();
+    const rec = this.readColdBackupRecord();
+    if (!rec) return { ok: true, commits: [] };
+
+    const out = await fetchColdBackupHistory({
+      record: rec,
+      env: this.coldBackupEnv,
+      nowMs: this.now(),
+      limit,
+      fetchImpl: this.fetchImpl,
+    });
+    if (out.record.encryptedToken !== rec.encryptedToken || out.record.tokenExpiresAt !== rec.tokenExpiresAt) {
+      this.writeColdBackupRecord(out.record);
+    }
+    return {
+      ok: out.ok,
+      commits: out.commits,
+      ...(out.error ? { error: out.error } : {}),
     };
   }
 
@@ -716,7 +706,7 @@ export class UserLeafEngine {
 
   /**
    * Cloudflare Durable Object `alarm()` handler — automatically commits any dirty
-   * `.leaf` edits to the user's configured GitHub cold-storage repository.
+   * `.leaf` edits one-way from `UserLeafDO` to the user's configured GitHub backup repository.
    */
   public async handleAlarm(): Promise<ColdBackupRunResult | null> {
     this.ensureSchema();
@@ -724,20 +714,15 @@ export class UserLeafEngine {
     if (!rec || !rec.dirty) return null;
     const userId = this.getMeta("user_id") ?? "";
     const currentSource = this.ensureInitializedLeaf(userId);
-    const out = await executeColdBackupSync({
+    const out = await executeColdBackupPush({
       record: rec,
       localSource: currentSource,
       currentRev: this.currentRev(),
-      mode: "backup",
       env: this.coldBackupEnv,
       nowMs: this.now(),
       fetchImpl: this.fetchImpl,
     });
 
-    if (out.result.ok && out.result.mergedSource) {
-      this.applyColdBackupMergedSource(userId, out.result.mergedSource, "cold-backup-alarm-merge");
-      out.record.lastRevBackedUp = this.currentRev();
-    }
     this.writeColdBackupRecord(out.record);
     if (out.retryAfterMs && this.setAlarmFn) {
       await Promise.resolve(this.setAlarmFn(this.now() + out.retryAfterMs)).catch(() => undefined);
@@ -747,7 +732,7 @@ export class UserLeafEngine {
     this.broadcastFn({
       rev: snapshot.rev,
       leafRev: this.currentLeafRev(),
-      leafChanged: Boolean(out.result.ok && out.result.mergedSource),
+      leafChanged: false,
       actor,
       snapshot,
     });
@@ -2263,10 +2248,18 @@ export class UserLeafEngine {
       return jsonResp({ revoked: true });
     }
 
-    // 12b. Automatic GitHub Cold-Storage Backup (DO Alarm)
+    // 12b. Automatic one-way GitHub Backup (DO Alarm)
     if (path === "/api/me/backup/github" && method === "GET") {
       if (!hasReadScope(token.scopes)) return jsonResp({ error: "insufficient_scope" }, 403);
       return jsonResp(this.getColdBackupStatus());
+    }
+
+    if (path === "/api/me/backup/github/history" && method === "GET") {
+      if (!hasReadScope(token.scopes)) return jsonResp({ error: "insufficient_scope" }, 403);
+      const rawLimit = Number(url.searchParams.get("limit") ?? "25");
+      const limit = Number.isFinite(rawLimit) ? rawLimit : 25;
+      const res = await this.getColdBackupHistory(limit);
+      return jsonResp(res, res.ok ? 200 : 400);
     }
 
     if (path === "/api/me/backup/github" && method === "PUT") {
@@ -2284,8 +2277,6 @@ export class UserLeafEngine {
         accessToken: body.accessToken,
         refreshToken: typeof body.refreshToken === "string" ? body.refreshToken : null,
         expiresAt: typeof body.expiresAt === "number" ? body.expiresAt : null,
-        initialMode:
-          body.initialMode === "pull" || body.initialMode === "push" ? body.initialMode : "merge",
       });
       return jsonResp(res, res.ok ? 200 : 400);
     }
@@ -2293,8 +2284,10 @@ export class UserLeafEngine {
     if (path === "/api/me/backup/github/run" && method === "POST") {
       if (!hasLeafWriteScope(token.scopes)) return jsonResp({ error: "insufficient_scope" }, 403);
       const body = (await request.json().catch(() => ({}))) as { action?: string } | null;
-      const action = body?.action === "pull" ? "pull" : "backup";
-      const res = await this.runColdBackupNow(userId, action);
+      if (body?.action === "pull") {
+        return jsonResp({ ok: false, error: "GitHub integration is backup-only; pulling from GitHub is not supported." }, 400);
+      }
+      const res = await this.runColdBackupNow(userId);
       return jsonResp(res, res.ok ? 200 : 400);
     }
 

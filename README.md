@@ -60,19 +60,18 @@ Separated by change rate so the durable core stays small and finishable while br
   * **Zero-account read-only share links (`/s#...`):** Share your full `.leaf` file or any query-filtered subsection (chapter, book, `#tag`, Strong's, or verse text search) via a self-contained compressed URL fragment — zero server storage, zero query clutter for the recipient, and an instant **Pretty / Raw `.leaf`** toggle.
   * **Zero-account migration wedge:** Drop a Logos, YouVersion, `route.bible` (`.jsonl`), Obsidian/Markdown, CSV, TSK, or `.leaf` file anywhere onto the reader to start reading locally in seconds—no login or DSL syntax required.
   * **Always-live personal `.leaf` sync (`route.bible` + Interleaf):** Sign in once with `route.bible` (OAuth 2.1 + PKCE) and your personal `.leaf` file in `UserLeafDO` stays live automatically across `route.bible` highlights, notes, reading schedules, and Interleaf over Hibernatable WebSockets—zero rooms to start or join.
-  * Syntax-highlighted raw `.leaf` drawer with autocomplete, `Format`, auto-ordering (`canonical`, `chronological`, `recent`, `date-added`, `date-modified`), reading font picker (`Newsreader`, `Literata`, `Sans`, `Mono`), multi-format import with choice to **merge into one file with `#tags`** or **mount as toggleable overlay layers**, **local-first `IndexedDB` storage** out of the box, **one-click export** (`.leaf`, clean Markdown `.md`, Obsidian `.md` with `[[wikilinks]]`, and portable Git `.bundle`), **zero-account Obsidian / local folder sync** (File System Access API), local **snapshot history + restore**, and **optional** browser-direct GitHub sync (collapsed by default).
+  * Syntax-highlighted raw `.leaf` drawer with autocomplete, `Format`, auto-ordering (`canonical`, `chronological`, `recent`, `date-added`, `date-modified`), reading font picker (`Newsreader`, `Literata`, `Sans`, `Mono`), multi-format import with choice to **merge into one file with `#tags`** or **mount as toggleable overlay layers**, **local-first `IndexedDB` storage** out of the box, **one-click export** (`.leaf`, clean Markdown `.md`, Obsidian `.md` with `[[wikilinks]]`, and portable Git `.bundle`), **zero-account Obsidian / local folder sync** (File System Access API), read-only **history log**, and **automatic one-way GitHub backup**.
 
-### Optional GitHub Sync (Quiet Opt-In, Zero Database)
+### Automatic GitHub Backup (One-Way, Backup-Only)
 
-Normal readers never need a GitHub account—local-first storage, one-click `.leaf` / Markdown / Obsidian export, and local folder sync work out of the box. For readers who want optional cross-device sync via their own private GitHub repository, fine-grained single-repo GitHub tokens (`Contents: Read & Write`) work with zero server configuration. To enable 1-click **Connect GitHub** installation on your deployed Cloudflare Worker, register a GitHub App with **only** repository permission **`Contents: Read and write`** (with *"Request user authorization (OAuth) during installation"* enabled and Callback URL set to `https://<your-domain>/`) and set three Cloudflare Worker secrets:
+`UserLeafDO` (via `route.bible`) is the primary source of truth for cross-device live sync. Readers who also want an automatic Git archive in their own GitHub account simply authorize with GitHub OAuth and pick a repository—Interleaf incrementally commits canonical `.leaf` changes in the background via Durable Object alarms, with zero manual sync management, pull buttons, or conflict dialogs. Versions are presented as a read-only history log. To enable GitHub OAuth on your deployed Cloudflare Worker, register a GitHub App with **only** repository permission **`Contents: Read and write`** (with *"Request user authorization (OAuth) during installation"* enabled and Callback URL set to `https://<your-domain>/`) and set these Cloudflare Worker secrets:
 
 ```bash
 bunx cf workers secrets update GITHUB_CLIENT_ID --worker interleaf --type secret_text --text "<client-id>"
 bunx cf workers secrets update GITHUB_CLIENT_SECRET --worker interleaf --type secret_text --text "<client-secret>"
 bunx cf workers secrets update GITHUB_APP_SLUG --worker interleaf --type secret_text --text "<app-slug>"
+bunx cf workers secrets update BACKUP_ENCRYPTION_KEY --worker interleaf --type secret_text --text "<random-secret>"
 ```
-
-Interleaf's Worker remains 100% stateless—it only exchanges and refreshes GitHub OAuth codes, while every `.leaf` read and commit goes directly from the reader's browser to their own private repository.
 
 ---
 

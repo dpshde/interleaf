@@ -2,8 +2,6 @@ import { Schema } from "effect";
 import { Command, type Component, UiSchema, type View } from "effect/ui";
 import { Html, HtmlCommand } from "effect/ui/html";
 import {
-  DebounceGitHubPush,
-  type GitHubSyncOutcome,
   LoadBookBsb,
   LoadBookKjv,
   LoadStudyTools,
@@ -12,7 +10,6 @@ import {
   SendAccountEdit,
 } from "../storage";
 import { formatActorDisplay } from "../core/actor-display";
-import { computeLayersSignature } from "../core/github-sync";
 import { hasSemanticLeafChanges, resolveCommitMessage } from "../core/workspace";
 import {
   buildVerseRange,
@@ -125,19 +122,8 @@ export const ImportErrorState = Schema.Struct({
   warnings: Schema.Array(Schema.String),
 });
 
-export const GitHubSyncStatus = Schema.Literals([
-  "disconnected",
-  "connecting",
-  "picking_repo",
-  "needs_init",
-  "needs_choice",
-  "syncing",
-  "synced",
-  "pending",
-  "offline",
-  "error",
-]);
-export type GitHubSyncStatus = typeof GitHubSyncStatus.Type;
+export const GitHubOAuthStep = Schema.Literals(["idle", "connecting", "picking_repo"]);
+export type GitHubOAuthStep = typeof GitHubOAuthStep.Type;
 
 export const GitHubRepoItem = Schema.Struct({
   fullName: Schema.String,
@@ -147,33 +133,13 @@ export const GitHubRepoItem = Schema.Struct({
   isPrivate: Schema.Boolean,
 });
 
-export const GitHubRemoteCommitItem = Schema.Struct({
+export const ColdBackupCommitItem = Schema.Struct({
   sha: Schema.String,
   shortSha: Schema.String,
-  parentSha: Schema.NullOr(Schema.String),
   message: Schema.String,
   author: Schema.String,
   timestampSec: Schema.Number,
   htmlUrl: Schema.String,
-});
-
-export const GitHubLoadedDiff = Schema.Struct({
-  sha: Schema.String,
-  currentSource: Schema.String,
-  parentSource: Schema.String,
-});
-
-export const GitHubConnectionInfo = Schema.Struct({
-  login: Schema.String,
-  owner: Schema.String,
-  repo: Schema.String,
-  branch: Schema.String,
-  path: Schema.String,
-  lastSyncedAt: Schema.NullOr(Schema.Number),
-  autoSync: Schema.Boolean,
-  remoteExists: Schema.Boolean,
-  syncedSource: Schema.NullOr(Schema.String),
-  syncedLayersSig: Schema.String,
 });
 
 export const QuickRuleMode = Schema.Literals(["strongs", "phrase"]);
@@ -213,7 +179,6 @@ export const Model = Schema.Struct({
   // Optional read-only overlay layers (empty by default so single-file + tags stays zero-clutter)
   layers: Schema.Array(OverlayLayer),
   commits: Schema.Array(StudyCommit),
-  commitDraft: Schema.String,
   expandedCommitId: Schema.NullOr(Schema.String),
   pendingImport: Schema.NullOr(PendingImport),
   importError: Schema.NullOr(ImportErrorState),
@@ -318,7 +283,7 @@ export const Model = Schema.Struct({
   accountNotesCount: Schema.Number,
   accountReadsCount: Schema.Number,
   accountError: Schema.NullOr(Schema.String),
-  // Automatic GitHub cold-storage backup managed by UserLeafDO.alarm()
+  // Automatic one-way GitHub backup managed by UserLeafDO.alarm()
   coldBackupConnected: Schema.Boolean,
   coldBackupOwner: Schema.NullOr(Schema.String),
   coldBackupRepo: Schema.NullOr(Schema.String),
@@ -326,38 +291,24 @@ export const Model = Schema.Struct({
   coldBackupPath: Schema.String,
   coldBackupDirty: Schema.Boolean,
   coldBackupLastAt: Schema.NullOr(Schema.Number),
+  coldBackupLastCommitSha: Schema.NullOr(Schema.String),
   coldBackupBusy: Schema.Boolean,
   coldBackupError: Schema.NullOr(Schema.String),
+  coldBackupCommits: Schema.Array(ColdBackupCommitItem),
+  coldBackupHistoryLoading: Schema.Boolean,
+  coldBackupHistoryLoaded: Schema.Boolean,
   exportsSectionOpen: Schema.Boolean,
   // Local-first Obsidian / folder sync (File System Access API, zero accounts)
   obsFolderName: Schema.NullOr(Schema.String),
   obsLastSyncedAt: Schema.NullOr(Schema.Number),
   obsSyncing: Schema.Boolean,
   obsError: Schema.NullOr(Schema.String),
-  // Optional Single-Repo GitHub Sync (quiet opt-in; collapsed by default)
-  ghSectionOpen: Schema.Boolean,
+  // GitHub OAuth repo picker state (only used while connecting backup)
   ghOAuthEnabled: Schema.Boolean,
-  ghStatus: GitHubSyncStatus,
+  ghOAuthStep: GitHubOAuthStep,
   ghLogin: Schema.NullOr(Schema.String),
-  ghOwner: Schema.NullOr(Schema.String),
-  ghRepo: Schema.NullOr(Schema.String),
-  ghBranch: Schema.String,
-  ghPath: Schema.String,
-  ghAutoSync: Schema.Boolean,
-  ghRemoteExists: Schema.Boolean,
-  ghSyncedSource: Schema.NullOr(Schema.String),
-  ghSyncedLayersSig: Schema.String,
-  ghError: Schema.NullOr(Schema.String),
   ghRepos: Schema.Array(GitHubRepoItem),
-  ghRemoteCommits: Schema.Array(GitHubRemoteCommitItem),
-  ghLoadedDiff: Schema.NullOr(GitHubLoadedDiff),
-  ghLoadingDiffSha: Schema.NullOr(Schema.String),
-  ghRestoringSha: Schema.NullOr(Schema.String),
-  ghTokenFormOpen: Schema.Boolean,
-  ghRepoDraft: Schema.String,
-  ghBranchDraft: Schema.String,
-  ghPathDraft: Schema.String,
-  ghTokenDraft: Schema.String,
+  ghError: Schema.NullOr(Schema.String),
   syncEditRev: Schema.Number,
   // Reading preferences & lazy hydration state
   translation: Schema.Literals(["BSB", "KJV"]),
@@ -573,14 +524,12 @@ export const Msg = UiSchema.TaggedEnum({
     lastSyncedAt: Schema.NullOr(Schema.Number),
     error: Schema.NullOr(Schema.String),
   },
-  ToggleGitHubSection: {},
   ToggleExportsSection: {},
   ToggleExportMenu: {},
   OpenExportMenu: {},
   CloseExportMenu: {},
   QuickAddChapterNote: {},
   DismissImportError: {},
-  ColdBackupAction: { action: Schema.Literals(["backup", "pull"]) },
   ColdBackupDisconnect: {},
   ColdBackupDone: {
     ok: Schema.Boolean,
@@ -591,7 +540,13 @@ export const Msg = UiSchema.TaggedEnum({
     path: Schema.NullOr(Schema.String),
     dirty: Schema.Boolean,
     lastBackedUpAt: Schema.NullOr(Schema.Number),
+    lastCommitSha: Schema.NullOr(Schema.String),
     nextBackupAt: Schema.NullOr(Schema.Number),
+    error: Schema.NullOr(Schema.String),
+  },
+  ColdBackupHistoryLoaded: {
+    ok: Schema.Boolean,
+    commits: Schema.Array(ColdBackupCommitItem),
     error: Schema.NullOr(Schema.String),
   },
   DismissWelcome: {},
@@ -620,6 +575,7 @@ export const Msg = UiSchema.TaggedEnum({
         path: Schema.String,
         dirty: Schema.Boolean,
         lastBackedUpAt: Schema.NullOr(Schema.Number),
+        lastCommitSha: Schema.NullOr(Schema.String),
         nextBackupAt: Schema.NullOr(Schema.Number),
         lastError: Schema.NullOr(Schema.String),
       }),
@@ -628,10 +584,7 @@ export const Msg = UiSchema.TaggedEnum({
   },
   OpenGraphView: { tab: Schema.Literals(["xrefs", "history"]) },
   OpenRoute: { url: Schema.String },
-  CommitDraftInput: { value: Schema.String },
   ToggleCommitDiff: { id: Schema.String },
-  SaveCommitSnapshot: {},
-  RestoreCommit: { id: Schema.String },
   ImportLeaf: {},
   OpenPasteImport: {},
   ClosePasteImport: {},
@@ -650,14 +603,13 @@ export const Msg = UiSchema.TaggedEnum({
   FoldLayerIntoPrimary: { id: Schema.String },
   CopySkillCurl: {},
   CopySkillMd: {},
-  // Single-Repo GitHub Sync & IndexedDB vault hydration
+  // Account sync, automatic GitHub backup OAuth & IndexedDB vault hydration
   OpenSyncPanel: {},
   VaultHydrated: {
     source: Schema.NullOr(Schema.String),
     layers: Schema.Array(OverlayLayer),
     commits: Schema.Array(StudyCommit),
     oauthEnabled: Schema.Boolean,
-    connection: Schema.NullOr(GitHubConnectionInfo),
     obsidianFolder: Schema.NullOr(
       Schema.Struct({
         folderName: Schema.String,
@@ -685,54 +637,9 @@ export const Msg = UiSchema.TaggedEnum({
     repos: Schema.Array(GitHubRepoItem),
     error: Schema.NullOr(Schema.String),
   },
-  GitHubToggleTokenForm: {},
-  GitHubRepoDraftInput: { value: Schema.String },
-  GitHubBranchDraftInput: { value: Schema.String },
-  GitHubPathDraftInput: { value: Schema.String },
-  GitHubTokenDraftInput: { value: Schema.String },
-  GitHubPickRepo: { fullName: Schema.String, branch: Schema.String },
-  GitHubConnectSubmit: {},
+  GitHubSelectBackupRepo: { fullName: Schema.String, branch: Schema.String },
+  GitHubCancelPicker: {},
   StartBlankStudy: {},
-  GitHubSyncNow: {},
-  GitHubBackgroundPull: {},
-  GitHubPushDebounceFired: { rev: Schema.Number, flush: Schema.Boolean },
-  GitHubSyncDone: {
-    ok: Schema.Boolean,
-    offline: Schema.Boolean,
-    action: Schema.Literals([
-      "connected",
-      "needs_init",
-      "needs_choice",
-      "pulled",
-      "pushed",
-      "merged",
-      "unchanged",
-      "error",
-    ]),
-    source: Schema.NullOr(Schema.String),
-    layers: Schema.NullOr(Schema.Array(OverlayLayer)),
-    remoteLineCount: Schema.Number,
-    connection: Schema.NullOr(GitHubConnectionInfo),
-    commits: Schema.Array(GitHubRemoteCommitItem),
-    error: Schema.NullOr(Schema.String),
-  },
-  ToggleRemoteCommitDiff: { sha: Schema.String, parentSha: Schema.NullOr(Schema.String) },
-  RemoteCommitDiffLoaded: {
-    ok: Schema.Boolean,
-    sha: Schema.String,
-    currentSource: Schema.String,
-    parentSource: Schema.String,
-    error: Schema.NullOr(Schema.String),
-  },
-  RestoreRemoteCommit: { sha: Schema.String, shortSha: Schema.String, message: Schema.String },
-  RemoteCommitRestored: {
-    ok: Schema.Boolean,
-    sha: Schema.String,
-    shortSha: Schema.String,
-    message: Schema.String,
-    source: Schema.NullOr(Schema.String),
-    error: Schema.NullOr(Schema.String),
-  },
   // Reading prefs & async lazy loaders
   SetTranslation: { translation: Schema.Literals(["BSB", "KJV"]) },
   SetV11n: { v11n: Schema.Literals(["eng", "org"]) },
@@ -1411,24 +1318,6 @@ export function appendCommitIfChanged(
   return [...commits.slice(-99), next];
 }
 
-export function isGitHubConnected(m: { readonly ghOwner: string | null; readonly ghRepo: string | null }): boolean {
-  return m.ghOwner !== null && m.ghRepo !== null;
-}
-
-export function mapSyncOutcome(res: GitHubSyncOutcome): Msg {
-  return Msg.GitHubSyncDone({
-    ok: res.ok,
-    offline: res.offline,
-    action: res.action,
-    source: res.source,
-    layers: res.layers ? [...res.layers] : null,
-    remoteLineCount: res.remoteLineCount,
-    connection: res.connection,
-    commits: [...res.commits],
-    error: res.error,
-  });
-}
-
 export function mapObsidianOutcome(res: ObsidianSyncOutcome): Msg {
   return Msg.ObsidianSyncDone({
     ok: res.ok,
@@ -1446,47 +1335,17 @@ export function mapObsidianOutcome(res: ObsidianSyncOutcome): Msg {
 export function persistSourceCmds(
   prev: Model,
   next: Model,
-  nextRev: number,
+  _nextRev: number,
   extra: readonly AppCmd[] = [],
 ): AppCmd[] {
   const cmds: AppCmd[] = [...extra, persistCmd(next)];
   const sourceChanged = hasSemanticLeafChanges(prev.source, next.source);
-  const changed =
-    sourceChanged ||
-    computeLayersSignature(next.layers) !== computeLayersSignature(prev.layers);
   const hasSyntaxErrors =
     sourceChanged && parseDocument(next.source).diagnostics.some((d) => d.severity === "error");
   if (prev.accountUserId && sourceChanged && !hasSyntaxErrors) {
     cmds.push(SendAccountEdit.make({ source: next.source }));
   }
-  if (
-    prev.ghAutoSync &&
-    isGitHubConnected(prev) &&
-    prev.ghStatus !== "needs_init" &&
-    prev.ghStatus !== "needs_choice" &&
-    changed
-  ) {
-    cmds.push(
-      DebounceGitHubPush.make({ rev: nextRev, delayMs: 2500 }).pipe(
-        Command.map((res) => Msg.GitHubPushDebounceFired(res)),
-      ),
-    );
-  }
   return cmds;
-}
-
-export function nextSyncStatusAfterEdit(
-  prev: Model,
-  nextSource: string,
-  nextLayers?: readonly OverlayLayer[],
-): GitHubSyncStatus {
-  const layersChanged =
-    nextLayers !== undefined && computeLayersSignature(nextLayers) !== computeLayersSignature(prev.layers);
-  if (!isGitHubConnected(prev) || (!hasSemanticLeafChanges(prev.source, nextSource) && !layersChanged)) {
-    return prev.ghStatus;
-  }
-  if (prev.ghStatus === "needs_init" || prev.ghStatus === "needs_choice") return prev.ghStatus;
-  return prev.ghStatus === "offline" ? "offline" : "pending";
 }
 
 export function sanitizeAuthorSlug(raw: string): string {

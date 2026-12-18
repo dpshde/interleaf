@@ -48,22 +48,21 @@ leaf merge studies/ --tag-from-file --order canonical --out all-in-one.leaf
 
 For example, notes from `romans-sermons.leaf` automatically gain `#romans-sermons` in the merged file.
 
-## Version Control, GitHub Sync & Portable Git Bundles
+## Version History, Automatic GitHub Backup & Portable Git Bundles
 
 Because `.leaf` is line-oriented plain text, standard Git works out of the box—every highlight, edit, and human `verified` stamp produces a readable `git diff`.
 
-### Cross-Device Sync with Your Own GitHub Repository
+### Automatic One-Way GitHub Backup
 
-Open the **History** tab in the Web Reader (or **Aa → Git Sync** on mobile) to connect a single private repository in your own GitHub account (for example, `you/bible-study`):
+Live cross-device sync is handled automatically by `UserLeafDO` (when signed in with `route.bible`). If you also want a durable Git archive in your own GitHub account, open **Sync & History** in the Web Reader, authorize via GitHub OAuth, and pick a private repository (for example, `you/bible-study`):
 
-- **Zero Interleaf storage or lock-in:** Your browser talks directly to `api.github.com` over HTTPS. Interleaf stores no copy of your study on its servers—your `.leaf` file and full commit history live inside your own GitHub repository from day one.
-- **Instant offline-first open (`IndexedDB`):** Your study and full commit history cache locally in `IndexedDB` so opening Scripture on a phone in a church basement takes 0 ms. Background checks use conditional `ETag` (`304 Not Modified`) polling, and edits auto-commit cleanly in the background.
-- **Automatic 3-way semantic `.leaf` merge:** If you highlight verses offline on your phone while an AI agent or laptop commits to the same file, Interleaf resolves `409 Conflict` automatically—preserving concurrent additions, respecting intentional deletions, and keeping human `verified` provenance stamps without merge-conflict markers.
+- **Set and forget (backup-only):** Interleaf commits canonical `.leaf` changes incrementally in the background via Durable Object alarms—you never have to pull, push, or resolve sync conflicts. `UserLeafDO` always remains the primary source of truth for sync.
+- **Read-only history log:** Each incremental backup commit summarizes the real study changes (marks, margin notes, cross-references, and reading logs) and appears as a calm, read-only history log with links to inspect commits on GitHub.
 - **50-year file scale:** Files larger than GitHub's 1 MB Contents API inline limit automatically stream via the Git Blobs API.
 
 ### Portable Offline Git Bundles (`.bundle`)
 
-Even without connecting GitHub, the **History** tab records local snapshots in `IndexedDB` and lets you restore any earlier commit in one click. Export a standard **Git v2 Bundle** (`interleaf-study.bundle`) anytime and clone it anywhere:
+Even without connecting GitHub, Interleaf records a local history log in `IndexedDB` and lets you export a standard **Git v2 Bundle** (`interleaf-study.bundle`) anytime and clone it anywhere:
 
 ```bash
 git clone interleaf-study.bundle my-study

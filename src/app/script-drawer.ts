@@ -9,6 +9,7 @@ import {
   ExportJsonFile,
   ExportLeafFile,
   ExportMarkdownFile,
+  FetchColdBackupHistory,
   FormatWithWasm,
   ImportLeafFile,
   ImportWithWasm,
@@ -50,10 +51,8 @@ import {
   getDerivedWorkspace,
   I,
   icon,
-  isGitHubConnected,
   type Model,
   Msg,
-  nextSyncStatusAfterEdit,
   type OrderModeVal,
   type OverlayLayer,
   persistCmd,
@@ -340,7 +339,6 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       presetId: "saved",
       commits: nextCommits,
       syncEditRev: nextRev,
-      ghStatus: nextSyncStatusAfterEdit($.model, nextSource),
     }).run(...persistSourceCmds($.model, nextModel, nextRev));
   },
   DeleteLines: ($, { startLine, endLine }) => {
@@ -351,7 +349,6 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       source: nextSource,
       presetId: "saved",
       syncEditRev: nextRev,
-      ghStatus: nextSyncStatusAfterEdit($.model, nextSource),
     }).run(...persistSourceCmds($.model, nextModel, nextRev));
   },
   ApplyGuideFix: ($, { line, code, fixId }) => {
@@ -379,7 +376,6 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       presetId: "saved",
       chapterEditorDraft: null,
       syncEditRev: nextRev,
-      ghStatus: nextSyncStatusAfterEdit($.model, nextSource),
     }).run(...persistSourceCmds($.model, nextModel, nextRev));
   },
   ApplyAllGuideFixes: ($) => {
@@ -413,16 +409,18 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       presetId: "saved",
       chapterEditorDraft: null,
       syncEditRev: nextRev,
-      ghStatus: nextSyncStatusAfterEdit($.model, nextSource),
     }).run(...persistSourceCmds($.model, nextModel, nextRev));
   },
   SetScriptTab: ($, { tab }) => {
+    const shouldFetchHistory =
+      tab === "history" && $.model.coldBackupConnected && !$.model.coldBackupHistoryLoading;
     const step = $.evolve({
       openPanel: "script",
       scriptTab: tab,
       copiedItem: null,
       exportMenuOpen: false,
       recordingShortcutId: null,
+      ...(shouldFetchHistory ? { coldBackupHistoryLoading: true } : {}),
     });
     const cmds: AppCmd[] = [];
     if (!getStudyTools()) {
@@ -430,6 +428,19 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
     }
     if (tab === "spec" && $.model.skillMd === null) {
       cmds.push(LoadSkillMd.make().pipe(Command.map((content) => Msg.SkillMdLoaded({ content }))));
+    }
+    if (shouldFetchHistory) {
+      cmds.push(
+        FetchColdBackupHistory.make().pipe(
+          Command.map((res) =>
+            Msg.ColdBackupHistoryLoaded({
+              ok: res.ok,
+              commits: [...res.commits],
+              error: res.error,
+            }),
+          ),
+        ),
+      );
     }
     return cmds.length > 0 ? step.run(...cmds) : step;
   },
@@ -482,7 +493,6 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
         editorCompleteOpen: items.length > 0,
         editorCompleteIndex: 0,
         syncEditRev: nextRev,
-        ghStatus: nextSyncStatusAfterEdit($.model, nextSource),
       }).run(...persistSourceCmds($.model, nextModel, nextRev));
     }
     return $.evolve({
@@ -494,7 +504,6 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       editorCompleteOpen: items.length > 0,
       editorCompleteIndex: 0,
       syncEditRev: nextRev,
-      ghStatus: nextSyncStatusAfterEdit($.model, value),
     }).run(...persistSourceCmds($.model, { ...$.model, source: value, presetId: "saved", syncEditRev: nextRev }, nextRev));
   },
   EditorCursorMoved: ($, { cursor }) => $.evolve({ editorCursor: cursor }),
@@ -545,7 +554,6 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
         editorCompleteOpen: false,
         editorCompleteIndex: 0,
         syncEditRev: nextRev,
-        ghStatus: nextSyncStatusAfterEdit($.model, nextSource),
       }).run(...persistSourceCmds($.model, nextModel, nextRev, focusCmds));
     }
     return $.evolve({
@@ -556,7 +564,6 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       editorCompleteOpen: false,
       editorCompleteIndex: 0,
       syncEditRev: nextRev,
-      ghStatus: nextSyncStatusAfterEdit($.model, nextActiveText),
     }).run(...persistSourceCmds($.model, nextModel, nextRev, focusCmds));
   },
   EditorCompleteMove: ($, { delta }) => {
@@ -639,7 +646,6 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
         editorCompleteOpen: keepOpen,
         editorCompleteIndex: 0,
         syncEditRev: nextRev,
-        ghStatus: nextSyncStatusAfterEdit($.model, nextSource),
       }).run(
         ...persistSourceCmds($.model, nextModel, nextRev, [
           HtmlCommand.focus(ScriptEditorRef, () => Msg.Noop()),
@@ -656,7 +662,6 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       editorCompleteOpen: keepOpen,
       editorCompleteIndex: 0,
       syncEditRev: nextRev,
-      ghStatus: nextSyncStatusAfterEdit($.model, nextActiveText),
     }).run(
       ...persistSourceCmds($.model, nextAllModel, nextRev, [
         HtmlCommand.focus(ScriptEditorRef, () => Msg.Noop()),
@@ -944,7 +949,6 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       pasteImportDraft: "",
       exportMenuOpen: false,
       syncEditRev: nextRev,
-      ghStatus: nextSyncStatusAfterEdit($.model, combined),
     }).run(...persistSourceCmds($.model, nextModel, nextRev));
   },
   CommitImportLayer: ($) => {
@@ -975,7 +979,6 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       pasteImportDraft: "",
       exportMenuOpen: false,
       syncEditRev: nextRev,
-      ghStatus: nextSyncStatusAfterEdit($.model, $.model.source, nextLayers),
     }).run(...persistSourceCmds($.model, nextModel, nextRev));
   },
   CommitImportReplace: ($) => {
@@ -1002,7 +1005,6 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       exportMenuOpen: false,
       openPanel: hasErr ? "script" : "none",
       syncEditRev: nextRev,
-      ghStatus: nextSyncStatusAfterEdit($.model, nextSource),
     }).run(...persistSourceCmds($.model, nextModel, nextRev));
   },
   CancelImport: ($) => $.evolve({ pendingImport: null }),
@@ -1017,7 +1019,6 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
     return $.evolve({
       layers: nextLayers,
       syncEditRev: nextRev,
-      ghStatus: nextSyncStatusAfterEdit($.model, $.model.source, nextLayers),
     }).run(...persistSourceCmds($.model, nextModel, nextRev));
   },
   FoldLayerIntoPrimary: ($, { id }) => {
@@ -1060,7 +1061,6 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       layers: nextLayers,
       commits: nextCommits,
       syncEditRev: nextRev,
-      ghStatus: nextSyncStatusAfterEdit($.model, combined, nextLayers),
     }).run(...persistSourceCmds($.model, nextModel, nextRev));
   },
   CopySkillCurl: ($) =>
@@ -1582,8 +1582,8 @@ export function renderScriptDrawer(
   if (model.openPanel !== "script") return null;
   const { doc, allTags } = ws;
   const historyCount =
-    isGitHubConnected(model) && model.ghRemoteCommits.length > 0
-      ? model.ghRemoteCommits.length
+    model.coldBackupConnected && model.coldBackupCommits.length > 0
+      ? model.coldBackupCommits.length
       : model.commits.length;
   const hasImportOverlay = Boolean(model.pasteImportOpen || model.importError || model.pendingImport);
   const isDrilledIn = model.scriptTab !== "source" || hasImportOverlay;
@@ -1613,13 +1613,11 @@ export function renderScriptDrawer(
 
   const syncSummary = model.accountUserId
     ? model.accountStatus === "connected"
-      ? `Live · ${historyCount}`
-      : `Syncing · ${historyCount}`
-    : isGitHubConnected(model)
-      ? `GitHub · ${historyCount}`
-      : model.obsFolderName
-        ? `Folder · ${historyCount}`
-        : `${historyCount}`;
+      ? historyCount > 0 ? `Live · ${historyCount}` : "Live"
+      : "Syncing"
+    : model.obsFolderName
+      ? `Folder · ${historyCount}`
+      : `${historyCount}`;
   const isSyncLive = Boolean(model.accountUserId && model.accountStatus === "connected");
 
   return h.div

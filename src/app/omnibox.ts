@@ -67,7 +67,6 @@ import {
   type IconName,
   type Model,
   Msg,
-  nextSyncStatusAfterEdit,
   OmniInputRef,
   OmniRowRef,
   type Panel,
@@ -244,9 +243,7 @@ function getCachedOmniEntries(model: Model): OmniEntriesResult {
     model.viewV11n,
     model.accountUserId ?? "",
     model.accountUserName ?? "",
-    model.ghOwner,
-    model.ghRepo,
-    model.ghPath,
+    model.coldBackupConnected ? `${model.coldBackupOwner ?? ""}/${model.coldBackupRepo ?? ""}` : "",
     model.obsFolderName ?? "",
     model.authorId,
   ].join("\u0001");
@@ -807,29 +804,29 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
           },
     },
     {
-      match: ["github", "sync", "cloud", "repo", "remote", "devices"],
+      match: ["github", "backup", "git", "repo", "history"],
       entry:
-        model.ghOwner && model.ghRepo
+        model.coldBackupConnected && model.coldBackupOwner && model.coldBackupRepo
           ? {
-              id: "a:github-sync",
+              id: "a:github-backup",
               kind: "action",
               badge: "",
-              icon: "refresh",
-              ctaLabel: "Sync",
+              icon: "gitBranch",
+              ctaLabel: "History",
               section: "Actions",
-              title: `Sync with GitHub (${model.ghOwner}/${model.ghRepo})`,
-              subtitle: `Pull & merge ${model.ghPath} now`,
-              action: Msg.GitHubSyncNow(),
+              title: `GitHub backup (${model.coldBackupOwner}/${model.coldBackupRepo})`,
+              subtitle: "Automatic incremental backup — open history log",
+              action: Msg.OpenSyncPanel(),
             }
           : {
               id: "a:github-connect",
               kind: "action",
               badge: "",
               icon: "gitBranch",
-              ctaLabel: "Connect",
+              ctaLabel: "Backup",
               section: "Actions",
-              title: "Connect GitHub repository",
-              subtitle: "Optional browser-direct sync with your private Git repo with automatic merge",
+              title: "GitHub backup",
+              subtitle: "Connect a private GitHub repository for automatic incremental backup",
               action: Msg.OpenSyncPanel(),
             },
     },
@@ -1849,7 +1846,6 @@ export function makeOmniboxHandlers(dispatch: AppDispatcher): AppHandlerMap<Omni
       openPanel: "none",
       filterPickerOpen: false,
       syncEditRev: nextRev,
-      ghStatus: nextSyncStatusAfterEdit($.model, nextSource),
     }).run(...persistSourceCmds($.model, nextModel, nextRev));
   },
   };

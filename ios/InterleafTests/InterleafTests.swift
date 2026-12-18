@@ -272,10 +272,6 @@ No condemnation in Christ Jesus.
         store.startBlankStudy()
         XCTAssertEqual(store.source, syncedSource)
 
-        let olderCommit = StudyCommit(id: "c:old", message: "Old", timestampSec: 1, source: "by human:reader\n", layers: [])
-        store.restoreCommit(olderCommit)
-        XCTAssertEqual(store.source, syncedSource)
-
         store.pendingImport = PendingImportState(
             filename: "other.leaf",
             format: "leaf",

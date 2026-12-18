@@ -298,14 +298,18 @@ assert(sModel.openPanel === "none", "ClosePanels returns to Reader");
 sModel = step(sModel, { _tag: "SetScriptTab", tab: "source" }).model;
 assert(sModel.openPanel === "script" && sModel.scriptTab === "source", "SetScriptTab(source) opens raw source directly from Reader");
 sModel = step(sModel, { _tag: "SetScriptTab", tab: "history" }).model;
-sModel = step(sModel, { _tag: "ToggleGitHubSection" }).model;
-assert(sModel.ghSectionOpen === true, "ToggleGitHubSection opens GitHub backup section");
 sModel = step(sModel, { _tag: "ToggleExportsSection" }).model;
-assert(sModel.exportsSectionOpen === true, "ToggleExportsSection opens Folder & snapshots");
-sModel = step(sModel, { _tag: "CommitDraftInput", value: "Test snapshot" }).model;
-const beforeCommits = sModel.commits.length;
-sModel = step(sModel, { _tag: "SaveCommitSnapshot" }).model;
-assert(sModel.commitDraft === "" && sModel.commits.length >= beforeCommits, "SaveCommitSnapshot clears draft");
+assert(sModel.exportsSectionOpen === true, "ToggleExportsSection opens Local folder section");
+const pickedRepoStep = step(
+  { ...sModel, accountUserId: "u_test", ghOAuthStep: "picking_repo" },
+  { _tag: "GitHubSelectBackupRepo", fullName: "dpshde/bible-study", branch: "main" },
+);
+assert(pickedRepoStep.model.coldBackupBusy === true && pickedRepoStep.model.ghOAuthStep === "connecting", "GitHubSelectBackupRepo immediately starts automatic backup setup");
+const cancelledPicker = step(
+  { ...sModel, ghOAuthStep: "picking_repo" },
+  { _tag: "GitHubCancelPicker" },
+).model;
+assert(cancelledPicker.ghOAuthStep === "idle", "GitHubCancelPicker closes repo picker");
 
 // Headless SSR render sanity check of initial Reader view + all 4 view slices via App.view
 const ssr = await Effect.runPromise(HtmlServer.renderToHtml(App, {}));

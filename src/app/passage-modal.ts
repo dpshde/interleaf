@@ -54,7 +54,6 @@ import {
   loadBooksForChapters,
   type Model,
   Msg,
-  nextSyncStatusAfterEdit,
   persistSourceCmds,
   renderAcList,
   renderNoteInlineSegments,
@@ -291,7 +290,6 @@ export const passageModalHandlers: AppHandlerMap<PassageMsgTag> = {
       editingNoteEnd: null,
       editingNoteDraft: "",
       syncEditRev: nextRev,
-      ghStatus: nextSyncStatusAfterEdit($.model, nextSource),
     }).run(...persistSourceCmds($.model, nextModel, nextRev));
   },
   CancelEditNote: ($) =>
@@ -405,7 +403,6 @@ export const passageModalHandlers: AppHandlerMap<PassageMsgTag> = {
       inlineCursor: 0,
       inlineCompleteOpen: false,
       syncEditRev: nextRev,
-      ghStatus: nextSyncStatusAfterEdit($.model, nextSource),
     }).run(...persistSourceCmds($.model, nextModel, nextRev));
   },
   QuickMark: ($, { style }) => {
@@ -434,7 +431,6 @@ export const passageModalHandlers: AppHandlerMap<PassageMsgTag> = {
       xrefPreview: null,
       isDragging: false,
       syncEditRev: nextRev,
-      ghStatus: nextSyncStatusAfterEdit($.model, nextSource),
     }).run(...persistSourceCmds($.model, nextModel, nextRev));
   },
   QuickAddXref: ($, { anchorRef, targetRef, bidirectional }) => {
@@ -454,7 +450,6 @@ export const passageModalHandlers: AppHandlerMap<PassageMsgTag> = {
       presetId: "saved",
       xrefPreview: null,
       syncEditRev: nextRev,
-      ghStatus: nextSyncStatusAfterEdit($.model, nextSource),
     }).run(...persistSourceCmds($.model, nextModel, nextRev));
   },
   OpenXrefPreview: ($, { anchorRef, targetRef }) => {
@@ -524,7 +519,6 @@ export const passageModalHandlers: AppHandlerMap<PassageMsgTag> = {
       source: nextSource,
       presetId: "saved",
       syncEditRev: nextRev,
-      ghStatus: nextSyncStatusAfterEdit($.model, nextSource),
     }).run(...persistSourceCmds($.model, nextModel, nextRev));
   },
   MarkReadToday: ($, { ref }) => {
@@ -536,7 +530,6 @@ export const passageModalHandlers: AppHandlerMap<PassageMsgTag> = {
       source: nextSource,
       presetId: "saved",
       syncEditRev: nextRev,
-      ghStatus: nextSyncStatusAfterEdit($.model, nextSource),
     }).run(...persistSourceCmds($.model, nextModel, nextRev));
   },
 

@@ -41,6 +41,15 @@ export interface ColdBackupStatus {
   readonly lastError: string | null;
 }
 
+export interface ColdBackupCommit {
+  readonly sha: string;
+  readonly shortSha: string;
+  readonly message: string;
+  readonly author: string;
+  readonly timestampSec: number;
+  readonly htmlUrl: string;
+}
+
 export interface AccountEvent {
   readonly type: "status" | "snapshot" | "sync_update" | "error";
   readonly status?: AccountSyncStatus;
@@ -771,10 +780,9 @@ export class LiveAccountClient {
     accessToken: string;
     refreshToken: string | null;
     expiresAt: number | null;
-    initialMode?: "merge" | "pull" | "push";
   }): Promise<{ ok: boolean; status?: ColdBackupStatus; source?: string; error?: string }> {
     const active = this.grant ?? loadSavedAccountGrant();
-    if (!active) return { ok: false, error: "Sign in with route.bible first to enable automatic GitHub cold backup." };
+    if (!active) return { ok: false, error: "Sign in with route.bible first to enable automatic GitHub backup." };
     try {
       const res = await fetch(`${active.origin}/api/me/backup/github`, {
         method: "PUT",
@@ -792,17 +800,16 @@ export class LiveAccountClient {
         error?: string;
       };
       if (!res.ok || !data.ok) {
-        return { ok: false, error: data.error || `Could not enable cold backup (${res.status}).` };
+        return { ok: false, error: data.error || `Could not enable GitHub backup (${res.status}).` };
       }
       if (typeof data.snapshot?.leafSource === "string") {
-        this.baseSource = data.snapshot.leafSource;
         this.emit({
           type: "sync_update",
           rev: data.snapshot.rev ?? 0,
           source: data.snapshot.leafSource,
           userId: data.snapshot.library?.id || active.userId,
           userName: data.snapshot.library?.name || active.userName,
-          self: false,
+          self: true,
           stats: extractStats(data.snapshot),
           coldBackup: data.snapshot.coldBackup ?? data.status,
         });
@@ -815,56 +822,42 @@ export class LiveAccountClient {
     } catch (err) {
       return {
         ok: false,
-        error: err instanceof Error ? err.message : "Network error enabling GitHub cold backup.",
+        error: err instanceof Error ? err.message : "Network error enabling GitHub backup.",
       };
     }
   }
 
-  public async runColdBackup(
-    action: "backup" | "pull",
-  ): Promise<{ ok: boolean; status?: ColdBackupStatus; source?: string; error?: string }> {
+  public async fetchColdBackupHistory(
+    limit = 25,
+  ): Promise<{ ok: boolean; commits: readonly ColdBackupCommit[]; error?: string }> {
     const active = this.grant ?? loadSavedAccountGrant();
-    if (!active) return { ok: false, error: "Not signed in to route.bible." };
+    if (!active) return { ok: false, commits: [], error: "Not signed in to route.bible." };
     try {
-      const res = await fetch(`${active.origin}/api/me/backup/github/run`, {
-        method: "POST",
+      const res = await fetch(`${active.origin}/api/me/backup/github/history?limit=${encodeURIComponent(String(limit))}`, {
+        method: "GET",
         headers: {
-          "Content-Type": "application/json",
           Accept: "application/json",
           Authorization: `Bearer ${active.accessToken}`,
         },
-        body: JSON.stringify({ action }),
       });
       const data = (await res.json().catch(() => ({}))) as {
         ok?: boolean;
-        snapshot?: ServerSnapshot;
+        commits?: ColdBackupCommit[];
         error?: string;
       };
-      if (typeof data.snapshot?.leafSource === "string") {
-        this.baseSource = data.snapshot.leafSource;
-        this.emit({
-          type: "sync_update",
-          rev: data.snapshot.rev ?? 0,
-          source: data.snapshot.leafSource,
-          userId: data.snapshot.library?.id || active.userId,
-          userName: data.snapshot.library?.name || active.userName,
-          self: false,
-          stats: extractStats(data.snapshot),
-          coldBackup: data.snapshot.coldBackup,
-        });
-      }
       if (!res.ok || !data.ok) {
         return {
           ok: false,
-          status: data.snapshot?.coldBackup,
-          error: data.error || `GitHub cold backup failed (${res.status}).`,
+          commits: [],
+          error: data.error || `Could not load backup history (${res.status}).`,
         };
       }
-      return { ok: true, status: data.snapshot?.coldBackup, source: data.snapshot?.leafSource };
+      return { ok: true, commits: Array.isArray(data.commits) ? data.commits : [] };
     } catch (err) {
       return {
         ok: false,
-        error: err instanceof Error ? err.message : "Network error running GitHub cold backup.",
+        commits: [],
+        error: err instanceof Error ? err.message : "Network error loading backup history.",
       };
     }
   }

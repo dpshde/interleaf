@@ -462,7 +462,7 @@ struct DisplaySettingsSheetView: View {
                             store.controlsTab = .history
                             store.openPanel = .controls
                         } label: {
-                            nativeSettingRow("Snapshots", palette: p) {
+                            nativeSettingRow("History", palette: p) {
                                 HStack(spacing: 6) {
                                     Text("\(store.commits.count)")
                                         .font(InterleafFonts.mono(13, weight: .medium))

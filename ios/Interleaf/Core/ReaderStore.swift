@@ -104,13 +104,17 @@ final class ReaderStore {
     var welcomeDismissed: Bool = false
     var toastMessage: String?
 
-    // route.bible Account & Live Sync
+    // route.bible Account & Live Sync (DO primary source) + read-only GitHub backup status/log
     var accountGrant: RouteBibleGrant?
     var accountSyncStatus: RouteBibleSyncStatus = .disconnected
     var accountAuthInFlight: Bool = false
     var accountError: String?
     var accountRev: Int = 0
     var accountStats: RouteBibleLeafStats?
+    var coldBackupStatus: RouteBibleColdBackupStatus?
+    var coldBackupCommits: [RouteBibleBackupCommit] = []
+    var coldBackupHistoryLoading: Bool = false
+    var coldBackupHistoryLoaded: Bool = false
     var isAccountWorkspace: Bool = false { didSet { persistState() } }
 
     // Reading preferences
@@ -750,6 +754,10 @@ final class ReaderStore {
         accountSyncStatus = .disconnected
         accountRev = 0
         accountStats = nil
+        coldBackupStatus = nil
+        coldBackupCommits = []
+        coldBackupHistoryLoading = false
+        coldBackupHistoryLoaded = false
         accountError = nil
         Task { @MainActor [weak self] in
             await self?.accountSync.signOut()
@@ -789,9 +797,10 @@ final class ReaderStore {
                 accountError = nil
             }
 
-        case .snapshot(let rev, let remoteSource, _, let userName, let stats):
+        case .snapshot(let rev, let remoteSource, _, let userName, let stats, let coldBackup):
             accountRev = rev
             accountStats = stats
+            applyColdBackupUpdate(coldBackup)
             accountError = nil
             if let current = accountGrant, userName != current.userName {
                 let updated = RouteBibleGrant(
@@ -823,9 +832,10 @@ final class ReaderStore {
                 }
             }
 
-        case .syncUpdate(let rev, let remoteSource, _, _, let isSelf, let stats):
+        case .syncUpdate(let rev, let remoteSource, _, _, let isSelf, let stats, let coldBackup):
             accountRev = rev
             if let stats { accountStats = stats }
+            applyColdBackupUpdate(coldBackup)
             accountError = nil
             if isAccountWorkspace && !remoteSource.isEmpty {
                 // Never overwrite active Raw `.leaf` buffer on self-ack echo or while user is mid-syntax edit
@@ -853,7 +863,37 @@ final class ReaderStore {
             if RouteBibleKeychain.load() == nil {
                 accountGrant = nil
                 accountSyncStatus = .disconnected
+                coldBackupStatus = nil
+                coldBackupCommits = []
+                coldBackupHistoryLoaded = false
                 isAccountWorkspace = false
+            }
+        }
+    }
+
+    private func applyColdBackupUpdate(_ next: RouteBibleColdBackupStatus?) {
+        guard let next else { return }
+        let prevSha = coldBackupStatus?.lastCommitSha
+        coldBackupStatus = next
+        if !next.connected {
+            coldBackupCommits = []
+            coldBackupHistoryLoaded = false
+            coldBackupHistoryLoading = false
+        } else if openPanel == .controls && controlsTab == .history && (!coldBackupHistoryLoaded || prevSha != next.lastCommitSha) {
+            loadColdBackupHistory()
+        }
+    }
+
+    func loadColdBackupHistory() {
+        guard coldBackupStatus?.connected == true, !coldBackupHistoryLoading else { return }
+        coldBackupHistoryLoading = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let fetched = await self.accountSync.fetchColdBackupHistory()
+            self.coldBackupHistoryLoading = false
+            self.coldBackupHistoryLoaded = true
+            if let fetched {
+                self.coldBackupCommits = fetched
             }
         }
     }
@@ -936,20 +976,6 @@ final class ReaderStore {
             }
         }
         return keptOldestFirst.reversed()
-    }
-
-    func restoreCommit(_ commit: StudyCommit) {
-        if isRouteBibleConnected {
-            InterleafHaptics.warning()
-            showToast("Sign out of route.bible to restore local snapshots")
-            return
-        }
-        presetId = "saved"
-        layers = commit.layers
-        source = commit.source
-        appendCommit(message: "Restored: \(commit.message)")
-        InterleafHaptics.success()
-        showToast("Restored snapshot")
     }
 
     // MARK: - Import & Layers

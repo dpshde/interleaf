@@ -48,10 +48,47 @@ struct RouteBibleLeafStats: Equatable, Sendable {
     let reads: Int
 }
 
+struct RouteBibleColdBackupStatus: Codable, Equatable, Sendable {
+    let configured: Bool
+    let connected: Bool
+    let owner: String?
+    let repo: String?
+    let branch: String
+    let path: String
+    let login: String?
+    let dirty: Bool
+    let lastBackedUpAt: Double?
+    let lastCommitSha: String?
+    let nextBackupAt: Double?
+    let lastError: String?
+
+    var repoSlug: String? {
+        guard let owner, let repo, !owner.isEmpty, !repo.isEmpty else { return nil }
+        return "\(owner)/\(repo)"
+    }
+
+    var repoFileURL: URL? {
+        guard let owner, let repo, !owner.isEmpty, !repo.isEmpty else { return nil }
+        let encodedBranch = branch.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? branch
+        return URL(string: "https://github.com/\(owner)/\(repo)/blob/\(encodedBranch)/\(path)")
+    }
+}
+
+struct RouteBibleBackupCommit: Codable, Equatable, Identifiable, Sendable {
+    let sha: String
+    let shortSha: String
+    let message: String
+    let author: String
+    let timestampSec: Int
+    let htmlUrl: String
+
+    var id: String { sha }
+}
+
 enum RouteBibleEvent: Sendable {
     case status(RouteBibleSyncStatus, userId: String?, userName: String?)
-    case snapshot(rev: Int, source: String, userId: String, userName: String, stats: RouteBibleLeafStats?)
-    case syncUpdate(rev: Int, source: String, userId: String, userName: String, isSelf: Bool, stats: RouteBibleLeafStats?)
+    case snapshot(rev: Int, source: String, userId: String, userName: String, stats: RouteBibleLeafStats?, coldBackup: RouteBibleColdBackupStatus?)
+    case syncUpdate(rev: Int, source: String, userId: String, userName: String, isSelf: Bool, stats: RouteBibleLeafStats?, coldBackup: RouteBibleColdBackupStatus?)
     case error(String)
 }
 
@@ -418,6 +455,7 @@ struct ServerSnapshotPayload: Decodable {
     let leafSource: String?
     let library: Library?
     let stats: Stats?
+    let coldBackup: RouteBibleColdBackupStatus?
     let highlights: [AnyCodablePlaceholder]?
     let blocks: [AnyCodablePlaceholder]?
     let xrefs: [AnyCodablePlaceholder]?
@@ -458,6 +496,12 @@ private struct HTTPSyncResponse: Decodable {
     let ok: Bool?
     let rev: Int?
     let snapshot: ServerSnapshotPayload?
+    let error: String?
+}
+
+private struct BackupHistoryResponse: Decodable {
+    let ok: Bool?
+    let commits: [RouteBibleBackupCommit]?
     let error: String?
 }
 
@@ -754,7 +798,8 @@ final class RouteBibleLiveSyncClient {
                 source: leaf,
                 userId: uid,
                 userName: uname,
-                stats: snap.extractStats()
+                stats: snap.extractStats(),
+                coldBackup: snap.coldBackup
             ))
 
         case "sync_update":
@@ -770,7 +815,8 @@ final class RouteBibleLiveSyncClient {
                 userId: snap.library?.id ?? active.userId,
                 userName: snap.library?.name ?? active.userName,
                 isSelf: isSelf,
-                stats: snap.extractStats()
+                stats: snap.extractStats(),
+                coldBackup: snap.coldBackup
             ))
             if isSelf { clearInFlight(opId: msg.opId) }
 
@@ -785,7 +831,8 @@ final class RouteBibleLiveSyncClient {
                 userId: snap.library?.id ?? active.userId,
                 userName: snap.library?.name ?? active.userName,
                 isSelf: true,
-                stats: snap.extractStats()
+                stats: snap.extractStats(),
+                coldBackup: snap.coldBackup
             ))
             clearInFlight(opId: msg.opId)
 
@@ -859,8 +906,30 @@ final class RouteBibleLiveSyncClient {
             userId: snap.library?.id ?? active.userId,
             userName: snap.library?.name ?? active.userName,
             isSelf: false,
-            stats: snap.extractStats()
+            stats: snap.extractStats(),
+            coldBackup: snap.coldBackup
         ))
+    }
+
+    func fetchColdBackupHistory(limit: Int = 25) async -> [RouteBibleBackupCommit]? {
+        guard let active = grant,
+              let url = URL(string: "\(active.origin)/api/me/backup/github/history?limit=\(limit)") else {
+            return nil
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        req.setValue("Bearer \(active.accessToken)", forHTTPHeaderField: "Authorization")
+
+        guard let (data, response) = try? await URLSession.shared.data(for: req),
+              let http = response as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode),
+              let decoded = try? JSONDecoder().decode(BackupHistoryResponse.self, from: data),
+              decoded.ok == true else {
+            return nil
+        }
+        return decoded.commits ?? []
     }
 
     private func hasActiveInFlight() -> Bool {
@@ -1019,7 +1088,8 @@ final class RouteBibleLiveSyncClient {
                 userId: snap.library?.id ?? active.userId,
                 userName: snap.library?.name ?? active.userName,
                 isSelf: !forceUnion,
-                stats: snap.extractStats()
+                stats: snap.extractStats(),
+                coldBackup: snap.coldBackup
             ))
         } else if let err = decoded?.error {
             onEvent?(.error(err))
