@@ -2470,7 +2470,110 @@ fn is_word_boundary_before(s: &str, idx: usize) -> bool {
     idx == 0 || !s.as_bytes()[idx - 1].is_ascii_alphanumeric()
 }
 
+fn starts_with_top_level_directive(text: &str) -> bool {
+    let t = text.trim_start();
+    t.starts_with("rule ")
+        || t.starts_with("chain ")
+        || t.starts_with("title ")
+        || t.starts_with("by ")
+        || t.starts_with("v11n ")
+        || t.starts_with("date ")
+}
+
+/// Auto-indents accepted script completions when the current line sits at column 0
+/// (`current_indent == 0`) but belongs indented inside an active block (`@REF`, `rule`,
+/// `chain`, or an open multi-line `note:` body). Already-indented lines and top-level
+/// directives (`@REF`, `rule`, `chain`, headers) are left untouched.
+fn auto_indent_script_result(
+    mut res: IntelliSenseResult,
+    source: &str,
+    line_start_byte: usize,
+    line_start_u16: usize,
+    current_indent: usize,
+    first_tok: &str,
+    trimmed: &str,
+    blk: &BlockContext,
+) -> IntelliSenseResult {
+    if current_indent > 0 || res.items.is_empty() {
+        return res;
+    }
+
+    let needed_indent: Option<&'static str> = if blk.open_note_indent.is_some()
+        && (trimmed.starts_with("- ") || trimmed.starts_with("[["))
+    {
+        Some("    ")
+    } else if matches!(first_tok, "mark" | "note" | "note:" | "xref" | "read")
+        || (blk.in_rule_block && matches!(first_tok, "where" | "tag"))
+        || (blk.in_chain_block
+            && !first_tok.is_empty()
+            && !first_tok.starts_with('@')
+            && !matches!(first_tok, "rule" | "chain" | "title" | "by" | "v11n" | "date"))
+    {
+        Some("  ")
+    } else {
+        None
+    };
+
+    let Some(indent) = needed_indent else {
+        return res;
+    };
+    let indent_u16 = indent.len();
+
+    for item in &mut res.items {
+        if item.replace_start < line_start_u16 {
+            continue;
+        }
+        if item.replace_start == line_start_u16 {
+            if item.insert_text.starts_with(' ')
+                || item.insert_text.starts_with('\t')
+                || item.insert_text.starts_with('\n')
+                || item.insert_text.starts_with('@')
+                || starts_with_top_level_directive(&item.insert_text)
+            {
+                continue;
+            }
+            item.insert_text = format!("{}{}", indent, item.insert_text);
+            item.caret_offset = item.caret_offset.saturating_add(indent_u16);
+        } else {
+            let (rep_start_byte, _) = utf16_to_byte(source, item.replace_start);
+            if rep_start_byte < line_start_byte || rep_start_byte > source.len() {
+                continue;
+            }
+            let before_rep = &source[line_start_byte..rep_start_byte];
+            item.insert_text = format!("{}{}{}", indent, before_rep, item.insert_text);
+            item.replace_start = line_start_u16;
+            item.caret_offset = item.caret_offset.saturating_add(indent_u16);
+        }
+    }
+    res
+}
+
 fn complete_script_mode(req: &IntelliSenseRequest) -> IntelliSenseResult {
+    let source = &req.text;
+    let (cursor_byte, _) = utf16_to_byte(source, req.cursor_utf16);
+    let line_start_byte = source[..cursor_byte].rfind('\n').map(|i| i + 1).unwrap_or(0);
+    let line_start_u16 = byte_to_utf16(source, line_start_byte);
+    let line_prefix = &source[line_start_byte..cursor_byte];
+    let before_line = &source[..line_start_byte];
+    let blk = scan_block_context(before_line);
+    let current_indent = line_prefix.len() - line_prefix.trim_start().len();
+    let trimmed = line_prefix.trim_start();
+    let first_tok = trimmed.split_whitespace().next().unwrap_or("");
+
+    let res = complete_script_mode_inner(req);
+    auto_indent_script_result(
+        res,
+        source,
+        line_start_byte,
+        line_start_u16,
+        current_indent,
+        first_tok,
+        trimmed,
+        &blk,
+    )
+}
+
+fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSenseResult {
     let source = &req.text;
     let doc_for_collect = req.source.as_deref().unwrap_or(source.as_str());
     let today = if req.today_iso.is_empty() {
@@ -2536,9 +2639,9 @@ fn complete_script_mode(req: &IntelliSenseRequest) -> IntelliSenseResult {
         };
     }
 
-    // 2. Inside multi-line `note:` prose body
+    // 2. Inside multi-line `note:` prose body (including col-0 `- ` / `[[` continuations that auto-indent)
     if let Some(ni) = blk.open_note_indent {
-        if current_indent > ni {
+        if current_indent > ni || (current_indent == 0 && (trimmed.starts_with("- ") || trimmed.starts_with("[["))) {
             if let Some(wl_pos) = line_prefix.rfind("[[") {
                 let after_wl = &line_prefix[wl_pos + 2..];
                 if !after_wl.contains("]]") {
@@ -2663,7 +2766,7 @@ fn complete_script_mode(req: &IntelliSenseRequest) -> IntelliSenseResult {
         }
 
         // 3d. Inside `mark <style> "<phrase>` -> suggest real verse phrases!
-        if is_indented && tokens.first() == Some(&"mark") && tokens.len() >= 2 {
+        if tokens.first() == Some(&"mark") && tokens.len() >= 2 {
             if let Some(q_pos) = line_prefix.rfind('"') {
                 let after_q = &line_prefix[q_pos + 1..];
                 let rep_start = line_start_u16 + byte_to_utf16(line_prefix, q_pos + 1);
@@ -3146,7 +3249,10 @@ fn complete_script_mode(req: &IntelliSenseRequest) -> IntelliSenseResult {
     let first_tok = tokens.first().copied().unwrap_or("");
     let lead = if ends_with_space || line_prefix.is_empty() { "" } else { " " };
 
-    if is_indented && blk.in_rule_block && (tokens.is_empty() || (tokens.len() == 1 && !ends_with_space)) {
+    if (is_indented || matches!(first_tok, "where" | "mark" | "tag"))
+        && blk.in_rule_block
+        && (tokens.is_empty() || (tokens.len() == 1 && !ends_with_space))
+    {
         let q = if ends_with_space { "" } else { partial_word };
         let st = if ends_with_space { cursor_u16 } else { word_start_u16 };
         let items: Vec<IntelliSenseItem> = [
@@ -4009,10 +4115,32 @@ fn complete_script_mode(req: &IntelliSenseRequest) -> IntelliSenseResult {
                 }
             }
         }
+        // 15a4. Leading `- bullet` at column 0 under an `@REF` block (forgetting indent + `note:`)
+        if blk.active_anchor.is_some() && blk.open_note_indent.is_none() {
+            if let Some(bullet_body) = trimmed.strip_prefix("- ") {
+                let b = bullet_body.trim();
+                if !b.is_empty() {
+                    let (linked_b, _) = format_prose_with_inline_ref(b);
+                    return IntelliSenseResult {
+                        context: "prose_note",
+                        label: "Outline note:".to_string(),
+                        items: vec![IntelliSenseItem::new(
+                            "note: (outline)",
+                            format!("  note:\n    - {}", linked_b),
+                            "Start indented multi-line note: with this bullet",
+                            "keyword",
+                            line_start_u16,
+                            cursor_u16,
+                        )
+                        .with_chain(false)],
+                    };
+                }
+            }
+        }
         if !line_prefix.is_empty()
             && !line_prefix
                 .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '@' || c == ' ' || c == '.')
+                .all(|c| c.is_ascii_alphanumeric() || c == '@' || c == ' ' || c == '.' || c == ':')
         {
             return IntelliSenseResult::empty();
         }
@@ -4023,13 +4151,69 @@ fn complete_script_mode(req: &IntelliSenseRequest) -> IntelliSenseResult {
         } else {
             req.active_actor.as_str()
         };
+        let single_word_alpha = !trimmed.contains(' ')
+            && !trimmed.contains('.')
+            && trimmed.chars().all(|c| c.is_ascii_alphabetic() || c == '@' || c == ':');
 
-        // On manual trigger inside an `@REF` block on a blank line, surface indented statements first!
-        if q.is_empty() && blk.active_anchor.is_some() {
-            items.push(IntelliSenseItem::new("mark", "  mark ", "Highlight in block", "keyword", cursor_u16, cursor_u16).with_chain(true));
-            items.push(IntelliSenseItem::new("note:", "  note:\n    ", "Add study note in block", "keyword", cursor_u16, cursor_u16).with_chain(false));
-            items.push(IntelliSenseItem::new("xref ->", "  xref -> ", "Cross-reference in block", "keyword", cursor_u16, cursor_u16).with_chain(true));
-            items.push(IntelliSenseItem::new("read", format!("  read {} ", today), "Log reading date", "keyword", cursor_u16, cursor_u16).with_chain(false));
+        // Inside an `@REF` block at column 0, surface auto-indented statements on blank manual trigger or prefix!
+        if blk.active_anchor.is_some() && (line_prefix.is_empty() || single_word_alpha) {
+            let block_cands: [(&str, String, &str, bool); 5] = [
+                ("mark", "  mark ".to_string(), "Highlight in block", true),
+                ("note:", "  note:\n    ".to_string(), "Add study note in block", false),
+                ("xref ->", "  xref -> ".to_string(), "Cross-reference in block", true),
+                ("xref <->", "  xref <-> ".to_string(), "Bidirectional cross-reference in block", true),
+                ("read", format!("  read {} ", today), "Log reading date", false),
+            ];
+            for (lbl, ins, detail, chain) in block_cands {
+                if q.is_empty() && lbl == "xref <->"{
+                    continue;
+                }
+                if matches_prefix(lbl, q) {
+                    items.push(
+                        IntelliSenseItem::new(lbl, ins, detail, "keyword", line_start_u16, cursor_u16)
+                            .with_chain(chain),
+                    );
+                }
+            }
+            if !q.is_empty() && tokens.len() == 1 && !ends_with_space {
+                let low = trimmed.to_ascii_lowercase();
+                if let Some(&(style, hint)) = MARK_STYLES.iter().find(|(s, _)| *s == low) {
+                    let anchor_lbl = blk
+                        .active_anchor
+                        .as_deref()
+                        .map(human_ref_label)
+                        .unwrap_or_default();
+                    items.push(
+                        IntelliSenseItem::new(
+                            format!("mark {}", style),
+                            format!("  mark {} ", style),
+                            format!("Highlight {} ({})", anchor_lbl, hint),
+                            "style",
+                            line_start_u16,
+                            cursor_u16,
+                        )
+                        .with_style(style)
+                        .with_chain(true),
+                    );
+                }
+            }
+        }
+
+        // Inside a `rule` block at column 0, surface auto-indented rule-body keywords on blank manual trigger or prefix!
+        if blk.in_rule_block && (line_prefix.is_empty() || single_word_alpha) {
+            let rule_cands: [(&str, &str, &str, bool); 3] = [
+                ("where", "  where ", "filter verses, notes, or marks (supports strongs = )", true),
+                ("mark gold #", "  mark gold #", "highlight matching verses with style + #tag", true),
+                ("tag #", "  tag #", "auto-tag matching notes or marks without adding a highlight", true),
+            ];
+            for (lbl, ins, detail, chain) in rule_cands {
+                if matches_prefix(lbl, q) {
+                    items.push(
+                        IntelliSenseItem::new(lbl, ins, detail, "keyword", line_start_u16, cursor_u16)
+                            .with_chain(chain),
+                    );
+                }
+            }
         }
 
         let default_anchor = match (req.scope.as_deref(), req.current_chapter.as_deref().filter(|c| !c.is_empty())) {
@@ -4038,8 +4222,8 @@ fn complete_script_mode(req: &IntelliSenseRequest) -> IntelliSenseResult {
                 let bk = ch.split('.').next().unwrap_or(ch);
                 (format!("@{}.", bk), format!("@{}.", bk), format!("New block in {}", bk), true)
             }
-            (_, Some(ch)) => (format!("@{}.1", ch), format!("@{}.1", ch), "anchor a verse, pericope, or range".to_string(), false),
-            _ => ("@ROM.8.1".to_string(), "@ROM.8.1".to_string(), "anchor a verse, pericope, or range".to_string(), false),
+            (_, Some(ch)) => (format!("@{}.1", ch), format!("@{}.1\n  ", ch), "anchor a verse, pericope, or range".to_string(), true),
+            _ => ("@ROM.8.1".to_string(), "@ROM.8.1\n  ".to_string(), "anchor a verse, pericope, or range".to_string(), true),
         };
 
         let mut top_cands: Vec<(String, String, &'static str, String, bool)> = vec![
@@ -4053,9 +4237,6 @@ fn complete_script_mode(req: &IntelliSenseRequest) -> IntelliSenseResult {
             top_cands.push(("v11n eng".to_string(), "v11n eng".to_string(), "keyword", "versification (eng | org | lxx | cath)".to_string(), false));
         }
 
-        let single_word_alpha = !trimmed.contains(' ')
-            && !trimmed.contains('.')
-            && trimmed.chars().all(|c| c.is_ascii_alphabetic() || c == '@');
         if single_word_alpha || line_prefix.is_empty() {
             for (lbl, ins, kind, detail, chain) in top_cands {
                 if matches_prefix(&lbl, q) {
@@ -6402,5 +6583,174 @@ mod tests {
         });
         let dq_q = dq_res.items.iter().find(|i| i.kind == "quote").expect("expected quote inside note \"...\"");
         assert!(!dq_q.insert_text.contains('"'), "must never emit raw ASCII quote inside note \"...\"");
+    }
+
+    #[test]
+    fn accepting_intellisense_auto_indents_block_statements_when_needed() {
+        fn apply(text: &str, item: &IntelliSenseItem) -> (String, usize) {
+            let (s_byte, _) = utf16_to_byte(text, item.replace_start);
+            let (e_byte, _) = utf16_to_byte(text, item.replace_end);
+            let mut out = String::new();
+            out.push_str(&text[..s_byte]);
+            out.push_str(&item.insert_text);
+            out.push_str(&text[e_byte..]);
+            (out, item.caret_offset)
+        }
+
+        // 1. Column-0 prefixes inside `@REF` auto-indent with two spaces
+        for (line, expected, expect_prefix_label) in [
+            ("ma", "@ROM.8.1\n  mark ", "mark"),
+            ("mark", "@ROM.8.1\n  mark ", "mark"),
+            ("no", "@ROM.8.1\n  note:\n    ", "note:"),
+            ("note", "@ROM.8.1\n  note:\n    ", "note:"),
+            ("xr", "@ROM.8.1\n  xref -> ", "xref ->"),
+            ("xref", "@ROM.8.1\n  xref -> ", "xref ->"),
+            ("re", "@ROM.8.1\n  read 2026-12-18 ", "read"),
+            ("read", "@ROM.8.1\n  read 2026-12-18 ", "read"),
+            ("gold", "@ROM.8.1\n  mark gold ", "mark gold"),
+            ("- Consider your ways", "@ROM.8.1\n  note:\n    - Consider your ways", "note: (outline)"),
+        ] {
+            let src = format!("@ROM.8.1\n{}", line);
+            let res = complete_leaf(&IntelliSenseRequest {
+                mode: IntelliSenseMode::Script,
+                text: src.clone(),
+                cursor_utf16: src.encode_utf16().count(),
+                today_iso: "2026-12-18".into(),
+                ..Default::default()
+            });
+            let item = res
+                .items
+                .iter()
+                .find(|i| i.label == expect_prefix_label)
+                .unwrap_or_else(|| panic!("expected `{}` for `{}` (got {:?})", expect_prefix_label, line, res.items));
+            let (after, caret) = apply(&src, item);
+            assert_eq!(after, expected, "auto-indent mismatch for `{}`", line);
+            assert_eq!(caret, after.encode_utf16().count(), "caret mismatch for `{}`", line);
+        }
+
+        // 2. Column-0 mid-statement completions inside `@REF` auto-indent the whole line
+        let mark_style_src = "@ROM.8.1\nmark g";
+        let ms_res = complete_leaf(&IntelliSenseRequest {
+            mode: IntelliSenseMode::Script,
+            text: mark_style_src.into(),
+            cursor_utf16: mark_style_src.encode_utf16().count(),
+            ..Default::default()
+        });
+        let (ms_after, ms_caret) = apply(mark_style_src, &ms_res.items[0]);
+        assert_eq!(ms_after, "@ROM.8.1\n  mark gold ");
+        assert_eq!(ms_caret, ms_after.encode_utf16().count());
+
+        let xref_src = "@ROM.8.1\nxref -> ROM.5.1";
+        let xr_res = complete_leaf(&IntelliSenseRequest {
+            mode: IntelliSenseMode::Script,
+            text: xref_src.into(),
+            cursor_utf16: xref_src.encode_utf16().count(),
+            ..Default::default()
+        });
+        let rom_item = xr_res.items.iter().find(|i| i.label == "ROM.5.1").expect("ROM.5.1");
+        let (xr_after, xr_caret) = apply(xref_src, rom_item);
+        assert_eq!(xr_after, "@ROM.8.1\n  xref -> ROM.5.1");
+        assert_eq!(xr_caret, xr_after.encode_utf16().count());
+
+        // Caret-back items (e.g. `"phrase"` inside `mark gold `) keep caret inside quotes after +2 shift
+        let quote_src = "@ROM.8.1\nmark gold ";
+        let q_res = complete_leaf(&IntelliSenseRequest {
+            mode: IntelliSenseMode::Script,
+            text: quote_src.into(),
+            cursor_utf16: quote_src.encode_utf16().count(),
+            manual: true,
+            ..Default::default()
+        });
+        let q_item = q_res.items.iter().find(|i| i.label == "\"phrase\"").expect("phrase item");
+        let (q_after, q_caret) = apply(quote_src, q_item);
+        assert_eq!(q_after, "@ROM.8.1\n  mark gold \"\" ");
+        assert_eq!(&q_after[..q_caret], "@ROM.8.1\n  mark gold \"");
+
+        // 3. Column-0 inside `rule` and `chain` blocks auto-indents body lines, while inline `rule` stays col 0
+        let rule_wh = "rule \"Spirit\"\nwh";
+        let rwh_res = complete_leaf(&IntelliSenseRequest {
+            mode: IntelliSenseMode::Script,
+            text: rule_wh.into(),
+            cursor_utf16: rule_wh.encode_utf16().count(),
+            ..Default::default()
+        });
+        let (rwh_after, _) = apply(rule_wh, &rwh_res.items[0]);
+        assert_eq!(rwh_after, "rule \"Spirit\"\n  where ");
+
+        let rule_where_ref = "rule \"Spirit\"\nwhere ref in ROM.8";
+        let rwr_res = complete_leaf(&IntelliSenseRequest {
+            mode: IntelliSenseMode::Script,
+            text: rule_where_ref.into(),
+            cursor_utf16: rule_where_ref.encode_utf16().count(),
+            ..Default::default()
+        });
+        let (rwr_after, _) = apply(rule_where_ref, &rwr_res.items[0]);
+        assert!(rwr_after.starts_with("rule \"Spirit\"\n  where ref in ROM.8"));
+
+        let inline_rule = "rule \"Spirit\" where ref in ROM.8";
+        let ir_res = complete_leaf(&IntelliSenseRequest {
+            mode: IntelliSenseMode::Script,
+            text: inline_rule.into(),
+            cursor_utf16: inline_rule.encode_utf16().count(),
+            ..Default::default()
+        });
+        let (ir_after, _) = apply(inline_rule, &ir_res.items[0]);
+        assert!(ir_after.starts_with("rule \"Spirit\" where ref in ROM.8"), "inline rule must stay at col 0");
+
+        let chain_hop = "chain \"Seed\"\nGEN.3.15 -> ISA.53.5";
+        let ch_res = complete_leaf(&IntelliSenseRequest {
+            mode: IntelliSenseMode::Script,
+            text: chain_hop.into(),
+            cursor_utf16: chain_hop.encode_utf16().count(),
+            ..Default::default()
+        });
+        let isa_item = ch_res.items.iter().find(|i| i.label == "ISA.53.5").expect("ISA.53.5");
+        let (ch_after, _) = apply(chain_hop, isa_item);
+        assert_eq!(ch_after, "chain \"Seed\"\n  GEN.3.15 -> ISA.53.5");
+
+        // 4. Open `note:` body continuation at col 0 auto-indents to 4 spaces
+        let note_cont = "@ROM.8.1\n  note:\n- See [[ROM.5.1";
+        let nc_res = complete_leaf(&IntelliSenseRequest {
+            mode: IntelliSenseMode::Script,
+            text: note_cont.into(),
+            cursor_utf16: note_cont.encode_utf16().count(),
+            ..Default::default()
+        });
+        let nc_item = nc_res.items.iter().find(|i| i.label == "ROM.5.1").expect("ROM.5.1");
+        let (nc_after, nc_caret) = apply(note_cont, nc_item);
+        assert_eq!(nc_after, "@ROM.8.1\n  note:\n    - See [[ROM.5.1]] ");
+        assert_eq!(nc_caret, nc_after.encode_utf16().count());
+
+        // 5. Already-indented lines never double-indent, and col-0 top-level `rule` / `read Haggai 1` stay at col 0
+        let indented_mark = "@ROM.8.1\n  mark g";
+        let im_res = complete_leaf(&IntelliSenseRequest {
+            mode: IntelliSenseMode::Script,
+            text: indented_mark.into(),
+            cursor_utf16: indented_mark.encode_utf16().count(),
+            ..Default::default()
+        });
+        let (im_after, _) = apply(indented_mark, &im_res.items[0]);
+        assert_eq!(im_after, "@ROM.8.1\n  mark gold ");
+
+        let col0_rule = "@ROM.8.1\nru";
+        let cr_res = complete_leaf(&IntelliSenseRequest {
+            mode: IntelliSenseMode::Script,
+            text: col0_rule.into(),
+            cursor_utf16: col0_rule.encode_utf16().count(),
+            ..Default::default()
+        });
+        let (cr_after, _) = apply(col0_rule, &cr_res.items[0]);
+        assert_eq!(cr_after, "@ROM.8.1\nrule \"\"");
+
+        let col0_read_ref = "@ROM.8.1\nread Haggai 1";
+        let rr_res = complete_leaf(&IntelliSenseRequest {
+            mode: IntelliSenseMode::Script,
+            text: col0_read_ref.into(),
+            cursor_utf16: col0_read_ref.encode_utf16().count(),
+            today_iso: "2026-12-18".into(),
+            ..Default::default()
+        });
+        let (rr_after, _) = apply(col0_read_ref, &rr_res.items[0]);
+        assert_eq!(rr_after, "@ROM.8.1\n@HAG.1\n  read 2026-12-18 ");
     }
 }
