@@ -2256,7 +2256,13 @@ export const App = AppDef.make({
                                     h.button
                                       .class("chapter-starter-btn is-primary")
                                       .attr("type", "button")
-                                      .on("click", Msg.StartChapterNote({ ref: chapKey, prefill: activeStarter.prefill }))
+                                      .on(
+                                        "click",
+                                        Msg.StartChapterNote({
+                                          ref: activeStarter.kind === "key" ? activeRef : chapKey,
+                                          prefill: activeStarter.prefill,
+                                        }),
+                                      )
                                       .children(icon(h, I.note, 12), "Start note"),
                                     comparePair
                                       ? h.button
@@ -2269,7 +2275,7 @@ export const App = AppDef.make({
                                           .on(
                                             "click",
                                             Msg.OpenStarterCompare({
-                                              chapterRef: chapKey,
+                                              chapterRef: activeStarter.kind === "key" ? activeRef : chapKey,
                                               anchorRef: comparePair.anchorRef,
                                               targetRef: comparePair.targetRef,
                                               targetRole: comparePair.targetRole,

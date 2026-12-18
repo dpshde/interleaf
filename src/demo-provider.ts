@@ -711,7 +711,7 @@ export function getChapterNoteStarters(chapKey: string): readonly ChapterNoteSta
       ref: keyVerse,
       label: humanRefLabel(keyVerse),
       badge: "Key verse",
-      prefill: `Key verse [[${keyVerse}]]: `,
+      prefill: "",
     });
   }
 

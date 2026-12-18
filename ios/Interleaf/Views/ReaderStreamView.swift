@@ -499,12 +499,15 @@ struct ReaderStreamView: View {
                 palette: p,
                 onStartNote: { starter in
                     InterleafHaptics.tap()
-                    store.openScopeSelection(ref: chapKey, prefillNote: starter.prefill)
+                    store.openScopeSelection(
+                        ref: starter.noteTargetRef(defaultChapter: chapKey),
+                        prefillNote: starter.prefill
+                    )
                 },
-                onCompare: { anchorRef, targetRef, targetRole, prefill in
+                onCompare: { noteRef, anchorRef, targetRef, targetRole, prefill in
                     InterleafHaptics.tap()
                     store.openStarterCompare(
-                        chapterRef: chapKey,
+                        chapterRef: noteRef,
                         anchorRef: anchorRef,
                         targetRef: targetRef,
                         targetRole: targetRole,
@@ -782,7 +785,7 @@ private struct ChapterNoteStarterCardView: View {
     let corpus: BibleCorpus
     let palette: ThemePalette
     let onStartNote: (ChapterNoteStarter) -> Void
-    let onCompare: (_ anchorRef: String, _ targetRef: String, _ targetRole: String, _ prefill: String) -> Void
+    let onCompare: (_ noteRef: String, _ anchorRef: String, _ targetRef: String, _ targetRole: String, _ prefill: String) -> Void
     let onJumpToRef: (String) -> Void
     let onDismiss: () -> Void
 
@@ -952,7 +955,13 @@ private struct ChapterNoteStarterCardView: View {
 
                 if let pair {
                     Button {
-                        onCompare(pair.anchorRef, pair.targetRef, pair.targetRole, starter.prefill)
+                        onCompare(
+                            starter.noteTargetRef(defaultChapter: chapterKey),
+                            pair.anchorRef,
+                            pair.targetRef,
+                            pair.targetRole,
+                            starter.prefill
+                        )
                     } label: {
                         HStack(spacing: 5) {
                             Image(systemName: "rectangle.split.2x1")

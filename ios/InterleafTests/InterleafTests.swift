@@ -398,12 +398,24 @@ by human:dylan
         let exo12 = corpus.chapterNoteStarters(for: "EXO.12")
         XCTAssertEqual(exo12.first?.kind, .echo)
         XCTAssertEqual(exo12.first?.ref, "HEB.11.28")
-        XCTAssertTrue(exo12.contains { $0.kind == .key && $0.ref == "EXO.12.13" })
+        let exoKey = exo12.first { $0.kind == .key }
+        XCTAssertEqual(exoKey?.ref, "EXO.12.13")
+        XCTAssertEqual(exoKey?.noteTargetRef(defaultChapter: "EXO.12"), "EXO.12.13")
+        XCTAssertEqual(exoKey?.prefill, "")
+        XCTAssertEqual(exo12.first?.noteTargetRef(defaultChapter: "EXO.12"), "EXO.12")
 
-        // ReaderStore.openScopeSelection(ref:prefillNote:) stores the prefill for PassageSheetView
+        // ReaderStore.openScopeSelection(ref:prefillNote:) opens verse selection for key verse, chapter selection for echo
         let store = ReaderStore()
+        if let exoKey {
+            store.openScopeSelection(ref: exoKey.noteTargetRef(defaultChapter: "EXO.12"), prefillNote: exoKey.prefill)
+            XCTAssertEqual(store.selection?.canonical, "EXO.12.13")
+            XCTAssertEqual(store.selection?.isChapterOrBook, false)
+            XCTAssertEqual(store.pendingNotePrefill, "")
+            store.clearSelection()
+        }
         store.openScopeSelection(ref: "GEN.1", prefillNote: gen1[0].prefill)
         XCTAssertEqual(store.selection?.canonical, "GEN.1")
+        XCTAssertEqual(store.selection?.isChapterOrBook, true)
         XCTAssertEqual(store.pendingNotePrefill, gen1[0].prefill)
         store.clearSelection()
         XCTAssertNil(store.pendingNotePrefill)

@@ -57,8 +57,7 @@ struct PassageSheetView: View {
 
     private func consumePendingNotePrefill() {
         guard store.xrefCompare == nil,
-              let prefill = store.pendingNotePrefill,
-              !prefill.isEmpty
+              let prefill = store.pendingNotePrefill
         else { return }
         inlineDraft = prefill
         store.pendingNotePrefill = nil
@@ -577,7 +576,7 @@ struct PassageSheetView: View {
 
             // Crisp icon-first bottom actions (Note + Link)
             HStack(spacing: 8) {
-                if let prefill = compare.notePrefill, !prefill.isEmpty {
+                if let prefill = compare.notePrefill {
                     Button {
                         InterleafHaptics.tap()
                         store.pendingNotePrefill = prefill

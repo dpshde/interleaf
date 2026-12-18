@@ -80,6 +80,11 @@ struct ChapterNoteStarter: Sendable, Hashable, Identifiable {
     let label: String
     let badge: String
     let prefill: String
+
+    /// Key verse starters anchor the note on that verse directly; echo/cross/prompt starters anchor on the chapter.
+    func noteTargetRef(defaultChapter: String) -> String {
+        kind == .key ? (ref ?? defaultChapter) : defaultChapter
+    }
 }
 
 @MainActor
@@ -301,7 +306,7 @@ final class BibleCorpus {
                 ref: keyVerse,
                 label: BibleCanon.humanRefLabel(keyVerse),
                 badge: "Key verse",
-                prefill: "Key verse [[\(keyVerse)]]: "
+                prefill: ""
             ))
         }
 

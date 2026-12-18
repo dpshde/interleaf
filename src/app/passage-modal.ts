@@ -888,15 +888,20 @@ export function renderPassageModal(
                         ),
                         h.div.class("xc-modal-foot").children(
                           h.span.class("xc-foot-label").children(
-                            activeXrefPreview.notePrefill ? "Study actions" : "Add cross-reference",
+                            activeXrefPreview.notePrefill !== undefined ? "Study actions" : "Add cross-reference",
                           ),
                           h.div.class("xc-actions").children(
-                            ...(activeXrefPreview.notePrefill
+                            ...(activeXrefPreview.notePrefill !== undefined
                               ? [
                                   h.button
                                     .class("xc-dir-btn is-primary")
                                     .attr("type", "button")
-                                    .attr("title", `Start a chapter note prefilled with: ${activeXrefPreview.notePrefill}`)
+                                    .attr(
+                                      "title",
+                                      activeXrefPreview.notePrefill
+                                        ? `Start a note prefilled with: ${activeXrefPreview.notePrefill}`
+                                        : `Start a note on ${humanRefLabel(sel.canonical)}`,
+                                    )
                                     .on(
                                       "click",
                                       Msg.StartChapterNote({
