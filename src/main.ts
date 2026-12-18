@@ -1,6 +1,5 @@
 import { Effect, Layer } from "effect";
 import { BrowserHost } from "effect/ui/html";
-import { App } from "./App";
 import { initInterleafWasm } from "./core/wasm-bridge";
 import "./styles.css";
 
@@ -92,7 +91,9 @@ void initInterleafWasm().then(() => {
     const ensureReaderMounted = (): void => {
       if (readerMounted) return;
       readerMounted = true;
-      Effect.runFork(Layer.launch(BrowserHost.mount(App, {}, readerHost)));
+      void import("./App").then(({ App }) => {
+        Effect.runFork(Layer.launch(BrowserHost.mount(App, {}, readerHost)));
+      });
     };
 
     const showReader = (pushHistory: boolean): void => {
@@ -186,6 +187,8 @@ void initInterleafWasm().then(() => {
     });
   } else {
     root.innerHTML = "";
-    Effect.runFork(Layer.launch(BrowserHost.mount(App, {}, root)));
+    void import("./App").then(({ App }) => {
+      Effect.runFork(Layer.launch(BrowserHost.mount(App, {}, root)));
+    });
   }
 });

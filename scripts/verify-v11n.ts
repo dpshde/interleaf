@@ -2,18 +2,25 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import zlib from "node:zlib";
-import { engMaxVerse, getEngVerseCounts, initInterleafWasm } from "../src/core/wasm-bridge";
+import {
+  callWasm,
+  engMaxVerse,
+  getBooksCatalog,
+  getEngVerseCounts,
+  initInterleafWasm,
+} from "../src/core/wasm-bridge";
 
 let checks = 0;
 function assert(cond: unknown, msg: string): void {
   checks++;
   if (!cond) {
-    console.error(`V11N CHECK FAIL: ${msg}`);
+    console.error(`SINGLE-SOURCE CHECK FAIL: ${msg}`);
     process.exit(1);
   }
 }
 
 const ROOT = process.cwd();
+const readRepoFile = (rel: string) => fs.readFileSync(path.join(ROOT, rel), "utf8");
 
 // 1. Single-source-of-truth versification: no duplicate TS versification table.
 const duplicateTablePath = path.join(ROOT, "src/core/v11n-eng.ts");
@@ -38,11 +45,63 @@ assert(
   `Embedded CLI WASM hash (${cliWasmHash.slice(0, 12)}) does not match src/core/interleaf_wasm.wasm (${srcWasmHash.slice(0, 12)})`,
 );
 
-// 3. Canonical Paratext eng.vrs checks via WASM bridge (regression guard for MAT 12 = 50).
+// 3. No duplicated 85-book canon tables or reference regex parsers in TS or Swift.
+const tsBible = readRepoFile("src/core/bible.ts");
+for (const forbidden of ["RAW_BOOKS", "Wisdom of Solomon", "Song of the Three Young Men", "parseRefUncached"]) {
+  assert(
+    !tsBible.includes(forbidden),
+    `src/core/bible.ts must not duplicate Rust canon/ref engine (found '${forbidden}')`,
+  );
+}
+const swiftBible = readRepoFile("ios/Interleaf/Core/BibleCanon.swift");
+for (const forbidden of ["Wisdom of Solomon", "Song of the Three Young Men", "chapRangeRegex", "crossRegex"]) {
+  assert(
+    !swiftBible.includes(forbidden),
+    `ios/Interleaf/Core/BibleCanon.swift must not duplicate Rust canon/ref engine (found '${forbidden}')`,
+  );
+}
+
+// 4. No duplicated query AST parser / evaluator in TS or Swift.
+const tsQuery = readRepoFile("src/core/query.ts");
+for (const forbidden of ["function parseWhereAst", "function evalWhereAst", "function parseTopLevelQuery"]) {
+  assert(
+    !tsQuery.includes(forbidden),
+    `src/core/query.ts must not duplicate Rust query engine (found '${forbidden}')`,
+  );
+}
+const swiftQuery = readRepoFile("ios/Interleaf/Core/StudyQueryEngine.swift");
+for (const forbidden of ["enum VerseClause", "func splitLogical", "func parseClause", "func matchClause"]) {
+  assert(
+    !swiftQuery.includes(forbidden),
+    `ios/Interleaf/Core/StudyQueryEngine.swift must not duplicate Rust query engine (found '${forbidden}')`,
+  );
+}
+
+// 5. No duplicated .leaf 2-way line mutators or scoped script segment partitioners in TS or Swift.
+const tsParser = readRepoFile("src/core/parser.ts");
+for (const forbidden of ["function partitionTopLevelSegments", "function splitTrailingBracketRaw"]) {
+  assert(
+    !tsParser.includes(forbidden),
+    `src/core/parser.ts must not duplicate Rust mutations engine (found '${forbidden}')`,
+  );
+}
+const swiftMutations = readRepoFile("ios/Interleaf/Core/LeafMutations.swift");
+for (const forbidden of ["func partitionSegments", "func splitTrailingBracket"]) {
+  assert(
+    !swiftMutations.includes(forbidden),
+    `ios/Interleaf/Core/LeafMutations.swift must not duplicate Rust mutations engine (found '${forbidden}')`,
+  );
+}
+
+// 6. Runtime single-source-of-truth checks via WASM bridge.
 await initInterleafWasm();
 const counts = getEngVerseCounts();
 const bookCount = Object.keys(counts).length;
 assert(bookCount === 85, `Expected 85 canonical eng.vrs books (66 Protestant + 19 DC), got ${bookCount}`);
+
+const catalog = getBooksCatalog();
+assert(catalog.length === 85, `Expected 85 books from wasm_books_catalog, got ${catalog.length}`);
+assert(catalog[0]?.code === "GEN" && catalog[84]?.code === "DAG", "Expected canonical GEN..DAG catalog order");
 
 const mat12 = engMaxVerse("MAT", 12);
 assert(mat12 === 50, `Expected Matthew 12 verse count to be 50, got ${mat12}`);
@@ -52,4 +111,18 @@ assert(engMaxVerse("PSA", 119) === 176, `Expected PSA 119 = 176, got ${engMaxVer
 assert(engMaxVerse("REV", 22) === 21, `Expected REV 22 = 21, got ${engMaxVerse("REV", 22)}`);
 assert(engMaxVerse("MAT", 29) === null, "Expected MAT 29 to be out of range (null)");
 
-console.log(`ALL V11N SINGLE-SOURCE CHECKS PASSED (${checks} assertions, MAT 12 = ${mat12}, 85 books, WASM SHA-256 synced).`);
+const mutated = callWasm(
+  "wasm_apply_mutation",
+  JSON.stringify({
+    op: "applyGuiMark",
+    source: "by human:dylan\n",
+    ref: "ROM.8.1",
+    style: "gold",
+    actor: "human:dylan",
+  }),
+);
+assert(mutated.includes("@ROM.8.1\n  mark gold"), "wasm_apply_mutation must produce canonical mark block");
+
+console.log(
+  `ALL SINGLE-SOURCE CORE CHECKS PASSED (${checks} assertions, 85 books, MAT 12 = ${mat12}, zero TS/Swift engine drift, WASM SHA-256 synced).`,
+);

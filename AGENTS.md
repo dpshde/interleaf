@@ -1,5 +1,20 @@
 # Interleaf Agent Guide
 
+## Single-Source-of-Truth Core (Rust → WASM / C-FFI)
+- `crates/interleaf-core` (zero external dependencies) and `crates/interleaf-import` are the **only** places permitted to implement `.leaf` language, canon, query, mutation, merge, or import/export logic:
+  - Canonical 85-book catalog, aliases, sections, and Paratext `v11n` verse bounds
+  - Scripture reference parsing, normalization, expansion, scope containment, canonical ordering, range building, and human labels
+  - `.leaf` lexing, parsing, diagnostics, formatting, canonicalization, ordering, and semantic 3-way merge
+  - Query parsing, validation, shorthand lifting, `where` AST evaluation, `rule` mark/tag evaluation (including corpus-backed Strong's, translation, and entity queries)
+  - 2-way GUI-to-`.leaf` document mutations (`mark`, phrase mark, `xref`, `read`, note updates, line deletion, `verify`, `rule` upsert, `chain` append, diagnostic fixes) and chapter/book scoped script extract/splice
+  - Importers and exporters
+- **Never duplicate or re-implement any of the above in TypeScript (`src/`, `worker/`), Swift (`ios/`), or Go (`cli/`).** Host clients are thin UI, storage, and transport shells calling `interleaf_wasm.wasm` (Web, Worker, Go `wazero`) or `InterleafCore.xcframework` (iOS C-FFI).
+- When any platform needs a new or changed engine capability:
+  1. Implement and unit-test it once in `crates/interleaf-core` (and add conformance vectors in `vectors/v0.1.json` when normative).
+  2. Export it symmetrically in `crates/interleaf-wasm` and `crates/interleaf-ffi` (`include/interleaf_ffi.h`), keeping shared JSON serialization helpers inside `crates/interleaf-core`.
+  3. Rebuild the bridges (`mise run wasm` and `mise run ios:core`) and call them through thin wrappers (`src/core/wasm-bridge.ts`, `ios/Interleaf/Core/InterleafFFI.swift`).
+- This boundary is mechanically enforced by `mise run check:v11n` (included in `bun run check`), which fails if duplicate book tables, reference parsers, `where` AST evaluators, or `.leaf` mutators reappear in TypeScript or Swift, or if embedded WASM binaries drift out of sync.
+
 ## Brand & Design Decisions
 - Before changing UI, CSS, layout, or visual components, read `DESIGN.md` — its tokens, contrast, accessibility, and component rules are mandatory across Landing, Reader, Omnibox, Graph View, Docs, and the native iOS app (`ios/`).
 - Before writing copy, docs, UI, or visuals, read `brand/INDEX.md` and open only the files whose `for` line matches your task.
@@ -7,10 +22,10 @@
 ## Cross-Platform UI/UX Parity (Web & Native iOS)
 - Every time you make a Web Reader, Omnibox, Raw `.leaf`, or Study Controls UI/UX change (`src/`), explicitly evaluate whether the same design improvement, feature, or interaction should also be ported to the native SwiftUI iOS app (`ios/Interleaf/`) — and vice versa.
 - Adapt patterns idiomatically for mobile rather than blindly mirroring desktop chrome (e.g., native bottom sheets instead of cramped floating popovers, `InterleafHaptics` for tactile feedback, keyboard-open state handling across all inputs, and iOS Liquid Glass).
-- When `ios/Interleaf/` is modified, verify with `mise run ios:test` (and run `mise run ios:proj` if Swift files were added or removed).
+- When `crates/interleaf-core/`, `crates/interleaf-ffi/`, or `ios/Interleaf/` is modified, verify with `mise run ios:test` (and run `mise run ios:proj` if Swift files were added or removed).
 
 ## Verification
-Run `bun run check` to verify TypeScript, conformance vectors, Rust tests, production build, and agentic checks.
+Run `bun run check` to verify TypeScript, conformance vectors, single-source-of-truth guards, Rust tests, production build, and agentic checks.
 
 ## Shipping & Trunk-Based Development
 - Prefer trunk-based development on `main`.

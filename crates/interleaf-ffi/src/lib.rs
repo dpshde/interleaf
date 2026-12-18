@@ -1,16 +1,30 @@
-use interleaf_core::json::{parse_json, JsonVal};
+use interleaf_core::json::{
+    parse_json, push_json_escaped, push_json_str_array, push_json_usize, JsonVal,
+};
 use interleaf_core::{
-    canonicalize_document, combine_documents_to_source, eng_book_verse_counts, evaluate_query,
-    format_document, merge_documents, merge_leaf_for_sync, order_document_with_history,
-    parse_document, validate_where_expr, CombineOptions, CommitHistorySnapshot, LeafSourceFile,
-    OrderMode, BOOKS,
+    apply_mutation_json, apply_tag_rules_with_corpus, books_catalog_json, build_verse_range,
+    canonicalize_document, combine_documents_to_source, compare_canonical_ref,
+    computed_rule_marks_to_json, eng_book_verse_counts, evaluate_query_with_index,
+    evaluate_rules_with_corpus, expand_ref_to_verses, format_document, human_ref_label, lift_query,
+    merge_documents, merge_leaf_for_sync, order_document_with_history, parse_document,
+    parse_query_parts_json, parse_ref, parsed_document_from_json, parsed_ref_to_json,
+    ref_in_scope, serialize_document, validate_where_expr, CombineOptions, CommitHistorySnapshot,
+    CorpusIndex, LeafSourceFile, OrderMode, ParsedDocument, BOOKS,
 };
 use interleaf_import::{
     export_to_csv, export_to_html, export_to_json, export_to_markdown, import_to_leaf,
     ExportMarkdownOptions, ImportOptions,
 };
+use std::cmp::Ordering;
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
+use std::sync::{OnceLock, RwLock};
+
+static CORPUS: OnceLock<RwLock<Option<CorpusIndex>>> = OnceLock::new();
+
+fn corpus_lock() -> &'static RwLock<Option<CorpusIndex>> {
+    CORPUS.get_or_init(|| RwLock::new(None))
+}
 
 fn cstr_to_str<'a>(ptr: *const c_char) -> &'a str {
     if ptr.is_null() {
@@ -20,7 +34,6 @@ fn cstr_to_str<'a>(ptr: *const c_char) -> &'a str {
 }
 
 fn string_to_cptr(s: String) -> *mut c_char {
-    // Strip interior NUL bytes if any so CString never panics
     let sanitized = if s.as_bytes().contains(&0) {
         s.replace('\0', "")
     } else {
@@ -31,61 +44,35 @@ fn string_to_cptr(s: String) -> *mut c_char {
         .into_raw()
 }
 
-fn push_hex4(out: &mut String, v: u32) {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    out.push_str("\\u");
-    out.push(HEX[((v >> 12) & 0xf) as usize] as char);
-    out.push(HEX[((v >> 8) & 0xf) as usize] as char);
-    out.push(HEX[((v >> 4) & 0xf) as usize] as char);
-    out.push(HEX[(v & 0xf) as usize] as char);
-}
-
-fn push_usize(out: &mut String, mut n: usize) {
-    if n == 0 {
-        out.push('0');
-        return;
-    }
-    let mut buf = [0u8; 20];
-    let mut i = 20;
-    while n > 0 {
-        i -= 1;
-        buf[i] = b'0' + (n % 10) as u8;
-        n /= 10;
-    }
-    out.push_str(unsafe { std::str::from_utf8_unchecked(&buf[i..]) });
-}
-
-fn push_json_escaped(out: &mut String, s: &str) {
-    out.push('"');
-    for ch in s.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => push_hex4(out, c as u32),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-}
-
 fn parse_commit_history(val: Option<&JsonVal>) -> Vec<CommitHistorySnapshot> {
     val.and_then(JsonVal::as_arr)
         .map(|arr| {
             arr.iter()
                 .map(|c| CommitHistorySnapshot {
                     timestamp_sec: c.get("timestampSec").and_then(JsonVal::as_i64).unwrap_or(0),
-                    source: c
-                        .get("source")
-                        .and_then(JsonVal::as_str)
-                        .unwrap_or("")
-                        .to_string(),
+                    source: c.get("source").and_then(JsonVal::as_str).unwrap_or("").to_string(),
                 })
                 .collect()
         })
         .unwrap_or_default()
+}
+
+fn parse_doc_from_request(val: &JsonVal) -> ParsedDocument {
+    if let Some(doc_val) = val.get("doc") {
+        parsed_document_from_json(doc_val)
+    } else if let Some(arr) = val.get("files").and_then(JsonVal::as_arr) {
+        let files: Vec<LeafSourceFile> = arr
+            .iter()
+            .map(|f| LeafSourceFile {
+                name: f.get("name").and_then(JsonVal::as_str).unwrap_or("study.leaf").to_string(),
+                source: f.get("source").and_then(JsonVal::as_str).unwrap_or("").to_string(),
+            })
+            .collect();
+        merge_documents(&files)
+    } else {
+        let src = val.get("source").and_then(JsonVal::as_str).unwrap_or("");
+        parse_document(src)
+    }
 }
 
 fn parse_export_md_opts(val: Option<&JsonVal>, default_obsidian: bool) -> ExportMarkdownOptions {
@@ -96,14 +83,8 @@ fn parse_export_md_opts(val: Option<&JsonVal>, default_obsidian: bool) -> Export
     };
     let Some(o) = val else { return base };
     ExportMarkdownOptions {
-        wikilinks: o
-            .get("wikilinks")
-            .and_then(JsonVal::as_bool)
-            .unwrap_or(base.wikilinks),
-        include_rules: o
-            .get("includeRules")
-            .and_then(JsonVal::as_bool)
-            .unwrap_or(base.include_rules),
+        wikilinks: o.get("wikilinks").and_then(JsonVal::as_bool).unwrap_or(base.wikilinks),
+        include_rules: o.get("includeRules").and_then(JsonVal::as_bool).unwrap_or(base.include_rules),
         include_frontmatter: o
             .get("includeFrontmatter")
             .and_then(JsonVal::as_bool)
@@ -123,9 +104,7 @@ pub extern "C" fn interleaf_free_string(ptr: *mut c_char) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn interleaf_parse_document(source: *const c_char) -> *mut c_char {
-    let src = cstr_to_str(source);
-    let doc = parse_document(src);
-    string_to_cptr(doc.to_json())
+    string_to_cptr(parse_document(cstr_to_str(source)).to_json())
 }
 
 #[unsafe(no_mangle)]
@@ -140,34 +119,32 @@ pub extern "C" fn interleaf_merge_documents(files_json: *const c_char) -> *mut c
         .map(|arr| {
             arr.iter()
                 .map(|f| LeafSourceFile {
-                    name: f
-                        .get("name")
-                        .and_then(JsonVal::as_str)
-                        .unwrap_or("study.leaf")
-                        .to_string(),
-                    source: f
-                        .get("source")
-                        .and_then(JsonVal::as_str)
-                        .unwrap_or("")
-                        .to_string(),
+                    name: f.get("name").and_then(JsonVal::as_str).unwrap_or("study.leaf").to_string(),
+                    source: f.get("source").and_then(JsonVal::as_str).unwrap_or("").to_string(),
                 })
                 .collect()
         })
         .unwrap_or_default();
-    let doc = merge_documents(&files);
-    string_to_cptr(doc.to_json())
+    string_to_cptr(merge_documents(&files).to_json())
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn interleaf_format_document(source: *const c_char) -> *mut c_char {
-    let src = cstr_to_str(source);
-    string_to_cptr(format_document(src))
+    string_to_cptr(format_document(cstr_to_str(source)))
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn interleaf_canonicalize_document(source: *const c_char) -> *mut c_char {
-    let src = cstr_to_str(source);
-    string_to_cptr(canonicalize_document(src))
+    string_to_cptr(canonicalize_document(cstr_to_str(source)))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn interleaf_serialize_document(input_json: *const c_char) -> *mut c_char {
+    let raw = cstr_to_str(input_json);
+    let Ok(val) = parse_json(raw) else {
+        return string_to_cptr(String::new());
+    };
+    string_to_cptr(serialize_document(&parsed_document_from_json(&val)))
 }
 
 #[unsafe(no_mangle)]
@@ -177,13 +154,23 @@ pub extern "C" fn interleaf_order_document(input_json: *const c_char) -> *mut c_
         return string_to_cptr(String::new());
     };
     let src = val.get("source").and_then(JsonVal::as_str).unwrap_or("");
-    let mode_str = val
-        .get("mode")
-        .and_then(JsonVal::as_str)
-        .unwrap_or("canonical");
+    let mode_str = val.get("mode").and_then(JsonVal::as_str).unwrap_or("canonical");
     let mode = OrderMode::parse(mode_str).unwrap_or(OrderMode::Canonical);
     let history = parse_commit_history(val.get("commitHistory"));
     string_to_cptr(order_document_with_history(src, mode, &history))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn interleaf_load_corpus(tsv: *const c_char) -> *mut c_char {
+    let raw = cstr_to_str(tsv);
+    let index = CorpusIndex::from_tsv(raw);
+    let count = index.len();
+    if let Ok(mut guard) = corpus_lock().write() {
+        *guard = if count == 0 { None } else { Some(index) };
+    }
+    let mut out = String::new();
+    push_json_usize(&mut out, count);
+    string_to_cptr(out)
 }
 
 #[unsafe(no_mangle)]
@@ -191,43 +178,155 @@ pub extern "C" fn interleaf_evaluate_query(input_json: *const c_char) -> *mut c_
     let raw = cstr_to_str(input_json);
     let Ok(val) = parse_json(raw) else {
         return string_to_cptr(
-            r#"{"ok":false,"error":"Invalid query input JSON","target":"artifacts","groupBy":null,"orderBy":null,"limit":null,"total":0,"count":0,"items":[]}"#
+            r#"{"ok":false,"error":"Invalid query input JSON","target":"artifacts","groupBy":null,"orderBy":null,"limit":null,"total":0,"totalBeforeLimit":0,"count":0,"items":[]}"#
                 .to_string(),
         );
     };
     let query = val.get("query").and_then(JsonVal::as_str).unwrap_or("");
-    let doc = if let Some(arr) = val.get("files").and_then(JsonVal::as_arr) {
-        let files: Vec<LeafSourceFile> = arr
-            .iter()
-            .map(|f| LeafSourceFile {
-                name: f
-                    .get("name")
-                    .and_then(JsonVal::as_str)
-                    .unwrap_or("study.leaf")
-                    .to_string(),
-                source: f
-                    .get("source")
-                    .and_then(JsonVal::as_str)
-                    .unwrap_or("")
-                    .to_string(),
-            })
-            .collect();
-        merge_documents(&files)
-    } else {
-        let src = val.get("source").and_then(JsonVal::as_str).unwrap_or("");
-        parse_document(src)
+    let active_tr = val
+        .get("activeTranslation")
+        .and_then(JsonVal::as_str)
+        .unwrap_or("BSB");
+    let include_computed = val
+        .get("includeComputedRules")
+        .and_then(JsonVal::as_bool)
+        .unwrap_or(false);
+    let doc = parse_doc_from_request(&val);
+    let res = match corpus_lock().read() {
+        Ok(guard) => evaluate_query_with_index(query, &doc, active_tr, guard.as_ref(), include_computed),
+        Err(_) => evaluate_query_with_index(query, &doc, active_tr, None, include_computed),
     };
-    let res = evaluate_query(query, &doc);
     string_to_cptr(res.to_json())
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn interleaf_evaluate_rules(input_json: *const c_char) -> *mut c_char {
+    let raw = cstr_to_str(input_json);
+    let Ok(val) = parse_json(raw) else {
+        return string_to_cptr("[]".to_string());
+    };
+    let active_tr = val
+        .get("activeTranslation")
+        .and_then(JsonVal::as_str)
+        .unwrap_or("BSB");
+    let doc = parse_doc_from_request(&val);
+    let marks = match corpus_lock().read() {
+        Ok(guard) => evaluate_rules_with_corpus(&doc, active_tr, guard.as_ref()),
+        Err(_) => Vec::new(),
+    };
+    string_to_cptr(computed_rule_marks_to_json(&marks))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn interleaf_apply_tag_rules(input_json: *const c_char) -> *mut c_char {
+    let raw = cstr_to_str(input_json);
+    let Ok(val) = parse_json(raw) else {
+        return string_to_cptr(parse_document("").to_json());
+    };
+    let active_tr = val
+        .get("activeTranslation")
+        .and_then(JsonVal::as_str)
+        .unwrap_or("BSB");
+    let doc = parse_doc_from_request(&val);
+    let tagged = match corpus_lock().read() {
+        Ok(guard) => apply_tag_rules_with_corpus(&doc, active_tr, guard.as_ref()),
+        Err(_) => apply_tag_rules_with_corpus(&doc, active_tr, None),
+    };
+    string_to_cptr(tagged.to_json())
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn interleaf_validate_where(expr: *const c_char) -> *mut c_char {
-    let s = cstr_to_str(expr);
-    match validate_where_expr(s) {
+    match validate_where_expr(cstr_to_str(expr)) {
         Ok(()) => string_to_cptr(String::new()),
         Err(e) => string_to_cptr(e),
     }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn interleaf_lift_query(raw: *const c_char) -> *mut c_char {
+    string_to_cptr(lift_query(cstr_to_str(raw)).unwrap_or_default())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn interleaf_parse_query_parts(raw: *const c_char) -> *mut c_char {
+    string_to_cptr(parse_query_parts_json(cstr_to_str(raw)))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn interleaf_apply_mutation(input_json: *const c_char) -> *mut c_char {
+    string_to_cptr(apply_mutation_json(cstr_to_str(input_json)))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn interleaf_books_catalog() -> *mut c_char {
+    string_to_cptr(books_catalog_json())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn interleaf_parse_ref(raw: *const c_char) -> *mut c_char {
+    match parse_ref(cstr_to_str(raw)) {
+        Some(p) => string_to_cptr(parsed_ref_to_json(&p)),
+        None => string_to_cptr("null".to_string()),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn interleaf_expand_ref(raw: *const c_char) -> *mut c_char {
+    let verses = expand_ref_to_verses(cstr_to_str(raw));
+    let mut out = String::with_capacity(verses.len() * 12 + 4);
+    push_json_str_array(&mut out, &verses);
+    string_to_cptr(out)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn interleaf_ref_in_scope(input_json: *const c_char) -> *mut c_char {
+    let raw = cstr_to_str(input_json);
+    let Ok(val) = parse_json(raw) else {
+        return string_to_cptr("0".to_string());
+    };
+    let r = val.get("ref").and_then(JsonVal::as_str).unwrap_or("");
+    let s = val.get("scope").and_then(JsonVal::as_str).unwrap_or("");
+    string_to_cptr(if ref_in_scope(r, s) { "1" } else { "0" }.to_string())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn interleaf_human_ref_label(raw: *const c_char) -> *mut c_char {
+    string_to_cptr(human_ref_label(cstr_to_str(raw)))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn interleaf_compare_canonical_ref(input_json: *const c_char) -> *mut c_char {
+    let raw = cstr_to_str(input_json);
+    let Ok(val) = parse_json(raw) else {
+        return string_to_cptr("0".to_string());
+    };
+    let a = val.get("a").and_then(JsonVal::as_str).unwrap_or("");
+    let b = val.get("b").and_then(JsonVal::as_str).unwrap_or("");
+    let out = match compare_canonical_ref(a, b) {
+        Ordering::Less => "-1",
+        Ordering::Equal => "0",
+        Ordering::Greater => "1",
+    };
+    string_to_cptr(out.to_string())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn interleaf_build_verse_range(input_json: *const c_char) -> *mut c_char {
+    let raw = cstr_to_str(input_json);
+    let Ok(val) = parse_json(raw) else {
+        return string_to_cptr(r#"{"canonical":"","verses":[]}"#.to_string());
+    };
+    let anchor = val.get("anchor").and_then(JsonVal::as_str).unwrap_or("");
+    let focus = val.get("focus").and_then(JsonVal::as_str).unwrap_or("");
+    let (canonical, verses) = build_verse_range(anchor, focus);
+    let mut out = String::with_capacity(verses.len() * 12 + 48);
+    out.push_str("{\"canonical\":");
+    push_json_escaped(&mut out, &canonical);
+    out.push_str(",\"verses\":");
+    push_json_str_array(&mut out, &verses);
+    out.push('}');
+    string_to_cptr(out)
 }
 
 #[unsafe(no_mangle)]
@@ -244,42 +343,21 @@ pub extern "C" fn interleaf_combine_documents(input_json: *const c_char) -> *mut
         .map(|arr| {
             arr.iter()
                 .map(|f| LeafSourceFile {
-                    name: f
-                        .get("name")
-                        .and_then(JsonVal::as_str)
-                        .unwrap_or("study.leaf")
-                        .to_string(),
-                    source: f
-                        .get("source")
-                        .and_then(JsonVal::as_str)
-                        .unwrap_or("")
-                        .to_string(),
+                    name: f.get("name").and_then(JsonVal::as_str).unwrap_or("study.leaf").to_string(),
+                    source: f.get("source").and_then(JsonVal::as_str).unwrap_or("").to_string(),
                 })
                 .collect()
         })
         .unwrap_or_default();
     let opts_val = val.get("options");
     let opts = CombineOptions {
-        title: opts_val
-            .and_then(|o| o.get("title"))
-            .and_then(JsonVal::as_str)
-            .map(str::to_string),
-        by: opts_val
-            .and_then(|o| o.get("by"))
-            .and_then(JsonVal::as_str)
-            .map(str::to_string),
-        date: opts_val
-            .and_then(|o| o.get("date"))
-            .and_then(JsonVal::as_str)
-            .map(str::to_string),
+        title: opts_val.and_then(|o| o.get("title")).and_then(JsonVal::as_str).map(str::to_string),
+        by: opts_val.and_then(|o| o.get("by")).and_then(JsonVal::as_str).map(str::to_string),
+        date: opts_val.and_then(|o| o.get("date")).and_then(JsonVal::as_str).map(str::to_string),
         extra_tags: opts_val
             .and_then(|o| o.get("extraTags"))
             .and_then(JsonVal::as_arr)
-            .map(|a| {
-                a.iter()
-                    .filter_map(|x| x.as_str().map(str::to_string))
-                    .collect()
-            })
+            .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
             .unwrap_or_default(),
         tag_from_filename: opts_val
             .and_then(|o| o.get("tagFromFilename"))
@@ -301,11 +379,11 @@ pub extern "C" fn interleaf_combine_documents(input_json: *const c_char) -> *mut
     json.push_str("{\"source\":");
     push_json_escaped(&mut json, &res.source);
     json.push_str(",\"added\":");
-    push_usize(&mut json, res.added);
+    push_json_usize(&mut json, res.added);
     json.push_str(",\"skippedDuplicates\":");
-    push_usize(&mut json, res.skipped_duplicates);
+    push_json_usize(&mut json, res.skipped_duplicates);
     json.push_str(",\"filesMerged\":");
-    push_usize(&mut json, res.files_merged);
+    push_json_usize(&mut json, res.files_merged);
     json.push('}');
     string_to_cptr(json)
 }
@@ -319,14 +397,8 @@ pub extern "C" fn interleaf_merge_leaf_for_sync(input_json: *const c_char) -> *m
                 .to_string(),
         );
     };
-    let local = val
-        .get("localSource")
-        .and_then(JsonVal::as_str)
-        .unwrap_or("");
-    let remote = val
-        .get("remoteSource")
-        .and_then(JsonVal::as_str)
-        .unwrap_or("");
+    let local = val.get("localSource").and_then(JsonVal::as_str).unwrap_or("");
+    let remote = val.get("remoteSource").and_then(JsonVal::as_str).unwrap_or("");
     let base = val.get("baseSource").and_then(JsonVal::as_str);
     let res = merge_leaf_for_sync(local, remote, base);
     let mut json = String::with_capacity(res.merged.len() + 192);
@@ -337,11 +409,11 @@ pub extern "C" fn interleaf_merge_leaf_for_sync(input_json: *const c_char) -> *m
     json.push_str(",\"strategy\":");
     push_json_escaped(&mut json, res.strategy);
     json.push_str(",\"stats\":{\"keptLocal\":");
-    push_usize(&mut json, res.stats.kept_local);
+    push_json_usize(&mut json, res.stats.kept_local);
     json.push_str(",\"keptRemote\":");
-    push_usize(&mut json, res.stats.kept_remote);
+    push_json_usize(&mut json, res.stats.kept_remote);
     json.push_str(",\"respectedDeletions\":");
-    push_usize(&mut json, res.stats.respected_deletions);
+    push_json_usize(&mut json, res.stats.respected_deletions);
     json.push_str("}}");
     string_to_cptr(json)
 }
@@ -358,38 +430,16 @@ pub extern "C" fn interleaf_import_to_leaf(input_json: *const c_char) -> *mut c_
     let content = val.get("content").and_then(JsonVal::as_str).unwrap_or("");
     let opts_val = val.get("options");
     let opts = ImportOptions {
-        format: opts_val
-            .and_then(|o| o.get("format"))
-            .and_then(JsonVal::as_str)
-            .map(str::to_string),
-        filename: opts_val
-            .and_then(|o| o.get("filename"))
-            .and_then(JsonVal::as_str)
-            .map(str::to_string),
-        by: opts_val
-            .and_then(|o| o.get("by"))
-            .and_then(JsonVal::as_str)
-            .map(str::to_string),
-        title: opts_val
-            .and_then(|o| o.get("title"))
-            .and_then(JsonVal::as_str)
-            .map(str::to_string),
-        default_style: opts_val
-            .and_then(|o| o.get("defaultStyle"))
-            .and_then(JsonVal::as_str)
-            .map(str::to_string),
-        default_tr: opts_val
-            .and_then(|o| o.get("defaultTr"))
-            .and_then(JsonVal::as_str)
-            .map(str::to_string),
+        format: opts_val.and_then(|o| o.get("format")).and_then(JsonVal::as_str).map(str::to_string),
+        filename: opts_val.and_then(|o| o.get("filename")).and_then(JsonVal::as_str).map(str::to_string),
+        by: opts_val.and_then(|o| o.get("by")).and_then(JsonVal::as_str).map(str::to_string),
+        title: opts_val.and_then(|o| o.get("title")).and_then(JsonVal::as_str).map(str::to_string),
+        default_style: opts_val.and_then(|o| o.get("defaultStyle")).and_then(JsonVal::as_str).map(str::to_string),
+        default_tr: opts_val.and_then(|o| o.get("defaultTr")).and_then(JsonVal::as_str).map(str::to_string),
         extra_tags: opts_val
             .and_then(|o| o.get("extraTags"))
             .and_then(JsonVal::as_arr)
-            .map(|a| {
-                a.iter()
-                    .filter_map(|x| x.as_str().map(str::to_string))
-                    .collect()
-            })
+            .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
             .unwrap_or_default(),
         tag_from_filename: opts_val
             .and_then(|o| o.get("tagFromFilename"))
@@ -407,23 +457,18 @@ pub extern "C" fn interleaf_import_to_leaf(input_json: *const c_char) -> *mut c_
     json.push_str(",\"source\":");
     push_json_escaped(&mut json, &res.source);
     json.push_str(",\"importedMarks\":");
-    push_usize(&mut json, res.imported_marks);
+    push_json_usize(&mut json, res.imported_marks);
     json.push_str(",\"importedNotes\":");
-    push_usize(&mut json, res.imported_notes);
+    push_json_usize(&mut json, res.imported_notes);
     json.push_str(",\"importedXrefs\":");
-    push_usize(&mut json, res.imported_xrefs);
+    push_json_usize(&mut json, res.imported_xrefs);
     json.push_str(",\"importedReads\":");
-    push_usize(&mut json, res.imported_reads);
+    push_json_usize(&mut json, res.imported_reads);
     json.push_str(",\"skipped\":");
-    push_usize(&mut json, res.skipped);
-    json.push_str(",\"warnings\":[");
-    for (i, w) in res.warnings.iter().enumerate() {
-        if i > 0 {
-            json.push(',');
-        }
-        push_json_escaped(&mut json, w);
-    }
-    json.push_str("]}");
+    push_json_usize(&mut json, res.skipped);
+    json.push_str(",\"warnings\":");
+    push_json_str_array(&mut json, &res.warnings);
+    json.push('}');
     string_to_cptr(json)
 }
 
@@ -480,7 +525,7 @@ pub extern "C" fn interleaf_eng_verse_counts() -> *mut c_char {
                 if i > 0 {
                     json.push(',');
                 }
-                push_usize(&mut json, v as usize);
+                push_json_usize(&mut json, v as usize);
             }
             json.push(']');
         }
@@ -494,7 +539,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn roundtrip_parse_and_format() {
+    fn roundtrip_parse_format_and_mutations() {
         let src = CString::new("by human:dylan\n@ROM.8.1\n  mark gold \"no condemnation\"\n").unwrap();
         let parsed_ptr = interleaf_parse_document(src.as_ptr());
         assert!(!parsed_ptr.is_null());
@@ -508,5 +553,16 @@ mod tests {
         interleaf_free_string(fmt_ptr);
         assert!(formatted.contains("by human:dylan"));
         assert!(formatted.contains("@ROM.8.1"));
+
+        let cat_ptr = interleaf_books_catalog();
+        let cat = unsafe { CStr::from_ptr(cat_ptr) }.to_str().unwrap().to_string();
+        interleaf_free_string(cat_ptr);
+        assert!(cat.contains("\"GEN\"") && cat.contains("\"DAG\""));
+
+        let mut_req = CString::new(r#"{"op":"applyGuiMark","source":"by human:dylan\n","ref":"ROM.8.1","style":"blue","actor":"human:dylan"}"#).unwrap();
+        let mut_ptr = interleaf_apply_mutation(mut_req.as_ptr());
+        let mutated = unsafe { CStr::from_ptr(mut_ptr) }.to_str().unwrap().to_string();
+        interleaf_free_string(mut_ptr);
+        assert!(mutated.contains("@ROM.8.1\n  mark blue"));
     }
 }

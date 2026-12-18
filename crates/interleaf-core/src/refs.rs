@@ -1,3 +1,4 @@
+use crate::json::{push_json_escaped, push_json_usize};
 use crate::v11n_eng::eng_max_verse;
 use std::cmp::Ordering;
 
@@ -614,5 +615,166 @@ pub fn extract_inline_refs(text: &str) -> Vec<String> {
         }
         rest = &after[close + 2..];
     }
+    out
+}
+
+/// Expands any valid canonical or human Scripture reference (`ROM.8.1-4`, `ISA.52.13-53.12`,
+/// `ROM.8`, `JUD`) into its ordered canonical verse refs using the embedded Paratext `eng.vrs` table.
+pub fn expand_ref_to_verses(ref_str: &str) -> Vec<String> {
+    let Some(p) = parse_ref(ref_str) else {
+        return Vec::new();
+    };
+    let max_v = |book: &str, ch: u16| eng_max_verse(book, ch).unwrap_or(176);
+
+    if let (Some(start_ch), Some(vs)) = (p.chapter, p.verse_start) {
+        let end_ch = p.end_chapter.unwrap_or(start_ch);
+        let end_v = p.verse_end.unwrap_or(vs);
+        if end_ch == start_ch {
+            let mut out = Vec::with_capacity((end_v.saturating_sub(vs) + 1) as usize);
+            for v in vs..=end_v {
+                out.push(format!("{}.{}.{}", p.book, start_ch, v));
+            }
+            return out;
+        }
+        let mut out = Vec::new();
+        for ch in start_ch..=end_ch {
+            let lo = if ch == start_ch { vs } else { 1 };
+            let hi = if ch == end_ch { end_v } else { max_v(&p.book, ch) };
+            for v in lo..=hi {
+                out.push(format!("{}.{}.{}", p.book, ch, v));
+            }
+        }
+        return out;
+    }
+
+    if let Some(start_ch) = p.chapter {
+        let end_ch = p.end_chapter.unwrap_or(start_ch);
+        let mut out = Vec::new();
+        for ch in start_ch..=end_ch {
+            let hi = max_v(&p.book, ch);
+            for v in 1..=hi {
+                out.push(format!("{}.{}.{}", p.book, ch, v));
+            }
+        }
+        return out;
+    }
+
+    let Some(book) = lookup_book(&p.book) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for ch in 1..=book.chapters {
+        let hi = max_v(&p.book, ch);
+        for v in 1..=hi {
+            out.push(format!("{}.{}.{}", p.book, ch, v));
+        }
+    }
+    out
+}
+
+/// Builds a canonical contiguous verse range (possibly cross-chapter within the same book)
+/// between `anchor_ref` and `focus_ref`, returning `(canonical_ref, expanded_verses)`.
+pub fn build_verse_range(anchor_ref: &str, focus_ref: &str) -> (String, Vec<String>) {
+    let (Some(a), Some(b)) = (parse_ref(anchor_ref), parse_ref(focus_ref)) else {
+        return (anchor_ref.to_string(), vec![anchor_ref.to_string()]);
+    };
+    let (Some(a_ch), Some(b_ch), Some(a_v), Some(b_v)) =
+        (a.chapter, b.chapter, a.verse_start, b.verse_start)
+    else {
+        return (anchor_ref.to_string(), vec![anchor_ref.to_string()]);
+    };
+    if a.book != b.book {
+        return (anchor_ref.to_string(), vec![anchor_ref.to_string()]);
+    }
+    let a_pos = (a_ch as u32) * 1000 + (a_v as u32);
+    let b_pos = (b_ch as u32) * 1000 + (b_v as u32);
+    let (s_ch, s_v, e_ch, e_v) = if a_pos <= b_pos {
+        (a_ch, a_v, b_ch, b_v)
+    } else {
+        (b_ch, b_v, a_ch, a_v)
+    };
+    let canonical = if s_ch == e_ch {
+        if s_v == e_v {
+            format!("{}.{}.{}", a.book, s_ch, s_v)
+        } else {
+            format!("{}.{}.{}-{}", a.book, s_ch, s_v, e_v)
+        }
+    } else {
+        format!("{}.{}.{}-{}.{}", a.book, s_ch, s_v, e_ch, e_v)
+    };
+    let verses = expand_ref_to_verses(&canonical);
+    (canonical, verses)
+}
+
+/// Serializes the canonical 85-book catalog (66 Protestant + 19 USFM 3.0 DC books)
+/// as JSON so TypeScript and Swift hosts never duplicate book tables or alias lists.
+pub fn books_catalog_json() -> String {
+    let mut out = String::with_capacity(14_000);
+    out.push('[');
+    for (idx, b) in BOOKS.iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        out.push_str("{\"code\":");
+        push_json_escaped(&mut out, b.code);
+        out.push_str(",\"name\":");
+        push_json_escaped(&mut out, b.name);
+        out.push_str(",\"aliases\":[");
+        for (ai, a) in b.aliases.iter().enumerate() {
+            if ai > 0 {
+                out.push(',');
+            }
+            push_json_escaped(&mut out, a);
+        }
+        out.push_str("],\"testament\":");
+        push_json_escaped(&mut out, b.testament);
+        out.push_str(",\"section\":");
+        push_json_escaped(&mut out, b.section);
+        out.push_str(",\"sections\":[");
+        for (si, sec) in book_sections(b).iter().enumerate() {
+            if si > 0 {
+                out.push(',');
+            }
+            push_json_escaped(&mut out, sec);
+        }
+        out.push_str("],\"chapters\":");
+        push_json_usize(&mut out, b.chapters as usize);
+        out.push_str(",\"order\":");
+        push_json_usize(&mut out, b.order);
+        out.push_str(",\"catholicDc\":");
+        out.push_str(if is_catholic_dc_book(b.code) { "true" } else { "false" });
+        out.push('}');
+    }
+    out.push(']');
+    out
+}
+
+pub fn parsed_ref_to_json(p: &ParsedRef) -> String {
+    let mut out = String::with_capacity(96);
+    out.push_str("{\"book\":");
+    push_json_escaped(&mut out, &p.book);
+    out.push_str(",\"chapter\":");
+    match p.chapter {
+        Some(c) => push_json_usize(&mut out, c as usize),
+        None => out.push_str("null"),
+    }
+    out.push_str(",\"verseStart\":");
+    match p.verse_start {
+        Some(v) => push_json_usize(&mut out, v as usize),
+        None => out.push_str("null"),
+    }
+    out.push_str(",\"endChapter\":");
+    match p.end_chapter {
+        Some(c) => push_json_usize(&mut out, c as usize),
+        None => out.push_str("null"),
+    }
+    out.push_str(",\"verseEnd\":");
+    match p.verse_end {
+        Some(v) => push_json_usize(&mut out, v as usize),
+        None => out.push_str("null"),
+    }
+    out.push_str(",\"canonical\":");
+    push_json_escaped(&mut out, &p.canonical);
+    out.push('}');
     out
 }

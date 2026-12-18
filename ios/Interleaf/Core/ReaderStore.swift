@@ -220,9 +220,10 @@ final class ReaderStore {
             for l in enabledLayers { files.append((l.name, l.source)) }
             merged = InterleafFFI.mergeDocuments(files)
         }
-        self.mergedDoc = merged
+        let tagged = InterleafFFI.applyTagRules(doc: merged, verses: corpus.verses, translation: translation)
+        self.mergedDoc = tagged
 
-        let computed = StudyQueryEngine.evaluateRules(doc: merged, verses: corpus.verses, translation: translation)
+        let computed = StudyQueryEngine.evaluateRules(doc: tagged, verses: corpus.verses, translation: translation)
         self.computedMarks = computed
 
         var mMap: [String: [MarkArtifact]] = [:]

@@ -74,7 +74,7 @@ depends = ["wasm"]
 run = "bun run scripts/verify-app.ts"
 
 [tasks."check:v11n"]
-description = "Verify single-source-of-truth WASM versification (no src/core/v11n-eng.ts, MAT 12 = 50, CLI WASM synced)"
+description = "Verify single-source-of-truth Rust core (no duplicated v11n, canon, ref, query, or mutation engines in TS/Swift; CLI WASM synced)"
 depends = ["wasm"]
 run = "bun run scripts/verify-v11n.ts"
 

@@ -217,11 +217,20 @@ enum Artifact: Codable, Sendable, Hashable, Identifiable {
     }
 
     func encode(to encoder: Encoder) throws {
+        var kindContainer = encoder.container(keyedBy: CodingKeys.self)
         switch self {
-        case .mark(let m): try m.encode(to: encoder)
-        case .xref(let x): try x.encode(to: encoder)
-        case .note(let n): try n.encode(to: encoder)
-        case .read(let r): try r.encode(to: encoder)
+        case .mark(let m):
+            try kindContainer.encode("mark", forKey: .kind)
+            try m.encode(to: encoder)
+        case .xref(let x):
+            try kindContainer.encode("xref", forKey: .kind)
+            try x.encode(to: encoder)
+        case .note(let n):
+            try kindContainer.encode("note", forKey: .kind)
+            try n.encode(to: encoder)
+        case .read(let r):
+            try kindContainer.encode("read", forKey: .kind)
+            try r.encode(to: encoder)
         }
     }
 }
@@ -410,7 +419,7 @@ struct HighlightToken: Sendable, Hashable {
     let text: String
 }
 
-struct TouchEvent: Sendable, Hashable, Identifiable {
+struct TouchEvent: Codable, Sendable, Hashable, Identifiable {
     var id: String { "\(date):\(kind):\(plan ?? "")" }
     let date: String
     let kind: String
@@ -424,7 +433,7 @@ struct TouchDateSummary: Sendable, Hashable, Identifiable {
     let summary: String
 }
 
-struct ChainHop: Sendable, Hashable, Identifiable {
+struct ChainHop: Codable, Sendable, Hashable, Identifiable {
     var id: String { name }
     let name: String
     let prev: String?

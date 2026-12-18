@@ -1,22 +1,38 @@
 pub mod json;
+pub mod mutations;
 pub mod parser;
 pub mod query;
 pub mod refs;
 pub mod v11n_eng;
 pub mod workspace;
 
-pub use json::{parse_json, JsonVal};
+pub use json::{
+    parse_json, push_hex4, push_json_escaped, push_json_opt_str, push_json_str_array,
+    push_json_usize, JsonVal,
+};
+pub use mutations::{
+    append_ref_to_chain, apply_diagnostic_fix, apply_gui_mark, apply_gui_phrase_mark,
+    apply_gui_read, apply_gui_xref, apply_mutation_json, apply_rule, chain_hops_to_json,
+    chains_containing_verse, delete_lines, extract_scoped_script, insert_into_ref_block,
+    passage_touch_history, sanitize_author_slug, splice_scoped_script, split_trailing_bracket,
+    touch_history_to_json, update_human_header_actor, update_note_lines, verify_line, ChainHop,
+    ScopedScriptSlice, TouchEvent,
+};
 pub use parser::{
-    format_document, parse_actor, parse_document, validate_where_expr, ActorKind, Artifact, Blame,
-    ChainDef, Diagnostic, DocHeader, ParsedDocument, RuleDef,
+    blame_from_json, format_document, parse_actor, parse_document, parsed_document_from_json,
+    push_json_blame_pub, validate_where_expr, ActorKind, Artifact, Blame, ChainDef, Diagnostic,
+    DocHeader, ParsedDocument, RuleDef,
 };
 pub use query::{
-    apply_tag_rules, evaluate_query, evaluate_query_with_corpus, lift_query, parse_top_level_query,
-    parse_where_ast, CorpusVerse, QueryOrderBy, QueryResult, QueryResultItem,
+    apply_tag_rules, apply_tag_rules_with_corpus, computed_rule_marks_to_json, evaluate_query,
+    evaluate_query_with_corpus, evaluate_query_with_index, evaluate_rules_with_corpus, lift_query,
+    parse_query_parts_json, parse_top_level_query, parse_where_ast, split_top_level_and,
+    ComputedRuleMark, CorpusIndex, CorpusVerse, QueryOrderBy, QueryResult, QueryResultItem,
 };
 pub use refs::{
-    book_matches_section, book_sections, classify_ref_scope, compare_canonical_ref,
-    extract_inline_refs, human_ref_label, is_valid_section_name, lookup_book, parse_ref,
+    book_matches_section, book_sections, books_catalog_json, build_verse_range,
+    classify_ref_scope, compare_canonical_ref, expand_ref_to_verses, extract_inline_refs,
+    human_ref_label, is_valid_section_name, lookup_book, parse_ref, parsed_ref_to_json,
     ref_in_scope, ref_overlaps, BookMeta, ParsedRef, BOOKS,
 };
 pub use v11n_eng::{eng_book_verse_counts, eng_max_verse};
@@ -953,13 +969,79 @@ rule "Tag Romans 8 marks"
         assert_eq!(lift_query("grace in romans"), None);
 
         let corpus = vec![
-            CorpusVerse { ref_str: "ROM.8.1".into(), text: "Therefore there is now no condemnation for those who are in Christ Jesus.".into() },
-            CorpusVerse { ref_str: "ROM.8.2".into(), text: "The law of the Spirit of life has set you free from the law of sin and death.".into() },
-            CorpusVerse { ref_str: "PSA.98.1".into(), text: "Sing to the LORD a new song.".into() },
+            CorpusVerse::simple("ROM.8.1".into(), "Therefore there is now no condemnation for those who are in Christ Jesus.".into()),
+            CorpusVerse::simple("ROM.8.2".into(), "The law of the Spirit of life has set you free from the law of sin and death.".into()),
+            CorpusVerse::simple("PSA.98.1".into(), "Sing to the LORD a new song.".into()),
         ];
         let v1 = evaluate_query_with_corpus(r#"ref in Rom 8 contains "condemnation""#, &doc, Some(&corpus));
         assert!(v1.ok && v1.target == "verses" && v1.items.len() == 1 && v1.items[0].ref_str == "ROM.8.1");
         let v2 = evaluate_query_with_corpus(r#"verses where word = "sin""#, &doc, Some(&corpus));
         assert!(v2.ok && v2.items.len() == 1 && v2.items[0].ref_str == "ROM.8.2");
+    }
+
+    #[test]
+    fn single_source_refs_mutations_and_rich_corpus_queries() {
+        // 1. expand_ref_to_verses, build_verse_range, books_catalog_json
+        assert_eq!(expand_ref_to_verses("ROM.8.1-3"), vec!["ROM.8.1", "ROM.8.2", "ROM.8.3"]);
+        let (canon, verses) = build_verse_range("ROM.8.3", "ROM.8.1");
+        assert_eq!(canon, "ROM.8.1-3");
+        assert_eq!(verses, vec!["ROM.8.1", "ROM.8.2", "ROM.8.3"]);
+        let catalog_val = parse_json(&books_catalog_json()).expect("valid catalog JSON");
+        assert_eq!(catalog_val.as_arr().map(|a| a.len()), Some(85));
+
+        // 2. 2-way mutations (mark add/replace/toggle, read compact/idempotent, note update, verify, rule upsert, slice/splice)
+        let base = "by human:dylan\n\n@ROM.8.1\n  note \"Initial\" #grace\n";
+        let m1 = apply_gui_mark(base, "ROM.8.1", "gold", "human:dylan");
+        assert!(m1.contains("  mark gold"));
+        let m2 = apply_gui_mark(&m1, "ROM.8.1", "blue", "human:dylan");
+        assert!(m2.contains("  mark blue") && !m2.contains("  mark gold"));
+        let m3 = apply_gui_mark(&m2, "ROM.8.1", "blue", "human:dylan");
+        assert!(!m3.contains("mark blue"));
+
+        let r1 = apply_gui_read("by human:dylan\n@PSA.23\n  read 2025-04-01\n", "PSA.23", "2026-12-15", None, "human:dylan");
+        assert!(r1.contains("read 2025-04-01, 2026-12-15"));
+        assert_eq!(apply_gui_read(&r1, "PSA.23", "2026-12-15", None, "human:dylan"), r1);
+
+        let ai_src = "by human:dylan\n@ROM.8.1\n  xref -> ISA.53.5 [rel fulfills, by ai:gemini]\n";
+        let verified = verify_line(ai_src, 3, "human:dylan", "2026-12-17");
+        assert!(verified.contains("by ai:gemini") && verified.contains("verified human:dylan 2026-12-17"));
+
+        let multi = "by human:dylan\n\n@ROM.8.1\n  mark gold\n\n@ISA.52.13-53.12\n  note \"Servant\"\n";
+        let s52 = extract_scoped_script(multi, "chapter", "ISA.52");
+        let s53 = extract_scoped_script(multi, "chapter", "ISA.53");
+        assert!(s52.text.contains("@ISA.52.13-53.12") && s53.text.contains("@ISA.52.13-53.12"));
+        let spliced = splice_scoped_script(multi, "chapter", "ROM.8", "@ROM.8.1\n  mark blue");
+        assert!(spliced.contains("mark blue") && spliced.contains("@ISA.52.13-53.12"));
+
+        // 3. Rich 5-column TSV corpus: Strong's, entities, KJV, rules, and auto-tag rules on multi-verse notes
+        let tsv = concat!(
+            "ROM.8.1\tTherefore there is now no condemnation for those who are in Christ Jesus.\tThere is therefore now no condemnation to them which are in Christ Jesus.\tG2631,G5547\tChrist Jesus\n",
+            "ROM.8.2\tFor in Christ Jesus the law of the Spirit of life set you free.\tFor the law of the Spirit of life in Christ Jesus hath made me free.\tG4151,G2222\tSpirit|Christ Jesus\n"
+        );
+        let idx = CorpusIndex::from_tsv(tsv);
+        let study = parse_document(
+            "by human:dylan\n@ROM.8.1-2\n  note \"Union with Christ.\"\nrule \"Spirit\"\n  where strongs = G4151\n  mark gold #pneuma\nrule \"Tag Pneuma\"\n  where kind = note and strongs = G4151\n  tag #pneuma\n",
+        );
+        let computed = evaluate_rules_with_corpus(&study, "BSB", Some(&idx));
+        assert_eq!(computed.len(), 1);
+        assert_eq!(computed[0].ref_str, "ROM.8.2");
+        assert_eq!(computed[0].matched_strongs, vec!["G4151"]);
+
+        let tagged = apply_tag_rules_with_corpus(&study, "BSB", Some(&idx));
+        if let Artifact::Note { tags, computed_tags, .. } = &tagged.artifacts[0] {
+            assert!(tags.contains(&"#pneuma".to_string()));
+            assert!(computed_tags.contains(&"#pneuma".to_string()));
+        } else {
+            panic!("expected note");
+        }
+
+        let q_kjv = evaluate_query_with_index(r#"verses where text[KJV] ~ "hath""#, &study, "BSB", Some(&idx), true);
+        assert!(q_kjv.ok && q_kjv.items.len() == 1 && q_kjv.items[0].ref_str == "ROM.8.2");
+        let q_strongs = evaluate_query_with_index("verses where strongs = G2631", &study, "BSB", Some(&idx), true);
+        assert!(q_strongs.ok && q_strongs.items.len() == 1 && q_strongs.items[0].ref_str == "ROM.8.1");
+        let q_entity = evaluate_query_with_index("verses where entity = Spirit", &study, "BSB", Some(&idx), true);
+        assert!(q_entity.ok && q_entity.items.len() == 1 && q_entity.items[0].ref_str == "ROM.8.2");
+        let q_marks = evaluate_query_with_index("marks where tag = #pneuma", &study, "BSB", Some(&idx), true);
+        assert!(q_marks.ok && q_marks.items.len() == 1 && q_marks.items[0].ref_str == "ROM.8.2");
     }
 }

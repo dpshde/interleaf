@@ -4,12 +4,27 @@ import InterleafCoreFFI
 /// Thread-safe Swift bridge into the zero-dependency Rust `interleaf-core` and `interleaf-import` engine.
 enum InterleafFFI {
     private static let decoder = JSONDecoder()
+    private static let encoder = JSONEncoder()
+    private static let syncLock = NSLock()
+    nonisolated(unsafe) private static var lastCorpusSig = ""
 
     private static func takeString(_ ptr: UnsafeMutablePointer<CChar>?) -> String {
         guard let ptr else { return "" }
         defer { interleaf_free_string(ptr) }
         return String(cString: ptr)
     }
+
+    private static func encodeJSON(_ obj: Any) -> String? {
+        guard let data = try? JSONSerialization.data(withJSONObject: obj) else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    private static func docJSONObject(_ doc: ParsedDocument) -> Any? {
+        guard let data = try? encoder.encode(doc) else { return nil }
+        return try? JSONSerialization.jsonObject(with: data)
+    }
+
+    // MARK: - Parse, Merge, Format & Order
 
     static func parseDocument(_ source: String) -> ParsedDocument {
         let json = source.withCString { takeString(interleaf_parse_document($0)) }
@@ -23,11 +38,7 @@ enum InterleafFFI {
 
     static func mergeDocuments(_ files: [(name: String, source: String)]) -> ParsedDocument {
         let payload = files.map { ["name": $0.name, "source": $0.source] }
-        guard let jsonData = try? JSONSerialization.data(withJSONObject: payload),
-              let jsonStr = String(data: jsonData, encoding: .utf8)
-        else {
-            return .empty
-        }
+        guard let jsonStr = encodeJSON(payload) else { return .empty }
         let out = jsonStr.withCString { takeString(interleaf_merge_documents($0)) }
         guard let data = out.data(using: .utf8),
               let doc = try? decoder.decode(ParsedDocument.self, from: data)
@@ -52,22 +63,87 @@ enum InterleafFFI {
             "mode": mode.rawValue,
             "commitHistory": history,
         ]
-        guard let data = try? JSONSerialization.data(withJSONObject: payload),
-              let str = String(data: data, encoding: .utf8)
-        else {
-            return source
-        }
+        guard let str = encodeJSON(payload) else { return source }
         let out = str.withCString { takeString(interleaf_order_document($0)) }
         return out.isEmpty ? source : out
     }
 
-    static func evaluateQuery(_ query: String, files: [(name: String, source: String)]) -> CoreQueryResult {
+    // MARK: - Corpus, Queries & Rules
+
+    static func ensureCorpusSynced(_ verses: [VerseEntry]) {
+        var kjvCount = 0
+        var strongsTotal = 0
+        var entitiesTotal = 0
+        for v in verses {
+            if !v.kjv.isEmpty { kjvCount += 1 }
+            strongsTotal += v.strongs.count
+            entitiesTotal += v.entities.count
+        }
+        let sig = "\(verses.count):\(verses.first?.ref ?? ""):\(verses.last?.ref ?? ""):\(kjvCount):\(strongsTotal):\(entitiesTotal)"
+
+        syncLock.lock()
+        defer { syncLock.unlock() }
+        if sig == lastCorpusSig { return }
+
+        if verses.isEmpty {
+            _ = "".withCString { takeString(interleaf_load_corpus($0)) }
+            lastCorpusSig = sig
+            return
+        }
+
+        var lines: [String] = []
+        lines.reserveCapacity(verses.count)
+        for v in verses {
+            let bsb = v.bsb.replacingOccurrences(of: "\t", with: " ").replacingOccurrences(of: "\n", with: " ")
+            let kjv = v.kjv.replacingOccurrences(of: "\t", with: " ").replacingOccurrences(of: "\n", with: " ")
+            let strongs = v.strongs.joined(separator: ",")
+            let entities = v.entities.joined(separator: "|")
+            lines.append("\(v.ref)\t\(bsb)\t\(kjv)\t\(strongs)\t\(entities)")
+        }
+        let tsv = lines.joined(separator: "\n")
+        _ = tsv.withCString { takeString(interleaf_load_corpus($0)) }
+        lastCorpusSig = sig
+    }
+
+    static func evaluateQuery(
+        _ query: String,
+        files: [(name: String, source: String)],
+        activeTranslation: BibleTranslation = .bsb,
+        includeComputedRules: Bool = true
+    ) -> CoreQueryResult {
         let payload: [String: Any] = [
             "query": query,
             "files": files.map { ["name": $0.name, "source": $0.source] },
+            "activeTranslation": activeTranslation.rawValue,
+            "includeComputedRules": includeComputedRules,
         ]
-        guard let data = try? JSONSerialization.data(withJSONObject: payload),
-              let str = String(data: data, encoding: .utf8)
+        guard let str = encodeJSON(payload) else {
+            return CoreQueryResult(ok: false, error: "Encoding error", target: "artifacts", groupBy: nil, total: 0, count: 0, items: [])
+        }
+        let out = str.withCString { takeString(interleaf_evaluate_query($0)) }
+        guard let outData = out.data(using: .utf8),
+              let res = try? decoder.decode(CoreQueryResult.self, from: outData)
+        else {
+            return CoreQueryResult(ok: false, error: "Decode error", target: "artifacts", groupBy: nil, total: 0, count: 0, items: [])
+        }
+        return res
+    }
+
+    static func evaluateQuery(
+        _ query: String,
+        doc: ParsedDocument,
+        verses: [VerseEntry],
+        activeTranslation: BibleTranslation = .bsb,
+        includeComputedRules: Bool = false
+    ) -> CoreQueryResult {
+        ensureCorpusSynced(verses)
+        guard let docObj = docJSONObject(doc),
+              let str = encodeJSON([
+                  "query": query,
+                  "doc": docObj,
+                  "activeTranslation": activeTranslation.rawValue,
+                  "includeComputedRules": includeComputedRules,
+              ])
         else {
             return CoreQueryResult(ok: false, error: "Encoding error", target: "artifacts", groupBy: nil, total: 0, count: 0, items: [])
         }
@@ -80,10 +156,165 @@ enum InterleafFFI {
         return res
     }
 
+    static func evaluateRules(
+        doc: ParsedDocument,
+        verses: [VerseEntry],
+        translation: BibleTranslation
+    ) -> [MarkArtifact] {
+        guard !doc.rules.isEmpty, !verses.isEmpty else { return [] }
+        ensureCorpusSynced(verses)
+        guard let docObj = docJSONObject(doc),
+              let str = encodeJSON([
+                  "doc": docObj,
+                  "activeTranslation": translation.rawValue,
+              ])
+        else {
+            return []
+        }
+        let out = str.withCString { takeString(interleaf_evaluate_rules($0)) }
+        guard let data = out.data(using: .utf8),
+              let marks = try? decoder.decode([MarkArtifact].self, from: data)
+        else {
+            return []
+        }
+        return marks
+    }
+
+    static func applyTagRules(
+        doc: ParsedDocument,
+        verses: [VerseEntry],
+        translation: BibleTranslation
+    ) -> ParsedDocument {
+        guard doc.rules.contains(where: { !$0.applyTags.isEmpty }) else { return doc }
+        ensureCorpusSynced(verses)
+        guard let docObj = docJSONObject(doc),
+              let str = encodeJSON([
+                  "doc": docObj,
+                  "activeTranslation": translation.rawValue,
+              ])
+        else {
+            return doc
+        }
+        let out = str.withCString { takeString(interleaf_apply_tag_rules($0)) }
+        guard let data = out.data(using: .utf8),
+              let tagged = try? decoder.decode(ParsedDocument.self, from: data)
+        else {
+            return doc
+        }
+        return tagged
+    }
+
     static func validateWhere(_ expr: String) -> String? {
         let err = expr.withCString { takeString(interleaf_validate_where($0)) }
         return err.isEmpty ? nil : err
     }
+
+    static func liftQuery(_ raw: String) -> String? {
+        let lifted = raw.withCString { takeString(interleaf_lift_query($0)) }
+        return lifted.isEmpty ? nil : lifted
+    }
+
+    // MARK: - Canonical Books, References & Mutations
+
+    struct BooksCatalogRow: Codable, Sendable {
+        let code: String
+        let name: String
+        let aliases: [String]
+        let testament: Testament
+        let section: String
+        let sections: [String]
+        let chapters: Int
+        let order: Int
+        let catholicDc: Bool
+    }
+
+    struct VerseRangeResponse: Codable, Sendable {
+        let canonical: String
+        let verses: [String]
+    }
+
+    struct ScopedSliceResponse: Codable, Sendable {
+        let text: String
+        let lineMap: [Int?]
+        let blockCount: Int
+    }
+
+    static let booksCatalog: [BooksCatalogRow] = {
+        let json = takeString(interleaf_books_catalog())
+        guard let data = json.data(using: .utf8),
+              let rows = try? JSONDecoder().decode([BooksCatalogRow].self, from: data)
+        else {
+            return []
+        }
+        return rows
+    }()
+
+    static let engVerseCounts: [String: [Int]] = {
+        let json = takeString(interleaf_eng_verse_counts())
+        guard let data = json.data(using: .utf8),
+              let map = try? JSONDecoder().decode([String: [Int]].self, from: data)
+        else {
+            return [:]
+        }
+        return map
+    }()
+
+    static func parseRef(_ raw: String) -> ParsedRef? {
+        let json = raw.withCString { takeString(interleaf_parse_ref($0)) }
+        guard json != "null", !json.isEmpty, let data = json.data(using: .utf8) else { return nil }
+        return try? decoder.decode(ParsedRef.self, from: data)
+    }
+
+    static func expandRef(_ ref: String) -> [String] {
+        let json = ref.withCString { takeString(interleaf_expand_ref($0)) }
+        guard let data = json.data(using: .utf8),
+              let verses = try? decoder.decode([String].self, from: data)
+        else {
+            return []
+        }
+        return verses
+    }
+
+    static func refInScope(_ ref: String, scope: String) -> Bool {
+        guard let str = encodeJSON(["ref": ref, "scope": scope]) else { return false }
+        return str.withCString { takeString(interleaf_ref_in_scope($0)) } == "1"
+    }
+
+    static func humanRefLabel(_ ref: String) -> String {
+        let out = ref.withCString { takeString(interleaf_human_ref_label($0)) }
+        return out.isEmpty ? ref : out
+    }
+
+    static func buildVerseRange(anchor: String, focus: String) -> (canonical: String, verses: [String]) {
+        guard let str = encodeJSON(["anchor": anchor, "focus": focus]) else {
+            return (anchor, [anchor])
+        }
+        let json = str.withCString { takeString(interleaf_build_verse_range($0)) }
+        guard let data = json.data(using: .utf8),
+              let res = try? decoder.decode(VerseRangeResponse.self, from: data)
+        else {
+            return (anchor, [anchor])
+        }
+        return (res.canonical, res.verses)
+    }
+
+    static func applyMutation(_ payload: [String: Any]) -> String {
+        guard let str = encodeJSON(payload) else {
+            return (payload["source"] as? String) ?? ""
+        }
+        return str.withCString { takeString(interleaf_apply_mutation($0)) }
+    }
+
+    static func applyDocMutation(op: String, doc: ParsedDocument, ref: String) -> String {
+        guard let docObj = docJSONObject(doc),
+              let str = encodeJSON(["op": op, "doc": docObj, "ref": ref])
+        else {
+            return "[]"
+        }
+        return str.withCString { takeString(interleaf_apply_mutation($0)) }
+    }
+
+    // MARK: - Workspace Combine, Import & Export
 
     static func combineDocuments(
         _ files: [(name: String, source: String)],
@@ -97,9 +328,7 @@ enum InterleafFFI {
                 "dedupe": dedupe,
             ],
         ]
-        guard let data = try? JSONSerialization.data(withJSONObject: payload),
-              let str = String(data: data, encoding: .utf8)
-        else {
+        guard let str = encodeJSON(payload) else {
             return CombineDocumentsResult(source: "", added: 0, skippedDuplicates: 0, filesMerged: 0)
         }
         let out = str.withCString { takeString(interleaf_combine_documents($0)) }
@@ -115,9 +344,7 @@ enum InterleafFFI {
         var opts: [String: Any] = ["by": by]
         if let filename { opts["filename"] = filename }
         let payload: [String: Any] = ["content": content, "options": opts]
-        guard let data = try? JSONSerialization.data(withJSONObject: payload),
-              let str = String(data: data, encoding: .utf8)
-        else {
+        guard let str = encodeJSON(payload) else {
             return ImportLeafResult(format: "unknown", source: "", importedMarks: 0, importedNotes: 0, importedXrefs: 0, importedReads: 0, skipped: 0, warnings: ["Failed to serialize import payload"])
         }
         let out = str.withCString { takeString(interleaf_import_to_leaf($0)) }
@@ -138,9 +365,7 @@ enum InterleafFFI {
                 "includeRules": true,
             ],
         ]
-        guard let data = try? JSONSerialization.data(withJSONObject: payload),
-              let str = String(data: data, encoding: .utf8)
-        else { return "" }
+        guard let str = encodeJSON(payload) else { return "" }
         return str.withCString { takeString(interleaf_export_markdown($0)) }
     }
 
@@ -149,9 +374,7 @@ enum InterleafFFI {
             "source": source,
             "options": ["includeRules": true],
         ]
-        guard let data = try? JSONSerialization.data(withJSONObject: payload),
-              let str = String(data: data, encoding: .utf8)
-        else { return "" }
+        guard let str = encodeJSON(payload) else { return "" }
         return str.withCString { takeString(interleaf_export_html($0)) }
     }
 
@@ -162,14 +385,4 @@ enum InterleafFFI {
     static func exportJSON(_ source: String) -> String {
         source.withCString { takeString(interleaf_export_json($0)) }
     }
-
-    static let engVerseCounts: [String: [Int]] = {
-        let json = takeString(interleaf_eng_verse_counts())
-        guard let data = json.data(using: .utf8),
-              let map = try? JSONDecoder().decode([String: [Int]].self, from: data)
-        else {
-            return [:]
-        }
-        return map
-    }()
 }

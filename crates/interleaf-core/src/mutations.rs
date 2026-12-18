@@ -1,0 +1,1309 @@
+//! Single-source-of-truth 2-way GUI <-> `.leaf` plain-text mutations, diagnostic quick-fixes,
+//! chapter/book scoped script slicing/splicing, passage touch history, and chain-hop lookups.
+//!
+//! Zero external crates (`std` only), exposed identically to Web/Worker/CLI via WASM and to
+//! native iOS via C-FFI so host clients never duplicate `.leaf` text manipulation logic.
+
+use crate::json::{parse_json, push_json_escaped, push_json_opt_str, push_json_usize, JsonVal};
+use crate::parser::{
+    format_document, parse_document, parsed_document_from_json, ActorKind, Artifact, ParsedDocument,
+};
+use crate::refs::{expand_ref_to_verses, parse_ref};
+use std::collections::{BTreeSet, HashSet};
+
+fn split_lines_owned(source: &str) -> Vec<String> {
+    source
+        .replace("\r\n", "\n")
+        .split('\n')
+        .map(str::to_string)
+        .collect()
+}
+
+/// Splits a trailing `[meta, ...]` suffix from a single `.leaf` statement line while respecting
+/// double-quoted strings so `[bracketed text]` inside notes/quotes never triggers metadata parsing.
+pub fn split_trailing_bracket(line: &str) -> (String, String) {
+    let trimmed = line.trim();
+    if !trimmed.ends_with(']') {
+        return (trimmed.to_string(), String::new());
+    }
+    let bytes = trimmed.as_bytes();
+    let mut in_quote = false;
+    let mut open_idx: Option<usize> = None;
+    let mut i = 0;
+    while i + 1 < bytes.len() {
+        let ch = bytes[i];
+        if ch == b'\\' {
+            i += 2;
+            continue;
+        }
+        if ch == b'"' {
+            in_quote = !in_quote;
+        } else if !in_quote && ch == b'[' {
+            open_idx = Some(i);
+        }
+        i += 1;
+    }
+    let Some(idx) = open_idx else {
+        return (trimmed.to_string(), String::new());
+    };
+    if in_quote {
+        return (trimmed.to_string(), String::new());
+    }
+    (
+        trimmed[..idx].trim().to_string(),
+        trimmed[idx..].to_string(),
+    )
+}
+
+pub fn sanitize_author_slug(raw: &str) -> String {
+    let lowered = raw.trim().to_ascii_lowercase();
+    let stripped = lowered.strip_prefix("human:").unwrap_or(&lowered);
+    let mut out = String::new();
+    let mut prev_dash = false;
+    for ch in stripped.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '.' || ch == '_' || ch == '-' {
+            if ch == '-' {
+                if !prev_dash {
+                    out.push('-');
+                    prev_dash = true;
+                }
+            } else {
+                out.push(ch);
+                prev_dash = false;
+            }
+        } else if !prev_dash {
+            out.push('-');
+            prev_dash = true;
+        }
+    }
+    let trimmed = out.trim_matches(|c| c == '-' || c == '_' || c == '.');
+    trimmed.chars().take(32).collect()
+}
+
+pub fn update_human_header_actor(source: &str, actor: &str) -> String {
+    let mut lines = split_lines_owned(source);
+    for line in &mut lines {
+        let trimmed = line.trim();
+        if trimmed.starts_with('@')
+            || trimmed.starts_with("chain ")
+            || trimmed.starts_with("rule ")
+        {
+            break;
+        }
+        if trimmed.starts_with("by ") {
+            *line = format!("by {actor}");
+            return lines.join("\n");
+        }
+    }
+    lines.insert(0, format!("by {actor}"));
+    lines.join("\n")
+}
+
+pub fn insert_into_ref_block(source: &str, ref_str: &str, stmt: &str) -> String {
+    let mut lines = split_lines_owned(source);
+    let block_header = format!("@{ref_str}");
+    for i in 0..lines.len() {
+        if lines[i].trim() == block_header {
+            let mut j = i + 1;
+            while j < lines.len() {
+                let cur = &lines[j];
+                if cur.trim().is_empty() {
+                    break;
+                }
+                if cur.starts_with(' ') || cur.starts_with('\t') {
+                    j += 1;
+                } else {
+                    break;
+                }
+            }
+            lines.insert(j, stmt.to_string());
+            return lines.join("\n");
+        }
+    }
+    let base = source.trim_end();
+    if base.is_empty() {
+        format!("{block_header}\n{stmt}\n")
+    } else {
+        format!("{base}\n\n{block_header}\n{stmt}\n")
+    }
+}
+
+/// True 2-way highlight toggle/replace:
+/// - Same style on an existing whole-verse human mark -> removes it.
+/// - Different style -> replaces style in place.
+/// - Otherwise -> inserts `  mark <style>`.
+pub fn apply_gui_mark(source: &str, ref_str: &str, style: &str, actor: &str) -> String {
+    let doc = parse_document(source);
+    for a in &doc.artifacts {
+        if let Artifact::Mark {
+            line,
+            ref_str: m_ref,
+            style: m_style,
+            quote: None,
+            blame,
+            ..
+        } = a
+        {
+            if m_ref == ref_str && blame.actor_kind == ActorKind::Human {
+                if m_style == style {
+                    return delete_lines(source, *line, *line);
+                }
+                let mut lines = split_lines_owned(source);
+                let idx = line.saturating_sub(1);
+                if let Some(target_line) = lines.get_mut(idx) {
+                    let indent_len = target_line
+                        .bytes()
+                        .take_while(|b| *b == b' ' || *b == b'\t')
+                        .count();
+                    let rest = &target_line[indent_len..];
+                    if let Some(after_mark) = rest.strip_prefix("mark") {
+                        let ws_len = after_mark
+                            .bytes()
+                            .take_while(|b| *b == b' ' || *b == b'\t')
+                            .count();
+                        if ws_len > 0 {
+                            let after_ws = &after_mark[ws_len..];
+                            let tok_len = after_ws
+                                .bytes()
+                                .take_while(|b| !b.is_ascii_whitespace())
+                                .count();
+                            if tok_len > 0 {
+                                let prefix = &target_line[..indent_len + 4 + ws_len];
+                                let suffix = &after_ws[tok_len..];
+                                *target_line = format!("{prefix}{style}{suffix}");
+                                return lines.join("\n");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let meta = if doc.header.by.as_deref() != Some(actor) {
+        format!(" [by {actor}]")
+    } else {
+        String::new()
+    };
+    insert_into_ref_block(source, ref_str, &format!("  mark {style}{meta}"))
+}
+
+fn is_valid_tr_code(tr: &str) -> bool {
+    let bytes = tr.as_bytes();
+    if bytes.len() < 2 || bytes.len() > 12 {
+        return false;
+    }
+    if !bytes[0].is_ascii_alphanumeric() {
+        return false;
+    }
+    bytes
+        .iter()
+        .all(|b| b.is_ascii_alphanumeric() || *b == b'_' || *b == b'-')
+}
+
+pub fn apply_gui_phrase_mark(
+    source: &str,
+    ref_str: &str,
+    style: &str,
+    phrase: &str,
+    actor: &str,
+    tr: Option<&str>,
+) -> String {
+    let clean_phrase = phrase.trim().replace('"', "\\\"");
+    if clean_phrase.is_empty() {
+        return apply_gui_mark(source, ref_str, style, actor);
+    }
+    let doc = parse_document(source);
+    let mut meta_parts = Vec::new();
+    if doc.header.by.as_deref() != Some(actor) {
+        meta_parts.push(format!("by {actor}"));
+    }
+    if let Some(t) = tr {
+        let t_clean = t.trim();
+        if is_valid_tr_code(t_clean) {
+            meta_parts.push(format!("tr {}", t_clean.to_ascii_uppercase()));
+        }
+    }
+    let meta = if meta_parts.is_empty() {
+        String::new()
+    } else {
+        format!(" [{}]", meta_parts.join(", "))
+    };
+    insert_into_ref_block(
+        source,
+        ref_str,
+        &format!("  mark {style} \"{clean_phrase}\"{meta}"),
+    )
+}
+
+pub fn apply_gui_xref(
+    source: &str,
+    anchor_ref: &str,
+    target_ref: &str,
+    actor: &str,
+    bidirectional: bool,
+    rel: Option<&str>,
+) -> String {
+    let doc = parse_document(source);
+    let exists = doc.artifacts.iter().any(|a| {
+        if let Artifact::Xref {
+            from,
+            to,
+            bidirectional: bidir,
+            ..
+        } = a
+        {
+            (from == anchor_ref && to == target_ref)
+                || (*bidir && from == target_ref && to == anchor_ref)
+        } else {
+            false
+        }
+    });
+    if exists {
+        return source.to_string();
+    }
+    let mut meta_parts = Vec::new();
+    if let Some(r) = rel {
+        let r_trim = r.trim();
+        if !r_trim.is_empty() && r_trim != "see" {
+            meta_parts.push(format!("rel {r_trim}"));
+        }
+    }
+    if doc.header.by.as_deref() != Some(actor) {
+        meta_parts.push(format!("by {actor}"));
+    }
+    let meta = if meta_parts.is_empty() {
+        String::new()
+    } else {
+        format!(" [{}]", meta_parts.join(", "))
+    };
+    let arrow = if bidirectional { "<->" } else { "->" };
+    insert_into_ref_block(source, anchor_ref, &format!("  xref {arrow} {target_ref}{meta}"))
+}
+
+pub fn apply_gui_read(
+    source: &str,
+    ref_str: &str,
+    date: &str,
+    plan: Option<&str>,
+    actor: &str,
+) -> String {
+    let plan_norm = plan.map(str::trim).filter(|s| !s.is_empty());
+    let doc = parse_document(source);
+    let mut matching_lines = Vec::new();
+    for a in &doc.artifacts {
+        if let Artifact::Read {
+            line,
+            ref_str: r_ref,
+            date: r_date,
+            plan: r_plan,
+            blame,
+            ..
+        } = a
+        {
+            if r_ref == ref_str && r_plan.as_deref() == plan_norm && blame.by == actor {
+                if r_date == date {
+                    return source.to_string();
+                }
+                matching_lines.push(*line);
+            }
+        }
+    }
+    if let Some(&last_line) = matching_lines.last() {
+        let mut lines = split_lines_owned(source);
+        let idx = last_line.saturating_sub(1);
+        if let Some(orig) = lines.get(idx) {
+            let (body, bracket) = split_trailing_bracket(orig);
+            let suffix = if bracket.is_empty() {
+                String::new()
+            } else {
+                format!(" {bracket}")
+            };
+            lines[idx] = format!("  {body}, {date}{suffix}");
+            return lines.join("\n");
+        }
+    }
+    let mut meta_parts = Vec::new();
+    if let Some(p) = plan_norm {
+        meta_parts.push(format!("plan \"{p}\""));
+    }
+    if doc.header.by.as_deref() != Some(actor) {
+        meta_parts.push(format!("by {actor}"));
+    }
+    let suffix = if meta_parts.is_empty() {
+        String::new()
+    } else {
+        format!(" [{}]", meta_parts.join(", "))
+    };
+    insert_into_ref_block(source, ref_str, &format!("  read {date}{suffix}"))
+}
+
+fn strip_leading_quoted_note(body: &str) -> &str {
+    if let Some(rest) = body.strip_prefix("note:") {
+        return rest;
+    }
+    let Some(after_kw) = body.strip_prefix("note") else {
+        return body;
+    };
+    let rest = after_kw.trim_start();
+    if !rest.starts_with('"') {
+        return rest;
+    }
+    let bytes = rest.as_bytes();
+    let mut i = 1;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' {
+            i += 2;
+            continue;
+        }
+        if bytes[i] == b'"' {
+            return &rest[i + 1..];
+        }
+        i += 1;
+    }
+    ""
+}
+
+pub fn update_note_lines(
+    source: &str,
+    start_line: usize,
+    end_line: usize,
+    next_text: &str,
+) -> String {
+    let cleaned = next_text.trim();
+    if cleaned.is_empty() {
+        return delete_lines(source, start_line, end_line);
+    }
+    let mut lines = split_lines_owned(source);
+    let s_idx = start_line.saturating_sub(1);
+    if s_idx >= lines.len() {
+        return source.to_string();
+    }
+    let count = end_line
+        .saturating_sub(start_line)
+        .saturating_add(1)
+        .max(1)
+        .min(lines.len() - s_idx);
+    let orig_header = lines[s_idx].clone();
+    let (body, bracket) = split_trailing_bracket(&orig_header);
+    let meta_str = if bracket.is_empty() {
+        String::new()
+    } else {
+        format!(" {bracket}")
+    };
+
+    let after_content = strip_leading_quoted_note(&body);
+    let mut tags_set = BTreeSet::new();
+    for tok in after_content.split_whitespace() {
+        if tok.starts_with('#') {
+            tags_set.insert(tok.to_string());
+        }
+    }
+    let tag_str = if tags_set.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " {}",
+            tags_set.into_iter().collect::<Vec<_>>().join(" ")
+        )
+    };
+
+    let replacement: Vec<String> = if cleaned.contains('"') || cleaned.contains('\n') {
+        let mut out = vec![format!("  note:{tag_str}{meta_str}")];
+        for l in cleaned.replace("\r\n", "\n").split('\n') {
+            let t = l.trim();
+            if t.is_empty() {
+                out.push(String::new());
+            } else {
+                out.push(format!("    {t}"));
+            }
+        }
+        out
+    } else {
+        vec![format!("  note \"{cleaned}\"{tag_str}{meta_str}")]
+    };
+
+    lines.splice(s_idx..s_idx + count, replacement);
+    lines.join("\n")
+}
+
+pub fn delete_lines(source: &str, start_line: usize, end_line: usize) -> String {
+    let mut lines = split_lines_owned(source);
+    let s_idx = start_line.saturating_sub(1);
+    if s_idx >= lines.len() {
+        return source.to_string();
+    }
+    let count = end_line
+        .saturating_sub(start_line)
+        .saturating_add(1)
+        .max(1)
+        .min(lines.len() - s_idx);
+    lines.drain(s_idx..s_idx + count);
+
+    // Clean up an orphaned `@REF` header if deleting its last child left it empty
+    if s_idx > 0 && lines[s_idx - 1].trim().starts_with('@') {
+        let next_is_indented = lines.get(s_idx).is_some_and(|next| {
+            (next.starts_with(' ') || next.starts_with('\t')) && !next.trim().is_empty()
+        });
+        if !next_is_indented {
+            lines.remove(s_idx - 1);
+        }
+    }
+
+    let joined = lines.join("\n");
+    let mut collapsed = String::with_capacity(joined.len() + 1);
+    let mut nl_run = 0usize;
+    for ch in joined.chars() {
+        if ch == '\n' {
+            nl_run += 1;
+            if nl_run <= 2 {
+                collapsed.push('\n');
+            }
+        } else {
+            nl_run = 0;
+            collapsed.push(ch);
+        }
+    }
+    format!("{}\n", collapsed.trim())
+}
+
+pub fn verify_line(source: &str, line_num: usize, verifier: &str, date: &str) -> String {
+    let mut lines = split_lines_owned(source);
+    let idx = line_num.saturating_sub(1);
+    if idx >= lines.len() {
+        return source.to_string();
+    }
+    let orig = lines[idx].clone();
+    let indent_len = orig
+        .bytes()
+        .take_while(|b| *b == b' ' || *b == b'\t')
+        .count();
+    let indent = &orig[..indent_len];
+    let (body, bracket) = split_trailing_bracket(&orig);
+    if !bracket.is_empty() {
+        let inner = &bracket[1..bracket.len() - 1];
+        let mut parts: Vec<String> = inner
+            .split(',')
+            .map(|p| p.trim())
+            .filter(|p| !p.is_empty() && !p.starts_with("status ") && !p.starts_with("verified "))
+            .map(str::to_string)
+            .collect();
+        parts.push(format!("verified {verifier} {date}"));
+        lines[idx] = format!("{indent}{body} [{}]", parts.join(", "));
+    } else {
+        lines[idx] = format!("{} [verified {verifier} {date}]", orig.trim_end());
+    }
+    lines.join("\n")
+}
+
+fn normalize_ws_lower(s: &str) -> String {
+    s.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase()
+}
+
+pub fn apply_rule(
+    source: &str,
+    rule_name: &str,
+    where_expr: &str,
+    style: &str,
+    actor: &str,
+    tags: &[String],
+) -> String {
+    let clean_name = rule_name.trim().replace('"', "'");
+    let final_name = if clean_name.is_empty() {
+        "Custom Study Layer"
+    } else {
+        clean_name.as_str()
+    };
+    let clean_where = where_expr.trim();
+    if clean_where.is_empty() {
+        return source.to_string();
+    }
+    let doc = parse_document(source);
+    let norm_where = normalize_ws_lower(clean_where);
+
+    let mut clean_tags = BTreeSet::new();
+    for raw in tags {
+        let t = raw.trim();
+        if t.is_empty() {
+            continue;
+        }
+        let prefixed = if t.starts_with('#') {
+            t.to_string()
+        } else {
+            let slug: String = t
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+                .map(|c| c.to_ascii_lowercase())
+                .collect();
+            format!("#{slug}")
+        };
+        if prefixed.len() > 1 {
+            clean_tags.insert(prefixed);
+        }
+    }
+    let tag_suffix = if clean_tags.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " {}",
+            clean_tags.iter().cloned().collect::<Vec<_>>().join(" ")
+        )
+    };
+
+    // Smart upsert: update style/tags in place if an identical human rule already exists
+    if let Some(existing) = doc.rules.iter().find(|r| {
+        r.blame.actor_kind == ActorKind::Human
+            && r.style.is_some()
+            && normalize_ws_lower(&r.where_expr) == norm_where
+    }) {
+        let mut lines = split_lines_owned(source);
+        let lo = existing.line.saturating_sub(1);
+        let hi = existing.end_line.min(lines.len());
+        for line in &mut lines[lo..hi] {
+            let indent_len = line
+                .bytes()
+                .take_while(|b| *b == b' ' || *b == b'\t')
+                .count();
+            let rest = &line[indent_len..];
+            if let Some(after_mark) = rest.strip_prefix("mark") {
+                let ws_len = after_mark
+                    .bytes()
+                    .take_while(|b| *b == b' ' || *b == b'\t')
+                    .count();
+                if ws_len > 0 {
+                    let after_ws = &after_mark[ws_len..];
+                    let tok_len = after_ws
+                        .bytes()
+                        .take_while(|b| !b.is_ascii_whitespace())
+                        .count();
+                    if tok_len > 0 {
+                        let existing_tail = after_ws[tok_len..].trim();
+                        let preserved_tags = if !clean_tags.is_empty() {
+                            tag_suffix.clone()
+                        } else if !existing_tail.is_empty() {
+                            format!(" {existing_tail}")
+                        } else {
+                            String::new()
+                        };
+                        let indent = &line[..indent_len];
+                        *line = format!("{indent}mark {style}{preserved_tags}");
+                        return lines.join("\n");
+                    }
+                }
+            }
+        }
+    }
+
+    let meta = if doc.header.by.as_deref() != Some(actor) {
+        format!(" [by {actor}]")
+    } else {
+        String::new()
+    };
+    format!(
+        "{}\n\nrule \"{final_name}\"{meta}\n  where {clean_where}\n  mark {style}{tag_suffix}\n",
+        source.trim_end()
+    )
+}
+
+pub fn append_ref_to_chain(source: &str, chain_name: &str, ref_str: &str, actor: &str) -> String {
+    let clean_name = chain_name.trim().trim_matches('"').trim();
+    if clean_name.is_empty() {
+        return source.to_string();
+    }
+    let mut lines = split_lines_owned(source);
+    let needle = format!("chain \"{}\"", clean_name.to_ascii_lowercase());
+    for i in 0..lines.len() {
+        let trimmed = lines[i].trim();
+        if trimmed.to_ascii_lowercase().starts_with(&needle) {
+            let mut j = i + 1;
+            while j < lines.len()
+                && (lines[j].starts_with(' ') || lines[j].starts_with('\t'))
+                && !lines[j].trim().is_empty()
+            {
+                j += 1;
+            }
+            let target_idx = j - 1;
+            if target_idx > i {
+                let updated = format!("{} -> {ref_str}", lines[target_idx].trim_end());
+                lines[target_idx] = updated;
+            } else {
+                lines.insert(i + 1, format!("  {ref_str}"));
+            }
+            return lines.join("\n");
+        }
+    }
+    let doc = parse_document(source);
+    let meta = if doc.header.by.as_deref() != Some(actor) {
+        format!(" [by {actor}]")
+    } else {
+        String::new()
+    };
+    format!(
+        "{}\n\nchain \"{clean_name}\"{meta}\n  {ref_str}\n",
+        source.trim_end()
+    )
+}
+
+pub fn apply_diagnostic_fix(source: &str, code: &str, line_num: usize, default_actor: &str) -> String {
+    let mut lines = split_lines_owned(source);
+    let idx = line_num.saturating_sub(1);
+    match code {
+        "E001" => format!("by {default_actor}\n{source}"),
+        "E003" | "W005" => {
+            if idx >= lines.len() {
+                return source.to_string();
+            }
+            let trimmed = lines[idx].trim();
+            if trimmed.starts_with("status ") && trimmed.split_whitespace().count() == 2 {
+                lines.remove(idx);
+                return lines.join("\n");
+            }
+            let orig = lines[idx].clone();
+            let indent_len = orig
+                .bytes()
+                .take_while(|b| *b == b' ' || *b == b'\t')
+                .count();
+            let indent = &orig[..indent_len];
+            let (body, bracket) = split_trailing_bracket(&orig);
+            if !bracket.is_empty() {
+                let inner = &bracket[1..bracket.len() - 1];
+                let kept: Vec<&str> = inner
+                    .split(',')
+                    .map(|p| p.trim())
+                    .filter(|p| !p.is_empty() && !p.starts_with("status "))
+                    .collect();
+                lines[idx] = if kept.is_empty() {
+                    format!("{indent}{body}")
+                } else {
+                    format!("{indent}{body} [{}]", kept.join(", "))
+                };
+                return lines.join("\n");
+            }
+            source.to_string()
+        }
+        "W002" => {
+            if idx >= lines.len() {
+                return source.to_string();
+            }
+            let trimmed = lines[idx].trim();
+            if trimmed.starts_with("translation ") && trimmed.split_whitespace().count() == 2 {
+                lines.remove(idx);
+                return lines.join("\n");
+            }
+            source.to_string()
+        }
+        "W003" => format_document(source),
+        _ => format_document(source),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Chapter & Book Scoped Raw `.leaf` Script Slicing & Splicing
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SegmentKind {
+    Header,
+    Anchor,
+    Other,
+}
+
+struct TopLevelSegment {
+    kind: SegmentKind,
+    start_line: usize,
+    end_line: usize,
+    matches_scope: bool,
+}
+
+fn is_block_start(line: &str) -> bool {
+    if line.starts_with('@') {
+        return true;
+    }
+    let low = line.to_ascii_lowercase();
+    low.starts_with("chain ") || low.starts_with("chain\t") || low.starts_with("rule ") || low.starts_with("rule\t")
+}
+
+fn anchor_matches_chapter(raw_anchor: &str, chapter_ref: &str) -> bool {
+    let mut parts = chapter_ref.split('.');
+    let Some(chap_book) = parts.next() else {
+        return false;
+    };
+    let Some(chap_num) = parts.next().and_then(|s| s.parse::<u16>().ok()) else {
+        return false;
+    };
+    let Some(parsed) = parse_ref(raw_anchor) else {
+        return false;
+    };
+    if parsed.book != chap_book {
+        return false;
+    }
+    let Some(start_ch) = parsed.chapter else {
+        return false;
+    };
+    let end_ch = parsed.end_chapter.unwrap_or(start_ch);
+    chap_num >= start_ch && chap_num <= end_ch
+}
+
+fn anchor_matches_book(raw_anchor: &str, book_ref: &str) -> bool {
+    let book_code = book_ref
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_uppercase();
+    if book_code.is_empty() {
+        return false;
+    }
+    parse_ref(raw_anchor).is_some_and(|p| p.book == book_code)
+}
+
+fn partition_top_level_segments<F>(lines: &[String], matches_anchor: F) -> Vec<TopLevelSegment>
+where
+    F: Fn(&str) -> bool,
+{
+    let mut segments = Vec::new();
+    let mut i = 0;
+    let header_start = 0;
+    while i < lines.len() && !is_block_start(&lines[i]) {
+        i += 1;
+    }
+    if i < lines.len() && is_block_start(&lines[i]) {
+        while i > header_start && lines[i - 1].starts_with('#') {
+            i -= 1;
+        }
+    }
+    let mut header_end = i;
+    while header_end > header_start && lines[header_end - 1].trim().is_empty() {
+        header_end -= 1;
+    }
+    if header_end > header_start {
+        segments.push(TopLevelSegment {
+            kind: SegmentKind::Header,
+            start_line: header_start,
+            end_line: header_end,
+            matches_scope: false,
+        });
+    }
+
+    while i < lines.len() {
+        if lines[i].trim().is_empty() {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        let mut anchor_idx: Option<usize> = None;
+        if lines[i].starts_with('@') {
+            anchor_idx = Some(i);
+        } else if lines[i].starts_with('#') {
+            let mut c = i;
+            while c < lines.len() && lines[c].starts_with('#') {
+                c += 1;
+            }
+            if c < lines.len() && lines[c].starts_with('@') {
+                anchor_idx = Some(c);
+            }
+        }
+
+        i = anchor_idx.unwrap_or(start) + 1;
+        while i < lines.len() {
+            let cur = &lines[i];
+            if !cur.trim().is_empty() && !cur.starts_with(' ') && !cur.starts_with('\t') {
+                break;
+            }
+            i += 1;
+        }
+        let mut end = i;
+        while end > start && lines[end - 1].trim().is_empty() {
+            end -= 1;
+        }
+
+        if let Some(a_idx) = anchor_idx {
+            let after_at = &lines[a_idx][1..];
+            let raw_anchor = after_at
+                .split(" #")
+                .next()
+                .unwrap_or(after_at)
+                .trim();
+            segments.push(TopLevelSegment {
+                kind: SegmentKind::Anchor,
+                start_line: start,
+                end_line: end,
+                matches_scope: matches_anchor(raw_anchor),
+            });
+        } else {
+            segments.push(TopLevelSegment {
+                kind: SegmentKind::Other,
+                start_line: start,
+                end_line: end,
+                matches_scope: false,
+            });
+        }
+    }
+    segments
+}
+
+#[derive(Debug, Clone)]
+pub struct ScopedScriptSlice {
+    pub text: String,
+    pub line_map: Vec<Option<usize>>,
+    pub block_count: usize,
+}
+
+impl ScopedScriptSlice {
+    pub fn to_json(&self) -> String {
+        let mut out = String::with_capacity(self.text.len() + self.line_map.len() * 5 + 64);
+        out.push_str("{\"text\":");
+        push_json_escaped(&mut out, &self.text);
+        out.push_str(",\"lineMap\":[");
+        for (i, ln) in self.line_map.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            match ln {
+                Some(n) => push_json_usize(&mut out, *n),
+                None => out.push_str("null"),
+            }
+        }
+        out.push_str("],\"blockCount\":");
+        push_json_usize(&mut out, self.block_count);
+        out.push('}');
+        out
+    }
+}
+
+pub fn extract_scoped_script(
+    source: &str,
+    scope_kind: &str,
+    scope_ref: &str,
+) -> ScopedScriptSlice {
+    let lines = split_lines_owned(source);
+    let segments = if scope_kind.eq_ignore_ascii_case("book") {
+        partition_top_level_segments(&lines, |raw| anchor_matches_book(raw, scope_ref))
+    } else {
+        partition_top_level_segments(&lines, |raw| anchor_matches_chapter(raw, scope_ref))
+    };
+    let matched: Vec<&TopLevelSegment> = segments.iter().filter(|s| s.matches_scope).collect();
+    if matched.is_empty() {
+        return ScopedScriptSlice {
+            text: String::new(),
+            line_map: Vec::new(),
+            block_count: 0,
+        };
+    }
+    let mut out_lines = Vec::new();
+    let mut line_map = Vec::new();
+    for (idx, seg) in matched.iter().enumerate() {
+        if idx > 0 {
+            out_lines.push(String::new());
+            line_map.push(None);
+        }
+        for li in seg.start_line..seg.end_line {
+            out_lines.push(lines[li].clone());
+            line_map.push(Some(li + 1));
+        }
+    }
+    ScopedScriptSlice {
+        text: out_lines.join("\n"),
+        line_map,
+        block_count: matched.len(),
+    }
+}
+
+pub fn splice_scoped_script(
+    full_source: &str,
+    scope_kind: &str,
+    scope_ref: &str,
+    edited_text: &str,
+) -> String {
+    let lines = split_lines_owned(full_source);
+    let segments = if scope_kind.eq_ignore_ascii_case("book") {
+        partition_top_level_segments(&lines, |raw| anchor_matches_book(raw, scope_ref))
+    } else {
+        partition_top_level_segments(&lines, |raw| anchor_matches_chapter(raw, scope_ref))
+    };
+    let seg_text = |seg: &TopLevelSegment| lines[seg.start_line..seg.end_line].join("\n");
+
+    let (before, after): (Vec<&TopLevelSegment>, Vec<&TopLevelSegment>) =
+        if let Some(first_match) = segments.iter().position(|s| s.matches_scope) {
+            (
+                segments[..first_match]
+                    .iter()
+                    .filter(|s| !s.matches_scope)
+                    .collect(),
+                segments[first_match..]
+                    .iter()
+                    .filter(|s| !s.matches_scope)
+                    .collect(),
+            )
+        } else {
+            let last_anchor = segments
+                .iter()
+                .rposition(|s| s.kind == SegmentKind::Anchor);
+            let insert_idx = if let Some(idx) = last_anchor {
+                idx + 1
+            } else if segments.first().is_some_and(|s| s.kind == SegmentKind::Header) {
+                1
+            } else {
+                0
+            };
+            (
+                segments[..insert_idx].iter().collect(),
+                segments[insert_idx..].iter().collect(),
+            )
+        };
+
+    let edited_norm = edited_text.replace("\r\n", "\n");
+    let edited_trimmed = edited_norm.trim();
+    let mut parts = Vec::new();
+    for s in before {
+        parts.push(seg_text(s));
+    }
+    if !edited_trimmed.is_empty() {
+        parts.push(edited_trimmed.to_string());
+    }
+    for s in after {
+        parts.push(seg_text(s));
+    }
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!("{}\n", parts.join("\n\n"))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Passage Touch History & Chain Hops
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+pub struct TouchEvent {
+    pub date: String,
+    pub kind: String,
+    pub plan: Option<String>,
+}
+
+pub fn passage_touch_history(doc: &ParsedDocument, ref_str: &str) -> Vec<TouchEvent> {
+    let target_verses: HashSet<String> = expand_ref_to_verses(ref_str).into_iter().collect();
+    let mut touches = Vec::new();
+    let mut seen = HashSet::new();
+
+    let matches_ref = |a_ref: &str| {
+        if a_ref == ref_str {
+            return true;
+        }
+        expand_ref_to_verses(a_ref)
+            .iter()
+            .any(|v| target_verses.contains(v))
+    };
+
+    for a in &doc.artifacts {
+        let a_ref = match a {
+            Artifact::Xref { from, .. } => from.as_str(),
+            Artifact::Mark { ref_str, .. }
+            | Artifact::Note { ref_str, .. }
+            | Artifact::Read { ref_str, .. } => ref_str.as_str(),
+        };
+        if !matches_ref(a_ref) {
+            continue;
+        }
+        match a {
+            Artifact::Read { date, plan, .. } => {
+                let key = format!("read:{date}:{}", plan.as_deref().unwrap_or(""));
+                if seen.insert(key) {
+                    touches.push(TouchEvent {
+                        date: date.clone(),
+                        kind: "read".to_string(),
+                        plan: plan.clone(),
+                    });
+                }
+            }
+            Artifact::Mark { blame, .. }
+            | Artifact::Note { blame, .. }
+            | Artifact::Xref { blame, .. } => {
+                let kind_str = match a {
+                    Artifact::Mark { .. } => "mark",
+                    Artifact::Note { .. } => "note",
+                    Artifact::Xref { .. } => "xref",
+                    Artifact::Read { .. } => "read",
+                };
+                if let Some(ref vd) = blame.verified_date {
+                    let key = format!("verified:{vd}");
+                    if seen.insert(key) {
+                        touches.push(TouchEvent {
+                            date: vd.clone(),
+                            kind: "verified".to_string(),
+                            plan: None,
+                        });
+                    }
+                }
+                if blame.actor_kind == ActorKind::Human {
+                    if let Some(ref d) = blame.date {
+                        let key = format!("{kind_str}:{d}");
+                        if seen.insert(key) {
+                            touches.push(TouchEvent {
+                                date: d.clone(),
+                                kind: kind_str.to_string(),
+                                plan: None,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    touches.sort_by(|a, b| b.date.cmp(&a.date));
+    touches
+}
+
+pub fn touch_history_to_json(events: &[TouchEvent]) -> String {
+    let mut out = String::with_capacity(events.len() * 64 + 8);
+    out.push('[');
+    for (i, ev) in events.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str("{\"date\":");
+        push_json_escaped(&mut out, &ev.date);
+        out.push_str(",\"kind\":");
+        push_json_escaped(&mut out, &ev.kind);
+        if let Some(ref p) = ev.plan {
+            out.push_str(",\"plan\":");
+            push_json_escaped(&mut out, p);
+        } else {
+            out.push_str(",\"plan\":null");
+        }
+        out.push('}');
+    }
+    out.push(']');
+    out
+}
+
+#[derive(Debug, Clone)]
+pub struct ChainHop {
+    pub name: String,
+    pub prev: Option<String>,
+    pub next: Option<String>,
+}
+
+pub fn chains_containing_verse(doc: &ParsedDocument, verse_ref: &str) -> Vec<ChainHop> {
+    let mut out = Vec::new();
+    for c in &doc.chains {
+        if let Some(idx) = c
+            .refs
+            .iter()
+            .position(|r| expand_ref_to_verses(r).iter().any(|v| v == verse_ref))
+        {
+            out.push(ChainHop {
+                name: c.name.clone(),
+                prev: if idx > 0 {
+                    Some(c.refs[idx - 1].clone())
+                } else {
+                    None
+                },
+                next: if idx + 1 < c.refs.len() {
+                    Some(c.refs[idx + 1].clone())
+                } else {
+                    None
+                },
+            });
+        }
+    }
+    out
+}
+
+pub fn chain_hops_to_json(hops: &[ChainHop]) -> String {
+    let mut out = String::with_capacity(hops.len() * 80 + 8);
+    out.push('[');
+    for (i, h) in hops.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str("{\"name\":");
+        push_json_escaped(&mut out, &h.name);
+        out.push_str(",\"prev\":");
+        push_json_opt_str(&mut out, h.prev.as_deref());
+        out.push_str(",\"next\":");
+        push_json_opt_str(&mut out, h.next.as_deref());
+        out.push('}');
+    }
+    out.push(']');
+    out
+}
+
+/// Unified JSON dispatcher for all deterministic `.leaf` mutations (shared by WASM and C-FFI).
+pub fn apply_mutation_json(raw: &str) -> String {
+    let Ok(val) = parse_json(raw) else {
+        return String::new();
+    };
+    let op = val.get("op").and_then(JsonVal::as_str).unwrap_or("");
+    let source = val.get("source").and_then(JsonVal::as_str).unwrap_or("");
+    let actor = val
+        .get("actor")
+        .and_then(JsonVal::as_str)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("human:reader");
+
+    match op {
+        "insertIntoRefBlock" => {
+            let ref_str = val.get("ref").and_then(JsonVal::as_str).unwrap_or("");
+            let stmt = val.get("stmt").and_then(JsonVal::as_str).unwrap_or("");
+            insert_into_ref_block(source, ref_str, stmt)
+        }
+        "applyGuiMark" => {
+            let ref_str = val.get("ref").and_then(JsonVal::as_str).unwrap_or("");
+            let style = val.get("style").and_then(JsonVal::as_str).unwrap_or("gold");
+            apply_gui_mark(source, ref_str, style, actor)
+        }
+        "applyGuiPhraseMark" => {
+            let ref_str = val.get("ref").and_then(JsonVal::as_str).unwrap_or("");
+            let style = val.get("style").and_then(JsonVal::as_str).unwrap_or("gold");
+            let phrase = val.get("phrase").and_then(JsonVal::as_str).unwrap_or("");
+            let tr = val.get("tr").and_then(JsonVal::as_str);
+            apply_gui_phrase_mark(source, ref_str, style, phrase, actor, tr)
+        }
+        "applyGuiXref" => {
+            let anchor_ref = val.get("anchorRef").and_then(JsonVal::as_str).unwrap_or("");
+            let target_ref = val.get("targetRef").and_then(JsonVal::as_str).unwrap_or("");
+            let bidirectional = val
+                .get("bidirectional")
+                .and_then(JsonVal::as_bool)
+                .unwrap_or(false);
+            let rel = val.get("rel").and_then(JsonVal::as_str);
+            apply_gui_xref(source, anchor_ref, target_ref, actor, bidirectional, rel)
+        }
+        "applyGuiRead" => {
+            let ref_str = val.get("ref").and_then(JsonVal::as_str).unwrap_or("");
+            let date = val
+                .get("date")
+                .and_then(JsonVal::as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("2026-12-15");
+            let plan = val.get("plan").and_then(JsonVal::as_str);
+            apply_gui_read(source, ref_str, date, plan, actor)
+        }
+        "updateNoteLines" => {
+            let start_line = val
+                .get("startLine")
+                .and_then(JsonVal::as_i64)
+                .unwrap_or(1)
+                .max(1) as usize;
+            let end_line = val
+                .get("endLine")
+                .and_then(JsonVal::as_i64)
+                .unwrap_or(start_line as i64)
+                .max(start_line as i64) as usize;
+            let next_text = val.get("nextText").and_then(JsonVal::as_str).unwrap_or("");
+            update_note_lines(source, start_line, end_line, next_text)
+        }
+        "deleteLines" => {
+            let start_line = val
+                .get("startLine")
+                .and_then(JsonVal::as_i64)
+                .unwrap_or(1)
+                .max(1) as usize;
+            let end_line = val
+                .get("endLine")
+                .and_then(JsonVal::as_i64)
+                .unwrap_or(start_line as i64)
+                .max(start_line as i64) as usize;
+            delete_lines(source, start_line, end_line)
+        }
+        "verifyLine" => {
+            let line_num = val
+                .get("lineNum")
+                .and_then(JsonVal::as_i64)
+                .unwrap_or(1)
+                .max(1) as usize;
+            let verifier = val
+                .get("verifier")
+                .and_then(JsonVal::as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(actor);
+            let date = val
+                .get("date")
+                .and_then(JsonVal::as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("2026-12-15");
+            verify_line(source, line_num, verifier, date)
+        }
+        "applyRule" => {
+            let rule_name = val.get("ruleName").and_then(JsonVal::as_str).unwrap_or("");
+            let where_expr = val.get("whereExpr").and_then(JsonVal::as_str).unwrap_or("");
+            let style = val.get("style").and_then(JsonVal::as_str).unwrap_or("gold");
+            let tags: Vec<String> = val
+                .get("tags")
+                .and_then(JsonVal::as_arr)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(JsonVal::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            apply_rule(source, rule_name, where_expr, style, actor, &tags)
+        }
+        "appendRefToChain" => {
+            let chain_name = val.get("chainName").and_then(JsonVal::as_str).unwrap_or("");
+            let ref_str = val.get("ref").and_then(JsonVal::as_str).unwrap_or("");
+            append_ref_to_chain(source, chain_name, ref_str, actor)
+        }
+        "applyDiagnosticFix" => {
+            let code = val.get("code").and_then(JsonVal::as_str).unwrap_or("");
+            let line_num = val
+                .get("line")
+                .and_then(JsonVal::as_i64)
+                .unwrap_or(1)
+                .max(1) as usize;
+            let default_actor = val
+                .get("defaultActor")
+                .and_then(JsonVal::as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(actor);
+            apply_diagnostic_fix(source, code, line_num, default_actor)
+        }
+        "updateHumanHeaderActor" => update_human_header_actor(source, actor),
+        "sanitizeAuthorSlug" => {
+            let raw_slug = val.get("raw").and_then(JsonVal::as_str).unwrap_or("");
+            sanitize_author_slug(raw_slug)
+        }
+        "extractScopedScript" => {
+            let scope_kind = val
+                .get("scopeKind")
+                .and_then(JsonVal::as_str)
+                .unwrap_or("chapter");
+            let scope_ref = val.get("scopeRef").and_then(JsonVal::as_str).unwrap_or("");
+            extract_scoped_script(source, scope_kind, scope_ref).to_json()
+        }
+        "spliceScopedScript" => {
+            let scope_kind = val
+                .get("scopeKind")
+                .and_then(JsonVal::as_str)
+                .unwrap_or("chapter");
+            let scope_ref = val.get("scopeRef").and_then(JsonVal::as_str).unwrap_or("");
+            let edited = val.get("editedText").and_then(JsonVal::as_str).unwrap_or("");
+            splice_scoped_script(source, scope_kind, scope_ref, edited)
+        }
+        "passageTouchHistory" => {
+            let ref_str = val.get("ref").and_then(JsonVal::as_str).unwrap_or("");
+            let doc = if let Some(d) = val.get("doc") {
+                parsed_document_from_json(d)
+            } else {
+                parse_document(source)
+            };
+            touch_history_to_json(&passage_touch_history(&doc, ref_str))
+        }
+        "chainsContainingVerse" => {
+            let ref_str = val.get("ref").and_then(JsonVal::as_str).unwrap_or("");
+            let doc = if let Some(d) = val.get("doc") {
+                parsed_document_from_json(d)
+            } else {
+                parse_document(source)
+            };
+            chain_hops_to_json(&chains_containing_verse(&doc, ref_str))
+        }
+        _ => source.to_string(),
+    }
+}

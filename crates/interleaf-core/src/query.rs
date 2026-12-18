@@ -1,10 +1,15 @@
-use crate::parser::{ActorKind, Artifact, Blame, ChainDef, ParsedDocument};
+use crate::json::{push_json_escaped, push_json_opt_str, push_json_str_array, push_json_usize};
+use crate::parser::{
+    push_json_blame_pub, ActorKind, Artifact, Blame, ChainDef, ParsedDocument,
+};
 use crate::refs::{
-    book_sections, classify_ref_scope, compare_canonical_ref, human_ref_label, is_catholic_dc_book,
-    is_valid_section_name, lookup_book, parse_ref, ref_in_scope, ref_overlaps, BOOKS,
+    book_sections, classify_ref_scope, compare_canonical_ref, expand_ref_to_verses,
+    human_ref_label, is_catholic_dc_book, is_valid_section_name, lookup_book, parse_ref,
+    ref_in_scope, ref_overlaps, BOOKS,
 };
 use crate::v11n_eng::eng_max_verse;
 use std::cmp::Ordering;
+use std::collections::HashMap;
 
 pub const QUERY_TARGETS: &[&str] = &[
     "verses",
@@ -1663,6 +1668,7 @@ pub struct QueryResultItem {
     pub group_key: String,
     pub source_line: Option<usize>,
     pub source_file: Option<String>,
+    pub strongs: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -2077,14 +2083,213 @@ pub fn lift_query(raw: &str) -> Option<String> {
 pub struct CorpusVerse {
     pub ref_str: String,
     pub text: String,
+    pub translations: Vec<(String, String)>,
+    pub strongs: Vec<String>,
+    pub entities: Vec<String>,
+}
+
+impl CorpusVerse {
+    pub fn simple(ref_str: String, text: String) -> Self {
+        Self {
+            ref_str,
+            text,
+            translations: Vec::new(),
+            strongs: Vec::new(),
+            entities: Vec::new(),
+        }
+    }
+
+    pub fn text_for(&self, tr: &str) -> &str {
+        if tr.is_empty() || tr.eq_ignore_ascii_case("BSB") {
+            return &self.text;
+        }
+        for (code, txt) in &self.translations {
+            if code.eq_ignore_ascii_case(tr) {
+                if !txt.is_empty() {
+                    return txt.as_str();
+                }
+            }
+        }
+        &self.text
+    }
+
+    pub fn explicit_text_for(&self, tr: &str) -> &str {
+        if tr.eq_ignore_ascii_case("BSB") {
+            return &self.text;
+        }
+        for (code, txt) in &self.translations {
+            if code.eq_ignore_ascii_case(tr) {
+                return txt.as_str();
+            }
+        }
+        ""
+    }
+
+    /// Parses either 2-column TSV (`REF\tBSB`) or 5-column rich TSV
+    /// (`REF\tBSB\tKJV\tG4151,G2631\tChrist Jesus|Spirit`).
+    pub fn parse_tsv(raw: &str) -> Vec<CorpusVerse> {
+        let mut verses = Vec::new();
+        for line in raw.lines() {
+            if line.is_empty() {
+                continue;
+            }
+            let mut cols = line.split('\t');
+            let Some(ref_raw) = cols.next() else {
+                continue;
+            };
+            let ref_str = ref_raw.trim();
+            if ref_str.is_empty() {
+                continue;
+            }
+            let bsb = cols.next().unwrap_or("").to_string();
+            let kjv = cols.next().unwrap_or("");
+            let strongs_raw = cols.next().unwrap_or("");
+            let entities_raw = cols.next().unwrap_or("");
+            let mut translations = Vec::new();
+            if !kjv.is_empty() {
+                translations.push(("KJV".to_string(), kjv.to_string()));
+            }
+            let strongs: Vec<String> = if strongs_raw.is_empty() {
+                Vec::new()
+            } else {
+                strongs_raw
+                    .split(',')
+                    .map(|s| s.trim().to_ascii_uppercase())
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            };
+            let entities: Vec<String> = if entities_raw.is_empty() {
+                Vec::new()
+            } else {
+                entities_raw
+                    .split('|')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            };
+            verses.push(CorpusVerse {
+                ref_str: ref_str.to_string(),
+                text: bsb,
+                translations,
+                strongs,
+                entities,
+            });
+        }
+        verses
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct CorpusIndex {
+    pub verses: Vec<CorpusVerse>,
+    pub by_ref: HashMap<String, usize>,
+    pub by_strongs: HashMap<String, Vec<usize>>,
+}
+
+impl CorpusIndex {
+    pub fn from_verses(verses: Vec<CorpusVerse>) -> Self {
+        let mut by_ref = HashMap::with_capacity(verses.len());
+        let mut by_strongs: HashMap<String, Vec<usize>> = HashMap::new();
+        for (i, v) in verses.iter().enumerate() {
+            by_ref.insert(v.ref_str.clone(), i);
+            for s in &v.strongs {
+                by_strongs.entry(s.to_ascii_uppercase()).or_default().push(i);
+            }
+        }
+        Self {
+            verses,
+            by_ref,
+            by_strongs,
+        }
+    }
+
+    pub fn from_tsv(raw: &str) -> Self {
+        Self::from_verses(CorpusVerse::parse_tsv(raw))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.verses.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.verses.len()
+    }
+
+    pub fn get(&self, ref_str: &str) -> Option<&CorpusVerse> {
+        self.by_ref.get(ref_str).and_then(|&i| self.verses.get(i))
+    }
+
+    pub fn first_verse_for_ref(&self, ref_str: &str) -> Option<&CorpusVerse> {
+        if let Some(v) = self.get(ref_str) {
+            return Some(v);
+        }
+        let expanded = expand_ref_to_verses(ref_str);
+        expanded.first().and_then(|r| self.get(r))
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ComputedRuleMark {
+    pub id: String,
+    pub line: usize,
+    pub end_line: usize,
+    pub ref_str: String,
+    pub style: String,
+    pub quote: Option<String>,
+    pub tags: Vec<String>,
+    pub blame: Blame,
+    pub source_file: Option<String>,
+    pub rule_name: String,
+    pub matched_strongs: Vec<String>,
+}
+
+pub fn computed_rule_marks_to_json(marks: &[ComputedRuleMark]) -> String {
+    let mut out = String::with_capacity(marks.len() * 192 + 16);
+    out.push('[');
+    for (i, m) in marks.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str("{\"kind\":\"mark\",\"id\":");
+        push_json_escaped(&mut out, &m.id);
+        out.push_str(",\"line\":");
+        push_json_usize(&mut out, m.line);
+        out.push_str(",\"endLine\":");
+        push_json_usize(&mut out, m.end_line);
+        out.push_str(",\"ref\":");
+        push_json_escaped(&mut out, &m.ref_str);
+        out.push_str(",\"style\":");
+        push_json_escaped(&mut out, &m.style);
+        out.push_str(",\"quote\":");
+        push_json_opt_str(&mut out, m.quote.as_deref());
+        out.push_str(",\"tr\":null,\"tags\":");
+        push_json_str_array(&mut out, &m.tags);
+        out.push_str(",\"blame\":");
+        push_json_blame_pub(&mut out, &m.blame);
+        if let Some(ref sf) = m.source_file {
+            out.push_str(",\"sourceFile\":");
+            push_json_escaped(&mut out, sf);
+        }
+        out.push_str(",\"ruleName\":");
+        push_json_escaped(&mut out, &m.rule_name);
+        out.push_str(",\"matchedStrongs\":");
+        push_json_str_array(&mut out, &m.matched_strongs);
+        out.push('}');
+    }
+    out.push(']');
+    out
 }
 
 struct EvalCtx<'a> {
     ref_str: &'a str,
     from: Option<&'a str>,
     to: Option<&'a str>,
-    verse_text: Option<&'a str>,
+    verse: Option<&'a CorpusVerse>,
+    active_tr: &'a str,
+    corpus: Option<&'a CorpusIndex>,
     artifact: Option<&'a Artifact>,
+    computed_mark: Option<&'a ComputedRuleMark>,
+    extra_marks: &'a [ComputedRuleMark],
     chain: Option<&'a ChainDef>,
     doc: &'a ParsedDocument,
 }
@@ -2300,16 +2505,28 @@ fn artifact_has_metadata(art: &Artifact, field: &str) -> bool {
     }
 }
 
+fn computed_mark_has_metadata(m: &ComputedRuleMark, field: &str) -> bool {
+    match field {
+        "tag" => !m.tags.is_empty(),
+        "quote" => m.quote.as_deref().is_some_and(|q| !q.is_empty()),
+        "date" => m.blame.date.as_deref().is_some_and(|d| !d.is_empty()),
+        _ => false,
+    }
+}
+
 fn eval_has_value(want: &str, ctx: &EvalCtx<'_>) -> bool {
     let w = want.to_ascii_lowercase();
     if matches!(w.as_str(), "tag" | "quote" | "plan" | "date" | "tr") {
         if let Some(a) = ctx.artifact {
             return artifact_has_metadata(a, &w);
         }
+        if let Some(cm) = ctx.computed_mark {
+            return computed_mark_has_metadata(cm, &w);
+        }
         if let Some(c) = ctx.chain {
             return w == "date" && c.blame.date.as_deref().is_some_and(|d| !d.is_empty());
         }
-        return ctx.doc.artifacts.iter().any(|art| {
+        let in_doc = ctx.doc.artifacts.iter().any(|art| {
             let touches = match art {
                 Artifact::Xref { from, to, bidirectional, .. } => {
                     ref_overlaps(ctx.ref_str, from) || (*bidirectional && ref_overlaps(ctx.ref_str, to))
@@ -2320,6 +2537,13 @@ fn eval_has_value(want: &str, ctx: &EvalCtx<'_>) -> bool {
             };
             touches && artifact_has_metadata(art, &w)
         });
+        if in_doc {
+            return true;
+        }
+        return ctx
+            .extra_marks
+            .iter()
+            .any(|cm| ref_overlaps(ctx.ref_str, &cm.ref_str) && computed_mark_has_metadata(cm, &w));
     }
     if w == "chain" {
         return ctx.doc.chains.iter().any(|c| c.refs.iter().any(|r| ref_overlaps(ctx.ref_str, r)));
@@ -2339,7 +2563,7 @@ fn eval_has_value(want: &str, ctx: &EvalCtx<'_>) -> bool {
         }
         return ctx.doc.chains.iter().any(|c| c.refs.iter().any(|r| ref_overlaps(ctx.ref_str, r)));
     }
-    ctx.doc.artifacts.iter().any(|art| {
+    let in_doc = ctx.doc.artifacts.iter().any(|art| {
         let touches = match art {
             Artifact::Xref { from, to, bidirectional, .. } => {
                 ref_overlaps(ctx.ref_str, from) || (*bidirectional && ref_overlaps(ctx.ref_str, to))
@@ -2362,6 +2586,20 @@ fn eval_has_value(want: &str, ctx: &EvalCtx<'_>) -> bool {
                 let b = artifact_blame(art);
                 b.actor_kind == ActorKind::Ai && b.verified_by.is_none()
             }
+            _ => false,
+        }
+    });
+    if in_doc {
+        return true;
+    }
+    ctx.extra_marks.iter().any(|cm| {
+        if !ref_overlaps(ctx.ref_str, &cm.ref_str) {
+            return false;
+        }
+        match w.as_str() {
+            "any" | "artifact" | "mark" | "highlight" => true,
+            "ai" => cm.blame.actor_kind == ActorKind::Ai,
+            "unverified" => cm.blame.status == "proposed",
             _ => false,
         }
     })
@@ -2420,19 +2658,46 @@ fn haystack_for_text_field<'a>(field_lower: &str, base: &str, ctx: &EvalCtx<'a>)
         .strip_prefix(&format!("{base}["))
         .and_then(|rest| rest.strip_suffix(']'));
     if let Some(tr_code) = tr_spec {
-        if tr_code.eq_ignore_ascii_case("bsb") {
-            return ctx.verse_text.unwrap_or("");
+        if let Some(v) = ctx.verse {
+            return v.explicit_text_for(tr_code);
+        }
+        if let Some(corpus) = ctx.corpus {
+            if let Some(v) = corpus.get(ctx.ref_str) {
+                return v.explicit_text_for(tr_code);
+            }
         }
         return "";
     }
     if let Some(c) = ctx.chain {
         return c.name.as_str();
     }
+    if let Some(cm) = ctx.computed_mark {
+        if let Some(ref q) = cm.quote {
+            return q.as_str();
+        }
+        if let Some(v) = ctx.verse {
+            return v.text_for(ctx.active_tr);
+        }
+        if let Some(corpus) = ctx.corpus {
+            if let Some(v) = corpus.get(ctx.ref_str) {
+                return v.text_for(ctx.active_tr);
+            }
+        }
+        return "";
+    }
     match ctx.artifact {
         Some(Artifact::Note { text, .. }) => text.as_str(),
         Some(Artifact::Mark { quote: Some(q), .. }) => q.as_str(),
-        Some(Artifact::Mark { quote: None, .. }) => ctx.verse_text.unwrap_or(""),
-        None => ctx.verse_text.unwrap_or(""),
+        Some(Artifact::Mark { quote: None, .. }) => ctx
+            .verse
+            .or_else(|| ctx.corpus.and_then(|c| c.get(ctx.ref_str)))
+            .map(|v| v.text_for(ctx.active_tr))
+            .unwrap_or(""),
+        None => ctx
+            .verse
+            .or_else(|| ctx.corpus.and_then(|c| c.get(ctx.ref_str)))
+            .map(|v| v.text_for(ctx.active_tr))
+            .unwrap_or(""),
         _ => "",
     }
 }
@@ -2543,9 +2808,53 @@ fn eval_cmp(field: &str, op: CompareOp, rhs: &RhsValue, ctx: &EvalCtx<'_>) -> bo
             }
             _ => false,
         },
-        "strongs" | "entity" => matches!(op, CompareOp::Ne | CompareOp::NotIn),
+        "strongs" => {
+            if let Some(v) = ctx.verse {
+                return match_set_op(&v.strongs, op, rhs, |s| s.to_ascii_uppercase());
+            }
+            if let Some(corpus) = ctx.corpus {
+                if let Some(v) = corpus.get(ctx.ref_str) {
+                    return match_set_op(&v.strongs, op, rhs, |s| s.to_ascii_uppercase());
+                }
+                let mut collected = Vec::new();
+                for vr in expand_ref_to_verses(ctx.ref_str) {
+                    if let Some(v) = corpus.get(&vr) {
+                        collected.extend(v.strongs.iter().cloned());
+                    }
+                }
+                if !collected.is_empty() {
+                    return match_set_op(&collected, op, rhs, |s| s.to_ascii_uppercase());
+                }
+            }
+            matches!(op, CompareOp::Ne | CompareOp::NotIn)
+        }
+        "entity" => {
+            if let Some(v) = ctx.verse {
+                return match_set_op(&v.entities, op, rhs, |s| s.to_string());
+            }
+            if let Some(corpus) = ctx.corpus {
+                if let Some(v) = corpus.get(ctx.ref_str) {
+                    return match_set_op(&v.entities, op, rhs, |s| s.to_string());
+                }
+                let mut collected = Vec::new();
+                for vr in expand_ref_to_verses(ctx.ref_str) {
+                    if let Some(v) = corpus.get(&vr) {
+                        collected.extend(v.entities.iter().cloned());
+                    }
+                }
+                if !collected.is_empty() {
+                    return match_set_op(&collected, op, rhs, |s| s.to_string());
+                }
+            }
+            matches!(op, CompareOp::Ne | CompareOp::NotIn)
+        }
         _ => {
-            let Some(blame) = ctx.artifact.map(artifact_blame).or_else(|| ctx.chain.map(|c| &c.blame)) else {
+            let Some(blame) = ctx
+                .artifact
+                .map(artifact_blame)
+                .or_else(|| ctx.computed_mark.map(|m| &m.blame))
+                .or_else(|| ctx.chain.map(|c| &c.blame))
+            else {
                 return matches!(op, CompareOp::Ne | CompareOp::NotIn);
             };
             match f.as_str() {
@@ -2569,6 +2878,8 @@ fn eval_cmp(field: &str, op: CompareOp, rhs: &RhsValue, ctx: &EvalCtx<'_>) -> bo
                 "kind" => {
                     let actual = if ctx.chain.is_some() {
                         "chain"
+                    } else if ctx.computed_mark.is_some() {
+                        "mark"
                     } else {
                         match ctx.artifact {
                             Some(Artifact::Mark { .. }) => "mark",
@@ -2584,6 +2895,7 @@ fn eval_cmp(field: &str, op: CompareOp, rhs: &RhsValue, ctx: &EvalCtx<'_>) -> bo
                     let actual = ctx
                         .chain
                         .and_then(|c| c.source_file.as_deref())
+                        .or_else(|| ctx.computed_mark.and_then(|m| m.source_file.as_deref()))
                         .or_else(|| ctx.artifact.and_then(Artifact::source_file));
                     match_nullable_scalar(actual, op, rhs)
                 }
@@ -2597,14 +2909,23 @@ fn eval_cmp(field: &str, op: CompareOp, rhs: &RhsValue, ctx: &EvalCtx<'_>) -> bo
                     };
                     match_nullable_scalar(actual, op, rhs)
                 }
-                "style" => match ctx.artifact {
-                    Some(Artifact::Mark { style, .. }) => match_scalar_op(style, op, rhs),
-                    _ => matches!(op, CompareOp::Ne | CompareOp::NotIn | CompareOp::NotMatch),
-                },
+                "style" => {
+                    if let Some(cm) = ctx.computed_mark {
+                        match_scalar_op(&cm.style, op, rhs)
+                    } else if let Some(Artifact::Mark { style, .. }) = ctx.artifact {
+                        match_scalar_op(style, op, rhs)
+                    } else {
+                        matches!(op, CompareOp::Ne | CompareOp::NotIn | CompareOp::NotMatch)
+                    }
+                }
                 "tag" => {
-                    let tags: &[String] = match ctx.artifact {
-                        Some(Artifact::Mark { tags, .. }) | Some(Artifact::Note { tags, .. }) => tags,
-                        _ => &[],
+                    let tags: &[String] = if let Some(cm) = ctx.computed_mark {
+                        &cm.tags
+                    } else {
+                        match ctx.artifact {
+                            Some(Artifact::Mark { tags, .. }) | Some(Artifact::Note { tags, .. }) => tags,
+                            _ => &[],
+                        }
                     };
                     match_set_op(tags, op, rhs, |v| {
                         if v.starts_with('#') {
@@ -2745,9 +3066,214 @@ fn sort_items(items: &mut [QueryResultItem], order_by: &QueryOrderBy) {
     });
 }
 
+fn extract_required_strongs_code(ast: &WhereAst) -> Option<String> {
+    match ast {
+        WhereAst::Cmp { field, op, rhs } => {
+            if field.eq_ignore_ascii_case("strongs") && *op == CompareOp::Eq {
+                if let RhsValue::Scalar(s) = rhs {
+                    if !s.ends_with('*') {
+                        return Some(s.to_ascii_uppercase());
+                    }
+                }
+            }
+            None
+        }
+        WhereAst::And(l, r) => {
+            extract_required_strongs_code(l).or_else(|| extract_required_strongs_code(r))
+        }
+        _ => None,
+    }
+}
+
+fn extract_strongs_codes_from_expr(expr: &str) -> Vec<String> {
+    let bytes = expr.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        let ch = bytes[i];
+        if (ch == b'G' || ch == b'g' || ch == b'H' || ch == b'h')
+            && (i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_'))
+        {
+            let mut j = i + 1;
+            while j < bytes.len() && bytes[j].is_ascii_digit() {
+                j += 1;
+            }
+            let digits = j - (i + 1);
+            if (1..=5).contains(&digits)
+                && (j == bytes.len() || !(bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_'))
+            {
+                let code = expr[i..j].to_ascii_uppercase();
+                if !out.contains(&code) {
+                    out.push(code);
+                }
+                i = j;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+fn extract_rule_phrase_quote(ast: &WhereAst) -> Option<String> {
+    match ast {
+        WhereAst::Cmp { field, op, rhs } => {
+            let f = field.to_ascii_lowercase();
+            let is_text = is_text_field(&f) && *op == CompareOp::Match;
+            let is_word = is_word_field(&f) && *op == CompareOp::Eq;
+            if is_text || is_word {
+                if let RhsValue::Scalar(s) = rhs {
+                    if !s.is_empty() {
+                        return Some(s.clone());
+                    }
+                }
+            }
+            None
+        }
+        WhereAst::And(l, r) | WhereAst::Or(l, r) => {
+            extract_rule_phrase_quote(l).or_else(|| extract_rule_phrase_quote(r))
+        }
+        _ => None,
+    }
+}
+
+fn slugify_rule_name(name: &str) -> String {
+    let mut out = String::new();
+    let mut prev_dash = false;
+    for ch in name.chars() {
+        let low = ch.to_ascii_lowercase();
+        if low.is_ascii_alphanumeric() {
+            out.push(low);
+            prev_dash = false;
+        } else if !prev_dash && !out.is_empty() {
+            out.push('-');
+            prev_dash = true;
+        }
+    }
+    let clean = out.trim_matches('-');
+    if clean.is_empty() {
+        "unnamed".to_string()
+    } else {
+        clean.to_string()
+    }
+}
+
+/// Evaluates all `rule` blocks with `mark <style>` actions against the loaded corpus,
+/// returning deterministic computed `MarkArtifact`s stamped `by rule:<slug>`.
+pub fn evaluate_rules_with_corpus(
+    doc: &ParsedDocument,
+    active_tr: &str,
+    corpus: Option<&CorpusIndex>,
+) -> Vec<ComputedRuleMark> {
+    let Some(corpus) = corpus else {
+        return Vec::new();
+    };
+    if doc.rules.is_empty() || corpus.is_empty() {
+        return Vec::new();
+    }
+
+    let mut out = Vec::new();
+    for rule in &doc.rules {
+        let Some(ref style) = rule.style else {
+            continue;
+        };
+        let Ok(ast) = parse_where_ast(&rule.where_expr) else {
+            continue;
+        };
+        let rule_slug = slugify_rule_name(&rule.name);
+        let strongs_mentioned = extract_strongs_codes_from_expr(&rule.where_expr);
+        let rule_phrase_quote = if strongs_mentioned.is_empty() {
+            extract_rule_phrase_quote(&ast)
+        } else {
+            None
+        };
+        let blame = Blame {
+            by: format!("rule:{rule_slug}"),
+            actor_kind: ActorKind::Rule,
+            status: rule.blame.status,
+            verified_by: rule.blame.verified_by.clone(),
+            verified_date: rule.blame.verified_date.clone(),
+            date: rule.blame.date.clone(),
+        };
+        let id_prefix = match rule.source_file {
+            Some(ref sf) => format!("rule:{sf}:{}:", rule.line),
+            None => format!("rule:{}:", rule.line),
+        };
+
+        let required_strongs = extract_required_strongs_code(&ast);
+        let candidate_indices: Option<&[usize]> = required_strongs
+            .as_deref()
+            .map(|code| corpus.by_strongs.get(code).map(Vec::as_slice).unwrap_or(&[]));
+
+        let mut push_if_match = |v: &CorpusVerse| {
+            let ctx = EvalCtx {
+                ref_str: &v.ref_str,
+                from: None,
+                to: None,
+                verse: Some(v),
+                active_tr,
+                corpus: Some(corpus),
+                artifact: None,
+                computed_mark: None,
+                extra_marks: &[],
+                chain: None,
+                doc,
+            };
+            if eval_ast(&ast, &ctx) {
+                let matched_strongs: Vec<String> = if strongs_mentioned.is_empty() {
+                    Vec::new()
+                } else {
+                    strongs_mentioned
+                        .iter()
+                        .filter(|c| v.strongs.iter().any(|vs| vs == *c))
+                        .cloned()
+                        .collect()
+                };
+                out.push(ComputedRuleMark {
+                    id: format!("{id_prefix}{}", v.ref_str),
+                    line: rule.line,
+                    end_line: rule.end_line,
+                    ref_str: v.ref_str.clone(),
+                    style: style.clone(),
+                    quote: rule_phrase_quote.clone(),
+                    tags: rule.tags.clone(),
+                    blame: blame.clone(),
+                    source_file: rule.source_file.clone(),
+                    rule_name: rule.name.clone(),
+                    matched_strongs,
+                });
+            }
+        };
+
+        if let Some(indices) = candidate_indices {
+            for &idx in indices {
+                if let Some(v) = corpus.verses.get(idx) {
+                    push_if_match(v);
+                }
+            }
+        } else {
+            for v in &corpus.verses {
+                push_if_match(v);
+            }
+        }
+    }
+    out
+}
+
 /// Deterministically evaluates `rule` blocks with `tag #...` actions against existing
 /// `Note` and `Mark` artifacts in rule declaration order (corpus-free).
 pub fn apply_tag_rules(doc: &ParsedDocument) -> ParsedDocument {
+    apply_tag_rules_with_corpus(doc, "BSB", None)
+}
+
+/// Deterministically evaluates `rule` blocks with `tag #...` actions against existing
+/// `Note` and `Mark` artifacts, optionally enriched by a loaded `CorpusIndex`
+/// (enabling `strongs = ...`, `entity = ...`, and `text[TR]` predicates on notes/marks).
+pub fn apply_tag_rules_with_corpus(
+    doc: &ParsedDocument,
+    active_tr: &str,
+    corpus: Option<&CorpusIndex>,
+) -> ParsedDocument {
     let has_tag_rules = doc.rules.iter().any(|r| !r.apply_tags.is_empty());
     if !has_tag_rules {
         return doc.clone();
@@ -2768,12 +3294,17 @@ pub fn apply_tag_rules(doc: &ParsedDocument) -> ParsedDocument {
             match &mut updated {
                 Artifact::Note { ref_str, tags, computed_tags, .. }
                 | Artifact::Mark { ref_str, tags, computed_tags, .. } => {
+                    let verse = corpus.and_then(|c| c.get(ref_str.as_str()));
                     let ctx = EvalCtx {
                         ref_str: ref_str.as_str(),
                         from: None,
                         to: None,
-                        verse_text: None,
+                        verse,
+                        active_tr,
+                        corpus,
                         artifact: Some(a),
+                        computed_mark: None,
+                        extra_marks: &[],
                         chain: None,
                         doc: &snapshot,
                     };
@@ -2796,7 +3327,7 @@ pub fn apply_tag_rules(doc: &ParsedDocument) -> ParsedDocument {
 }
 
 pub fn evaluate_query(raw_query: &str, doc: &ParsedDocument) -> QueryResult {
-    evaluate_query_with_corpus(raw_query, doc, None)
+    evaluate_query_with_index(raw_query, doc, "BSB", None, false)
 }
 
 pub fn evaluate_query_with_corpus(
@@ -2804,13 +3335,35 @@ pub fn evaluate_query_with_corpus(
     doc: &ParsedDocument,
     corpus: Option<&[CorpusVerse]>,
 ) -> QueryResult {
+    let owned_index = corpus.map(|slice| CorpusIndex::from_verses(slice.to_vec()));
+    evaluate_query_with_index(raw_query, doc, "BSB", owned_index.as_ref(), false)
+}
+
+pub fn evaluate_query_with_index(
+    raw_query: &str,
+    doc: &ParsedDocument,
+    active_tr: &str,
+    corpus: Option<&CorpusIndex>,
+    include_computed_rules: bool,
+) -> QueryResult {
+    let active_tr = if active_tr.trim().is_empty() {
+        "BSB"
+    } else {
+        active_tr
+    };
     let owned_doc;
     let doc = if doc.rules.iter().any(|r| !r.apply_tags.is_empty()) {
-        owned_doc = apply_tag_rules(doc);
+        owned_doc = apply_tag_rules_with_corpus(doc, active_tr, corpus);
         &owned_doc
     } else {
         doc
     };
+    let computed_marks = if include_computed_rules {
+        evaluate_rules_with_corpus(doc, active_tr, corpus)
+    } else {
+        Vec::new()
+    };
+
     let effective_query = match parse_top_level_query(raw_query) {
         Ok(p) => Ok(p),
         Err(orig_err) => {
@@ -2857,7 +3410,7 @@ pub fn evaluate_query_with_corpus(
     let mut items = Vec::new();
 
     if parsed.target == "verses" {
-        let Some(verses) = corpus else {
+        let Some(corpus_idx) = corpus else {
             return QueryResult {
                 ok: false,
                 error: Some(
@@ -2871,18 +3424,28 @@ pub fn evaluate_query_with_corpus(
                 items: Vec::new(),
             };
         };
-        for v in verses {
+
+        let required_strongs = extract_required_strongs_code(&ast);
+        let candidate_indices: Option<&[usize]> = required_strongs
+            .as_deref()
+            .map(|code| corpus_idx.by_strongs.get(code).map(Vec::as_slice).unwrap_or(&[]));
+
+        let mut push_verse = |v: &CorpusVerse| {
             let ctx = EvalCtx {
                 ref_str: &v.ref_str,
                 from: None,
                 to: None,
-                verse_text: Some(&v.text),
+                verse: Some(v),
+                active_tr,
+                corpus: Some(corpus_idx),
                 artifact: None,
+                computed_mark: None,
+                extra_marks: &computed_marks,
                 chain: None,
                 doc,
             };
             if !eval_ast(&ast, &ctx) {
-                continue;
+                return;
             }
             let group_key = group_key_for(gb, &v.ref_str, None, None, None, None, None, None, None, "verse", None);
             items.push(QueryResultItem {
@@ -2891,7 +3454,7 @@ pub fn evaluate_query_with_corpus(
                 ref_str: v.ref_str.clone(),
                 to_ref: None,
                 title: human_ref_label(&v.ref_str),
-                snippet: v.text.clone(),
+                snippet: v.text_for(active_tr).to_string(),
                 style: None,
                 rel: None,
                 blame: None,
@@ -2899,8 +3462,22 @@ pub fn evaluate_query_with_corpus(
                 group_key,
                 source_line: None,
                 source_file: None,
+                strongs: v.strongs.clone(),
             });
+        };
+
+        if let Some(indices) = candidate_indices {
+            for &idx in indices {
+                if let Some(v) = corpus_idx.verses.get(idx) {
+                    push_verse(v);
+                }
+            }
+        } else {
+            for v in &corpus_idx.verses {
+                push_verse(v);
+            }
         }
+
         if let Some(ref ob) = parsed.order_by {
             sort_items(&mut items, ob);
         }
@@ -2920,42 +3497,42 @@ pub fn evaluate_query_with_corpus(
         };
     }
 
-fn value_mentions_deuterocanon(val: &str) -> bool {
-    let t = val.trim();
-    if t.eq_ignore_ascii_case("DC")
-        || t.eq_ignore_ascii_case("Deuterocanon")
-        || t.eq_ignore_ascii_case("Apocrypha")
-    {
-        return true;
-    }
-    if let Some(p) = parse_ref(t) {
-        if let Some(b) = lookup_book(&p.book) {
-            return b.testament == "DC";
+    fn value_mentions_deuterocanon(val: &str) -> bool {
+        let t = val.trim();
+        if t.eq_ignore_ascii_case("DC")
+            || t.eq_ignore_ascii_case("Deuterocanon")
+            || t.eq_ignore_ascii_case("Apocrypha")
+        {
+            return true;
         }
+        if let Some(p) = parse_ref(t) {
+            if let Some(b) = lookup_book(&p.book) {
+                return b.testament == "DC";
+            }
+        }
+        false
     }
-    false
-}
 
-fn ast_mentions_deuterocanon(ast: &WhereAst) -> bool {
-    match ast {
-        WhereAst::True => false,
-        WhereAst::Or(a, b) | WhereAst::And(a, b) => {
-            ast_mentions_deuterocanon(a) || ast_mentions_deuterocanon(b)
-        }
-        WhereAst::Not(e) => ast_mentions_deuterocanon(e),
-        WhereAst::Cmp { field, rhs, .. } => {
-            let f = field.to_ascii_lowercase();
-            if !matches!(f.as_str(), "ref" | "book" | "testament" | "section") {
-                return false;
+    fn ast_mentions_deuterocanon(ast: &WhereAst) -> bool {
+        match ast {
+            WhereAst::True => false,
+            WhereAst::Or(a, b) | WhereAst::And(a, b) => {
+                ast_mentions_deuterocanon(a) || ast_mentions_deuterocanon(b)
             }
-            match rhs {
-                RhsValue::Scalar(v) => value_mentions_deuterocanon(v),
-                RhsValue::List(vs) => vs.iter().any(|v| value_mentions_deuterocanon(v)),
-                RhsValue::Regex { .. } => false,
+            WhereAst::Not(e) => ast_mentions_deuterocanon(e),
+            WhereAst::Cmp { field, rhs, .. } => {
+                let f = field.to_ascii_lowercase();
+                if !matches!(f.as_str(), "ref" | "book" | "testament" | "section") {
+                    return false;
+                }
+                match rhs {
+                    RhsValue::Scalar(v) => value_mentions_deuterocanon(v),
+                    RhsValue::List(vs) => vs.iter().any(|v| value_mentions_deuterocanon(v)),
+                    RhsValue::Regex { .. } => false,
+                }
             }
         }
     }
-}
 
     if parsed.target == "chapters" {
         let v11n = doc.header.v11n.as_str();
@@ -2977,8 +3554,12 @@ fn ast_mentions_deuterocanon(ast: &WhereAst) -> bool {
                     ref_str: &chap_ref,
                     from: None,
                     to: None,
-                    verse_text: None,
+                    verse: None,
+                    active_tr,
+                    corpus,
                     artifact: None,
+                    computed_mark: None,
+                    extra_marks: &computed_marks,
                     chain: None,
                     doc,
                 };
@@ -3014,6 +3595,11 @@ fn ast_mentions_deuterocanon(ast: &WhereAst) -> bool {
                         Artifact::Xref { .. } => xrefs += 1,
                     }
                 }
+                for cm in &computed_marks {
+                    if ref_overlaps(&chap_ref, &cm.ref_str) {
+                        marks += 1;
+                    }
+                }
                 let vv = eng_max_verse(book.code, ch).unwrap_or(0);
                 let mut parts = vec![format!("{vv} vv")];
                 if reads > 0 {
@@ -3047,6 +3633,7 @@ fn ast_mentions_deuterocanon(ast: &WhereAst) -> bool {
                     group_key,
                     source_line: None,
                     source_file: None,
+                    strongs: Vec::new(),
                 });
             }
         }
@@ -3057,8 +3644,12 @@ fn ast_mentions_deuterocanon(ast: &WhereAst) -> bool {
                 ref_str: first,
                 from: None,
                 to: None,
-                verse_text: None,
+                verse: None,
+                active_tr,
+                corpus,
                 artifact: None,
+                computed_mark: None,
+                extra_marks: &computed_marks,
                 chain: Some(c),
                 doc,
             };
@@ -3078,9 +3669,13 @@ fn ast_mentions_deuterocanon(ast: &WhereAst) -> bool {
                 "chain",
                 c.source_file.as_deref(),
             );
+            let id = match c.source_file {
+                Some(ref sf) => format!("c:{sf}:{}", c.line),
+                None => format!("c:{}", c.line),
+            };
             items.push(QueryResultItem {
                 kind: "chain".into(),
-                id: format!("c:{}", c.line),
+                id,
                 ref_str: first.to_string(),
                 to_ref: None,
                 title: c.name.clone(),
@@ -3092,6 +3687,7 @@ fn ast_mentions_deuterocanon(ast: &WhereAst) -> bool {
                 group_key,
                 source_line: Some(c.line),
                 source_file: c.source_file.clone(),
+                strongs: Vec::new(),
             });
         }
     } else {
@@ -3112,12 +3708,17 @@ fn ast_mentions_deuterocanon(ast: &WhereAst) -> bool {
                 | Artifact::Note { ref_str, .. }
                 | Artifact::Read { ref_str, .. } => (ref_str.as_str(), None, None),
             };
+            let verse = corpus.and_then(|c| c.get(ref_str));
             let ctx = EvalCtx {
                 ref_str,
                 from,
                 to,
-                verse_text: None,
+                verse,
+                active_tr,
+                corpus,
                 artifact: Some(a),
+                computed_mark: None,
+                extra_marks: &computed_marks,
                 chain: None,
                 doc,
             };
@@ -3139,16 +3740,23 @@ fn ast_mentions_deuterocanon(ast: &WhereAst) -> bool {
                         "mark",
                         source_file.as_deref(),
                     );
+                    let v_text = corpus
+                        .and_then(|c| c.first_verse_for_ref(ref_str))
+                        .map(|v| v.text_for(active_tr))
+                        .unwrap_or("");
+                    let snippet = match quote {
+                        Some(q) if !v_text.is_empty() => format!("\"{q}\" — {v_text}"),
+                        Some(q) => format!("\"{q}\""),
+                        None if !v_text.is_empty() => v_text.to_string(),
+                        None => format!("mark {style}"),
+                    };
                     items.push(QueryResultItem {
                         kind: "mark".into(),
                         id: format!("m:{line}:{idx}"),
                         ref_str: ref_str.clone(),
                         to_ref: None,
                         title: ref_str.clone(),
-                        snippet: quote
-                            .as_ref()
-                            .map(|q| format!("\"{q}\""))
-                            .unwrap_or_else(|| format!("mark {style}")),
+                        snippet,
                         style: Some(style.clone()),
                         rel: None,
                         blame: Some(blame.clone()),
@@ -3156,6 +3764,7 @@ fn ast_mentions_deuterocanon(ast: &WhereAst) -> bool {
                         group_key,
                         source_line: Some(*line),
                         source_file: source_file.clone(),
+                        strongs: Vec::new(),
                     });
                 }
                 Artifact::Xref { line, from, to, bidirectional, rel, blame, source_file, .. } => {
@@ -3172,13 +3781,22 @@ fn ast_mentions_deuterocanon(ast: &WhereAst) -> bool {
                         "xref",
                         source_file.as_deref(),
                     );
+                    let target_text = corpus
+                        .and_then(|c| c.first_verse_for_ref(to))
+                        .map(|v| v.text_for(active_tr))
+                        .unwrap_or("");
+                    let snippet = if !target_text.is_empty() {
+                        target_text.to_string()
+                    } else {
+                        format!("rel {rel}")
+                    };
                     items.push(QueryResultItem {
                         kind: "xref".into(),
                         id: format!("x:{line}:{idx}"),
                         ref_str: from.clone(),
                         to_ref: Some(to.clone()),
                         title: format!("{from} {} {to}", if *bidirectional { "<->" } else { "->" }),
-                        snippet: format!("rel {rel}"),
+                        snippet,
                         style: None,
                         rel: Some(rel.clone()),
                         blame: Some(blame.clone()),
@@ -3186,6 +3804,7 @@ fn ast_mentions_deuterocanon(ast: &WhereAst) -> bool {
                         group_key,
                         source_line: Some(*line),
                         source_file: source_file.clone(),
+                        strongs: Vec::new(),
                     });
                 }
                 Artifact::Note { line, ref_str, text, tags, blame, source_file, .. } => {
@@ -3216,6 +3835,7 @@ fn ast_mentions_deuterocanon(ast: &WhereAst) -> bool {
                         group_key,
                         source_line: Some(*line),
                         source_file: source_file.clone(),
+                        strongs: Vec::new(),
                     });
                 }
                 Artifact::Read { line, ref_str, date, plan, tr, blame, source_file } => {
@@ -3249,8 +3869,67 @@ fn ast_mentions_deuterocanon(ast: &WhereAst) -> bool {
                         group_key,
                         source_line: Some(*line),
                         source_file: source_file.clone(),
+                        strongs: Vec::new(),
                     });
                 }
+            }
+        }
+
+        if matches!(parsed.target.as_str(), "marks" | "artifacts") {
+            for cm in &computed_marks {
+                let verse = corpus.and_then(|c| c.get(cm.ref_str.as_str()));
+                let ctx = EvalCtx {
+                    ref_str: &cm.ref_str,
+                    from: None,
+                    to: None,
+                    verse,
+                    active_tr,
+                    corpus,
+                    artifact: None,
+                    computed_mark: Some(cm),
+                    extra_marks: &computed_marks,
+                    chain: None,
+                    doc,
+                };
+                if !eval_ast(&ast, &ctx) {
+                    continue;
+                }
+                let group_key = group_key_for(
+                    gb,
+                    &cm.ref_str,
+                    Some(&cm.blame),
+                    Some(&cm.style),
+                    None,
+                    None,
+                    None,
+                    cm.blame.date.as_deref(),
+                    cm.tags.first().map(String::as_str),
+                    "mark",
+                    cm.source_file.as_deref(),
+                );
+                let v_text = verse.map(|v| v.text_for(active_tr)).unwrap_or("");
+                let snippet = match cm.quote {
+                    Some(ref q) if !v_text.is_empty() => format!("\"{q}\" — {v_text}"),
+                    Some(ref q) => format!("\"{q}\""),
+                    None if !v_text.is_empty() => v_text.to_string(),
+                    None => format!("mark {}", cm.style),
+                };
+                items.push(QueryResultItem {
+                    kind: "mark".into(),
+                    id: cm.id.clone(),
+                    ref_str: cm.ref_str.clone(),
+                    to_ref: None,
+                    title: format!("{} ({})", cm.ref_str, cm.rule_name),
+                    snippet,
+                    style: Some(cm.style.clone()),
+                    rel: None,
+                    blame: Some(cm.blame.clone()),
+                    date: cm.blame.date.clone(),
+                    group_key,
+                    source_line: Some(cm.line),
+                    source_file: cm.source_file.clone(),
+                    strongs: cm.matched_strongs.clone(),
+                });
             }
         }
     }
@@ -3275,23 +3954,145 @@ fn ast_mentions_deuterocanon(ast: &WhereAst) -> bool {
     }
 }
 
+/// Splits a `where` expression by top-level `and` clauses outside quotes, regexes, and parens.
+pub fn split_top_level_and(expr: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let bytes = expr.as_bytes();
+    let mut depth = 0usize;
+    let mut in_quote = false;
+    let mut in_regex = false;
+    let mut start = 0usize;
+    let mut i = 0usize;
+    let mut prev: u8 = 0;
+
+    while i < bytes.len() {
+        let ch = bytes[i];
+        if in_quote {
+            if ch == b'\\' {
+                i += 2;
+                continue;
+            }
+            if ch == b'"' {
+                in_quote = false;
+            }
+            prev = ch;
+            i += 1;
+            continue;
+        }
+        if in_regex {
+            if ch == b'\\' {
+                i += 2;
+                continue;
+            }
+            if ch == b'/' {
+                in_regex = false;
+            }
+            prev = ch;
+            i += 1;
+            continue;
+        }
+        if ch == b'"' {
+            in_quote = true;
+            prev = ch;
+            i += 1;
+            continue;
+        }
+        if ch == b'/' && matches!(prev, 0 | b' ' | b'\t' | b'~' | b'(') {
+            in_regex = true;
+            prev = ch;
+            i += 1;
+            continue;
+        }
+        if ch == b'(' {
+            depth += 1;
+            prev = ch;
+            i += 1;
+            continue;
+        }
+        if ch == b')' {
+            depth = depth.saturating_sub(1);
+            prev = ch;
+            i += 1;
+            continue;
+        }
+        if depth == 0 && i > 0 && bytes[i - 1].is_ascii_whitespace() {
+            if let Some(consumed) = match_keyword_ci(&expr[i..], "and") {
+                let seg = expr[start..i].trim();
+                if !seg.is_empty() {
+                    parts.push(seg.to_string());
+                }
+                i += consumed;
+                start = i;
+                prev = b' ';
+                continue;
+            }
+        }
+        prev = ch;
+        i += 1;
+    }
+    let tail = expr[start..].trim();
+    if !tail.is_empty() {
+        parts.push(tail.to_string());
+    }
+    parts
+}
+
+/// Parses a structured or targetless Part II query into its canonical UI parts
+/// (`target`, `whereExpr`, top-level `clauses`, `groupBy`, `orderBy`, `limit`) as JSON.
+pub fn parse_query_parts_json(raw_query: &str) -> String {
+    let trimmed = raw_query.trim();
+    let top = match parse_top_level_query(trimmed) {
+        Ok(p) => Ok(p),
+        Err(e) => {
+            if let Some(lifted) = lift_query(trimmed) {
+                parse_top_level_query(&lifted)
+            } else {
+                Err(e)
+            }
+        }
+    };
+    let Ok(parsed) = top else {
+        return r#"{"ok":false,"isStructured":false,"target":"verses","whereExpr":"","clauses":[],"groupBy":null,"orderBy":null,"limit":null}"#.to_string();
+    };
+    let clauses = if parsed.where_expr.is_empty() {
+        Vec::new()
+    } else {
+        split_top_level_and(&parsed.where_expr)
+    };
+    let mut out = String::with_capacity(256);
+    out.push_str("{\"ok\":true,\"isStructured\":true,\"target\":");
+    push_json_escaped(&mut out, &parsed.target);
+    out.push_str(",\"whereExpr\":");
+    push_json_escaped(&mut out, &parsed.where_expr);
+    out.push_str(",\"clauses\":");
+    push_json_str_array(&mut out, &clauses);
+    out.push_str(",\"groupBy\":");
+    push_json_opt_str(&mut out, parsed.group_by.as_deref());
+    out.push_str(",\"orderBy\":");
+    match parsed.order_by {
+        Some(ref ob) => {
+            out.push_str("{\"field\":");
+            push_json_escaped(&mut out, &ob.field);
+            out.push_str(",\"direction\":");
+            push_json_escaped(&mut out, if ob.descending { "desc" } else { "asc" });
+            out.push('}');
+        }
+        None => out.push_str("null"),
+    }
+    out.push_str(",\"limit\":");
+    match parsed.limit {
+        Some(n) => push_json_usize(&mut out, n),
+        None => out.push_str("null"),
+    }
+    out.push('}');
+    out
+}
+
 // ---------- Zero-dependency JSON formatting ----------
 
 fn json_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
-    out.push('"');
-    for ch in s.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
+    push_json_escaped(&mut out, s);
     out
 }
 
@@ -3304,7 +4105,7 @@ fn json_opt_str(v: Option<&str>) -> String {
 
 impl QueryResult {
     pub fn to_json(&self) -> String {
-        let mut out = String::new();
+        let mut out = String::with_capacity(self.items.len() * 256 + 256);
         out.push_str("{\n");
         out.push_str(&format!("  \"ok\": {},\n", self.ok));
         if let Some(ref err) = self.error {
@@ -3325,12 +4126,14 @@ impl QueryResult {
             None => out.push_str("  \"limit\": null,\n"),
         }
         out.push_str(&format!("  \"total\": {},\n", self.total_before_limit));
+        out.push_str(&format!("  \"totalBeforeLimit\": {},\n", self.total_before_limit));
         out.push_str(&format!("  \"count\": {},\n", self.items.len()));
         out.push_str("  \"items\": [");
         if !self.items.is_empty() {
             out.push('\n');
             for (idx, it) in self.items.iter().enumerate() {
                 out.push_str("    {\n");
+                out.push_str(&format!("      \"id\": {},\n", json_escape(&it.id)));
                 out.push_str(&format!("      \"kind\": {},\n", json_escape(&it.kind)));
                 out.push_str(&format!("      \"ref\": {},\n", json_escape(&it.ref_str)));
                 if let Some(ref to) = it.to_ref {
@@ -3347,20 +4150,26 @@ impl QueryResult {
                 if let Some(ref dt) = it.date {
                     out.push_str(&format!("      \"date\": {},\n", json_escape(dt)));
                 }
+                if !it.strongs.is_empty() {
+                    out.push_str("      \"strongs\": ");
+                    push_json_str_array(&mut out, &it.strongs);
+                    out.push_str(",\n");
+                }
                 if let Some(ref b) = it.blame {
-                    out.push_str(&format!(
-                        "      \"blame\": {{ \"by\": {}, \"status\": {}, \"verifiedBy\": {} }},\n",
-                        json_escape(&b.by),
-                        json_escape(b.status),
-                        json_opt_str(b.verified_by.as_deref())
-                    ));
+                    out.push_str("      \"blame\": ");
+                    push_json_blame_pub(&mut out, b);
+                    out.push_str(",\n");
                 }
                 out.push_str(&format!("      \"groupKey\": {},\n", json_escape(&it.group_key)));
                 if let Some(ref f) = it.source_file {
                     out.push_str(&format!("      \"file\": {},\n", json_escape(f)));
+                    out.push_str(&format!("      \"sourceFile\": {},\n", json_escape(f)));
                 }
                 match it.source_line {
-                    Some(ln) => out.push_str(&format!("      \"line\": {ln}\n")),
+                    Some(ln) => {
+                        out.push_str(&format!("      \"sourceLine\": {ln},\n"));
+                        out.push_str(&format!("      \"line\": {ln}\n"));
+                    }
                     None => out.push_str("      \"line\": null\n"),
                 }
                 out.push_str(if idx + 1 < self.items.len() { "    },\n" } else { "    }\n" });

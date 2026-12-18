@@ -1,11 +1,15 @@
-use interleaf_core::json::{parse_json, JsonVal};
+use interleaf_core::json::{
+    parse_json, push_json_escaped, push_json_str_array, push_json_usize, JsonVal,
+};
 use interleaf_core::{
-    canonicalize_document, combine_documents_to_source, eng_book_verse_counts,
-    evaluate_query_with_corpus, format_document, lift_query, merge_documents, merge_leaf_for_sync,
-    order_document_with_history, parse_actor, parse_document, serialize_document,
-    validate_where_expr, ActorKind, Artifact, Blame, ChainDef, CombineOptions,
-    CommitHistorySnapshot, CorpusVerse, DocHeader, LeafSourceFile, OrderMode, ParsedDocument,
-    RuleDef, BOOKS,
+    apply_mutation_json, apply_tag_rules_with_corpus, books_catalog_json, build_verse_range,
+    canonicalize_document, combine_documents_to_source, compare_canonical_ref,
+    computed_rule_marks_to_json, eng_book_verse_counts, evaluate_query_with_index,
+    evaluate_rules_with_corpus, expand_ref_to_verses, format_document, human_ref_label, lift_query,
+    merge_documents, merge_leaf_for_sync, order_document_with_history, parse_document,
+    parse_query_parts_json, parse_ref, parsed_document_from_json, parsed_ref_to_json,
+    ref_in_scope, serialize_document, validate_where_expr, CombineOptions, CommitHistorySnapshot,
+    CorpusIndex, LeafSourceFile, OrderMode, ParsedDocument, BOOKS,
 };
 use interleaf_import::{
     detect_import_format, export_to_csv, export_to_html, export_to_json, export_to_markdown,
@@ -14,10 +18,11 @@ use interleaf_import::{
 };
 use std::alloc::{alloc as std_alloc, dealloc as std_dealloc, Layout};
 use std::cell::{Cell, RefCell};
+use std::cmp::Ordering;
 
 thread_local! {
     static LAST_LEN: Cell<usize> = const { Cell::new(0) };
-    static CORPUS: RefCell<Vec<CorpusVerse>> = const { RefCell::new(Vec::new()) };
+    static CORPUS: RefCell<Option<CorpusIndex>> = const { RefCell::new(None) };
 }
 
 #[unsafe(no_mangle)]
@@ -65,46 +70,6 @@ fn write_output(s: &str) -> *mut u8 {
     out
 }
 
-fn push_hex4(out: &mut String, v: u32) {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    out.push_str("\\u");
-    out.push(HEX[((v >> 12) & 0xf) as usize] as char);
-    out.push(HEX[((v >> 8) & 0xf) as usize] as char);
-    out.push(HEX[((v >> 4) & 0xf) as usize] as char);
-    out.push(HEX[(v & 0xf) as usize] as char);
-}
-
-fn push_usize(out: &mut String, mut n: usize) {
-    if n == 0 {
-        out.push('0');
-        return;
-    }
-    let mut buf = [0u8; 20];
-    let mut i = 20;
-    while n > 0 {
-        i -= 1;
-        buf[i] = b'0' + (n % 10) as u8;
-        n /= 10;
-    }
-    out.push_str(unsafe { std::str::from_utf8_unchecked(&buf[i..]) });
-}
-
-fn push_json_escaped(out: &mut String, s: &str) {
-    out.push('"');
-    for ch in s.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => push_hex4(out, c as u32),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-}
-
 fn parse_commit_history(val: Option<&JsonVal>) -> Vec<CommitHistorySnapshot> {
     val.and_then(JsonVal::as_arr)
         .map(|arr| {
@@ -118,11 +83,28 @@ fn parse_commit_history(val: Option<&JsonVal>) -> Vec<CommitHistorySnapshot> {
         .unwrap_or_default()
 }
 
+fn parse_doc_from_request(val: &JsonVal) -> ParsedDocument {
+    if let Some(doc_val) = val.get("doc") {
+        parsed_document_from_json(doc_val)
+    } else if let Some(arr) = val.get("files").and_then(JsonVal::as_arr) {
+        let files: Vec<LeafSourceFile> = arr
+            .iter()
+            .map(|f| LeafSourceFile {
+                name: f.get("name").and_then(JsonVal::as_str).unwrap_or("study.leaf").to_string(),
+                source: f.get("source").and_then(JsonVal::as_str).unwrap_or("").to_string(),
+            })
+            .collect();
+        merge_documents(&files)
+    } else {
+        let src = val.get("source").and_then(JsonVal::as_str).unwrap_or("");
+        parse_document(src)
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn wasm_parse_document(ptr: *const u8, len: usize) -> *mut u8 {
     let src = read_input(ptr, len);
-    let doc = parse_document(src);
-    write_output(&doc.to_json())
+    write_output(&parse_document(src).to_json())
 }
 
 #[unsafe(no_mangle)]
@@ -143,8 +125,7 @@ pub extern "C" fn wasm_merge_documents(ptr: *const u8, len: usize) -> *mut u8 {
                 .collect()
         })
         .unwrap_or_default();
-    let doc = merge_documents(&files);
-    write_output(&doc.to_json())
+    write_output(&merge_documents(&files).to_json())
 }
 
 #[unsafe(no_mangle)]
@@ -166,26 +147,21 @@ pub extern "C" fn wasm_lift_query(ptr: *const u8, len: usize) -> *mut u8 {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn wasm_parse_query_parts(ptr: *const u8, len: usize) -> *mut u8 {
+    let raw = read_input(ptr, len);
+    write_output(&parse_query_parts_json(raw))
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn wasm_load_corpus(ptr: *const u8, len: usize) -> *mut u8 {
     let raw = read_input(ptr, len);
-    let mut verses = Vec::new();
-    for line in raw.lines() {
-        if let Some((ref_str, text)) = line.split_once('\t') {
-            let r = ref_str.trim();
-            if !r.is_empty() {
-                verses.push(CorpusVerse {
-                    ref_str: r.to_string(),
-                    text: text.to_string(),
-                });
-            }
-        }
-    }
-    let count = verses.len();
+    let index = CorpusIndex::from_tsv(raw);
+    let count = index.len();
     CORPUS.with(|c| {
-        *c.borrow_mut() = verses;
+        *c.borrow_mut() = if count == 0 { None } else { Some(index) };
     });
     let mut out = String::new();
-    push_usize(&mut out, count);
+    push_json_usize(&mut out, count);
     write_output(&out)
 }
 
@@ -193,28 +169,139 @@ pub extern "C" fn wasm_load_corpus(ptr: *const u8, len: usize) -> *mut u8 {
 pub extern "C" fn wasm_evaluate_query(ptr: *const u8, len: usize) -> *mut u8 {
     let raw = read_input(ptr, len);
     let Ok(val) = parse_json(raw) else {
-        return write_output(r#"{"ok":false,"error":"Invalid WASM query input JSON","target":"artifacts","groupBy":null,"orderBy":null,"limit":null,"total":0,"count":0,"items":[]}"#);
+        return write_output(r#"{"ok":false,"error":"Invalid WASM query input JSON","target":"artifacts","groupBy":null,"orderBy":null,"limit":null,"total":0,"totalBeforeLimit":0,"count":0,"items":[]}"#);
     };
     let query = val.get("query").and_then(JsonVal::as_str).unwrap_or("");
-    let doc = if let Some(arr) = val.get("files").and_then(JsonVal::as_arr) {
-        let files: Vec<LeafSourceFile> = arr
-            .iter()
-            .map(|f| LeafSourceFile {
-                name: f.get("name").and_then(JsonVal::as_str).unwrap_or("study.leaf").to_string(),
-                source: f.get("source").and_then(JsonVal::as_str).unwrap_or("").to_string(),
-            })
-            .collect();
-        merge_documents(&files)
-    } else {
-        let src = val.get("source").and_then(JsonVal::as_str).unwrap_or("");
-        parse_document(src)
-    };
+    let active_tr = val
+        .get("activeTranslation")
+        .and_then(JsonVal::as_str)
+        .unwrap_or("BSB");
+    let include_computed = val
+        .get("includeComputedRules")
+        .and_then(JsonVal::as_bool)
+        .unwrap_or(false);
+    let doc = parse_doc_from_request(&val);
     let res = CORPUS.with(|c| {
         let borrowed = c.borrow();
-        let corpus_opt = if borrowed.is_empty() { None } else { Some(borrowed.as_slice()) };
-        evaluate_query_with_corpus(query, &doc, corpus_opt)
+        evaluate_query_with_index(query, &doc, active_tr, borrowed.as_ref(), include_computed)
     });
     write_output(&res.to_json())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_evaluate_rules(ptr: *const u8, len: usize) -> *mut u8 {
+    let raw = read_input(ptr, len);
+    let Ok(val) = parse_json(raw) else {
+        return write_output("[]");
+    };
+    let active_tr = val
+        .get("activeTranslation")
+        .and_then(JsonVal::as_str)
+        .unwrap_or("BSB");
+    let doc = parse_doc_from_request(&val);
+    let marks = CORPUS.with(|c| {
+        let borrowed = c.borrow();
+        evaluate_rules_with_corpus(&doc, active_tr, borrowed.as_ref())
+    });
+    write_output(&computed_rule_marks_to_json(&marks))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_apply_tag_rules(ptr: *const u8, len: usize) -> *mut u8 {
+    let raw = read_input(ptr, len);
+    let Ok(val) = parse_json(raw) else {
+        return write_output(&parse_document("").to_json());
+    };
+    let active_tr = val
+        .get("activeTranslation")
+        .and_then(JsonVal::as_str)
+        .unwrap_or("BSB");
+    let doc = parse_doc_from_request(&val);
+    let tagged = CORPUS.with(|c| {
+        let borrowed = c.borrow();
+        apply_tag_rules_with_corpus(&doc, active_tr, borrowed.as_ref())
+    });
+    write_output(&tagged.to_json())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_apply_mutation(ptr: *const u8, len: usize) -> *mut u8 {
+    let raw = read_input(ptr, len);
+    write_output(&apply_mutation_json(raw))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_books_catalog(_ptr: *const u8, _len: usize) -> *mut u8 {
+    write_output(&books_catalog_json())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_parse_ref(ptr: *const u8, len: usize) -> *mut u8 {
+    let raw = read_input(ptr, len);
+    match parse_ref(raw) {
+        Some(p) => write_output(&parsed_ref_to_json(&p)),
+        None => write_output("null"),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_expand_ref(ptr: *const u8, len: usize) -> *mut u8 {
+    let raw = read_input(ptr, len);
+    let verses = expand_ref_to_verses(raw);
+    let mut out = String::with_capacity(verses.len() * 12 + 4);
+    push_json_str_array(&mut out, &verses);
+    write_output(&out)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_ref_in_scope(ptr: *const u8, len: usize) -> *mut u8 {
+    let raw = read_input(ptr, len);
+    let Ok(val) = parse_json(raw) else {
+        return write_output("0");
+    };
+    let r = val.get("ref").and_then(JsonVal::as_str).unwrap_or("");
+    let s = val.get("scope").and_then(JsonVal::as_str).unwrap_or("");
+    write_output(if ref_in_scope(r, s) { "1" } else { "0" })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_human_ref_label(ptr: *const u8, len: usize) -> *mut u8 {
+    let raw = read_input(ptr, len);
+    write_output(&human_ref_label(raw))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_compare_canonical_ref(ptr: *const u8, len: usize) -> *mut u8 {
+    let raw = read_input(ptr, len);
+    let Ok(val) = parse_json(raw) else {
+        return write_output("0");
+    };
+    let a = val.get("a").and_then(JsonVal::as_str).unwrap_or("");
+    let b = val.get("b").and_then(JsonVal::as_str).unwrap_or("");
+    let out = match compare_canonical_ref(a, b) {
+        Ordering::Less => "-1",
+        Ordering::Equal => "0",
+        Ordering::Greater => "1",
+    };
+    write_output(out)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_build_verse_range(ptr: *const u8, len: usize) -> *mut u8 {
+    let raw = read_input(ptr, len);
+    let Ok(val) = parse_json(raw) else {
+        return write_output(r#"{"canonical":"","verses":[]}"#);
+    };
+    let anchor = val.get("anchor").and_then(JsonVal::as_str).unwrap_or("");
+    let focus = val.get("focus").and_then(JsonVal::as_str).unwrap_or("");
+    let (canonical, verses) = build_verse_range(anchor, focus);
+    let mut out = String::with_capacity(verses.len() * 12 + 48);
+    out.push_str("{\"canonical\":");
+    push_json_escaped(&mut out, &canonical);
+    out.push_str(",\"verses\":");
+    push_json_str_array(&mut out, &verses);
+    out.push('}');
+    write_output(&out)
 }
 
 #[unsafe(no_mangle)]
@@ -237,11 +324,11 @@ pub extern "C" fn wasm_merge_leaf_for_sync(ptr: *const u8, len: usize) -> *mut u
     json.push_str(",\"strategy\":");
     push_json_escaped(&mut json, res.strategy);
     json.push_str(",\"stats\":{\"keptLocal\":");
-    push_usize(&mut json, res.stats.kept_local);
+    push_json_usize(&mut json, res.stats.kept_local);
     json.push_str(",\"keptRemote\":");
-    push_usize(&mut json, res.stats.kept_remote);
+    push_json_usize(&mut json, res.stats.kept_remote);
     json.push_str(",\"respectedDeletions\":");
-    push_usize(&mut json, res.stats.respected_deletions);
+    push_json_usize(&mut json, res.stats.respected_deletions);
     json.push_str("}}");
     write_output(&json)
 }
@@ -249,44 +336,13 @@ pub extern "C" fn wasm_merge_leaf_for_sync(ptr: *const u8, len: usize) -> *mut u
 #[unsafe(no_mangle)]
 pub extern "C" fn wasm_format_document(ptr: *const u8, len: usize) -> *mut u8 {
     let src = read_input(ptr, len);
-    let formatted = format_document(src);
-    write_output(&formatted)
+    write_output(&format_document(src))
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn wasm_canonicalize_document(ptr: *const u8, len: usize) -> *mut u8 {
     let src = read_input(ptr, len);
-    let canonical = canonicalize_document(src);
-    write_output(&canonical)
-}
-
-fn json_opt_nonempty(val: Option<&JsonVal>) -> Option<String> {
-    val.and_then(JsonVal::as_str).filter(|s| !s.is_empty()).map(str::to_string)
-}
-
-fn json_str_vec(val: Option<&JsonVal>) -> Vec<String> {
-    val.and_then(JsonVal::as_arr)
-        .map(|arr| arr.iter().filter_map(JsonVal::as_str).map(str::to_string).collect())
-        .unwrap_or_default()
-}
-
-fn json_blame(val: Option<&JsonVal>, default_by: &str) -> Blame {
-    let by = val
-        .and_then(|b| b.get("by"))
-        .and_then(JsonVal::as_str)
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or(default_by)
-        .to_string();
-    let actor_kind = parse_actor(&by).map(|(k, _)| k).unwrap_or(ActorKind::Human);
-    let verified_by = json_opt_nonempty(val.and_then(|b| b.get("verifiedBy")));
-    let verified_date = json_opt_nonempty(val.and_then(|b| b.get("verifiedDate")));
-    let date = json_opt_nonempty(val.and_then(|b| b.get("date")));
-    let status = if actor_kind == ActorKind::Ai && verified_by.is_none() {
-        "proposed"
-    } else {
-        "verified"
-    };
-    Blame { by, actor_kind, status, verified_by, verified_date, date }
+    write_output(&canonicalize_document(src))
 }
 
 #[unsafe(no_mangle)]
@@ -295,116 +351,7 @@ pub extern "C" fn wasm_serialize_document(ptr: *const u8, len: usize) -> *mut u8
     let Ok(val) = parse_json(raw) else {
         return write_output("");
     };
-    let default_by = val
-        .get("by")
-        .and_then(JsonVal::as_str)
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or("human:reader")
-        .to_string();
-    let header = DocHeader {
-        title: json_opt_nonempty(val.get("title")),
-        v11n: val
-            .get("v11n")
-            .and_then(JsonVal::as_str)
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or("eng")
-            .to_string(),
-        by: Some(default_by.clone()),
-        date: json_opt_nonempty(val.get("date")),
-    };
-    let mut artifacts = Vec::new();
-    if let Some(arr) = val.get("artifacts").and_then(JsonVal::as_arr) {
-        for item in arr {
-            let kind = item.get("kind").and_then(JsonVal::as_str).unwrap_or("");
-            let blame = json_blame(item.get("blame"), &default_by);
-            match kind {
-                "mark" => artifacts.push(Artifact::Mark {
-                    line: 0,
-                    ref_str: item.get("ref").and_then(JsonVal::as_str).unwrap_or("").to_string(),
-                    style: item.get("style").and_then(JsonVal::as_str).unwrap_or("gold").to_string(),
-                    quote: json_opt_nonempty(item.get("quote")),
-                    tr: json_opt_nonempty(item.get("tr")),
-                    tags: json_str_vec(item.get("tags")),
-                    computed_tags: Vec::new(),
-                    blame,
-                    source_file: None,
-                }),
-                "xref" => {
-                    let id = item.get("id").and_then(JsonVal::as_str).unwrap_or("");
-                    let from_chain = id.starts_with("chain:")
-                        || item.get("fromChain").and_then(JsonVal::as_bool).unwrap_or(false);
-                    artifacts.push(Artifact::Xref {
-                        line: 0,
-                        from: item.get("from").and_then(JsonVal::as_str).unwrap_or("").to_string(),
-                        to: item.get("to").and_then(JsonVal::as_str).unwrap_or("").to_string(),
-                        bidirectional: item.get("bidirectional").and_then(JsonVal::as_bool).unwrap_or(false),
-                        rel: item.get("rel").and_then(JsonVal::as_str).unwrap_or("see").to_string(),
-                        blame,
-                        from_chain,
-                        source_file: None,
-                    });
-                }
-                "note" => artifacts.push(Artifact::Note {
-                    line: 0,
-                    end_line: 0,
-                    ref_str: item.get("ref").and_then(JsonVal::as_str).unwrap_or("").to_string(),
-                    text: item.get("text").and_then(JsonVal::as_str).unwrap_or("").to_string(),
-                    inline_refs: Vec::new(),
-                    tags: json_str_vec(item.get("tags")),
-                    computed_tags: Vec::new(),
-                    blame,
-                    source_file: None,
-                }),
-                "read" => artifacts.push(Artifact::Read {
-                    line: 0,
-                    ref_str: item.get("ref").and_then(JsonVal::as_str).unwrap_or("").to_string(),
-                    date: item.get("date").and_then(JsonVal::as_str).unwrap_or("").to_string(),
-                    plan: json_opt_nonempty(item.get("plan")),
-                    tr: json_opt_nonempty(item.get("tr")),
-                    blame,
-                    source_file: None,
-                }),
-                _ => {}
-            }
-        }
-    }
-    let mut chains = Vec::new();
-    if let Some(arr) = val.get("chains").and_then(JsonVal::as_arr) {
-        for c in arr {
-            chains.push(ChainDef {
-                name: c.get("name").and_then(JsonVal::as_str).unwrap_or("").to_string(),
-                line: 0,
-                end_line: 0,
-                refs: json_str_vec(c.get("refs")),
-                rel: c.get("rel").and_then(JsonVal::as_str).unwrap_or("see").to_string(),
-                blame: json_blame(c.get("blame"), &default_by),
-                source_file: None,
-            });
-        }
-    }
-    let mut rules = Vec::new();
-    if let Some(arr) = val.get("rules").and_then(JsonVal::as_arr) {
-        for r in arr {
-            rules.push(RuleDef {
-                name: r.get("name").and_then(JsonVal::as_str).unwrap_or("").to_string(),
-                line: 0,
-                end_line: 0,
-                where_expr: r.get("whereExpr").and_then(JsonVal::as_str).unwrap_or("").to_string(),
-                style: json_opt_nonempty(r.get("style")),
-                tags: json_str_vec(r.get("tags")),
-                apply_tags: json_str_vec(r.get("applyTags")),
-                blame: json_blame(r.get("blame"), &default_by),
-                source_file: None,
-            });
-        }
-    }
-    let doc = ParsedDocument {
-        header,
-        artifacts,
-        chains,
-        rules,
-        diagnostics: Vec::new(),
-    };
+    let doc = parsed_document_from_json(&val);
     write_output(&serialize_document(&doc))
 }
 
@@ -418,8 +365,7 @@ pub extern "C" fn wasm_order_document(ptr: *const u8, len: usize) -> *mut u8 {
     let mode_str = val.get("mode").and_then(JsonVal::as_str).unwrap_or("canonical");
     let mode = OrderMode::parse(mode_str).unwrap_or(OrderMode::Canonical);
     let history = parse_commit_history(val.get("commitHistory"));
-    let ordered = order_document_with_history(src, mode, &history);
-    write_output(&ordered)
+    write_output(&order_document_with_history(src, mode, &history))
 }
 
 #[unsafe(no_mangle)]
@@ -470,11 +416,11 @@ pub extern "C" fn wasm_combine_documents(ptr: *const u8, len: usize) -> *mut u8 
     json.push_str("{\"source\":");
     push_json_escaped(&mut json, &res.source);
     json.push_str(",\"added\":");
-    push_usize(&mut json, res.added);
+    push_json_usize(&mut json, res.added);
     json.push_str(",\"skippedDuplicates\":");
-    push_usize(&mut json, res.skipped_duplicates);
+    push_json_usize(&mut json, res.skipped_duplicates);
     json.push_str(",\"filesMerged\":");
-    push_usize(&mut json, res.files_merged);
+    push_json_usize(&mut json, res.files_merged);
     json.push('}');
     write_output(&json)
 }
@@ -487,8 +433,7 @@ pub extern "C" fn wasm_detect_import_format(ptr: *const u8, len: usize) -> *mut 
     };
     let content = val.get("content").and_then(JsonVal::as_str).unwrap_or("");
     let filename = val.get("filename").and_then(JsonVal::as_str);
-    let fmt = detect_import_format(content, filename);
-    write_output(&fmt)
+    write_output(&detect_import_format(content, filename))
 }
 
 #[unsafe(no_mangle)]
@@ -570,23 +515,18 @@ pub extern "C" fn wasm_import_to_leaf(ptr: *const u8, len: usize) -> *mut u8 {
     json.push_str(",\"source\":");
     push_json_escaped(&mut json, &res.source);
     json.push_str(",\"importedMarks\":");
-    push_usize(&mut json, res.imported_marks);
+    push_json_usize(&mut json, res.imported_marks);
     json.push_str(",\"importedNotes\":");
-    push_usize(&mut json, res.imported_notes);
+    push_json_usize(&mut json, res.imported_notes);
     json.push_str(",\"importedXrefs\":");
-    push_usize(&mut json, res.imported_xrefs);
+    push_json_usize(&mut json, res.imported_xrefs);
     json.push_str(",\"importedReads\":");
-    push_usize(&mut json, res.imported_reads);
+    push_json_usize(&mut json, res.imported_reads);
     json.push_str(",\"skipped\":");
-    push_usize(&mut json, res.skipped);
-    json.push_str(",\"warnings\":[");
-    for (i, w) in res.warnings.iter().enumerate() {
-        if i > 0 {
-            json.push(',');
-        }
-        push_json_escaped(&mut json, w);
-    }
-    json.push_str("]}");
+    push_json_usize(&mut json, res.skipped);
+    json.push_str(",\"warnings\":");
+    push_json_str_array(&mut json, &res.warnings);
+    json.push('}');
     write_output(&json)
 }
 
@@ -615,8 +555,7 @@ pub extern "C" fn wasm_export_markdown(ptr: *const u8, len: usize) -> *mut u8 {
     };
     let src = val.get("source").and_then(JsonVal::as_str).unwrap_or("");
     let opts = parse_export_md_opts(val.get("options"), false);
-    let md = export_to_markdown(src, &opts);
-    write_output(&md)
+    write_output(&export_to_markdown(src, &opts))
 }
 
 #[unsafe(no_mangle)]
@@ -641,11 +580,11 @@ pub extern "C" fn wasm_export_obsidian(ptr: *const u8, len: usize) -> *mut u8 {
         json.push('}');
     }
     json.push_str("],\"bookCount\":");
-    push_usize(&mut json, res.book_count);
+    push_json_usize(&mut json, res.book_count);
     json.push_str(",\"chainCount\":");
-    push_usize(&mut json, res.chain_count);
+    push_json_usize(&mut json, res.chain_count);
     json.push_str(",\"artifactCount\":");
-    push_usize(&mut json, res.artifact_count);
+    push_json_usize(&mut json, res.artifact_count);
     json.push('}');
     write_output(&json)
 }
@@ -662,22 +601,19 @@ pub extern "C" fn wasm_export_html(ptr: *const u8, len: usize) -> *mut u8 {
         .and_then(|o| o.get("includeRules"))
         .and_then(JsonVal::as_bool)
         .unwrap_or(true);
-    let html = export_to_html(src, include_rules);
-    write_output(&html)
+    write_output(&export_to_html(src, include_rules))
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn wasm_export_csv(ptr: *const u8, len: usize) -> *mut u8 {
     let src = read_input(ptr, len);
-    let csv = export_to_csv(src);
-    write_output(&csv)
+    write_output(&export_to_csv(src))
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn wasm_export_json(ptr: *const u8, len: usize) -> *mut u8 {
     let src = read_input(ptr, len);
-    let json = export_to_json(src);
-    write_output(&json)
+    write_output(&export_to_json(src))
 }
 
 #[unsafe(no_mangle)]
@@ -697,7 +633,7 @@ pub extern "C" fn wasm_eng_verse_counts(_ptr: *const u8, _len: usize) -> *mut u8
                 if i > 0 {
                     json.push(',');
                 }
-                push_usize(&mut json, v as usize);
+                push_json_usize(&mut json, v as usize);
             }
             json.push(']');
         }

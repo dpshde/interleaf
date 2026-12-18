@@ -1,3 +1,4 @@
+use crate::json::JsonVal;
 use crate::query::validate_where_expr as validate_query_where_expr;
 use crate::refs::{extract_inline_refs, parse_ref_canonical};
 
@@ -1527,5 +1528,275 @@ impl ParsedDocument {
         }
         out.push_str("]}");
         out
+    }
+}
+
+pub fn push_json_blame_pub(out: &mut String, b: &Blame) {
+    push_json_blame(out, b);
+}
+
+fn json_opt_nonempty(val: Option<&JsonVal>) -> Option<String> {
+    val.and_then(JsonVal::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+fn json_str_vec(val: Option<&JsonVal>) -> Vec<String> {
+    val.and_then(JsonVal::as_arr)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(JsonVal::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub fn blame_from_json(val: Option<&JsonVal>, default_by: &str) -> Blame {
+    let by = val
+        .and_then(|b| b.get("by"))
+        .and_then(JsonVal::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(default_by)
+        .to_string();
+    let actor_kind = parse_actor(&by).map(|(k, _)| k).unwrap_or(ActorKind::Human);
+    let verified_by = json_opt_nonempty(val.and_then(|b| b.get("verifiedBy")));
+    let verified_date = json_opt_nonempty(val.and_then(|b| b.get("verifiedDate")));
+    let date = json_opt_nonempty(val.and_then(|b| b.get("date")));
+    let status = match val.and_then(|b| b.get("status")).and_then(JsonVal::as_str) {
+        Some("proposed") => "proposed",
+        Some("verified") if actor_kind != ActorKind::Ai || verified_by.is_some() => "verified",
+        _ => {
+            if actor_kind == ActorKind::Ai && verified_by.is_none() {
+                "proposed"
+            } else {
+                "verified"
+            }
+        }
+    };
+    Blame {
+        by,
+        actor_kind,
+        status,
+        verified_by,
+        verified_date,
+        date,
+    }
+}
+
+/// Reconstructs a `ParsedDocument` from JSON emitted by `ParsedDocument::to_json()`
+/// or from a flat `{ title, v11n, by, date, artifacts, chains, rules }` object.
+pub fn parsed_document_from_json(val: &JsonVal) -> ParsedDocument {
+    let hdr_obj = val.get("header").unwrap_or(val);
+    let default_by = hdr_obj
+        .get("by")
+        .and_then(JsonVal::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("human:reader")
+        .to_string();
+    let header = DocHeader {
+        title: json_opt_nonempty(hdr_obj.get("title")),
+        v11n: hdr_obj
+            .get("v11n")
+            .and_then(JsonVal::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("eng")
+            .to_string(),
+        by: json_opt_nonempty(hdr_obj.get("by")).or_else(|| Some(default_by.clone())),
+        date: json_opt_nonempty(hdr_obj.get("date")),
+    };
+
+    let mut artifacts = Vec::new();
+    if let Some(arr) = val.get("artifacts").and_then(JsonVal::as_arr) {
+        for item in arr {
+            let kind = item.get("kind").and_then(JsonVal::as_str).unwrap_or("");
+            let line = item
+                .get("line")
+                .and_then(JsonVal::as_i64)
+                .map(|n| n.max(0) as usize)
+                .unwrap_or(0);
+            let end_line = item
+                .get("endLine")
+                .and_then(JsonVal::as_i64)
+                .map(|n| n.max(0) as usize)
+                .unwrap_or(line);
+            let blame = blame_from_json(item.get("blame"), &default_by);
+            let source_file = json_opt_nonempty(item.get("sourceFile"));
+            match kind {
+                "mark" => artifacts.push(Artifact::Mark {
+                    line,
+                    ref_str: item
+                        .get("ref")
+                        .and_then(JsonVal::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                    style: item
+                        .get("style")
+                        .and_then(JsonVal::as_str)
+                        .unwrap_or("gold")
+                        .to_string(),
+                    quote: json_opt_nonempty(item.get("quote")),
+                    tr: json_opt_nonempty(item.get("tr")),
+                    tags: json_str_vec(item.get("tags")),
+                    computed_tags: json_str_vec(item.get("computedTags")),
+                    blame,
+                    source_file,
+                }),
+                "xref" => {
+                    let id = item.get("id").and_then(JsonVal::as_str).unwrap_or("");
+                    let from_chain = id.starts_with("chain:")
+                        || id.contains(":chain:")
+                        || item
+                            .get("fromChain")
+                            .and_then(JsonVal::as_bool)
+                            .unwrap_or(false);
+                    artifacts.push(Artifact::Xref {
+                        line,
+                        from: item
+                            .get("from")
+                            .and_then(JsonVal::as_str)
+                            .unwrap_or("")
+                            .to_string(),
+                        to: item
+                            .get("to")
+                            .and_then(JsonVal::as_str)
+                            .unwrap_or("")
+                            .to_string(),
+                        bidirectional: item
+                            .get("bidirectional")
+                            .and_then(JsonVal::as_bool)
+                            .unwrap_or(false),
+                        rel: item
+                            .get("rel")
+                            .and_then(JsonVal::as_str)
+                            .unwrap_or("see")
+                            .to_string(),
+                        blame,
+                        from_chain,
+                        source_file,
+                    });
+                }
+                "note" => {
+                    let text = item
+                        .get("text")
+                        .and_then(JsonVal::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let mut inline_refs = json_str_vec(item.get("inlineRefs"));
+                    if inline_refs.is_empty() && text.contains("[[") {
+                        inline_refs = extract_inline_refs(&text);
+                    }
+                    artifacts.push(Artifact::Note {
+                        line,
+                        end_line,
+                        ref_str: item
+                            .get("ref")
+                            .and_then(JsonVal::as_str)
+                            .unwrap_or("")
+                            .to_string(),
+                        text,
+                        inline_refs,
+                        tags: json_str_vec(item.get("tags")),
+                        computed_tags: json_str_vec(item.get("computedTags")),
+                        blame,
+                        source_file,
+                    });
+                }
+                "read" => artifacts.push(Artifact::Read {
+                    line,
+                    ref_str: item
+                        .get("ref")
+                        .and_then(JsonVal::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                    date: item
+                        .get("date")
+                        .and_then(JsonVal::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                    plan: json_opt_nonempty(item.get("plan")),
+                    tr: json_opt_nonempty(item.get("tr")),
+                    blame,
+                    source_file,
+                }),
+                _ => {}
+            }
+        }
+    }
+
+    let mut chains = Vec::new();
+    if let Some(arr) = val.get("chains").and_then(JsonVal::as_arr) {
+        for c in arr {
+            let line = c
+                .get("line")
+                .and_then(JsonVal::as_i64)
+                .map(|n| n.max(0) as usize)
+                .unwrap_or(0);
+            let end_line = c
+                .get("endLine")
+                .and_then(JsonVal::as_i64)
+                .map(|n| n.max(0) as usize)
+                .unwrap_or(line);
+            chains.push(ChainDef {
+                name: c
+                    .get("name")
+                    .and_then(JsonVal::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                line,
+                end_line,
+                refs: json_str_vec(c.get("refs")),
+                rel: c
+                    .get("rel")
+                    .and_then(JsonVal::as_str)
+                    .unwrap_or("see")
+                    .to_string(),
+                blame: blame_from_json(c.get("blame"), &default_by),
+                source_file: json_opt_nonempty(c.get("sourceFile")),
+            });
+        }
+    }
+
+    let mut rules = Vec::new();
+    if let Some(arr) = val.get("rules").and_then(JsonVal::as_arr) {
+        for r in arr {
+            let line = r
+                .get("line")
+                .and_then(JsonVal::as_i64)
+                .map(|n| n.max(0) as usize)
+                .unwrap_or(0);
+            let end_line = r
+                .get("endLine")
+                .and_then(JsonVal::as_i64)
+                .map(|n| n.max(0) as usize)
+                .unwrap_or(line);
+            rules.push(RuleDef {
+                name: r
+                    .get("name")
+                    .and_then(JsonVal::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                line,
+                end_line,
+                where_expr: r
+                    .get("whereExpr")
+                    .and_then(JsonVal::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                style: json_opt_nonempty(r.get("style")),
+                tags: json_str_vec(r.get("tags")),
+                apply_tags: json_str_vec(r.get("applyTags")),
+                blame: blame_from_json(r.get("blame"), &default_by),
+                source_file: json_opt_nonempty(r.get("sourceFile")),
+            });
+        }
+    }
+
+    ParsedDocument {
+        header,
+        artifacts,
+        chains,
+        rules,
+        diagnostics: Vec::new(),
     }
 }

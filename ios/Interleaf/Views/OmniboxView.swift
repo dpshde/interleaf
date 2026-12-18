@@ -835,89 +835,73 @@ struct OmniboxView: View {
         guard !raw.isEmpty else { return OmniResults(entries: [], totalMatches: 0, error: nil) }
         let lower = raw.lowercased()
 
-        // 1. Structured QL query (`verses where ...`, `artifacts where ...`, `xrefs where ...`, etc.)
-        if let structured = parseStructuredQuery(raw) {
-            if structured.target == "verses" {
-                let matches = StudyQueryEngine.evaluateVerseWhere(
-                    structured.whereExpr ?? "",
-                    verses: store.corpus.verses,
-                    translation: store.translation,
-                    doc: store.mergedDoc
+        // 1. Structured or targetless Part II QL query (`verses where ...`, `artifacts where ...`, `NT -> OT`, etc.)
+        let effectiveQuery: String? = parseStructuredQuery(raw) != nil ? raw : InterleafFFI.liftQuery(raw)
+        if let queryText = effectiveQuery {
+            InterleafFFI.ensureCorpusSynced(store.corpus.verses)
+            var files: [(name: String, source: String)] = [("study.leaf", store.source)]
+            for l in store.layers where l.enabled { files.append((l.name, l.source)) }
+            let coreRes = InterleafFFI.evaluateQuery(
+                queryText,
+                files: files,
+                activeTranslation: store.translation,
+                includeComputedRules: true
+            )
+            let entries = coreRes.items.prefix(60).map { item -> OmniEntry in
+                let blame: Blame? = item.blame.map { b in
+                    let kind: ActorKind = b.by.hasPrefix("ai:") ? .ai : (b.by.hasPrefix("source:") ? .source : (b.by.hasPrefix("rule:") ? .rule : .human))
+                    return Blame(
+                        by: b.by,
+                        actorKind: kind,
+                        actorId: BibleCanon.formatActorDisplay(b.by),
+                        status: b.status == "proposed" ? .proposed : .verified,
+                        verifiedBy: b.verifiedBy,
+                        verifiedDate: nil,
+                        date: item.date
+                    )
+                }
+                let icon: String
+                switch item.kind {
+                case "mark": icon = "highlighter"
+                case "xref": icon = "arrow.right"
+                case "note": icon = "text.quote"
+                case "read": icon = "checkmark.circle"
+                default: icon = "book"
+                }
+
+                // Format human-readable titles (never raw ASCII `ROM.8.1-2 -> ISA.53.5`)
+                let formattedTitle: String
+                if item.kind == "xref", let toRef = item.toRef, !toRef.isEmpty {
+                    let arrow = item.title.contains("<->") ? "↔" : "→"
+                    formattedTitle = "\(BibleCanon.humanRefLabel(item.ref)) \(arrow) \(BibleCanon.humanRefLabel(toRef))"
+                } else if !item.ref.isEmpty {
+                    formattedTitle = BibleCanon.humanRefLabel(item.ref)
+                } else {
+                    formattedTitle = Self.formatReadableText(item.title)
+                }
+
+                // Format clean subtitle (expanding `[[GAL.4.6]]` and cleaning raw `rel ...`)
+                let cleanedSnippet: String?
+                let rawSnip = item.snippet.trimmingCharacters(in: .whitespacesAndNewlines)
+                if item.kind == "xref", rawSnip.hasPrefix("rel ") {
+                    cleanedSnippet = String(rawSnip.dropFirst(4)).capitalized
+                } else {
+                    cleanedSnippet = rawSnip.isEmpty ? nil : Self.formatReadableText(rawSnip)
+                }
+
+                return OmniEntry(
+                    id: "q:\(item.id)",
+                    section: coreRes.target.capitalized,
+                    icon: icon,
+                    title: formattedTitle,
+                    subtitle: cleanedSnippet,
+                    isSerifSubtitle: item.kind == "note" || item.kind == "verse",
+                    blame: blame,
+                    line: item.line,
+                    action: .jump(item.ref)
                 )
-                let entries = matches.prefix(60).map { v in
-                    OmniEntry(
-                        id: "v:\(v.ref)",
-                        section: "Verses",
-                        icon: "book",
-                        title: BibleCanon.humanRefLabel(v.ref),
-                        subtitle: v.text(for: store.translation),
-                        isSerifSubtitle: true,
-                        blame: nil,
-                        line: nil,
-                        action: .jump(v.ref)
-                    )
-                }
-                return OmniResults(entries: entries, totalMatches: matches.count, error: nil)
-            } else {
-                var files: [(name: String, source: String)] = [("study.leaf", store.source)]
-                for l in store.layers where l.enabled { files.append((l.name, l.source)) }
-                let coreRes = InterleafFFI.evaluateQuery(raw, files: files)
-                let entries = coreRes.items.prefix(60).map { item -> OmniEntry in
-                    let blame: Blame? = item.blame.map { b in
-                        let kind: ActorKind = b.by.hasPrefix("ai:") ? .ai : (b.by.hasPrefix("source:") ? .source : .human)
-                        return Blame(
-                            by: b.by,
-                            actorKind: kind,
-                            actorId: BibleCanon.formatActorDisplay(b.by),
-                            status: b.status == "proposed" ? .proposed : .verified,
-                            verifiedBy: b.verifiedBy,
-                            verifiedDate: nil,
-                            date: item.date
-                        )
-                    }
-                    let icon: String
-                    switch item.kind {
-                    case "mark": icon = "highlighter"
-                    case "xref": icon = "arrow.right"
-                    case "note": icon = "text.quote"
-                    case "read": icon = "checkmark.circle"
-                    default: icon = "book"
-                    }
-
-                    // Format human-readable titles (never raw ASCII `ROM.8.1-2 -> ISA.53.5`)
-                    let formattedTitle: String
-                    if item.kind == "xref", let toRef = item.toRef, !toRef.isEmpty {
-                        let arrow = item.title.contains("<->") ? "↔" : "→"
-                        formattedTitle = "\(BibleCanon.humanRefLabel(item.ref)) \(arrow) \(BibleCanon.humanRefLabel(toRef))"
-                    } else if !item.ref.isEmpty {
-                        formattedTitle = BibleCanon.humanRefLabel(item.ref)
-                    } else {
-                        formattedTitle = Self.formatReadableText(item.title)
-                    }
-
-                    // Format clean subtitle (expanding `[[GAL.4.6]]` and cleaning raw `rel ...`)
-                    let cleanedSnippet: String?
-                    let rawSnip = item.snippet.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if item.kind == "xref", rawSnip.hasPrefix("rel ") {
-                        cleanedSnippet = String(rawSnip.dropFirst(4)).capitalized
-                    } else {
-                        cleanedSnippet = rawSnip.isEmpty ? nil : Self.formatReadableText(rawSnip)
-                    }
-
-                    return OmniEntry(
-                        id: "q:\(item.id)",
-                        section: structured.target.capitalized,
-                        icon: icon,
-                        title: formattedTitle,
-                        subtitle: cleanedSnippet,
-                        isSerifSubtitle: item.kind == "note",
-                        blame: blame,
-                        line: item.line,
-                        action: .jump(item.ref)
-                    )
-                }
-                return OmniResults(entries: entries, totalMatches: coreRes.total, error: coreRes.ok ? nil : coreRes.error)
             }
+            return OmniResults(entries: entries, totalMatches: coreRes.total, error: coreRes.ok ? nil : coreRes.error)
         }
 
         var entries: [OmniEntry] = []

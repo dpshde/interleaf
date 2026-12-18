@@ -1,8 +1,10 @@
 import Foundation
 
-/// Evaluates declarative `.leaf` `rule` blocks and `verses where ...` queries against the bundled Bible & Strong's corpus,
-/// complementing Rust `InterleafFFI.evaluateQuery` for corpus-free targets.
+/// Thin Swift wrapper delegating all declarative `.leaf` `rule` and `verses where ...` query
+/// evaluation to the single-source-of-truth Rust `interleaf-core` engine via `InterleafFFI`.
 enum StudyQueryEngine {
+    /// Visual fallback regex hints used by `FlowingParagraphView` when underlining Strong's hits
+    /// on verses without explicit word-level alignment data.
     static let strongsWordPatterns: [String: String] = [
         "G5485": #"\bgrace\b"#,
         "G4102": #"\b(?:faith|faithful|believe|believes|believed|believeth)\b"#,
@@ -105,37 +107,12 @@ enum StudyQueryEngine {
         return nil
     }
 
-    /// Evaluates all `rule` blocks with `mark <style>` into computed `MarkArtifact`s for the loaded corpus.
     static func evaluateRules(
         doc: ParsedDocument,
         verses: [VerseEntry],
         translation: BibleTranslation
     ) -> [MarkArtifact] {
-        var out: [MarkArtifact] = []
-        for rule in doc.rules {
-            guard let style = rule.style else { continue }
-            let matchedVerses = evaluateVerseWhere(rule.whereExpr, verses: verses, translation: translation, doc: doc)
-            let strongsCodes = extractStrongsCodes(from: rule.whereExpr)
-            let quote = extractTextQuote(from: rule.whereExpr)
-            for v in matchedVerses {
-                out.append(MarkArtifact(
-                    id: "rule:\(rule.line):\(v.ref)",
-                    line: rule.line,
-                    endLine: rule.endLine,
-                    ref: v.ref,
-                    style: style,
-                    quote: quote,
-                    tr: nil,
-                    tags: rule.tags,
-                    computedTags: nil,
-                    blame: rule.blame,
-                    sourceFile: rule.sourceFile,
-                    ruleName: rule.name,
-                    matchedStrongs: strongsCodes.isEmpty ? nil : strongsCodes
-                ))
-            }
-        }
-        return out
+        InterleafFFI.evaluateRules(doc: doc, verses: verses, translation: translation)
     }
 
     static func evaluateVerseWhere(
@@ -146,223 +123,15 @@ enum StudyQueryEngine {
     ) -> [VerseEntry] {
         let trimmed = expr.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return verses }
-
-        // Precompute per-verse artifact flags if `has` is mentioned
-        let needsHas = trimmed.lowercased().contains("has ")
-        var verseKinds: [String: Set<String>] = [:]
-        if needsHas {
-            for a in doc.artifacts {
-                let expanded = BibleCanon.expandRefToVerses(a.ref)
-                for vr in expanded {
-                    verseKinds[vr, default: []].insert("any")
-                    verseKinds[vr, default: []].insert(a.kind)
-                    if a.kind == "mark" { verseKinds[vr, default: []].insert("highlight") }
-                    if a.blame.actorKind == .ai { verseKinds[vr, default: []].insert("ai") }
-                    if a.blame.isUnverifiedAi { verseKinds[vr, default: []].insert("unverified") }
-                }
-                if case .xref(let x) = a {
-                    for vr in BibleCanon.expandRefToVerses(x.to) {
-                        verseKinds[vr, default: []].insert("backlink")
-                    }
-                }
-            }
-            for c in doc.chains {
-                for r in c.refs {
-                    for vr in BibleCanon.expandRefToVerses(r) {
-                        verseKinds[vr, default: []].insert("chain")
-                    }
-                }
-            }
-        }
-
-        // Split OR clauses -> AND clauses
-        let orGroups = splitLogical(trimmed, keyword: "or")
-        let compiledGroups = orGroups.map { group in
-            splitLogical(group, keyword: "and").map { parseClause($0) }
-        }
-
-        return verses.filter { v in
-            let kinds = verseKinds[v.ref] ?? []
-            return compiledGroups.contains { andClauses in
-                andClauses.allSatisfy { clause in
-                    matchClause(clause, verse: v, translation: translation, hasKinds: kinds)
-                }
-            }
-        }
-    }
-
-    private enum VerseClause {
-        case refIn(String, negated: Bool)
-        case refEq(String, negated: Bool)
-        case strongsEq(String, negated: Bool)
-        case textContains(String, translation: BibleTranslation?, negated: Bool)
-        case textRegex(NSRegularExpression, translation: BibleTranslation?, negated: Bool)
-        case hasKind(String, negated: Bool)
-        case entityContains(String, negated: Bool)
-        case bookEq(String, negated: Bool)
-        case testamentEq(String, negated: Bool)
-        case alwaysTrue
-    }
-
-    private static func splitLogical(_ s: String, keyword: String) -> [String] {
-        var result: [String] = []
-        var cur = ""
-        var inQuote = false
-        var inRegex = false
-        var depth = 0
-        let chars = Array(s)
-        var i = 0
-        let kw = Array(keyword)
-
-        while i < chars.count {
-            let c = chars[i]
-            if c == "\"" && !inRegex && (i == 0 || chars[i - 1] != "\\") {
-                inQuote.toggle()
-            } else if c == "/" && !inQuote && (i == 0 || chars[i - 1] != "\\") {
-                inRegex.toggle()
-            } else if !inQuote && !inRegex {
-                if c == "(" { depth += 1 }
-                else if c == ")" { depth = max(0, depth - 1) }
-                else if depth == 0 && i + kw.count <= chars.count {
-                    let prevSpace = i == 0 || chars[i - 1].isWhitespace
-                    let nextSpace = i + kw.count == chars.count || chars[i + kw.count].isWhitespace
-                    if prevSpace && nextSpace {
-                        let slice = String(chars[i..<(i + kw.count)]).lowercased()
-                        if slice == keyword {
-                            result.append(cur.trimmingCharacters(in: .whitespaces))
-                            cur = ""
-                            i += kw.count
-                            continue
-                        }
-                    }
-                }
-            }
-            cur.append(c)
-            i += 1
-        }
-        let tail = cur.trimmingCharacters(in: .whitespaces)
-        if !tail.isEmpty { result.append(tail) }
-        return result
-    }
-
-    private static func parseClause(_ raw: String) -> VerseClause {
-        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        while s.hasPrefix("(") && s.hasSuffix(")") {
-            s = String(s.dropFirst().dropLast()).trimmingCharacters(in: .whitespaces)
-        }
-        var negated = false
-        if s.lowercased().hasPrefix("not ") {
-            negated = true
-            s = String(s.dropFirst(4)).trimmingCharacters(in: .whitespaces)
-        }
-        let low = s.lowercased()
-
-        if low.hasPrefix("has no ") {
-            let kind = String(s.dropFirst(7)).trimmingCharacters(in: CharacterSet(charactersIn: " ()")).lowercased()
-            return .hasKind(kind, negated: !negated)
-        }
-        if low.hasPrefix("has ") {
-            let kind = String(s.dropFirst(4)).trimmingCharacters(in: CharacterSet(charactersIn: " ()")).lowercased()
-            return .hasKind(kind, negated: negated)
-        }
-        if let range = low.range(of: " not in ") {
-            let field = String(s[..<range.lowerBound]).trimmingCharacters(in: .whitespaces).lowercased()
-            let val = String(s[range.upperBound...]).trimmingCharacters(in: CharacterSet(charactersIn: " \"()"))
-            if field == "ref" { return .refIn(val, negated: !negated) }
-        }
-        if let range = low.range(of: " in ") {
-            let field = String(s[..<range.lowerBound]).trimmingCharacters(in: .whitespaces).lowercased()
-            let val = String(s[range.upperBound...]).trimmingCharacters(in: CharacterSet(charactersIn: " \"()"))
-            if field == "ref" { return .refIn(val, negated: negated) }
-        }
-        if let range = s.range(of: "~") {
-            let field = String(s[..<range.lowerBound]).trimmingCharacters(in: .whitespaces).lowercased()
-            let rhs = String(s[range.upperBound...]).trimmingCharacters(in: .whitespaces)
-            let tr: BibleTranslation? = field == "text[kjv]" ? .kjv : (field == "text[bsb]" ? .bsb : nil)
-            if rhs.hasPrefix("/"), let lastSlash = rhs.lastIndex(of: "/"), lastSlash > rhs.startIndex {
-                let pattern = String(rhs[rhs.index(after: rhs.startIndex)..<lastSlash])
-                let flags = String(rhs[rhs.index(after: lastSlash)...])
-                let opts: NSRegularExpression.Options = flags.contains("i") ? [.caseInsensitive] : []
-                if let re = try? NSRegularExpression(pattern: pattern, options: opts) {
-                    return .textRegex(re, translation: tr, negated: negated)
-                }
-            }
-            let unquoted = rhs.trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
-            return .textContains(unquoted, translation: tr, negated: negated)
-        }
-        if let range = s.range(of: "!=") ?? s.range(of: "=") {
-            let isNeq = s[range] == "!="
-            let field = String(s[..<range.lowerBound]).trimmingCharacters(in: .whitespaces).lowercased()
-            let val = String(s[range.upperBound...]).trimmingCharacters(in: CharacterSet(charactersIn: " \"'"))
-            let neg = isNeq ? !negated : negated
-            switch field {
-            case "strongs": return .strongsEq(val.uppercased(), negated: neg)
-            case "ref": return .refEq(BibleCanon.parseRef(val)?.canonical ?? val.uppercased(), negated: neg)
-            case "book": return .bookEq(val.uppercased(), negated: neg)
-            case "testament": return .testamentEq(val.uppercased(), negated: neg)
-            case "entity": return .entityContains(val.lowercased(), negated: neg)
-            default: break
-            }
-        }
-        return .alwaysTrue
-    }
-
-    private static func matchClause(
-        _ clause: VerseClause,
-        verse: VerseEntry,
-        translation: BibleTranslation,
-        hasKinds: Set<String>
-    ) -> Bool {
-        switch clause {
-        case .refIn(let scope, let neg):
-            let hit = BibleCanon.refInScope(verse.ref, scope: scope)
-            return neg ? !hit : hit
-        case .refEq(let target, let neg):
-            let hit = verse.ref == target
-            return neg ? !hit : hit
-        case .strongsEq(let code, let neg):
-            let hit = verse.strongs.contains { $0.uppercased() == code }
-            return neg ? !hit : hit
-        case .textContains(let needle, let tr, let neg):
-            let txt = verse.text(for: tr ?? translation)
-            let hit = txt.localizedCaseInsensitiveContains(needle)
-            return neg ? !hit : hit
-        case .textRegex(let re, let tr, let neg):
-            let txt = verse.text(for: tr ?? translation)
-            let hit = re.firstMatch(in: txt, range: NSRange(location: 0, length: (txt as NSString).length)) != nil
-            return neg ? !hit : hit
-        case .hasKind(let kind, let neg):
-            let hit = hasKinds.contains(kind)
-            return neg ? !hit : hit
-        case .entityContains(let needle, let neg):
-            let hit = verse.entities.contains { $0.lowercased().contains(needle) }
-            return neg ? !hit : hit
-        case .bookEq(let code, let neg):
-            let hit = verse.book.uppercased() == code
-            return neg ? !hit : hit
-        case .testamentEq(let t, let neg):
-            let hit = BibleCanon.bookByCode[verse.book]?.testament.rawValue == t
-            return neg ? !hit : hit
-        case .alwaysTrue:
-            return true
-        }
-    }
-
-    static func extractStrongsCodes(from expr: String) -> [String] {
-        let re = try! NSRegularExpression(pattern: #"\b[GH]\d{1,5}\b"#, options: .caseInsensitive)
-        let ns = expr as NSString
-        var codes: [String] = []
-        for m in re.matches(in: expr, range: NSRange(location: 0, length: ns.length)) {
-            let c = ns.substring(with: m.range).uppercased()
-            if !codes.contains(c) { codes.append(c) }
-        }
-        return codes
-    }
-
-    static func extractTextQuote(from expr: String) -> String? {
-        let re = try! NSRegularExpression(pattern: #"text(?:\[[A-Za-z0-9_-]+\])?\s*~\s*"([^"]+)""#, options: .caseInsensitive)
-        let ns = expr as NSString
-        guard let m = re.firstMatch(in: expr, range: NSRange(location: 0, length: ns.length)) else { return nil }
-        return ns.substring(with: m.range(at: 1))
+        let res = InterleafFFI.evaluateQuery(
+            "verses where \(trimmed)",
+            doc: doc,
+            verses: verses,
+            activeTranslation: translation,
+            includeComputedRules: false
+        )
+        guard res.ok else { return [] }
+        let byRef = Dictionary(uniqueKeysWithValues: verses.map { ($0.ref, $0) })
+        return res.items.compactMap { byRef[$0.ref] }
     }
 }

@@ -252,6 +252,64 @@ impl<'a> JsonParser<'a> {
     }
 }
 
+pub fn push_hex4(out: &mut String, v: u32) {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    out.push_str("\\u");
+    out.push(HEX[((v >> 12) & 0xf) as usize] as char);
+    out.push(HEX[((v >> 8) & 0xf) as usize] as char);
+    out.push(HEX[((v >> 4) & 0xf) as usize] as char);
+    out.push(HEX[(v & 0xf) as usize] as char);
+}
+
+pub fn push_json_usize(out: &mut String, mut n: usize) {
+    if n == 0 {
+        out.push('0');
+        return;
+    }
+    let mut buf = [0u8; 20];
+    let mut i = 20;
+    while n > 0 {
+        i -= 1;
+        buf[i] = b'0' + (n % 10) as u8;
+        n /= 10;
+    }
+    out.push_str(unsafe { std::str::from_utf8_unchecked(&buf[i..]) });
+}
+
+pub fn push_json_escaped(out: &mut String, s: &str) {
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => push_hex4(out, c as u32),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+pub fn push_json_opt_str(out: &mut String, v: Option<&str>) {
+    match v {
+        Some(s) => push_json_escaped(out, s),
+        None => out.push_str("null"),
+    }
+}
+
+pub fn push_json_str_array(out: &mut String, items: &[String]) {
+    out.push('[');
+    for (i, item) in items.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        push_json_escaped(out, item);
+    }
+    out.push(']');
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

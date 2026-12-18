@@ -17,8 +17,19 @@ interface InterleafWasmExports {
   wasm_merge_documents(ptr: number, len: number): number;
   wasm_validate_where(ptr: number, len: number): number;
   wasm_lift_query(ptr: number, len: number): number;
+  wasm_parse_query_parts(ptr: number, len: number): number;
   wasm_load_corpus(ptr: number, len: number): number;
   wasm_evaluate_query(ptr: number, len: number): number;
+  wasm_evaluate_rules(ptr: number, len: number): number;
+  wasm_apply_tag_rules(ptr: number, len: number): number;
+  wasm_apply_mutation(ptr: number, len: number): number;
+  wasm_books_catalog(ptr: number, len: number): number;
+  wasm_parse_ref(ptr: number, len: number): number;
+  wasm_expand_ref(ptr: number, len: number): number;
+  wasm_ref_in_scope(ptr: number, len: number): number;
+  wasm_human_ref_label(ptr: number, len: number): number;
+  wasm_compare_canonical_ref(ptr: number, len: number): number;
+  wasm_build_verse_range(ptr: number, len: number): number;
   wasm_merge_leaf_for_sync(ptr: number, len: number): number;
   wasm_format_document(ptr: number, len: number): number;
   wasm_canonicalize_document(ptr: number, len: number): number;
@@ -49,8 +60,11 @@ function isBrowser(): boolean {
 
 function loadSyncNode(): InterleafWasmExports {
   const proc = (globalThis as { process?: { getBuiltinModule?: (id: string) => unknown } }).process;
-  const req = (globalThis as { require?: (id: string) => unknown }).require;
-  const fsMod = (proc?.getBuiltinModule?.("node:fs") ?? req?.("node:fs")) as
+  const req =
+    (import.meta as { require?: (id: string) => unknown }).require ??
+    (globalThis as { require?: (id: string) => unknown }).require;
+  const fsId = "node:" + "fs";
+  const fsMod = (proc?.getBuiltinModule?.(fsId) ?? req?.(fsId)) as
     | { readFileSync: (p: URL) => Uint8Array<ArrayBuffer> }
     | undefined;
   if (!fsMod) {
@@ -115,8 +129,19 @@ export type WasmFnName =
   | "wasm_merge_documents"
   | "wasm_validate_where"
   | "wasm_lift_query"
+  | "wasm_parse_query_parts"
   | "wasm_load_corpus"
   | "wasm_evaluate_query"
+  | "wasm_evaluate_rules"
+  | "wasm_apply_tag_rules"
+  | "wasm_apply_mutation"
+  | "wasm_books_catalog"
+  | "wasm_parse_ref"
+  | "wasm_expand_ref"
+  | "wasm_ref_in_scope"
+  | "wasm_human_ref_label"
+  | "wasm_compare_canonical_ref"
+  | "wasm_build_verse_range"
   | "wasm_merge_leaf_for_sync"
   | "wasm_format_document"
   | "wasm_canonicalize_document"
@@ -151,7 +176,6 @@ export function callWasm(fn: WasmFnName, input: string): string {
   if (outPtr === 0 || outLen === 0) {
     return "";
   }
-  // Copy out before freeing WASM memory
   const outCopy = new Uint8Array(ex.memory.buffer, outPtr, outLen).slice();
   ex.dealloc(outPtr, outLen);
   return dec.decode(outCopy);
@@ -174,4 +198,86 @@ export function engMaxVerse(book: string, chapter: number): number | null {
   const chs = getEngVerseCounts()[book];
   if (!chs || chapter < 1 || chapter > chs.length) return null;
   return chs[chapter - 1];
+}
+
+export interface WasmBookCatalogEntry {
+  readonly code: string;
+  readonly name: string;
+  readonly aliases: readonly string[];
+  readonly testament: "OT" | "NT" | "DC";
+  readonly section:
+    | "Torah"
+    | "History"
+    | "Wisdom"
+    | "Prophets"
+    | "Gospels"
+    | "Acts"
+    | "Epistles"
+    | "Apocalyptic"
+    | "Deuterocanon";
+  readonly sections: readonly string[];
+  readonly chapters: number;
+  readonly order: number;
+  readonly catholicDc: boolean;
+}
+
+let cachedBooksCatalog: readonly WasmBookCatalogEntry[] | null = null;
+
+/**
+ * Canonical 85-book catalog (66 Protestant + 19 USFM 3.0 DC books), loaded once
+ * from `interleaf-core` via WASM as the single source of truth.
+ */
+export function getBooksCatalog(): readonly WasmBookCatalogEntry[] {
+  if (!cachedBooksCatalog) {
+    cachedBooksCatalog = JSON.parse(callWasm("wasm_books_catalog", "")) as WasmBookCatalogEntry[];
+  }
+  return cachedBooksCatalog;
+}
+
+export interface CorpusSyncVerseLike {
+  readonly ref: string;
+  readonly text: { readonly BSB: string; readonly KJV: string };
+  readonly strongs: readonly string[];
+  readonly entities: readonly string[];
+}
+
+let lastSyncedCorpusSig = "";
+
+/**
+ * Synchronizes the active Bible corpus (BSB, KJV, Strong's codes, entities) into the
+ * WASM `CorpusIndex` whenever the loaded corpus changes. Returns the stable corpus signature.
+ */
+export function ensureWasmCorpusSynced(verses: readonly CorpusSyncVerseLike[]): string {
+  let kjvCount = 0;
+  let strongsTotal = 0;
+  let entitiesTotal = 0;
+  for (let i = 0; i < verses.length; i++) {
+    const v = verses[i];
+    if (v.text.KJV) kjvCount++;
+    strongsTotal += v.strongs.length;
+    entitiesTotal += v.entities.length;
+  }
+  const firstRef = verses.length > 0 ? verses[0].ref : "";
+  const lastRef = verses.length > 0 ? verses[verses.length - 1].ref : "";
+  const sig = `${verses.length}:${firstRef}:${lastRef}:${kjvCount}:${strongsTotal}:${entitiesTotal}`;
+  if (sig === lastSyncedCorpusSig) return sig;
+
+  if (verses.length === 0) {
+    callWasm("wasm_load_corpus", "");
+    lastSyncedCorpusSig = sig;
+    return sig;
+  }
+
+  const lines = new Array<string>(verses.length);
+  for (let i = 0; i < verses.length; i++) {
+    const v = verses[i];
+    const bsb = (v.text.BSB ?? "").replace(/[\t\r\n]+/g, " ");
+    const kjv = (v.text.KJV ?? "").replace(/[\t\r\n]+/g, " ");
+    const strongs = v.strongs.length > 0 ? v.strongs.join(",") : "";
+    const entities = v.entities.length > 0 ? v.entities.join("|") : "";
+    lines[i] = `${v.ref}\t${bsb}\t${kjv}\t${strongs}\t${entities}`;
+  }
+  callWasm("wasm_load_corpus", lines.join("\n"));
+  lastSyncedCorpusSig = sig;
+  return sig;
 }

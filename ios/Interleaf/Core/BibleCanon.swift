@@ -1,6 +1,6 @@
 import Foundation
 
-enum Testament: String, Sendable, Hashable {
+enum Testament: String, Codable, Sendable, Hashable {
     case ot = "OT"
     case nt = "NT"
     case dc = "DC"
@@ -17,7 +17,7 @@ struct BookMeta: Sendable, Hashable, Identifiable {
     let order: Int
 }
 
-struct ParsedRef: Sendable, Hashable {
+struct ParsedRef: Codable, Sendable, Hashable {
     let book: String
     let chapter: Int?
     let verseStart: Int?
@@ -32,99 +32,19 @@ struct VerseNumberDisplay: Sendable, Hashable {
     let note: String?
 }
 
+/// Thin Swift facade over the single-source-of-truth Rust `interleaf-core` canon & reference engine.
 enum BibleCanon {
-    static let books: [BookMeta] = {
-        let raw: [(String, String, [String], Testament, String, Int)] = [
-            ("GEN", "Genesis", ["gen", "ge", "gn", "genesis"], .ot, "Torah", 50),
-            ("EXO", "Exodus", ["exo", "ex", "exod", "exodus"], .ot, "Torah", 40),
-            ("LEV", "Leviticus", ["lev", "le", "lv", "leviticus"], .ot, "Torah", 27),
-            ("NUM", "Numbers", ["num", "nu", "nm", "numbers"], .ot, "Torah", 36),
-            ("DEU", "Deuteronomy", ["deu", "dt", "deut", "deuteronomy"], .ot, "Torah", 34),
-            ("JOS", "Joshua", ["jos", "josh", "joshua"], .ot, "History", 24),
-            ("JDG", "Judges", ["jdg", "judg", "judges"], .ot, "History", 21),
-            ("RUT", "Ruth", ["rut", "ru", "ruth"], .ot, "History", 4),
-            ("1SA", "1 Samuel", ["1sa", "1sam", "1 sam", "1 samuel"], .ot, "History", 31),
-            ("2SA", "2 Samuel", ["2sa", "2sam", "2 sam", "2 samuel"], .ot, "History", 24),
-            ("1KI", "1 Kings", ["1ki", "1kgs", "1 kings"], .ot, "History", 22),
-            ("2KI", "2 Kings", ["2ki", "2kgs", "2 kings"], .ot, "History", 25),
-            ("1CH", "1 Chronicles", ["1ch", "1chr", "1 chronicles"], .ot, "History", 29),
-            ("2CH", "2 Chronicles", ["2ch", "2chr", "2 chronicles"], .ot, "History", 36),
-            ("EZR", "Ezra", ["ezr", "ezra"], .ot, "History", 10),
-            ("NEH", "Nehemiah", ["neh", "nehemiah"], .ot, "History", 13),
-            ("EST", "Esther", ["est", "esther"], .ot, "History", 10),
-            ("JOB", "Job", ["job"], .ot, "Wisdom", 42),
-            ("PSA", "Psalms", ["psa", "ps", "pss", "psalm", "psalms"], .ot, "Wisdom", 150),
-            ("PRO", "Proverbs", ["pro", "pr", "prov", "proverbs"], .ot, "Wisdom", 31),
-            ("ECC", "Ecclesiastes", ["ecc", "eccl", "ecclesiastes"], .ot, "Wisdom", 12),
-            ("SNG", "Song of Solomon", ["sng", "song", "sos", "song of solomon"], .ot, "Wisdom", 8),
-            ("ISA", "Isaiah", ["isa", "is", "isaiah"], .ot, "Prophets", 66),
-            ("JER", "Jeremiah", ["jer", "je", "jeremiah"], .ot, "Prophets", 52),
-            ("LAM", "Lamentations", ["lam", "lamentations"], .ot, "Prophets", 5),
-            ("EZK", "Ezekiel", ["ezk", "ezek", "ezekiel"], .ot, "Prophets", 48),
-            ("DAN", "Daniel", ["dan", "da", "daniel"], .ot, "Prophets", 12),
-            ("HOS", "Hosea", ["hos", "hosea"], .ot, "Prophets", 14),
-            ("JOL", "Joel", ["jol", "joel"], .ot, "Prophets", 3),
-            ("AMO", "Amos", ["amo", "amos"], .ot, "Prophets", 9),
-            ("OBA", "Obadiah", ["oba", "obad", "obadiah"], .ot, "Prophets", 1),
-            ("JON", "Jonah", ["jon", "jonah"], .ot, "Prophets", 4),
-            ("MIC", "Micah", ["mic", "micah"], .ot, "Prophets", 7),
-            ("NAM", "Nahum", ["nam", "nah", "nahum"], .ot, "Prophets", 3),
-            ("HAB", "Habakkuk", ["hab", "habakkuk"], .ot, "Prophets", 3),
-            ("ZEP", "Zephaniah", ["zep", "zeph", "zephaniah"], .ot, "Prophets", 3),
-            ("HAG", "Haggai", ["hag", "haggai"], .ot, "Prophets", 2),
-            ("ZEC", "Zechariah", ["zec", "zech", "zechariah"], .ot, "Prophets", 14),
-            ("MAL", "Malachi", ["mal", "malachi"], .ot, "Prophets", 4),
-            ("MAT", "Matthew", ["mat", "mt", "matt", "matthew"], .nt, "Gospels", 28),
-            ("MRK", "Mark", ["mrk", "mk", "mark"], .nt, "Gospels", 16),
-            ("LUK", "Luke", ["luk", "lk", "luke"], .nt, "Gospels", 24),
-            ("JHN", "John", ["jhn", "jn", "john"], .nt, "Gospels", 21),
-            ("ACT", "Acts", ["act", "acts"], .nt, "Acts", 28),
-            ("ROM", "Romans", ["rom", "ro", "rm", "romans"], .nt, "Epistles", 16),
-            ("1CO", "1 Corinthians", ["1co", "1cor", "1 cor", "1 corinthians"], .nt, "Epistles", 16),
-            ("2CO", "2 Corinthians", ["2co", "2cor", "2 cor", "2 corinthians"], .nt, "Epistles", 13),
-            ("GAL", "Galatians", ["gal", "ga", "galatians"], .nt, "Epistles", 6),
-            ("EPH", "Ephesians", ["eph", "ephesians"], .nt, "Epistles", 6),
-            ("PHP", "Philippians", ["php", "phil", "philippians"], .nt, "Epistles", 4),
-            ("COL", "Colossians", ["col", "colossians"], .nt, "Epistles", 4),
-            ("1TH", "1 Thessalonians", ["1th", "1thess", "1 thessalonians"], .nt, "Epistles", 5),
-            ("2TH", "2 Thessalonians", ["2th", "2thess", "2 thessalonians"], .nt, "Epistles", 3),
-            ("1TI", "1 Timothy", ["1ti", "1tim", "1 timothy"], .nt, "Epistles", 6),
-            ("2TI", "2 Timothy", ["2ti", "2tim", "2 timothy"], .nt, "Epistles", 4),
-            ("TIT", "Titus", ["tit", "titus"], .nt, "Epistles", 3),
-            ("PHM", "Philemon", ["phm", "phlm", "philemon"], .nt, "Epistles", 1),
-            ("HEB", "Hebrews", ["heb", "hebrews"], .nt, "Epistles", 13),
-            ("JAS", "James", ["jas", "jam", "james"], .nt, "Epistles", 5),
-            ("1PE", "1 Peter", ["1pe", "1pet", "1 pet", "1 peter"], .nt, "Epistles", 5),
-            ("2PE", "2 Peter", ["2pe", "2pet", "2 pet", "2 peter"], .nt, "Epistles", 3),
-            ("1JN", "1 John", ["1jn", "1john", "1 john"], .nt, "Epistles", 5),
-            ("2JN", "2 John", ["2jn", "2john", "2 john"], .nt, "Epistles", 1),
-            ("3JN", "3 John", ["3jn", "3john", "3 john"], .nt, "Epistles", 1),
-            ("JUD", "Jude", ["jud", "jude"], .nt, "Epistles", 1),
-            ("REV", "Revelation", ["rev", "re", "revelation"], .nt, "Apocalyptic", 22),
-            ("TOB", "Tobit", ["tob", "tobit"], .dc, "Deuterocanon", 14),
-            ("JDT", "Judith", ["jdt", "jdth", "judith"], .dc, "Deuterocanon", 16),
-            ("ESG", "Esther (Greek)", ["esg", "gkest", "greek esther"], .dc, "Deuterocanon", 10),
-            ("WIS", "Wisdom of Solomon", ["wis", "wisd", "wisdom", "wisdom of solomon"], .dc, "Deuterocanon", 19),
-            ("SIR", "Sirach", ["sir", "sirach", "ecclus", "ben sira"], .dc, "Deuterocanon", 51),
-            ("BAR", "Baruch", ["bar", "baruch"], .dc, "Deuterocanon", 6),
-            ("LJE", "Letter of Jeremiah", ["lje", "epjer", "letter of jeremiah"], .dc, "Deuterocanon", 1),
-            ("S3Y", "Song of the Three Young Men", ["s3y", "song of the three"], .dc, "Deuterocanon", 1),
-            ("SUS", "Susanna", ["sus", "susanna"], .dc, "Deuterocanon", 1),
-            ("BEL", "Bel and the Dragon", ["bel", "bel and the dragon"], .dc, "Deuterocanon", 1),
-            ("1MA", "1 Maccabees", ["1ma", "1macc", "1 macc", "1 maccabees"], .dc, "Deuterocanon", 16),
-            ("2MA", "2 Maccabees", ["2ma", "2macc", "2 macc", "2 maccabees"], .dc, "Deuterocanon", 15),
-            ("1ES", "1 Esdras", ["1es", "1esd", "1 esd", "1 esdras"], .dc, "Deuterocanon", 9),
-            ("MAN", "Prayer of Manasseh", ["man", "prman", "prayer of manasseh"], .dc, "Deuterocanon", 1),
-            ("PS2", "Psalm 151", ["ps2", "addps", "psalm 151"], .dc, "Deuterocanon", 1),
-            ("3MA", "3 Maccabees", ["3ma", "3macc", "3 macc", "3 maccabees"], .dc, "Deuterocanon", 7),
-            ("2ES", "2 Esdras", ["2es", "2esd", "2 esd", "2 esdras", "4 ezra"], .dc, "Deuterocanon", 16),
-            ("4MA", "4 Maccabees", ["4ma", "4macc", "4 macc", "4 maccabees"], .dc, "Deuterocanon", 18),
-            ("DAG", "Daniel (Greek)", ["dag", "gkdan", "greek daniel"], .dc, "Deuterocanon", 14),
-        ]
-        return raw.enumerated().map { idx, t in
-            BookMeta(code: t.0, name: t.1, aliases: t.2, testament: t.3, section: t.4, chapters: t.5, order: idx)
-        }
-    }()
+    static let books: [BookMeta] = InterleafFFI.booksCatalog.map { row in
+        BookMeta(
+            code: row.code,
+            name: row.name,
+            aliases: row.aliases,
+            testament: row.testament,
+            section: row.section,
+            chapters: row.chapters,
+            order: row.order
+        )
+    }
 
     static let protestantBooks: [BookMeta] = books.filter { $0.testament != .dc }
     static let otBooks: [BookMeta] = protestantBooks.filter { $0.testament == .ot }
@@ -156,8 +76,7 @@ enum BibleCanon {
             .lowercased()
             .trimmingCharacters(in: CharacterSet(charactersIn: "."))
         if let hit = aliasToCode[cleaned] { return hit }
-        let compact = cleaned.replacingOccurrences(of: " ", with: "")
-        return aliasToCode[compact]
+        return aliasToCode[cleaned.replacingOccurrences(of: " ", with: "")]
     }
 
     static func engMaxVerse(book: String, chapter: Int) -> Int? {
@@ -177,188 +96,71 @@ enum BibleCanon {
         return allChapters[idx - 1]
     }
 
+    // Lightweight caches around Rust C-FFI reference calls for 120Hz scrolling
+    private static let cacheLock = NSLock()
+    nonisolated(unsafe) private static var parseCache: [String: ParsedRef?] = [:]
+    nonisolated(unsafe) private static var expandCache: [String: [String]] = [:]
+    nonisolated(unsafe) private static var labelCache: [String: String] = [:]
+
     static func parseRef(_ raw: String) -> ParsedRef? {
         let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !s.isEmpty else { return nil }
-
-        func build(_ code: String, _ chapter: Int?, _ vStart: Int?, _ endChapter: Int?, _ vEnd: Int?) -> ParsedRef? {
-            guard let book = bookByCode[code] else { return nil }
-            if let ch = chapter, ch < 1 || ch > book.chapters { return nil }
-            let ec = endChapter ?? chapter
-            if let ec, ec < 1 || ec > book.chapters { return nil }
-            if let ch = chapter, let ec, ec < ch { return nil }
-            if let vs = vStart, vs < 1 { return nil }
-            if let ve = vEnd, ve < 1 { return nil }
-            if let ch = chapter, ec == ch, let vs = vStart, let ve = vEnd, ve < vs { return nil }
-            if let ch = chapter, let vs = vStart {
-                if let maxV = engMaxVerse(book: code, chapter: ch), vs > maxV { return nil }
-            }
-            if let ec, let ve = vEnd {
-                if let maxV = engMaxVerse(book: code, chapter: ec), ve > maxV { return nil }
-            }
-
-            let canonical: String
-            if let ch = chapter {
-                if let vs = vStart {
-                    if let ec, ec != ch, let ve = vEnd {
-                        canonical = "\(code).\(ch).\(vs)-\(ec).\(ve)"
-                    } else if let ve = vEnd, ve != vs {
-                        canonical = "\(code).\(ch).\(vs)-\(ve)"
-                    } else {
-                        canonical = "\(code).\(ch).\(vs)"
-                    }
-                } else if let ec, ec != ch {
-                    canonical = "\(code).\(ch)-\(ec)"
-                } else {
-                    canonical = "\(code).\(ch)"
-                }
-            } else {
-                canonical = code
-            }
-            return ParsedRef(book: code, chapter: chapter, verseStart: vStart, endChapter: ec, verseEnd: vEnd ?? vStart, canonical: canonical)
+        cacheLock.lock()
+        if let cached = parseCache[s] {
+            cacheLock.unlock()
+            return cached
         }
+        cacheLock.unlock()
 
-        if let bare = resolveBookCode(s) {
-            return build(bare, nil, nil, nil, nil)
-        }
-
-        let ns = s as NSString
-        let full = NSRange(location: 0, length: ns.length)
-
-        // 1. Cross-chapter range: ISA.52.13-53.12, Isa 52:13-53:12
-        if let m = crossRegex.firstMatch(in: s, range: full),
-           let code = resolveBookCode(ns.substring(with: m.range(at: 1))),
-           let c1 = Int(ns.substring(with: m.range(at: 2))),
-           let v1 = Int(ns.substring(with: m.range(at: 3))),
-           let c2 = Int(ns.substring(with: m.range(at: 4))),
-           let v2 = Int(ns.substring(with: m.range(at: 5)))
-        {
-            return build(code, c1, v1, c2, v2)
-        }
-
-        // 2. Chapter range: ROM.5-8, Rom 5-8
-        if let m = chapRangeRegex.firstMatch(in: s, range: full),
-           let code = resolveBookCode(ns.substring(with: m.range(at: 1))),
-           let c1 = Int(ns.substring(with: m.range(at: 2))),
-           let c2 = Int(ns.substring(with: m.range(at: 3)))
-        {
-            return build(code, c1, nil, c2, nil)
-        }
-
-        // 3. Canonical dot form: ROM.8.1-4
-        if let m = dotRegex.firstMatch(in: s, range: full),
-           let code = resolveBookCode(ns.substring(with: m.range(at: 1)))
-        {
-            let ch = m.range(at: 2).location != NSNotFound ? Int(ns.substring(with: m.range(at: 2))) : nil
-            let vs = m.range(at: 3).location != NSNotFound ? Int(ns.substring(with: m.range(at: 3))) : nil
-            let ve = m.range(at: 4).location != NSNotFound ? Int(ns.substring(with: m.range(at: 4))) : vs
-            return build(code, ch, vs, ch, ve)
-        }
-
-        // 4. Compact or spaced grab-bcv form: rom8:15, ps 51 1, 1 cor 13:4-7
-        if let m = flexRegex.firstMatch(in: s, range: full),
-           let code = resolveBookCode(ns.substring(with: m.range(at: 1))),
-           let ch = Int(ns.substring(with: m.range(at: 2)))
-        {
-            let vs = m.range(at: 3).location != NSNotFound ? Int(ns.substring(with: m.range(at: 3))) : nil
-            let ve = m.range(at: 4).location != NSNotFound ? Int(ns.substring(with: m.range(at: 4))) : vs
-            return build(code, ch, vs, ch, ve)
-        }
-
-        return nil
+        let parsed = InterleafFFI.parseRef(s)
+        cacheLock.lock()
+        if parseCache.count >= 1024 { parseCache.removeAll(keepingCapacity: true) }
+        parseCache[s] = parsed
+        cacheLock.unlock()
+        return parsed
     }
 
-    private static let crossRegex = try! NSRegularExpression(
-        pattern: #"^([1-4]?\s*[A-Za-z][A-Za-z0-9]*(?:\s+[A-Za-z]+){0,5})[.\s]+(\d+)[:.](\d+)\s*[-–—]\s*(\d+)[:.](\d+)$"#
-    )
-    private static let chapRangeRegex = try! NSRegularExpression(
-        pattern: #"^([1-4]?\s*[A-Za-z][A-Za-z0-9]*(?:\s+[A-Za-z]+){0,5})[.\s]+(\d+)\s*[-–—]\s*(\d+)$"#
-    )
-    private static let dotRegex = try! NSRegularExpression(
-        pattern: #"^([1-4]?[A-Za-z][A-Za-z0-9]*)(?:\.(\d+)(?:\.(\d+)(?:-(\d+))?)?)?$"#
-    )
-    private static let flexRegex = try! NSRegularExpression(
-        pattern: #"^([1-4]?\s*[A-Za-z]+(?:\s+[A-Za-z]+){0,5}|S3Y|PS2)\s*(\d+)(?:(?:\s*[:.\s]\s*)(\d+)(?:\s*[-–—]\s*(\d+))?)?$"#,
-        options: .caseInsensitive
-    )
-
     static func expandRefToVerses(_ ref: String) -> [String] {
-        guard let p = parseRef(ref) else { return [] }
-        if let ch = p.chapter, let vs = p.verseStart {
-            let endCh = p.endChapter ?? ch
-            let endV = p.verseEnd ?? vs
-            if endCh == ch {
-                return (vs...endV).map { "\(p.book).\(ch).\($0)" }
-            }
-            var out: [String] = []
-            for c in ch...endCh {
-                let lo = c == ch ? vs : 1
-                let hi = c == endCh ? endV : (engMaxVerse(book: p.book, chapter: c) ?? 176)
-                if lo <= hi {
-                    for v in lo...hi { out.append("\(p.book).\(c).\(v)") }
-                }
-            }
-            return out
+        cacheLock.lock()
+        if let cached = expandCache[ref] {
+            cacheLock.unlock()
+            return cached
         }
-        if let ch = p.chapter {
-            let endCh = p.endChapter ?? ch
-            var out: [String] = []
-            for c in ch...endCh {
-                let hi = engMaxVerse(book: p.book, chapter: c) ?? 176
-                for v in 1...hi { out.append("\(p.book).\(c).\(v)") }
-            }
-            return out
-        }
-        guard let book = bookByCode[p.book] else { return [] }
-        var out: [String] = []
-        for c in 1...book.chapters {
-            let hi = engMaxVerse(book: p.book, chapter: c) ?? 176
-            for v in 1...hi { out.append("\(p.book).\(c).\(v)") }
-        }
-        return out
+        cacheLock.unlock()
+
+        let verses = InterleafFFI.expandRef(ref)
+        cacheLock.lock()
+        if expandCache.count >= 1024 { expandCache.removeAll(keepingCapacity: true) }
+        expandCache[ref] = verses
+        cacheLock.unlock()
+        return verses
     }
 
     static func refInScope(_ ref: String, scope: String) -> Bool {
-        guard let parsed = parseRef(ref), let book = bookByCode[parsed.book] else { return false }
-        let s = scope.trimmingCharacters(in: .whitespacesAndNewlines)
-        let upper = s.uppercased()
-        if upper == "OT" || upper == "NT" || upper == "DC" { return book.testament.rawValue == upper }
-        if book.section.lowercased() == s.lowercased() { return true }
-
-        guard let target = parseRef(s) else { return false }
-        if parsed.book != target.book { return false }
-        guard let tStartCh = target.chapter else { return true }
-        guard let pStartCh = parsed.chapter else { return false }
-
-        let pEndCh = parsed.endChapter ?? pStartCh
-        let tEndCh = target.endChapter ?? tStartCh
-        if pEndCh < tStartCh || pStartCh > tEndCh { return false }
-        guard let tVs = target.verseStart else { return true }
-        guard let pVs = parsed.verseStart else { return true }
-
-        let pStartPos = pStartCh * 1000 + pVs
-        let pEndPos = pEndCh * 1000 + (parsed.verseEnd ?? pVs)
-        let tStartPos = tStartCh * 1000 + tVs
-        let tEndPos = tEndCh * 1000 + (target.verseEnd ?? tVs)
-        return pStartPos <= tEndPos && pEndPos >= tStartPos
+        InterleafFFI.refInScope(ref, scope: scope)
     }
 
     static func humanRefLabel(_ ref: String) -> String {
-        guard let p = parseRef(ref) else { return ref }
-        let name = bookByCode[p.book]?.name ?? p.book
-        guard let ch = p.chapter else { return name }
-        let ec = p.endChapter ?? ch
-        guard let vs = p.verseStart else {
-            return ec != ch ? "\(name) \(ch)–\(ec)" : "\(name) \(ch)"
+        cacheLock.lock()
+        if let cached = labelCache[ref] {
+            cacheLock.unlock()
+            return cached
         }
-        if ec != ch, let ve = p.verseEnd {
-            return "\(name) \(ch):\(vs)–\(ec):\(ve)"
-        }
-        if let ve = p.verseEnd, ve != vs {
-            return "\(name) \(ch):\(vs)–\(ve)"
-        }
-        return "\(name) \(ch):\(vs)"
+        cacheLock.unlock()
+
+        let label = InterleafFFI.humanRefLabel(ref)
+        cacheLock.lock()
+        if labelCache.count >= 1024 { labelCache.removeAll(keepingCapacity: true) }
+        labelCache[ref] = label
+        cacheLock.unlock()
+        return label
     }
+
+    static func buildVerseRange(anchor: String, focus: String) -> (canonical: String, verses: [String]) {
+        InterleafFFI.buildVerseRange(anchor: anchor, focus: focus)
+    }
+
+    // MARK: - Display & Prose Helpers
 
     static func chapterDisplayTitle(_ chapterRef: String, v11n: VersificationMode) -> String {
         let parts = chapterRef.split(separator: ".")
@@ -381,30 +183,6 @@ enum BibleCanon {
             )
         }
         return VerseNumberDisplay(label: "\(verse)", shifted: false, note: nil)
-    }
-
-    static func buildVerseRange(anchor: String, focus: String) -> (canonical: String, verses: [String]) {
-        guard let a = parseRef(anchor), let b = parseRef(focus),
-              a.book == b.book, let ac = a.chapter, let bc = b.chapter,
-              let av = a.verseStart, let bv = b.verseStart
-        else {
-            return (anchor, [anchor])
-        }
-        let aPos = ac * 1000 + av
-        let bPos = bc * 1000 + bv
-        let start = aPos <= bPos ? a : b
-        let end = aPos <= bPos ? b : a
-        let sCh = start.chapter ?? 1
-        let eCh = end.chapter ?? 1
-        let sV = start.verseStart ?? 1
-        let eV = end.verseStart ?? 1
-        let canonical: String
-        if sCh == eCh {
-            canonical = sV == eV ? "\(start.book).\(sCh).\(sV)" : "\(start.book).\(sCh).\(sV)-\(eV)"
-        } else {
-            canonical = "\(start.book).\(sCh).\(sV)-\(eCh).\(eV)"
-        }
-        return (canonical, expandRefToVerses(canonical))
     }
 
     /// Strict human–AI display contract (DESIGN.md §1):
