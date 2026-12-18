@@ -997,4 +997,114 @@ rule "Auto"
         let genPos = ordered.range(of: "@GEN.1.1")!.lowerBound
         XCTAssertTrue(revPos < genPos, "Recent ordering preserves same-day top-most block instead of Genesis->Revelation")
     }
+
+    func testRawScriptFindReplaceWithRegexAndAuthorRename() {
+        let doc = """
+title "Study"
+v11n eng
+by human:reader
+
+@ROM.8.1
+  mark gold [by human:reader, date 2026-12-18]
+  note "Checked" [by ai:gemini, verified human:reader 2026-12-18]
+  note "Price is $10 for human:reader_backup"
+"""
+        // 1. Whole-word author rename replaces exact `human:reader` without touching `human:reader_backup`
+        let rename = ScriptFindReplaceEngine.replaceAll(
+            in: doc,
+            query: "human:reader",
+            replacement: "human:dylan",
+            caseSensitive: true,
+            wholeWord: true,
+            useRegex: false
+        )
+        XCTAssertNil(rename.error)
+        XCTAssertEqual(rename.count, 3)
+        XCTAssertTrue(rename.text.contains("by human:dylan"))
+        XCTAssertTrue(rename.text.contains("verified human:dylan 2026-12-18"))
+        XCTAssertTrue(rename.text.contains("human:reader_backup"))
+
+        // 2. Regex capture groups ($1) work across lines
+        let regexRes = ScriptFindReplaceEngine.replaceAll(
+            in: rename.text,
+            query: #"by (human|ai):([a-z]+)"#,
+            replacement: "by $1:$2_v2",
+            caseSensitive: true,
+            wholeWord: false,
+            useRegex: true
+        )
+        XCTAssertNil(regexRes.error)
+        XCTAssertEqual(regexRes.count, 3)
+        XCTAssertTrue(regexRes.text.contains("by human:dylan_v2"))
+        XCTAssertTrue(regexRes.text.contains("by ai:gemini_v2"))
+
+        // 3. Literal $ in plain replacement does not corrupt output
+        let dollarRes = ScriptFindReplaceEngine.replaceAll(
+            in: "note \"cost\"",
+            query: "cost",
+            replacement: "$100",
+            caseSensitive: false,
+            wholeWord: false,
+            useRegex: false
+        )
+        XCTAssertEqual(dollarRes.text, "note \"$100\"")
+
+        // 4. Invalid regex reports error safely without crashing
+        let bad = ScriptFindReplaceEngine.findAll(
+            in: doc,
+            query: "(unclosed",
+            caseSensitive: false,
+            wholeWord: false,
+            useRegex: true
+        )
+        XCTAssertNotNil(bad.error)
+        XCTAssertTrue(bad.matches.isEmpty)
+    }
+
+    func testPassageSheetCollectsMarkAndRuleTags() {
+        let blame = Blame(
+            by: "human:dylan",
+            actorKind: .human,
+            actorId: "dylan",
+            status: .verified,
+            verifiedBy: nil,
+            verifiedDate: nil,
+            date: "2026-12-18"
+        )
+        let mark1 = MarkArtifact(
+            id: "m1",
+            line: 5,
+            endLine: 5,
+            ref: "ROM.8.15",
+            style: .underline,
+            quote: "Abba, Father!",
+            tr: nil,
+            tags: ["#adoption", "#auto-tag"],
+            computedTags: ["#auto-tag"],
+            blame: blame,
+            sourceFile: nil,
+            ruleName: nil,
+            matchedStrongs: nil
+        )
+        let ruleMark = MarkArtifact(
+            id: "r1",
+            line: 10,
+            endLine: 12,
+            ref: "ROM.8.15",
+            style: .gold,
+            quote: nil,
+            tr: nil,
+            tags: ["#pneuma", "#Adoption"],
+            computedTags: nil,
+            blame: blame,
+            sourceFile: nil,
+            ruleName: "Spirit (G4151)",
+            matchedStrongs: ["G4151"]
+        )
+        let tags = PassageSheetView.collectPassageTags(marks: [mark1], rules: [ruleMark])
+        XCTAssertEqual(tags.map(\.tag), ["#adoption", "#auto-tag", "#pneuma"])
+        XCTAssertEqual(tags.first(where: { $0.tag == "#adoption" })?.isAuto, false)
+        XCTAssertEqual(tags.first(where: { $0.tag == "#auto-tag" })?.isAuto, true)
+        XCTAssertEqual(tags.first(where: { $0.tag == "#pneuma" })?.isAuto, true)
+    }
 }

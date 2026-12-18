@@ -16,8 +16,16 @@ import {
   LoadSkillMd,
   LoadStudyTools,
   OrderWithWasm,
+  ScrollRawFindMatch,
 } from "../storage";
 import { BOOK_BY_CODE, humanRefLabel, parseRef, type Translation } from "../core/bible";
+import {
+  findAllMatches,
+  replaceAllMatches,
+  replaceMatchAt,
+  type FindMatch,
+  type FindReplaceOptions,
+} from "../core/find-replace";
 import { formatDocument } from "../core/format";
 import { isWasmReady, suggestScriptKeywords } from "../core/wasm-bridge";
 import { sanitizeLayerFilename } from "../core/github-sync";
@@ -49,6 +57,7 @@ import {
   type AppHandlerMap,
   appendCommitIfChanged,
   type DerivedWorkspace,
+  FindInputRef,
   getCachedScriptTokens,
   getDerivedWorkspace,
   I,
@@ -64,6 +73,7 @@ import {
   renderAcList,
   renderRefLink,
   renderTextWithAtRefs,
+  ReplaceInputRef,
   ScriptEditorRef,
   type ScriptScope,
   type ScriptTab,
@@ -329,7 +339,27 @@ function resolveChapterSliceLineMap(
   return chapterSlice?.lineMap ?? null;
 }
 
-export type ScriptDrawerMsgTag = "VerifyLine" | "DeleteLines" | "ApplyGuideFix" | "ApplyAllGuideFixes" | "SetScriptTab" | "SetScriptScope" | "EditorInput" | "EditorCursorMoved" | "EditorFocusChanged" | "EditorInsertLegendToken" | "EditorCompleteMove" | "EditorCompleteAccept" | "EditorCompleteClose" | "FormatSource" | "FormattedSource" | "ApplyOrder" | "OrderedSource" | "ExportLeaf" | "ExportMarkdown" | "ExportHtml" | "ExportCsv" | "ExportJson" | "ToggleExportMenu" | "OpenExportMenu" | "CloseExportMenu" | "DismissImportError" | "ExportGitRepo" | "ImportLeaf" | "OpenPasteImport" | "ClosePasteImport" | "PasteImportInput" | "SubmitPasteImport" | "LoadedLeafFile" | "ImportReady" | "SetImportTag" | "CommitImportMerge" | "CommitImportLayer" | "CommitImportReplace" | "CancelImport" | "ToggleLayer" | "RemoveLayer" | "FoldLayerIntoPrimary" | "CopySkillCurl" | "CopySkillMd" | "SkillMdLoaded";
+export type ScriptDrawerMsgTag = "VerifyLine" | "DeleteLines" | "ApplyGuideFix" | "ApplyAllGuideFixes" | "SetScriptTab" | "SetScriptScope" | "EditorInput" | "EditorCursorMoved" | "EditorFocusChanged" | "EditorInsertLegendToken" | "EditorCompleteMove" | "EditorCompleteAccept" | "EditorCompleteClose" | "OpenScriptFind" | "CloseScriptFind" | "ToggleScriptFindReplace" | "SetScriptFindQuery" | "SetScriptFindReplace" | "ToggleScriptFindOption" | "StepScriptFindMatch" | "ReplaceScriptFindCurrent" | "ReplaceScriptFindAll" | "FormatSource" | "FormattedSource" | "ApplyOrder" | "OrderedSource" | "ExportLeaf" | "ExportMarkdown" | "ExportHtml" | "ExportCsv" | "ExportJson" | "ToggleExportMenu" | "OpenExportMenu" | "CloseExportMenu" | "DismissImportError" | "ExportGitRepo" | "ImportLeaf" | "OpenPasteImport" | "ClosePasteImport" | "PasteImportInput" | "SubmitPasteImport" | "LoadedLeafFile" | "ImportReady" | "SetImportTag" | "CommitImportMerge" | "CommitImportLayer" | "CommitImportReplace" | "CancelImport" | "ToggleLayer" | "RemoveLayer" | "FoldLayerIntoPrimary" | "CopySkillCurl" | "CopySkillMd" | "SkillMdLoaded";
+
+function findOptionsFromModel(m: Model): FindReplaceOptions {
+  return {
+    query: m.findQuery,
+    caseSensitive: m.findCaseSensitive,
+    wholeWord: m.findWholeWord,
+    useRegex: m.findUseRegex,
+  };
+}
+
+function readSelectedEditorQuery(): string | null {
+  if (typeof document === "undefined") return null;
+  const ta = document.querySelector<HTMLTextAreaElement>(".raw-editor-host .code-raw-layer");
+  if (!ta) return null;
+  const s = ta.selectionStart ?? 0;
+  const e = ta.selectionEnd ?? 0;
+  if (e <= s || e - s > 180) return null;
+  const sel = ta.value.slice(s, e);
+  return sel.includes("\n") ? null : sel;
+}
 
 export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
   VerifyLine: ($, { line }) => {
@@ -741,6 +771,161 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
     );
   },
   EditorCompleteClose: ($) => $.evolve({ editorCompleteOpen: false }),
+  OpenScriptFind: ($, { withReplace }) => {
+    const selectedQuery = readSelectedEditorQuery();
+    const nextQuery = selectedQuery ?? $.model.findQuery;
+    const expandReplace = withReplace || $.model.findReplaceExpanded;
+    const focusReplace = withReplace && nextQuery.length > 0 && !selectedQuery;
+    const targetRef = focusReplace ? ReplaceInputRef : FindInputRef;
+    const targetLen = focusReplace ? $.model.findReplace.length : nextQuery.length;
+    const cmds: AppCmd[] = [
+      HtmlCommand.focus(targetRef, () => Msg.Noop()),
+      HtmlCommand.select(targetRef, () => Msg.Noop(), { start: 0, end: targetLen }),
+    ];
+    if (nextQuery.length > 0) {
+      cmds.push(ScrollRawFindMatch.make({ smooth: false }));
+    }
+    return $.evolve({
+      findOpen: true,
+      findReplaceExpanded: expandReplace,
+      findQuery: nextQuery,
+      findActiveIndex: 0,
+      findNotice: null,
+      // Always search/replace across the complete `.leaf` script so author renames & regex cover the whole file.
+      scriptScope: "all" as const,
+      chapterEditorDraft: null,
+      openPanel: $.model.openPanel === "scope" || $.model.openPanel === "order" ? ("none" as const) : $.model.openPanel,
+      editorCompleteOpen: false,
+    }).run(...cmds);
+  },
+  CloseScriptFind: ($) =>
+    $.evolve({
+      findOpen: false,
+      findNotice: null,
+    }).run(HtmlCommand.focus(ScriptEditorRef, () => Msg.Noop())),
+  ToggleScriptFindReplace: ($) => {
+    const nextExpanded = !$.model.findReplaceExpanded;
+    const step = $.evolve({
+      findReplaceExpanded: nextExpanded,
+      findNotice: null,
+    });
+    return nextExpanded
+      ? step.run(HtmlCommand.focus(ReplaceInputRef, () => Msg.Noop()))
+      : step.run(HtmlCommand.focus(FindInputRef, () => Msg.Noop()));
+  },
+  SetScriptFindQuery: ($, { value }) => {
+    const step = $.evolve({
+      findQuery: value,
+      findActiveIndex: 0,
+      findNotice: null,
+    });
+    return value ? step.run(ScrollRawFindMatch.make({ smooth: false })) : step;
+  },
+  SetScriptFindReplace: ($, { value }) =>
+    $.evolve({
+      findReplace: value,
+      findNotice: null,
+    }),
+  ToggleScriptFindOption: ($, { option }) => {
+    const patch =
+      option === "case"
+        ? { findCaseSensitive: !$.model.findCaseSensitive }
+        : option === "word"
+          ? { findWholeWord: !$.model.findWholeWord }
+          : { findUseRegex: !$.model.findUseRegex };
+    const step = $.evolve({
+      ...patch,
+      findActiveIndex: 0,
+      findNotice: null,
+    });
+    return $.model.findQuery ? step.run(ScrollRawFindMatch.make({ smooth: false })) : step;
+  },
+  StepScriptFindMatch: ($, { delta }) => {
+    const text = getActiveEditorText($.model);
+    const res = findAllMatches(text, findOptionsFromModel($.model));
+    if (res.matches.length === 0) return $.model;
+    const len = res.matches.length;
+    const cur = ((($.model.findActiveIndex % len) + len) % len);
+    const nextIdx = (((cur + delta) % len) + len) % len;
+    return $.evolve({
+      findActiveIndex: nextIdx,
+      findNotice: null,
+    }).run(ScrollRawFindMatch.make({ smooth: true }));
+  },
+  ReplaceScriptFindCurrent: ($) => {
+    const opts = findOptionsFromModel($.model);
+    if (!opts.query) return $.model;
+    const isScoped = $.model.scriptScope !== "all";
+    const text = isScoped ? $.model.source : getActiveEditorText($.model);
+    const res = findAllMatches(text, opts);
+    if (res.error || res.matches.length === 0) return $.model;
+    const idx = ((($.model.findActiveIndex % res.matches.length) + res.matches.length) % res.matches.length);
+    const target = res.matches[idx];
+    const replaced = replaceMatchAt(text, target, $.model.findReplace, opts);
+    if (replaced.error || replaced.text === text) return $.model;
+
+    const nextMatches = findAllMatches(replaced.text, opts).matches;
+    const nextIdx = nextMatches.length > 0 ? Math.min(idx, nextMatches.length - 1) : 0;
+    const nextRev = $.model.syncEditRev + 1;
+    const nextCommits = appendCommitIfChanged(
+      $.model.commits,
+      `Replace "${opts.query}" in .leaf`,
+      replaced.text,
+      $.model.layers,
+    );
+    const nextModel = {
+      ...$.model,
+      source: replaced.text,
+      presetId: "saved",
+      commits: nextCommits,
+      syncEditRev: nextRev,
+    };
+    return $.evolve({
+      source: replaced.text,
+      scriptScope: "all" as const,
+      chapterEditorDraft: null,
+      presetId: "saved",
+      commits: nextCommits,
+      syncEditRev: nextRev,
+      findActiveIndex: nextIdx,
+      findNotice: nextMatches.length === 0 ? "Replaced last match" : null,
+    }).run(
+      ...persistSourceCmds($.model, nextModel, nextRev, [
+        ...(nextMatches.length > 0 ? [ScrollRawFindMatch.make({ smooth: true })] : []),
+      ]),
+    );
+  },
+  ReplaceScriptFindAll: ($) => {
+    const opts = findOptionsFromModel($.model);
+    if (!opts.query) return $.model;
+    const text = $.model.source;
+    const res = replaceAllMatches(text, $.model.findReplace, opts);
+    if (res.error || res.count === 0) {
+      return $.evolve({
+        findNotice: res.error ? null : "No matches to replace",
+      });
+    }
+    const nextRev = $.model.syncEditRev + 1;
+    const summary = `Replace ${res.count} occurrence${res.count === 1 ? "" : "s"} of "${opts.query}"`;
+    const nextCommits = appendCommitIfChanged($.model.commits, summary, res.text, $.model.layers);
+    const nextModel = {
+      ...$.model,
+      source: res.text,
+      presetId: "saved",
+      commits: nextCommits,
+      syncEditRev: nextRev,
+    };
+    return $.evolve({
+      source: res.text,
+      scriptScope: "all" as const,
+      chapterEditorDraft: null,
+      presetId: "saved",
+      commits: nextCommits,
+      syncEditRev: nextRev,
+      findActiveIndex: 0,
+      findNotice: `Replaced ${res.count} occurrence${res.count === 1 ? "" : "s"}`,
+    }).run(...persistSourceCmds($.model, nextModel, nextRev));
+  },
   FormatSource: ($) => {
     try {
       const hasErrors = parseDocument($.model.source).diagnostics.some((d) => d.severity === "error");
@@ -1269,6 +1454,19 @@ export function renderRawTopPill(h: Html.H<Msg>, model: Model, needsCanonicalFor
           ),
         h.span.class("pill-sep").attr("aria-hidden", "true"),
         h.button
+          .class("pill-ico-btn raw-find-btn", model.findOpen && "is-open")
+          .attr("type", "button")
+          .attr("aria-pressed", model.findOpen ? "true" : "false")
+          .attr("aria-label", "Find and replace in script")
+          .attr("title", "Find & Replace (⌘F)")
+          .on(
+            "click",
+            model.findOpen
+              ? Msg.CloseScriptFind()
+              : Msg.OpenScriptFind({ withReplace: false }),
+          )
+          .children(icon(h, I.search, 14)),
+        h.button
           .class(
             "pill-ico-btn raw-fmt-btn",
             needsCanonicalFormat ? "is-dirty" : "is-clean",
@@ -1343,21 +1541,114 @@ export function renderRawTopPill(h: Html.H<Msg>, model: Model, needsCanonicalFor
     );
 }
 
+interface LineMatchSpan {
+  readonly colStart: number;
+  readonly colEnd: number;
+  readonly active: boolean;
+}
+
+function buildLineMatchMap(
+  text: string,
+  matches: readonly FindMatch[],
+  activeIdx: number,
+): Map<number, LineMatchSpan[]> {
+  const byLine = new Map<number, LineMatchSpan[]>();
+  const pushSpan = (line: number, colStart: number, colEnd: number, active: boolean) => {
+    if (colEnd <= colStart) return;
+    let arr = byLine.get(line);
+    if (!arr) {
+      arr = [];
+      byLine.set(line, arr);
+    }
+    arr.push({ colStart, colEnd, active });
+  };
+  for (let i = 0; i < matches.length; i++) {
+    const m = matches[i];
+    const active = i === activeIdx;
+    if (m.end <= m.start) continue;
+    const raw = text.slice(m.start, m.end);
+    if (!raw.includes("\n")) {
+      pushSpan(m.line, m.col - 1, m.col - 1 + raw.length, active);
+    } else {
+      const segs = raw.split("\n");
+      for (let si = 0; si < segs.length; si++) {
+        const c0 = si === 0 ? m.col - 1 : 0;
+        pushSpan(m.line + si, c0, c0 + segs[si].length, active);
+      }
+    }
+  }
+  return byLine;
+}
+
+function renderTextWithLineMatches(
+  h: Html.H<Msg>,
+  text: string,
+  tokStart: number,
+  lineMatches: readonly LineMatchSpan[],
+  keyPrefix: string,
+): Array<View.Content<Msg>> {
+  const tokEnd = tokStart + text.length;
+  const out: Array<View.Content<Msg>> = [];
+  let cursor = tokStart;
+  for (let mi = 0; mi < lineMatches.length; mi++) {
+    const m = lineMatches[mi];
+    if (m.colEnd <= cursor) continue;
+    if (m.colStart >= tokEnd) break;
+    const segStart = Math.max(cursor, m.colStart);
+    const segEnd = Math.min(tokEnd, m.colEnd);
+    if (segStart > cursor) {
+      out.push(h.text(text.slice(cursor - tokStart, segStart - tokStart)));
+    }
+    out.push(
+      h.mark
+        .key(`${keyPrefix}:fm:${mi}:${segStart}`)
+        .class("code-find-match", m.active && "is-active")
+        .children(text.slice(segStart - tokStart, segEnd - tokStart)),
+    );
+    cursor = segEnd;
+  }
+  if (cursor < tokEnd) {
+    out.push(h.text(text.slice(cursor - tokStart)));
+  }
+  return out.length > 0 ? out : [h.text(text)];
+}
+
 function renderCodeHighlightLayer(
   h: Html.H<Msg>,
   tokenLines: ReadonlyArray<readonly HighlightToken[]>,
   guideKey: string,
+  lineMatchesByLine: ReadonlyMap<number, readonly LineMatchSpan[]> | null = null,
 ) {
   const guideLines = guideKey ? new Set(guideKey.split(",").map(Number)) : null;
   return h.pre.class("code-hl-layer").children(
     ...tokenLines.flatMap((lineToks, li) => {
       const lineNum = li + 1;
+      const lineMatches = lineMatchesByLine?.get(lineNum) ?? null;
+      let col = 0;
       const row = h.span
         .key(`ln:${li}`)
         .class("code-line", guideLines !== null && guideLines.has(lineNum) && "has-guide")
         .children(
           ...(lineToks.length > 0
             ? lineToks.map((tok, ti) => {
+                const tokStart = col;
+                const tokEnd = tokStart + tok.text.length;
+                col = tokEnd;
+                const hasMatch =
+                  lineMatches !== null &&
+                  lineMatches.some((m) => m.colStart < tokEnd && m.colEnd > tokStart);
+                if (hasMatch && lineMatches) {
+                  const pieces = renderTextWithLineMatches(
+                    h,
+                    tok.text,
+                    tokStart,
+                    lineMatches,
+                    `t:${li}:${ti}`,
+                  );
+                  return tok.kind === "plain"
+                    ? h.span.key(`t:${li}:${ti}`).children(...pieces)
+                    : h.span.key(`t:${li}:${ti}`).class(`tok-${tok.kind}`).children(...pieces);
+                }
                 if (tok.kind === "plain") return h.text(tok.text);
                 if (tok.kind === "anchor" && tok.text.startsWith("@")) {
                   const parsedAnchor = parseRef(tok.text.slice(1));
@@ -1396,6 +1687,173 @@ function renderCodeHighlightLayer(
       return [row, h.text("\n")];
     }),
   );
+}
+
+function renderRawFindWidget(
+  h: Html.H<Msg>,
+  model: Model,
+  matchCount: number,
+  activeIdx: number,
+  truncated: boolean,
+  regexError: string | null,
+) {
+  const hasQuery = model.findQuery.length > 0;
+  const counterText = regexError
+    ? "Invalid regex"
+    : !hasQuery
+      ? ""
+      : matchCount === 0
+        ? "No results"
+        : `${activeIdx + 1} of ${truncated ? `${matchCount}+` : matchCount}`;
+
+  return h.div
+    .class("raw-find-widget", model.findReplaceExpanded && "has-replace")
+    .attr("role", "search")
+    .attr("aria-label", "Find and replace in .leaf script")
+    .children(
+      h.button
+        .class("raw-find-expand", model.findReplaceExpanded && "is-open")
+        .attr("type", "button")
+        .attr("aria-expanded", model.findReplaceExpanded ? "true" : "false")
+        .attr("aria-label", model.findReplaceExpanded ? "Hide replace" : "Show replace")
+        .attr("title", model.findReplaceExpanded ? "Hide replace" : "Toggle replace (⌘⌥F)")
+        .on("click", Msg.ToggleScriptFindReplace())
+        .children(icon(h, I.caret, 12)),
+      h.div.class("raw-find-rows").children(
+        h.div.class("raw-find-row").children(
+          h.div.class("raw-find-input-box", regexError !== null && "has-error").children(
+            h.input
+              .ref(FindInputRef)
+              .class("raw-find-input")
+              .attr("type", "text")
+              .attr("spellcheck", "false")
+              .attr("autocomplete", "off")
+              .attr("placeholder", "Find in script… (e.g. human:reader)")
+              .attr("aria-label", "Find")
+              .value(model.findQuery)
+              .on("input", ({ value }) => Msg.SetScriptFindQuery({ value }))
+              .on(
+                "keydown",
+                ({ key, shift, composing }) => {
+                  if (composing) return undefined;
+                  if (key === "Enter") return Msg.StepScriptFindMatch({ delta: shift ? -1 : 1 });
+                  if (key === "Escape") return Msg.CloseScriptFind();
+                  return undefined;
+                },
+                { preventDefault: true },
+              ),
+            h.div.class("raw-find-toggles").children(
+              h.button
+                .class("raw-find-toggle", model.findCaseSensitive && "is-on")
+                .attr("type", "button")
+                .attr("aria-pressed", model.findCaseSensitive ? "true" : "false")
+                .attr("title", "Match Case")
+                .on("click", Msg.ToggleScriptFindOption({ option: "case" }))
+                .children("Aa"),
+              h.button
+                .class("raw-find-toggle is-word", model.findWholeWord && "is-on")
+                .attr("type", "button")
+                .attr("aria-pressed", model.findWholeWord ? "true" : "false")
+                .attr("title", "Match Whole Word")
+                .on("click", Msg.ToggleScriptFindOption({ option: "word" }))
+                .children("ab"),
+              h.button
+                .class("raw-find-toggle", model.findUseRegex && "is-on")
+                .attr("type", "button")
+                .attr("aria-pressed", model.findUseRegex ? "true" : "false")
+                .attr("title", "Use Regular Expression")
+                .on("click", Msg.ToggleScriptFindOption({ option: "regex" }))
+                .children(".*"),
+            ),
+          ),
+          h.span
+            .class(
+              "raw-find-count",
+              regexError !== null && "is-error",
+              hasQuery && !regexError && matchCount === 0 && "is-empty",
+            )
+            .attr("title", regexError ?? undefined)
+            .children(counterText),
+          h.div.class("raw-find-actions").children(
+            h.button
+              .class("raw-find-ico-btn")
+              .attr("type", "button")
+              .attr("aria-label", "Previous match")
+              .attr("title", "Previous match (Shift+Enter)")
+              .attr("disabled", matchCount === 0 ? "true" : undefined)
+              .on("click", Msg.StepScriptFindMatch({ delta: -1 }))
+              .children(icon(h, I.arrowUp, 13)),
+            h.button
+              .class("raw-find-ico-btn")
+              .attr("type", "button")
+              .attr("aria-label", "Next match")
+              .attr("title", "Next match (Enter)")
+              .attr("disabled", matchCount === 0 ? "true" : undefined)
+              .on("click", Msg.StepScriptFindMatch({ delta: 1 }))
+              .children(icon(h, I.arrowDown, 13)),
+            h.button
+              .class("raw-find-ico-btn")
+              .attr("type", "button")
+              .attr("aria-label", "Close find and replace")
+              .attr("title", "Close (Esc)")
+              .on("click", Msg.CloseScriptFind())
+              .children(icon(h, I.close, 13)),
+          ),
+        ),
+        model.findReplaceExpanded
+          ? h.div.class("raw-find-row is-replace").children(
+              h.div.class("raw-find-input-box").children(
+                h.input
+                  .ref(ReplaceInputRef)
+                  .class("raw-find-input")
+                  .attr("type", "text")
+                  .attr("spellcheck", "false")
+                  .attr("autocomplete", "off")
+                  .attr(
+                    "placeholder",
+                    model.findUseRegex ? "Replace… ($1, $&, \\n)" : "Replace… (e.g. human:dylan)",
+                  )
+                  .attr("aria-label", "Replace")
+                  .value(model.findReplace)
+                  .on("input", ({ value }) => Msg.SetScriptFindReplace({ value }))
+                  .on(
+                    "keydown",
+                    ({ key, meta, ctrl, alt, composing }) => {
+                      if (composing) return undefined;
+                      if (key === "Enter") {
+                        return meta || (ctrl && alt)
+                          ? Msg.ReplaceScriptFindAll()
+                          : Msg.ReplaceScriptFindCurrent();
+                      }
+                      if (key === "Escape") return Msg.CloseScriptFind();
+                      return undefined;
+                    },
+                    { preventDefault: true },
+                  ),
+              ),
+              h.div.class("raw-find-replace-btns").children(
+                h.button
+                  .class("raw-find-act-btn")
+                  .attr("type", "button")
+                  .attr("title", "Replace current match (Enter)")
+                  .attr("disabled", matchCount === 0 || regexError !== null ? "true" : undefined)
+                  .on("click", Msg.ReplaceScriptFindCurrent())
+                  .children("Replace"),
+                h.button
+                  .class("raw-find-act-btn is-all")
+                  .attr("type", "button")
+                  .attr("title", "Replace all matches across full script (⌘Enter)")
+                  .attr("disabled", matchCount === 0 || regexError !== null ? "true" : undefined)
+                  .on("click", Msg.ReplaceScriptFindAll())
+                  .children(matchCount > 0 ? `All (${truncated ? `${matchCount}+` : matchCount})` : "All"),
+              ),
+            )
+          : null,
+        model.findNotice
+          ? h.div.class("raw-find-notice").children(model.findNotice)
+          : null,
+      ),
+    );
 }
 
 function renderRawEditorBody(
@@ -1452,12 +1910,36 @@ function renderRawEditorBody(
       )
     : null;
 
-  return h.div.class("script-body").children(
+  const findResult =
+    model.findOpen && model.findQuery.length > 0
+      ? findAllMatches(activeEditorText, findOptionsFromModel(model))
+      : null;
+  const findCount = findResult?.matches.length ?? 0;
+  const findActiveIdx =
+    findCount > 0 ? (((model.findActiveIndex % findCount) + findCount) % findCount) : 0;
+  const lineMatchesByLine =
+    findResult && findResult.matches.length > 0
+      ? buildLineMatchMap(activeEditorText, findResult.matches, findActiveIdx)
+      : null;
+
+  return h.div.class("script-body", model.findOpen && "has-find-open").children(
+    model.findOpen
+      ? renderRawFindWidget(
+          h,
+          model,
+          findCount,
+          findActiveIdx,
+          findResult?.truncated ?? false,
+          findResult?.error ?? null,
+        )
+      : null,
     h.div.class("code-editor-wrap").children(
       h.div.class("code-scroll").children(
         h.div.ref(RawTopRef).class("raw-top-anchor"),
         h.div.class("code-stage").children(
-          h.lazy(renderCodeHighlightLayer, tokenLines, guideKey),
+          lineMatchesByLine
+            ? renderCodeHighlightLayer(h, tokenLines, guideKey, lineMatchesByLine)
+            : h.lazy(renderCodeHighlightLayer, tokenLines, guideKey),
           h.textarea
             .ref(ScriptEditorRef)
             .class("code-raw-layer")

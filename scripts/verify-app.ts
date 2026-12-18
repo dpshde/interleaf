@@ -3,8 +3,10 @@ import path from "node:path";
 import zlib from "node:zlib";
 import { Effect } from "effect";
 import { HtmlServer } from "effect/ui/html";
-import { App } from "../src/App";
+import { App, resolveNearestDockEdge } from "../src/App";
+import { collectPassageTags } from "../src/app/passage-modal";
 import { summarizeDiffHunks } from "../src/core/diff";
+import { findAllMatches, replaceAllMatches, replaceMatchAt } from "../src/core/find-replace";
 import { decodeIlpackRaw } from "../src/core/ilpack";
 import { seedCachedBackupDiff } from "../src/storage";
 import {
@@ -536,6 +538,186 @@ assert(haggaiStarters.length === 2, `Expected 2 starters (Key verse + Echo), got
 assert(
   haggaiStarters[0]?.kind === "key" && haggaiStarters[1]?.kind === "echo",
   `Expected [key, echo] order for HAG.1, got [${haggaiStarters.map((s) => s.kind).join(", ")}]`,
+);
+
+// Verify bottom pill scroll-hide & reveal transitions (downward scroll hides, scroll-up / chapter snap / panel open reveals)
+assert(booted.model.pillHidden === false, "Bottom pill starts visible");
+const scrolledDown = step(booted.model, {
+  _tag: "ScrollViewportChanged",
+  chapter: "ROM.8",
+  elevated: true,
+  showTitle: true,
+  pillHidden: true,
+}).model;
+assert(scrolledDown.pillHidden === true, "Downward scroll hides bottom pill");
+const nextChapSnap = step(scrolledDown, {
+  _tag: "ScrollViewportChanged",
+  chapter: "ROM.9",
+  elevated: true,
+  showTitle: false,
+  pillHidden: false,
+}).model;
+assert(nextChapSnap.pillHidden === false && nextChapSnap.currentChapter === "ROM.9", "Crossing into next chapter reveals bottom pill");
+const panelReveals = step(scrolledDown, { _tag: "TogglePanel", panel: "display" }).model;
+assert(panelReveals.pillHidden === false, "Opening a panel reveals bottom pill");
+const selectChapReveals = step(scrolledDown, { _tag: "SelectChapter", chapter: "GEN.1" }).model;
+assert(selectChapReveals.pillHidden === false, "Selecting a chapter reveals bottom pill");
+
+// Verify draggable 4-edge dock nearest-edge resolution & SetDockEdge state transitions
+assert(resolveNearestDockEdge(720, 860, 1440, 900) === "bottom", "Bottom-center resolves to bottom edge");
+assert(resolveNearestDockEdge(720, 36, 1440, 900) === "top", "Top-center resolves to top edge");
+assert(resolveNearestDockEdge(40, 450, 1440, 900) === "left", "Left-middle resolves to left edge");
+assert(resolveNearestDockEdge(1400, 450, 1440, 900) === "right", "Right-middle resolves to right edge");
+assert(booted.model.dockEdge === "bottom", "Dock starts anchored on bottom edge");
+const dockedLeft = step(scrolledDown, { _tag: "SetDockEdge", edge: "left" }).model;
+assert(dockedLeft.dockEdge === "left" && dockedLeft.pillHidden === false, "Docking to left edge updates dockEdge and reveals pill");
+const dockedTop = step(dockedLeft, { _tag: "SetDockEdge", edge: "top" }).model;
+assert(dockedTop.dockEdge === "top", "Docking to top edge updates dockEdge");
+assert(App.view(dockedLeft, {}) !== null, "App.view renders vertical left-docked pill cleanly");
+assert(App.view(dockedTop, {}) !== null, "App.view renders top-docked pill cleanly");
+
+// Verify VS Code-style full-script Find & Replace with Regex (author rename, capture groups, literal $, invalid regex, zero-length guard)
+const authorDoc = [
+  'title "Romans"',
+  "v11n eng",
+  "by human:reader",
+  "",
+  "@ROM.8.1",
+  "  mark gold [by human:reader, date 2026-12-18]",
+  '  note "Verified" [by ai:gemini, verified human:reader 2026-12-18]',
+  '  note "Keep human:reader_archive untouched"',
+].join("\n");
+const wholeWordFind = findAllMatches(authorDoc, {
+  query: "human:reader",
+  caseSensitive: true,
+  wholeWord: true,
+  useRegex: false,
+});
+assert(wholeWordFind.error === null && wholeWordFind.matches.length === 3, `Expected 3 whole-word matches for human:reader, got ${wholeWordFind.matches.length}`);
+const renamedAll = replaceAllMatches(authorDoc, "human:dylan", {
+  query: "human:reader",
+  caseSensitive: true,
+  wholeWord: true,
+  useRegex: false,
+});
+assert(
+  renamedAll.error === null &&
+    renamedAll.count === 3 &&
+    renamedAll.text.includes("by human:dylan") &&
+    renamedAll.text.includes("verified human:dylan 2026-12-18") &&
+    renamedAll.text.includes("human:reader_archive"),
+  "Whole-word author rename must replace exact occurrences and preserve human:reader_archive",
+);
+const regexCapture = replaceAllMatches(renamedAll.text, "by $1:$2_v2", {
+  query: "by (human|ai):([a-z]+)",
+  caseSensitive: true,
+  wholeWord: false,
+  useRegex: true,
+});
+assert(
+  regexCapture.error === null &&
+    regexCapture.count === 3 &&
+    regexCapture.text.includes("by human:dylan_v2") &&
+    regexCapture.text.includes("by ai:gemini_v2"),
+  "Regex capture group replacement ($1/$2) must work cleanly",
+);
+const literalDollar = replaceAllMatches('note "price"', "$100", {
+  query: "price",
+  caseSensitive: false,
+  wholeWord: false,
+  useRegex: false,
+});
+assert(literalDollar.text === 'note "$100"', "Non-regex replace must preserve literal $ characters");
+const singleReplace = replaceMatchAt(
+  authorDoc,
+  wholeWordFind.matches[0],
+  "human:dylan",
+  { query: "human:reader", caseSensitive: true, wholeWord: true, useRegex: false },
+);
+assert(
+  singleReplace.error === null && singleReplace.text.includes("by human:dylan\n") && singleReplace.text.includes("[by human:reader"),
+  "Single match replace must update only the active match",
+);
+const invalidRegex = findAllMatches(authorDoc, {
+  query: "(unclosed",
+  caseSensitive: false,
+  wholeWord: false,
+  useRegex: true,
+});
+assert(invalidRegex.error !== null && invalidRegex.matches.length === 0, "Invalid regex must return error without throwing");
+const zeroLenRegex = findAllMatches("abc\ndef", {
+  query: "^",
+  caseSensitive: false,
+  wholeWord: false,
+  useRegex: true,
+});
+assert(zeroLenRegex.error === null && zeroLenRegex.matches.length === 2, "Zero-length ^ regex must match each line without hanging");
+
+// Verify full App.update Find/Replace flow switches to full-script scope and replaces author across the document
+const rawForFind = step(booted.model, { _tag: "SetViewMode", mode: "raw" }).model;
+const openedFind = step(rawForFind, { _tag: "OpenScriptFind", withReplace: true }).model;
+assert(
+  openedFind.findOpen === true && openedFind.findReplaceExpanded === true && openedFind.scriptScope === "all",
+  "OpenScriptFind must open replace bar and switch to full-script scope",
+);
+const withFindQuery = step(openedFind, { _tag: "SetScriptFindQuery", value: "human:dylan" }).model;
+const withReplaceVal = step(withFindQuery, { _tag: "SetScriptFindReplace", value: "human:paul" }).model;
+const replacedInApp = step(withReplaceVal, { _tag: "ReplaceScriptFindAll" }).model;
+assert(
+  replacedInApp.source.includes("human:paul") && !replacedInApp.source.includes("human:dylan") && Boolean(replacedInApp.findNotice),
+  "ReplaceScriptFindAll must rename author across entire .leaf script and report notice",
+);
+assert(App.view(withReplaceVal, {}) !== null, "App.view renders Raw Find & Replace widget cleanly");
+
+// Verify passage tags (marks, phrase marks, notes, and rule auto-tags) are collected & rendered inside study-modal-body
+const tagDoc = parseDocument(`title "Tag Visibility"
+v11n eng
+by human:dylan
+
+@ROM.8.15
+  mark underline "Abba, Father!" #adoption
+  mark gold #Spirit [date 2026-12-18]
+  note "Cry of the adopted child." #assurance #spirit
+`);
+const tagMarks = tagDoc.artifacts.filter((a) => a.kind === "mark");
+const tagNotes = tagDoc.artifacts.filter((a) => a.kind === "note");
+const fakeRuleMark = {
+  ...tagMarks[0],
+  id: "rule:pneuma",
+  ruleName: "Spirit (G4151)",
+  tags: ["#pneuma", "#spirit"],
+};
+const collectedTags = collectPassageTags(tagMarks, tagNotes, [fakeRuleMark]);
+assert(
+  collectedTags.map((t) => t.tag).join(",") === "#adoption,#Spirit,#assurance,#pneuma",
+  `collectPassageTags should deduplicate case-insensitively and put explicit tags before auto tags (got ${collectedTags.map((t) => t.tag).join(",")})`,
+);
+assert(
+  collectedTags.find((t) => t.tag === "#adoption")?.isAuto === false &&
+    collectedTags.find((t) => t.tag === "#adoption")?.fromMark === true &&
+    collectedTags.find((t) => t.tag === "#Spirit")?.isAuto === false &&
+    collectedTags.find((t) => t.tag === "#Spirit")?.fromMark === true &&
+    collectedTags.find((t) => t.tag === "#Spirit")?.fromNote === true &&
+    collectedTags.find((t) => t.tag === "#pneuma")?.isAuto === true,
+  "collectPassageTags must track mark/note/rule sources and preserve explicit priority over rule auto-tags",
+);
+
+const rom815Open = step(booted.model, { _tag: "OpenVerseDock", ref: "ROM.8.15" }).model;
+const rom815ViewJson = JSON.stringify(App.view(rom815Open, {}));
+assert(
+  rom815ViewJson.includes("study-modal-body") &&
+    rom815ViewJson.includes("dock-passage-tags") &&
+    rom815ViewJson.includes("#adoption"),
+  "Opening ROM.8.15 must display mark-only tag #adoption inside study-modal-body",
+);
+const markOnlySource = `${booted.model.source.trimEnd()}\n\n@ROM.8.5\n  mark gold #covenant #route-bible\n`;
+const rom85Open = step({ ...booted.model, source: markOnlySource }, { _tag: "OpenVerseDock", ref: "ROM.8.5" }).model;
+const rom85ViewJson = JSON.stringify(App.view(rom85Open, {}));
+assert(
+  rom85ViewJson.includes("dock-passage-tags") &&
+    rom85ViewJson.includes("#covenant") &&
+    rom85ViewJson.includes("#route-bible"),
+  "Opening a verse with only a tagged mark (no note) must display #covenant and #route-bible inside study-modal-body",
 );
 
 console.log(`PASS verify-app (${assertions} assertions)`);

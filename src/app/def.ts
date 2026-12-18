@@ -59,6 +59,9 @@ export type Panel = typeof Panel.Type;
 export const ViewMode = Schema.Literals(["reader", "raw"]);
 export type ViewMode = typeof ViewMode.Type;
 
+export const DockEdge = Schema.Literals(["bottom", "top", "left", "right"]);
+export type DockEdge = typeof DockEdge.Type;
+
 export const ScriptTab = Schema.Literals(["source", "export", "history", "ir", "spec"]);
 export type ScriptTab = typeof ScriptTab.Type;
 
@@ -225,6 +228,8 @@ export const Model = Schema.Struct({
   currentChapter: Schema.String,
   navElevated: Schema.Boolean,
   navShowTitle: Schema.Boolean,
+  pillHidden: Schema.Boolean,
+  dockEdge: DockEdge,
   pendingScrollRef: Schema.NullOr(Schema.String),
   openPanel: Panel,
   viewMode: ViewMode,
@@ -275,6 +280,15 @@ export const Model = Schema.Struct({
   editorFocused: Schema.Boolean,
   editorCompleteOpen: Schema.Boolean,
   editorCompleteIndex: Schema.Number,
+  findOpen: Schema.Boolean,
+  findReplaceExpanded: Schema.Boolean,
+  findQuery: Schema.String,
+  findReplace: Schema.String,
+  findCaseSensitive: Schema.Boolean,
+  findWholeWord: Schema.Boolean,
+  findUseRegex: Schema.Boolean,
+  findActiveIndex: Schema.Number,
+  findNotice: Schema.NullOr(Schema.String),
   copiedItem: Schema.NullOr(Schema.Literals(["curl", "skill"])),
   // Zero-account front door & whole-window migration drop wedge
   welcomeDismissed: Schema.Boolean,
@@ -346,6 +360,7 @@ export type Model = typeof Model.Type;
 export const Msg = UiSchema.TaggedEnum({
   TogglePanel: { panel: Panel },
   SetViewMode: { mode: ViewMode },
+  SetDockEdge: { edge: DockEdge },
   PickChapterBook: { book: Schema.NullOr(Schema.String) },
   ClosePanels: {},
   SelectChapter: { chapter: Schema.String },
@@ -359,6 +374,7 @@ export const Msg = UiSchema.TaggedEnum({
     chapter: Schema.String,
     elevated: Schema.Boolean,
     showTitle: Schema.Boolean,
+    pillHidden: Schema.Boolean,
   },
   // Drag-to-select multiple verses in sequence (or click chapter/book heading)
   VersePointerDown: { ref: Schema.String, shift: Schema.Boolean },
@@ -453,6 +469,15 @@ export const Msg = UiSchema.TaggedEnum({
   EditorCompleteMove: { delta: Schema.Number },
   EditorCompleteAccept: { index: Schema.Number },
   EditorCompleteClose: {},
+  OpenScriptFind: { withReplace: Schema.Boolean },
+  CloseScriptFind: {},
+  ToggleScriptFindReplace: {},
+  SetScriptFindQuery: { value: Schema.String },
+  SetScriptFindReplace: { value: Schema.String },
+  ToggleScriptFindOption: { option: Schema.Literals(["case", "word", "regex"]) },
+  StepScriptFindMatch: { delta: Schema.Number },
+  ReplaceScriptFindCurrent: {},
+  ReplaceScriptFindAll: {},
   FormatSource: {},
   ApplyOrder: { mode: OrderModeSchema },
   // Real .leaf file persistence, clean Markdown/Obsidian export & folder sync, Git bundle history
@@ -688,11 +713,13 @@ export const AppDef = Html.component({
   message: Msg,
 });
 
-export const InlineInputRef = Html.ref("DockInlineInput", "input");
+export const InlineInputRef = Html.ref("DockInlineInput", "textarea");
 export const OmniInputRef = Html.ref("OmniBoxInput", "input");
 export const OmniRowRef = Html.ref("OmniBoxRow", "div");
 export const FilterSearchRef = Html.ref("OmniFilterSearchInput", "input");
 export const ScriptEditorRef = Html.ref("ScriptSourceEditor", "textarea");
+export const FindInputRef = Html.ref("RawFindInput", "input");
+export const ReplaceInputRef = Html.ref("RawReplaceInput", "input");
 export const RawTopRef = Html.ref("RawTopAnchor", "div");
 export const ReaderTopRef = Html.ref("ReaderTopAnchor", "div");
 export const VerseRef = Html.ref("ReaderVerse", "span");
@@ -1442,6 +1469,7 @@ export function persistCmd(m: {
   readonly theme: "paper" | "ink";
   readonly font: ReadingFont;
   readonly orderMode: OrderModeVal;
+  readonly dockEdge: DockEdge;
   readonly authorId: string;
   readonly keybindings?: Readonly<Record<string, string>>;
   readonly omniHistory?: readonly string[];
@@ -1458,6 +1486,7 @@ export function persistCmd(m: {
     theme: m.theme,
     font: m.font,
     orderMode: m.orderMode,
+    dockEdge: m.dockEdge,
     authorId: m.authorId,
     ...(m.keybindings && Object.keys(m.keybindings).length > 0 ? { keybindings: { ...m.keybindings } } : {}),
     ...(m.omniHistory && m.omniHistory.length > 0 ? { omniHistory: [...m.omniHistory] } : {}),
@@ -1553,6 +1582,7 @@ export function buildJumpToRefTransition(model: Model, ref: string) {
       currentChapter: target.chap,
       navElevated: false,
       navShowTitle: false,
+      pillHidden: false,
       pendingScrollRef: target.vStart && !canScrollVerseNow ? target.vStart : null,
       chapterEditorDraft: model.currentChapter === target.chap ? model.chapterEditorDraft : null,
       openPanel: "none" as Panel,

@@ -198,6 +198,42 @@ struct PassageSheetView: View {
                     phraseRibbon(for: v, palette: p)
                 }
 
+                // Passage-level tags (from highlights, phrase marks, and matching rules)
+                if !details.passageTags.isEmpty {
+                    HStack(alignment: .center, spacing: 8) {
+                        Image(systemName: "tag")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(p.inkFaint)
+                        FlowLayout(spacing: 6) {
+                            ForEach(details.passageTags) { item in
+                                Button {
+                                    InterleafHaptics.soft()
+                                    store.omniInput = "artifacts where tag = \(item.tag)"
+                                    store.clearSelection()
+                                    store.openPanel = .omnibox
+                                } label: {
+                                    Text(item.tag)
+                                        .font(InterleafFonts.mono(11.5, weight: .medium))
+                                        .foregroundStyle(p.accentInk)
+                                        .padding(.horizontal, 9)
+                                        .padding(.vertical, 4)
+                                        .background(p.accentSoft, in: Capsule())
+                                        .overlay(
+                                            Capsule()
+                                                .strokeBorder(
+                                                    item.isAuto ? p.accent.opacity(0.45) : Color.clear,
+                                                    style: StrokeStyle(lineWidth: 1, dash: [3, 2])
+                                                )
+                                        )
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel(item.isAuto ? "Auto tag \(item.tag)" : "Tag \(item.tag)")
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 4)
+                }
+
                 // Active Quick Rule Builder (Strong's or Phrase)
                 if let qr = store.quickRule,
                    let info = StudyQueryEngine.describeQuickRule(
@@ -874,11 +910,12 @@ struct PassageSheetView: View {
             .filter { !details.existingLinkedRefs.contains($0) && $0 != selection.canonical }
 
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 10) {
-                TextField("Add a note…", text: $inlineDraft)
+            HStack(alignment: .bottom, spacing: 10) {
+                TextField("Add a note…", text: $inlineDraft, axis: .vertical)
                     .font(InterleafFonts.ui(15))
                     .foregroundStyle(p.ink)
                     .tint(p.accent)
+                    .lineLimit(1...6)
                     .focused($composerFocused)
                     .submitLabel(.send)
                     .onSubmit {
@@ -1474,12 +1511,61 @@ struct PassageSheetView: View {
 
     // MARK: - Helpers
 
+    struct PassageTagItem: Hashable, Identifiable {
+        let tag: String
+        let isAuto: Bool
+        var id: String { tag.lowercased() }
+    }
+
+    static func collectPassageTags(marks: [MarkArtifact], rules: [MarkArtifact]) -> [PassageTagItem] {
+        var order: [String] = []
+        var byKey: [String: (tag: String, hasExplicit: Bool)] = [:]
+
+        func upsert(_ rawTag: String, explicit: Bool) {
+            let key = rawTag.lowercased()
+            if var existing = byKey[key] {
+                if explicit { existing.hasExplicit = true }
+                byKey[key] = existing
+            } else {
+                order.append(key)
+                byKey[key] = (rawTag, explicit)
+            }
+        }
+
+        for m in marks {
+            let computed = Set((m.computedTags ?? []).map { $0.lowercased() })
+            for t in m.tags {
+                upsert(t, explicit: !computed.contains(t.lowercased()))
+            }
+        }
+        for rm in rules {
+            for t in rm.tags {
+                upsert(t, explicit: false)
+            }
+        }
+
+        var explicitItems: [PassageTagItem] = []
+        var autoItems: [PassageTagItem] = []
+        for key in order {
+            guard let item = byKey[key] else { continue }
+            let entry = PassageTagItem(tag: item.tag, isAuto: !item.hasExplicit)
+            if entry.isAuto {
+                autoItems.append(entry)
+            } else {
+                explicitItems.append(entry)
+            }
+        }
+        return explicitItems + autoItems
+    }
+
     private struct PassageDetails {
         var existingHumanMark: MarkArtifact?
+        var marks: [MarkArtifact] = []
         var notes: [NoteArtifact] = []
         var xrefs: [XrefArtifact] = []
         var incomingXrefs: [XrefArtifact] = []
         var rules: [MarkArtifact] = []
+        var passageTags: [PassageTagItem] = []
         var chains: [ChainHop] = []
         var strongs: [String] = []
         var existingLinkedRefs: Set<String> = []
@@ -1498,6 +1584,7 @@ struct PassageSheetView: View {
             }
         }
 
+        var seenMarks: Set<String> = []
         var seenNotes: Set<String> = []
         var seenXrefs: Set<String> = []
         var seenInXrefs: Set<String> = []
@@ -1508,6 +1595,8 @@ struct PassageSheetView: View {
         if selection.isChapterOrBook {
             for a in store.mergedDoc.artifacts {
                 switch a {
+                case .mark(let m) where m.ruleName == nil && m.ref == selection.canonical:
+                    if seenMarks.insert(m.id).inserted { d.marks.append(m) }
                 case .note(let n) where n.ref == selection.canonical:
                     if seenNotes.insert(n.id).inserted { d.notes.append(n) }
                 case .xref(let x):
@@ -1531,9 +1620,13 @@ struct PassageSheetView: View {
             for x in store.incomingXrefsByVerse[vr] ?? [] where !seenXrefs.contains(x.id) && seenInXrefs.insert(x.id).inserted {
                 d.incomingXrefs.append(x)
             }
-            for m in store.marksByVerse[vr] ?? [] where m.ruleName != nil {
-                let rk = "\(m.line):\(m.ruleName ?? "")"
-                if seenRules.insert(rk).inserted { d.rules.append(m) }
+            for m in store.marksByVerse[vr] ?? [] {
+                if m.ruleName != nil {
+                    let rk = "\(m.line):\(m.ruleName ?? "")"
+                    if seenRules.insert(rk).inserted { d.rules.append(m) }
+                } else if seenMarks.insert(m.id).inserted {
+                    d.marks.append(m)
+                }
             }
             for ch in LeafMutations.chainsContainingVerse(doc: store.mergedDoc, verseRef: vr) where seenChains.insert(ch.name).inserted {
                 d.chains.append(ch)
@@ -1543,6 +1636,7 @@ struct PassageSheetView: View {
             }
         }
 
+        d.passageTags = Self.collectPassageTags(marks: d.marks, rules: d.rules)
         for x in d.xrefs { d.existingLinkedRefs.insert(x.from); d.existingLinkedRefs.insert(x.to) }
         for x in d.incomingXrefs { d.existingLinkedRefs.insert(x.from); d.existingLinkedRefs.insert(x.to) }
         for n in d.notes { for r in n.inlineRefs { d.existingLinkedRefs.insert(r) } }

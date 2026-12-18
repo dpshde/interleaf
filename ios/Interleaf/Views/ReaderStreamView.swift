@@ -422,10 +422,16 @@ struct ReaderStreamView: View {
         let chapReadToday = chapReads.contains { $0.date == todayIso }
 
         if isNewBookBreak {
+            Color.clear.frame(height: 24)
             Rectangle()
                 .fill(p.border)
                 .frame(height: 1)
-                .padding(.bottom, 28)
+                .padding(.bottom, 52)
+        } else if chapIdx > 0 {
+            Rectangle()
+                .fill(p.border.opacity(0.65))
+                .frame(height: 0.5)
+                .padding(.bottom, 44)
         }
 
         // Chapter header row (clean book title + quiet read status)
@@ -638,7 +644,7 @@ struct ReaderStreamView: View {
             }
         }
 
-        Color.clear.frame(height: 42)
+        Color.clear.frame(height: 112)
     }
 
     private func readLabel(today: Bool, count: Int) -> String {

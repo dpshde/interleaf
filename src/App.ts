@@ -82,6 +82,7 @@ import {
   bookOpenIcon,
   buildJumpToRefTransition,
   currentNavOrigin,
+  type DockEdge,
   getDerivedWorkspace,
   I,
   icon,
@@ -318,10 +319,206 @@ const pullPrevChapterStream: Stream.Stream<Msg> = Stream.callback<Msg>(
     );
   }),
 );
+export function resolveNearestDockEdge(clientX: number, clientY: number, vw: number, vh: number): DockEdge {
+  const safeW = Math.max(1, vw);
+  const safeH = Math.max(1, vh);
+  const x = Math.max(0, Math.min(safeW, clientX));
+  const y = Math.max(0, Math.min(safeH, clientY));
+  const scores: ReadonlyArray<readonly [DockEdge, number]> = [
+    ["bottom", (safeH - y) / safeH],
+    ["top", y / safeH],
+    ["left", x / safeW],
+    ["right", (safeW - x) / safeW],
+  ];
+  let best = scores[0];
+  for (let i = 1; i < scores.length; i++) {
+    if (scores[i][1] < best[1]) best = scores[i];
+  }
+  return best[0];
+}
+
+/**
+ * 60fps pointer-drag gesture letting the reader drag `.float-dock` to any of the 4 screen edges
+ * (`bottom`, `top`, `left`, `right`). Flips orientation live toward vertical on left/right edges,
+ * displays a quiet Uncut Washi drop-zone indicator, and commits `Msg.SetDockEdge` on release.
+ */
+const dockEdgeDragStream: Stream.Stream<Msg> = Stream.callback<Msg>(
+  Effect.fnUntraced(function* (queue) {
+    if (typeof window === "undefined" || typeof document === "undefined") return;
+
+    const DRAG_THRESHOLD_PX = 8;
+    let tracking = false;
+    let dragging = false;
+    let pointerId = -1;
+    let startX = 0;
+    let startY = 0;
+    let dockEl: HTMLElement | null = null;
+    let previewEdge: DockEdge = "bottom";
+    let suppressClickUntil = 0;
+    let indicatorEl: HTMLDivElement | null = null;
+
+    const ensureIndicator = (): HTMLDivElement => {
+      if (indicatorEl && indicatorEl.isConnected) return indicatorEl;
+      const el = document.createElement("div");
+      el.className = "dock-snap-indicator";
+      el.setAttribute("aria-hidden", "true");
+      document.body.appendChild(el);
+      indicatorEl = el;
+      return el;
+    };
+
+    const cleanupVisuals = () => {
+      if (dockEl) {
+        dockEl.classList.remove("is-dragging-dock");
+        dockEl.style.left = "";
+        dockEl.style.top = "";
+        dockEl.style.right = "";
+        dockEl.style.bottom = "";
+        dockEl.style.transform = "";
+        delete dockEl.dataset.dragPreviewEdge;
+      }
+      document.body.classList.remove("is-dock-dragging");
+      if (indicatorEl) {
+        indicatorEl.classList.remove("is-visible");
+        delete indicatorEl.dataset.edge;
+      }
+    };
+
+    const onPointerDown = (ev: PointerEvent) => {
+      if (ev.pointerType === "mouse" && ev.button !== 0) return;
+      const target = ev.target;
+      if (!(target instanceof Element)) return;
+      if (target.closest(".popover-card")) return;
+      const dock = target.closest<HTMLElement>(".float-dock");
+      if (!dock || dock.classList.contains("has-popover")) return;
+
+      tracking = true;
+      dragging = false;
+      pointerId = ev.pointerId;
+      startX = ev.clientX;
+      startY = ev.clientY;
+      dockEl = dock;
+      const curEdge = dock.dataset.dockEdge;
+      previewEdge =
+        curEdge === "top" || curEdge === "left" || curEdge === "right" || curEdge === "bottom"
+          ? curEdge
+          : "bottom";
+    };
+
+    const onPointerMove = (ev: PointerEvent) => {
+      if (!tracking || ev.pointerId !== pointerId || !dockEl) return;
+      const dist = Math.hypot(ev.clientX - startX, ev.clientY - startY);
+      if (!dragging) {
+        if (dist < DRAG_THRESHOLD_PX) return;
+        dragging = true;
+        dockEl.classList.add("is-dragging-dock");
+        document.body.classList.add("is-dock-dragging");
+        try {
+          dockEl.setPointerCapture(ev.pointerId);
+        } catch {
+          // Ignore synthetic or detached pointer capture errors
+        }
+      }
+      if (ev.cancelable) ev.preventDefault();
+
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const edge = resolveNearestDockEdge(ev.clientX, ev.clientY, vw, vh);
+      previewEdge = edge;
+
+      const cx = Math.max(28, Math.min(vw - 28, ev.clientX));
+      const cy = Math.max(28, Math.min(vh - 28, ev.clientY));
+      dockEl.style.left = `${cx}px`;
+      dockEl.style.top = `${cy}px`;
+      dockEl.style.right = "auto";
+      dockEl.style.bottom = "auto";
+      dockEl.style.transform = "translate(-50%, -50%) scale(1.03)";
+      dockEl.dataset.dragPreviewEdge = edge;
+
+      const ind = ensureIndicator();
+      ind.dataset.edge = edge;
+      ind.classList.add("is-visible");
+    };
+
+    const finishDrag = (commit: boolean, ev: PointerEvent) => {
+      if (!tracking || ev.pointerId !== pointerId) return;
+      const wasDragging = dragging;
+      const targetEdge = previewEdge;
+      const activeDock = dockEl;
+      tracking = false;
+      dragging = false;
+      pointerId = -1;
+      if (activeDock) {
+        try {
+          if (activeDock.hasPointerCapture(ev.pointerId)) {
+            activeDock.releasePointerCapture(ev.pointerId);
+          }
+        } catch {
+          // Ignore release errors
+        }
+      }
+      cleanupVisuals();
+      dockEl = null;
+
+      if (wasDragging) {
+        suppressClickUntil = performance.now() + 140;
+        if (commit) {
+          Queue.offerUnsafe(queue, Msg.SetDockEdge({ edge: targetEdge }));
+        }
+      }
+    };
+
+    const onPointerUp = (ev: PointerEvent) => finishDrag(true, ev);
+    const onPointerCancel = (ev: PointerEvent) => finishDrag(false, ev);
+
+    const onClickCapture = (ev: MouseEvent) => {
+      if (performance.now() <= suppressClickUntil) {
+        ev.preventDefault();
+        ev.stopPropagation();
+      }
+    };
+
+    yield* Effect.acquireRelease(
+      Effect.sync(() => {
+        window.addEventListener("pointerdown", onPointerDown, { passive: true });
+        window.addEventListener("pointermove", onPointerMove, { passive: false });
+        window.addEventListener("pointerup", onPointerUp, { passive: true });
+        window.addEventListener("pointercancel", onPointerCancel, { passive: true });
+        window.addEventListener("click", onClickCapture, true);
+      }),
+      () =>
+        Effect.sync(() => {
+          window.removeEventListener("pointerdown", onPointerDown);
+          window.removeEventListener("pointermove", onPointerMove);
+          window.removeEventListener("pointerup", onPointerUp);
+          window.removeEventListener("pointercancel", onPointerCancel);
+          window.removeEventListener("click", onClickCapture, true);
+          cleanupVisuals();
+          indicatorEl?.remove();
+          indicatorEl = null;
+        }),
+    );
+  }),
+);
+
+let lastPillScrollY: number | null = null;
+let pillScrollAccum = 0;
+let lastChapterRevealAtMs = 0;
+
+function resetPillScrollState(withGrace = false): void {
+  lastPillScrollY = null;
+  pillScrollAccum = 0;
+  if (withGrace && typeof performance !== "undefined") {
+    lastChapterRevealAtMs = performance.now();
+  }
+}
+
 function checkScrollPosition(
   currentChapter: string,
   navElevated: boolean,
   navShowTitle: boolean,
+  pillHidden: boolean,
+  panelOpen: boolean,
 ): Msg | undefined {
   if (typeof window === "undefined" || typeof document === "undefined") return undefined;
   // Park Reader scroll tracking while full-page Raw mode is active.
@@ -329,7 +526,8 @@ function checkScrollPosition(
     return undefined;
   }
 
-  const elevated = window.scrollY > 6;
+  const y = Math.max(0, window.scrollY);
+  const elevated = y > 6;
   const sections = document.querySelectorAll<HTMLElement>(".chapter-section[data-chapter]");
   let active = currentChapter;
   let activeSectionEl: HTMLElement | null = null;
@@ -359,15 +557,61 @@ function checkScrollPosition(
       })()
     : elevated;
 
-  if (active !== currentChapter || elevated !== navElevated || showTitle !== navShowTitle) {
-    return Msg.ScrollViewportChanged({ chapter: active, elevated, showTitle });
+  const now = performance.now();
+  const docHeight = document.documentElement.scrollHeight;
+  const remaining = docHeight - (y + window.innerHeight);
+
+  let nextPillHidden = pillHidden;
+  if (panelOpen) {
+    nextPillHidden = false;
+    pillScrollAccum = 0;
+  } else if (active !== currentChapter) {
+    // Crossing / snapping into the next (or previous) chapter reveals the pill cleanly.
+    nextPillHidden = false;
+    pillScrollAccum = 0;
+    lastChapterRevealAtMs = now;
+  } else if (y <= 24 || (remaining < 48 && !document.querySelector(".scroll-sentinel"))) {
+    nextPillHidden = false;
+    pillScrollAccum = 0;
+  } else if (lastPillScrollY !== null) {
+    const dy = y - lastPillScrollY;
+    if (Math.abs(dy) >= 1) {
+      if (dy > 0) {
+        if (pillScrollAccum < 0) pillScrollAccum = 0;
+        if (now - lastChapterRevealAtMs > 650) {
+          pillScrollAccum += dy;
+          if (pillScrollAccum >= 24 && y > 48) {
+            nextPillHidden = true;
+          }
+        }
+      } else if (y + window.innerHeight <= docHeight + 2) {
+        if (pillScrollAccum > 0) pillScrollAccum = 0;
+        pillScrollAccum += dy;
+        if (pillScrollAccum <= -10) {
+          nextPillHidden = false;
+        }
+      }
+    }
+  }
+  lastPillScrollY = y;
+
+  if (
+    active !== currentChapter ||
+    elevated !== navElevated ||
+    showTitle !== navShowTitle ||
+    nextPillHidden !== pillHidden
+  ) {
+    return Msg.ScrollViewportChanged({
+      chapter: active,
+      elevated,
+      showTitle,
+      pillHidden: nextPillHidden,
+    });
   }
 
-  const now = performance.now();
   if (now - lastScrollAppendCheckMs < 120) return undefined;
   lastScrollAppendCheckMs = now;
 
-  const remaining = document.documentElement.scrollHeight - (window.scrollY + window.innerHeight);
   if (remaining < 600) {
     return Msg.AppendNextChapter();
   }
@@ -557,13 +801,15 @@ function renderInlineNote(
   );
 }
 
-type ShellMsgTag = "TogglePanel" | "SetViewMode" | "PickChapterBook" | "ClosePanels" | "SelectChapter" | "JumpToRef" | "NavBack" | "NavForward" | "AppendNextChapter" | "PrependPrevChapter" | "ScrollViewportChanged" | "OpenShareModal" | "CloseShareModal" | "SetShareScope" | "SetShareQuery" | "SetShareTitle" | "ToggleSharePreview" | "ShareLinkBuilt" | "CopyShareLink" | "OpenSharePreview" | "DismissWelcome" | "PreviewChapterStarter" | "DismissChapterStarter" | "FileDropHover" | "OpenGraphView" | "OpenRoute" | "StartBlankStudy" | "SetTranslation" | "SetV11n" | "SetLayout" | "SetMarginNotes" | "ToggleMarginNote" | "SetFont" | "SetTheme" | "ToggleTheme" | "AuthorDraftInput" | "CommitAuthor" | "StartRecordShortcut" | "CancelRecordShortcut" | "SetShortcutBinding" | "ResetShortcuts" | "DataHydrated" | "Noop";
+type ShellMsgTag = "TogglePanel" | "SetViewMode" | "SetDockEdge" | "PickChapterBook" | "ClosePanels" | "SelectChapter" | "JumpToRef" | "NavBack" | "NavForward" | "AppendNextChapter" | "PrependPrevChapter" | "ScrollViewportChanged" | "OpenShareModal" | "CloseShareModal" | "SetShareScope" | "SetShareQuery" | "SetShareTitle" | "ToggleSharePreview" | "ShareLinkBuilt" | "CopyShareLink" | "OpenSharePreview" | "DismissWelcome" | "PreviewChapterStarter" | "DismissChapterStarter" | "FileDropHover" | "OpenGraphView" | "OpenRoute" | "StartBlankStudy" | "SetTranslation" | "SetV11n" | "SetLayout" | "SetMarginNotes" | "ToggleMarginNote" | "SetFont" | "SetTheme" | "ToggleTheme" | "AuthorDraftInput" | "CommitAuthor" | "StartRecordShortcut" | "CancelRecordShortcut" | "SetShortcutBinding" | "ResetShortcuts" | "DataHydrated" | "Noop";
 
 const shellHandlers: AppHandlerMap<ShellMsgTag> = {
   TogglePanel: ($, { panel }) => {
     const next: Panel = $.model.openPanel === panel ? "none" : panel;
+    resetPillScrollState(false);
     const step = $.evolve({
       openPanel: next,
+      pillHidden: false,
       chapterPickerBook: null,
       ...(next === "script" ? { scriptTab: "source" as const } : {}),
       recordingShortcutId: null,
@@ -620,6 +866,7 @@ const shellHandlers: AppHandlerMap<ShellMsgTag> = {
       }
       const step = $.evolve({
         viewMode: "raw",
+        pillHidden: false,
         source: nextSource,
         chapterEditorDraft: nextSource !== $.model.source ? null : $.model.chapterEditorDraft,
         openPanel: "none",
@@ -634,14 +881,26 @@ const shellHandlers: AppHandlerMap<ShellMsgTag> = {
       });
       return cmds.length > 0 ? step.run(...cmds) : step;
     }
+    resetPillScrollState(true);
     return $.evolve({
       viewMode: "reader",
+      pillHidden: false,
+      findOpen: false,
+      findNotice: null,
       openPanel: $.model.openPanel === "order" || $.model.openPanel === "scope" ? ("none" as const) : $.model.openPanel,
       chapterPickerBook: null,
       editorFocused: false,
       editorCompleteOpen: false,
       editorCompleteIndex: 0,
     });
+  },
+  SetDockEdge: ($, { edge }) => {
+    if ($.model.dockEdge === edge) return $.model;
+    resetPillScrollState(true);
+    return $.evolve({
+      dockEdge: edge,
+      pillHidden: false,
+    }).run(persistCmd({ ...$.model, dockEdge: edge }));
   },
   PickChapterBook: ($, { book }) => $.evolve({ chapterPickerBook: book }),
   ClosePanels: ($) => {
@@ -669,6 +928,7 @@ const shellHandlers: AppHandlerMap<ShellMsgTag> = {
     return historyChanged ? step.run(persistCmd({ ...$.model, omniHistory: nextHistory })) : step;
   },
   SelectChapter: ($, { chapter }) => {
+    resetPillScrollState(true);
     const stream = initialStreamFor(chapter);
     const nextHistory =
       $.model.openPanel === "omni"
@@ -688,6 +948,7 @@ const shellHandlers: AppHandlerMap<ShellMsgTag> = {
       currentChapter: chapter,
       navElevated: false,
       navShowTitle: false,
+      pillHidden: false,
       pendingScrollRef: null,
       chapterEditorDraft: $.model.currentChapter === chapter ? $.model.chapterEditorDraft : null,
       omniHistory: nextHistory,
@@ -704,10 +965,12 @@ const shellHandlers: AppHandlerMap<ShellMsgTag> = {
   JumpToRef: ($, { ref }) => {
     const res = buildJumpToRefTransition($.model, ref);
     if (!res) return $.model;
+    resetPillScrollState(true);
     return $.evolve(res.patch).run(...res.cmds);
   },
   NavBack: ($) => {
     if ($.model.navBackStack.length === 0) return $.model;
+    resetPillScrollState(true);
     const target = $.model.navBackStack[$.model.navBackStack.length - 1];
     const nextBack = $.model.navBackStack.slice(0, -1);
     const cur = currentNavOrigin($.model);
@@ -728,6 +991,7 @@ const shellHandlers: AppHandlerMap<ShellMsgTag> = {
       currentChapter: target.chapter,
       navElevated: false,
       navShowTitle: false,
+      pillHidden: false,
       pendingScrollRef: targetVerse && !canScrollVerseNow ? targetVerse : null,
       chapterEditorDraft: $.model.currentChapter === target.chapter ? $.model.chapterEditorDraft : null,
       navBackStack: nextBack,
@@ -744,6 +1008,7 @@ const shellHandlers: AppHandlerMap<ShellMsgTag> = {
   },
   NavForward: ($) => {
     if ($.model.navForwardStack.length === 0) return $.model;
+    resetPillScrollState(true);
     const target = $.model.navForwardStack[$.model.navForwardStack.length - 1];
     const nextFwd = $.model.navForwardStack.slice(0, -1);
     const cur = currentNavOrigin($.model);
@@ -764,6 +1029,7 @@ const shellHandlers: AppHandlerMap<ShellMsgTag> = {
       currentChapter: target.chapter,
       navElevated: false,
       navShowTitle: false,
+      pillHidden: false,
       pendingScrollRef: targetVerse && !canScrollVerseNow ? targetVerse : null,
       chapterEditorDraft: $.model.currentChapter === target.chapter ? $.model.chapterEditorDraft : null,
       navBackStack: nextBack,
@@ -796,9 +1062,11 @@ const shellHandlers: AppHandlerMap<ShellMsgTag> = {
     if (!first) return $.model;
     const prev = prevLoadedChapter(first);
     if (!prev || $.model.visibleChapters.includes(prev)) return $.model;
+    resetPillScrollState(true);
     const step = $.evolve({
       visibleChapters: [prev, ...$.model.visibleChapters],
       currentChapter: prev,
+      pillHidden: false,
     });
     const cmds: AppCmd[] = [
       ...loadBooksForChapters([prev], $.model.translation),
@@ -806,15 +1074,17 @@ const shellHandlers: AppHandlerMap<ShellMsgTag> = {
     ];
     return step.run(...cmds);
   },
-  ScrollViewportChanged: ($, { chapter, elevated, showTitle }) =>
+  ScrollViewportChanged: ($, { chapter, elevated, showTitle, pillHidden }) =>
     $.model.currentChapter === chapter &&
     $.model.navElevated === elevated &&
-    $.model.navShowTitle === showTitle
+    $.model.navShowTitle === showTitle &&
+    $.model.pillHidden === pillHidden
       ? $.model
       : $.evolve({
           currentChapter: chapter,
           navElevated: elevated,
           navShowTitle: showTitle,
+          pillHidden,
         }),
 
   // Effortless drag-to-select multiple verses in sequence (plus Shift+Click!)
@@ -1195,6 +1465,14 @@ export const App = AppDef.make({
       currentChapter: startChapter,
       navElevated: false,
       navShowTitle: false,
+      pillHidden: false,
+      dockEdge:
+        saved?.dockEdge === "top" ||
+        saved?.dockEdge === "left" ||
+        saved?.dockEdge === "right" ||
+        saved?.dockEdge === "bottom"
+          ? saved.dockEdge
+          : "bottom",
       pendingScrollRef: urlTarget?.vStart && !VERSE_BY_REF.has(urlTarget.vStart) ? urlTarget.vStart : null,
       openPanel: "none",
       viewMode: "reader",
@@ -1230,6 +1508,15 @@ export const App = AppDef.make({
       editorFocused: false,
       editorCompleteOpen: false,
       editorCompleteIndex: 0,
+      findOpen: false,
+      findReplaceExpanded: false,
+      findQuery: "",
+      findReplace: "",
+      findCaseSensitive: false,
+      findWholeWord: false,
+      findUseRegex: false,
+      findActiveIndex: 0,
+      findNotice: null,
       copiedItem: null,
       welcomeDismissed: false,
       fileDropActive: false,
@@ -1391,9 +1678,42 @@ export const App = AppDef.make({
             "keydown",
             HtmlKeyboard.shortcuts([
               ...userShortcuts,
+              ...(model.viewMode === "raw" &&
+              !model.shareModalOpen &&
+              !model.engraveOpen &&
+              model.openPanel !== "omni"
+                ? [
+                    {
+                      key: "f",
+                      mod: true,
+                      alt: true,
+                      whileTyping: true,
+                      whileModal: true,
+                      message: Msg.OpenScriptFind({ withReplace: true }),
+                    },
+                    {
+                      key: "h",
+                      mod: true,
+                      whileTyping: true,
+                      whileModal: true,
+                      message: Msg.OpenScriptFind({ withReplace: true }),
+                    },
+                    {
+                      key: "f",
+                      mod: true,
+                      whileTyping: true,
+                      whileModal: true,
+                      message: Msg.OpenScriptFind({ withReplace: false }),
+                    },
+                  ]
+                : []),
               {
                 key: "Escape",
-                whileTyping: model.xrefPreview !== null || model.shareModalOpen || model.engraveOpen,
+                whileTyping:
+                  model.xrefPreview !== null ||
+                  model.shareModalOpen ||
+                  model.engraveOpen ||
+                  (model.viewMode === "raw" && model.findOpen),
                 whileModal: true,
                 message:
                   model.engraveOpen
@@ -1404,9 +1724,11 @@ export const App = AppDef.make({
                         ? Msg.CloseExportMenu()
                         : model.xrefPreview !== null
                           ? Msg.CloseXrefPreview()
-                          : model.openPanel !== "none"
-                            ? Msg.ClosePanels()
-                            : Msg.ClearSelection(),
+                          : model.viewMode === "raw" && model.findOpen
+                            ? Msg.CloseScriptFind()
+                            : model.openPanel !== "none"
+                              ? Msg.ClosePanels()
+                              : Msg.ClearSelection(),
               },
               ...(model.openPanel === "omni"
                 ? [
@@ -1474,7 +1796,13 @@ export const App = AppDef.make({
       HtmlSubscription.onDocument("pointerup", () => Msg.DocumentPointerUp()),
       HtmlSubscription.onDocument("pointercancel", () => Msg.DocumentPointerUp()),
       HtmlSubscription.onWindow("scroll", () =>
-        checkScrollPosition(model.currentChapter, model.navElevated, model.navShowTitle),
+        checkScrollPosition(
+          model.currentChapter,
+          model.navElevated,
+          model.navShowTitle,
+          model.pillHidden,
+          model.openPanel !== "none",
+        ),
       ),
       HtmlSubscription.onCustomEvent("interleaf:drop-hover", ({ detail }) =>
         typeof detail === "boolean" ? Msg.FileDropHover({ active: detail }) : undefined,
@@ -1524,6 +1852,12 @@ export const App = AppDef.make({
           error: ev.error ?? null,
         });
       }),
+      ...(!model.shareModalOpen &&
+      model.selAnchor === null &&
+      model.openPanel !== "omni" &&
+      model.openPanel !== "shortcuts"
+        ? [Subscription.make("dock-edge-drag", dockEdgeDragStream)]
+        : []),
       ...(model.openPanel === "none" &&
       model.selAnchor === null &&
       model.xrefPreview === null &&
@@ -1568,6 +1902,8 @@ export const App = AppDef.make({
     const prevChap = firstVisible ? prevLoadedChapter(firstVisible) : null;
     const nextChap = lastVisible ? nextLoadedChapter(lastVisible) : null;
     const isMultiVerseDrag = model.isDragging && model.selAnchor !== null && model.selAnchor !== model.selFocus;
+    const effectiveDockEdge: DockEdge =
+      model.viewMode === "raw" && model.dockEdge === "top" ? "bottom" : model.dockEdge;
 
     return h.div
       .class(
@@ -1575,6 +1911,7 @@ export const App = AppDef.make({
         `theme-${model.theme}`,
         `font-${model.font}`,
         model.viewMode === "raw" && "is-raw-mode",
+        model.viewMode === "reader" && effectiveDockEdge === "top" && "has-top-dock",
         model.openPanel === "script" && "is-script-open",
         isMultiVerseDrag && "is-dragging",
       )
@@ -1603,7 +1940,12 @@ export const App = AppDef.make({
               "float-dock",
               (model.openPanel === "chapter" || model.openPanel === "display" || model.openPanel === "script") &&
                 "has-popover",
+              model.pillHidden &&
+                model.viewMode === "reader" &&
+                model.openPanel === "none" &&
+                "is-scroll-hidden",
             )
+            .attr("data-dock-edge", effectiveDockEdge)
             .attr("aria-label", "Reader navigation and controls")
             .children(
               model.viewMode === "reader" && model.navBackStack.length > 0
@@ -1696,6 +2038,25 @@ export const App = AppDef.make({
                     .on("click", Msg.TogglePanel({ panel: "omni" }))
                     .children(icon(h, I.search, 15));
                 })(),
+                h.span
+                  .class("pill-drag-grip")
+                  .attr("title", "Drag to dock pill on any screen edge")
+                  .attr("aria-hidden", "true")
+                  .children(
+                    h.svg
+                      .attrs({
+                        viewBox: "0 0 10 14",
+                        width: "10",
+                        height: "14",
+                        fill: "currentColor",
+                        "aria-hidden": "true",
+                      })
+                      .children(
+                        h.path.attrs({
+                          d: "M2.5 2.5h1.6v1.6H2.5zm3.4 0h1.6v1.6H5.9zM2.5 6.2h1.6v1.6H2.5zm3.4 0h1.6v1.6H5.9zM2.5 9.9h1.6v1.6H2.5zm3.4 0h1.6v1.6H5.9z",
+                        }),
+                      ),
+                  ),
               ),
 
               // Whisper-quiet sibling FAB: toggles between Reader and Raw .leaf
@@ -2508,37 +2869,16 @@ export const App = AppDef.make({
                                     h.button
                                       .class("sidenote-toggle")
                                       .attr("type", "button")
-                                      .attr("aria-expanded", isExpanded ? "true" : "false")
-                                      .attr(
-                                        "aria-label",
-                                        isExpanded
-                                          ? `Hide margin ${noteCountLabel} on verse ${verseLabel}`
-                                          : `Preview margin ${noteCountLabel} on verse ${verseLabel}`,
-                                      )
-                                      .attr(
-                                        "title",
-                                        isExpanded
-                                          ? `Hide ${noteCountLabel} preview on v. ${verseLabel}`
-                                          : `Preview ${noteCountLabel} on v. ${verseLabel}`,
-                                      )
-                                      .on("click", Msg.ToggleMarginNote({ ref }))
+                                      .attr("aria-label", `Open margin ${noteCountLabel} for verse ${verseLabel}`)
+                                      .attr("title", `Open ${noteCountLabel} on v. ${verseLabel}`)
+                                      .on("click", Msg.OpenVerseDock({ ref }))
                                       .children(
                                         icon(h, I.note, 12),
                                         h.span.class("sn-num").children(verseLabel),
                                         notes.length > 1
                                           ? h.span.class("sn-count").children(`· ${notes.length}`)
                                           : null,
-                                        isExpanded
-                                          ? h.span.class("sn-hide-label").children(icon(h, I.caretUp, 11))
-                                          : null,
                                       ),
-                                    h.button
-                                      .class("sn-open-btn")
-                                      .attr("type", "button")
-                                      .attr("aria-label", `Open margin ${noteCountLabel} for verse ${verseLabel}`)
-                                      .attr("title", `Open full ${noteCountLabel} popup for v. ${verseLabel}`)
-                                      .on("click", Msg.OpenVerseDock({ ref }))
-                                      .children(icon(h, I.arrowUpRight, 12)),
                                   ),
                                 isExpanded
                                   ? h.div

@@ -83,6 +83,7 @@ export interface SavedCommit {
 export type SavedReadingFont = "newsreader" | "literata" | "sans" | "mono";
 export type SavedOrderMode = "recent" | "canonical" | "chronological";
 export type SavedMarginNotes = "markers" | "preview";
+export type SavedDockEdge = "bottom" | "top" | "left" | "right";
 
 export function normalizeSavedOrderMode(raw: string | undefined | null): SavedOrderMode {
   switch (raw) {
@@ -110,6 +111,7 @@ export interface SavedWorkspace {
   readonly theme: "paper" | "ink";
   readonly font?: SavedReadingFont;
   readonly orderMode?: SavedOrderMode;
+  readonly dockEdge?: SavedDockEdge;
   readonly authorId?: string;
   readonly keybindings?: Readonly<Record<string, string>>;
   readonly omniHistory?: readonly string[];
@@ -387,6 +389,7 @@ export const SaveWorkspace = Command.make(
       theme: Schema.Literals(["paper", "ink"]),
       font: Schema.Literals(["newsreader", "literata", "sans", "mono"]),
       orderMode: Schema.Literals(["recent", "canonical", "chronological"]),
+      dockEdge: Schema.Literals(["bottom", "top", "left", "right"]),
       authorId: Schema.String,
       keybindings: Schema.optional(Schema.Record(Schema.String, Schema.String)),
       omniHistory: Schema.optional(Schema.Array(Schema.String)),
@@ -1511,6 +1514,23 @@ export const CopyToClipboard = Command.make(
   ({ text }) =>
     Effect.sync(() => {
       void copyTextToClipboard(text);
+      return Component.noop;
+    }),
+);
+
+export const ScrollRawFindMatch = Command.make(
+  "ScrollRawFindMatch",
+  { args: { smooth: Schema.Boolean } },
+  ({ smooth }) =>
+    Effect.sync(() => {
+      if (typeof window !== "undefined" && typeof document !== "undefined") {
+        window.requestAnimationFrame(() => {
+          const active = document.querySelector<HTMLElement>(".raw-editor-host .code-find-match.is-active");
+          if (active) {
+            active.scrollIntoView({ block: "center", inline: "nearest", behavior: smooth ? "smooth" : "auto" });
+          }
+        });
+      }
       return Component.noop;
     }),
 );

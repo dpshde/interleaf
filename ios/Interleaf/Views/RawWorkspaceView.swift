@@ -15,6 +15,15 @@ struct RawWorkspaceView: View {
     @State private var lastSyncedChapter: String = ""
     @State private var cursorUTF16: Int = 0
     @State private var editorBridge = LeafEditorBridge()
+    @State private var findOpen: Bool = false
+    @State private var findReplaceExpanded: Bool = false
+    @State private var findQuery: String = ""
+    @State private var findReplace: String = ""
+    @State private var findCaseSensitive: Bool = false
+    @State private var findWholeWord: Bool = false
+    @State private var findUseRegex: Bool = false
+    @State private var findActiveIndex: Int = 0
+    @State private var findNotice: String? = nil
 
     private static let isoDayFormatter: DateFormatter = {
         let df = DateFormatter()
@@ -85,6 +94,27 @@ struct RawWorkspaceView: View {
 
                         Spacer()
 
+                        // Find & Replace Liquid Glass Circle Icon Button
+                        Button {
+                            InterleafHaptics.tap()
+                            withAnimation(.easeOut(duration: 0.16)) {
+                                findOpen.toggle()
+                                if findOpen {
+                                    store.rawScope = .all
+                                    findNotice = nil
+                                }
+                            }
+                        } label: {
+                            Image(systemName: "magnifyingglass")
+                                .font(.system(size: 14, weight: .medium))
+                                .foregroundStyle(findOpen ? p.accent : p.inkSoft)
+                                .frame(width: 36, height: 36)
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .glassEffect(.regular.interactive(), in: .circle)
+                        .accessibilityLabel(findOpen ? "Close find and replace" : "Find and replace in script")
+
                         // Format Liquid Glass Circle Icon Button
                         Button {
                             store.formatSource()
@@ -109,6 +139,29 @@ struct RawWorkspaceView: View {
             Rectangle().fill(p.border).frame(height: 1)
 
             let activeText = store.rawScope == .all ? store.source : chapterDraft
+            let findResult = findOpen && !findQuery.isEmpty
+                ? ScriptFindReplaceEngine.findAll(
+                    in: activeText,
+                    query: findQuery,
+                    caseSensitive: findCaseSensitive,
+                    wholeWord: findWholeWord,
+                    useRegex: findUseRegex
+                )
+                : ScriptFindResult(matches: [], error: nil)
+            let safeFindIdx = findResult.matches.isEmpty
+                ? 0
+                : ((findActiveIndex % findResult.matches.count) + findResult.matches.count) % findResult.matches.count
+
+            if findOpen {
+                rawFindReplaceBar(
+                    palette: p,
+                    activeText: activeText,
+                    result: findResult,
+                    activeIdx: safeFindIdx
+                )
+                Rectangle().fill(p.border).frame(height: 1)
+            }
+
             let activeFullLine = resolvedActiveFullLine(in: activeText)
             let isEditing = keyboardVisible || editorBridge.isEditing
             // Only show syntax hits on finished lines (never flag the line the user is actively typing on)
@@ -381,6 +434,263 @@ struct RawWorkspaceView: View {
             Rectangle().fill(p.border).frame(height: 1)
         }
     }
+
+    @ViewBuilder
+    private func rawFindReplaceBar(
+        palette p: ThemePalette,
+        activeText: String,
+        result: ScriptFindResult,
+        activeIdx: Int
+    ) -> some View {
+        let count = result.matches.count
+        let statusText: String = {
+            if result.error != nil { return "Regex err" }
+            if findQuery.isEmpty { return "" }
+            if count == 0 { return "0" }
+            return "\(activeIdx + 1)/\(count)"
+        }()
+
+        HStack(alignment: .top, spacing: 6) {
+            Button {
+                InterleafHaptics.tap()
+                withAnimation(.easeOut(duration: 0.14)) {
+                    findReplaceExpanded.toggle()
+                }
+            } label: {
+                Image(systemName: findReplaceExpanded ? "chevron.down" : "chevron.right")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(p.inkSoft)
+                    .frame(width: 22, height: 32)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(findReplaceExpanded ? "Hide replace" : "Show replace")
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    HStack(spacing: 4) {
+                        TextField("Find (e.g. human:reader)", text: $findQuery)
+                            .font(InterleafFonts.mono(13))
+                            .foregroundStyle(p.ink)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled(true)
+                            .submitLabel(.search)
+                            .onChange(of: findQuery) { _, _ in
+                                findActiveIndex = 0
+                                findNotice = nil
+                            }
+                            .onSubmit {
+                                stepFindMatch(delta: 1, matches: result.matches)
+                            }
+
+                        findOptionChip("Aa", isOn: findCaseSensitive, palette: p, label: "Match case") {
+                            findCaseSensitive.toggle()
+                            findActiveIndex = 0
+                            findNotice = nil
+                        }
+                        findOptionChip("ab", isOn: findWholeWord, palette: p, label: "Whole word", underline: true) {
+                            findWholeWord.toggle()
+                            findActiveIndex = 0
+                            findNotice = nil
+                        }
+                        findOptionChip(".*", isOn: findUseRegex, palette: p, label: "Use regular expression") {
+                            findUseRegex.toggle()
+                            findActiveIndex = 0
+                            findNotice = nil
+                        }
+                    }
+                    .padding(.horizontal, 8)
+                    .frame(height: 32)
+                    .background(p.bg, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .stroke(result.error != nil ? p.accent : p.borderStrong, lineWidth: 1)
+                    )
+
+                    if !statusText.isEmpty {
+                        Text(statusText)
+                            .font(InterleafFonts.mono(11, weight: .medium))
+                            .monospacedDigit()
+                            .foregroundStyle(result.error != nil || count == 0 ? p.accent : p.inkSoft)
+                            .lineLimit(1)
+                    }
+
+                    Button {
+                        stepFindMatch(delta: -1, matches: result.matches)
+                    } label: {
+                        Image(systemName: "chevron.up")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(count > 0 ? p.ink : p.inkFaint)
+                            .frame(width: 26, height: 28)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(count == 0)
+
+                    Button {
+                        stepFindMatch(delta: 1, matches: result.matches)
+                    } label: {
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(count > 0 ? p.ink : p.inkFaint)
+                            .frame(width: 26, height: 28)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(count == 0)
+                }
+
+                if findReplaceExpanded {
+                    HStack(spacing: 6) {
+                        TextField(
+                            findUseRegex ? "Replace ($1, \\n)" : "Replace (e.g. human:dylan)",
+                            text: $findReplace
+                        )
+                        .font(InterleafFonts.mono(13))
+                        .foregroundStyle(p.ink)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled(true)
+                        .padding(.horizontal, 8)
+                        .frame(height: 32)
+                        .background(p.bg, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .stroke(p.borderStrong, lineWidth: 1)
+                        )
+                        .onChange(of: findReplace) { _, _ in findNotice = nil }
+
+                        Button("Replace") {
+                            replaceCurrentMatch(in: activeText, matches: result.matches, activeIdx: activeIdx)
+                        }
+                        .font(InterleafFonts.ui(12, weight: .semibold))
+                        .foregroundStyle(p.ink)
+                        .padding(.horizontal, 9)
+                        .frame(height: 32)
+                        .background(p.bg, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .stroke(p.borderStrong, lineWidth: 1)
+                        )
+                        .buttonStyle(.plain)
+                        .disabled(count == 0 || result.error != nil)
+                        .opacity(count == 0 || result.error != nil ? 0.4 : 1)
+
+                        Button(count > 0 ? "All (\(count))" : "All") {
+                            replaceAllInScript()
+                        }
+                        .font(InterleafFonts.ui(12, weight: .semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(p.bg)
+                        .padding(.horizontal, 10)
+                        .frame(height: 32)
+                        .background(p.accent, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .buttonStyle(.plain)
+                        .disabled(count == 0 || result.error != nil)
+                        .opacity(count == 0 || result.error != nil ? 0.4 : 1)
+                    }
+                }
+
+                if let notice = findNotice {
+                    Text(notice)
+                        .font(InterleafFonts.ui(11.5, weight: .medium))
+                        .foregroundStyle(p.ok)
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(p.subtle)
+    }
+
+    @ViewBuilder
+    private func findOptionChip(
+        _ title: String,
+        isOn: Bool,
+        palette p: ThemePalette,
+        label: String,
+        underline: Bool = false,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button {
+            InterleafHaptics.select()
+            action()
+        } label: {
+            Text(title)
+                .font(InterleafFonts.mono(11, weight: .semibold))
+                .foregroundStyle(isOn ? p.accentInk : p.inkSoft)
+                .underline(underline, color: isOn ? p.accentInk : p.inkSoft)
+                .padding(.horizontal, 5)
+                .frame(height: 22)
+                .background(
+                    isOn ? p.accentSoft : Color.clear,
+                    in: RoundedRectangle(cornerRadius: 4, style: .continuous)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .stroke(isOn ? p.accent.opacity(0.65) : Color.clear, lineWidth: 1)
+                )
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+    }
+
+    private func stepFindMatch(delta: Int, matches: [NSRange]) {
+        guard !matches.isEmpty else { return }
+        InterleafHaptics.tap()
+        let next = ((findActiveIndex + delta) % matches.count + matches.count) % matches.count
+        findActiveIndex = next
+        editorBridge.scrollToRange(matches[next])
+    }
+
+    private func replaceCurrentMatch(in activeText: String, matches: [NSRange], activeIdx: Int) {
+        guard !matches.isEmpty, activeIdx < matches.count else { return }
+        guard let updated = ScriptFindReplaceEngine.replaceMatch(
+            in: activeText,
+            at: matches[activeIdx],
+            replacement: findReplace,
+            query: findQuery,
+            caseSensitive: findCaseSensitive,
+            wholeWord: findWholeWord,
+            useRegex: findUseRegex
+        ) else { return }
+        store.rawScope = .all
+        store.presetId = "saved"
+        store.source = updated
+        syncChapterDraft(force: true)
+        InterleafHaptics.tap()
+        let remaining = ScriptFindReplaceEngine.findAll(
+            in: updated,
+            query: findQuery,
+            caseSensitive: findCaseSensitive,
+            wholeWord: findWholeWord,
+            useRegex: findUseRegex
+        ).matches
+        if remaining.isEmpty {
+            findActiveIndex = 0
+            findNotice = "Replaced last match"
+        } else {
+            let nextIdx = min(activeIdx, remaining.count - 1)
+            findActiveIndex = nextIdx
+            editorBridge.scrollToRange(remaining[nextIdx])
+        }
+    }
+
+    private func replaceAllInScript() {
+        let res = ScriptFindReplaceEngine.replaceAll(
+            in: store.source,
+            query: findQuery,
+            replacement: findReplace,
+            caseSensitive: findCaseSensitive,
+            wholeWord: findWholeWord,
+            useRegex: findUseRegex
+        )
+        guard res.error == nil, res.count > 0 else { return }
+        store.rawScope = .all
+        store.presetId = "saved"
+        store.source = res.text
+        syncChapterDraft(force: true)
+        findActiveIndex = 0
+        findNotice = "Replaced \(res.count) occurrence\(res.count == 1 ? "" : "s")"
+        InterleafHaptics.success()
+    }
 }
 
 /// Direct imperative bridge from keyword rail taps into `LeafSyntaxEditor.Coordinator`,
@@ -397,6 +707,160 @@ final class LeafEditorBridge {
     func applyLegendInsert(_ item: ScriptLegendItem) {
         guard let coordinator, let tv = coordinator.textView else { return }
         coordinator.applyLegendInsert(item, in: tv)
+    }
+
+    func scrollToRange(_ range: NSRange) {
+        guard let tv = coordinator?.textView else { return }
+        let len = (tv.text as NSString).length
+        let clampedLoc = max(0, min(range.location, len))
+        let clampedLen = max(0, min(range.length, len - clampedLoc))
+        let safe = NSRange(location: clampedLoc, length: clampedLen)
+        tv.selectedRange = safe
+        tv.scrollRangeToVisible(safe)
+    }
+}
+
+struct ScriptFindResult {
+    let matches: [NSRange]
+    let error: String?
+}
+
+struct ScriptReplaceAllResult {
+    let text: String
+    let count: Int
+    let error: String?
+}
+
+/// Zero-dependency regex & plain-text Find/Replace engine matching Web's VS Code–grade Find/Replace bar.
+enum ScriptFindReplaceEngine {
+    static func compile(
+        query: String,
+        caseSensitive: Bool,
+        wholeWord: Bool,
+        useRegex: Bool
+    ) -> Result<NSRegularExpression, Error> {
+        let base = useRegex ? query : NSRegularExpression.escapedPattern(for: query)
+        let pattern: String
+        if wholeWord {
+            if !useRegex {
+                let startsWord = query.first.map { $0.isLetter || $0.isNumber || $0 == "_" } ?? false
+                let endsWord = query.last.map { $0.isLetter || $0.isNumber || $0 == "_" } ?? false
+                let left = startsWord ? "\\b" : "(?:^|(?<=\\s|[\\[\\](),\"']))"
+                let right = endsWord ? "\\b" : "(?:$|(?=\\s|[\\[\\](),\"']))"
+                pattern = "\(left)(?:\(base))\(right)"
+            } else {
+                pattern = "\\b(?:\(base))\\b"
+            }
+        } else {
+            pattern = base
+        }
+        var opts: NSRegularExpression.Options = [.anchorsMatchLines]
+        if !caseSensitive { opts.insert(.caseInsensitive) }
+        return Result { try NSRegularExpression(pattern: pattern, options: opts) }
+    }
+
+    private static func expandRegexEscapes(_ raw: String) -> String {
+        var out = ""
+        var i = raw.startIndex
+        while i < raw.endIndex {
+            let ch = raw[i]
+            let nextIdx = raw.index(after: i)
+            if ch == "\\", nextIdx < raw.endIndex {
+                let nx = raw[nextIdx]
+                if nx == "n" { out.append("\n"); i = raw.index(after: nextIdx); continue }
+                if nx == "t" { out.append("\t"); i = raw.index(after: nextIdx); continue }
+                if nx == "r" { out.append("\r"); i = raw.index(after: nextIdx); continue }
+                if nx == "\\" { out.append("\\\\"); i = raw.index(after: nextIdx); continue }
+            }
+            out.append(ch)
+            i = nextIdx
+        }
+        return out
+    }
+
+    static func findAll(
+        in text: String,
+        query: String,
+        caseSensitive: Bool,
+        wholeWord: Bool,
+        useRegex: Bool,
+        limit: Int = 10_000
+    ) -> ScriptFindResult {
+        guard !query.isEmpty else { return ScriptFindResult(matches: [], error: nil) }
+        switch compile(query: query, caseSensitive: caseSensitive, wholeWord: wholeWord, useRegex: useRegex) {
+        case .failure(let err):
+            return ScriptFindResult(matches: [], error: err.localizedDescription)
+        case .success(let regex):
+            let ns = text as NSString
+            let full = NSRange(location: 0, length: ns.length)
+            var ranges: [NSRange] = []
+            regex.enumerateMatches(in: text, options: [], range: full) { match, _, stop in
+                guard let m = match else { return }
+                ranges.append(m.range)
+                if ranges.count >= limit {
+                    stop.pointee = true
+                }
+            }
+            return ScriptFindResult(matches: ranges, error: nil)
+        }
+    }
+
+    static func replaceMatch(
+        in text: String,
+        at range: NSRange,
+        replacement: String,
+        query: String,
+        caseSensitive: Bool,
+        wholeWord: Bool,
+        useRegex: Bool
+    ) -> String? {
+        let ns = text as NSString
+        guard range.location >= 0, range.location + range.length <= ns.length else { return nil }
+        let repString: String
+        if useRegex {
+            guard case .success(let regex) = compile(
+                query: query,
+                caseSensitive: caseSensitive,
+                wholeWord: wholeWord,
+                useRegex: true
+            ) else { return nil }
+            let slice = ns.substring(with: range)
+            let tmpl = expandRegexEscapes(replacement)
+            repString = regex.stringByReplacingMatches(
+                in: slice,
+                options: [],
+                range: NSRange(location: 0, length: (slice as NSString).length),
+                withTemplate: tmpl
+            )
+        } else {
+            repString = replacement
+        }
+        return ns.replacingCharacters(in: range, with: repString)
+    }
+
+    static func replaceAll(
+        in text: String,
+        query: String,
+        replacement: String,
+        caseSensitive: Bool,
+        wholeWord: Bool,
+        useRegex: Bool
+    ) -> ScriptReplaceAllResult {
+        guard !query.isEmpty else { return ScriptReplaceAllResult(text: text, count: 0, error: nil) }
+        switch compile(query: query, caseSensitive: caseSensitive, wholeWord: wholeWord, useRegex: useRegex) {
+        case .failure(let err):
+            return ScriptReplaceAllResult(text: text, count: 0, error: err.localizedDescription)
+        case .success(let regex):
+            let ns = text as NSString
+            let full = NSRange(location: 0, length: ns.length)
+            let matches = regex.matches(in: text, options: [], range: full)
+            guard !matches.isEmpty else { return ScriptReplaceAllResult(text: text, count: 0, error: nil) }
+            let tmpl = useRegex
+                ? expandRegexEscapes(replacement)
+                : NSRegularExpression.escapedTemplate(for: replacement)
+            let updated = regex.stringByReplacingMatches(in: text, options: [], range: full, withTemplate: tmpl)
+            return ScriptReplaceAllResult(text: updated, count: matches.count, error: nil)
+        }
     }
 }
 

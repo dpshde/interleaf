@@ -559,6 +559,94 @@ export const passageModalHandlers: AppHandlerMap<PassageMsgTag> = {
   },
 };
 
+export interface PassageTagItem {
+  readonly tag: string;
+  readonly isAuto: boolean;
+  readonly fromMark: boolean;
+  readonly fromNote: boolean;
+  readonly fromRule: boolean;
+}
+
+/**
+ * Collects deduplicated tags across highlights (marks), notes, and matching rules
+ * on the selected verse/passage so every tag attached to a passage is visible in
+ * `.study-modal-body` — including mark-only tags like `mark gold #grace` or
+ * `mark underline "Abba, Father!" #adoption`.
+ */
+export function collectPassageTags(
+  marks: readonly MarkArtifact[],
+  notes: readonly NoteArtifact[],
+  rules: readonly MarkArtifact[],
+): readonly PassageTagItem[] {
+  const byKey = new Map<
+    string,
+    {
+      tag: string;
+      hasExplicit: boolean;
+      fromMark: boolean;
+      fromNote: boolean;
+      fromRule: boolean;
+    }
+  >();
+
+  const upsert = (
+    rawTag: string,
+    opts: { explicit: boolean; fromMark?: boolean; fromNote?: boolean; fromRule?: boolean },
+  ) => {
+    const key = rawTag.toLowerCase();
+    const cur = byKey.get(key);
+    if (cur) {
+      if (opts.explicit) cur.hasExplicit = true;
+      if (opts.fromMark) cur.fromMark = true;
+      if (opts.fromNote) cur.fromNote = true;
+      if (opts.fromRule) cur.fromRule = true;
+    } else {
+      byKey.set(key, {
+        tag: rawTag,
+        hasExplicit: opts.explicit,
+        fromMark: Boolean(opts.fromMark),
+        fromNote: Boolean(opts.fromNote),
+        fromRule: Boolean(opts.fromRule),
+      });
+    }
+  };
+
+  for (const m of marks) {
+    const computedSet = new Set((m.computedTags ?? []).map((t) => t.toLowerCase()));
+    for (const t of m.tags) {
+      const isComputed = computedSet.has(t.toLowerCase());
+      upsert(t, { explicit: !isComputed, fromMark: !isComputed, fromRule: isComputed });
+    }
+  }
+  for (const n of notes) {
+    const computedSet = new Set((n.computedTags ?? []).map((t) => t.toLowerCase()));
+    for (const t of n.tags) {
+      const isComputed = computedSet.has(t.toLowerCase());
+      upsert(t, { explicit: !isComputed, fromNote: !isComputed, fromRule: isComputed });
+    }
+  }
+  for (const rm of rules) {
+    for (const t of rm.tags) {
+      upsert(t, { explicit: false, fromRule: true });
+    }
+  }
+
+  const explicit: PassageTagItem[] = [];
+  const auto: PassageTagItem[] = [];
+  for (const item of byKey.values()) {
+    const entry: PassageTagItem = {
+      tag: item.tag,
+      isAuto: !item.hasExplicit,
+      fromMark: item.fromMark,
+      fromNote: item.fromNote,
+      fromRule: item.fromRule,
+    };
+    if (entry.isAuto) auto.push(entry);
+    else explicit.push(entry);
+  }
+  return [...explicit, ...auto];
+}
+
 export function renderPassageModal(
   h: Html.H<Msg>,
   model: Model,
@@ -570,6 +658,7 @@ export function renderPassageModal(
   if (!sel || model.isDragging || model.openPanel !== "none") return null;
   const {
     doc,
+    allMarks,
     allXrefs,
     allNotes,
     allTags,
@@ -582,7 +671,8 @@ export function renderPassageModal(
   } = ws;
     const selTouches = sel ? summarizeTouchDates(passageTouchHistory(doc, sel.canonical)) : [];
 
-    // Collect deduplicated notes, xrefs, incoming backlinks, chains, and Strong's across the selected ref/range!
+    // Collect deduplicated marks, notes, xrefs, incoming backlinks, chains, and Strong's across the selected ref/range!
+    const selMarks: MarkArtifact[] = [];
     const selNotes: NoteArtifact[] = [];
     const selXrefs: XrefArtifact[] = [];
     const selIncomingXrefs: XrefArtifact[] = [];
@@ -601,6 +691,11 @@ export function renderPassageModal(
       : undefined;
     if (sel) {
       if (sel.isChapterOrBook) {
+        for (const m of allMarks) {
+          if (!m.ruleName && m.ref === sel.canonical && !selMarks.some((x) => x.id === m.id)) {
+            selMarks.push(m);
+          }
+        }
         for (const n of allNotes) {
           if (n.ref === sel.canonical) selNotes.push(n);
         }
@@ -625,8 +720,12 @@ export function renderPassageModal(
           }
         }
         for (const m of marksByVerse.get(vr) ?? []) {
-          if (m.ruleName && !selRules.some((r) => r.line === m.line && r.ruleName === m.ruleName)) {
-            selRules.push(m);
+          if (m.ruleName) {
+            if (!selRules.some((r) => r.line === m.line && r.ruleName === m.ruleName)) {
+              selRules.push(m);
+            }
+          } else if (!selMarks.some((x) => x.id === m.id)) {
+            selMarks.push(m);
           }
         }
         for (const ch of chainsContainingVerse(doc, vr)) {
@@ -635,6 +734,7 @@ export function renderPassageModal(
         for (const s of VERSE_BY_REF.get(vr)?.strongs ?? []) selStrongs.add(s);
       }
     }
+    const selPassageTags = collectPassageTags(selMarks, selNotes, selRules);
 
     const matchedPhraseStrongs =
       sel && model.selectedPhrase
@@ -1145,6 +1245,30 @@ export function renderPassageModal(
                                 );
                               })()
                             : null,
+                          selPassageTags.length > 0
+                            ? h.div.class("dock-passage-tags").attr("aria-label", "Passage tags").children(
+                                h.span
+                                  .class("dock-passage-tags-ico")
+                                  .attr("aria-hidden", "true")
+                                  .children(icon(h, I.tag, 12)),
+                                ...selPassageTags.map((pt) => {
+                                  const sourceLabel = pt.isAuto
+                                    ? "Auto-tagged by rule"
+                                    : pt.fromMark && pt.fromNote
+                                      ? "Tagged on highlight & note"
+                                      : pt.fromMark
+                                        ? "Tagged on highlight"
+                                        : "Tagged on note";
+                                  return h.button
+                                    .key(`ptg:${pt.tag.toLowerCase()}`)
+                                    .class("dock-note-tag", pt.isAuto && "is-auto")
+                                    .attr("type", "button")
+                                    .attr("title", `${sourceLabel} · click to query ${pt.tag}`)
+                                    .on("click", Msg.OmniSetQuery({ query: `artifacts where tag = ${pt.tag}` }))
+                                    .children(pt.tag);
+                                }),
+                              )
+                            : null,
                           // Passage Omnibox: calm plain-prose input + `/` slash command palette + live intent pill
                           h.div.class("dock-composer-wrap").children(
                 h.form
@@ -1157,19 +1281,22 @@ export function renderPassageModal(
                         .attr("aria-hidden", "true")
                         .children(
                           ...(model.inlineDraft
-                            ? tools
-                              ? tools.tokenizeInlineInput(model.inlineDraft).map((tok, i) =>
-                                  tok.kind === "plain"
-                                    ? h.text(tok.text)
-                                    : h.span.key(`iq:${i}`).class(`tok-${tok.kind}`).children(tok.text),
-                                )
-                              : [h.text(model.inlineDraft)]
-                            : []),
+                            ? [
+                                ...(tools
+                                  ? tools.tokenizeInlineInput(model.inlineDraft).map((tok, i) =>
+                                      tok.kind === "plain"
+                                        ? h.text(tok.text)
+                                        : h.span.key(`iq:${i}`).class(`tok-${tok.kind}`).children(tok.text),
+                                    )
+                                  : [h.text(model.inlineDraft)]),
+                                ...(model.inlineDraft.endsWith("\n") ? [h.text("\u200b")] : []),
+                              ]
+                            : [h.text("\u200b")]),
                         ),
-                      h.input
+                      h.textarea
                         .ref(InlineInputRef)
                         .class("composer-field hl-input-raw")
-                        .attr("type", "text")
+                        .attr("rows", "1")
                         .attr("spellcheck", "false")
                         .attr("autocomplete", "off")
                         .attr("placeholder", "Write a note, or type / for commands…")
@@ -1179,15 +1306,17 @@ export function renderPassageModal(
                         )
                         .on(
                           "keydown",
-                          ({ key, composing }) => {
+                          ({ key, shift, composing }) => {
                             if (composing) return undefined;
                             if (inlineCompletions.length > 0) {
                               if (key === "ArrowDown") return Msg.InlineCompleteMove({ delta: 1 });
                               if (key === "ArrowUp") return Msg.InlineCompleteMove({ delta: -1 });
-                              if (key === "Tab" || key === "Enter") {
+                              if (key === "Tab" || (key === "Enter" && !shift)) {
                                 return Msg.InlineCompleteAccept({ index: model.inlineCompleteIndex });
                               }
                               if (key === "Escape") return Msg.InlineCompleteClose();
+                            } else if (key === "Enter" && !shift) {
+                              return Msg.SubmitInline();
                             } else if (key === "Escape") {
                               return Msg.ClearSelection();
                             }
@@ -1197,7 +1326,11 @@ export function renderPassageModal(
                         ),
                     ),
                     inlineIntent
-                      ? h.span.class(`intent-pill intent-${inlineIntent}`).children(`↵ ${inlineIntent}`)
+                      ? h.button
+                          .class(`intent-pill intent-${inlineIntent}`)
+                          .attr("type", "submit")
+                          .attr("title", `Save ${inlineIntent} (Enter)`)
+                          .children(`↵ ${inlineIntent}`)
                       : h.button
                           .class("slash-btn")
                           .attr("type", "button")
