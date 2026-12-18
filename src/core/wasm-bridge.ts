@@ -305,6 +305,7 @@ export interface ScriptLegendItem {
   readonly hint: string;
   readonly replaceStart: number;
   readonly replaceEnd: number;
+  readonly caretOffset?: number;
 }
 
 export interface ScriptLegend {

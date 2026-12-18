@@ -517,6 +517,7 @@ struct ScriptLegendItem: Codable, Sendable, Hashable, Identifiable {
     let hint: String
     let replaceStart: Int
     let replaceEnd: Int
+    let caretOffset: Int?
 }
 
 struct ScriptLegend: Codable, Sendable, Hashable {

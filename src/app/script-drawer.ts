@@ -499,14 +499,18 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
   },
   EditorCursorMoved: ($, { cursor }) => $.evolve({ editorCursor: cursor }),
   EditorFocusChanged: ($, { focused }) => $.evolve({ editorFocused: focused }),
-  EditorInsertLegendToken: ($, { insert, replaceStart, replaceEnd }) => {
+  EditorInsertLegendToken: ($, { insert, replaceStart, replaceEnd, caretOffset }) => {
     const activeText = getActiveEditorText($.model);
     const start = Math.max(0, Math.min(replaceStart, activeText.length));
     const end = Math.max(start, Math.min(replaceEnd, activeText.length));
     const nextActiveText = activeText.slice(0, start) + insert + activeText.slice(end);
-    const nextCur = insert.endsWith("[[]]")
-      ? start + insert.length - 2
-      : smartCaretAfterInsert(start, insert);
+    const rawCaret =
+      caretOffset !== undefined
+        ? caretOffset
+        : insert.endsWith("[[]]")
+          ? start + insert.length - 2
+          : smartCaretAfterInsert(start, insert);
+    const nextCur = Math.max(0, Math.min(rawCaret, nextActiveText.length));
     const isScoped = $.model.scriptScope !== "all";
     const key = scopeDraftKey($.model.scriptScope, $.model.currentChapter);
     const existingBase =
@@ -1455,6 +1459,7 @@ function renderRawEditorBody(
                         insert: item.insert,
                         replaceStart: item.replaceStart,
                         replaceEnd: item.replaceEnd,
+                        caretOffset: item.caretOffset,
                       }),
                       { preventDefault: true },
                     )

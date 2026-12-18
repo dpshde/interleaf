@@ -628,16 +628,9 @@ struct LeafSyntaxEditor: UIViewRepresentable {
             let insertNS = item.insert as NSString
             let updated = ns.replacingCharacters(in: range, with: item.insert)
 
-            let caretOffset: Int
-            if item.insert.hasSuffix("[[]]") {
-                caretOffset = start + insertNS.length - 2
-            } else if item.insert.hasSuffix("\"\"") {
-                caretOffset = start + insertNS.length - 1
-            } else if item.insert.hasSuffix("\"\" ") {
-                caretOffset = start + insertNS.length - 2
-            } else {
-                caretOffset = start + insertNS.length
-            }
+            let updatedNS = updated as NSString
+            let rawCaret = item.caretOffset ?? (start + insertNS.length)
+            let caretOffset = max(0, min(rawCaret, updatedNS.length))
 
             isUpdating = true
             let savedOffset = tv.contentOffset

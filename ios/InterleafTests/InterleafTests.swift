@@ -430,7 +430,10 @@ by human:dylan
         let metaSrc = "by human:dylan\n@ROM.8.1\n  mark gold ["
         let meta = InterleafFFI.suggestScriptKeywords(source: metaSrc, cursor: metaSrc.utf16.count, todayIso: "2026-12-17")
         XCTAssertEqual(meta.context, "metadata")
-        XCTAssertTrue(meta.items.contains { $0.token == "date" && $0.insert == "date 2026-12-17" })
+        XCTAssertTrue(meta.items.contains { $0.token == "date" && $0.insert == "date 2026-12-17]" })
+        let planMeta = meta.items.first { $0.token == "plan" }
+        XCTAssertEqual(planMeta?.insert, "plan \"\"]")
+        XCTAssertEqual(planMeta?.caretOffset, metaSrc.utf16.count + "plan \"".utf16.count)
 
         let atSrc = "by human:dylan\n@R"
         let anchor = InterleafFFI.suggestScriptKeywords(source: atSrc, cursor: atSrc.utf16.count, currentChapter: "ROM.8")
@@ -447,7 +450,7 @@ by human:dylan
         let withBracketToday = InterleafFFI.suggestScriptKeywords(source: bracketLine, cursor: bracketLine.utf16.count, todayIso: "2026-12-18")
         XCTAssertEqual(withBracketToday.items.first { $0.token == "today" }?.insert, ", date 2026-12-18]")
 
-        // In chapter view, `@` shortcut fills the full chapter (`@ROM.8`) directly
+        // In chapter view, `@` shortcut fills full chapter + newline + indent (`@ROM.8\n  `)
         let chapLegend = InterleafFFI.suggestScriptKeywords(
             source: "",
             cursor: 0,
@@ -455,9 +458,18 @@ by human:dylan
             todayIso: "2026-12-18",
             scope: "chapter"
         )
-        let chapAt = chapLegend.items.first { $0.kind == "sigil" }
-        XCTAssertEqual(chapAt?.token, "@ROM.8")
-        XCTAssertEqual(chapAt?.insert, "@ROM.8")
+        let chapAt = chapLegend.items.first { $0.token == "@ROM.8" }
+        XCTAssertEqual(chapAt?.insert, "@ROM.8\n  ")
+        XCTAssertEqual(chapAt?.caretOffset, "@ROM.8\n  ".utf16.count)
+        let chapPin = chapLegend.items.first { $0.token == "@ROM.8." }
+        XCTAssertEqual(chapPin?.insert, "@ROM.8.")
+
+        // `[rel]` on `xref_tail` closes the bracket and places caret inside quotes
+        let xrefTail = "by human:dylan\n@ROM.8.1\n  xref -> ISA.53.5 "
+        let xrefLegend = InterleafFFI.suggestScriptKeywords(source: xrefTail, cursor: xrefTail.utf16.count)
+        let relItem = xrefLegend.items.first { $0.token == "[rel]" }
+        XCTAssertEqual(relItem?.insert, "[rel \"\"]")
+        XCTAssertEqual(relItem?.caretOffset, xrefTail.utf16.count + "[rel \"".utf16.count)
     }
 
     func testOrderModeDefaultsToRecentAndMigratesLegacyModes() throws {

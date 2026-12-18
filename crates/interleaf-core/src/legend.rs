@@ -9,6 +9,47 @@ pub struct ScriptLegendItem {
     pub hint: String,
     pub replace_start_utf16: usize,
     pub replace_end_utf16: usize,
+    pub caret_offset_utf16: usize,
+}
+
+impl ScriptLegendItem {
+    fn new(
+        token: impl Into<String>,
+        insert: impl Into<String>,
+        kind: &'static str,
+        hint: impl Into<String>,
+        replace_start_utf16: usize,
+        replace_end_utf16: usize,
+    ) -> Self {
+        let insert = insert.into();
+        let caret_offset_utf16 = replace_start_utf16 + insert.encode_utf16().count();
+        Self {
+            token: token.into(),
+            insert,
+            kind,
+            hint: hint.into(),
+            replace_start_utf16,
+            replace_end_utf16,
+            caret_offset_utf16,
+        }
+    }
+
+    fn with_caret_back(mut self, back_utf16: usize) -> Self {
+        self.caret_offset_utf16 = self.caret_offset_utf16.saturating_sub(back_utf16);
+        self
+    }
+
+    fn with_caret_offset(mut self, caret_offset_utf16: usize) -> Self {
+        self.caret_offset_utf16 = caret_offset_utf16;
+        self
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RefTargetMode {
+    Anchor,
+    Xref,
+    Wikilink,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,6 +83,8 @@ impl ScriptLegend {
             push_json_usize(&mut out, item.replace_start_utf16);
             out.push_str(",\"replaceEnd\":");
             push_json_usize(&mut out, item.replace_end_utf16);
+            out.push_str(",\"caretOffset\":");
+            push_json_usize(&mut out, item.caret_offset_utf16);
             out.push('}');
         }
         out.push_str("]}");
@@ -70,17 +113,17 @@ const META_KEYS: &[(&str, &str, &str)] = &[
     ("confidence", "confidence 0.9", "AI confidence score"),
 ];
 
-const WHERE_TOKENS: &[(&str, &str, &str, &str)] = &[
-    ("strongs =", "strongs = ", "field", "Match Strong's lemma"),
-    ("text ~", "text ~ \"\"", "field", "Match verse text"),
-    ("tag =", "tag = #", "field", "Match artifact tag"),
-    ("ref in", "ref in ", "field", "Limit to passage scope"),
-    ("by =", "by = ", "field", "Filter by author"),
-    ("verified =", "verified = ", "field", "Filter verification state"),
-    ("and", "and ", "operator", "Combine conditions"),
-    ("or", "or ", "operator", "Alternate condition"),
-    ("not", "not ", "operator", "Negate condition"),
-    ("->", "-> ", "operator", "Rule action"),
+const WHERE_TOKENS: &[(&str, &str, &str, &str, usize)] = &[
+    ("strongs =", "strongs = ", "field", "Match Strong's lemma", 0),
+    ("text ~", "text ~ \"\" ", "field", "Match verse text", 2),
+    ("tag =", "tag = #", "field", "Match artifact tag", 0),
+    ("ref in", "ref in ", "field", "Limit to passage scope", 0),
+    ("by =", "by = ", "field", "Filter by author", 0),
+    ("verified =", "verified = ", "field", "Filter verification state", 0),
+    ("and", "and ", "operator", "Combine conditions", 0),
+    ("or", "or ", "operator", "Alternate condition", 0),
+    ("not", "not ", "operator", "Negate condition", 0),
+    ("->", "-> ", "operator", "Rule action", 0),
 ];
 
 const POPULAR_BOOKS: &[&str] = &["GEN", "PSA", "ISA", "MAT", "JHN", "ROM", "EPH", "HEB", "REV"];
@@ -233,38 +276,104 @@ fn matches_prefix(candidate: &str, partial: &str) -> bool {
     c.starts_with(&p)
 }
 
+fn finish_chapter_ref_item(
+    token: String,
+    ref_body: &str,
+    mode: RefTargetMode,
+    hint: String,
+    replace_start: usize,
+    replace_end: usize,
+    line_suffix: &str,
+) -> ScriptLegendItem {
+    match mode {
+        RefTargetMode::Anchor => ScriptLegendItem::new(
+            token,
+            format!("@{}\n  ", ref_body),
+            "sigil",
+            hint,
+            replace_start,
+            replace_end,
+        ),
+        RefTargetMode::Xref => ScriptLegendItem::new(
+            token,
+            format!("{} ", ref_body),
+            "sigil",
+            hint,
+            replace_start,
+            replace_end,
+        ),
+        RefTargetMode::Wikilink => {
+            if line_suffix.starts_with("]] ") {
+                let caret = replace_start + ref_body.encode_utf16().count() + 3;
+                ScriptLegendItem::new(token, ref_body, "sigil", hint, replace_start, replace_end)
+                    .with_caret_offset(caret)
+            } else if line_suffix.starts_with("]]") {
+                ScriptLegendItem::new(
+                    token,
+                    format!("{}]] ", ref_body),
+                    "sigil",
+                    hint,
+                    replace_start,
+                    replace_end + 2,
+                )
+            } else {
+                ScriptLegendItem::new(
+                    token,
+                    format!("{}]] ", ref_body),
+                    "sigil",
+                    hint,
+                    replace_start,
+                    replace_end,
+                )
+            }
+        }
+    }
+}
+
 fn book_ref_items(
     prefix_chars: &str,
-    with_at: bool,
+    mode: RefTargetMode,
     replace_start: usize,
     replace_end: usize,
     current_chapter: Option<&str>,
+    today: &str,
+    line_suffix: &str,
 ) -> Vec<ScriptLegendItem> {
     let mut items = Vec::new();
     let clean = prefix_chars.trim_start_matches('@').to_ascii_uppercase();
+    let with_at = mode == RefTargetMode::Anchor;
     let sigil = if with_at { "@" } else { "" };
 
     if clean.is_empty() {
         if let Some(ch) = current_chapter.filter(|c| !c.is_empty()) {
-            items.push(ScriptLegendItem {
-                token: format!("{}{}", sigil, ch),
-                insert: format!("{}{}", sigil, ch),
-                kind: "sigil",
-                hint: "Current chapter".to_string(),
-                replace_start_utf16: replace_start,
-                replace_end_utf16: replace_end,
-            });
+            items.push(finish_chapter_ref_item(
+                format!("{}{}", sigil, ch),
+                ch,
+                mode,
+                "Current chapter".to_string(),
+                replace_start,
+                replace_end,
+                line_suffix,
+            ));
+            items.push(ScriptLegendItem::new(
+                format!("{}{}.", sigil, ch),
+                format!("{}{}.", sigil, ch),
+                "sigil",
+                format!("Pin verse in {}", ch),
+                replace_start,
+                replace_end,
+            ));
         }
         for &code in POPULAR_BOOKS {
             if let Some(book) = lookup_book(code) {
-                items.push(ScriptLegendItem {
-                    token: format!("{}{}.", sigil, book.code),
-                    insert: format!("{}{}.", sigil, book.code),
-                    kind: "sigil",
-                    hint: book.name.to_string(),
-                    replace_start_utf16: replace_start,
-                    replace_end_utf16: replace_end,
-                });
+                items.push(ScriptLegendItem::new(
+                    format!("{}{}.", sigil, book.code),
+                    format!("{}{}.", sigil, book.code),
+                    "sigil",
+                    book.name,
+                    replace_start,
+                    replace_end,
+                ));
             }
             if items.len() >= 8 {
                 break;
@@ -277,89 +386,170 @@ fn book_ref_items(
     if let Some((book_part, rest)) = clean.split_once('.') {
         if let Some(book) = lookup_book(book_part) {
             if rest.is_empty() {
-                for ch in [1usize, 3, 5, 8].into_iter().filter(|&c| c <= book.chapters as usize) {
-                    items.push(ScriptLegendItem {
-                        token: format!("{}.{}", book.code, ch),
-                        insert: format!("{}{}.{}", sigil, book.code, ch),
-                        kind: "sigil",
-                        hint: format!("{} {}", book.name, ch),
-                        replace_start_utf16: replace_start,
-                        replace_end_utf16: replace_end,
-                    });
+                let mut chapters: Vec<usize> = Vec::new();
+                if let Some(cur) = current_chapter {
+                    if let Some((cur_bk, cur_ch)) = cur.split_once('.') {
+                        if cur_bk.eq_ignore_ascii_case(book.code) {
+                            if let Ok(num) = cur_ch.parse::<usize>() {
+                                if num >= 1 && num <= book.chapters as usize {
+                                    chapters.push(num);
+                                }
+                            }
+                        }
+                    }
+                }
+                for ch in [1usize, 3, 5, 8] {
+                    if ch <= book.chapters as usize && !chapters.contains(&ch) {
+                        chapters.push(ch);
+                    }
+                }
+                for ch in chapters.into_iter().take(4) {
+                    let ref_body = format!("{}.{}", book.code, ch);
+                    items.push(finish_chapter_ref_item(
+                        ref_body.clone(),
+                        &ref_body,
+                        mode,
+                        format!("{} {}", book.name, ch),
+                        replace_start,
+                        replace_end,
+                        line_suffix,
+                    ));
                 }
             } else if !rest.contains('.') {
-                // Chapter typed (@ROM.8): suggest verse `.1` or range `-` or next line
-                items.push(ScriptLegendItem {
-                    token: ".1".to_string(),
-                    insert: ".1".to_string(),
-                    kind: "operator",
-                    hint: "Pin to verse".to_string(),
-                    replace_start_utf16: replace_end,
-                    replace_end_utf16: replace_end,
-                });
-                items.push(ScriptLegendItem {
-                    token: "-".to_string(),
-                    insert: "-".to_string(),
-                    kind: "operator",
-                    hint: "Chapter range".to_string(),
-                    replace_start_utf16: replace_end,
-                    replace_end_utf16: replace_end,
-                });
-                if with_at {
-                    items.push(ScriptLegendItem {
-                        token: "↳ mark".to_string(),
-                        insert: "\n  mark ".to_string(),
-                        kind: "keyword",
-                        hint: "Start mark in block".to_string(),
-                        replace_start_utf16: replace_end,
-                        replace_end_utf16: replace_end,
-                    });
-                    items.push(ScriptLegendItem {
-                        token: "↳ note".to_string(),
-                        insert: "\n  note \"\"".to_string(),
-                        kind: "keyword",
-                        hint: "Start note in block".to_string(),
-                        replace_start_utf16: replace_end,
-                        replace_end_utf16: replace_end,
-                    });
+                // Chapter typed (@ROM.8): suggest verse `.1`, range `-`, or finished block statements
+                items.push(ScriptLegendItem::new(
+                    ".1",
+                    ".1",
+                    "operator",
+                    "Pin to verse",
+                    replace_end,
+                    replace_end,
+                ));
+                items.push(ScriptLegendItem::new(
+                    "-",
+                    "-",
+                    "operator",
+                    "Chapter range",
+                    replace_end,
+                    replace_end,
+                ));
+                match mode {
+                    RefTargetMode::Anchor => {
+                        items.push(ScriptLegendItem::new(
+                            "↳ mark",
+                            "\n  mark ",
+                            "keyword",
+                            "Start mark in block",
+                            replace_end,
+                            replace_end,
+                        ));
+                        items.push(
+                            ScriptLegendItem::new(
+                                "↳ note",
+                                "\n  note \"\"",
+                                "keyword",
+                                "Start note in block",
+                                replace_end,
+                                replace_end,
+                            )
+                            .with_caret_back(1),
+                        );
+                        items.push(ScriptLegendItem::new(
+                            "↳ xref",
+                            "\n  xref -> ",
+                            "keyword",
+                            "Link passage",
+                            replace_end,
+                            replace_end,
+                        ));
+                        items.push(ScriptLegendItem::new(
+                            "↳ read",
+                            format!("\n  read {} ", today),
+                            "keyword",
+                            "Log reading date",
+                            replace_end,
+                            replace_end,
+                        ));
+                    }
+                    RefTargetMode::Xref => {
+                        items.push(
+                            ScriptLegendItem::new(
+                                "[rel]",
+                                " [rel \"\"]",
+                                "meta",
+                                "Link relationship",
+                                replace_end,
+                                replace_end,
+                            )
+                            .with_caret_back(2),
+                        );
+                    }
+                    RefTargetMode::Wikilink => {}
                 }
             } else {
                 // Verse typed (@ROM.8.1): suggest verse range `-` or block statements
                 if !rest.contains('-') {
-                    items.push(ScriptLegendItem {
-                        token: "-".to_string(),
-                        insert: "-".to_string(),
-                        kind: "operator",
-                        hint: "Verse range".to_string(),
-                        replace_start_utf16: replace_end,
-                        replace_end_utf16: replace_end,
-                    });
+                    items.push(ScriptLegendItem::new(
+                        "-",
+                        "-",
+                        "operator",
+                        "Verse range",
+                        replace_end,
+                        replace_end,
+                    ));
                 }
-                if with_at {
-                    items.push(ScriptLegendItem {
-                        token: "↳ mark".to_string(),
-                        insert: "\n  mark ".to_string(),
-                        kind: "keyword",
-                        hint: "Highlight passage".to_string(),
-                        replace_start_utf16: replace_end,
-                        replace_end_utf16: replace_end,
-                    });
-                    items.push(ScriptLegendItem {
-                        token: "↳ note".to_string(),
-                        insert: "\n  note \"\"".to_string(),
-                        kind: "keyword",
-                        hint: "Add study note".to_string(),
-                        replace_start_utf16: replace_end,
-                        replace_end_utf16: replace_end,
-                    });
-                    items.push(ScriptLegendItem {
-                        token: "↳ xref".to_string(),
-                        insert: "\n  xref -> ".to_string(),
-                        kind: "keyword",
-                        hint: "Link passage".to_string(),
-                        replace_start_utf16: replace_end,
-                        replace_end_utf16: replace_end,
-                    });
+                match mode {
+                    RefTargetMode::Anchor => {
+                        items.push(ScriptLegendItem::new(
+                            "↳ mark",
+                            "\n  mark ",
+                            "keyword",
+                            "Highlight passage",
+                            replace_end,
+                            replace_end,
+                        ));
+                        items.push(
+                            ScriptLegendItem::new(
+                                "↳ note",
+                                "\n  note \"\"",
+                                "keyword",
+                                "Add study note",
+                                replace_end,
+                                replace_end,
+                            )
+                            .with_caret_back(1),
+                        );
+                        items.push(ScriptLegendItem::new(
+                            "↳ xref",
+                            "\n  xref -> ",
+                            "keyword",
+                            "Link passage",
+                            replace_end,
+                            replace_end,
+                        ));
+                        items.push(ScriptLegendItem::new(
+                            "↳ read",
+                            format!("\n  read {} ", today),
+                            "keyword",
+                            "Log reading date",
+                            replace_end,
+                            replace_end,
+                        ));
+                    }
+                    RefTargetMode::Xref => {
+                        items.push(
+                            ScriptLegendItem::new(
+                                "[rel]",
+                                " [rel \"\"]",
+                                "meta",
+                                "Link relationship",
+                                replace_end,
+                                replace_end,
+                            )
+                            .with_caret_back(2),
+                        );
+                    }
+                    RefTargetMode::Wikilink => {}
                 }
             }
             return items;
@@ -370,14 +560,14 @@ fn book_ref_items(
         if book.code.starts_with(&clean)
             || book.name.to_ascii_uppercase().starts_with(&clean)
         {
-            items.push(ScriptLegendItem {
-                token: format!("{}{}.", sigil, book.code),
-                insert: format!("{}{}.", sigil, book.code),
-                kind: "sigil",
-                hint: book.name.to_string(),
-                replace_start_utf16: replace_start,
-                replace_end_utf16: replace_end,
-            });
+            items.push(ScriptLegendItem::new(
+                format!("{}{}.", sigil, book.code),
+                format!("{}{}.", sigil, book.code),
+                "sigil",
+                book.name,
+                replace_start,
+                replace_end,
+            ));
             if items.len() >= 8 {
                 break;
             }
@@ -402,14 +592,14 @@ fn tag_items(
     let mut out = Vec::new();
     for tag in candidates {
         if clean == "#" || tag.to_ascii_lowercase().starts_with(&clean) {
-            out.push(ScriptLegendItem {
-                token: tag.clone(),
-                insert: format!("{} ", tag),
-                kind: "sigil",
-                hint: "Topic tag".to_string(),
-                replace_start_utf16: replace_start,
-                replace_end_utf16: replace_end,
-            });
+            out.push(ScriptLegendItem::new(
+                tag.clone(),
+                format!("{} ", tag),
+                "sigil",
+                "Topic tag",
+                replace_start,
+                replace_end,
+            ));
             if out.len() >= 8 {
                 break;
             }
@@ -423,19 +613,20 @@ fn actor_items(
     partial: &str,
     replace_start: usize,
     replace_end: usize,
+    suffix: &str,
 ) -> Vec<ScriptLegendItem> {
     let mut items = Vec::new();
     let doc_actors = collect_document_actors(source);
     for actor in &doc_actors {
         if matches_prefix(actor, partial) {
-            items.push(ScriptLegendItem {
-                token: actor.clone(),
-                insert: format!("{} ", actor),
-                kind: "value",
-                hint: "Document author".to_string(),
-                replace_start_utf16: replace_start,
-                replace_end_utf16: replace_end,
-            });
+            items.push(ScriptLegendItem::new(
+                actor.clone(),
+                format!("{}{}", actor, suffix),
+                "value",
+                "Document author",
+                replace_start,
+                replace_end,
+            ));
         }
     }
     for (tok, ins, hint) in [
@@ -443,14 +634,14 @@ fn actor_items(
         ("ai:", "ai:", "AI model prefix"),
     ] {
         if matches_prefix(tok, partial) {
-            items.push(ScriptLegendItem {
-                token: tok.to_string(),
-                insert: ins.to_string(),
-                kind: "keyword",
-                hint: hint.to_string(),
-                replace_start_utf16: replace_start,
-                replace_end_utf16: replace_end,
-            });
+            items.push(ScriptLegendItem::new(
+                tok,
+                ins,
+                "keyword",
+                hint,
+                replace_start,
+                replace_end,
+            ));
         }
     }
     items
@@ -460,13 +651,8 @@ fn style_items(partial: &str, replace_start: usize, replace_end: usize) -> Vec<S
     MARK_STYLES
         .iter()
         .filter(|(s, _)| matches_prefix(s, partial))
-        .map(|(s, hint)| ScriptLegendItem {
-            token: (*s).to_string(),
-            insert: format!("{} ", s),
-            kind: "style",
-            hint: (*hint).to_string(),
-            replace_start_utf16: replace_start,
-            replace_end_utf16: replace_end,
+        .map(|(s, hint)| {
+            ScriptLegendItem::new(*s, format!("{} ", s), "style", *hint, replace_start, replace_end)
         })
         .collect()
 }
@@ -508,28 +694,28 @@ fn today_chip_for_line(
             } else {
                 line_start_utf16 + byte_to_utf16(full_line, after_kw + 1)
             };
-            return Some(ScriptLegendItem {
-                token: "today".to_string(),
-                insert: if need_space { format!(" {}", today) } else { today.to_string() },
-                kind: "value",
-                hint: format!("Set date to {}", today),
-                replace_start_utf16: ins_pos,
-                replace_end_utf16: ins_pos,
-            });
+            return Some(ScriptLegendItem::new(
+                "today",
+                if need_space { format!(" {}", today) } else { today.to_string() },
+                "value",
+                format!("Set date to {}", today),
+                ins_pos,
+                ins_pos,
+            ));
         }
         let val_start_byte = full_line[after_kw..]
             .find(|c: char| !c.is_whitespace())
             .map(|o| after_kw + o)
             .unwrap_or(trimmed_end);
         let start_u16 = line_start_utf16 + byte_to_utf16(full_line, val_start_byte);
-        return Some(ScriptLegendItem {
-            token: "today".to_string(),
-            insert: today.to_string(),
-            kind: "value",
-            hint: format!("Update date to {}", today),
-            replace_start_utf16: start_u16,
-            replace_end_utf16: end_u16,
-        });
+        return Some(ScriptLegendItem::new(
+            "today",
+            today,
+            "value",
+            format!("Update date to {}", today),
+            start_u16,
+            end_u16,
+        ));
     }
 
     // `read` line — appends today's ISO date before any trailing `[plan ...]` bracket
@@ -552,14 +738,14 @@ fn today_chip_for_line(
         } else {
             format!(" {}", today)
         };
-        return Some(ScriptLegendItem {
-            token: "today".to_string(),
+        return Some(ScriptLegendItem::new(
+            "today",
             insert,
-            kind: "value",
-            hint: format!("Add {} to read log", today),
-            replace_start_utf16: insert_u16,
-            replace_end_utf16: insert_u16,
-        });
+            "value",
+            format!("Add {} to read log", today),
+            insert_u16,
+            insert_u16,
+        ));
     }
 
     // Statement / rule / chain lines — stamp `[date YYYY-MM-DD]` cleanly
@@ -596,14 +782,14 @@ fn today_chip_for_line(
             } else {
                 format!(", date {}]", today)
             };
-            return Some(ScriptLegendItem {
-                token: "today".to_string(),
+            return Some(ScriptLegendItem::new(
+                "today",
                 insert,
-                kind: "value",
-                hint: format!("Add [date {}] to line", today),
-                replace_start_utf16: close_u16,
-                replace_end_utf16: close_u16 + 1,
-            });
+                "value",
+                format!("Add [date {}] to line", today),
+                close_u16,
+                close_u16 + 1,
+            ));
         } else {
             let end_u16 = line_start_utf16 + byte_to_utf16(full_line, trimmed_end);
             let trimmed_in = inside.trim();
@@ -614,26 +800,26 @@ fn today_chip_for_line(
             } else {
                 format!(", date {}]", today)
             };
-            return Some(ScriptLegendItem {
-                token: "today".to_string(),
+            return Some(ScriptLegendItem::new(
+                "today",
                 insert,
-                kind: "value",
-                hint: format!("Add date {} and close bracket", today),
-                replace_start_utf16: end_u16,
-                replace_end_utf16: end_u16,
-            });
+                "value",
+                format!("Add date {} and close bracket", today),
+                end_u16,
+                end_u16,
+            ));
         }
     }
 
     let end_u16 = line_start_utf16 + byte_to_utf16(full_line, trimmed_end);
-    Some(ScriptLegendItem {
-        token: "today".to_string(),
-        insert: format!(" [date {}]", today),
-        kind: "value",
-        hint: format!("Add [date {}] to line", today),
-        replace_start_utf16: end_u16,
-        replace_end_utf16: end_u16,
-    })
+    Some(ScriptLegendItem::new(
+        "today",
+        format!(" [date {}]", today),
+        "value",
+        format!("Add [date {}] to line", today),
+        end_u16,
+        end_u16,
+    ))
 }
 
 fn find_first_unquoted_byte(s: &str, needle: u8) -> Option<usize> {
@@ -727,6 +913,7 @@ pub fn suggest_script_keywords_scoped(
         cursor_byte,
         clamped_u16,
         line_start_byte,
+        line_end_byte,
         line_start_utf16,
         current_chapter,
         today,
@@ -758,21 +945,35 @@ fn suggest_script_keywords_inner(
     cursor_byte: usize,
     clamped_u16: usize,
     line_start_byte: usize,
+    line_end_byte: usize,
     line_start_utf16: usize,
     current_chapter: Option<&str>,
     today: &str,
     scope: Option<&str>,
 ) -> ScriptLegend {
     let line_prefix = &source[line_start_byte..cursor_byte];
+    let line_suffix = &source[cursor_byte..line_end_byte];
     let before_line = &source[..line_start_byte];
 
     let scoped_at = match (scope, current_chapter.filter(|c| !c.is_empty())) {
-        (Some("chapter"), Some(ch)) => (format!("@{}", ch), format!("@{}", ch), format!("New block in {}", ch)),
+        (Some("chapter"), Some(ch)) => (
+            format!("@{}", ch),
+            format!("@{}\n  ", ch),
+            format!("New block in {}", ch),
+        ),
         (Some("book"), Some(ch)) => {
             let bk = ch.split('.').next().unwrap_or(ch);
             (format!("@{}.", bk), format!("@{}.", bk), format!("New block in {}", bk))
         }
         _ => ("@".to_string(), "@".to_string(), "Passage block".to_string()),
+    };
+    let scoped_verse_pin = match (scope, current_chapter.filter(|c| !c.is_empty())) {
+        (Some("chapter"), Some(ch)) => Some((
+            format!("@{}.", ch),
+            format!("@{}.", ch),
+            format!("Pin verse in {}", ch),
+        )),
+        _ => None,
     };
 
     let (active_anchor, seen_body) = find_active_anchor(before_line);
@@ -785,22 +986,23 @@ fn suggest_script_keywords_inner(
             context: "comment",
             label: "Comment".to_string(),
             items: vec![
-                ScriptLegendItem {
-                    token: format!("↵ {}", scoped_at.0),
-                    insert: format!("\n{}", scoped_at.1),
-                    kind: "sigil",
-                    hint: scoped_at.2,
-                    replace_start_utf16: clamped_u16,
-                    replace_end_utf16: clamped_u16,
-                },
-                ScriptLegendItem {
-                    token: "↵ rule".to_string(),
-                    insert: "\nrule ".to_string(),
-                    kind: "keyword",
-                    hint: "New smart rule".to_string(),
-                    replace_start_utf16: clamped_u16,
-                    replace_end_utf16: clamped_u16,
-                },
+                ScriptLegendItem::new(
+                    format!("↵ {}", scoped_at.0),
+                    format!("\n{}", scoped_at.1),
+                    "sigil",
+                    scoped_at.2,
+                    clamped_u16,
+                    clamped_u16,
+                ),
+                ScriptLegendItem::new(
+                    "↵ rule",
+                    "\nrule \"\" ",
+                    "keyword",
+                    "New smart rule",
+                    clamped_u16,
+                    clamped_u16,
+                )
+                .with_caret_back(2),
             ],
         };
     }
@@ -813,15 +1015,24 @@ fn suggest_script_keywords_inner(
             let after_wl = &line_prefix[wl_pos + 2..];
             if !after_wl.contains("]]") {
                 let rep_start = line_start_utf16 + byte_to_utf16(line_prefix, wl_pos + 2);
-                let mut items = book_ref_items(after_wl, false, rep_start, clamped_u16, current_chapter);
-                items.push(ScriptLegendItem {
-                    token: "]]".to_string(),
-                    insert: "]]".to_string(),
-                    kind: "operator",
-                    hint: "Close passage link".to_string(),
-                    replace_start_utf16: clamped_u16,
-                    replace_end_utf16: clamped_u16,
-                });
+                let mut items = book_ref_items(
+                    after_wl,
+                    RefTargetMode::Wikilink,
+                    rep_start,
+                    clamped_u16,
+                    current_chapter,
+                    today,
+                    line_suffix,
+                );
+                let close_wl = if line_suffix.starts_with("]] ") {
+                    ScriptLegendItem::new("]]", "", "operator", "Close passage link", clamped_u16, clamped_u16)
+                        .with_caret_offset(clamped_u16 + 3)
+                } else if line_suffix.starts_with("]]") {
+                    ScriptLegendItem::new("]]", "]] ", "operator", "Close passage link", clamped_u16, clamped_u16 + 2)
+                } else {
+                    ScriptLegendItem::new("]]", "]] ", "operator", "Close passage link", clamped_u16, clamped_u16)
+                };
+                items.push(close_wl);
                 return ScriptLegend {
                     context: "wikilink",
                     label: "Inline link [[…]]".to_string(),
@@ -829,26 +1040,28 @@ fn suggest_script_keywords_inner(
                 };
             }
         }
+        let close_quote = if line_suffix.starts_with("\" ") {
+            ScriptLegendItem::new("\"", "", "operator", "Close quote", clamped_u16, clamped_u16)
+                .with_caret_offset(clamped_u16 + 2)
+        } else if line_suffix.starts_with('"') {
+            ScriptLegendItem::new("\"", "\" ", "operator", "Close quote", clamped_u16, clamped_u16 + 1)
+        } else {
+            ScriptLegendItem::new("\"", "\" ", "operator", "Close quote", clamped_u16, clamped_u16)
+        };
         return ScriptLegend {
             context: "string",
             label: "Quoted text".to_string(),
             items: vec![
-                ScriptLegendItem {
-                    token: "[[…]]".to_string(),
-                    insert: "[[]]".to_string(),
-                    kind: "sigil",
-                    hint: "Link passage inside note".to_string(),
-                    replace_start_utf16: clamped_u16,
-                    replace_end_utf16: clamped_u16,
-                },
-                ScriptLegendItem {
-                    token: "\"".to_string(),
-                    insert: "\" ".to_string(),
-                    kind: "operator",
-                    hint: "Close quote".to_string(),
-                    replace_start_utf16: clamped_u16,
-                    replace_end_utf16: clamped_u16,
-                },
+                ScriptLegendItem::new(
+                    "[[…]]",
+                    "[[]] ",
+                    "sigil",
+                    "Link passage inside note",
+                    clamped_u16,
+                    clamped_u16,
+                )
+                .with_caret_back(3),
+                close_quote,
             ],
         };
     }
@@ -860,36 +1073,38 @@ fn suggest_script_keywords_inner(
         let seg = seg_raw.trim_start();
         let seg_ends_space = seg_raw.ends_with(' ') || seg_raw.ends_with('\t');
         let seg_tokens: Vec<&str> = seg.split_whitespace().collect();
+        let has_close_bracket = line_suffix.contains(']');
+        let close_br = if has_close_bracket { "" } else { "]" };
+        let close_br_chip = || {
+            if line_suffix.starts_with("] ") {
+                ScriptLegendItem::new("]", "", "operator", "Close metadata", clamped_u16, clamped_u16)
+                    .with_caret_offset(clamped_u16 + 2)
+            } else if line_suffix.starts_with(']') {
+                ScriptLegendItem::new("]", "] ", "operator", "Close metadata", clamped_u16, clamped_u16 + 1)
+            } else {
+                ScriptLegendItem::new("]", "] ", "operator", "Close metadata", clamped_u16, clamped_u16)
+            }
+        };
 
         if seg_tokens.is_empty() || (seg_tokens.len() == 1 && !seg_ends_space) {
             let mut items: Vec<ScriptLegendItem> = META_KEYS
                 .iter()
                 .filter(|(k, _, _)| matches_prefix(k, partial_word))
                 .map(|(k, ins, hint)| {
-                    let insert = if *k == "date" {
-                        format!("date {}", today)
-                    } else {
-                        (*ins).to_string()
+                    let (insert, back) = match *k {
+                        "date" => (format!("date {}{}", today, close_br), 0),
+                        "plan" => (format!("plan \"\"{}", close_br), 1 + close_br.len()),
+                        "rel" => (format!("rel \"\"{}", close_br), 1 + close_br.len()),
+                        "tr" => (format!("tr BSB{}", close_br), 0),
+                        "confidence" => (format!("confidence 0.9{}", close_br), 0),
+                        _ => ((*ins).to_string(), 0),
                     };
-                    ScriptLegendItem {
-                        token: (*k).to_string(),
-                        insert,
-                        kind: "meta",
-                        hint: (*hint).to_string(),
-                        replace_start_utf16: word_start_u16,
-                        replace_end_utf16: word_end_u16,
-                    }
+                    ScriptLegendItem::new(*k, insert, "meta", *hint, word_start_u16, word_end_u16)
+                        .with_caret_back(back)
                 })
                 .collect();
             if !inside.trim().is_empty() && partial_word.is_empty() {
-                items.push(ScriptLegendItem {
-                    token: "]".to_string(),
-                    insert: "]".to_string(),
-                    kind: "operator",
-                    hint: "Close metadata".to_string(),
-                    replace_start_utf16: clamped_u16,
-                    replace_end_utf16: clamped_u16,
-                });
+                items.push(close_br_chip());
             }
             return ScriptLegend {
                 context: "metadata",
@@ -904,98 +1119,91 @@ fn suggest_script_keywords_inner(
         let items = match key {
             "by" | "verified" => {
                 if seg_tokens.len() == 1 || (seg_tokens.len() == 2 && !seg_ends_space) {
-                    actor_items(source, val_partial, val_start, clamped_u16)
+                    let suffix = if key == "by" { close_br } else { " " };
+                    actor_items(source, val_partial, val_start, clamped_u16, suffix)
                 } else if key == "verified" && seg_tokens.len() == 2 && seg_ends_space {
-                    vec![ScriptLegendItem {
-                        token: today.to_string(),
-                        insert: today.to_string(),
-                        kind: "value",
-                        hint: "Verification date".to_string(),
-                        replace_start_utf16: clamped_u16,
-                        replace_end_utf16: clamped_u16,
-                    }]
+                    vec![ScriptLegendItem::new(
+                        today,
+                        format!("{}{}", today, close_br),
+                        "value",
+                        "Verification date",
+                        clamped_u16,
+                        clamped_u16,
+                    )]
                 } else {
                     vec![
-                        ScriptLegendItem {
-                            token: ",".to_string(),
-                            insert: ", ".to_string(),
-                            kind: "operator",
-                            hint: "Another field".to_string(),
-                            replace_start_utf16: clamped_u16,
-                            replace_end_utf16: clamped_u16,
-                        },
-                        ScriptLegendItem {
-                            token: "]".to_string(),
-                            insert: "]".to_string(),
-                            kind: "operator",
-                            hint: "Close metadata".to_string(),
-                            replace_start_utf16: clamped_u16,
-                            replace_end_utf16: clamped_u16,
-                        },
+                        ScriptLegendItem::new(
+                            ",",
+                            ", ",
+                            "operator",
+                            "Another field",
+                            clamped_u16,
+                            clamped_u16,
+                        ),
+                        close_br_chip(),
                     ]
                 }
             }
             "status" => ["verified", "proposed"]
                 .iter()
                 .filter(|s| matches_prefix(s, val_partial))
-                .map(|s| ScriptLegendItem {
-                    token: (*s).to_string(),
-                    insert: (*s).to_string(),
-                    kind: "value",
-                    hint: "Artifact status".to_string(),
-                    replace_start_utf16: val_start,
-                    replace_end_utf16: clamped_u16,
+                .map(|s| {
+                    ScriptLegendItem::new(
+                        *s,
+                        format!("{}{}", s, close_br),
+                        "value",
+                        "Artifact status",
+                        val_start,
+                        clamped_u16,
+                    )
                 })
                 .collect(),
             "rel" => ["\"fulfills\"", "\"quotes\"", "\"echoes\"", "\"contrasts\"", "\"explains\""]
                 .iter()
                 .filter(|s| matches_prefix(s, val_partial))
-                .map(|s| ScriptLegendItem {
-                    token: (*s).to_string(),
-                    insert: (*s).to_string(),
-                    kind: "value",
-                    hint: "Cross-ref relation".to_string(),
-                    replace_start_utf16: val_start,
-                    replace_end_utf16: clamped_u16,
+                .map(|s| {
+                    ScriptLegendItem::new(
+                        *s,
+                        format!("{}{}", s, close_br),
+                        "value",
+                        "Cross-ref relation",
+                        val_start,
+                        clamped_u16,
+                    )
                 })
                 .collect(),
             "tr" => ["BSB", "KJV", "ESV", "NIV"]
                 .iter()
                 .filter(|s| matches_prefix(s, val_partial))
-                .map(|s| ScriptLegendItem {
-                    token: (*s).to_string(),
-                    insert: (*s).to_string(),
-                    kind: "value",
-                    hint: "Translation code".to_string(),
-                    replace_start_utf16: val_start,
-                    replace_end_utf16: clamped_u16,
+                .map(|s| {
+                    ScriptLegendItem::new(
+                        *s,
+                        format!("{}{}", s, close_br),
+                        "value",
+                        "Translation code",
+                        val_start,
+                        clamped_u16,
+                    )
                 })
                 .collect(),
-            "date" if seg_tokens.len() == 1 => vec![ScriptLegendItem {
-                token: today.to_string(),
-                insert: today.to_string(),
-                kind: "value",
-                hint: "Today's date".to_string(),
-                replace_start_utf16: clamped_u16,
-                replace_end_utf16: clamped_u16,
-            }],
+            "date" if seg_tokens.len() == 1 => vec![ScriptLegendItem::new(
+                today,
+                format!("{}{}", today, close_br),
+                "value",
+                "Today's date",
+                clamped_u16,
+                clamped_u16,
+            )],
             _ => vec![
-                ScriptLegendItem {
-                    token: ",".to_string(),
-                    insert: ", ".to_string(),
-                    kind: "operator",
-                    hint: "Add metadata field".to_string(),
-                    replace_start_utf16: clamped_u16,
-                    replace_end_utf16: clamped_u16,
-                },
-                ScriptLegendItem {
-                    token: "]".to_string(),
-                    insert: "]".to_string(),
-                    kind: "operator",
-                    hint: "Close metadata".to_string(),
-                    replace_start_utf16: clamped_u16,
-                    replace_end_utf16: clamped_u16,
-                },
+                ScriptLegendItem::new(
+                    ",",
+                    ", ",
+                    "operator",
+                    "Add metadata field",
+                    clamped_u16,
+                    clamped_u16,
+                ),
+                close_br_chip(),
             ],
         };
         return ScriptLegend {
@@ -1017,13 +1225,22 @@ fn suggest_script_keywords_inner(
         return ScriptLegend {
             context: "anchor",
             label: "Passage anchor @".to_string(),
-            items: book_ref_items(partial_word, true, word_start_u16, word_end_u16, current_chapter),
+            items: book_ref_items(
+                partial_word,
+                RefTargetMode::Anchor,
+                word_start_u16,
+                word_end_u16,
+                current_chapter,
+                today,
+                line_suffix,
+            ),
         };
     }
 
     let trimmed = line_prefix.trim_start();
     let is_indented = line_prefix.starts_with(' ') || line_prefix.starts_with('\t');
     let ends_with_space = line_prefix.ends_with(' ') || line_prefix.ends_with('\t');
+    let lead = if ends_with_space || line_prefix.is_empty() { "" } else { " " };
     let tokens: Vec<&str> = trimmed.split_whitespace().collect();
 
     // 5. Inline `by ` or `v11n ` keyword value position
@@ -1038,10 +1255,11 @@ fn suggest_script_keywords_inner(
         if last_complete == Some("by") {
             let p = if ends_with_space { "" } else { partial_word };
             let st = if ends_with_space { clamped_u16 } else { word_start_u16 };
+            let suffix = if !is_indented && tokens[0] == "by" { "\n" } else { " " };
             return ScriptLegend {
                 context: "actor",
                 label: "Author (by)".to_string(),
-                items: actor_items(source, p, st, clamped_u16),
+                items: actor_items(source, p, st, clamped_u16, suffix),
             };
         }
         if last_complete == Some("v11n") && tokens[0] == "v11n" {
@@ -1050,13 +1268,8 @@ fn suggest_script_keywords_inner(
             let items = [("eng", "English Protestant"), ("org", "Original Hebrew/Greek")]
                 .iter()
                 .filter(|(k, _)| matches_prefix(k, p))
-                .map(|(k, hint)| ScriptLegendItem {
-                    token: (*k).to_string(),
-                    insert: format!("{} ", k),
-                    kind: "value",
-                    hint: (*hint).to_string(),
-                    replace_start_utf16: st,
-                    replace_end_utf16: clamped_u16,
+                .map(|(k, hint)| {
+                    ScriptLegendItem::new(*k, format!("{}\n", k), "value", *hint, st, clamped_u16)
                 })
                 .collect();
             return ScriptLegend {
@@ -1081,13 +1294,8 @@ fn suggest_script_keywords_inner(
                 ]
                 .iter()
                 .filter(|(k, _, _)| matches_prefix(k, p))
-                .map(|(k, ins, hint)| ScriptLegendItem {
-                    token: (*k).to_string(),
-                    insert: (*ins).to_string(),
-                    kind: "keyword",
-                    hint: (*hint).to_string(),
-                    replace_start_utf16: st,
-                    replace_end_utf16: clamped_u16,
+                .map(|(k, ins, hint)| {
+                    ScriptLegendItem::new(*k, *ins, "keyword", *hint, st, clamped_u16)
                 })
                 .collect();
                 return ScriptLegend {
@@ -1123,14 +1331,10 @@ fn suggest_script_keywords_inner(
             let st = if ends_with_space { clamped_u16 } else { word_start_u16 };
             let items = WHERE_TOKENS
                 .iter()
-                .filter(|(tok, _, _, _)| matches_prefix(tok, p))
-                .map(|(tok, ins, kind, hint)| ScriptLegendItem {
-                    token: (*tok).to_string(),
-                    insert: (*ins).to_string(),
-                    kind,
-                    hint: (*hint).to_string(),
-                    replace_start_utf16: st,
-                    replace_end_utf16: clamped_u16,
+                .filter(|(tok, _, _, _, _)| matches_prefix(tok, p))
+                .map(|(tok, ins, kind, hint, back)| {
+                    ScriptLegendItem::new(*tok, *ins, kind, *hint, st, clamped_u16)
+                        .with_caret_back(*back)
                 })
                 .collect();
             return ScriptLegend {
@@ -1143,31 +1347,44 @@ fn suggest_script_keywords_inner(
         let has_name = trimmed.contains('"');
         let mut items = Vec::new();
         if !has_name {
-            items.push(ScriptLegendItem {
-                token: "\"name\"".to_string(),
-                insert: "\"\"".to_string(),
-                kind: "value",
-                hint: "Rule display name".to_string(),
-                replace_start_utf16: clamped_u16,
-                replace_end_utf16: clamped_u16,
-            });
+            items.push(
+                ScriptLegendItem::new(
+                    "\"name\"",
+                    format!("{}\"\" ", lead),
+                    "value",
+                    "Rule display name",
+                    clamped_u16,
+                    clamped_u16,
+                )
+                .with_caret_back(2),
+            );
         }
-        items.push(ScriptLegendItem {
-            token: "where".to_string(),
-            insert: "where ".to_string(),
-            kind: "keyword",
-            hint: "Filter condition".to_string(),
-            replace_start_utf16: if ends_with_space { clamped_u16 } else { word_start_u16 },
-            replace_end_utf16: clamped_u16,
-        });
-        items.push(ScriptLegendItem {
-            token: "->".to_string(),
-            insert: "-> mark ".to_string(),
-            kind: "operator",
-            hint: "Rule action".to_string(),
-            replace_start_utf16: clamped_u16,
-            replace_end_utf16: clamped_u16,
-        });
+        items.push(ScriptLegendItem::new(
+            "where",
+            if ends_with_space {
+                "where ".to_string()
+            } else if matches_prefix("where", partial_word) {
+                "where ".to_string()
+            } else {
+                format!("{}where ", lead)
+            },
+            "keyword",
+            "Filter condition",
+            if ends_with_space || !matches_prefix("where", partial_word) {
+                clamped_u16
+            } else {
+                word_start_u16
+            },
+            clamped_u16,
+        ));
+        items.push(ScriptLegendItem::new(
+            "->",
+            format!("{}-> mark ", lead),
+            "operator",
+            "Rule action",
+            clamped_u16,
+            clamped_u16,
+        ));
         return ScriptLegend {
             context: "rule_head",
             label: "Smart rule".to_string(),
@@ -1179,39 +1396,42 @@ fn suggest_script_keywords_inner(
     if !is_indented && tokens.first() == Some(&"chain") && (tokens.len() > 1 || ends_with_space) {
         let mut items = Vec::new();
         if !trimmed.contains('"') {
-            items.push(ScriptLegendItem {
-                token: "\"name\"".to_string(),
-                insert: "\"\" ".to_string(),
-                kind: "value",
-                hint: "Chain title".to_string(),
-                replace_start_utf16: clamped_u16,
-                replace_end_utf16: clamped_u16,
-            });
+            items.push(
+                ScriptLegendItem::new(
+                    "\"name\"",
+                    format!("{}\"\" ", lead),
+                    "value",
+                    "Chain title",
+                    clamped_u16,
+                    clamped_u16,
+                )
+                .with_caret_back(2),
+            );
         }
-        items.push(ScriptLegendItem {
-            token: "->".to_string(),
-            insert: "-> ".to_string(),
-            kind: "operator",
-            hint: "Next passage hop".to_string(),
-            replace_start_utf16: clamped_u16,
-            replace_end_utf16: clamped_u16,
-        });
-        items.push(ScriptLegendItem {
-            token: "#".to_string(),
-            insert: "#".to_string(),
-            kind: "sigil",
-            hint: "Add tag".to_string(),
-            replace_start_utf16: clamped_u16,
-            replace_end_utf16: clamped_u16,
-        });
-        items.push(ScriptLegendItem {
-            token: "[…]".to_string(),
-            insert: "[".to_string(),
-            kind: "meta",
-            hint: "Add metadata".to_string(),
-            replace_start_utf16: clamped_u16,
-            replace_end_utf16: clamped_u16,
-        });
+        items.push(ScriptLegendItem::new(
+            "->",
+            format!("{}-> ", lead),
+            "operator",
+            "Next passage hop",
+            clamped_u16,
+            clamped_u16,
+        ));
+        items.push(ScriptLegendItem::new(
+            "#",
+            format!("{}#", lead),
+            "sigil",
+            "Add tag",
+            clamped_u16,
+            clamped_u16,
+        ));
+        items.push(ScriptLegendItem::new(
+            "[…]",
+            format!("{}[", lead),
+            "meta",
+            "Add metadata",
+            clamped_u16,
+            clamped_u16,
+        ));
         return ScriptLegend {
             context: "chain_body",
             label: "Verse chain".to_string(),
@@ -1229,24 +1449,20 @@ fn suggest_script_keywords_inner(
                 Some(a) => format!("Inside @{}", a),
                 None => "Statement".to_string(),
             };
-            let read_insert = format!("read {}", today);
-            let candidates: [(&str, &str, &str); 5] = [
-                ("mark", "mark ", "Highlight verse or phrase"),
-                ("note", "note \"\"", "Inline study note"),
-                ("note:", "note:\n    ", "Multi-line study note"),
-                ("xref", "xref -> ", "Link another passage"),
-                ("read", read_insert.as_str(), "Log reading date"),
+            let read_insert = format!("read {} ", today);
+            let candidates: [(&str, &str, &str, usize); 5] = [
+                ("mark", "mark ", "Highlight verse or phrase", 0),
+                ("note", "note \"\"", "Inline study note", 1),
+                ("note:", "note:\n    ", "Multi-line study note", 0),
+                ("xref", "xref -> ", "Link another passage", 0),
+                ("read", read_insert.as_str(), "Log reading date", 0),
             ];
             let items = candidates
                 .iter()
-                .filter(|(k, _, _)| matches_prefix(k, partial_word))
-                .map(|(k, ins, hint)| ScriptLegendItem {
-                    token: (*k).to_string(),
-                    insert: (*ins).to_string(),
-                    kind: "keyword",
-                    hint: (*hint).to_string(),
-                    replace_start_utf16: word_start_u16,
-                    replace_end_utf16: word_end_u16,
+                .filter(|(k, _, _, _)| matches_prefix(k, partial_word))
+                .map(|(k, ins, hint, back)| {
+                    ScriptLegendItem::new(*k, *ins, "keyword", *hint, word_start_u16, word_end_u16)
+                        .with_caret_back(*back)
                 })
                 .collect();
             return ScriptLegend {
@@ -1269,40 +1485,43 @@ fn suggest_script_keywords_inner(
                 }
                 let mut items = Vec::new();
                 if !trimmed.contains('"') {
-                    items.push(ScriptLegendItem {
-                        token: "\"phrase\"".to_string(),
-                        insert: "\"\"".to_string(),
-                        kind: "value",
-                        hint: "Anchor to phrase".to_string(),
-                        replace_start_utf16: clamped_u16,
-                        replace_end_utf16: clamped_u16,
-                    });
+                    items.push(
+                        ScriptLegendItem::new(
+                            "\"phrase\"",
+                            format!("{}\"\" ", lead),
+                            "value",
+                            "Anchor to phrase",
+                            clamped_u16,
+                            clamped_u16,
+                        )
+                        .with_caret_back(2),
+                    );
                 }
                 items.extend([
-                    ScriptLegendItem {
-                        token: "#".to_string(),
-                        insert: "#".to_string(),
-                        kind: "sigil",
-                        hint: "Add tag".to_string(),
-                        replace_start_utf16: clamped_u16,
-                        replace_end_utf16: clamped_u16,
-                    },
-                    ScriptLegendItem {
-                        token: "[…]".to_string(),
-                        insert: "[".to_string(),
-                        kind: "meta",
-                        hint: "Metadata bracket".to_string(),
-                        replace_start_utf16: clamped_u16,
-                        replace_end_utf16: clamped_u16,
-                    },
-                    ScriptLegendItem {
-                        token: "by".to_string(),
-                        insert: "by ".to_string(),
-                        kind: "keyword",
-                        hint: "Override author".to_string(),
-                        replace_start_utf16: clamped_u16,
-                        replace_end_utf16: clamped_u16,
-                    },
+                    ScriptLegendItem::new(
+                        "#",
+                        format!("{}#", lead),
+                        "sigil",
+                        "Add tag",
+                        clamped_u16,
+                        clamped_u16,
+                    ),
+                    ScriptLegendItem::new(
+                        "[…]",
+                        format!("{}[", lead),
+                        "meta",
+                        "Metadata bracket",
+                        clamped_u16,
+                        clamped_u16,
+                    ),
+                    ScriptLegendItem::new(
+                        "by",
+                        format!("{}by ", lead),
+                        "keyword",
+                        "Override author",
+                        clamped_u16,
+                        clamped_u16,
+                    ),
                 ]);
                 return ScriptLegend {
                     context: "mark_tail",
@@ -1320,13 +1539,8 @@ fn suggest_script_keywords_inner(
                     ]
                     .iter()
                     .filter(|(op, _, _)| matches_prefix(op, p))
-                    .map(|(op, ins, hint)| ScriptLegendItem {
-                        token: (*op).to_string(),
-                        insert: (*ins).to_string(),
-                        kind: "operator",
-                        hint: (*hint).to_string(),
-                        replace_start_utf16: st,
-                        replace_end_utf16: clamped_u16,
+                    .map(|(op, ins, hint)| {
+                        ScriptLegendItem::new(*op, *ins, "operator", *hint, st, clamped_u16)
                     })
                     .collect();
                     return ScriptLegend {
@@ -1341,85 +1555,97 @@ fn suggest_script_keywords_inner(
                     return ScriptLegend {
                         context: "xref_target",
                         label: "Target passage".to_string(),
-                        items: book_ref_items(p, false, st, clamped_u16, current_chapter),
+                        items: book_ref_items(
+                            p,
+                            RefTargetMode::Xref,
+                            st,
+                            clamped_u16,
+                            current_chapter,
+                            today,
+                            line_suffix,
+                        ),
                     };
                 }
                 return ScriptLegend {
                     context: "xref_tail",
                     label: "Link options".to_string(),
                     items: vec![
-                        ScriptLegendItem {
-                            token: "[rel]".to_string(),
-                            insert: "[rel \"\"]".to_string(),
-                            kind: "meta",
-                            hint: "Link relationship".to_string(),
-                            replace_start_utf16: clamped_u16,
-                            replace_end_utf16: clamped_u16,
-                        },
-                        ScriptLegendItem {
-                            token: "#".to_string(),
-                            insert: "#".to_string(),
-                            kind: "sigil",
-                            hint: "Add tag".to_string(),
-                            replace_start_utf16: clamped_u16,
-                            replace_end_utf16: clamped_u16,
-                        },
-                        ScriptLegendItem {
-                            token: "[…]".to_string(),
-                            insert: "[".to_string(),
-                            kind: "meta",
-                            hint: "Metadata bracket".to_string(),
-                            replace_start_utf16: clamped_u16,
-                            replace_end_utf16: clamped_u16,
-                        },
-                        ScriptLegendItem {
-                            token: "by".to_string(),
-                            insert: "by ".to_string(),
-                            kind: "keyword",
-                            hint: "Override author".to_string(),
-                            replace_start_utf16: clamped_u16,
-                            replace_end_utf16: clamped_u16,
-                        },
+                        ScriptLegendItem::new(
+                            "[rel]",
+                            format!("{}[rel \"\"]", lead),
+                            "meta",
+                            "Link relationship",
+                            clamped_u16,
+                            clamped_u16,
+                        )
+                        .with_caret_back(2),
+                        ScriptLegendItem::new(
+                            "#",
+                            format!("{}#", lead),
+                            "sigil",
+                            "Add tag",
+                            clamped_u16,
+                            clamped_u16,
+                        ),
+                        ScriptLegendItem::new(
+                            "[…]",
+                            format!("{}[", lead),
+                            "meta",
+                            "Metadata bracket",
+                            clamped_u16,
+                            clamped_u16,
+                        ),
+                        ScriptLegendItem::new(
+                            "by",
+                            format!("{}by ", lead),
+                            "keyword",
+                            "Override author",
+                            clamped_u16,
+                            clamped_u16,
+                        ),
                     ],
                 };
             }
             "note" | "note:" => {
                 let mut items = Vec::new();
                 if first_tok == "note" && !trimmed.contains('"') {
-                    items.push(ScriptLegendItem {
-                        token: "\"text\"".to_string(),
-                        insert: "\"\"".to_string(),
-                        kind: "value",
-                        hint: "Inline note text".to_string(),
-                        replace_start_utf16: clamped_u16,
-                        replace_end_utf16: clamped_u16,
-                    });
+                    items.push(
+                        ScriptLegendItem::new(
+                            "\"text\"",
+                            format!("{}\"\" ", lead),
+                            "value",
+                            "Inline note text",
+                            clamped_u16,
+                            clamped_u16,
+                        )
+                        .with_caret_back(2),
+                    );
                 }
                 items.extend([
-                    ScriptLegendItem {
-                        token: "#".to_string(),
-                        insert: "#".to_string(),
-                        kind: "sigil",
-                        hint: "Add tag".to_string(),
-                        replace_start_utf16: clamped_u16,
-                        replace_end_utf16: clamped_u16,
-                    },
-                    ScriptLegendItem {
-                        token: "[…]".to_string(),
-                        insert: "[".to_string(),
-                        kind: "meta",
-                        hint: "Metadata bracket".to_string(),
-                        replace_start_utf16: clamped_u16,
-                        replace_end_utf16: clamped_u16,
-                    },
-                    ScriptLegendItem {
-                        token: "by".to_string(),
-                        insert: "by ".to_string(),
-                        kind: "keyword",
-                        hint: "Override author".to_string(),
-                        replace_start_utf16: clamped_u16,
-                        replace_end_utf16: clamped_u16,
-                    },
+                    ScriptLegendItem::new(
+                        "#",
+                        format!("{}#", lead),
+                        "sigil",
+                        "Add tag",
+                        clamped_u16,
+                        clamped_u16,
+                    ),
+                    ScriptLegendItem::new(
+                        "[…]",
+                        format!("{}[", lead),
+                        "meta",
+                        "Metadata bracket",
+                        clamped_u16,
+                        clamped_u16,
+                    ),
+                    ScriptLegendItem::new(
+                        "by",
+                        format!("{}by ", lead),
+                        "keyword",
+                        "Override author",
+                        clamped_u16,
+                        clamped_u16,
+                    ),
                 ]);
                 return ScriptLegend {
                     context: "note_tail",
@@ -1430,41 +1656,47 @@ fn suggest_script_keywords_inner(
             "read" => {
                 let mut items = Vec::new();
                 if tokens.len() == 1 {
-                    items.push(ScriptLegendItem {
-                        token: today.to_string(),
-                        insert: format!("{} ", today),
-                        kind: "value",
-                        hint: "Log today's date".to_string(),
-                        replace_start_utf16: clamped_u16,
-                        replace_end_utf16: clamped_u16,
-                    });
+                    items.push(ScriptLegendItem::new(
+                        today,
+                        format!("{}{} ", lead, today),
+                        "value",
+                        "Log today's date",
+                        clamped_u16,
+                        clamped_u16,
+                    ));
                 } else {
-                    items.push(ScriptLegendItem {
-                        token: ",".to_string(),
-                        insert: format!(", {}", today),
-                        kind: "operator",
-                        hint: "Add another read date".to_string(),
-                        replace_start_utf16: clamped_u16,
-                        replace_end_utf16: clamped_u16,
-                    });
+                    let comma_start = if ends_with_space && clamped_u16 > line_start_utf16 {
+                        clamped_u16 - 1
+                    } else {
+                        clamped_u16
+                    };
+                    items.push(ScriptLegendItem::new(
+                        ",",
+                        format!(", {} ", today),
+                        "operator",
+                        "Add another read date",
+                        comma_start,
+                        clamped_u16,
+                    ));
                 }
                 items.extend([
-                    ScriptLegendItem {
-                        token: "[plan]".to_string(),
-                        insert: "[plan \"\"]".to_string(),
-                        kind: "meta",
-                        hint: "Attach reading plan".to_string(),
-                        replace_start_utf16: clamped_u16,
-                        replace_end_utf16: clamped_u16,
-                    },
-                    ScriptLegendItem {
-                        token: "by".to_string(),
-                        insert: "by ".to_string(),
-                        kind: "keyword",
-                        hint: "Override author".to_string(),
-                        replace_start_utf16: clamped_u16,
-                        replace_end_utf16: clamped_u16,
-                    },
+                    ScriptLegendItem::new(
+                        "[plan]",
+                        format!("{}[plan \"\"]", lead),
+                        "meta",
+                        "Attach reading plan",
+                        clamped_u16,
+                        clamped_u16,
+                    )
+                    .with_caret_back(2),
+                    ScriptLegendItem::new(
+                        "by",
+                        format!("{}by ", lead),
+                        "keyword",
+                        "Override author",
+                        clamped_u16,
+                        clamped_u16,
+                    ),
                 ]);
                 return ScriptLegend {
                     context: "read_tail",
@@ -1483,65 +1715,93 @@ fn suggest_script_keywords_inner(
     // When cursor is on a blank line directly inside an `@REF` block, also surface indented statement starters first
     if p.is_empty() && active_anchor.is_some() {
         items.extend([
-            ScriptLegendItem {
-                token: "mark".to_string(),
-                insert: "  mark ".to_string(),
-                kind: "keyword",
-                hint: "Highlight in block".to_string(),
-                replace_start_utf16: clamped_u16,
-                replace_end_utf16: clamped_u16,
-            },
-            ScriptLegendItem {
-                token: "note".to_string(),
-                insert: "  note \"\"".to_string(),
-                kind: "keyword",
-                hint: "Note in block".to_string(),
-                replace_start_utf16: clamped_u16,
-                replace_end_utf16: clamped_u16,
-            },
-            ScriptLegendItem {
-                token: "xref".to_string(),
-                insert: "  xref -> ".to_string(),
-                kind: "keyword",
-                hint: "Link in block".to_string(),
-                replace_start_utf16: clamped_u16,
-                replace_end_utf16: clamped_u16,
-            },
-            ScriptLegendItem {
-                token: "read".to_string(),
-                insert: format!("  read {}", today),
-                kind: "keyword",
-                hint: "Read log in block".to_string(),
-                replace_start_utf16: clamped_u16,
-                replace_end_utf16: clamped_u16,
-            },
+            ScriptLegendItem::new(
+                "mark",
+                "  mark ",
+                "keyword",
+                "Highlight in block",
+                clamped_u16,
+                clamped_u16,
+            ),
+            ScriptLegendItem::new(
+                "note",
+                "  note \"\"",
+                "keyword",
+                "Note in block",
+                clamped_u16,
+                clamped_u16,
+            )
+            .with_caret_back(1),
+            ScriptLegendItem::new(
+                "xref",
+                "  xref -> ",
+                "keyword",
+                "Link in block",
+                clamped_u16,
+                clamped_u16,
+            ),
+            ScriptLegendItem::new(
+                "read",
+                format!("  read {} ", today),
+                "keyword",
+                "Read log in block",
+                clamped_u16,
+                clamped_u16,
+            ),
         ]);
     }
 
-    let top_candidates: Vec<(String, String, &'static str, String)> = {
-        let mut v = vec![
-            (scoped_at.0, scoped_at.1, "sigil", scoped_at.2),
-            ("rule".to_string(), "rule ".to_string(), "keyword", "Smart highlight/tag rule".to_string()),
-            ("chain".to_string(), "chain ".to_string(), "keyword", "Passage study chain".to_string()),
-        ];
+    let top_candidates: Vec<(String, String, &'static str, String, usize)> = {
+        let mut v = vec![(scoped_at.0, scoped_at.1, "sigil", scoped_at.2, 0)];
+        if let Some((pin_tok, pin_ins, pin_hint)) = scoped_verse_pin {
+            v.push((pin_tok, pin_ins, "sigil", pin_hint, 0));
+        }
+        v.push((
+            "rule".to_string(),
+            "rule \"\" ".to_string(),
+            "keyword",
+            "Smart highlight/tag rule".to_string(),
+            2,
+        ));
+        v.push((
+            "chain".to_string(),
+            "chain \"\" ".to_string(),
+            "keyword",
+            "Passage study chain".to_string(),
+            2,
+        ));
         if !seen_body {
-            v.push(("title".to_string(), "title \"\"".to_string(), "keyword", "Study title".to_string()));
-            v.push(("by".to_string(), "by human:".to_string(), "keyword", "Default author".to_string()));
-            v.push(("v11n".to_string(), "v11n eng".to_string(), "keyword", "Versification".to_string()));
+            v.push((
+                "title".to_string(),
+                "title \"\"\n".to_string(),
+                "keyword",
+                "Study title".to_string(),
+                2,
+            ));
+            v.push((
+                "by".to_string(),
+                "by human:".to_string(),
+                "keyword",
+                "Default author".to_string(),
+                0,
+            ));
+            v.push((
+                "v11n".to_string(),
+                "v11n eng\n".to_string(),
+                "keyword",
+                "Versification".to_string(),
+                0,
+            ));
         }
         v
     };
 
-    for (tok, ins, kind, hint) in top_candidates {
+    for (tok, ins, kind, hint, back) in top_candidates {
         if matches_prefix(&tok, p) {
-            items.push(ScriptLegendItem {
-                token: tok,
-                insert: ins,
-                kind,
-                hint,
-                replace_start_utf16: word_start_u16,
-                replace_end_utf16: word_end_u16,
-            });
+            items.push(
+                ScriptLegendItem::new(tok, ins, kind, hint, word_start_u16, word_end_u16)
+                    .with_caret_back(back),
+            );
         }
     }
 
@@ -1590,13 +1850,14 @@ mod tests {
         assert!(leg.items.iter().any(|i| i.token == "mark"));
         assert!(leg.items.iter().any(|i| i.token == "note"));
         assert!(leg.items.iter().any(|i| i.token == "xref"));
-        assert!(leg.items.iter().any(|i| i.token == "read"));
+        assert!(leg.items.iter().any(|i| i.token == "read" && i.insert == "read 2026-12-17 "));
 
-        // After `mark ` -> highlight styles
+        // After `mark ` -> highlight styles with trailing space
         let s_mark = "by human:dylan\n@ROM.8.1\n  mark ";
         let l_mark = suggest_script_keywords(s_mark, s_mark.encode_utf16().count(), None, None);
         assert_eq!(l_mark.context, "mark_style");
         assert_eq!(l_mark.items.first().map(|i| i.token.as_str()), Some("gold"));
+        assert_eq!(l_mark.items.first().map(|i| i.insert.as_str()), Some("gold "));
 
         // Partial `mark g` filters styles to gold + green
         let s_mark_g = "by human:dylan\n@ROM.8.1\n  mark g";
@@ -1612,17 +1873,41 @@ mod tests {
         assert!(l_at.items.iter().any(|i| i.token == "@ROM."));
         assert!(l_at.items.iter().any(|i| i.token == "@REV."));
 
+        // After `@ROM.` -> chapter recommendation finishes with newline + 2-space indent
+        let s_at_rom = "by human:dylan\n@ROM.";
+        let l_at_rom = suggest_script_keywords(s_at_rom, s_at_rom.encode_utf16().count(), Some("ROM.8"), None);
+        assert_eq!(l_at_rom.context, "anchor");
+        let rom8 = l_at_rom.items.iter().find(|i| i.token == "ROM.8").expect("ROM.8 chapter chip");
+        assert_eq!(rom8.insert, "@ROM.8\n  ");
+        assert_eq!(rom8.caret_offset_utf16, rom8.replace_start_utf16 + "@ROM.8\n  ".len());
+
         // After `xref ` -> -> and <->
         let s_xref = "by human:dylan\n@ROM.8.1\n  xref ";
         let l_xref = suggest_script_keywords(s_xref, s_xref.encode_utf16().count(), None, None);
         assert_eq!(l_xref.context, "xref_dir");
         assert_eq!(l_xref.items.len(), 2);
 
-        // Inside metadata `[` -> date, plan, rel, ...
+        // After `xref -> ` -> chapter recommendation finishes with trailing space (not newline!)
+        let s_xref_t = "by human:dylan\n@ROM.8.1\n  xref -> ";
+        let l_xref_t = suggest_script_keywords(s_xref_t, s_xref_t.encode_utf16().count(), Some("ROM.8"), None);
+        assert_eq!(l_xref_t.context, "xref_target");
+        let xr_rom8 = l_xref_t.items.iter().find(|i| i.token == "ROM.8").expect("xref ROM.8 chip");
+        assert_eq!(xr_rom8.insert, "ROM.8 ");
+
+        // Inside metadata `[` -> auto-closes `]` when no `]` follows cursor, places caret inside `""` for `plan`/`rel`
         let s_meta = "by human:dylan\n@ROM.8.1\n  mark gold [";
         let l_meta = suggest_script_keywords(s_meta, s_meta.encode_utf16().count(), None, Some("2026-12-17"));
         assert_eq!(l_meta.context, "metadata");
-        assert!(l_meta.items.iter().any(|i| i.token == "date" && i.insert == "date 2026-12-17"));
+        assert!(l_meta.items.iter().any(|i| i.token == "date" && i.insert == "date 2026-12-17]"));
+        let plan_meta = l_meta.items.iter().find(|i| i.token == "plan").expect("plan meta chip");
+        assert_eq!(plan_meta.insert, "plan \"\"]");
+        assert_eq!(plan_meta.caret_offset_utf16, plan_meta.replace_start_utf16 + "plan \"".len());
+
+        // Inside metadata `[|]` (already has closing `]`) -> does NOT emit double `]]`
+        let s_meta_closed = "by human:dylan\n@ROM.8.1\n  mark gold []";
+        let cur_in_br = s_meta_closed.encode_utf16().count() - 1;
+        let l_meta_closed = suggest_script_keywords(s_meta_closed, cur_in_br, None, Some("2026-12-17"));
+        assert!(l_meta_closed.items.iter().any(|i| i.token == "date" && i.insert == "date 2026-12-17"));
 
         // Tag character `#` includes document tags + defaults
         let s_tag = "by human:dylan\n@ROM.8.1\n  mark gold #adoption\n  note \"hi\" #ad";
@@ -1630,12 +1915,14 @@ mod tests {
         assert_eq!(l_tag.context, "tag");
         assert_eq!(l_tag.items.first().map(|i| i.token.as_str()), Some("#adoption"));
 
-        // Rule `where ` -> query fields & operators
+        // Rule `where ` -> query fields & operators (`text ~` places caret inside quotes with trailing space)
         let s_rule = "by human:dylan\nrule \"Spirit\" where ";
         let l_rule = suggest_script_keywords(s_rule, s_rule.encode_utf16().count(), None, None);
         assert_eq!(l_rule.context, "rule_where");
         assert!(l_rule.items.iter().any(|i| i.token == "strongs ="));
-        assert!(l_rule.items.iter().any(|i| i.token == "->"));
+        let text_op = l_rule.items.iter().find(|i| i.token == "text ~").expect("text ~ chip");
+        assert_eq!(text_op.insert, "text ~ \"\" ");
+        assert_eq!(text_op.caret_offset_utf16, text_op.replace_start_utf16 + "text ~ \"".len());
 
         // UTF-16 offset accuracy with multi-byte em-dash before cursor
         let s_utf16 = "by human:dylan\n@ROM.8.1\n  note \"a — b\" #g";
@@ -1650,6 +1937,9 @@ mod tests {
         let l_plain = suggest_script_keywords(s_plain, s_plain.encode_utf16().count(), None, Some("2026-12-18"));
         let today_plain = l_plain.items.iter().find(|i| i.token == "today").expect("today chip on mark");
         assert_eq!(today_plain.insert, " [date 2026-12-18]");
+        // Tail chips without trailing space auto-prepend a leading space
+        let hash_plain = l_plain.items.iter().find(|i| i.token == "#").expect("# chip on mark");
+        assert_eq!(hash_plain.insert, " #");
 
         // Even with cursor mid-line, `today` appends cleanly at the end of the line
         let mid_u16 = "by human:dylan\n@ROM.8.1\n  mark ".encode_utf16().count();
@@ -1677,10 +1967,35 @@ mod tests {
         let today_read = l_read.items.iter().find(|i| i.token == "today").expect("today chip on read");
         assert_eq!(today_read.insert, ", 2026-12-18");
 
-        // Chapter-scoped `@` shortcut fills the full chapter (`@ROM.8`) directly
+        // Chapter-scoped `@` shortcut fills full chapter + newline + indent (`@ROM.8\n  `), plus `@ROM.8.` verse pin
         let l_chap = suggest_script_keywords_scoped("", 0, Some("ROM.8"), Some("2026-12-18"), Some("chapter"));
-        let at_chap = l_chap.items.iter().find(|i| i.kind == "sigil").expect("chapter @ shortcut");
-        assert_eq!(at_chap.token, "@ROM.8");
-        assert_eq!(at_chap.insert, "@ROM.8");
+        let at_chap = l_chap.items.iter().find(|i| i.token == "@ROM.8").expect("chapter @ shortcut");
+        assert_eq!(at_chap.insert, "@ROM.8\n  ");
+        assert_eq!(at_chap.caret_offset_utf16, "@ROM.8\n  ".len());
+        let at_pin = l_chap.items.iter().find(|i| i.token == "@ROM.8.").expect("chapter verse pin");
+        assert_eq!(at_pin.insert, "@ROM.8.");
+
+        // Header directives finish with newline and place caret inside quotes for `title`
+        let title_chip = l_chap.items.iter().find(|i| i.token == "title").expect("title chip");
+        assert_eq!(title_chip.insert, "title \"\"\n");
+        assert_eq!(title_chip.caret_offset_utf16, "title \"".len());
+        let v11n_chip = l_chap.items.iter().find(|i| i.token == "v11n").expect("v11n chip");
+        assert_eq!(v11n_chip.insert, "v11n eng\n");
+
+        // Inline wikilink inside `[[]] ` finishes cleanly without duplicating `]]`
+        let s_wl = "by human:dylan\n@ROM.8.1\n  note \"See [[]] \"";
+        let wl_cur = "by human:dylan\n@ROM.8.1\n  note \"See [[".encode_utf16().count();
+        let l_wl = suggest_script_keywords(s_wl, wl_cur, Some("ROM.8"), None);
+        assert_eq!(l_wl.context, "wikilink");
+        let wl_rom8 = l_wl.items.iter().find(|i| i.token == "ROM.8").expect("wikilink ROM.8");
+        assert_eq!(wl_rom8.insert, "ROM.8");
+        assert_eq!(wl_rom8.caret_offset_utf16, wl_cur + "ROM.8]] ".len());
+
+        // `[rel]` on `xref_tail` places caret inside quotes with `]` already closed
+        let s_xtail = "by human:dylan\n@ROM.8.1\n  xref -> ISA.53.5 ";
+        let l_xtail = suggest_script_keywords(s_xtail, s_xtail.encode_utf16().count(), None, None);
+        let rel_chip = l_xtail.items.iter().find(|i| i.token == "[rel]").expect("[rel] chip");
+        assert_eq!(rel_chip.insert, "[rel \"\"]");
+        assert_eq!(rel_chip.caret_offset_utf16, s_xtail.encode_utf16().count() + "[rel \"".len());
     }
 }

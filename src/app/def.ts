@@ -428,6 +428,7 @@ export const Msg = UiSchema.TaggedEnum({
     insert: Schema.String,
     replaceStart: Schema.Number,
     replaceEnd: Schema.Number,
+    caretOffset: Schema.optional(Schema.Number),
   },
   EditorCompleteMove: { delta: Schema.Number },
   EditorCompleteAccept: { index: Schema.Number },
