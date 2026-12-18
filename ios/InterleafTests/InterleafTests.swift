@@ -181,6 +181,31 @@ by human:dylan
         XCTAssertGreaterThan(queryRes.count, 0)
     }
 
+    func testDeterministicScriptureSearchFFI() {
+        let verses = [
+            VerseEntry(ref: "GEN.3.6", book: "GEN", chapter: 3, verse: 6, bsb: "When the woman saw that the tree was good for food and pleasing to the eyes, she took some of its fruit and ate it.", kjv: "And when the woman saw that the tree was good for food, she took of the fruit thereof, and did eat.", entities: [], strongs: []),
+            VerseEntry(ref: "ROM.8.28", book: "ROM", chapter: 8, verse: 28, bsb: "And we know that God works all things together for the good of those who love Him.", kjv: "And we know that all things work together for good to them that love God.", entities: [], strongs: []),
+            VerseEntry(ref: "JHN.3.16", book: "JHN", chapter: 3, verse: 16, bsb: "For God so loved the world that He gave His one and only Son.", kjv: "For God so loved the world, that he gave his only begotten Son.", entities: [], strongs: []),
+        ]
+        let miniPack = #"{"v":3,"n":3,"pop":"ePD/","gold":[[0,"eve appl forbidden"]],"topics":[["providence",[1,220]]],"core":[[0,"temptation fall","eve eats apple"]]}"#
+        XCTAssertTrue(InterleafFFI.loadSearchPack(miniPack))
+
+        let eve = InterleafFFI.searchScripture(query: "eve eats apple", verses: verses, activeTranslation: .bsb, limit: 5)
+        XCTAssertTrue(eve.ok)
+        XCTAssertTrue(eve.packLoaded)
+        XCTAssertEqual(eve.results.first?.ref, "GEN.3.6")
+
+        let romKjv = InterleafFFI.searchScripture(query: "in romans god redeems all things", verses: verses, activeTranslation: .kjv, limit: 5)
+        XCTAssertEqual(romKjv.results.first?.ref, "ROM.8.28")
+        XCTAssertTrue(romKjv.results.first?.text.contains("work together for good") == true)
+
+        let archaicKjv = InterleafFFI.searchScripture(query: "begotten", verses: verses, activeTranslation: .kjv, limit: 5)
+        XCTAssertEqual(archaicKjv.results.first?.ref, "JHN.3.16")
+
+        XCTAssertTrue(InterleafFFI.loadSearchPack(""))
+        XCTAssertFalse(InterleafFFI.isSearchPackLoaded)
+    }
+
     func testImportAndExportBridges() {
         let md = """
 ## Romans 8:1

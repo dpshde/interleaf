@@ -14,7 +14,13 @@ import type {
   XrefRel,
 } from "./parser";
 import { emptyStudyProvider, type StudyProvider } from "./provider";
-import { callWasm, ensureWasmCorpusSynced } from "./wasm-bridge";
+import {
+  callWasm,
+  ensureWasmCorpusSynced,
+  isWasmReady,
+  isWasmSearchPackLoaded,
+  searchScriptureWasm,
+} from "./wasm-bridge";
 
 export const QUERY_TARGET_LIST = [
   "verses",
@@ -480,6 +486,98 @@ export function searchVersesPlainText(
   return { totalCount: matchedIndices.length, items };
 }
 
+export interface DeterministicVerseSearchResult {
+  readonly totalCount: number;
+  readonly items: readonly QueryResultItem[];
+  readonly packLoaded: boolean;
+  readonly exactLiteral: boolean;
+  readonly snapped: readonly string[];
+}
+
+/**
+ * Default Omnibox free-text Scripture search powered by single-source Rust `interleaf-core`
+ * `v6-Det` (`SearchPackV3`, 0-ML).
+ *
+ * Separation by condition:
+ *   - Quoted queries (`"..."`) or single-character inputs run strict literal substring search
+ *     (`searchVersesPlainText`) so exact concordance matching & counts stay 100% verbatim.
+ *   - Unquoted multi-character queries run `v6-Det` ranked deterministic search over the full
+ *     corpus (falling back cleanly to literal substring search if WASM is not yet hydrated or
+ *     if a raw punctuation substring returns 0 lexical hits).
+ */
+export function searchVersesDeterministic(
+  rawQuery: string,
+  activeTranslation: Translation,
+  provider: StudyProvider = emptyStudyProvider,
+  maxItems = 24,
+): DeterministicVerseSearchResult {
+  const trimmed = rawQuery.trim();
+  if (!trimmed) {
+    return { totalCount: 0, items: [], packLoaded: false, exactLiteral: false, snapped: [] };
+  }
+
+  const isQuoted =
+    trimmed.length >= 3 &&
+    ((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+      (trimmed.startsWith("'") && trimmed.endsWith("'")));
+  if (isQuoted || trimmed.length < 2) {
+    const needle = isQuoted ? trimmed.slice(1, -1).trim() : trimmed;
+    const plain = searchVersesPlainText(needle, activeTranslation, provider, maxItems);
+    return {
+      totalCount: plain.totalCount,
+      items: plain.items,
+      packLoaded: isWasmSearchPackLoaded(),
+      exactLiteral: true,
+      snapped: [],
+    };
+  }
+
+  const inBrowser = typeof window !== "undefined" && typeof document !== "undefined";
+  if (provider.verses.length === 0 || (inBrowser && !isWasmReady())) {
+    const plain = searchVersesPlainText(trimmed, activeTranslation, provider, maxItems);
+    return {
+      totalCount: plain.totalCount,
+      items: plain.items,
+      packLoaded: false,
+      exactLiteral: true,
+      snapped: [],
+    };
+  }
+
+  ensureWasmCorpusSynced(provider.verses);
+  const res = searchScriptureWasm(trimmed, activeTranslation, maxItems);
+  if (res.ok && res.results.length > 0) {
+    const items: QueryResultItem[] = res.results.map((hit) => {
+      const v = provider.getVerse(hit.ref);
+      return {
+        kind: "verse",
+        id: `v:${hit.ref}`,
+        ref: hit.ref,
+        title: hit.ref,
+        snippet: hit.text || v?.text[activeTranslation] || "",
+        strongs: v?.strongs,
+        groupKey: "All",
+      };
+    });
+    return {
+      totalCount: items.length,
+      items,
+      packLoaded: res.packLoaded,
+      exactLiteral: false,
+      snapped: res.snapped,
+    };
+  }
+
+  const plain = searchVersesPlainText(trimmed, activeTranslation, provider, maxItems);
+  return {
+    totalCount: plain.totalCount,
+    items: plain.items,
+    packLoaded: res.packLoaded,
+    exactLiteral: true,
+    snapped: res.snapped,
+  };
+}
+
 export function warmSearchIndexes(
   provider: StudyProvider = emptyStudyProvider,
   activeTranslation: Translation = "BSB",
@@ -487,6 +585,9 @@ export function warmSearchIndexes(
   getLowerVerseTexts(provider, activeTranslation);
   getIndexedStrongsLexicon(provider);
   ensureWasmCorpusSynced(provider.verses);
+  if (isWasmSearchPackLoaded() && provider.verses.length >= 30_000) {
+    searchScriptureWasm("hope", activeTranslation, 1);
+  }
 }
 
 function foldDiacritics(raw: string): string {

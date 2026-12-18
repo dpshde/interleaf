@@ -592,6 +592,30 @@ export default {
       return new Response("Corpus pack unavailable", { status: 404 });
     }
 
+    // Pre-compressed Brotli-11 zero-ML v6-Det search pack (`/pack/search-pack.json`)
+    if (url.pathname === "/pack/search-pack.json" && isRead) {
+      const assetRes = await env.ASSETS.fetch(new Request(new URL("/data/search-pack.json.br", url.origin)));
+      if (assetRes.ok) {
+        const headers = new Headers();
+        headers.set("Content-Type", "application/json; charset=utf-8");
+        headers.set("Content-Encoding", "br");
+        headers.set("Cache-Control", "public, max-age=86400");
+        headers.set("Vary", "Accept-Encoding");
+        headers.set("Access-Control-Allow-Origin", "*");
+        const cl = assetRes.headers.get("content-length");
+        if (cl) headers.set("Content-Length", cl);
+        const etag = assetRes.headers.get("etag");
+        if (etag) headers.set("ETag", etag);
+        const init = {
+          status: 200,
+          headers,
+          encodeBody: "manual",
+        } as ResponseInit;
+        return new Response(request.method === "HEAD" ? null : assetRes.body, init);
+      }
+      return new Response("Search pack unavailable", { status: 404 });
+    }
+
     // OpenAPI 3.1.0 specification (`/openapi.json` and `/docs/openapi.json`, bound to active origin)
     if (url.pathname === "/openapi.json" || url.pathname === "/docs/openapi.json") {
       if (request.method === "OPTIONS") {

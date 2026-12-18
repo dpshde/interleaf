@@ -58,6 +58,8 @@ interface InterleafWasmExports {
   wasm_export_json(ptr: number, len: number): number;
   wasm_eng_verse_counts(ptr: number, len: number): number;
   wasm_suggest_script_keywords(ptr: number, len: number): number;
+  wasm_load_search_pack(ptr: number, len: number): number;
+  wasm_search_scripture(ptr: number, len: number): number;
 }
 
 let encoder: TextEncoder | null = null;
@@ -184,7 +186,9 @@ export type WasmFnName =
   | "wasm_export_csv"
   | "wasm_export_json"
   | "wasm_eng_verse_counts"
-  | "wasm_suggest_script_keywords";
+  | "wasm_suggest_script_keywords"
+  | "wasm_load_search_pack"
+  | "wasm_search_scripture";
 
 export function callWasm(fn: WasmFnName, input: string): string {
   const ex = getExports();
@@ -346,4 +350,77 @@ export function suggestScriptKeywords(
     }),
   );
   return JSON.parse(raw) as ScriptLegend;
+}
+
+export interface WasmSearchHit {
+  readonly idx: number;
+  readonly ref: string;
+  readonly book: string;
+  readonly chapter: number;
+  readonly verse: number;
+  readonly text: string;
+  readonly score: number;
+  readonly pop: number;
+}
+
+export interface WasmSearchResponse {
+  readonly ok: boolean;
+  readonly error?: string;
+  readonly packLoaded: boolean;
+  readonly bareBook: boolean;
+  readonly bookHint: readonly string[] | null;
+  readonly chapterHint: number | null;
+  readonly snapped: readonly string[];
+  readonly results: readonly WasmSearchHit[];
+}
+
+let searchPackLoadedSig = "";
+
+export function isWasmSearchPackLoaded(): boolean {
+  return searchPackLoadedSig.length > 0;
+}
+
+export function loadWasmSearchPack(packJson: string): { ok: boolean; v?: number; n?: number; error?: string } {
+  const sig = `${packJson.length}:${packJson.slice(0, 64)}`;
+  if (packJson.length > 0 && sig === searchPackLoadedSig) {
+    return { ok: true };
+  }
+  const raw = callWasm("wasm_load_search_pack", packJson);
+  const parsed = raw
+    ? (JSON.parse(raw) as { ok: boolean; v?: number; n?: number; error?: string })
+    : { ok: false, error: "Empty response" };
+  if (parsed.ok) {
+    searchPackLoadedSig = packJson.length > 0 ? sig : "";
+  }
+  return parsed;
+}
+
+export function searchScriptureWasm(
+  query: string,
+  activeTranslation: string = "BSB",
+  limit = 24,
+  ignoreBookHint = false,
+): WasmSearchResponse {
+  const raw = callWasm(
+    "wasm_search_scripture",
+    JSON.stringify({
+      query,
+      activeTranslation,
+      limit,
+      ignoreBookHint,
+    }),
+  );
+  if (!raw) {
+    return {
+      ok: false,
+      error: "Search failed",
+      packLoaded: false,
+      bareBook: false,
+      bookHint: null,
+      chapterHint: null,
+      snapped: [],
+      results: [],
+    };
+  }
+  return JSON.parse(raw) as WasmSearchResponse;
 }

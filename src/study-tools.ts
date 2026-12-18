@@ -65,6 +65,7 @@ export {
   matchStrongsForPhrase,
   parseQueryParts,
   searchStrongsLexicon,
+  searchVersesDeterministic,
   searchVersesPlainText,
   warmSearchIndexes,
 } from "./core/query";

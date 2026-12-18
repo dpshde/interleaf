@@ -5,6 +5,7 @@ pub mod mutations;
 pub mod parser;
 pub mod query;
 pub mod refs;
+pub mod search;
 pub mod v11n_eng;
 pub mod workspace;
 
@@ -46,6 +47,11 @@ pub use refs::{
     classify_ref_scope, compare_canonical_ref, expand_ref_to_verses, extract_inline_refs,
     human_ref_label, is_valid_section_name, lookup_book, parse_ref, parsed_ref_to_json,
     ref_in_scope, ref_overlaps, BookMeta, ParsedRef, BOOKS,
+};
+pub use search::{
+    damerau_distance, extract_book_hint, normalize_text, parse_search_pack_json, search_error_json,
+    stem, BookHintResult, ScriptureSearchEngine, ScriptureSearchHit, ScriptureSearchResponse,
+    SearchPack, SearchScratch,
 };
 pub use v11n_eng::{eng_book_verse_counts, eng_max_verse};
 pub use workspace::{

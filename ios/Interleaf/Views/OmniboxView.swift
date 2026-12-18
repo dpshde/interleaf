@@ -43,6 +43,7 @@ struct OmniboxView: View {
         .tint(p.accent)
         .preferredColorScheme(store.theme.colorScheme)
         .onAppear {
+            store.corpus.loadSearchPackIfNeeded()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
                 if store.filterPickerOpen {
                     filterFocused = true
@@ -1019,10 +1020,14 @@ struct OmniboxView: View {
             ))
         }
 
-        // 6. Full-text Scripture & Notes search across all 66 books (for 3+ chars)
+        // 6. Full-text Scripture & Notes search across all 66 books (v6-Det Rust core for unquoted queries; exact literal when quoted)
+        let _ = store.corpus.revision
+        let isQuoted =
+            raw.count >= 3 &&
+            ((raw.hasPrefix("\"") && raw.hasSuffix("\"")) || (raw.hasPrefix("'") && raw.hasSuffix("'")))
         let cleanedText = raw.trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
         var verseMatchTotal = 0
-        if cleanedText.count >= 3 && !raw.hasPrefix("#") && !raw.hasPrefix("@") {
+        if cleanedText.count >= 2 && !raw.hasPrefix("#") && !raw.hasPrefix("@") {
             let matchingNotes = store.mergedDoc.artifacts.compactMap { a -> NoteArtifact? in
                 guard case .note(let n) = a, n.text.localizedCaseInsensitiveContains(cleanedText) else { return nil }
                 return n
@@ -1041,22 +1046,49 @@ struct OmniboxView: View {
                 ))
             }
 
-            let matchedVerses = store.corpus.verses.filter {
-                $0.text(for: store.translation).localizedCaseInsensitiveContains(cleanedText)
+            if !isQuoted {
+                let det = InterleafFFI.searchScripture(
+                    query: raw,
+                    verses: store.corpus.verses,
+                    activeTranslation: store.translation,
+                    limit: 25
+                )
+                if det.ok && !det.results.isEmpty {
+                    verseMatchTotal = det.results.count
+                    for hit in det.results {
+                        entries.append(OmniEntry(
+                            id: "ft:\(hit.ref)",
+                            section: "Verses",
+                            icon: "book",
+                            title: BibleCanon.humanRefLabel(hit.ref),
+                            subtitle: hit.text,
+                            isSerifSubtitle: true,
+                            blame: nil,
+                            line: nil,
+                            action: .jump(hit.ref)
+                        ))
+                    }
+                }
             }
-            verseMatchTotal = matchedVerses.count
-            for v in matchedVerses.prefix(30) {
-                entries.append(OmniEntry(
-                    id: "ft:\(v.ref)",
-                    section: "Verses",
-                    icon: "book",
-                    title: BibleCanon.humanRefLabel(v.ref),
-                    subtitle: v.text(for: store.translation),
-                    isSerifSubtitle: true,
-                    blame: nil,
-                    line: nil,
-                    action: .jump(v.ref)
-                ))
+
+            if verseMatchTotal == 0 && (isQuoted || cleanedText.count >= 3) {
+                let matchedVerses = store.corpus.verses.filter {
+                    $0.text(for: store.translation).localizedCaseInsensitiveContains(cleanedText)
+                }
+                verseMatchTotal = matchedVerses.count
+                for v in matchedVerses.prefix(30) {
+                    entries.append(OmniEntry(
+                        id: "ft:\(v.ref)",
+                        section: "Verses",
+                        icon: "book",
+                        title: BibleCanon.humanRefLabel(v.ref),
+                        subtitle: v.text(for: store.translation),
+                        isSerifSubtitle: true,
+                        blame: nil,
+                        line: nil,
+                        action: .jump(v.ref)
+                    ))
+                }
             }
         }
 

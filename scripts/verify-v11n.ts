@@ -63,17 +63,30 @@ for (const forbidden of ["Wisdom of Solomon", "Song of the Three Young Men", "ch
 
 // 4. No duplicated query AST parser / evaluator in TS or Swift.
 const tsQuery = readRepoFile("src/core/query.ts");
-for (const forbidden of ["function parseWhereAst", "function evalWhereAst", "function parseTopLevelQuery"]) {
+for (const forbidden of [
+  "function parseWhereAst",
+  "function evalWhereAst",
+  "function parseTopLevelQuery",
+  "function buildV55SearchEngine",
+  "function extractBookHint",
+]) {
   assert(
     !tsQuery.includes(forbidden),
-    `src/core/query.ts must not duplicate Rust query engine (found '${forbidden}')`,
+    `src/core/query.ts must not duplicate Rust query/search engine (found '${forbidden}')`,
   );
 }
 const swiftQuery = readRepoFile("ios/Interleaf/Core/StudyQueryEngine.swift");
-for (const forbidden of ["enum VerseClause", "func splitLogical", "func parseClause", "func matchClause"]) {
+for (const forbidden of [
+  "enum VerseClause",
+  "func splitLogical",
+  "func parseClause",
+  "func matchClause",
+  "BibleSearchV55",
+  "func extractBookHint",
+]) {
   assert(
     !swiftQuery.includes(forbidden),
-    `ios/Interleaf/Core/StudyQueryEngine.swift must not duplicate Rust query engine (found '${forbidden}')`,
+    `ios/Interleaf/Core/StudyQueryEngine.swift must not duplicate Rust query/search engine (found '${forbidden}')`,
   );
 }
 

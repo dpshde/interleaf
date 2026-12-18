@@ -8,11 +8,11 @@ use interleaf_core::{
     eng_book_verse_counts, evaluate_query_with_index, evaluate_rules_with_corpus,
     expand_ref_to_verses, format_document, has_semantic_leaf_changes, human_ref_label, lift_query,
     merge_documents, merge_leaf_for_sync, order_document, parse_document,
-    parse_query_parts_json, parse_ref, parsed_document_from_json, parsed_ref_to_json,
-    prepare_semantic_leaf_diff_pair, ref_in_scope, resolve_commit_message,
-    safe_canonicalize_document, serialize_document, suggest_script_keywords_json,
-    validate_where_expr, CombineOptions, CorpusIndex, LeafSourceFile, OrderMode, ParsedDocument,
-    BOOKS,
+    parse_query_parts_json, parse_ref, parse_search_pack_json, parsed_document_from_json,
+    parsed_ref_to_json, prepare_semantic_leaf_diff_pair, ref_in_scope, resolve_commit_message,
+    safe_canonicalize_document, search_error_json, serialize_document,
+    suggest_script_keywords_json, validate_where_expr, CombineOptions, CorpusIndex, LeafSourceFile,
+    OrderMode, ParsedDocument, ScriptureSearchEngine, SearchPack, SearchScratch, BOOKS,
 };
 use interleaf_import::{
     detect_import_format, export_to_csv, export_to_html, export_to_json, export_to_markdown,
@@ -23,9 +23,16 @@ use std::alloc::{alloc as std_alloc, dealloc as std_dealloc, Layout};
 use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
 
+struct CachedSearchState {
+    engine: ScriptureSearchEngine,
+    scratch: SearchScratch,
+}
+
 thread_local! {
     static LAST_LEN: Cell<usize> = const { Cell::new(0) };
     static CORPUS: RefCell<Option<CorpusIndex>> = const { RefCell::new(None) };
+    static SEARCH_PACK: RefCell<Option<SearchPack>> = const { RefCell::new(None) };
+    static SEARCH_STATE: RefCell<Option<CachedSearchState>> = const { RefCell::new(None) };
 }
 
 #[unsafe(no_mangle)]
@@ -149,6 +156,9 @@ pub extern "C" fn wasm_load_corpus(ptr: *const u8, len: usize) -> *mut u8 {
     let count = index.len();
     CORPUS.with(|c| {
         *c.borrow_mut() = if count == 0 { None } else { Some(index) };
+    });
+    SEARCH_STATE.with(|s| {
+        *s.borrow_mut() = None;
     });
     let mut out = String::new();
     push_json_usize(&mut out, count);
@@ -696,4 +706,92 @@ pub extern "C" fn wasm_eng_verse_counts(_ptr: *const u8, _len: usize) -> *mut u8
 pub extern "C" fn wasm_suggest_script_keywords(ptr: *const u8, len: usize) -> *mut u8 {
     let raw = read_input(ptr, len);
     write_output(&suggest_script_keywords_json(raw))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_load_search_pack(ptr: *const u8, len: usize) -> *mut u8 {
+    let raw = read_input(ptr, len);
+    if raw.trim().is_empty() {
+        SEARCH_PACK.with(|p| *p.borrow_mut() = None);
+        SEARCH_STATE.with(|s| *s.borrow_mut() = None);
+        return write_output(r#"{"ok":true,"v":0,"n":0}"#);
+    }
+    match parse_search_pack_json(raw) {
+        Ok(pack) => {
+            let v = pack.v as usize;
+            let n = pack.n;
+            SEARCH_PACK.with(|p| *p.borrow_mut() = Some(pack));
+            SEARCH_STATE.with(|s| *s.borrow_mut() = None);
+            let mut out = String::with_capacity(48);
+            out.push_str("{\"ok\":true,\"v\":");
+            push_json_usize(&mut out, v);
+            out.push_str(",\"n\":");
+            push_json_usize(&mut out, n);
+            out.push('}');
+            write_output(&out)
+        }
+        Err(err) => {
+            let mut out = String::with_capacity(err.len() + 32);
+            out.push_str("{\"ok\":false,\"error\":");
+            push_json_escaped(&mut out, &err);
+            out.push('}');
+            write_output(&out)
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_search_scripture(ptr: *const u8, len: usize) -> *mut u8 {
+    let raw = read_input(ptr, len);
+    let Ok(val) = parse_json(raw) else {
+        return write_output(&search_error_json("Invalid search input JSON"));
+    };
+    let query = val.get("query").and_then(JsonVal::as_str).unwrap_or("");
+    let active_tr = val
+        .get("activeTranslation")
+        .and_then(JsonVal::as_str)
+        .unwrap_or("BSB");
+    let limit = val
+        .get("limit")
+        .and_then(JsonVal::as_i64)
+        .unwrap_or(24)
+        .clamp(1, 50) as usize;
+    let ignore_book_hint = val
+        .get("ignoreBookHint")
+        .and_then(JsonVal::as_bool)
+        .unwrap_or(false);
+
+    let json = CORPUS.with(|c| {
+        let corpus_ref = c.borrow();
+        let Some(corpus) = corpus_ref.as_ref() else {
+            return search_error_json("Corpus not loaded");
+        };
+        SEARCH_STATE.with(|s| {
+            let mut state_ref = s.borrow_mut();
+            if state_ref.is_none() {
+                let engine = SEARCH_PACK.with(|p| {
+                    let pack_ref = p.borrow();
+                    ScriptureSearchEngine::build(&corpus.verses, pack_ref.as_ref())
+                });
+                // Once built against the full aligned 31,086-verse pack, free raw JSON pack RAM
+                if engine.is_pack_aligned() && engine.doc_count() >= 30_000 {
+                    SEARCH_PACK.with(|p| *p.borrow_mut() = None);
+                }
+                let scratch = SearchScratch::new(engine.doc_count(), engine.label_count());
+                *state_ref = Some(CachedSearchState { engine, scratch });
+            }
+            let st = state_ref.as_mut().unwrap();
+            st.engine
+                .search(
+                    &corpus.verses,
+                    query,
+                    active_tr,
+                    limit,
+                    ignore_book_hint,
+                    &mut st.scratch,
+                )
+                .to_json()
+        })
+    });
+    write_output(&json)
 }

@@ -11,6 +11,7 @@ import {
   LoadFullBsb,
   LoadKjv,
   LoadRouteBibleSuggestions,
+  LoadSearchPack,
   LoadSkillMd,
   LoadStudyTools,
   loadSavedWorkspace,
@@ -52,6 +53,7 @@ import {
   isChapterHydrated,
   isFullBsbLoaded,
   isKjvLoaded,
+  isSearchPackLoaded,
   isSuggestionsLoaded,
   layoutForChapter,
   LOADED_CHAPTER_SET,
@@ -821,6 +823,7 @@ const shellHandlers: AppHandlerMap<ShellMsgTag> = {
     const cmds: AppCmd[] = [];
     if (next === "omni") {
       if (!isFullBsbLoaded()) cmds.push(LoadFullBsb.make().pipe(Command.map(() => Msg.DataHydrated())));
+      if (!isSearchPackLoaded()) cmds.push(LoadSearchPack.make().pipe(Command.map(() => Msg.DataHydrated())));
       if ($.model.translation === "KJV" && !isKjvLoaded()) {
         cmds.push(LoadKjv.make().pipe(Command.map(() => Msg.DataHydrated())));
       }

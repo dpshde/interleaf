@@ -56,6 +56,7 @@ import {
   loadFullBsbCorpus,
   loadKjvTranslation,
   loadRouteBibleSuggestions,
+  loadSearchPack,
   loadStrongsLexicon,
 } from "./demo-provider";
 import { buildShareUrl, sliceLeafByQuery } from "./core/share";
@@ -627,6 +628,10 @@ export const LoadStudyTools = Command.make("LoadStudyTools", {}, () =>
 
 export const LoadRouteBibleSuggestions = Command.make("LoadRouteBibleSuggestions", {}, () =>
   Effect.promise(() => loadRouteBibleSuggestions()),
+);
+
+export const LoadSearchPack = Command.make("LoadSearchPack", {}, () =>
+  Effect.promise(() => loadSearchPack()),
 );
 
 let cachedSkillMd: string | null = null;

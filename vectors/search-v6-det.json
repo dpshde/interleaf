@@ -1,0 +1,889 @@
+{
+  "schemaVersion": 3,
+  "verseCount": 31086,
+  "sourceRepo": "dpshde/route-bible",
+  "sourceCommit": "e064a340c24efc4944b7479c2f0b1ad44d85e11f",
+  "packSha256": "2e0ded1fad28a1792e49f745f69ed5b704a88564d9fd2d0c4105efdc77770f42",
+  "engineSha256": "f3778b92921f1e8db150e4a57698dfb87422a94b664679b230b65941f35e8d8c",
+  "stats": {
+    "topics": 20198,
+    "core": 13845,
+    "sp": 10228,
+    "bi": 26250,
+    "xr": 1998,
+    "syn": 90,
+    "hasCg": true,
+    "rawBytes": 4378941,
+    "brotliBytes": 1139256
+  },
+  "cases": [
+    {
+      "query": "eve eats apple",
+      "bareBook": false,
+      "bookHint": null,
+      "chapterHint": null,
+      "snapped": [],
+      "top5": [
+        "GEN.3.6",
+        "GEN.3.2",
+        "GEN.3.1",
+        "GEN.3.3",
+        "GEN.3.5"
+      ],
+      "top1Score": 49.505
+    },
+    {
+      "query": "God won't give us more than we can handle",
+      "bareBook": false,
+      "bookHint": null,
+      "chapterHint": null,
+      "snapped": [],
+      "top5": [
+        "1CO.10.13",
+        "PRO.3.9",
+        "2TI.2.15",
+        "MAT.6.24",
+        "2CO.9.6"
+      ],
+      "top1Score": 65.461
+    },
+    {
+      "query": "god wont give you more then you can bare",
+      "bareBook": false,
+      "bookHint": null,
+      "chapterHint": null,
+      "snapped": [],
+      "top5": [
+        "1CO.10.13",
+        "ROM.12.2",
+        "2CO.9.7",
+        "JHN.6.27",
+        "JHN.15.16"
+      ],
+      "top1Score": 56.673
+    },
+    {
+      "query": "pride comes before",
+      "bareBook": false,
+      "bookHint": null,
+      "chapterHint": null,
+      "snapped": [],
+      "top5": [
+        "PRO.16.18",
+        "PRO.11.2",
+        "PRO.18.12",
+        "DAN.4.30",
+        "PRO.13.10"
+      ],
+      "top1Score": 63.295
+    },
+    {
+      "query": "friendship",
+      "bareBook": false,
+      "bookHint": null,
+      "chapterHint": null,
+      "snapped": [],
+      "top5": [
+        "PRO.18.24",
+        "JHN.15.13",
+        "PRO.17.17",
+        "JAS.4.4",
+        "ECC.4.9"
+      ],
+      "top1Score": 48.836
+    },
+    {
+      "query": "helping a brother who struggles with lust",
+      "bareBook": false,
+      "bookHint": null,
+      "chapterHint": null,
+      "snapped": [],
+      "top5": [
+        "MAT.5.28",
+        "GAL.6.2",
+        "GAL.6.1",
+        "1CO.10.13",
+        "1CO.7.9"
+      ],
+      "top1Score": 40.806
+    },
+    {
+      "query": "With which disease was Naaman afflicted?",
+      "bareBook": false,
+      "bookHint": null,
+      "chapterHint": null,
+      "snapped": [],
+      "top5": [
+        "2KI.5.1",
+        "ISA.38.5",
+        "PSA.103.3",
+        "2CH.21.18",
+        "JOB.2.7"
+      ],
+      "top1Score": 21.287
+    },
+    {
+      "query": "Homosexuality a sin?",
+      "bareBook": false,
+      "bookHint": null,
+      "chapterHint": null,
+      "snapped": [],
+      "top5": [
+        "1CO.6.9",
+        "LEV.18.22",
+        "1CO.6.10",
+        "ROM.1.26",
+        "ROM.1.27"
+      ],
+      "top1Score": 43.478
+    },
+    {
+      "query": "is abortion a sin",
+      "bareBook": false,
+      "bookHint": null,
+      "chapterHint": null,
+      "snapped": [],
+      "top5": [
+        "PSA.139.14",
+        "PSA.139.13",
+        "GEN.9.6",
+        "PSA.139.15",
+        "PRO.6.16"
+      ],
+      "top1Score": 28.948
+    },
+    {
+      "query": "What does Revelation chapter 12 mean?",
+      "bareBook": true,
+      "bookHint": [
+        "REV"
+      ],
+      "chapterHint": 12,
+      "snapped": [],
+      "top5": [
+        "REV.12.9",
+        "REV.12.7",
+        "REV.12.11",
+        "REV.12.1",
+        "REV.12.8"
+      ],
+      "top1Score": 95
+    },
+    {
+      "query": "anxiety",
+      "bareBook": false,
+      "bookHint": null,
+      "chapterHint": null,
+      "snapped": [],
+      "top5": [
+        "PHP.4.6",
+        "1PE.5.7",
+        "PHP.4.7",
+        "MAT.6.25",
+        "PRO.12.25"
+      ],
+      "top1Score": 59.629
+    },
+    {
+      "query": "forgiveness",
+      "bareBook": false,
+      "bookHint": null,
+      "chapterHint": null,
+      "snapped": [],
+      "top5": [
+        "EPH.4.32",
+        "1JN.1.9",
+        "MAT.6.14",
+        "COL.3.13",
+        "MRK.11.25"
+      ],
+      "top1Score": 69.951
+    },
+    {
+      "query": "marriage",
+      "bareBook": false,
+      "bookHint": null,
+      "chapterHint": null,
+      "snapped": [],
+      "top5": [
+        "GEN.2.24",
+        "HEB.13.4",
+        "MAT.19.5",
+        "1PE.3.7",
+        "EPH.5.25"
+      ],
+      "top1Score": 61.176
+    },
+    {
+      "query": "love is patient",
+      "bareBook": false,
+      "bookHint": null,
+      "chapterHint": null,
+      "snapped": [],
+      "top5": [
+        "1CO.13.4",
+        "1CO.13.5",
+        "2PE.3.9",
+        "GAL.5.22",
+        "1CO.13.7"
+      ],
+      "top1Score": 154.084
+    },
+    {
+      "query": "armor of god",
+      "bareBook": false,
+      "bookHint": null,
+      "chapterHint": null,
+      "snapped": [],
+      "top5": [
+        "EPH.6.11",
+        "EPH.6.13",
+        "EPH.6.10",
+        "EPH.6.17",
+        "EPH.6.12"
+      ],
+      "top1Score": 121.901
+    },
+    {
+      "query": "fruit of the spirit",
+      "bareBook": false,
+      "bookHint": null,
+      "chapterHint": null,
+      "snapped": [],
+      "top5": [
+        "GAL.5.22",
+        "GAL.5.23",
+        "GAL.5.16",
+        "ROM.8.6",
+        "GAL.5.25"
+      ],
+      "top1Score": 168.157
+    },
+    {
+      "query": "shepherd",
+      "bareBook": false,
+      "bookHint": null,
+      "chapterHint": null,
+      "snapped": [],
+      "top5": [
+        "JHN.10.11",
+        "PSA.23.1",
+        "JHN.10.14",
+        "ISA.40.11",
+        "PSA.23.4"
+      ],
+      "top1Score": 62.538
+    },
+    {
+      "query": "david kills goliath with a sling",
+      "bareBook": false,
+      "bookHint": null,
+      "chapterHint": null,
+      "snapped": [],
+      "top5": [
+        "1SA.17.49",
+        "1SA.17.50",
+        "1SA.17.51",
+        "1SA.17.40",
+        "1SA.17.4"
+      ],
+      "top1Score": 120.048
+    },
+    {
+      "query": "jonah and the whale",
+      "bareBook": false,
+      "bookHint": null,
+      "chapterHint": null,
+      "snapped": [],
+      "top5": [
+        "JON.1.17",
+        "MAT.12.40",
+        "JON.1.15",
+        "MAT.12.41",
+        "JON.2.1"
+      ],
+      "top1Score": 122.302
+    },
+    {
+      "query": "daniel in the lions den",
+      "bareBook": false,
+      "bookHint": null,
+      "chapterHint": null,
+      "snapped": [],
+      "top5": [
+        "DAN.6.22",
+        "DAN.6.16",
+        "DAN.6.23",
+        "DAN.6.20",
+        "DAN.6.24"
+      ],
+      "top1Score": 135.171
+    },
+    {
+      "query": "walk on water",
+      "bareBook": false,
+      "bookHint": null,
+      "chapterHint": null,
+      "snapped": [],
+      "top5": [
+        "MAT.14.29",
+        "MAT.14.25",
+        "MAT.14.27",
+        "ROM.6.4",
+        "ISA.43.2"
+      ],
+      "top1Score": 48.208
+    },
+    {
+      "query": "jesus wept",
+      "bareBook": false,
+      "bookHint": null,
+      "chapterHint": null,
+      "snapped": [],
+      "top5": [
+        "JHN.11.35",
+        "LUK.19.41",
+        "JHN.11.33",
+        "REV.21.4",
+        "PSA.30.5"
+      ],
+      "top1Score": 78.18
+    },
+    {
+      "query": "prodigal son",
+      "bareBook": false,
+      "bookHint": null,
+      "chapterHint": null,
+      "snapped": [],
+      "top5": [
+        "LUK.15.11",
+        "LUK.15.18",
+        "LUK.15.20",
+        "LUK.15.13",
+        "LUK.15.12"
+      ],
+      "top1Score": 83.276
+    },
+    {
+      "query": "good samaritan",
+      "bareBook": false,
+      "bookHint": null,
+      "chapterHint": null,
+      "snapped": [],
+      "top5": [
+        "LUK.10.30",
+        "LUK.10.33",
+        "LUK.10.31",
+        "LUK.10.32",
+        "LUK.10.25"
+      ],
+      "top1Score": 80.841
+    },
+    {
+      "query": "sermon on the mount",
+      "bareBook": false,
+      "bookHint": null,
+      "chapterHint": null,
+      "snapped": [],
+      "top5": [
+        "MAT.5.3",
+        "MAT.5.1",
+        "MAT.5.4",
+        "MAT.5.5",
+        "MAT.5.6"
+      ],
+      "top1Score": 53.575
+    },
+    {
+      "query": "beatitudes",
+      "bareBook": false,
+      "bookHint": null,
+      "chapterHint": null,
+      "snapped": [],
+      "top5": [
+        "MAT.5.3",
+        "MAT.5.6",
+        "MAT.5.4",
+        "MAT.5.1",
+        "MAT.5.5"
+      ],
+      "top1Score": 55.808
+    },
+    {
+      "query": "faith without works is dead",
+      "bareBook": false,
+      "bookHint": null,
+      "chapterHint": null,
+      "snapped": [],
+      "top5": [
+        "JAS.2.26",
+        "JAS.2.17",
+        "JAS.2.14",
+        "JAS.2.18",
+        "JAS.2.15"
+      ],
+      "top1Score": 182.676
+    },
+    {
+      "query": "all things work together for good",
+      "bareBook": false,
+      "bookHint": null,
+      "chapterHint": null,
+      "snapped": [],
+      "top5": [
+        "ROM.8.28",
+        "1TH.5.21",
+        "2CO.9.8",
+        "PHP.4.13",
+        "ECC.4.9"
+      ],
+      "top1Score": 188.146
+    },
+    {
+      "query": "nothing can separate us from the love of god",
+      "bareBook": false,
+      "bookHint": null,
+      "chapterHint": null,
+      "snapped": [],
+      "top5": [
+        "ROM.8.39",
+        "ROM.8.35",
+        "ROM.8.38",
+        "HEB.13.5",
+        "1CO.13.4"
+      ],
+      "top1Score": 101.603
+    },
+    {
+      "query": "do not be anxious about anything",
+      "bareBook": false,
+      "bookHint": null,
+      "chapterHint": null,
+      "snapped": [],
+      "top5": [
+        "PHP.4.6",
+        "MAT.6.25",
+        "PHP.4.7",
+        "JHN.14.27",
+        "MAT.6.26"
+      ],
+      "top1Score": 150.112
+    },
+    {
+      "query": "i can do all things through christ",
+      "bareBook": false,
+      "bookHint": null,
+      "chapterHint": null,
+      "snapped": [],
+      "top5": [
+        "PHP.4.13",
+        "MAT.19.26",
+        "1CO.8.6",
+        "2CO.5.17",
+        "PHP.3.8"
+      ],
+      "top1Score": 118.478
+    },
+    {
+      "query": "trust in the lord with all your heart",
+      "bareBook": false,
+      "bookHint": null,
+      "chapterHint": null,
+      "snapped": [],
+      "top5": [
+        "PRO.3.5",
+        "PRO.3.6",
+        "JER.17.9",
+        "JER.17.5",
+        "LUK.10.27"
+      ],
+      "top1Score": 176.657
+    },
+    {
+      "query": "for god so loved the world",
+      "bareBook": false,
+      "bookHint": null,
+      "chapterHint": null,
+      "snapped": [],
+      "top5": [
+        "JHN.3.16",
+        "1JN.2.15",
+        "1JN.2.17",
+        "ROM.12.2",
+        "1JN.5.4"
+      ],
+      "top1Score": 123.996
+    },
+    {
+      "query": "in the beginning god created",
+      "bareBook": false,
+      "bookHint": null,
+      "chapterHint": null,
+      "snapped": [],
+      "top5": [
+        "GEN.1.1",
+        "GEN.1.3",
+        "MRK.10.6",
+        "JHN.1.1",
+        "PSA.102.25"
+      ],
+      "top1Score": 157.542
+    },
+    {
+      "query": "be strong and courageous",
+      "bareBook": false,
+      "bookHint": null,
+      "chapterHint": null,
+      "snapped": [],
+      "top5": [
+        "JOS.1.9",
+        "DEU.31.6",
+        "PSA.31.24",
+        "JOS.1.6",
+        "PSA.27.14"
+      ],
+      "top1Score": 150.701
+    },
+    {
+      "query": "the lord is my shepherd",
+      "bareBook": false,
+      "bookHint": null,
+      "chapterHint": null,
+      "snapped": [],
+      "top5": [
+        "PSA.23.1",
+        "JHN.10.11",
+        "PSA.23.4",
+        "PSA.23.6",
+        "ZEC.13.7"
+      ],
+      "top1Score": 114.113
+    },
+    {
+      "query": "cast all your anxiety on him",
+      "bareBook": false,
+      "bookHint": null,
+      "chapterHint": null,
+      "snapped": [],
+      "top5": [
+        "1PE.5.7",
+        "PHP.4.6",
+        "PSA.55.22",
+        "PHP.4.7",
+        "1PE.5.6"
+      ],
+      "top1Score": 180.861
+    },
+    {
+      "query": "God redeems all things for his glory",
+      "bareBook": false,
+      "bookHint": null,
+      "chapterHint": null,
+      "snapped": [],
+      "top5": [
+        "1CO.10.31",
+        "ROM.8.28",
+        "HEB.1.3",
+        "ROM.11.36",
+        "ISA.44.23"
+      ],
+      "top1Score": 78.997
+    },
+    {
+      "query": "romans God redeems all things for his glory",
+      "bareBook": false,
+      "bookHint": [
+        "ROM"
+      ],
+      "chapterHint": null,
+      "snapped": [],
+      "top5": [
+        "ROM.8.28",
+        "ROM.11.36",
+        "1CO.10.31",
+        "HEB.1.3",
+        "ROM.3.23"
+      ],
+      "top1Score": 103.311
+    },
+    {
+      "query": "in romans nothing can divide us from his mercy",
+      "bareBook": false,
+      "bookHint": [
+        "ROM"
+      ],
+      "chapterHint": null,
+      "snapped": [],
+      "top5": [
+        "ROM.8.39",
+        "ROM.8.38",
+        "LAM.3.22",
+        "1CO.13.2",
+        "DEU.13.17"
+      ],
+      "top1Score": 63.218
+    },
+    {
+      "query": "in romans faith without works is dead",
+      "bareBook": false,
+      "bookHint": [
+        "ROM"
+      ],
+      "chapterHint": null,
+      "snapped": [],
+      "top5": [
+        "JAS.2.26",
+        "JAS.2.17",
+        "JAS.2.14",
+        "JAS.2.18",
+        "JAS.2.15"
+      ],
+      "top1Score": 182.676
+    },
+    {
+      "query": "corinthians patince and kindnes",
+      "bareBook": false,
+      "bookHint": [
+        "1CO",
+        "2CO"
+      ],
+      "chapterHint": null,
+      "snapped": [
+        "patince->patience",
+        "kindnes->kindness"
+      ],
+      "top5": [
+        "2CO.6.6",
+        "1CO.13.4",
+        "COL.3.12",
+        "GAL.5.22",
+        "1CO.13.5"
+      ],
+      "top1Score": 84.648
+    },
+    {
+      "query": "mark of the beast",
+      "bareBook": false,
+      "bookHint": null,
+      "chapterHint": null,
+      "snapped": [],
+      "top5": [
+        "REV.13.16",
+        "REV.13.17",
+        "REV.13.18",
+        "REV.14.9",
+        "REV.20.4"
+      ],
+      "top1Score": 98.203
+    },
+    {
+      "query": "kings of the earth rise up against the lord",
+      "bareBook": false,
+      "bookHint": null,
+      "chapterHint": null,
+      "snapped": [],
+      "top5": [
+        "REV.19.19",
+        "ISA.14.9",
+        "ISA.60.2",
+        "PSA.54.3",
+        "PSA.50.1"
+      ],
+      "top1Score": 48.21
+    },
+    {
+      "query": "acts of the flesh",
+      "bareBook": false,
+      "bookHint": null,
+      "chapterHint": null,
+      "snapped": [],
+      "top5": [
+        "GAL.5.19",
+        "GAL.5.20",
+        "GAL.5.17",
+        "GAL.5.24",
+        "GAL.5.21"
+      ],
+      "top1Score": 125.541
+    },
+    {
+      "query": "job stress and anxiety at work",
+      "bareBook": false,
+      "bookHint": null,
+      "chapterHint": null,
+      "snapped": [],
+      "top5": [
+        "MAT.6.25",
+        "PHP.4.6",
+        "MAT.6.28",
+        "MAT.6.26",
+        "MAT.6.31"
+      ],
+      "top1Score": 75.956
+    },
+    {
+      "query": "peter denies jesus three times",
+      "bareBook": false,
+      "bookHint": null,
+      "chapterHint": null,
+      "snapped": [],
+      "top5": [
+        "JHN.18.27",
+        "MAT.26.34",
+        "MRK.14.30",
+        "LUK.22.34",
+        "MAT.26.75"
+      ],
+      "top1Score": 110.426
+    },
+    {
+      "query": "ten commandments",
+      "bareBook": false,
+      "bookHint": null,
+      "chapterHint": null,
+      "snapped": [],
+      "top5": [
+        "EXO.20.3",
+        "EXO.20.2",
+        "EXO.20.5",
+        "EXO.20.4",
+        "DEU.4.13"
+      ],
+      "top1Score": 96.009
+    },
+    {
+      "query": "romans god redems all thngs for his glry",
+      "bareBook": false,
+      "bookHint": [
+        "ROM"
+      ],
+      "chapterHint": null,
+      "snapped": [
+        "redems->redeems",
+        "thngs->things",
+        "glry->glory"
+      ],
+      "top5": [
+        "ROM.8.28",
+        "ROM.11.36",
+        "1CO.10.31",
+        "HEB.1.3",
+        "ROM.3.23"
+      ],
+      "top1Score": 110.336
+    },
+    {
+      "query": "Romans",
+      "bareBook": true,
+      "bookHint": [
+        "ROM"
+      ],
+      "chapterHint": null,
+      "snapped": [],
+      "top5": [
+        "ROM.12.2",
+        "ROM.12.1",
+        "ROM.8.28",
+        "ROM.13.1",
+        "ROM.13.8"
+      ],
+      "top1Score": 240
+    },
+    {
+      "query": "Psalm 23",
+      "bareBook": true,
+      "bookHint": [
+        "PSA"
+      ],
+      "chapterHint": 23,
+      "snapped": [],
+      "top5": [
+        "PSA.23.1",
+        "PSA.23.4",
+        "PSA.23.3",
+        "PSA.23.5",
+        "PSA.23.2"
+      ],
+      "top1Score": 158.5
+    },
+    {
+      "query": "first corinthians 13 love is patient",
+      "bareBook": false,
+      "bookHint": [
+        "1CO"
+      ],
+      "chapterHint": 13,
+      "snapped": [],
+      "top5": [
+        "1CO.13.4",
+        "1CO.13.5",
+        "1CO.13.7",
+        "1CO.13.6",
+        "1CO.13.8"
+      ],
+      "top1Score": 331.281
+    },
+    {
+      "query": "all things work together for good romans",
+      "bareBook": false,
+      "bookHint": [
+        "ROM"
+      ],
+      "chapterHint": null,
+      "snapped": [],
+      "top5": [
+        "ROM.8.28",
+        "ROM.3.12",
+        "1TH.5.21",
+        "2CO.9.8",
+        "PHP.4.13"
+      ],
+      "top1Score": 291.627
+    },
+    {
+      "query": "abortion",
+      "bareBook": false,
+      "bookHint": null,
+      "chapterHint": null,
+      "snapped": [],
+      "top5": [
+        "PSA.139.13",
+        "PSA.139.14",
+        "PSA.139.15",
+        "PSA.139.16",
+        "EXO.21.22"
+      ],
+      "top1Score": 38.34
+    },
+    {
+      "query": "who is melchizedek",
+      "bareBook": false,
+      "bookHint": null,
+      "chapterHint": null,
+      "snapped": [],
+      "top5": [
+        "GEN.14.18",
+        "HEB.7.1",
+        "PSA.110.4",
+        "HEB.5.6",
+        "HEB.6.20"
+      ],
+      "top1Score": 81.914
+    },
+    {
+      "query": "who was naaman",
+      "bareBook": false,
+      "bookHint": null,
+      "chapterHint": null,
+      "snapped": [],
+      "top5": [
+        "2KI.5.1",
+        "2KI.5.3",
+        "2KI.5.14",
+        "1CH.8.7",
+        "2KI.5.15"
+      ],
+      "top1Score": 42.302
+    }
+  ]
+}

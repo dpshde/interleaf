@@ -7,6 +7,7 @@ enum InterleafFFI {
     private static let encoder = JSONEncoder()
     private static let syncLock = NSLock()
     nonisolated(unsafe) private static var lastCorpusSig = ""
+    nonisolated(unsafe) private static var searchPackLoaded = false
 
     private static func takeString(_ ptr: UnsafeMutablePointer<CChar>?) -> String {
         guard let ptr else { return "" }
@@ -507,6 +508,84 @@ enum InterleafFFI {
         }
         return res
     }
+
+    // MARK: - Zero-ML v6-Det Scripture Search
+
+    nonisolated static var isSearchPackLoaded: Bool {
+        syncLock.lock()
+        defer { syncLock.unlock() }
+        return searchPackLoaded
+    }
+
+    @discardableResult
+    nonisolated static func loadSearchPack(_ packJson: String) -> Bool {
+        let out = packJson.withCString { takeString(interleaf_load_search_pack($0)) }
+        let ok = out.contains("\"ok\":true")
+        if ok {
+            syncLock.lock()
+            searchPackLoaded = !packJson.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            syncLock.unlock()
+        }
+        return ok
+    }
+
+    nonisolated static func searchScripture(
+        query: String,
+        verses: [VerseEntry],
+        activeTranslation: BibleTranslation = .bsb,
+        limit: Int = 24,
+        ignoreBookHint: Bool = false
+    ) -> CoreScriptureSearchResponse {
+        ensureCorpusSynced(verses)
+        let payload: [String: Any] = [
+            "query": query,
+            "activeTranslation": activeTranslation.rawValue,
+            "limit": max(1, min(limit, 50)),
+            "ignoreBookHint": ignoreBookHint,
+        ]
+        guard let str = encodeJSON(payload) else {
+            return .empty
+        }
+        let out = str.withCString { takeString(interleaf_search_scripture($0)) }
+        guard let outData = out.data(using: .utf8),
+              let res = try? decoder.decode(CoreScriptureSearchResponse.self, from: outData)
+        else {
+            return .empty
+        }
+        return res
+    }
+}
+
+struct CoreScriptureSearchHit: Codable, Sendable, Hashable, Identifiable {
+    var id: String { ref }
+    let idx: Int
+    let ref: String
+    let book: String
+    let chapter: Int
+    let verse: Int
+    let text: String
+    let score: Double
+    let pop: Int
+}
+
+struct CoreScriptureSearchResponse: Codable, Sendable, Hashable {
+    let ok: Bool
+    let packLoaded: Bool
+    let bareBook: Bool
+    let bookHint: [String]?
+    let chapterHint: Int?
+    let snapped: [String]
+    let results: [CoreScriptureSearchHit]
+
+    static let empty = CoreScriptureSearchResponse(
+        ok: false,
+        packLoaded: false,
+        bareBook: false,
+        bookHint: nil,
+        chapterHint: nil,
+        snapped: [],
+        results: []
+    )
 }
 
 struct ScriptLegendItem: Codable, Sendable, Hashable, Identifiable {

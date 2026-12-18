@@ -13,6 +13,7 @@
   1. Implement and unit-test it once in `crates/interleaf-core` (and add conformance vectors in `vectors/v0.1.json` when normative).
   2. Export it symmetrically in `crates/interleaf-wasm` and `crates/interleaf-ffi` (`include/interleaf_ffi.h`), keeping shared JSON serialization helpers inside `crates/interleaf-core`.
   3. Rebuild the bridges (`mise run wasm` and `mise run ios:core`) and call them through thin wrappers (`src/core/wasm-bridge.ts`, `ios/Interleaf/Core/InterleafFFI.swift`).
+- **Deterministic Scripture search seam (`route.bible` → Interleaf):** Default unquoted Omnibox search runs `route.bible`'s 0-ML `v6-Det` (`SearchPackV3`) engine inside `crates/interleaf-core/src/search.rs` (tracked as `src/data/search-pack.json.br`, published at `/pack/search-pack.json` across Web & iOS). Whenever `../route-bible` updates its search pack or engine, run `mise run sync:search` (supports `-- --fetch`, `-- --local`, `-- --ref=<sha>`, `-- --remote`) to pull the latest pack, refresh golden vectors (`vectors/search-v6-det.json`), detect upstream engine code drift, and verify 100% parity (`mise run check:search`).
 - This boundary is mechanically enforced by `mise run check:v11n` (included in `bun run check`), which fails if duplicate book tables, reference parsers, `where` AST evaluators, or `.leaf` mutators reappear in TypeScript or Swift, or if embedded WASM binaries drift out of sync.
 
 ## Brand & Design Decisions

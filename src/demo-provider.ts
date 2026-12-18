@@ -16,7 +16,13 @@ import {
   type SuggestedEntity,
   type SuggestedXref,
 } from "./core/provider";
-import { engMaxVerse } from "./core/wasm-bridge";
+import {
+  engMaxVerse,
+  ensureWasmCorpusSynced,
+  initInterleafWasm,
+  isWasmSearchPackLoaded,
+  loadWasmSearchPack,
+} from "./core/wasm-bridge";
 import { decodeIlpackRaw, type DecodedIlpack } from "./core/ilpack";
 
 type CompactVerseTuple = readonly [string, string, (readonly string[])?, (readonly string[])?];
@@ -353,6 +359,10 @@ export function isStrongsLexiconLoaded(): boolean {
   return strongsLexiconLoaded;
 }
 
+export function isSearchPackLoaded(): boolean {
+  return searchPackLoaded || isWasmSearchPackLoaded();
+}
+
 function hydrateFromIlpack(pack: DecodedIlpack): void {
   for (const v of pack.verses) {
     const existing = verseByRef.get(v.ref);
@@ -471,6 +481,52 @@ export function loadFullBsbCorpus(): Promise<boolean> {
 export function loadKjvTranslation(): Promise<boolean> {
   if (kjvLoaded || !isBrowserRuntime) return Promise.resolve(false);
   return loadFullCorpusPack();
+}
+
+let searchPackLoaded = false;
+let searchPackPromise: Promise<boolean> | null = null;
+const SEARCH_PACK_HASH =
+  typeof import.meta !== "undefined" && typeof import.meta.env?.VITE_SEARCH_PACK_HASH === "string"
+    ? import.meta.env.VITE_SEARCH_PACK_HASH
+    : CORPUS_VERSION;
+
+/**
+ * Lazy-loads the 0-ML `v6-Det` single-pack search index (`/pack/search-pack.json`,
+ * ~1.11 MB Brotli-11, 0 B on initial page load) into `interleaf-core` Rust WASM.
+ * Automatically waits for WASM + full 31,086-verse BSB corpus so verse indices align 1:1.
+ */
+export function loadSearchPack(): Promise<boolean> {
+  if (searchPackLoaded || isWasmSearchPackLoaded() || !isBrowserRuntime) {
+    return Promise.resolve(false);
+  }
+  if (searchPackPromise) return searchPackPromise;
+  searchPackPromise = (async () => {
+    try {
+      const [resp] = await Promise.all([
+        fetch(`/pack/search-pack.json?v=${SEARCH_PACK_HASH}`),
+        initInterleafWasm(),
+        loadFullCorpusPack(),
+      ]);
+      if (!resp.ok) {
+        searchPackPromise = null;
+        return false;
+      }
+      const rawJson = await resp.text();
+      ensureWasmCorpusSynced(versesList);
+      const res = loadWasmSearchPack(rawJson);
+      if (res.ok) {
+        searchPackLoaded = true;
+        providerRevision++;
+        return true;
+      }
+      searchPackPromise = null;
+      return false;
+    } catch {
+      searchPackPromise = null;
+      return false;
+    }
+  })();
+  return searchPackPromise;
 }
 
 export function loadRouteBibleSuggestions(): Promise<boolean> {

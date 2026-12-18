@@ -8,11 +8,11 @@ use interleaf_core::{
     eng_book_verse_counts, evaluate_query_with_index, evaluate_rules_with_corpus,
     expand_ref_to_verses, format_document, has_semantic_leaf_changes, human_ref_label, lift_query,
     merge_documents, merge_leaf_for_sync, order_document, parse_document,
-    parse_query_parts_json, parse_ref, parsed_document_from_json, parsed_ref_to_json,
-    prepare_semantic_leaf_diff_pair, ref_in_scope, resolve_commit_message,
-    safe_canonicalize_document, serialize_document, suggest_script_keywords_json,
-    validate_where_expr, CombineOptions, CorpusIndex, LeafSourceFile, OrderMode, ParsedDocument,
-    BOOKS,
+    parse_query_parts_json, parse_ref, parse_search_pack_json, parsed_document_from_json,
+    parsed_ref_to_json, prepare_semantic_leaf_diff_pair, ref_in_scope, resolve_commit_message,
+    safe_canonicalize_document, search_error_json, serialize_document,
+    suggest_script_keywords_json, validate_where_expr, CombineOptions, CorpusIndex, LeafSourceFile,
+    OrderMode, ParsedDocument, ScriptureSearchEngine, SearchPack, SearchScratch, BOOKS,
 };
 use interleaf_import::{
     export_to_csv, export_to_html, export_to_json, export_to_markdown, import_to_leaf,
@@ -21,12 +21,27 @@ use interleaf_import::{
 use std::cmp::Ordering;
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
-use std::sync::{OnceLock, RwLock};
+use std::sync::{Mutex, OnceLock, RwLock};
+
+struct CachedSearchState {
+    engine: ScriptureSearchEngine,
+    scratch: SearchScratch,
+}
 
 static CORPUS: OnceLock<RwLock<Option<CorpusIndex>>> = OnceLock::new();
+static SEARCH_PACK: OnceLock<Mutex<Option<SearchPack>>> = OnceLock::new();
+static SEARCH_STATE: OnceLock<Mutex<Option<CachedSearchState>>> = OnceLock::new();
 
 fn corpus_lock() -> &'static RwLock<Option<CorpusIndex>> {
     CORPUS.get_or_init(|| RwLock::new(None))
+}
+
+fn search_pack_lock() -> &'static Mutex<Option<SearchPack>> {
+    SEARCH_PACK.get_or_init(|| Mutex::new(None))
+}
+
+fn search_state_lock() -> &'static Mutex<Option<CachedSearchState>> {
+    SEARCH_STATE.get_or_init(|| Mutex::new(None))
 }
 
 fn cstr_to_str<'a>(ptr: *const c_char) -> &'a str {
@@ -217,6 +232,9 @@ pub extern "C" fn interleaf_load_corpus(tsv: *const c_char) -> *mut c_char {
     let count = index.len();
     if let Ok(mut guard) = corpus_lock().write() {
         *guard = if count == 0 { None } else { Some(index) };
+    }
+    if let Ok(mut state) = search_state_lock().lock() {
+        *state = None;
     }
     let mut out = String::new();
     push_json_usize(&mut out, count);
@@ -586,6 +604,103 @@ pub extern "C" fn interleaf_eng_verse_counts() -> *mut c_char {
 #[unsafe(no_mangle)]
 pub extern "C" fn interleaf_suggest_script_keywords(input_json: *const c_char) -> *mut c_char {
     string_to_cptr(suggest_script_keywords_json(cstr_to_str(input_json)))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn interleaf_load_search_pack(pack_json: *const c_char) -> *mut c_char {
+    let raw = cstr_to_str(pack_json);
+    if raw.trim().is_empty() {
+        if let Ok(mut p) = search_pack_lock().lock() {
+            *p = None;
+        }
+        if let Ok(mut s) = search_state_lock().lock() {
+            *s = None;
+        }
+        return string_to_cptr(r#"{"ok":true,"v":0,"n":0}"#.to_string());
+    }
+    match parse_search_pack_json(raw) {
+        Ok(pack) => {
+            let v = pack.v as usize;
+            let n = pack.n;
+            if let Ok(mut p) = search_pack_lock().lock() {
+                *p = Some(pack);
+            }
+            if let Ok(mut s) = search_state_lock().lock() {
+                *s = None;
+            }
+            let mut out = String::with_capacity(48);
+            out.push_str("{\"ok\":true,\"v\":");
+            push_json_usize(&mut out, v);
+            out.push_str(",\"n\":");
+            push_json_usize(&mut out, n);
+            out.push('}');
+            string_to_cptr(out)
+        }
+        Err(err) => {
+            let mut out = String::with_capacity(err.len() + 32);
+            out.push_str("{\"ok\":false,\"error\":");
+            push_json_escaped(&mut out, &err);
+            out.push('}');
+            string_to_cptr(out)
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn interleaf_search_scripture(input_json: *const c_char) -> *mut c_char {
+    let raw = cstr_to_str(input_json);
+    let Ok(val) = parse_json(raw) else {
+        return string_to_cptr(search_error_json("Invalid search input JSON"));
+    };
+    let query = val.get("query").and_then(JsonVal::as_str).unwrap_or("");
+    let active_tr = val
+        .get("activeTranslation")
+        .and_then(JsonVal::as_str)
+        .unwrap_or("BSB");
+    let limit = val
+        .get("limit")
+        .and_then(JsonVal::as_i64)
+        .unwrap_or(24)
+        .clamp(1, 50) as usize;
+    let ignore_book_hint = val
+        .get("ignoreBookHint")
+        .and_then(JsonVal::as_bool)
+        .unwrap_or(false);
+
+    let corpus_guard = match corpus_lock().read() {
+        Ok(g) => g,
+        Err(_) => return string_to_cptr(search_error_json("Corpus lock poisoned")),
+    };
+    let Some(corpus) = corpus_guard.as_ref() else {
+        return string_to_cptr(search_error_json("Corpus not loaded"));
+    };
+    let Ok(mut state_guard) = search_state_lock().lock() else {
+        return string_to_cptr(search_error_json("Search state lock poisoned"));
+    };
+    if state_guard.is_none() {
+        let engine = match search_pack_lock().lock() {
+            Ok(mut p) => {
+                let eng = ScriptureSearchEngine::build(&corpus.verses, p.as_ref());
+                if eng.is_pack_aligned() && eng.doc_count() >= 30_000 {
+                    *p = None;
+                }
+                eng
+            }
+            Err(_) => ScriptureSearchEngine::build(&corpus.verses, None),
+        };
+        let scratch = SearchScratch::new(engine.doc_count(), engine.label_count());
+        *state_guard = Some(CachedSearchState { engine, scratch });
+    }
+    let st = state_guard.as_mut().unwrap();
+    let res = st.engine.search(
+        &corpus.verses,
+        query,
+        active_tr,
+        limit,
+        ignore_book_hint,
+        &mut st.scratch,
+    );
+    string_to_cptr(res.to_json())
 }
 
 #[cfg(test)]

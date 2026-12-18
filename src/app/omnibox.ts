@@ -1,6 +1,6 @@
 import { Command, type View } from "effect/ui";
 import { Html, HtmlCommand } from "effect/ui/html";
-import { LoadFullBsb, LoadStudyTools, supportsLocalFolderSync } from "../storage";
+import { LoadFullBsb, LoadSearchPack, LoadStudyTools, supportsLocalFolderSync } from "../storage";
 import { formatShortcutCombo, resolveShortcutCombo } from "../core/shortcuts";
 import { formatActorDisplay } from "../core/actor-display";
 import {
@@ -15,6 +15,7 @@ import {
 import {
   demoStudyProvider,
   isFullBsbLoaded,
+  isSearchPackLoaded,
   LOADED_CHAPTER_SET,
   LOADED_CHAPTERS,
   STRONGS_BY_CODE,
@@ -231,6 +232,7 @@ function getCachedOmniEntries(model: Model): OmniEntriesResult {
     model.omniInput,
     model.translation,
     model.dataRev,
+    isSearchPackLoaded() ? "1" : "0",
     demoStudyProvider.verses.length,
     demoStudyProvider.strongsLexicon.length,
     model.currentChapter,
@@ -1053,8 +1055,38 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
 
   const isPlainTextSearch = !isStructured && !isTag && !isStrongs && !parsedRef && !isAtRef && raw.length > 0;
   if (isPlainTextSearch && tools) {
-    const fast = tools.searchVersesPlainText(raw, model.translation, demoStudyProvider, 24);
-    for (const item of fast.items) {
+    // 1. Personal .leaf margin notes matching the query (parity with native iOS Omnibox)
+    const noteNeedle = raw.replace(/^["']|["']$/g, "").trim().toLowerCase();
+    let noteHits = 0;
+    if (noteNeedle.length >= 2) {
+      const noteTokens = noteNeedle.split(/\s+/).filter((w) => w.length >= 3);
+      for (const art of doc.artifacts) {
+        if (art.kind !== "note") continue;
+        const bodyLow = art.text.toLowerCase();
+        const exactSub = bodyLow.includes(noteNeedle);
+        const tokenMatch =
+          !exactSub && noteTokens.length >= 2 && noteTokens.every((tok) => bodyLow.includes(tok));
+        if (!exactSub && !tokenMatch) continue;
+        entries.push({
+          id: `note:${art.id}`,
+          kind: "result",
+          section: "Notes",
+          badge: "",
+          icon: "note",
+          title: humanRefLabel(art.ref),
+          subtitle: art.text,
+          blame: art.blame,
+          sourceLine: art.line,
+          sourceFile: art.sourceFile,
+          action: Msg.JumpToRef({ ref: art.ref }),
+        });
+        if (++noteHits >= 6) break;
+      }
+    }
+
+    // 2. Deterministic v6-Det (SearchPackV3, 0-ML) default Scripture search via interleaf-core Rust WASM
+    const det = tools.searchVersesDeterministic(raw, model.translation, demoStudyProvider, 24);
+    for (const item of det.items) {
       entries.push({
         id: `res:${item.id}`,
         kind: "result",
@@ -1066,7 +1098,13 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
         action: Msg.JumpToRef({ ref: item.ref }),
       });
     }
-    return { entries, queryGuide: null, isGrouped: false, resultCount: fast.totalCount, isEmpty: false };
+    return {
+      entries,
+      queryGuide: null,
+      isGrouped: false,
+      resultCount: Math.max(det.totalCount, noteHits + det.items.length),
+      isEmpty: false,
+    };
   }
 
   const effectiveQuery = isStructured
@@ -1723,6 +1761,7 @@ export function makeOmniboxHandlers(dispatch: AppDispatcher): AppHandlerMap<Omni
       persistCmd({ ...$.model, omniHistory: nextHistory }),
     ];
     if (!isFullBsbLoaded()) cmds.push(LoadFullBsb.make().pipe(Command.map(() => Msg.DataHydrated())));
+    if (!isSearchPackLoaded()) cmds.push(LoadSearchPack.make().pipe(Command.map(() => Msg.DataHydrated())));
     if (!getStudyTools()) cmds.push(LoadStudyTools.make().pipe(Command.map(() => Msg.DataHydrated())));
     return $.evolve({
       openPanel: "omni",

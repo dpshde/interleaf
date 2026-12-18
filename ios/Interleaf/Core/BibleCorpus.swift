@@ -112,6 +112,7 @@ final class BibleCorpus {
     private(set) var isBsbLoaded = false
     private(set) var isFullCorpusLoaded = false
     private(set) var isDownloadingFullCorpus = false
+    private(set) var isSearchPackLoaded = false
     private(set) var fullLoadError: String?
     private(set) var revision: Int = 0
 
@@ -130,11 +131,16 @@ final class BibleCorpus {
     private var chapterHeadings: [String: [(Int, String)]] = [:]
     private var generatedLayoutCache: [String: [ChapterBlock]] = [:]
     private var fullLoadInFlight = false
+    private var searchPackLoadInFlight = false
 
     private static let poetryBooks: Set<String> = ["PSA", "PRO", "SNG", "LAM"]
     nonisolated private static let remotePackURLs: [URL] = [
         URL(string: "https://account.route.bible/data/corpus.ilpack")!,
         URL(string: "https://interleaf.dpshade.workers.dev/data/corpus.ilpack")!,
+    ]
+    nonisolated private static let remoteSearchPackURLs: [URL] = [
+        URL(string: "https://account.route.bible/pack/search-pack.json")!,
+        URL(string: "https://interleaf.dpshade.workers.dev/pack/search-pack.json")!,
     ]
 
     init() {
@@ -475,6 +481,120 @@ final class BibleCorpus {
             return payload
         }
         return nil
+    }
+
+    /// Lazy-loads the 0-ML `v6-Det` `SearchPackV3` (`search-pack.json`, ~1.11 MB Brotli over wire,
+    /// cached permanently offline in Application Support) into `interleaf-core` Rust FFI.
+    /// When served from local cache, performs a quiet background `If-None-Match` check so updates
+    /// synced via `mise run sync:search` propagate seamlessly without an app release.
+    func loadSearchPackIfNeeded() {
+        if isSearchPackLoaded || InterleafFFI.isSearchPackLoaded {
+            isSearchPackLoaded = true
+            return
+        }
+        if searchPackLoadInFlight { return }
+        searchPackLoadInFlight = true
+
+        let cacheURL = Self.cachedSearchPackURL()
+        let etagURL = Self.cachedSearchPackETagURL()
+        let bundledURL = Self.resourceURL(name: "search-pack", ext: "json")
+        let snapshotVerses = self.verses
+
+        Task.detached(priority: .userInitiated) {
+            var loadedLocally = false
+            // 1. Check local cached or bundled search-pack.json first (100% offline)
+            for localURL in [cacheURL, bundledURL].compactMap({ $0 }) {
+                if let data = try? Data(contentsOf: localURL),
+                   let str = String(data: data, encoding: .utf8),
+                   InterleafFFI.loadSearchPack(str) {
+                    if snapshotVerses.count >= 30_000 {
+                        _ = InterleafFFI.searchScripture(query: "hope", verses: snapshotVerses, activeTranslation: .bsb, limit: 1)
+                    }
+                    loadedLocally = true
+                    await MainActor.run {
+                        self.isSearchPackLoaded = true
+                        self.revision += 1
+                    }
+                    break
+                }
+            }
+
+            // 2. Fetch or conditionally revalidate (304 = ~200 B) from edge (URLSession decodes br transparently)
+            let cfg = URLSessionConfiguration.default
+            cfg.timeoutIntervalForRequest = 15
+            cfg.timeoutIntervalForResource = 45
+            let session = URLSession(configuration: cfg)
+            defer { session.finishTasksAndInvalidate() }
+
+            let savedETag = etagURL.flatMap { try? String(contentsOf: $0, encoding: .utf8) }?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+
+            for url in Self.remoteSearchPackURLs {
+                var req = URLRequest(url: url)
+                req.cachePolicy = .reloadIgnoringLocalCacheData
+                if loadedLocally, let savedETag, !savedETag.isEmpty {
+                    req.setValue(savedETag, forHTTPHeaderField: "If-None-Match")
+                }
+                guard let (data, resp) = try? await session.data(for: req),
+                      let http = resp as? HTTPURLResponse
+                else {
+                    continue
+                }
+                if http.statusCode == 304 {
+                    break
+                }
+                guard (200..<300).contains(http.statusCode),
+                      data.count > 100_000,
+                      let str = String(data: data, encoding: .utf8),
+                      InterleafFFI.loadSearchPack(str)
+                else {
+                    continue
+                }
+                if let cacheURL {
+                    let dir = cacheURL.deletingLastPathComponent()
+                    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                    try? data.write(to: cacheURL, options: .atomic)
+                    var mutableURL = cacheURL
+                    var values = URLResourceValues()
+                    values.isExcludedFromBackup = true
+                    try? mutableURL.setResourceValues(values)
+                }
+                if let etagURL, let newETag = http.value(forHTTPHeaderField: "ETag"), !newETag.isEmpty {
+                    try? newETag.write(to: etagURL, atomically: true, encoding: .utf8)
+                }
+                if snapshotVerses.count >= 30_000 {
+                    _ = InterleafFFI.searchScripture(query: "hope", verses: snapshotVerses, activeTranslation: .bsb, limit: 1)
+                }
+                await MainActor.run {
+                    self.isSearchPackLoaded = true
+                    self.searchPackLoadInFlight = false
+                    self.revision += 1
+                }
+                return
+            }
+
+            await MainActor.run {
+                self.searchPackLoadInFlight = false
+            }
+        }
+    }
+
+    nonisolated private static func cachedSearchPackURL() -> URL? {
+        guard let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
+            return nil
+        }
+        return base
+            .appendingPathComponent("Interleaf", isDirectory: true)
+            .appendingPathComponent("search-pack-v3.json")
+    }
+
+    nonisolated private static func cachedSearchPackETagURL() -> URL? {
+        guard let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
+            return nil
+        }
+        return base
+            .appendingPathComponent("Interleaf", isDirectory: true)
+            .appendingPathComponent("search-pack-v3.etag")
     }
 
     nonisolated private static func resourceURL(name: String, ext: String) -> URL? {

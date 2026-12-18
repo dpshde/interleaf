@@ -683,6 +683,12 @@ if (fs.existsSync(path.join(ROOT, "src/data/route-bible-suggestions.json"))) {
     path.join(DATA_DIR, "rb-suggestions.json"),
   );
 }
+if (fs.existsSync(path.join(ROOT, "src/data/search-pack.json.br"))) {
+  fs.copyFileSync(
+    path.join(ROOT, "src/data/search-pack.json.br"),
+    path.join(DATA_DIR, "search-pack.json.br"),
+  );
+}
 
 // 7b. Build lossless binary corpus packs:
 //   - iOS: `public/data/corpus.ilpack` (LZMA-9) + `ios/Interleaf/Resources/seed.ilpack`
@@ -766,6 +772,11 @@ fs.writeFileSync(
     "  Access-Control-Allow-Origin: *",
     "",
     "/data/corpus-web.ilpack.br",
+    "  Content-Type: application/octet-stream",
+    "  Cache-Control: public, max-age=86400",
+    "  Access-Control-Allow-Origin: *",
+    "",
+    "/data/search-pack.json.br",
     "  Content-Type: application/octet-stream",
     "  Cache-Control: public, max-age=86400",
     "  Access-Control-Allow-Origin: *",

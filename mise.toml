@@ -78,6 +78,19 @@ description = "Verify pure Omnibox clause/rule helpers and headless App state tr
 depends = ["wasm"]
 run = "bun run scripts/verify-app.ts"
 
+[tasks."sync:search"]
+description = "Pull latest route.bible v6-Det SearchPackV3 + golden vectors and verify 100% parity against interleaf-core Rust WASM"
+depends = ["wasm"]
+run = '''
+bun run scripts/sync-search-pack.mjs "$@"
+bun run scripts/verify-search.ts
+'''
+
+[tasks."check:search"]
+description = "Verify zero-ML v6-Det search golden parity against vectors/search-v6-det.json via interleaf-core Rust WASM"
+depends = ["wasm"]
+run = "bun run scripts/verify-search.ts"
+
 [tasks."check:v11n"]
 description = "Verify single-source-of-truth Rust core (no duplicated v11n, canon, ref, query, or mutation engines in TS/Swift; CLI WASM synced)"
 depends = ["wasm"]
@@ -94,8 +107,8 @@ depends = ["wasm"]
 run = "bun run scripts/verify-user-leaf.ts"
 
 [tasks.check]
-description = "Verify TypeScript, conformance vectors, versification, Graph View, share links, Note Engraver, App transitions, Rust tests, production build, and agentic checks"
-depends = ["typecheck", "check:vectors", "check:v11n", "check:graph", "check:share", "check:engrave", "check:app", "check:rust", "check:agentic"]
+description = "Verify TypeScript, conformance vectors, versification, search parity, Graph View, share links, Note Engraver, App transitions, Rust tests, production build, and agentic checks"
+depends = ["typecheck", "check:vectors", "check:v11n", "check:search", "check:graph", "check:share", "check:engrave", "check:app", "check:rust", "check:agentic"]
 
 [tasks."check:all"]
 description = "Full gate across Web, Rust, WASM, /v1/leaf + /mcp API, and Go CLI/TUI/MCP"
