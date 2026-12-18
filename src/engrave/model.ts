@@ -30,7 +30,7 @@ import { engMaxVerse } from "../core/wasm-bridge";
 export const ENGRAVE_MODES = ["passage", "note", "chapter"] as const;
 export type EngraveMode = (typeof ENGRAVE_MODES)[number];
 
-export const ENGRAVE_THEMES = ["vermilion", "paper", "ink", "custom"] as const;
+export const ENGRAVE_THEMES = ["vermilion", "paper", "ink"] as const;
 export type EngraveTheme = (typeof ENGRAVE_THEMES)[number];
 
 export const ENGRAVE_SHAPES = ["fit", "portrait", "square", "story", "slide"] as const;
@@ -39,33 +39,11 @@ export type EngraveShape = (typeof ENGRAVE_SHAPES)[number];
 export const ENGRAVE_FONTS = ["newsreader", "literata", "sans"] as const;
 export type EngraveFont = (typeof ENGRAVE_FONTS)[number];
 
-export const ENGRAVE_TEXT_SIZES = ["small", "auto", "large"] as const;
-export type EngraveTextSize = (typeof ENGRAVE_TEXT_SIZES)[number];
-
-export const ENGRAVE_CORNERS = ["square", "soft", "round"] as const;
-export type EngraveCorners = (typeof ENGRAVE_CORNERS)[number];
-
-export const ENGRAVE_SCALES = [2, 3] as const;
-export type EngraveScale = (typeof ENGRAVE_SCALES)[number];
-
-export const DEFAULT_CUSTOM_BG = "#1d3557";
-
-export const CORNER_RADIUS_PX: Record<EngraveCorners, number> = {
-  square: 0,
-  soft: 14,
-  round: 28,
-};
+export const ENGRAVE_SCALE = 2;
 
 export interface EngraveOptions {
   readonly theme: EngraveTheme;
-  readonly customBg: string;
   readonly shape: EngraveShape;
-  readonly font: EngraveFont;
-  readonly textSize: EngraveTextSize;
-  readonly corners: EngraveCorners;
-  readonly scale: EngraveScale;
-  readonly grain: boolean;
-  readonly foldRules: boolean;
   readonly showScripture: boolean;
   readonly showTags: boolean;
   readonly showAuthor: boolean;
@@ -74,14 +52,7 @@ export interface EngraveOptions {
 
 export const DEFAULT_ENGRAVE_OPTIONS: EngraveOptions = {
   theme: "vermilion",
-  customBg: DEFAULT_CUSTOM_BG,
   shape: "portrait",
-  font: "newsreader",
-  textSize: "auto",
-  corners: "square",
-  scale: 2,
-  grain: true,
-  foldRules: true,
   showScripture: true,
   showTags: true,
   showAuthor: true,
@@ -156,52 +127,6 @@ export interface CardPalette {
   readonly highlights: Readonly<Record<MarkStyle, string>>;
 }
 
-export function normalizeHex(input: string | null | undefined): string | null {
-  if (!input) return null;
-  const cleaned = input.trim().replace(/^#/, "");
-  if (/^[0-9a-f]{6}$/i.test(cleaned)) return `#${cleaned.toLowerCase()}`;
-  if (/^[0-9a-f]{3}$/i.test(cleaned)) {
-    const [r, g, b] = cleaned.toLowerCase().split("");
-    return `#${r}${r}${g}${g}${b}${b}`;
-  }
-  return null;
-}
-
-function parseRgb(hex: string): [number, number, number] {
-  const norm = normalizeHex(hex) ?? DEFAULT_CUSTOM_BG;
-  return [
-    Number.parseInt(norm.slice(1, 3), 16),
-    Number.parseInt(norm.slice(3, 5), 16),
-    Number.parseInt(norm.slice(5, 7), 16),
-  ];
-}
-
-function relativeLuminance(r: number, g: number, b: number): number {
-  const lin = (c: number) => {
-    const s = c / 255;
-    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
-  };
-  return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
-}
-
-/** WCAG 2.1 contrast helper matching Interleaf & Route.Bible custom backgrounds. */
-export function prefersLightInk(hex: string): boolean {
-  const [r, g, b] = parseRgb(hex);
-  const lum = relativeLuminance(r, g, b);
-  const contrastWhite = 1.05 / (lum + 0.05);
-  const contrastBlack = (lum + 0.05) / 0.05;
-  return contrastWhite >= contrastBlack;
-}
-
-function mixHex(a: [number, number, number], b: [number, number, number], weightB: number): string {
-  const ch = (i: number) => Math.round(a[i] * (1 - weightB) + b[i] * weightB).toString(16).padStart(2, "0");
-  return `#${ch(0)}${ch(1)}${ch(2)}`;
-}
-
-function rgbaOf(rgb: [number, number, number], alpha: number): string {
-  return `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${alpha})`;
-}
-
 const PAPER_HIGHLIGHTS: Readonly<Record<MarkStyle, string>> = {
   gold: "rgba(240, 198, 72, 0.34)",
   blue: "rgba(84, 148, 224, 0.26)",
@@ -233,7 +158,7 @@ const VERMILION_HIGHLIGHTS: Readonly<Record<MarkStyle, string>> = {
 };
 
 /** Resolves strict DESIGN.md palette tokens for any Engraver theme. */
-export function resolveCardPalette(theme: EngraveTheme, customBg: string): CardPalette {
+export function resolveCardPalette(theme: EngraveTheme): CardPalette {
   switch (theme) {
     case "paper":
       return {
@@ -298,33 +223,6 @@ export function resolveCardPalette(theme: EngraveTheme, customBg: string): CardP
         kozoPlate: "vermilion",
         highlights: VERMILION_HIGHLIGHTS,
       };
-    case "custom": {
-      const hex = normalizeHex(customBg) ?? DEFAULT_CUSTOM_BG;
-      const bgRgb = parseRgb(hex);
-      const dark = prefersLightInk(hex);
-      const fgRgb: [number, number, number] = dark ? [248, 246, 238] : [26, 26, 26];
-      const fgHex = dark ? "#F8F6EE" : "#1A1A1A";
-      return {
-        bg: hex,
-        insetBg: rgbaOf(fgRgb, dark ? 0.075 : 0.055),
-        ink: fgHex,
-        inkSoft: mixHex(bgRgb, fgRgb, dark ? 0.76 : 0.70),
-        inkFaint: mixHex(bgRgb, fgRgb, dark ? 0.56 : 0.52),
-        accent: dark ? mixHex(bgRgb, [248, 246, 238], 0.88) : mixHex(bgRgb, [26, 26, 26], 0.84),
-        accentInk: dark ? mixHex(bgRgb, [248, 246, 238], 0.88) : mixHex(bgRgb, [26, 26, 26], 0.84),
-        rule: rgbaOf(fgRgb, dark ? 0.18 : 0.15),
-        foldCrease: rgbaOf(fgRgb, dark ? 0.07 : 0.06),
-        ai: dark ? "#D5BCFA" : "#683EA1",
-        aiSoft: dark ? "rgba(213, 188, 250, 0.16)" : "rgba(104, 62, 161, 0.10)",
-        ok: dark ? "#86E2B0" : "#1D6840",
-        okSoft: dark ? "rgba(134, 226, 176, 0.16)" : "rgba(29, 104, 64, 0.10)",
-        isDark: dark,
-        grainAlpha: dark ? 0.045 : 0.085,
-        grainBlend: dark ? "screen" : "multiply",
-        kozoPlate: null,
-        highlights: dark ? INK_HIGHLIGHTS : PAPER_HIGHLIGHTS,
-      };
-    }
   }
 }
 
@@ -733,11 +631,25 @@ export function formatNoteProvenance(
   return { authorText, dateText, aiBadge: null };
 }
 
-/** Builds a clean standalone `.leaf` snippet for sharing one note or one chapter's notes via `/s#v1.`. */
+/** Builds a clean standalone `.leaf` document embedded inside every engraved PNG `iTXt` chunk. */
 export function buildEngravedLeafSlice(data: EngraveSourceData): string {
   const headerBy = data.headerBy ?? "human:reader";
   const lines: string[] = [];
   const escapeQ = (s: string) => s.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+
+  if (data.mode === "passage" && data.selectedPassage) {
+    const p = data.selectedPassage;
+    lines.push(`title "${escapeQ(`${p.refLabel} (${p.translation})`)}"`);
+    lines.push("v11n eng");
+    lines.push(`by ${headerBy}`);
+    lines.push("");
+    for (const v of p.verses) {
+      lines.push(`# ${p.verses.length > 1 ? `${v.verse} ` : ""}${v.text}`);
+    }
+    lines.push(`@${p.ref}`);
+    return `${lines.join("\n")}\n`;
+  }
+
   const title =
     data.mode === "note" && data.selectedNote
       ? `${data.selectedNote.refLabel} — ${data.studyTitle}`
@@ -794,7 +706,7 @@ export function buildEngravedLeafSlice(data: EngraveSourceData): string {
   return `${lines.join("\n")}\n`;
 }
 
-/** Deterministic download filename for an engraved note or chapter card/deck. */
+/** Deterministic download filename for an engraved passage, note, or chapter card/deck. */
 export function buildEngraveFileBase(
   data: EngraveSourceData,
   options: EngraveOptions,
@@ -805,21 +717,10 @@ export function buildEngraveFileBase(
       : data.mode === "note" && data.selectedNote
         ? slugifyFilename(data.selectedNote.ref.toLowerCase().replace(/\./g, "-"))
         : `${slugifyFilename(data.chapterKey.toLowerCase().replace(/\./g, "-"))}-notes`;
-  return `interleaf-${refSlug}-${options.theme}-${options.shape}-${options.scale}x`;
+  return `interleaf-${refSlug}-${options.theme}-${options.shape}`;
 }
 
-/** Counts how many Advanced controls differ from built-in defaults. */
-export function countChangedAdvancedOptions(options: EngraveOptions): number {
-  let n = 0;
-  if (options.font !== DEFAULT_ENGRAVE_OPTIONS.font) n++;
-  if (options.corners !== DEFAULT_ENGRAVE_OPTIONS.corners) n++;
-  if (options.scale !== DEFAULT_ENGRAVE_OPTIONS.scale) n++;
-  if (options.grain !== DEFAULT_ENGRAVE_OPTIONS.grain) n++;
-  if (options.foldRules !== DEFAULT_ENGRAVE_OPTIONS.foldRules) n++;
-  return n;
-}
-
-const PREFS_KEY = "interleaf.engraver.v2";
+const PREFS_KEY = "interleaf.engraver.v3";
 
 export function loadSavedEngraveOptions(): EngraveOptions {
   try {
@@ -832,29 +733,9 @@ export function loadSavedEngraveOptions(): EngraveOptions {
     const shape = ENGRAVE_SHAPES.includes(parsed.shape as EngraveShape)
       ? (parsed.shape as EngraveShape)
       : DEFAULT_ENGRAVE_OPTIONS.shape;
-    const font = ENGRAVE_FONTS.includes(parsed.font as EngraveFont)
-      ? (parsed.font as EngraveFont)
-      : DEFAULT_ENGRAVE_OPTIONS.font;
-    const textSize = ENGRAVE_TEXT_SIZES.includes(parsed.textSize as EngraveTextSize)
-      ? (parsed.textSize as EngraveTextSize)
-      : DEFAULT_ENGRAVE_OPTIONS.textSize;
-    const corners = ENGRAVE_CORNERS.includes(parsed.corners as EngraveCorners)
-      ? (parsed.corners as EngraveCorners)
-      : DEFAULT_ENGRAVE_OPTIONS.corners;
-    const scale = ENGRAVE_SCALES.includes(parsed.scale as EngraveScale)
-      ? (parsed.scale as EngraveScale)
-      : DEFAULT_ENGRAVE_OPTIONS.scale;
-    const customBg = normalizeHex(parsed.customBg) ?? DEFAULT_CUSTOM_BG;
     return {
       theme,
-      customBg,
       shape,
-      font,
-      textSize,
-      corners,
-      scale,
-      grain: typeof parsed.grain === "boolean" ? parsed.grain : DEFAULT_ENGRAVE_OPTIONS.grain,
-      foldRules: typeof parsed.foldRules === "boolean" ? parsed.foldRules : DEFAULT_ENGRAVE_OPTIONS.foldRules,
       showScripture:
         typeof parsed.showScripture === "boolean"
           ? parsed.showScripture

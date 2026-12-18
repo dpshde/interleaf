@@ -1103,20 +1103,11 @@ export const App = AppDef.make({
       engraveChapter: startChapter,
       engravePassageRef: null,
       engraveTheme: savedEngrave.theme,
-      engraveCustomBg: savedEngrave.customBg,
-      engraveCustomBgInput: savedEngrave.customBg,
       engraveShape: savedEngrave.shape,
-      engraveFont: savedEngrave.font,
-      engraveTextSize: savedEngrave.textSize,
-      engraveCorners: savedEngrave.corners,
-      engraveScale: savedEngrave.scale,
-      engraveGrain: savedEngrave.grain,
-      engraveFoldRules: savedEngrave.foldRules,
       engraveShowScripture: savedEngrave.showScripture,
       engraveShowTags: savedEngrave.showTags,
       engraveShowAuthor: savedEngrave.showAuthor,
       engraveIncludeAi: savedEngrave.includeAi,
-      engraveAdvancedOpen: false,
       engraveReqSeq: 0,
       engraveRendering: false,
       engraveSlides: [],
@@ -2530,9 +2521,9 @@ export const App = AppDef.make({
                   .children(
                     h.div.class("share-modal-head").children(
                       h.div.class("share-modal-title-group").children(
-                        h.h2.class("share-modal-title").children("Share study"),
+                        h.h2.class("share-modal-title").children("Share read-only link"),
                         h.p.class("share-modal-sub").children(
-                          "Send a self-contained read-only link with Pretty / Raw .leaf toggle — or engrave shareable image cards.",
+                          "Self-contained /s#v1. link for a full study, book, or query slice with Pretty / Raw .leaf toggle.",
                         ),
                       ),
                       h.button
@@ -2542,25 +2533,6 @@ export const App = AppDef.make({
                         .on("click", Msg.CloseShareModal())
                         .children(icon(h, I.close, 16)),
                     ),
-                    h.div
-                      .class("share-top-seg")
-                      .attr("role", "tablist")
-                      .attr("aria-label", "Share format")
-                      .children(
-                        h.button
-                          .class("share-top-seg-btn")
-                          .attr("type", "button")
-                          .attr("role", "tab")
-                          .attr("aria-selected", "false")
-                          .on("click", Msg.OpenEngraver({ chapter: model.currentChapter }))
-                          .children("Image card"),
-                        h.button
-                          .class("share-top-seg-btn is-active")
-                          .attr("type", "button")
-                          .attr("role", "tab")
-                          .attr("aria-selected", "true")
-                          .children("Read-only link"),
-                      ),
                     h.div
                       .class("share-scope-seg")
                       .attr("role", "group")

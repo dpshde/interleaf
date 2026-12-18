@@ -230,7 +230,7 @@ assert(
 const closedShare = step(shared.model, { _tag: "CloseShareModal" });
 assert(!closedShare.model.shareModalOpen, "CloseShareModal closes modal");
 
-// Inline Note Engraver Studio transitions (default Vermilion, chapter <-> note <-> passage, theme, shape, advanced)
+// Inline Note Engraver Studio transitions (default Vermilion, chapter <-> note <-> passage, theme, shape)
 let eng = step(booted.model, { _tag: "OpenEngraver", mode: "chapter", chapter: "ROM.8" }).model;
 assert(
   eng.engraveOpen && eng.engraveMode === "chapter" && eng.engraveChapter === "ROM.8" && eng.engraveTheme === "vermilion",
@@ -244,12 +244,8 @@ eng = step(eng, { _tag: "SetEngraveMode", mode: "passage" }).model;
 assert(eng.engraveMode === "passage", "SetEngraveMode switches to Passage");
 eng = step(eng, { _tag: "SetEngraveMode", mode: "note" }).model;
 assert(eng.engraveMode === "note", "SetEngraveMode switches to One note");
-eng = step(eng, { _tag: "ToggleEngraveAdvanced" }).model;
-assert(eng.engraveAdvancedOpen === true, "ToggleEngraveAdvanced expands advanced drawer");
-eng = step(eng, { _tag: "SetEngraveScale", scale: 3 }).model;
-assert(eng.engraveScale === 3, "SetEngraveScale sets 3x output");
-eng = step(eng, { _tag: "ResetEngraveAdvanced" }).model;
-assert(eng.engraveScale === 2 && eng.engraveFont === "newsreader", "ResetEngraveAdvanced restores defaults");
+eng = step(eng, { _tag: "ToggleEngraveFlag", flag: "showTags" }).model;
+assert(eng.engraveShowTags === false, "ToggleEngraveFlag toggles content option");
 const closedEng = step(eng, { _tag: "CloseEngraver" }).model;
 assert(!closedEng.engraveOpen, "CloseEngraver closes studio modal");
 

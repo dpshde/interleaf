@@ -8,12 +8,11 @@
 
 import { Effect, Schema } from "effect";
 import { Command, Component } from "effect/ui";
-import { buildShareUrl } from "../core/share";
-import { copyTextToClipboard, downloadBlobFile } from "../storage";
+import { downloadBlobFile } from "../storage";
 import type { RenderedEngraveDeck } from "./card-renderer";
 import {
-  buildEngravedLeafSlice,
   buildEngraveSourceData,
+  type EngraveFont,
   type EngraveOptions,
 } from "./model";
 import { demoStudyProvider, loadBookBsb, loadBookKjv, VERSE_BY_REF } from "../demo-provider";
@@ -51,15 +50,8 @@ const EngraveLayerArg = Schema.Struct({
 });
 
 const EngraveOptionsArg = Schema.Struct({
-  theme: Schema.Literals(["vermilion", "paper", "ink", "custom"]),
-  customBg: Schema.String,
+  theme: Schema.Literals(["vermilion", "paper", "ink"]),
   shape: Schema.Literals(["fit", "portrait", "square", "story", "slide"]),
-  font: Schema.Literals(["newsreader", "literata", "sans"]),
-  textSize: Schema.Literals(["small", "auto", "large"]),
-  corners: Schema.Literals(["square", "soft", "round"]),
-  scale: Schema.Literals([2, 3]),
-  grain: Schema.Boolean,
-  foldRules: Schema.Boolean,
   showScripture: Schema.Boolean,
   showTags: Schema.Boolean,
   showAuthor: Schema.Boolean,
@@ -95,6 +87,7 @@ export const RenderEngraveDeck = Command.make(
       targetNoteId: Schema.NullOr(Schema.String),
       targetChapter: Schema.String,
       targetPassageRef: Schema.NullOr(Schema.String),
+      font: Schema.Literals(["newsreader", "literata", "sans"]),
       options: EngraveOptionsArg,
     },
   },
@@ -128,7 +121,11 @@ export const RenderEngraveDeck = Command.make(
         });
 
         const renderer = await import("./card-renderer");
-        const rendered = await renderer.renderEngravedDeck(data, args.options as EngraveOptions);
+        const rendered = await renderer.renderEngravedDeck(
+          data,
+          args.options as EngraveOptions,
+          args.font as EngraveFont,
+        );
 
         // If a newer request already finished, discard this stale deck cleanly
         if (args.requestSeq < activeDeckSeq) {
@@ -230,52 +227,6 @@ export const CopyEngraveImage = Command.make(
       const { copyPngBlobToClipboard } = await import("./card-renderer");
       const ok = await copyPngBlobToClipboard(target.blob);
       return ok ? (deck.slides.length > 1 ? `Card ${slideIndex + 1} copied` : "Image copied") : "Clipboard image copy unavailable in this browser";
-    }),
-);
-
-export const CopyEngraveShareLink = Command.make(
-  "CopyEngraveShareLink",
-  {
-    args: {
-      source: Schema.String,
-      layers: Schema.Array(EngraveLayerArg),
-      translation: Schema.Literals(["BSB", "KJV"]),
-      mode: Schema.Literals(["passage", "note", "chapter"]),
-      targetNoteId: Schema.NullOr(Schema.String),
-      targetChapter: Schema.String,
-      targetPassageRef: Schema.NullOr(Schema.String),
-      includeAi: Schema.Boolean,
-    },
-  },
-  (args) =>
-    Effect.promise<string>(async () => {
-      const ws = getDerivedWorkspace(
-        args.source,
-        args.layers as readonly OverlayLayer[],
-        args.translation,
-      );
-      const data = buildEngraveSourceData({
-        doc: ws.doc,
-        marksByVerse: ws.marksByVerse,
-        verseLookup: VERSE_BY_REF,
-        translation: args.translation,
-        mode: args.mode,
-        targetNoteId: args.targetNoteId,
-        targetChapter: args.targetChapter,
-        targetPassageRef: args.targetPassageRef,
-        includeAi: args.includeAi,
-      });
-      const leaf = buildEngravedLeafSlice(data);
-      const origin =
-        typeof window !== "undefined" && window.location?.origin
-          ? window.location.origin
-          : "https://interleaf.dpshade.workers.dev";
-      const built = await buildShareUrl(leaf, origin);
-      if (built.tooLarge) {
-        return "Selection too large for URL link — download PNG instead";
-      }
-      const ok = await copyTextToClipboard(built.url);
-      return ok ? "Read-only link copied" : "Could not copy link";
     }),
 );
 

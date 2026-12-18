@@ -1,8 +1,9 @@
 /**
- * Inline Note Engraver Studio Modal (`src/app/engraver-modal.ts`).
+ * Inline Note & Passage Engraver Studio (`src/app/engraver-modal.ts`).
  *
- * Pure typographic Uncut Washi Sheet image studio for sharing one note or a full
- * chapter's worth of notes (Fit study sheet or auto-paginated carousel deck).
+ * Calculator-floor pure typographic studio for sharing a verse/passage, one note,
+ * or a chapter's notes as PNG cards (or a numbered ZIP deck), with lossless `.leaf`
+ * metadata embedded inside every PNG (`iTXt` chunk).
  */
 
 import { Command, type View } from "effect/ui";
@@ -10,9 +11,8 @@ import { Html } from "effect/ui/html";
 import { humanRefLabel, parseRef } from "../core/bible";
 import { demoStudyProvider, VERSE_BY_REF } from "../demo-provider";
 import {
-  CopyEngraveImage,
-  CopyEngraveShareLink,
   ClearEngraveDeckCache,
+  CopyEngraveImage,
   DownloadEngraveDeck,
   FlashEngraveNotice,
   NativeShareEngraveDeck,
@@ -22,25 +22,14 @@ import {
   buildEngraveSourceData,
   canCopyPngToClipboard,
   canShareFilesNative,
-  countChangedAdvancedOptions,
-  DEFAULT_ENGRAVE_OPTIONS,
-  ENGRAVE_CORNERS,
-  ENGRAVE_FONTS,
-  ENGRAVE_SCALES,
   ENGRAVE_SHAPES,
-  ENGRAVE_TEXT_SIZES,
   ENGRAVE_THEMES,
-  normalizeHex,
-  prefersLightInk,
   saveEngraveOptions,
   SHAPE_SPECS,
-  type EngraveCorners,
   type EngraveFont,
   type EngraveMode,
   type EngraveOptions,
-  type EngraveScale,
   type EngraveShape,
-  type EngraveTextSize,
   type EngraveTheme,
 } from "../engrave/model";
 import {
@@ -66,20 +55,11 @@ export type EngraverMsgTag =
   | "SetEngraveChapter"
   | "SetEngravePassageRef"
   | "SetEngraveTheme"
-  | "SetEngraveCustomBg"
-  | "EditEngraveCustomBg"
   | "SetEngraveShape"
-  | "SetEngraveFont"
-  | "SetEngraveTextSize"
-  | "SetEngraveCorners"
-  | "SetEngraveScale"
   | "ToggleEngraveFlag"
-  | "ToggleEngraveAdvanced"
-  | "ResetEngraveAdvanced"
   | "EngraveDeckRendered"
   | "DownloadEngrave"
   | "CopyEngraveImage"
-  | "CopyEngraveLink"
   | "NativeShareEngrave"
   | "EngraveNoticed"
   | "ClearEngraveNotice";
@@ -87,19 +67,16 @@ export type EngraverMsgTag =
 export function currentEngraveOptions(model: Model): EngraveOptions {
   return {
     theme: model.engraveTheme,
-    customBg: model.engraveCustomBg,
     shape: model.engraveShape,
-    font: model.engraveFont,
-    textSize: model.engraveTextSize,
-    corners: model.engraveCorners,
-    scale: model.engraveScale,
-    grain: model.engraveGrain,
-    foldRules: model.engraveFoldRules,
     showScripture: model.engraveShowScripture,
     showTags: model.engraveShowTags,
     showAuthor: model.engraveShowAuthor,
     includeAi: model.engraveIncludeAi,
   };
+}
+
+function resolveEngraveFont(model: Model): EngraveFont {
+  return model.font === "literata" || model.font === "sans" ? model.font : "newsreader";
 }
 
 function renderDeckCmd(model: Model, nextSeq: number): AppCmd {
@@ -112,6 +89,7 @@ function renderDeckCmd(model: Model, nextSeq: number): AppCmd {
     targetNoteId: model.engraveNoteId,
     targetChapter: model.engraveChapter || model.currentChapter,
     targetPassageRef: model.engravePassageRef,
+    font: resolveEngraveFont(model),
     options: currentEngraveOptions(model),
   }).pipe(Command.map((res) => Msg.EngraveDeckRendered(res)));
 }
@@ -291,41 +269,6 @@ export const engraverHandlers: AppHandlerMap<EngraverMsgTag> = {
     return $.set(nextModel).run(renderDeckCmd(nextModel, nextSeq));
   },
 
-  SetEngraveCustomBg: ($, { hex }) => {
-    const clean = normalizeHex(hex) ?? $.model.engraveCustomBg;
-    const nextSeq = $.model.engraveReqSeq + 1;
-    const nextModel: Model = {
-      ...$.model,
-      engraveTheme: "custom",
-      engraveCustomBg: clean,
-      engraveCustomBgInput: clean,
-      engraveReqSeq: nextSeq,
-      engraveRendering: true,
-      engraveError: null,
-    };
-    saveEngraveOptions(currentEngraveOptions(nextModel));
-    return $.set(nextModel).run(renderDeckCmd(nextModel, nextSeq));
-  },
-
-  EditEngraveCustomBg: ($, { value }) => {
-    const parsed = normalizeHex(value);
-    if (!parsed) {
-      return $.evolve({ engraveCustomBgInput: value });
-    }
-    const nextSeq = $.model.engraveReqSeq + 1;
-    const nextModel: Model = {
-      ...$.model,
-      engraveTheme: "custom",
-      engraveCustomBg: parsed,
-      engraveCustomBgInput: value,
-      engraveReqSeq: nextSeq,
-      engraveRendering: true,
-      engraveError: null,
-    };
-    saveEngraveOptions(currentEngraveOptions(nextModel));
-    return $.set(nextModel).run(renderDeckCmd(nextModel, nextSeq));
-  },
-
   SetEngraveShape: ($, { shape }) => {
     const nextSeq = $.model.engraveReqSeq + 1;
     const nextModel: Model = {
@@ -339,94 +282,19 @@ export const engraverHandlers: AppHandlerMap<EngraverMsgTag> = {
     return $.set(nextModel).run(renderDeckCmd(nextModel, nextSeq));
   },
 
-  SetEngraveFont: ($, { font }) => {
-    const nextSeq = $.model.engraveReqSeq + 1;
-    const nextModel: Model = {
-      ...$.model,
-      engraveFont: font,
-      engraveReqSeq: nextSeq,
-      engraveRendering: true,
-      engraveError: null,
-    };
-    saveEngraveOptions(currentEngraveOptions(nextModel));
-    return $.set(nextModel).run(renderDeckCmd(nextModel, nextSeq));
-  },
-
-  SetEngraveTextSize: ($, { textSize }) => {
-    const nextSeq = $.model.engraveReqSeq + 1;
-    const nextModel: Model = {
-      ...$.model,
-      engraveTextSize: textSize,
-      engraveReqSeq: nextSeq,
-      engraveRendering: true,
-      engraveError: null,
-    };
-    saveEngraveOptions(currentEngraveOptions(nextModel));
-    return $.set(nextModel).run(renderDeckCmd(nextModel, nextSeq));
-  },
-
-  SetEngraveCorners: ($, { corners }) => {
-    const nextSeq = $.model.engraveReqSeq + 1;
-    const nextModel: Model = {
-      ...$.model,
-      engraveCorners: corners,
-      engraveReqSeq: nextSeq,
-      engraveRendering: true,
-      engraveError: null,
-    };
-    saveEngraveOptions(currentEngraveOptions(nextModel));
-    return $.set(nextModel).run(renderDeckCmd(nextModel, nextSeq));
-  },
-
-  SetEngraveScale: ($, { scale }) => {
-    const nextSeq = $.model.engraveReqSeq + 1;
-    const nextModel: Model = {
-      ...$.model,
-      engraveScale: scale,
-      engraveReqSeq: nextSeq,
-      engraveRendering: true,
-      engraveError: null,
-    };
-    saveEngraveOptions(currentEngraveOptions(nextModel));
-    return $.set(nextModel).run(renderDeckCmd(nextModel, nextSeq));
-  },
-
   ToggleEngraveFlag: ($, { flag }) => {
     const nextSeq = $.model.engraveReqSeq + 1;
     const patch: Partial<Model> =
-      flag === "grain"
-        ? { engraveGrain: !$.model.engraveGrain }
-        : flag === "foldRules"
-          ? { engraveFoldRules: !$.model.engraveFoldRules }
-          : flag === "showScripture"
-            ? { engraveShowScripture: !$.model.engraveShowScripture }
-            : flag === "showTags"
-              ? { engraveShowTags: !$.model.engraveShowTags }
-              : flag === "showAuthor"
-                ? { engraveShowAuthor: !$.model.engraveShowAuthor }
-                : { engraveIncludeAi: !$.model.engraveIncludeAi };
+      flag === "showScripture"
+        ? { engraveShowScripture: !$.model.engraveShowScripture }
+        : flag === "showTags"
+          ? { engraveShowTags: !$.model.engraveShowTags }
+          : flag === "showAuthor"
+            ? { engraveShowAuthor: !$.model.engraveShowAuthor }
+            : { engraveIncludeAi: !$.model.engraveIncludeAi };
     const nextModel: Model = {
       ...$.model,
       ...patch,
-      engraveReqSeq: nextSeq,
-      engraveRendering: true,
-      engraveError: null,
-    };
-    saveEngraveOptions(currentEngraveOptions(nextModel));
-    return $.set(nextModel).run(renderDeckCmd(nextModel, nextSeq));
-  },
-
-  ToggleEngraveAdvanced: ($) => $.evolve({ engraveAdvancedOpen: !$.model.engraveAdvancedOpen }),
-
-  ResetEngraveAdvanced: ($) => {
-    const nextSeq = $.model.engraveReqSeq + 1;
-    const nextModel: Model = {
-      ...$.model,
-      engraveFont: DEFAULT_ENGRAVE_OPTIONS.font,
-      engraveCorners: DEFAULT_ENGRAVE_OPTIONS.corners,
-      engraveScale: DEFAULT_ENGRAVE_OPTIONS.scale,
-      engraveGrain: DEFAULT_ENGRAVE_OPTIONS.grain,
-      engraveFoldRules: DEFAULT_ENGRAVE_OPTIONS.foldRules,
       engraveReqSeq: nextSeq,
       engraveRendering: true,
       engraveError: null,
@@ -459,20 +327,6 @@ export const engraverHandlers: AppHandlerMap<EngraverMsgTag> = {
       ),
     ),
 
-  CopyEngraveLink: ($) =>
-    $.evolve({}).run(
-      CopyEngraveShareLink.make({
-        source: $.model.source,
-        layers: [...$.model.layers],
-        translation: $.model.translation,
-        mode: $.model.engraveMode,
-        targetNoteId: $.model.engraveNoteId,
-        targetChapter: $.model.engraveChapter || $.model.currentChapter,
-        targetPassageRef: $.model.engravePassageRef,
-        includeAi: $.model.engraveIncludeAi,
-      }).pipe(Command.map((message) => Msg.EngraveNoticed({ message }))),
-    ),
-
   NativeShareEngrave: ($, { title }) =>
     $.evolve({}).run(
       NativeShareEngraveDeck.make({ title }).pipe(
@@ -489,32 +343,13 @@ export const engraverHandlers: AppHandlerMap<EngraverMsgTag> = {
 };
 
 // ---------------------------------------------------------------------------
-// Studio View
+// Studio View (Calculator Floor)
 // ---------------------------------------------------------------------------
 
 const THEME_LABELS: Record<EngraveTheme, string> = {
+  vermilion: "Vermilion",
   paper: "Paper",
   ink: "Ink",
-  vermilion: "Vermilion",
-  custom: "Custom",
-};
-
-const FONT_LABELS: Record<EngraveFont, string> = {
-  newsreader: "Newsreader",
-  literata: "Literata",
-  sans: "Source Sans 3",
-};
-
-const TEXT_SIZE_LABELS: Record<EngraveTextSize, string> = {
-  small: "Small",
-  auto: "Auto",
-  large: "Large",
-};
-
-const CORNER_LABELS: Record<EngraveCorners, string> = {
-  square: "Square",
-  soft: "Soft",
-  round: "Round",
 };
 
 export function renderEngraverModal(
@@ -524,7 +359,6 @@ export function renderEngraverModal(
 ): View.Content<Msg> | null {
   if (!model.engraveOpen) return null;
 
-  const opts = currentEngraveOptions(model);
   const data = buildEngraveSourceData({
     doc: ws.doc,
     marksByVerse: ws.marksByVerse,
@@ -537,14 +371,12 @@ export function renderEngraverModal(
     includeAi: model.engraveIncludeAi,
   });
 
-  const changedAdv = countChangedAdvancedOptions(opts);
   const hasSlides = model.engraveSlides.length > 0;
   const isMulti = model.engraveSlides.length > 1;
   const isPassageMode = model.engraveMode === "passage";
   const hasAnyNotes = data.allNotes.length > 0;
   const currentChapHasNotes = chapterHasNotes(ws, model.currentChapter);
   const currentChapLabel = humanRefLabel(model.currentChapter);
-  const totalNotesInChapter = data.chapterOverviewNotes.length + data.chapterVerseNotes.length;
   const hasChapterAi =
     data.hiddenAiCount > 0 ||
     data.chapterOverviewNotes.some((n) => n.blame.by.startsWith("ai:") && !n.blame.verifiedBy) ||
@@ -587,47 +419,20 @@ export function renderEngraverModal(
               interleafBrandIcon(h, 18),
               h.h2.class("engrave-title").children("Engrave"),
             ),
-            h.div
-              .class("share-top-seg")
-              .attr("role", "tablist")
-              .attr("aria-label", "Share format")
-              .children(
-                h.button
-                  .class("share-top-seg-btn is-active")
-                  .attr("type", "button")
-                  .attr("role", "tab")
-                  .attr("aria-selected", "true")
-                  .children("Image card"),
-                h.button
-                  .class("share-top-seg-btn")
-                  .attr("type", "button")
-                  .attr("role", "tab")
-                  .attr("aria-selected", "false")
-                  .on(
-                    "click",
-                    Msg.OpenShareModal({
-                      scope: model.engraveMode === "chapter" ? "chapter" : "full",
-                      forceLink: true,
-                    }),
-                  )
-                  .children("Read-only link"),
-              ),
-            h.div.class("engrave-head-right").children(
-              h.button
-                .class("nav-ico-btn")
-                .attr("type", "button")
-                .attr("aria-label", "Close note engraver")
-                .attr("title", "Close (Esc)")
-                .on("click", Msg.CloseEngraver())
-                .children(icon(h, I.close, 16)),
-            ),
+            h.button
+              .class("nav-ico-btn")
+              .attr("type", "button")
+              .attr("aria-label", "Close note engraver")
+              .attr("title", "Close (Esc)")
+              .on("click", Msg.CloseEngraver())
+              .children(icon(h, I.close, 16)),
           ),
 
           // Body: Left controls + Right live preview deck
           h.div.class("engrave-body").children(
             // Left Control Rail
             h.aside.class("engrave-controls").children(
-              // 1. Source: Passage / One note / Chapter notes + Selector + Quiet Start Notes CTA
+              // 1. Source: Passage / One note / Chapter + Selector + Quiet Start Notes CTA
               h.div.class("engrave-group").children(
                 hasAnyNotes
                   ? h.div
@@ -803,7 +608,7 @@ export function renderEngraverModal(
                   : null,
               ),
 
-              // 2. Washi Theme + Custom Color
+              // 2. Theme + Shape
               h.div.class("engrave-group").children(
                 h.div.class("engrave-field").children(
                   h.span.class("engrave-label").children("Theme"),
@@ -820,50 +625,13 @@ export function renderEngraverModal(
                           .attr("aria-pressed", model.engraveTheme === t ? "true" : "false")
                           .on("click", Msg.SetEngraveTheme({ theme: t }))
                           .children(
-                            t === "custom"
-                              ? h.span
-                                  .class("engrave-swatch")
-                                  .attr("style", `background:${model.engraveCustomBg}`)
-                              : h.span.class(`engrave-swatch is-${t}`),
+                            h.span.class(`engrave-swatch is-${t}`),
                             THEME_LABELS[t],
                           ),
                       ),
                     ),
                 ),
 
-                model.engraveTheme === "custom"
-                  ? h.div.class("engrave-custom-row").children(
-                      h.label
-                        .class("engrave-color-well")
-                        .attr("title", "Pick custom background color")
-                        .children(
-                          h.input
-                            .attr("type", "color")
-                            .attr("aria-label", "Pick custom background color")
-                            .value(model.engraveCustomBg)
-                            .on("input", ({ value }) => Msg.SetEngraveCustomBg({ hex: value }))
-                            .on("change", ({ value }) => Msg.SetEngraveCustomBg({ hex: value })),
-                          h.span
-                            .class("engrave-color-well-fill")
-                            .attr("style", `background:${model.engraveCustomBg}`),
-                        ),
-                      h.input
-                        .class("engrave-hex-input")
-                        .attr("type", "text")
-                        .attr("aria-label", "Custom hex color")
-                        .attr("spellcheck", "false")
-                        .attr("placeholder", "#1d3557")
-                        .value(model.engraveCustomBgInput)
-                        .on("input", ({ value }) => Msg.EditEngraveCustomBg({ value })),
-                      h.span
-                        .class("engrave-contrast-note")
-                        .children(prefersLightInk(model.engraveCustomBg) ? "Light ink" : "Dark ink"),
-                    )
-                  : null,
-              ),
-
-              // 3. Shape + Text Size
-              h.div.class("engrave-group").children(
                 h.div.class("engrave-field").children(
                   h.span.class("engrave-label").children("Shape"),
                   h.div
@@ -883,28 +651,9 @@ export function renderEngraverModal(
                       ),
                     ),
                 ),
-
-                h.div.class("engrave-field").children(
-                  h.span.class("engrave-label").children("Text"),
-                  h.div
-                    .class("engrave-seg")
-                    .attr("role", "group")
-                    .attr("aria-label", "Text size")
-                    .children(
-                      ...ENGRAVE_TEXT_SIZES.map((sz: EngraveTextSize) =>
-                        h.button
-                          .key(`esz:${sz}`)
-                          .class("engrave-seg-btn", model.engraveTextSize === sz && "is-active")
-                          .attr("type", "button")
-                          .attr("aria-pressed", model.engraveTextSize === sz ? "true" : "false")
-                          .on("click", Msg.SetEngraveTextSize({ textSize: sz }))
-                          .children(TEXT_SIZE_LABELS[sz]),
-                      ),
-                    ),
-                ),
               ),
 
-              // 4. Content Toggles (note & chapter modes only)
+              // 3. Content Toggles (note & chapter modes only)
               !isPassageMode
                 ? h.div.class("engrave-group").children(
                     h.div.class("engrave-field is-stacked").children(
@@ -948,113 +697,11 @@ export function renderEngraverModal(
                   )
                 : null,
 
-              // 5. Collapsible Advanced Controls
-              h.div.class("engrave-group").children(
-                h.div.class("engrave-adv-bar").children(
-                  h.button
-                    .class("engrave-adv-toggle")
-                    .attr("type", "button")
-                    .attr("aria-expanded", model.engraveAdvancedOpen ? "true" : "false")
-                    .on("click", Msg.ToggleEngraveAdvanced())
-                    .children(
-                      icon(h, model.engraveAdvancedOpen ? I.caretUp : I.chevRight, 12),
-                      "Advanced",
-                      changedAdv > 0
-                        ? h.span.class("engrave-adv-count").children(`${changedAdv} changed`)
-                        : null,
-                    ),
-                  changedAdv > 0
-                    ? h.button
-                        .class("engrave-adv-reset")
-                        .attr("type", "button")
-                        .on("click", Msg.ResetEngraveAdvanced())
-                        .children("Reset")
-                    : null,
-                ),
-
-                model.engraveAdvancedOpen
-                  ? h.div.class("engrave-adv-body").children(
-                      h.div.class("engrave-field").children(
-                        h.label
-                          .class("engrave-label")
-                          .attr("for", "engrave-font-select")
-                          .children("Font"),
-                        h.select
-                          .class("engrave-select")
-                          .attr("id", "engrave-font-select")
-                          .on("change", ({ value }) =>
-                            Msg.SetEngraveFont({ font: value as EngraveFont }),
-                          )
-                          .children(
-                            ...ENGRAVE_FONTS.map((f) =>
-                              h.option
-                                .key(`ef:${f}`)
-                                .attr("value", f)
-                                .attr("selected", model.engraveFont === f ? "selected" : undefined)
-                                .children(FONT_LABELS[f]),
-                            ),
-                          ),
-                      ),
-
-                      h.div.class("engrave-field").children(
-                        h.span.class("engrave-label").children("Paper"),
-                        h.div.class("engrave-chips").children(
-                          h.button
-                            .class("engrave-chip", model.engraveGrain && "is-on")
-                            .attr("type", "button")
-                            .attr("aria-pressed", model.engraveGrain ? "true" : "false")
-                            .on("click", Msg.ToggleEngraveFlag({ flag: "grain" }))
-                            .children(model.engraveGrain ? icon(h, I.check, 11) : null, "Kozo grain"),
-                          h.button
-                            .class("engrave-chip", model.engraveFoldRules && "is-on")
-                            .attr("type", "button")
-                            .attr("aria-pressed", model.engraveFoldRules ? "true" : "false")
-                            .on("click", Msg.ToggleEngraveFlag({ flag: "foldRules" }))
-                            .children(
-                              model.engraveFoldRules ? icon(h, I.check, 11) : null,
-                              "Fold rules",
-                            ),
-                        ),
-                      ),
-
-                      h.div.class("engrave-field").children(
-                        h.span.class("engrave-label").children("Corners"),
-                        h.div.class("engrave-seg").children(
-                          ...ENGRAVE_CORNERS.map((c: EngraveCorners) =>
-                            h.button
-                              .key(`ecrn:${c}`)
-                              .class("engrave-seg-btn", model.engraveCorners === c && "is-active")
-                              .attr("type", "button")
-                              .attr("aria-pressed", model.engraveCorners === c ? "true" : "false")
-                              .on("click", Msg.SetEngraveCorners({ corners: c }))
-                              .children(CORNER_LABELS[c]),
-                          ),
-                        ),
-                      ),
-
-                      h.div.class("engrave-field").children(
-                        h.span.class("engrave-label").children("Scale"),
-                        h.div.class("engrave-seg").children(
-                          ...ENGRAVE_SCALES.map((sc: EngraveScale) =>
-                            h.button
-                              .key(`esc:${sc}`)
-                              .class("engrave-seg-btn", model.engraveScale === sc && "is-active")
-                              .attr("type", "button")
-                              .attr("aria-pressed", model.engraveScale === sc ? "true" : "false")
-                              .on("click", Msg.SetEngraveScale({ scale: sc }))
-                              .children(`${sc}×`),
-                          ),
-                        ),
-                      ),
-                    )
-                  : null,
-              ),
-
               model.engraveError
                 ? h.div.class("engrave-err").attr("role", "alert").children(model.engraveError)
                 : null,
 
-              // 6. Export Actions Toolbar
+              // 4. Export Actions Toolbar
               h.div.class("engrave-actions").children(
                 h.div.class("engrave-action-row").attr("role", "toolbar").attr("aria-label", "Export").children(
                   h.button
@@ -1075,22 +722,6 @@ export function renderEngraverModal(
                         .children(icon(h, I.copy, 15))
                     : null,
 
-                  !isPassageMode
-                    ? h.button
-                        .class("engrave-btn-ico")
-                        .attr("type", "button")
-                        .attr(
-                          "disabled",
-                          (model.engraveMode === "note" ? Boolean(data.selectedNote) : totalNotesInChapter > 0)
-                            ? undefined
-                            : "true",
-                        )
-                        .attr("aria-label", "Copy read-only share link")
-                        .attr("title", "Copy zero-server /s#v1. read-only link")
-                        .on("click", Msg.CopyEngraveLink())
-                        .children(icon(h, I.link, 15))
-                    : null,
-
                   canShareFiles
                     ? h.button
                         .class("engrave-btn-ico")
@@ -1109,7 +740,7 @@ export function renderEngraverModal(
                       ? "Engraving…"
                       : model.engraveStats || "Ready",
                   ),
-                  h.span.children("On-device · PNG"),
+                  h.span.children("PNG · .leaf embedded"),
                 ),
               ),
             ),
@@ -1133,7 +764,7 @@ export function renderEngraverModal(
                             h.img
                               .class("engrave-card-img")
                               .attr("src", sl.url)
-                              .attr("alt", `${sl.label} — engraved Interleaf note card`)
+                              .attr("alt", `${sl.label} — engraved Interleaf card`)
                               .attr("width", String(sl.logicalWidth))
                               .attr("height", String(sl.logicalHeight)),
                           ),

@@ -7,11 +7,8 @@ import {
   buildEngravedLeafSlice,
   buildEngraveFileBase,
   buildEngraveSourceData,
-  countChangedAdvancedOptions,
   DEFAULT_ENGRAVE_OPTIONS,
   formatNoteProvenance,
-  normalizeHex,
-  prefersLightInk,
   resolveCardPalette,
   type EngraveOptions,
 } from "../src/engrave/model";
@@ -21,6 +18,7 @@ import {
   parseNoteBlocks,
   tokenizeNoteInline,
 } from "../src/engrave/layout";
+import { embedLeafInPng, extractLeafFromPng } from "../src/engrave/png-meta";
 import { buildStoreZip, crc32 } from "../src/engrave/zip";
 
 let assertions = 0;
@@ -54,15 +52,11 @@ assert(
   "ZIP stored entry 1 must extract byte-for-byte",
 );
 
-// 2. Palette contrast & theme tokens
+// 2. Palette contrast & theme tokens (3 signature Uncut Washi grounds, default Vermilion)
 assert(DEFAULT_ENGRAVE_OPTIONS.theme === "vermilion", "Default Engraver theme must be Vermilion");
-assert(resolveCardPalette("paper", "#000000").bg === "#FAF8F1", "Paper theme uses DESIGN.md Fold White");
-assert(resolveCardPalette("ink", "#000000").bg === "#1B1A18", "Ink theme uses DESIGN.md Matte Sumi Ink");
-assert(resolveCardPalette("vermilion", "#000000").bg === "#C33D29", "Vermilion theme uses DESIGN.md Vermilion Kozo");
-assert(prefersLightInk("#1d3557") === true, "Dark navy custom background uses light ink");
-assert(prefersLightInk("#f4efe2") === false, "Warm light custom background uses dark ink");
-assert(normalizeHex("#abc") === "#aabbcc", "normalizeHex expands 3-digit hex");
-assert(normalizeHex("not-hex") === null, "normalizeHex rejects invalid strings");
+assert(resolveCardPalette("paper").bg === "#FAF8F1", "Paper theme uses DESIGN.md Fold White");
+assert(resolveCardPalette("ink").bg === "#1B1A18", "Ink theme uses DESIGN.md Matte Sumi Ink");
+assert(resolveCardPalette("vermilion").bg === "#C33D29", "Vermilion theme uses DESIGN.md Vermilion Kozo");
 
 // 3. Parse Romans 8 preset and build marks lookup
 const preset = PRESETS[0];
@@ -259,12 +253,8 @@ assert(
   "Chapter-notes .leaf slice must parse cleanly with zero errors",
 );
 assert(
-  buildEngraveFileBase(singleData, DEFAULT_ENGRAVE_OPTIONS) === "interleaf-rom-8-1-2-vermilion-portrait-2x",
+  buildEngraveFileBase(singleData, DEFAULT_ENGRAVE_OPTIONS) === "interleaf-rom-8-1-2-vermilion-portrait",
   "Deterministic filename slug for single note (default Vermilion)",
-);
-assert(
-  countChangedAdvancedOptions({ ...DEFAULT_ENGRAVE_OPTIONS, font: "literata", scale: 3 }) === 2,
-  "countChangedAdvancedOptions counts modified advanced settings accurately",
 );
 
 // 12. Standalone passage mode & zero-notes fallback (share a verse/passage cleanly!)
@@ -300,8 +290,49 @@ for (const shape of ["fit", "portrait", "square", "story", "slide"] as const) {
   );
 }
 assert(
-  buildEngraveFileBase(passageData, DEFAULT_ENGRAVE_OPTIONS) === "interleaf-rom-8-1-2-vermilion-portrait-2x",
+  buildEngraveFileBase(passageData, DEFAULT_ENGRAVE_OPTIONS) === "interleaf-rom-8-1-2-vermilion-portrait",
   "Deterministic filename slug for standalone passage",
+);
+const passageLeaf = buildEngravedLeafSlice(passageData);
+const passageLeafParsed = parseDocument(passageLeaf);
+assert(
+  passageLeafParsed.diagnostics.every((d) => d.severity !== "error") && passageLeaf.includes("@ROM.8.1-2"),
+  "Standalone passage .leaf metadata slice parses cleanly with zero errors",
+);
+
+// 13. PNG iTXt .leaf metadata round-trip (lossless self-carrying engraved PNG!)
+// Valid 1×1 transparent PNG (67 bytes)
+const TINY_PNG = new Uint8Array([
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+  0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+  0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+  0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89,
+  0x00, 0x00, 0x00, 0x0a, 0x49, 0x44, 0x41, 0x54,
+  0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01,
+  0x0d, 0x0a, 0x2d, 0xb4,
+  0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44,
+  0xae, 0x42, 0x60, 0x82,
+]);
+assert(extractLeafFromPng(TINY_PNG) === null, "Plain PNG without Interleaf chunk returns null");
+assert(extractLeafFromPng(new Uint8Array([1, 2, 3, 4])) === null, "Non-PNG bytes return null safely");
+
+const embeddedPng = embedLeafInPng(TINY_PNG, noteLeaf);
+assert(embeddedPng.length > TINY_PNG.length, "embedLeafInPng appends iTXt chunk cleanly");
+const extractedNoteLeaf = extractLeafFromPng(embeddedPng);
+assert(extractedNoteLeaf === noteLeaf, "extractLeafFromPng recovers exact UTF-8 .leaf source byte-for-byte");
+
+// Idempotency: re-embedding replaces existing Interleaf iTXt chunk without duplicating it
+const reEmbeddedPng = embedLeafInPng(embeddedPng, chapLeaf);
+assert(
+  extractLeafFromPng(reEmbeddedPng) === chapLeaf && reEmbeddedPng.length < embeddedPng.length + chapLeaf.length,
+  "embedLeafInPng replaces existing Interleaf iTXt chunk idempotently",
+);
+
+// Non-ASCII Greek/Hebrew/Unicode round-trip
+const unicodeLeaf = 'title "G2631 κατάκριμα · H4428 מֶלֶךְ"\nv11n eng\nby human:dylan\n\n@ROM.8.1\n  note "No condemnation — κατάκριμα."\n';
+assert(
+  extractLeafFromPng(embedLeafInPng(TINY_PNG, unicodeLeaf)) === unicodeLeaf,
+  "PNG iTXt round-trip preserves UTF-8 Greek & Hebrew cleanly",
 );
 
 console.log(`ALL NOTE ENGRAVER CHECKS PASSED (${assertions} assertions).`);

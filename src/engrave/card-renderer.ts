@@ -22,14 +22,16 @@ import {
   type WrappedLine,
 } from "./layout";
 import {
+  buildEngravedLeafSlice,
   buildEngraveFileBase,
-  CORNER_RADIUS_PX,
+  ENGRAVE_SCALE,
   resolveCardPalette,
   type CardPalette,
   type EngraveFont,
   type EngraveOptions,
   type EngraveSourceData,
 } from "./model";
+import { embedLeafInPng } from "./png-meta";
 
 export interface RenderedEngraveSlide {
   readonly index: number;
@@ -664,14 +666,11 @@ function drawFooter(
 async function paintCardBackground(
   ctx: CanvasRenderingContext2D,
   slide: CardSlideLayout,
-  options: EngraveOptions,
   palette: CardPalette,
 ): Promise<void> {
   // Base solid ground
   ctx.fillStyle = palette.bg;
   ctx.fillRect(0, 0, slide.width, slide.height);
-
-  if (!options.grain) return;
 
   // Real kozo fiber plate for Paper & Vermilion
   if (palette.kozoPlate) {
@@ -691,7 +690,7 @@ async function paintCardBackground(
     }
   }
 
-  // Procedural fine paper/mineral grain for Ink & Custom
+  // Procedural fine paper/mineral grain for Ink
   const tile = getProceduralGrainTile();
   if (tile) {
     ctx.save();
@@ -709,12 +708,12 @@ async function paintCardBackground(
 
 async function renderSlideToBlob(
   slide: CardSlideLayout,
-  options: EngraveOptions,
+  font: EngraveFont,
   palette: CardPalette,
+  embeddedLeaf: string,
 ): Promise<{ readonly blob: Blob; readonly widthPx: number; readonly heightPx: number }> {
-  const scale = options.scale;
-  const widthPx = Math.round(slide.width * scale);
-  const heightPx = Math.round(slide.height * scale);
+  const widthPx = Math.round(slide.width * ENGRAVE_SCALE);
+  const heightPx = Math.round(slide.height * ENGRAVE_SCALE);
 
   const canvas = document.createElement("canvas");
   canvas.width = widthPx;
@@ -723,61 +722,62 @@ async function renderSlideToBlob(
   if (!ctx) throw new Error("Canvas 2D context is unavailable.");
 
   ctx.save();
-  ctx.scale(scale, scale);
-
-  // Optional rounded corners (transparent outside clip, like Route.Bible)
-  const radius = CORNER_RADIUS_PX[options.corners];
-  if (radius > 0) {
-    traceRoundedRect(ctx, 0, 0, slide.width, slide.height, radius);
-    ctx.clip();
-  }
+  ctx.scale(ENGRAVE_SCALE, ENGRAVE_SCALE);
 
   // 1. Washi paper ground + kozo grain
-  await paintCardBackground(ctx, slide, options, palette);
+  await paintCardBackground(ctx, slide, palette);
 
   // 2. Architectural fold rules (binding crease + Vermilion register mark)
-  if (options.foldRules) {
-    drawFoldRules(ctx, slide, palette);
-  }
+  drawFoldRules(ctx, slide, palette);
 
   // 3. Positioned typographic elements
   for (const el of slide.elements) {
-    drawElement(ctx, el, options.font, palette);
+    drawElement(ctx, el, font, palette);
   }
 
   // 4. Colophon footer
-  drawFooter(ctx, slide, options.font, palette);
+  drawFooter(ctx, slide, font, palette);
 
   ctx.restore();
 
-  const blob = await new Promise<Blob>((resolve, reject) => {
+  const rawBlob = await new Promise<Blob>((resolve, reject) => {
     canvas.toBlob((b) => {
       if (b) resolve(b);
       else reject(new Error("Failed to encode PNG card."));
     }, "image/png");
   });
 
+  // Embed plain UTF-8 `.leaf` study payload into a standard PNG `iTXt` chunk
+  const rawBytes = new Uint8Array(await rawBlob.arrayBuffer());
+  const withLeaf = embedLeafInPng(rawBytes, embeddedLeaf);
+  const blob =
+    withLeaf === rawBytes
+      ? rawBlob
+      : new Blob([withLeaf.slice()], { type: "image/png" });
+
   return { blob, widthPx, heightPx };
 }
 
 /**
- * Renders the full note card or auto-paginated chapter deck to high-resolution PNG blobs + Object URLs.
- * Caller should revoke returned `url`s with `revokeRenderedDeck` when replaced or closed.
+ * Renders the full passage/note card or auto-paginated chapter deck to high-resolution PNG blobs
+ * with embedded `.leaf` metadata (`iTXt` chunk) + Object URLs.
  */
 export async function renderEngravedDeck(
   data: EngraveSourceData,
   options: EngraveOptions,
+  font: EngraveFont = "newsreader",
 ): Promise<RenderedEngraveDeck> {
-  await ensureFontsReady(options.font);
-  const measurer = makeCanvasMeasurer(options.font);
-  const palette = resolveCardPalette(options.theme, options.customBg);
+  await ensureFontsReady(font);
+  const measurer = makeCanvasMeasurer(font);
+  const palette = resolveCardPalette(options.theme);
   const deck = layoutEngravedDeck(data, options, measurer);
   const fileBase = buildEngraveFileBase(data, options);
+  const embeddedLeaf = buildEngravedLeafSlice(data);
 
   const slides: RenderedEngraveSlide[] = [];
   for (let i = 0; i < deck.slides.length; i++) {
     const sl = deck.slides[i];
-    const { blob, widthPx, heightPx } = await renderSlideToBlob(sl, options, palette);
+    const { blob, widthPx, heightPx } = await renderSlideToBlob(sl, font, palette, embeddedLeaf);
     const suffix = deck.slides.length > 1 ? `-${String(i + 1).padStart(2, "0")}` : "";
     const name = `${fileBase}${suffix}.png`;
     const url = URL.createObjectURL(blob);

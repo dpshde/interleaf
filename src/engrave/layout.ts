@@ -485,12 +485,6 @@ function buildScriptureTokens(
   return tokens;
 }
 
-function sizeMultiplier(textSize: EngraveOptions["textSize"]): number {
-  if (textSize === "small") return 0.88;
-  if (textSize === "large") return 1.14;
-  return 1.0;
-}
-
 function bulletIndentPx(level: number, noteSize: number): number {
   const base = Math.max(16, Math.round(noteSize * 1.18));
   const step = Math.max(14, Math.round(noteSize * 0.92));
@@ -816,9 +810,8 @@ function layoutPassageCard(
     };
   }
 
-  const mult = sizeMultiplier(options.textSize);
   const quoteTokens = buildScriptureTokens(passage.verses, passage.truncatedVerseCount);
-  const citeSize = Math.round((isSlide ? 23 : 22) * (options.textSize === "small" ? 0.92 : 1));
+  const citeSize = isSlide ? 23 : 22;
   const citeLines = wrapPlainText(
     passage.refLabel,
     contentWidth,
@@ -850,7 +843,7 @@ function layoutPassageCard(
   let topY: number;
 
   if (spec.height === null) {
-    const verseSize = Math.round(21.5 * mult * 10) / 10;
+    const verseSize = 21.5;
     chosen = measurePassageAt(verseSize);
     const minH = 440;
     const rawH = Math.ceil(paddingY * 2 + chosen.totalHeight + footerHeight + 24);
@@ -861,7 +854,7 @@ function layoutPassageCard(
     height = spec.height;
     const availableH = height - paddingY * 2 - footerHeight - 16;
     const minSize = isSlide ? 12.5 : 12;
-    const maxSize = Math.min(33, (isSlide ? 27 : 29) * mult);
+    const maxSize = isSlide ? 27 : 29;
     let lo = minSize;
     let hi = maxSize;
     let best = measurePassageAt(minSize);
@@ -1017,8 +1010,7 @@ function layoutSingleNote(
     };
   }
 
-  const mult = sizeMultiplier(options.textSize);
-  const titleFontSize = Math.round((isSlide ? 26 : 24) * (options.textSize === "small" ? 0.92 : 1));
+  const titleFontSize = isSlide ? 26 : 24;
   const titleLines = wrapPlainText(
     note.refLabel,
     contentWidth - 88,
@@ -1030,7 +1022,7 @@ function layoutSingleNote(
 
   // FIT SHAPE — single vertical card that grows cleanly to the note's natural measure
   if (spec.height === null) {
-    const noteSize = Math.round(18.5 * mult * 10) / 10;
+    const noteSize = 18.5;
     const unit = measureNoteUnit({
       entry: note,
       contentWidth,
@@ -1118,8 +1110,8 @@ function layoutSingleNote(
   // FIXED SHAPE — binary-search optimal commanding font size so short notes breathe beautifully
   const height = spec.height;
   const availableH = height - paddingY * 2 - footerHeight - mastheadHeight - 16;
-  const minNoteSize = (isSlide ? 15 : 14) * (options.textSize === "small" ? 0.9 : 1);
-  const maxNoteSize = Math.min(30, (isSlide ? 26 : 25) * mult);
+  const minNoteSize = isSlide ? 15 : 14;
+  const maxNoteSize = isSlide ? 26 : 25;
 
   let lo = minNoteSize;
   let hi = maxNoteSize;
@@ -1239,8 +1231,7 @@ function layoutChapterFitSheet(
   const paddingY = 48;
   const contentWidth = width - paddingX * 2;
   const footerHeight = 48;
-  const mult = sizeMultiplier(options.textSize);
-  const noteSize = Math.round(15.5 * mult * 10) / 10;
+  const noteSize = 15.5;
 
   const allEntries = [...data.chapterOverviewNotes, ...data.chapterVerseNotes];
   if (allEntries.length === 0) {
@@ -1263,7 +1254,7 @@ function layoutChapterFitSheet(
   });
   y += 22;
 
-  const chapTitleSize = Math.round(32 * (options.textSize === "small" ? 0.92 : 1));
+  const chapTitleSize = 32;
   const chapTitleLines = wrapPlainText(
     data.chapterLabel,
     contentWidth,
@@ -1474,8 +1465,7 @@ function paginateNotesIntoDeck(params: {
   const footerReserve = 52;
   const bodyBottomLimit = height - paddingY - footerReserve;
 
-  const mult = sizeMultiplier(options.textSize);
-  const noteSize = Math.round((isSlide ? 16 : 15.5) * mult * 10) / 10;
+  const noteSize = isSlide ? 16 : 15.5;
   const noteLineHeight = noteSize * 1.52;
 
   const pending: PendingSlide[] = [];
@@ -1484,7 +1474,7 @@ function paginateNotesIntoDeck(params: {
   if (includeCover && data.chapterOverviewNotes.length > 0) {
     const coverEls: CardElement[] = [];
     const totalNotes = data.chapterOverviewNotes.length + entries.length;
-    const chapTitleSize = Math.round((isSlide ? 44 : 42) * (options.textSize === "small" ? 0.9 : 1));
+    const chapTitleSize = isSlide ? 44 : 42;
     const titleLines = wrapPlainText(
       data.chapterLabel,
       contentWidth,
@@ -1492,7 +1482,7 @@ function paginateNotesIntoDeck(params: {
       measure,
     );
     const titleLH = chapTitleSize * 1.08;
-    const overviewSize = Math.round((isSlide ? 19 : 18.5) * mult * 10) / 10;
+    const overviewSize = isSlide ? 19 : 18.5;
     const overviewUnits = data.chapterOverviewNotes.map((cn) =>
       measureNoteUnit({
         entry: cn,

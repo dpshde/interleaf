@@ -1,5 +1,5 @@
 /*
- * Interleaf Note Engraver Studio Modal
+ * Interleaf Note & Passage Engraver Studio
  * Strictly follows DESIGN.md (Uncut Washi Sheet + Paper/Ink tokens):
  * - Zero gold dots, zero underlined buttons, zero doubled borders, zero emojis
  * - Flush single-border focus rings (inset 0 0 0 1px var(--accent))
@@ -33,14 +33,13 @@
   position: relative;
 }
 
-/* Header: Brand + Share/Engrave switcher + Close */
 .engrave-head {
   height: 52px;
   flex: 0 0 auto;
   padding: 0 16px 0 18px;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 12px;
   border-bottom: 1px solid var(--border);
   background: var(--bg);
@@ -51,7 +50,6 @@
   align-items: center;
   gap: 8px;
   min-width: 0;
-  justify-self: start;
 }
 
 .engrave-title {
@@ -61,61 +59,6 @@
   font-weight: 600;
   color: var(--ink);
   white-space: nowrap;
-}
-
-/* Shared 2-tab mode switcher (`Engrave` | `Share link`) */
-.share-top-seg {
-  justify-self: center;
-  display: inline-grid;
-  grid-template-columns: 1fr 1fr;
-  padding: 2px;
-  border-radius: var(--radius-sm, 4px);
-  border: 1px solid var(--border-strong);
-  background: var(--subtle);
-}
-
-.share-modal > .share-top-seg {
-  width: 100%;
-}
-
-.share-top-seg-btn {
-  height: 26px;
-  padding: 0 12px;
-  border: none;
-  border-radius: 3px;
-  background: transparent;
-  color: var(--ink-soft);
-  font-family: var(--font-ui);
-  font-size: 12px;
-  font-weight: 600;
-  white-space: nowrap;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  transition: background var(--dur-fast, 110ms) var(--ease, ease), color var(--dur-fast, 110ms) var(--ease, ease);
-}
-
-.share-top-seg-btn:hover {
-  color: var(--ink);
-}
-
-.share-top-seg-btn.is-active {
-  background: var(--accent);
-  color: var(--bg);
-}
-
-.share-top-seg-btn:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
-}
-
-.engrave-head-right {
-  justify-self: end;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
 }
 
 /* Confirmation toast floating calmly inside modal */
@@ -337,66 +280,6 @@
 .engrave-swatch.is-ink { background: #1b1a18; }
 .engrave-swatch.is-vermilion { background: #c33d29; }
 
-/* Custom Hex Color Row */
-.engrave-custom-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-left: 66px;
-}
-
-.engrave-color-well {
-  position: relative;
-  width: 30px;
-  height: 30px;
-  flex: 0 0 auto;
-  border-radius: var(--radius-sm, 4px);
-  border: 1px solid var(--border-strong);
-  overflow: hidden;
-  cursor: pointer;
-}
-
-.engrave-color-well input[type="color"] {
-  position: absolute;
-  inset: -4px;
-  width: calc(100% + 8px);
-  height: calc(100% + 8px);
-  opacity: 0;
-  cursor: pointer;
-}
-
-.engrave-color-well-fill {
-  display: block;
-  width: 100%;
-  height: 100%;
-}
-
-.engrave-hex-input {
-  width: 92px;
-  height: 30px;
-  padding: 0 8px;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm, 4px);
-  background: var(--bg);
-  color: var(--ink);
-  font-family: var(--font-mono);
-  font-size: 12px;
-}
-
-.engrave-hex-input:focus-visible {
-  outline: none;
-  border-color: var(--accent);
-  box-shadow: inset 0 0 0 1px var(--accent);
-}
-
-.engrave-contrast-note {
-  margin-left: auto;
-  font-family: var(--font-mono);
-  font-size: 11px;
-  color: var(--ink-faint);
-  white-space: nowrap;
-}
-
 /* Native Select matching DESIGN.md flush single-border focus */
 .engrave-select {
   width: 100%;
@@ -419,7 +302,7 @@
   box-shadow: inset 0 0 0 1px var(--accent);
 }
 
-/* On/Off Toggle Chips (clean single hairline container, zero dots) */
+/* On/Off Toggle Chips */
 .engrave-chips {
   display: flex;
   flex-wrap: wrap;
@@ -465,70 +348,6 @@
   outline: none;
   border-color: var(--accent);
   box-shadow: inset 0 0 0 1px var(--accent);
-}
-
-/* Collapsible Advanced Drawer */
-.engrave-adv-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.engrave-adv-toggle {
-  height: 28px;
-  padding: 0 8px 0 4px;
-  border: 1px solid transparent;
-  border-radius: var(--radius-sm, 4px);
-  background: transparent;
-  color: var(--ink-soft);
-  font-family: var(--font-ui);
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-}
-
-.engrave-adv-toggle:hover {
-  background: var(--hover);
-  color: var(--ink);
-}
-
-.engrave-adv-toggle:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
-}
-
-.engrave-adv-count {
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-  color: var(--accent-ink, var(--accent));
-}
-
-.engrave-adv-reset {
-  height: 24px;
-  padding: 0 8px;
-  border: 1px solid transparent;
-  border-radius: var(--radius-xs, 4px);
-  background: transparent;
-  color: var(--ink-soft);
-  font-family: var(--font-ui);
-  font-size: 11.5px;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.engrave-adv-reset:hover {
-  background: var(--hover);
-  color: var(--ink);
-}
-
-.engrave-adv-body {
-  display: flex;
-  flex-direction: column;
-  gap: 9px;
 }
 
 /* Export Action Toolbar — exact 0px alignment & DESIGN.md 36px md buttons */
@@ -755,7 +574,7 @@
   padding: 36px 20px;
 }
 
-/* Chapter & Note quiet entry buttons */
+/* Quiet note card Engrave button */
 .dock-note-share-btn {
   width: 24px;
   height: 24px;
@@ -795,7 +614,6 @@
     padding-top: env(safe-area-inset-top, 0px);
   }
   .engrave-head {
-    grid-template-columns: auto 1fr auto;
     padding: 0 12px;
     gap: 8px;
   }
@@ -818,12 +636,8 @@
     overflow-y: visible;
     padding: 14px 14px calc(22px + env(safe-area-inset-bottom, 0px));
   }
-  .engrave-select,
-  .engrave-hex-input {
+  .engrave-select {
     font-size: 16px;
-  }
-  .engrave-custom-row {
-    margin-left: 0;
   }
 }
 
@@ -834,9 +648,9 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .share-top-seg-btn,
   .engrave-seg-btn,
   .engrave-chip,
+  .engrave-start-notes-cta,
   .engrave-card-img {
     transition: none;
   }

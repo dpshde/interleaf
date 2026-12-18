@@ -1,5 +1,6 @@
 import { Effect, Schema } from "effect";
 import { Command, Component } from "effect/ui";
+import { extractLeafFromPng } from "./engrave/png-meta";
 import type { StudyCommitInput } from "./core/git-bundle";
 import type { CompactDiffSummary } from "./core/diff";
 import { parseDocument } from "./core/parser";
@@ -138,9 +139,25 @@ export {
 
 let fileDropBridgeInstalled = false;
 
+async function readImportableFile(file: File): Promise<ImportedDiskFile> {
+  const isPng = file.type === "image/png" || file.name.toLowerCase().endsWith(".png");
+  if (isPng) {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const embedded = extractLeafFromPng(bytes);
+    if (embedded) {
+      return {
+        filename: file.name.replace(/\.png$/i, ".leaf"),
+        content: embedded,
+      };
+    }
+    return { filename: file.name, content: "\u0000" };
+  }
+  return { filename: file.name, content: await file.text() };
+}
+
 /**
  * Installs a single whole-window drag-and-drop bridge so any reader can drop
- * a Logos, YouVersion, route.bible, Obsidian/Markdown, CSV, TSK, or `.leaf` file
+ * a Logos, YouVersion, route.bible, Obsidian/Markdown, CSV, TSK, engraved Interleaf PNG, or `.leaf` file
  * anywhere on the page and start reading locally in seconds.
  */
 export function ensureFileDropBridge(): void {
@@ -182,11 +199,9 @@ export function ensureFileDropBridge(): void {
     document.dispatchEvent(new CustomEvent("interleaf:drop-hover", { detail: false }));
     const file = ev.dataTransfer?.files?.[0];
     if (!file) return;
-    void file.text().then(
-      (content) => {
-        document.dispatchEvent(
-          new CustomEvent("interleaf:drop-file", { detail: { filename: file.name, content } }),
-        );
+    void readImportableFile(file).then(
+      (detail) => {
+        document.dispatchEvent(new CustomEvent("interleaf:drop-file", { detail }));
       },
       () => {
         // Ignore unreadable dropped files
@@ -699,8 +714,11 @@ function detectBinaryFileKind(filename: string, content: string): string | null 
   if (content.startsWith("PK\u0003\u0004") || ext === "docx" || ext === "xlsx" || ext === "zip" || ext === "epub") {
     return `Archive or Office files (.${ext || "zip"}) cannot be imported directly. Export plain text, Markdown (.md), CSV, or .leaf instead.`;
   }
-  if (["png", "jpg", "jpeg", "gif", "webp", "heic", "mp3", "mp4", "mov", "wasm"].includes(ext)) {
-    return `Binary .${ext} files are not supported. Interleaf imports plain-text Bible study files.`;
+  if (ext === "png") {
+    return "This PNG does not contain embedded Interleaf .leaf metadata. Engraved Interleaf PNG cards can be dropped directly to import their notes.";
+  }
+  if (["jpg", "jpeg", "gif", "webp", "heic", "mp3", "mp4", "mov", "wasm"].includes(ext)) {
+    return `Binary .${ext} files are not supported. Interleaf imports plain-text Bible study files and engraved Interleaf PNG cards.`;
   }
   const sample = content.slice(0, 4096);
   if (sample.includes("\u0000")) {
@@ -1552,8 +1570,8 @@ export const ImportLeafFile = Command.make(
               resolve(null);
               return;
             }
-            file.text().then(
-              (content) => resolve({ filename: file.name, content }),
+            readImportableFile(file).then(
+              (result) => resolve(result),
               () => resolve({ filename: file.name, content: "\u0000" }),
             );
           };
