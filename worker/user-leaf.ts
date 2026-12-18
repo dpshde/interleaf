@@ -65,7 +65,7 @@ import {
   type StoredColdBackupRecord,
 } from "./cold-backup";
 import { hasSemanticLeafChanges } from "./cold-backup-diff";
-import type { CompactDiffSummary } from "../src/core/diff";
+import type { CompactDiffSummary } from "../src/core/diff-core";
 import type { DurableObjectStateLike, SqlStorageLike } from "./auth/types";
 
 export const MAX_IMPORT_BYTES = 16 * 1024 * 1024;

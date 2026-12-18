@@ -14,7 +14,7 @@
 import { b64uDecode, b64uEncode, sha256Bytes } from "./auth/clients";
 import { buildColdBackupCommitMessage, hasSemanticLeafChanges } from "./cold-backup-diff";
 import { canonicalizeDocumentWasm } from "./wasm";
-import { summarizeDiffHunks, type CompactDiffSummary } from "../src/core/diff";
+import { summarizeDiffHunks, type CompactDiffSummary } from "../src/core/diff-core";
 
 const GITHUB_API = "https://api.github.com";
 const GITHUB_API_VERSION = "2022-11-28";
