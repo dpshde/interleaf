@@ -27,12 +27,35 @@ import {
   type FindMatch,
   type FindReplaceOptions,
 } from "../core/find-replace";
+import {
+  addCursorVertical,
+  addNextOccurrence,
+  applyMultiDelete,
+  applyMultiEnter,
+  applyMultiIndent,
+  applyMultiInsert,
+  buildLineCursorMap,
+  copyMultiCursorText,
+  cursorsForLinesAtEnd,
+  cursorsToDistinctLines,
+  moveMultiCursors,
+  normalizeCursors,
+  rangeEnd,
+  rangeStart,
+  selectAllOccurrences,
+  snapCursorsToLineEnds,
+  splitSelectionIntoLineEnds,
+  toggleCursorAtOffset,
+  type CursorRange,
+  type LineCursorOverlay,
+} from "../core/multi-cursor";
 import { formatDocument } from "../core/format";
 import { completeLeaf, isWasmReady } from "../core/wasm-bridge";
 import { sanitizeLayerFilename } from "../core/github-sync";
 import { orderDocument } from "../core/workspace";
 import { demoStudyProvider } from "../demo-provider";
 import {
+  batchApplyLinesInSource,
   deleteLinesFromSource,
   extractBookScript,
   extractChapterScript,
@@ -65,6 +88,7 @@ import {
   icon,
   type Model,
   Msg,
+  MultiBatchInputRef,
   type OrderModeVal,
   type OverlayLayer,
   persistCmd,
@@ -79,6 +103,7 @@ import {
   type ScriptScope,
   type ScriptTab,
   type StudyCommit,
+  SWATCHES,
 } from "./def";
 
 const SKILL_INSTALL_CURL =
@@ -518,7 +543,136 @@ function measureEditorCaretAnchor(
   };
 }
 
-export type ScriptDrawerMsgTag = "VerifyLine" | "DeleteLines" | "ApplyGuideFix" | "ApplyAllGuideFixes" | "JumpToScriptLine" | "StepGuideSuggestion" | "ToggleGuideShowAll" | "SetScriptTab" | "SetScriptScope" | "EditorInput" | "EditorCursorMoved" | "EditorFocusChanged" | "EditorBlur" | "EditorCompleteMove" | "EditorCompleteAccept" | "EditorCompleteTrigger" | "EditorCompleteClose" | "OpenScriptFind" | "CloseScriptFind" | "ToggleScriptFindReplace" | "SetScriptFindQuery" | "SetScriptFindReplace" | "ToggleScriptFindOption" | "StepScriptFindMatch" | "ReplaceScriptFindCurrent" | "ReplaceScriptFindAll" | "FormatSource" | "FormattedSource" | "ApplyOrder" | "OrderedSource" | "ExportLeaf" | "ExportMarkdown" | "ExportHtml" | "ExportCsv" | "ExportJson" | "ToggleExportMenu" | "OpenExportMenu" | "CloseExportMenu" | "DismissImportError" | "ExportGitRepo" | "ImportLeaf" | "OpenPasteImport" | "ClosePasteImport" | "PasteImportInput" | "SubmitPasteImport" | "LoadedLeafFile" | "ImportReady" | "SetImportTag" | "CommitImportMerge" | "CommitImportLayer" | "CommitImportReplace" | "CancelImport" | "ToggleLayer" | "RemoveLayer" | "FoldLayerIntoPrimary" | "CopySkillCurl" | "CopySkillMd" | "SkillMdLoaded";
+export type ScriptDrawerMsgTag = "VerifyLine" | "DeleteLines" | "ApplyGuideFix" | "ApplyAllGuideFixes" | "JumpToScriptLine" | "StepGuideSuggestion" | "ToggleGuideShowAll" | "SetScriptTab" | "SetScriptScope" | "EditorInput" | "EditorCursorMoved" | "EditorFocusChanged" | "EditorBlur" | "EditorCompleteMove" | "EditorCompleteAccept" | "EditorCompleteTrigger" | "EditorCompleteClose" | "OpenScriptFind" | "CloseScriptFind" | "ToggleScriptFindReplace" | "SetScriptFindQuery" | "SetScriptFindReplace" | "ToggleScriptFindOption" | "StepScriptFindMatch" | "ReplaceScriptFindCurrent" | "ReplaceScriptFindAll" | "ToggleMultiCursorAt" | "ClearMultiCursors" | "MultiCursorAddNext" | "MultiCursorSelectAll" | "MultiCursorAddVertical" | "MultiCursorSplitLines" | "MultiCursorSelectFindMatches" | "MultiCursorSnapLineEnds" | "MultiCursorInsertText" | "MultiCursorEnter" | "MultiCursorDelete" | "MultiCursorIndent" | "MultiCursorMove" | "MultiCursorPaste" | "MultiCursorCopy" | "SetMultiBatchDraft" | "ApplyMultiBatchOp" | "FormatSource" | "FormattedSource" | "ApplyOrder" | "OrderedSource" | "ExportLeaf" | "ExportMarkdown" | "ExportHtml" | "ExportCsv" | "ExportJson" | "ToggleExportMenu" | "OpenExportMenu" | "CloseExportMenu" | "DismissImportError" | "ExportGitRepo" | "ImportLeaf" | "OpenPasteImport" | "ClosePasteImport" | "PasteImportInput" | "SubmitPasteImport" | "LoadedLeafFile" | "ImportReady" | "SetImportTag" | "CommitImportMerge" | "CommitImportLayer" | "CommitImportReplace" | "CancelImport" | "ToggleLayer" | "RemoveLayer" | "FoldLayerIntoPrimary" | "CopySkillCurl" | "CopySkillMd" | "SkillMdLoaded";
+
+let pendingAltClickPrev: CursorRange | null = null;
+
+function readRawEditorSelection(): CursorRange | null {
+  if (typeof document === "undefined") return null;
+  const ta = document.querySelector<HTMLTextAreaElement>(".raw-editor-host .code-raw-layer");
+  if (!ta) return null;
+  return { anchor: ta.selectionStart ?? 0, head: ta.selectionEnd ?? 0 };
+}
+
+function captureAltClickPrevSelection(): void {
+  pendingAltClickPrev = readRawEditorSelection();
+}
+
+function consumeAltClickPrevSelection(fallback: number): CursorRange {
+  const prev = pendingAltClickPrev;
+  pendingAltClickPrev = null;
+  return prev ?? { anchor: fallback, head: fallback };
+}
+
+function syncPrimaryCursorCmds(cursors: readonly CursorRange[], focusEditor: boolean): AppCmd[] {
+  const last = cursors[cursors.length - 1];
+  const cmds: AppCmd[] = [];
+  if (focusEditor) cmds.push(HtmlCommand.focus(ScriptEditorRef, () => Msg.Noop()));
+  if (last) {
+    cmds.push(
+      HtmlCommand.select(ScriptEditorRef, () => Msg.Noop(), {
+        start: rangeStart(last),
+        end: rangeEnd(last),
+      }),
+    );
+  }
+  return cmds;
+}
+
+function commitMultiCursorTextEdit(
+  $: Parameters<AppHandlerMap<"MultiCursorInsertText">["MultiCursorInsertText"]>[0],
+  nextActiveText: string,
+  nextCursors: readonly CursorRange[],
+  opts: {
+    readonly focusEditor?: boolean;
+    readonly batchNotice?: string | null;
+    readonly clearBatchDraft?: boolean;
+    readonly extraCmds?: readonly AppCmd[];
+  } = {},
+) {
+  const normalized = normalizeCursors(nextActiveText.length, nextCursors);
+  const activeCursors = normalized.length > 1 ? [...normalized] : [];
+  const primary = normalized[normalized.length - 1] ?? { anchor: 0, head: 0 };
+  const isScoped = $.model.scriptScope !== "all";
+  const key = scopeDraftKey($.model.scriptScope, $.model.currentChapter);
+  const existingBase =
+    isScoped &&
+    $.model.chapterEditorDraft &&
+    $.model.chapterEditorDraft.chapter === key &&
+    $.model.chapterEditorDraft.sourceSnapshot === $.model.source
+      ? $.model.chapterEditorDraft.baseSource
+      : isScoped
+        ? spliceScopedScript($.model.source, $.model.scriptScope, $.model.currentChapter, "")
+        : "";
+  const nextSource = isScoped
+    ? spliceScopedScript(existingBase, $.model.scriptScope, $.model.currentChapter, nextActiveText)
+    : nextActiveText;
+  const nextRev = $.model.syncEditRev + 1;
+  const nextModel = { ...$.model, source: nextSource, presetId: "saved", syncEditRev: nextRev };
+  const cmds: AppCmd[] = [
+    ...syncPrimaryCursorCmds(normalized, Boolean(opts.focusEditor)),
+    ...(opts.extraCmds ?? []),
+  ];
+  return $.evolve({
+    source: nextSource,
+    presetId: "saved",
+    chapterEditorDraft: isScoped
+      ? {
+          chapter: key,
+          baseSource: existingBase,
+          sourceSnapshot: nextSource,
+          text: nextActiveText,
+        }
+      : null,
+    editorCursor: primary.head,
+    editorCursors: activeCursors,
+    editorCompleteOpen: false,
+    editorCompleteManual: false,
+    editorCompleteIndex: 0,
+    multiBatchDraft: opts.clearBatchDraft ? "" : $.model.multiBatchDraft,
+    multiBatchNotice: opts.batchNotice !== undefined ? opts.batchNotice : null,
+    syncEditRev: nextRev,
+  }).run(...persistSourceCmds($.model, nextModel, nextRev, cmds));
+}
+
+function reanchorLinesAfterBatch(
+  prevText: string,
+  nextText: string,
+  prevLines1Based: readonly number[],
+): readonly CursorRange[] {
+  const prevSplit = prevText.split("\n");
+  const nextSplit = nextText.split("\n");
+  if (nextSplit.length === prevSplit.length) {
+    return cursorsForLinesAtEnd(nextText, prevLines1Based);
+  }
+  // When lines were inserted (e.g., `addMark` or `addXref`), re-anchor cursors onto their owning `@REF` headers.
+  const ownerAtHeaders: string[] = [];
+  const seen = new Set<string>();
+  for (const ln of prevLines1Based) {
+    let idx = Math.max(0, Math.min(prevSplit.length - 1, ln - 1));
+    while (idx >= 0) {
+      const raw = prevSplit[idx];
+      const t = raw.trim();
+      if (t.startsWith("@") && !raw.startsWith(" ") && !raw.startsWith("\t")) {
+        if (!seen.has(t)) {
+          seen.add(t);
+          ownerAtHeaders.push(t);
+        }
+        break;
+      }
+      idx--;
+    }
+  }
+  const nextLines: number[] = [];
+  for (let i = 0; i < nextSplit.length; i++) {
+    const raw = nextSplit[i];
+    const t = raw.trim();
+    if (seen.has(t) && !raw.startsWith(" ") && !raw.startsWith("\t")) {
+      nextLines.push(i + 1);
+    }
+  }
+  return cursorsForLinesAtEnd(nextText, nextLines.length > 0 ? nextLines : prevLines1Based);
+}
 
 function findOptionsFromModel(m: Model): FindReplaceOptions {
   return {
@@ -718,6 +872,8 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       scriptScope: scope,
       openPanel: $.model.openPanel === "scope" ? ("none" as const) : $.model.openPanel,
       chapterEditorDraft: null,
+      editorCursors: [],
+      multiBatchNotice: null,
       editorCompleteOpen: false,
       editorCompleteManual: false,
       editorCompleteIndex: 0,
@@ -832,6 +988,8 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
           text: effectiveValue,
         },
         editorCursor: effectiveCursor,
+        editorCursors: [],
+        multiBatchNotice: null,
         editorFocused: true,
         editorCompleteOpen: items.length > 0,
         editorCompleteManual: false,
@@ -844,6 +1002,8 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       presetId: "saved",
       chapterEditorDraft: null,
       editorCursor: effectiveCursor,
+      editorCursors: [],
+      multiBatchNotice: null,
       editorFocused: true,
       editorCompleteOpen: items.length > 0,
       editorCompleteManual: false,
@@ -1186,7 +1346,234 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       syncEditRev: nextRev,
       findActiveIndex: 0,
       findNotice: `Replaced ${res.count} occurrence${res.count === 1 ? "" : "s"}`,
+      editorCursors: [],
+      multiBatchNotice: null,
     }).run(...persistSourceCmds($.model, nextModel, nextRev));
+  },
+  ToggleMultiCursorAt: ($, { offset, prevAnchor, prevHead }) => {
+    const activeText = getActiveEditorText($.model);
+    const next = toggleCursorAtOffset(activeText, $.model.editorCursors, offset, prevAnchor, prevHead);
+    const activeCursors = next.length > 1 ? [...next] : [];
+    const primary = next[next.length - 1] ?? { anchor: offset, head: offset };
+    return $.evolve({
+      editorCursor: primary.head,
+      editorCursors: activeCursors,
+      editorFocused: true,
+      editorCompleteOpen: false,
+      editorCompleteManual: false,
+      multiBatchNotice: null,
+    }).run(...syncPrimaryCursorCmds(next, true));
+  },
+  ClearMultiCursors: ($, { offset }) => {
+    if ($.model.editorCursors.length === 0) return $.model;
+    const fallback = $.model.editorCursors[$.model.editorCursors.length - 1]?.head ?? $.model.editorCursor;
+    const nextPos = offset !== undefined ? offset : fallback;
+    return $.evolve({
+      editorCursor: nextPos,
+      editorCursors: [],
+      multiBatchNotice: null,
+    }).run(
+      HtmlCommand.focus(ScriptEditorRef, () => Msg.Noop()),
+      HtmlCommand.select(ScriptEditorRef, () => Msg.Noop(), { start: nextPos, end: nextPos }),
+    );
+  },
+  MultiCursorAddNext: ($, { selStart, selEnd }) => {
+    const activeText = getActiveEditorText($.model);
+    const res = addNextOccurrence(activeText, $.model.editorCursors, selStart, selEnd);
+    if (!res) return $.model;
+    const activeCursors = res.cursors.length > 1 ? [...res.cursors] : [];
+    const primary = res.cursors[res.cursors.length - 1];
+    return $.evolve({
+      editorCursor: primary.head,
+      editorCursors: activeCursors,
+      editorCompleteOpen: false,
+      editorCompleteManual: false,
+      multiBatchNotice: null,
+    }).run(...syncPrimaryCursorCmds(res.cursors, false));
+  },
+  MultiCursorSelectAll: ($, { selStart, selEnd }) => {
+    const activeText = getActiveEditorText($.model);
+    const next = selectAllOccurrences(activeText, $.model.editorCursors, selStart, selEnd);
+    if (next.length === 0) return $.model;
+    const primary = next[next.length - 1];
+    return $.evolve({
+      editorCursor: primary.head,
+      editorCursors: next.length > 1 ? [...next] : [],
+      editorCompleteOpen: false,
+      editorCompleteManual: false,
+      multiBatchNotice: null,
+    }).run(...syncPrimaryCursorCmds(next, true));
+  },
+  MultiCursorAddVertical: ($, { direction, offset }) => {
+    const activeText = getActiveEditorText($.model);
+    const next = addCursorVertical(activeText, $.model.editorCursors, offset, direction);
+    if (next.length <= 1) return $.model;
+    const primary = next[next.length - 1];
+    return $.evolve({
+      editorCursor: primary.head,
+      editorCursors: [...next],
+      editorCompleteOpen: false,
+      editorCompleteManual: false,
+      multiBatchNotice: null,
+    }).run(...syncPrimaryCursorCmds(next, false));
+  },
+  MultiCursorSplitLines: ($, { selStart, selEnd }) => {
+    const activeText = getActiveEditorText($.model);
+    const next = splitSelectionIntoLineEnds(activeText, selStart, selEnd);
+    if (next.length === 0) return $.model;
+    const primary = next[next.length - 1];
+    return $.evolve({
+      editorCursor: primary.head,
+      editorCursors: next.length > 1 ? [...next] : [],
+      editorCompleteOpen: false,
+      editorCompleteManual: false,
+      multiBatchNotice: null,
+    }).run(...syncPrimaryCursorCmds(next, true));
+  },
+  MultiCursorSelectFindMatches: ($) => {
+    const activeText = getActiveEditorText($.model);
+    const opts = findOptionsFromModel($.model);
+    if (!opts.query) return $.model;
+    const res = findAllMatches(activeText, opts);
+    if (res.error || res.matches.length === 0) return $.model;
+    const ranges = normalizeCursors(
+      activeText.length,
+      res.matches.map((m) => ({ anchor: m.start, head: m.end })),
+    );
+    const primary = ranges[ranges.length - 1];
+    return $.evolve({
+      editorCursor: primary.head,
+      editorCursors: ranges.length > 1 ? [...ranges] : [],
+      editorFocused: true,
+      editorCompleteOpen: false,
+      editorCompleteManual: false,
+      multiBatchNotice: null,
+    }).run(...syncPrimaryCursorCmds(ranges, true));
+  },
+  MultiCursorSnapLineEnds: ($) => {
+    if ($.model.editorCursors.length <= 1) return $.model;
+    const activeText = getActiveEditorText($.model);
+    const snapped = snapCursorsToLineEnds(activeText, $.model.editorCursors);
+    const primary = snapped[snapped.length - 1];
+    return $.evolve({
+      editorCursor: primary?.head ?? $.model.editorCursor,
+      editorCursors: snapped.length > 1 ? [...snapped] : [],
+      multiBatchNotice: null,
+    }).run(...syncPrimaryCursorCmds(snapped, true));
+  },
+  MultiCursorInsertText: ($, { text }) => {
+    if ($.model.editorCursors.length <= 1) return $.model;
+    const activeText = getActiveEditorText($.model);
+    const edited = applyMultiInsert(activeText, $.model.editorCursors, text);
+    return commitMultiCursorTextEdit($, edited.text, edited.cursors);
+  },
+  MultiCursorEnter: ($) => {
+    if ($.model.editorCursors.length <= 1) return $.model;
+    const activeText = getActiveEditorText($.model);
+    const edited = applyMultiEnter(activeText, $.model.editorCursors);
+    return commitMultiCursorTextEdit($, edited.text, edited.cursors);
+  },
+  MultiCursorDelete: ($, { direction, unit }) => {
+    if ($.model.editorCursors.length <= 1) return $.model;
+    const activeText = getActiveEditorText($.model);
+    const edited = applyMultiDelete(activeText, $.model.editorCursors, direction, unit);
+    return commitMultiCursorTextEdit($, edited.text, edited.cursors);
+  },
+  MultiCursorIndent: ($, { outdent }) => {
+    if ($.model.editorCursors.length <= 1) return $.model;
+    const activeText = getActiveEditorText($.model);
+    const edited = applyMultiIndent(activeText, $.model.editorCursors, outdent);
+    return commitMultiCursorTextEdit($, edited.text, edited.cursors);
+  },
+  MultiCursorMove: ($, { key, shift, word, lineBoundary }) => {
+    if ($.model.editorCursors.length <= 1) return $.model;
+    const activeText = getActiveEditorText($.model);
+    const moved = moveMultiCursors(activeText, $.model.editorCursors, key, {
+      shift,
+      word,
+      lineBoundary,
+    });
+    const primary = moved[moved.length - 1] ?? { anchor: 0, head: 0 };
+    return $.evolve({
+      editorCursor: primary.head,
+      editorCursors: moved.length > 1 ? [...moved] : [],
+    }).run(...syncPrimaryCursorCmds(moved, false));
+  },
+  MultiCursorPaste: ($, { text }) => {
+    if ($.model.editorCursors.length <= 1) return $.model;
+    const activeText = getActiveEditorText($.model);
+    const clean = text.replace(/\r\n/g, "\n");
+    const pasteLines = clean.split("\n");
+    const payload =
+      pasteLines.length === $.model.editorCursors.length ? pasteLines : clean;
+    const edited = applyMultiInsert(activeText, $.model.editorCursors, payload);
+    return commitMultiCursorTextEdit($, edited.text, edited.cursors);
+  },
+  MultiCursorCopy: ($, { cut }) => {
+    if ($.model.editorCursors.length <= 1) return $.model;
+    const activeText = getActiveEditorText($.model);
+    const copied = copyMultiCursorText(activeText, $.model.editorCursors);
+    const copyCmd = CopyToClipboard.make({ text: copied });
+    if (!cut) return $.run(copyCmd);
+    const edited = applyMultiInsert(activeText, $.model.editorCursors, "");
+    return commitMultiCursorTextEdit($, edited.text, edited.cursors, {
+      extraCmds: [copyCmd],
+    });
+  },
+  SetMultiBatchDraft: ($, { value }) =>
+    $.evolve({
+      multiBatchDraft: value,
+      multiBatchNotice: null,
+    }),
+  ApplyMultiBatchOp: ($, { action, value }) => {
+    if ($.model.editorCursors.length <= 1) return $.model;
+    const activeText = getActiveEditorText($.model);
+    const lines = cursorsToDistinctLines(activeText, $.model.editorCursors);
+    if (lines.length === 0) return $.model;
+    const trimmed = value.trim();
+    const today = todayIsoDate();
+    const effectiveValue = action === "stampDate" ? today : trimmed;
+    if (action !== "stampDate" && !effectiveValue) {
+      return $.evolve({
+        multiBatchNotice: action === "addXref" ? "Enter a Bible ref first" : "Enter a #tag first",
+      }).run(HtmlCommand.focus(MultiBatchInputRef, () => Msg.Noop()));
+    }
+    const nextActiveText = batchApplyLinesInSource(
+      activeText,
+      lines,
+      action,
+      effectiveValue,
+      activeHumanActor($.model),
+      today,
+    );
+    if (nextActiveText === activeText) {
+      const noChangeMsg =
+        action === "addTag"
+          ? "No taggable notes or marks at cursors"
+          : action === "removeTag"
+            ? `Tag ${effectiveValue.startsWith("#") ? effectiveValue : `#${effectiveValue}`} not found at cursors`
+            : action === "addXref"
+              ? `Could not link ref "${effectiveValue}"`
+              : "No changes needed";
+      return $.evolve({ multiBatchNotice: noChangeMsg });
+    }
+    const nextCursors = reanchorLinesAfterBatch(activeText, nextActiveText, lines);
+    const labelCount = `${lines.length} line${lines.length === 1 ? "" : "s"}`;
+    const notice =
+      action === "addTag"
+        ? `Tagged ${labelCount}`
+        : action === "removeTag"
+          ? `Removed tag on ${labelCount}`
+          : action === "addMark"
+            ? `Marked ${effectiveValue}`
+            : action === "addXref"
+              ? `Linked → ${parseRef(effectiveValue)?.canonical ?? effectiveValue}`
+              : `Stamped ${today}`;
+    return commitMultiCursorTextEdit($, nextActiveText, nextCursors, {
+      focusEditor: false,
+      batchNotice: notice,
+      clearBatchDraft: action === "addTag" || action === "removeTag" || action === "addXref",
+    });
   },
   FormatSource: ($) => {
     try {
@@ -1851,35 +2238,75 @@ function buildLineMatchMap(
   return byLine;
 }
 
-function renderTextWithLineMatches(
+function renderTextWithOverlays(
   h: Html.H<Msg>,
   text: string,
   tokStart: number,
-  lineMatches: readonly LineMatchSpan[],
+  lineMatches: readonly LineMatchSpan[] | null,
+  lineCursors: LineCursorOverlay | null,
   keyPrefix: string,
 ): Array<View.Content<Msg>> {
   const tokEnd = tokStart + text.length;
-  const out: Array<View.Content<Msg>> = [];
-  let cursor = tokStart;
-  for (let mi = 0; mi < lineMatches.length; mi++) {
-    const m = lineMatches[mi];
-    if (m.colEnd <= cursor) continue;
-    if (m.colStart >= tokEnd) break;
-    const segStart = Math.max(cursor, m.colStart);
-    const segEnd = Math.min(tokEnd, m.colEnd);
-    if (segStart > cursor) {
-      out.push(h.text(text.slice(cursor - tokStart, segStart - tokStart)));
+  const ptSet = new Set<number>([tokStart, tokEnd]);
+  if (lineMatches) {
+    for (const m of lineMatches) {
+      if (m.colEnd <= tokStart || m.colStart >= tokEnd) continue;
+      ptSet.add(Math.max(tokStart, m.colStart));
+      ptSet.add(Math.min(tokEnd, m.colEnd));
     }
-    out.push(
-      h.mark
-        .key(`${keyPrefix}:fm:${mi}:${segStart}`)
-        .class("code-find-match", m.active && "is-active")
-        .children(text.slice(segStart - tokStart, segEnd - tokStart)),
-    );
-    cursor = segEnd;
   }
-  if (cursor < tokEnd) {
-    out.push(h.text(text.slice(cursor - tokStart)));
+  const sels = lineCursors?.selections ?? [];
+  for (const s of sels) {
+    if (s.colEnd <= tokStart || s.colStart >= tokEnd) continue;
+    ptSet.add(Math.max(tokStart, s.colStart));
+    ptSet.add(Math.min(tokEnd, s.colEnd));
+  }
+  const caretSet = new Set<number>();
+  if (lineCursors) {
+    for (const c of lineCursors.carets) {
+      if (c >= tokStart && c < tokEnd) {
+        ptSet.add(c);
+        caretSet.add(c);
+      }
+    }
+  }
+  const pts = Array.from(ptSet).sort((a, b) => a - b);
+  const out: Array<View.Content<Msg>> = [];
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i];
+    if (a < tokEnd && caretSet.has(a)) {
+      out.push(
+        h.span
+          .key(`${keyPrefix}:mc:${a}`)
+          .class("code-mc-caret")
+          .attr("aria-hidden", "true"),
+      );
+    }
+    if (i + 1 < pts.length) {
+      const b = pts[i + 1];
+      if (b > a) {
+        const seg = text.slice(a - tokStart, b - tokStart);
+        const inMcSel = sels.some((s) => s.colStart <= a && s.colEnd >= b);
+        const match = lineMatches?.find((m) => m.colStart <= a && m.colEnd >= b) ?? null;
+        if (inMcSel) {
+          out.push(
+            h.mark
+              .key(`${keyPrefix}:ms:${a}`)
+              .class("code-mc-sel", match && "code-find-match")
+              .children(seg),
+          );
+        } else if (match) {
+          out.push(
+            h.mark
+              .key(`${keyPrefix}:fm:${a}`)
+              .class("code-find-match", match.active && "is-active")
+              .children(seg),
+          );
+        } else {
+          out.push(h.text(seg));
+        }
+      }
+    }
   }
   return out.length > 0 ? out : [h.text(text)];
 }
@@ -1889,73 +2316,97 @@ function renderCodeHighlightLayer(
   tokenLines: ReadonlyArray<readonly HighlightToken[]>,
   guideKey: string,
   lineMatchesByLine: ReadonlyMap<number, readonly LineMatchSpan[]> | null = null,
+  lineCursorsByLine: ReadonlyMap<number, LineCursorOverlay> | null = null,
 ) {
   const guideLines = guideKey ? new Set(guideKey.split(",").map(Number)) : null;
+  let lineOffset = 0;
   return h.pre.class("code-hl-layer").children(
     ...tokenLines.flatMap((lineToks, li) => {
       const lineNum = li + 1;
+      const curLineStart = lineOffset;
       const lineMatches = lineMatchesByLine?.get(lineNum) ?? null;
+      const lineCursors = lineCursorsByLine?.get(lineNum) ?? null;
       let col = 0;
+      const children: Array<View.Content<Msg>> =
+        lineToks.length > 0
+          ? lineToks.map((tok, ti) => {
+              const tokStart = col;
+              const tokEnd = tokStart + tok.text.length;
+              col = tokEnd;
+              const hasMatch =
+                lineMatches !== null &&
+                lineMatches.some((m) => m.colStart < tokEnd && m.colEnd > tokStart);
+              const hasCursor =
+                lineCursors !== null &&
+                (lineCursors.selections.some((s) => s.colStart < tokEnd && s.colEnd > tokStart) ||
+                  lineCursors.carets.some((c) => c >= tokStart && c < tokEnd));
+              if (hasMatch || hasCursor) {
+                const pieces = renderTextWithOverlays(
+                  h,
+                  tok.text,
+                  tokStart,
+                  lineMatches,
+                  lineCursors,
+                  `t:${li}:${ti}`,
+                );
+                return tok.kind === "plain"
+                  ? h.span.key(`t:${li}:${ti}`).children(...pieces)
+                  : h.span.key(`t:${li}:${ti}`).class(`tok-${tok.kind}`).children(...pieces);
+              }
+              if (tok.kind === "plain") return h.text(tok.text);
+              if (tok.kind === "anchor" && tok.text.startsWith("@")) {
+                const parsedAnchor = parseRef(tok.text.slice(1));
+                if (parsedAnchor) {
+                  return renderRefLink(
+                    h,
+                    `t:${li}:${ti}`,
+                    parsedAnchor.canonical,
+                    tok.text,
+                    "tok-anchor tok-anchor-link",
+                    curLineStart + tokEnd,
+                  );
+                }
+              }
+              if (tok.kind === "ref") {
+                const parsedRef = parseRef(tok.text);
+                if (parsedRef) {
+                  return renderRefLink(
+                    h,
+                    `t:${li}:${ti}`,
+                    parsedRef.canonical,
+                    tok.text,
+                    "tok-ref tok-ref-link",
+                    curLineStart + tokEnd,
+                  );
+                }
+              }
+              if (tok.kind === "string" && (tok.text.includes("[[") || tok.text.includes("@"))) {
+                return h.span
+                  .key(`t:${li}:${ti}`)
+                  .class("tok-string")
+                  .children(...renderScriptStringToken(h, tok.text, `ts:${li}:${ti}`));
+              }
+              return h.span.key(`t:${li}:${ti}`).class(`tok-${tok.kind}`).children(tok.text);
+            })
+          : [h.text("")];
+      if (lineCursors && lineCursors.carets.includes(col)) {
+        children.push(
+          h.span
+            .key(`ln:${li}:eol`)
+            .class("code-mc-caret")
+            .attr("aria-hidden", "true"),
+        );
+      }
+      lineOffset += col + 1;
       const row = h.span
         .key(`ln:${li}`)
-        .class("code-line", guideLines !== null && guideLines.has(lineNum) && "has-guide")
+        .class(
+          "code-line",
+          guideLines !== null && guideLines.has(lineNum) && "has-guide",
+          lineCursors !== null && "has-mc-line",
+        )
         .attr("data-line", String(lineNum))
-        .children(
-          ...(lineToks.length > 0
-            ? lineToks.map((tok, ti) => {
-                const tokStart = col;
-                const tokEnd = tokStart + tok.text.length;
-                col = tokEnd;
-                const hasMatch =
-                  lineMatches !== null &&
-                  lineMatches.some((m) => m.colStart < tokEnd && m.colEnd > tokStart);
-                if (hasMatch && lineMatches) {
-                  const pieces = renderTextWithLineMatches(
-                    h,
-                    tok.text,
-                    tokStart,
-                    lineMatches,
-                    `t:${li}:${ti}`,
-                  );
-                  return tok.kind === "plain"
-                    ? h.span.key(`t:${li}:${ti}`).children(...pieces)
-                    : h.span.key(`t:${li}:${ti}`).class(`tok-${tok.kind}`).children(...pieces);
-                }
-                if (tok.kind === "plain") return h.text(tok.text);
-                if (tok.kind === "anchor" && tok.text.startsWith("@")) {
-                  const parsedAnchor = parseRef(tok.text.slice(1));
-                  if (parsedAnchor) {
-                    return renderRefLink(
-                      h,
-                      `t:${li}:${ti}`,
-                      parsedAnchor.canonical,
-                      tok.text,
-                      "tok-anchor tok-anchor-link",
-                    );
-                  }
-                }
-                if (tok.kind === "ref") {
-                  const parsedRef = parseRef(tok.text);
-                  if (parsedRef) {
-                    return renderRefLink(
-                      h,
-                      `t:${li}:${ti}`,
-                      parsedRef.canonical,
-                      tok.text,
-                      "tok-ref tok-ref-link",
-                    );
-                  }
-                }
-                if (tok.kind === "string" && (tok.text.includes("[[") || tok.text.includes("@"))) {
-                  return h.span
-                    .key(`t:${li}:${ti}`)
-                    .class("tok-string")
-                    .children(...renderScriptStringToken(h, tok.text, `ts:${li}:${ti}`));
-                }
-                return h.span.key(`t:${li}:${ti}`).class(`tok-${tok.kind}`).children(tok.text);
-              })
-            : [h.text("")]),
-        );
+        .children(...children);
       return [row, h.text("\n")];
     }),
   );
@@ -2006,8 +2457,9 @@ function renderRawFindWidget(
               .on("input", ({ value }) => Msg.SetScriptFindQuery({ value }))
               .on(
                 "keydown",
-                ({ key, shift, composing }) => {
+                ({ key, shift, alt, composing }) => {
                   if (composing) return undefined;
+                  if (key === "Enter" && alt) return Msg.MultiCursorSelectFindMatches();
                   if (key === "Enter") return Msg.StepScriptFindMatch({ delta: shift ? -1 : 1 });
                   if (key === "Escape") return Msg.CloseScriptFind();
                   return undefined;
@@ -2063,6 +2515,14 @@ function renderRawFindWidget(
               .attr("disabled", matchCount === 0 ? "true" : undefined)
               .on("click", Msg.StepScriptFindMatch({ delta: 1 }))
               .children(icon(h, I.arrowDown, 13)),
+            h.button
+              .class("raw-find-ico-btn")
+              .attr("type", "button")
+              .attr("aria-label", "Select all matches as multi-cursors")
+              .attr("title", "Select all matches as cursors (⌥Enter)")
+              .attr("disabled", matchCount === 0 ? "true" : undefined)
+              .on("click", Msg.MultiCursorSelectFindMatches())
+              .children(icon(h, I.multiCursor, 13)),
             h.button
               .class("raw-find-ico-btn")
               .attr("type", "button")
@@ -2125,6 +2585,124 @@ function renderRawFindWidget(
           ? h.div.class("raw-find-notice").children(model.findNotice)
           : null,
       ),
+    );
+}
+
+function renderMultiCursorBar(
+  h: Html.H<Msg>,
+  model: Model,
+  activeText: string,
+) {
+  const count = model.editorCursors.length;
+  if (count <= 1) return null;
+  const lines = cursorsToDistinctLines(activeText, model.editorCursors);
+  const draft = model.multiBatchDraft;
+  const trimmed = draft.trim();
+  const submitSmartDraft = (): Msg => {
+    if (!trimmed) return Msg.ApplyMultiBatchOp({ action: "addTag", value: "" });
+    if (trimmed.startsWith("-")) {
+      return Msg.ApplyMultiBatchOp({ action: "removeTag", value: trimmed.slice(1) });
+    }
+    if (trimmed.startsWith("#")) {
+      return Msg.ApplyMultiBatchOp({ action: "addTag", value: trimmed });
+    }
+    if (parseRef(trimmed)) {
+      return Msg.ApplyMultiBatchOp({ action: "addXref", value: trimmed });
+    }
+    return Msg.ApplyMultiBatchOp({ action: "addTag", value: trimmed });
+  };
+
+  return h.div
+    .class("raw-mc-bar", model.findOpen && "is-stacked")
+    .attr("role", "toolbar")
+    .attr("aria-label", `Multi-cursor batch actions (${count} cursors)`)
+    .children(
+      h.div.class("raw-mc-row").children(
+        h.span.class("raw-mc-badge").children(
+          h.span.class("raw-mc-dot").attr("aria-hidden", "true"),
+          `${count} cursors`,
+          lines.length !== count ? h.span.class("raw-mc-sub").children(`· ${lines.length}L`) : null,
+        ),
+        h.div.class("raw-mc-input-box").children(
+          h.input
+            .ref(MultiBatchInputRef)
+            .class("raw-mc-input")
+            .attr("type", "text")
+            .attr("spellcheck", "false")
+            .attr("autocomplete", "off")
+            .attr("placeholder", "#tag, -#tag, or ROM.8.28…")
+            .attr("aria-label", "Batch tag or cross-reference value")
+            .value(draft)
+            .on("input", ({ value }) => Msg.SetMultiBatchDraft({ value }))
+            .on(
+              "keydown",
+              ({ key, composing }) => {
+                if (composing) return undefined;
+                if (key === "Enter") return submitSmartDraft();
+                if (key === "Escape") return Msg.ClearMultiCursors({});
+                return undefined;
+              },
+              { preventDefault: true },
+            ),
+        ),
+        h.div.class("raw-mc-actions").children(
+          h.button
+            .class("raw-mc-btn is-primary")
+            .attr("type", "button")
+            .attr("title", "Add #tag to all targeted notes & marks (Enter)")
+            .on("click", Msg.ApplyMultiBatchOp({ action: "addTag", value: draft }))
+            .children("+ Tag"),
+          h.button
+            .class("raw-mc-btn")
+            .attr("type", "button")
+            .attr("title", "Remove #tag from all targeted notes & marks")
+            .on("click", Msg.ApplyMultiBatchOp({ action: "removeTag", value: trimmed.replace(/^-/, "") }))
+            .children("− Tag"),
+          h.button
+            .class("raw-mc-btn")
+            .attr("type", "button")
+            .attr("title", "Add xref -> REF on all targeted passages")
+            .on("click", Msg.ApplyMultiBatchOp({ action: "addXref", value: draft }))
+            .children("→ Ref"),
+        ),
+        h.span.class("raw-mc-sep").attr("aria-hidden", "true"),
+        h.div.class("raw-mc-swatches").attr("role", "group").attr("aria-label", "Highlight all targeted passages").children(
+          ...SWATCHES.map((style) =>
+            h.button
+              .key(`mcsw:${style}`)
+              .class("raw-mc-swatch", `sw-${style}`)
+              .attr("type", "button")
+              .attr("aria-label", `Mark all ${style}`)
+              .attr("title", `Mark all targeted passages ${style}`)
+              .on("click", Msg.ApplyMultiBatchOp({ action: "addMark", value: style })),
+          ),
+        ),
+        h.span.class("raw-mc-sep").attr("aria-hidden", "true"),
+        h.div.class("raw-mc-utils").children(
+          h.button
+            .class("raw-mc-btn")
+            .attr("type", "button")
+            .attr("title", "Stamp today's [date] on all targeted statements")
+            .on("click", Msg.ApplyMultiBatchOp({ action: "stampDate", value: todayIsoDate() }))
+            .children("Today"),
+          h.button
+            .class("raw-mc-btn")
+            .attr("type", "button")
+            .attr("title", "Snap all cursors to end of line")
+            .on("click", Msg.MultiCursorSnapLineEnds())
+            .children("Ends"),
+          h.button
+            .class("raw-find-ico-btn")
+            .attr("type", "button")
+            .attr("aria-label", "Exit multi-cursor mode")
+            .attr("title", "Single cursor (Esc)")
+            .on("click", Msg.ClearMultiCursors({}))
+            .children(icon(h, I.close, 13)),
+        ),
+      ),
+      model.multiBatchNotice
+        ? h.div.class("raw-mc-notice").children(model.multiBatchNotice)
+        : null,
     );
 }
 
@@ -2198,8 +2776,13 @@ function renderRawEditorBody(
     findResult && findResult.matches.length > 0
       ? buildLineMatchMap(activeEditorText, findResult.matches, findActiveIdx)
       : null;
+  const hasMultiCursor = model.editorCursors.length > 1;
+  const lineCursorsByLine = hasMultiCursor
+    ? buildLineCursorMap(activeEditorText, model.editorCursors)
+    : null;
+  const hasTopBar = model.findOpen || hasMultiCursor;
 
-  return h.div.class("script-body", model.findOpen && "has-find-open").children(
+  return h.div.class("script-body", model.findOpen && "has-find-open", hasTopBar && "has-top-bar").children(
     model.findOpen
       ? renderRawFindWidget(
           h,
@@ -2210,12 +2793,13 @@ function renderRawEditorBody(
           findResult?.error ?? null,
         )
       : null,
+    hasMultiCursor ? renderMultiCursorBar(h, model, activeEditorText) : null,
     h.div.class("code-editor-wrap").children(
       h.div.class("code-scroll").children(
         h.div.ref(RawTopRef).class("raw-top-anchor"),
-        h.div.class("code-stage").children(
-          lineMatchesByLine
-            ? renderCodeHighlightLayer(h, tokenLines, guideKey, lineMatchesByLine)
+        h.div.class("code-stage", hasMultiCursor && "has-multi-cursor").children(
+          lineMatchesByLine || lineCursorsByLine
+            ? renderCodeHighlightLayer(h, tokenLines, guideKey, lineMatchesByLine, lineCursorsByLine)
             : h.lazy(renderCodeHighlightLayer, tokenLines, guideKey),
           h.textarea
             .ref(ScriptEditorRef)
@@ -2239,16 +2823,114 @@ function renderRawEditorBody(
             )
             .on("focus", Msg.EditorFocusChanged({ focused: true }))
             .on("blur", Msg.EditorFocusChanged({ focused: false }))
+            .on("mousedown", ({ alt, meta, ctrl, button }) => {
+              if (alt && !meta && !ctrl && button === 0) {
+                captureAltClickPrevSelection();
+              }
+              return undefined;
+            })
+            .on("click", ({ alt, meta, ctrl, shift, button }) => {
+              if (button !== 0) return undefined;
+              const live = readRawEditorSelection();
+              if (alt && !meta && !ctrl) {
+                const prev = consumeAltClickPrevSelection(model.editorCursor);
+                return Msg.ToggleMultiCursorAt({
+                  offset: live?.anchor ?? model.editorCursor,
+                  prevAnchor: prev.anchor,
+                  prevHead: prev.head,
+                });
+              }
+              if (!alt && !shift && model.editorCursors.length > 1) {
+                return Msg.ClearMultiCursors({ offset: live?.anchor ?? model.editorCursor });
+              }
+              return undefined;
+            })
+            .on(
+              "paste",
+              ({ text }) =>
+                model.editorCursors.length > 1 ? Msg.MultiCursorPaste({ text }) : undefined,
+              { preventDefault: true },
+            )
             .on("selectionchange", ({ selectionStart }) =>
-              selectionStart !== null ? Msg.EditorCursorMoved({ cursor: selectionStart }) : undefined,
+              selectionStart !== null && model.editorCursors.length <= 1
+                ? Msg.EditorCursorMoved({ cursor: selectionStart })
+                : undefined,
             )
             .on("keyup", ({ selectionStart }) =>
-              selectionStart !== null ? Msg.EditorCursorMoved({ cursor: selectionStart }) : undefined,
+              selectionStart !== null && model.editorCursors.length <= 1
+                ? Msg.EditorCursorMoved({ cursor: selectionStart })
+                : undefined,
             )
             .on(
               "keydown",
-              ({ key, shift, ctrl, alt, meta, composing }) => {
+              ({ key, shift, ctrl, alt, meta, composing, selectionStart, selectionEnd }) => {
                 if (composing) return undefined;
+                const mod = meta || ctrl;
+                const s0 = selectionStart ?? model.editorCursor;
+                const s1 = selectionEnd ?? s0;
+                const low = key.toLowerCase();
+
+                // VS Code multi-cursor spawning shortcuts
+                if (mod && !alt && !shift && low === "d") {
+                  return Msg.MultiCursorAddNext({ selStart: s0, selEnd: s1 });
+                }
+                if (mod && shift && !alt && low === "l") {
+                  return Msg.MultiCursorSelectAll({ selStart: s0, selEnd: s1 });
+                }
+                if (alt && mod && !shift && (key === "ArrowUp" || key === "ArrowDown")) {
+                  return Msg.MultiCursorAddVertical({
+                    direction: key === "ArrowUp" ? -1 : 1,
+                    offset: s1,
+                  });
+                }
+                if (alt && shift && !mod && low === "i") {
+                  return Msg.MultiCursorSplitLines({ selStart: s0, selEnd: s1 });
+                }
+
+                // Simultaneous multi-cursor editing when 2+ cursors are active
+                if (model.editorCursors.length > 1) {
+                  if (key === "Escape") return Msg.ClearMultiCursors({});
+                  if (key === "Backspace") {
+                    return Msg.MultiCursorDelete({
+                      direction: "backward",
+                      unit: meta ? "line" : alt || ctrl ? "word" : "char",
+                    });
+                  }
+                  if (key === "Delete") {
+                    return Msg.MultiCursorDelete({
+                      direction: "forward",
+                      unit: meta ? "line" : alt || ctrl ? "word" : "char",
+                    });
+                  }
+                  if (key === "Enter") return Msg.MultiCursorEnter();
+                  if (key === "Tab") return Msg.MultiCursorIndent({ outdent: shift });
+                  if (
+                    key === "ArrowLeft" ||
+                    key === "ArrowRight" ||
+                    key === "ArrowUp" ||
+                    key === "ArrowDown" ||
+                    key === "Home" ||
+                    key === "End"
+                  ) {
+                    return Msg.MultiCursorMove({
+                      key,
+                      shift,
+                      word: alt || (ctrl && !meta),
+                      lineBoundary: meta,
+                    });
+                  }
+                  if (mod && !alt && !shift && low === "c") {
+                    return Msg.MultiCursorCopy({ cut: false });
+                  }
+                  if (mod && !alt && !shift && low === "x") {
+                    return Msg.MultiCursorCopy({ cut: true });
+                  }
+                  if (key.length === 1 && !meta && !ctrl && !alt) {
+                    return Msg.MultiCursorInsertText({ text: key });
+                  }
+                  return undefined;
+                }
+
                 if (
                   (ctrl && (key === " " || key === "Spacebar") && !meta && !alt) ||
                   (alt && key === "Escape" && !meta && !ctrl)

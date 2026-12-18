@@ -228,6 +228,19 @@ export function stampStatementLineDateInSource(
   return callMutation({ op: "stampStatementLineDate", source, lineNum, date });
 }
 
+export type BatchLineAction = "addTag" | "removeTag" | "addMark" | "addXref" | "stampDate";
+
+export function batchApplyLinesInSource(
+  source: string,
+  lines: readonly number[],
+  action: BatchLineAction,
+  value: string,
+  actor = "human:reader",
+  date: string | null = todayIsoDate(),
+): string {
+  return callMutation({ op: "batchApplyLines", source, lines, action, value, actor, date });
+}
+
 export function applyGuiMarkToSource(
   source: string,
   ref: string,

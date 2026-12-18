@@ -882,6 +882,8 @@ const shellHandlers: AppHandlerMap<ShellMsgTag> = {
         editorCompleteOpen: false,
         editorCompleteManual: false,
         editorCompleteIndex: 0,
+        editorCursors: [],
+        multiBatchNotice: null,
       });
       return cmds.length > 0 ? step.run(...cmds) : step;
     }
@@ -1516,6 +1518,9 @@ export const App = AppDef.make({
       editorCompleteOpen: false,
       editorCompleteManual: false,
       editorCompleteIndex: 0,
+      editorCursors: [],
+      multiBatchDraft: "",
+      multiBatchNotice: null,
       findOpen: false,
       findReplaceExpanded: false,
       findQuery: "",
@@ -1723,7 +1728,7 @@ export const App = AppDef.make({
                   model.xrefPreview !== null ||
                   model.shareModalOpen ||
                   model.engraveOpen ||
-                  (model.viewMode === "raw" && model.findOpen),
+                  (model.viewMode === "raw" && (model.findOpen || model.editorCursors.length > 1)),
                 whileModal: true,
                 message:
                   model.engraveOpen
@@ -1734,11 +1739,13 @@ export const App = AppDef.make({
                         ? Msg.CloseExportMenu()
                         : model.xrefPreview !== null
                           ? Msg.CloseXrefPreview()
-                          : model.viewMode === "raw" && model.findOpen
-                            ? Msg.CloseScriptFind()
-                            : model.openPanel !== "none"
-                              ? Msg.ClosePanels()
-                              : Msg.ClearSelection(),
+                          : model.viewMode === "raw" && model.editorCursors.length > 1
+                            ? Msg.ClearMultiCursors({})
+                            : model.viewMode === "raw" && model.findOpen
+                              ? Msg.CloseScriptFind()
+                              : model.openPanel !== "none"
+                                ? Msg.ClosePanels()
+                                : Msg.ClearSelection(),
               },
               ...(model.openPanel === "omni"
                 ? [

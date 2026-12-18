@@ -1325,6 +1325,417 @@ pub fn chain_hops_to_json(hops: &[ChainHop]) -> String {
     out
 }
 
+fn normalize_batch_tags(raw: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for piece in raw.split(|c: char| c.is_whitespace() || c == ',') {
+        let stripped = piece.trim().trim_start_matches('#');
+        if stripped.is_empty() {
+            continue;
+        }
+        let mut cleaned = String::with_capacity(stripped.len() + 1);
+        for ch in stripped.chars() {
+            if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' {
+                cleaned.push(ch);
+            }
+        }
+        if cleaned.is_empty() {
+            continue;
+        }
+        if !cleaned.as_bytes()[0].is_ascii_alphabetic() {
+            cleaned.insert_str(0, "t-");
+        }
+        let key = cleaned.to_ascii_lowercase();
+        if seen.insert(key) {
+            out.push(format!("#{cleaned}"));
+        }
+    }
+    out
+}
+
+fn is_taggable_stmt_line(trimmed: &str) -> bool {
+    trimmed.eq_ignore_ascii_case("note:")
+        || (trimmed.len() >= 6
+            && trimmed.is_char_boundary(5)
+            && trimmed[..5].eq_ignore_ascii_case("note:")
+            && trimmed.as_bytes()[5].is_ascii_whitespace())
+        || (trimmed.len() >= 5
+            && trimmed.is_char_boundary(4)
+            && trimmed[..4].eq_ignore_ascii_case("note")
+            && trimmed.as_bytes()[4].is_ascii_whitespace())
+        || (trimmed.len() >= 5
+            && trimmed.is_char_boundary(4)
+            && trimmed[..4].eq_ignore_ascii_case("mark")
+            && trimmed.as_bytes()[4].is_ascii_whitespace())
+}
+
+fn is_dateable_stmt_line(trimmed: &str) -> bool {
+    is_taggable_stmt_line(trimmed)
+        || (trimmed.len() >= 5
+            && trimmed.is_char_boundary(4)
+            && trimmed[..4].eq_ignore_ascii_case("xref")
+            && trimmed.as_bytes()[4].is_ascii_whitespace())
+}
+
+/// Splits a taggable statement body (already stripped of trailing `[...]`) into `(prefix, existing_tags)`
+/// without touching any quoted string payload.
+fn split_stmt_prefix_and_tags(body: &str) -> (&str, Vec<&str>) {
+    let trimmed = body.trim();
+    if trimmed.eq_ignore_ascii_case("note:") {
+        return (trimmed, Vec::new());
+    }
+    if trimmed.len() >= 6
+        && trimmed.is_char_boundary(5)
+        && trimmed[..5].eq_ignore_ascii_case("note:")
+        && trimmed.as_bytes()[5].is_ascii_whitespace()
+    {
+        let tail = trimmed[5..].trim();
+        let tags: Vec<&str> = tail
+            .split_whitespace()
+            .filter(|t| t.starts_with('#') && t.len() >= 2)
+            .collect();
+        return (&trimmed[..5], tags);
+    }
+    // For `mark <style> ["quote"] [#tags]` or legacy `note "..." [#tags]`:
+    // peel trailing `#tag` tokens from the right outside quotes.
+    let bytes = trimmed.as_bytes();
+    let mut in_quote = false;
+    let mut last_quote_end = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' && in_quote {
+            i += 2;
+            continue;
+        }
+        if bytes[i] == b'"' {
+            in_quote = !in_quote;
+            if !in_quote {
+                last_quote_end = i + 1;
+            }
+        }
+        i += 1;
+    }
+    let mut split_at = trimmed.len();
+    let mut rev_tags: Vec<&str> = Vec::new();
+    while split_at > last_quote_end {
+        let slice = trimmed[..split_at].trim_end();
+        if slice.len() <= last_quote_end {
+            break;
+        }
+        let tok_start = slice
+            .rfind(|c: char| c.is_ascii_whitespace())
+            .map(|p| p + 1)
+            .unwrap_or(0);
+        if tok_start < last_quote_end {
+            break;
+        }
+        let tok = &slice[tok_start..];
+        if tok.starts_with('#') && tok.len() >= 2 {
+            rev_tags.push(tok);
+            split_at = tok_start;
+        } else {
+            break;
+        }
+    }
+    rev_tags.reverse();
+    (trimmed[..split_at].trim_end(), rev_tags)
+}
+
+/// Applies a `.leaf` semantic batch operation across a set of 1-based line numbers
+/// (e.g. from Web multi-cursor selections).
+///
+/// Supported actions:
+/// - `"addTag"`: adds normalized `#tag`(s) to targeted `note:` / `note "..."` / `mark` lines
+///   (resolving note prose lines to their `note:` header and `@REF` lines to all taggable lines in block).
+/// - `"removeTag"`: removes `#tag`(s) case-insensitively from targeted lines.
+/// - `"addMark"`: applies `mark <style>` (with optional `#tags`) to each owning `@REF` block.
+/// - `"addXref"`: appends `xref -> <targetRef>` to each owning `@REF` block (skipping self-links).
+/// - `"stampDate"`: stamps `[date YYYY-MM-DD]` onto targeted statements (and note headers / block statements).
+pub fn batch_apply_lines(
+    source: &str,
+    lines_1based: &[usize],
+    action: &str,
+    value: &str,
+    actor: &str,
+    date: Option<&str>,
+) -> String {
+    if lines_1based.is_empty() || source.is_empty() {
+        return source.to_string();
+    }
+    let mut lines = split_lines_owned(source);
+    let n = lines.len();
+
+    // Linear scan to map each line to its enclosing `@REF` block and enclosing `note:` header.
+    let mut owner_at_line: Vec<Option<usize>> = vec![None; n];
+    let mut owner_at_ref: Vec<Option<String>> = vec![None; n];
+    let mut owner_note_header: Vec<Option<usize>> = vec![None; n];
+    let mut block_taggable: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut block_dateable: Vec<Vec<usize>> = vec![Vec::new(); n];
+
+    let mut cur_at_idx: Option<usize> = None;
+    let mut cur_at_canon: Option<String> = None;
+    let mut cur_note: Option<(usize, usize)> = None;
+
+    for i in 0..n {
+        let raw = &lines[i];
+        let trimmed = raw.trim();
+        let indent = raw.len() - raw.trim_start().len();
+
+        if trimmed.is_empty() {
+            if let Some((_, note_indent)) = cur_note {
+                let mut next_indent = 0usize;
+                for later in &lines[i + 1..] {
+                    if !later.trim().is_empty() {
+                        next_indent = later.len() - later.trim_start().len();
+                        break;
+                    }
+                }
+                if next_indent > note_indent {
+                    owner_at_line[i] = cur_at_idx;
+                    owner_at_ref[i] = cur_at_canon.clone();
+                    owner_note_header[i] = cur_note.map(|(h, _)| h);
+                    continue;
+                }
+                cur_note = None;
+            }
+            continue;
+        }
+
+        if let Some((hdr_idx, note_indent)) = cur_note {
+            if indent > note_indent {
+                owner_at_line[i] = cur_at_idx;
+                owner_at_ref[i] = cur_at_canon.clone();
+                owner_note_header[i] = Some(hdr_idx);
+                continue;
+            }
+            cur_note = None;
+        }
+
+        if indent == 0 {
+            if let Some(raw_ref) = trimmed.strip_prefix('@') {
+                let canon = parse_ref(raw_ref)
+                    .map(|p| p.canonical)
+                    .unwrap_or_else(|| raw_ref.trim().to_string());
+                cur_at_idx = Some(i);
+                cur_at_canon = Some(canon.clone());
+                owner_at_line[i] = Some(i);
+                owner_at_ref[i] = Some(canon);
+            } else if !trimmed.starts_with('#') {
+                cur_at_idx = None;
+                cur_at_canon = None;
+            }
+            continue;
+        }
+
+        if let Some(at_idx) = cur_at_idx {
+            owner_at_line[i] = Some(at_idx);
+            owner_at_ref[i] = cur_at_canon.clone();
+            if is_taggable_stmt_line(trimmed) {
+                block_taggable[at_idx].push(i);
+            }
+            if is_dateable_stmt_line(trimmed) {
+                block_dateable[at_idx].push(i);
+            }
+            if trimmed.eq_ignore_ascii_case("note:")
+                || (trimmed.len() >= 6
+                    && trimmed.is_char_boundary(5)
+                    && trimmed[..5].eq_ignore_ascii_case("note:")
+                    && trimmed.as_bytes()[5].is_ascii_whitespace())
+            {
+                cur_note = Some((i, indent));
+            }
+        }
+    }
+
+    match action {
+        "addTag" | "removeTag" => {
+            let wanted = normalize_batch_tags(value);
+            if wanted.is_empty() {
+                return source.to_string();
+            }
+            let mut targets = BTreeSet::new();
+            for &ln in lines_1based {
+                if ln == 0 || ln > n {
+                    continue;
+                }
+                let idx = ln - 1;
+                let trimmed = lines[idx].trim();
+                if owner_at_line[idx].is_none() {
+                    continue;
+                }
+                if let Some(hdr) = owner_note_header[idx] {
+                    targets.insert(hdr);
+                } else if is_taggable_stmt_line(trimmed) {
+                    targets.insert(idx);
+                } else if trimmed.starts_with('@') {
+                    for &stmt_idx in &block_taggable[idx] {
+                        targets.insert(stmt_idx);
+                    }
+                }
+            }
+            if targets.is_empty() {
+                return source.to_string();
+            }
+            for idx in targets {
+                let raw_line = lines[idx].clone();
+                let indent_len = raw_line.len() - raw_line.trim_start().len();
+                let indent = &raw_line[..indent_len];
+                let (body, meta) = split_trailing_bracket(&raw_line);
+                let (prefix, existing_tags) = split_stmt_prefix_and_tags(&body);
+                let mut next_tags: Vec<String> =
+                    existing_tags.iter().map(|s| (*s).to_string()).collect();
+
+                if action == "addTag" {
+                    for t in &wanted {
+                        if !next_tags.iter().any(|e| e.eq_ignore_ascii_case(t)) {
+                            next_tags.push(t.clone());
+                        }
+                    }
+                } else {
+                    next_tags.retain(|e| !wanted.iter().any(|w| e.eq_ignore_ascii_case(w)));
+                }
+
+                let mut rebuilt = String::with_capacity(raw_line.len() + 24);
+                rebuilt.push_str(indent);
+                rebuilt.push_str(prefix);
+                for t in &next_tags {
+                    rebuilt.push(' ');
+                    rebuilt.push_str(t);
+                }
+                if !meta.is_empty() {
+                    rebuilt.push(' ');
+                    rebuilt.push_str(&meta);
+                }
+                lines[idx] = rebuilt;
+            }
+            lines.join("\n")
+        }
+        "addMark" => {
+            let mut parts = value.split_whitespace();
+            let raw_style = parts.next().unwrap_or("gold").to_ascii_lowercase();
+            let style = match raw_style.as_str() {
+                "gold" | "yellow" => "gold",
+                "blue" => "blue",
+                "pink" | "red" | "rose" => "pink",
+                "green" | "sage" => "green",
+                "underline" | "ul" => "underline",
+                _ => return source.to_string(),
+            };
+            let extra_tags = normalize_batch_tags(&parts.collect::<Vec<_>>().join(" "));
+            let mut refs: Vec<String> = Vec::new();
+            let mut seen_refs = HashSet::new();
+            for &ln in lines_1based {
+                if ln == 0 || ln > n {
+                    continue;
+                }
+                if let Some(ref r) = owner_at_ref[ln - 1] {
+                    if seen_refs.insert(r.clone()) {
+                        refs.push(r.clone());
+                    }
+                }
+            }
+            if refs.is_empty() {
+                return source.to_string();
+            }
+            let mut cur = source.to_string();
+            for r in refs {
+                cur = apply_gui_mark_dated(&cur, &r, style, actor, date);
+                if !extra_tags.is_empty() {
+                    // Attach any optional tags onto the newly added/updated mark line inside `@r`
+                    let cur_lines = split_lines_owned(&cur);
+                    let header = format!("@{r}");
+                    let mut target_mark_line = None;
+                    for (i, l) in cur_lines.iter().enumerate() {
+                        if l.trim() == header {
+                            let mut j = i + 1;
+                            while j < cur_lines.len() {
+                                let t = cur_lines[j].trim();
+                                if t.is_empty() || (!cur_lines[j].starts_with(' ') && !cur_lines[j].starts_with('\t')) {
+                                    break;
+                                }
+                                if t.starts_with(&format!("mark {style}")) {
+                                    target_mark_line = Some(j + 1);
+                                }
+                                j += 1;
+                            }
+                            break;
+                        }
+                    }
+                    if let Some(ml) = target_mark_line {
+                        cur = batch_apply_lines(
+                            &cur,
+                            &[ml],
+                            "addTag",
+                            &extra_tags.join(" "),
+                            actor,
+                            date,
+                        );
+                    }
+                }
+            }
+            cur
+        }
+        "addXref" => {
+            let Some(parsed_target) = parse_ref(value.trim()) else {
+                return source.to_string();
+            };
+            let target_canon = parsed_target.canonical;
+            let mut refs: Vec<String> = Vec::new();
+            let mut seen_refs = HashSet::new();
+            for &ln in lines_1based {
+                if ln == 0 || ln > n {
+                    continue;
+                }
+                if let Some(ref r) = owner_at_ref[ln - 1] {
+                    if r != &target_canon && seen_refs.insert(r.clone()) {
+                        refs.push(r.clone());
+                    }
+                }
+            }
+            if refs.is_empty() {
+                return source.to_string();
+            }
+            let mut cur = source.to_string();
+            for r in refs {
+                cur = apply_gui_xref_dated(&cur, &r, &target_canon, actor, false, None, date);
+            }
+            cur
+        }
+        "stampDate" => {
+            let clean_date = date.map(str::trim).unwrap_or(value.trim());
+            if !is_valid_iso_date(clean_date) {
+                return source.to_string();
+            }
+            let mut targets = BTreeSet::new();
+            for &ln in lines_1based {
+                if ln == 0 || ln > n {
+                    continue;
+                }
+                let idx = ln - 1;
+                let trimmed = lines[idx].trim();
+                if owner_at_line[idx].is_none() {
+                    continue;
+                }
+                if let Some(hdr) = owner_note_header[idx] {
+                    targets.insert(hdr + 1);
+                } else if is_dateable_stmt_line(trimmed) {
+                    targets.insert(idx + 1);
+                } else if trimmed.starts_with('@') {
+                    for &stmt_idx in &block_dateable[idx] {
+                        targets.insert(stmt_idx + 1);
+                    }
+                }
+            }
+            let mut cur = source.to_string();
+            for ln_1 in targets {
+                cur = stamp_statement_line_date(&cur, ln_1, clean_date);
+            }
+            cur
+        }
+        _ => source.to_string(),
+    }
+}
+
 /// Unified JSON dispatcher for all deterministic `.leaf` mutations (shared by WASM and C-FFI).
 pub fn apply_mutation_json(raw: &str) -> String {
     let Ok(val) = parse_json(raw) else {
@@ -1352,6 +1763,23 @@ pub fn apply_mutation_json(raw: &str) -> String {
                 .max(0) as usize;
             let date = val.get("date").and_then(JsonVal::as_str).unwrap_or("");
             stamp_statement_line_date(source, line_num, date)
+        }
+        "batchApplyLines" => {
+            let lines_1based: Vec<usize> = val
+                .get("lines")
+                .and_then(JsonVal::as_arr)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(JsonVal::as_i64)
+                        .filter(|&n| n > 0)
+                        .map(|n| n as usize)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let action = val.get("action").and_then(JsonVal::as_str).unwrap_or("");
+            let value = val.get("value").and_then(JsonVal::as_str).unwrap_or("");
+            let date = val.get("date").and_then(JsonVal::as_str);
+            batch_apply_lines(source, &lines_1based, action, value, actor, date)
         }
         "applyGuiMark" => {
             let ref_str = val.get("ref").and_then(JsonVal::as_str).unwrap_or("");

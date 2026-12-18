@@ -10,6 +10,20 @@ import { guideDocumentDiagnostics } from "../src/core/guide";
 import { ensureStudyTools } from "../src/study-tools-loader";
 import { summarizeDiffHunks } from "../src/core/diff";
 import { findAllMatches, replaceAllMatches, replaceMatchAt } from "../src/core/find-replace";
+import {
+  addCursorVertical,
+  addNextOccurrence,
+  applyMultiDelete,
+  applyMultiEnter,
+  applyMultiIndent,
+  applyMultiInsert,
+  buildLineCursorMap,
+  copyMultiCursorText,
+  moveMultiCursors,
+  selectAllOccurrences,
+  splitSelectionIntoLineEnds,
+  toggleCursorAtOffset,
+} from "../src/core/multi-cursor";
 import { formatDocument } from "../src/core/format";
 import { tokenizeScript } from "../src/core/highlight";
 import { decodeIlpackRaw } from "../src/core/ilpack";
@@ -985,5 +999,129 @@ assert(
     jumpedCrossScope.model.editorFocused === false,
   "JumpToScriptLine outside active chapter scope must switch to full file, set caret offset, and keep suggestion visible",
 );
+
+// Verify pure multi-cursor engine (`src/core/multi-cursor.ts`)
+const mcSample = [
+  "by human:dylan",
+  "",
+  "@MAT.6.33",
+  "  note: #route-bible [date 2026-10-12]",
+  "    Seek first the kingdom.",
+  "",
+  "@ROM.8.15",
+  '  mark underline "Abba, Father!" [date 2026-12-01]',
+  "  note:",
+  "    Cry of the adopted child.",
+  "",
+  "@HAG.1.4",
+  "  read 2026-12-18",
+].join("\n");
+
+const note1Pos = mcSample.indexOf("note: #route-bible");
+const note2Pos = mcSample.indexOf("note:\n");
+const toggled2 = toggleCursorAtOffset(mcSample, [], note2Pos, note1Pos, note1Pos);
+assert(toggled2.length === 2 && toggled2[0].head === note1Pos && toggled2[1].head === note2Pos, "Alt+Click adds second cursor");
+const toggledBack = toggleCursorAtOffset(mcSample, toggled2, note2Pos, note1Pos, note1Pos);
+assert(toggledBack.length === 1 && toggledBack[0].head === note1Pos, "Alt+Click on existing cursor toggles it off");
+
+const cmdD1 = addNextOccurrence(mcSample, [], note1Pos + 1, note1Pos + 1);
+assert(cmdD1 !== null && cmdD1.cursors.length === 1 && mcSample.slice(cmdD1.cursors[0].anchor, cmdD1.cursors[0].head) === "note:", "First Cmd+D selects token under cursor");
+const cmdD2 = addNextOccurrence(mcSample, cmdD1!.cursors, 0, 0);
+assert(cmdD2 !== null && cmdD2.cursors.length === 2, "Second Cmd+D adds next occurrence");
+const allOcc = selectAllOccurrences(mcSample, [], note1Pos + 1, note1Pos + 1);
+assert(allOcc.length === 2, "Cmd+Shift+L selects all occurrences of 'note:'");
+
+const vert2 = addCursorVertical(mcSample, [], lineStartOffset(mcSample, 4) + 2, 1);
+assert(vert2.length === 2, "Alt+Cmd+Down adds cursor on line below");
+const splitLines = splitSelectionIntoLineEnds(mcSample, lineStartOffset(mcSample, 8), lineStartOffset(mcSample, 10) + 5);
+assert(splitLines.length === 3, "Alt+Shift+I splits multi-line selection into 3 line-end cursors");
+
+const insRes = applyMultiInsert(mcSample, cmdD2!.cursors, "note: #kingdom");
+assert(
+  insRes.text.includes("  note: #kingdom #route-bible") && insRes.text.includes("  note: #kingdom\n    Cry"),
+  "applyMultiInsert replaces every cursor selection simultaneously without drift",
+);
+const delRes = applyMultiDelete(insRes.text, insRes.cursors, "backward", "word");
+assert(!delRes.text.includes("#kingdom") || !delRes.text.includes("kingdom"), "applyMultiDelete deletes word backward at every cursor");
+const entRes = applyMultiEnter("  a\n  b", [{ anchor: 3, head: 3 }, { anchor: 7, head: 7 }]);
+assert(entRes.text === "  a\n  \n  b\n  ", `applyMultiEnter preserves per-line indentation (got ${JSON.stringify(entRes.text)})`);
+const indRes = applyMultiIndent("  a\n  b", [{ anchor: 2, head: 2 }, { anchor: 6, head: 6 }], true);
+assert(indRes.text === "a\nb", "applyMultiIndent outdents every touched line");
+const movedRight = moveMultiCursors("abc\ndef", [{ anchor: 0, head: 0 }, { anchor: 4, head: 4 }], "ArrowRight", { shift: true, word: false, lineBoundary: false });
+assert(copyMultiCursorText("abc\ndef", movedRight) === "a\nd", "moveMultiCursors with Shift + copyMultiCursorText captures all selections");
+const overlayMap = buildLineCursorMap(mcSample, cmdD2!.cursors);
+assert(overlayMap.get(4)?.selections.length === 1 && overlayMap.get(9)?.carets.length === 1, "buildLineCursorMap maps multi-cursor selections and carets to exact lines");
+
+// Verify full App.update multi-cursor + Rust WASM batch operations (tag, untag, mark, xref, stampDate, Find->SelectAll)
+const rawForMc = {
+  ...step(booted.model, { _tag: "SetViewMode", mode: "raw" }).model,
+  source: mcSample,
+  scriptScope: "all" as const,
+  chapterEditorDraft: null,
+  editorCursor: lineStartOffset(mcSample, 5) + 4, // inside MAT.6.33 note prose!
+};
+// Alt+Click on ROM.8.15 mark line (line 8) and ROM.8.15 note prose (line 10)
+const mc2 = step(rawForMc, {
+  _tag: "ToggleMultiCursorAt",
+  offset: lineStartOffset(mcSample, 8) + 2,
+  prevAnchor: rawForMc.editorCursor,
+  prevHead: rawForMc.editorCursor,
+}).model;
+const mc3 = step(mc2, {
+  _tag: "ToggleMultiCursorAt",
+  offset: lineStartOffset(mcSample, 10) + 4,
+  prevAnchor: mc2.editorCursor,
+  prevHead: mc2.editorCursor,
+}).model;
+assert(mc3.editorCursors.length === 3, "Three disparate cursors placed across notes & marks");
+const mcViewJson = JSON.stringify(App.view(mc3, {}));
+assert(
+  mcViewJson.includes("raw-mc-bar") &&
+    mcViewJson.includes("3 cursors") &&
+    mcViewJson.includes("code-mc-caret") &&
+    mcViewJson.includes("has-multi-cursor"),
+  "Raw editor view renders Multi-Cursor Batch Bar, cursor count, and blinking multi-carets",
+);
+// Apply `#kingdom` tag across disparate note prose + mark line + second note prose in one Rust batch op
+const mcTagged = step(mc3, { _tag: "ApplyMultiBatchOp", action: "addTag", value: "#kingdom" }).model;
+assert(
+  mcTagged.source.includes("  note: #route-bible #kingdom [date 2026-10-12]") &&
+    mcTagged.source.includes('  mark underline "Abba, Father!" #kingdom [date 2026-12-01]') &&
+    mcTagged.source.includes("  note: #kingdom\n    Cry of the adopted child.") &&
+    parseDocument(mcTagged.source).diagnostics.length === 0 &&
+    mcTagged.editorCursors.length === 3,
+  `ApplyMultiBatchOp(addTag) must tag all 3 disparate targets cleanly and keep cursors alive (got:\n${mcTagged.source})`,
+);
+// Chain batch `addMark` gold across the targeted passages and verify clean parse
+const mcMarked = step(mcTagged, { _tag: "ApplyMultiBatchOp", action: "addMark", value: "gold" }).model;
+assert(
+  mcMarked.source.includes("mark gold [date ") && parseDocument(mcMarked.source).diagnostics.length === 0,
+  "ApplyMultiBatchOp(addMark) applies mark across all targeted @REF blocks cleanly",
+);
+// Chain batch `addXref` across targeted passages
+const mcXref = step(mcMarked, { _tag: "ApplyMultiBatchOp", action: "addXref", value: "Romans 8:28" }).model;
+assert(
+  mcXref.source.includes("xref -> ROM.8.28") && parseDocument(mcXref.source).diagnostics.length === 0,
+  "ApplyMultiBatchOp(addXref) links all targeted @REF blocks to ROM.8.28 cleanly",
+);
+// Verify Find -> Select all matches spawns multi-cursors directly from Find widget
+const findForMc = step(
+  step({ ...rawForMc, editorCursors: [] }, { _tag: "OpenScriptFind", withReplace: false }).model,
+  { _tag: "SetScriptFindQuery", value: "note:" },
+).model;
+const fromFindMc = step(findForMc, { _tag: "MultiCursorSelectFindMatches" }).model;
+assert(
+  fromFindMc.editorCursors.length === 2,
+  `MultiCursorSelectFindMatches must spawn cursors on all Find matches (got ${fromFindMc.editorCursors.length})`,
+);
+// Verify 1:1 multi-line paste across 2 cursors
+const pastedMc = step(fromFindMc, { _tag: "MultiCursorPaste", text: "note: #first\nnote: #second" }).model;
+assert(
+  pastedMc.source.includes("  note: #first #route-bible") && pastedMc.source.includes("  note: #second\n    Cry"),
+  "MultiCursorPaste with matching line count pastes line i at cursor i",
+);
+// Verify Esc clears multi-cursors cleanly
+const clearedMc = step(pastedMc, { _tag: "ClearMultiCursors" }).model;
+assert(clearedMc.editorCursors.length === 0, "ClearMultiCursors returns cleanly to single-cursor mode");
 
 console.log(`PASS verify-app (${assertions} assertions)`);

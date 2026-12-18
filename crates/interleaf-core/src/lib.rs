@@ -30,7 +30,7 @@ pub use legend::{
 pub use mutations::{
     append_ref_to_chain, apply_diagnostic_fix, apply_gui_mark, apply_gui_mark_dated,
     apply_gui_phrase_mark, apply_gui_phrase_mark_dated, apply_gui_read, apply_gui_xref,
-    apply_gui_xref_dated, apply_mutation_json, apply_rule, chain_hops_to_json,
+    apply_gui_xref_dated, apply_mutation_json, apply_rule, batch_apply_lines, chain_hops_to_json,
     chains_containing_verse, delete_lines, extract_scoped_script, insert_into_ref_block,
     passage_touch_history, sanitize_author_slug, splice_scoped_script, split_trailing_bracket,
     stamp_statement_line_date, touch_history_to_json, update_human_header_actor, update_note_lines,
@@ -167,6 +167,58 @@ mod tests {
         // True stray words after a legacy quoted note still fail strictly with E018
         let bad_note_tail = parse_document("by human:dylan\n@MAT.6.33\n  note \"Plain note\" stray_word #route-bible\n");
         assert!(bad_note_tail.diagnostics.iter().any(|d| d.code == "E018"));
+    }
+
+    #[test]
+    fn batch_apply_lines_tags_marks_xrefs_and_dates() {
+        let src = [
+            "by human:dylan",
+            "",
+            "@MAT.6.33",
+            "  note: #route-bible [date 2026-10-12]",
+            "    Seek first the kingdom.",
+            "",
+            "@ROM.8.15",
+            "  mark underline \"Abba, Father!\" [date 2026-12-01]",
+            "  note:",
+            "    Cry of the adopted child.",
+            "",
+            "@HAG.1.4",
+            "  read 2026-12-18",
+        ]
+        .join("\n");
+
+        // 1. Add tag targeting a note prose line (5), a mark line (8), and a note header line (9) at once
+        let tagged = batch_apply_lines(&src, &[5, 8, 9], "addTag", "#kingdom #grace", "human:dylan", Some("2026-12-18"));
+        assert!(tagged.contains("  note: #route-bible #kingdom #grace [date 2026-10-12]"), "got:\n{tagged}");
+        assert!(tagged.contains("  mark underline \"Abba, Father!\" #kingdom #grace [date 2026-12-01]"), "got:\n{tagged}");
+        assert!(tagged.contains("  note: #kingdom #grace\n    Cry of the adopted child."), "got:\n{tagged}");
+        assert!(parse_document(&tagged).diagnostics.is_empty(), "tagged doc must parse cleanly");
+
+        // 2. Idempotent re-tag & remove tag targeting `@ROM.8.15` anchor header (line 7 -> updates all taggable lines in block)
+        let deduped = batch_apply_lines(&tagged, &[4], "addTag", "#KINGDOM", "human:dylan", Some("2026-12-18"));
+        assert_eq!(deduped, tagged, "case-insensitive duplicate tags must not be added twice");
+
+        let removed = batch_apply_lines(&tagged, &[7], "removeTag", "#kingdom", "human:dylan", Some("2026-12-18"));
+        assert!(removed.contains("  note: #route-bible #kingdom #grace"), "MAT.6.33 untouched");
+        assert!(removed.contains("  mark underline \"Abba, Father!\" #grace [date 2026-12-01]"), "got:\n{removed}");
+        assert!(removed.contains("  note: #grace\n    Cry of the adopted child."), "got:\n{removed}");
+
+        // 3. Batch stamp date on note prose line (10 -> resolves to line 9 `note:` header)
+        let dated = batch_apply_lines(&removed, &[10], "stampDate", "2026-12-18", "human:dylan", Some("2026-12-18"));
+        assert!(dated.contains("  note: #grace [date 2026-12-18]\n    Cry of the adopted child."), "got:\n{dated}");
+
+        // 4. Batch mark across disparate refs (lines 5 = MAT.6.33, 12 = HAG.1.4)
+        let marked = batch_apply_lines(&dated, &[5, 12], "addMark", "gold #calling", "human:dylan", Some("2026-12-18"));
+        assert!(marked.contains("@MAT.6.33") && marked.contains("mark gold #calling [date 2026-12-18]"), "got:\n{marked}");
+        assert!(marked.contains("@HAG.1.4\n  read 2026-12-18\n  mark gold #calling [date 2026-12-18]"), "got:\n{marked}");
+        assert!(parse_document(&marked).diagnostics.is_empty(), "marked doc must parse cleanly");
+
+        // 5. Batch xref linking disparate blocks to ROM.8.28 (skips self-link if target is same ref)
+        let hag_line = marked.lines().position(|l| l.trim() == "@HAG.1.4").unwrap() + 1;
+        let linked = batch_apply_lines(&marked, &[3, hag_line], "addXref", "Romans 8:28", "human:dylan", Some("2026-12-18"));
+        assert!(linked.matches("xref -> ROM.8.28").count() == 2, "got:\n{linked}");
+        assert!(parse_document(&linked).diagnostics.is_empty(), "linked doc must parse cleanly");
     }
 
     #[test]

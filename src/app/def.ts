@@ -283,6 +283,9 @@ export const Model = Schema.Struct({
   editorCompleteOpen: Schema.Boolean,
   editorCompleteManual: Schema.Boolean,
   editorCompleteIndex: Schema.Number,
+  editorCursors: Schema.Array(Schema.Struct({ anchor: Schema.Number, head: Schema.Number })),
+  multiBatchDraft: Schema.String,
+  multiBatchNotice: Schema.NullOr(Schema.String),
   findOpen: Schema.Boolean,
   findReplaceExpanded: Schema.Boolean,
   findQuery: Schema.String,
@@ -483,6 +486,34 @@ export const Msg = UiSchema.TaggedEnum({
   StepScriptFindMatch: { delta: Schema.Number },
   ReplaceScriptFindCurrent: {},
   ReplaceScriptFindAll: {},
+  ToggleMultiCursorAt: { offset: Schema.Number, prevAnchor: Schema.Number, prevHead: Schema.Number },
+  ClearMultiCursors: { offset: Schema.optional(Schema.Number) },
+  MultiCursorAddNext: { selStart: Schema.Number, selEnd: Schema.Number },
+  MultiCursorSelectAll: { selStart: Schema.Number, selEnd: Schema.Number },
+  MultiCursorAddVertical: { direction: Schema.Literals([-1, 1]), offset: Schema.Number },
+  MultiCursorSplitLines: { selStart: Schema.Number, selEnd: Schema.Number },
+  MultiCursorSelectFindMatches: {},
+  MultiCursorSnapLineEnds: {},
+  MultiCursorInsertText: { text: Schema.String },
+  MultiCursorEnter: {},
+  MultiCursorDelete: {
+    direction: Schema.Literals(["backward", "forward"]),
+    unit: Schema.Literals(["char", "word", "line"]),
+  },
+  MultiCursorIndent: { outdent: Schema.Boolean },
+  MultiCursorMove: {
+    key: Schema.Literals(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"]),
+    shift: Schema.Boolean,
+    word: Schema.Boolean,
+    lineBoundary: Schema.Boolean,
+  },
+  MultiCursorPaste: { text: Schema.String },
+  MultiCursorCopy: { cut: Schema.Boolean },
+  SetMultiBatchDraft: { value: Schema.String },
+  ApplyMultiBatchOp: {
+    action: Schema.Literals(["addTag", "removeTag", "addMark", "addXref", "stampDate"]),
+    value: Schema.String,
+  },
   FormatSource: {},
   ApplyOrder: { mode: OrderModeSchema },
   // Real .leaf file persistence, clean Markdown/Obsidian export & folder sync, Git bundle history
@@ -725,6 +756,7 @@ export const FilterSearchRef = Html.ref("OmniFilterSearchInput", "input");
 export const ScriptEditorRef = Html.ref("ScriptSourceEditor", "textarea");
 export const FindInputRef = Html.ref("RawFindInput", "input");
 export const ReplaceInputRef = Html.ref("RawReplaceInput", "input");
+export const MultiBatchInputRef = Html.ref("MultiBatchInput", "input");
 export const RawTopRef = Html.ref("RawTopAnchor", "div");
 export const ReaderTopRef = Html.ref("ReaderTopAnchor", "div");
 export const VerseRef = Html.ref("ReaderVerse", "span");
@@ -898,6 +930,8 @@ export const I = {
     "M208,136H48a16,16,0,0,0-16,16v40a16,16,0,0,0,16,16H208a16,16,0,0,0,16-16V152A16,16,0,0,0,208,136Zm0,56H48V152H208v40Zm0-144H48A16,16,0,0,0,32,64v40a16,16,0,0,0,16,16H208a16,16,0,0,0,16-16V64A16,16,0,0,0,208,48Zm0,56H48V64H208v40Z",
   prose:
     "M32,64a8,8,0,0,1,8-8H216a8,8,0,0,1,0,16H40A8,8,0,0,1,32,64Zm8,48H168a8,8,0,0,0,0-16H40a8,8,0,0,0,0,16Zm176,32H40a8,8,0,0,0,0,16H216a8,8,0,0,0,0-16Zm-48,40H40a8,8,0,0,0,0,16H168a8,8,0,0,0,0-16Z",
+  multiCursor:
+    "M32,64a8,8,0,0,1,8-8H160a8,8,0,0,1,0,16H40A8,8,0,0,1,32,64Zm8,72H160a8,8,0,0,0,0-16H40a8,8,0,0,0,0,16Zm120,48H40a8,8,0,0,0,0,16H160a8,8,0,0,0,0-16ZM208,40a8,8,0,0,0-8,8V208a8,8,0,0,0,16,0V48A8,8,0,0,0,208,40Z",
   tag:
     "M243.31,136,144,36.69A15.86,15.86,0,0,0,132.69,32H40a8,8,0,0,0-8,8v92.69A15.86,15.86,0,0,0,36.69,144L136,243.31a16,16,0,0,0,22.63,0l84.68-84.68a16,16,0,0,0,0-22.63Zm-96,96L48,132.69V48h84.69L232,147.31ZM96,84A12,12,0,1,1,84,72,12,12,0,0,1,96,84Z",
   plus:
@@ -1201,6 +1235,7 @@ export function renderRefLink(
   canon: string,
   label: string,
   cls: string,
+  altClickOffset?: number,
 ) {
   const loaded = resolveLoadedChapterForRef(canon) !== null;
   return h.a
@@ -1211,8 +1246,20 @@ export function renderRefLink(
     .attr("draggable", "false")
     .on(
       "click",
-      ({ meta, ctrl, shift, alt, button }) =>
-        meta || ctrl || shift || alt || button !== 0 ? undefined : Msg.JumpToRef({ ref: canon }),
+      ({ meta, ctrl, shift, alt, button }) => {
+        if (alt && !meta && !ctrl && !shift && button === 0 && altClickOffset !== undefined) {
+          const ta =
+            typeof document !== "undefined"
+              ? document.querySelector<HTMLTextAreaElement>(".raw-editor-host .code-raw-layer")
+              : null;
+          return Msg.ToggleMultiCursorAt({
+            offset: altClickOffset,
+            prevAnchor: ta?.selectionStart ?? altClickOffset,
+            prevHead: ta?.selectionEnd ?? altClickOffset,
+          });
+        }
+        return meta || ctrl || shift || alt || button !== 0 ? undefined : Msg.JumpToRef({ ref: canon });
+      },
       { preventDefault: true },
     )
     .children(label);
