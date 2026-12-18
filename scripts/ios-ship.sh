@@ -85,9 +85,12 @@ EXPORT_PLIST="$OUT_DIR/ExportOptions.plist"
 mkdir -p "$OUT_DIR"
 
 # 1. Deterministic version + git commit provenance
-DERIVED_VERSION="${IOS_MARKETING_VERSION:-$(node "$ROOT_DIR/scripts/version.mjs" --semver 2>/dev/null || echo "0.1.0")}"
-DERIVED_BUILD="${IOS_BUILD_NUMBER:-$(node "$ROOT_DIR/scripts/version.mjs" --build 2>/dev/null || git -C "$ROOT_DIR" rev-list --count HEAD 2>/dev/null || echo "1")}"
-GIT_SHA="$(node "$ROOT_DIR/scripts/version.mjs" --sha 2>/dev/null || git -C "$ROOT_DIR" rev-parse --short HEAD 2>/dev/null || echo "unknown")"
+DERIVED_VERSION="${IOS_MARKETING_VERSION:-$(node "$ROOT_DIR/scripts/version.mjs" --semver 2>/dev/null || true)}"
+[[ -n "$DERIVED_VERSION" ]] || DERIVED_VERSION="0.1.0"
+DERIVED_BUILD="${IOS_BUILD_NUMBER:-$(node "$ROOT_DIR/scripts/version.mjs" --build 2>/dev/null || true)}"
+[[ -n "$DERIVED_BUILD" ]] || DERIVED_BUILD="$(git -C "$ROOT_DIR" rev-list --count HEAD 2>/dev/null || echo "1")"
+GIT_SHA="$(node "$ROOT_DIR/scripts/version.mjs" --sha 2>/dev/null || true)"
+[[ -n "$GIT_SHA" ]] || GIT_SHA="$(git -C "$ROOT_DIR" rev-parse --short HEAD 2>/dev/null || echo "unknown")"
 GIT_FULL_SHA="$(git -C "$ROOT_DIR" rev-parse HEAD 2>/dev/null || echo "$GIT_SHA")"
 GIT_REMOTE_URL="$(git -C "$ROOT_DIR" remote get-url origin 2>/dev/null || true)"
 COMMIT_URL="$(python3 -c '
@@ -252,9 +255,44 @@ if [[ "$CHANNEL" == "testflight" ]]; then
   if [[ -n "$GROUP_ID" ]]; then
     echo "==> Publishing to TestFlight (app: ${APP_ID}, group: ${GROUP_ID})..."
     asc publish testflight --app "$APP_ID" --ipa "$IPA_PATH" --group "$GROUP_ID" --wait
+    exit 0
+  fi
+
+  DEFAULT_GROUP_NAME="${IOS_TESTFLIGHT_GROUP:-Dev}"
+  GROUP_LOOKUP="$(asc testflight groups list --app "$APP_ID" --output json 2>/dev/null | python3 -c '
+import json, sys
+target = sys.argv[1].strip().lower()
+groups = json.load(sys.stdin).get("data", [])
+matches = [g for g in groups if str(g.get("attributes", {}).get("name", "")).strip().lower() == target]
+# Prefer internal group with automatic build distribution (`hasAccessToAllBuilds`), then any internal match.
+matches.sort(key=lambda g: (
+    bool(g.get("attributes", {}).get("isInternalGroup")),
+    bool(g.get("attributes", {}).get("hasAccessToAllBuilds")),
+), reverse=True)
+if matches:
+    g = matches[0]
+    attrs = g.get("attributes", {})
+    mode = "auto" if (attrs.get("isInternalGroup") and attrs.get("hasAccessToAllBuilds")) else "manual"
+    gid = g.get("id", "")
+    gname = attrs.get("name", target)
+    print(f"{mode}|{gid}|{gname}")
+' "$DEFAULT_GROUP_NAME" 2>/dev/null || true)"
+
+  GROUP_MODE="${GROUP_LOOKUP%%|*}"
+  GROUP_REST="${GROUP_LOOKUP#*|}"
+  RESOLVED_GROUP_ID="${GROUP_REST%%|*}"
+  RESOLVED_GROUP_NAME="${GROUP_REST#*|}"
+
+  if [[ "$GROUP_MODE" == "manual" && -n "$RESOLVED_GROUP_ID" ]]; then
+    echo "==> Publishing to TestFlight (app: ${APP_ID}, group: ${RESOLVED_GROUP_NAME} [${RESOLVED_GROUP_ID}])..."
+    asc publish testflight --app "$APP_ID" --ipa "$IPA_PATH" --group "$RESOLVED_GROUP_ID" --wait
   else
-    echo "==> Uploading to TestFlight (app: ${APP_ID})..."
-    asc builds upload --app "$APP_ID" --ipa "$IPA_PATH" --wait
+    if [[ "$GROUP_MODE" == "auto" && -n "$RESOLVED_GROUP_ID" ]]; then
+      echo "==> Uploading to TestFlight (app: ${APP_ID}, auto-distributed to internal group '${RESOLVED_GROUP_NAME}' [${RESOLVED_GROUP_ID}])..."
+    else
+      echo "==> Uploading to TestFlight (app: ${APP_ID})..."
+    fi
+    asc builds upload --app "$APP_ID" --ipa "$IPA_PATH" --version "$DERIVED_VERSION" --build-number "$DERIVED_BUILD" --wait
   fi
   exit 0
 fi

@@ -35,7 +35,17 @@ export function getVersionInfo() {
   return { version: semver, semver, build, sha, full };
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+function isDirectInvocation() {
+  if (!process.argv[1]) return false;
+  const selfPath = fileURLToPath(import.meta.url);
+  try {
+    return fs.realpathSync(process.argv[1]) === fs.realpathSync(selfPath);
+  } catch {
+    return path.resolve(process.argv[1]) === path.resolve(selfPath);
+  }
+}
+
+if (isDirectInvocation()) {
   const info = getVersionInfo();
   const flag = process.argv[2] || "--full";
   switch (flag) {
