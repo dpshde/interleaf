@@ -2604,14 +2604,15 @@ export const App = AppDef.make({
                         .class("chapter-meta-btn", sel?.canonical === chapBookCode && "is-selected")
                         .attr("type", "button")
                         .attr(
+                          "aria-label",
+                          `${visibleBookNotes.length} book ${visibleBookNotes.length === 1 ? "note" : "notes"} on ${BOOK_BY_CODE.get(chapBookCode)?.name ?? chapBookCode}`,
+                        )
+                        .attr(
                           "title",
-                          `View or edit book notes on ${BOOK_BY_CODE.get(chapBookCode)?.name ?? chapBookCode}`,
+                          `View or edit ${visibleBookNotes.length} book ${visibleBookNotes.length === 1 ? "note" : "notes"} on ${BOOK_BY_CODE.get(chapBookCode)?.name ?? chapBookCode}`,
                         )
                         .on("click", Msg.SelectScopeRef({ ref: chapBookCode }))
-                        .children(
-                          icon(h, I.note, 12),
-                          `${visibleBookNotes.length} book ${visibleBookNotes.length === 1 ? "note" : "notes"}`,
-                        )
+                        .children(icon(h, I.note, 13), String(visibleBookNotes.length))
                     : null,
                   visibleChapNotes.length === 0 &&
                   blocks.length > 0 &&
@@ -2622,7 +2623,7 @@ export const App = AppDef.make({
                         .attr("aria-label", `Show key verse and echo for ${humanRefLabel(chapKey)}`)
                         .attr("title", `Show key verse & echo for ${humanRefLabel(chapKey)}`)
                         .on("click", Msg.RestoreChapterStarter({ chapter: chapKey }))
-                        .children(icon(h, I.arrowsLeftRight, 12), "Echo")
+                        .children(icon(h, I.arrowsLeftRight, 13))
                     : null,
                   h.button
                     .class("chapter-meta-btn")
@@ -2646,6 +2647,16 @@ export const App = AppDef.make({
                     .class("chapter-read-btn", chapReadToday && "is-done", chapReads.length > 0 && "has-reads")
                     .attr("type", "button")
                     .attr(
+                      "aria-label",
+                      chapReadToday
+                        ? chapReads.length > 1
+                          ? `${humanRefLabel(chapKey)} read today (${chapReads.length} times)`
+                          : `${humanRefLabel(chapKey)} read today`
+                        : chapReads.length > 0
+                          ? `Mark ${humanRefLabel(chapKey)} read (${chapReads.length} previous)`
+                          : `Mark ${humanRefLabel(chapKey)} read`,
+                    )
+                    .attr(
                       "title",
                       chapReads.length > 0
                         ? `Dates read: ${chapReads.map((r) => (r.plan ? `${r.date} (${r.plan})` : r.date)).join(", ")}`
@@ -2653,14 +2664,8 @@ export const App = AppDef.make({
                     )
                     .on("click", Msg.MarkReadToday({ ref: chapKey }))
                     .children(
-                      icon(h, I.check, 12),
-                      chapReadToday
-                        ? chapReads.length > 1
-                          ? `Read · ${chapReads.length}×`
-                          : "Read"
-                        : chapReads.length > 0
-                          ? `Mark read · ${chapReads.length}×`
-                          : "Mark read",
+                      icon(h, I.check, 13),
+                      chapReads.length > 0 ? `${chapReads.length}×` : null,
                     ),
                 ),
               ),

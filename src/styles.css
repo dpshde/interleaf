@@ -1642,8 +1642,13 @@ body.is-dock-dragging * {
     border-color var(--dur-fast) var(--ease);
 }
 
-.chapter-read-btn {
-  margin-right: -8px;
+.chapter-head-actions .chapter-meta-btn,
+.chapter-head-actions .chapter-read-btn {
+  min-width: 26px;
+  padding: 0 6px;
+  justify-content: center;
+  gap: 3px;
+  font-variant-numeric: tabular-nums;
 }
 
 .chapter-meta-btn:hover,
@@ -1662,7 +1667,6 @@ body.is-dock-dragging * {
 }
 
 .chapter-read-btn.is-done {
-  margin-right: 0;
   background: var(--ok-soft);
   color: var(--ok);
   font-weight: 600;
