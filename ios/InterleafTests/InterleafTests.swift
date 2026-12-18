@@ -1378,4 +1378,75 @@ by human:dylan
         XCTAssertFalse(store.dismissedChapterStarters.contains("GEN.1"))
         XCTAssertNil(store.activeStarterByChapter["GEN.1"])
     }
+
+    @MainActor
+    func testXrefLinkNotesProjectionAndCompareLinkState() {
+        let src = """
+        title "Xref Link Notes"
+        v11n eng
+        by human:dylan
+
+        @ROM.8.1-2
+          xref -> ISA.53.5 [rel fulfills]
+          xref <-> GAL.4.6 [rel parallel]
+          note:
+            - Forensic acquittal answers [[ISA.53.5]] where the Servant bears the penalty.
+          note "Unrelated reflection."
+
+        @ISA.53.5
+          note "Paul echoes this directly in [[ROM.8.1]]."
+        """
+        let doc = InterleafFFI.parseDocument(src)
+        let linked = PassageSheetView.collectLinkedNotesForPair(
+            artifacts: doc.artifacts,
+            anchorRef: "ROM.8.1",
+            targetRef: "ISA.53.5"
+        )
+        XCTAssertEqual(linked.count, 2)
+        XCTAssertEqual(linked[0].direction, .anchor)
+        XCTAssertEqual(linked[1].direction, .target)
+
+        XCTAssertTrue(
+            PassageSheetView.collectLinkedNotesForPair(
+                artifacts: doc.artifacts,
+                anchorRef: "ROM.8.1",
+                targetRef: "JHN.3.16"
+            ).isEmpty
+        )
+        XCTAssertEqual(PassageSheetView.xrefLinkNotePrefill(targetRef: "ISA.53.5"), "[[ISA.53.5]] ")
+        XCTAssertEqual(
+            PassageSheetView.summarizeNoteSnippet("  - Answers [[ISA.53.5]] directly.\n  - Second line."),
+            "Answers Isaiah 53:5 directly."
+        )
+
+        let oneWay = PassageSheetView.compareLinkState(
+            artifacts: doc.artifacts,
+            anchorRef: "ROM.8.1",
+            targetRef: "ISA.53.5"
+        )
+        XCTAssertTrue(oneWay.hasOut)
+        XCTAssertFalse(oneWay.hasIn)
+        XCTAssertFalse(oneWay.hasBidir)
+        XCTAssertEqual(oneWay.rel, "fulfills")
+
+        let bidir = PassageSheetView.compareLinkState(
+            artifacts: doc.artifacts,
+            anchorRef: "ROM.8.1",
+            targetRef: "GAL.4.6"
+        )
+        XCTAssertTrue(bidir.hasOut)
+        XCTAssertTrue(bidir.hasIn)
+        XCTAssertTrue(bidir.hasBidir)
+        XCTAssertEqual(bidir.rel, "parallel")
+
+        let unlinked = PassageSheetView.compareLinkState(
+            artifacts: doc.artifacts,
+            anchorRef: "ROM.8.1",
+            targetRef: "JHN.3.16"
+        )
+        XCTAssertFalse(unlinked.hasOut)
+        XCTAssertFalse(unlinked.hasIn)
+        XCTAssertFalse(unlinked.hasBidir)
+        XCTAssertNil(unlinked.rel)
+    }
 }

@@ -95,6 +95,67 @@ function renderNoteRichLines(
   return out;
 }
 
+export interface LinkedPairNote {
+  readonly note: NoteArtifact;
+  readonly direction: "anchor" | "target";
+}
+
+function refsOverlap(a: string, b: string): boolean {
+  if (a === b) return true;
+  if (refInScope(a, b) || refInScope(b, a)) return true;
+  const va = expandRefToVerses(a);
+  if (va.length === 0) return false;
+  const vb = expandRefToVerses(b);
+  if (vb.length === 0) return false;
+  const setA = new Set(va);
+  return vb.some((v) => setA.has(v));
+}
+
+export function xrefLinkNotePrefill(targetRef: string): string {
+  return `[[${targetRef}]] `;
+}
+
+export function summarizeNoteSnippet(text: string): string {
+  const firstLine =
+    text
+      .replace(/\r\n/g, "\n")
+      .split("\n")
+      .map((l) => l.trim().replace(/^-{1,3}\s+/, ""))
+      .find((l) => l.length > 0) ?? "";
+  return firstLine
+    .replace(/\[\[([A-Z0-9]{3}(?:\.\d+(?:\.\d+(?:-\d+)?)?)?)\]\]/g, (_, ref: string) =>
+      humanRefLabel(ref),
+    )
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function collectLinkedNotesForPair(
+  allNotes: readonly NoteArtifact[],
+  anchorRef: string,
+  targetRef: string,
+): readonly LinkedPairNote[] {
+  const out: LinkedPairNote[] = [];
+  const seen = new Set<string>();
+  for (const n of allNotes) {
+    if (n.inlineRefs.length === 0) continue;
+    if (refsOverlap(n.ref, anchorRef) && n.inlineRefs.some((ir) => refsOverlap(ir, targetRef))) {
+      if (!seen.has(n.id)) {
+        seen.add(n.id);
+        out.push({ note: n, direction: "anchor" });
+      }
+      continue;
+    }
+    if (refsOverlap(n.ref, targetRef) && n.inlineRefs.some((ir) => refsOverlap(ir, anchorRef))) {
+      if (!seen.has(n.id)) {
+        seen.add(n.id);
+        out.push({ note: n, direction: "target" });
+      }
+    }
+  }
+  return out;
+}
+
 function shortTouchDate(iso: string): string {
   const [y, m, d] = iso.split("-").map(Number);
   const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -232,6 +293,10 @@ export const passageModalHandlers: AppHandlerMap<PassageMsgTag> = {
   },
   StartChapterNote: ($, { ref, prefill }) => {
     const caret = prefill.length;
+    const parsedRef = parseRef(ref);
+    const expanded = parsedRef && parsedRef.verseStart !== null ? expandRefToVerses(ref) : [];
+    const selAnchor = expanded.length > 0 ? expanded[0] : ref;
+    const selFocus = expanded.length > 0 ? expanded[expanded.length - 1] : ref;
     const cmds: AppCmd[] = [
       HtmlCommand.focus(InlineInputRef, () => Msg.Noop()),
       HtmlCommand.select(InlineInputRef, () => Msg.Noop(), { start: caret, end: caret }),
@@ -239,8 +304,8 @@ export const passageModalHandlers: AppHandlerMap<PassageMsgTag> = {
     if ($.model.engraveOpen) cmds.push(ClearEngraveDeckCache.make());
     if (!getStudyTools()) cmds.push(LoadStudyTools.make().pipe(Command.map(() => Msg.DataHydrated())));
     return $.evolve({
-      selAnchor: ref,
-      selFocus: ref,
+      selAnchor,
+      selFocus,
       isDragging: false,
       selectedPhrase: null,
       editingNoteStart: null,
@@ -321,6 +386,7 @@ export const passageModalHandlers: AppHandlerMap<PassageMsgTag> = {
   ToggleTouchHistory: ($) => $.evolve({ touchHistoryOpen: !$.model.touchHistoryOpen }),
   StartEditNote: ($, { startLine, endLine, text }) =>
     $.evolve({
+      xrefPreview: null,
       editingNoteStart: startLine,
       editingNoteEnd: endLine,
       editingNoteDraft: text,
@@ -529,12 +595,12 @@ export const passageModalHandlers: AppHandlerMap<PassageMsgTag> = {
       syncEditRev: nextRev,
     }).run(...persistSourceCmds($.model, nextModel, nextRev));
   },
-  OpenXrefPreview: ($, { anchorRef, targetRef }) => {
+  OpenXrefPreview: ($, { anchorRef, targetRef, targetRole }) => {
     const cur = $.model.xrefPreview;
     const isSame = cur !== null && cur.anchorRef === anchorRef && cur.targetRef === targetRef;
     if (isSame) return $.evolve({ xrefPreview: null });
     const step = $.evolve({
-      xrefPreview: { anchorRef, targetRef },
+      xrefPreview: targetRole ? { anchorRef, targetRef, targetRole } : { anchorRef, targetRef },
       quickRule: null,
     });
     const chapters: string[] = [];
@@ -920,6 +986,35 @@ export function renderPassageModal(
       }
     }
     const activeXrefPreview = model.xrefPreview;
+    const compareNotes = activeXrefPreview
+      ? collectLinkedNotesForPair(allNotes, activeXrefPreview.anchorRef, activeXrefPreview.targetRef)
+      : [];
+    const compareLinkState = activeXrefPreview
+      ? (() => {
+          let hasOut = false;
+          let hasIn = false;
+          let rel: string | null = null;
+          for (const x of allXrefs) {
+            const fwd =
+              refsOverlap(x.from, activeXrefPreview.anchorRef) &&
+              refsOverlap(x.to, activeXrefPreview.targetRef);
+            const rev =
+              refsOverlap(x.from, activeXrefPreview.targetRef) &&
+              refsOverlap(x.to, activeXrefPreview.anchorRef);
+            if (fwd) {
+              hasOut = true;
+              if (x.bidirectional) hasIn = true;
+              if (!rel && x.rel && x.rel !== "see") rel = x.rel;
+            }
+            if (rev) {
+              hasIn = true;
+              if (x.bidirectional) hasOut = true;
+              if (!rel && x.rel && x.rel !== "see") rel = x.rel;
+            }
+          }
+          return { hasOut, hasIn, hasBidir: hasOut && hasIn, rel };
+        })()
+      : null;
     const renderPreviewPassage = (ref: string, roleLabel: string) => {
       const allVerses = expandRefToVerses(ref);
       const maxVerses = 6;
@@ -1056,88 +1151,187 @@ export function renderPassageModal(
                             activeXrefPreview.targetRole ?? "Mentioned",
                           ),
                         ),
-                        h.div.class("xc-modal-foot").children(
-                          h.span.class("xc-foot-label").children(
-                            activeXrefPreview.notePrefill !== undefined ? "Study actions" : "Add cross-reference",
-                          ),
-                          h.div.class("xc-actions").children(
-                            ...(activeXrefPreview.notePrefill !== undefined
-                              ? [
-                                  h.button
-                                    .class("xc-dir-btn is-primary")
-                                    .attr("type", "button")
-                                    .attr(
-                                      "title",
-                                      activeXrefPreview.notePrefill
-                                        ? `Start a note prefilled with: ${activeXrefPreview.notePrefill}`
-                                        : `Start a note on ${humanRefLabel(sel.canonical)}`,
-                                    )
-                                    .on(
-                                      "click",
-                                      Msg.StartChapterNote({
-                                        ref: sel.canonical,
-                                        prefill: activeXrefPreview.notePrefill,
-                                      }),
-                                    )
-                                    .children(icon(h, I.note, 13), "Start note"),
-                                ]
-                              : []),
-                            h.button
-                              .class("xc-dir-btn")
-                              .attr("type", "button")
-                              .attr(
-                                "title",
-                                `Add incoming link: writes xref -> ${activeXrefPreview.anchorRef} under @${activeXrefPreview.targetRef}`,
-                              )
-                              .on(
-                                "click",
-                                Msg.QuickAddXref({
-                                  anchorRef: activeXrefPreview.targetRef,
-                                  targetRef: activeXrefPreview.anchorRef,
-                                  bidirectional: false,
-                                }),
-                              )
-                              .children(
-                                `${humanRefLabel(activeXrefPreview.targetRef)} → ${humanRefLabel(activeXrefPreview.anchorRef)}`,
+                        compareNotes.length > 0
+                          ? h.section.class("xc-link-notes").children(
+                              h.div.class("xc-link-notes-head").children(
+                                icon(h, I.note, 12),
+                                h.span.children(
+                                  compareNotes.length === 1
+                                    ? "Note on this link"
+                                    : `Notes on this link · ${compareNotes.length}`,
+                                ),
                               ),
-                            h.button
-                              .class("xc-dir-btn")
-                              .attr("type", "button")
-                              .attr(
-                                "title",
-                                `Add outgoing link: writes xref -> ${activeXrefPreview.targetRef} under @${activeXrefPreview.anchorRef}`,
-                              )
-                              .on(
-                                "click",
-                                Msg.QuickAddXref({
-                                  anchorRef: activeXrefPreview.anchorRef,
-                                  targetRef: activeXrefPreview.targetRef,
-                                  bidirectional: false,
+                              h.div.class("xc-link-notes-list").children(
+                                ...compareNotes.map((ln) => {
+                                  const canEdit =
+                                    ln.direction === "anchor" && isPrimaryFile(ln.note.sourceFile);
+                                  const pendingAi = isUnverifiedAi(ln.note.blame);
+                                  return h.article
+                                    .key(`xcn:${ln.note.id}`)
+                                    .class(
+                                      "xc-link-note",
+                                      pendingAi && "is-ai",
+                                      !pendingAi && ln.note.blame.verifiedBy && "is-verified",
+                                    )
+                                    .children(
+                                      h.div
+                                        .class("xc-link-note-body")
+                                        .children(
+                                          ...renderNoteRichLines(h, ln.note.text, `xcn:${ln.note.id}`),
+                                        ),
+                                      h.div.class("xc-link-note-foot").children(
+                                        ln.direction === "target"
+                                          ? h.span
+                                              .class("xc-link-note-origin")
+                                              .children(`From ${humanRefLabel(ln.note.ref)}`)
+                                          : h.span.class("xc-link-note-origin"),
+                                        h.div.class("dock-note-meta").children(
+                                          canEdit
+                                            ? h.button
+                                                .class("dock-note-edit-btn")
+                                                .attr("type", "button")
+                                                .attr("aria-label", "Edit note")
+                                                .attr("title", "Edit note")
+                                                .on(
+                                                  "click",
+                                                  Msg.StartEditNote({
+                                                    startLine: ln.note.line,
+                                                    endLine: ln.note.endLine,
+                                                    text: ln.note.text,
+                                                  }),
+                                                )
+                                                .children(icon(h, I.pencil, 12))
+                                            : null,
+                                          blamePill(
+                                            h,
+                                            ln.note.blame,
+                                            ln.note.line,
+                                            ln.note.endLine,
+                                            ln.note.sourceFile,
+                                          ),
+                                        ),
+                                      ),
+                                    );
                                 }),
-                              )
-                              .children(
-                                humanRefLabel(activeXrefPreview.anchorRef),
-                                icon(h, I.arrow, 12),
-                                humanRefLabel(activeXrefPreview.targetRef),
                               ),
-                            h.button
-                              .class("xc-dir-btn")
-                              .attr("type", "button")
-                              .attr(
-                                "title",
-                                `Add bidirectional link: writes xref <-> ${activeXrefPreview.targetRef} under @${activeXrefPreview.anchorRef}`,
-                              )
-                              .on(
-                                "click",
-                                Msg.QuickAddXref({
-                                  anchorRef: activeXrefPreview.anchorRef,
-                                  targetRef: activeXrefPreview.targetRef,
-                                  bidirectional: true,
-                                }),
-                              )
-                              .children(icon(h, I.arrowsLeftRight, 12), "Bidirectional"),
-                          ),
-                        ),
+                            )
+                          : null,
+                        (() => {
+                          const notePrefill =
+                            activeXrefPreview.notePrefill !== undefined
+                              ? activeXrefPreview.notePrefill
+                              : xrefLinkNotePrefill(activeXrefPreview.targetRef);
+                          const noteAnchor =
+                            activeXrefPreview.notePrefill !== undefined
+                              ? sel.canonical
+                              : activeXrefPreview.anchorRef;
+                          const noteBtnLabel =
+                            activeXrefPreview.notePrefill !== undefined
+                              ? "Start note"
+                              : compareNotes.length > 0
+                                ? "Add note"
+                                : "Note on link";
+                          const footLabel =
+                            compareLinkState?.hasBidir
+                              ? compareLinkState.rel
+                                ? `Linked · ${compareLinkState.rel}`
+                                : "Linked"
+                              : activeXrefPreview.notePrefill !== undefined ||
+                                  compareLinkState?.hasOut ||
+                                  compareLinkState?.hasIn
+                                ? "Study actions"
+                                : "Note or link";
+                          return h.div.class("xc-modal-foot").children(
+                            h.span.class("xc-foot-label").children(footLabel),
+                            h.div.class("xc-actions").children(
+                              h.button
+                                .class("xc-dir-btn is-primary")
+                                .attr("type", "button")
+                                .attr(
+                                  "title",
+                                  notePrefill
+                                    ? `Write a note on ${humanRefLabel(noteAnchor)} prefilled with ${notePrefill.trim()}`
+                                    : `Start a note on ${humanRefLabel(noteAnchor)}`,
+                                )
+                                .on(
+                                  "click",
+                                  Msg.StartChapterNote({
+                                    ref: noteAnchor,
+                                    prefill: notePrefill,
+                                  }),
+                                )
+                                .children(icon(h, I.note, 13), noteBtnLabel),
+                              ...(!compareLinkState?.hasIn
+                                ? [
+                                    h.button
+                                      .class("xc-dir-btn")
+                                      .attr("type", "button")
+                                      .attr(
+                                        "title",
+                                        `Add incoming link: writes xref -> ${activeXrefPreview.anchorRef} under @${activeXrefPreview.targetRef}`,
+                                      )
+                                      .on(
+                                        "click",
+                                        Msg.QuickAddXref({
+                                          anchorRef: activeXrefPreview.targetRef,
+                                          targetRef: activeXrefPreview.anchorRef,
+                                          bidirectional: false,
+                                        }),
+                                      )
+                                      .children(
+                                        humanRefLabel(activeXrefPreview.targetRef),
+                                        icon(h, I.arrow, 12),
+                                        humanRefLabel(activeXrefPreview.anchorRef),
+                                      ),
+                                  ]
+                                : []),
+                              ...(!compareLinkState?.hasOut
+                                ? [
+                                    h.button
+                                      .class("xc-dir-btn")
+                                      .attr("type", "button")
+                                      .attr(
+                                        "title",
+                                        `Add outgoing link: writes xref -> ${activeXrefPreview.targetRef} under @${activeXrefPreview.anchorRef}`,
+                                      )
+                                      .on(
+                                        "click",
+                                        Msg.QuickAddXref({
+                                          anchorRef: activeXrefPreview.anchorRef,
+                                          targetRef: activeXrefPreview.targetRef,
+                                          bidirectional: false,
+                                        }),
+                                      )
+                                      .children(
+                                        humanRefLabel(activeXrefPreview.anchorRef),
+                                        icon(h, I.arrow, 12),
+                                        humanRefLabel(activeXrefPreview.targetRef),
+                                      ),
+                                  ]
+                                : []),
+                              ...(!compareLinkState?.hasBidir
+                                ? [
+                                    h.button
+                                      .class("xc-dir-btn")
+                                      .attr("type", "button")
+                                      .attr(
+                                        "title",
+                                        `Add bidirectional link: writes xref <-> ${activeXrefPreview.targetRef} under @${activeXrefPreview.anchorRef}`,
+                                      )
+                                      .on(
+                                        "click",
+                                        Msg.QuickAddXref({
+                                          anchorRef: activeXrefPreview.anchorRef,
+                                          targetRef: activeXrefPreview.targetRef,
+                                          bidirectional: true,
+                                        }),
+                                      )
+                                      .children(icon(h, I.arrowsLeftRight, 12), "Bidirectional"),
+                                  ]
+                                : []),
+                            ),
+                          );
+                        })(),
                       ]
                     : [
                         h.div.class("xc-modal-head study-modal-head").children(
@@ -1747,38 +1941,150 @@ export function renderPassageModal(
                         )
                       : null,
                     ...selXrefs.map((x) => {
-                      const target = sel.verses.some((v) => expandRefToVerses(x.from).includes(v))
-                        ? x.to
-                        : x.from;
+                      const target =
+                        sel.verses.some((v) => expandRefToVerses(x.from).includes(v)) ||
+                        x.from === sel.canonical
+                          ? x.to
+                          : x.from;
                       const relSuffix = x.rel && x.rel !== "see" ? ` · ${x.rel}` : "";
-                      return h.div.key(x.id).class("d-item").children(
-                        h.button
-                          .class("qm-xref")
-                          .attr("type", "button")
-                          .attr(
-                            "title",
-                            x.rel && x.rel !== "see"
-                              ? `Open ${humanRefLabel(target)} (${x.rel})`
-                              : `Open ${humanRefLabel(target)} (cross-reference)`,
-                          )
-                          .on("click", Msg.JumpToRef({ ref: target }))
-                          .children(
-                            icon(h, x.bidirectional ? I.arrowsLeftRight : I.arrow, 12),
-                            `${humanRefLabel(target)}${relSuffix}`,
+                      const targetRole = x.rel && x.rel !== "see" ? x.rel : "Cross-ref";
+                      const linkedNotes = collectLinkedNotesForPair(allNotes, sel.canonical, target);
+                      const firstSnippet = linkedNotes[0]
+                        ? summarizeNoteSnippet(linkedNotes[0].note.text)
+                        : "";
+                      return h.div.key(x.id).class("d-item is-xref-row").children(
+                        h.div.class("d-xref-main").children(
+                          h.button
+                            .class("qm-xref")
+                            .attr("type", "button")
+                            .attr(
+                              "title",
+                              x.rel && x.rel !== "see"
+                                ? `Compare with ${humanRefLabel(target)} (${x.rel})`
+                                : `Compare with ${humanRefLabel(target)}`,
+                            )
+                            .on(
+                              "click",
+                              Msg.OpenXrefPreview({
+                                anchorRef: sel.canonical,
+                                targetRef: target,
+                                targetRole,
+                              }),
+                            )
+                            .children(
+                              icon(h, x.bidirectional ? I.arrowsLeftRight : I.arrow, 12),
+                              `${humanRefLabel(target)}${relSuffix}`,
+                            ),
+                          h.div.class("d-xref-actions").children(
+                            h.button
+                              .class("xref-note-btn")
+                              .attr("type", "button")
+                              .attr("aria-label", `Note on link to ${humanRefLabel(target)}`)
+                              .attr("title", `Write a note linking ${humanRefLabel(target)}`)
+                              .on(
+                                "click",
+                                Msg.StartChapterNote({
+                                  ref: sel.canonical,
+                                  prefill: xrefLinkNotePrefill(target),
+                                }),
+                              )
+                              .children(icon(h, I.note, 12)),
+                            blamePill(h, x.blame, x.line, x.endLine, x.sourceFile),
                           ),
-                        blamePill(h, x.blame, x.line, x.endLine, x.sourceFile),
+                        ),
+                        firstSnippet
+                          ? h.button
+                              .class("xref-note-preview")
+                              .attr("type", "button")
+                              .attr("title", `Compare ${humanRefLabel(sel.canonical)} and ${humanRefLabel(target)}`)
+                              .on(
+                                "click",
+                                Msg.OpenXrefPreview({
+                                  anchorRef: sel.canonical,
+                                  targetRef: target,
+                                  targetRole,
+                                }),
+                              )
+                              .children(
+                                h.span.class("xref-note-preview-text").children(
+                                  linkedNotes[0].direction === "target"
+                                    ? `${humanRefLabel(linkedNotes[0].note.ref)}: ${firstSnippet}`
+                                    : firstSnippet,
+                                ),
+                                linkedNotes.length > 1
+                                  ? h.span
+                                      .class("xref-note-preview-more")
+                                      .children(`+${linkedNotes.length - 1}`)
+                                  : null,
+                              )
+                          : null,
                       );
                     }),
                     ...selIncomingXrefs.map((x) => {
                       const relSuffix = x.rel && x.rel !== "see" ? ` · ${x.rel}` : "";
-                      return h.div.key(`in:${x.id}`).class("d-item").children(
-                        h.button
-                          .class("qm-xref is-incoming")
-                          .attr("type", "button")
-                          .attr("title", `Incoming link from @${x.from}`)
-                          .on("click", Msg.JumpToRef({ ref: x.from }))
-                          .children(icon(h, I.arrowLeft, 12), `${humanRefLabel(x.from)}${relSuffix}`),
-                        blamePill(h, x.blame, x.line, x.endLine, x.sourceFile),
+                      const targetRole = x.rel && x.rel !== "see" ? `Incoming · ${x.rel}` : "Incoming";
+                      const linkedNotes = collectLinkedNotesForPair(allNotes, sel.canonical, x.from);
+                      const firstSnippet = linkedNotes[0]
+                        ? summarizeNoteSnippet(linkedNotes[0].note.text)
+                        : "";
+                      return h.div.key(`in:${x.id}`).class("d-item is-xref-row").children(
+                        h.div.class("d-xref-main").children(
+                          h.button
+                            .class("qm-xref is-incoming")
+                            .attr("type", "button")
+                            .attr("title", `Compare incoming link from ${humanRefLabel(x.from)}`)
+                            .on(
+                              "click",
+                              Msg.OpenXrefPreview({
+                                anchorRef: sel.canonical,
+                                targetRef: x.from,
+                                targetRole,
+                              }),
+                            )
+                            .children(icon(h, I.arrowLeft, 12), `${humanRefLabel(x.from)}${relSuffix}`),
+                          h.div.class("d-xref-actions").children(
+                            h.button
+                              .class("xref-note-btn")
+                              .attr("type", "button")
+                              .attr("aria-label", `Note on link to ${humanRefLabel(x.from)}`)
+                              .attr("title", `Write a note linking ${humanRefLabel(x.from)}`)
+                              .on(
+                                "click",
+                                Msg.StartChapterNote({
+                                  ref: sel.canonical,
+                                  prefill: xrefLinkNotePrefill(x.from),
+                                }),
+                              )
+                              .children(icon(h, I.note, 12)),
+                            blamePill(h, x.blame, x.line, x.endLine, x.sourceFile),
+                          ),
+                        ),
+                        firstSnippet
+                          ? h.button
+                              .class("xref-note-preview")
+                              .attr("type", "button")
+                              .attr("title", `Compare ${humanRefLabel(sel.canonical)} and ${humanRefLabel(x.from)}`)
+                              .on(
+                                "click",
+                                Msg.OpenXrefPreview({
+                                  anchorRef: sel.canonical,
+                                  targetRef: x.from,
+                                  targetRole,
+                                }),
+                              )
+                              .children(
+                                h.span.class("xref-note-preview-text").children(
+                                  linkedNotes[0].direction === "target"
+                                    ? `${humanRefLabel(linkedNotes[0].note.ref)}: ${firstSnippet}`
+                                    : firstSnippet,
+                                ),
+                                linkedNotes.length > 1
+                                  ? h.span
+                                      .class("xref-note-preview-more")
+                                      .children(`+${linkedNotes.length - 1}`)
+                                  : null,
+                              )
+                          : null,
                       );
                     }),
                     ...selRules.map((rm) =>

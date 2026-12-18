@@ -4,7 +4,12 @@ import zlib from "node:zlib";
 import { Effect } from "effect";
 import { HtmlServer } from "effect/ui/html";
 import { App, resolveNearestDockEdge } from "../src/App";
-import { collectPassageTags } from "../src/app/passage-modal";
+import {
+  collectLinkedNotesForPair,
+  collectPassageTags,
+  summarizeNoteSnippet,
+  xrefLinkNotePrefill,
+} from "../src/app/passage-modal";
 import { computeEditorIntelliSense, lineStartOffset, resolveRawRefPreview } from "../src/app/script-drawer";
 import { guideDocumentDiagnostics } from "../src/core/guide";
 import { ensureStudyTools } from "../src/study-tools-loader";
@@ -1302,6 +1307,101 @@ assert(
   omniRestoreFromDismissed.openPanel === "none" &&
     !omniRestoreFromDismissed.dismissedChapterStarters.includes("ROM.8"),
   "Omnibox 'echo' secondary action when starter is dismissed must restore the chapter starter card and close Omnibox",
+);
+
+// Verify cross-reference link-note projection, snippet formatting, range-preserving StartChapterNote, and Compare/Xref rendering
+const xrefLinkSrc = [
+  'title "Xref Link Notes"',
+  "v11n eng",
+  "by human:dylan",
+  "",
+  "@ROM.8.1-2",
+  "  xref -> ISA.53.5 [rel fulfills]",
+  "  note:",
+  "    - Forensic acquittal answers [[ISA.53.5]] where the Servant bears the penalty.",
+  '  note "Unrelated reflection on peace."',
+  "",
+  "@ISA.53.5",
+  '  note "Paul applies this directly in [[ROM.8.1]]."',
+].join("\n");
+const xrefLinkDoc = parseDocument(xrefLinkSrc);
+const xrefLinkNotes = xrefLinkDoc.artifacts.filter((a) => a.kind === "note");
+const pairedRomIsa = collectLinkedNotesForPair(xrefLinkNotes, "ROM.8.1", "ISA.53.5");
+assert(
+  pairedRomIsa.length === 2 &&
+    pairedRomIsa[0].direction === "anchor" &&
+    pairedRomIsa[1].direction === "target",
+  `Expected 1 anchor + 1 target linked note between ROM.8.1 and ISA.53.5 (got ${pairedRomIsa.length})`,
+);
+assert(
+  collectLinkedNotesForPair(xrefLinkNotes, "ROM.8.1", "JHN.3.16").length === 0,
+  "Unlinked target must return 0 linked notes",
+);
+assert(
+  xrefLinkNotePrefill("ISA.53.5") === "[[ISA.53.5]] ",
+  "xrefLinkNotePrefill must format canonical inline link with trailing space",
+);
+assert(
+  summarizeNoteSnippet("  - Answers [[ISA.53.5]] directly.\n  - Second line.") ===
+    "Answers Isaiah 53:5 directly.",
+  "summarizeNoteSnippet must strip bullet prefix and humanize [[REF]] links",
+);
+
+// Open passage modal on ROM.8.1-2 -> renders xref row with note action & 1-line linked-note preview
+const xrefModelBase = { ...booted.model, source: xrefLinkSrc };
+const xrefModalOpen = step(
+  step(xrefModelBase, { _tag: "VersePointerDown", ref: "ROM.8.1", shift: false }).model,
+  { _tag: "VersePointerDown", ref: "ROM.8.2", shift: true },
+).model;
+const xrefModalClosedDrag = step(xrefModalOpen, { _tag: "DocumentPointerUp" }).model;
+const xrefModalJson = JSON.stringify(App.view(xrefModalClosedDrag, {}));
+assert(
+  xrefModalJson.includes("xref-note-btn") &&
+    xrefModalJson.includes("xref-note-preview") &&
+    xrefModalJson.includes("Forensic acquittal answers Isaiah 53:5"),
+  "Xref row in passage modal must render note action button and 1-line linked-note preview",
+);
+
+// Open Compare on ROM.8.1-2 <-> ISA.53.5 -> surfaces both linked notes and universal Add note button
+const compareOpen = step(xrefModalClosedDrag, {
+  _tag: "OpenXrefPreview",
+  anchorRef: "ROM.8.1-2",
+  targetRef: "ISA.53.5",
+  targetRole: "fulfills",
+}).model;
+const compareJson = JSON.stringify(App.view(compareOpen, {}));
+assert(
+  compareJson.includes("xc-link-notes") &&
+    compareJson.includes("Notes on this link · 2") &&
+    compareJson.includes("From Isaiah 53:5") &&
+    compareJson.includes("Add note"),
+  "Compare view must surface anchor + incoming linked notes and Add note action",
+);
+
+// StartChapterNote from Compare preserves the full verse range ROM.8.1-2 and prefills [[ISA.53.5]]
+const startedFromCompare = step(compareOpen, {
+  _tag: "StartChapterNote",
+  ref: "ROM.8.1-2",
+  prefill: xrefLinkNotePrefill("ISA.53.5"),
+}).model;
+assert(
+  startedFromCompare.xrefPreview === null &&
+    startedFromCompare.selAnchor === "ROM.8.1" &&
+    startedFromCompare.selFocus === "ROM.8.2" &&
+    startedFromCompare.inlineDraft === "[[ISA.53.5]] ",
+  `StartChapterNote must preserve multi-verse selection range and prefill [[ISA.53.5]] (got anchor=${startedFromCompare.selAnchor}, focus=${startedFromCompare.selFocus}, draft=${startedFromCompare.inlineDraft})`,
+);
+
+// StartEditNote from Compare closes xrefPreview cleanly
+const editFromCompare = step(compareOpen, {
+  _tag: "StartEditNote",
+  startLine: 7,
+  endLine: 8,
+  text: "- Forensic acquittal answers [[ISA.53.5]]",
+}).model;
+assert(
+  editFromCompare.xrefPreview === null && editFromCompare.editingNoteStart === 7,
+  "StartEditNote from Compare must close xrefPreview and enter inline note editing",
 );
 
 console.log(`PASS verify-app (${assertions} assertions)`);

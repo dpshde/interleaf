@@ -84,7 +84,12 @@ struct PassageSheetView: View {
             if let compare {
                 let anchorCount = BibleCanon.expandRefToVerses(compare.anchorRef).count
                 let targetCount = BibleCanon.expandRefToVerses(compare.targetRef).count
-                detent = (anchorCount + targetCount) >= 4 ? .large : .fraction(0.76)
+                let hasLinkedNotes = !Self.collectLinkedNotesForPair(
+                    artifacts: store.mergedDoc.artifacts,
+                    anchorRef: compare.anchorRef,
+                    targetRef: compare.targetRef
+                ).isEmpty
+                detent = (hasLinkedNotes || (anchorCount + targetCount) >= 4) ? .large : .fraction(0.76)
             } else if !composerFocused && !noteEditorFocused {
                 detent = .medium
             }
@@ -334,17 +339,29 @@ struct PassageSheetView: View {
                             ForEach(Array(details.xrefs.enumerated()), id: \.element.id) { idx, x in
                                 let target = selection.verses.contains(where: { BibleCanon.expandRefToVerses(x.from).contains($0) }) || x.from == selection.canonical ? x.to : x.from
                                 let relSuffix = x.rel != "see" ? " · \(x.rel)" : ""
-                                HStack(spacing: 10) {
+                                let targetRole = x.rel != "see" ? x.rel : "Cross-ref"
+                                let linkedNotes = Self.collectLinkedNotesForPair(
+                                    artifacts: store.mergedDoc.artifacts,
+                                    anchorRef: selection.canonical,
+                                    targetRef: target
+                                )
+                                let firstSnippet = linkedNotes.first.map { Self.summarizeNoteSnippet($0.note.text) } ?? ""
+                                HStack(alignment: firstSnippet.isEmpty ? .center : .top, spacing: 8) {
                                     Button {
                                         InterleafHaptics.tap()
-                                        store.xrefCompare = XrefCompareTarget(anchorRef: selection.canonical, targetRef: target)
+                                        store.xrefCompare = XrefCompareTarget(
+                                            anchorRef: selection.canonical,
+                                            targetRef: target,
+                                            targetRole: targetRole
+                                        )
                                     } label: {
-                                        HStack(spacing: 8) {
+                                        HStack(alignment: .top, spacing: 8) {
                                             Image(systemName: x.bidirectional ? "arrow.left.arrow.right" : "arrow.right")
                                                 .font(.system(size: 12, weight: .semibold))
                                                 .foregroundStyle(x.blame.isUnverifiedAi ? p.ai : p.accent)
                                                 .frame(width: 18)
-                                            VStack(alignment: .leading, spacing: 1) {
+                                                .padding(.top, 3)
+                                            VStack(alignment: .leading, spacing: 2) {
                                                 Text(BibleCanon.humanRefLabel(target))
                                                     .font(InterleafFonts.ui(14.5, weight: .semibold))
                                                     .foregroundStyle(p.ink)
@@ -353,12 +370,42 @@ struct PassageSheetView: View {
                                                         .font(InterleafFonts.mono(11))
                                                         .foregroundStyle(p.inkFaint)
                                                 }
+                                                if !firstSnippet.isEmpty, let first = linkedNotes.first {
+                                                    HStack(spacing: 4) {
+                                                        Text(
+                                                            first.direction == .target
+                                                                ? "\(BibleCanon.humanRefLabel(first.note.ref)): \(firstSnippet)"
+                                                                : firstSnippet
+                                                        )
+                                                        .font(InterleafFonts.serif(13))
+                                                        .foregroundStyle(p.inkSoft)
+                                                        .lineLimit(1)
+                                                        if linkedNotes.count > 1 {
+                                                            Text("+\(linkedNotes.count - 1)")
+                                                                .font(InterleafFonts.mono(10.5))
+                                                                .foregroundStyle(p.inkFaint)
+                                                        }
+                                                    }
+                                                }
                                             }
                                             Spacer(minLength: 4)
                                         }
                                         .contentShape(Rectangle())
                                     }
                                     .buttonStyle(.plain)
+
+                                    Button {
+                                        InterleafHaptics.tap()
+                                        store.pendingNotePrefill = Self.xrefLinkNotePrefill(targetRef: target)
+                                    } label: {
+                                        Image(systemName: "square.and.pencil")
+                                            .font(.system(size: 13, weight: .medium))
+                                            .foregroundStyle(p.inkFaint)
+                                            .frame(width: 30, height: 30)
+                                            .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel("Note on link to \(BibleCanon.humanRefLabel(target))")
 
                                     BlamePillView(
                                         blame: x.blame,
@@ -379,24 +426,68 @@ struct PassageSheetView: View {
                             }
 
                             ForEach(Array(details.incomingXrefs.enumerated()), id: \.element.id) { idx, x in
-                                HStack(spacing: 10) {
+                                let targetRole = x.rel != "see" ? "Incoming · \(x.rel)" : "Incoming"
+                                let linkedNotes = Self.collectLinkedNotesForPair(
+                                    artifacts: store.mergedDoc.artifacts,
+                                    anchorRef: selection.canonical,
+                                    targetRef: x.from
+                                )
+                                let firstSnippet = linkedNotes.first.map { Self.summarizeNoteSnippet($0.note.text) } ?? ""
+                                HStack(alignment: firstSnippet.isEmpty ? .center : .top, spacing: 8) {
                                     Button {
                                         InterleafHaptics.tap()
-                                        store.xrefCompare = XrefCompareTarget(anchorRef: selection.canonical, targetRef: x.from)
+                                        store.xrefCompare = XrefCompareTarget(
+                                            anchorRef: selection.canonical,
+                                            targetRef: x.from,
+                                            targetRole: targetRole
+                                        )
                                     } label: {
-                                        HStack(spacing: 8) {
+                                        HStack(alignment: .top, spacing: 8) {
                                             Image(systemName: "arrow.uturn.backward")
                                                 .font(.system(size: 11.5, weight: .medium))
                                                 .foregroundStyle(p.inkFaint)
                                                 .frame(width: 18)
-                                            Text(BibleCanon.humanRefLabel(x.from))
-                                                .font(InterleafFonts.ui(14.5, weight: .medium))
-                                                .foregroundStyle(p.inkSoft)
+                                                .padding(.top, 3)
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                Text(BibleCanon.humanRefLabel(x.from))
+                                                    .font(InterleafFonts.ui(14.5, weight: .medium))
+                                                    .foregroundStyle(p.inkSoft)
+                                                if !firstSnippet.isEmpty, let first = linkedNotes.first {
+                                                    HStack(spacing: 4) {
+                                                        Text(
+                                                            first.direction == .target
+                                                                ? "\(BibleCanon.humanRefLabel(first.note.ref)): \(firstSnippet)"
+                                                                : firstSnippet
+                                                        )
+                                                        .font(InterleafFonts.serif(13))
+                                                        .foregroundStyle(p.inkSoft)
+                                                        .lineLimit(1)
+                                                        if linkedNotes.count > 1 {
+                                                            Text("+\(linkedNotes.count - 1)")
+                                                                .font(InterleafFonts.mono(10.5))
+                                                                .foregroundStyle(p.inkFaint)
+                                                        }
+                                                    }
+                                                }
+                                            }
                                             Spacer(minLength: 4)
                                         }
                                         .contentShape(Rectangle())
                                     }
                                     .buttonStyle(.plain)
+
+                                    Button {
+                                        InterleafHaptics.tap()
+                                        store.pendingNotePrefill = Self.xrefLinkNotePrefill(targetRef: x.from)
+                                    } label: {
+                                        Image(systemName: "square.and.pencil")
+                                            .font(.system(size: 13, weight: .medium))
+                                            .foregroundStyle(p.inkFaint)
+                                            .frame(width: 30, height: 30)
+                                            .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel("Note on link to \(BibleCanon.humanRefLabel(x.from))")
 
                                     BlamePillView(
                                         blame: x.blame,
@@ -637,6 +728,21 @@ struct PassageSheetView: View {
 
     @ViewBuilder
     private func compareBody(compare: XrefCompareTarget, palette p: ThemePalette) -> some View {
+        let compareNotes = Self.collectLinkedNotesForPair(
+            artifacts: store.mergedDoc.artifacts,
+            anchorRef: compare.anchorRef,
+            targetRef: compare.targetRef
+        )
+        let linkState = Self.compareLinkState(
+            artifacts: store.mergedDoc.artifacts,
+            anchorRef: compare.anchorRef,
+            targetRef: compare.targetRef
+        )
+        let notePrefill = compare.notePrefill ?? Self.xrefLinkNotePrefill(targetRef: compare.targetRef)
+        let noteBtnLabel = compare.notePrefill != nil
+            ? "Start note"
+            : (!compareNotes.isEmpty ? "Add note" : "Note on link")
+
         VStack(spacing: 0) {
             ScrollView {
                 VStack(spacing: 10) {
@@ -654,28 +760,42 @@ struct PassageSheetView: View {
                         accentRole: true,
                         palette: p
                     )
+
+                    if !compareNotes.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            sectionEyebrow(
+                                compareNotes.count == 1 ? "NOTE ON THIS LINK" : "NOTES ON THIS LINK",
+                                count: compareNotes.count,
+                                palette: p
+                            )
+                            ForEach(compareNotes) { ln in
+                                compareLinkedNoteCard(ln, palette: p)
+                            }
+                        }
+                        .padding(.top, 6)
+                    }
                 }
                 .padding(16)
             }
             .scrollDismissesKeyboard(.interactively)
 
-            // Crisp icon-first bottom actions (Note + Link)
+            // Crisp icon-first bottom actions (Note + any missing Link directions)
             HStack(spacing: 8) {
-                if let prefill = compare.notePrefill {
-                    Button {
-                        InterleafHaptics.tap()
-                        store.pendingNotePrefill = prefill
-                        store.xrefCompare = nil
-                    } label: {
-                        Label("Start note", systemImage: "square.and.pencil")
-                            .font(InterleafFonts.ui(14.5, weight: .semibold))
-                            .foregroundStyle(p.bg)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 44)
-                            .background(p.accent, in: Capsule())
-                    }
-                    .buttonStyle(.plain)
+                Button {
+                    InterleafHaptics.tap()
+                    store.pendingNotePrefill = notePrefill
+                    store.xrefCompare = nil
+                } label: {
+                    Label(noteBtnLabel, systemImage: "square.and.pencil")
+                        .font(InterleafFonts.ui(14.5, weight: .semibold))
+                        .foregroundStyle(p.bg)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 44)
+                        .background(p.accent, in: Capsule())
+                }
+                .buttonStyle(.plain)
 
+                if !linkState.hasOut {
                     Button {
                         store.addXref(anchorRef: compare.anchorRef, targetRef: compare.targetRef, bidirectional: false)
                     } label: {
@@ -688,7 +808,9 @@ struct PassageSheetView: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Link one-way")
+                }
 
+                if !linkState.hasBidir {
                     Button {
                         store.addXref(anchorRef: compare.anchorRef, targetRef: compare.targetRef, bidirectional: true)
                     } label: {
@@ -701,31 +823,6 @@ struct PassageSheetView: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Link both ways")
-                } else {
-                    Button {
-                        store.addXref(anchorRef: compare.anchorRef, targetRef: compare.targetRef, bidirectional: false)
-                    } label: {
-                        Label("Link", systemImage: "arrow.right")
-                            .font(InterleafFonts.ui(14.5, weight: .semibold))
-                            .foregroundStyle(p.bg)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 44)
-                            .background(p.accent, in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-
-                    Button {
-                        store.addXref(anchorRef: compare.anchorRef, targetRef: compare.targetRef, bidirectional: true)
-                    } label: {
-                        Label("Both ways", systemImage: "arrow.left.arrow.right")
-                            .font(InterleafFonts.ui(14.5, weight: .semibold))
-                            .foregroundStyle(p.ink)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 44)
-                            .background(p.cardBg, in: Capsule())
-                            .overlay(Capsule().stroke(p.borderStrong, lineWidth: 1))
-                    }
-                    .buttonStyle(.plain)
                 }
             }
             .padding(.horizontal, 16)
@@ -755,6 +852,84 @@ struct PassageSheetView: View {
                 .accessibilityLabel("Open \(BibleCanon.humanRefLabel(compare.targetRef))")
             }
         }
+    }
+
+    @ViewBuilder
+    private func compareLinkedNoteCard(_ ln: LinkedPairNote, palette p: ThemePalette) -> some View {
+        let note = ln.note
+        let canEdit = ln.direction == .anchor && (note.sourceFile == nil || note.sourceFile == "study.leaf")
+        VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 5) {
+                ForEach(Array(note.text.components(separatedBy: "\n").enumerated()), id: \.offset) { _, rawLine in
+                    let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+                    if !trimmed.isEmpty {
+                        if trimmed.hasPrefix("- ") {
+                            HStack(alignment: .firstTextBaseline, spacing: 7) {
+                                Text("–")
+                                    .font(InterleafFonts.mono(12, weight: .semibold))
+                                    .foregroundStyle(p.accent)
+                                Text(LeafHighlighter.attributedNoteLine(String(trimmed.dropFirst(2)), palette: p))
+                                    .font(InterleafFonts.serif(15))
+                                    .foregroundStyle(p.ink)
+                                    .tint(p.accentInk)
+                                    .lineSpacing(3.5)
+                            }
+                        } else {
+                            Text(LeafHighlighter.attributedNoteLine(trimmed, palette: p))
+                                .font(InterleafFonts.serif(15))
+                                .foregroundStyle(p.ink)
+                                .tint(p.accentInk)
+                                .lineSpacing(3.5)
+                        }
+                    }
+                }
+            }
+
+            HStack(spacing: 8) {
+                if ln.direction == .target {
+                    Text("From \(BibleCanon.humanRefLabel(note.ref))")
+                        .font(InterleafFonts.mono(11))
+                        .foregroundStyle(p.inkFaint)
+                }
+                Spacer(minLength: 4)
+                if canEdit {
+                    Button {
+                        InterleafHaptics.tap()
+                        editingNote = note
+                        editingNoteDraft = note.text
+                        store.xrefCompare = nil
+                        Task { @MainActor in
+                            try? await Task.sleep(for: .milliseconds(160))
+                            noteEditorFocused = true
+                        }
+                    } label: {
+                        Image(systemName: "pencil")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(p.inkSoft)
+                            .frame(width: 28, height: 28)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Edit note")
+                }
+                BlamePillView(
+                    blame: note.blame,
+                    line: note.line,
+                    endLine: note.endLine,
+                    sourceFile: note.sourceFile,
+                    palette: p,
+                    onVerify: { store.verifyLine(note.line) },
+                    onDelete: ln.direction == .anchor
+                        ? { store.deleteLines(startLine: note.line, endLine: note.endLine) }
+                        : nil
+                )
+            }
+        }
+        .padding(14)
+        .background(p.cardBg, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(note.blame.isUnverifiedAi ? p.ai.opacity(0.35) : p.cardBorder, lineWidth: 1)
+        )
     }
 
     @ViewBuilder
@@ -1729,6 +1904,118 @@ struct PassageSheetView: View {
         for x in d.incomingXrefs { d.existingLinkedRefs.insert(x.from); d.existingLinkedRefs.insert(x.to) }
         for n in d.notes { for r in n.inlineRefs { d.existingLinkedRefs.insert(r) } }
         return d
+    }
+
+    struct LinkedPairNote: Identifiable {
+        enum Direction: Equatable {
+            case anchor
+            case target
+        }
+
+        let note: NoteArtifact
+        let direction: Direction
+        var id: String { note.id }
+    }
+
+    static func refsOverlap(_ a: String, _ b: String) -> Bool {
+        if a == b { return true }
+        if BibleCanon.refInScope(a, scope: b) || BibleCanon.refInScope(b, scope: a) { return true }
+        let va = BibleCanon.expandRefToVerses(a)
+        if va.isEmpty { return false }
+        let vb = BibleCanon.expandRefToVerses(b)
+        if vb.isEmpty { return false }
+        let setA = Set(va)
+        return vb.contains(where: { setA.contains($0) })
+    }
+
+    static func xrefLinkNotePrefill(targetRef: String) -> String {
+        "[[\(targetRef)]] "
+    }
+
+    static func summarizeNoteSnippet(_ text: String) -> String {
+        let lines = text.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
+        var first = ""
+        for raw in lines {
+            var line = raw.trimmingCharacters(in: .whitespaces)
+            while line.hasPrefix("-") {
+                let after = line.drop(while: { $0 == "-" })
+                if after.first == " " {
+                    line = String(after).trimmingCharacters(in: .whitespaces)
+                }
+                break
+            }
+            if !line.isEmpty {
+                first = line
+                break
+            }
+        }
+        guard !first.isEmpty else { return "" }
+        guard let regex = try? NSRegularExpression(
+            pattern: #"\[\[([A-Z0-9]{3}(?:\.\d+(?:\.\d+(?:-\d+)?)?)?)\]\]"#
+        ) else {
+            return first
+        }
+        let ns = first as NSString
+        let matches = regex.matches(in: first, range: NSRange(location: 0, length: ns.length))
+        var result = first
+        for m in matches.reversed() {
+            let refStr = ns.substring(with: m.range(at: 1))
+            let label = BibleCanon.humanRefLabel(refStr)
+            if let range = Range(m.range, in: result) {
+                result.replaceSubrange(range, with: label)
+            }
+        }
+        return result.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+    }
+
+    static func collectLinkedNotesForPair(
+        artifacts: [Artifact],
+        anchorRef: String,
+        targetRef: String
+    ) -> [LinkedPairNote] {
+        var out: [LinkedPairNote] = []
+        var seen: Set<String> = []
+        for a in artifacts {
+            guard case .note(let n) = a, !n.inlineRefs.isEmpty else { continue }
+            if refsOverlap(n.ref, anchorRef), n.inlineRefs.contains(where: { refsOverlap($0, targetRef) }) {
+                if seen.insert(n.id).inserted {
+                    out.append(LinkedPairNote(note: n, direction: .anchor))
+                }
+                continue
+            }
+            if refsOverlap(n.ref, targetRef), n.inlineRefs.contains(where: { refsOverlap($0, anchorRef) }) {
+                if seen.insert(n.id).inserted {
+                    out.append(LinkedPairNote(note: n, direction: .target))
+                }
+            }
+        }
+        return out
+    }
+
+    static func compareLinkState(
+        artifacts: [Artifact],
+        anchorRef: String,
+        targetRef: String
+    ) -> (hasOut: Bool, hasIn: Bool, hasBidir: Bool, rel: String?) {
+        var hasOut = false
+        var hasIn = false
+        var rel: String? = nil
+        for a in artifacts {
+            guard case .xref(let x) = a else { continue }
+            let fwd = refsOverlap(x.from, anchorRef) && refsOverlap(x.to, targetRef)
+            let rev = refsOverlap(x.from, targetRef) && refsOverlap(x.to, anchorRef)
+            if fwd {
+                hasOut = true
+                if x.bidirectional { hasIn = true }
+                if rel == nil && x.rel != "see" { rel = x.rel }
+            }
+            if rev {
+                hasIn = true
+                if x.bidirectional { hasOut = true }
+                if rel == nil && x.rel != "see" { rel = x.rel }
+            }
+        }
+        return (hasOut, hasIn, hasOut && hasIn, rel)
     }
 }
 

@@ -430,7 +430,11 @@ export const Msg = UiSchema.TaggedEnum({
     targetRef: Schema.String,
     bidirectional: Schema.Boolean,
   },
-  OpenXrefPreview: { anchorRef: Schema.String, targetRef: Schema.String },
+  OpenXrefPreview: {
+    anchorRef: Schema.String,
+    targetRef: Schema.String,
+    targetRole: Schema.optional(Schema.String),
+  },
   CloseXrefPreview: {},
   OpenQuickRule: {
     mode: QuickRuleMode,
