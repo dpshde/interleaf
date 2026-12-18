@@ -94,11 +94,23 @@ const WEB_ORIGINS: Record<string, ClientMetadata> = {
     icon: "https://route.bible/favicon.svg",
     homepage: "https://route.bible",
   },
+  "https://interleaf.bible": {
+    id: "interleaf",
+    name: "Interleaf",
+    icon: "https://interleaf.bible/favicon.svg",
+    homepage: "https://interleaf.bible",
+  },
+  "https://www.interleaf.bible": {
+    id: "interleaf",
+    name: "Interleaf",
+    icon: "https://interleaf.bible/favicon.svg",
+    homepage: "https://interleaf.bible",
+  },
   "https://interleaf.dpshade.workers.dev": {
     id: "interleaf",
     name: "Interleaf",
-    icon: "https://interleaf.dpshade.workers.dev/favicon.svg",
-    homepage: "https://interleaf.dpshade.workers.dev",
+    icon: "https://interleaf.bible/favicon.svg",
+    homepage: "https://interleaf.bible",
   },
   "https://vault-highlights-route-bible.dpshade.workers.dev": {
     id: "vault-highlights-route-bible.dpshade.workers.dev",
@@ -146,6 +158,10 @@ const INTERLEAF_IDS = new Set([
   "interleaf-cli",
   "dev.dpshade.interleaf",
   "interleaf://oauth/callback",
+  "interleaf.bible",
+  "https://interleaf.bible",
+  "www.interleaf.bible",
+  "https://www.interleaf.bible",
   "interleaf.dpshade.workers.dev",
   "https://interleaf.dpshade.workers.dev",
 ]);
@@ -162,7 +178,7 @@ function previewClient(origin: string): ClientMetadata | null {
   return {
     id: host,
     name: isInterleaf ? "Interleaf (preview)" : "route.bible (preview)",
-    icon: isInterleaf ? "https://interleaf.dpshade.workers.dev/favicon.svg" : "https://route.bible/favicon.svg",
+    icon: isInterleaf ? "https://interleaf.bible/favicon.svg" : "https://route.bible/favicon.svg",
     homepage: origin,
   };
 }
@@ -196,8 +212,8 @@ export function validateOAuthClient(
     return {
       id: clientId,
       name: "Interleaf",
-      icon: "https://interleaf.dpshade.workers.dev/favicon.svg",
-      homepage: "https://interleaf.dpshade.workers.dev",
+      icon: "https://interleaf.bible/favicon.svg",
+      homepage: "https://interleaf.bible",
     };
   }
 

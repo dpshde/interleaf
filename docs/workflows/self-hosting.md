@@ -42,7 +42,7 @@ External clients speak plain `.leaf` text over one resource URL (`Authorization:
 Clients with direct file access do not need the HTTP API. Read and write `.leaf` files directly against [`/SPEC.md`](/SPEC.md) and [`/vectors/v0.1.json`](/vectors/v0.1.json), or load the zero-dependency WASM wrapper:
 
 ```js
-import { loadInterleaf } from "https://interleaf.dpshade.workers.dev/interleaf-core.mjs";
+import { loadInterleaf } from "https://interleaf.bible/interleaf-core.mjs";
 
 const il = await loadInterleaf();
 const doc = il.parse(leafText);

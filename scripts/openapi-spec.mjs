@@ -26,16 +26,16 @@ export function buildOpenApiSpec(origin = "https://account.route.bible") {
       },
       contact: {
         name: "DPS Labs",
-        url: "https://interleaf.dpshade.workers.dev/contact",
+        url: "https://interleaf.bible/contact",
       },
     },
     servers: [
       { url: cleanOrigin, description: "Active Interleaf API origin" },
+      ...(cleanOrigin !== "https://interleaf.bible"
+        ? [{ url: "https://interleaf.bible", description: "Production Interleaf origin" }]
+        : []),
       ...(cleanOrigin !== "https://account.route.bible"
         ? [{ url: "https://account.route.bible", description: "Production route.bible / Interleaf account API" }]
-        : []),
-      ...(cleanOrigin !== "https://interleaf.dpshade.workers.dev"
-        ? [{ url: "https://interleaf.dpshade.workers.dev", description: "Production Interleaf Worker origin" }]
         : []),
     ],
     tags: [

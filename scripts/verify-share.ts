@@ -29,8 +29,8 @@ assert(full.artifactCount >= 5, `expected >= 5 artifacts in full study, got ${fu
 assert(full.chainCount >= 1, "expected chains preserved in full study");
 assert(full.ruleCount >= 1, "expected rules preserved in full study");
 
-const fullEncoded = await buildShareUrl(full.leafSource, "https://interleaf.dpshade.workers.dev");
-assert(fullEncoded.url.startsWith("https://interleaf.dpshade.workers.dev/s#v1."), `expected v1 compressed URL, got ${fullEncoded.url.slice(0, 50)}`);
+const fullEncoded = await buildShareUrl(full.leafSource, "https://interleaf.bible");
+assert(fullEncoded.url.startsWith("https://interleaf.bible/s#v1."), `expected v1 compressed URL, got ${fullEncoded.url.slice(0, 50)}`);
 assert(!fullEncoded.tooLarge, "example study should fit comfortably in a URL hash");
 assert(fullEncoded.hashChars < fullEncoded.rawBytes, "deflate-raw should shrink typical .leaf text");
 

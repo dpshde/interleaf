@@ -1765,13 +1765,22 @@ async function run() {
     "GET /openapi.json must bind active origin and declare /v1/leaf, /mcp, /oauth/register, and RFC 9728 metadata",
   );
   const docsOpenApiRes = await workerDefault.fetch(
-    new Request("https://interleaf.dpshade.workers.dev/docs/openapi.json"),
+    new Request("https://interleaf.bible/docs/openapi.json"),
     workerEnv,
   );
   const docsOpenApiDoc = (await docsOpenApiRes.json()) as { servers: Array<{ url: string }> };
   assert(
-    docsOpenApiRes.status === 200 && docsOpenApiDoc.servers[0]?.url === "https://interleaf.dpshade.workers.dev",
+    docsOpenApiRes.status === 200 && docsOpenApiDoc.servers[0]?.url === "https://interleaf.bible",
     "GET /docs/openapi.json must bind to request origin",
+  );
+  const wwwRedirectRes = await workerDefault.fetch(
+    new Request("https://www.interleaf.bible/docs?q=mark"),
+    workerEnv,
+  );
+  assert(
+    wwwRedirectRes.status === 301 &&
+      wwwRedirectRes.headers.get("location") === "https://interleaf.bible/docs?q=mark",
+    "www.interleaf.bible must 301 redirect to canonical https://interleaf.bible",
   );
 
   // RFC 8414 & RFC 9728 metadata discovery
@@ -2196,7 +2205,7 @@ async function run() {
     ASSETS: { fetch: async () => new Response("not found", { status: 404 }) },
   };
   const xss404Res = await workerDefault.fetch(
-    new Request("https://interleaf.dpshade.workers.dev/missing/'&<img/onerror=1>"),
+    new Request("https://interleaf.bible/missing/'&<img/onerror=1>"),
     missingAssetsEnv,
   );
   const xss404Html = await xss404Res.text();
@@ -2210,7 +2219,7 @@ async function run() {
     "404 HTML must include browser security headers",
   );
   const ghCfgRes = await workerDefault.fetch(
-    new Request("https://interleaf.dpshade.workers.dev/api/github/config"),
+    new Request("https://interleaf.bible/api/github/config"),
     workerEnv,
   );
   assert(

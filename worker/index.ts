@@ -524,6 +524,17 @@ export default {
     const accept = request.headers.get("accept") ?? "";
     const isRead = request.method === "GET" || request.method === "HEAD";
 
+    // Canonical apex redirect: www.interleaf.bible -> https://interleaf.bible
+    if (url.hostname.toLowerCase() === "www.interleaf.bible") {
+      return new Response(null, {
+        status: 301,
+        headers: {
+          location: `https://interleaf.bible${url.pathname}${url.search}`,
+          "cache-control": "public, max-age=3600",
+        },
+      });
+    }
+
     // First-party account.route.bible & legacy vault.selah.tools host redirects -> path-first route.bible UI
     const isAccountHost = isRouteBibleAccountHost(url.hostname);
     const isVaultAlias = isLegacyVaultHost(url.hostname);

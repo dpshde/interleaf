@@ -5,7 +5,7 @@ import { DOCS_CSS, DOCS_JS } from "./docs-assets.mjs";
 const ROOT = process.cwd();
 const DOCS_SRC = path.join(ROOT, "docs");
 const DOCS_OUT = path.join(ROOT, "public", "docs");
-const SITE_ORIGIN = (process.env.INTERLEAF_ORIGIN || "https://interleaf.dpshade.workers.dev").replace(/\/$/, "");
+const SITE_ORIGIN = (process.env.INTERLEAF_ORIGIN || "https://interleaf.bible").replace(/\/$/, "");
 
 function ensureDir(dir) {
   fs.mkdirSync(dir, { recursive: true });

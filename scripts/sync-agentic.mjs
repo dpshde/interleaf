@@ -75,7 +75,7 @@ fs.writeFileSync(
 );
 
 // 4. Emit openapi.json and sitemap.xml
-const SITE_ORIGIN = (process.env.INTERLEAF_ORIGIN || "https://interleaf.dpshade.workers.dev").replace(/\/$/, "");
+const SITE_ORIGIN = (process.env.INTERLEAF_ORIGIN || "https://interleaf.bible").replace(/\/$/, "");
 fs.writeFileSync(
   path.join(PUBLIC, "openapi.json"),
   JSON.stringify(buildOpenApiSpec(SITE_ORIGIN), null, 2) + "\n",
@@ -402,7 +402,7 @@ If you discover a security issue in the web reader, CLI, or parser (such as XSS,
 
 Effective date: December 16, 2026
 
-Interleaf (operated by DPS Labs at \`https://interleaf.dpshade.workers.dev\`) is built as a local-first, zero-custody tool. Your Bible study notes, highlights, cross-references, and reading logs belong to you.
+Interleaf (operated by DPS Labs at \`https://interleaf.bible\`) is built as a local-first, zero-custody tool. Your Bible study notes, highlights, cross-references, and reading logs belong to you.
 
 ## 1. Local-First Data Storage
 
@@ -431,7 +431,7 @@ If you have questions about this privacy policy, email Dylan Shade at \`dpshde@g
 `,
     bodyHtml: `<h1>Privacy Policy</h1>
       <p><em>Effective date: December 16, 2026</em></p>
-      <p>Interleaf (operated by <strong>DPS Labs</strong> at <code>https://interleaf.dpshade.workers.dev</code>) is built as a local-first, zero-custody tool. Your Bible study notes, highlights, cross-references, and reading logs belong strictly to you.</p>
+      <p>Interleaf (operated by <strong>DPS Labs</strong> at <code>https://interleaf.bible</code>) is built as a local-first, zero-custody tool. Your Bible study notes, highlights, cross-references, and reading logs belong strictly to you.</p>
       <h2>1. Local-First Data Storage</h2>
       <ul>
         <li><strong>No Interleaf accounts:</strong> Interleaf never asks for your name, email address, or password to use the web reader, Graph View, or CLI.</li>

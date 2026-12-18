@@ -20,7 +20,7 @@ set -euo pipefail
 #   ASC_KEY_PATH=""                     # Optional App Store Connect API .p8 key for headless signing
 #   ASC_KEY_ID=""
 #   ASC_ISSUER_ID=""
-#   IOS_OTA_CF_URL="https://interleaf.dpshade.workers.dev/ios" # Public base URL when using --cf
+#   IOS_OTA_CF_URL="https://interleaf.bible/ios" # Public base URL when using --cf
 #   IOS_OTA_R2_BUCKET="interleaf-ota"   # Cloudflare R2 bucket name when using --cf
 #   IOS_OTA_HOST=""                     # Tailscale DNS hostname (auto-detected if omitted)
 #   IOS_OTA_LOCAL_PORT=8448
@@ -46,7 +46,7 @@ HTTPS_PORT="${IOS_OTA_HTTPS_PORT:-8448}"
 REX_SERVER="${IOS_OTA_REX_SERVER:-}"
 REX_SESSION="${IOS_OTA_REX_SESSION:-}"
 REMOTE_DIR="${IOS_OTA_REMOTE_DIR:-interleaf-ota}"
-CF_URL="${IOS_OTA_CF_URL:-https://interleaf.dpshade.workers.dev/ios}"
+CF_URL="${IOS_OTA_CF_URL:-https://interleaf.bible/ios}"
 R2_BUCKET="${IOS_OTA_R2_BUCKET:-interleaf-ota}"
 
 BUILD_ONLY=0

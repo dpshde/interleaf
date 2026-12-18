@@ -1061,7 +1061,7 @@ export const BuildShareLink = Command.make(
           };
         }
         const origin =
-          typeof window !== "undefined" ? window.location.origin : "https://interleaf.dpshade.workers.dev";
+          typeof window !== "undefined" ? window.location.origin : "https://interleaf.bible";
         const encoded = await buildShareUrl(sliced.leafSource, origin);
         const parts: string[] = [];
         if (sliced.bookCount > 0) parts.push(`${sliced.bookCount} ${sliced.bookCount === 1 ? "book" : "books"}`);

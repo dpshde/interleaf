@@ -11,7 +11,13 @@ export default defineConfig(({ mode }) => ({
     compatibilityDate: "2026-10-15",
     entrypoint: "worker/index.ts",
     workersDev: true,
-    domains: ["account.route.bible", "vault.selah.tools", "sync.selah.tools"],
+    domains: [
+      "interleaf.bible",
+      "www.interleaf.bible",
+      "account.route.bible",
+      "vault.selah.tools",
+      "sync.selah.tools",
+    ],
     observability: {
       enabled: true,
       redactQueryString: true,

@@ -146,10 +146,12 @@ final class BibleCorpus {
 
     private static let poetryBooks: Set<String> = ["PSA", "PRO", "SNG", "LAM"]
     nonisolated private static let remotePackURLs: [URL] = [
+        URL(string: "https://interleaf.bible/data/corpus.ilpack")!,
         URL(string: "https://account.route.bible/data/corpus.ilpack")!,
         URL(string: "https://interleaf.dpshade.workers.dev/data/corpus.ilpack")!,
     ]
     nonisolated private static let remoteSearchPackURLs: [URL] = [
+        URL(string: "https://interleaf.bible/pack/search-pack.json")!,
         URL(string: "https://account.route.bible/pack/search-pack.json")!,
         URL(string: "https://interleaf.dpshade.workers.dev/pack/search-pack.json")!,
     ]

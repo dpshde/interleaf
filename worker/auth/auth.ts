@@ -1199,7 +1199,7 @@ export function oauthProtectedResourceMetadata(origin: string, resourcePath = "/
     authorization_servers: [origin],
     scopes_supported: ["leaf:read", "leaf:propose", "leaf:write"],
     bearer_methods_supported: ["header"],
-    resource_documentation: "https://interleaf.dpshade.workers.dev/docs/automate/agents",
+    resource_documentation: "https://interleaf.bible/docs/automate/agents",
   };
 }
 

@@ -221,7 +221,7 @@ async function run(): Promise<void> {
     // 4. Complete full OAuth 2.1 + PKCE S256 grant for Interleaf client on SAME userId
     const verifier = `e2e_pkce_verifier_${b64uEncode(crypto.getRandomValues(new Uint8Array(32)))}`;
     const challenge = await sha256B64u(verifier);
-    const redirectUri = "https://interleaf.dpshade.workers.dev/?rb_auth=1";
+    const redirectUri = "https://interleaf.bible/?rb_auth=1";
     const approveRes = await fetch(`${ORIGIN}/oauth/authorize`, {
       method: "POST",
       headers: {
