@@ -201,6 +201,8 @@ interface OmniEntry {
   readonly compact?: boolean;
   readonly isVerse?: boolean;
   readonly title: string;
+  readonly titleMeta?: string;
+  readonly titleLemma?: string;
   readonly subtitle?: string;
   readonly contextHint?: { readonly label: string; readonly text: string; readonly isAi?: boolean };
   readonly groupKey?: string;
@@ -1096,13 +1098,14 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
       entries.push({
         id: `strongs:${s.code}:${scopeLabel}`,
         kind: "query",
-        badge: "Strong's",
-        icon: "search",
+        badge: "",
         ctaLabel: "Search",
         section: "Strong's",
         compact: true,
         meta: countLabel,
-        title: `${primaryGloss} · ${s.code} (${s.translit} — ${s.lemma})${scopeLabel ? ` in ${scopeLabel}` : ""}`,
+        title: `${primaryGloss}${scopeLabel ? ` in ${scopeLabel}` : ""}`,
+        titleMeta: `${s.translit} · ${s.code}`,
+        titleLemma: s.lemma,
         subtitle: defPreview,
         action: Msg.OmniSetQuery({ query: qStr }),
       });
@@ -1478,14 +1481,16 @@ function renderOmniPreviewPane(
   omniData: ReturnType<typeof buildOmniEntries>,
   doc: ParsedDocument,
   tools: StudyTools | null,
+  hasCompletions: boolean,
 ) {
   const active = omniData.entries[model.omniIndex] ?? omniData.entries[0] ?? null;
   const foot = h.div.class("omni-preview-foot").children(
     h.span.children("Enter to open"),
     h.span.class("omni-preview-sep").children("·"),
     h.span.children("↑↓ Navigate"),
-    h.span.class("omni-preview-sep").children("·"),
-    h.span.children("Tab Filter"),
+    ...(hasCompletions
+      ? [h.span.class("omni-preview-sep").children("·"), h.span.children("Tab Complete")]
+      : []),
   );
 
   if (!active) {
@@ -1501,6 +1506,7 @@ function renderOmniPreviewPane(
   }
 
   let kicker = "PREVIEW";
+  let lexiconHead: { readonly lemma: string; readonly translit: string } | null = null;
   let codeLines: ReadonlyArray<{ readonly lineNo: number; readonly tokens: readonly HighlightToken[] }> = [];
   let verseRef: string | null = null;
   let verseText: string | null = null;
@@ -1650,24 +1656,15 @@ function renderOmniPreviewPane(
     const code = (parts[1] ?? "").toUpperCase();
     const scopePart = parts[2] ?? "";
     const entry = STRONGS_BY_CODE.get(code);
-    const queryStr = scopePart
-      ? `verses where ref in ${scopePart} and strongs = ${code}`
-      : `verses where strongs = ${code}`;
-    kicker = `LEXICON · ${code}${active.meta ? ` · ${active.meta.toUpperCase()}` : ""}`;
-    codeLines = [
-      {
-        lineNo: 1,
-        tokens: tools ? tools.tokenizeQueryInput(queryStr) : [{ kind: "plain", text: queryStr }],
-      },
-    ];
+    kicker = `${code}${scopePart ? ` · ${scopePart.toUpperCase()}` : ""}${active.meta ? ` · ${active.meta.toUpperCase()}` : ""}`;
     if (entry) {
+      lexiconHead = { lemma: entry.lemma, translit: entry.translit };
       noteText = entry.definition || cleanStrongsGloss(entry.gloss, entry.translit);
       const metaParts: string[] = [];
       const cg = cleanStrongsGloss(entry.gloss);
       if (cg) metaParts.push(`Rendered: ${cg}`);
       if (entry.derivation) metaParts.push(`Origin: ${entry.derivation}`);
       secondaryText = metaParts.join(" · ") || null;
-      metaTags = [`${entry.lemma} (${entry.translit})`];
     } else {
       secondaryText = active.meta ? `${active.title} — ${active.meta}` : active.title;
     }
@@ -1697,6 +1694,12 @@ function renderOmniPreviewPane(
   return h.aside.class("omni-preview-col").attr("aria-label", "Selection preview").children(
     h.div.class("omni-preview-body").children(
       h.div.class("omni-preview-kicker").children(kicker),
+      lexiconHead
+        ? h.div.class("omni-preview-lexicon").children(
+            h.span.class("omni-preview-lemma").children(lexiconHead.lemma),
+            h.span.class("omni-preview-translit").children(lexiconHead.translit),
+          )
+        : null,
       renderOmniLeafCodeBlock(h, codeLines, `opv:${active.id}`),
       verseText
         ? h.blockquote
@@ -2439,14 +2442,11 @@ export function renderOmniboxModal(
                                                     .children(entry.badge)
                                                 : null,
                                             ),
-                                            h.span.class("omni-cta-right").children(
-                                              entry.shortcut
-                                                ? h.kbd.class("omni-kbd-hint").children(entry.shortcut)
-                                                : null,
-                                              idx === model.omniIndex
-                                                ? h.span.class("omni-cta-arrow").children(icon(h, I.arrow, 13))
-                                                : null,
-                                            ),
+                                            entry.shortcut
+                                              ? h.span.class("omni-cta-right").children(
+                                                  h.kbd.class("omni-kbd-hint").children(entry.shortcut),
+                                                )
+                                              : null,
                                           ),
                                       ),
                                     ),
@@ -2525,7 +2525,10 @@ export function renderOmniboxModal(
 
                           !omniData.isEmpty && (!omniData.queryGuide || omniData.entries.length > 0)
                             ? (() => {
-                                const hasHeroCta = omniData.entries.length > 0 && omniData.entries[0].kind !== "result";
+                                const hasHeroCta =
+                                  omniData.entries.length > 0 &&
+                                  omniData.entries[0].kind !== "result" &&
+                                  !omniData.entries[0].id.startsWith("strongs:");
                                 const hero = hasHeroCta ? omniData.entries[0] : null;
                                 const listEntries = hasHeroCta ? omniData.entries.slice(1) : omniData.entries;
                                 const listOffset = hasHeroCta ? 1 : 0;
@@ -2587,12 +2590,9 @@ export function renderOmniboxModal(
                                                     )
                                                 : null,
                                             ),
-                                            hero.shortcut || model.omniIndex === 0
+                                            hero.shortcut
                                               ? h.span.class("omni-hero-right").children(
-                                                  hero.shortcut ? h.kbd.class("omni-kbd-hint").children(hero.shortcut) : null,
-                                                  model.omniIndex === 0
-                                                    ? h.span.class("omni-enter").children(icon(h, I.arrow, 13))
-                                                    : null,
+                                                  h.kbd.class("omni-kbd-hint").children(hero.shortcut),
                                                 )
                                               : null,
                                           ),
@@ -2697,6 +2697,23 @@ export function renderOmniboxModal(
                                                             `ot:${entry.id}`,
                                                           ),
                                                         ),
+                                                      entry.titleMeta
+                                                        ? h.span
+                                                            .class("omni-title-meta")
+                                                            .children(
+                                                              ...renderOmniText(
+                                                                h,
+                                                                entry.titleMeta,
+                                                                omniHighlightSpec,
+                                                                `otm:${entry.id}`,
+                                                              ),
+                                                            )
+                                                        : null,
+                                                      entry.titleLemma
+                                                        ? h.span
+                                                            .class("omni-title-lemma")
+                                                            .children(entry.titleLemma)
+                                                        : null,
                                                       entry.blame ? blamePill(h, entry.blame, entry.sourceLine, undefined, entry.sourceFile) : null,
                                                     ),
                                                     snippetText && !entry.compact
@@ -2731,16 +2748,13 @@ export function renderOmniboxModal(
                                                         )
                                                       : null,
                                                   ),
-                                                  entry.meta || entry.shortcut || idx === model.omniIndex
+                                                  entry.meta || entry.shortcut
                                                     ? h.span.class("omni-row-right").children(
                                                         entry.meta
                                                           ? h.span.class("omni-row-meta").children(entry.meta)
                                                           : null,
                                                         entry.shortcut
                                                           ? h.kbd.class("omni-kbd-hint").children(entry.shortcut)
-                                                          : null,
-                                                        idx === model.omniIndex
-                                                          ? h.span.class("omni-enter").children(icon(h, I.arrow, 13))
                                                           : null,
                                                       )
                                                     : null,
@@ -2754,7 +2768,7 @@ export function renderOmniboxModal(
                               })()
                             : null,
                         ),
-                        renderOmniPreviewPane(h, model, omniData, doc, tools),
+                        renderOmniPreviewPane(h, model, omniData, doc, tools, omniCompletions.length > 0),
                       )
                     : null,
                 ),

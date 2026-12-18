@@ -4879,6 +4879,27 @@ body.is-dock-dragging * {
   font-variant-numeric: tabular-nums;
 }
 
+.omni-preview-lexicon {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.omni-preview-lemma {
+  font-family: var(--font-serif);
+  font-size: 20px;
+  font-weight: 500;
+  line-height: 1.25;
+  color: var(--ink);
+}
+
+.omni-preview-translit {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  color: var(--ink-soft);
+}
+
 .omni-preview-code {
   margin: 0;
   padding: 10px 12px;
@@ -5688,6 +5709,20 @@ body.is-dock-dragging * {
   font-variant-numeric: tabular-nums;
 }
 
+.omni-title-meta {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--ink-soft);
+  font-variant-numeric: tabular-nums;
+}
+
+.omni-title-lemma {
+  display: none;
+  font-family: var(--font-serif);
+  font-size: 13px;
+  color: var(--ink-soft);
+}
+
 .omni-match {
   font-weight: 700;
   color: var(--ink);
@@ -5884,16 +5919,6 @@ body.is-dock-dragging * {
   color: var(--ink-faint);
   font-family: var(--font-ui);
   font-size: 11px;
-}
-
-.omni-enter {
-  color: var(--accent);
-  display: inline-flex;
-  flex-shrink: 0;
-}
-
-.omni-hero.tone-ai.is-active .omni-enter {
-  color: var(--ai);
 }
 
 /* Autocomplete Popovers */
@@ -7698,6 +7723,10 @@ body.is-dock-dragging * {
 
   .omni-preview-col {
     display: none;
+  }
+
+  .omni-title-lemma {
+    display: inline;
   }
 
   .omni-head {
