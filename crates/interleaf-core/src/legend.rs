@@ -195,12 +195,23 @@ fn collect_document_actors(source: &str) -> Vec<String> {
     out
 }
 
-fn find_active_anchor(before_line: &str) -> (Option<String>, bool) {
+fn find_active_anchor(before_line: &str) -> (Option<String>, bool, Option<usize>) {
     let mut active_anchor: Option<String> = None;
     let mut seen_body = false;
+    let mut open_note_indent: Option<usize> = None;
     for line in before_line.lines() {
         let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with("//") {
+        if trimmed.is_empty() {
+            continue;
+        }
+        let indent = line.len() - line.trim_start().len();
+        if let Some(ni) = open_note_indent {
+            if indent > ni {
+                continue;
+            }
+            open_note_indent = None;
+        }
+        if trimmed.starts_with("//") {
             continue;
         }
         if let Some(rest) = trimmed.strip_prefix('@') {
@@ -210,14 +221,16 @@ fn find_active_anchor(before_line: &str) -> (Option<String>, bool) {
                     active_anchor = Some(tok.to_string());
                 }
             }
-        } else if !line.starts_with(' ') && !line.starts_with('\t') {
+        } else if indent == 0 {
             if trimmed.starts_with("rule ") || trimmed.starts_with("chain ") {
                 seen_body = true;
                 active_anchor = None;
             }
+        } else if trimmed == "note:" || trimmed.starts_with("note: ") {
+            open_note_indent = Some(indent);
         }
     }
-    (active_anchor, seen_body)
+    (active_anchor, seen_body, open_note_indent)
 }
 
 /// Scans `line_prefix` outside quotes to detect:
@@ -974,7 +987,7 @@ fn suggest_script_keywords_inner(
         _ => None,
     };
 
-    let (active_anchor, seen_body) = find_active_anchor(before_line);
+    let (active_anchor, seen_body, open_note_indent) = find_active_anchor(before_line);
     let (partial_word, word_start_u16, word_end_u16) =
         partial_word_bounds(line_prefix, line_start_utf16, clamped_u16);
 
@@ -1003,6 +1016,55 @@ fn suggest_script_keywords_inner(
                 .with_caret_back(2),
             ],
         };
+    }
+
+    // 1b. Inside a multi-line `note:` body (indented deeper than the `note:` line)
+    let current_indent = line_prefix.len() - line_prefix.trim_start().len();
+    if let Some(ni) = open_note_indent {
+        if current_indent > ni {
+            if let Some(wl_pos) = line_prefix.rfind("[[") {
+                let after_wl = &line_prefix[wl_pos + 2..];
+                if !after_wl.contains("]]") {
+                    let rep_start = line_start_utf16 + byte_to_utf16(line_prefix, wl_pos + 2);
+                    let mut items = book_ref_items(
+                        after_wl,
+                        RefTargetMode::Wikilink,
+                        rep_start,
+                        clamped_u16,
+                        current_chapter,
+                        today,
+                        line_suffix,
+                    );
+                    let close_wl = if line_suffix.starts_with("]] ") {
+                        ScriptLegendItem::new("]]", "", "operator", "Close passage link", clamped_u16, clamped_u16)
+                            .with_caret_offset(clamped_u16 + 3)
+                    } else if line_suffix.starts_with("]]") {
+                        ScriptLegendItem::new("]]", "]] ", "operator", "Close passage link", clamped_u16, clamped_u16 + 2)
+                    } else {
+                        ScriptLegendItem::new("]]", "]] ", "operator", "Close passage link", clamped_u16, clamped_u16)
+                    };
+                    items.push(close_wl);
+                    return ScriptLegend {
+                        context: "wikilink",
+                        label: "Inline link [[…]]".to_string(),
+                        items,
+                    };
+                }
+            }
+            return ScriptLegend {
+                context: "note_body",
+                label: "Note body".to_string(),
+                items: vec![ScriptLegendItem::new(
+                    "[[…]]",
+                    "[[]] ",
+                    "sigil",
+                    "Link passage inside note",
+                    clamped_u16,
+                    clamped_u16,
+                )
+                .with_caret_back(3)],
+            };
+        }
     }
 
     let (in_quote, open_bracket) = scan_delimiters(line_prefix);
@@ -1994,5 +2056,18 @@ mod tests {
         let rel_chip = l_xtail.items.iter().find(|i| i.token == "[rel]").expect("[rel] chip");
         assert_eq!(rel_chip.insert, "[rel \"\"]");
         assert_eq!(rel_chip.caret_offset_utf16, s_xtail.encode_utf16().count() + "[rel \"".len());
+
+        // Multi-line `note:` body stays in `note_body` (offers `[[…]]`, never top-level `rule`/`v11n`)
+        let s_nb = "@DEU.26.7-9\n  note: #route-bible [date 2026-09-01]\n    - God understands our sufferings, ";
+        let l_nb = suggest_script_keywords(s_nb, s_nb.encode_utf16().count(), Some("DEU.26"), None);
+        assert_eq!(l_nb.context, "note_body");
+        assert_eq!(l_nb.items.len(), 1);
+        assert_eq!(l_nb.items[0].token, "[[…]]");
+
+        // Typing `[[` inside a multi-line `note:` body switches to `wikilink` passage suggestions
+        let s_nb_wl = "@DEU.26.7-9\n  note:\n    - See [[ROM";
+        let l_nb_wl = suggest_script_keywords(s_nb_wl, s_nb_wl.encode_utf16().count(), Some("DEU.26"), None);
+        assert_eq!(l_nb_wl.context, "wikilink");
+        assert!(l_nb_wl.items.iter().any(|i| i.token == "ROM."));
     }
 }

@@ -554,6 +554,63 @@ enum InterleafFFI {
         }
         return res
     }
+
+    nonisolated static func completeLeaf(
+        mode: String,
+        text: String,
+        cursor: Int,
+        manual: Bool = false,
+        scope: String? = nil,
+        verseRef: String? = nil,
+        currentChapter: String? = nil,
+        todayIso: String? = nil,
+        activeActor: String? = nil,
+        source: String? = nil,
+        provider: [String: Any]? = nil
+    ) -> LeafIntelliSenseResult {
+        var payload: [String: Any] = [
+            "mode": mode,
+            "text": text,
+            "cursor": max(0, cursor),
+            "manual": manual,
+        ]
+        if let scope, !scope.isEmpty { payload["scope"] = scope }
+        if let verseRef, !verseRef.isEmpty { payload["verseRef"] = verseRef }
+        if let currentChapter, !currentChapter.isEmpty { payload["currentChapter"] = currentChapter }
+        if let todayIso, !todayIso.isEmpty { payload["todayIso"] = todayIso }
+        if let activeActor, !activeActor.isEmpty { payload["activeActor"] = activeActor }
+        if let source, !source.isEmpty { payload["source"] = source }
+        if let provider, !provider.isEmpty { payload["provider"] = provider }
+        guard let str = encodeJSON(payload) else {
+            return LeafIntelliSenseResult(context: "none", label: "", items: [])
+        }
+        let out = str.withCString { takeString(interleaf_complete_leaf($0)) }
+        guard let outData = out.data(using: .utf8),
+              let res = try? decoder.decode(LeafIntelliSenseResult.self, from: outData)
+        else {
+            return LeafIntelliSenseResult(context: "none", label: "", items: [])
+        }
+        return res
+    }
+}
+
+struct LeafIntelliSenseItem: Codable, Sendable, Hashable, Identifiable {
+    var id: String { "\(label):\(replaceStart):\(replaceEnd)" }
+    let label: String
+    let insertText: String
+    let detail: String
+    let kind: String
+    let styleName: String?
+    let replaceStart: Int
+    let replaceEnd: Int
+    let caretOffset: Int
+    let chain: Bool
+}
+
+struct LeafIntelliSenseResult: Codable, Sendable, Hashable {
+    let context: String
+    let label: String
+    let items: [LeafIntelliSenseItem]
 }
 
 struct CoreScriptureSearchHit: Codable, Sendable, Hashable, Identifiable {

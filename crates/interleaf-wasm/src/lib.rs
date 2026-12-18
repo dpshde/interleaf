@@ -3,7 +3,7 @@ use interleaf_core::json::{
 };
 use interleaf_core::{
     apply_mutation_json, apply_tag_rules_with_corpus, books_catalog_json, build_verse_range,
-    canonicalize_document, combine_documents_to_source, compare_canonical_ref,
+    canonicalize_document, combine_documents_to_source, compare_canonical_ref, complete_leaf_json,
     computed_rule_marks_to_json, describe_leaf_commit, describe_leaf_commit_to_json,
     eng_book_verse_counts, evaluate_query_with_index, evaluate_rules_with_corpus,
     expand_ref_to_verses, format_document, has_semantic_leaf_changes, human_ref_label, lift_query,
@@ -706,6 +706,12 @@ pub extern "C" fn wasm_eng_verse_counts(_ptr: *const u8, _len: usize) -> *mut u8
 pub extern "C" fn wasm_suggest_script_keywords(ptr: *const u8, len: usize) -> *mut u8 {
     let raw = read_input(ptr, len);
     write_output(&suggest_script_keywords_json(raw))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_complete_leaf(ptr: *const u8, len: usize) -> *mut u8 {
+    let raw = read_input(ptr, len);
+    write_output(&complete_leaf_json(raw))
 }
 
 #[unsafe(no_mangle)]

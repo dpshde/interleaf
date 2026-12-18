@@ -38,7 +38,8 @@ import {
 } from "../core/parser";
 import { matchStrongsForPhrase } from "../core/query";
 import { describeQuickRule, isUnverifiedAi } from "../core/omnibox-clauses";
-import type { StudyTools } from "../study-tools-types";
+import { completeLeaf, isWasmReady } from "../core/wasm-bridge";
+import type { CompletionResult, StudyTools } from "../study-tools-types";
 import { getStudyTools } from "../study-tools-loader";
 import {
   activeHumanActor,
@@ -56,7 +57,7 @@ import {
   type Model,
   Msg,
   persistSourceCmds,
-  renderAcList,
+  renderIntelliSensePopover,
   renderNoteInlineSegments,
   SWATCHES,
 } from "./def";
@@ -118,7 +119,49 @@ function summarizeTouchDates(
     }));
 }
 
-export type PassageMsgTag = "VersePointerDown" | "OpenVerseDock" | "SelectScopeRef" | "StartChapterNote" | "OpenStarterCompare" | "VersePointerEnter" | "DocumentPointerUp" | "CapturedPhrase" | "ClearPhrase" | "ClearSelection" | "ToggleTouchHistory" | "StartEditNote" | "EditNoteInput" | "SaveEditNote" | "CancelEditNote" | "InlineInput" | "InlineOpenSlash" | "InlineCompleteMove" | "InlineCompleteAccept" | "InlineCompleteClose" | "SubmitInline" | "QuickMark" | "QuickAddXref" | "OpenXrefPreview" | "CloseXrefPreview" | "OpenQuickRule" | "SetQuickRuleScope" | "SetQuickRuleMode" | "CloseQuickRule" | "ApplyQuickRule" | "MarkReadToday" | "QuickAddChapterNote";
+function computeInlineIntelliSense(
+  model: Model,
+  verseRef: string,
+  value: string,
+  cursor: number,
+  manual: boolean,
+  todayIso: string,
+  tools: StudyTools | null,
+): CompletionResult {
+  const ws = getDerivedWorkspace(model.source, model.layers, model.translation);
+  const me = activeHumanActor(model);
+  if (tools) {
+    return tools.completeInlineVerseRich(value, cursor, verseRef, model.translation, demoStudyProvider, {
+      tags: ws.allTags,
+      chains: ws.doc.chains.map((c) => c.name),
+      plans: ws.allPlans,
+      activeActor: me,
+      todayIso,
+      manual,
+      source: model.source,
+    });
+  }
+  if (!isWasmReady()) return { context: "none", label: "", items: [] };
+  return completeLeaf({
+    mode: "inline",
+    text: value,
+    cursor,
+    manual,
+    verseRef,
+    currentChapter: model.currentChapter,
+    todayIso,
+    activeActor: me,
+    source: model.source,
+    provider: {
+      activeTranslation: model.translation,
+      tags: ws.allTags,
+      chains: ws.doc.chains.map((c) => c.name),
+      plans: ws.allPlans,
+    },
+  });
+}
+
+export type PassageMsgTag = "VersePointerDown" | "OpenVerseDock" | "SelectScopeRef" | "StartChapterNote" | "OpenStarterCompare" | "VersePointerEnter" | "DocumentPointerUp" | "CapturedPhrase" | "ClearPhrase" | "ClearSelection" | "ToggleTouchHistory" | "StartEditNote" | "EditNoteInput" | "SaveEditNote" | "CancelEditNote" | "InlineInput" | "InlineOpenSlash" | "InlineCompleteTrigger" | "InlineCompleteMove" | "InlineCompleteAccept" | "InlineCompleteClose" | "SubmitInline" | "QuickMark" | "QuickAddXref" | "OpenXrefPreview" | "CloseXrefPreview" | "OpenQuickRule" | "SetQuickRuleScope" | "SetQuickRuleMode" | "CloseQuickRule" | "ApplyQuickRule" | "MarkReadToday" | "QuickAddChapterNote";
 
 export const passageModalHandlers: AppHandlerMap<PassageMsgTag> = {
   VersePointerDown: ($, { ref, shift }) => {
@@ -305,16 +348,15 @@ export const passageModalHandlers: AppHandlerMap<PassageMsgTag> = {
   InlineInput: ($, { value, cursor }) => {
     const sel = activeSelection($.model);
     const tools = getStudyTools();
-    const ws = getDerivedWorkspace($.model.source, $.model.layers, $.model.translation);
-    const ctx = { tags: ws.allTags, chains: ws.doc.chains.map((c) => c.name), plans: ws.allPlans };
-    const items =
-      sel && tools
-        ? tools.completeInlineVerseInput(value, cursor, sel.canonical, $.model.translation, demoStudyProvider, ctx)
-        : [];
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const res = sel
+      ? computeInlineIntelliSense($.model, sel.canonical, value, cursor, false, todayIso, tools)
+      : { context: "none", label: "", items: [] };
     return $.evolve({
       inlineDraft: value,
       inlineCursor: cursor,
-      inlineCompleteOpen: items.length > 0 && value.trim().length > 0,
+      inlineCompleteOpen: res.items.length > 0 && value.trim().length > 0,
+      inlineCompleteManual: false,
       inlineCompleteIndex: 0,
     });
   },
@@ -323,24 +365,45 @@ export const passageModalHandlers: AppHandlerMap<PassageMsgTag> = {
       inlineDraft: "/",
       inlineCursor: 1,
       inlineCompleteOpen: true,
+      inlineCompleteManual: false,
       inlineCompleteIndex: 0,
     }).run(
       HtmlCommand.focus(InlineInputRef, () => Msg.Noop()),
       HtmlCommand.select(InlineInputRef, () => Msg.Noop(), { start: 1, end: 1 }),
     ),
-  InlineCompleteMove: ($, { delta }) => {
+  InlineCompleteTrigger: ($) => {
     const sel = activeSelection($.model);
+    if (!sel) return $.model;
     const tools = getStudyTools();
-    if (!sel || !tools) return $.model;
-    const ws = getDerivedWorkspace($.model.source, $.model.layers, $.model.translation);
-    const ctx = { tags: ws.allTags, chains: ws.doc.chains.map((c) => c.name), plans: ws.allPlans };
-    const items = tools.completeInlineVerseInput(
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const res = computeInlineIntelliSense(
+      $.model,
+      sel.canonical,
       $.model.inlineDraft,
       $.model.inlineCursor,
+      true,
+      todayIso,
+      tools,
+    );
+    return $.evolve({
+      inlineCompleteOpen: res.items.length > 0,
+      inlineCompleteManual: res.items.length > 0,
+      inlineCompleteIndex: 0,
+    });
+  },
+  InlineCompleteMove: ($, { delta }) => {
+    const sel = activeSelection($.model);
+    if (!sel) return $.model;
+    const tools = getStudyTools();
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const { items } = computeInlineIntelliSense(
+      $.model,
       sel.canonical,
-      $.model.translation,
-      demoStudyProvider,
-      ctx,
+      $.model.inlineDraft,
+      $.model.inlineCursor,
+      $.model.inlineCompleteManual,
+      todayIso,
+      tools,
     );
     if (items.length === 0) return $.model;
     return $.evolve({
@@ -349,50 +412,49 @@ export const passageModalHandlers: AppHandlerMap<PassageMsgTag> = {
   },
   InlineCompleteAccept: ($, { index }) => {
     const sel = activeSelection($.model);
+    if (!sel) return $.model;
     const tools = getStudyTools();
-    if (!sel || !tools) return $.model;
-    const ws = getDerivedWorkspace($.model.source, $.model.layers, $.model.translation);
-    const ctx = { tags: ws.allTags, chains: ws.doc.chains.map((c) => c.name), plans: ws.allPlans };
-    const items = tools.completeInlineVerseInput(
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const { items } = computeInlineIntelliSense(
+      $.model,
+      sel.canonical,
       $.model.inlineDraft,
       $.model.inlineCursor,
-      sel.canonical,
-      $.model.translation,
-      demoStudyProvider,
-      ctx,
+      $.model.inlineCompleteManual,
+      todayIso,
+      tools,
     );
     const picked = items[index] ?? items[0];
-    if (!picked) return $.evolve({ inlineCompleteOpen: false });
-    const nextVal =
-      $.model.inlineDraft.slice(0, picked.replaceStart) +
-      picked.insertText +
-      $.model.inlineDraft.slice(picked.replaceEnd);
-    const nextCur = picked.replaceStart + picked.insertText.length;
-    const nextItems = tools.completeInlineVerseInput(
+    if (!picked) {
+      return $.evolve({ inlineCompleteOpen: false, inlineCompleteManual: false, inlineCompleteIndex: 0 });
+    }
+    const start = Math.max(0, Math.min(picked.replaceStart, $.model.inlineDraft.length));
+    const end = Math.max(start, Math.min(picked.replaceEnd, $.model.inlineDraft.length));
+    const nextVal = $.model.inlineDraft.slice(0, start) + picked.insertText + $.model.inlineDraft.slice(end);
+    const nextCur = Math.max(0, Math.min(picked.caretOffset, nextVal.length));
+    const { items: nextItems } = computeInlineIntelliSense(
+      $.model,
+      sel.canonical,
       nextVal,
       nextCur,
-      sel.canonical,
-      $.model.translation,
-      demoStudyProvider,
-      ctx,
+      false,
+      todayIso,
+      tools,
     );
-    const keepOpen =
-      nextItems.length > 0 &&
-      (picked.insertText.endsWith(" ") ||
-        picked.insertText.endsWith('"') ||
-        picked.insertText.endsWith("#") ||
-        picked.insertText.endsWith("["));
+    const keepOpen = picked.chain && nextItems.length > 0;
     return $.evolve({
       inlineDraft: nextVal,
       inlineCursor: nextCur,
       inlineCompleteOpen: keepOpen,
+      inlineCompleteManual: false,
       inlineCompleteIndex: 0,
     }).run(
       HtmlCommand.focus(InlineInputRef, () => Msg.Noop()),
       HtmlCommand.select(InlineInputRef, () => Msg.Noop(), { start: nextCur, end: nextCur }),
     );
   },
-  InlineCompleteClose: ($) => $.evolve({ inlineCompleteOpen: false }),
+  InlineCompleteClose: ($) =>
+    $.evolve({ inlineCompleteOpen: false, inlineCompleteManual: false, inlineCompleteIndex: 0 }),
   SubmitInline: ($) => {
     const sel = activeSelection($.model);
     const draft = $.model.inlineDraft.trim();
@@ -772,18 +834,19 @@ export function renderPassageModal(
         )
       : undefined;
 
-    const inlineCtx = { tags: allTags, chains: doc.chains.map((c) => c.name), plans: allPlans };
-    const inlineCompletions =
-      model.inlineCompleteOpen && sel && tools
-        ? tools.completeInlineVerseInput(
+    const inlineIntelliSense: CompletionResult =
+      model.inlineCompleteOpen && sel
+        ? computeInlineIntelliSense(
+            model,
+            sel.canonical,
             model.inlineDraft,
             model.inlineCursor,
-            sel.canonical,
-            model.translation,
-            demoStudyProvider,
-            inlineCtx,
+            model.inlineCompleteManual,
+            todayIso,
+            tools,
           )
-        : [];
+        : { context: "none", label: "", items: [] };
+    const inlineCompletions = inlineIntelliSense.items;
     const inlineIntent =
       sel && model.inlineDraft.trim() && tools ? tools.detectInlineIntent(model.inlineDraft) : null;
     const inlineHint =
@@ -1310,8 +1373,14 @@ export function renderPassageModal(
                         )
                         .on(
                           "keydown",
-                          ({ key, shift, composing }) => {
+                          ({ key, shift, ctrl, alt, meta, composing }) => {
                             if (composing) return undefined;
+                            if (
+                              (ctrl && (key === " " || key === "Spacebar") && !meta && !alt) ||
+                              (alt && key === "Escape" && !meta && !ctrl)
+                            ) {
+                              return Msg.InlineCompleteTrigger();
+                            }
                             if (inlineCompletions.length > 0) {
                               if (key === "ArrowDown") return Msg.InlineCompleteMove({ delta: 1 });
                               if (key === "ArrowUp") return Msg.InlineCompleteMove({ delta: -1 });
@@ -1338,16 +1407,16 @@ export function renderPassageModal(
                       : h.button
                           .class("slash-btn")
                           .attr("type", "button")
-                          .attr("title", "Open passage commands (/mark, /xref, /tag, /chain, /blame)")
+                          .attr("title", "Open passage commands (/mark, /xref, /tag, /link, /chain, /read, /blame) or press Ctrl+Space")
                           .on("click", Msg.InlineOpenSlash())
                           .children("/"),
                   ),
-                renderAcList(
+                renderIntelliSensePopover(
                   h,
-                  inlineCompletions,
+                  inlineIntelliSense,
                   model.inlineCompleteIndex,
                   (i) => Msg.InlineCompleteAccept({ index: i }),
-                  "ac-up",
+                  { extraClass: "is-inline-up" },
                 ),
                 inlineHint
                   ? h.div.class("dock-guide-hint").children(

@@ -1,10 +1,10 @@
-node_modules/
+node_modules
 dist/
 .cloudflare/
 .wrangler/
 public/
 target/
-crates/target/
+crates/target
 crates/*/target/
 cli/bin/
 cli/dist/

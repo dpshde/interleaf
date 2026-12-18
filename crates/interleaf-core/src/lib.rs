@@ -1,4 +1,5 @@
 pub mod commit_diff;
+pub mod intellisense;
 pub mod json;
 pub mod legend;
 pub mod mutations;
@@ -14,6 +15,10 @@ pub use commit_diff::{
     diff_leaf_for_commit, format_readable_ref, is_auto_or_generic_commit_message,
     resolve_commit_message, HeaderChange, LeafCommitDescription, LeafCommitDiff, MarkEntry,
     NoteEntry, ReadEntry, XrefEntry,
+};
+pub use intellisense::{
+    complete_leaf, complete_leaf_json, IntelliSenseItem, IntelliSenseMode, IntelliSenseProvider,
+    IntelliSenseRequest, IntelliSenseResult,
 };
 pub use json::{
     parse_json, push_hex4, push_json_escaped, push_json_opt_str, push_json_str_array,

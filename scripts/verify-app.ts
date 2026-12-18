@@ -5,7 +5,7 @@ import { Effect } from "effect";
 import { HtmlServer } from "effect/ui/html";
 import { App, resolveNearestDockEdge } from "../src/App";
 import { collectPassageTags } from "../src/app/passage-modal";
-import { lineStartOffset } from "../src/app/script-drawer";
+import { computeEditorIntelliSense, lineStartOffset } from "../src/app/script-drawer";
 import { guideDocumentDiagnostics } from "../src/core/guide";
 import { ensureStudyTools } from "../src/study-tools-loader";
 import { summarizeDiffHunks } from "../src/core/diff";
@@ -329,6 +329,136 @@ assert(
 );
 const backToReader = step(orderOpen, { _tag: "SetViewMode", mode: "reader" }).model;
 assert(backToReader.viewMode === "reader" && backToReader.openPanel === "none", "SetViewMode(reader) returns to Reader and closes order popover");
+
+// Web IntelliSense: auto-trigger vs prose silence, manual Ctrl+Space, arrow nav, accept & chaining
+const loadedTools = await ensureStudyTools();
+const noteProse = "@DEU.26.7-9\n  note: #route-bible [date 2026-09-01]\n    - God understands our sufferings, ";
+const noteProseIs = computeEditorIntelliSense(
+  noteProse,
+  noteProse.length,
+  "BSB",
+  { currentChapter: "DEU.26", tags: [], plans: [], activeActor: "human:dylan" },
+  "all",
+  "2026-12-18",
+  loadedTools,
+  false,
+);
+assert(noteProseIs.items.length === 0, "IntelliSense stays silent on commas inside multi-line note: prose");
+
+const noteInProse = "@DEU.26.7-9\n  note:\n    -- This likely manifests in ";
+const noteInProseIs = computeEditorIntelliSense(
+  noteInProse,
+  noteInProse.length,
+  "BSB",
+  { currentChapter: "DEU.26", tags: [], plans: [], activeActor: "human:dylan" },
+  "all",
+  "2026-12-18",
+  loadedTools,
+  false,
+);
+assert(noteInProseIs.items.length === 0, "IntelliSense stays silent on the word 'in' inside multi-line note: prose");
+
+const noteWl = "@DEU.26.7-9\n  note:\n    - See [[ROM";
+const noteWlIs = computeEditorIntelliSense(
+  noteWl,
+  noteWl.length,
+  "BSB",
+  { currentChapter: "DEU.26", tags: [], plans: [], activeActor: "human:dylan" },
+  "all",
+  "2026-12-18",
+  loadedTools,
+  false,
+);
+assert(noteWlIs.items.some((i) => i.label.startsWith("ROM")), "IntelliSense triggers inline [[REF]] inside multi-line note: prose");
+
+let isModel = step(booted.model, { _tag: "SetViewMode", mode: "raw" }).model;
+isModel = step(isModel, { _tag: "SetScriptScope", scope: "all" }).model;
+isModel = step(isModel, { _tag: "EditorInput", value: "", cursor: 0 }).model;
+assert(!isModel.editorCompleteOpen, "IntelliSense stays closed on empty column-0 line");
+
+isModel = step(isModel, { _tag: "EditorCompleteTrigger" }).model;
+assert(isModel.editorCompleteOpen && isModel.editorCompleteManual, "Ctrl+Space manually opens IntelliSense on blank line");
+
+isModel = step(isModel, { _tag: "EditorCompleteMove", delta: 1 }).model;
+assert(isModel.editorCompleteIndex === 1, "ArrowDown advances IntelliSense selection");
+
+isModel = step(isModel, { _tag: "EditorCompleteClose" }).model;
+assert(!isModel.editorCompleteOpen && !isModel.editorCompleteManual, "Escape closes IntelliSense");
+
+isModel = step(isModel, { _tag: "EditorInput", value: "Haggai 1", cursor: 8 }).model;
+assert(
+  isModel.editorCompleteOpen && !isModel.editorCompleteManual,
+  "Typing bare grab-bcv `Haggai 1` at col 0 auto-opens IntelliSense",
+);
+isModel = step(isModel, { _tag: "EditorCompleteAccept", index: 0 }).model;
+assert(
+  isModel.source === "@HAG.1\n  " && isModel.editorCompleteOpen,
+  "Accepting grab-bcv rec swaps `Haggai 1` inline to `@HAG.1\\n  ` and chains into statement IntelliSense",
+);
+
+isModel = step(isModel, { _tag: "EditorInput", value: "@ROM.8.1\n  ma", cursor: 13 }).model;
+assert(isModel.editorCompleteOpen && !isModel.editorCompleteManual, "Typing `ma` inside @REF block auto-opens IntelliSense");
+
+isModel = step(isModel, { _tag: "EditorCompleteAccept", index: 0 }).model;
+assert(
+  isModel.source.includes("@ROM.8.1\n  mark ") && isModel.editorCompleteOpen,
+  "Accepting `mark` inserts `mark ` and chains directly into highlight style IntelliSense",
+);
+
+isModel = step(isModel, { _tag: "EditorFocusChanged", focused: false }).model;
+assert(!isModel.editorCompleteOpen, "Blurring Raw editor closes IntelliSense");
+
+const blurredStep = step({ ...isModel, editorFocused: true }, { _tag: "EditorBlur" });
+assert(
+  !blurredStep.model.editorFocused && !blurredStep.model.editorCompleteOpen && blurredStep.commands.length === 1,
+  "Pressing Escape in focused Raw script blurs textarea so R toggles back to Reader",
+);
+
+// Notes `/` inline composer IntelliSense: slash palette, chained /mark -> style -> phrase, /link -> [[|]], prose silence
+let notesModel = step(booted.model, { _tag: "OpenVerseDock", ref: "ROM.8.1" }).model;
+notesModel = step(notesModel, { _tag: "InlineOpenSlash" }).model;
+assert(notesModel.inlineDraft === "/" && notesModel.inlineCompleteOpen, "InlineOpenSlash opens `/` IntelliSense");
+notesModel = step(notesModel, { _tag: "InlineCompleteAccept", index: 0 }).model;
+assert(
+  notesModel.inlineDraft === "mark " && notesModel.inlineCompleteOpen,
+  "Accepting `/mark` inserts `mark ` and chains directly into highlight style IntelliSense",
+);
+notesModel = step(notesModel, { _tag: "InlineCompleteAccept", index: 0 }).model;
+assert(
+  notesModel.inlineDraft === "mark gold " && notesModel.inlineCompleteOpen,
+  "Accepting `gold` chains into verse phrase IntelliSense",
+);
+notesModel = step(notesModel, {
+  _tag: "InlineInput",
+  value: "God understands our sufferings, in different ways",
+  cursor: 49,
+}).model;
+assert(!notesModel.inlineCompleteOpen, "Plain prose in Notes composer never auto-triggers IntelliSense");
+notesModel = step(notesModel, { _tag: "InlineCompleteTrigger" }).model;
+assert(
+  notesModel.inlineCompleteOpen && notesModel.inlineCompleteManual,
+  "Ctrl+Space in Notes composer opens manual inline IntelliSense",
+);
+notesModel = step(notesModel, { _tag: "InlineInput", value: "/li", cursor: 3 }).model;
+notesModel = step(notesModel, { _tag: "InlineCompleteAccept", index: 0 }).model;
+assert(
+  notesModel.inlineDraft === "[[]] " && notesModel.inlineCursor === 2 && notesModel.inlineCompleteOpen,
+  "Accepting `/link` places caret inside [[|]] and chains into passage ref IntelliSense",
+);
+notesModel = step(notesModel, { _tag: "InlineInput", value: "Echoes Mat 6:33", cursor: 15 }).model;
+assert(notesModel.inlineCompleteOpen, "Typing grab-bcv ref in Notes prose auto-opens inline swap IntelliSense");
+notesModel = step(notesModel, { _tag: "InlineCompleteAccept", index: 0 }).model;
+assert(
+  notesModel.inlineDraft === "Echoes [[MAT.6.33]] ",
+  "Accepting grab-bcv rec in Notes prose swaps `Mat 6:33` inline to `[[MAT.6.33]] `",
+);
+notesModel = step(notesModel, { _tag: "InlineInput", value: "Echoes Rom 8:1", cursor: 14 }).model;
+assert(notesModel.inlineCompleteOpen, "Typing Rom 8:1 in Notes prose opens link + Quote expansion IntelliSense");
+notesModel = step(notesModel, { _tag: "InlineCompleteAccept", index: 1 }).model;
+assert(
+  notesModel.inlineDraft.startsWith("Echoes “") && notesModel.inlineDraft.includes("no condemnation") && notesModel.inlineDraft.endsWith("([[ROM.8.1]]) "),
+  `Accepting Quote expansion inserts full Scripture quote inline (got: ${notesModel.inlineDraft})`,
+);
 
 let chapPick = step(backToReader, { _tag: "TogglePanel", panel: "chapter" }).model;
 assert(chapPick.openPanel === "chapter" && chapPick.chapterPickerBook === null, "Chapter picker opens at Book grid");

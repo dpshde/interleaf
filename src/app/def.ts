@@ -47,6 +47,7 @@ import { isUnverifiedAi } from "../core/omnibox-clauses";
 import { PRESETS } from "../core/presets";
 import type {
   CompletionItem,
+  CompletionResult,
   HighlightToken,
   QueryCompleteContext,
   StudyTools,
@@ -253,6 +254,7 @@ export const Model = Schema.Struct({
   inlineDraft: Schema.String,
   inlineCursor: Schema.Number,
   inlineCompleteOpen: Schema.Boolean,
+  inlineCompleteManual: Schema.Boolean,
   inlineCompleteIndex: Schema.Number,
   // ⌘K Omnibox
   omniInput: Schema.String,
@@ -279,6 +281,7 @@ export const Model = Schema.Struct({
   editorCursor: Schema.Number,
   editorFocused: Schema.Boolean,
   editorCompleteOpen: Schema.Boolean,
+  editorCompleteManual: Schema.Boolean,
   editorCompleteIndex: Schema.Number,
   findOpen: Schema.Boolean,
   findReplaceExpanded: Schema.Boolean,
@@ -410,6 +413,7 @@ export const Msg = UiSchema.TaggedEnum({
   // Inline Bear composer for the selected verse(s)
   InlineInput: { value: Schema.String, cursor: Schema.Number },
   InlineOpenSlash: {},
+  InlineCompleteTrigger: {},
   InlineCompleteMove: { delta: Schema.Number },
   InlineCompleteAccept: { index: Schema.Number },
   InlineCompleteClose: {},
@@ -465,14 +469,10 @@ export const Msg = UiSchema.TaggedEnum({
   EditorInput: { value: Schema.String, cursor: Schema.Number },
   EditorCursorMoved: { cursor: Schema.Number },
   EditorFocusChanged: { focused: Schema.Boolean },
-  EditorInsertLegendToken: {
-    insert: Schema.String,
-    replaceStart: Schema.Number,
-    replaceEnd: Schema.Number,
-    caretOffset: Schema.optional(Schema.Number),
-  },
+  EditorBlur: {},
   EditorCompleteMove: { delta: Schema.Number },
   EditorCompleteAccept: { index: Schema.Number },
+  EditorCompleteTrigger: {},
   EditorCompleteClose: {},
   OpenScriptFind: { withReplace: Schema.Boolean },
   CloseScriptFind: {},
@@ -1256,25 +1256,91 @@ export function renderNoteInlineSegments(
   return parts;
 }
 
-export function renderAcList(
+function intelliSenseKindBadge(h: Html.H<Msg>, item: CompletionItem) {
+  if (item.kind === "style" && item.styleName) {
+    return h.span
+      .class("is-kind-swatch", `is-style-${item.styleName}`)
+      .attr("aria-hidden", "true");
+  }
+  const isAi = item.kind === "actor" && item.label.startsWith("ai:");
+  const badgeText =
+    item.label.startsWith("/")
+      ? "/"
+      : item.kind === "sigil"
+        ? item.label.startsWith("@")
+          ? "@"
+          : item.label.startsWith("#")
+            ? "#"
+            : item.label.startsWith("[")
+              ? "[["
+              : "§"
+        : item.kind === "ref"
+          ? "§"
+          : item.kind === "strongs"
+            ? "Ω"
+            : item.kind === "meta"
+              ? "[]"
+              : item.kind === "field"
+                ? "f"
+                : item.kind === "actor"
+                  ? isAi
+                    ? "ai"
+                    : "by"
+                  : item.kind === "operator"
+                    ? "op"
+                    : item.kind === "quote"
+                      ? "“"
+                      : item.kind === "value"
+                        ? item.label === "today" || /^\d{4}-\d{2}-\d{2}$/.test(item.label)
+                          ? "dt"
+                          : "="
+                        : "kw";
+  return h.span
+    .class("is-kind-badge", `is-kind-${item.kind}`, isAi && "is-ai")
+    .attr("aria-hidden", "true")
+    .children(badgeText);
+}
+
+export function renderIntelliSensePopover(
   h: Html.H<Msg>,
-  items: readonly CompletionItem[],
+  result: CompletionResult,
   activeIdx: number,
   onPick: (i: number) => Msg,
-  extra = "",
+  opts: {
+    readonly extraClass?: string | false;
+    readonly style?: string;
+    readonly maxItems?: number;
+  } = {},
 ) {
+  const items = result.items.slice(0, opts.maxItems ?? 8);
   if (items.length === 0) return null;
-  return h.div.class("ac-list", extra).attr("role", "listbox").children(
-    ...items.slice(0, 6).map((item, i) =>
-      h.button
-        .key(`ac:${i}:${item.label}`)
-        .class("ac-opt", i === activeIdx && "is-active")
-        .attr("type", "button")
-        .on("mousedown", onPick(i), { preventDefault: true })
-        .children(
-          h.span.class("ac-main").children(item.label),
-          h.span.class("ac-sub").children(item.detail),
-        ),
+  const clampedActive = Math.max(0, Math.min(activeIdx, items.length - 1));
+  const ctxLabel = result.label || "Syntax";
+  const box = h.div
+    .class("intellisense-pop", opts.extraClass || false)
+    .attr("role", "listbox")
+    .attr("aria-label", `Syntax suggestions: ${ctxLabel}`);
+  const styledBox = opts.style ? box.attr("style", opts.style) : box;
+  return styledBox.children(
+    h.div.class("intellisense-list").children(
+      ...items.map((item, i) =>
+        h.button
+          .key(`is:${i}:${item.label}:${item.replaceStart}`)
+          .class("is-opt", i === clampedActive && "is-active")
+          .attr("type", "button")
+          .attr("role", "option")
+          .attr("aria-selected", i === clampedActive ? "true" : "false")
+          .on("mousedown", onPick(i), { preventDefault: true })
+          .children(
+            intelliSenseKindBadge(h, item),
+            h.span.class("is-label").children(item.label),
+            h.span.class("is-detail").children(item.detail),
+          ),
+      ),
+    ),
+    h.div.class("intellisense-foot").children(
+      h.span.class("is-ctx").children(ctxLabel),
+      h.span.class("is-keys").attr("aria-hidden", "true").children("↑↓ · Tab/↵ · Esc"),
     ),
   );
 }
@@ -1607,7 +1673,9 @@ export function buildJumpToRefTransition(model: Model, ref: string) {
       inlineDraft: "",
       inlineCursor: 0,
       inlineCompleteOpen: false,
+      inlineCompleteManual: false,
       editorCompleteOpen: false,
+      editorCompleteManual: false,
     },
     cmds,
   };

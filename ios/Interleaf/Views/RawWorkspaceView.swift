@@ -175,24 +175,64 @@ struct RawWorkspaceView: View {
                 isEditing: isEditing,
                 jumpedLine: jumpedDiagLine
             )
-            let legend = InterleafFFI.suggestScriptKeywords(
-                source: activeText,
-                cursor: cursorUTF16,
-                currentChapter: store.currentChapter,
-                todayIso: Self.isoDayFormatter.string(from: Date()),
-                scope: store.rawScope.rawValue
-            )
+            let activeLineText: String = {
+                let ns = activeText as NSString
+                let clamped = max(0, min(cursorUTF16, ns.length))
+                let prefix = ns.substring(to: clamped)
+                if let nl = prefix.lastIndex(of: "\n") {
+                    return String(prefix[prefix.index(after: nl)...])
+                }
+                return prefix
+            }()
+            let intelliSense: LeafIntelliSenseResult = {
+                var verseTexts: [String: String] = [:]
+                for ref in BibleCanon.extractProseRefs(activeLineText).prefix(4) {
+                    for v in InterleafFFI.expandRef(ref).prefix(6) {
+                        if let text = store.corpus.verse(v)?.text(for: store.translation) {
+                            verseTexts[v] = text
+                        }
+                    }
+                }
+                if let wlRange = activeLineText.range(of: "[[", options: .backwards) {
+                    let afterWl = String(activeLineText[wlRange.upperBound...])
+                    if !afterWl.contains("]]"), let parsed = InterleafFFI.parseRef(afterWl.trimmingCharacters(in: .whitespaces)) {
+                        for v in InterleafFFI.expandRef(parsed.canonical).prefix(6) {
+                            if let text = store.corpus.verse(v)?.text(for: store.translation) {
+                                verseTexts[v] = text
+                            }
+                        }
+                    }
+                }
+                var providerPayload: [String: Any] = [
+                    "activeTranslation": store.translation.rawValue,
+                ]
+                if !verseTexts.isEmpty {
+                    providerPayload["verseTexts"] = verseTexts
+                }
+                return InterleafFFI.completeLeaf(
+                    mode: "script",
+                    text: activeText,
+                    cursor: cursorUTF16,
+                    manual: !keyboardVisible,
+                    scope: store.rawScope.rawValue,
+                    currentChapter: store.currentChapter,
+                    todayIso: Self.isoDayFormatter.string(from: Date()),
+                    activeActor: store.activeHumanActor,
+                    source: store.source,
+                    provider: providerPayload
+                )
+            }()
 
-            // When viewing (keyboard hidden), show the live keyword legend neatly under the top toolbar
+            // When viewing (keyboard hidden), show the live IntelliSense rail neatly under the top toolbar
             // so the script scrolls full-bleed behind the floating Liquid Glass dock.
-            if !keyboardVisible && !legend.items.isEmpty {
+            if !keyboardVisible && !intelliSense.items.isEmpty {
                 ScriptKeywordLegendBar(
-                    legend: legend,
+                    result: intelliSense,
                     palette: p,
                     edge: .top,
                     onTapItem: { item in
                         InterleafHaptics.detent()
-                        editorBridge.applyLegendInsert(item)
+                        editorBridge.applyIntelliSenseInsert(item)
                     }
                 )
             }
@@ -214,15 +254,15 @@ struct RawWorkspaceView: View {
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            // While typing, dock the tappable keyword chips directly above the native keyboard for 1-thumb reach.
-            if keyboardVisible && !legend.items.isEmpty {
+            // While typing, dock the tappable IntelliSense chips directly above the native keyboard for 1-thumb reach.
+            if keyboardVisible && !intelliSense.items.isEmpty {
                 ScriptKeywordLegendBar(
-                    legend: legend,
+                    result: intelliSense,
                     palette: p,
                     edge: .bottom,
                     onTapItem: { item in
                         InterleafHaptics.detent()
-                        editorBridge.applyLegendInsert(item)
+                        editorBridge.applyIntelliSenseInsert(item)
                     }
                 )
             }
@@ -871,9 +911,9 @@ final class LeafEditorBridge {
         return pendingScrollRange
     }
 
-    func applyLegendInsert(_ item: ScriptLegendItem) {
+    func applyIntelliSenseInsert(_ item: LeafIntelliSenseItem) {
         guard let coordinator, let tv = coordinator.textView else { return }
-        coordinator.applyLegendInsert(item, in: tv)
+        coordinator.applyIntelliSenseInsert(item, in: tv)
     }
 
     func scrollToRange(_ range: NSRange) {
@@ -1056,10 +1096,10 @@ private struct WashiRailSegmentButtonStyle: ButtonStyle {
 /// (`.il-ql-tok--ref`, `.il-ql-tok--human`, highlighter ink washes) inside a flush hairline rail.
 private struct ScriptKeywordLegendBar: View {
     enum Edge { case top, bottom }
-    let legend: ScriptLegend
+    let result: LeafIntelliSenseResult
     let palette: ThemePalette
     let edge: Edge
-    let onTapItem: (ScriptLegendItem) -> Void
+    let onTapItem: (LeafIntelliSenseItem) -> Void
 
     var body: some View {
         VStack(spacing: 0) {
@@ -1068,10 +1108,11 @@ private struct ScriptKeywordLegendBar: View {
             }
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 0) {
-                    ForEach(Array(legend.items.enumerated()), id: \.element.id) { idx, item in
-                        let isToday = item.token == "today"
+                    ForEach(Array(result.items.enumerated()), id: \.element.id) { idx, item in
+                        let isToday = item.label == "today"
+                        let isQuote = item.kind == "quote"
                         let wash = tokenHighlightFill(for: item)
-                        let isUnderlineStyle = item.kind == "style" && item.token == "underline"
+                        let isUnderlineStyle = item.styleName == "underline" || (item.kind == "style" && item.label == "underline")
 
                         if idx > 0 {
                             Rectangle()
@@ -1086,8 +1127,11 @@ private struct ScriptKeywordLegendBar: View {
                                 if isToday {
                                     Image(systemName: "calendar")
                                         .font(.system(size: 11.5, weight: .semibold))
+                                } else if isQuote {
+                                    Image(systemName: "text.quote")
+                                        .font(.system(size: 11.5, weight: .semibold))
                                 }
-                                Text(item.token)
+                                Text(item.label)
                                     .font(InterleafFonts.ui(14.5, weight: tokenWeight(for: item)))
                                     .underline(isUnderlineStyle, color: palette.accent)
                             }
@@ -1105,7 +1149,7 @@ private struct ScriptKeywordLegendBar: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(WashiRailSegmentButtonStyle(pressedFill: pressedFill(for: item)))
-                        .accessibilityLabel("\(item.token), \(item.hint)")
+                        .accessibilityLabel("\(item.label), \(item.detail)")
                     }
                 }
             }
@@ -1116,22 +1160,25 @@ private struct ScriptKeywordLegendBar: View {
         }
     }
 
-    private func tokenWeight(for item: ScriptLegendItem) -> Font.Weight {
-        if item.token == "today" { return .semibold }
+    private func tokenWeight(for item: LeafIntelliSenseItem) -> Font.Weight {
+        if item.label == "today" { return .semibold }
         switch item.kind {
-        case "sigil", "keyword", "style", "value": return .semibold
+        case "sigil", "ref", "keyword", "style", "value", "quote": return .semibold
         default: return .medium
         }
     }
 
-    private func tokenHighlightFill(for item: ScriptLegendItem) -> Color? {
-        if item.token == "today" || item.kind == "value" {
+    private func tokenHighlightFill(for item: LeafIntelliSenseItem) -> Color? {
+        if item.label == "today" || item.kind == "value" {
             return palette.okSoft
         }
-        if item.kind == "sigil" {
+        if item.kind == "sigil" || item.kind == "ref" || item.kind == "quote" {
             return palette.accentSoft
         }
-        if item.kind == "style", let markStyle = MarkStyle(rawValue: item.token), markStyle != .underline {
+        if let styleName = item.styleName, let markStyle = MarkStyle(rawValue: styleName), markStyle != .underline {
+            return palette.highlightColor(for: markStyle)
+        }
+        if item.kind == "style", let markStyle = MarkStyle(rawValue: item.label), markStyle != .underline {
             return palette.highlightColor(for: markStyle)
         }
         if item.kind == "meta" || item.kind == "field" {
@@ -1140,10 +1187,10 @@ private struct ScriptKeywordLegendBar: View {
         return nil
     }
 
-    private func chipTint(for item: ScriptLegendItem) -> Color {
-        if item.token == "today" || item.kind == "value" { return palette.ok }
+    private func chipTint(for item: LeafIntelliSenseItem) -> Color {
+        if item.label == "today" || item.kind == "value" { return palette.ok }
         switch item.kind {
-        case "sigil": return palette.accentInk
+        case "sigil", "ref", "quote": return palette.accentInk
         case "style": return palette.ink
         case "meta", "field": return palette.guide
         case "operator": return palette.inkSoft
@@ -1151,9 +1198,9 @@ private struct ScriptKeywordLegendBar: View {
         }
     }
 
-    private func pressedFill(for item: ScriptLegendItem) -> Color {
-        if item.token == "today" || item.kind == "value" { return palette.okSoft }
-        if item.kind == "sigil" { return palette.accentSoft }
+    private func pressedFill(for item: LeafIntelliSenseItem) -> Color {
+        if item.label == "today" || item.kind == "value" { return palette.okSoft }
+        if item.kind == "sigil" || item.kind == "ref" || item.kind == "quote" { return palette.accentSoft }
         return palette.hover
     }
 }
@@ -1363,24 +1410,23 @@ struct LeafSyntaxEditor: UIViewRepresentable {
             }
         }
 
-        func applyLegendInsert(_ item: ScriptLegendItem, in tv: UITextView) {
+        func applyIntelliSenseInsert(_ item: LeafIntelliSenseItem, in tv: UITextView) {
             let ns = (tv.text ?? "") as NSString
             let start = max(0, min(item.replaceStart, ns.length))
             let end = max(start, min(item.replaceEnd, ns.length))
             let range = NSRange(location: start, length: end - start)
-            let insertNS = item.insert as NSString
-            let updated = ns.replacingCharacters(in: range, with: item.insert)
+            let insertNS = item.insertText as NSString
+            let updated = ns.replacingCharacters(in: range, with: item.insertText)
 
             let updatedNS = updated as NSString
-            let rawCaret = item.caretOffset ?? (start + insertNS.length)
-            let caretOffset = max(0, min(rawCaret, updatedNS.length))
+            let caretOffset = max(0, min(item.caretOffset, updatedNS.length))
 
             isUpdating = true
             if !tv.isFirstResponder {
                 tv.becomeFirstResponder()
             }
             let savedOffset = tv.contentOffset
-            tv.textStorage.replaceCharacters(in: range, with: item.insert)
+            tv.textStorage.replaceCharacters(in: range, with: item.insertText)
             let highlightRange = NSRange(
                 location: max(0, start - 1),
                 length: min(tv.textStorage.length - max(0, start - 1), max(1, insertNS.length + 2))

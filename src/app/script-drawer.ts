@@ -28,7 +28,7 @@ import {
   type FindReplaceOptions,
 } from "../core/find-replace";
 import { formatDocument } from "../core/format";
-import { isWasmReady, suggestScriptKeywords } from "../core/wasm-bridge";
+import { completeLeaf, isWasmReady } from "../core/wasm-bridge";
 import { sanitizeLayerFilename } from "../core/github-sync";
 import { orderDocument } from "../core/workspace";
 import { demoStudyProvider } from "../demo-provider";
@@ -45,7 +45,7 @@ import {
   verifyLineInSource,
 } from "../core/parser";
 import type {
-  CompletionItem,
+  CompletionResult,
   GuidedDiagnostic,
   HighlightToken,
   ScriptCompleteContext,
@@ -71,14 +71,13 @@ import {
   persistSourceCmds,
   PRIMARY_FILE_NAME,
   RawTopRef,
-  renderAcList,
+  renderIntelliSensePopover,
   renderRefLink,
   renderTextWithAtRefs,
   ReplaceInputRef,
   ScriptEditorRef,
   type ScriptScope,
   type ScriptTab,
-  smartCaretAfterInsert,
   type StudyCommit,
 } from "./def";
 
@@ -354,7 +353,172 @@ export function lineStartOffset(text: string, oneBasedLine: number): number {
   return pos;
 }
 
-export type ScriptDrawerMsgTag = "VerifyLine" | "DeleteLines" | "ApplyGuideFix" | "ApplyAllGuideFixes" | "JumpToScriptLine" | "StepGuideSuggestion" | "ToggleGuideShowAll" | "SetScriptTab" | "SetScriptScope" | "EditorInput" | "EditorCursorMoved" | "EditorFocusChanged" | "EditorInsertLegendToken" | "EditorCompleteMove" | "EditorCompleteAccept" | "EditorCompleteClose" | "OpenScriptFind" | "CloseScriptFind" | "ToggleScriptFindReplace" | "SetScriptFindQuery" | "SetScriptFindReplace" | "ToggleScriptFindOption" | "StepScriptFindMatch" | "ReplaceScriptFindCurrent" | "ReplaceScriptFindAll" | "FormatSource" | "FormattedSource" | "ApplyOrder" | "OrderedSource" | "ExportLeaf" | "ExportMarkdown" | "ExportHtml" | "ExportCsv" | "ExportJson" | "ToggleExportMenu" | "OpenExportMenu" | "CloseExportMenu" | "DismissImportError" | "ExportGitRepo" | "ImportLeaf" | "OpenPasteImport" | "ClosePasteImport" | "PasteImportInput" | "SubmitPasteImport" | "LoadedLeafFile" | "ImportReady" | "SetImportTag" | "CommitImportMerge" | "CommitImportLayer" | "CommitImportReplace" | "CancelImport" | "ToggleLayer" | "RemoveLayer" | "FoldLayerIntoPrimary" | "CopySkillCurl" | "CopySkillMd" | "SkillMdLoaded";
+export function computeEditorIntelliSense(
+  activeText: string,
+  cursor: number,
+  translation: Translation,
+  scriptCtx: ScriptCompleteContext,
+  scope: ScriptScope,
+  todayIso: string,
+  tools: StudyTools | null,
+  manual: boolean,
+): CompletionResult {
+  if (tools) {
+    return tools.completeScriptRich(activeText, cursor, translation, demoStudyProvider, {
+      ...scriptCtx,
+      scope,
+      todayIso,
+      manual,
+    });
+  }
+  if (!isWasmReady()) return { context: "none", label: "", items: [] };
+  return completeLeaf({
+    mode: "script",
+    text: activeText,
+    cursor,
+    manual,
+    scope,
+    currentChapter: scriptCtx.currentChapter,
+    todayIso,
+    activeActor: scriptCtx.activeActor ?? "human:reader",
+    provider: {
+      activeTranslation: translation,
+      tags: scriptCtx.tags,
+      plans: scriptCtx.plans,
+    },
+  });
+}
+
+interface CaretAnchorPos {
+  readonly left: number;
+  readonly top: number;
+  readonly flipUp: boolean;
+}
+
+const MIRROR_STYLE_PROPS = [
+  "direction",
+  "box-sizing",
+  "width",
+  "overflow-x",
+  "overflow-y",
+  "border-top-width",
+  "border-right-width",
+  "border-bottom-width",
+  "border-left-width",
+  "padding-top",
+  "padding-right",
+  "padding-bottom",
+  "padding-left",
+  "font-style",
+  "font-variant",
+  "font-weight",
+  "font-stretch",
+  "font-size",
+  "line-height",
+  "font-family",
+  "text-align",
+  "text-transform",
+  "text-indent",
+  "letter-spacing",
+  "word-spacing",
+  "tab-size",
+] as const;
+
+let cachedCaretMirror: HTMLDivElement | null = null;
+
+function measureEditorCaretAnchor(
+  text: string,
+  anchorIndex: number,
+  itemCount: number,
+): CaretAnchorPos | null {
+  if (typeof document === "undefined" || typeof window === "undefined") return null;
+  const ta = document.querySelector<HTMLTextAreaElement>(
+    ".raw-editor-host .code-raw-layer, .code-stage .code-raw-layer",
+  );
+  if (!ta) return null;
+
+  // Snapshot computed styles BEFORE touching the DOM so we never interleave
+  // live getComputedStyle reads with style mutations (avoids 26× layout thrash
+  // and Blink's first-append style-recalc staleness).
+  const cs = window.getComputedStyle(ta);
+  const styleSnap: Record<string, string> = {};
+  for (const prop of MIRROR_STYLE_PROPS) {
+    styleSnap[prop] = cs.getPropertyValue(prop);
+  }
+  const parsedLh = parseFloat(styleSnap["line-height"]);
+  const parsedFs = parseFloat(styleSnap["font-size"]) || 13.5;
+  const lineHeight = Number.isFinite(parsedLh) ? parsedLh : parsedFs * 1.72;
+  const taWidth = ta.clientWidth;
+  const taScrollLeft = ta.scrollLeft;
+  const taScrollTop = ta.scrollTop;
+
+  const isFresh = !cachedCaretMirror || !cachedCaretMirror.isConnected;
+  const mirror = isFresh ? document.createElement("div") : cachedCaretMirror!;
+  if (isFresh) {
+    mirror.setAttribute("aria-hidden", "true");
+    mirror.style.position = "fixed";
+    mirror.style.top = "-9999px";
+    mirror.style.left = "-9999px";
+    mirror.style.visibility = "hidden";
+    mirror.style.pointerEvents = "none";
+    mirror.style.whiteSpace = "pre-wrap";
+    mirror.style.wordWrap = "break-word";
+    mirror.style.overflowWrap = "break-word";
+    cachedCaretMirror = mirror;
+  }
+  for (const prop of MIRROR_STYLE_PROPS) {
+    mirror.style.setProperty(prop, styleSnap[prop]);
+  }
+  if (taWidth > 0) {
+    mirror.style.width = `${taWidth}px`;
+  }
+
+  const clamped = Math.max(0, Math.min(anchorIndex, text.length));
+  mirror.textContent = text.slice(0, clamped);
+  const marker = document.createElement("span");
+  const nextCh = text.slice(clamped, clamped + 1);
+  // Use a real glyph (next character or NBSP) so Chromium never collapses an empty/ZWSP inline box to (0,0)
+  marker.textContent = nextCh && nextCh !== "\n" && nextCh !== "\r" ? nextCh : "\u00a0";
+  mirror.appendChild(marker);
+  if (isFresh) {
+    document.body.appendChild(mirror);
+  }
+
+  const mirrorRect = mirror.getBoundingClientRect();
+  const markerRect = marker.getBoundingClientRect();
+  const rawLeft = markerRect.left - mirrorRect.left - taScrollLeft;
+  const rawTop = markerRect.top - mirrorRect.top - taScrollTop;
+
+  const taRect = ta.getBoundingClientRect();
+  const scrollEl = ta.closest<HTMLElement>(".code-scroll");
+  const scrollRect = scrollEl?.getBoundingClientRect();
+  const vvHeight = window.visualViewport?.height ?? window.innerHeight;
+  const dockReserve = window.innerWidth <= 640 ? 24 : 92;
+  const safeBottom = Math.min(scrollRect ? scrollRect.bottom : vvHeight, vvHeight - dockReserve);
+  const safeTop = Math.max(scrollRect ? scrollRect.top : 0, 68);
+
+  const estimatedPopHeight = Math.min(286, Math.max(1, Math.min(itemCount, 8)) * 31 + 38);
+  const caretViewportTop = taRect.top + rawTop;
+  const caretViewportBottom = caretViewportTop + lineHeight;
+
+  const spaceBelow = safeBottom - caretViewportBottom;
+  const spaceAbove = caretViewportTop - safeTop;
+  const flipUp = spaceBelow < estimatedPopHeight && spaceAbove > spaceBelow;
+
+  const stageWidth = ta.clientWidth || 320;
+  const popWidth = Math.min(360, Math.max(220, window.innerWidth - 24));
+  const maxLeft = Math.max(8, stageWidth - popWidth - 8);
+  const left = Math.max(8, Math.min(rawLeft, maxLeft));
+  const top = flipUp ? Math.max(8, rawTop - 5) : rawTop + lineHeight + 5;
+
+  return {
+    left: Math.round(left),
+    top: Math.round(top),
+    flipUp,
+  };
+}
+
+export type ScriptDrawerMsgTag = "VerifyLine" | "DeleteLines" | "ApplyGuideFix" | "ApplyAllGuideFixes" | "JumpToScriptLine" | "StepGuideSuggestion" | "ToggleGuideShowAll" | "SetScriptTab" | "SetScriptScope" | "EditorInput" | "EditorCursorMoved" | "EditorFocusChanged" | "EditorBlur" | "EditorCompleteMove" | "EditorCompleteAccept" | "EditorCompleteTrigger" | "EditorCompleteClose" | "OpenScriptFind" | "CloseScriptFind" | "ToggleScriptFindReplace" | "SetScriptFindQuery" | "SetScriptFindReplace" | "ToggleScriptFindOption" | "StepScriptFindMatch" | "ReplaceScriptFindCurrent" | "ReplaceScriptFindAll" | "FormatSource" | "FormattedSource" | "ApplyOrder" | "OrderedSource" | "ExportLeaf" | "ExportMarkdown" | "ExportHtml" | "ExportCsv" | "ExportJson" | "ToggleExportMenu" | "OpenExportMenu" | "CloseExportMenu" | "DismissImportError" | "ExportGitRepo" | "ImportLeaf" | "OpenPasteImport" | "ClosePasteImport" | "PasteImportInput" | "SubmitPasteImport" | "LoadedLeafFile" | "ImportReady" | "SetImportTag" | "CommitImportMerge" | "CommitImportLayer" | "CommitImportReplace" | "CancelImport" | "ToggleLayer" | "RemoveLayer" | "FoldLayerIntoPrimary" | "CopySkillCurl" | "CopySkillMd" | "SkillMdLoaded";
 
 function findOptionsFromModel(m: Model): FindReplaceOptions {
   return {
@@ -555,6 +719,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       openPanel: $.model.openPanel === "scope" ? ("none" as const) : $.model.openPanel,
       chapterEditorDraft: null,
       editorCompleteOpen: false,
+      editorCompleteManual: false,
       editorCompleteIndex: 0,
     }),
   EditorInput: ($, { value, cursor }) => {
@@ -635,9 +800,17 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       $.model.currentChapter,
       activeHumanActor({ ...$.model, source: nextSource, presetId: "saved" }),
     );
-    const items = tools
-      ? tools.completeScript(effectiveValue, effectiveCursor, $.model.translation, demoStudyProvider, scriptCtx)
-      : [];
+    const todayIso = todayIsoDate();
+    const { items } = computeEditorIntelliSense(
+      effectiveValue,
+      effectiveCursor,
+      $.model.translation,
+      scriptCtx,
+      $.model.scriptScope,
+      todayIso,
+      tools,
+      false,
+    );
     const nextRev = $.model.syncEditRev + 1;
     const nextModel = { ...$.model, source: nextSource, presetId: "saved", syncEditRev: nextRev };
     const extraCmds: AppCmd[] = stampedOnNewline
@@ -661,6 +834,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
         editorCursor: effectiveCursor,
         editorFocused: true,
         editorCompleteOpen: items.length > 0,
+        editorCompleteManual: false,
         editorCompleteIndex: 0,
         syncEditRev: nextRev,
       }).run(...persistSourceCmds($.model, nextModel, nextRev), ...extraCmds);
@@ -672,6 +846,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       editorCursor: effectiveCursor,
       editorFocused: true,
       editorCompleteOpen: items.length > 0,
+      editorCompleteManual: false,
       editorCompleteIndex: 0,
       syncEditRev: nextRev,
     }).run(
@@ -679,69 +854,33 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       ...extraCmds,
     );
   },
-  EditorCursorMoved: ($, { cursor }) => $.evolve({ editorCursor: cursor }),
-  EditorFocusChanged: ($, { focused }) => $.evolve({ editorFocused: focused }),
-  EditorInsertLegendToken: ($, { insert, replaceStart, replaceEnd, caretOffset }) => {
-    const activeText = getActiveEditorText($.model);
-    const start = Math.max(0, Math.min(replaceStart, activeText.length));
-    const end = Math.max(start, Math.min(replaceEnd, activeText.length));
-    const nextActiveText = activeText.slice(0, start) + insert + activeText.slice(end);
-    const rawCaret =
-      caretOffset !== undefined
-        ? caretOffset
-        : insert.endsWith("[[]]")
-          ? start + insert.length - 2
-          : smartCaretAfterInsert(start, insert);
-    const nextCur = Math.max(0, Math.min(rawCaret, nextActiveText.length));
-    const isScoped = $.model.scriptScope !== "all";
-    const key = scopeDraftKey($.model.scriptScope, $.model.currentChapter);
-    const existingBase =
-      isScoped &&
-      $.model.chapterEditorDraft &&
-      $.model.chapterEditorDraft.chapter === key &&
-      $.model.chapterEditorDraft.sourceSnapshot === $.model.source
-        ? $.model.chapterEditorDraft.baseSource
-        : isScoped
-          ? spliceScopedScript($.model.source, $.model.scriptScope, $.model.currentChapter, "")
-          : "";
-    const nextSource = isScoped
-      ? spliceScopedScript(existingBase, $.model.scriptScope, $.model.currentChapter, nextActiveText)
-      : nextActiveText;
-    const nextRev = $.model.syncEditRev + 1;
-    const nextModel = { ...$.model, source: nextSource, presetId: "saved", syncEditRev: nextRev };
-    const focusCmds: AppCmd[] = [
-      HtmlCommand.focus(ScriptEditorRef, () => Msg.Noop()),
-      HtmlCommand.select(ScriptEditorRef, () => Msg.Noop(), { start: nextCur, end: nextCur }),
-    ];
-    if (isScoped) {
-      return $.evolve({
-        source: nextSource,
-        presetId: "saved",
-        chapterEditorDraft: {
-          chapter: key,
-          baseSource: existingBase,
-          sourceSnapshot: nextSource,
-          text: nextActiveText,
-        },
-        editorCursor: nextCur,
-        editorCompleteOpen: false,
-        editorCompleteIndex: 0,
-        syncEditRev: nextRev,
-      }).run(...persistSourceCmds($.model, nextModel, nextRev, focusCmds));
-    }
-    return $.evolve({
-      source: nextActiveText,
-      presetId: "saved",
-      chapterEditorDraft: null,
-      editorCursor: nextCur,
+  EditorCursorMoved: ($, { cursor }) =>
+    cursor === $.model.editorCursor
+      ? $.model
+      : $.evolve({
+          editorCursor: cursor,
+          editorCompleteOpen: false,
+          editorCompleteManual: false,
+          editorCompleteIndex: 0,
+        }),
+  EditorFocusChanged: ($, { focused }) =>
+    focused
+      ? $.evolve({ editorFocused: true })
+      : $.evolve({
+          editorFocused: false,
+          editorCompleteOpen: false,
+          editorCompleteManual: false,
+          editorCompleteIndex: 0,
+        }),
+  EditorBlur: ($) =>
+    $.evolve({
+      editorFocused: false,
       editorCompleteOpen: false,
+      editorCompleteManual: false,
       editorCompleteIndex: 0,
-      syncEditRev: nextRev,
-    }).run(...persistSourceCmds($.model, nextModel, nextRev, focusCmds));
-  },
-  EditorCompleteMove: ($, { delta }) => {
+    }).run(HtmlCommand.blur(ScriptEditorRef, () => Msg.Noop())),
+  EditorCompleteTrigger: ($) => {
     const tools = getStudyTools();
-    if (!tools) return $.model;
     const activeText = getActiveEditorText($.model);
     const scriptCtx = buildScriptCompleteContext(
       $.model.source,
@@ -750,7 +889,45 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       $.model.currentChapter,
       activeHumanActor($.model),
     );
-    const items = tools.completeScript(activeText, $.model.editorCursor, $.model.translation, demoStudyProvider, scriptCtx);
+    const todayIso = todayIsoDate();
+    const { items } = computeEditorIntelliSense(
+      activeText,
+      $.model.editorCursor,
+      $.model.translation,
+      scriptCtx,
+      $.model.scriptScope,
+      todayIso,
+      tools,
+      true,
+    );
+    return $.evolve({
+      editorFocused: true,
+      editorCompleteOpen: items.length > 0,
+      editorCompleteManual: items.length > 0,
+      editorCompleteIndex: 0,
+    });
+  },
+  EditorCompleteMove: ($, { delta }) => {
+    const tools = getStudyTools();
+    const activeText = getActiveEditorText($.model);
+    const scriptCtx = buildScriptCompleteContext(
+      $.model.source,
+      $.model.layers,
+      $.model.translation,
+      $.model.currentChapter,
+      activeHumanActor($.model),
+    );
+    const todayIso = todayIsoDate();
+    const { items } = computeEditorIntelliSense(
+      activeText,
+      $.model.editorCursor,
+      $.model.translation,
+      scriptCtx,
+      $.model.scriptScope,
+      todayIso,
+      tools,
+      $.model.editorCompleteManual,
+    );
     if (items.length === 0) return $.model;
     return $.evolve({
       editorCompleteIndex: ($.model.editorCompleteIndex + delta + items.length) % items.length,
@@ -758,7 +935,6 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
   },
   EditorCompleteAccept: ($, { index }) => {
     const tools = getStudyTools();
-    if (!tools) return $.model;
     const activeText = getActiveEditorText($.model);
     const scriptCtx = buildScriptCompleteContext(
       $.model.source,
@@ -767,14 +943,25 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       $.model.currentChapter,
       activeHumanActor($.model),
     );
-    const items = tools.completeScript(activeText, $.model.editorCursor, $.model.translation, demoStudyProvider, scriptCtx);
+    const todayIso = todayIsoDate();
+    const { items } = computeEditorIntelliSense(
+      activeText,
+      $.model.editorCursor,
+      $.model.translation,
+      scriptCtx,
+      $.model.scriptScope,
+      todayIso,
+      tools,
+      $.model.editorCompleteManual,
+    );
     const picked = items[index] ?? items[0];
-    if (!picked) return $.evolve({ editorCompleteOpen: false });
-    const nextActiveText =
-      activeText.slice(0, picked.replaceStart) +
-      picked.insertText +
-      activeText.slice(picked.replaceEnd);
-    const nextCur = smartCaretAfterInsert(picked.replaceStart, picked.insertText);
+    if (!picked) {
+      return $.evolve({ editorCompleteOpen: false, editorCompleteManual: false, editorCompleteIndex: 0 });
+    }
+    const start = Math.max(0, Math.min(picked.replaceStart, activeText.length));
+    const end = Math.max(start, Math.min(picked.replaceEnd, activeText.length));
+    const nextActiveText = activeText.slice(0, start) + picked.insertText + activeText.slice(end);
+    const nextCur = Math.max(0, Math.min(picked.caretOffset, nextActiveText.length));
     const isScoped = $.model.scriptScope !== "all";
     const key = scopeDraftKey($.model.scriptScope, $.model.currentChapter);
     const existingBase =
@@ -796,14 +983,22 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       $.model.currentChapter,
       activeHumanActor({ ...$.model, source: nextSource, presetId: "saved" }),
     );
-    const nextItems = tools.completeScript(nextActiveText, nextCur, $.model.translation, demoStudyProvider, nextCtx);
-    const keepOpen =
-      nextItems.length > 0 &&
-      (picked.insertText.endsWith(" ") ||
-        picked.insertText.endsWith("#") ||
-        picked.insertText.endsWith('"') ||
-        picked.insertText.endsWith("["));
+    const { items: nextItems } = computeEditorIntelliSense(
+      nextActiveText,
+      nextCur,
+      $.model.translation,
+      nextCtx,
+      $.model.scriptScope,
+      todayIso,
+      tools,
+      false,
+    );
+    const keepOpen = picked.chain && nextItems.length > 0;
     const nextRev = $.model.syncEditRev + 1;
+    const focusCmds: AppCmd[] = [
+      HtmlCommand.focus(ScriptEditorRef, () => Msg.Noop()),
+      HtmlCommand.select(ScriptEditorRef, () => Msg.Noop(), { start: nextCur, end: nextCur }),
+    ];
     if (isScoped) {
       const nextModel = { ...$.model, source: nextSource, presetId: "saved", syncEditRev: nextRev };
       return $.evolve({
@@ -816,15 +1011,12 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
           text: nextActiveText,
         },
         editorCursor: nextCur,
+        editorFocused: true,
         editorCompleteOpen: keepOpen,
+        editorCompleteManual: false,
         editorCompleteIndex: 0,
         syncEditRev: nextRev,
-      }).run(
-        ...persistSourceCmds($.model, nextModel, nextRev, [
-          HtmlCommand.focus(ScriptEditorRef, () => Msg.Noop()),
-          HtmlCommand.select(ScriptEditorRef, () => Msg.Noop(), { start: nextCur, end: nextCur }),
-        ]),
-      );
+      }).run(...persistSourceCmds($.model, nextModel, nextRev, focusCmds));
     }
     const nextAllModel = { ...$.model, source: nextActiveText, presetId: "saved", syncEditRev: nextRev };
     return $.evolve({
@@ -832,17 +1024,15 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       presetId: "saved",
       chapterEditorDraft: null,
       editorCursor: nextCur,
+      editorFocused: true,
       editorCompleteOpen: keepOpen,
+      editorCompleteManual: false,
       editorCompleteIndex: 0,
       syncEditRev: nextRev,
-    }).run(
-      ...persistSourceCmds($.model, nextAllModel, nextRev, [
-        HtmlCommand.focus(ScriptEditorRef, () => Msg.Noop()),
-        HtmlCommand.select(ScriptEditorRef, () => Msg.Noop(), { start: nextCur, end: nextCur }),
-      ]),
-    );
+    }).run(...persistSourceCmds($.model, nextAllModel, nextRev, focusCmds));
   },
-  EditorCompleteClose: ($) => $.evolve({ editorCompleteOpen: false }),
+  EditorCompleteClose: ($) =>
+    $.evolve({ editorCompleteOpen: false, editorCompleteManual: false, editorCompleteIndex: 0 }),
   OpenScriptFind: ($, { withReplace }) => {
     const selectedQuery = readSelectedEditorQuery();
     const nextQuery = selectedQuery ?? $.model.findQuery;
@@ -1405,7 +1595,7 @@ export interface ScriptDrawerState {
   readonly activeFullLine: number | undefined;
   readonly primaryGuided: readonly GuidedDiagnostic[];
   readonly suggestionCount: number;
-  readonly editorCompletions: readonly CompletionItem[];
+  readonly editorIntelliSense: CompletionResult;
   readonly needsCanonicalFormat: boolean;
 }
 
@@ -1439,15 +1629,24 @@ export function computeScriptDrawerState(
   const suggestionCount = isScriptSourceOpen
     ? primaryGuided.filter((g) => g.tone === "suggestion").length
     : errorCount;
-  const editorCompletions =
-    isScriptSourceOpen && model.editorCompleteOpen && tools
-      ? tools.completeScript(activeEditorText, model.editorCursor, model.translation, demoStudyProvider, {
-          currentChapter: model.currentChapter,
-          tags: allTags,
-          plans: allPlans,
-          activeActor: meActor,
-        })
-      : [];
+  const editorIntelliSense: CompletionResult =
+    isScriptSourceOpen && model.editorCompleteOpen
+      ? computeEditorIntelliSense(
+          activeEditorText,
+          model.editorCursor,
+          model.translation,
+          {
+            currentChapter: model.currentChapter,
+            tags: allTags,
+            plans: allPlans,
+            activeActor: meActor,
+          },
+          model.scriptScope,
+          todayIso,
+          tools,
+          model.editorCompleteManual,
+        )
+      : { context: "none", label: "", items: [] };
   const needsCanonicalFormat = isScriptSourceOpen
     ? computeNeedsFormat(model.source, model.orderMode, errorCount > 0)
     : false;
@@ -1458,7 +1657,7 @@ export function computeScriptDrawerState(
     activeFullLine,
     primaryGuided,
     suggestionCount,
-    editorCompletions,
+    editorIntelliSense,
     needsCanonicalFormat,
   };
 }
@@ -1935,7 +2134,7 @@ function renderRawEditorBody(
   tools: StudyTools | null,
   state: ScriptDrawerState,
 ) {
-  const { activeEditorText, chapterLineMap, activeFullLine, primaryGuided, editorCompletions } = state;
+  const { activeEditorText, chapterLineMap, activeFullLine, primaryGuided, editorIntelliSense } = state;
   const fullGuideLines = new Set(
     primaryGuided
       .filter((g) => g.tone === "suggestion" && !(model.editorFocused && g.line === activeFullLine))
@@ -1972,16 +2171,21 @@ function renderRawEditorBody(
   const fixableCount = visibleGuided.filter(
     (g) => g.tone !== "typing" && g.fixes.length > 0,
   ).length;
-  const todayIso = new Date().toISOString().slice(0, 10);
-  const keywordLegend = isWasmReady()
-    ? suggestScriptKeywords(
-        activeEditorText,
-        model.editorCursor,
-        model.currentChapter,
-        todayIso,
-        model.scriptScope,
-      )
-    : null;
+  const isItems = editorIntelliSense.items;
+  const activeIsIndex = isItems.length > 0 ? Math.min(model.editorCompleteIndex, isItems.length - 1) : 0;
+  const caretAnchorPos =
+    isItems.length > 0
+      ? (() => {
+          const cur = Math.max(0, Math.min(model.editorCursor, activeEditorText.length));
+          const lineStart = cur > 0 ? activeEditorText.lastIndexOf("\n", cur - 1) + 1 : 0;
+          const first = isItems[0];
+          const anchorIdx =
+            first && first.replaceStart >= lineStart && first.replaceStart <= cur
+              ? first.replaceStart
+              : cur;
+          return measureEditorCaretAnchor(activeEditorText, anchorIdx, isItems.length);
+        })()
+      : null;
 
   const findResult =
     model.findOpen && model.findQuery.length > 0
@@ -2024,9 +2228,9 @@ function renderRawEditorBody(
             .attr(
               "placeholder",
               model.scriptScope === "chapter"
-                ? `No annotations in ${humanRefLabel(model.currentChapter)} yet — type @${model.currentChapter}.1 or switch scope`
+                ? `No annotations in ${humanRefLabel(model.currentChapter)} yet — type @${model.currentChapter}.1 or press Ctrl+Space`
                 : model.scriptScope === "book"
-                  ? `No annotations in ${currentBookName(model.currentChapter)} yet — type @${currentBookCode(model.currentChapter)} or switch scope`
+                  ? `No annotations in ${currentBookName(model.currentChapter)} yet — type @${currentBookCode(model.currentChapter)} or press Ctrl+Space`
                   : undefined,
             )
             .value(activeEditorText)
@@ -2043,64 +2247,42 @@ function renderRawEditorBody(
             )
             .on(
               "keydown",
-              ({ key, composing }) => {
+              ({ key, shift, ctrl, alt, meta, composing }) => {
                 if (composing) return undefined;
-                if (editorCompletions.length > 0) {
+                if (
+                  (ctrl && (key === " " || key === "Spacebar") && !meta && !alt) ||
+                  (alt && key === "Escape" && !meta && !ctrl)
+                ) {
+                  return Msg.EditorCompleteTrigger();
+                }
+                if (isItems.length > 0) {
                   if (key === "ArrowDown") return Msg.EditorCompleteMove({ delta: 1 });
                   if (key === "ArrowUp") return Msg.EditorCompleteMove({ delta: -1 });
-                  if (key === "Tab" || key === "Enter") {
-                    return Msg.EditorCompleteAccept({ index: model.editorCompleteIndex });
+                  if (key === "Tab" || (key === "Enter" && !shift)) {
+                    return Msg.EditorCompleteAccept({ index: activeIsIndex });
                   }
                   if (key === "Escape") return Msg.EditorCompleteClose();
+                } else if (key === "Escape") {
+                  return Msg.EditorBlur();
                 }
                 return undefined;
               },
               { preventDefault: true },
             ),
+          renderIntelliSensePopover(
+            h,
+            editorIntelliSense,
+            activeIsIndex,
+            (i) => Msg.EditorCompleteAccept({ index: i }),
+            {
+              extraClass: caretAnchorPos?.flipUp && "is-flip-up",
+              style: caretAnchorPos
+                ? `left:${caretAnchorPos.left}px;top:${caretAnchorPos.top}px`
+                : "left:24px;top:96px",
+            },
+          ),
         ),
       ),
-      renderAcList(
-        h,
-        editorCompletions,
-        model.editorCompleteIndex,
-        (i) => Msg.EditorCompleteAccept({ index: i }),
-        "ac-bottom",
-      ),
-      keywordLegend && keywordLegend.items.length > 0
-        ? h.div
-            .class("script-legend-bar")
-            .attr("role", "toolbar")
-            .attr("aria-label", `Acceptable keywords: ${keywordLegend.label}`)
-            .children(
-              h.div.class("script-legend-chips").children(
-                ...keywordLegend.items.map((item) =>
-                  h.button
-                    .key(`${item.token}:${item.replaceStart}:${item.replaceEnd}`)
-                    .class("script-legend-chip", `is-${item.kind}`)
-                    .attr("type", "button")
-                    .attr("title", item.hint)
-                    .on(
-                      "mousedown",
-                      Msg.EditorInsertLegendToken({
-                        insert: item.insert,
-                        replaceStart: item.replaceStart,
-                        replaceEnd: item.replaceEnd,
-                        caretOffset: item.caretOffset,
-                      }),
-                      { preventDefault: true },
-                    )
-                    .children(
-                      h.span
-                        .class(
-                          "script-legend-tok",
-                          item.kind === "style" && `is-style-${item.token}`,
-                        )
-                        .children(item.token),
-                    ),
-                ),
-              ),
-            )
-        : null,
     ),
     visibleGuided.length > 0 || otherCount > 0
       ? (() => {

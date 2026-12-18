@@ -58,6 +58,7 @@ interface InterleafWasmExports {
   wasm_export_json(ptr: number, len: number): number;
   wasm_eng_verse_counts(ptr: number, len: number): number;
   wasm_suggest_script_keywords(ptr: number, len: number): number;
+  wasm_complete_leaf(ptr: number, len: number): number;
   wasm_load_search_pack(ptr: number, len: number): number;
   wasm_search_scripture(ptr: number, len: number): number;
 }
@@ -187,6 +188,7 @@ export type WasmFnName =
   | "wasm_export_json"
   | "wasm_eng_verse_counts"
   | "wasm_suggest_script_keywords"
+  | "wasm_complete_leaf"
   | "wasm_load_search_pack"
   | "wasm_search_scripture";
 
@@ -350,6 +352,89 @@ export function suggestScriptKeywords(
     }),
   );
   return JSON.parse(raw) as ScriptLegend;
+}
+
+export type IntelliSenseMode = "script" | "inline" | "query";
+
+export type IntelliSenseItemKind =
+  | "keyword"
+  | "ref"
+  | "sigil"
+  | "style"
+  | "strongs"
+  | "actor"
+  | "field"
+  | "meta"
+  | "operator"
+  | "value"
+  | "quote";
+
+export interface IntelliSenseItem {
+  readonly label: string;
+  readonly insertText: string;
+  readonly detail: string;
+  readonly kind: IntelliSenseItemKind;
+  readonly styleName?: string;
+  readonly replaceStart: number;
+  readonly replaceEnd: number;
+  readonly caretOffset: number;
+  readonly chain: boolean;
+}
+
+export interface IntelliSenseResult {
+  readonly context: string;
+  readonly label: string;
+  readonly items: readonly IntelliSenseItem[];
+}
+
+export interface IntelliSenseProviderPayload {
+  readonly activeTranslation?: string;
+  readonly verseText?: string;
+  readonly verseTexts?: Readonly<Record<string, string>>;
+  readonly loadedChapters?: readonly string[];
+  readonly sections?: readonly { readonly ref: string; readonly title: string }[];
+  readonly keyVerses?: Readonly<Record<string, string>>;
+  readonly xrefs?: readonly { readonly ref: string; readonly votes?: number; readonly source?: string }[];
+  readonly topics?: readonly string[];
+  readonly canonicalTopics?: readonly string[];
+  readonly strongs?: readonly {
+    readonly code: string;
+    readonly lemma: string;
+    readonly translit: string;
+    readonly gloss: string;
+  }[];
+  readonly entities?: readonly {
+    readonly name: string;
+    readonly kind: string;
+    readonly description?: string;
+  }[];
+  readonly plans?: readonly string[];
+  readonly tags?: readonly { readonly tag: string; readonly count?: number }[];
+  readonly actors?: readonly string[];
+  readonly chains?: readonly string[];
+  readonly dates?: readonly string[];
+}
+
+export interface IntelliSenseRequestPayload {
+  readonly mode: IntelliSenseMode;
+  readonly text: string;
+  readonly cursor: number;
+  readonly manual?: boolean;
+  readonly scope?: "chapter" | "book" | "all";
+  readonly verseRef?: string;
+  readonly currentChapter?: string;
+  readonly todayIso?: string;
+  readonly activeActor?: string;
+  readonly source?: string;
+  readonly provider?: IntelliSenseProviderPayload;
+}
+
+export function completeLeaf(req: IntelliSenseRequestPayload): IntelliSenseResult {
+  if (!isWasmReady() && isBrowser()) {
+    return { context: "none", label: "", items: [] };
+  }
+  const raw = callWasm("wasm_complete_leaf", JSON.stringify(req));
+  return JSON.parse(raw) as IntelliSenseResult;
 }
 
 export interface WasmSearchHit {

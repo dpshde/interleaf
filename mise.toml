@@ -34,10 +34,14 @@ description = "Run the local Effect UI reader dev server (port 4179)"
 depends = ["sync:agentic"]
 run = "bunx vite --host 0.0.0.0 --port 4179"
 
+[tasks."check:deploy"]
+description = "Refuse to deploy unless working tree is clean and HEAD === origin/main"
+run = "node scripts/check-deploy-safe.mjs"
+
 [tasks.deploy]
-description = "Build and deploy Interleaf to Cloudflare Workers"
-depends = ["sync:agentic"]
-run = "bunx cf deploy"
+description = "Build and deploy Interleaf to Cloudflare Workers (enforces clean trunk at origin/main)"
+depends = ["check:deploy", "sync:agentic"]
+run = "node scripts/check-deploy-safe.mjs && bunx cf deploy"
 
 # --- Verification checks (composed cleanly via `depends`) ---
 

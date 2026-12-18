@@ -1,5 +1,7 @@
 export type {
   CompletionItem,
+  CompletionKind,
+  CompletionResult,
   GuidedDiagnostic,
   GuidedQuery,
   GuideFix,

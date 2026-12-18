@@ -110,6 +110,35 @@ assert(
   !tsWorkspace.includes("function canonicalizeForSemanticDiff"),
   "src/core/workspace.ts must delegate semantic diffing to Rust WASM (no duplicate canonicalizeForSemanticDiff)",
 );
+const tsComplete = readRepoFile("src/core/complete.ts");
+for (const forbidden of [
+  "HAS_COMPLETION_VALUES",
+  "function suggestRefs",
+  "function suggestTags",
+  "function suggestEntities",
+  "function suggestPlans",
+]) {
+  assert(
+    !tsComplete.includes(forbidden),
+    `src/core/complete.ts must delegate .leaf IntelliSense to Rust WASM (found '${forbidden}')`,
+  );
+}
+const scriptDrawerTs = readRepoFile("src/app/script-drawer.ts");
+assert(
+  scriptDrawerTs.includes("renderIntelliSensePopover") && !scriptDrawerTs.includes("ac-bottom"),
+  "src/app/script-drawer.ts must render caret-anchored IntelliSense popover (never legacy ac-bottom)",
+);
+const stylesCss = readRepoFile("src/styles.css");
+assert(
+  stylesCss.includes(".intellisense-pop") && !stylesCss.includes(".script-legend-bar"),
+  "src/styles.css must define .intellisense-pop and never re-introduce legacy .script-legend-bar",
+);
+const pkgJson = readRepoFile("package.json");
+const miseToml = readRepoFile("mise.toml");
+assert(
+  pkgJson.includes("check-deploy-safe.mjs") && miseToml.includes("check-deploy-safe.mjs"),
+  "Both package.json deploy and mise.toml deploy must enforce scripts/check-deploy-safe.mjs",
+);
 const workerDiff = readRepoFile("worker/cold-backup-diff.ts");
 for (const forbidden of [
   "BOOK_SHORT",

@@ -880,6 +880,7 @@ const shellHandlers: AppHandlerMap<ShellMsgTag> = {
         exportMenuOpen: false,
         recordingShortcutId: null,
         editorCompleteOpen: false,
+        editorCompleteManual: false,
         editorCompleteIndex: 0,
       });
       return cmds.length > 0 ? step.run(...cmds) : step;
@@ -894,6 +895,7 @@ const shellHandlers: AppHandlerMap<ShellMsgTag> = {
       chapterPickerBook: null,
       editorFocused: false,
       editorCompleteOpen: false,
+      editorCompleteManual: false,
       editorCompleteIndex: 0,
     });
   },
@@ -926,6 +928,7 @@ const shellHandlers: AppHandlerMap<ShellMsgTag> = {
       filterPickerOpen: false,
       filterSearch: "",
       editorCompleteOpen: false,
+      editorCompleteManual: false,
       exportMenuOpen: false,
     });
     return historyChanged ? step.run(persistCmd({ ...$.model, omniHistory: nextHistory })) : step;
@@ -1496,6 +1499,7 @@ export const App = AppDef.make({
       inlineDraft: "",
       inlineCursor: 0,
       inlineCompleteOpen: false,
+      inlineCompleteManual: false,
       inlineCompleteIndex: 0,
       omniInput: "",
       omniCursor: 0,
@@ -1510,6 +1514,7 @@ export const App = AppDef.make({
       editorCursor: startSource.length,
       editorFocused: false,
       editorCompleteOpen: false,
+      editorCompleteManual: false,
       editorCompleteIndex: 0,
       findOpen: false,
       findReplaceExpanded: false,

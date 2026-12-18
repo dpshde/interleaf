@@ -3,7 +3,7 @@ use interleaf_core::json::{
 };
 use interleaf_core::{
     apply_mutation_json, apply_tag_rules_with_corpus, books_catalog_json, build_verse_range,
-    canonicalize_document, combine_documents_to_source, compare_canonical_ref,
+    canonicalize_document, combine_documents_to_source, compare_canonical_ref, complete_leaf_json,
     computed_rule_marks_to_json, describe_leaf_commit, describe_leaf_commit_to_json,
     eng_book_verse_counts, evaluate_query_with_index, evaluate_rules_with_corpus,
     expand_ref_to_verses, format_document, has_semantic_leaf_changes, human_ref_label, lift_query,
@@ -604,6 +604,11 @@ pub extern "C" fn interleaf_eng_verse_counts() -> *mut c_char {
 #[unsafe(no_mangle)]
 pub extern "C" fn interleaf_suggest_script_keywords(input_json: *const c_char) -> *mut c_char {
     string_to_cptr(suggest_script_keywords_json(cstr_to_str(input_json)))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn interleaf_complete_leaf(input_json: *const c_char) -> *mut c_char {
+    string_to_cptr(complete_leaf_json(cstr_to_str(input_json)))
 }
 
 #[unsafe(no_mangle)]

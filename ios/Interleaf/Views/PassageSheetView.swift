@@ -904,14 +904,75 @@ struct PassageSheetView: View {
         }
     }
 
+    private static let isoDayFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.calendar = Calendar(identifier: .gregorian)
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.dateFormat = "yyyy-MM-dd"
+        return df
+    }()
+
     @ViewBuilder
     private func composerRow(details: PassageDetails, palette p: ThemePalette) -> some View {
         let draftRefs = BibleCanon.extractProseRefs(inlineDraft)
             .filter { !details.existingLinkedRefs.contains($0) && $0 != selection.canonical }
+        let firstVerseText = selection.verses.first
+            .flatMap { store.corpus.verse($0) }
+            .map { $0.text(for: store.translation) }
+        let intelliSense: LeafIntelliSenseResult = {
+            let trimmed = inlineDraft.trimmingCharacters(in: .whitespaces)
+            guard showSlashPalette || !trimmed.isEmpty else {
+                return LeafIntelliSenseResult(context: "none", label: "", items: [])
+            }
+            var verseTexts: [String: String] = [:]
+            for ref in BibleCanon.extractProseRefs(inlineDraft).prefix(4) {
+                let verses = InterleafFFI.expandRef(ref)
+                for v in verses.prefix(6) {
+                    if let text = store.corpus.verse(v)?.text(for: store.translation) {
+                        verseTexts[v] = text
+                    }
+                }
+            }
+            if let wlRange = inlineDraft.range(of: "[[", options: .backwards) {
+                let afterWl = String(inlineDraft[wlRange.upperBound...])
+                if !afterWl.contains("]]"), let parsed = InterleafFFI.parseRef(afterWl.trimmingCharacters(in: .whitespaces)) {
+                    for v in InterleafFFI.expandRef(parsed.canonical).prefix(6) {
+                        if let text = store.corpus.verse(v)?.text(for: store.translation) {
+                            verseTexts[v] = text
+                        }
+                    }
+                }
+            }
+            if let firstV = selection.verses.first, let firstVerseText {
+                verseTexts[firstV] = firstVerseText
+            }
+            var providerPayload: [String: Any] = [
+                "activeTranslation": store.translation.rawValue,
+                "chains": store.mergedDoc.chains.map(\.name),
+            ]
+            if let firstVerseText {
+                providerPayload["verseText"] = firstVerseText
+            }
+            if !verseTexts.isEmpty {
+                providerPayload["verseTexts"] = verseTexts
+            }
+            return InterleafFFI.completeLeaf(
+                mode: "inline",
+                text: inlineDraft,
+                cursor: inlineDraft.utf16.count,
+                manual: showSlashPalette,
+                verseRef: selection.canonical,
+                currentChapter: store.currentChapter,
+                todayIso: Self.isoDayFormatter.string(from: Date()),
+                activeActor: store.activeHumanActor,
+                source: store.source,
+                provider: providerPayload
+            )
+        }()
 
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .bottom, spacing: 10) {
-                TextField("Add a note…", text: $inlineDraft, axis: .vertical)
+                TextField("Add a note, or type / for commands…", text: $inlineDraft, axis: .vertical)
                     .font(InterleafFonts.ui(15))
                     .foregroundStyle(p.ink)
                     .tint(p.accent)
@@ -952,20 +1013,19 @@ struct PassageSheetView: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 11)
 
-            if inlineDraft.hasPrefix("/") || showSlashPalette {
+            if !intelliSense.items.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
-                        slashChip("/mark gold ", label: "/mark", palette: p)
-                        slashChip("/xref -> ", label: "/xref", palette: p)
-                        slashChip("/read", label: "/read", palette: p)
-                        slashChip("/chain \"\"", label: "/chain", palette: p)
+                        ForEach(intelliSense.items.prefix(8)) { item in
+                            intelliSenseChip(item, palette: p)
+                        }
                     }
                     .padding(.horizontal, 14)
                     .padding(.bottom, 10)
                 }
             }
 
-            if !draftRefs.isEmpty {
+            if intelliSense.items.isEmpty && !draftRefs.isEmpty {
                 HStack(spacing: 6) {
                     Image(systemName: "link.badge.plus")
                         .font(.system(size: 11.5))
@@ -992,20 +1052,48 @@ struct PassageSheetView: View {
     }
 
     @ViewBuilder
-    private func slashChip(_ insert: String, label: String, palette p: ThemePalette) -> some View {
+    private func intelliSenseChip(_ item: LeafIntelliSenseItem, palette p: ThemePalette) -> some View {
+        let styleSwatch: Color? = item.styleName.flatMap { MarkStyle(rawValue: $0) }.map { p.highlightColor(for: $0) }
         Button {
             InterleafHaptics.detent()
-            inlineDraft = insert
-            showSlashPalette = false
+            applyInlineIntelliSense(item)
         } label: {
-            Text(label)
-                .font(InterleafFonts.mono(12, weight: .semibold))
-                .foregroundStyle(p.accentInk)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(p.accentSoft, in: Capsule())
+            HStack(spacing: 5) {
+                if let styleSwatch {
+                    RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+                        .fill(styleSwatch)
+                        .frame(width: 10, height: 10)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+                                .stroke(p.border, lineWidth: 0.75)
+                        )
+                } else if item.kind == "quote" {
+                    Image(systemName: "text.quote")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(p.accentInk)
+                }
+                Text(item.label)
+                    .font(InterleafFonts.mono(12, weight: .semibold))
+                    .foregroundStyle(item.kind == "meta" || item.kind == "field" ? p.guide : p.accentInk)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(
+                item.kind == "meta" || item.kind == "field" ? p.guideSoft : p.accentSoft,
+                in: Capsule()
+            )
         }
         .buttonStyle(.plain)
+    }
+
+    private func applyInlineIntelliSense(_ item: LeafIntelliSenseItem) {
+        let ns = inlineDraft as NSString
+        let start = max(0, min(item.replaceStart, ns.length))
+        let end = max(start, min(item.replaceEnd, ns.length))
+        let updated = ns.replacingCharacters(in: NSRange(location: start, length: end - start), with: item.insertText)
+        inlineDraft = updated
+        showSlashPalette = false
+        composerFocused = true
     }
 
     private func submitComposer() {

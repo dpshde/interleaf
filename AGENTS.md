@@ -30,4 +30,5 @@ Run `bun run check` to verify TypeScript, conformance vectors, single-source-of-
 
 ## Shipping & Trunk-Based Development
 - Prefer trunk-based development on `main`.
-- After verifying changes with `bun run check`, prefer committing, pushing to `main`, and deploying production (`bun run deploy`) unless there is a strong reason not to (e.g., an experimental/breaking change, failing check, or explicit request to hold).
+- **Never deploy uncommitted or unpushed work.** `bun run deploy` and `mise run deploy` run `scripts/check-deploy-safe.mjs` and mechanically refuse to deploy unless the working tree is completely clean and `HEAD === origin/main`. This prevents parallel sessions and sibling worktrees from silently overwriting each other's production builds.
+- If the primary checkout has dirty files from another active session, always isolate your changes in a sibling worktree (`mise run g:wt -- add <name>`), run `bun run check` (and `mise run ios:test` if Rust/FFI/iOS changed), rebase onto `origin/main`, push to `origin/main`, and only then run `bun run deploy`.

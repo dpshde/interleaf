@@ -5798,129 +5798,231 @@ body.is-dock-dragging * {
   flex-direction: column;
 }
 
-.script-legend-bar {
+/* Caret-anchored IntelliSense popover inside Raw .leaf editor */
+.intellisense-pop {
+  position: absolute;
+  z-index: var(--z-ac);
+  width: min(360px, calc(100vw - 24px));
+  background: var(--bg);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-md);
+  overflow: hidden;
   display: flex;
-  align-items: stretch;
-  height: 40px;
-  padding: 0;
-  background: var(--sumi-surface);
-  border-top: 1px solid var(--sumi-border);
-  flex-shrink: 0;
-  overflow-x: auto;
-  scrollbar-width: none;
+  flex-direction: column;
+  pointer-events: auto;
+  animation: is-pop-in var(--dur-fast) var(--ease);
 }
 
-.script-legend-bar::-webkit-scrollbar {
-  display: none;
+.intellisense-pop.is-flip-up {
+  transform: translateY(-100%);
+  animation: is-pop-in-up var(--dur-fast) var(--ease);
 }
 
-.script-legend-chips {
-  display: inline-flex;
-  align-items: stretch;
-  gap: 0;
-  flex-shrink: 0;
-}
-
-.script-legend-chip {
-  appearance: none;
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 44px;
-  height: 40px;
-  padding: 0 14px;
-  border: 0;
-  border-right: 1px solid var(--sumi-border);
-  background: transparent;
-  color: var(--sumi-ink);
-  font-family: var(--font-ui);
-  font-size: 13.5px;
-  font-weight: 600;
-  line-height: 1;
-  border-radius: 0;
+/* Render Notes / Passage composer IntelliSense in-flow so it never covers passage header/close controls */
+.dock-composer-wrap .intellisense-pop.is-inline-up {
+  position: static;
+  width: 100%;
+  margin-top: 6px;
   box-shadow: none;
-  white-space: nowrap;
-  cursor: pointer;
-  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+  border-color: var(--border);
+  animation: is-pop-in var(--dur-fast) var(--ease);
 }
 
-.script-legend-tok {
-  display: inline-flex;
+.dock-composer-wrap .intellisense-pop.is-inline-up .intellisense-list {
+  max-height: 216px;
+}
+
+@keyframes is-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(-3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes is-pop-in-up {
+  from {
+    opacity: 0;
+    transform: translateY(calc(-100% + 3px));
+  }
+  to {
+    opacity: 1;
+    transform: translateY(-100%);
+  }
+}
+
+.intellisense-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 4px;
+  max-height: min(260px, 42dvh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.is-opt {
+  appearance: none;
+  display: flex;
   align-items: center;
-  padding: 2px 0;
-  border-radius: 3px;
+  gap: 8px;
+  width: 100%;
+  min-height: 30px;
+  padding: 4px 8px;
+  border: none;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease);
 }
 
-.script-legend-chip:hover {
-  background: rgba(242, 237, 226, 0.07);
+.is-opt:hover {
+  background: var(--hover);
 }
 
-.script-legend-chip:active {
-  background: rgba(242, 237, 226, 0.12);
+.is-opt.is-active,
+.is-opt.is-active:hover {
+  background: var(--accent-soft);
 }
 
-.script-legend-chip:focus-visible {
+.is-opt:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
 
-.script-legend-chip.is-sigil {
-  padding: 0 10px;
+.is-kind-badge {
+  flex-shrink: 0;
+  width: 20px;
+  height: 18px;
+  border-radius: var(--radius-xs);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: -0.02em;
+  background: var(--subtle);
+  color: var(--ink-soft);
 }
 
-.script-legend-chip.is-sigil .script-legend-tok {
-  padding: 3px 7px;
-  background: rgba(240, 120, 103, 0.18);
-  color: #f07867;
+.is-kind-badge.is-kind-sigil,
+.is-kind-badge.is-kind-ref {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
 }
 
-.script-legend-chip.is-meta,
-.script-legend-chip.is-field {
-  padding: 0 10px;
+.is-kind-badge.is-kind-meta,
+.is-kind-badge.is-kind-field,
+.is-kind-badge.is-kind-strongs {
+  background: var(--guide-soft);
+  color: var(--guide);
 }
 
-.script-legend-chip.is-meta .script-legend-tok,
-.script-legend-chip.is-field .script-legend-tok {
-  padding: 3px 7px;
-  background: rgba(226, 184, 104, 0.15);
-  color: #e2b868;
-  font-weight: 500;
+.is-kind-badge.is-kind-value,
+.is-kind-badge.is-kind-actor {
+  background: var(--ok-soft);
+  color: var(--ok);
 }
 
-.script-legend-chip.is-style {
-  padding: 0 10px;
+.is-kind-badge.is-kind-actor.is-ai {
+  background: var(--ai-soft);
+  color: var(--ai);
 }
 
-.script-legend-chip.is-style .script-legend-tok {
-  padding: 3px 7px;
-  color: var(--sumi-ink);
+.is-kind-swatch {
+  flex-shrink: 0;
+  width: 20px;
+  height: 14px;
+  border-radius: 3px;
+  border: 1px solid var(--border);
 }
 
-.script-legend-chip.is-style .script-legend-tok.is-style-gold { background: var(--hl-gold); }
-.script-legend-chip.is-style .script-legend-tok.is-style-blue { background: var(--hl-blue); }
-.script-legend-chip.is-style .script-legend-tok.is-style-green { background: var(--hl-green); }
-.script-legend-chip.is-style .script-legend-tok.is-style-pink { background: var(--hl-pink); }
-.script-legend-chip.is-style .script-legend-tok.is-style-purple { background: var(--hl-purple); }
-.script-legend-chip.is-style .script-legend-tok.is-style-orange { background: var(--hl-orange); }
-.script-legend-chip.is-style .script-legend-tok.is-style-underline {
-  text-decoration: underline;
-  text-decoration-color: var(--accent);
+.is-kind-swatch.is-style-gold { background: var(--hl-gold); }
+.is-kind-swatch.is-style-blue { background: var(--hl-blue); }
+.is-kind-swatch.is-style-green { background: var(--hl-green); }
+.is-kind-swatch.is-style-pink { background: var(--hl-pink); }
+.is-kind-swatch.is-style-purple { background: var(--hl-purple); }
+.is-kind-swatch.is-style-orange { background: var(--hl-orange); }
+.is-kind-swatch.is-style-underline {
+  background: var(--bg);
+  border-color: var(--border-strong);
+  box-shadow: inset 0 -2px 0 var(--accent);
 }
 
-.script-legend-chip.is-operator {
-  color: var(--sumi-muted);
-  font-weight: 500;
+.is-label {
+  flex-shrink: 0;
+  max-width: 56%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
 }
 
-.script-legend-chip.is-value {
-  padding: 0 10px;
+.is-opt.is-active .is-label {
+  color: var(--accent-ink);
 }
 
-.script-legend-chip.is-value .script-legend-tok {
-  padding: 3px 7px;
-  background: rgba(108, 208, 154, 0.16);
-  color: #6cd09a;
+.is-detail {
+  margin-left: auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-ui);
+  font-size: 11.5px;
+  font-weight: 400;
+  color: var(--ink-soft);
+}
+
+.intellisense-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 24px;
+  padding: 0 9px;
+  border-top: 1px solid var(--border);
+  background: var(--subtle);
+  flex-shrink: 0;
+}
+
+.is-ctx {
+  font-family: var(--font-ui);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-soft);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.is-keys {
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--ink-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+@media (pointer: coarse) {
+  .is-opt {
+    min-height: 36px;
+    padding: 6px 10px;
+  }
+  .is-keys {
+    display: none;
+  }
 }
 
 /* Floating Study Controls — Option 1 Colophon Slip (compact pill-width ledger + clean drill-in) */
@@ -6142,6 +6244,7 @@ body.is-dock-dragging * {
 }
 
 .code-stage {
+  position: relative;
   display: grid;
   min-height: 100%;
 }
@@ -6656,15 +6759,6 @@ body.is-dock-dragging * {
   border-radius: 4px;
 }
 
-/* Render Passage Omnibox autocomplete in-flow so it NEVER covers dock header/close controls */
-.dock-composer-wrap .ac-list.ac-up {
-  position: static;
-  margin-top: 6px;
-  box-shadow: none;
-  border-color: var(--border);
-  max-height: 210px;
-  overflow-y: auto;
-}
 
 @media (max-width: 680px) {
   .float-dock[data-dock-edge="bottom"] {
