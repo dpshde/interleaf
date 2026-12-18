@@ -5,11 +5,12 @@ use interleaf_core::{
     apply_mutation_json, apply_tag_rules_with_corpus, books_catalog_json, build_verse_range,
     canonicalize_document, combine_documents_to_source, compare_canonical_ref,
     computed_rule_marks_to_json, eng_book_verse_counts, evaluate_query_with_index,
-    evaluate_rules_with_corpus, expand_ref_to_verses, format_document, human_ref_label, lift_query,
-    merge_documents, merge_leaf_for_sync, order_document_with_history, parse_document,
-    parse_query_parts_json, parse_ref, parsed_document_from_json, parsed_ref_to_json,
-    ref_in_scope, serialize_document, validate_where_expr, CombineOptions, CommitHistorySnapshot,
-    CorpusIndex, LeafSourceFile, OrderMode, ParsedDocument, BOOKS,
+    evaluate_rules_with_corpus, expand_ref_to_verses, format_document, has_semantic_leaf_changes,
+    human_ref_label, lift_query, merge_documents, merge_leaf_for_sync, order_document_with_history,
+    parse_document, parse_query_parts_json, parse_ref, parsed_document_from_json,
+    parsed_ref_to_json, prepare_semantic_leaf_diff_pair, ref_in_scope, safe_canonicalize_document,
+    serialize_document, validate_where_expr, CombineOptions, CommitHistorySnapshot, CorpusIndex,
+    LeafSourceFile, OrderMode, ParsedDocument, BOOKS,
 };
 use interleaf_import::{
     detect_import_format, export_to_csv, export_to_html, export_to_json, export_to_markdown,
@@ -343,6 +344,41 @@ pub extern "C" fn wasm_format_document(ptr: *const u8, len: usize) -> *mut u8 {
 pub extern "C" fn wasm_canonicalize_document(ptr: *const u8, len: usize) -> *mut u8 {
     let src = read_input(ptr, len);
     write_output(&canonicalize_document(src))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_safe_canonicalize_document(ptr: *const u8, len: usize) -> *mut u8 {
+    let src = read_input(ptr, len);
+    write_output(&safe_canonicalize_document(src))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_has_semantic_leaf_changes(ptr: *const u8, len: usize) -> *mut u8 {
+    let raw = read_input(ptr, len);
+    let Ok(val) = parse_json(raw) else {
+        return write_output("1");
+    };
+    let before = val.get("before").and_then(JsonVal::as_str).unwrap_or("");
+    let after = val.get("after").and_then(JsonVal::as_str).unwrap_or("");
+    write_output(if has_semantic_leaf_changes(before, after) { "1" } else { "0" })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_prepare_semantic_leaf_diff_pair(ptr: *const u8, len: usize) -> *mut u8 {
+    let raw = read_input(ptr, len);
+    let Ok(val) = parse_json(raw) else {
+        return write_output(r#"{"before":"","after":""}"#);
+    };
+    let before = val.get("before").and_then(JsonVal::as_str).unwrap_or("");
+    let after = val.get("after").and_then(JsonVal::as_str).unwrap_or("");
+    let (b, a) = prepare_semantic_leaf_diff_pair(before, after);
+    let mut out = String::with_capacity(b.len() + a.len() + 32);
+    out.push_str("{\"before\":");
+    push_json_escaped(&mut out, &b);
+    out.push_str(",\"after\":");
+    push_json_escaped(&mut out, &a);
+    out.push('}');
+    write_output(&out)
 }
 
 #[unsafe(no_mangle)]

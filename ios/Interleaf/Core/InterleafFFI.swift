@@ -56,6 +56,34 @@ enum InterleafFFI {
         source.withCString { takeString(interleaf_canonicalize_document($0)) }
     }
 
+    static func safeCanonicalizeDocument(_ source: String) -> String {
+        source.withCString { takeString(interleaf_safe_canonicalize_document($0)) }
+    }
+
+    static func hasSemanticLeafChanges(before: String, after: String) -> Bool {
+        if before == after { return false }
+        guard let str = encodeJSON(["before": before, "after": after]) else { return true }
+        return str.withCString { takeString(interleaf_has_semantic_leaf_changes($0)) } == "1"
+    }
+
+    struct SemanticDiffPair: Codable, Sendable {
+        let before: String
+        let after: String
+    }
+
+    static func prepareSemanticLeafDiffPair(before: String, after: String) -> (before: String, after: String) {
+        guard let str = encodeJSON(["before": before, "after": after]) else {
+            return (before, after)
+        }
+        let out = str.withCString { takeString(interleaf_prepare_semantic_leaf_diff_pair($0)) }
+        guard let data = out.data(using: .utf8),
+              let pair = try? decoder.decode(SemanticDiffPair.self, from: data)
+        else {
+            return (before, after)
+        }
+        return (pair.before, pair.after)
+    }
+
     static func orderDocument(_ source: String, mode: OrderMode, commits: [StudyCommit] = []) -> String {
         let history = commits.map { ["timestampSec": $0.timestampSec, "source": $0.source] as [String: Any] }
         let payload: [String: Any] = [

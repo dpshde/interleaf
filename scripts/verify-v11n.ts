@@ -92,6 +92,11 @@ for (const forbidden of ["func partitionSegments", "func splitTrailingBracket"])
     `ios/Interleaf/Core/LeafMutations.swift must not duplicate Rust mutations engine (found '${forbidden}')`,
   );
 }
+const tsWorkspace = readRepoFile("src/core/workspace.ts");
+assert(
+  !tsWorkspace.includes("function canonicalizeForSemanticDiff"),
+  "src/core/workspace.ts must delegate semantic diffing to Rust WASM (no duplicate canonicalizeForSemanticDiff)",
+);
 
 // 6. Runtime single-source-of-truth checks via WASM bridge.
 await initInterleafWasm();

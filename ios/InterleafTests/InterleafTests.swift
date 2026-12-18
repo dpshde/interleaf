@@ -306,4 +306,59 @@ No condemnation in Christ Jesus.
         XCTAssertFalse(corpus.layoutForChapter("GEN.1").isEmpty)
         XCTAssertFalse(corpus.layoutForChapter("REV.22").isEmpty)
     }
+
+    @MainActor
+    func testSemanticDiffAndOrderSuppressionOnMobile() {
+        let original = """
+title "Romans Study"
+v11n eng
+by human:dylan
+
+@GEN.1.1
+  mark gold #creation #first [date 2026-01-10]
+
+@ROM.8.1
+  note "No condemnation in Christ" #gospel #grace [date 2026-03-01]
+"""
+        for mode in OrderMode.allCases {
+            let reordered = InterleafFFI.orderDocument(original, mode: mode, commits: [])
+            XCTAssertFalse(
+                InterleafFFI.hasSemanticLeafChanges(before: original, after: reordered),
+                "OrderMode \(mode.rawValue) must never count as a semantic change"
+            )
+            let pair = InterleafFFI.prepareSemanticLeafDiffPair(before: original, after: reordered)
+            XCTAssertEqual(pair.before, pair.after, "Canonical diff pair must be identical after \(mode.rawValue) reorder")
+        }
+
+        let tagSwap = original.replacingOccurrences(of: "#gospel #grace", with: "#grace #gospel")
+        XCTAssertFalse(InterleafFFI.hasSemanticLeafChanges(before: original, after: tagSwap))
+
+        let substantive = LeafMutations.applyGuiMark(source: original, ref: "ROM.8.2", style: .blue, actor: "human:dylan")
+        XCTAssertTrue(InterleafFFI.hasSemanticLeafChanges(before: original, after: substantive))
+
+        // Verify ReaderStore ignores cosmetic order/format snapshots and prunes legacy reorder commits
+        let store = ReaderStore()
+        store.accountGrant = nil
+        store.isAccountWorkspace = false
+        store.source = original
+        store.commits = [
+            StudyCommit(id: "c:1", message: "Initial", timestampSec: 100, source: original, layers: []),
+        ]
+        store.applyOrder(.recent)
+        store.applyOrder(.chronological)
+        store.formatSource()
+        XCTAssertEqual(store.commits.count, 1, "Reordering and formatting must not create local snapshots")
+        XCTAssertFalse(store.appendCommit(message: "Manual no-op"), "Manual snapshot with no semantic delta must be skipped")
+
+        // Insert pure reorders on top of a real substantive edit
+        let reorderedSubstantive = InterleafFFI.orderDocument(substantive, mode: .recent, commits: [])
+        let legacyWithNoOpTop = [
+            StudyCommit(id: "c:4", message: "Order script: Recent", timestampSec: 400, source: reorderedSubstantive, layers: []),
+            StudyCommit(id: "c:3", message: "Order script: Date added", timestampSec: 350, source: substantive, layers: []),
+            StudyCommit(id: "c:2", message: "Added mark", timestampSec: 200, source: substantive, layers: []),
+            StudyCommit(id: "c:1", message: "Initial", timestampSec: 100, source: original, layers: []),
+        ]
+        let pruned = ReaderStore.pruneNonSubstantiveCommits(legacyWithNoOpTop)
+        XCTAssertEqual(pruned.map(\.id), ["c:2", "c:1"], "Pruner must drop non-substantive reorder commits while preserving real edits")
+    }
 }

@@ -37,8 +37,9 @@ pub use refs::{
 };
 pub use v11n_eng::{eng_book_verse_counts, eng_max_verse};
 pub use workspace::{
-    canonicalize_document, collect_leaf_paths, combine_documents_to_source, merge_documents,
-    merge_leaf_for_sync, normalize_tag, order_document, order_document_with_history,
+    canonicalize_document, collect_leaf_paths, combine_documents_to_source,
+    has_semantic_leaf_changes, merge_documents, merge_leaf_for_sync, normalize_tag, order_document,
+    order_document_with_history, prepare_semantic_leaf_diff_pair, safe_canonicalize_document,
     serialize_document, tag_from_filename, CombineOptions, CombineResult, CommitHistorySnapshot,
     LeafSourceFile, LeafSyncMergeResult, OrderMode, SyncMergeStats,
 };
@@ -1043,5 +1044,30 @@ rule "Tag Romans 8 marks"
         assert!(q_entity.ok && q_entity.items.len() == 1 && q_entity.items[0].ref_str == "ROM.8.2");
         let q_marks = evaluate_query_with_index("marks where tag = #pneuma", &study, "BSB", Some(&idx), true);
         assert!(q_marks.ok && q_marks.items.len() == 1 && q_marks.items[0].ref_str == "ROM.8.2");
+
+        // 4. Semantic diff ignores cosmetic order/formatting/tag-order changes
+        let ordered_src = concat!(
+            "title \"Study\"\nv11n eng\nby human:dylan\n\n",
+            "@GEN.1.1\n  mark gold #creation #first [date 2026-01-10]\n\n",
+            "@ROM.8.1\n  note \"No condemnation\" #gospel #grace [date 2026-03-01]\n"
+        );
+        for mode in [
+            OrderMode::Canonical,
+            OrderMode::Chronological,
+            OrderMode::Recent,
+            OrderMode::DateAdded,
+            OrderMode::DateModified,
+        ] {
+            let reordered = order_document(ordered_src, mode);
+            assert!(
+                !has_semantic_leaf_changes(ordered_src, &reordered),
+                "reordering via {:?} must not count as a semantic change",
+                mode
+            );
+            let (pb, pa) = prepare_semantic_leaf_diff_pair(ordered_src, &reordered);
+            assert_eq!(pb, pa, "semantic diff pair must be identical after {:?} reorder", mode);
+        }
+        let substantive = apply_gui_mark(ordered_src, "ROM.8.2", "blue", "human:dylan");
+        assert!(has_semantic_leaf_changes(ordered_src, &substantive));
     }
 }

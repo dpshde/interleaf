@@ -47,7 +47,8 @@ final class ReaderStore {
             if source != oldValue {
                 recomputeWorkspace()
                 persistState()
-                if !isApplyingRemoteSync && isAccountWorkspace && accountGrant != nil {
+                if !isApplyingRemoteSync && isAccountWorkspace && accountGrant != nil &&
+                    InterleafFFI.hasSemanticLeafChanges(before: oldValue, after: source) {
                     accountSync.sendEdit(source, forceUnion: false)
                 }
             }
@@ -577,9 +578,11 @@ final class ReaderStore {
     func formatSource() {
         let formatted = InterleafFFI.formatDocument(source)
         if !formatted.isEmpty && formatted != source {
-            presetId = "saved"
+            if !isAccountWorkspace { presetId = "saved" }
+            if !InterleafFFI.parseDocument(formatted).diagnostics.contains(where: { $0.severity == "error" }) {
+                orderMode = .canonical
+            }
             source = formatted
-            appendCommit(message: "Format canonically")
             InterleafHaptics.success()
             showToast("Formatted .leaf file")
         } else {
@@ -591,9 +594,8 @@ final class ReaderStore {
         orderMode = mode
         let ordered = InterleafFFI.orderDocument(source, mode: mode, commits: commits)
         if !ordered.isEmpty && ordered != source {
-            presetId = "saved"
+            if !isAccountWorkspace { presetId = "saved" }
             source = ordered
-            appendCommit(message: "Order script: \(mode.label)")
             InterleafHaptics.select()
             showToast("Ordered: \(mode.label)")
         } else {
@@ -740,10 +742,21 @@ final class ReaderStore {
                 RouteBibleKeychain.save(updated)
             }
             if isAccountWorkspace && !remoteSource.isEmpty {
-                isApplyingRemoteSync = true
-                presetId = "account"
-                source = remoteSource
-                isApplyingRemoteSync = false
+                let changed = InterleafFFI.hasSemanticLeafChanges(before: source, after: remoteSource)
+                if changed || presetId != "account" {
+                    let nextText: String
+                    if orderMode == .chronological || orderMode == .recent {
+                        let ordered = InterleafFFI.orderDocument(remoteSource, mode: orderMode, commits: [])
+                        nextText = ordered.isEmpty ? remoteSource : ordered
+                    } else {
+                        if orderMode != .canonical { orderMode = .canonical }
+                        nextText = remoteSource
+                    }
+                    isApplyingRemoteSync = true
+                    presetId = "account"
+                    source = nextText
+                    isApplyingRemoteSync = false
+                }
             }
 
         case .syncUpdate(let rev, let remoteSource, _, _, let isSelf, let stats):
@@ -753,12 +766,19 @@ final class ReaderStore {
             if isAccountWorkspace && !remoteSource.isEmpty {
                 // Never overwrite active Raw `.leaf` buffer on our own self-ack echo
                 if isSelf && viewMode == .raw { return }
-                let normLocal = source.replacingOccurrences(of: "\r\n", with: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
-                let normRemote = remoteSource.replacingOccurrences(of: "\r\n", with: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
-                if !isSelf || normLocal != normRemote {
+                let changed = InterleafFFI.hasSemanticLeafChanges(before: source, after: remoteSource)
+                if changed {
+                    let nextText: String
+                    if orderMode == .chronological || orderMode == .recent {
+                        let ordered = InterleafFFI.orderDocument(remoteSource, mode: orderMode, commits: [])
+                        nextText = ordered.isEmpty ? remoteSource : ordered
+                    } else {
+                        if orderMode != .canonical { orderMode = .canonical }
+                        nextText = remoteSource
+                    }
                     isApplyingRemoteSync = true
                     presetId = "account"
-                    source = remoteSource
+                    source = nextText
                     isApplyingRemoteSync = false
                 }
             }
@@ -789,11 +809,14 @@ final class ReaderStore {
         showToast("Started fresh .leaf file")
     }
 
-    func appendCommit(message: String) {
+    @discardableResult
+    func appendCommit(message: String) -> Bool {
         let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        if let latest = commits.first, latest.source == source && latest.layers == layers {
-            return
+        guard !trimmed.isEmpty else { return false }
+        if let latest = commits.first,
+           !InterleafFFI.hasSemanticLeafChanges(before: latest.source, after: source),
+           latest.layers == layers {
+            return false
         }
         let commit = StudyCommit(
             id: "c:\(Int(Date().timeIntervalSince1970)):\(UUID().uuidString.prefix(4))",
@@ -805,6 +828,23 @@ final class ReaderStore {
         commits.insert(commit, at: 0)
         if commits.count > 40 { commits = Array(commits.prefix(40)) }
         persistCommits()
+        return true
+    }
+
+    /// Removes legacy cosmetic-only snapshots (such as pure block reorderings or tag-order swaps)
+    /// while preserving the oldest baseline and every substantively changed snapshot.
+    static func pruneNonSubstantiveCommits(_ rawNewestFirst: [StudyCommit]) -> [StudyCommit] {
+        guard rawNewestFirst.count > 1 else { return rawNewestFirst }
+        var keptOldestFirst: [StudyCommit] = []
+        for commit in rawNewestFirst.reversed() {
+            if let prev = keptOldestFirst.last,
+               !InterleafFFI.hasSemanticLeafChanges(before: prev.source, after: commit.source),
+               prev.layers == commit.layers {
+                continue
+            }
+            keptOldestFirst.append(commit)
+        }
+        return keptOldestFirst.reversed()
     }
 
     func restoreCommit(_ commit: StudyCommit) {
@@ -1053,7 +1093,11 @@ final class ReaderStore {
         let commitsURL = documentsDir.appendingPathComponent(Self.commitsFileName)
         if let data = try? Data(contentsOf: commitsURL),
            let decoded = try? JSONDecoder().decode([StudyCommit].self, from: data) {
-            self.commits = decoded
+            let pruned = Self.pruneNonSubstantiveCommits(decoded)
+            self.commits = pruned
+            if pruned.count != decoded.count {
+                persistCommits()
+            }
         }
 
         if let data = UserDefaults.standard.data(forKey: Self.prefsKey),

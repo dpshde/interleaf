@@ -1352,3 +1352,70 @@ pub fn merge_leaf_for_sync(
         stats,
     }
 }
+
+// ---------------------------------------------------------------------------
+// Single-Source Semantic Diff & Non-Substantive Change Suppression
+// ---------------------------------------------------------------------------
+
+fn norm_raw_leaf_for_diff(source: &str) -> String {
+    source.replace("\r\n", "\n").trim_end().to_string()
+}
+
+fn canonicalize_for_semantic_diff(source: &str) -> (String, bool) {
+    let raw_norm = norm_raw_leaf_for_diff(source);
+    if raw_norm.trim().is_empty() {
+        return (String::new(), true);
+    }
+    let parsed = parse_document(source);
+    if parsed.diagnostics.iter().any(|d| d.severity == "error") {
+        return (raw_norm, false);
+    }
+    let canonical = canonicalize_document(source);
+    (norm_raw_leaf_for_diff(&canonical), true)
+}
+
+/// Canonicalizes a `.leaf` document when it parses without syntax errors; otherwise returns
+/// the normalized raw source untouched so broken edits are never silently stripped.
+pub fn safe_canonicalize_document(source: &str) -> String {
+    let (text, _) = canonicalize_for_semantic_diff(source);
+    if text.is_empty() {
+        String::new()
+    } else {
+        format!("{text}\n")
+    }
+}
+
+/// Returns `true` ONLY when `before` and `after` have a genuine semantic `.leaf` difference.
+/// Pure formatting/ordering churn (block reorderings via `OrderMode`, statement reorderings,
+/// tag-order swaps, comments, or whitespace) returns `false`.
+/// Falls back to normalized raw comparison whenever either side has parse errors so broken
+/// edits are never silently hidden.
+pub fn has_semantic_leaf_changes(before: &str, after: &str) -> bool {
+    let raw_a = norm_raw_leaf_for_diff(before);
+    let raw_b = norm_raw_leaf_for_diff(after);
+    if raw_a == raw_b {
+        return false;
+    }
+    let (canon_a, ok_a) = canonicalize_for_semantic_diff(before);
+    let (canon_b, ok_b) = canonicalize_for_semantic_diff(after);
+    if ok_a && ok_b {
+        return canon_a != canon_b;
+    }
+    true
+}
+
+/// Normalizes a `(before, after)` `.leaf` pair into canonical form when both sides parse cleanly
+/// (or are empty), eliminating block-order, statement-order, and tag-order noise from diffs.
+pub fn prepare_semantic_leaf_diff_pair(before: &str, after: &str) -> (String, String) {
+    let raw_a = norm_raw_leaf_for_diff(before);
+    let raw_b = norm_raw_leaf_for_diff(after);
+    if raw_a == raw_b {
+        return (raw_a, raw_b);
+    }
+    let (canon_a, ok_a) = canonicalize_for_semantic_diff(before);
+    let (canon_b, ok_b) = canonicalize_for_semantic_diff(after);
+    if ok_a && ok_b {
+        return (canon_a, canon_b);
+    }
+    (raw_a, raw_b)
+}

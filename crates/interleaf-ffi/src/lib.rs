@@ -5,11 +5,12 @@ use interleaf_core::{
     apply_mutation_json, apply_tag_rules_with_corpus, books_catalog_json, build_verse_range,
     canonicalize_document, combine_documents_to_source, compare_canonical_ref,
     computed_rule_marks_to_json, eng_book_verse_counts, evaluate_query_with_index,
-    evaluate_rules_with_corpus, expand_ref_to_verses, format_document, human_ref_label, lift_query,
-    merge_documents, merge_leaf_for_sync, order_document_with_history, parse_document,
-    parse_query_parts_json, parse_ref, parsed_document_from_json, parsed_ref_to_json,
-    ref_in_scope, serialize_document, validate_where_expr, CombineOptions, CommitHistorySnapshot,
-    CorpusIndex, LeafSourceFile, OrderMode, ParsedDocument, BOOKS,
+    evaluate_rules_with_corpus, expand_ref_to_verses, format_document, has_semantic_leaf_changes,
+    human_ref_label, lift_query, merge_documents, merge_leaf_for_sync, order_document_with_history,
+    parse_document, parse_query_parts_json, parse_ref, parsed_document_from_json,
+    parsed_ref_to_json, prepare_semantic_leaf_diff_pair, ref_in_scope, safe_canonicalize_document,
+    serialize_document, validate_where_expr, CombineOptions, CommitHistorySnapshot, CorpusIndex,
+    LeafSourceFile, OrderMode, ParsedDocument, BOOKS,
 };
 use interleaf_import::{
     export_to_csv, export_to_html, export_to_json, export_to_markdown, import_to_leaf,
@@ -136,6 +137,40 @@ pub extern "C" fn interleaf_format_document(source: *const c_char) -> *mut c_cha
 #[unsafe(no_mangle)]
 pub extern "C" fn interleaf_canonicalize_document(source: *const c_char) -> *mut c_char {
     string_to_cptr(canonicalize_document(cstr_to_str(source)))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn interleaf_safe_canonicalize_document(source: *const c_char) -> *mut c_char {
+    string_to_cptr(safe_canonicalize_document(cstr_to_str(source)))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn interleaf_has_semantic_leaf_changes(input_json: *const c_char) -> *mut c_char {
+    let raw = cstr_to_str(input_json);
+    let Ok(val) = parse_json(raw) else {
+        return string_to_cptr("1".to_string());
+    };
+    let before = val.get("before").and_then(JsonVal::as_str).unwrap_or("");
+    let after = val.get("after").and_then(JsonVal::as_str).unwrap_or("");
+    string_to_cptr(if has_semantic_leaf_changes(before, after) { "1" } else { "0" }.to_string())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn interleaf_prepare_semantic_leaf_diff_pair(input_json: *const c_char) -> *mut c_char {
+    let raw = cstr_to_str(input_json);
+    let Ok(val) = parse_json(raw) else {
+        return string_to_cptr(r#"{"before":"","after":""}"#.to_string());
+    };
+    let before = val.get("before").and_then(JsonVal::as_str).unwrap_or("");
+    let after = val.get("after").and_then(JsonVal::as_str).unwrap_or("");
+    let (b, a) = prepare_semantic_leaf_diff_pair(before, after);
+    let mut out = String::with_capacity(b.len() + a.len() + 32);
+    out.push_str("{\"before\":");
+    push_json_escaped(&mut out, &b);
+    out.push_str(",\"after\":");
+    push_json_escaped(&mut out, &a);
+    out.push('}');
+    string_to_cptr(out)
 }
 
 #[unsafe(no_mangle)]

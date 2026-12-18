@@ -5,7 +5,7 @@
  */
 
 import { computeLineDiff, summarizeDiff, type DiffLine, type DiffSummary } from "./diff";
-import { enrichDiagnostics, parseDocument, type ParsedDocument } from "./parser";
+import { enrichDiagnostics, type ParsedDocument } from "./parser";
 import { callWasm } from "./wasm-bridge";
 
 export interface LeafSourceFile {
@@ -105,85 +105,38 @@ export function canonicalizeDocument(source: string): string {
   return callWasm("wasm_canonicalize_document", source);
 }
 
-const CANONICAL_DIFF_CACHE_MAX = 64;
-const canonicalDiffCache = new Map<string, { readonly text: string; readonly canonical: boolean }>();
-
-function normRawLeafForDiff(source: string): string {
-  return source.replace(/\r\n/g, "\n").trimEnd();
-}
-
-function canonicalizeForSemanticDiff(source: string): { readonly text: string; readonly canonical: boolean } {
-  if (!source.replace(/\r\n/g, "\n").trim()) {
-    return { text: "", canonical: true };
-  }
-  const cached = canonicalDiffCache.get(source);
-  if (cached) return cached;
-
-  let entry: { readonly text: string; readonly canonical: boolean };
-  try {
-    const parsed = parseDocument(source);
-    if (parsed.diagnostics.some((d) => d.severity === "error")) {
-      entry = { text: normRawLeafForDiff(source), canonical: false };
-    } else {
-      entry = { text: normRawLeafForDiff(canonicalizeDocument(source)), canonical: true };
-    }
-  } catch {
-    entry = { text: normRawLeafForDiff(source), canonical: false };
-  }
-
-  if (canonicalDiffCache.size >= CANONICAL_DIFF_CACHE_MAX) {
-    const oldest = canonicalDiffCache.keys().next().value;
-    if (oldest !== undefined) canonicalDiffCache.delete(oldest);
-  }
-  canonicalDiffCache.set(source, entry);
-  return entry;
-}
-
 /**
  * Canonicalizes a `.leaf` document when it parses without syntax errors; otherwise returns
  * the normalized raw source untouched so broken edits are never silently stripped on sync.
+ * Backed by the single-source-of-truth Rust engine (`crates/interleaf-core`).
  */
 export function safeCanonicalizeDocument(source: string): string {
-  const res = canonicalizeForSemanticDiff(source);
-  return res.text ? `${res.text}\n` : "";
+  return callWasm("wasm_safe_canonicalize_document", source);
 }
 
 /**
  * Returns `true` ONLY when `before` and `after` have a genuine semantic `.leaf` difference.
- * Pure formatting churn (tag-order swaps like `#saved #route-bible` vs `#route-bible #saved`,
- * block/statement reorderings, comments, or whitespace differences) returns `false`.
- * Falls back to normalized raw comparison whenever either side has parse errors so broken
- * edits in the script editor are never silently hidden.
+ * Pure formatting/ordering churn (block reorderings, tag-order swaps, comments, whitespace)
+ * returns `false`. Falls back to raw comparison when either side has syntax errors.
+ * Backed by the single-source-of-truth Rust engine (`crates/interleaf-core`).
  */
 export function hasSemanticLeafChanges(before: string, after: string): boolean {
-  const rawA = normRawLeafForDiff(before);
-  const rawB = normRawLeafForDiff(after);
-  if (rawA === rawB) return false;
-  const canonA = canonicalizeForSemanticDiff(before);
-  const canonB = canonicalizeForSemanticDiff(after);
-  if (canonA.canonical && canonB.canonical) {
-    return canonA.text !== canonB.text;
-  }
-  return true;
+  if (before === after) return false;
+  return callWasm("wasm_has_semantic_leaf_changes", JSON.stringify({ before, after })) === "1";
 }
 
 /**
  * Normalizes a `(before, after)` `.leaf` pair into canonical form when both sides parse cleanly
  * (or are empty), eliminating tag-order and block-order noise from diffs.
+ * Backed by the single-source-of-truth Rust engine (`crates/interleaf-core`).
  */
 export function prepareSemanticLeafDiffPair(
   before: string,
   after: string,
 ): { readonly before: string; readonly after: string } {
-  const rawA = normRawLeafForDiff(before);
-  const rawB = normRawLeafForDiff(after);
-  if (rawA === rawB) return { before: rawA, after: rawB };
-  const canonA = canonicalizeForSemanticDiff(before);
-  const canonB = canonicalizeForSemanticDiff(after);
-  if (canonA.canonical && canonB.canonical) {
-    return { before: canonA.text, after: canonB.text };
-  }
-  return { before: rawA, after: rawB };
+  const json = callWasm("wasm_prepare_semantic_leaf_diff_pair", JSON.stringify({ before, after }));
+  if (!json) return { before, after };
+  return JSON.parse(json) as { readonly before: string; readonly after: string };
 }
 
 /** Semantic line diff over canonicalized `.leaf` documents (falls back to raw diff on syntax errors). */
