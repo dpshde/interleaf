@@ -1462,7 +1462,42 @@ by human:dylan
         XCTAssertTrue(oneWay.hasOut)
         XCTAssertFalse(oneWay.hasIn)
         XCTAssertFalse(oneWay.hasBidir)
+        XCTAssertEqual(oneWay.currentDir, .out)
         XCTAssertEqual(oneWay.rel, "fulfills")
+        XCTAssertEqual(oneWay.existingAnchor, "ROM.8.1-2")
+        XCTAssertEqual(oneWay.existingTarget, "ISA.53.5")
+
+        // 3-way direction transitions via Rust FFI (`out` -> `bidir` -> `in`)
+        let upgradedSrc = LeafMutations.setGuiXrefDirection(
+            source: src,
+            anchorRef: oneWay.existingAnchor ?? "ROM.8.1",
+            targetRef: oneWay.existingTarget ?? "ISA.53.5",
+            direction: "bidir",
+            actor: "human:dylan"
+        )
+        XCTAssertTrue(upgradedSrc.contains("xref <-> ISA.53.5 [rel fulfills]"))
+        let upgradedDoc = InterleafFFI.parseDocument(upgradedSrc)
+        let afterUpgrade = PassageSheetView.compareLinkState(
+            artifacts: upgradedDoc.artifacts,
+            anchorRef: "ROM.8.1",
+            targetRef: "ISA.53.5"
+        )
+        XCTAssertEqual(afterUpgrade.currentDir, .bidir)
+
+        let flippedSrc = LeafMutations.setGuiXrefDirection(
+            source: upgradedSrc,
+            anchorRef: afterUpgrade.existingAnchor ?? "ROM.8.1",
+            targetRef: afterUpgrade.existingTarget ?? "ISA.53.5",
+            direction: "in",
+            actor: "human:dylan"
+        )
+        let flippedDoc = InterleafFFI.parseDocument(flippedSrc)
+        let afterFlip = PassageSheetView.compareLinkState(
+            artifacts: flippedDoc.artifacts,
+            anchorRef: "ROM.8.1",
+            targetRef: "ISA.53.5"
+        )
+        XCTAssertEqual(afterFlip.currentDir, .in)
 
         let bidir = PassageSheetView.compareLinkState(
             artifacts: doc.artifacts,
@@ -1472,6 +1507,7 @@ by human:dylan
         XCTAssertTrue(bidir.hasOut)
         XCTAssertTrue(bidir.hasIn)
         XCTAssertTrue(bidir.hasBidir)
+        XCTAssertEqual(bidir.currentDir, .bidir)
         XCTAssertEqual(bidir.rel, "parallel")
 
         let unlinked = PassageSheetView.compareLinkState(
@@ -1482,6 +1518,8 @@ by human:dylan
         XCTAssertFalse(unlinked.hasOut)
         XCTAssertFalse(unlinked.hasIn)
         XCTAssertFalse(unlinked.hasBidir)
+        XCTAssertNil(unlinked.currentDir)
         XCTAssertNil(unlinked.rel)
+        XCTAssertNil(unlinked.existingAnchor)
     }
 }

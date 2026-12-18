@@ -1368,7 +1368,7 @@ assert(
   "Xref row in passage modal must render note action button and 1-line linked-note preview",
 );
 
-// Open Compare on ROM.8.1-2 <-> ISA.53.5 -> surfaces both linked notes and universal Add note button
+// Open Compare on ROM.8.1-2 -> ISA.53.5 -> surfaces linked notes, 3-way direction toggle (out selected), and settled Linked button
 const compareOpen = step(xrefModalClosedDrag, {
   _tag: "OpenXrefPreview",
   anchorRef: "ROM.8.1-2",
@@ -1380,8 +1380,69 @@ assert(
   compareJson.includes("xc-link-notes") &&
     compareJson.includes("Notes on this link · 2") &&
     compareJson.includes("From Isaiah 53:5") &&
-    compareJson.includes("Add note"),
-  "Compare view must surface anchor + incoming linked notes and Add note action",
+    compareJson.includes("Add note") &&
+    compareJson.includes("xc-dir-seg") &&
+    compareJson.includes("is-settled") &&
+    compareJson.includes('"Linked"'),
+  "Compare view on existing outgoing xref must show 3-way direction toggle and settled Linked button",
+);
+
+// Toggling the 3-way direction control to bidirectional activates Update, and saving upgrades in-place & settles back to Linked
+const toggledBidir = step(compareOpen, { _tag: "SetXrefPreviewDir", dir: "bidir" }).model;
+const toggledBidirJson = JSON.stringify(App.view(toggledBidir, {}));
+assert(
+  toggledBidirJson.includes('"Update"') && !toggledBidirJson.includes("is-settled"),
+  "Selecting a different direction in the 3-way toggle must switch commit button to Update",
+);
+const upgradedInCompare = step(toggledBidir, {
+  _tag: "SaveXrefDirection",
+  anchorRef: "ROM.8.1-2",
+  targetRef: "ISA.53.5",
+  dir: "bidir",
+}).model;
+assert(
+  upgradedInCompare.xrefPreview !== null &&
+    upgradedInCompare.xrefPreview.dir === undefined &&
+    upgradedInCompare.source.includes("xref <-> ISA.53.5 [rel fulfills]"),
+  "SaveXrefDirection(bidir) must upgrade one-way xref in-place and keep Compare open",
+);
+const upgradedCompareJson = JSON.stringify(App.view(upgradedInCompare, {}));
+assert(
+  upgradedCompareJson.includes("Linked · fulfills") &&
+    upgradedCompareJson.includes("is-settled") &&
+    !upgradedCompareJson.includes('"Update"'),
+  "After saving bidirectional direction, commit button must settle to Linked",
+);
+
+// Toggling back to incoming flips the xref cleanly to @ISA.53.5 -> ROM.8.1-2
+const flippedIn = step(
+  step(upgradedInCompare, { _tag: "SetXrefPreviewDir", dir: "in" }).model,
+  {
+    _tag: "SaveXrefDirection",
+    anchorRef: "ROM.8.1-2",
+    targetRef: "ISA.53.5",
+    dir: "in",
+  },
+).model;
+assert(
+  flippedIn.source.includes("@ISA.53.5") &&
+    flippedIn.source.includes("xref -> ROM.8.1-2 [rel fulfills]") &&
+    !flippedIn.source.includes("xref <-> ISA.53.5"),
+  "SaveXrefDirection(in) must flip link direction to target block while preserving metadata",
+);
+
+// Opening Compare on an unlinked pair shows enabled Link button (not settled)
+const unlinkedCompare = step(xrefModalClosedDrag, {
+  _tag: "OpenXrefPreview",
+  anchorRef: "ROM.8.1-2",
+  targetRef: "JHN.3.16",
+}).model;
+const unlinkedCompareJson = JSON.stringify(App.view(unlinkedCompare, {}));
+assert(
+  unlinkedCompareJson.includes("xc-dir-seg") &&
+    unlinkedCompareJson.includes('"Link"') &&
+    !unlinkedCompareJson.includes("is-settled"),
+  "Unlinked Compare view must show 3-way direction toggle with enabled Link button",
 );
 
 // StartChapterNote from Compare preserves the full verse range ROM.8.1-2 and prefills [[ISA.53.5]]

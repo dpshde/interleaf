@@ -34,7 +34,8 @@ pub use mutations::{
     apply_gui_phrase_mark, apply_gui_phrase_mark_dated, apply_gui_read, apply_gui_xref,
     apply_gui_xref_dated, apply_mutation_json, apply_rule, batch_apply_lines, chain_hops_to_json,
     chains_containing_verse, delete_lines, extract_scoped_script, insert_into_ref_block,
-    passage_touch_history, sanitize_author_slug, splice_scoped_script, split_trailing_bracket,
+    passage_touch_history, sanitize_author_slug, set_gui_xref_direction, splice_scoped_script,
+    split_trailing_bracket,
     stamp_statement_line_date, touch_history_to_json, update_human_header_actor, update_note_lines,
     verify_line, ChainHop, ScopedScriptSlice, TouchEvent,
 };
@@ -1616,5 +1617,85 @@ rule "Tag Romans 8 marks"
         assert!(validate_where_expr("text ~ /[a-z]{1,8}/i").is_ok());
         assert!(validate_where_expr("text ~ /a{1,10000}/i").is_err());
         assert!(validate_where_expr("text ~ /(a|b){65}/i").is_err());
+    }
+
+    #[test]
+    fn apply_gui_xref_upgrades_one_way_to_bidirectional_in_place() {
+        let src = "v11n eng\nby human:dylan\n\n@ROM.8.1-2\n  xref -> ISA.53.5 [rel fulfills, by ai:gemini-4-neon]\n  xref -> ROM.5.1, JHN.3.18 [rel parallel]\n";
+
+        // 1. Single-target outgoing xref upgrades `->` to `<->` in-place, preserving metadata
+        let upgraded = apply_gui_xref(src, "ROM.8.1-2", "ISA.53.5", "human:dylan", true, None);
+        assert!(
+            upgraded.contains("  xref <-> ISA.53.5 [rel fulfills, by ai:gemini-4-neon]\n"),
+            "Single-target one-way xref must upgrade in-place (got:\n{upgraded})"
+        );
+        // 2. Re-applying bidirectional or one-way on already-bidirectional xref is an idempotent no-op
+        assert_eq!(
+            apply_gui_xref(&upgraded, "ROM.8.1-2", "ISA.53.5", "human:dylan", true, None),
+            upgraded
+        );
+        assert_eq!(
+            apply_gui_xref(&upgraded, "ISA.53.5", "ROM.8.1-2", "human:dylan", true, None),
+            upgraded
+        );
+        assert_eq!(
+            apply_gui_xref(&upgraded, "ISA.53.5", "ROM.8.1-2", "human:dylan", false, None),
+            upgraded
+        );
+
+        // 3. Multi-target line is NOT mutated for sibling target; inserts dedicated bidirectional statement
+        let multi_bidir = apply_gui_xref(src, "ROM.8.1-2", "JHN.3.18", "human:dylan", true, None);
+        assert!(multi_bidir.contains("  xref -> ROM.5.1, JHN.3.18 [rel parallel]\n"));
+        assert!(multi_bidir.contains("  xref <-> JHN.3.18\n"));
+
+        // 4. Incoming single-target xref upgrades cleanly when requested from the reverse direction
+        let incoming = "v11n eng\nby human:dylan\n\n@ISA.53.5\n  xref -> ROM.8.1 [rel fulfills]\n";
+        let upgraded_in = apply_gui_xref(incoming, "ROM.8.1", "ISA.53.5", "human:dylan", true, None);
+        assert!(
+            upgraded_in.contains("  xref <-> ROM.8.1 [rel fulfills]\n"),
+            "Incoming single-target xref must upgrade in-place (got:\n{upgraded_in})"
+        );
+
+        // 5. set_gui_xref_direction transitions cleanly across all 3 directions (out <-> bidir <-> in)
+        let to_out = set_gui_xref_direction(
+            &upgraded,
+            "ROM.8.1-2",
+            "ISA.53.5",
+            "out",
+            "human:dylan",
+            None,
+            None,
+        );
+        assert!(
+            to_out.contains("  xref -> ISA.53.5 [rel fulfills, by ai:gemini-4-neon]\n"),
+            "bidir -> out must downgrade in-place preserving metadata (got:\n{to_out})"
+        );
+        let to_in = set_gui_xref_direction(
+            &to_out,
+            "ROM.8.1-2",
+            "ISA.53.5",
+            "in",
+            "human:dylan",
+            None,
+            None,
+        );
+        assert!(
+            !to_in.contains("xref -> ISA.53.5")
+                && to_in.contains("@ISA.53.5\n  xref -> ROM.8.1-2 [rel fulfills, by ai:gemini-4-neon]"),
+            "out -> in must flip direction cleanly preserving metadata (got:\n{to_in})"
+        );
+        let back_to_bidir = set_gui_xref_direction(
+            &to_in,
+            "ROM.8.1-2",
+            "ISA.53.5",
+            "bidir",
+            "human:dylan",
+            None,
+            None,
+        );
+        assert!(
+            back_to_bidir.contains("  xref <-> ROM.8.1-2 [rel fulfills, by ai:gemini-4-neon]"),
+            "in -> bidir must upgrade cleanly in-place (got:\n{back_to_bidir})"
+        );
     }
 }

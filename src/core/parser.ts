@@ -255,6 +255,8 @@ export function applyGuiMarkToSource(
   return callMutation({ op: "applyGuiMark", source, ref, style, actor, date });
 }
 
+export type XrefDirection = "in" | "out" | "bidir";
+
 export function applyGuiXrefToSource(
   source: string,
   anchorRef: string,
@@ -264,6 +266,25 @@ export function applyGuiXrefToSource(
   date: string | null = todayIsoDate(),
 ): string {
   return callMutation({ op: "applyGuiXref", source, anchorRef, targetRef, actor, bidirectional, date });
+}
+
+export function setGuiXrefDirectionInSource(
+  source: string,
+  anchorRef: string,
+  targetRef: string,
+  direction: XrefDirection,
+  actor = "human:reader",
+  date: string | null = todayIsoDate(),
+): string {
+  return callMutation({
+    op: "setGuiXrefDirection",
+    source,
+    anchorRef,
+    targetRef,
+    direction,
+    actor,
+    date,
+  });
 }
 
 export function applyGuiPhraseMarkToSource(

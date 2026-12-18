@@ -162,11 +162,13 @@ export const QuickRuleDraftSchema = Schema.Struct({
   scope: QuickRuleScope,
 });
 export type QuickRuleDraft = typeof QuickRuleDraftSchema.Type;
+export const XrefDirectionSchema = Schema.Literals(["in", "out", "bidir"]);
 export const XrefPreviewSchema = Schema.Struct({
   anchorRef: Schema.String,
   targetRef: Schema.String,
   targetRole: Schema.optional(Schema.String),
   notePrefill: Schema.optional(Schema.String),
+  dir: Schema.optional(XrefDirectionSchema),
 });
 
 export const EngraveSlideView = Schema.Struct({
@@ -434,6 +436,12 @@ export const Msg = UiSchema.TaggedEnum({
     anchorRef: Schema.String,
     targetRef: Schema.String,
     bidirectional: Schema.Boolean,
+  },
+  SetXrefPreviewDir: { dir: XrefDirectionSchema },
+  SaveXrefDirection: {
+    anchorRef: Schema.String,
+    targetRef: Schema.String,
+    dir: XrefDirectionSchema,
   },
   OpenXrefPreview: {
     anchorRef: Schema.String,

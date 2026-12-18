@@ -3723,6 +3723,9 @@ body.is-dock-dragging * {
 }
 
 .xc-foot-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   font-family: var(--font-ui);
   font-size: 11.5px;
   font-weight: 600;
@@ -3734,6 +3737,67 @@ body.is-dock-dragging * {
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
+}
+
+.xc-dir-seg {
+  display: inline-flex;
+  align-items: stretch;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.xc-dir-seg-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  min-height: 32px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--ink-soft);
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+
+.xc-dir-seg-btn + .xc-dir-seg-btn {
+  border-left: 1px solid var(--border);
+}
+
+.xc-dir-seg-btn:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.xc-dir-seg-btn.is-active {
+  background: var(--ink);
+  color: var(--bg);
+}
+
+.xc-dir-seg-btn.is-active:hover {
+  background: var(--ink);
+  color: var(--bg);
+}
+
+.xc-dir-seg-btn:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+}
+
+.xc-link-commit-btn {
+  min-width: 78px;
+  justify-content: center;
+}
+
+.xc-dir-btn.is-settled,
+.xc-dir-btn.is-settled:hover {
+  border-color: var(--border);
+  background: transparent;
+  color: var(--ok);
+  cursor: default;
 }
 
 .xc-dir-btn {

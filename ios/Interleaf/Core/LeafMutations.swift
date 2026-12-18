@@ -97,6 +97,28 @@ enum LeafMutations {
         return InterleafFFI.applyMutation(payload)
     }
 
+    static func setGuiXrefDirection(
+        source: String,
+        anchorRef: String,
+        targetRef: String,
+        direction: String,
+        actor: String = "human:reader",
+        rel: String? = nil,
+        date: String? = todayISO()
+    ) -> String {
+        var payload: [String: Any] = [
+            "op": "setGuiXrefDirection",
+            "source": source,
+            "anchorRef": anchorRef,
+            "targetRef": targetRef,
+            "direction": direction,
+            "actor": actor,
+        ]
+        if let rel { payload["rel"] = rel }
+        if let date { payload["date"] = date }
+        return InterleafFFI.applyMutation(payload)
+    }
+
     static func applyGuiRead(
         source: String,
         ref: String,

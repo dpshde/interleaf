@@ -585,21 +585,63 @@ pub fn apply_gui_xref_dated(
     date: Option<&str>,
 ) -> String {
     let doc = parse_document(source);
-    let exists = doc.artifacts.iter().any(|a| {
+    let mut has_out = false;
+    let mut has_in = false;
+    let mut upgrade_line: Option<usize> = None;
+    for a in &doc.artifacts {
         if let Artifact::Xref {
+            line,
             from,
             to,
             bidirectional: bidir,
+            from_chain,
             ..
         } = a
         {
-            (from == anchor_ref && to == target_ref)
-                || (*bidir && from == target_ref && to == anchor_ref)
-        } else {
-            false
+            if from == anchor_ref && to == target_ref {
+                has_out = true;
+                if *bidir {
+                    has_in = true;
+                } else if !*from_chain && upgrade_line.is_none() {
+                    upgrade_line = Some(*line);
+                }
+            } else if from == target_ref && to == anchor_ref {
+                has_in = true;
+                if *bidir {
+                    has_out = true;
+                } else if !*from_chain && upgrade_line.is_none() {
+                    upgrade_line = Some(*line);
+                }
+            }
         }
-    });
-    if exists {
+    }
+    if bidirectional {
+        if has_out && has_in {
+            return source.to_string();
+        }
+        if let Some(target_line) = upgrade_line {
+            let line_xref_count = doc
+                .artifacts
+                .iter()
+                .filter(|a| matches!(a, Artifact::Xref { line, from_chain: false, .. } if *line == target_line))
+                .count();
+            if line_xref_count == 1 {
+                let mut lines: Vec<String> = source.split('\n').map(String::from).collect();
+                if target_line >= 1 && target_line <= lines.len() {
+                    let line_ref = &mut lines[target_line - 1];
+                    let head_end = line_ref.find('[').unwrap_or(line_ref.len());
+                    if let Some(arrow_pos) = line_ref[..head_end].find("->") {
+                        let is_already_bidir = arrow_pos > 0
+                            && line_ref.as_bytes()[arrow_pos - 1] == b'<';
+                        if !is_already_bidir {
+                            line_ref.replace_range(arrow_pos..arrow_pos + 2, "<->");
+                            return lines.join("\n");
+                        }
+                    }
+                }
+            }
+        }
+    } else if has_out {
         return source.to_string();
     }
     let mut meta_parts = Vec::new();
@@ -622,6 +664,165 @@ pub fn apply_gui_xref_dated(
     };
     let arrow = if bidirectional { "<->" } else { "->" };
     insert_into_ref_block(source, anchor_ref, &format!("  xref {arrow} {target_ref}{meta}"))
+}
+
+fn rewrite_single_xref_arrow(source: &str, target_line: usize, to_bidir: bool) -> Option<String> {
+    let mut lines: Vec<String> = source.split('\n').map(String::from).collect();
+    if target_line < 1 || target_line > lines.len() {
+        return None;
+    }
+    let line_ref = &mut lines[target_line - 1];
+    let head_end = line_ref.find('[').unwrap_or(line_ref.len());
+    if to_bidir {
+        if let Some(arrow_pos) = line_ref[..head_end].find("->") {
+            let is_already_bidir = arrow_pos > 0 && line_ref.as_bytes()[arrow_pos - 1] == b'<';
+            if !is_already_bidir {
+                line_ref.replace_range(arrow_pos..arrow_pos + 2, "<->");
+                return Some(lines.join("\n"));
+            }
+        }
+    } else if let Some(arrow_pos) = line_ref[..head_end].find("<->") {
+        line_ref.replace_range(arrow_pos..arrow_pos + 3, "->");
+        return Some(lines.join("\n"));
+    }
+    None
+}
+
+fn extract_trailing_bracket_meta(source: &str, target_line: usize) -> String {
+    let Some(raw) = source.split('\n').nth(target_line.saturating_sub(1)) else {
+        return String::new();
+    };
+    let trimmed = raw.trim_end();
+    if let (Some(open), true) = (trimmed.find('['), trimmed.ends_with(']')) {
+        format!(" {}", &trimmed[open..])
+    } else {
+        String::new()
+    }
+}
+
+pub fn set_gui_xref_direction(
+    source: &str,
+    anchor_ref: &str,
+    target_ref: &str,
+    direction: &str,
+    actor: &str,
+    rel: Option<&str>,
+    date: Option<&str>,
+) -> String {
+    let dir = direction.trim().to_ascii_lowercase();
+    if !matches!(dir.as_str(), "out" | "in" | "bidir") {
+        return source.to_string();
+    }
+    let doc = parse_document(source);
+    let mut has_out = false;
+    let mut has_in = false;
+    let mut matches_list: Vec<(usize, bool, bool)> = Vec::new(); // (line, is_fwd, is_bidir)
+    for a in &doc.artifacts {
+        if let Artifact::Xref {
+            line,
+            from,
+            to,
+            bidirectional: bidir,
+            from_chain,
+            ..
+        } = a
+        {
+            if from == anchor_ref && to == target_ref {
+                has_out = true;
+                if *bidir {
+                    has_in = true;
+                }
+                if !*from_chain {
+                    matches_list.push((*line, true, *bidir));
+                }
+            } else if from == target_ref && to == anchor_ref {
+                has_in = true;
+                if *bidir {
+                    has_out = true;
+                }
+                if !*from_chain {
+                    matches_list.push((*line, false, *bidir));
+                }
+            }
+        }
+    }
+    let already_exact = match dir.as_str() {
+        "bidir" => has_out && has_in,
+        "out" => has_out && !has_in,
+        "in" => has_in && !has_out,
+        _ => false,
+    };
+    if already_exact {
+        return source.to_string();
+    }
+
+    let is_single_target_line = |target_line: usize| -> bool {
+        doc.artifacts
+            .iter()
+            .filter(|a| matches!(a, Artifact::Xref { line, from_chain: false, .. } if *line == target_line))
+            .count()
+            == 1
+    };
+
+    match dir.as_str() {
+        "bidir" => apply_gui_xref_dated(source, anchor_ref, target_ref, actor, true, rel, date),
+        "out" | "in" => {
+            let want_fwd = dir == "out";
+            // Case 1: Single matching xref on a single-target line
+            if matches_list.len() == 1 {
+                let (line, is_fwd, is_bidir) = matches_list[0];
+                if is_single_target_line(line) {
+                    // Same anchor block: just downgrade `<->` -> `->` in-place
+                    if is_bidir && is_fwd == want_fwd {
+                        if let Some(updated) = rewrite_single_xref_arrow(source, line, false) {
+                            return updated;
+                        }
+                    }
+                    // Opposite anchor block (flip direction or downgrade `<->` onto the other side):
+                    // preserve trailing `[meta]` when moving to the target block.
+                    let preserved_meta = extract_trailing_bracket_meta(source, line);
+                    let removed = delete_lines(source, line, line);
+                    let (new_anchor, new_target) = if want_fwd {
+                        (anchor_ref, target_ref)
+                    } else {
+                        (target_ref, anchor_ref)
+                    };
+                    return insert_into_ref_block(
+                        &removed,
+                        new_anchor,
+                        &format!("  xref -> {new_target}{preserved_meta}"),
+                    );
+                }
+            }
+            // Case 2: Both separate one-way lines exist -> remove the unwanted direction(s)
+            if has_out && has_in && matches_list.len() >= 2 {
+                let mut cur = source.to_string();
+                let mut to_remove: Vec<usize> = matches_list
+                    .iter()
+                    .filter(|&&(line, is_fwd, is_bidir)| {
+                        !is_bidir && is_fwd != want_fwd && is_single_target_line(line)
+                    })
+                    .map(|&(line, _, _)| line)
+                    .collect();
+                to_remove.sort_unstable();
+                to_remove.dedup();
+                if !to_remove.is_empty() {
+                    for line in to_remove.into_iter().rev() {
+                        cur = delete_lines(&cur, line, line);
+                    }
+                    return cur;
+                }
+            }
+            // Case 3: Unlinked or multi-target line -> insert clean one-way xref
+            let (new_anchor, new_target) = if want_fwd {
+                (anchor_ref, target_ref)
+            } else {
+                (target_ref, anchor_ref)
+            };
+            apply_gui_xref_dated(source, new_anchor, new_target, actor, false, rel, date)
+        }
+        _ => source.to_string(),
+    }
 }
 
 pub fn apply_gui_read(
@@ -1963,6 +2164,14 @@ pub fn apply_mutation_json(raw: &str) -> String {
             let rel = val.get("rel").and_then(JsonVal::as_str);
             let date = val.get("date").and_then(JsonVal::as_str);
             apply_gui_xref_dated(source, anchor_ref, target_ref, actor, bidirectional, rel, date)
+        }
+        "setGuiXrefDirection" => {
+            let anchor_ref = val.get("anchorRef").and_then(JsonVal::as_str).unwrap_or("");
+            let target_ref = val.get("targetRef").and_then(JsonVal::as_str).unwrap_or("");
+            let direction = val.get("direction").and_then(JsonVal::as_str).unwrap_or("out");
+            let rel = val.get("rel").and_then(JsonVal::as_str);
+            let date = val.get("date").and_then(JsonVal::as_str);
+            set_gui_xref_direction(source, anchor_ref, target_ref, direction, actor, rel, date)
         }
         "applyGuiRead" => {
             let ref_str = val.get("ref").and_then(JsonVal::as_str).unwrap_or("");

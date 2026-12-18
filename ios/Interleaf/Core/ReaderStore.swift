@@ -806,17 +806,31 @@ final class ReaderStore {
     }
 
     func addXref(anchorRef: String, targetRef: String, bidirectional: Bool) {
-        presetId = "saved"
-        source = LeafMutations.applyGuiXref(
+        setXrefDirection(
+            anchorRef: anchorRef,
+            targetRef: targetRef,
+            direction: bidirectional ? "bidir" : "out"
+        )
+    }
+
+    func setXrefDirection(anchorRef: String, targetRef: String, direction: String) {
+        let next = LeafMutations.setGuiXrefDirection(
             source: source,
             anchorRef: anchorRef,
             targetRef: targetRef,
-            actor: activeHumanActor,
-            bidirectional: bidirectional
+            direction: direction,
+            actor: activeHumanActor
         )
-        xrefCompare = nil
+        guard next != source else { return }
+        presetId = "saved"
+        source = next
         InterleafHaptics.success()
-        showToast("Added cross-reference to \(BibleCanon.humanRefLabel(targetRef))")
+        let label = BibleCanon.humanRefLabel(targetRef)
+        showToast(
+            direction == "bidir"
+                ? "Linked both ways with \(label)"
+                : "Updated link with \(label)"
+        )
     }
 
     func markReadToday(ref: String) {

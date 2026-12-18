@@ -34,8 +34,10 @@ import {
   type MarkStyle,
   type NoteArtifact,
   passageTouchHistory,
+  setGuiXrefDirectionInSource,
   updateNoteLinesInSource,
   type XrefArtifact,
+  type XrefDirection,
 } from "../core/parser";
 import { matchStrongsForPhrase } from "../core/query";
 import { describeQuickRule, isUnverifiedAi } from "../core/omnibox-clauses";
@@ -307,7 +309,7 @@ export function strongsAnchorWordForSelection(
   return null;
 }
 
-export type PassageMsgTag = "VersePointerDown" | "OpenVerseDock" | "SelectScopeRef" | "StartChapterNote" | "OpenStarterCompare" | "VersePointerEnter" | "DocumentPointerUp" | "CapturedPhrase" | "ClearPhrase" | "ClearSelection" | "ToggleTouchHistory" | "ToggleStrongsExpand" | "StartEditNote" | "EditNoteInput" | "SaveEditNote" | "CancelEditNote" | "InlineInput" | "InlineOpenSlash" | "InlineCompleteTrigger" | "InlineCompleteMove" | "InlineCompleteAccept" | "InlineCompleteClose" | "SubmitInline" | "QuickMark" | "QuickAddXref" | "OpenXrefPreview" | "CloseXrefPreview" | "OpenQuickRule" | "SetQuickRuleScope" | "SetQuickRuleMode" | "CloseQuickRule" | "ApplyQuickRule" | "MarkReadToday" | "QuickAddChapterNote";
+export type PassageMsgTag = "VersePointerDown" | "OpenVerseDock" | "SelectScopeRef" | "StartChapterNote" | "OpenStarterCompare" | "VersePointerEnter" | "DocumentPointerUp" | "CapturedPhrase" | "ClearPhrase" | "ClearSelection" | "ToggleTouchHistory" | "ToggleStrongsExpand" | "StartEditNote" | "EditNoteInput" | "SaveEditNote" | "CancelEditNote" | "InlineInput" | "InlineOpenSlash" | "InlineCompleteTrigger" | "InlineCompleteMove" | "InlineCompleteAccept" | "InlineCompleteClose" | "SubmitInline" | "QuickMark" | "QuickAddXref" | "SetXrefPreviewDir" | "SaveXrefDirection" | "OpenXrefPreview" | "CloseXrefPreview" | "OpenQuickRule" | "SetQuickRuleScope" | "SetQuickRuleMode" | "CloseQuickRule" | "ApplyQuickRule" | "MarkReadToday" | "QuickAddChapterNote";
 
 export const passageModalHandlers: AppHandlerMap<PassageMsgTag> = {
   VersePointerDown: ($, { ref, shift }) => {
@@ -677,7 +679,43 @@ export const passageModalHandlers: AppHandlerMap<PassageMsgTag> = {
     return $.evolve({
       source: nextSource,
       presetId: "saved",
-      xrefPreview: null,
+      syncEditRev: nextRev,
+    }).run(...persistSourceCmds($.model, nextModel, nextRev));
+  },
+  SetXrefPreviewDir: ($, { dir }) =>
+    $.model.xrefPreview
+      ? $.evolve({ xrefPreview: { ...$.model.xrefPreview, dir } })
+      : $.model,
+  SaveXrefDirection: ($, { anchorRef, targetRef, dir }) => {
+    const me = activeHumanActor($.model);
+    const nextSource = setGuiXrefDirectionInSource(
+      $.model.source,
+      anchorRef,
+      targetRef,
+      dir,
+      me,
+    );
+    const clearedPreview = $.model.xrefPreview
+      ? {
+          anchorRef: $.model.xrefPreview.anchorRef,
+          targetRef: $.model.xrefPreview.targetRef,
+          ...($.model.xrefPreview.targetRole !== undefined
+            ? { targetRole: $.model.xrefPreview.targetRole }
+            : {}),
+          ...($.model.xrefPreview.notePrefill !== undefined
+            ? { notePrefill: $.model.xrefPreview.notePrefill }
+            : {}),
+        }
+      : null;
+    if (nextSource === $.model.source) {
+      return $.evolve({ xrefPreview: clearedPreview });
+    }
+    const nextRev = $.model.syncEditRev + 1;
+    const nextModel = { ...$.model, source: nextSource, presetId: "saved", syncEditRev: nextRev };
+    return $.evolve({
+      source: nextSource,
+      presetId: "saved",
+      xrefPreview: clearedPreview,
       syncEditRev: nextRev,
     }).run(...persistSourceCmds($.model, nextModel, nextRev));
   },
@@ -1080,6 +1118,8 @@ export function renderPassageModal(
           let hasOut = false;
           let hasIn = false;
           let rel: string | null = null;
+          let existingAnchor: string | null = null;
+          let existingTarget: string | null = null;
           for (const x of allXrefs) {
             const fwd =
               refsOverlap(x.from, activeXrefPreview.anchorRef) &&
@@ -1090,15 +1130,33 @@ export function renderPassageModal(
             if (fwd) {
               hasOut = true;
               if (x.bidirectional) hasIn = true;
+              if (!existingAnchor) {
+                existingAnchor = x.from;
+                existingTarget = x.to;
+              }
               if (!rel && x.rel && x.rel !== "see") rel = x.rel;
             }
             if (rev) {
               hasIn = true;
               if (x.bidirectional) hasOut = true;
+              if (!existingAnchor) {
+                existingAnchor = x.to;
+                existingTarget = x.from;
+              }
               if (!rel && x.rel && x.rel !== "see") rel = x.rel;
             }
           }
-          return { hasOut, hasIn, hasBidir: hasOut && hasIn, rel };
+          const currentDir: "none" | XrefDirection =
+            hasOut && hasIn ? "bidir" : hasOut ? "out" : hasIn ? "in" : "none";
+          return {
+            hasOut,
+            hasIn,
+            hasBidir: hasOut && hasIn,
+            currentDir,
+            rel,
+            existingAnchor,
+            existingTarget,
+          };
         })()
       : null;
     const renderPreviewPassage = (ref: string, roleLabel: string) => {
@@ -1317,19 +1375,106 @@ export function renderPassageModal(
                               : compareNotes.length > 0
                                 ? "Add note"
                                 : "Note on link";
-                          const footLabel =
-                            compareLinkState?.hasBidir
-                              ? compareLinkState.rel
-                                ? `Linked · ${compareLinkState.rel}`
-                                : "Linked"
-                              : activeXrefPreview.notePrefill !== undefined ||
-                                  compareLinkState?.hasOut ||
-                                  compareLinkState?.hasIn
-                                ? "Study actions"
-                                : "Note or link";
+                          const currentDir = compareLinkState?.currentDir ?? "none";
+                          const selectedDir: XrefDirection =
+                            activeXrefPreview.dir ?? (currentDir === "none" ? "out" : currentDir);
+                          const isSaved = currentDir !== "none" && selectedDir === currentDir;
+                          const relSuffix = compareLinkState?.rel ? ` · ${compareLinkState.rel}` : "";
+                          const saveAnchor =
+                            compareLinkState?.existingAnchor ?? activeXrefPreview.anchorRef;
+                          const saveTarget =
+                            compareLinkState?.existingTarget ?? activeXrefPreview.targetRef;
+                          const anchorLbl = humanRefLabel(activeXrefPreview.anchorRef);
+                          const targetLbl = humanRefLabel(activeXrefPreview.targetRef);
+                          const dirOptions: ReadonlyArray<{
+                            readonly id: XrefDirection;
+                            readonly iconPath: string;
+                            readonly title: string;
+                            readonly aria: string;
+                          }> = [
+                            {
+                              id: "in",
+                              iconPath: I.arrowLeft,
+                              title: `Incoming: ${targetLbl} → ${anchorLbl}`,
+                              aria: `Incoming link from ${targetLbl} to ${anchorLbl}`,
+                            },
+                            {
+                              id: "out",
+                              iconPath: I.arrow,
+                              title: `Outgoing: ${anchorLbl} → ${targetLbl}`,
+                              aria: `Outgoing link from ${anchorLbl} to ${targetLbl}`,
+                            },
+                            {
+                              id: "bidir",
+                              iconPath: I.arrowsLeftRight,
+                              title: `Bidirectional: ${anchorLbl} ↔ ${targetLbl}`,
+                              aria: `Bidirectional link between ${anchorLbl} and ${targetLbl}`,
+                            },
+                          ];
+                          const commitLabel =
+                            currentDir === "none" ? "Link" : isSaved ? "Linked" : "Update";
+                          const commitTitle =
+                            currentDir === "none"
+                              ? selectedDir === "in"
+                                ? `Link ${targetLbl} → ${anchorLbl}`
+                                : selectedDir === "bidir"
+                                  ? `Link ${anchorLbl} ↔ ${targetLbl}`
+                                  : `Link ${anchorLbl} → ${targetLbl}`
+                              : isSaved
+                                ? `Already linked${relSuffix}`
+                                : selectedDir === "in"
+                                  ? `Update link to ${targetLbl} → ${anchorLbl}`
+                                  : selectedDir === "bidir"
+                                    ? `Update link to ${anchorLbl} ↔ ${targetLbl}`
+                                    : `Update link to ${anchorLbl} → ${targetLbl}`;
                           return h.div.class("xc-modal-foot").children(
-                            h.span.class("xc-foot-label").children(footLabel),
+                            h.span.class("xc-foot-label").children(
+                              currentDir === "bidir"
+                                ? [icon(h, I.arrowsLeftRight, 12), `Linked${relSuffix}`]
+                                : currentDir === "out"
+                                  ? [icon(h, I.arrow, 12), `Linked${relSuffix}`]
+                                  : currentDir === "in"
+                                    ? [icon(h, I.arrowLeft, 12), `Linked${relSuffix}`]
+                                    : activeXrefPreview.notePrefill !== undefined
+                                      ? "Study actions"
+                                      : "Cross-reference",
+                            ),
                             h.div.class("xc-actions").children(
+                              h.div
+                                .class("xc-dir-seg")
+                                .attr("role", "radiogroup")
+                                .attr("aria-label", "Cross-reference direction")
+                                .children(
+                                  ...dirOptions.map((opt) =>
+                                    h.button
+                                      .key(`xdir:${opt.id}`)
+                                      .class("xc-dir-seg-btn", selectedDir === opt.id && "is-active")
+                                      .attr("type", "button")
+                                      .attr("role", "radio")
+                                      .attr("aria-checked", selectedDir === opt.id ? "true" : "false")
+                                      .attr("aria-label", opt.aria)
+                                      .attr("title", opt.title)
+                                      .on("click", Msg.SetXrefPreviewDir({ dir: opt.id }))
+                                      .children(icon(h, opt.iconPath, 13)),
+                                  ),
+                                ),
+                              h.button
+                                .class("xc-dir-btn xc-link-commit-btn", isSaved && "is-settled")
+                                .attr("type", "button")
+                                .attr("disabled", isSaved ? "true" : undefined)
+                                .attr("title", commitTitle)
+                                .on(
+                                  "click",
+                                  Msg.SaveXrefDirection({
+                                    anchorRef: saveAnchor,
+                                    targetRef: saveTarget,
+                                    dir: selectedDir,
+                                  }),
+                                )
+                                .children(
+                                  ...(isSaved ? [icon(h, I.check, 12)] : []),
+                                  commitLabel,
+                                ),
                               h.button
                                 .class("xc-dir-btn is-primary")
                                 .attr("type", "button")
@@ -1347,74 +1492,6 @@ export function renderPassageModal(
                                   }),
                                 )
                                 .children(icon(h, I.note, 13), noteBtnLabel),
-                              ...(!compareLinkState?.hasIn
-                                ? [
-                                    h.button
-                                      .class("xc-dir-btn")
-                                      .attr("type", "button")
-                                      .attr(
-                                        "title",
-                                        `Add incoming link: writes xref -> ${activeXrefPreview.anchorRef} under @${activeXrefPreview.targetRef}`,
-                                      )
-                                      .on(
-                                        "click",
-                                        Msg.QuickAddXref({
-                                          anchorRef: activeXrefPreview.targetRef,
-                                          targetRef: activeXrefPreview.anchorRef,
-                                          bidirectional: false,
-                                        }),
-                                      )
-                                      .children(
-                                        humanRefLabel(activeXrefPreview.targetRef),
-                                        icon(h, I.arrow, 12),
-                                        humanRefLabel(activeXrefPreview.anchorRef),
-                                      ),
-                                  ]
-                                : []),
-                              ...(!compareLinkState?.hasOut
-                                ? [
-                                    h.button
-                                      .class("xc-dir-btn")
-                                      .attr("type", "button")
-                                      .attr(
-                                        "title",
-                                        `Add outgoing link: writes xref -> ${activeXrefPreview.targetRef} under @${activeXrefPreview.anchorRef}`,
-                                      )
-                                      .on(
-                                        "click",
-                                        Msg.QuickAddXref({
-                                          anchorRef: activeXrefPreview.anchorRef,
-                                          targetRef: activeXrefPreview.targetRef,
-                                          bidirectional: false,
-                                        }),
-                                      )
-                                      .children(
-                                        humanRefLabel(activeXrefPreview.anchorRef),
-                                        icon(h, I.arrow, 12),
-                                        humanRefLabel(activeXrefPreview.targetRef),
-                                      ),
-                                  ]
-                                : []),
-                              ...(!compareLinkState?.hasBidir
-                                ? [
-                                    h.button
-                                      .class("xc-dir-btn")
-                                      .attr("type", "button")
-                                      .attr(
-                                        "title",
-                                        `Add bidirectional link: writes xref <-> ${activeXrefPreview.targetRef} under @${activeXrefPreview.anchorRef}`,
-                                      )
-                                      .on(
-                                        "click",
-                                        Msg.QuickAddXref({
-                                          anchorRef: activeXrefPreview.anchorRef,
-                                          targetRef: activeXrefPreview.targetRef,
-                                          bidirectional: true,
-                                        }),
-                                      )
-                                      .children(icon(h, I.arrowsLeftRight, 12), "Bidirectional"),
-                                  ]
-                                : []),
                             ),
                           );
                         })(),

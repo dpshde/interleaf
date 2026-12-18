@@ -13,6 +13,7 @@ struct PassageSheetView: View {
     @State private var editingNoteDraft: String = ""
     @State private var expandedTagNoteIds: Set<String> = []
     @State private var expandedStrongsRef: String?
+    @State private var selectedCompareDir: XrefDirection? = nil
     @FocusState private var composerFocused: Bool
     @FocusState private var noteEditorFocused: Bool
 
@@ -45,6 +46,7 @@ struct PassageSheetView: View {
             consumePendingNotePrefill()
         }
         .onChange(of: store.xrefCompare) { _, next in
+            selectedCompareDir = nil
             syncDetentForCompare(next)
             if next == nil {
                 consumePendingNotePrefill()
@@ -767,20 +769,33 @@ struct PassageSheetView: View {
             targetRef: compare.targetRef
         )
         let notePrefill = compare.notePrefill ?? Self.xrefLinkNotePrefill(targetRef: compare.targetRef)
-        let noteBtnLabel = compare.notePrefill != nil
-            ? "Start note"
-            : (!compareNotes.isEmpty ? "Add note" : "Note on link")
+        let currentDir = linkState.currentDir
+        let selectedDir = selectedCompareDir ?? currentDir ?? .out
+        let isSaved = currentDir != nil && selectedDir == currentDir
+        let saveAnchor = linkState.existingAnchor ?? compare.anchorRef
+        let saveTarget = linkState.existingTarget ?? compare.targetRef
+        let commitLabel = currentDir == nil ? "Link" : (isSaved ? "Linked" : "Update")
+        let connectorIcon = linkState.hasBidir
+            ? "arrow.up.arrow.down"
+            : (linkState.hasIn && !linkState.hasOut ? "arrow.up" : "arrow.down")
 
         VStack(spacing: 0) {
             ScrollView {
                 VStack(spacing: 10) {
                     comparePassageCard(ref: compare.anchorRef, role: "CURRENT", accentRole: false, palette: p)
 
-                    // Subtle linking connector icon
-                    Image(systemName: "arrow.down")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(p.accent.opacity(0.75))
-                        .padding(.vertical, 2)
+                    // Live link direction connector
+                    HStack(spacing: 5) {
+                        Image(systemName: connectorIcon)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(p.accent.opacity(0.85))
+                        if linkState.hasOut || linkState.hasIn {
+                            Text(linkState.rel.map { "Linked · \($0)" } ?? "Linked")
+                                .font(InterleafFonts.mono(11, weight: .medium))
+                                .foregroundStyle(p.inkFaint)
+                        }
+                    }
+                    .padding(.vertical, 2)
 
                     comparePassageCard(
                         ref: compare.targetRef,
@@ -807,51 +822,71 @@ struct PassageSheetView: View {
             }
             .scrollDismissesKeyboard(.interactively)
 
-            // Crisp icon-first bottom actions (Note + any missing Link directions)
+            // 3-way direction toggle + single Link/Update/Linked button + primary Note action
             HStack(spacing: 8) {
+                HStack(spacing: 0) {
+                    ForEach(XrefDirection.allCases, id: \.self) { dir in
+                        let isSelected = selectedDir == dir
+                        Button {
+                            InterleafHaptics.select()
+                            selectedCompareDir = dir
+                        } label: {
+                            Image(systemName: dir.symbolName)
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(isSelected ? p.bg : p.inkSoft)
+                                .frame(width: 36, height: 42)
+                                .background(isSelected ? p.ink : Color.clear)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(dir.accessibilityLabel)
+                        .accessibilityAddTraits(isSelected ? .isSelected : [])
+                    }
+                }
+                .background(p.cardBg)
+                .clipShape(Capsule())
+                .overlay(Capsule().stroke(p.borderStrong, lineWidth: 1))
+
+                Button {
+                    store.setXrefDirection(
+                        anchorRef: saveAnchor,
+                        targetRef: saveTarget,
+                        direction: selectedDir.rawValue
+                    )
+                    selectedCompareDir = nil
+                } label: {
+                    HStack(spacing: 5) {
+                        if isSaved {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 12, weight: .bold))
+                        }
+                        Text(commitLabel)
+                            .font(InterleafFonts.ui(14, weight: .semibold))
+                    }
+                    .foregroundStyle(isSaved ? p.ok : p.ink)
+                    .padding(.horizontal, 14)
+                    .frame(height: 42)
+                    .background(isSaved ? Color.clear : p.cardBg, in: Capsule())
+                    .overlay(
+                        Capsule().stroke(isSaved ? p.border : p.borderStrong, lineWidth: 1)
+                    )
+                }
+                .buttonStyle(.plain)
+                .disabled(isSaved)
+
                 Button {
                     InterleafHaptics.tap()
                     store.pendingNotePrefill = notePrefill
                     store.xrefCompare = nil
                 } label: {
-                    Label(noteBtnLabel, systemImage: "square.and.pencil")
-                        .font(InterleafFonts.ui(14.5, weight: .semibold))
+                    Label(compare.notePrefill != nil ? "Start note" : (!compareNotes.isEmpty ? "Add note" : "Note"), systemImage: "square.and.pencil")
+                        .font(InterleafFonts.ui(14, weight: .semibold))
                         .foregroundStyle(p.bg)
                         .frame(maxWidth: .infinity)
-                        .frame(height: 44)
+                        .frame(height: 42)
                         .background(p.accent, in: Capsule())
                 }
                 .buttonStyle(.plain)
-
-                if !linkState.hasOut {
-                    Button {
-                        store.addXref(anchorRef: compare.anchorRef, targetRef: compare.targetRef, bidirectional: false)
-                    } label: {
-                        Image(systemName: "arrow.right")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(p.ink)
-                            .frame(width: 44, height: 44)
-                            .background(p.cardBg, in: Circle())
-                            .overlay(Circle().stroke(p.borderStrong, lineWidth: 1))
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Link one-way")
-                }
-
-                if !linkState.hasBidir {
-                    Button {
-                        store.addXref(anchorRef: compare.anchorRef, targetRef: compare.targetRef, bidirectional: true)
-                    } label: {
-                        Image(systemName: "arrow.left.arrow.right")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(p.ink)
-                            .frame(width: 44, height: 44)
-                            .background(p.cardBg, in: Circle())
-                            .overlay(Circle().stroke(p.borderStrong, lineWidth: 1))
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Link both ways")
-                }
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
@@ -2134,14 +2169,38 @@ struct PassageSheetView: View {
         return out
     }
 
+    enum XrefDirection: String, CaseIterable, Equatable {
+        case `in` = "in"
+        case out = "out"
+        case bidir = "bidir"
+
+        var symbolName: String {
+            switch self {
+            case .in: "arrow.left"
+            case .out: "arrow.right"
+            case .bidir: "arrow.left.arrow.right"
+            }
+        }
+
+        var accessibilityLabel: String {
+            switch self {
+            case .in: "Incoming link"
+            case .out: "Outgoing link"
+            case .bidir: "Bidirectional link"
+            }
+        }
+    }
+
     static func compareLinkState(
         artifacts: [Artifact],
         anchorRef: String,
         targetRef: String
-    ) -> (hasOut: Bool, hasIn: Bool, hasBidir: Bool, rel: String?) {
+    ) -> (hasOut: Bool, hasIn: Bool, hasBidir: Bool, currentDir: XrefDirection?, rel: String?, existingAnchor: String?, existingTarget: String?) {
         var hasOut = false
         var hasIn = false
         var rel: String? = nil
+        var existingAnchor: String? = nil
+        var existingTarget: String? = nil
         for a in artifacts {
             guard case .xref(let x) = a else { continue }
             let fwd = refsOverlap(x.from, anchorRef) && refsOverlap(x.to, targetRef)
@@ -2149,15 +2208,25 @@ struct PassageSheetView: View {
             if fwd {
                 hasOut = true
                 if x.bidirectional { hasIn = true }
+                if existingAnchor == nil {
+                    existingAnchor = x.from
+                    existingTarget = x.to
+                }
                 if rel == nil && x.rel != "see" { rel = x.rel }
             }
             if rev {
                 hasIn = true
                 if x.bidirectional { hasOut = true }
+                if existingAnchor == nil {
+                    existingAnchor = x.to
+                    existingTarget = x.from
+                }
                 if rel == nil && x.rel != "see" { rel = x.rel }
             }
         }
-        return (hasOut, hasIn, hasOut && hasIn, rel)
+        let currentDir: XrefDirection? =
+            (hasOut && hasIn) ? .bidir : (hasOut ? .out : (hasIn ? .in : nil))
+        return (hasOut, hasIn, hasOut && hasIn, currentDir, rel, existingAnchor, existingTarget)
     }
 }
 
