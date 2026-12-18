@@ -2716,115 +2716,117 @@ export const App = AppDef.make({
                               .on("click", Msg.DismissChapterStarter({ chapter: chapKey }))
                               .children(icon(h, I.close, 12)),
                           ),
-                          h.div.class("chapter-starter-chips").children(
-                            ...starters.map((st) => {
-                              const isActive = activeStarter?.id === st.id;
-                              return h.button
-                                .key(st.id)
-                                .class(
-                                  "chapter-starter-chip",
-                                  st.kind === "echo" && "is-echo",
-                                  isActive && "is-active",
-                                )
-                                .attr("type", "button")
-                                .attr("aria-expanded", st.ref ? (isActive ? "true" : "false") : undefined)
-                                .attr(
-                                  "title",
-                                  st.ref
-                                    ? `Preview ${st.label} (${st.badge})`
-                                    : `Start a chapter note prefilled with: ${st.prefill}`,
-                                )
-                                .on(
-                                  "click",
-                                  st.ref
-                                    ? Msg.PreviewChapterStarter({
-                                        chapter: chapKey,
-                                        starterId: st.id,
-                                        ref: st.ref,
-                                      })
-                                    : Msg.StartChapterNote({ ref: chapKey, prefill: st.prefill }),
-                                )
-                                .children(
-                                  h.span.class("chapter-starter-badge").children(st.badge),
-                                  h.span.class("chapter-starter-label").children(st.label),
-                                );
-                            }),
-                          ),
-                          activeStarter && activeRef
-                            ? (() => {
-                                const allVerses = expandRefToVerses(activeRef);
-                                const slice = allVerses.slice(0, 4);
-                                const loaded = slice
-                                  .map((vr) => VERSE_BY_REF.get(vr))
-                                  .filter((v): v is VerseEntry => v !== undefined);
-                                const truncated = allVerses.length > 4;
-                                const parsed = parseRef(activeRef);
-                                const targetChap = parsed ? `${parsed.book}.${parsed.chapter ?? 1}` : "";
-                                const loading =
-                                  loaded.length === 0 && targetChap !== "" && !isChapterHydrated(targetChap);
-                                return h.div.class("chapter-starter-preview").children(
-                                  h.div.class("chapter-starter-preview-head").children(
-                                    h.div.class("chapter-starter-preview-meta").children(
-                                      h.span.class("chapter-starter-preview-ref").children(activeStarter.label),
-                                      h.span.class("chapter-starter-preview-role").children(activeStarter.badge),
+                          h.div.class("chapter-starter-band").children(
+                            h.div.class("chapter-starter-chips").children(
+                              ...starters.map((st) => {
+                                const isActive = activeStarter?.id === st.id;
+                                return h.button
+                                  .key(st.id)
+                                  .class(
+                                    "chapter-starter-chip",
+                                    st.kind === "echo" && "is-echo",
+                                    isActive && "is-active",
+                                  )
+                                  .attr("type", "button")
+                                  .attr("aria-expanded", st.ref ? (isActive ? "true" : "false") : undefined)
+                                  .attr(
+                                    "title",
+                                    st.ref
+                                      ? `Preview ${st.label} (${st.badge})`
+                                      : `Start a chapter note prefilled with: ${st.prefill}`,
+                                  )
+                                  .on(
+                                    "click",
+                                    st.ref
+                                      ? Msg.PreviewChapterStarter({
+                                          chapter: chapKey,
+                                          starterId: st.id,
+                                          ref: st.ref,
+                                        })
+                                      : Msg.StartChapterNote({ ref: chapKey, prefill: st.prefill }),
+                                  )
+                                  .children(
+                                    h.span.class("chapter-starter-badge").children(st.badge),
+                                    h.span.class("chapter-starter-label").children(st.label),
+                                  );
+                              }),
+                            ),
+                            activeStarter && activeRef
+                              ? (() => {
+                                  const allVerses = expandRefToVerses(activeRef);
+                                  const slice = allVerses.slice(0, 4);
+                                  const loaded = slice
+                                    .map((vr) => VERSE_BY_REF.get(vr))
+                                    .filter((v): v is VerseEntry => v !== undefined);
+                                  const truncated = allVerses.length > 4;
+                                  const parsed = parseRef(activeRef);
+                                  const targetChap = parsed ? `${parsed.book}.${parsed.chapter ?? 1}` : "";
+                                  const loading =
+                                    loaded.length === 0 && targetChap !== "" && !isChapterHydrated(targetChap);
+                                  return h.div.class("chapter-starter-preview").children(
+                                    h.div.class("chapter-starter-preview-head").children(
+                                      h.div.class("chapter-starter-preview-meta").children(
+                                        h.span.class("chapter-starter-preview-ref").children(activeStarter.label),
+                                        h.span.class("chapter-starter-preview-role").children(activeStarter.badge),
+                                      ),
+                                      h.span.class("chapter-starter-preview-tr").children(model.translation),
                                     ),
-                                    h.span.class("chapter-starter-preview-tr").children(model.translation),
-                                  ),
-                                  loading
-                                    ? h.p.class("chapter-starter-preview-loading").children(`Loading ${activeStarter.label}…`)
-                                    : loaded.length > 0
-                                      ? h.p.class("chapter-starter-preview-text").children(
-                                          ...loaded.flatMap((v, idx) => [
-                                            ...(idx > 0 ? [h.text(" ")] : []),
-                                            h.sup.class("chapter-starter-vnum").children(String(v.verse)),
-                                            h.text(v.text[model.translation]),
-                                          ]),
-                                          ...(truncated ? [h.text(" …")] : []),
+                                    loading
+                                      ? h.p.class("chapter-starter-preview-loading").children(`Loading ${activeStarter.label}…`)
+                                      : loaded.length > 0
+                                        ? h.p.class("chapter-starter-preview-text").children(
+                                            ...loaded.flatMap((v, idx) => [
+                                              ...(idx > 0 ? [h.text(" ")] : []),
+                                              h.sup.class("chapter-starter-vnum").children(String(v.verse)),
+                                              h.text(v.text[model.translation]),
+                                            ]),
+                                            ...(truncated ? [h.text(" …")] : []),
+                                          )
+                                        : h.p.class("chapter-starter-preview-loading").children("Verse text unavailable."),
+                                    h.div.class("chapter-starter-preview-actions").children(
+                                      h.button
+                                        .class("chapter-starter-btn is-primary")
+                                        .attr("type", "button")
+                                        .on(
+                                          "click",
+                                          Msg.StartChapterNote({
+                                            ref: activeStarter.kind === "key" ? activeRef : chapKey,
+                                            prefill: activeStarter.prefill,
+                                          }),
                                         )
-                                      : h.p.class("chapter-starter-preview-loading").children("Verse text unavailable."),
-                                  h.div.class("chapter-starter-preview-actions").children(
-                                    h.button
-                                      .class("chapter-starter-btn is-primary")
-                                      .attr("type", "button")
-                                      .on(
-                                        "click",
-                                        Msg.StartChapterNote({
-                                          ref: activeStarter.kind === "key" ? activeRef : chapKey,
-                                          prefill: activeStarter.prefill,
-                                        }),
-                                      )
-                                      .children(icon(h, I.note, 12), "Start note"),
-                                    comparePair
-                                      ? h.button
-                                          .class("chapter-starter-btn")
-                                          .attr("type", "button")
-                                          .attr(
-                                            "title",
-                                            `Compare ${humanRefLabel(comparePair.anchorRef)} and ${humanRefLabel(comparePair.targetRef)}`,
-                                          )
-                                          .on(
-                                            "click",
-                                            Msg.OpenStarterCompare({
-                                              chapterRef: activeStarter.kind === "key" ? activeRef : chapKey,
-                                              anchorRef: comparePair.anchorRef,
-                                              targetRef: comparePair.targetRef,
-                                              targetRole: comparePair.targetRole,
-                                              prefill: activeStarter.prefill,
-                                            }),
-                                          )
-                                          .children(icon(h, I.arrowsLeftRight, 12), "Compare")
-                                      : null,
-                                    h.button
-                                      .class("chapter-starter-btn is-icon")
-                                      .attr("type", "button")
-                                      .attr("aria-label", `Open ${activeStarter.label} in reader`)
-                                      .attr("title", `Open ${activeStarter.label} in reader`)
-                                      .on("click", Msg.JumpToRef({ ref: activeRef }))
-                                      .children(icon(h, I.arrowUpRight, 12)),
-                                  ),
-                                );
-                              })()
-                            : null,
+                                        .children(icon(h, I.note, 12), "Start note"),
+                                      comparePair
+                                        ? h.button
+                                            .class("chapter-starter-btn")
+                                            .attr("type", "button")
+                                            .attr(
+                                              "title",
+                                              `Compare ${humanRefLabel(comparePair.anchorRef)} and ${humanRefLabel(comparePair.targetRef)}`,
+                                            )
+                                            .on(
+                                              "click",
+                                              Msg.OpenStarterCompare({
+                                                chapterRef: activeStarter.kind === "key" ? activeRef : chapKey,
+                                                anchorRef: comparePair.anchorRef,
+                                                targetRef: comparePair.targetRef,
+                                                targetRole: comparePair.targetRole,
+                                                prefill: activeStarter.prefill,
+                                              }),
+                                            )
+                                            .children(icon(h, I.arrowsLeftRight, 12), "Compare")
+                                        : null,
+                                      h.button
+                                        .class("chapter-starter-btn is-icon")
+                                        .attr("type", "button")
+                                        .attr("aria-label", `Open ${activeStarter.label} in reader`)
+                                        .attr("title", `Open ${activeStarter.label} in reader`)
+                                        .on("click", Msg.JumpToRef({ ref: activeRef }))
+                                        .children(icon(h, I.arrowUpRight, 12)),
+                                    ),
+                                  );
+                                })()
+                              : null,
+                          ),
                         );
                     })()
                   : null,
