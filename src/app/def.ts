@@ -251,6 +251,7 @@ export const Model = Schema.Struct({
   editingNoteEnd: Schema.NullOr(Schema.Number),
   editingNoteDraft: Schema.String,
   touchHistoryOpen: Schema.Boolean,
+  strongsExpandedRef: Schema.NullOr(Schema.String),
   quickRule: Schema.NullOr(QuickRuleDraftSchema),
   xrefPreview: Schema.NullOr(XrefPreviewSchema),
   // Bear inline composer inside selection dock
@@ -419,6 +420,7 @@ export const Msg = UiSchema.TaggedEnum({
   SaveEditNote: {},
   CancelEditNote: {},
   ToggleTouchHistory: {},
+  ToggleStrongsExpand: { ref: Schema.String },
   // Inline Bear composer for the selected verse(s)
   InlineInput: { value: Schema.String, cursor: Schema.Number },
   InlineOpenSlash: {},

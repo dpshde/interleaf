@@ -12,6 +12,7 @@ struct PassageSheetView: View {
     @State private var editingNote: NoteArtifact?
     @State private var editingNoteDraft: String = ""
     @State private var expandedTagNoteIds: Set<String> = []
+    @State private var expandedStrongsRef: String?
     @FocusState private var composerFocused: Bool
     @FocusState private var noteEditorFocused: Bool
 
@@ -548,13 +549,20 @@ struct PassageSheetView: View {
                     }
                 }
 
-                // 5. Strong's Lexicon Chips
+                // 5. Strong's Lexicon Chips (word-anchored, zero silent single-verse truncation)
                 if !details.strongs.isEmpty {
+                    let canCollapse = selection.verses.count > 1 && details.strongs.count > Self.multiVerseStrongsCollapse
+                    let isExpanded = expandedStrongsRef == selection.canonical
+                    let visibleCodes = (canCollapse && !isExpanded)
+                        ? Array(details.strongs.prefix(Self.multiVerseStrongsCollapse))
+                        : details.strongs
+                    let hiddenCount = details.strongs.count - visibleCodes.count
                     VStack(alignment: .leading, spacing: 8) {
-                        sectionEyebrow("ORIGINAL LANGUAGE", count: nil, palette: p)
+                        sectionEyebrow("ORIGINAL LANGUAGE", count: details.strongs.count, palette: p)
                         FlowLayout(spacing: 7) {
-                            ForEach(details.strongs.prefix(8), id: \.self) { code in
+                            ForEach(visibleCodes, id: \.self) { code in
                                 let entry = store.corpus.strongs(code)
+                                let anchorWord = strongsAnchorWord(for: code)
                                 let isOpen = store.quickRule?.mode == .strongs && store.quickRule?.strongsCode == code
                                 Button {
                                     InterleafHaptics.select()
@@ -562,23 +570,22 @@ struct PassageSheetView: View {
                                         store.quickRule = isOpen ? nil : QuickRuleDraft(mode: .strongs, strongsCode: code, phrase: nil, scope: .all)
                                     }
                                 } label: {
-                                    Group {
-                                        if let entry {
-                                            HStack(spacing: 5) {
-                                                Text(entry.lemma)
-                                                    .font(.system(size: 13.5, weight: .regular))
-                                                Text("·")
-                                                    .font(InterleafFonts.ui(11.5))
-                                                    .foregroundStyle(isOpen ? p.accent.opacity(0.6) : p.inkFaint)
-                                                Text(entry.translit)
-                                                    .font(InterleafFonts.mono(12, weight: .medium))
-                                            }
-                                        } else {
-                                            Text(code)
-                                                .font(InterleafFonts.mono(12, weight: .medium))
+                                    HStack(spacing: 5) {
+                                        if let anchorWord {
+                                            Text(anchorWord)
+                                                .font(InterleafFonts.ui(12.5, weight: .medium))
+                                                .foregroundStyle(isOpen ? p.accent : p.ink)
                                         }
+                                        if let entry {
+                                            Text(entry.lemma)
+                                                .font(.system(size: 13.5, weight: .regular))
+                                                .foregroundStyle(isOpen ? p.accent : p.inkSoft)
+                                        }
+                                        Text(code)
+                                            .font(InterleafFonts.mono(11, weight: .medium))
+                                            .monospacedDigit()
+                                            .foregroundStyle(isOpen ? p.accent.opacity(0.85) : p.inkFaint)
                                     }
-                                    .foregroundStyle(isOpen ? p.accent : p.ink)
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 7)
                                     .background(isOpen ? p.accentSoft : p.cardBg, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
@@ -586,6 +593,27 @@ struct PassageSheetView: View {
                                         RoundedRectangle(cornerRadius: 9, style: .continuous)
                                             .stroke(isOpen ? p.accent : p.cardBorder, lineWidth: 1)
                                     )
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel(
+                                    [anchorWord, entry?.lemma, entry?.translit, code]
+                                        .compactMap { $0 }
+                                        .joined(separator: ", ")
+                                )
+                            }
+                            if canCollapse {
+                                Button {
+                                    InterleafHaptics.select()
+                                    withAnimation(.easeOut(duration: 0.16)) {
+                                        expandedStrongsRef = isExpanded ? nil : selection.canonical
+                                    }
+                                } label: {
+                                    Text(isExpanded ? "Show fewer" : "+\(hiddenCount) more")
+                                        .font(InterleafFonts.mono(11.5, weight: .medium))
+                                        .monospacedDigit()
+                                        .foregroundStyle(p.inkSoft)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 7)
                                 }
                                 .buttonStyle(.plain)
                             }
@@ -1048,14 +1076,20 @@ struct PassageSheetView: View {
     @ViewBuilder
     private func phraseRibbon(for verse: VerseEntry, palette p: ThemePalette) -> some View {
         let aligned = store.corpus.strongsWords(for: verse.ref)
-        let uniquePhrases = Array(NSOrderedSet(array: aligned.map(\.word).filter { $0.count >= 4 })) as? [String] ?? []
+        let uniquePhrases = Array(
+            NSOrderedSet(
+                array: aligned
+                    .map(\.word)
+                    .filter { $0.count >= 4 && !Self.isStrongsPlaceholder($0) }
+            )
+        ) as? [String] ?? []
         if !uniquePhrases.isEmpty {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 7) {
                     Image(systemName: "text.quote")
                         .font(.system(size: 11.5, weight: .medium))
                         .foregroundStyle(p.inkFaint)
-                    ForEach(uniquePhrases.prefix(7), id: \.self) { word in
+                    ForEach(uniquePhrases, id: \.self) { word in
                         let active = store.selectedPhrase == word
                         Button {
                             InterleafHaptics.select()
@@ -1819,6 +1853,114 @@ struct PassageSheetView: View {
             }
         }
         return explicitItems + autoItems
+    }
+
+    private static let multiVerseStrongsCollapse = 12
+    private static let strongsLeadingConjunctions = [
+        "when ", "then ", "and ", "but ", "for ", "so ", "now ", "yet ", "that ", "also ", "even "
+    ]
+    private static let strongsBarePronouns: Set<String> = [
+        "he", "him", "his", "she", "her", "hers", "it", "its",
+        "they", "them", "their", "theirs", "who", "whom", "whose",
+        "which", "that", "this", "these", "those", "one", "ones",
+        "i", "me", "my", "we", "us", "our", "you", "your"
+    ]
+
+    static func isStrongsPlaceholder(_ raw: String) -> Bool {
+        let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard t.count >= 2 else { return t.isEmpty }
+        return t.allSatisfy { $0 == "v" || $0 == "V" }
+    }
+
+    static func cleanStrongsAnchorPhrase(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !isStrongsPlaceholder(trimmed) else { return "" }
+        let low = trimmed.lowercased()
+        for prefix in strongsLeadingConjunctions where low.hasPrefix(prefix) {
+            let rest = String(trimmed.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
+            if rest.count >= 2 { return rest }
+        }
+        return trimmed
+    }
+
+    static func formatDistinctStrongsPhrases(_ phrases: [String]) -> String {
+        var deduped: [String] = []
+        var seen: Set<String> = []
+        for p in phrases {
+            let low = p.lowercased()
+            if seen.insert(low).inserted { deduped.append(p) }
+        }
+        let nonPronouns = deduped.filter { !strongsBarePronouns.contains($0.lowercased()) }
+        let chosen = nonPronouns.isEmpty ? deduped : nonPronouns
+        guard let first = chosen.first else { return "" }
+        if chosen.count >= 2 {
+            let joined = "\(first) / \(chosen[1])"
+            if joined.count <= 26 { return joined }
+        }
+        return first.count > 26 ? "\(first.prefix(25))…" : first
+    }
+
+    private func strongsAnchorWord(for code: String) -> String? {
+        Self.resolveStrongsAnchorWord(
+            code: code,
+            verseRefs: selection.verses,
+            translation: store.translation,
+            corpus: store.corpus
+        )
+    }
+
+    static func resolveStrongsAnchorWord(
+        code: String,
+        verseRefs: [String],
+        translation: BibleTranslation,
+        corpus: BibleCorpus
+    ) -> String? {
+        var matchedInText: [String] = []
+        var anyAligned: [String] = []
+        for vr in verseRefs {
+            let lowerVerse = (corpus.verse(vr)?.text(for: translation) ?? "").lowercased()
+            for pair in corpus.strongsWords(for: vr) where pair.code == code {
+                let cleaned = cleanStrongsAnchorPhrase(pair.word)
+                guard !cleaned.isEmpty else { continue }
+                anyAligned.append(cleaned)
+                if lowerVerse.contains(cleaned.lowercased()) {
+                    matchedInText.append(cleaned)
+                }
+            }
+        }
+        if !matchedInText.isEmpty {
+            return formatDistinctStrongsPhrases(matchedInText)
+        }
+
+        let entry = corpus.strongs(code)
+        if let gloss = entry?.gloss, !gloss.isEmpty {
+            let combinedLower = verseRefs
+                .compactMap { corpus.verse($0)?.text(for: translation) }
+                .joined(separator: " ")
+                .lowercased()
+            for part in gloss.split(whereSeparator: { $0 == "," || $0 == ";" }) {
+                let g = part.trimmingCharacters(in: .whitespaces)
+                guard g.count >= 2 else { continue }
+                let escaped = NSRegularExpression.escapedPattern(for: g)
+                if combinedLower.range(of: "\\b\(escaped)\\b", options: [.regularExpression, .caseInsensitive]) != nil {
+                    return g.count > 26 ? "\(g.prefix(25))…" : g
+                }
+            }
+        }
+
+        if !anyAligned.isEmpty {
+            return formatDistinctStrongsPhrases(anyAligned)
+        }
+
+        if let gloss = entry?.gloss {
+            let first = gloss.split(whereSeparator: { $0 == "," || $0 == ";" })
+                .first?
+                .trimmingCharacters(in: .whitespaces) ?? ""
+            if !first.isEmpty {
+                return first.count > 26 ? "\(first.prefix(25))…" : first
+            }
+        }
+        return nil
     }
 
     private struct PassageDetails {

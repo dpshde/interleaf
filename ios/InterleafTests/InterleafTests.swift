@@ -345,6 +345,41 @@ No condemnation in Christ Jesus.
         XCTAssertFalse(corpus.verse("REV.22.21")?.kjv.isEmpty ?? true)
         XCTAssertFalse(corpus.layoutForChapter("REV.22").isEmpty)
         XCTAssertTrue(corpus.strongsWords(for: "GEN.1.1").contains { $0.word == "beginning" && $0.code == "H7225" })
+
+        // Verify Jonah 3:10 word-anchored Strong's (BSB + KJV) and placeholder stripping
+        let jon310Strongs = corpus.verse("JON.3.10")?.strongs ?? []
+        XCTAssertEqual(jon310Strongs.count, 9, "Jonah 3:10 must include all 9 content Strong's codes")
+        XCTAssertTrue(jon310Strongs.contains("H5162"))
+        XCTAssertTrue(jon310Strongs.contains("H1696"))
+        XCTAssertTrue(jon310Strongs.contains("H6213"))
+        XCTAssertEqual(
+            PassageSheetView.resolveStrongsAnchorWord(code: "H5162", verseRefs: ["JON.3.10"], translation: .bsb, corpus: corpus),
+            "relented"
+        )
+        XCTAssertEqual(
+            PassageSheetView.resolveStrongsAnchorWord(code: "H7451", verseRefs: ["JON.3.10"], translation: .bsb, corpus: corpus),
+            "evil / disaster"
+        )
+        XCTAssertEqual(
+            PassageSheetView.resolveStrongsAnchorWord(code: "H430", verseRefs: ["JON.3.10"], translation: .bsb, corpus: corpus),
+            "God"
+        )
+        XCTAssertEqual(
+            PassageSheetView.resolveStrongsAnchorWord(code: "H4639", verseRefs: ["JON.3.10"], translation: .kjv, corpus: corpus),
+            "works"
+        )
+        XCTAssertEqual(
+            PassageSheetView.resolveStrongsAnchorWord(code: "H1696", verseRefs: ["JON.3.10"], translation: .kjv, corpus: corpus),
+            "said"
+        )
+        XCTAssertEqual(
+            PassageSheetView.resolveStrongsAnchorWord(code: "H6213", verseRefs: ["JON.3.10"], translation: .kjv, corpus: corpus),
+            "do"
+        )
+        XCTAssertEqual(
+            PassageSheetView.resolveStrongsAnchorWord(code: "H5971", verseRefs: ["EST.8.9"], translation: .bsb, corpus: corpus),
+            "every people"
+        )
     }
 
     @MainActor

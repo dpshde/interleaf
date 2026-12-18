@@ -249,6 +249,7 @@ export const App = AppDef.make({
       editingNoteEnd: null,
       editingNoteDraft: "",
       touchHistoryOpen: false,
+      strongsExpandedRef: null,
       quickRule: null,
       xrefPreview: null,
       inlineDraft: "",

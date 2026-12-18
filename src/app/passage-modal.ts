@@ -224,7 +224,90 @@ function computeInlineIntelliSense(
   });
 }
 
-export type PassageMsgTag = "VersePointerDown" | "OpenVerseDock" | "SelectScopeRef" | "StartChapterNote" | "OpenStarterCompare" | "VersePointerEnter" | "DocumentPointerUp" | "CapturedPhrase" | "ClearPhrase" | "ClearSelection" | "ToggleTouchHistory" | "StartEditNote" | "EditNoteInput" | "SaveEditNote" | "CancelEditNote" | "InlineInput" | "InlineOpenSlash" | "InlineCompleteTrigger" | "InlineCompleteMove" | "InlineCompleteAccept" | "InlineCompleteClose" | "SubmitInline" | "QuickMark" | "QuickAddXref" | "OpenXrefPreview" | "CloseXrefPreview" | "OpenQuickRule" | "SetQuickRuleScope" | "SetQuickRuleMode" | "CloseQuickRule" | "ApplyQuickRule" | "MarkReadToday" | "QuickAddChapterNote";
+const STRONGS_PLACEHOLDER_SPAN_RE = /^v{2,}$/i;
+const STRONGS_LEADING_CONJ_RE = /^(?:when|then|and|but|for|so|now|yet|that|also|even)\s+/i;
+const STRONGS_BARE_PRONOUNS = new Set([
+  "he", "him", "his", "she", "her", "hers", "it", "its",
+  "they", "them", "their", "theirs", "who", "whom", "whose",
+  "which", "that", "this", "these", "those", "one", "ones",
+  "i", "me", "my", "we", "us", "our", "you", "your",
+]);
+const MULTI_VERSE_STRONGS_COLLAPSE = 12;
+
+function cleanStrongsAnchorPhrase(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed || STRONGS_PLACEHOLDER_SPAN_RE.test(trimmed)) return "";
+  const stripped = trimmed.replace(STRONGS_LEADING_CONJ_RE, "").trim();
+  return stripped.length >= 2 ? stripped : trimmed;
+}
+
+function formatDistinctStrongsPhrases(phrases: readonly string[]): string {
+  const deduped: string[] = [];
+  const seen = new Set<string>();
+  for (const p of phrases) {
+    const low = p.toLowerCase();
+    if (seen.has(low)) continue;
+    seen.add(low);
+    deduped.push(p);
+  }
+  const nonPronouns = deduped.filter((p) => !STRONGS_BARE_PRONOUNS.has(p.toLowerCase()));
+  const chosen = nonPronouns.length > 0 ? nonPronouns : deduped;
+  if (chosen.length === 0) return "";
+  const first = chosen[0];
+  if (chosen.length >= 2) {
+    const joined = `${first} / ${chosen[1]}`;
+    if (joined.length <= 26) return joined;
+  }
+  return first.length > 26 ? `${first.slice(0, 25)}…` : first;
+}
+
+export function strongsAnchorWordForSelection(
+  code: string,
+  verseRefs: readonly string[],
+  translation: "BSB" | "KJV",
+): string | null {
+  const matchedInText: string[] = [];
+  const anyAligned: string[] = [];
+  for (const vr of verseRefs) {
+    const lowerVerse = (VERSE_BY_REF.get(vr)?.text[translation] ?? "").toLowerCase();
+    for (const [rawSpan, wCode] of demoStudyProvider.strongsWordsForVerse?.(vr) ?? []) {
+      if (wCode !== code) continue;
+      const cleaned = cleanStrongsAnchorPhrase(rawSpan);
+      if (!cleaned) continue;
+      anyAligned.push(cleaned);
+      if (lowerVerse.includes(cleaned.toLowerCase())) {
+        matchedInText.push(cleaned);
+      }
+    }
+  }
+  if (matchedInText.length > 0) return formatDistinctStrongsPhrases(matchedInText);
+
+  const entry = STRONGS_BY_CODE.get(code);
+  if (entry?.gloss) {
+    const combinedLower = verseRefs
+      .map((vr) => VERSE_BY_REF.get(vr)?.text[translation] ?? "")
+      .join(" ")
+      .toLowerCase();
+    for (const part of entry.gloss.split(/[,;]/)) {
+      const g = part.trim();
+      if (g.length < 2) continue;
+      const escaped = g.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      if (new RegExp(`\\b${escaped}\\b`, "i").test(combinedLower)) {
+        return g.length > 26 ? `${g.slice(0, 25)}…` : g;
+      }
+    }
+  }
+
+  if (anyAligned.length > 0) return formatDistinctStrongsPhrases(anyAligned);
+
+  if (entry?.gloss) {
+    const firstGloss = entry.gloss.split(/[,;]/)[0]?.trim() ?? "";
+    if (firstGloss) return firstGloss.length > 26 ? `${firstGloss.slice(0, 25)}…` : firstGloss;
+  }
+  return null;
+}
+
+export type PassageMsgTag = "VersePointerDown" | "OpenVerseDock" | "SelectScopeRef" | "StartChapterNote" | "OpenStarterCompare" | "VersePointerEnter" | "DocumentPointerUp" | "CapturedPhrase" | "ClearPhrase" | "ClearSelection" | "ToggleTouchHistory" | "ToggleStrongsExpand" | "StartEditNote" | "EditNoteInput" | "SaveEditNote" | "CancelEditNote" | "InlineInput" | "InlineOpenSlash" | "InlineCompleteTrigger" | "InlineCompleteMove" | "InlineCompleteAccept" | "InlineCompleteClose" | "SubmitInline" | "QuickMark" | "QuickAddXref" | "OpenXrefPreview" | "CloseXrefPreview" | "OpenQuickRule" | "SetQuickRuleScope" | "SetQuickRuleMode" | "CloseQuickRule" | "ApplyQuickRule" | "MarkReadToday" | "QuickAddChapterNote";
 
 export const passageModalHandlers: AppHandlerMap<PassageMsgTag> = {
   VersePointerDown: ($, { ref, shift }) => {
@@ -378,12 +461,15 @@ export const passageModalHandlers: AppHandlerMap<PassageMsgTag> = {
       editingNoteEnd: null,
       editingNoteDraft: "",
       touchHistoryOpen: false,
+      strongsExpandedRef: null,
       quickRule: null,
       xrefPreview: null,
       inlineDraft: "",
       inlineCompleteOpen: false,
     }),
   ToggleTouchHistory: ($) => $.evolve({ touchHistoryOpen: !$.model.touchHistoryOpen }),
+  ToggleStrongsExpand: ($, { ref }) =>
+    $.evolve({ strongsExpandedRef: $.model.strongsExpandedRef === ref ? null : ref }),
   StartEditNote: ($, { startLine, endLine, text }) =>
     $.evolve({
       xrefPreview: null,
@@ -2097,25 +2183,35 @@ export function renderPassageModal(
                       ),
                     ),
                     orderedSelStrongs.length > 0
-                      ? h.div.class("verse-strongs").children(
-                          ...orderedSelStrongs
-                            .slice(0, 6)
-                            .map((code) => {
+                      ? (() => {
+                          const canCollapse =
+                            sel.verses.length > 1 && orderedSelStrongs.length > MULTI_VERSE_STRONGS_COLLAPSE;
+                          const isExpanded = model.strongsExpandedRef === sel.canonical;
+                          const visibleCodes =
+                            canCollapse && !isExpanded
+                              ? orderedSelStrongs.slice(0, MULTI_VERSE_STRONGS_COLLAPSE)
+                              : orderedSelStrongs;
+                          const hiddenCount = orderedSelStrongs.length - visibleCodes.length;
+                          return h.div.class("verse-strongs").children(
+                            ...visibleCodes.map((code) => {
                               const s = STRONGS_BY_CODE.get(code);
+                              const anchorWord = strongsAnchorWordForSelection(
+                                code,
+                                sel.verses,
+                                model.translation,
+                              );
                               const isRuleOpen =
                                 activeQuickRule?.mode === "strongs" &&
                                 activeQuickRule.strongsCode === code;
                               const isMatched = matchedPhraseStrongs?.entry.code === code;
+                              const tooltip = s
+                                ? `${code} ${s.lemma} (${s.translit}) — ${s.definition ? `${s.definition} (${s.gloss})` : s.gloss}`
+                                : `${code} — click to inspect & create highlight rule`;
                               return h.button
                                 .key(`ds:${code}`)
                                 .class("strongs-btn", isRuleOpen && "is-active", isMatched && "is-matched")
                                 .attr("type", "button")
-                                .attr(
-                                  "title",
-                                  s
-                                    ? `${s.definition ? `${s.definition} (${s.gloss})` : s.gloss} — click for definition & highlight rule`
-                                    : `${code} — click to inspect & create highlight rule`,
-                                )
+                                .attr("title", tooltip)
                                 .on(
                                   "click",
                                   Msg.OpenQuickRule({
@@ -2124,9 +2220,27 @@ export function renderPassageModal(
                                     phrase: isMatched ? model.selectedPhrase : null,
                                   }),
                                 )
-                                .children(s ? `${code} ${s.lemma} (${s.translit})` : code);
+                                .children(
+                                  anchorWord
+                                    ? h.span.class("strongs-word").children(anchorWord)
+                                    : null,
+                                  s
+                                    ? h.span.class("strongs-lemma").children(s.lemma)
+                                    : null,
+                                  h.span.class("strongs-code").children(code),
+                                );
                             }),
-                        )
+                            canCollapse
+                              ? h.button
+                                  .key("ds:more")
+                                  .class("strongs-more-btn")
+                                  .attr("type", "button")
+                                  .attr("aria-expanded", isExpanded ? "true" : "false")
+                                  .on("click", Msg.ToggleStrongsExpand({ ref: sel.canonical }))
+                                  .children(isExpanded ? "Show fewer" : `+${hiddenCount} more`)
+                              : null,
+                          );
+                        })()
                       : null,
                   )
                 : null,

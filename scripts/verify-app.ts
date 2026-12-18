@@ -7,6 +7,7 @@ import { App, resolveNearestDockEdge } from "../src/App";
 import {
   collectLinkedNotesForPair,
   collectPassageTags,
+  strongsAnchorWordForSelection,
   summarizeNoteSnippet,
   xrefLinkNotePrefill,
 } from "../src/app/passage-modal";
@@ -1402,6 +1403,53 @@ const editFromCompare = step(compareOpen, {
 assert(
   editFromCompare.xrefPreview === null && editFromCompare.editingNoteStart === 7,
   "StartEditNote from Compare must close xrefPreview and enter inline note editing",
+);
+
+// Word-anchored Strong's chips: single verses never silently truncate (e.g. Jonah 3:10 has all 9 incl. H5162),
+// multi-verse selections collapse cleanly with an explicit +N more toggle, and placeholder "vvv" spans are stripped.
+const jonah310 = step(step(booted.model, { _tag: "SelectChapter", chapter: "JON.3" }).model, {
+  _tag: "OpenVerseDock",
+  ref: "JON.3.10",
+}).model;
+const jonah310Html = JSON.stringify(App.view(jonah310, {}));
+for (const code of ["H430", "H7200", "H4639", "H7725", "H7451", "H1870", "H5162", "H1696", "H6213"]) {
+  assert(
+    jonah310Html.includes(`"ds:${code}"`),
+    `Jonah 3:10 single-verse dock must include Strong's ${code} without silent truncation`,
+  );
+}
+assert(!jonah310Html.includes(`"ds:more"`), "Single-verse selection must not collapse Strong's behind +N more");
+assert(
+  strongsAnchorWordForSelection("H5162", ["JON.3.10"], "BSB") === "relented",
+  `Jonah 3:10 H5162 BSB anchor must be 'relented' (got ${strongsAnchorWordForSelection("H5162", ["JON.3.10"], "BSB")})`,
+);
+assert(
+  strongsAnchorWordForSelection("H7451", ["JON.3.10"], "BSB") === "evil / disaster",
+  `Jonah 3:10 H7451 BSB anchor must surface wordplay 'evil / disaster' (got ${strongsAnchorWordForSelection("H7451", ["JON.3.10"], "BSB")})`,
+);
+assert(
+  strongsAnchorWordForSelection("H430", ["JON.3.10"], "BSB") === "God",
+  `Jonah 3:10 H430 BSB anchor must strip leading conjunction & pronoun to 'God' (got ${strongsAnchorWordForSelection("H430", ["JON.3.10"], "BSB")})`,
+);
+assert(
+  strongsAnchorWordForSelection("H4639", ["JON.3.10"], "KJV") === "works" &&
+    strongsAnchorWordForSelection("H1696", ["JON.3.10"], "KJV") === "said" &&
+    strongsAnchorWordForSelection("H6213", ["JON.3.10"], "KJV") === "do",
+  "Jonah 3:10 KJV anchors must match KJV verse wording",
+);
+assert(
+  strongsAnchorWordForSelection("H5971", ["EST.8.9"], "BSB") === "every people",
+  `Esther 8:9 H5971 anchor must skip BSB 'vvv' placeholder (got ${strongsAnchorWordForSelection("H5971", ["EST.8.9"], "BSB")})`,
+);
+// Multi-verse selection with >12 Strong's codes collapses to 12 + explicit +N more toggle, then expands on ToggleStrongsExpand
+const multiJonah = step(jonah310, { _tag: "VersePointerDown", ref: "JON.3.8", shift: true }).model;
+const multiCollapsedHtml = JSON.stringify(App.view(multiJonah, {}));
+assert(multiCollapsedHtml.includes(`"ds:more"`), "Multi-verse selection with >12 Strong's must render +N more toggle");
+const multiExpanded = step(multiJonah, { _tag: "ToggleStrongsExpand", ref: "JON.3.8-10" }).model;
+const multiExpandedHtml = JSON.stringify(App.view(multiExpanded, {}));
+assert(
+  multiExpandedHtml.includes("Show fewer") && multiExpandedHtml.includes(`"ds:H6213"`),
+  "ToggleStrongsExpand must reveal all remaining Strong's chips and switch to Show fewer",
 );
 
 console.log(`PASS verify-app (${assertions} assertions)`);
