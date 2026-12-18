@@ -28,6 +28,7 @@ import {
   type MultiEditResult,
 } from "../core/multi-cursor";
 import { batchApplyLinesInSource, todayIsoDate } from "../core/parser";
+import { formatShortcutCombo } from "../core/shortcuts";
 import { CopyToClipboard, ScrollRawFindMatch } from "../storage";
 import {
   activeHumanActor,
@@ -573,7 +574,12 @@ export function renderRawFindWidget(
         .attr("type", "button")
         .attr("aria-expanded", model.findReplaceExpanded ? "true" : "false")
         .attr("aria-label", model.findReplaceExpanded ? "Hide replace" : "Show replace")
-        .attr("title", model.findReplaceExpanded ? "Hide replace" : "Toggle replace (⌘⌥F)")
+        .attr(
+          "title",
+          model.findReplaceExpanded
+            ? "Hide replace"
+            : `Toggle replace (${formatShortcutCombo("mod+alt+f")})`,
+        )
         .on("click", Msg.ToggleScriptFindReplace())
         .children(icon(h, I.caret, 12)),
       h.div.class("raw-find-rows").children(
@@ -653,7 +659,7 @@ export function renderRawFindWidget(
               .class("raw-find-ico-btn")
               .attr("type", "button")
               .attr("aria-label", "Select all matches as multi-cursors")
-              .attr("title", "Select all matches as cursors (⌥Enter)")
+              .attr("title", `Select all matches as cursors (${formatShortcutCombo("alt+Enter")})`)
               .attr("disabled", matchCount === 0 ? "true" : undefined)
               .on("click", Msg.MultiCursorSelectFindMatches())
               .children(icon(h, I.multiCursor, 13)),
@@ -708,7 +714,10 @@ export function renderRawFindWidget(
                 h.button
                   .class("raw-find-act-btn is-all")
                   .attr("type", "button")
-                  .attr("title", "Replace all matches across full script (⌘Enter)")
+                  .attr(
+                    "title",
+                    `Replace all matches across full script (${formatShortcutCombo("mod+Enter")})`,
+                  )
                   .attr("disabled", matchCount === 0 || regexError !== null ? "true" : undefined)
                   .on("click", Msg.ReplaceScriptFindAll())
                   .children(matchCount > 0 ? `All (${truncated ? `${matchCount}+` : matchCount})` : "All"),
@@ -797,7 +806,7 @@ export function renderMultiCursorBar(
             .attr("type", "button")
             .attr("title", "Add xref -> REF on all targeted passages")
             .on("click", Msg.ApplyMultiBatchOp({ action: "addXref", value: draft }))
-            .children("→ Ref"),
+            .children(icon(h, I.arrow, 11), "Ref"),
         ),
         h.span.class("raw-mc-sep").attr("aria-hidden", "true"),
         h.div.class("raw-mc-swatches").attr("role", "group").attr("aria-label", "Highlight all targeted passages").children(

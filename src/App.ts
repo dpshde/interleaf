@@ -738,7 +738,7 @@ export const App = AppDef.make({
                       .class("raw-fab nav-back-fab")
                       .attr("type", "button")
                       .attr("aria-label", `Back to ${backLabel}`)
-                      .attr("title", `Back to ${backLabel} (Alt+←)`)
+                      .attr("title", `Back to ${backLabel} (Alt+Left)`)
                       .on("click", Msg.NavBack())
                       .children(icon(h, I.arrowLeft, 16));
                   })()
@@ -811,7 +811,9 @@ export const App = AppDef.make({
                         : null,
                   ),
                 (() => {
-                  const omniKey = formatShortcutCombo(resolveShortcutCombo("omnibox", model.keybindings)) || "⌘K";
+                  const omniKey =
+                    formatShortcutCombo(resolveShortcutCombo("omnibox", model.keybindings)) ||
+                    formatShortcutCombo("mod+k");
                   return h.button
                     .class("pill-ico-btn pill-search-btn")
                     .attr("type", "button")
@@ -935,7 +937,12 @@ export const App = AppDef.make({
                     .on("click", Msg.TogglePanel({ panel: "omni" }))
                     .children(
                       h.span.children("Jump to any verse or query"),
-                      h.span.class("omni-kbd").children("⌘K"),
+                      h.span
+                        .class("omni-kbd")
+                        .children(
+                          formatShortcutCombo(resolveShortcutCombo("omnibox", model.keybindings)) ||
+                            formatShortcutCombo("mod+k"),
+                        ),
                     ),
                 );
             })()
@@ -1741,7 +1748,11 @@ export const App = AppDef.make({
                   .on("click", Msg.AppendNextChapter())
                   .children(humanRefLabel(nextChap), icon(h, I.arrowDown, 13)),
               )
-          : h.div.class("scroll-end").children("End of loaded passages · Press ⌘K to jump anywhere"),
+          : h.div
+              .class("scroll-end")
+              .children(
+                `End of loaded passages · Press ${formatShortcutCombo(resolveShortcutCombo("omnibox", model.keybindings)) || formatShortcutCombo("mod+k")} to jump anywhere`,
+              ),
       ),
 
 

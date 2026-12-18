@@ -1487,7 +1487,7 @@ function renderOmniPreviewPane(
   const foot = h.div.class("omni-preview-foot").children(
     h.span.children("Enter to open"),
     h.span.class("omni-preview-sep").children("·"),
-    h.span.children("↑↓ Navigate"),
+    h.span.children("Up/Down Navigate"),
     ...(hasCompletions
       ? [h.span.class("omni-preview-sep").children("·"), h.span.children("Tab Complete")]
       : []),

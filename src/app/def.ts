@@ -1493,7 +1493,7 @@ export function renderIntelliSensePopover(
     ),
     h.div.class("intellisense-foot").children(
       h.span.class("is-ctx").children(ctxLabel),
-      h.span.class("is-keys").attr("aria-hidden", "true").children("↑↓ · Tab/↵ · Esc"),
+      h.span.class("is-keys").attr("aria-hidden", "true").children("Up/Down · Tab/Enter · Esc"),
     ),
   );
 }

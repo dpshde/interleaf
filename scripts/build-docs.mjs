@@ -621,7 +621,7 @@ function renderDocPageHtml(page, pages, groups, isIndex = false) {
       <button type="button" class="search-trigger" data-open-search style="margin-left:0;width:100%;">
         ${SEARCH_ICON_SVG}
         <span>Search docs</span>
-        <kbd>⌘K</kbd>
+        <kbd>Cmd+K</kbd>
       </button>
       <nav aria-label="Documentation" class="sidebar-nav">
         ${mobileNavHtml}
@@ -633,7 +633,7 @@ function renderDocPageHtml(page, pages, groups, isIndex = false) {
         <button type="button" class="search-trigger" data-open-search>
           ${SEARCH_ICON_SVG}
           <span>Search</span>
-          <kbd>⌘K</kbd>
+          <kbd>Cmd+K</kbd>
         </button>
         <nav aria-label="Documentation" class="sidebar-nav">
           ${sidebarNavHtml}
@@ -667,7 +667,7 @@ function renderDocPageHtml(page, pages, groups, isIndex = false) {
         </div>
         <ul id="docs-search-results" class="search-results" role="listbox"></ul>
         <div class="search-foot">
-          <span>↑↓ navigate · ↵ open</span>
+          <span>Up/Down navigate · Enter open</span>
           <span>/docs/search.json</span>
         </div>
       </div>

@@ -12,6 +12,7 @@ import {
 import { humanRefLabel, type Translation } from "../core/bible";
 import { findAllMatches } from "../core/find-replace";
 import { buildLineCursorMap } from "../core/multi-cursor";
+import { formatShortcutCombo } from "../core/shortcuts";
 import { formatDocument } from "../core/format";
 import { completeLeaf, isWasmReady } from "../core/wasm-bridge";
 import { orderDocument } from "../core/workspace";
@@ -972,7 +973,7 @@ export function renderRawTopPill(h: Html.H<Msg>, model: Model, needsCanonicalFor
           .attr("type", "button")
           .attr("aria-pressed", model.findOpen ? "true" : "false")
           .attr("aria-label", "Find and replace in script")
-          .attr("title", "Find & Replace (⌘F)")
+          .attr("title", `Find & Replace (${formatShortcutCombo("mod+f")})`)
           .on(
             "click",
             model.findOpen

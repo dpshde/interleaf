@@ -277,15 +277,25 @@ export function formatShortcutCombo(combo: string): string {
   const isMac =
     typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
   const parts: string[] = [];
-  if (parsed.mod) parts.push(isMac ? "⌘" : "Ctrl+");
-  if (parsed.alt) parts.push(isMac ? "⌥" : "Alt+");
-  if (parsed.shift) parts.push(isMac ? "⇧" : "Shift+");
+  if (parsed.mod) parts.push(isMac ? "Cmd" : "Ctrl");
+  if (parsed.alt) parts.push("Alt");
+  if (parsed.shift) parts.push("Shift");
   const keyLabel =
     parsed.key === " "
       ? "Space"
-      : parsed.key.length === 1
-        ? parsed.key.toUpperCase()
-        : parsed.key;
+      : parsed.key === "Escape"
+        ? "Esc"
+        : parsed.key === "ArrowLeft"
+          ? "Left"
+          : parsed.key === "ArrowRight"
+            ? "Right"
+            : parsed.key === "ArrowUp"
+              ? "Up"
+              : parsed.key === "ArrowDown"
+                ? "Down"
+                : parsed.key.length === 1
+                  ? parsed.key.toUpperCase()
+                  : parsed.key;
   parts.push(keyLabel);
-  return parts.join("");
+  return parts.join("+");
 }

@@ -41,6 +41,7 @@ import {
 } from "../core/parser";
 import { matchStrongsForPhrase } from "../core/query";
 import { describeQuickRule, isUnverifiedAi } from "../core/omnibox-clauses";
+import { formatShortcutCombo, resolveShortcutCombo } from "../core/shortcuts";
 import { completeLeaf, isWasmReady } from "../core/wasm-bridge";
 import type { CompletionResult, StudyTools } from "../study-tools-types";
 import { getStudyTools } from "../study-tools-loader";
@@ -1507,7 +1508,7 @@ export function renderPassageModal(
                                     .class("nav-ico-btn modal-nav-back-btn")
                                     .attr("type", "button")
                                     .attr("aria-label", `Back to ${backLabel}`)
-                                    .attr("title", `Back to ${backLabel} (Alt+←)`)
+                                    .attr("title", `Back to ${backLabel} (Alt+Left)`)
                                     .on("click", Msg.NavBack())
                                     .children(icon(h, I.arrowLeft, 14));
                                 })()
@@ -1762,7 +1763,7 @@ export function renderPassageModal(
                           .class(`intent-pill intent-${inlineIntent}`)
                           .attr("type", "submit")
                           .attr("title", `Save ${inlineIntent} (Enter)`)
-                          .children(`↵ ${inlineIntent}`)
+                          .children(icon(h, I.check, 11), inlineIntent)
                       : h.button
                           .class("slash-btn")
                           .attr("type", "button")
@@ -1934,7 +1935,10 @@ export function renderPassageModal(
                           .class("qrs-ico-btn")
                           .attr("type", "button")
                           .attr("aria-label", "Browse matching verses in Omnibox")
-                          .attr("title", "Browse all matching verses in Omnibox (⌘K)")
+                          .attr(
+                            "title",
+                            `Browse all matching verses in Omnibox (${formatShortcutCombo(resolveShortcutCombo("omnibox", model.keybindings)) || formatShortcutCombo("mod+k")})`,
+                          )
                           .on("click", Msg.OmniSetQuery({ query: `verses where ${quickRuleInfo.where}` }))
                           .children(icon(h, I.search, 13)),
                       ),
@@ -2011,7 +2015,7 @@ export function renderPassageModal(
                                       h.button
                                         .class("drop-pill is-active")
                                         .attr("type", "submit")
-                                        .attr("title", "Save note (⌘↵)")
+                                        .attr("title", `Save note (${formatShortcutCombo("mod+Enter")})`)
                                         .children(icon(h, I.check, 12), "Save"),
                                       h.button
                                         .class("ico-pill")
@@ -2020,7 +2024,9 @@ export function renderPassageModal(
                                         .attr("title", "Cancel edit (Esc)")
                                         .on("click", Msg.CancelEditNote())
                                         .children(icon(h, I.close, 13)),
-                                      h.span.class("note-edit-hint").children("⌘↵ · Esc"),
+                                      h.span
+                                        .class("note-edit-hint")
+                                        .children(`${formatShortcutCombo("mod+Enter")} · Esc`),
                                     ),
                                   );
                               }

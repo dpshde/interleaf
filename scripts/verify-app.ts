@@ -1470,6 +1470,14 @@ assert(
   editFromCompare.xrefPreview === null && editFromCompare.editingNoteStart === 7,
   "StartEditNote from Compare must close xrefPreview and enter inline note editing",
 );
+const editNoteViewJson = JSON.stringify(App.view(editFromCompare, {}));
+assert(
+  !editNoteViewJson.includes("⌘") &&
+    !editNoteViewJson.includes("↵") &&
+    !editNoteViewJson.includes("↑↓") &&
+    editNoteViewJson.includes("Enter · Esc"),
+  "Note editor shortcut hint must use plain readable key labels without ⌘↵ or ↑↓ glyphs",
+);
 
 // Word-anchored Strong's chips: single verses never silently truncate (e.g. Jonah 3:10 has all 9 incl. H5162),
 // multi-verse selections collapse cleanly with an explicit +N more toggle, and placeholder "vvv" spans are stripped.
