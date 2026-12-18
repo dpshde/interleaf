@@ -82,7 +82,7 @@ struct RouteBibleCompactDiffLine: Codable, Equatable, Sendable {
 }
 
 struct RouteBibleCompactDiffHunk: Codable, Equatable, Sendable {
-    let header: String
+    let header: String?
     let lines: [RouteBibleCompactDiffLine]
 }
 
@@ -1004,7 +1004,7 @@ final class RouteBibleLiveSyncClient {
         ))
     }
 
-    func fetchColdBackupHistory(limit: Int = 25) async -> [RouteBibleBackupCommit]? {
+    func fetchColdBackupHistory(limit: Int = 25, retriedAuth: Bool = false) async -> [RouteBibleBackupCommit]? {
         guard let active = grant,
               let url = URL(string: "\(active.origin)/api/me/backup/github/history?limit=\(limit)") else {
             return nil
@@ -1016,8 +1016,14 @@ final class RouteBibleLiveSyncClient {
         req.setValue("Bearer \(active.accessToken)", forHTTPHeaderField: "Authorization")
 
         guard let (data, response) = try? await URLSession.shared.data(for: req),
-              let http = response as? HTTPURLResponse,
-              (200..<300).contains(http.statusCode),
+              let http = response as? HTTPURLResponse else {
+            return nil
+        }
+        if http.statusCode == 401 && !retriedAuth {
+            await tryRefreshOrDisconnect(expired: active)
+            return await fetchColdBackupHistory(limit: limit, retriedAuth: true)
+        }
+        guard (200..<300).contains(http.statusCode),
               let decoded = try? JSONDecoder().decode(BackupHistoryResponse.self, from: data),
               decoded.ok == true else {
             return nil
@@ -1025,7 +1031,7 @@ final class RouteBibleLiveSyncClient {
         return decoded.commits ?? []
     }
 
-    func fetchColdBackupCommitDiff(sha: String, parentSha: String?) async -> RouteBibleCompactDiff? {
+    func fetchColdBackupCommitDiff(sha: String, parentSha: String?, retriedAuth: Bool = false) async -> RouteBibleCompactDiff? {
         guard let active = grant,
               var comps = URLComponents(string: "\(active.origin)/api/me/backup/github/diff") else {
             return nil
@@ -1043,8 +1049,14 @@ final class RouteBibleLiveSyncClient {
         req.setValue("Bearer \(active.accessToken)", forHTTPHeaderField: "Authorization")
 
         guard let (data, response) = try? await URLSession.shared.data(for: req),
-              let http = response as? HTTPURLResponse,
-              (200..<300).contains(http.statusCode),
+              let http = response as? HTTPURLResponse else {
+            return nil
+        }
+        if http.statusCode == 401 && !retriedAuth {
+            await tryRefreshOrDisconnect(expired: active)
+            return await fetchColdBackupCommitDiff(sha: sha, parentSha: parentSha, retriedAuth: true)
+        }
+        guard (200..<300).contains(http.statusCode),
               let decoded = try? JSONDecoder().decode(BackupDiffResponse.self, from: data),
               decoded.ok == true else {
             return nil

@@ -126,17 +126,22 @@ struct RootReaderView: View {
         // Layer 1 — Book & Chapter Navigation Sheet
         .background(
             Color.clear
-                .sheet(isPresented: Binding(
-                    get: { store.openPanel == .chapter },
-                    set: {
-                        if !$0 && store.openPanel == .chapter {
-                            store.openPanel = .none
-                            store.chapterPickerBook = nil
-                            chapterBooksDetent = .medium
-                            chapterLargeBookDetent = .large
+                .sheet(
+                    isPresented: Binding(
+                        get: { store.openPanel == .chapter },
+                        set: {
+                            if !$0 && store.openPanel == .chapter {
+                                store.openPanel = .none
+                                store.chapterPickerBook = nil
+                                chapterBooksDetent = .medium
+                                chapterLargeBookDetent = .large
+                            }
                         }
+                    ),
+                    onDismiss: {
+                        handleSheetDismissed()
                     }
-                )) {
+                ) {
                     ChapterPickerSheetView(store: store)
                         .presentationDetents(chapterPickerDetents, selection: chapterPickerDetentSelection)
                         .presentationDragIndicator(.visible)
@@ -146,15 +151,20 @@ struct RootReaderView: View {
         // Layer 1 — Display Settings (`Aa`) Sheet
         .background(
             Color.clear
-                .sheet(isPresented: Binding(
-                    get: { store.openPanel == .display },
-                    set: {
-                        if !$0 && store.openPanel == .display {
-                            store.openPanel = .none
-                            displayDetent = .height(475)
+                .sheet(
+                    isPresented: Binding(
+                        get: { store.openPanel == .display },
+                        set: {
+                            if !$0 && store.openPanel == .display {
+                                store.openPanel = .none
+                                displayDetent = .height(475)
+                            }
                         }
+                    ),
+                    onDismiss: {
+                        handleSheetDismissed()
                     }
-                )) {
+                ) {
                     DisplaySettingsSheetView(store: store, detent: $displayDetent)
                         .presentationDetents([.height(475), .large], selection: $displayDetent)
                         .presentationDragIndicator(.visible)
@@ -164,15 +174,21 @@ struct RootReaderView: View {
         // Layer 1 — Focused Passage Modal (Study + Auto-Expanded Compare)
         .background(
             Color.clear
-                .sheet(item: Binding(
-                    get: { store.selection },
-                    set: {
-                        if $0 == nil {
-                            store.clearSelection()
-                            passageDetent = .medium
+                .sheet(
+                    item: Binding(
+                        get: { store.selection },
+                        set: {
+                            if $0 == nil {
+                                store.clearSelection()
+                                passageDetent = .medium
+                            }
                         }
+                    ),
+                    onDismiss: {
+                        passageDetent = .medium
+                        handleSheetDismissed()
                     }
-                )) { sel in
+                ) { sel in
                     PassageSheetView(store: store, selection: sel, detent: $passageDetent)
                         .presentationDetents([.medium, .fraction(0.76), .large], selection: $passageDetent)
                         .presentationDragIndicator(.visible)
@@ -182,10 +198,15 @@ struct RootReaderView: View {
         // Layer 1 — Study Controls Sheet (Files, History, JSON, Skill)
         .background(
             Color.clear
-                .sheet(isPresented: Binding(
-                    get: { store.openPanel == .controls },
-                    set: { if !$0 && store.openPanel == .controls { store.openPanel = .none } }
-                )) {
+                .sheet(
+                    isPresented: Binding(
+                        get: { store.openPanel == .controls },
+                        set: { if !$0 && store.openPanel == .controls { store.openPanel = .none } }
+                    ),
+                    onDismiss: {
+                        handleSheetDismissed()
+                    }
+                ) {
                     StudyControlsSheet(store: store) {
                         fileImporterPresented = true
                     }
@@ -208,7 +229,7 @@ struct RootReaderView: View {
                         }
                     ),
                     onDismiss: {
-                        store.flushPendingOmniboxCompare()
+                        handleSheetDismissed()
                     }
                 ) {
                     OmniboxView(store: store)
@@ -222,10 +243,15 @@ struct RootReaderView: View {
         // Layer 1 — Native Washi Note Engraver Sheet
         .background(
             Color.clear
-                .sheet(item: Binding(
-                    get: { store.engraveRequest },
-                    set: { if $0 == nil { store.engraveRequest = nil } }
-                )) { req in
+                .sheet(
+                    item: Binding(
+                        get: { store.engraveRequest },
+                        set: { if $0 == nil { store.engraveRequest = nil } }
+                    ),
+                    onDismiss: {
+                        handleSheetDismissed()
+                    }
+                ) { req in
                     EngraverSheetView(store: store, request: req)
                         .presentationDetents([.large])
                         .presentationDragIndicator(.visible)
@@ -443,12 +469,24 @@ struct RootReaderView: View {
     }
     #endif
 
+    private func handleSheetDismissed() {
+        guard store.pendingSheetAction != nil else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+            store.flushPendingSheetAction()
+        }
+    }
+
     private var docsSheetHost: some View {
         Color.clear
-            .sheet(isPresented: Binding(
-                get: { store.openPanel == .docs },
-                set: { if !$0 && store.openPanel == .docs { store.openPanel = .none } }
-            )) {
+            .sheet(
+                isPresented: Binding(
+                    get: { store.openPanel == .docs },
+                    set: { if !$0 && store.openPanel == .docs { store.openPanel = .none } }
+                ),
+                onDismiss: {
+                    handleSheetDismissed()
+                }
+            ) {
                 DocsSheetView(store: store)
                     .presentationDetents([.large])
                     .presentationDragIndicator(.visible)

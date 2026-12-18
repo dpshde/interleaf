@@ -1134,14 +1134,19 @@ export function renderSyncHistoryTab(
               const diffData = model.coldBackupDiffRev >= 0 ? getCachedBackupDiffSync(rc.sha) : null;
               return h.div.key(diffKey).class("history-item").children(
                 h.div.class("history-item-head").children(
-                  h.div.class("history-item-main").children(
-                    h.div.class("history-msg").children(rc.message),
-                    h.div.class("history-meta").children(
-                      `${formatCommitTime(rc.timestampSec)} · ${rc.shortSha}${
-                        diffData ? ` · +${diffData.added} / −${diffData.removed}` : ""
-                      }`,
+                  h.button
+                    .class("history-item-main")
+                    .attr("type", "button")
+                    .attr("aria-expanded", isExpanded ? "true" : "false")
+                    .on("click", Msg.ToggleBackupCommitDiff({ sha: rc.sha, parentSha: rc.parentSha }))
+                    .children(
+                      h.div.class("history-msg").children(rc.message),
+                      h.div.class("history-meta").children(
+                        `${formatCommitTime(rc.timestampSec)} · ${rc.shortSha}${
+                          diffData ? ` · +${diffData.added} / −${diffData.removed}` : ""
+                        }`,
+                      ),
                     ),
-                  ),
                   h.div.class("history-item-actions").children(
                     h.button
                       .class("ico-pill", isExpanded && "is-active")
@@ -1193,14 +1198,19 @@ export function renderSyncHistoryTab(
                 : null;
             return h.div.key(c.id).class("history-item").children(
               h.div.class("history-item-head").children(
-                h.div.class("history-item-main").children(
-                  h.div.class("history-msg").children(c.message),
-                  h.div.class("history-meta").children(
-                    `${formatCommitTime(c.timestampSec)} · ${lineCount} lines${
-                      diffData ? ` · +${diffData.added} / −${diffData.removed}` : ""
-                    }${c.layers.length > 0 ? ` · ${c.layers.length} layers` : ""}`,
+                h.button
+                  .class("history-item-main")
+                  .attr("type", "button")
+                  .attr("aria-expanded", isExpanded ? "true" : "false")
+                  .on("click", Msg.ToggleCommitDiff({ id: c.id }))
+                  .children(
+                    h.div.class("history-msg").children(c.message),
+                    h.div.class("history-meta").children(
+                      `${formatCommitTime(c.timestampSec)} · ${lineCount} lines${
+                        diffData ? ` · +${diffData.added} / −${diffData.removed}` : ""
+                      }${c.layers.length > 0 ? ` · ${c.layers.length} layers` : ""}`,
+                    ),
                   ),
-                ),
                 h.div.class("history-item-actions").children(
                   h.button
                     .class("ico-pill", isExpanded && "is-active")

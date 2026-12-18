@@ -8623,6 +8623,13 @@ body.is-dock-dragging * {
   flex-direction: column;
   gap: 2px;
   min-width: 0;
+  flex: 1;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  text-align: left;
+  cursor: pointer;
+  color: inherit;
 }
 
 .history-msg {

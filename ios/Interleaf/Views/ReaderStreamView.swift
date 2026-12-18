@@ -120,7 +120,10 @@ private struct HorizontalChapterSwipeGesture: UIGestureRecognizerRepresentable {
             _ gestureRecognizer: UIGestureRecognizer,
             shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
         ) -> Bool {
-            !Self.isHorizontalScrollView(otherGestureRecognizer.view)
+            if otherGestureRecognizer is UILongPressGestureRecognizer {
+                return false
+            }
+            return !Self.isHorizontalScrollView(otherGestureRecognizer.view)
         }
     }
 
@@ -191,13 +194,20 @@ struct ReaderStreamView: View {
 
     @State private var snapMetrics = ChapterSnapMetricsBox()
     @State private var swipeTransitionEdge: Edge = .trailing
+    @State private var verseHitRegistry = VerseDragHitRegistry()
+    @State private var dragAnchorRef: String?
+    @State private var dragFocusRef: String?
+    @State private var dragSelectedVerses: Set<String> = []
+    @State private var dragRangeLabel: String?
 
     var body: some View {
         let p = store.palette
         let todayIso = LeafMutations.todayISO()
         let lastVisible = store.visibleChapters.last
         let nextChap = lastVisible.flatMap { BibleCanon.nextChapter(after: $0) }
-        let selectedSet = Set(store.selection?.verses ?? [])
+        let selectedSet = dragSelectedVerses.isEmpty
+            ? Set(store.selection?.verses ?? [])
+            : dragSelectedVerses
 
         ScrollViewReader { proxy in
             ScrollView {
@@ -313,20 +323,82 @@ struct ReaderStreamView: View {
                 store.scrollToRef = nil
             }
         }
+        .overlay(alignment: .top) {
+            if let label = dragRangeLabel {
+                HStack(spacing: 7) {
+                    Circle()
+                        .fill(p.accent)
+                        .frame(width: 6, height: 6)
+                    Text(label)
+                        .font(InterleafFonts.ui(13, weight: .semibold))
+                        .foregroundStyle(p.ink)
+                    Text("· Release to study")
+                        .font(InterleafFonts.ui(12, weight: .medium))
+                        .foregroundStyle(p.inkSoft)
+                }
+                .padding(.horizontal, 13)
+                .padding(.vertical, 7)
+                .background(p.cardBg, in: Capsule())
+                .overlay(Capsule().stroke(p.cardBorder, lineWidth: 1))
+                .shadow(color: p.cardShadow, radius: 6, y: 2)
+                .padding(.top, 10)
+                .transition(.move(edge: .top).combined(with: .opacity))
+                .allowsHitTesting(false)
+            }
+        }
+        .animation(.easeOut(duration: 0.14), value: dragRangeLabel)
         .gesture(
             HorizontalChapterSwipeGesture(
                 direction: .left,
-                shouldAllow: { !snapMetrics.isDecelerating },
+                shouldAllow: { !snapMetrics.isDecelerating && dragAnchorRef == nil },
                 onSwipe: { handleHorizontalSwipe(forward: true) }
             )
         )
         .gesture(
             HorizontalChapterSwipeGesture(
                 direction: .right,
-                shouldAllow: { !snapMetrics.isDecelerating },
+                shouldAllow: { !snapMetrics.isDecelerating && dragAnchorRef == nil },
                 onSwipe: { handleHorizontalSwipe(forward: false) }
             )
         )
+    }
+
+    private func beginDragSelection(at ref: String) {
+        dragAnchorRef = ref
+        dragFocusRef = ref
+        dragSelectedVerses = [ref]
+        dragRangeLabel = BibleCanon.humanRefLabel(ref)
+    }
+
+    private func moveDragSelection(toWindowPoint point: CGPoint) {
+        guard let anchor = dragAnchorRef,
+              let hit = verseHitRegistry.verseRef(atWindowPoint: point),
+              hit != dragFocusRef else {
+            return
+        }
+        let range = BibleCanon.buildVerseRange(anchor: anchor, focus: hit)
+        guard !range.verses.isEmpty else { return }
+        dragFocusRef = hit
+        dragSelectedVerses = Set(range.verses)
+        dragRangeLabel = BibleCanon.humanRefLabel(range.canonical)
+        InterleafHaptics.select()
+    }
+
+    private func endDragSelection() {
+        let anchor = dragAnchorRef
+        let focus = dragFocusRef ?? dragAnchorRef
+        cancelDragSelection()
+        if let anchor {
+            InterleafHaptics.tap()
+            store.openVerseSelection(anchor: anchor, focus: focus)
+        }
+    }
+
+    private func cancelDragSelection() {
+        dragAnchorRef = nil
+        dragFocusRef = nil
+        dragSelectedVerses = []
+        dragRangeLabel = nil
     }
 
     private func handleHorizontalSwipe(forward: Bool) {
@@ -634,10 +706,24 @@ struct ReaderStreamView: View {
                             readsByVerse: store.readsByVerse,
                             selectedVerses: selectedSet,
                             workspaceRevision: store.workspaceRevision,
-                            corpus: store.corpus
-                        ) { tappedRef in
-                            store.openVerseSelection(anchor: tappedRef)
-                        }
+                            corpus: store.corpus,
+                            hitRegistry: verseHitRegistry,
+                            onTapVerse: { tappedRef in
+                                store.openVerseSelection(anchor: tappedRef)
+                            },
+                            onDragSelectBegan: { anchorRef in
+                                beginDragSelection(at: anchorRef)
+                            },
+                            onDragSelectMoved: { windowPoint in
+                                moveDragSelection(toWindowPoint: windowPoint)
+                            },
+                            onDragSelectEnded: {
+                                endDragSelection()
+                            },
+                            onDragSelectCancelled: {
+                                cancelDragSelection()
+                            }
+                        )
                         .padding(.leading, poetry ? 14 : 0)
 
                         if store.marginNotes == .preview {

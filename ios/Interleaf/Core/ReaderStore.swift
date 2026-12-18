@@ -106,6 +106,14 @@ final class ReaderStore {
     var canNavigateForward: Bool { !navForwardStack.isEmpty }
     var navBackLabel: String? { navBackStack.last?.label }
 
+    enum DeferredSheetAction: Equatable {
+        case openControls(tab: ControlsTab)
+        case openOmnibox(prefill: String)
+        case openEngraver(EngraveRequest)
+        case openScopeSelection(ref: String, prefillNote: String?)
+        case openChapterCompare(ChapterComparePair)
+    }
+
     // Passage modal / sheet state
     var selection: PassageSelection?
     var engraveRequest: EngraveRequest?
@@ -116,7 +124,18 @@ final class ReaderStore {
     var touchHistoryOpen: Bool = false
     var dismissedChapterStarters: Set<String> = []
     var activeStarterByChapter: [String: String] = [:]
-    var pendingOmniboxCompare: ChapterComparePair?
+    var pendingSheetAction: DeferredSheetAction?
+
+    var pendingOmniboxCompare: ChapterComparePair? {
+        if case .openChapterCompare(let pair) = pendingSheetAction {
+            return pair
+        }
+        return nil
+    }
+
+    var hasPresentedSheet: Bool {
+        openPanel != .none || selection != nil || engraveRequest != nil
+    }
 
     // Omnibox state
     var omniInput: String = ""
@@ -574,16 +593,56 @@ final class ReaderStore {
             corpus.loadFullCorpusIfNeeded()
         }
 
-        openPanel = .none
-        selection = nil
-        xrefCompare = nil
-        engraveRequest = EngraveRequest(
+        let req = EngraveRequest(
             initialMode: initialMode,
             chapterKey: targetChap,
             noteId: noteId,
             passageStartVerse: startV,
             passageEndVerse: endV
         )
+
+        if selection != nil || openPanel != .none {
+            pendingSheetAction = .openEngraver(req)
+            openPanel = .none
+            filterPickerOpen = false
+            chapterPickerBook = nil
+            clearSelection()
+        } else {
+            engraveRequest = req
+        }
+    }
+
+    /// Opens the Study Controls sheet on a specific tab, cleanly deferring presentation
+    /// until any other currently-presented sheet finishes dismissing.
+    func openControls(tab: ControlsTab) {
+        if selection != nil || engraveRequest != nil || (openPanel != .none && openPanel != .controls) {
+            pendingSheetAction = .openControls(tab: tab)
+            openPanel = .none
+            filterPickerOpen = false
+            chapterPickerBook = nil
+            engraveRequest = nil
+            clearSelection()
+        } else {
+            controlsTab = tab
+            openPanel = .controls
+        }
+    }
+
+    /// Opens the Omnibox prefilled with a query (e.g. `"marks"`, `"notes"`, `"xrefs"`, `"reads"`),
+    /// cleanly deferring presentation until any currently-presented sheet finishes dismissing.
+    func openOmnibox(prefill: String) {
+        if selection != nil || engraveRequest != nil || (openPanel != .none && openPanel != .omnibox) {
+            pendingSheetAction = .openOmnibox(prefill: prefill)
+            openPanel = .none
+            filterPickerOpen = false
+            chapterPickerBook = nil
+            engraveRequest = nil
+            clearSelection()
+        } else {
+            omniInput = prefill
+            filterPickerOpen = false
+            openPanel = .omnibox
+        }
     }
 
     func appendNextChapter() {
@@ -631,6 +690,18 @@ final class ReaderStore {
     }
 
     func openScopeSelection(ref: String, prefillNote: String? = nil) {
+        if engraveRequest != nil || openPanel != .none {
+            pendingSheetAction = .openScopeSelection(ref: ref, prefillNote: prefillNote)
+            openPanel = .none
+            filterPickerOpen = false
+            chapterPickerBook = nil
+            engraveRequest = nil
+            return
+        }
+        applyScopeSelection(ref: ref, prefillNote: prefillNote)
+    }
+
+    private func applyScopeSelection(ref: String, prefillNote: String?) {
         let parsed = BibleCanon.parseRef(ref)
         let isScope = parsed?.verseStart == nil
         pendingNotePrefill = prefillNote
@@ -689,13 +760,31 @@ final class ReaderStore {
     }
 
     func queueOmniboxComparePair(_ pair: ChapterComparePair) {
-        pendingOmniboxCompare = pair
+        pendingSheetAction = .openChapterCompare(pair)
     }
 
     func flushPendingOmniboxCompare() {
-        guard let pair = pendingOmniboxCompare else { return }
-        pendingOmniboxCompare = nil
-        openChapterComparePair(pair)
+        flushPendingSheetAction()
+    }
+
+    func flushPendingSheetAction() {
+        guard !hasPresentedSheet, let action = pendingSheetAction else { return }
+        pendingSheetAction = nil
+        switch action {
+        case .openControls(let tab):
+            controlsTab = tab
+            openPanel = .controls
+        case .openOmnibox(let prefill):
+            omniInput = prefill
+            filterPickerOpen = false
+            openPanel = .omnibox
+        case .openEngraver(let req):
+            engraveRequest = req
+        case .openScopeSelection(let ref, let prefillNote):
+            applyScopeSelection(ref: ref, prefillNote: prefillNote)
+        case .openChapterCompare(let pair):
+            openChapterComparePair(pair)
+        }
     }
 
     func restoreChapterStarter(_ chapKey: String) {

@@ -621,6 +621,7 @@ struct RenderedWashiSlide: Identifiable, Sendable {
 
 // MARK: - Pure CoreGraphics Uncut Washi Sheet Renderer (2× Retina + Embedded PNG iTXt .leaf)
 
+@MainActor
 enum WashiCardRenderer {
     static let scale: CGFloat = 2.0
     private static let marginX: CGFloat = 56
@@ -628,9 +629,8 @@ enum WashiCardRenderer {
     private static let footerHeight: CGFloat = 54
     private static let marginBottom: CGFloat = 34
 
-    nonisolated(unsafe) private static var plateCache: [String: UIImage] = [:]
-    nonisolated(unsafe) private static var grainTile: UIImage?
-    private static let cacheLock = NSLock()
+    private static var plateCache: [String: UIImage] = [:]
+    private static var grainTile: UIImage?
 
     static func renderDeck(
         data: EngraveSourceData,
@@ -821,30 +821,20 @@ enum WashiCardRenderer {
     // MARK: - Ground, Kozo Plate & Architectural Fold Rules
 
     private static func loadPlate(named name: String) -> UIImage? {
-        cacheLock.lock()
         if let cached = plateCache[name] {
-            cacheLock.unlock()
             return cached
         }
-        cacheLock.unlock()
-
         guard let url = Bundle.main.url(forResource: name, withExtension: "png"),
               let img = UIImage(contentsOfFile: url.path)
         else { return nil }
-
-        cacheLock.lock()
         plateCache[name] = img
-        cacheLock.unlock()
         return img
     }
 
     private static func getProceduralGrainTile() -> UIImage? {
-        cacheLock.lock()
         if let cached = grainTile {
-            cacheLock.unlock()
             return cached
         }
-        cacheLock.unlock()
 
         let size = 128
         var pixels = [UInt8](repeating: 255, count: size * size * 4)
@@ -881,9 +871,7 @@ enum WashiCardRenderer {
             return UIImage(cgImage: cgImg)
         }
         if let img {
-            cacheLock.lock()
             grainTile = img
-            cacheLock.unlock()
         }
         return img
     }

@@ -528,12 +528,14 @@ struct DisplaySettingsSheetView: View {
                         Button {
                             InterleafHaptics.tap()
                             authorFocused = false
-                            store.controlsTab = .history
-                            store.openPanel = .controls
+                            store.openControls(tab: .history)
                         } label: {
+                            let historyCount = (store.coldBackupStatus?.connected == true && !store.coldBackupCommits.isEmpty)
+                                ? store.coldBackupCommits.count
+                                : store.commits.count
                             nativeSettingRow("History", palette: p) {
                                 HStack(spacing: 6) {
-                                    Text("\(store.commits.count)")
+                                    Text("\(historyCount)")
                                         .font(InterleafFonts.mono(13, weight: .medium))
                                         .monospacedDigit()
                                         .foregroundStyle(p.inkSoft)

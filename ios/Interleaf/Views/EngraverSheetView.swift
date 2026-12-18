@@ -21,7 +21,7 @@ struct EngraverSheetView: View {
     @State private var activeSlideIndex: Int = 0
     @State private var copiedActiveSlide: Bool = false
     @State private var shareURLs: [URL]?
-    @State private var renderGeneration: Int = 0
+    @State private var renderTask: Task<Void, Never>?
 
     init(store: ReaderStore, request: EngraveRequest) {
         self.store = store
@@ -152,8 +152,15 @@ struct EngraverSheetView: View {
         }
         .tint(p.accent)
         .preferredColorScheme(store.theme.colorScheme)
-        .task(id: renderFingerprint) {
-            await rerenderDeck()
+        .onAppear {
+            scheduleRender()
+        }
+        .onDisappear {
+            renderTask?.cancel()
+            renderTask = nil
+        }
+        .onChange(of: renderFingerprint) { _, _ in
+            scheduleRender()
         }
         .onChange(of: options) { _, next in
             next.save()
@@ -309,10 +316,7 @@ struct EngraverSheetView: View {
                     Button {
                         InterleafHaptics.tap()
                         let targetRef = data.selectedPassage?.ref ?? data.chapterKey
-                        dismiss()
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
-                            store.openScopeSelection(ref: targetRef)
-                        }
+                        store.openScopeSelection(ref: targetRef)
                     } label: {
                         HStack(spacing: 8) {
                             Image(systemName: "square.and.pencil")
@@ -406,10 +410,7 @@ struct EngraverSheetView: View {
             Button {
                 InterleafHaptics.tap()
                 let targetRef = data.chapterKey
-                dismiss()
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
-                    store.openScopeSelection(ref: targetRef)
-                }
+                store.openScopeSelection(ref: targetRef)
             } label: {
                 Text("Start notes")
                     .font(InterleafFonts.ui(12.5, weight: .semibold))
@@ -615,12 +616,16 @@ struct EngraverSheetView: View {
                     Text(shareTitle)
                         .font(InterleafFonts.ui(15, weight: .semibold))
                 }
-                .foregroundStyle(p.onAccent)
+                .foregroundStyle(canExport ? p.onAccent : p.inkFaint)
                 .frame(maxWidth: .infinity)
                 .frame(height: 46)
                 .background(
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .fill(canExport ? p.accent : p.subtle)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .stroke(canExport ? Color.clear : p.cardBorder, lineWidth: 1)
                 )
             }
             .buttonStyle(.plain)
@@ -668,22 +673,24 @@ struct EngraverSheetView: View {
 
     // MARK: - Rendering & Native Share Helpers
 
-    @MainActor
-    private func rerenderDeck() async {
-        renderGeneration += 1
-        let gen = renderGeneration
-        let data = sourceData
-        let opts = options
-        let font = store.fontFamily
-
-        let rendered = await Task.detached(priority: .userInitiated) {
-            WashiCardRenderer.renderDeck(data: data, options: opts, readingFont: font)
-        }.value
-
-        guard gen == renderGeneration else { return }
-        slides = rendered
-        if activeSlideIndex >= rendered.count {
-            activeSlideIndex = max(0, rendered.count - 1)
+    /// Renders Washi cards on `@MainActor` (where UIKit/CoreText `NSAttributedString` and
+    /// `UIImage` drawing are strictly thread-safe) after yielding a single frame so the
+    /// sheet presentation and control animations stay responsive.
+    private func scheduleRender() {
+        renderTask?.cancel()
+        renderTask = Task { @MainActor in
+            await Task.yield()
+            guard !Task.isCancelled else { return }
+            let rendered = WashiCardRenderer.renderDeck(
+                data: sourceData,
+                options: options,
+                readingFont: store.fontFamily
+            )
+            guard !Task.isCancelled else { return }
+            slides = rendered
+            if activeSlideIndex >= rendered.count {
+                activeSlideIndex = max(0, rendered.count - 1)
+            }
         }
     }
 
@@ -712,7 +719,7 @@ struct EngraverSheetView: View {
     }
 }
 
-private struct ActivityShareSheet: UIViewControllerRepresentable {
+struct ActivityShareSheet: UIViewControllerRepresentable {
     let items: [Any]
     let onComplete: () -> Void
 

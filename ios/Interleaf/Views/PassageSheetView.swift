@@ -726,13 +726,10 @@ struct PassageSheetView: View {
                     InterleafHaptics.tap()
                     let ref = selection.canonical
                     let isScope = selection.isChapterOrBook
-                    store.clearSelection()
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
-                        if isScope {
-                            store.openEngraver(chapter: ref)
-                        } else {
-                            store.openEngraver(passageRef: ref)
-                        }
+                    if isScope {
+                        store.openEngraver(chapter: ref)
+                    } else {
+                        store.openEngraver(passageRef: ref)
                     }
                 } label: {
                     Image(systemName: "square.and.arrow.up")
@@ -1765,10 +1762,7 @@ struct PassageSheetView: View {
                             }
                             return store.currentChapter
                         }()
-                        store.clearSelection()
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
-                            store.openEngraver(chapter: noteChap, noteId: noteId)
-                        }
+                        store.openEngraver(chapter: noteChap, noteId: noteId)
                     } label: {
                         Image(systemName: "square.and.arrow.up")
                             .font(.system(size: 12))

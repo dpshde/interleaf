@@ -2,9 +2,9 @@
 name: interleaf
 description: >-
   Author, validate, format, and query plain-text Bible study files (.leaf) using the
-  Interleaf v0.1 format. Use when creating or editing Scripture highlights,
-  cross-references, chains, margin notes/outlines, Strong's marking rules, or declarative
-  queries with strict human/AI blame.
+  Interleaf v0.1 format and Interleaf MCP servers (hosted Streamable HTTP or local stdio).
+  Use when creating or editing Scripture highlights, cross-references, chains, margin
+  notes/outlines, Strong's marking rules, or declarative queries with strict human/AI blame.
 ---
 
 # Interleaf (.leaf) Agent Skill (v0.1)
@@ -90,7 +90,32 @@ rule "Auto-tag covenant notes" [by human:dylan]
 - `order by`: `ref | date | by | book | kind | line | title | file` (`asc` | `desc`).
 - Unknown fields, out-of-bounds references, or invalid enum/date/operator pairs fail validation (`E016` inside `rule` blocks).
 
-## 5. Validate, Query, Merge, & Import Before Delivering
+## 5. Interleaf MCP Servers
+
+Interleaf provides an official Model Context Protocol (MCP) server in both hosted and offline local forms. When connected via MCP, prefer `leaf_query` or `ref`-scoped `leaf_read` before loading a full `.leaf` archive, and use `leaf_propose` to suggest AI artifacts safely without altering human work.
+
+- **Hosted Streamable HTTP MCP:** `https://account.route.bible/mcp`
+  - Supports automatic RFC 9728 OAuth 2.1 + PKCE discovery (`/.well-known/oauth-protected-resource` + stateless `POST /oauth/register`) or a scoped Bearer Personal Access Token (`leaf:read`, `leaf:propose`, `leaf:write`).
+  - Full OpenAPI 3.1 schema for `/v1/leaf` and `/mcp`: `https://interleaf.bible/openapi.json`
+- **Local / Offline Stdio MCP:** `leaf -f /path/to/study.leaf mcp`
+  - Zero-dependency local MCP server operating directly on any `.leaf` file with no account or network required (or against a remote `/v1/leaf` server with `--remote`).
+
+### MCP Tools, Resources, & Prompts
+
+Both hosted `/mcp` and local `leaf mcp` expose the same surface:
+
+- **Tools (7):**
+  - `leaf_summary` — header metadata, artifact counts, tags, and current `ETag`.
+  - `leaf_read` — read raw `.leaf`, canonical `.leaf`, JSON AST, or Markdown, optionally scoped to a `ref` (e.g., `ROM.8`).
+  - `leaf_query` — run Part II queries (e.g., `artifacts where by = ai:* and verified = none`).
+  - `leaf_validate` — validate `.leaf` text offline (`E001`–`E019`) without saving.
+  - `leaf_propose` — additive proposals attributed to `ai:<model>` or `source:<id>` only (structurally rejects `human:*` actors and `verified` stamps; never edits or deletes existing human study).
+  - `leaf_patch` — additive union merge (requires `leaf:write`).
+  - `leaf_put` — full document replace with `If-Match` ETag concurrency (requires `leaf:write`).
+- **Resources (3):** `leaf://me/study.leaf`, `leaf://me/study.json`, `leaf://me/study.md`.
+- **Prompts (2):** `study_passage`, `review_proposals`.
+
+## 6. Validate, Query, Merge, & Import Before Delivering
 
 Whenever the `leaf` CLI is available, operate on either a single `.leaf` file (default, organized by `#tags`) or multiple `.leaf` files / directories:
 

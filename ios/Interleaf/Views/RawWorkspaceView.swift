@@ -234,7 +234,7 @@ struct RawWorkspaceView: View {
                 return prefix
             }()
             let intelliSense: LeafIntelliSenseResult = {
-                guard keyboardVisible else {
+                guard keyboardVisible && findFocus == nil else {
                     return LeafIntelliSenseResult(context: "idle", label: "", items: [])
                 }
                 var verseTexts: [String: String] = [:]
@@ -937,7 +937,11 @@ struct RawWorkspaceView: View {
             useRegex: findUseRegex
         )
         if let first = res.matches.first {
-            editorBridge.scrollToRange(first)
+            if editorBridge.coordinator?.textView?.text != activeText {
+                editorBridge.pendingScrollRange = first
+            } else {
+                editorBridge.scrollToRange(first)
+            }
         }
     }
 
@@ -1117,23 +1121,40 @@ final class LeafEditorBridge {
     }
 
     func scrollToRange(_ range: NSRange) {
-        guard let tv = coordinator?.textView else { return }
+        guard let coordinator, let tv = coordinator.textView else { return }
         let len = (tv.text as NSString).length
         let clampedLoc = max(0, min(range.location, len))
         let clampedLen = max(0, min(range.length, len - clampedLoc))
         let safe = NSRange(location: clampedLoc, length: clampedLen)
+
+        let wasUpdating = coordinator.isUpdating
+        coordinator.isUpdating = true
         tv.selectedRange = safe
-        tv.layoutIfNeeded()
-        tv.scrollRangeToVisible(safe)
-        if let startPos = tv.position(from: tv.beginningOfDocument, offset: safe.location) {
-            let caret = tv.caretRect(for: startPos)
-            if caret.origin.y.isFinite && !caret.isNull && tv.bounds.height > 0 {
-                let minY = -tv.adjustedContentInset.top
-                let maxY = max(minY, tv.contentSize.height + tv.adjustedContentInset.bottom - tv.bounds.height)
-                let targetY = max(minY, min(maxY, caret.midY - tv.bounds.height * 0.42))
-                tv.setContentOffset(CGPoint(x: tv.contentOffset.x, y: targetY), animated: true)
+        coordinator.isUpdating = wasUpdating
+
+        // Ensure TextKit 2 lays out offscreen fragments down to `safe` before measuring Y;
+        // otherwise `caretRect` returns (0,0,0,0) on long files and snaps back to line 1!
+        if let tlm = tv.textLayoutManager,
+           let tcm = tlm.textContentManager,
+           let startLoc = tcm.location(tcm.documentRange.location, offsetBy: safe.location) {
+            let endLoc = tcm.location(startLoc, offsetBy: max(1, safe.length)) ?? startLoc
+            let targetRange = NSTextRange(location: startLoc, end: endLoc) ?? NSTextRange(location: startLoc)
+            tlm.ensureLayout(for: targetRange)
+            tv.layoutIfNeeded()
+            if let frag = tlm.textLayoutFragment(for: startLoc) {
+                let fragFrame = frag.layoutFragmentFrame
+                if fragFrame.height > 0 && fragFrame.midY.isFinite && tv.bounds.height > 0 {
+                    let fragMidY = fragFrame.midY + tv.textContainerInset.top
+                    let expandedH = max(tv.contentSize.height, fragFrame.maxY + tv.textContainerInset.top + tv.textContainerInset.bottom)
+                    let minY = -tv.adjustedContentInset.top
+                    let maxY = max(minY, expandedH + tv.adjustedContentInset.bottom - tv.bounds.height)
+                    let targetY = max(minY, min(maxY, fragMidY - tv.bounds.height * 0.38))
+                    tv.setContentOffset(CGPoint(x: tv.contentOffset.x, y: targetY), animated: true)
+                    return
+                }
             }
         }
+        tv.scrollRangeToVisible(safe)
     }
 }
 
@@ -1595,11 +1616,16 @@ struct LeafSyntaxEditor: UIViewRepresentable {
         }
 
         func applyFindHighlights(in tv: UITextView, matches: [NSRange], activeIndex: Int, palette: ThemePalette) {
-            let capped = matches.count > 500 ? Array(matches.prefix(500)) : matches
+            var capped = matches.count > 500 ? Array(matches.prefix(500)) : matches
+            var effectiveActiveIdx = activeIndex
+            if activeIndex >= capped.count && activeIndex < matches.count {
+                capped.append(matches[activeIndex])
+                effectiveActiveIdx = capped.count - 1
+            }
             let fullLen = tv.textStorage.length
             let sig = FindHighlightSignature(
                 matches: capped,
-                activeIndex: activeIndex,
+                activeIndex: effectiveActiveIdx,
                 isDark: palette.isDark,
                 textLength: fullLen
             )
@@ -1623,12 +1649,13 @@ struct LeafSyntaxEditor: UIViewRepresentable {
                     guard match.location >= 0, match.length > 0, match.location + match.length <= fullLen else { continue }
                     tv.textStorage.addAttribute(
                         .backgroundColor,
-                        value: idx == activeIndex ? activeColor : inactiveColor,
+                        value: idx == effectiveActiveIdx ? activeColor : inactiveColor,
                         range: match
                     )
                 }
             }
             tv.textStorage.endEditing()
+            tv.setNeedsDisplay()
             isUpdating = wasUpdating
         }
         private var anchorY: CGFloat = 0

@@ -8,6 +8,7 @@ import UIKit
 struct OmniboxView: View {
     @Bindable var store: ReaderStore
     @State private var inputFocused: Bool = false
+    @State private var blurToken: Int = 0
     @FocusState private var filterFocused: Bool
 
     private static let queryTargets = ["verses", "marks", "xrefs", "notes", "reads", "artifacts", "chapters", "chains"]
@@ -46,8 +47,6 @@ struct OmniboxView: View {
             store.corpus.loadSearchPackIfNeeded()
             if store.filterPickerOpen {
                 filterFocused = true
-            } else {
-                inputFocused = true
             }
         }
     }
@@ -93,9 +92,15 @@ struct OmniboxView: View {
                         .allowsHitTesting(false)
                     SyntaxQueryField(
                         text: $store.omniInput,
-                        isFocused: $inputFocused,
+                        autoFocus: !store.filterPickerOpen,
+                        blurToken: blurToken,
                         palette: p,
                         isStructured: queryLike,
+                        onFocusChange: { focused in
+                            if inputFocused != focused {
+                                inputFocused = focused
+                            }
+                        },
                         onSubmit: {
                             if let first = results.entries.first {
                                 executeEntry(first)
@@ -122,13 +127,12 @@ struct OmniboxView: View {
                     store.filterPickerOpen.toggle()
                 }
                 if store.filterPickerOpen {
-                    inputFocused = false
+                    blurToken += 1
                     DispatchQueue.main.async {
                         filterFocused = true
                     }
                 } else {
                     filterFocused = false
-                    inputFocused = true
                 }
             } label: {
                 Image(systemName: store.filterPickerOpen ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease")
@@ -1217,6 +1221,7 @@ struct OmniboxView: View {
     }
 
     private func closeOmnibox() {
+        blurToken += 1
         inputFocused = false
         filterFocused = false
         store.pushOmniHistory(store.omniInput)
@@ -1291,28 +1296,38 @@ struct OmniboxView: View {
 }
 
 private final class FocusableQueryTextView: UITextView {
-    var wantsFocus: Bool = false
-    var didAttemptInitialFocus: Bool = false
+    var autoFocusOnAttach: Bool = false
+    private var didFocusOnAttach: Bool = false
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        if window != nil && wantsFocus && !didAttemptInitialFocus && !isFirstResponder {
-            didAttemptInitialFocus = true
-            DispatchQueue.main.async { [weak self] in
-                guard let self, self.window != nil, self.wantsFocus, !self.isFirstResponder else { return }
-                self.becomeFirstResponder()
-            }
+        guard window != nil, autoFocusOnAttach, !didFocusOnAttach else { return }
+        didFocusOnAttach = true
+        attemptFocus(remainingRetries: 3)
+    }
+
+    private func attemptFocus(remainingRetries: Int) {
+        guard window != nil, autoFocusOnAttach else { return }
+        if isFirstResponder { return }
+        if becomeFirstResponder() { return }
+        guard remainingRetries > 0 else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { [weak self] in
+            self?.attemptFocus(remainingRetries: remainingRetries - 1)
         }
     }
 }
 
 /// Self-sizing, multi-line wrapping `UITextView` with live Interleaf QL syntax highlighting
 /// matching `src/core/highlight.ts` `tokenizeQueryInput`.
+/// Focus control is strictly unidirectional (`autoFocus` on attach + explicit `blurToken` on dismiss)
+/// so SwiftUI re-renders during typing can never call `resignFirstResponder()`.
 private struct SyntaxQueryField: UIViewRepresentable {
     @Binding var text: String
-    @Binding var isFocused: Bool
+    let autoFocus: Bool
+    let blurToken: Int
     let palette: ThemePalette
     let isStructured: Bool
+    let onFocusChange: (Bool) -> Void
     let onSubmit: () -> Void
 
     func makeCoordinator() -> Coordinator {
@@ -1335,7 +1350,7 @@ private struct SyntaxQueryField: UIViewRepresentable {
         tv.returnKeyType = .search
         tv.enablesReturnKeyAutomatically = false
         tv.isScrollEnabled = false
-        tv.wantsFocus = isFocused
+        tv.autoFocusOnAttach = autoFocus
         tv.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         tv.setContentHuggingPriority(.defaultLow, for: .horizontal)
         applyHighlight(to: tv, coordinator: context.coordinator, force: true)
@@ -1346,24 +1361,16 @@ private struct SyntaxQueryField: UIViewRepresentable {
         let coordinator = context.coordinator
         coordinator.parent = self
         uiView.tintColor = palette.uiAccent
-        uiView.wantsFocus = isFocused
+        uiView.autoFocusOnAttach = autoFocus
         applyHighlight(to: uiView, coordinator: coordinator, force: false)
 
-        // Edge-triggered focus sync: only resign on an explicit true -> false transition,
-        // never because a stale async `isFocused == false` fired during typing or result updates.
-        if isFocused != coordinator.lastRequestedFocus {
-            coordinator.lastRequestedFocus = isFocused
-            if isFocused {
-                if uiView.window != nil && !uiView.isFirstResponder {
-                    uiView.didAttemptInitialFocus = true
-                    uiView.becomeFirstResponder()
-                }
-            } else if uiView.isFirstResponder {
+        // Only ever resign first responder when the caller explicitly increments `blurToken`
+        // (dismissing Omnibox or switching to Filter picker). Never resign during typing.
+        if blurToken != coordinator.lastBlurToken {
+            coordinator.lastBlurToken = blurToken
+            if uiView.isFirstResponder {
                 uiView.resignFirstResponder()
             }
-        } else if isFocused && uiView.window != nil && !uiView.isFirstResponder && !uiView.didAttemptInitialFocus {
-            uiView.didAttemptInitialFocus = true
-            uiView.becomeFirstResponder()
         }
     }
 
@@ -1374,6 +1381,7 @@ private struct SyntaxQueryField: UIViewRepresentable {
         let minHeight: CGFloat = 22
         let maxHeight: CGFloat = 92
         let clamped = min(max(measured.height, minHeight), maxHeight)
+        context.coordinator.lastMeasuredHeight = clamped
         let needsScroll = measured.height > maxHeight + 1
         if uiView.isScrollEnabled != needsScroll {
             uiView.isScrollEnabled = needsScroll
@@ -1390,8 +1398,11 @@ private struct SyntaxQueryField: UIViewRepresentable {
         guard needsUpdate else { return }
 
         coordinator.isApplyingHighlight = true
-        if tv.text != text {
+        let textReplaced = tv.text != text
+        if textReplaced {
             tv.text = text
+            let endPos = (text as NSString).length
+            tv.selectedRange = NSRange(location: endPos, length: 0)
         }
         LeafHighlighter.applyQueryHighlightingInPlace(to: tv.textStorage, palette: palette, isStructured: isStructured)
 
@@ -1406,7 +1417,9 @@ private struct SyntaxQueryField: UIViewRepresentable {
         coordinator.lastIsDark = palette.isDark
         coordinator.lastIsStructured = isStructured
         coordinator.isApplyingHighlight = false
-        tv.invalidateIntrinsicContentSize()
+        if force || textReplaced || coordinator.heightChanged(for: tv) {
+            tv.invalidateIntrinsicContentSize()
+        }
     }
 
     final class Coordinator: NSObject, UITextViewDelegate {
@@ -1415,25 +1428,30 @@ private struct SyntaxQueryField: UIViewRepresentable {
         var lastRenderedText: String = ""
         var lastIsDark: Bool = false
         var lastIsStructured: Bool = false
-        var lastRequestedFocus: Bool
+        var lastBlurToken: Int
+        var lastMeasuredHeight: CGFloat = 22
 
         init(_ parent: SyntaxQueryField) {
             self.parent = parent
-            self.lastRequestedFocus = parent.isFocused
+            self.lastBlurToken = parent.blurToken
+        }
+
+        func heightChanged(for tv: UITextView) -> Bool {
+            let w = tv.bounds.width
+            guard w > 0 else { return false }
+            let measured = tv.sizeThatFits(CGSize(width: w, height: .greatestFiniteMagnitude)).height
+            let clamped = min(max(measured, 22), 92)
+            return abs(clamped - lastMeasuredHeight) > 1.0
         }
 
         func textViewDidBeginEditing(_ textView: UITextView) {
-            lastRequestedFocus = true
-            if !parent.isFocused {
-                DispatchQueue.main.async { self.parent.isFocused = true }
-            }
+            let cb = parent.onFocusChange
+            DispatchQueue.main.async { cb(true) }
         }
 
         func textViewDidEndEditing(_ textView: UITextView) {
-            lastRequestedFocus = false
-            if parent.isFocused {
-                DispatchQueue.main.async { self.parent.isFocused = false }
-            }
+            let cb = parent.onFocusChange
+            DispatchQueue.main.async { cb(false) }
         }
 
         func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
@@ -1468,7 +1486,9 @@ private struct SyntaxQueryField: UIViewRepresentable {
             lastIsDark = parent.palette.isDark
             lastIsStructured = structured
             isApplyingHighlight = false
-            textView.invalidateIntrinsicContentSize()
+            if heightChanged(for: textView) {
+                textView.invalidateIntrinsicContentSize()
+            }
         }
     }
 }

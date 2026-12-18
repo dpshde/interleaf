@@ -1523,4 +1523,62 @@ by human:dylan
         XCTAssertNil(unlinked.rel)
         XCTAssertNil(unlinked.existingAnchor)
     }
+
+    @MainActor
+    func testDeferredSheetHandoffsAndSkillMcpAndDiffDecode() throws {
+        let store = ReaderStore(corpus: BibleCorpus.shared)
+        store.openPanel = .none
+        store.selection = nil
+        store.engraveRequest = nil
+
+        // 1. Passage sheet -> Engraver handoff defers until Passage sheet finishes dismissing
+        store.openVerseSelection(anchor: "GEN.1.9")
+        XCTAssertNotNil(store.selection)
+        store.openEngraver(passageRef: "GEN.1.9")
+        XCTAssertNil(store.selection)
+        XCTAssertNil(store.engraveRequest, "Must wait for Passage sheet onDismiss before presenting Engraver")
+        store.flushPendingSheetAction()
+        XCTAssertEqual(store.engraveRequest?.initialMode, .passage)
+        XCTAssertEqual(store.engraveRequest?.passageStartVerse, 9)
+        XCTAssertEqual(store.engraveRequest?.passageEndVerse, 9)
+
+        // 2. Engraver -> Start notes defers cleanly until Engraver finishes dismissing
+        store.openScopeSelection(ref: "GEN.1.9")
+        XCTAssertNil(store.engraveRequest)
+        XCTAssertNil(store.selection)
+        store.flushPendingSheetAction()
+        XCTAssertEqual(store.selection?.canonical, "GEN.1.9")
+
+        // 3. Study sheet stat card -> Omnibox prefilled query
+        store.clearSelection()
+        store.openPanel = .controls
+        store.openOmnibox(prefill: "marks")
+        XCTAssertEqual(store.openPanel, .none)
+        store.flushPendingSheetAction()
+        XCTAssertEqual(store.openPanel, .omnibox)
+        XCTAssertEqual(store.omniInput, "marks")
+
+        // 4. Display sheet -> History tab defers cleanly
+        store.openPanel = .display
+        store.controlsTab = .files
+        store.openControls(tab: .history)
+        XCTAssertEqual(store.openPanel, .none)
+        store.flushPendingSheetAction()
+        XCTAssertEqual(store.openPanel, .controls)
+        XCTAssertEqual(store.controlsTab, .history)
+
+        // 5. Bundled SKILL.md informs agents about hosted & local Interleaf MCP
+        XCTAssertTrue(store.skillMarkdown.contains("https://account.route.bible/mcp"))
+        XCTAssertTrue(store.skillMarkdown.contains("leaf_propose"))
+        XCTAssertTrue(store.skillMarkdown.contains("leaf -f /path/to/study.leaf mcp"))
+
+        // 6. Compact GitHub backup diff decodes even if hunk header is omitted
+        let json = """
+        {"hunks":[{"lines":[{"kind":"add","text":"  mark gold","oldLine":null,"newLine":5}]}],"added":1,"removed":0}
+        """
+        let decoded = try JSONDecoder().decode(RouteBibleCompactDiff.self, from: Data(json.utf8))
+        XCTAssertEqual(decoded.added, 1)
+        XCTAssertEqual(decoded.hunks.first?.header, nil)
+        XCTAssertEqual(decoded.hunks.first?.lines.first?.text, "  mark gold")
+    }
 }

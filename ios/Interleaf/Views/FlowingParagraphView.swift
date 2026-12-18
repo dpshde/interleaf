@@ -5,9 +5,103 @@ extension NSAttributedString.Key {
     static let interleafVerseRef = NSAttributedString.Key("interleaf.verseRef")
 }
 
+/// Weak registry of currently mounted `VerseTextView` instances in a `ReaderStreamView`
+/// so a press-and-hold drag gesture can hit-test verses smoothly across paragraph boundaries.
+@MainActor
+final class VerseDragHitRegistry {
+    private struct WeakBox {
+        weak var view: FlowingParagraphView.VerseTextView?
+    }
+
+    private var entries: [ObjectIdentifier: WeakBox] = [:]
+
+    func register(_ view: FlowingParagraphView.VerseTextView) {
+        entries[ObjectIdentifier(view)] = WeakBox(view: view)
+    }
+
+    func unregister(_ view: FlowingParagraphView.VerseTextView) {
+        entries.removeValue(forKey: ObjectIdentifier(view))
+    }
+
+    /// Resolves the verse ref under `windowPoint` across all mounted paragraphs,
+    /// falling back to the vertically nearest paragraph when dragging across a paragraph gap or heading.
+    func verseRef(atWindowPoint windowPoint: CGPoint) -> String? {
+        var liveViews: [FlowingParagraphView.VerseTextView] = []
+        var staleKeys: [ObjectIdentifier] = []
+
+        for (key, box) in entries {
+            if let tv = box.view {
+                if tv.window != nil && !tv.isHidden && tv.alpha > 0.01 && tv.bounds.height > 1 {
+                    liveViews.append(tv)
+                }
+            } else {
+                staleKeys.append(key)
+            }
+        }
+        for key in staleKeys {
+            entries.removeValue(forKey: key)
+        }
+
+        // 1. Direct hit inside (or immediately beside) a paragraph
+        for tv in liveViews {
+            let local = tv.convert(windowPoint, from: nil)
+            if tv.bounds.insetBy(dx: -24, dy: -4).contains(local),
+               let ref = Self.verseRef(in: tv, at: local) {
+                return ref
+            }
+        }
+
+        // 2. Smooth gap / heading fallback: pick the vertically closest mounted paragraph
+        var closest: (view: FlowingParagraphView.VerseTextView, dist: CGFloat)?
+        for tv in liveViews {
+            let frameInWindow = tv.convert(tv.bounds, to: nil)
+            let dy: CGFloat
+            if windowPoint.y < frameInWindow.minY {
+                dy = frameInWindow.minY - windowPoint.y
+            } else if windowPoint.y > frameInWindow.maxY {
+                dy = windowPoint.y - frameInWindow.maxY
+            } else {
+                dy = 0
+            }
+            if dy <= 110, closest == nil || dy < closest!.dist {
+                closest = (tv, dy)
+            }
+        }
+        if let tv = closest?.view {
+            let local = tv.convert(windowPoint, from: nil)
+            return Self.verseRef(in: tv, at: local)
+        }
+        return nil
+    }
+
+    static func verseRef(in tv: UITextView, at rawPoint: CGPoint) -> String? {
+        let length = tv.attributedText.length
+        guard length > 0, tv.bounds.width > 0, tv.bounds.height > 0 else { return nil }
+        let clampedPoint = CGPoint(
+            x: min(max(0, rawPoint.x), max(0, tv.bounds.width - 1)),
+            y: min(max(0, rawPoint.y), max(0, tv.bounds.height - 1))
+        )
+        guard let position = tv.closestPosition(to: clampedPoint) else { return nil }
+        let offset = tv.offset(from: tv.beginningOfDocument, to: position)
+        let clamped = min(max(0, offset), length - 1)
+        if let ref = tv.attributedText.attribute(.interleafVerseRef, at: clamped, effectiveRange: nil) as? String {
+            return ref
+        }
+        if clamped > 0,
+           let ref = tv.attributedText.attribute(.interleafVerseRef, at: clamped - 1, effectiveRange: nil) as? String {
+            return ref
+        }
+        if clamped + 1 < length,
+           let ref = tv.attributedText.attribute(.interleafVerseRef, at: clamped + 1, effectiveRange: nil) as? String {
+            return ref
+        }
+        return nil
+    }
+}
+
 /// Renders flowing printed-Bible paragraphs (or clean hanging-indent VBV lines) using CoreText/TextKit,
 /// with tight inline translucent highlighter washes, Strong's word alignment, superscript verse numbers,
-/// and exact per-verse tap detection — zero verse boxes.
+/// exact per-verse tap detection, and press-hold + drag multi-verse range selection — zero verse boxes.
 struct FlowingParagraphView: UIViewRepresentable {
     fileprivate struct RenderKey: Equatable {
         let firstRef: String
@@ -37,7 +131,12 @@ struct FlowingParagraphView: UIViewRepresentable {
     let selectedVerses: Set<String>
     let workspaceRevision: Int
     let corpus: BibleCorpus
+    let hitRegistry: VerseDragHitRegistry
     let onTapVerse: (String) -> Void
+    let onDragSelectBegan: (String) -> Void
+    let onDragSelectMoved: (CGPoint) -> Void
+    let onDragSelectEnded: () -> Void
+    let onDragSelectCancelled: () -> Void
 
     private func currentRenderKey() -> RenderKey {
         let selSub = selectedVerses.isEmpty
@@ -58,7 +157,14 @@ struct FlowingParagraphView: UIViewRepresentable {
     }
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(onTapVerse: onTapVerse)
+        Coordinator(
+            hitRegistry: hitRegistry,
+            onTapVerse: onTapVerse,
+            onDragSelectBegan: onDragSelectBegan,
+            onDragSelectMoved: onDragSelectMoved,
+            onDragSelectEnded: onDragSelectEnded,
+            onDragSelectCancelled: onDragSelectCancelled
+        )
     }
 
     func makeUIView(context: Context) -> VerseTextView {
@@ -74,11 +180,30 @@ struct FlowingParagraphView: UIViewRepresentable {
 
         let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleTap(_:)))
         tv.addGestureRecognizer(tap)
+
+        let longPress = UILongPressGestureRecognizer(
+            target: context.coordinator,
+            action: #selector(Coordinator.handleLongPress(_:))
+        )
+        longPress.minimumPressDuration = 0.28
+        longPress.allowableMovement = 14
+        longPress.cancelsTouchesInView = true
+        longPress.delegate = context.coordinator
+        tv.addGestureRecognizer(longPress)
+
+        hitRegistry.register(tv)
         return tv
     }
 
     func updateUIView(_ tv: VerseTextView, context: Context) {
+        context.coordinator.hitRegistry = hitRegistry
         context.coordinator.onTapVerse = onTapVerse
+        context.coordinator.onDragSelectBegan = onDragSelectBegan
+        context.coordinator.onDragSelectMoved = onDragSelectMoved
+        context.coordinator.onDragSelectEnded = onDragSelectEnded
+        context.coordinator.onDragSelectCancelled = onDragSelectCancelled
+        hitRegistry.register(tv)
+
         let key = currentRenderKey()
         if context.coordinator.lastRenderKey == key {
             return
@@ -88,6 +213,11 @@ struct FlowingParagraphView: UIViewRepresentable {
         context.coordinator.lastMeasuredHeight = 0
         tv.attributedText = buildAttributedText()
         tv.invalidateIntrinsicContentSize()
+    }
+
+    static func dismantleUIView(_ tv: VerseTextView, coordinator: Coordinator) {
+        coordinator.unlockScrollViewIfNeeded()
+        coordinator.hitRegistry.unregister(tv)
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: VerseTextView, context: Context) -> CGSize? {
@@ -310,35 +440,112 @@ struct FlowingParagraphView: UIViewRepresentable {
     final class VerseTextView: UITextView {}
 
     @MainActor
-    final class Coordinator: NSObject {
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var hitRegistry: VerseDragHitRegistry
         var onTapVerse: (String) -> Void
+        var onDragSelectBegan: (String) -> Void
+        var onDragSelectMoved: (CGPoint) -> Void
+        var onDragSelectEnded: () -> Void
+        var onDragSelectCancelled: () -> Void
         fileprivate var lastRenderKey: RenderKey?
         var lastMeasuredWidth: CGFloat = 0
         var lastMeasuredHeight: CGFloat = 0
+        private weak var lockedScrollView: UIScrollView?
+        private var dragActive: Bool = false
 
-        init(onTapVerse: @escaping (String) -> Void) {
+        init(
+            hitRegistry: VerseDragHitRegistry,
+            onTapVerse: @escaping (String) -> Void,
+            onDragSelectBegan: @escaping (String) -> Void,
+            onDragSelectMoved: @escaping (CGPoint) -> Void,
+            onDragSelectEnded: @escaping () -> Void,
+            onDragSelectCancelled: @escaping () -> Void
+        ) {
+            self.hitRegistry = hitRegistry
             self.onTapVerse = onTapVerse
+            self.onDragSelectBegan = onDragSelectBegan
+            self.onDragSelectMoved = onDragSelectMoved
+            self.onDragSelectEnded = onDragSelectEnded
+            self.onDragSelectCancelled = onDragSelectCancelled
+        }
+
+        private static func findEnclosingScrollView(from view: UIView?) -> UIScrollView? {
+            var cur = view?.superview
+            while let v = cur {
+                if let sv = v as? UIScrollView, sv.isScrollEnabled {
+                    return sv
+                }
+                cur = v.superview
+            }
+            return nil
+        }
+
+        func unlockScrollViewIfNeeded() {
+            if let sv = lockedScrollView {
+                sv.panGestureRecognizer.isEnabled = true
+                lockedScrollView = nil
+            }
+            dragActive = false
+        }
+
+        // Do NOT recognize simultaneously with UIScrollView's pan recognizer:
+        // - Immediate finger movement cancels the long press so vertical scrolling stays 100% fluid.
+        // - Holding still for 280ms claims the touch for range selection and prevents scroll hijacking.
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            false
         }
 
         @objc func handleTap(_ gesture: UITapGestureRecognizer) {
-            guard let tv = gesture.view as? UITextView else { return }
+            guard !dragActive, let tv = gesture.view as? UITextView else { return }
             let location = gesture.location(in: tv)
-            guard let position = tv.closestPosition(to: location) else { return }
-            let offset = tv.offset(from: tv.beginningOfDocument, to: position)
-            let length = tv.attributedText.length
-            guard length > 0 else { return }
-
-            let clamped = min(max(0, offset), length - 1)
-            if let ref = tv.attributedText.attribute(.interleafVerseRef, at: clamped, effectiveRange: nil) as? String {
+            if let ref = VerseDragHitRegistry.verseRef(in: tv, at: location) {
                 InterleafHaptics.tap()
                 onTapVerse(ref)
-                return
             }
-            // Check neighboring character in case user tapped trailing space
-            if clamped > 0,
-               let ref = tv.attributedText.attribute(.interleafVerseRef, at: clamped - 1, effectiveRange: nil) as? String {
-                InterleafHaptics.tap()
-                onTapVerse(ref)
+        }
+
+        @objc func handleLongPress(_ gesture: UILongPressGestureRecognizer) {
+            guard let tv = gesture.view as? VerseTextView else { return }
+            switch gesture.state {
+            case .began:
+                let local = gesture.location(in: tv)
+                guard let ref = VerseDragHitRegistry.verseRef(in: tv, at: local) else {
+                    gesture.isEnabled = false
+                    gesture.isEnabled = true
+                    return
+                }
+                dragActive = true
+                if let sv = Self.findEnclosingScrollView(from: tv) {
+                    lockedScrollView = sv
+                    sv.panGestureRecognizer.isEnabled = false
+                }
+                InterleafHaptics.medium()
+                onDragSelectBegan(ref)
+
+            case .changed:
+                guard dragActive else { return }
+                let windowPt = gesture.location(in: nil)
+                onDragSelectMoved(windowPt)
+
+            case .ended:
+                let wasActive = dragActive
+                unlockScrollViewIfNeeded()
+                if wasActive {
+                    onDragSelectEnded()
+                }
+
+            case .cancelled, .failed:
+                let wasActive = dragActive
+                unlockScrollViewIfNeeded()
+                if wasActive {
+                    onDragSelectCancelled()
+                }
+
+            default:
+                break
             }
         }
     }

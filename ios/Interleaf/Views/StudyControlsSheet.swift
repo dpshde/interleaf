@@ -6,6 +6,66 @@ struct StudyControlsSheet: View {
     @Bindable var store: ReaderStore
     let onOpenFileImporter: () -> Void
 
+    private struct ExportSharePayload: Identifiable {
+        let id = UUID()
+        let url: URL
+    }
+
+    private enum StudyExportFormat: String, CaseIterable, Identifiable {
+        case leaf
+        case html
+        case markdown
+        case obsidian
+        case csv
+        case json
+
+        var id: String { rawValue }
+
+        var title: String {
+            switch self {
+            case .leaf: return "Interleaf (.leaf)"
+            case .html: return "Printable HTML (.html)"
+            case .markdown: return "Markdown (.md)"
+            case .obsidian: return "Obsidian ([[md]])"
+            case .csv: return "Spreadsheet (.csv)"
+            case .json: return "Structured JSON (.json)"
+            }
+        }
+
+        var symbol: String {
+            switch self {
+            case .leaf: return "doc.plaintext"
+            case .html: return "doc.richtext"
+            case .markdown: return "doc.text"
+            case .obsidian: return "link"
+            case .csv: return "tablecells"
+            case .json: return "curlybraces"
+            }
+        }
+
+        var filename: String {
+            switch self {
+            case .leaf: return "interleaf-study.leaf"
+            case .html: return "interleaf-study.html"
+            case .markdown: return "interleaf-study.md"
+            case .obsidian: return "interleaf-obsidian.md"
+            case .csv: return "interleaf-study.csv"
+            case .json: return "interleaf-study.json"
+            }
+        }
+
+        func generateContent(from source: String) -> String {
+            switch self {
+            case .leaf: return source
+            case .html: return InterleafFFI.exportHTML(source)
+            case .markdown: return InterleafFFI.exportMarkdown(source, wikilinks: false)
+            case .obsidian: return InterleafFFI.exportMarkdown(source, wikilinks: true)
+            case .csv: return InterleafFFI.exportCSV(source)
+            case .json: return InterleafFFI.exportJSON(source)
+            }
+        }
+    }
+
     @State private var pasteOpen = false
     @State private var pasteDraft = ""
     @State private var copiedKind: String?
@@ -13,6 +73,7 @@ struct StudyControlsSheet: View {
     @State private var cachedLocalDiffs: [String: LeafDiff] = [:]
     @State private var youVersionOAuthEnabled = false
     @State private var mergeSheetConfig: ReaderStore.LeafMergeConfig?
+    @State private var exportSharePayload: ExportSharePayload?
     @FocusState private var pasteFocused: Bool
 
     var body: some View {
@@ -132,6 +193,14 @@ struct StudyControlsSheet: View {
                 mergeLeafSheet(initial: cfg, palette: p)
             }
         }
+        .sheet(item: $exportSharePayload, onDismiss: {
+            cleanupExportShare()
+        }) { payload in
+            ActivityShareSheet(items: [payload.url]) {
+                cleanupExportShare()
+            }
+            .presentationDetents([.medium, .large])
+        }
     }
 
     // MARK: - Files Tab
@@ -213,9 +282,9 @@ struct StudyControlsSheet: View {
                         HStack(spacing: 12) {
                             if let stats = store.accountStats {
                                 HStack(spacing: 10) {
-                                    accountStatItem(count: stats.notes, singular: "note", plural: "notes", palette: p)
-                                    accountStatItem(count: stats.marks, singular: "mark", plural: "marks", palette: p)
-                                    accountStatItem(count: stats.xrefs, singular: "link", plural: "links", palette: p)
+                                    accountStatItem(count: stats.notes, singular: "note", plural: "notes", query: "notes", palette: p)
+                                    accountStatItem(count: stats.marks, singular: "mark", plural: "marks", query: "marks", palette: p)
+                                    accountStatItem(count: stats.xrefs, singular: "link", plural: "links", query: "xrefs", palette: p)
                                 }
                             }
 
@@ -345,18 +414,27 @@ struct StudyControlsSheet: View {
     }
 
     @ViewBuilder
-    private func accountStatItem(count: Int, singular: String, plural: String, palette p: ThemePalette) -> some View {
-        HStack(spacing: 3) {
-            Text("\(count)")
-                .font(InterleafFonts.ui(12.5, weight: .semibold))
-                .monospacedDigit()
-                .foregroundStyle(p.ink)
-            Text(count == 1 ? singular : plural)
-                .font(InterleafFonts.ui(12.5))
-                .foregroundStyle(p.inkFaint)
+    private func accountStatItem(count: Int, singular: String, plural: String, query: String, palette p: ThemePalette) -> some View {
+        Button {
+            InterleafHaptics.tap()
+            store.openOmnibox(prefill: query)
+        } label: {
+            HStack(spacing: 3) {
+                Text("\(count)")
+                    .font(InterleafFonts.ui(12.5, weight: .semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(p.ink)
+                Text(count == 1 ? singular : plural)
+                    .font(InterleafFonts.ui(12.5))
+                    .foregroundStyle(p.inkFaint)
+            }
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .contentShape(Rectangle())
         }
-        .lineLimit(1)
-        .fixedSize(horizontal: true, vertical: false)
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(count) \(count == 1 ? singular : plural)")
+        .accessibilityHint("Search in Omnibox")
     }
 
     private func syncStatusColor(palette p: ThemePalette) -> Color {
@@ -454,97 +532,65 @@ struct StudyControlsSheet: View {
                         .foregroundStyle(p.inkFaint)
                 }
 
-                // Share & Export
+                // Share & Export (thin select menu + Engrave PNG)
                 VStack(alignment: .leading, spacing: 8) {
                     sectionHeader("SHARE & EXPORT", palette: p)
-                    VStack(spacing: 6) {
-                        Button {
-                            InterleafHaptics.tap()
-                            store.openPanel = .none
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
-                                store.openEngraver(chapter: store.currentChapter)
+                    HStack(spacing: 8) {
+                        Menu {
+                            ForEach(StudyExportFormat.allCases) { format in
+                                Button {
+                                    InterleafHaptics.medium()
+                                    shareExport(format)
+                                } label: {
+                                    Label(format.title, systemImage: format.symbol)
+                                }
                             }
                         } label: {
-                            HStack(spacing: 10) {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    HStack(spacing: 6) {
-                                        Text("Engrave Washi card")
-                                            .font(InterleafFonts.ui(14, weight: .semibold))
-                                            .foregroundStyle(p.ink)
-                                        Text(".png")
-                                            .font(InterleafFonts.mono(11, weight: .medium))
-                                            .foregroundStyle(p.accentInk)
-                                            .padding(.horizontal, 6)
-                                            .padding(.vertical, 2)
-                                            .background(p.accentSoft, in: Capsule())
-                                    }
-                                    Text("Share verse, note, or chapter card (.leaf embedded)")
-                                        .font(InterleafFonts.ui(12))
-                                        .foregroundStyle(p.inkFaint)
-                                }
-                                Spacer(minLength: 6)
-                                Image(systemName: "chevron.right")
-                                    .font(.system(size: 12, weight: .semibold))
+                            HStack(spacing: 7) {
+                                Image(systemName: "square.and.arrow.up")
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                Text("Share…")
+                                    .font(InterleafFonts.ui(13.5, weight: .semibold))
+                                Spacer(minLength: 4)
+                                Image(systemName: "chevron.up.chevron.down")
+                                    .font(.system(size: 10.5, weight: .semibold))
                                     .foregroundStyle(p.inkFaint)
                             }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 10)
-                            .background(p.cardBg, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .foregroundStyle(p.ink)
+                            .padding(.horizontal, 13)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 42)
+                            .background(p.cardBg, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
                             .overlay(
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                RoundedRectangle(cornerRadius: 11, style: .continuous)
                                     .stroke(p.cardBorder, lineWidth: 1)
                             )
+                            .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                        }
+                        .accessibilityLabel("Share study export")
+
+                        Button {
+                            InterleafHaptics.tap()
+                            store.openEngraver(chapter: store.currentChapter)
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "photo.artframe")
+                                    .font(.system(size: 13))
+                                Text("Engrave PNG")
+                                    .font(InterleafFonts.ui(13.5, weight: .semibold))
+                            }
+                            .foregroundStyle(p.ink)
+                            .padding(.horizontal, 14)
+                            .frame(height: 42)
+                            .background(p.cardBg, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                    .stroke(p.cardBorder, lineWidth: 1)
+                            )
+                            .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
                         }
                         .buttonStyle(.plain)
-
-                        exportRow(
-                            title: "Interleaf study",
-                            ext: ".leaf",
-                            desc: "Canonical plain-text archive (lossless)",
-                            content: store.source,
-                            filename: "interleaf-study.leaf",
-                            palette: p
-                        )
-                        exportRow(
-                            title: "Printable HTML",
-                            ext: ".html",
-                            desc: "Self-contained book layout (prints to paper or PDF)",
-                            content: InterleafFFI.exportHTML(store.source),
-                            filename: "interleaf-study.html",
-                            palette: p
-                        )
-                        exportRow(
-                            title: "Markdown",
-                            ext: ".md",
-                            desc: "Clean notes, highlights & cross-references",
-                            content: InterleafFFI.exportMarkdown(store.source, wikilinks: false),
-                            filename: "interleaf-study.md",
-                            palette: p
-                        )
-                        exportRow(
-                            title: "Obsidian Markdown",
-                            ext: "[[md]]",
-                            desc: "With [[wikilinks]] & YAML frontmatter",
-                            content: InterleafFFI.exportMarkdown(store.source, wikilinks: true),
-                            filename: "interleaf-obsidian.md",
-                            palette: p
-                        )
-                        exportRow(
-                            title: "Spreadsheet CSV",
-                            ext: ".csv",
-                            desc: "For Numbers, Excel, Google Sheets & Anki",
-                            content: InterleafFFI.exportCSV(store.source),
-                            filename: "interleaf-study.csv",
-                            palette: p
-                        )
-                        exportRow(
-                            title: "Structured JSON",
-                            ext: ".json",
-                            desc: "Parsed document IR for scripts & agents",
-                            content: InterleafFFI.exportJSON(store.source),
-                            filename: "interleaf-study.json",
-                            palette: p
-                        )
+                        .accessibilityLabel("Engrave Washi PNG card")
                     }
                 }
             }
@@ -553,50 +599,26 @@ struct StudyControlsSheet: View {
         .scrollDismissesKeyboard(.interactively)
     }
 
-    @ViewBuilder
-    private func exportRow(
-        title: String,
-        ext: String,
-        desc: String,
-        content: String,
-        filename: String,
-        palette p: ThemePalette
-    ) -> some View {
-        let exportURL = writeTempExport(filename: filename, content: content)
-        ShareLink(item: exportURL) {
-            VStack(alignment: .leading, spacing: 3) {
-                HStack {
-                    Text(title)
-                        .font(InterleafFonts.ui(13.5, weight: .semibold))
-                        .foregroundStyle(p.ink)
-                    Spacer()
-                    Text(ext)
-                        .font(InterleafFonts.mono(11, weight: .semibold))
-                        .foregroundStyle(p.accentInk)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(p.accentSoft, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-                }
-                Text(desc)
-                    .font(InterleafFonts.ui(12))
-                    .foregroundStyle(p.inkSoft)
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 11)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(p.cardBg, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .stroke(p.cardBorder, lineWidth: 1)
-            )
+    private func shareExport(_ format: StudyExportFormat) {
+        cleanupExportShare()
+        let content = format.generateContent(from: store.source)
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("interleaf-export-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let url = dir.appendingPathComponent(format.filename)
+        do {
+            try content.write(to: url, atomically: true, encoding: .utf8)
+            exportSharePayload = ExportSharePayload(url: url)
+        } catch {
+            store.showToast("Could not prepare \(format.filename)")
         }
-        .buttonStyle(.plain)
     }
 
-    private func writeTempExport(filename: String, content: String) -> URL {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(filename)
-        try? content.write(to: url, atomically: true, encoding: .utf8)
-        return url
+    private func cleanupExportShare() {
+        if let url = exportSharePayload?.url {
+            try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
+        }
+        exportSharePayload = nil
     }
 
     // MARK: - History Tab
@@ -612,10 +634,10 @@ struct StudyControlsSheet: View {
                 let reads = store.mergedDoc.artifacts.filter { $0.kind == "read" }.count
 
                 HStack(spacing: 8) {
-                    statBox("Marks", count: marks, palette: p)
-                    statBox("Notes", count: notes, palette: p)
-                    statBox("Xrefs", count: xrefs, palette: p)
-                    statBox("Reads", count: reads, palette: p)
+                    statBox("Marks", count: marks, query: "marks", palette: p)
+                    statBox("Notes", count: notes, query: "notes", palette: p)
+                    statBox("Xrefs", count: xrefs, query: "xrefs", palette: p)
+                    statBox("Reads", count: reads, query: "reads", palette: p)
                 }
 
                 // Strictly read-only History Log
@@ -640,7 +662,7 @@ struct StudyControlsSheet: View {
                                 let diff = loadedDiff.map { Self.fromCompactDiff($0) }
 
                                 VStack(alignment: .leading, spacing: 0) {
-                                    HStack(alignment: .center, spacing: 10) {
+                                    HStack(alignment: .center, spacing: 0) {
                                         Button {
                                             InterleafHaptics.select()
                                             let willExpand = !isExpanded
@@ -693,22 +715,32 @@ struct StudyControlsSheet: View {
                                                 }
                                                 Spacer(minLength: 4)
                                             }
+                                            .padding(.leading, 13)
+                                            .padding(.trailing, 8)
+                                            .padding(.vertical, 13)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
                                             .contentShape(Rectangle())
                                         }
                                         .buttonStyle(.plain)
 
                                         if let url = URL(string: commit.htmlUrl) {
-                                            Link(destination: url) {
+                                            Button {
+                                                InterleafHaptics.tap()
+                                                openURL(url)
+                                            } label: {
                                                 Image(systemName: "arrow.up.right")
                                                     .font(.system(size: 12.5, weight: .semibold))
                                                     .foregroundStyle(p.inkSoft)
                                                     .frame(width: 30, height: 30)
                                                     .background(p.subtle, in: Circle())
+                                                    .padding(.trailing, 13)
+                                                    .padding(.vertical, 10)
+                                                    .contentShape(Rectangle())
                                             }
+                                            .buttonStyle(.plain)
                                             .accessibilityLabel("View \(commit.shortSha) on GitHub")
                                         }
                                     }
-                                    .padding(13)
 
                                     if isExpanded {
                                         Rectangle().fill(p.border.opacity(0.65)).frame(height: 0.5)
@@ -841,8 +873,9 @@ struct StudyControlsSheet: View {
                                         }
                                         Spacer(minLength: 4)
                                     }
-                                    .contentShape(Rectangle())
                                     .padding(13)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
 
@@ -907,6 +940,10 @@ struct StudyControlsSheet: View {
         .onAppear {
             if store.coldBackupStatus?.connected == true {
                 store.loadColdBackupHistory()
+                if expandedCommitIds.isEmpty, let first = store.coldBackupCommits.first {
+                    expandedCommitIds.insert("bk:\(first.sha)")
+                    store.loadColdBackupDiff(for: first)
+                }
             } else if expandedCommitIds.isEmpty, let first = store.commits.first {
                 let prev = store.commits.count > 1 ? store.commits[1].source : ""
                 if cachedLocalDiffs[first.id] == nil {
@@ -914,6 +951,13 @@ struct StudyControlsSheet: View {
                 }
                 expandedCommitIds.insert(first.id)
             }
+        }
+        .onChange(of: store.coldBackupCommits) { _, commits in
+            guard store.coldBackupStatus?.connected == true,
+                  expandedCommitIds.isEmpty,
+                  let first = commits.first else { return }
+            expandedCommitIds.insert("bk:\(first.sha)")
+            store.loadColdBackupDiff(for: first)
         }
     }
 
@@ -1028,23 +1072,32 @@ struct StudyControlsSheet: View {
     }
 
     @ViewBuilder
-    private func statBox(_ label: String, count: Int, palette p: ThemePalette) -> some View {
-        VStack(spacing: 2) {
-            Text("\(count)")
-                .font(InterleafFonts.mono(16, weight: .semibold))
-                .monospacedDigit()
-                .foregroundStyle(p.ink)
-            Text(label)
-                .font(InterleafFonts.ui(11, weight: .medium))
-                .foregroundStyle(p.inkFaint)
+    private func statBox(_ label: String, count: Int, query: String, palette p: ThemePalette) -> some View {
+        Button {
+            InterleafHaptics.tap()
+            store.openOmnibox(prefill: query)
+        } label: {
+            VStack(spacing: 2) {
+                Text("\(count)")
+                    .font(InterleafFonts.mono(16, weight: .semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(p.ink)
+                Text(label)
+                    .font(InterleafFonts.ui(11, weight: .medium))
+                    .foregroundStyle(p.inkFaint)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 11)
+            .background(p.cardBg, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .stroke(p.cardBorder, lineWidth: 1)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 11)
-        .background(p.cardBg, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(p.cardBorder, lineWidth: 1)
-        )
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(count) \(label.lowercased())")
+        .accessibilityHint("Search \(label.lowercased()) in Omnibox")
     }
 
     // MARK: - Skill Tab
