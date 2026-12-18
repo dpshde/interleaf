@@ -1185,7 +1185,7 @@ export const App = AppDef.make({
       coldBackupCommits: [],
       coldBackupHistoryLoading: false,
       coldBackupHistoryLoaded: false,
-      coldBackupLoadedDiff: null,
+      coldBackupDiffRev: 0,
       coldBackupLoadingDiffSha: null,
       exportsSectionOpen: false,
       obsFolderName: null,

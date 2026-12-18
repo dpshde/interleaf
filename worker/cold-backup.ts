@@ -14,6 +14,7 @@
 import { b64uDecode, b64uEncode, sha256Bytes } from "./auth/clients";
 import { buildColdBackupCommitMessage, hasSemanticLeafChanges } from "./cold-backup-diff";
 import { canonicalizeDocumentWasm } from "./wasm";
+import { summarizeDiffHunks, type CompactDiffSummary } from "../src/core/diff";
 
 const GITHUB_API = "https://api.github.com";
 const GITHUB_API_VERSION = "2022-11-28";
@@ -85,6 +86,7 @@ export interface ColdBackupCommit {
   readonly author: string;
   readonly timestampSec: number;
   readonly htmlUrl: string;
+  readonly diff?: CompactDiffSummary | null;
 }
 
 export interface ColdBackupRunResult {
@@ -92,6 +94,7 @@ export interface ColdBackupRunResult {
   action: "backed_up" | "unchanged" | "skipped" | "error";
   status: ColdBackupStatus;
   commitSha?: string | null;
+  diff?: CompactDiffSummary | null;
   error?: string;
 }
 
@@ -591,6 +594,10 @@ export async function executeColdBackupPush(input: {
       retryCount: 0,
     };
 
+    const prevSourceForDiff =
+      remote.status === "ok" ? canonicalizeDocumentWasm(remote.content) : "";
+    const diff = summarizeDiffHunks(prevSourceForDiff, canonical, 2, 120);
+
     return {
       record: cleanRec,
       result: {
@@ -598,6 +605,7 @@ export async function executeColdBackupPush(input: {
         action: "backed_up",
         status: toPublicColdBackupStatus(cleanRec, encConfigured),
         commitSha: putRes.commitSha,
+        diff,
       },
     };
   }
@@ -698,6 +706,7 @@ export async function fetchColdBackupCommitDiff(input: {
 }): Promise<{
   ok: boolean;
   sha: string;
+  diff?: CompactDiffSummary;
   currentSource: string;
   parentSource: string;
   record: StoredColdBackupRecord;
@@ -741,11 +750,17 @@ export async function fetchColdBackupCommitDiff(input: {
     if (parentRes.status === "error") {
       return { ok: false, sha: cleanSha, currentSource: "", parentSource: "", record: rec, error: parentRes.message };
     }
+    const currentSource = curRes.status === "ok" ? curRes.content : "";
+    const parentSource = parentRes.status === "ok" ? parentRes.content : "";
+    const curCanon = currentSource ? canonicalizeDocumentWasm(currentSource) : "";
+    const parentCanon = parentSource ? canonicalizeDocumentWasm(parentSource) : "";
+    const diff = summarizeDiffHunks(parentCanon, curCanon, 2, 120);
     return {
       ok: true,
       sha: cleanSha,
-      currentSource: curRes.status === "ok" ? curRes.content : "",
-      parentSource: parentRes.status === "ok" ? parentRes.content : "",
+      diff,
+      currentSource,
+      parentSource,
       record: rec,
     };
   } catch {

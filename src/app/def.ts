@@ -143,12 +143,6 @@ export const ColdBackupCommitItem = Schema.Struct({
   htmlUrl: Schema.String,
 });
 
-export const ColdBackupLoadedDiff = Schema.Struct({
-  sha: Schema.String,
-  currentSource: Schema.String,
-  parentSource: Schema.String,
-});
-
 export const QuickRuleMode = Schema.Literals(["strongs", "phrase"]);
 export type QuickRuleMode = typeof QuickRuleMode.Type;
 export const QuickRuleScope = Schema.Literals(["all", "book", "chapter"]);
@@ -305,7 +299,7 @@ export const Model = Schema.Struct({
   coldBackupCommits: Schema.Array(ColdBackupCommitItem),
   coldBackupHistoryLoading: Schema.Boolean,
   coldBackupHistoryLoaded: Schema.Boolean,
-  coldBackupLoadedDiff: Schema.NullOr(ColdBackupLoadedDiff),
+  coldBackupDiffRev: Schema.Number,
   coldBackupLoadingDiffSha: Schema.NullOr(Schema.String),
   exportsSectionOpen: Schema.Boolean,
   // Local-first Obsidian / folder sync (File System Access API, zero accounts)
@@ -566,10 +560,9 @@ export const Msg = UiSchema.TaggedEnum({
   BackupCommitDiffLoaded: {
     ok: Schema.Boolean,
     sha: Schema.String,
-    currentSource: Schema.String,
-    parentSource: Schema.String,
     error: Schema.NullOr(Schema.String),
   },
+  BackupDiffsPrefetched: { count: Schema.Number },
   DismissWelcome: {},
   FileDropHover: { active: Schema.Boolean },
   AccountStartSignIn: {},

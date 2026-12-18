@@ -7,6 +7,8 @@
  * Object and `.leaf` file with `route.bible`, `/schedule`, `/vault`, and `/account`.
  */
 
+import type { CompactDiffSummary } from "./diff";
+
 export type AccountSyncStatus = "disconnected" | "connecting" | "connected" | "reconnecting";
 
 export interface AccountGrant {
@@ -49,6 +51,7 @@ export interface ColdBackupCommit {
   readonly author: string;
   readonly timestampSec: number;
   readonly htmlUrl: string;
+  readonly diff?: CompactDiffSummary | null;
 }
 
 export interface AccountEvent {
@@ -866,9 +869,9 @@ export class LiveAccountClient {
   public async fetchColdBackupCommitDiff(
     sha: string,
     parentSha: string | null,
-  ): Promise<{ ok: boolean; sha: string; currentSource: string; parentSource: string; error?: string }> {
+  ): Promise<{ ok: boolean; sha: string; diff?: CompactDiffSummary; error?: string }> {
     const active = this.grant ?? loadSavedAccountGrant();
-    if (!active) return { ok: false, sha, currentSource: "", parentSource: "", error: "Not signed in to route.bible." };
+    if (!active) return { ok: false, sha, error: "Not signed in to route.bible." };
     try {
       const qs = new URLSearchParams({ sha });
       if (parentSha) qs.set("parent", parentSha);
@@ -882,31 +885,25 @@ export class LiveAccountClient {
       const data = (await res.json().catch(() => ({}))) as {
         ok?: boolean;
         sha?: string;
-        currentSource?: string;
-        parentSource?: string;
+        diff?: CompactDiffSummary;
         error?: string;
       };
-      if (!res.ok || !data.ok) {
+      if (!res.ok || !data.ok || !data.diff) {
         return {
           ok: false,
           sha,
-          currentSource: "",
-          parentSource: "",
           error: data.error || `Could not load commit diff (${res.status}).`,
         };
       }
       return {
         ok: true,
         sha: data.sha ?? sha,
-        currentSource: typeof data.currentSource === "string" ? data.currentSource : "",
-        parentSource: typeof data.parentSource === "string" ? data.parentSource : "",
+        diff: data.diff,
       };
     } catch (err) {
       return {
         ok: false,
         sha,
-        currentSource: "",
-        parentSource: "",
         error: err instanceof Error ? err.message : "Network error loading commit diff.",
       };
     }

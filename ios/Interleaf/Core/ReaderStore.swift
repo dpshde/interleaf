@@ -115,7 +115,7 @@ final class ReaderStore {
     var coldBackupCommits: [RouteBibleBackupCommit] = []
     var coldBackupHistoryLoading: Bool = false
     var coldBackupHistoryLoaded: Bool = false
-    var coldBackupDiffs: [String: RouteBibleBackupDiff] = [:]
+    var coldBackupDiffs: [String: RouteBibleCompactDiff] = [:]
     var coldBackupLoadingDiffShas: Set<String> = []
     var isAccountWorkspace: Bool = false { didSet { persistState() } }
 
@@ -906,6 +906,16 @@ final class ReaderStore {
             self.coldBackupHistoryLoaded = true
             if let fetched {
                 self.coldBackupCommits = fetched
+                for c in fetched {
+                    if let d = c.diff {
+                        self.coldBackupDiffs[c.sha] = d
+                    }
+                }
+                // Prefetch top 5 uncached diffs silently so expanding is instant
+                let missing = fetched.prefix(5).filter { self.coldBackupDiffs[$0.sha] == nil }
+                for commit in missing {
+                    self.loadColdBackupDiff(for: commit)
+                }
             }
         }
     }

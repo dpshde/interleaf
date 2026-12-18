@@ -74,6 +74,25 @@ struct RouteBibleColdBackupStatus: Codable, Equatable, Sendable {
     }
 }
 
+struct RouteBibleCompactDiffLine: Codable, Equatable, Sendable {
+    let kind: String
+    let text: String
+    let oldLine: Int?
+    let newLine: Int?
+}
+
+struct RouteBibleCompactDiffHunk: Codable, Equatable, Sendable {
+    let header: String
+    let lines: [RouteBibleCompactDiffLine]
+}
+
+struct RouteBibleCompactDiff: Codable, Equatable, Sendable {
+    let hunks: [RouteBibleCompactDiffHunk]
+    let added: Int
+    let removed: Int
+    let truncated: Int?
+}
+
 struct RouteBibleBackupCommit: Codable, Equatable, Identifiable, Sendable {
     let sha: String
     let shortSha: String
@@ -82,14 +101,9 @@ struct RouteBibleBackupCommit: Codable, Equatable, Identifiable, Sendable {
     let author: String
     let timestampSec: Int
     let htmlUrl: String
+    let diff: RouteBibleCompactDiff?
 
     var id: String { sha }
-}
-
-struct RouteBibleBackupDiff: Equatable, Sendable {
-    let sha: String
-    let currentSource: String
-    let parentSource: String
 }
 
 enum RouteBibleEvent: Sendable {
@@ -515,8 +529,7 @@ private struct BackupHistoryResponse: Decodable {
 private struct BackupDiffResponse: Decodable {
     let ok: Bool?
     let sha: String?
-    let currentSource: String?
-    let parentSource: String?
+    let diff: RouteBibleCompactDiff?
     let error: String?
 }
 
@@ -947,7 +960,7 @@ final class RouteBibleLiveSyncClient {
         return decoded.commits ?? []
     }
 
-    func fetchColdBackupCommitDiff(sha: String, parentSha: String?) async -> RouteBibleBackupDiff? {
+    func fetchColdBackupCommitDiff(sha: String, parentSha: String?) async -> RouteBibleCompactDiff? {
         guard let active = grant,
               var comps = URLComponents(string: "\(active.origin)/api/me/backup/github/diff") else {
             return nil
@@ -971,11 +984,7 @@ final class RouteBibleLiveSyncClient {
               decoded.ok == true else {
             return nil
         }
-        return RouteBibleBackupDiff(
-            sha: decoded.sha ?? sha,
-            currentSource: decoded.currentSource ?? "",
-            parentSource: decoded.parentSource ?? ""
-        )
+        return decoded.diff
     }
 
     private func hasActiveInFlight() -> Bool {

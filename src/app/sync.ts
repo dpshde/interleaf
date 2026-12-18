@@ -7,8 +7,10 @@ import {
   EnableColdBackupOAuthRepo,
   FetchColdBackupCommitDiff,
   FetchColdBackupHistory,
+  getCachedBackupDiffSync,
   LinkObsidianFolder,
   LoadStudyTools,
+  PrefetchColdBackupDiffs,
   SendAccountEdit,
   SignOutRouteBible,
   StartGitHubOAuth,
@@ -18,6 +20,7 @@ import {
   UnlinkObsidianFolder,
 } from "../storage";
 import { parseRef } from "../core/bible";
+import type { CompactDiffSummary, DiffLine, StyledDiffSegment } from "../core/diff";
 import { hasSemanticLeafChanges, orderDocument } from "../core/workspace";
 import { parseDocument } from "../core/parser";
 import { PRESETS } from "../core/presets";
@@ -36,6 +39,31 @@ import {
   persistSourceCmds,
   renderRefLink,
 } from "./def";
+
+const lineCountCache = new Map<string, number>();
+
+function countNonEmptyLinesCached(source: string): number {
+  const hit = lineCountCache.get(source);
+  if (hit !== undefined) return hit;
+  let count = 0;
+  let hasNonWs = false;
+  for (let i = 0; i < source.length; i++) {
+    const ch = source.charCodeAt(i);
+    if (ch === 10) {
+      if (hasNonWs) count++;
+      hasNonWs = false;
+    } else if (ch !== 13 && ch !== 32 && ch !== 9) {
+      hasNonWs = true;
+    }
+  }
+  if (hasNonWs) count++;
+  if (lineCountCache.size >= 128) {
+    const oldest = lineCountCache.keys().next().value;
+    if (oldest !== undefined) lineCountCache.delete(oldest);
+  }
+  lineCountCache.set(source, count);
+  return count;
+}
 
 function formatCommitTime(timestampSec: number): string {
   try {
@@ -108,70 +136,123 @@ function mapColdBackupResult(
     });
 }
 
+interface ResolvedDiffSegment {
+  readonly seg: StyledDiffSegment;
+  readonly refCanonical: string | null;
+  readonly refClass: string | null;
+}
+
+interface StyledDiffRow {
+  readonly line: DiffLine;
+  readonly segments: readonly ResolvedDiffSegment[];
+}
+
+interface StyledDiffHunk {
+  readonly header: string;
+  readonly rows: readonly StyledDiffRow[];
+}
+
+const styledHunkCache = new WeakMap<CompactDiffSummary, readonly StyledDiffHunk[]>();
+
+function getStyledDiffHunks(
+  tools: StudyTools | null,
+  diffData: CompactDiffSummary,
+): readonly StyledDiffHunk[] {
+  const cached = styledHunkCache.get(diffData);
+  if (cached) return cached;
+  const styled: StyledDiffHunk[] = diffData.hunks.map((hunk) => ({
+    header: hunk.header,
+    rows: hunk.lines.map((dl) => {
+      const segs = tools ? tools.styleLeafDiffLine(dl) : [];
+      const resolved: ResolvedDiffSegment[] = segs.map((seg) => {
+        if (seg.tokenKind === "anchor" && seg.text.startsWith("@")) {
+          const parsedAnchor = parseRef(seg.text.slice(1));
+          if (parsedAnchor) {
+            return {
+              seg,
+              refCanonical: parsedAnchor.canonical,
+              refClass: `tok-anchor tok-anchor-link${seg.changed ? " leaf-diff-inline" : ""}`,
+            };
+          }
+        }
+        if (seg.tokenKind === "ref") {
+          const parsedRef = parseRef(seg.text);
+          if (parsedRef) {
+            return {
+              seg,
+              refCanonical: parsedRef.canonical,
+              refClass: `tok-ref tok-ref-link${seg.changed ? " leaf-diff-inline" : ""}`,
+            };
+          }
+        }
+        return { seg, refCanonical: null, refClass: null };
+      });
+      return { line: dl, segments: resolved };
+    }),
+  }));
+  if (tools) styledHunkCache.set(diffData, styled);
+  return styled;
+}
+
 function renderLeafDiffBox(
   h: Html.H<Msg>,
   tools: StudyTools | null,
-  diffData: ReturnType<StudyTools["summarizeDiff"]>,
+  diffData: CompactDiffSummary,
   keyPrefix: string,
   emptyText: string,
 ) {
+  const styledHunks = getStyledDiffHunks(tools, diffData);
   return h.div.class("leaf-diff-box").children(
-    ...(diffData.hunks.length === 0
+    ...(styledHunks.length === 0
       ? [h.div.class("leaf-diff-empty").children(emptyText)]
-      : diffData.hunks.flatMap((hunk, hi) => [
-          h.div.key(`${keyPrefix}h:${hi}`).class("leaf-diff-hunk").children(hunk.header),
-          ...hunk.lines.map((dl, li) => {
-            const segs = tools ? tools.styleLeafDiffLine(dl) : [];
-            return h.div
-              .key(`${keyPrefix}l:${hi}:${li}`)
-              .class(
-                "leaf-diff-row",
-                dl.kind === "add" ? "is-add" : dl.kind === "del" ? "is-del" : "is-ctx",
-              )
-              .children(
-                h.span.class("leaf-diff-num").children(dl.oldLine !== null ? String(dl.oldLine) : ""),
-                h.span.class("leaf-diff-num").children(dl.newLine !== null ? String(dl.newLine) : ""),
-                h.span.class("leaf-diff-sign").children(dl.kind === "add" ? "+" : dl.kind === "del" ? "−" : " "),
-                h.span.class("leaf-diff-code").children(
-                  ...(segs.length > 0
-                    ? segs.map((seg, si) => {
-                        if (seg.tokenKind === "anchor" && seg.text.startsWith("@")) {
-                          const parsedAnchor = parseRef(seg.text.slice(1));
-                          if (parsedAnchor) {
+      : [
+          ...styledHunks.flatMap((hunk, hi) => [
+            h.div.key(`${keyPrefix}h:${hi}`).class("leaf-diff-hunk").children(hunk.header),
+            ...hunk.rows.map(({ line: dl, segments }, li) =>
+              h.div
+                .key(`${keyPrefix}l:${hi}:${li}`)
+                .class(
+                  "leaf-diff-row",
+                  dl.kind === "add" ? "is-add" : dl.kind === "del" ? "is-del" : "is-ctx",
+                )
+                .children(
+                  h.span.class("leaf-diff-num").children(dl.oldLine !== null ? String(dl.oldLine) : ""),
+                  h.span.class("leaf-diff-num").children(dl.newLine !== null ? String(dl.newLine) : ""),
+                  h.span.class("leaf-diff-sign").children(dl.kind === "add" ? "+" : dl.kind === "del" ? "−" : " "),
+                  h.span.class("leaf-diff-code").children(
+                    ...(segments.length > 0
+                      ? segments.map(({ seg, refCanonical, refClass }, si) => {
+                          if (refCanonical && refClass) {
                             return renderRefLink(
                               h,
                               `${keyPrefix}s:${si}`,
-                              parsedAnchor.canonical,
+                              refCanonical,
                               seg.text,
-                              `tok-anchor tok-anchor-link${seg.changed ? " leaf-diff-inline" : ""}`,
+                              refClass,
                             );
                           }
-                        }
-                        if (seg.tokenKind === "ref") {
-                          const parsedRef = parseRef(seg.text);
-                          if (parsedRef) {
-                            return renderRefLink(
-                              h,
-                              `${keyPrefix}s:${si}`,
-                              parsedRef.canonical,
-                              seg.text,
-                              `tok-ref tok-ref-link${seg.changed ? " leaf-diff-inline" : ""}`,
-                            );
-                          }
-                        }
-                        return h.span
-                          .key(`${keyPrefix}s:${si}`)
-                          .class(
-                            seg.tokenKind !== "plain" ? `tok-${seg.tokenKind}` : "",
-                            seg.changed && "leaf-diff-inline",
-                          )
-                          .children(seg.text);
-                      })
-                    : [h.text(" ")]),
+                          return h.span
+                            .key(`${keyPrefix}s:${si}`)
+                            .class(
+                              seg.tokenKind !== "plain" ? `tok-${seg.tokenKind}` : "",
+                              seg.changed && "leaf-diff-inline",
+                            )
+                            .children(seg.text);
+                        })
+                      : [h.text(" ")]),
+                  ),
                 ),
-              );
-          }),
-        ])),
+            ),
+          ]),
+          ...(diffData.truncated > 0
+            ? [
+                h.div
+                  .key(`${keyPrefix}trunc`)
+                  .class("leaf-diff-empty")
+                  .children(`… ${diffData.truncated} more changed lines`),
+              ]
+            : []),
+        ]),
   );
 }
 
@@ -186,6 +267,7 @@ export type SyncMsgTag =
   | "ColdBackupHistoryLoaded"
   | "ToggleBackupCommitDiff"
   | "BackupCommitDiffLoaded"
+  | "BackupDiffsPrefetched"
   | "AccountStartSignIn"
   | "AccountSignInFailed"
   | "AccountSignOut"
@@ -298,7 +380,6 @@ export const syncHandlers: AppHandlerMap<SyncMsgTag> = {
       coldBackupCommits: connected ? [...$.model.coldBackupCommits] : [],
       coldBackupHistoryLoading: ok && connected,
       coldBackupHistoryLoaded: connected ? $.model.coldBackupHistoryLoaded : false,
-      coldBackupLoadedDiff: connected ? $.model.coldBackupLoadedDiff : null,
       coldBackupLoadingDiffSha: connected ? $.model.coldBackupLoadingDiffSha : null,
       ghOAuthStep: "idle",
       ghRepos: [],
@@ -306,12 +387,32 @@ export const syncHandlers: AppHandlerMap<SyncMsgTag> = {
     });
     return ok && connected ? step.run(fetchHistoryCmd()) : step;
   },
-  ColdBackupHistoryLoaded: ($, { ok, commits }) =>
-    $.evolve({
+  ColdBackupHistoryLoaded: ($, { ok, commits }) => {
+    const nextCommits = ok ? [...commits] : [...$.model.coldBackupCommits];
+    const missing = ok
+      ? nextCommits
+          .slice(0, 5)
+          .filter((c) => !getCachedBackupDiffSync(c.sha))
+          .map((c) => ({ sha: c.sha, parentSha: c.parentSha }))
+      : [];
+    const step = $.evolve({
       coldBackupHistoryLoading: false,
       coldBackupHistoryLoaded: true,
-      coldBackupCommits: ok ? [...commits] : [...$.model.coldBackupCommits],
-    }),
+      coldBackupCommits: nextCommits,
+      coldBackupDiffRev: $.model.coldBackupDiffRev + 1,
+    });
+    if (missing.length > 0 && $.model.coldBackupOwner && $.model.coldBackupRepo) {
+      const repoKey = `${$.model.coldBackupOwner}/${$.model.coldBackupRepo}:${$.model.coldBackupPath}`;
+      return step.run(
+        PrefetchColdBackupDiffs.make({ repoKey, items: missing }).pipe(
+          Command.map((count) => Msg.BackupDiffsPrefetched({ count })),
+        ),
+      );
+    }
+    return step;
+  },
+  BackupDiffsPrefetched: ($, { count }) =>
+    count > 0 ? $.evolve({ coldBackupDiffRev: $.model.coldBackupDiffRev + 1 }) : $.model,
   ToggleBackupCommitDiff: ($, { sha, parentSha }) => {
     const key = `bk:${sha}`;
     if ($.model.expandedCommitId === key) {
@@ -321,7 +422,7 @@ export const syncHandlers: AppHandlerMap<SyncMsgTag> = {
     if (!getStudyTools()) {
       cmds.push(LoadStudyTools.make().pipe(Command.map(() => Msg.DataHydrated())));
     }
-    if ($.model.coldBackupLoadedDiff?.sha === sha) {
+    if (getCachedBackupDiffSync(sha) !== null) {
       const step = $.evolve({ expandedCommitId: key, coldBackupLoadingDiffSha: null });
       return cmds.length > 0 ? step.run(...cmds) : step;
     }
@@ -337,7 +438,7 @@ export const syncHandlers: AppHandlerMap<SyncMsgTag> = {
       coldBackupError: null,
     }).run(...cmds);
   },
-  BackupCommitDiffLoaded: ($, { ok, sha, currentSource, parentSource, error }) => {
+  BackupCommitDiffLoaded: ($, { ok, sha, error }) => {
     const clearLoading = $.model.coldBackupLoadingDiffSha === sha ? null : $.model.coldBackupLoadingDiffSha;
     if (!ok) {
       return $.evolve({
@@ -348,7 +449,7 @@ export const syncHandlers: AppHandlerMap<SyncMsgTag> = {
     }
     return $.evolve({
       coldBackupLoadingDiffSha: clearLoading,
-      coldBackupLoadedDiff: { sha, currentSource, parentSource },
+      coldBackupDiffRev: $.model.coldBackupDiffRev + 1,
     });
   },
   AccountStartSignIn: ($) =>
@@ -383,7 +484,7 @@ export const syncHandlers: AppHandlerMap<SyncMsgTag> = {
       coldBackupCommits: [],
       coldBackupHistoryLoading: false,
       coldBackupHistoryLoaded: false,
-      coldBackupLoadedDiff: null,
+      coldBackupDiffRev: 0,
       coldBackupLoadingDiffSha: null,
       ghOAuthStep: "idle",
       ghRepos: [],
@@ -426,7 +527,6 @@ export const syncHandlers: AppHandlerMap<SyncMsgTag> = {
                   coldBackupCommits: [],
                   coldBackupHistoryLoaded: false,
                   coldBackupHistoryLoading: false,
-                  coldBackupLoadedDiff: null,
                   coldBackupLoadingDiffSha: null,
                 }
               : shouldRefreshHistory
@@ -966,12 +1066,8 @@ export function renderSyncHistoryTab(
               const diffKey = `bk:${rc.sha}`;
               const isExpanded = model.expandedCommitId === diffKey;
               const isLoadingDiff = isExpanded && model.coldBackupLoadingDiffSha === rc.sha;
-              const loadedDiff =
-                isExpanded && model.coldBackupLoadedDiff?.sha === rc.sha ? model.coldBackupLoadedDiff : null;
-              const diffData =
-                loadedDiff && tools
-                  ? tools.summarizeSemanticLeafDiff(loadedDiff.parentSource, loadedDiff.currentSource, 2)
-                  : null;
+              // Depend on coldBackupDiffRev so cached diffs appear immediately when prefetched
+              const diffData = model.coldBackupDiffRev >= 0 ? getCachedBackupDiffSync(rc.sha) : null;
               return h.div.key(diffKey).class("history-item").children(
                 h.div.class("history-item-head").children(
                   h.div.class("history-item-main").children(
@@ -1025,11 +1121,11 @@ export function renderSyncHistoryTab(
         : [...model.commits].reverse().map((c, idx) => {
             const origIdx = model.commits.length - 1 - idx;
             const prevCommit = origIdx > 0 ? model.commits[origIdx - 1] : null;
-            const lineCount = c.source.split(/\r?\n/).filter((l) => l.trim()).length;
+            const lineCount = countNonEmptyLinesCached(c.source);
             const isExpanded = model.expandedCommitId === c.id;
             const diffData =
               isExpanded && tools
-                ? tools.summarizeSemanticLeafDiff(prevCommit?.source ?? "", c.source, 2)
+                ? tools.summarizeSemanticLeafDiffHunks(prevCommit?.source ?? "", c.source)
                 : null;
             return h.div.key(c.id).class("history-item").children(
               h.div.class("history-item-head").children(

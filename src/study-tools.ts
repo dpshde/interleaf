@@ -29,6 +29,8 @@ export {
   computeLineDiff,
   styleLeafDiffLine,
   summarizeDiff,
+  summarizeDiffHunks,
+  type CompactDiffSummary,
   type DiffHunk,
   type DiffInlineSpan,
   type DiffLine,
@@ -82,6 +84,7 @@ export {
   prepareSemanticLeafDiffPair,
   safeCanonicalizeDocument,
   summarizeSemanticLeafDiff,
+  summarizeSemanticLeafDiffHunks,
   tagFromFilename,
   type OrderMode,
 } from "./core/workspace";

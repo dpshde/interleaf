@@ -779,17 +779,25 @@ async function run() {
   assert(historyRes.status === 200, "GET /api/me/backup/github/history must return 200");
   const historyJson = (await historyRes.json()) as {
     ok: boolean;
-    commits: Array<{ sha: string; shortSha: string; parentSha: string | null; message: string; htmlUrl: string }>;
+    commits: Array<{
+      sha: string;
+      shortSha: string;
+      parentSha: string | null;
+      message: string;
+      htmlUrl: string;
+      diff?: { hunks: Array<{ header: string; lines: Array<{ kind: string; text: string }> }>; added: number; removed: number; truncated: number } | null;
+    }>;
   };
   assert(
     historyJson.ok &&
       historyJson.commits.length === 2 &&
       historyJson.commits[0]!.shortSha.length === 7 &&
-      historyJson.commits[0]!.parentSha === historyJson.commits[1]!.sha,
-    "GET /api/me/backup/github/history must return read-only commit log with parentSha",
+      historyJson.commits[0]!.parentSha === historyJson.commits[1]!.sha &&
+      Boolean(historyJson.commits[0]!.diff && historyJson.commits[0]!.diff.hunks.length > 0),
+    "GET /api/me/backup/github/history must return read-only commit log with precomputed inline diff",
   );
 
-  // Read-only inline diff endpoint must return current and parent `.leaf` snapshots and reject bad SHAs
+  // Read-only inline diff endpoint must return cached compact diff directly from DO SQLite (0 GitHub fetches) and reject bad SHAs
   const latestCommit = historyJson.commits[0]!;
   const diffRes = await workerDefault.fetch(
     new Request(
@@ -802,15 +810,16 @@ async function run() {
   const diffJson = (await diffRes.json()) as {
     ok: boolean;
     sha: string;
-    currentSource: string;
-    parentSource: string;
+    cached?: boolean;
+    diff?: { hunks: Array<{ header: string; lines: Array<{ kind: string; text: string }> }>; added: number; removed: number; truncated: number };
   };
+  const addedDiffLines = (diffJson.diff?.hunks ?? []).flatMap((h) => h.lines.filter((l) => l.kind === "add").map((l) => l.text));
   assert(
     diffJson.ok &&
       diffJson.sha === latestCommit.sha &&
-      diffJson.currentSource.includes('plan "Bible in a Year"') &&
-      !diffJson.parentSource.includes('plan "Bible in a Year"'),
-    "GET /api/me/backup/github/diff must return before/after .leaf snapshots for inline diff",
+      diffJson.cached === true &&
+      addedDiffLines.some((l) => l.includes('plan "Bible in a Year"')),
+    "GET /api/me/backup/github/diff must return cached compact diff hunks from DO SQLite",
   );
 
   const badDiffRes = await workerDefault.fetch(

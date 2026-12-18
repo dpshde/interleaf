@@ -1,6 +1,8 @@
 import { Effect } from "effect";
 import { HtmlServer } from "effect/ui/html";
 import { App } from "../src/App";
+import { summarizeDiffHunks } from "../src/core/diff";
+import { seedCachedBackupDiff } from "../src/storage";
 import {
   buildScopeSelectOptions,
   buildVerseContextHint,
@@ -367,15 +369,31 @@ const loadedBackupDiff = step(expandedBackup, {
   _tag: "BackupCommitDiffLoaded",
   ok: true,
   sha: "abcdef1234567",
-  currentSource: "by human:dylan\n\n@ROM.8.28\n  mark gold\n",
-  parentSource: "by human:dylan\n",
   error: null,
 }).model;
-assert(
-  loadedBackupDiff.coldBackupLoadingDiffSha === null && loadedBackupDiff.coldBackupLoadedDiff?.sha === "abcdef1234567",
-  "BackupCommitDiffLoaded stores diff for inline rendering",
+seedCachedBackupDiff(
+  "abcdef1234567",
+  summarizeDiffHunks("by human:dylan\n", "by human:dylan\n\n@ROM.8.28\n  mark gold\n", 2, 120),
 );
-assert(App.view(loadedBackupDiff, {}) !== null, "App.view renders expanded inline backup commit diff");
+assert(
+  loadedBackupDiff.coldBackupLoadingDiffSha === null && loadedBackupDiff.coldBackupDiffRev > expandedBackup.coldBackupDiffRev,
+  "BackupCommitDiffLoaded clears loading state and bumps diff revision",
+);
+const instantExpand = step(backupWithHistory, {
+  _tag: "ToggleBackupCommitDiff",
+  sha: "abcdef1234567",
+  parentSha: "0123456789abc",
+}).model;
+assert(
+  instantExpand.expandedCommitId === "bk:abcdef1234567" && instantExpand.coldBackupLoadingDiffSha === null,
+  "Cached backup diff expands synchronously without loading spinner",
+);
+// Warm History tab render (collapsed) before measuring click-to-expand diff latency
+App.view(backupWithHistory, {});
+const tDiffStart = performance.now();
+const renderedBackupDiff = App.view(instantExpand, {});
+const tDiffMs = performance.now() - tDiffStart;
+assert(renderedBackupDiff !== null && tDiffMs < 10, `App.view renders expanded inline backup commit diff in < 10ms (got ${tDiffMs.toFixed(2)}ms)`);
 
 // Headless SSR render sanity check of initial Reader view + all 4 view slices via App.view
 const ssr = await Effect.runPromise(HtmlServer.renderToHtml(App, {}));

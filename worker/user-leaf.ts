@@ -65,6 +65,7 @@ import {
   type StoredColdBackupRecord,
 } from "./cold-backup";
 import { hasSemanticLeafChanges } from "./cold-backup-diff";
+import type { CompactDiffSummary } from "../src/core/diff";
 import type { DurableObjectStateLike, SqlStorageLike } from "./auth/types";
 
 export const MAX_IMPORT_BYTES = 16 * 1024 * 1024;
@@ -357,6 +358,13 @@ export class UserLeafEngine {
         data_json TEXT NOT NULL
       );
     `);
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS cold_backup_diffs (
+        sha TEXT PRIMARY KEY,
+        diff_json TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+    `);
     this.initialized = true;
   }
 
@@ -549,6 +557,50 @@ export class UserLeafEngine {
     }
   }
 
+  private cacheColdBackupDiff(sha: string | null | undefined, diff: CompactDiffSummary | null | undefined): void {
+    if (!sha || !diff) return;
+    const json = JSON.stringify(diff);
+    if (json.length > 64_000) return;
+    this.sql.exec(
+      "INSERT OR REPLACE INTO cold_backup_diffs (sha, diff_json, created_at) VALUES (?1, ?2, ?3)",
+      sha,
+      json,
+      this.now(),
+    );
+    this.sql.exec(
+      "DELETE FROM cold_backup_diffs WHERE sha NOT IN (SELECT sha FROM cold_backup_diffs ORDER BY created_at DESC LIMIT 50)",
+    );
+  }
+
+  private getCachedColdBackupDiff(sha: string): CompactDiffSummary | null {
+    const rows = this.sql
+      .exec("SELECT diff_json FROM cold_backup_diffs WHERE sha = ?1", sha)
+      .toArray();
+    const raw = rows[0]?.diff_json;
+    if (typeof raw !== "string") return null;
+    try {
+      return JSON.parse(raw) as CompactDiffSummary;
+    } catch {
+      return null;
+    }
+  }
+
+  private listCachedColdBackupDiffs(): Map<string, CompactDiffSummary> {
+    const map = new Map<string, CompactDiffSummary>();
+    const rows = this.sql
+      .exec("SELECT sha, diff_json FROM cold_backup_diffs ORDER BY created_at DESC LIMIT 50")
+      .toArray();
+    for (const row of rows) {
+      if (typeof row.sha !== "string" || typeof row.diff_json !== "string") continue;
+      try {
+        map.set(row.sha, JSON.parse(row.diff_json) as CompactDiffSummary);
+      } catch {
+        // Ignore corrupt cache row
+      }
+    }
+    return map;
+  }
+
   public async configureColdBackup(
     userId: string,
     input: ColdBackupConnectInput,
@@ -610,6 +662,7 @@ export class UserLeafEngine {
     }
 
     this.writeColdBackupRecord(out.record);
+    this.cacheColdBackupDiff(out.result.commitSha, out.result.diff);
     if (this.deleteAlarmFn) await Promise.resolve(this.deleteAlarmFn()).catch(() => undefined);
 
     const snapshot = this.buildSnapshot(userId);
@@ -642,6 +695,9 @@ export class UserLeafEngine {
     });
 
     this.writeColdBackupRecord(out.record);
+    if (out.result.ok) {
+      this.cacheColdBackupDiff(out.result.commitSha, out.result.diff);
+    }
     if (out.retryAfterMs && this.setAlarmFn) {
       await Promise.resolve(this.setAlarmFn(this.now() + out.retryAfterMs)).catch(() => undefined);
     } else if (out.result.ok && this.deleteAlarmFn) {
@@ -682,9 +738,14 @@ export class UserLeafEngine {
     if (out.record.encryptedToken !== rec.encryptedToken || out.record.tokenExpiresAt !== rec.tokenExpiresAt) {
       this.writeColdBackupRecord(out.record);
     }
+    const cachedDiffs = out.ok ? this.listCachedColdBackupDiffs() : new Map<string, CompactDiffSummary>();
+    const commits = out.commits.map((c) => {
+      const diff = cachedDiffs.get(c.sha);
+      return diff ? { ...c, diff } : c;
+    });
     return {
       ok: out.ok,
-      commits: out.commits,
+      commits,
       ...(out.error ? { error: out.error } : {}),
     };
   }
@@ -692,14 +753,23 @@ export class UserLeafEngine {
   public async getColdBackupCommitDiff(
     sha: string,
     parentSha?: string | null,
-  ): Promise<{ ok: boolean; sha: string; currentSource: string; parentSource: string; error?: string }> {
+  ): Promise<{ ok: boolean; sha: string; diff?: CompactDiffSummary; cached?: boolean; error?: string }> {
     this.ensureSchema();
     const rec = this.readColdBackupRecord();
-    if (!rec) return { ok: false, sha, currentSource: "", parentSource: "", error: "GitHub backup is not connected." };
+    if (!rec) return { ok: false, sha, error: "GitHub backup is not connected." };
+
+    const cleanSha = sha.trim();
+    if (!/^[0-9a-f]{7,40}$/i.test(cleanSha)) {
+      return { ok: false, sha: cleanSha, error: "Invalid commit SHA." };
+    }
+    const cached = this.getCachedColdBackupDiff(cleanSha);
+    if (cached) {
+      return { ok: true, sha: cleanSha, diff: cached, cached: true };
+    }
 
     const out = await fetchColdBackupCommitDiff({
       record: rec,
-      sha,
+      sha: cleanSha,
       parentSha,
       env: this.coldBackupEnv,
       nowMs: this.now(),
@@ -708,11 +778,13 @@ export class UserLeafEngine {
     if (out.record.encryptedToken !== rec.encryptedToken || out.record.tokenExpiresAt !== rec.tokenExpiresAt) {
       this.writeColdBackupRecord(out.record);
     }
+    if (out.ok && out.diff) {
+      this.cacheColdBackupDiff(out.sha, out.diff);
+    }
     return {
       ok: out.ok,
       sha: out.sha,
-      currentSource: out.currentSource,
-      parentSource: out.parentSource,
+      ...(out.diff ? { diff: out.diff } : {}),
       ...(out.error ? { error: out.error } : {}),
     };
   }
@@ -720,6 +792,7 @@ export class UserLeafEngine {
   public async disconnectColdBackup(userId: string): Promise<UserLeafSnapshot> {
     this.ensureSchema();
     this.writeColdBackupRecord(null);
+    this.sql.exec("DELETE FROM cold_backup_diffs");
     if (this.deleteAlarmFn) await Promise.resolve(this.deleteAlarmFn()).catch(() => undefined);
     const snapshot = this.buildSnapshot(userId);
     const actor = this.getMeta("actor") || userActorFromName(this.getMeta("library_name"), userId);
@@ -753,6 +826,9 @@ export class UserLeafEngine {
     });
 
     this.writeColdBackupRecord(out.record);
+    if (out.result.ok) {
+      this.cacheColdBackupDiff(out.result.commitSha, out.result.diff);
+    }
     if (out.retryAfterMs && this.setAlarmFn) {
       await Promise.resolve(this.setAlarmFn(this.now() + out.retryAfterMs)).catch(() => undefined);
     }
@@ -2339,7 +2415,7 @@ export class UserLeafEngine {
       if (!isOwner) return jsonResp({ error: "owner scope required" }, 403);
       this.closeWsFn();
       if (this.deleteAlarmFn) await Promise.resolve(this.deleteAlarmFn()).catch(() => undefined);
-      for (const tbl of ["tokens", "leaf_revs", "leaf_ops", "sidecar_events", "compat_v2_events", "leaf_meta"]) {
+      for (const tbl of ["tokens", "leaf_revs", "leaf_ops", "sidecar_events", "compat_v2_events", "cold_backup_diffs", "leaf_meta"]) {
         this.sql.exec(`DELETE FROM ${tbl}`);
       }
       this.sql.exec("DROP TABLE IF EXISTS leaf_entries");

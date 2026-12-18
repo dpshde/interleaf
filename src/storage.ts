@@ -1,6 +1,7 @@
 import { Effect, Schema } from "effect";
 import { Command, Component } from "effect/ui";
 import type { StudyCommitInput } from "./core/git-bundle";
+import type { CompactDiffSummary } from "./core/diff";
 import { parseDocument } from "./core/parser";
 import {
   buildGitHubConnectUrl,
@@ -1259,9 +1260,61 @@ export interface ColdBackupHistoryOutcome {
   readonly error: string | null;
 }
 
+const memoryBackupDiffs = new Map<string, CompactDiffSummary>();
+const inFlightBackupDiffs = new Set<string>();
+
+export function getCachedBackupDiffSync(sha: string): CompactDiffSummary | null {
+  return memoryBackupDiffs.get(sha) ?? null;
+}
+
+export function seedCachedBackupDiff(sha: string, diff: CompactDiffSummary): void {
+  memoryBackupDiffs.set(sha, diff);
+}
+
+export function clearCachedBackupDiffs(): void {
+  memoryBackupDiffs.clear();
+  inFlightBackupDiffs.clear();
+}
+
+async function loadOrFetchBackupDiff(
+  repoKey: string,
+  sha: string,
+  parentSha: string | null,
+): Promise<{ readonly ok: boolean; readonly sha: string; readonly diff: CompactDiffSummary | null; readonly error: string | null }> {
+  const mem = memoryBackupDiffs.get(sha);
+  if (mem) {
+    return { ok: true, sha, diff: mem, error: null };
+  }
+  const cacheKey = `cbdiff:${repoKey}@${sha}`;
+  const cachedRaw = await loadCachedRemoteSnapshot(cacheKey);
+  if (cachedRaw !== null) {
+    try {
+      const parsed = JSON.parse(cachedRaw) as CompactDiffSummary;
+      if (parsed && Array.isArray(parsed.hunks)) {
+        memoryBackupDiffs.set(sha, parsed);
+        return { ok: true, sha, diff: parsed, error: null };
+      }
+    } catch {
+      // Ignore corrupt cache entry and re-fetch
+    }
+  }
+  const res = await liveAccountClient.fetchColdBackupCommitDiff(sha, parentSha);
+  if (res.ok && res.diff) {
+    memoryBackupDiffs.set(sha, res.diff);
+    void saveCachedRemoteSnapshot(cacheKey, JSON.stringify(res.diff));
+    return { ok: true, sha: res.sha, diff: res.diff, error: null };
+  }
+  return { ok: false, sha: res.sha, diff: null, error: res.error ?? "Could not load diff." };
+}
+
 export const FetchColdBackupHistory = Command.make("FetchColdBackupHistory", {}, () =>
   Effect.promise<ColdBackupHistoryOutcome>(async () => {
     const res = await liveAccountClient.fetchColdBackupHistory(25);
+    if (res.ok) {
+      for (const c of res.commits) {
+        if (c.diff) memoryBackupDiffs.set(c.sha, c.diff);
+      }
+    }
     return {
       ok: res.ok,
       commits: res.commits,
@@ -1270,11 +1323,41 @@ export const FetchColdBackupHistory = Command.make("FetchColdBackupHistory", {},
   }),
 );
 
+export const PrefetchColdBackupDiffs = Command.make(
+  "PrefetchColdBackupDiffs",
+  {
+    args: {
+      repoKey: Schema.String,
+      items: Schema.Array(
+        Schema.Struct({
+          sha: Schema.String,
+          parentSha: Schema.NullOr(Schema.String),
+        }),
+      ),
+    },
+  },
+  ({ repoKey, items }) =>
+    Effect.promise<number>(async () => {
+      let loaded = 0;
+      const toFetch = items.filter((it) => !memoryBackupDiffs.has(it.sha) && !inFlightBackupDiffs.has(it.sha)).slice(0, 5);
+      await Promise.all(
+        toFetch.map(async (it) => {
+          inFlightBackupDiffs.add(it.sha);
+          try {
+            const r = await loadOrFetchBackupDiff(repoKey, it.sha, it.parentSha);
+            if (r.ok) loaded++;
+          } finally {
+            inFlightBackupDiffs.delete(it.sha);
+          }
+        }),
+      );
+      return loaded;
+    }),
+);
+
 export interface ColdBackupCommitDiffOutcome {
   readonly ok: boolean;
   readonly sha: string;
-  readonly currentSource: string;
-  readonly parentSource: string;
   readonly error: string | null;
 }
 
@@ -1289,32 +1372,11 @@ export const FetchColdBackupCommitDiff = Command.make(
   },
   ({ repoKey, sha, parentSha }) =>
     Effect.promise<ColdBackupCommitDiffOutcome>(async () => {
-      const curKey = `cb:${repoKey}@${sha}`;
-      const parentKey = parentSha ? `cb:${repoKey}@${parentSha}` : null;
-      const [cachedCur, cachedParent] = await Promise.all([
-        loadCachedRemoteSnapshot(curKey),
-        parentKey ? loadCachedRemoteSnapshot(parentKey) : Promise.resolve(""),
-      ]);
-      if (cachedCur !== null && (parentKey === null || cachedParent !== null)) {
-        return {
-          ok: true,
-          sha,
-          currentSource: cachedCur,
-          parentSource: cachedParent ?? "",
-          error: null,
-        };
-      }
-      const res = await liveAccountClient.fetchColdBackupCommitDiff(sha, parentSha);
-      if (res.ok) {
-        void saveCachedRemoteSnapshot(curKey, res.currentSource);
-        if (parentKey) void saveCachedRemoteSnapshot(parentKey, res.parentSource);
-      }
+      const res = await loadOrFetchBackupDiff(repoKey, sha, parentSha);
       return {
         ok: res.ok,
         sha: res.sha,
-        currentSource: res.currentSource,
-        parentSource: res.parentSource,
-        error: res.error ?? null,
+        error: res.error,
       };
     }),
 );
@@ -1323,6 +1385,7 @@ export const DisconnectColdBackup = Command.make("DisconnectColdBackup", {}, () 
   Effect.promise<ColdBackupActionOutcome>(async () => {
     const res = await liveAccountClient.disconnectColdBackup();
     pendingOAuthSession = null;
+    clearCachedBackupDiffs();
     await saveIdbGitHubConfig(null);
     return {
       ok: res.ok,
@@ -1336,6 +1399,7 @@ export const DisconnectColdBackup = Command.make("DisconnectColdBackup", {}, () 
 export const SignOutRouteBible = Command.make("SignOutRouteBible", {}, () =>
   Effect.promise(async () => {
     activeAccountGrant = null;
+    clearCachedBackupDiffs();
     await liveAccountClient.signOut();
     return Component.noop;
   }),

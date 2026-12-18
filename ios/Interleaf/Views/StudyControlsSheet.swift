@@ -9,6 +9,7 @@ struct StudyControlsSheet: View {
     @State private var pasteDraft = ""
     @State private var copiedKind: String?
     @State private var expandedCommitIds: Set<String> = []
+    @State private var cachedLocalDiffs: [String: LeafDiff] = [:]
     @FocusState private var pasteFocused: Bool
 
     var body: some View {
@@ -540,9 +541,7 @@ struct StudyControlsSheet: View {
                                 let isExpanded = expandedCommitIds.contains(expandKey)
                                 let isLoadingDiff = store.coldBackupLoadingDiffShas.contains(commit.sha)
                                 let loadedDiff = store.coldBackupDiffs[commit.sha]
-                                let diff = loadedDiff.map {
-                                    Self.computeLeafDiff(before: $0.parentSource, after: $0.currentSource)
-                                }
+                                let diff = loadedDiff.map { Self.fromCompactDiff($0) }
 
                                 VStack(alignment: .leading, spacing: 0) {
                                     HStack(alignment: .center, spacing: 10) {
@@ -687,17 +686,21 @@ struct StudyControlsSheet: View {
                     } else {
                         ForEach(Array(store.commits.enumerated()), id: \.element.id) { idx, commit in
                             let prevSource = idx + 1 < store.commits.count ? store.commits[idx + 1].source : ""
-                            let diff = Self.computeLeafDiff(before: prevSource, after: commit.source)
                             let isExpanded = expandedCommitIds.contains(commit.id)
+                            let diff = cachedLocalDiffs[commit.id]
 
                             VStack(alignment: .leading, spacing: 0) {
                                 Button {
                                     InterleafHaptics.select()
+                                    let willExpand = !isExpanded
+                                    if willExpand && cachedLocalDiffs[commit.id] == nil {
+                                        cachedLocalDiffs[commit.id] = Self.computeLeafDiff(before: prevSource, after: commit.source)
+                                    }
                                     withAnimation(.spring(duration: 0.24, bounce: 0.1)) {
-                                        if isExpanded {
-                                            expandedCommitIds.remove(commit.id)
-                                        } else {
+                                        if willExpand {
                                             expandedCommitIds.insert(commit.id)
+                                        } else {
+                                            expandedCommitIds.remove(commit.id)
                                         }
                                     }
                                 } label: {
@@ -719,22 +722,24 @@ struct StudyControlsSheet: View {
                                                     .font(InterleafFonts.mono(11))
                                                     .foregroundStyle(p.inkFaint)
 
-                                                if diff.added > 0 {
-                                                    Text("+\(diff.added)")
-                                                        .font(InterleafFonts.mono(11, weight: .semibold))
-                                                        .foregroundStyle(p.ok)
-                                                        .monospacedDigit()
-                                                }
-                                                if diff.removed > 0 {
-                                                    Text("−\(diff.removed)")
-                                                        .font(InterleafFonts.mono(11, weight: .semibold))
-                                                        .foregroundStyle(p.accentInk)
-                                                        .monospacedDigit()
-                                                }
-                                                if diff.added == 0 && diff.removed == 0 {
-                                                    Text("no diff")
-                                                        .font(InterleafFonts.mono(10.5))
-                                                        .foregroundStyle(p.inkFaint)
+                                                if let diff {
+                                                    if diff.added > 0 {
+                                                        Text("+\(diff.added)")
+                                                            .font(InterleafFonts.mono(11, weight: .semibold))
+                                                            .foregroundStyle(p.ok)
+                                                            .monospacedDigit()
+                                                    }
+                                                    if diff.removed > 0 {
+                                                        Text("−\(diff.removed)")
+                                                            .font(InterleafFonts.mono(11, weight: .semibold))
+                                                            .foregroundStyle(p.accentInk)
+                                                            .monospacedDigit()
+                                                    }
+                                                    if diff.added == 0 && diff.removed == 0 {
+                                                        Text("no diff")
+                                                            .font(InterleafFonts.mono(10.5))
+                                                            .foregroundStyle(p.inkFaint)
+                                                    }
                                                 }
                                             }
                                         }
@@ -745,7 +750,7 @@ struct StudyControlsSheet: View {
                                 }
                                 .buttonStyle(.plain)
 
-                                if isExpanded {
+                                if isExpanded, let diff {
                                     Rectangle().fill(p.border.opacity(0.65)).frame(height: 0.5)
 
                                     if diff.lines.isEmpty {
@@ -807,6 +812,10 @@ struct StudyControlsSheet: View {
             if store.coldBackupStatus?.connected == true {
                 store.loadColdBackupHistory()
             } else if expandedCommitIds.isEmpty, let first = store.commits.first {
+                let prev = store.commits.count > 1 ? store.commits[1].source : ""
+                if cachedLocalDiffs[first.id] == nil {
+                    cachedLocalDiffs[first.id] = Self.computeLeafDiff(before: prev, after: first.source)
+                }
                 expandedCommitIds.insert(first.id)
             }
         }
@@ -831,11 +840,40 @@ struct StudyControlsSheet: View {
         let removed: Int
     }
 
+    private static func fromCompactDiff(_ compact: RouteBibleCompactDiff) -> LeafDiff {
+        var out: [DiffLine] = []
+        for hunk in compact.hunks {
+            for line in hunk.lines {
+                if line.text.trimmingCharacters(in: .whitespaces).isEmpty { continue }
+                let kind: DiffLine.Kind =
+                    line.kind == "add" ? .added : (line.kind == "del" ? .removed : .context)
+                out.append(DiffLine(kind: kind, text: line.text))
+            }
+        }
+        return LeafDiff(lines: out, added: compact.added, removed: compact.removed)
+    }
+
     private static func computeLeafDiff(before: String, after: String) -> LeafDiff {
         let pair = InterleafFFI.prepareSemanticLeafDiffPair(before: before, after: after)
         let oldLines = pair.before.isEmpty ? [] : pair.before.components(separatedBy: "\n")
         let newLines = pair.after.isEmpty ? [] : pair.after.components(separatedBy: "\n")
-        let diff = newLines.difference(from: oldLines)
+
+        // Fast prefix/suffix trim before diffing middle slice so large studies stay < 2ms
+        var prefix = 0
+        let minLen = min(oldLines.count, newLines.count)
+        while prefix < minLen && oldLines[prefix] == newLines[prefix] { prefix += 1 }
+        var suffix = 0
+        let maxSuffix = minLen - prefix
+        while suffix < maxSuffix && oldLines[oldLines.count - 1 - suffix] == newLines[newLines.count - 1 - suffix] {
+            suffix += 1
+        }
+        let oldMid = Array(oldLines[prefix..<(oldLines.count - suffix)])
+        let newMid = Array(newLines[prefix..<(newLines.count - suffix)])
+        if oldMid.isEmpty && newMid.isEmpty {
+            return LeafDiff(lines: [], added: 0, removed: 0)
+        }
+
+        let diff = newMid.difference(from: oldMid)
 
         var removedIndices: Set<Int> = []
         var insertedIndices: Set<Int> = []
@@ -847,36 +885,47 @@ struct StudyControlsSheet: View {
         }
 
         var out: [DiffLine] = []
+        if prefix > 0 {
+            let ctx = oldLines[prefix - 1]
+            if !ctx.trimmingCharacters(in: .whitespaces).isEmpty {
+                out.append(DiffLine(kind: .context, text: ctx))
+            }
+        }
         var o = 0
         var n = 0
-        while o < oldLines.count || n < newLines.count {
-            if o < oldLines.count && removedIndices.contains(o) {
-                let t = oldLines[o]
+        while o < oldMid.count || n < newMid.count {
+            if o < oldMid.count && removedIndices.contains(o) {
+                let t = oldMid[o]
                 if !t.trimmingCharacters(in: .whitespaces).isEmpty {
                     out.append(DiffLine(kind: .removed, text: t))
                 }
                 o += 1
-            } else if n < newLines.count && insertedIndices.contains(n) {
-                let t = newLines[n]
+            } else if n < newMid.count && insertedIndices.contains(n) {
+                let t = newMid[n]
                 if !t.trimmingCharacters(in: .whitespaces).isEmpty {
                     out.append(DiffLine(kind: .added, text: t))
                 }
                 n += 1
             } else {
-                // Include up to 1 context anchor line when directly adjacent to a change
                 let nearChange =
                     removedIndices.contains(o + 1) ||
                     insertedIndices.contains(n + 1) ||
                     (o > 0 && removedIndices.contains(o - 1)) ||
                     (n > 0 && insertedIndices.contains(n - 1))
-                if nearChange, n < newLines.count {
-                    let t = newLines[n]
+                if nearChange, n < newMid.count {
+                    let t = newMid[n]
                     if !t.trimmingCharacters(in: .whitespaces).isEmpty {
                         out.append(DiffLine(kind: .context, text: t))
                     }
                 }
                 o += 1
                 n += 1
+            }
+        }
+        if suffix > 0 {
+            let ctx = oldLines[oldLines.count - suffix]
+            if !ctx.trimmingCharacters(in: .whitespaces).isEmpty {
+                out.append(DiffLine(kind: .context, text: ctx))
             }
         }
         return LeafDiff(lines: out, added: insertedIndices.count, removed: removedIndices.count)
