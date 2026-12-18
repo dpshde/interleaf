@@ -150,7 +150,7 @@ struct DocsSheetView: View {
             rows: [
                 ("@BOOK.CH.V", "Passage anchor. Supports ranges (@ROM.8.1-4) and cross-chapter spans (@ISA.52.13-53.12)."),
                 ("mark <color>", "Highlight a verse or quoted phrase: mark gold \"in Christ\" #union."),
-                ("note / note:", "Single-line note \"...\" or indented multi-line outline under note:. Inline [[REF]] links jump on tap."),
+                ("note:", "Indented note block (prose, multi-paragraph, or - outline) beneath note:. Inline [[REF]] links jump on tap."),
                 ("xref -> REF", "Cross-reference link (directed -> or mutual <->) with optional [rel parallel|fulfills|quotes]."),
                 ("read YYYY-MM-DD", "Log completed reading dates on a chapter or range, with optional [plan \"...\"]"),
                 ("chain \"Name\"", "Ordered multi-verse study trail connected by -> arrows."),

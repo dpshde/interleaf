@@ -30,7 +30,8 @@ Many literary units in Scripture cross chapter boundaries—the Creation prologu
 
 ```interleaf
 @ISA.52.13-53.12
-  note "The Fourth Servant Song begins in 52:13, three verses before the chapter break." #servant
+  note: #servant
+    The Fourth Servant Song begins in 52:13, three verses before the chapter break.
   xref -> ROM.8.32, 1PE.2.24 [rel fulfills]
 ```
 

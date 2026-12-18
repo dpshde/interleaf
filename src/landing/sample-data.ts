@@ -54,15 +54,18 @@ v11n eng
 @ROM.8.15-17
   mark underline "Abba, Father!" #adoption [date 2019-06-08]
   xref <-> GAL.4.6 [rel quotes, by ai:gemini-4-neon, date 2026-02-18]
-  note "Spirit of adoption; echoes [[GAL.4.6]]." #adoption [by ai:gemini-4-neon, date 2026-02-18]
+  note: #adoption [by ai:gemini-4-neon, date 2026-02-18]
+    Spirit of adoption; echoes [[GAL.4.6]].
 
 @ROM.5.1
   mark gold "peace with God" #justification [date 2011-11-03]
-  note "Read the night Clara was born — justified by faith, peace with God." #family #justification [date 2011-11-03]
+  note: #family #justification [date 2011-11-03]
+    Read the night Clara was born — justified by faith, peace with God.
 
 @ROM.8.38-39
   mark gold "nothing can separate us" #assurance [by human:clara, date 2058-05-04]
-  note "Dad passed me his Bible file after graduation. Adding my first highlight here." #family #assurance [by human:clara, date 2058-05-04]
+  note: #family #assurance [by human:clara, date 2058-05-04]
+    Dad passed me his Bible file after graduation. Adding my first highlight here.
 
 chain "Seed of the Woman" [rel fulfills, by human:dylan, date 2019-06-08]
   GEN.3.15 -> ISA.53.5 -> GAL.4.4 -> ROM.8.3 -> REV.12.9
@@ -323,7 +326,8 @@ by human:dylan
 
 @ROM.8.1-2
   mark blue "no condemnation" #justification [date 2026-01-14]
-  note "Life in the Spirit replaces fear with adoption." #justification [date 2026-01-14]
+  note: #justification [date 2026-01-14]
+    Life in the Spirit replaces fear with adoption.
   read 2026-01-14 [plan "Church 2026"]`,
   },
 ];

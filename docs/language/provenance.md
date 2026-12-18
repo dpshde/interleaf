@@ -32,7 +32,8 @@ An artifact authored by `ai:*` is **always `proposed`** until a human explicitly
   xref -> ISA.53.5 [rel fulfills, by ai:gemini-4-neon]
 
   # Later reviewed and verified by a human — original AI attribution stays intact
-  note "The sin offering (peri hamartias) echoes LXX Leviticus 4." [by ai:gemini-4-neon, verified human:dylan 2026-12-16]
+  note: [by ai:gemini-4-neon, verified human:dylan 2026-12-16]
+    The sin offering (peri hamartias) echoes LXX Leviticus 4.
 ```
 
 Notice two invariants:

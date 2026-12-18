@@ -383,7 +383,8 @@ struct RootReaderView: View {
 
             @ROM.8
               read 2024-03-14, 2025-09-02
-              note "Turning point of Romans." #overview
+              note: #overview
+                Turning point of Romans.
             """
             let v2 = """
             title "Romans 8 — Life in the Spirit"
@@ -393,7 +394,8 @@ struct RootReaderView: View {
 
             @ROM.8
               read 2024-03-14, 2025-09-02
-              note "Turning point of Romans: bookended by 'no condemnation' (v. 1) and 'no separation' (v. 39)." #overview
+              note: #overview
+                Turning point of Romans: bookended by 'no condemnation' (v. 1) and 'no separation' (v. 39).
 
             @ROM.8.1-2
               mark blue "no condemnation" #justification

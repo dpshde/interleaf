@@ -377,16 +377,9 @@ struct EngraveSourceData: Sendable {
                     metaParts.append("date \(d)")
                 }
                 let metaPart = metaParts.isEmpty ? "" : " [\(metaParts.joined(separator: ", "))]"
-                let multi = n.text.contains("\n")
-                    || n.text.count > 140
-                    || n.text.trimmingCharacters(in: .whitespaces).hasPrefix("- ")
-                if !multi {
-                    lines.append("  note \"\(escapeQ(n.text))\"\(tagPart)\(metaPart)")
-                } else {
-                    lines.append("  note:\(tagPart)\(metaPart)")
-                    for row in n.text.components(separatedBy: "\n") {
-                        lines.append(row.trimmingCharacters(in: .whitespaces).isEmpty ? "" : "    \(row)")
-                    }
+                lines.append("  note:\(tagPart)\(metaPart)")
+                for row in n.text.components(separatedBy: "\n") {
+                    lines.append(row.trimmingCharacters(in: .whitespaces).isEmpty ? "" : "    \(row)")
                 }
             }
         }

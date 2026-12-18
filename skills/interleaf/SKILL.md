@@ -46,9 +46,8 @@ Anchor annotations under canonical Book–Chapter–Verse headers using USFM 3-l
   mark blue "no condemnation" #justification
   xref -> ROM.5.1, JHN.3.18 [rel parallel, by source:tsk]
   xref <-> GAL.4.6 [rel quotes, by ai:claude-sonnet-4]
-  note "One-line note referencing [[ROM.5.16]]." #justification
   note: #justification [by ai:claude-sonnet-4]
-    - Multi-line outline bullet with "unescaped quotes" and [[GAL.4.6]].
+    - Outline bullet with "unescaped quotes" and [[GAL.4.6]].
 
     - Second paragraph inside the same note: block (keep indented deeper than note:).
 ```
@@ -59,9 +58,9 @@ Anchor annotations under canonical Book–Chapter–Verse headers using USFM 3-l
 - **`xref (->|<->) <REF>[, <REF>...] [meta]`**
   - `->` directed; `<->` bidirectional.
   - Allowed `rel` values: `quotes`, `alludes`, `fulfills`, `parallel`, `contrasts`, `see` (default `see`).
-- **`note "<text>" [#tag...] [meta]`** or **`note: [#tag...] [meta]`** (indent body 4 spaces; preferred whenever text contains quotes, bullets, or multiple paragraphs).
+- **`note: [#tag...] [meta]`** — canonical note block (indent body 4 spaces; supports single-line prose, multiple paragraphs, bullets, unescaped quotes, and inline `[[REF]]` links).
 - **`read <YYYY-MM-DD>[, <YYYY-MM-DD>...] [plan "<name>", meta]`** — log only dates the user *actually* read the passage (never pre-fill unread future reading plan days).
-- **No stray trailing tokens (`E018`):** Only `#tags` and trailing `[meta]` brackets may follow a statement. Brackets `[...]` inside double quotes are safe literal prose.
+- **No stray trailing tokens (`E018`):** Only `#tags` and trailing `[meta]` brackets may follow a statement. Brackets `[...]` inside quoted phrases or indented `note:` bodies are safe literal prose.
 
 ## 3. Chains & Declarative Rules
 

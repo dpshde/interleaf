@@ -23,7 +23,8 @@ date 2026-12-15
     - "No condemnation" (G2631) answers [[ROM.5.16]].
 
 @ISA.52.13-53.12
-  note "The Fourth Servant Song spans across the chapter break." #servant
+  note: #servant
+    The Fourth Servant Song spans across the chapter break.
 
 chain "Seed of the Woman" [rel fulfills]
   GEN.3.15 -> ISA.53.5 -> GAL.4.4 -> ROM.8.3 -> REV.12.9

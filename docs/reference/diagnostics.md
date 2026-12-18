@@ -23,9 +23,9 @@ Interleaf parsers enforce a strict validate-and-repair contract: structural erro
 | `E007` | Unsupported `v11n` identifier | Use canonical `v11n eng` (covers all 85 Protestant + Deuterocanonical books; translate Hebrew/LXX/Catholic numbering at the corpus display edge) |
 | `E011` | Malformed `mark` statement | Use `mark <style> ["phrase"] [#tag...] [meta]` with a valid style (`gold`, `blue`, `green`, `pink`, `purple`, `orange`, `underline`) |
 | `E012` | Malformed `xref` statement | Use `xref (->|<->) <REF>[, <REF>...] [meta]` with valid canonical target references |
-| `E013` | Malformed `note` / `note:` statement | Quote single-line notes (`note "..."`) or use indented multi-line `note:` blocks |
+| `E013` | Malformed `note:` statement | Use a `note:` header line with optional `#tags`/`[meta]` and indent the note body beneath it |
 | `E014` | Malformed `chain` block | Provide a quoted chain title and `REF -> REF` hop sequence |
-| `E015` | Unknown statement inside block or top level | Check indentation and statement keyword (`mark`, `xref`, `note`, `note:`, `read`, `chain`, `rule`) |
+| `E015` | Unknown statement inside block or top level | Check indentation and statement keyword (`mark`, `xref`, `note:`, `read`, `chain`, `rule`) |
 | `E016` | Invalid `where` query expression inside a `rule` block | Check field names, operators, parentheses, and value types against [Query Language](/docs/query/queries) |
 | `E017` | Unmatched `]` bracket or unterminated string quote | Close every `"..."` string and `[...]` metadata block |
 | `E018` | Unrecognized trailing token | Only `#tags` and trailing `[metadata]` brackets are permitted after a statement body |
@@ -47,15 +47,18 @@ Interleaf parsers enforce a strict validate-and-repair contract: structural erro
 ```interleaf
 # Fails E003 — AI actors cannot carry status verified
 @ROM.8.1
-  note "Forensic acquittal." [by ai:claude-sonnet-4, status verified]
+  note: [by ai:claude-sonnet-4, status verified]
+    Forensic acquittal.
 
 # Valid — AI draft stays proposed until human verification
 @ROM.8.1
-  note "Forensic acquittal." [by ai:claude-sonnet-4]
+  note: [by ai:claude-sonnet-4]
+    Forensic acquittal.
 
 # Valid — human verified while preserving original AI attribution
 @ROM.8.1
-  note "Forensic acquittal." [by ai:claude-sonnet-4, verified human:dylan 2026-12-16]
+  note: [by ai:claude-sonnet-4, verified human:dylan 2026-12-16]
+    Forensic acquittal.
 ```
 
 ### Out-of-Bounds Verse Reference (`E004`)

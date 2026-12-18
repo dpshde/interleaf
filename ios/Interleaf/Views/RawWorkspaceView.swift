@@ -25,6 +25,7 @@ struct RawWorkspaceView: View {
     @State private var findActiveIndex: Int = 0
     @State private var findNotice: String? = nil
     @FocusState private var findFocus: FindField?
+    @Namespace private var rawScopeNS
     @State private var guideShowAll: Bool = false
 
     private enum FindField: Hashable {
@@ -47,117 +48,141 @@ struct RawWorkspaceView: View {
         let diags = store.primaryDoc.diagnostics
 
         VStack(spacing: 0) {
-            // Top Raw Toolbar — Liquid Glass capsules matching the floating dock
+            // Top Raw Toolbar — flat Paper & Ink hairline controls matching DESIGN.md (no glossy glass on opaque bars)
             HStack(spacing: 8) {
-                // Scope Liquid Glass Segmented Capsule: Current Chapter vs All
-                LiquidGlassSegmentedControl(
-                    selection: Binding(
-                        get: { store.rawScope },
-                        set: { newScope in
-                            store.rawScope = newScope
-                            if newScope == .chapter {
+                // Scope Segmented Control: recessed paper track with single-hairline active thumb
+                HStack(spacing: 2) {
+                    ForEach([RawScope.chapter, RawScope.all], id: \.self) { scope in
+                        let isSelected = store.rawScope == scope
+                        Button {
+                            guard store.rawScope != scope else { return }
+                            InterleafHaptics.select()
+                            withAnimation(.easeOut(duration: 0.16)) {
+                                store.rawScope = scope
+                            }
+                            if scope == .chapter {
                                 syncChapterDraft(force: true)
                             }
-                        }
-                    ),
-                    palette: p,
-                    height: 36,
-                    compact: true,
-                    options: [
-                        (.chapter, { Text(BibleCanon.humanRefLabel(store.currentChapter)) }),
-                        (.all, { Text("All") }),
-                    ]
-                )
-
-                // Order Liquid Glass Capsule Menu + Format Circle Button
-                GlassEffectContainer(spacing: 8) {
-                    HStack(spacing: 8) {
-                        Menu {
-                            ForEach(OrderMode.allCases) { mode in
-                                Button {
-                                    store.applyOrder(mode)
-                                    syncChapterDraft(force: true)
-                                } label: {
-                                    if store.orderMode == mode {
-                                        Label(mode.label, systemImage: "checkmark")
-                                    } else {
-                                        Text(mode.label)
+                        } label: {
+                            Text(scope == .chapter ? BibleCanon.humanRefLabel(store.currentChapter) : "All")
+                                .font(InterleafFonts.ui(12.5, weight: .medium))
+                                .foregroundStyle(isSelected ? p.ink : p.inkSoft)
+                                .lineLimit(1)
+                                .padding(.horizontal, 10)
+                                .frame(height: 28)
+                                .background {
+                                    if isSelected {
+                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                            .fill(p.bg)
+                                            .overlay(
+                                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                                    .stroke(p.border, lineWidth: 1)
+                                            )
+                                            .matchedGeometryEffect(id: "rawScopeThumb", in: rawScopeNS)
                                     }
                                 }
-                            }
-                        } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: "arrow.up.arrow.down")
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .foregroundStyle(p.inkSoft)
-                                Text(store.orderMode.label)
-                                    .font(InterleafFonts.ui(12.5, weight: .semibold))
-                                    .foregroundStyle(p.ink)
-                                    .lineLimit(1)
-                            }
-                            .padding(.horizontal, 12)
-                            .frame(height: 36)
-                            .contentShape(Capsule())
-                            .glassEffect(.regular.interactive(), in: .capsule)
+                                .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(2)
+                .frame(height: 32)
+                .background(p.subtle, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
 
-                        Spacer()
-
-                        // Find & Replace Liquid Glass Circle Icon Button
+                // Order Menu — quiet hairline button
+                Menu {
+                    ForEach(OrderMode.allCases) { mode in
                         Button {
-                            InterleafHaptics.tap()
-                            withAnimation(.easeOut(duration: 0.16)) {
-                                findOpen.toggle()
-                                if findOpen {
-                                    store.rawScope = .all
-                                    findNotice = nil
-                                    findFocus = .query
-                                } else {
-                                    findFocus = nil
-                                }
-                            }
-                        } label: {
-                            Image(systemName: "magnifyingglass")
-                                .font(.system(size: 14, weight: .medium))
-                                .foregroundStyle(findOpen ? p.accent : p.inkSoft)
-                                .frame(width: 36, height: 36)
-                                .contentShape(Circle())
-                        }
-                        .buttonStyle(LiquidGlassCircleButtonStyle())
-                        .accessibilityLabel(findOpen ? "Close find and replace" : "Find and replace in script")
-
-                        // Format Liquid Glass Circle Icon Button
-                        Button {
-                            store.formatSource()
+                            store.applyOrder(mode)
                             syncChapterDraft(force: true)
                         } label: {
-                            Image(systemName: "sparkles")
-                                .font(.system(size: 14.5, weight: .medium))
-                                .foregroundStyle(p.inkSoft)
-                                .frame(width: 36, height: 36)
-                                .contentShape(Circle())
+                            if store.orderMode == mode {
+                                Label(mode.label, systemImage: "checkmark")
+                            } else {
+                                Text(mode.label)
+                            }
                         }
-                        .buttonStyle(LiquidGlassCircleButtonStyle())
-                        .accessibilityLabel("Format study script")
-
-                        // Docs & Syntax Help Liquid Glass Circle Icon Button
-                        Button {
-                            InterleafHaptics.tap()
-                            store.openPanel = .docs
-                        } label: {
-                            Image(systemName: "questionmark")
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundStyle(p.inkSoft)
-                                .frame(width: 36, height: 36)
-                                .contentShape(Circle())
-                        }
-                        .buttonStyle(LiquidGlassCircleButtonStyle())
-                        .accessibilityLabel("Open syntax and AI documentation")
                     }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "arrow.up.arrow.down")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(p.inkSoft)
+                        Text(store.orderMode.label)
+                            .font(InterleafFonts.ui(12.5, weight: .medium))
+                            .foregroundStyle(p.ink)
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 10)
+                    .frame(height: 32)
+                    .background(p.subtle, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .stroke(p.border, lineWidth: 1)
+                    )
+                    .contentShape(Rectangle())
+                }
+
+                Spacer(minLength: 4)
+
+                // Whisper-quiet borderless icon actions (matching Web `.pill-ico-btn`)
+                HStack(spacing: 2) {
+                    Button {
+                        InterleafHaptics.tap()
+                        withAnimation(.easeOut(duration: 0.16)) {
+                            findOpen.toggle()
+                            if findOpen {
+                                store.rawScope = .all
+                                findNotice = nil
+                            } else {
+                                findFocus = nil
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 14.5, weight: .medium))
+                            .foregroundStyle(findOpen ? p.accent : p.inkSoft)
+                            .frame(width: 32, height: 32)
+                            .background(
+                                findOpen ? p.accentSoft : Color.clear,
+                                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            )
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(RawHeaderIconButtonStyle(pressedFill: p.hover))
+                    .accessibilityLabel(findOpen ? "Close find and replace" : "Find and replace in script")
+
+                    Button {
+                        InterleafHaptics.tap()
+                        store.formatSource()
+                        syncChapterDraft(force: true)
+                    } label: {
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 14.5, weight: .medium))
+                            .foregroundStyle(p.inkSoft)
+                            .frame(width: 32, height: 32)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(RawHeaderIconButtonStyle(pressedFill: p.hover))
+                    .accessibilityLabel("Format study script")
+
+                    Button {
+                        InterleafHaptics.tap()
+                        store.openPanel = .docs
+                    } label: {
+                        Image(systemName: "questionmark")
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(p.inkSoft)
+                            .frame(width: 32, height: 32)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(RawHeaderIconButtonStyle(pressedFill: p.hover))
+                    .accessibilityLabel("Open syntax and AI documentation")
                 }
             }
             .padding(.horizontal, 16)
-            .padding(.vertical, 10)
+            .padding(.vertical, 8)
             .background(p.bg)
 
             Rectangle().fill(p.border).frame(height: 1)
@@ -694,7 +719,7 @@ struct RawWorkspaceView: View {
                 Image(systemName: findReplaceExpanded ? "chevron.down" : "chevron.right")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(p.inkSoft)
-                    .frame(width: 22, height: 32)
+                    .frame(width: 28, height: 32)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -762,7 +787,8 @@ struct RawWorkspaceView: View {
                         Image(systemName: "chevron.up")
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(count > 0 ? p.ink : p.inkFaint)
-                            .frame(width: 26, height: 28)
+                            .frame(width: 28, height: 32)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .disabled(count == 0)
@@ -773,7 +799,8 @@ struct RawWorkspaceView: View {
                         Image(systemName: "chevron.down")
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(count > 0 ? p.ink : p.inkFaint)
-                            .frame(width: 26, height: 28)
+                            .frame(width: 28, height: 32)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .disabled(count == 0)
@@ -799,31 +826,37 @@ struct RawWorkspaceView: View {
                         )
                         .onChange(of: findReplace) { _, _ in findNotice = nil }
 
-                        Button("Replace") {
+                        Button {
                             replaceCurrentMatch(in: activeText, matches: result.matches, activeIdx: activeIdx)
+                        } label: {
+                            Text("Replace")
+                                .font(InterleafFonts.ui(12, weight: .semibold))
+                                .foregroundStyle(p.ink)
+                                .padding(.horizontal, 10)
+                                .frame(height: 32)
+                                .background(p.bg, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .stroke(p.borderStrong, lineWidth: 1)
+                                )
+                                .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                         }
-                        .font(InterleafFonts.ui(12, weight: .semibold))
-                        .foregroundStyle(p.ink)
-                        .padding(.horizontal, 9)
-                        .frame(height: 32)
-                        .background(p.bg, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .stroke(p.borderStrong, lineWidth: 1)
-                        )
                         .buttonStyle(.plain)
                         .disabled(count == 0 || result.error != nil)
                         .opacity(count == 0 || result.error != nil ? 0.4 : 1)
 
-                        Button(count > 0 ? "All (\(count))" : "All") {
+                        Button {
                             replaceAllInActiveScope(activeText)
+                        } label: {
+                            Text(count > 0 ? "All (\(count))" : "All")
+                                .font(InterleafFonts.ui(12, weight: .semibold))
+                                .monospacedDigit()
+                                .foregroundStyle(p.bg)
+                                .padding(.horizontal, 10)
+                                .frame(height: 32)
+                                .background(p.accent, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                         }
-                        .font(InterleafFonts.ui(12, weight: .semibold))
-                        .monospacedDigit()
-                        .foregroundStyle(p.bg)
-                        .padding(.horizontal, 10)
-                        .frame(height: 32)
-                        .background(p.accent, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                         .buttonStyle(.plain)
                         .disabled(count == 0 || result.error != nil)
                         .opacity(count == 0 || result.error != nil ? 0.4 : 1)
@@ -840,6 +873,11 @@ struct RawWorkspaceView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .background(p.subtle)
+        .onAppear {
+            DispatchQueue.main.async {
+                findFocus = .query
+            }
+        }
     }
 
     @ViewBuilder
@@ -858,7 +896,7 @@ struct RawWorkspaceView: View {
                 .font(InterleafFonts.mono(11, weight: .semibold))
                 .foregroundStyle(isOn ? p.accentInk : p.inkSoft)
                 .padding(.horizontal, 5)
-                .frame(height: 22)
+                .frame(minWidth: 24, minHeight: 26)
                 .background(
                     isOn ? p.accentSoft : Color.clear,
                     in: RoundedRectangle(cornerRadius: 4, style: .continuous)
@@ -867,6 +905,7 @@ struct RawWorkspaceView: View {
                     RoundedRectangle(cornerRadius: 4, style: .continuous)
                         .stroke(isOn ? p.accent.opacity(0.65) : Color.clear, lineWidth: 1)
                 )
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
@@ -1149,6 +1188,20 @@ private struct WashiRailSegmentButtonStyle: ButtonStyle {
         configuration.label
             .background(configuration.isPressed ? pressedFill : Color.clear)
             .animation(.easeOut(duration: 0.11), value: configuration.isPressed)
+    }
+}
+
+/// Quiet borderless icon button for the Raw `.leaf` Paper & Ink header bar.
+private struct RawHeaderIconButtonStyle: ButtonStyle {
+    let pressedFill: Color
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background(
+                configuration.isPressed ? pressedFill : Color.clear,
+                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+            )
+            .animation(.easeOut(duration: 0.1), value: configuration.isPressed)
     }
 }
 

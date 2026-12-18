@@ -44,12 +44,10 @@ struct OmniboxView: View {
         .preferredColorScheme(store.theme.colorScheme)
         .onAppear {
             store.corpus.loadSearchPackIfNeeded()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
-                if store.filterPickerOpen {
-                    filterFocused = true
-                } else {
-                    inputFocused = true
-                }
+            if store.filterPickerOpen {
+                filterFocused = true
+            } else {
+                inputFocused = true
             }
         }
     }
@@ -88,12 +86,11 @@ struct OmniboxView: View {
             } else {
                 let queryLike = isStructured || LeafHighlighter.isStructuredQueryLike(store.omniInput)
                 ZStack(alignment: .topLeading) {
-                    if store.omniInput.isEmpty {
-                        Text("Search Scripture, notes, Strong's…")
-                            .font(InterleafFonts.ui(16))
-                            .foregroundStyle(p.inkFaint)
-                            .allowsHitTesting(false)
-                    }
+                    Text("Search Scripture, notes, Strong's…")
+                        .font(InterleafFonts.ui(16))
+                        .foregroundStyle(p.inkFaint)
+                        .opacity(store.omniInput.isEmpty ? 1 : 0)
+                        .allowsHitTesting(false)
                     SyntaxQueryField(
                         text: $store.omniInput,
                         isFocused: $inputFocused,
@@ -126,14 +123,12 @@ struct OmniboxView: View {
                 }
                 if store.filterPickerOpen {
                     inputFocused = false
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                    DispatchQueue.main.async {
                         filterFocused = true
                     }
                 } else {
                     filterFocused = false
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
-                        inputFocused = true
-                    }
+                    inputFocused = true
                 }
             } label: {
                 Image(systemName: store.filterPickerOpen ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease")
@@ -1295,6 +1290,22 @@ struct OmniboxView: View {
     }
 }
 
+private final class FocusableQueryTextView: UITextView {
+    var wantsFocus: Bool = false
+    var didAttemptInitialFocus: Bool = false
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil && wantsFocus && !didAttemptInitialFocus && !isFirstResponder {
+            didAttemptInitialFocus = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.window != nil, self.wantsFocus, !self.isFirstResponder else { return }
+                self.becomeFirstResponder()
+            }
+        }
+    }
+}
+
 /// Self-sizing, multi-line wrapping `UITextView` with live Interleaf QL syntax highlighting
 /// matching `src/core/highlight.ts` `tokenizeQueryInput`.
 private struct SyntaxQueryField: UIViewRepresentable {
@@ -1308,8 +1319,8 @@ private struct SyntaxQueryField: UIViewRepresentable {
         Coordinator(self)
     }
 
-    func makeUIView(context: Context) -> UITextView {
-        let tv = UITextView()
+    func makeUIView(context: Context) -> FocusableQueryTextView {
+        let tv = FocusableQueryTextView()
         tv.delegate = context.coordinator
         tv.backgroundColor = .clear
         tv.tintColor = palette.uiAccent
@@ -1324,33 +1335,39 @@ private struct SyntaxQueryField: UIViewRepresentable {
         tv.returnKeyType = .search
         tv.enablesReturnKeyAutomatically = false
         tv.isScrollEnabled = false
+        tv.wantsFocus = isFocused
         tv.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         tv.setContentHuggingPriority(.defaultLow, for: .horizontal)
         applyHighlight(to: tv, coordinator: context.coordinator, force: true)
         return tv
     }
 
-    func updateUIView(_ uiView: UITextView, context: Context) {
-        context.coordinator.parent = self
+    func updateUIView(_ uiView: FocusableQueryTextView, context: Context) {
+        let coordinator = context.coordinator
+        coordinator.parent = self
         uiView.tintColor = palette.uiAccent
-        applyHighlight(to: uiView, coordinator: context.coordinator, force: false)
+        uiView.wantsFocus = isFocused
+        applyHighlight(to: uiView, coordinator: coordinator, force: false)
 
-        if isFocused && !uiView.isFirstResponder && uiView.window != nil {
-            DispatchQueue.main.async {
-                if self.isFocused && !uiView.isFirstResponder {
+        // Edge-triggered focus sync: only resign on an explicit true -> false transition,
+        // never because a stale async `isFocused == false` fired during typing or result updates.
+        if isFocused != coordinator.lastRequestedFocus {
+            coordinator.lastRequestedFocus = isFocused
+            if isFocused {
+                if uiView.window != nil && !uiView.isFirstResponder {
+                    uiView.didAttemptInitialFocus = true
                     uiView.becomeFirstResponder()
                 }
+            } else if uiView.isFirstResponder {
+                uiView.resignFirstResponder()
             }
-        } else if !isFocused && uiView.isFirstResponder {
-            DispatchQueue.main.async {
-                if !self.isFocused && uiView.isFirstResponder {
-                    uiView.resignFirstResponder()
-                }
-            }
+        } else if isFocused && uiView.window != nil && !uiView.isFirstResponder && !uiView.didAttemptInitialFocus {
+            uiView.didAttemptInitialFocus = true
+            uiView.becomeFirstResponder()
         }
     }
 
-    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: FocusableQueryTextView, context: Context) -> CGSize? {
         let targetWidth = proposal.width ?? uiView.bounds.width
         guard targetWidth > 0 else { return nil }
         let measured = uiView.sizeThatFits(CGSize(width: targetWidth, height: .greatestFiniteMagnitude))
@@ -1398,18 +1415,22 @@ private struct SyntaxQueryField: UIViewRepresentable {
         var lastRenderedText: String = ""
         var lastIsDark: Bool = false
         var lastIsStructured: Bool = false
+        var lastRequestedFocus: Bool
 
         init(_ parent: SyntaxQueryField) {
             self.parent = parent
+            self.lastRequestedFocus = parent.isFocused
         }
 
         func textViewDidBeginEditing(_ textView: UITextView) {
+            lastRequestedFocus = true
             if !parent.isFocused {
                 DispatchQueue.main.async { self.parent.isFocused = true }
             }
         }
 
         func textViewDidEndEditing(_ textView: UITextView) {
+            lastRequestedFocus = false
             if parent.isFocused {
                 DispatchQueue.main.async { self.parent.isFocused = false }
             }

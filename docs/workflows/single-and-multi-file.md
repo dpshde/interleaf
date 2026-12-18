@@ -18,7 +18,8 @@ Using one file with `#tags` keeps everything searchable in one editor tab, easy 
 ```interleaf
 @ROM.8.28
   mark gold "all things work together for good" #providence #sermon-romans
-  note "Not abstract optimism—anchored directly to v. 29 (conformed to the image of His Son)." #providence
+  note: #providence
+    Not abstract optimism—anchored directly to v. 29 (conformed to the image of His Son).
 ```
 
 Use [Auto-Ordering](/docs/language/document-structure#auto-ordering-modes) (`canonical`, `chronological`, `recent`, `date-added`, `date-modified`) whenever you want the file reorganized cleanly.

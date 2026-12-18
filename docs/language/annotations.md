@@ -1,13 +1,13 @@
 ---
 title: "Marks, Notes, Xrefs & Reads"
-description: "Every Part I study artifact in Interleaf: highlights (mark), margin notes and outlines (note / note:), cross-references (xref), reading logs (read), tags, metadata, and chains."
+description: "Every Part I study artifact in Interleaf: highlights (mark), margin notes and outlines (note:), cross-references (xref), reading logs (read), tags, metadata, and chains."
 section: "Language"
 order: 5
 ---
 
 # Marks, Notes, Xrefs & Reads
 
-An `@REF` passage block anchors every indented artifact beneath it until the next top-level directive. Part I defines five passage statements (`mark`, `note`, `note:`, `xref`, `read`) plus top-level `chain` blocks.
+An `@REF` passage block anchors every indented artifact beneath it until the next top-level directive. Part I defines four passage statements (`mark`, `note:`, `xref`, `read`) plus top-level `chain` blocks.
 
 ## Highlights (`mark`)
 
@@ -23,18 +23,15 @@ Syntax: `mark <style> ["phrase"] [#tag...] [meta]`
 - **Optional `"phrase"`:** Highlights a specific substring inside the anchored verse or range. Omit the phrase to highlight the entire verse or passage.
 - **Optional `[tr <CODE>]`:** Records which translation the quoted phrase came from.
 
-## Margin Notes & Outlines (`note` and `note:`)
+## Margin Notes & Outlines (`note:`)
 
-Single-line margin notes use double quotes and support inline `[[REF]]` links:
+All margin notes and outlines use one canonical `note:` block. It collects every line indented deeper than `note:`—whether a single line of prose, multiple paragraphs (blank lines followed by deeper-indented paragraphs), or `-` bullets—with no quote escaping required:
 
 ```interleaf
 @ROM.8.15
-  note "Abba (Aramaic) + Father (Greek) echoes [[MRK.14.36]] and [[GAL.4.6]]." #adoption
-```
+  note: #adoption
+    Abba (Aramaic) + Father (Greek) echoes [[MRK.14.36]] and [[GAL.4.6]].
 
-Multi-line `note:` blocks collect every line indented deeper than `note:`, including blank lines followed by deeper-indented paragraphs. No quote escaping is required—ideal for sermon outlines, structural observations, or extended exegesis:
-
-```interleaf
 @ROM.8.1-4
   note: #justification #trinity
     - Verse 1 states the verdict: "no condemnation" (G2631 katakrima).
@@ -43,7 +40,7 @@ Multi-line `note:` blocks collect every line indented deeper than `note:`, inclu
     Compare the forensic language here with [[ROM.5.16]] and [[GAL.3.13]].
 ```
 
-Every `[[REF]]` inside a `note` or `note:` is indexed automatically, so backlinks and `links` queries find it alongside explicit `xref` statements.
+Every `[[REF]]` inside a `note:` block is indexed automatically, so backlinks and `links` queries find it alongside explicit `xref` statements. Legacy single-line quoted `note "..."` entries from older files are automatically converted to `note:` by the parser and `leaf fmt`.
 
 ## Cross-References (`xref`)
 
@@ -81,7 +78,7 @@ Tags attach topical labels directly to `mark` and `note` artifacts:
   mark green "work together for good" #providence #suffering [date 2026-12-16]
 ```
 
-Trailing metadata brackets `[...]` are lexed strictly **outside** quoted strings, so prose like `note "Paul's argument [cf. 7:24]"` never triggers metadata parsing.
+Trailing metadata brackets `[...]` are lexed strictly **outside** quoted strings and indented `note:` bodies, so prose like `Paul's argument [cf. 7:24]` inside a `note:` block never triggers metadata parsing.
 
 | Metadata Key | Example | Applies To |
 | --- | --- | --- |
