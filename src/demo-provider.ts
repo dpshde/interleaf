@@ -17,6 +17,7 @@ import {
   type SuggestedXref,
 } from "./core/provider";
 import { engMaxVerse } from "./core/wasm-bridge";
+import { decodeIlpackRaw, type DecodedIlpack } from "./core/ilpack";
 
 type CompactVerseTuple = readonly [string, string, (readonly string[])?, (readonly string[])?];
 type CompactFullTuple = readonly [string, string, string, (readonly string[])?, (readonly string[])?];
@@ -77,6 +78,36 @@ const strongsWordsByRef = new Map<string, ReadonlyArray<readonly [string, string
 
 export const STRONGS_LEXICON: readonly StrongsEntry[] = strongsList;
 export const STRONGS_BY_CODE: ReadonlyMap<string, StrongsEntry> = strongsByCode;
+
+function hydrateStrongsEntries(entries: readonly StrongsEntry[]): void {
+  for (const incoming of entries) {
+    const up = incoming.code.toUpperCase();
+    const definition = incoming.definition && incoming.definition.trim() ? incoming.definition : undefined;
+    const derivation = incoming.derivation && incoming.derivation.trim() ? incoming.derivation : undefined;
+    const existing = strongsByCode.get(up);
+    if (!existing) {
+      const entry: StrongsEntry = {
+        code: up,
+        lemma: incoming.lemma,
+        translit: incoming.translit,
+        gloss: incoming.gloss,
+        ...(definition ? { definition } : {}),
+        ...(derivation ? { derivation } : {}),
+      };
+      strongsByCode.set(up, entry);
+      strongsList.push(entry);
+    } else if ((!existing.definition && definition) || (!existing.derivation && derivation)) {
+      const merged: StrongsEntry = {
+        ...existing,
+        ...(definition && !existing.definition ? { definition } : {}),
+        ...(derivation && !existing.derivation ? { derivation } : {}),
+      };
+      strongsByCode.set(up, merged);
+      const idx = strongsList.indexOf(existing);
+      if (idx !== -1) strongsList[idx] = merged;
+    }
+  }
+}
 
 function hydrateStrongsLexiconRows(
   rows: ReadonlyArray<StrongsLexiconTuple>,
@@ -146,19 +177,16 @@ const loadedBsbBooks = new Set<string>();
 const loadedKjvBooks = new Set<string>();
 const loadedStrongsBooks = new Set<string>();
 const pendingBsbBookPromises = new Map<string, Promise<boolean>>();
-const pendingKjvBookPromises = new Map<string, Promise<boolean>>();
-const pendingStrongsBookPromises = new Map<string, Promise<boolean>>();
 
 const POETRY_BOOKS = new Set(["PSA", "PRO", "SNG", "LAM"]);
 
 let providerRevision = 1;
+let fullPackLoaded = false;
 let fullBsbLoaded = false;
 let kjvLoaded = false;
 let strongsLexiconLoaded = false;
 let suggestionsLoaded = false;
-let fullBsbPromise: Promise<boolean> | null = null;
-let kjvPromise: Promise<boolean> | null = null;
-let strongsLexiconPromise: Promise<boolean> | null = null;
+let fullPackPromise: Promise<boolean> | null = null;
 let suggestionsPromise: Promise<boolean> | null = null;
 
 let rbBundle: RouteBibleSuggestionBundle | null = null;
@@ -325,65 +353,93 @@ export function isStrongsLexiconLoaded(): boolean {
   return strongsLexiconLoaded;
 }
 
-export function loadStrongsLexicon(): Promise<boolean> {
-  if (strongsLexiconLoaded || !isBrowserRuntime) return Promise.resolve(false);
-  if (strongsLexiconPromise) return strongsLexiconPromise;
-  strongsLexiconPromise = fetch(`/data/strongs-lexicon.json?v=${CORPUS_VERSION}`)
-    .then((r) => (r.ok ? (r.json() as Promise<StrongsLexiconBundle>) : null))
-    .then((bundle) => {
-      if (!bundle || !Array.isArray(bundle.lexicon)) return false;
-      hydrateStrongsLexiconRows(bundle.lexicon);
-      strongsLexiconLoaded = true;
-      providerRevision++;
+function hydrateFromIlpack(pack: DecodedIlpack): void {
+  for (const v of pack.verses) {
+    const existing = verseByRef.get(v.ref);
+    if (existing) {
+      (existing.text as { BSB: string; KJV: string }).KJV = v.text.KJV;
+    } else {
+      indexVerseEntry(v);
+    }
+  }
+  Object.assign(chapterLayout, pack.chapterLayout);
+  Object.assign(chapterHeadings, pack.chapterHeadings);
+  hydrateStrongsEntries(pack.lexicon);
+  hydrateStrongsVerses(pack.strongsWords);
+  if (!rbBundle) {
+    // Provide xrefs, OT/NT echoes, cross-testament echoes, and key verses immediately from ILPK;
+    // keep `suggestionsLoaded = false` so `loadRouteBibleSuggestions()` still fills topics/entities/sections.
+    rbBundle = {
+      xrefs: pack.xrefs,
+      complements: pack.complements,
+      crossTestament: pack.crossTestament,
+      keyVerses: pack.keyVerses,
+      sections: {},
+      canonicalTopics: [],
+      verseTopics: {},
+      entities: [],
+      readingPlans: [],
+    };
+  }
+  for (const b of PROTESTANT_BOOKS) {
+    if (hydratedChapters.has(`${b.code}.1`) && hydratedChapters.has(`${b.code}.${b.chapters}`)) {
+      loadedBsbBooks.add(b.code);
+      loadedKjvBooks.add(b.code);
+      loadedStrongsBooks.add(b.code);
+    }
+  }
+  fullBsbLoaded = loadedBsbBooks.size >= PROTESTANT_BOOKS.length;
+  kjvLoaded = loadedKjvBooks.size >= PROTESTANT_BOOKS.length;
+  strongsLexiconLoaded = pack.lexicon.length > 0;
+  fullPackLoaded = pack.isFull && fullBsbLoaded;
+  providerRevision++;
+}
+
+/**
+ * Loads the complete 66-book corpus (BSB + KJV + Strong's lexicon + 263,853 word alignments
+ * + chapter layouts + headings) in one native Brotli-11 `ILPK` binary request (~3.12 MiB wire).
+ */
+export function loadFullCorpusPack(): Promise<boolean> {
+  if (fullPackLoaded || !isBrowserRuntime) return Promise.resolve(false);
+  if (fullPackPromise) return fullPackPromise;
+  fullPackPromise = fetch(`/pack/corpus-web.ilpack?v=${CORPUS_VERSION}`)
+    .then((r) => (r.ok ? r.arrayBuffer() : null))
+    .then((buf) => {
+      if (!buf) return false;
+      hydrateFromIlpack(decodeIlpackRaw(new Uint8Array(buf)));
       return true;
     })
     .catch(() => {
-      strongsLexiconPromise = null;
+      fullPackPromise = null;
       return false;
     });
-  return strongsLexiconPromise;
+  return fullPackPromise;
+}
+
+export function loadStrongsLexicon(): Promise<boolean> {
+  if (strongsLexiconLoaded || !isBrowserRuntime) return Promise.resolve(false);
+  return loadFullCorpusPack();
 }
 
 export function loadBookStrongsAlign(book: string): Promise<boolean> {
   if (!isBrowserRuntime || loadedStrongsBooks.has(book)) {
     return Promise.resolve(false);
   }
-  const existing = pendingStrongsBookPromises.get(book);
-  if (existing) return existing;
-  const p = fetch(`/data/strongs/${book}.json?v=${CORPUS_VERSION}`)
-    .then((r) => (r.ok ? (r.json() as Promise<StrongsBookAlignBundle>) : null))
-    .then((bundle) => {
-      if (!bundle || !bundle.verses) return false;
-      hydrateStrongsVerses(bundle.verses);
-      loadedStrongsBooks.add(book);
-      providerRevision++;
-      return true;
-    })
-    .catch(() => false)
-    .finally(() => {
-      pendingStrongsBookPromises.delete(book);
-    });
-  pendingStrongsBookPromises.set(book, p);
-  return p;
+  return loadFullCorpusPack();
 }
 
 export function loadBookBsb(book: string): Promise<boolean> {
   if (!isBrowserRuntime) return Promise.resolve(false);
   if (loadedBsbBooks.has(book)) {
-    return loadedStrongsBooks.has(book) ? Promise.resolve(false) : loadBookStrongsAlign(book);
+    return loadedStrongsBooks.has(book) ? Promise.resolve(false) : loadFullCorpusPack();
   }
   const existing = pendingBsbBookPromises.get(book);
   if (existing) return existing;
-  const p = Promise.all([
-    fetch(`/data/bsb/${book}.json?v=${CORPUS_VERSION}`)
-      .then((r) => (r.ok ? (r.json() as Promise<BsbShardPayload>) : null))
-      .catch(() => null),
-    loadBookStrongsAlign(book),
-    loadStrongsLexicon(),
-  ])
-    .then(([data]) => {
+  const p = fetch(`/data/bsb/${book}.json?v=${CORPUS_VERSION}`)
+    .then((r) => (r.ok ? (r.json() as Promise<BsbShardPayload>) : null))
+    .then((data) => {
       if (!data || !Array.isArray(data.verses) || data.verses.length === 0) {
-        return loadFullBsbCorpus();
+        return loadFullCorpusPack();
       }
       if (data.chapterLayout) Object.assign(chapterLayout, data.chapterLayout);
       if (data.chapterHeadings) Object.assign(chapterHeadings, data.chapterHeadings);
@@ -392,7 +448,7 @@ export function loadBookBsb(book: string): Promise<boolean> {
       providerRevision++;
       return true;
     })
-    .catch(() => loadFullBsbCorpus())
+    .catch(() => loadFullCorpusPack())
     .finally(() => {
       pendingBsbBookPromises.delete(book);
     });
@@ -404,95 +460,17 @@ export function loadBookKjv(book: string): Promise<boolean> {
   if (!isBrowserRuntime || loadedKjvBooks.has(book)) {
     return Promise.resolve(false);
   }
-  const existing = pendingKjvBookPromises.get(book);
-  if (existing) return existing;
-  const p = Promise.all([
-    loadBookBsb(book),
-    fetch(`/data/kjv/${book}.json?v=${CORPUS_VERSION}`)
-      .then((r) => (r.ok ? (r.json() as Promise<Record<string, string>>) : null))
-      .catch(() => null),
-  ])
-    .then(([, kjvMap]) => {
-      if (!kjvMap) return loadKjvTranslation();
-      let applied = 0;
-      for (const [ref, kjv] of Object.entries(kjvMap)) {
-        const entry = verseByRef.get(ref);
-        if (entry) {
-          (entry.text as { BSB: string; KJV: string }).KJV = kjv;
-          applied++;
-        }
-      }
-      if (applied === 0) return false;
-      loadedKjvBooks.add(book);
-      providerRevision++;
-      return true;
-    })
-    .catch(() => loadKjvTranslation())
-    .finally(() => {
-      pendingKjvBookPromises.delete(book);
-    });
-  pendingKjvBookPromises.set(book, p);
-  return p;
+  return loadFullCorpusPack();
 }
 
 export function loadFullBsbCorpus(): Promise<boolean> {
   if (fullBsbLoaded && strongsLexiconLoaded) return Promise.resolve(false);
-  if (!isBrowserRuntime) return Promise.resolve(false);
-  if (fullBsbPromise) return fullBsbPromise;
-  fullBsbPromise = Promise.all([
-    fetch(`/data/corpus-bsb.json?v=${CORPUS_VERSION}`).then((r) =>
-      r.ok ? (r.json() as Promise<BsbShardPayload>) : null,
-    ),
-    loadStrongsLexicon(),
-  ])
-    .then(([data]) => {
-      if (!data || !Array.isArray(data.verses)) return false;
-      if (data.chapterLayout) Object.assign(chapterLayout, data.chapterLayout);
-      if (data.chapterHeadings) Object.assign(chapterHeadings, data.chapterHeadings);
-      for (const t of data.verses) hydrateTuple(t);
-      for (const b of PROTESTANT_BOOKS) {
-        if (hydratedChapters.has(`${b.code}.1`) && hydratedChapters.has(`${b.code}.${b.chapters}`)) {
-          loadedBsbBooks.add(b.code);
-        }
-      }
-      fullBsbLoaded = loadedBsbBooks.size >= PROTESTANT_BOOKS.length;
-      providerRevision++;
-      return true;
-    })
-    .catch(() => {
-      fullBsbPromise = null;
-      return false;
-    });
-  return fullBsbPromise;
+  return loadFullCorpusPack();
 }
 
 export function loadKjvTranslation(): Promise<boolean> {
   if (kjvLoaded || !isBrowserRuntime) return Promise.resolve(false);
-  if (kjvPromise) return kjvPromise;
-  kjvPromise = Promise.all([
-    loadFullBsbCorpus(),
-    fetch(`/data/corpus-kjv.json?v=${CORPUS_VERSION}`).then((r) =>
-      r.ok ? (r.json() as Promise<Record<string, string>>) : null,
-    ),
-  ])
-    .then(([, kjvMap]) => {
-      if (!kjvMap) return false;
-      for (const v of versesList) {
-        const kjv = kjvMap[v.ref];
-        if (kjv) (v.text as { BSB: string; KJV: string }).KJV = kjv;
-      }
-      for (const b of PROTESTANT_BOOKS) {
-        if (kjvMap[`${b.code}.1.1`]) loadedKjvBooks.add(b.code);
-      }
-      kjvLoaded = loadedKjvBooks.size >= PROTESTANT_BOOKS.length;
-      providerRevision++;
-      return true;
-    })
-    .catch(() => {
-      kjvPromise = null;
-      return false;
-    });
-  return kjvPromise;
+  return loadFullCorpusPack();
 }
 
 export function loadRouteBibleSuggestions(): Promise<boolean> {
@@ -689,21 +667,8 @@ export function getChapterNoteStarters(chapKey: string): readonly ChapterNoteSta
   const out: ChapterNoteStarter[] = [];
   const seenRefs = new Set<string>();
 
-  const echoRef = rbBundle?.complements[chapKey];
-  if (echoRef) {
-    seenRefs.add(echoRef);
-    out.push({
-      id: `echo:${echoRef}`,
-      kind: "echo",
-      ref: echoRef,
-      label: humanRefLabel(echoRef),
-      badge: `${otherTestament} echo`,
-      prefill: isOT ? `Echoes [[${echoRef}]] — ` : `Rooted in [[${echoRef}]] — `,
-    });
-  }
-
   const keyVerse = rbBundle?.keyVerses[chapKey];
-  if (keyVerse && !seenRefs.has(keyVerse)) {
+  if (keyVerse) {
     seenRefs.add(keyVerse);
     out.push({
       id: `key:${keyVerse}`,
@@ -715,19 +680,19 @@ export function getChapterNoteStarters(chapKey: string): readonly ChapterNoteSta
     });
   }
 
-  const ctRefs = rbBundle?.crossTestament?.[chapKey] ?? [];
-  for (const ref of ctRefs) {
-    if (seenRefs.has(ref)) continue;
-    seenRefs.add(ref);
+  const echoRef =
+    rbBundle?.complements[chapKey] ??
+    rbBundle?.crossTestament?.[chapKey]?.find((ref) => !seenRefs.has(ref));
+  if (echoRef && !seenRefs.has(echoRef)) {
+    seenRefs.add(echoRef);
     out.push({
-      id: `cross:${ref}`,
-      kind: "cross",
-      ref,
-      label: humanRefLabel(ref),
-      badge: otherTestament,
-      prefill: `Compare with [[${ref}]] — `,
+      id: `echo:${echoRef}`,
+      kind: "echo",
+      ref: echoRef,
+      label: humanRefLabel(echoRef),
+      badge: `${otherTestament} echo`,
+      prefill: isOT ? `Echoes [[${echoRef}]] — ` : `Rooted in [[${echoRef}]] — `,
     });
-    if (out.length >= 4) break;
   }
 
   if (out.length === 0) {

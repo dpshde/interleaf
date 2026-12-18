@@ -1,7 +1,14 @@
+import crypto from "crypto";
 import fs from "fs";
 import path from "path";
+import zlib from "zlib";
 import { cloudflare } from "@cloudflare/vite-plugin";
 import { defineConfig, type Plugin } from "vite";
+
+const wasmFilePath = path.resolve(process.cwd(), "src/core/interleaf_wasm.wasm");
+const WASM_HASH = fs.existsSync(wasmFilePath)
+  ? crypto.createHash("sha256").update(fs.readFileSync(wasmFilePath)).digest("hex").slice(0, 10)
+  : "dev";
 
 const STATIC_MIME: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -28,6 +35,25 @@ function markdownNegotiation(): Plugin {
     const rawUrl = req.url ?? "/";
     const [urlPath, queryString = ""] = rawUrl.split("?");
     const clean = urlPath.replace(/\/+$/, "") || "/";
+
+    // Dev/preview support for Brotli-11 binary corpus pack (`/pack/corpus-web.ilpack`)
+    if (clean === "/pack/corpus-web.ilpack") {
+      const brPath = path.resolve(process.cwd(), "public/data/corpus-web.ilpack.br");
+      if (fs.existsSync(brPath)) {
+        const ae = String(req.headers?.["accept-encoding"] ?? "");
+        const brBytes = fs.readFileSync(brPath);
+        res.setHeader("Content-Type", "application/octet-stream");
+        res.setHeader("Cache-Control", "public, max-age=86400");
+        res.setHeader("Vary", "Accept-Encoding");
+        if (ae.includes("br")) {
+          res.setHeader("Content-Encoding", "br");
+          res.end(brBytes);
+        } else {
+          res.end(zlib.brotliDecompressSync(brBytes));
+        }
+        return;
+      }
+    }
 
     // Dev/preview support for `/docs/search.json?q=...`
     if (clean === "/docs/search.json" && queryString) {
@@ -120,6 +146,9 @@ function markdownNegotiation(): Plugin {
 }
 
 export default defineConfig({
+  define: {
+    "import.meta.env.VITE_WASM_HASH": JSON.stringify(WASM_HASH),
+  },
   plugins: [markdownNegotiation(), cloudflare()],
   server: {
     host: "0.0.0.0",

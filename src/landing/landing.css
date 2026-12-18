@@ -235,7 +235,7 @@
 /* Reusable paper material grounds (real seamless raster plates) */
 .il-surface-vermilion {
   background-color: var(--w-vermilion);
-  background-image: url("../../assets/plates/vermilion-kozo.png");
+  background-image: url("../../assets/plates/vermilion-kozo.webp");
   background-repeat: repeat;
   background-size: 420px 420px;
   color: var(--w-on-vermilion);
@@ -243,7 +243,7 @@
 
 .il-surface-washi {
   background-color: var(--w-cream);
-  background-image: url("../../assets/plates/washi-cream.png");
+  background-image: url("../../assets/plates/washi-cream.webp");
   background-repeat: repeat;
   background-size: 420px 420px;
   color: var(--w-sumi);
@@ -251,7 +251,7 @@
 
 .il-surface-paper {
   background-color: var(--w-paper);
-  background-image: url("../../assets/plates/washi-paper.png");
+  background-image: url("../../assets/plates/washi-paper.webp");
   background-repeat: repeat;
   background-size: 420px 420px;
   color: var(--w-sumi);

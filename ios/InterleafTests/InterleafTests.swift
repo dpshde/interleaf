@@ -391,43 +391,47 @@ by human:dylan
     func testChapterNoteStartersUseRouteBibleAndCrossTestament() {
         let corpus = BibleCorpus()
 
-        // OT chapter (Genesis 1) should surface its NT echo (John 1:1) + NT cross-testament verses + key verse
+        // OT chapter (Genesis 1) should surface ONLY Key verse first, then NT echo (John 1:1)
         let gen1 = corpus.chapterNoteStarters(for: "GEN.1")
-        XCTAssertGreaterThanOrEqual(gen1.count, 3)
-        XCTAssertEqual(gen1.first?.kind, .echo)
-        XCTAssertEqual(gen1.first?.ref, "JHN.1.1")
-        XCTAssertEqual(gen1.first?.badge, "NT echo")
-        XCTAssertTrue(gen1.first?.prefill.contains("[[JHN.1.1]]") == true)
-        XCTAssertTrue(gen1.contains { $0.kind == .cross && $0.badge == "NT" })
+        XCTAssertEqual(gen1.count, 2)
+        XCTAssertEqual(gen1[0].kind, .key)
+        XCTAssertEqual(gen1[0].ref, "GEN.1.1")
+        XCTAssertEqual(gen1[0].badge, "Key verse")
+        XCTAssertEqual(gen1[0].prefill, "")
+        XCTAssertEqual(gen1[1].kind, .echo)
+        XCTAssertEqual(gen1[1].ref, "JHN.1.1")
+        XCTAssertEqual(gen1[1].badge, "NT echo")
+        XCTAssertTrue(gen1[1].prefill.contains("[[JHN.1.1]]"))
 
-        // NT chapter (Romans 8) should surface its OT echo (Genesis 50:20) + OT cross-testament verses
+        // NT chapter (Romans 8) should surface ONLY Key verse first, then OT echo (Genesis 50:20)
         let rom8 = corpus.chapterNoteStarters(for: "ROM.8")
-        XCTAssertGreaterThanOrEqual(rom8.count, 3)
-        XCTAssertEqual(rom8.first?.kind, .echo)
-        XCTAssertEqual(rom8.first?.ref, "GEN.50.20")
-        XCTAssertEqual(rom8.first?.badge, "OT echo")
-        XCTAssertTrue(rom8.first?.prefill.contains("[[GEN.50.20]]") == true)
-        XCTAssertTrue(rom8.contains { $0.kind == .cross && $0.badge == "OT" })
+        XCTAssertEqual(rom8.count, 2)
+        XCTAssertEqual(rom8[0].kind, .key)
+        XCTAssertEqual(rom8[0].badge, "Key verse")
+        XCTAssertEqual(rom8[1].kind, .echo)
+        XCTAssertEqual(rom8[1].ref, "GEN.50.20")
+        XCTAssertEqual(rom8[1].badge, "OT echo")
+        XCTAssertTrue(rom8[1].prefill.contains("[[GEN.50.20]]"))
 
-        // Non-showcase chapter (Exodus 12) should also get full route.bible OT<->NT starters across all 1,189 chapters
+        // Non-showcase chapter (Exodus 12) should also get Key verse first, then NT echo
         let exo12 = corpus.chapterNoteStarters(for: "EXO.12")
-        XCTAssertEqual(exo12.first?.kind, .echo)
-        XCTAssertEqual(exo12.first?.ref, "HEB.11.28")
-        let exoKey = exo12.first { $0.kind == .key }
-        XCTAssertEqual(exoKey?.ref, "EXO.12.13")
-        XCTAssertEqual(exoKey?.noteTargetRef(defaultChapter: "EXO.12"), "EXO.12.13")
-        XCTAssertEqual(exoKey?.prefill, "")
-        XCTAssertEqual(exo12.first?.noteTargetRef(defaultChapter: "EXO.12"), "EXO.12")
+        XCTAssertEqual(exo12.count, 2)
+        XCTAssertEqual(exo12[0].kind, .key)
+        XCTAssertEqual(exo12[0].ref, "EXO.12.13")
+        XCTAssertEqual(exo12[0].noteTargetRef(defaultChapter: "EXO.12"), "EXO.12.13")
+        XCTAssertEqual(exo12[0].prefill, "")
+        XCTAssertEqual(exo12[1].kind, .echo)
+        XCTAssertEqual(exo12[1].ref, "HEB.11.28")
+        XCTAssertEqual(exo12[1].noteTargetRef(defaultChapter: "EXO.12"), "EXO.12")
 
         // ReaderStore.openScopeSelection(ref:prefillNote:) opens verse selection for key verse, chapter selection for echo
         let store = ReaderStore()
-        if let exoKey {
-            store.openScopeSelection(ref: exoKey.noteTargetRef(defaultChapter: "EXO.12"), prefillNote: exoKey.prefill)
-            XCTAssertEqual(store.selection?.canonical, "EXO.12.13")
-            XCTAssertEqual(store.selection?.isChapterOrBook, false)
-            XCTAssertEqual(store.pendingNotePrefill, "")
-            store.clearSelection()
-        }
+        let exoKey = exo12[0]
+        store.openScopeSelection(ref: exoKey.noteTargetRef(defaultChapter: "EXO.12"), prefillNote: exoKey.prefill)
+        XCTAssertEqual(store.selection?.canonical, "EXO.12.13")
+        XCTAssertEqual(store.selection?.isChapterOrBook, false)
+        XCTAssertEqual(store.pendingNotePrefill, "")
+        store.clearSelection()
         store.openScopeSelection(ref: "GEN.1", prefillNote: gen1[0].prefill)
         XCTAssertEqual(store.selection?.canonical, "GEN.1")
         XCTAssertEqual(store.selection?.isChapterOrBook, true)

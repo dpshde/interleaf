@@ -1,3 +1,36 @@
+/* Self-hosted instanced & subsetted Variable WOFF2 fonts (109 KB total, 100% offline PWA, zero third-party requests) */
+@font-face {
+  font-family: "Newsreader";
+  src: url("/fonts/Newsreader-Variable.woff2") format("woff2");
+  font-weight: 400 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Newsreader";
+  src: url("/fonts/Newsreader-Italic-Variable.woff2") format("woff2");
+  font-weight: 400 700;
+  font-style: italic;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Source Sans 3";
+  src: url("/fonts/SourceSans3-Variable.woff2") format("woff2");
+  font-weight: 400 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("/fonts/JetBrainsMono-Variable.woff2") format("woff2");
+  font-weight: 400 700;
+  font-style: normal;
+  font-display: swap;
+}
+
 :root {
   --font-ui: "Source Sans 3", -apple-system, BlinkMacSystemFont, sans-serif;
   --font-serif: "Newsreader", Georgia, "Times New Roman", serif;
@@ -648,7 +681,7 @@ body,
 }
 
 .raw-editor-host .code-stage {
-  max-width: 720px;
+  max-width: 728px;
   width: 100%;
   margin: 0 auto;
 }
@@ -661,7 +694,7 @@ body,
 }
 
 .raw-editor-host .guide-tray {
-  padding: 10px max(24px, calc((100% - 720px) / 2 + 24px)) 76px;
+  padding: 10px max(24px, calc((100% - 728px) / 2 + 24px)) 76px;
 }
 
 .omni-kbd {
@@ -723,7 +756,7 @@ body,
 .book-main {
   flex: 1;
   width: 100%;
-  max-width: 660px;
+  max-width: 728px;
   margin: 0 auto;
   padding: calc(40px + env(safe-area-inset-top)) 24px 180px;
   transform: translateY(var(--reader-pull, 0px));
@@ -1010,38 +1043,34 @@ body,
 }
 
 .chapter-starter-chips {
-  display: flex;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(0, 1fr));
   align-items: stretch;
   gap: 0;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-
-.chapter-starter-chips::-webkit-scrollbar {
-  display: none;
 }
 
 .chapter-starter-chip {
   appearance: none;
   position: relative;
-  display: inline-flex;
+  display: flex;
   flex-direction: column;
   align-items: flex-start;
   gap: 2px;
-  padding: 8px 14px 9px;
+  width: 100%;
+  min-width: 0;
+  padding: 9px 14px 10px;
   background: transparent;
   border: 0;
   border-right: 1px solid var(--border);
   border-radius: 0;
   color: var(--ink);
   cursor: pointer;
-  flex-shrink: 0;
   text-align: left;
   transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
 
 .chapter-starter-chip:first-child {
-  padding-left: 2px;
+  padding-left: 10px;
 }
 
 .chapter-starter-chip:last-child {
@@ -1066,6 +1095,9 @@ body,
   font-weight: 500;
   line-height: 1.2;
   white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .chapter-starter-chip.is-echo .chapter-starter-label,
@@ -1385,12 +1417,12 @@ body,
   text-underline-offset: 4px;
 }
 
-/* Wide-margin Tufte sidenotes (desktop >= 1160px only — never interrupts prose!) */
+/* Wide-margin Tufte sidenotes (desktop >= 1240px only — never interrupts prose!) */
 .wide-margin {
   display: none;
 }
 
-@media (min-width: 1160px) {
+@media (min-width: 1240px) {
   .wide-margin {
     display: flex;
     flex-direction: column;

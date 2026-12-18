@@ -75,7 +75,7 @@ if (fs.existsSync(seedPath)) {
   }
 }
 
-const swJs = `const CACHE_NAME = "interleaf-pwa-v2-${corpusVersion}";
+const swJs = `const CACHE_NAME = "interleaf-pwa-v3-${corpusVersion}";
 const PRECACHE_URLS = [
   "/",
   "/manifest.webmanifest",
@@ -84,10 +84,14 @@ const PRECACHE_URLS = [
   "/apple-touch-icon.png",
   "/icon-192.png",
   "/icon-512.png",
+  "/fonts/Newsreader-Variable.woff2",
+  "/fonts/Newsreader-Italic-Variable.woff2",
+  "/fonts/SourceSans3-Variable.woff2",
+  "/fonts/JetBrainsMono-Variable.woff2",
 ];
 const OFFLINE_DATA_URLS = [
-  "/data/corpus-bsb.json?v=${corpusVersion}",
-  "/data/strongs-lexicon.json?v=${corpusVersion}",
+  "/pack/corpus-web.ilpack?v=${corpusVersion}",
+  "/data/rb-suggestions.json",
 ];
 
 self.addEventListener("install", (event) => {
@@ -197,12 +201,16 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Static assets, WASM, Bible corpus JSON (/data/), skills & icons: stale-while-revalidate
+  // Static assets, self-hosted fonts, WASM, Bible corpus pack (/pack/) & shards (/data/), skills & icons: stale-while-revalidate
   if (
     url.pathname.startsWith("/assets/") ||
+    url.pathname.startsWith("/fonts/") ||
+    url.pathname.startsWith("/pack/") ||
     url.pathname.startsWith("/data/") ||
     url.pathname.startsWith("/skills/") ||
     url.pathname.endsWith(".wasm") ||
+    url.pathname.endsWith(".woff2") ||
+    url.pathname.endsWith(".webp") ||
     url.pathname.endsWith(".svg") ||
     url.pathname.endsWith(".png") ||
     url.pathname.endsWith(".ico") ||

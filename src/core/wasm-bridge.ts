@@ -6,7 +6,13 @@
  * - Node / Bun (CLI, tests): loads synchronously on first call via WebAssembly.Module.
  */
 
-import wasmAssetUrl from "./interleaf_wasm.wasm?url";
+// Browser fetches the single canonical `/interleaf_wasm.wasm` published by `sync-agentic.mjs`
+// (cache-busted via Vite-injected SHA-256 hash) so Vite never emits a duplicate 712 KB copy into `dist/assets/`.
+const wasmHash =
+  typeof import.meta !== "undefined" && typeof import.meta.env?.VITE_WASM_HASH === "string"
+    ? import.meta.env.VITE_WASM_HASH
+    : "";
+const wasmAssetUrl = wasmHash ? `/interleaf_wasm.wasm?v=${wasmHash}` : "/interleaf_wasm.wasm";
 
 interface InterleafWasmExports {
   memory: WebAssembly.Memory;
@@ -64,6 +70,11 @@ function isBrowser(): boolean {
   return typeof window !== "undefined" && typeof document !== "undefined";
 }
 
+function localWasmUrl(): URL {
+  const UrlCtor = globalThis.URL;
+  return new UrlCtor("./interleaf_wasm.wasm", import.meta.url);
+}
+
 function loadSyncNode(): InterleafWasmExports {
   const proc = (globalThis as { process?: { getBuiltinModule?: (id: string) => unknown } }).process;
   const req =
@@ -76,7 +87,7 @@ function loadSyncNode(): InterleafWasmExports {
   if (!fsMod) {
     throw new Error("Interleaf WASM not initialized. Call await initInterleafWasm() first.");
   }
-  const bytes = fsMod.readFileSync(new URL("./interleaf_wasm.wasm", import.meta.url));
+  const bytes = fsMod.readFileSync(localWasmUrl());
   const mod = new WebAssembly.Module(bytes);
   const inst = new WebAssembly.Instance(mod, {});
   return inst.exports as unknown as InterleafWasmExports;
@@ -90,7 +101,7 @@ export async function initInterleafWasm(): Promise<void> {
     if (!isBrowser()) {
       const bunGlobal = (globalThis as { Bun?: { file: (u: URL) => { arrayBuffer: () => Promise<ArrayBuffer> } } }).Bun;
       if (bunGlobal) {
-        const buf = await bunGlobal.file(new URL("./interleaf_wasm.wasm", import.meta.url)).arrayBuffer();
+        const buf = await bunGlobal.file(localWasmUrl()).arrayBuffer();
         const res = await WebAssembly.instantiate(buf, {});
         instance = res.instance.exports as unknown as InterleafWasmExports;
         return;

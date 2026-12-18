@@ -1,7 +1,11 @@
+import fs from "node:fs";
+import path from "node:path";
+import zlib from "node:zlib";
 import { Effect } from "effect";
 import { HtmlServer } from "effect/ui/html";
 import { App } from "../src/App";
 import { summarizeDiffHunks } from "../src/core/diff";
+import { decodeIlpackRaw } from "../src/core/ilpack";
 import { seedCachedBackupDiff } from "../src/storage";
 import {
   buildScopeSelectOptions,
@@ -496,5 +500,42 @@ for (const [label, vm] of [
   const node = App.view(vm, {});
   assert(node !== null && node !== undefined, `App.view failed for ${label}`);
 }
+
+// Verify lossless TypeScript ILPK v1 decoder against Brotli-11 web corpus pack when present
+const webIlpackBr = path.join(process.cwd(), "public/data/corpus-web.ilpack.br");
+if (fs.existsSync(webIlpackBr)) {
+  const rawBytes = zlib.brotliDecompressSync(fs.readFileSync(webIlpackBr));
+  const decoded = decodeIlpackRaw(new Uint8Array(rawBytes.buffer, rawBytes.byteOffset, rawBytes.byteLength));
+  assert(decoded.isFull === true, "ILPK web pack must have full flag set");
+  assert(decoded.verses.length === 31086, `ILPK verse count mismatch (${decoded.verses.length})`);
+  assert(decoded.lexicon.length === 13282, `ILPK lexicon count mismatch (${decoded.lexicon.length})`);
+  let totalAlign = 0;
+  for (const pairs of Object.values(decoded.strongsWords)) totalAlign += pairs.length;
+  assert(totalAlign === 263853, `ILPK Strong's alignment count mismatch (${totalAlign})`);
+  const gen1 = decoded.verses.find((v) => v.ref === "GEN.1.1");
+  const rev22 = decoded.verses.find((v) => v.ref === "REV.22.21");
+  assert(
+    gen1 && gen1.text.BSB.includes("In the beginning") && gen1.text.KJV.includes("In the beginning"),
+    "ILPK GEN.1.1 BSB/KJV mismatch",
+  );
+  assert(
+    rev22 && rev22.text.BSB.length > 10 && rev22.text.KJV.length > 10,
+    "ILPK REV.22.21 BSB/KJV mismatch",
+  );
+  assert(
+    decoded.complements["GEN.1"] && decoded.keyVerses["GEN.1"] && Object.keys(decoded.chapterHeadings).length > 1000,
+    "ILPK route.bible echoes, keyVerses, or chapterHeadings missing",
+  );
+}
+
+// Verify empty-chapter starters only emit Key verse first and Echo second
+const demoMod = await import("../src/demo-provider");
+await demoMod.hydrateDemoProviderFromDisk();
+const haggaiStarters = demoMod.getChapterNoteStarters("HAG.1");
+assert(haggaiStarters.length === 2, `Expected 2 starters (Key verse + Echo), got ${haggaiStarters.length}`);
+assert(
+  haggaiStarters[0]?.kind === "key" && haggaiStarters[1]?.kind === "echo",
+  `Expected [key, echo] order for HAG.1, got [${haggaiStarters.map((s) => s.kind).join(", ")}]`,
+);
 
 console.log(`PASS verify-app (${assertions} assertions)`);

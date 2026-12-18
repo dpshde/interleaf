@@ -33,7 +33,7 @@ import {
 import "./landing.css";
 
 const LANDING_FONTS_URL =
-  "https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Literata:ital,opsz,wght@0,7..72,400..600;1,7..72,400&family=Puritan:wght@400;700&family=Source+Sans+3:ital,wght@0,400;0,500;0,600;0,700;1,400&display=swap";
+  "https://fonts.googleapis.com/css2?family=Literata:ital,opsz,wght@0,7..72,400..600;1,7..72,400&family=Puritan:wght@400;700&display=swap";
 
 function ensureLandingFonts(): void {
   if (document.querySelector('link[data-interleaf-landing-fonts="1"]')) return;

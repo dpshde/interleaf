@@ -131,14 +131,14 @@ Four deliberate families, each with one strict job:
 ### Reader & App Stack (`src/styles.css`)
 | Role | Token | Family | Usage |
 |---|---|---|---|
-| Reading text | `--font-serif` | `Newsreader` (optional `Literata`) | Long-form Scripture reading (`660px` measure), verse previews |
+| Reading text | `--font-serif` | `Newsreader` (optional `Literata`) | Long-form Scripture reading (`680px` text measure inside `728px` column), verse previews |
 | UI chrome | `--font-ui` | `Source Sans 3` | Sticky reader header, Omnibox, popovers, guidance |
 | Code & refs | `--font-mono` | `JetBrains Mono` | Script Drawer, BCV refs, Strong's, query tokens, keycaps |
 
 ### Universal Typographic Rules
 - **Tabular numerals:** Always apply `font-variant-numeric: tabular-nums` to dates, match counts, line numbers, decade years, and chapter grids.
 - **Weight stability:** Never change `font-weight` between resting and active states on inline chips, tabs, or rows where doing so shifts neighbor widths.
-- **Comfortable measure:** Cap display headlines (`13.6ch`), editorial leads (`44ch`), section subheads (`60ch`), and Reader Scripture (`660px`).
+- **Comfortable measure:** Cap display headlines (`13.6ch`), editorial leads (`44ch`), section subheads (`60ch`), and Reader Scripture (`680px` text measure inside `728px` column, ~66–73 CPL at `20px`).
 
 ---
 

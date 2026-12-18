@@ -9,8 +9,8 @@
  *   badges, and the geometric Interleaf crease mark in the colophon footer.
  */
 
-import washiCreamUrl from "../../assets/plates/washi-cream.png";
-import vermilionKozoUrl from "../../assets/plates/vermilion-kozo.png";
+import washiCreamUrl from "../../assets/plates/washi-cream.webp";
+import vermilionKozoUrl from "../../assets/plates/vermilion-kozo.webp";
 import { ensureFontStylesheet } from "../study-tools-loader";
 import {
   layoutEngravedDeck,

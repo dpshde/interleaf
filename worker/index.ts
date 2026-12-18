@@ -568,6 +568,30 @@ export default {
       }
     }
 
+    // Pre-compressed Brotli-11 binary corpus pack (`/pack/corpus-web.ilpack`)
+    if (url.pathname === "/pack/corpus-web.ilpack" && isRead) {
+      const assetRes = await env.ASSETS.fetch(new Request(new URL("/data/corpus-web.ilpack.br", url.origin)));
+      if (assetRes.ok) {
+        const headers = new Headers();
+        headers.set("Content-Type", "application/octet-stream");
+        headers.set("Content-Encoding", "br");
+        headers.set("Cache-Control", "public, max-age=86400");
+        headers.set("Vary", "Accept-Encoding");
+        headers.set("Access-Control-Allow-Origin", "*");
+        const cl = assetRes.headers.get("content-length");
+        if (cl) headers.set("Content-Length", cl);
+        const etag = assetRes.headers.get("etag");
+        if (etag) headers.set("ETag", etag);
+        const init = {
+          status: 200,
+          headers,
+          encodeBody: "manual",
+        } as ResponseInit;
+        return new Response(request.method === "HEAD" ? null : assetRes.body, init);
+      }
+      return new Response("Corpus pack unavailable", { status: 404 });
+    }
+
     // OpenAPI 3.1.0 specification (`/openapi.json` and `/docs/openapi.json`, bound to active origin)
     if (url.pathname === "/openapi.json" || url.pathname === "/docs/openapi.json") {
       if (request.method === "OPTIONS") {

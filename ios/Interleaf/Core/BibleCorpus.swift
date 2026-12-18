@@ -273,20 +273,7 @@ final class BibleCorpus {
         var out: [ChapterNoteStarter] = []
         var seenRefs: Set<String> = []
 
-        if let echoRef = chapterComplements[chapKey], !echoRef.isEmpty {
-            seenRefs.insert(echoRef)
-            out.append(ChapterNoteStarter(
-                id: "echo:\(echoRef)",
-                kind: .echo,
-                ref: echoRef,
-                label: BibleCanon.humanRefLabel(echoRef),
-                badge: "\(otherTestament) echo",
-                prefill: isOT ? "Echoes [[\(echoRef)]] — " : "Rooted in [[\(echoRef)]] — "
-            ))
-        }
-
-        if let keyVerse = chapterKeyVerses[chapKey], !keyVerse.isEmpty,
-           !seenRefs.contains(keyVerse) {
+        if let keyVerse = chapterKeyVerses[chapKey], !keyVerse.isEmpty {
             seenRefs.insert(keyVerse)
             out.append(ChapterNoteStarter(
                 id: "key:\(keyVerse)",
@@ -298,18 +285,22 @@ final class BibleCorpus {
             ))
         }
 
-        for ref in chapterCrossTestament[chapKey] ?? [] {
-            guard !seenRefs.contains(ref) else { continue }
-            seenRefs.insert(ref)
+        let echoRef: String? = {
+            if let comp = chapterComplements[chapKey], !comp.isEmpty, !seenRefs.contains(comp) {
+                return comp
+            }
+            return (chapterCrossTestament[chapKey] ?? []).first { !$0.isEmpty && !seenRefs.contains($0) }
+        }()
+        if let echoRef {
+            seenRefs.insert(echoRef)
             out.append(ChapterNoteStarter(
-                id: "cross:\(ref)",
-                kind: .cross,
-                ref: ref,
-                label: BibleCanon.humanRefLabel(ref),
-                badge: otherTestament,
-                prefill: "Compare with [[\(ref)]] — "
+                id: "echo:\(echoRef)",
+                kind: .echo,
+                ref: echoRef,
+                label: BibleCanon.humanRefLabel(echoRef),
+                badge: "\(otherTestament) echo",
+                prefill: isOT ? "Echoes [[\(echoRef)]] — " : "Rooted in [[\(echoRef)]] — "
             ))
-            if out.count >= 4 { break }
         }
 
         if out.isEmpty {

@@ -176,11 +176,44 @@ assert(
 );
 const swJs = readDist("sw.js");
 assert(
-  swJs.includes('url.pathname.startsWith("/data/")') &&
-    swJs.includes("/data/corpus-bsb.json") &&
-    swJs.includes("/data/strongs-lexicon.json"),
-  "sw.js missing offline /data/ or corpus precache rules",
+  swJs.includes('url.pathname.startsWith("/pack/")') &&
+    swJs.includes('url.pathname.startsWith("/fonts/")') &&
+    swJs.includes("/pack/corpus-web.ilpack") &&
+    swJs.includes("/fonts/Newsreader-Variable.woff2"),
+  "sw.js missing offline /pack/, /fonts/, or corpus pack precache rules",
 );
+for (const font of [
+  "fonts/Newsreader-Variable.woff2",
+  "fonts/Newsreader-Italic-Variable.woff2",
+  "fonts/SourceSans3-Variable.woff2",
+  "fonts/JetBrainsMono-Variable.woff2",
+]) {
+  assert(fs.existsSync(path.join(DIST, font)), `Missing self-hosted font dist/${font}`);
+}
+const webPackBrFile = path.join(DIST, "data/corpus-web.ilpack.br");
+assert(
+  fs.existsSync(webPackBrFile),
+  "Missing Brotli-11 Web corpus pack dist/data/corpus-web.ilpack.br",
+);
+{
+  const rawPack = zlib.brotliDecompressSync(fs.readFileSync(webPackBrFile));
+  assert(
+    rawPack.length > 10 &&
+      rawPack.subarray(0, 4).toString("ascii") === "ILPK" &&
+      rawPack[4] === 1 &&
+      (rawPack[5] & 1) === 1 &&
+      rawPack.readUInt32LE(6) === rawPack.length - 10,
+    "dist/data/corpus-web.ilpack.br failed Brotli-11 ILPK v1 header/length integrity check",
+  );
+}
+const distAssetsDir = path.join(DIST, "assets");
+if (fs.existsSync(distAssetsDir)) {
+  const dupWasm = fs.readdirSync(distAssetsDir).filter((f) => f.endsWith(".wasm"));
+  assert(
+    dupWasm.length === 0,
+    `Duplicate WASM binary emitted into dist/assets/ (${dupWasm.join(", ")}); browser must fetch /interleaf_wasm.wasm directly`,
+  );
+}
 for (const icon of ["favicon.svg", "apple-touch-icon.png", "icon-192.png", "icon-512.png", "icon-maskable-512.png"]) {
   assert(fs.existsSync(path.join(DIST, icon)), `Missing PWA icon dist/${icon}`);
 }

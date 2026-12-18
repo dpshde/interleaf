@@ -4,6 +4,34 @@
 // and swift GPU-composited animations in Interleaf Paper/Ink semantic tokens.
 
 export const DOCS_CSS = `/* Interleaf Docs — Uncut Washi Sheet brand & Paper/Ink semantic tokens */
+@font-face {
+  font-family: "Newsreader";
+  src: url("/fonts/Newsreader-Variable.woff2") format("woff2");
+  font-weight: 400 700;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Newsreader";
+  src: url("/fonts/Newsreader-Italic-Variable.woff2") format("woff2");
+  font-weight: 400 700;
+  font-style: italic;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Source Sans 3";
+  src: url("/fonts/SourceSans3-Variable.woff2") format("woff2");
+  font-weight: 400 700;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("/fonts/JetBrainsMono-Variable.woff2") format("woff2");
+  font-weight: 400 700;
+  font-style: normal;
+  font-display: swap;
+}
 :root {
   color-scheme: light dark;
   --font-display: "Puritan", "Source Sans 3", -apple-system, BlinkMacSystemFont, sans-serif;

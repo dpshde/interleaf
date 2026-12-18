@@ -2,6 +2,7 @@ import { execFileSync } from "child_process";
 import crypto from "crypto";
 import fs from "fs";
 import path from "path";
+import zlib from "zlib";
 import { buildDocs } from "./build-docs.mjs";
 import { buildOpenApiSpec } from "./openapi-spec.mjs";
 
@@ -30,6 +31,15 @@ const skillBytes = copyFile("skills/interleaf/SKILL.md", "skills/interleaf/SKILL
 copyFile("skills/interleaf/SKILL.md", ".well-known/agent-skills/interleaf/SKILL.md");
 copyFile("src/core/interleaf_wasm.wasm", "interleaf_wasm.wasm");
 copyFile("scripts/interleaf-core.mjs", "interleaf-core.mjs");
+
+// 1a. Copy self-hosted subsetted Variable WOFF2 fonts into public/fonts/
+const FONTS_SRC_DIR = path.join(ROOT, "src/assets/fonts");
+if (fs.existsSync(FONTS_SRC_DIR)) {
+  for (const name of fs.readdirSync(FONTS_SRC_DIR)) {
+    if (!name.endsWith(".woff2")) continue;
+    copyFile(`src/assets/fonts/${name}`, `fonts/${name}`);
+  }
+}
 
 // 1b. Build static Interleaf Docs (/docs/*, .md mirrors, llms-full.txt, search.json)
 const builtDocs = buildDocs();
@@ -506,15 +516,17 @@ fs.writeFileSync(
 </svg>\n`,
 );
 
-// 9. Emit ultra-compact sharded data assets so initial reader load only ships Romans 8 BSB (~9 KB)
-// while any of the 66 books loads in ~25ms via `/data/bsb/{BOOK}.json` and full-Bible search loads lazily.
+// 9. Emit compact per-book BSB JSON shards (instant ~25ms chapter paint before full ILPK pack finishes)
+// and remove redundant legacy full-corpus JSON monoliths/shards now replaced by Brotli-11 ILPK.
 const DATA_DIR = path.join(PUBLIC, "data");
 const BSB_BOOKS_DIR = path.join(DATA_DIR, "bsb");
-const KJV_BOOKS_DIR = path.join(DATA_DIR, "kjv");
-const STRONGS_BOOKS_DIR = path.join(DATA_DIR, "strongs");
 ensureDir(BSB_BOOKS_DIR);
-ensureDir(KJV_BOOKS_DIR);
-ensureDir(STRONGS_BOOKS_DIR);
+fs.rmSync(path.join(DATA_DIR, "kjv"), { recursive: true, force: true });
+fs.rmSync(path.join(DATA_DIR, "strongs"), { recursive: true, force: true });
+fs.rmSync(path.join(DATA_DIR, "corpus-bsb.json"), { force: true });
+fs.rmSync(path.join(DATA_DIR, "corpus-kjv.json"), { force: true });
+fs.rmSync(path.join(DATA_DIR, "strongs-lexicon.json"), { force: true });
+fs.rmSync(path.join(DATA_DIR, "strongs-align.json"), { force: true });
 const corpusRaw = fs.readFileSync(path.join(ROOT, "src/data/corpus.json"), "utf8");
 const strongsLexiconPath = path.join(ROOT, "src/data/strongs-lexicon.json");
 const strongsLexiconRaw = fs.existsSync(strongsLexiconPath)
@@ -646,16 +658,17 @@ if (strongsAlign) {
     .map((c) => lexMap.get(c))
     .filter(Boolean);
 }
-fs.writeFileSync(
-  path.join(ROOT, "src/data/corpus-seed.json"),
-  JSON.stringify({
-    corpusVersion,
-    strongsLexicon: seedLexicon,
-    strongsWords: seedStrongsWords,
-    chapterLayout: seedLayout,
-    verses: seedVerses,
-  }),
-);
+const seedJsonPath = path.join(ROOT, "src/data/corpus-seed.json");
+const nextSeedJson = JSON.stringify({
+  corpusVersion,
+  strongsLexicon: seedLexicon,
+  strongsWords: seedStrongsWords,
+  chapterLayout: seedLayout,
+  verses: seedVerses,
+});
+if (!fs.existsSync(seedJsonPath) || fs.readFileSync(seedJsonPath, "utf8") !== nextSeedJson) {
+  fs.writeFileSync(seedJsonPath, nextSeedJson);
+}
 for (const [book, verses] of bsbByBook) {
   const payload = { verses };
   const bl = layoutByBook.get(book);
@@ -664,26 +677,6 @@ for (const [book, verses] of bsbByBook) {
   if (bh) payload.chapterHeadings = bh;
   fs.writeFileSync(path.join(BSB_BOOKS_DIR, `${book}.json`), JSON.stringify(payload));
 }
-for (const [book, map] of kjvByBook) {
-  fs.writeFileSync(path.join(KJV_BOOKS_DIR, `${book}.json`), JSON.stringify(map));
-}
-for (const [book, verses] of strongsAlignByBook) {
-  fs.writeFileSync(path.join(STRONGS_BOOKS_DIR, `${book}.json`), JSON.stringify({ verses }));
-}
-fs.writeFileSync(
-  path.join(DATA_DIR, "corpus-bsb.json"),
-  JSON.stringify({ chapterLayout: restLayout, chapterHeadings: allHeadings, verses: restVerses }),
-);
-fs.writeFileSync(path.join(DATA_DIR, "corpus-kjv.json"), JSON.stringify(kjvMap));
-if (strongsLexiconRaw) {
-  fs.writeFileSync(path.join(DATA_DIR, "strongs-lexicon.json"), strongsLexiconRaw);
-} else if (strongsAlign) {
-  fs.writeFileSync(
-    path.join(DATA_DIR, "strongs-lexicon.json"),
-    JSON.stringify({ source: strongsAlign.source, lexicon: strongsAlign.lexicon ?? [] }),
-  );
-}
-fs.rmSync(path.join(DATA_DIR, "strongs-align.json"), { force: true });
 if (fs.existsSync(path.join(ROOT, "src/data/route-bible-suggestions.json"))) {
   fs.copyFileSync(
     path.join(ROOT, "src/data/route-bible-suggestions.json"),
@@ -691,10 +684,13 @@ if (fs.existsSync(path.join(ROOT, "src/data/route-bible-suggestions.json"))) {
   );
 }
 
-// 7b. Build lossless LZMA binary corpus packs for iOS (`public/data/corpus.ilpack` + `ios/Interleaf/Resources/seed.ilpack`)
+// 7b. Build lossless binary corpus packs:
+//   - iOS: `public/data/corpus.ilpack` (LZMA-9) + `ios/Interleaf/Resources/seed.ilpack`
+//   - Web: `public/data/corpus-web.ilpack.br` (Brotli-11 of exact uncompressed ILPK stream, served at `/pack/corpus-web.ilpack`)
 {
   const packScript = path.join(ROOT, "scripts/build-ios-corpus-pack.py");
   const fullPackPath = path.join(DATA_DIR, "corpus.ilpack");
+  const webPackBrPath = path.join(DATA_DIR, "corpus-web.ilpack.br");
   const seedPackPath = path.join(ROOT, "ios/Interleaf/Resources/seed.ilpack");
   const packInputs = [
     packScript,
@@ -716,6 +712,28 @@ if (fs.existsSync(path.join(ROOT, "src/data/route-bible-suggestions.json"))) {
   if (needsPack) {
     execFileSync("python3", [packScript], { cwd: ROOT, stdio: "inherit" });
   }
+  const needsWebBr =
+    fs.existsSync(fullPackPath) &&
+    (!fs.existsSync(webPackBrPath) ||
+      fs.statSync(fullPackPath).mtimeMs > fs.statSync(webPackBrPath).mtimeMs);
+  if (needsWebBr) {
+    const rawIlpack = execFileSync(
+      "python3",
+      [
+        "-c",
+        "import lzma, sys; d = open(sys.argv[1], 'rb').read(); sys.stdout.buffer.write(d[:10] + lzma.decompress(d[10:], format=lzma.FORMAT_XZ))",
+        fullPackPath,
+      ],
+      { maxBuffer: 32 * 1024 * 1024 },
+    );
+    const webBr = zlib.brotliCompressSync(rawIlpack, {
+      params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 11 },
+    });
+    fs.writeFileSync(webPackBrPath, webBr);
+    console.log(
+      `Built corpus-web.ilpack.br (${webBr.length.toLocaleString()} bytes Brotli-11 from ${rawIlpack.length.toLocaleString()} bytes raw ILPK)`,
+    );
+  }
 }
 
 // 8. Cloudflare static headers for clean agent content-types & CORS
@@ -733,12 +751,21 @@ fs.writeFileSync(
     "/assets/*",
     "  Cache-Control: public, max-age=31536000, immutable",
     "",
+    "/fonts/*",
+    "  Cache-Control: public, max-age=31536000, immutable",
+    "  Access-Control-Allow-Origin: *",
+    "",
     "/data/*",
     "  Content-Type: application/json; charset=utf-8",
     "  Cache-Control: public, max-age=86400",
     "  Access-Control-Allow-Origin: *",
     "",
     "/data/*.ilpack",
+    "  Content-Type: application/octet-stream",
+    "  Cache-Control: public, max-age=86400",
+    "  Access-Control-Allow-Origin: *",
+    "",
+    "/data/corpus-web.ilpack.br",
     "  Content-Type: application/octet-stream",
     "  Cache-Control: public, max-age=86400",
     "  Access-Control-Allow-Origin: *",

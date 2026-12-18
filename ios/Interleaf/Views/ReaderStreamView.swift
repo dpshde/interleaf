@@ -864,62 +864,64 @@ private struct ChapterNoteStarterCardView: View {
             .padding(.top, 9)
             .padding(.bottom, 4)
 
-            // Unboxed hairline-divided serif ledger (Echo & Key verse side by side)
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 0) {
-                    ForEach(Array(starters.enumerated()), id: \.element.id) { idx, starter in
-                        let isEcho = starter.kind == .echo
-                        let isActive = activeStarterId == starter.id
+            // Full-width hairline-divided serif ledger (Key verse first, OT/NT echo second)
+            HStack(spacing: 0) {
+                ForEach(Array(starters.enumerated()), id: \.element.id) { idx, starter in
+                    let isEcho = starter.kind == .echo
+                    let isActive = activeStarterId == starter.id
 
-                        if idx > 0 {
-                            Rectangle()
-                                .fill(palette.border)
-                                .frame(width: 0.75, height: 28)
-                        }
-
-                        Button {
-                            if starter.ref != nil {
-                                InterleafHaptics.select()
-                                withAnimation(.easeOut(duration: 0.16)) {
-                                    activeStarterId = isActive ? nil : starter.id
-                                }
-                            } else {
-                                onStartNote(starter)
-                            }
-                        } label: {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(starter.badge.uppercased())
-                                    .font(InterleafFonts.ui(9.5, weight: .semibold))
-                                    .tracking(0.65)
-                                    .foregroundStyle(
-                                        isActive || isEcho ? palette.accentInk : palette.inkFaint
-                                    )
-                                Text(starter.label)
-                                    .font(InterleafFonts.serif(15.5, weight: isActive || isEcho ? .semibold : .medium))
-                                    .foregroundStyle(
-                                        isActive || isEcho ? palette.accentInk : palette.ink
-                                    )
-                            }
-                            .padding(.leading, idx == 0 ? 2 : 13)
-                            .padding(.trailing, 13)
-                            .padding(.vertical, 8)
-                            .background(
-                                isActive
-                                    ? (isEcho ? palette.accentSoft : palette.subtle)
-                                    : Color.clear
-                            )
-                            .overlay(alignment: .bottom) {
-                                if isActive {
-                                    Rectangle()
-                                        .fill(palette.accent)
-                                        .frame(height: 2)
-                                }
-                            }
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Preview \(starter.label), \(starter.badge)")
+                    if idx > 0 {
+                        Rectangle()
+                            .fill(palette.border)
+                            .frame(width: 0.75, height: 28)
                     }
+
+                    Button {
+                        if starter.ref != nil {
+                            InterleafHaptics.select()
+                            withAnimation(.easeOut(duration: 0.16)) {
+                                activeStarterId = isActive ? nil : starter.id
+                            }
+                        } else {
+                            onStartNote(starter)
+                        }
+                    } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(starter.badge.uppercased())
+                                .font(InterleafFonts.ui(9.5, weight: .semibold))
+                                .tracking(0.65)
+                                .foregroundStyle(
+                                    isActive || isEcho ? palette.accentInk : palette.inkFaint
+                                )
+                                .lineLimit(1)
+                            Text(starter.label)
+                                .font(InterleafFonts.serif(15.5, weight: isActive || isEcho ? .semibold : .medium))
+                                .foregroundStyle(
+                                    isActive || isEcho ? palette.accentInk : palette.ink
+                                )
+                                .lineLimit(1)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.leading, idx == 0 ? 8 : 13)
+                        .padding(.trailing, 13)
+                        .padding(.vertical, 9)
+                        .background(
+                            isActive
+                                ? (isEcho ? palette.accentSoft : palette.subtle)
+                                : Color.clear
+                        )
+                        .overlay(alignment: .bottom) {
+                            if isActive {
+                                Rectangle()
+                                    .fill(palette.accent)
+                                    .frame(height: 2)
+                            }
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .frame(maxWidth: .infinity)
+                    .accessibilityLabel("Preview \(starter.label), \(starter.badge)")
                 }
             }
 

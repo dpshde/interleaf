@@ -825,7 +825,7 @@ export function mountGraphView(root: HTMLElement): void {
     try {
       const rendered = render(getMermaidSource(data), {
         fontFamily: "Plus Jakarta Sans, -apple-system, sans-serif",
-        fontFamilyMono: "IBM Plex Mono, ui-monospace, monospace",
+        fontFamilyMono: "JetBrains Mono, ui-monospace, monospace",
         fontSize: 13,
         padding: 20,
       });

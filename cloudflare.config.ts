@@ -26,6 +26,7 @@ export default defineConfig(({ mode }) => ({
       runWorkerFirst: [
         "/*",
         "!/assets/*",
+        "!/fonts/*",
         "!/data/*",
         "!/vectors/*",
         "!/examples/*",

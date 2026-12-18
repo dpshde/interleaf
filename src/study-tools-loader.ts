@@ -6,18 +6,19 @@ let loadedTools: StudyTools | null = null;
 let loadPromise: Promise<StudyTools> | null = null;
 const loadedFonts = new Set<string>();
 
-const FONT_URLS: Readonly<Record<"mono" | "literata", string>> = {
-  mono: "https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&display=swap",
+const FONT_URLS: Readonly<Partial<Record<"mono" | "literata", string>>> = {
+  // JetBrains Mono is self-hosted in /fonts/JetBrainsMono-Variable.woff2.
   literata:
     "https://fonts.googleapis.com/css2?family=Literata:ital,opsz,wght@0,7..72,400..500;1,7..72,400..500&display=swap",
 };
 
 export function ensureFontStylesheet(family: "mono" | "literata"): void {
-  if (typeof document === "undefined" || loadedFonts.has(family)) return;
+  const url = FONT_URLS[family];
+  if (!url || typeof document === "undefined" || loadedFonts.has(family)) return;
   loadedFonts.add(family);
   const link = document.createElement("link");
   link.rel = "stylesheet";
-  link.href = FONT_URLS[family];
+  link.href = url;
   document.head.appendChild(link);
 }
 
