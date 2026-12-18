@@ -36,6 +36,8 @@ interface InterleafWasmExports {
   wasm_safe_canonicalize_document(ptr: number, len: number): number;
   wasm_has_semantic_leaf_changes(ptr: number, len: number): number;
   wasm_prepare_semantic_leaf_diff_pair(ptr: number, len: number): number;
+  wasm_describe_leaf_commit(ptr: number, len: number): number;
+  wasm_resolve_commit_message(ptr: number, len: number): number;
   wasm_order_document(ptr: number, len: number): number;
   wasm_combine_documents(ptr: number, len: number): number;
   wasm_detect_import_format(ptr: number, len: number): number;
@@ -151,6 +153,8 @@ export type WasmFnName =
   | "wasm_safe_canonicalize_document"
   | "wasm_has_semantic_leaf_changes"
   | "wasm_prepare_semantic_leaf_diff_pair"
+  | "wasm_describe_leaf_commit"
+  | "wasm_resolve_commit_message"
   | "wasm_order_document"
   | "wasm_combine_documents"
   | "wasm_detect_import_format"

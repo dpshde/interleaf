@@ -13,7 +13,7 @@ import {
 } from "../storage";
 import { formatActorDisplay } from "../core/actor-display";
 import { computeLayersSignature } from "../core/github-sync";
-import { hasSemanticLeafChanges } from "../core/workspace";
+import { hasSemanticLeafChanges, resolveCommitMessage } from "../core/workspace";
 import {
   buildVerseRange,
   expandRefToVerses,
@@ -1287,9 +1287,16 @@ export function appendCommitIfChanged(
     return [...commits];
   }
   const nowSec = Math.floor(Date.now() / 1000);
+  const resolvedMessage = resolveCommitMessage(
+    last?.source ?? null,
+    source,
+    message,
+    "study.leaf",
+    false,
+  );
   const next: StudyCommit = {
     id: `c:${nowSec}:${commits.length + 1}`,
-    message: message.trim() || "Study snapshot",
+    message: resolvedMessage || "Study snapshot",
     timestampSec: nowSec,
     source,
     layers: [...layers],

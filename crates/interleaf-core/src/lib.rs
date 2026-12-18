@@ -1,3 +1,4 @@
+pub mod commit_diff;
 pub mod json;
 pub mod mutations;
 pub mod parser;
@@ -6,6 +7,12 @@ pub mod refs;
 pub mod v11n_eng;
 pub mod workspace;
 
+pub use commit_diff::{
+    collapse_readable_refs, describe_leaf_commit, describe_leaf_commit_to_json,
+    diff_leaf_for_commit, format_readable_ref, is_auto_or_generic_commit_message,
+    resolve_commit_message, HeaderChange, LeafCommitDescription, LeafCommitDiff, MarkEntry,
+    NoteEntry, ReadEntry, XrefEntry,
+};
 pub use json::{
     parse_json, push_hex4, push_json_escaped, push_json_opt_str, push_json_str_array,
     push_json_usize, JsonVal,
@@ -30,7 +37,7 @@ pub use query::{
     ComputedRuleMark, CorpusIndex, CorpusVerse, QueryOrderBy, QueryResult, QueryResultItem,
 };
 pub use refs::{
-    book_matches_section, book_sections, books_catalog_json, build_verse_range,
+    book_matches_section, book_sections, book_short_label, books_catalog_json, build_verse_range,
     classify_ref_scope, compare_canonical_ref, expand_ref_to_verses, extract_inline_refs,
     human_ref_label, is_valid_section_name, lookup_book, parse_ref, parsed_ref_to_json,
     ref_in_scope, ref_overlaps, BookMeta, ParsedRef, BOOKS,
@@ -1069,5 +1076,70 @@ rule "Tag Romans 8 marks"
         }
         let substantive = apply_gui_mark(ordered_src, "ROM.8.2", "blue", "human:dylan");
         assert!(has_semantic_leaf_changes(ordered_src, &substantive));
+    }
+
+    #[test]
+    fn semantic_commit_diff_and_message_resolution() {
+        let base_no_title = "v11n eng\nby human:dylan\n\n@ROM.8.1\n  mark gold [date 2026-10-24]\n";
+        let with_title = "title \"DPS Study Bible\"\nv11n eng\nby human:dylan\n\n@ROM.8.1\n  mark gold [date 2026-10-24]\n";
+        let title_desc = describe_leaf_commit(Some(base_no_title), with_title, "study.leaf");
+        assert!(title_desc.has_changes);
+        assert_eq!(title_desc.subject, "Set title to \"DPS Study Bible\"");
+        assert_eq!(title_desc.body, vec!["+ title: \"DPS Study Bible\""]);
+
+        assert_eq!(
+            resolve_commit_message(Some(base_no_title), with_title, Some("Order script: Date added"), "study.leaf", false),
+            "Set title to \"DPS Study Bible\""
+        );
+        assert_eq!(
+            resolve_commit_message(Some(base_no_title), with_title, Some("Romans 8 study"), "study.leaf", false),
+            "Romans 8 study"
+        );
+
+        let renamed = with_title.replace("DPS Study Bible", "Dylan Study Bible");
+        assert_eq!(
+            describe_leaf_commit(Some(with_title), &renamed, "study.leaf").subject,
+            "Rename library to \"Dylan Study Bible\""
+        );
+
+        let tagged_a = "title \"DPS\"\nv11n eng\nby human:dylan\n\n@ACT.20.7\n  mark underline #saved #route-bible [date 2026-10-24]\n@ROM.8.1\n  mark gold [date 2026-10-24]\n";
+        let tagged_b = "title \"DPS\"\nv11n eng\nby human:dylan\n\n@ROM.8.1\n  mark gold [date 2026-10-24]\n@ACT.20.7\n  mark underline #route-bible #saved [date 2026-10-24]\n";
+        let noop_desc = describe_leaf_commit(Some(tagged_a), tagged_b, "study.leaf");
+        assert!(!noop_desc.has_changes && noop_desc.total_changes == 0);
+
+        let added_mark = format!("{tagged_a}\n@ROM.8.28\n  mark gold #route-bible [date 2026-12-17]\n");
+        let mark_desc = describe_leaf_commit(Some(tagged_a), &added_mark, "study.leaf");
+        assert_eq!(mark_desc.subject, "Mark Rom 8:28 (gold)");
+        assert!(mark_desc.message.contains("+ mark gold @ROM.8.28 #route-bible"));
+
+        let recolored = added_mark.replace("mark gold #route-bible", "mark blue #route-bible");
+        assert_eq!(
+            describe_leaf_commit(Some(&added_mark), &recolored, "study.leaf").subject,
+            "Update mark Rom 8:28 (gold -> blue)"
+        );
+
+        let with_reads = format!(
+            "{tagged_a}\n@PSA.1\n  read 2026-12-17 [plan \"M'Cheyne\"]\n@GEN.3\n  read 2026-12-17 [plan \"M'Cheyne\"]\n@GEN.1\n  read 2026-12-17 [plan \"M'Cheyne\"]\n@GEN.2\n  read 2026-12-17 [plan \"M'Cheyne\"]\n"
+        );
+        assert_eq!(
+            describe_leaf_commit(Some(tagged_a), &with_reads, "study.leaf").subject,
+            "Read Gen 1-3, Ps 1 (M'Cheyne)"
+        );
+
+        let with_note = format!("{tagged_a}\n@ROM.8.28\n  note:\n    - God works all things together for good\n");
+        assert_eq!(
+            describe_leaf_commit(Some(tagged_a), &with_note, "study.leaf").subject,
+            "Note Rom 8:28: God works all things together for good"
+        );
+        let edited_note = with_note.replace("God works all things together for good", "Sovereign grace in every trial");
+        assert_eq!(
+            describe_leaf_commit(Some(&with_note), &edited_note, "study.leaf").subject,
+            "Edit note Rom 8:28: Sovereign grace in every trial"
+        );
+
+        let mixed = format!("{added_mark}\n@ROM.8.28\n  note \"Providence in suffering\"\n@GEN.1\n  read 2026-12-17\n");
+        let mixed_desc = describe_leaf_commit(Some(tagged_a), &mixed, "study.leaf");
+        assert!(mixed_desc.subject.starts_with("Study: +1 mark, +1 note, +1 read"));
+        assert!(mixed_desc.subject.chars().count() <= 72);
     }
 }

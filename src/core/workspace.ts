@@ -155,6 +155,110 @@ export function summarizeSemanticLeafDiff(
   return summarizeDiff(pair.before, pair.after, contextLines);
 }
 
+export interface LeafCommitCounts {
+  readonly header: number;
+  readonly readsAdded: number;
+  readonly readsRemoved: number;
+  readonly marksAdded: number;
+  readonly marksUpdated: number;
+  readonly marksRemoved: number;
+  readonly notesAdded: number;
+  readonly notesUpdated: number;
+  readonly notesRemoved: number;
+  readonly xrefsAdded: number;
+  readonly xrefsRemoved: number;
+  readonly chainsAdded: number;
+  readonly chainsUpdated: number;
+  readonly chainsRemoved: number;
+  readonly rulesAdded: number;
+  readonly rulesUpdated: number;
+  readonly rulesRemoved: number;
+}
+
+export interface LeafCommitDescription {
+  readonly subject: string;
+  readonly body: readonly string[];
+  readonly message: string;
+  readonly hasChanges: boolean;
+  readonly isInitial: boolean;
+  readonly totalChanges: number;
+  readonly headerChanges: readonly {
+    readonly field: "title" | "by" | "v11n";
+    readonly before: string;
+    readonly after: string;
+  }[];
+  readonly counts: LeafCommitCounts;
+}
+
+/**
+ * Generates a semantic commit description (`subject` + optional structured `body`)
+ * from the true `.leaf` AST delta via the single-source Rust engine (`crates/interleaf-core`).
+ */
+export function describeLeafCommit(
+  before: string | null,
+  after: string,
+  path = "study.leaf",
+): LeafCommitDescription {
+  const out = callWasm("wasm_describe_leaf_commit", JSON.stringify({ before, after, path }));
+  return JSON.parse(out) as LeafCommitDescription;
+}
+
+/**
+ * Resolves the authoritative commit message via Rust `interleaf-core`: preserves real
+ * user-authored messages and replaces empty, generic, or legacy misleading auto-labels
+ * (such as `Order script: Date added`, `Manual snapshot`, or `Update study.leaf`) with
+ * the actual semantic diff summary.
+ */
+export function resolveCommitMessage(
+  before: string | null,
+  after: string,
+  explicitMessage?: string | null,
+  path = "study.leaf",
+  includeBody = false,
+): string {
+  return callWasm(
+    "wasm_resolve_commit_message",
+    JSON.stringify({
+      before,
+      after,
+      message: explicitMessage ?? null,
+      path,
+      includeBody,
+    }),
+  );
+}
+
+/**
+ * Cleans persisted oldest-first commit history: drops consecutive non-substantive reorder/format
+ * commits and replaces legacy misleading auto-labels (`Order script: ...`, `Format .leaf`, etc.)
+ * with honest semantic summaries derived from each commit's real `.leaf` diff.
+ */
+export function sanitizeStudyCommits<
+  T extends { readonly message: string; readonly source: string; readonly layers: readonly unknown[] },
+>(commits: readonly T[], layersSigFn?: (layers: T["layers"]) => string): T[] {
+  if (commits.length === 0) return [];
+  const kept: T[] = [];
+  for (const commit of commits) {
+    const prev = kept[kept.length - 1];
+    if (
+      prev &&
+      !hasSemanticLeafChanges(prev.source, commit.source) &&
+      (!layersSigFn || layersSigFn(prev.layers) === layersSigFn(commit.layers))
+    ) {
+      continue;
+    }
+    const cleanMsg = resolveCommitMessage(
+      prev ? prev.source : null,
+      commit.source,
+      commit.message,
+      "study.leaf",
+      false,
+    );
+    kept.push(cleanMsg === commit.message ? commit : { ...commit, message: cleanMsg });
+  }
+  return kept;
+}
+
 /**
  * Collapses one or more `.leaf` files into ONE canonical, deduplicated `.leaf` file
  * via the Rust WASM engine.

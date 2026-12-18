@@ -28,6 +28,7 @@ import {
 } from "./core/shortcuts";
 import { formatActorDisplay } from "./core/actor-display";
 import { makeBlankLeafSource } from "./core/github-sync";
+import { sanitizeStudyCommits } from "./core/workspace";
 import { PRESETS } from "./core/presets";
 import { defaultShareTitle, type ShareScopeKind } from "./core/share";
 import {
@@ -80,6 +81,7 @@ import {
   initialStreamFor,
   interleafBrandIcon,
   isGitHubConnected,
+  layersSignature,
   loadBooksForChapters,
   type Model,
   Msg,
@@ -999,7 +1001,7 @@ export const App = AppDef.make({
     const startFont = saved?.font ?? "newsreader";
     const startCommits =
       saved?.commits && saved.commits.length > 0
-        ? [...saved.commits]
+        ? sanitizeStudyCommits(saved.commits, layersSignature)
         : [
             {
               id: "c:init",
@@ -1144,7 +1146,7 @@ export const App = AppDef.make({
           Msg.VaultHydrated({
             source: res.workspace?.source ?? null,
             layers: res.workspace?.layers ? [...res.workspace.layers] : [],
-            commits: res.commits.length > 0 ? [...res.commits] : [],
+            commits: res.commits.length > 0 ? sanitizeStudyCommits(res.commits, layersSignature) : [],
             oauthEnabled: res.oauthEnabled,
             connection: res.connection,
             obsidianFolder: res.obsidianFolder,

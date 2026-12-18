@@ -4,13 +4,14 @@ use interleaf_core::json::{
 use interleaf_core::{
     apply_mutation_json, apply_tag_rules_with_corpus, books_catalog_json, build_verse_range,
     canonicalize_document, combine_documents_to_source, compare_canonical_ref,
-    computed_rule_marks_to_json, eng_book_verse_counts, evaluate_query_with_index,
-    evaluate_rules_with_corpus, expand_ref_to_verses, format_document, has_semantic_leaf_changes,
-    human_ref_label, lift_query, merge_documents, merge_leaf_for_sync, order_document_with_history,
-    parse_document, parse_query_parts_json, parse_ref, parsed_document_from_json,
-    parsed_ref_to_json, prepare_semantic_leaf_diff_pair, ref_in_scope, safe_canonicalize_document,
-    serialize_document, validate_where_expr, CombineOptions, CommitHistorySnapshot, CorpusIndex,
-    LeafSourceFile, OrderMode, ParsedDocument, BOOKS,
+    computed_rule_marks_to_json, describe_leaf_commit, describe_leaf_commit_to_json,
+    eng_book_verse_counts, evaluate_query_with_index, evaluate_rules_with_corpus,
+    expand_ref_to_verses, format_document, has_semantic_leaf_changes, human_ref_label, lift_query,
+    merge_documents, merge_leaf_for_sync, order_document_with_history, parse_document,
+    parse_query_parts_json, parse_ref, parsed_document_from_json, parsed_ref_to_json,
+    prepare_semantic_leaf_diff_pair, ref_in_scope, resolve_commit_message,
+    safe_canonicalize_document, serialize_document, validate_where_expr, CombineOptions,
+    CommitHistorySnapshot, CorpusIndex, LeafSourceFile, OrderMode, ParsedDocument, BOOKS,
 };
 use interleaf_import::{
     export_to_csv, export_to_html, export_to_json, export_to_markdown, import_to_leaf,
@@ -171,6 +172,33 @@ pub extern "C" fn interleaf_prepare_semantic_leaf_diff_pair(input_json: *const c
     push_json_escaped(&mut out, &a);
     out.push('}');
     string_to_cptr(out)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn interleaf_describe_leaf_commit(input_json: *const c_char) -> *mut c_char {
+    let raw = cstr_to_str(input_json);
+    let Ok(val) = parse_json(raw) else {
+        return string_to_cptr(r#"{"subject":"Update study.leaf","body":[],"message":"Update study.leaf","hasChanges":false,"isInitial":false,"totalChanges":0,"headerChanges":[],"counts":{}}"#.to_string());
+    };
+    let before = val.get("before").and_then(JsonVal::as_str);
+    let after = val.get("after").and_then(JsonVal::as_str).unwrap_or("");
+    let path = val.get("path").and_then(JsonVal::as_str).unwrap_or("study.leaf");
+    let desc = describe_leaf_commit(before, after, path);
+    string_to_cptr(describe_leaf_commit_to_json(&desc))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn interleaf_resolve_commit_message(input_json: *const c_char) -> *mut c_char {
+    let raw = cstr_to_str(input_json);
+    let Ok(val) = parse_json(raw) else {
+        return string_to_cptr("Update study.leaf".to_string());
+    };
+    let before = val.get("before").and_then(JsonVal::as_str);
+    let after = val.get("after").and_then(JsonVal::as_str).unwrap_or("");
+    let explicit = val.get("message").and_then(JsonVal::as_str);
+    let path = val.get("path").and_then(JsonVal::as_str).unwrap_or("study.leaf");
+    let include_body = val.get("includeBody").and_then(JsonVal::as_bool).unwrap_or(false);
+    string_to_cptr(resolve_commit_message(before, after, explicit, path, include_body))
 }
 
 #[unsafe(no_mangle)]

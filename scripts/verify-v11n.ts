@@ -97,6 +97,18 @@ assert(
   !tsWorkspace.includes("function canonicalizeForSemanticDiff"),
   "src/core/workspace.ts must delegate semantic diffing to Rust WASM (no duplicate canonicalizeForSemanticDiff)",
 );
+const workerDiff = readRepoFile("worker/cold-backup-diff.ts");
+for (const forbidden of [
+  "BOOK_SHORT",
+  "function buildFocusedSubject",
+  "function pairUpdates",
+  "function markSig",
+]) {
+  assert(
+    !workerDiff.includes(forbidden),
+    `worker/cold-backup-diff.ts must delegate semantic commit diffing to Rust WASM (found '${forbidden}')`,
+  );
+}
 
 // 6. Runtime single-source-of-truth checks via WASM bridge.
 await initInterleafWasm();

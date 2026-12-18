@@ -811,16 +811,21 @@ final class ReaderStore {
 
     @discardableResult
     func appendCommit(message: String) -> Bool {
-        let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return false }
         if let latest = commits.first,
            !InterleafFFI.hasSemanticLeafChanges(before: latest.source, after: source),
            latest.layers == layers {
             return false
         }
+        let resolved = InterleafFFI.resolveCommitMessage(
+            before: commits.first?.source,
+            after: source,
+            explicitMessage: message,
+            path: Self.primaryFileName,
+            includeBody: false
+        )
         let commit = StudyCommit(
             id: "c:\(Int(Date().timeIntervalSince1970)):\(UUID().uuidString.prefix(4))",
-            message: trimmed,
+            message: resolved,
             timestampSec: Int(Date().timeIntervalSince1970),
             source: source,
             layers: layers
@@ -832,17 +837,38 @@ final class ReaderStore {
     }
 
     /// Removes legacy cosmetic-only snapshots (such as pure block reorderings or tag-order swaps)
-    /// while preserving the oldest baseline and every substantively changed snapshot.
+    /// and relabels legacy misleading auto-messages (such as `"Order script: Date added"`) using
+    /// the single-source Rust semantic commit describer while preserving real human messages.
     static func pruneNonSubstantiveCommits(_ rawNewestFirst: [StudyCommit]) -> [StudyCommit] {
-        guard rawNewestFirst.count > 1 else { return rawNewestFirst }
+        guard !rawNewestFirst.isEmpty else { return [] }
         var keptOldestFirst: [StudyCommit] = []
         for commit in rawNewestFirst.reversed() {
-            if let prev = keptOldestFirst.last,
+            let prev = keptOldestFirst.last
+            if let prev,
                !InterleafFFI.hasSemanticLeafChanges(before: prev.source, after: commit.source),
                prev.layers == commit.layers {
                 continue
             }
-            keptOldestFirst.append(commit)
+            let resolved = InterleafFFI.resolveCommitMessage(
+                before: prev?.source,
+                after: commit.source,
+                explicitMessage: commit.message,
+                path: Self.primaryFileName,
+                includeBody: false
+            )
+            if resolved != commit.message {
+                keptOldestFirst.append(
+                    StudyCommit(
+                        id: commit.id,
+                        message: resolved,
+                        timestampSec: commit.timestampSec,
+                        source: commit.source,
+                        layers: commit.layers
+                    )
+                )
+            } else {
+                keptOldestFirst.append(commit)
+            }
         }
         return keptOldestFirst.reversed()
     }
@@ -1095,7 +1121,7 @@ final class ReaderStore {
            let decoded = try? JSONDecoder().decode([StudyCommit].self, from: data) {
             let pruned = Self.pruneNonSubstantiveCommits(decoded)
             self.commits = pruned
-            if pruned.count != decoded.count {
+            if pruned != decoded {
                 persistCommits()
             }
         }

@@ -57,7 +57,7 @@ import {
   type ObsidianSyncOutcome,
 } from "./core/obsidian-sync";
 import { mergeLeafForSync } from "./core/sync-merge";
-import { hasSemanticLeafChanges } from "./core/workspace";
+import { hasSemanticLeafChanges, resolveCommitMessage } from "./core/workspace";
 import {
   demoStudyProvider,
   loadBookBsb,
@@ -1338,7 +1338,13 @@ export const PullGitHubStudy = Command.make(
           pulledCfg,
           mergeRes.merged,
           layersToPush,
-          mergeRes.strategy === "fast-forward-local" ? "Update study.leaf" : "Sync & merge study.leaf",
+          resolveCommitMessage(
+            pull.content,
+            mergeRes.merged,
+            null,
+            pulledCfg.path || "study.leaf",
+            true,
+          ),
           { formatFn },
         );
         activeGitHubConfig = pushed.config;
@@ -1946,7 +1952,9 @@ export async function exportGitBundleFile(args: {
     layersKey(last.layers) !== layersKey(args.currentLayers)
   ) {
     list.push({
-      message: last ? "Working snapshot" : "Initial study snapshot",
+      message: last
+        ? resolveCommitMessage(last.source, args.currentSource, null, "study.leaf", true)
+        : "Initial study snapshot",
       timestampSec: Math.floor(Date.now() / 1000),
       authorName: cleanAuthor,
       authorEmail,

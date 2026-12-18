@@ -25,7 +25,7 @@ import {
 } from "../storage";
 import { parseRef } from "../core/bible";
 import { computeLayersSignature, sanitizeLayerFilename } from "../core/github-sync";
-import { hasSemanticLeafChanges, orderDocument } from "../core/workspace";
+import { hasSemanticLeafChanges, orderDocument, resolveCommitMessage } from "../core/workspace";
 import { parseDocument } from "../core/parser";
 import { PRESETS } from "../core/presets";
 import type { StudyTools } from "../study-tools-types";
@@ -415,15 +415,24 @@ export const syncHandlers: AppHandlerMap<SyncMsgTag> = {
   ToggleCommitDiff: ($, { id }) =>
     $.evolve({ expandedCommitId: $.model.expandedCommitId === id ? null : id }),
   SaveCommitSnapshot: ($) => {
-    const msg = $.model.commitDraft.trim() || "Update study.leaf";
-    const nextCommits = appendCommitIfChanged($.model.commits, msg, $.model.source, $.model.layers);
+    const prevSource = $.model.commits[$.model.commits.length - 1]?.source ?? null;
+    const explicitDraft = $.model.commitDraft.trim();
+    const localMsg = resolveCommitMessage(prevSource, $.model.source, explicitDraft, "study.leaf", false);
+    const gitMsg = resolveCommitMessage(
+      $.model.ghSyncedSource ?? prevSource,
+      $.model.source,
+      explicitDraft,
+      $.model.ghPath || "study.leaf",
+      true,
+    );
+    const nextCommits = appendCommitIfChanged($.model.commits, localMsg, $.model.source, $.model.layers);
     const cmds: AppCmd[] = [persistCmd({ ...$.model, commits: nextCommits })];
     if (isGitHubConnected($.model)) {
       cmds.push(
         PushGitHubStudy.make({
           localSource: $.model.source,
           layers: [...$.model.layers],
-          message: msg,
+          message: gitMsg,
         }).pipe(Command.map(mapSyncOutcome)),
       );
     }
@@ -810,7 +819,13 @@ export const syncHandlers: AppHandlerMap<SyncMsgTag> = {
       PushGitHubStudy.make({
         localSource: $.model.source,
         layers: [...$.model.layers],
-        message: "Update study.leaf",
+        message: resolveCommitMessage(
+          $.model.ghSyncedSource,
+          $.model.source,
+          null,
+          $.model.ghPath || "study.leaf",
+          true,
+        ),
       }).pipe(Command.map(mapSyncOutcome)),
     );
   },

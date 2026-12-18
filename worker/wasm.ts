@@ -17,6 +17,11 @@ interface WorkerWasmExports {
   wasm_parse_document(ptr: number, len: number): number;
   wasm_format_document(ptr: number, len: number): number;
   wasm_canonicalize_document(ptr: number, len: number): number;
+  wasm_safe_canonicalize_document(ptr: number, len: number): number;
+  wasm_has_semantic_leaf_changes(ptr: number, len: number): number;
+  wasm_prepare_semantic_leaf_diff_pair(ptr: number, len: number): number;
+  wasm_describe_leaf_commit(ptr: number, len: number): number;
+  wasm_resolve_commit_message(ptr: number, len: number): number;
   wasm_serialize_document(ptr: number, len: number): number;
   wasm_merge_leaf_for_sync(ptr: number, len: number): number;
   wasm_evaluate_query(ptr: number, len: number): number;
@@ -32,6 +37,11 @@ type WorkerWasmFn =
   | "wasm_parse_document"
   | "wasm_format_document"
   | "wasm_canonicalize_document"
+  | "wasm_safe_canonicalize_document"
+  | "wasm_has_semantic_leaf_changes"
+  | "wasm_prepare_semantic_leaf_diff_pair"
+  | "wasm_describe_leaf_commit"
+  | "wasm_resolve_commit_message"
   | "wasm_serialize_document"
   | "wasm_merge_leaf_for_sync"
   | "wasm_evaluate_query"
@@ -195,6 +205,79 @@ export function formatDocumentWasm(source: string): string {
 
 export function canonicalizeDocumentWasm(source: string): string {
   return callWorkerWasm("wasm_canonicalize_document", source);
+}
+
+export function safeCanonicalizeDocumentWasm(source: string): string {
+  return callWorkerWasm("wasm_safe_canonicalize_document", source);
+}
+
+export function hasSemanticLeafChangesWasm(before: string, after: string): boolean {
+  if (before === after) return false;
+  return callWorkerWasm("wasm_has_semantic_leaf_changes", JSON.stringify({ before, after })) === "1";
+}
+
+export interface WorkerLeafCommitCounts {
+  readonly header: number;
+  readonly readsAdded: number;
+  readonly readsRemoved: number;
+  readonly marksAdded: number;
+  readonly marksUpdated: number;
+  readonly marksRemoved: number;
+  readonly notesAdded: number;
+  readonly notesUpdated: number;
+  readonly notesRemoved: number;
+  readonly xrefsAdded: number;
+  readonly xrefsRemoved: number;
+  readonly chainsAdded: number;
+  readonly chainsUpdated: number;
+  readonly chainsRemoved: number;
+  readonly rulesAdded: number;
+  readonly rulesUpdated: number;
+  readonly rulesRemoved: number;
+}
+
+export interface WorkerLeafCommitDescription {
+  readonly subject: string;
+  readonly body: readonly string[];
+  readonly message: string;
+  readonly hasChanges: boolean;
+  readonly isInitial: boolean;
+  readonly totalChanges: number;
+  readonly headerChanges: readonly {
+    readonly field: "title" | "by" | "v11n";
+    readonly before: string;
+    readonly after: string;
+  }[];
+  readonly counts: WorkerLeafCommitCounts;
+}
+
+export function describeLeafCommitWasm(
+  before: string | null,
+  after: string,
+  path = "study.leaf",
+): WorkerLeafCommitDescription {
+  return JSON.parse(
+    callWorkerWasm("wasm_describe_leaf_commit", JSON.stringify({ before, after, path })),
+  ) as WorkerLeafCommitDescription;
+}
+
+export function resolveCommitMessageWasm(
+  before: string | null,
+  after: string,
+  explicitMessage?: string | null,
+  path = "study.leaf",
+  includeBody = false,
+): string {
+  return callWorkerWasm(
+    "wasm_resolve_commit_message",
+    JSON.stringify({
+      before,
+      after,
+      message: explicitMessage ?? null,
+      path,
+      includeBody,
+    }),
+  );
 }
 
 export function serializeDocumentWasm(doc: {

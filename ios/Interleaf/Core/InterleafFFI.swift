@@ -84,6 +84,70 @@ enum InterleafFFI {
         return (pair.before, pair.after)
     }
 
+    struct LeafCommitDescription: Codable, Sendable {
+        let subject: String
+        let body: [String]
+        let message: String
+        let hasChanges: Bool
+        let isInitial: Bool
+        let totalChanges: Int
+    }
+
+    static func describeLeafCommit(
+        before: String?,
+        after: String,
+        path: String = "study.leaf"
+    ) -> LeafCommitDescription {
+        var payload: [String: Any] = ["after": after, "path": path]
+        if let before { payload["before"] = before }
+        guard let str = encodeJSON(payload) else {
+            return LeafCommitDescription(
+                subject: "Update \(path)",
+                body: [],
+                message: "Update \(path)",
+                hasChanges: false,
+                isInitial: before == nil,
+                totalChanges: 0
+            )
+        }
+        let out = str.withCString { takeString(interleaf_describe_leaf_commit($0)) }
+        guard let data = out.data(using: .utf8),
+              let desc = try? decoder.decode(LeafCommitDescription.self, from: data)
+        else {
+            return LeafCommitDescription(
+                subject: "Update \(path)",
+                body: [],
+                message: "Update \(path)",
+                hasChanges: false,
+                isInitial: before == nil,
+                totalChanges: 0
+            )
+        }
+        return desc
+    }
+
+    static func resolveCommitMessage(
+        before: String?,
+        after: String,
+        explicitMessage: String? = nil,
+        path: String = "study.leaf",
+        includeBody: Bool = false
+    ) -> String {
+        var payload: [String: Any] = [
+            "after": after,
+            "path": path,
+            "includeBody": includeBody,
+        ]
+        if let before { payload["before"] = before }
+        if let explicitMessage { payload["message"] = explicitMessage }
+        guard let str = encodeJSON(payload) else {
+            let trimmed = explicitMessage?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return trimmed.isEmpty ? "Update \(path)" : trimmed
+        }
+        let out = str.withCString { takeString(interleaf_resolve_commit_message($0)) }
+        return out.isEmpty ? "Update \(path)" : out
+    }
+
     static func orderDocument(_ source: String, mode: OrderMode, commits: [StudyCommit] = []) -> String {
         let history = commits.map { ["timestampSec": $0.timestampSec, "source": $0.source] as [String: Any] }
         let payload: [String: Any] = [

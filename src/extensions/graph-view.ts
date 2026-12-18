@@ -29,6 +29,7 @@ import {
   saveIdbGitHubConfig,
 } from "../core/idb-store";
 import { parseDocument, type MarkArtifact, type ParsedDocument } from "../core/parser";
+import { resolveCommitMessage } from "../core/workspace";
 import { PRESETS } from "../core/presets";
 import { loadFullBsbCorpus, loadKjvTranslation } from "../demo-provider";
 import {
@@ -732,7 +733,9 @@ export function mountGraphView(root: HTMLElement): void {
       input.placeholder = h.hasWorkingChanges ? "Snapshot message..." : "Working tree matches HEAD";
       input.oninput = () => { state.commitDraft = input.value; };
       const doCommit = () => {
-        const msg = state.commitDraft.trim() || "Study snapshot";
+        const existingLocal = state.savedWorkspace?.commits ?? [];
+        const prevSource = existingLocal[existingLocal.length - 1]?.source ?? null;
+        const msg = resolveCommitMessage(prevSource, data.source, state.commitDraft, "study.leaf", false);
         const nextCommit: SavedCommit = {
           id: `c-${Date.now()}`,
           message: msg,
@@ -740,7 +743,6 @@ export function mountGraphView(root: HTMLElement): void {
           source: data.source,
           layers: data.layers,
         };
-        const existingLocal = state.savedWorkspace?.commits ?? [];
         patchWorkspace({ commits: [...existingLocal, nextCommit] });
         state.historySource = "local";
         state.userPickedHistorySource = true;

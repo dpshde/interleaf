@@ -350,15 +350,25 @@ by human:dylan
         XCTAssertEqual(store.commits.count, 1, "Reordering and formatting must not create local snapshots")
         XCTAssertFalse(store.appendCommit(message: "Manual no-op"), "Manual snapshot with no semantic delta must be skipped")
 
-        // Insert pure reorders on top of a real substantive edit
-        let reorderedSubstantive = InterleafFFI.orderDocument(substantive, mode: .recent, commits: [])
-        let legacyWithNoOpTop = [
-            StudyCommit(id: "c:4", message: "Order script: Recent", timestampSec: 400, source: reorderedSubstantive, layers: []),
-            StudyCommit(id: "c:3", message: "Order script: Date added", timestampSec: 350, source: substantive, layers: []),
-            StudyCommit(id: "c:2", message: "Added mark", timestampSec: 200, source: substantive, layers: []),
-            StudyCommit(id: "c:1", message: "Initial", timestampSec: 100, source: original, layers: []),
+        // Insert pure reorders and a legacy mislabeled "Order script: Date added" commit whose real delta was adding a title
+        let withoutTitle = "v11n eng\nby human:dylan\n\n@GEN.1.1\n  mark gold #creation #first [date 2026-01-10]\n"
+        let withTitle = "title \"DPS Study Bible\"\n" + withoutTitle
+        let reorderedWithTitle = InterleafFFI.orderDocument(withTitle, mode: .recent, commits: [])
+        let legacyWithMislabeledTitle = [
+            StudyCommit(id: "c:4", message: "Order script: Recent", timestampSec: 400, source: reorderedWithTitle, layers: []),
+            StudyCommit(id: "c:3", message: "Order script: Date added", timestampSec: 350, source: withTitle, layers: []),
+            StudyCommit(id: "c:2", message: "Romans 8 study", timestampSec: 200, source: withoutTitle, layers: []),
+            StudyCommit(id: "c:1", message: "Initial study snapshot", timestampSec: 100, source: original, layers: []),
         ]
-        let pruned = ReaderStore.pruneNonSubstantiveCommits(legacyWithNoOpTop)
-        XCTAssertEqual(pruned.map(\.id), ["c:2", "c:1"], "Pruner must drop non-substantive reorder commits while preserving real edits")
+        let pruned = ReaderStore.pruneNonSubstantiveCommits(legacyWithMislabeledTitle)
+        XCTAssertEqual(pruned.map(\.id), ["c:3", "c:2", "c:1"], "Pruner must drop pure reorder commits while keeping real edits")
+        XCTAssertEqual(pruned[0].message, "Set title to \"DPS Study Bible\"", "Legacy misleading 'Order script: Date added' must be relabeled from its true semantic Rust diff")
+        XCTAssertEqual(pruned[1].message, "Romans 8 study", "Human-authored snapshot message must be preserved verbatim")
+        XCTAssertEqual(pruned[2].message, "Initial study snapshot", "Initial snapshot label must be preserved")
+
+        // Blank manual snapshot after a real edit must auto-generate an accurate Rust commit headline
+        store.source = substantive
+        XCTAssertTrue(store.appendCommit(message: ""), "Blank manual snapshot after real edit must succeed")
+        XCTAssertEqual(store.commits.first?.message, "Mark Rom 8:2 (blue)")
     }
 }

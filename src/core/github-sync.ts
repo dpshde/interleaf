@@ -11,7 +11,7 @@
  */
 
 import { mergeLeafForSync } from "./sync-merge";
-import { hasSemanticLeafChanges, safeCanonicalizeDocument } from "./workspace";
+import { hasSemanticLeafChanges, resolveCommitMessage, safeCanonicalizeDocument } from "./workspace";
 
 const GITHUB_API = "https://api.github.com";
 const GITHUB_API_VERSION = "2022-11-28";
@@ -627,8 +627,15 @@ export async function pushRemoteLeaf(
     msg: string,
     includeBranch = true,
   ): Promise<{ response: Response; config: GitHubSyncConfig }> => {
+    const resolvedMsg = resolveCommitMessage(
+      cfg.baseSource,
+      sourceToWrite,
+      msg,
+      cfg.path || "study.leaf",
+      true,
+    );
     const body: Record<string, string> = {
-      message: msg.trim() || "Update study.leaf",
+      message: resolvedMsg || "Update study.leaf",
       content: encodeUtf8Base64(sourceToWrite),
     };
     if (includeBranch && cfg.branch) {
@@ -1106,7 +1113,14 @@ export async function pushRemoteStudyAndLayers(
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          message: msg.trim() || "Update study.leaf and overlay layers",
+          message:
+            resolveCommitMessage(
+              treeRes.config.baseSource,
+              srcToWrite,
+              msg,
+              treeRes.config.path || "study.leaf",
+              true,
+            ) || "Update study.leaf and overlay layers",
           tree: newTreeSha,
           parents: [headCommitSha],
         }),

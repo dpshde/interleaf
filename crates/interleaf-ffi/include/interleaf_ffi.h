@@ -16,6 +16,8 @@ char *interleaf_canonicalize_document(const char *source);
 char *interleaf_safe_canonicalize_document(const char *source);
 char *interleaf_has_semantic_leaf_changes(const char *input_json);
 char *interleaf_prepare_semantic_leaf_diff_pair(const char *input_json);
+char *interleaf_describe_leaf_commit(const char *input_json);
+char *interleaf_resolve_commit_message(const char *input_json);
 char *interleaf_serialize_document(const char *input_json);
 char *interleaf_order_document(const char *input_json);
 char *interleaf_load_corpus(const char *tsv);

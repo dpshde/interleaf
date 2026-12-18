@@ -472,7 +472,7 @@ struct StudyControlsSheet: View {
                             .submitLabel(.done)
                             .onSubmit {
                                 let msg = snapshotMessage.trimmingCharacters(in: .whitespacesAndNewlines)
-                                let saved = store.appendCommit(message: msg.isEmpty ? "Manual snapshot" : msg)
+                                let saved = store.appendCommit(message: msg)
                                 snapshotMessage = ""
                                 snapshotFocused = false
                                 if saved {
@@ -493,7 +493,7 @@ struct StudyControlsSheet: View {
 
                         Button {
                             let msg = snapshotMessage.trimmingCharacters(in: .whitespacesAndNewlines)
-                            let saved = store.appendCommit(message: msg.isEmpty ? "Manual snapshot" : msg)
+                            let saved = store.appendCommit(message: msg)
                             snapshotMessage = ""
                             snapshotFocused = false
                             if saved {
