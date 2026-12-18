@@ -169,6 +169,20 @@ assert(afterJump.model.currentChapter === "PSA.51", `OmniConfirm should jump to 
 assert(afterJump.model.omniInput === "", "OmniConfirm clears omniInput");
 assert(afterJump.model.isDragging === false && afterJump.model.inlineDraft === "", "SelectChapter via OmniConfirm resets drag & inline draft");
 assert(afterJump.model.omniHistory.includes("Psalm 51"), "OmniConfirm records history");
+assert(
+  afterJump.model.navBackStack.length === 1 && afterJump.model.navBackStack[0].chapter === "ROM.8",
+  "Jumping to Psalm 51 pushes origin ROM.8 onto navBackStack",
+);
+
+// Wiki-link / ref jump from ROM.8.1 -> ISA.53.5 -> NavBack returns cleanly to origin ROM.8.1
+let navM = step(booted.model, { _tag: "OpenVerseDock", ref: "ROM.8.1" }).model;
+navM = step(navM, { _tag: "JumpToRef", ref: "ISA.53.5" }).model;
+assert(navM.currentChapter === "ISA.53" && navM.navBackStack.length === 1, "JumpToRef pushes origin");
+assert(navM.navBackStack[0].ref === "ROM.8.1", "Origin preserves specific verse ref ROM.8.1");
+navM = step(navM, { _tag: "NavBack" }).model;
+assert(navM.currentChapter === "ROM.8" && navM.navBackStack.length === 0 && navM.navForwardStack.length === 1, "NavBack restores origin and records forward entry");
+navM = step(navM, { _tag: "NavForward" }).model;
+assert(navM.currentChapter === "ISA.53" && navM.navBackStack.length === 1, "NavForward replays jump");
 
 // OmniSetQuery via OmniConfirm keeps omnibox open and selects query text
 m = step(afterJump.model, { _tag: "TogglePanel", panel: "omni" }).model;

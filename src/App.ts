@@ -81,6 +81,7 @@ import {
   blankStudyAuthorSlug,
   bookOpenIcon,
   buildJumpToRefTransition,
+  currentNavOrigin,
   getDerivedWorkspace,
   I,
   icon,
@@ -93,6 +94,7 @@ import {
   Msg,
   OmniInputRef,
   type Panel,
+  pushNavBackStack,
   persistCmd,
   persistSourceCmds,
   pushOmniHistory,
@@ -555,7 +557,7 @@ function renderInlineNote(
   );
 }
 
-type ShellMsgTag = "TogglePanel" | "SetViewMode" | "PickChapterBook" | "ClosePanels" | "SelectChapter" | "JumpToRef" | "AppendNextChapter" | "PrependPrevChapter" | "ScrollViewportChanged" | "OpenShareModal" | "CloseShareModal" | "SetShareScope" | "SetShareQuery" | "SetShareTitle" | "ToggleSharePreview" | "ShareLinkBuilt" | "CopyShareLink" | "OpenSharePreview" | "DismissWelcome" | "PreviewChapterStarter" | "DismissChapterStarter" | "FileDropHover" | "OpenGraphView" | "OpenRoute" | "StartBlankStudy" | "SetTranslation" | "SetV11n" | "SetLayout" | "SetMarginNotes" | "ToggleMarginNote" | "SetFont" | "SetTheme" | "ToggleTheme" | "AuthorDraftInput" | "CommitAuthor" | "StartRecordShortcut" | "CancelRecordShortcut" | "SetShortcutBinding" | "ResetShortcuts" | "DataHydrated" | "Noop";
+type ShellMsgTag = "TogglePanel" | "SetViewMode" | "PickChapterBook" | "ClosePanels" | "SelectChapter" | "JumpToRef" | "NavBack" | "NavForward" | "AppendNextChapter" | "PrependPrevChapter" | "ScrollViewportChanged" | "OpenShareModal" | "CloseShareModal" | "SetShareScope" | "SetShareQuery" | "SetShareTitle" | "ToggleSharePreview" | "ShareLinkBuilt" | "CopyShareLink" | "OpenSharePreview" | "DismissWelcome" | "PreviewChapterStarter" | "DismissChapterStarter" | "FileDropHover" | "OpenGraphView" | "OpenRoute" | "StartBlankStudy" | "SetTranslation" | "SetV11n" | "SetLayout" | "SetMarginNotes" | "ToggleMarginNote" | "SetFont" | "SetTheme" | "ToggleTheme" | "AuthorDraftInput" | "CommitAuthor" | "StartRecordShortcut" | "CancelRecordShortcut" | "SetShortcutBinding" | "ResetShortcuts" | "DataHydrated" | "Noop";
 
 const shellHandlers: AppHandlerMap<ShellMsgTag> = {
   TogglePanel: ($, { panel }) => {
@@ -672,6 +674,7 @@ const shellHandlers: AppHandlerMap<ShellMsgTag> = {
       $.model.openPanel === "omni"
         ? pushOmniHistory($.model.omniHistory, $.model.omniInput)
         : [...$.model.omniHistory];
+    const nextBackStack = pushNavBackStack($.model.navBackStack, currentNavOrigin($.model), chapter, null);
     const next = { ...$.model, currentChapter: chapter, omniHistory: nextHistory };
     const cmds: AppCmd[] = [
       ...($.model.viewMode === "reader"
@@ -688,6 +691,8 @@ const shellHandlers: AppHandlerMap<ShellMsgTag> = {
       pendingScrollRef: null,
       chapterEditorDraft: $.model.currentChapter === chapter ? $.model.chapterEditorDraft : null,
       omniHistory: nextHistory,
+      navBackStack: nextBackStack,
+      navForwardStack: [],
       openPanel: "none",
       chapterPickerBook: null,
       selAnchor: null,
@@ -700,6 +705,78 @@ const shellHandlers: AppHandlerMap<ShellMsgTag> = {
     const res = buildJumpToRefTransition($.model, ref);
     if (!res) return $.model;
     return $.evolve(res.patch).run(...res.cmds);
+  },
+  NavBack: ($) => {
+    if ($.model.navBackStack.length === 0) return $.model;
+    const target = $.model.navBackStack[$.model.navBackStack.length - 1];
+    const nextBack = $.model.navBackStack.slice(0, -1);
+    const cur = currentNavOrigin($.model);
+    const nextFwd = pushNavBackStack($.model.navForwardStack, cur, target.chapter, target.ref);
+    const stream = initialStreamFor(target.chapter);
+    const targetVerse = target.ref ? (resolveLoadedChapterForRef(target.ref)?.vStart ?? null) : null;
+    const canScrollVerseNow = targetVerse !== null && VERSE_BY_REF.has(targetVerse);
+    const nextModel = { ...$.model, currentChapter: target.chapter };
+    const cmds: AppCmd[] = [
+      canScrollVerseNow
+        ? HtmlCommand.scrollIntoView(VerseRef.at(targetVerse!), () => Msg.Noop(), { block: "center" })
+        : HtmlCommand.scrollIntoView(ReaderTopRef, () => Msg.Noop()),
+      persistCmd(nextModel),
+      ...loadBooksForChapters(stream, $.model.translation),
+    ];
+    return $.evolve({
+      visibleChapters: stream,
+      currentChapter: target.chapter,
+      navElevated: false,
+      navShowTitle: false,
+      pendingScrollRef: targetVerse && !canScrollVerseNow ? targetVerse : null,
+      chapterEditorDraft: $.model.currentChapter === target.chapter ? $.model.chapterEditorDraft : null,
+      navBackStack: nextBack,
+      navForwardStack: nextFwd,
+      openPanel: "none",
+      viewMode: "reader",
+      chapterPickerBook: null,
+      selAnchor: null,
+      selFocus: null,
+      xrefPreview: null,
+      isDragging: false,
+      inlineDraft: "",
+    }).run(...cmds);
+  },
+  NavForward: ($) => {
+    if ($.model.navForwardStack.length === 0) return $.model;
+    const target = $.model.navForwardStack[$.model.navForwardStack.length - 1];
+    const nextFwd = $.model.navForwardStack.slice(0, -1);
+    const cur = currentNavOrigin($.model);
+    const nextBack = pushNavBackStack($.model.navBackStack, cur, target.chapter, target.ref);
+    const stream = initialStreamFor(target.chapter);
+    const targetVerse = target.ref ? (resolveLoadedChapterForRef(target.ref)?.vStart ?? null) : null;
+    const canScrollVerseNow = targetVerse !== null && VERSE_BY_REF.has(targetVerse);
+    const nextModel = { ...$.model, currentChapter: target.chapter };
+    const cmds: AppCmd[] = [
+      canScrollVerseNow
+        ? HtmlCommand.scrollIntoView(VerseRef.at(targetVerse!), () => Msg.Noop(), { block: "center" })
+        : HtmlCommand.scrollIntoView(ReaderTopRef, () => Msg.Noop()),
+      persistCmd(nextModel),
+      ...loadBooksForChapters(stream, $.model.translation),
+    ];
+    return $.evolve({
+      visibleChapters: stream,
+      currentChapter: target.chapter,
+      navElevated: false,
+      navShowTitle: false,
+      pendingScrollRef: targetVerse && !canScrollVerseNow ? targetVerse : null,
+      chapterEditorDraft: $.model.currentChapter === target.chapter ? $.model.chapterEditorDraft : null,
+      navBackStack: nextBack,
+      navForwardStack: nextFwd,
+      openPanel: "none",
+      viewMode: "reader",
+      chapterPickerBook: null,
+      selAnchor: null,
+      selFocus: null,
+      xrefPreview: null,
+      isDragging: false,
+      inlineDraft: "",
+    }).run(...cmds);
   },
 
   // Infinite scroll: seamlessly append next chapter or prepend previous chapter
@@ -1145,6 +1222,8 @@ export const App = AppDef.make({
       omniCompleteOpen: false,
       omniCompleteIndex: 0,
       omniHistory: saved?.omniHistory ? [...saved.omniHistory].slice(0, 8) : [],
+      navBackStack: [],
+      navForwardStack: [],
       filterPickerOpen: false,
       filterSearch: "",
       editorCursor: startSource.length,
@@ -1367,6 +1446,28 @@ export const App = AppDef.make({
                       : []),
                   ]
                 : []),
+              ...(model.navBackStack.length > 0 && model.openPanel !== "omni"
+                ? [
+                    {
+                      key: "ArrowLeft",
+                      alt: true,
+                      whileTyping: false,
+                      whileModal: true,
+                      message: Msg.NavBack(),
+                    },
+                  ]
+                : []),
+              ...(model.navForwardStack.length > 0 && model.openPanel !== "omni"
+                ? [
+                    {
+                      key: "ArrowRight",
+                      alt: true,
+                      whileTyping: false,
+                      whileModal: true,
+                      message: Msg.NavForward(),
+                    },
+                  ]
+                : []),
             ]),
             { preventDefault: true },
           ),
@@ -1505,6 +1606,19 @@ export const App = AppDef.make({
             )
             .attr("aria-label", "Reader navigation and controls")
             .children(
+              model.viewMode === "reader" && model.navBackStack.length > 0
+                ? (() => {
+                    const back = model.navBackStack[model.navBackStack.length - 1];
+                    const backLabel = humanRefLabel(back.ref ?? back.chapter);
+                    return h.button
+                      .class("raw-fab nav-back-fab")
+                      .attr("type", "button")
+                      .attr("aria-label", `Back to ${backLabel}`)
+                      .attr("title", `Back to ${backLabel} (Alt+←)`)
+                      .on("click", Msg.NavBack())
+                      .children(icon(h, I.arrowLeft, 16));
+                  })()
+                : null,
               h.div.class("float-pill").children(
                 h.a
                   .class("pill-brand-link")

@@ -255,6 +255,18 @@ export const Model = Schema.Struct({
   omniCompleteOpen: Schema.Boolean,
   omniCompleteIndex: Schema.Number,
   omniHistory: Schema.Array(Schema.String),
+  navBackStack: Schema.Array(
+    Schema.Struct({
+      chapter: Schema.String,
+      ref: Schema.NullOr(Schema.String),
+    }),
+  ),
+  navForwardStack: Schema.Array(
+    Schema.Struct({
+      chapter: Schema.String,
+      ref: Schema.NullOr(Schema.String),
+    }),
+  ),
   filterPickerOpen: Schema.Boolean,
   filterSearch: Schema.String,
   // Script drawer autocomplete
@@ -337,6 +349,8 @@ export const Msg = UiSchema.TaggedEnum({
   ClosePanels: {},
   SelectChapter: { chapter: Schema.String },
   JumpToRef: { ref: Schema.String },
+  NavBack: {},
+  NavForward: {},
   // Infinite Scroll
   AppendNextChapter: {},
   PrependPrevChapter: {},
@@ -1469,6 +1483,35 @@ export function loadBooksForChapters(chapters: readonly string[], translation: T
   return cmds;
 }
 
+export function currentNavOrigin(model: Model): { readonly chapter: string; readonly ref: string | null } {
+  const sel = activeSelection(model);
+  if (sel && !sel.isChapterOrBook) {
+    const parsed = parseRef(sel.canonical);
+    if (parsed && parsed.verseStart !== null) {
+      return { chapter: `${parsed.book}.${parsed.chapter ?? 1}`, ref: parsed.canonical };
+    }
+  }
+  return { chapter: model.currentChapter, ref: null };
+}
+
+export function pushNavBackStack(
+  stack: ReadonlyArray<{ readonly chapter: string; readonly ref: string | null }>,
+  origin: { readonly chapter: string; readonly ref: string | null },
+  targetChapter: string,
+  targetRef: string | null,
+): Array<{ readonly chapter: string; readonly ref: string | null }> {
+  const normTargetRef = targetRef === targetChapter ? null : targetRef;
+  if (origin.chapter === targetChapter && origin.ref === normTargetRef) {
+    return [...stack];
+  }
+  const last = stack[stack.length - 1];
+  if (last && last.chapter === origin.chapter && last.ref === origin.ref) {
+    return [...stack];
+  }
+  const next = [...stack, origin];
+  return next.length > 40 ? next.slice(next.length - 40) : next;
+}
+
 export function buildJumpToRefTransition(model: Model, ref: string) {
   const target = resolveLoadedChapterForRef(ref);
   if (!target) return null;
@@ -1476,6 +1519,12 @@ export function buildJumpToRefTransition(model: Model, ref: string) {
   const canScrollVerseNow = target.vStart !== null && VERSE_BY_REF.has(target.vStart);
   const nextHistory =
     model.openPanel === "omni" ? pushOmniHistory(model.omniHistory, model.omniInput) : [...model.omniHistory];
+  const nextBackStack = pushNavBackStack(
+    model.navBackStack,
+    currentNavOrigin(model),
+    target.chap,
+    target.vStart,
+  );
   const nextModel = { ...model, currentChapter: target.chap, omniHistory: nextHistory };
   const cmds: AppCmd[] = [
     canScrollVerseNow
@@ -1502,6 +1551,8 @@ export function buildJumpToRefTransition(model: Model, ref: string) {
       omniCursor: 0,
       omniIndex: 0,
       omniHistory: nextHistory,
+      navBackStack: nextBackStack,
+      navForwardStack: [],
       selAnchor: target.vStart,
       selFocus: target.vEnd,
       isDragging: false,

@@ -973,6 +973,19 @@ export function renderPassageModal(
                     : [
                         h.div.class("xc-modal-head study-modal-head").children(
                           h.span.class("dock-ref").children(
+                            model.navBackStack.length > 0
+                              ? (() => {
+                                  const back = model.navBackStack[model.navBackStack.length - 1];
+                                  const backLabel = humanRefLabel(back.ref ?? back.chapter);
+                                  return h.button
+                                    .class("nav-ico-btn modal-nav-back-btn")
+                                    .attr("type", "button")
+                                    .attr("aria-label", `Back to ${backLabel}`)
+                                    .attr("title", `Back to ${backLabel} (Alt+←)`)
+                                    .on("click", Msg.NavBack())
+                                    .children(icon(h, I.arrowLeft, 14));
+                                })()
+                              : null,
                             h.span.class("study-modal-ref").children(humanRefLabel(sel.canonical)),
                             ...(() => {
                               if (!sel.isChapterOrBook) return [];
