@@ -7,12 +7,12 @@ use interleaf_core::{
     computed_rule_marks_to_json, describe_leaf_commit, describe_leaf_commit_to_json,
     eng_book_verse_counts, evaluate_query_with_index, evaluate_rules_with_corpus,
     expand_ref_to_verses, format_document, has_semantic_leaf_changes, human_ref_label, lift_query,
-    merge_documents, merge_leaf_for_sync, order_document_with_history, parse_document,
+    merge_documents, merge_leaf_for_sync, order_document, parse_document,
     parse_query_parts_json, parse_ref, parsed_document_from_json, parsed_ref_to_json,
     prepare_semantic_leaf_diff_pair, ref_in_scope, resolve_commit_message,
     safe_canonicalize_document, serialize_document, suggest_script_keywords_json,
-    validate_where_expr, CombineOptions,
-    CommitHistorySnapshot, CorpusIndex, LeafSourceFile, OrderMode, ParsedDocument, BOOKS,
+    validate_where_expr, CombineOptions, CorpusIndex, LeafSourceFile, OrderMode, ParsedDocument,
+    BOOKS,
 };
 use interleaf_import::{
     detect_import_format, export_to_csv, export_to_html, export_to_json, export_to_markdown,
@@ -71,19 +71,6 @@ fn write_output(s: &str) -> *mut u8 {
         std::ptr::copy_nonoverlapping(bytes.as_ptr(), out, len);
     }
     out
-}
-
-fn parse_commit_history(val: Option<&JsonVal>) -> Vec<CommitHistorySnapshot> {
-    val.and_then(JsonVal::as_arr)
-        .map(|arr| {
-            arr.iter()
-                .map(|c| CommitHistorySnapshot {
-                    timestamp_sec: c.get("timestampSec").and_then(JsonVal::as_i64).unwrap_or(0),
-                    source: c.get("source").and_then(JsonVal::as_str).unwrap_or("").to_string(),
-                })
-                .collect()
-        })
-        .unwrap_or_default()
 }
 
 fn parse_doc_from_request(val: &JsonVal) -> ParsedDocument {
@@ -427,10 +414,9 @@ pub extern "C" fn wasm_order_document(ptr: *const u8, len: usize) -> *mut u8 {
         return write_output("");
     };
     let src = val.get("source").and_then(JsonVal::as_str).unwrap_or("");
-    let mode_str = val.get("mode").and_then(JsonVal::as_str).unwrap_or("canonical");
-    let mode = OrderMode::parse(mode_str).unwrap_or(OrderMode::Canonical);
-    let history = parse_commit_history(val.get("commitHistory"));
-    write_output(&order_document_with_history(src, mode, &history))
+    let mode_str = val.get("mode").and_then(JsonVal::as_str).unwrap_or("recent");
+    let mode = OrderMode::parse(mode_str).unwrap_or(OrderMode::Recent);
+    write_output(&order_document(src, mode))
 }
 
 #[unsafe(no_mangle)]
@@ -474,7 +460,6 @@ pub extern "C" fn wasm_combine_documents(ptr: *const u8, len: usize) -> *mut u8 
             .and_then(JsonVal::as_str)
             .and_then(OrderMode::parse)
             .unwrap_or(OrderMode::Canonical),
-        commit_history: parse_commit_history(opts_val.and_then(|o| o.get("commitHistory"))),
     };
     let res = combine_documents_to_source(&files, &opts);
     let mut json = String::with_capacity(res.source.len() + 128);

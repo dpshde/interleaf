@@ -50,9 +50,9 @@ pub use v11n_eng::{eng_book_verse_counts, eng_max_verse};
 pub use workspace::{
     canonicalize_document, collect_leaf_paths, combine_documents_to_source,
     has_semantic_leaf_changes, merge_documents, merge_leaf_for_sync, normalize_tag, order_document,
-    order_document_with_history, prepare_semantic_leaf_diff_pair, safe_canonicalize_document,
-    serialize_document, tag_from_filename, CombineOptions, CombineResult, CommitHistorySnapshot,
-    LeafSourceFile, LeafSyncMergeResult, OrderMode, SyncMergeStats,
+    prepare_semantic_leaf_diff_pair, safe_canonicalize_document, serialize_document,
+    tag_from_filename, CombineOptions, CombineResult, LeafSourceFile, LeafSyncMergeResult,
+    OrderMode, SyncMergeStats,
 };
 
 #[cfg(test)]
@@ -491,21 +491,15 @@ chain "Beta"
         assert_eq!(c_a, c_after_recent, "switching sort modes must produce 0 canonical diff");
         assert_eq!(c_a, canonicalize_document(&c_a), "canonicalize_document must be idempotent");
 
-        // Uncommitted newly added block sorts newest in DateModified and last in DateAdded,
-        // and DateModified is idempotent on undated ties.
-        let history = vec![CommitHistorySnapshot {
-            timestamp_sec: 1000,
-            source: "v11n eng\nby human:dylan\n\n@GEN.1.1\n  note \"Old\"\n".into(),
-        }];
-        let with_new = "v11n eng\nby human:dylan\n\n@GEN.1.1\n  note \"Old\"\n\n@JHN.1.1\n  note \"Brand new\"\n";
-        let added = order_document_with_history(with_new, OrderMode::DateAdded, &history);
-        assert!(added.find("@GEN.1.1").unwrap() < added.find("@JHN.1.1").unwrap());
-        let modified = order_document_with_history(with_new, OrderMode::DateModified, &history);
-        assert!(modified.find("@JHN.1.1").unwrap() < modified.find("@GEN.1.1").unwrap());
+        // Legacy parse aliases map cleanly onto the 3 pure modes, and Recent is idempotent on undated ties.
+        assert_eq!(OrderMode::parse("date-modified"), Some(OrderMode::Recent));
+        assert_eq!(OrderMode::parse("date-added"), Some(OrderMode::Chronological));
+        assert_eq!(OrderMode::parse("oldest"), Some(OrderMode::Chronological));
+        assert_eq!(OrderMode::parse("newest"), Some(OrderMode::Recent));
         let undated = "v11n eng\nby human:dylan\n\n@ROM.8.1\n  note \"A\"\n\n@GEN.1.1\n  note \"B\"\n";
-        let m1 = order_document(undated, OrderMode::DateModified);
-        let m2 = order_document(&m1, OrderMode::DateModified);
-        assert_eq!(m1, m2, "DateModified must be idempotent on undated blocks");
+        let r1 = order_document(undated, OrderMode::Recent);
+        let r2 = order_document(&r1, OrderMode::Recent);
+        assert_eq!(r1, r2, "Recent must be idempotent on undated blocks");
     }
 
     #[test]
@@ -1063,11 +1057,9 @@ rule "Tag Romans 8 marks"
             "@ROM.8.1\n  note \"No condemnation\" #gospel #grace [date 2026-03-01]\n"
         );
         for mode in [
+            OrderMode::Recent,
             OrderMode::Canonical,
             OrderMode::Chronological,
-            OrderMode::Recent,
-            OrderMode::DateAdded,
-            OrderMode::DateModified,
         ] {
             let reordered = order_document(ordered_src, mode);
             assert!(

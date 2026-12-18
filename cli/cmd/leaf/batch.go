@@ -149,7 +149,7 @@ func cmdFmt(g globalOpts, args []string) error {
 	fs := flag.NewFlagSet("fmt", flag.ContinueOnError)
 	writeInPlace := fs.Bool("write", false, "Format file(s) in place")
 	writeShort := fs.Bool("w", false, "Shorthand for --write")
-	orderMode := fs.String("order", "", "Optional block order: canonical|chronological|recent|date-added|date-modified")
+	orderMode := fs.String("order", "", "Optional block order: recent|canonical|chronological")
 	if err := parseFlexFlags(fs, args); err != nil {
 		return err
 	}
@@ -159,7 +159,7 @@ func cmdFmt(g globalOpts, args []string) error {
 		switch strings.ToLower(mode) {
 		case "canonical", "bible", "scripture", "chronological", "chrono", "oldest", "recent", "newest", "date-added", "added", "date-modified", "modified":
 		default:
-			return fmt.Errorf("unknown --order mode %q (expected canonical|chronological|recent|date-added|date-modified)", mode)
+			return fmt.Errorf("unknown --order mode %q (expected recent|canonical|chronological)", mode)
 		}
 	}
 
@@ -240,7 +240,7 @@ func cmdMerge(args []string) error {
 	fs.Var(&extraTags, "tag", "Attach tag to merged marks/notes (repeatable)")
 	tagFromFile := fs.Bool("tag-from-file", false, "Attach each source filename stem as a #tag")
 	noDedupe := fs.Bool("no-dedupe", false, "Keep duplicate artifacts")
-	orderMode := fs.String("order", "canonical", "Order mode: canonical|chronological|recent|date-added|date-modified")
+	orderMode := fs.String("order", "canonical", "Order mode: recent|canonical|chronological")
 	outPath := fs.String("out", "", "Output .leaf path (default stdout)")
 	outShort := fs.String("o", "", "Shorthand for --out")
 	if err := parseFlexFlags(fs, args); err != nil {

@@ -13,12 +13,7 @@ export interface LeafSourceFile {
   readonly source: string;
 }
 
-export type OrderMode = "canonical" | "chronological" | "recent" | "date-added" | "date-modified";
-
-export interface CommitHistorySnapshot {
-  readonly timestampSec: number;
-  readonly source: string;
-}
+export type OrderMode = "recent" | "canonical" | "chronological";
 
 export interface CombineOptions {
   readonly title?: string;
@@ -28,7 +23,6 @@ export interface CombineOptions {
   readonly tagFromFilename?: boolean;
   readonly dedupe?: boolean;
   readonly order?: OrderMode;
-  readonly commitHistory?: readonly CommitHistorySnapshot[];
 }
 
 export interface CombineResult {
@@ -80,21 +74,12 @@ export function mergeDocuments(files: readonly LeafSourceFile[]): ParsedDocument
 
 /**
  * Reorders a single `.leaf` document cleanly via Rust WASM according to `OrderMode`:
+ * - `recent`: newest recorded date -> oldest (default)
  * - `canonical`: Genesis -> Revelation (Scripture order)
  * - `chronological`: oldest recorded date -> newest
- * - `recent`: newest recorded date -> oldest
- * - `date-added`: oldest first-seen snapshot / earliest date -> newest
- * - `date-modified`: most recently edited snapshot / latest date -> oldest
  */
-export function orderDocument(
-  source: string,
-  mode: OrderMode,
-  commitHistory?: readonly CommitHistorySnapshot[],
-): string {
-  return callWasm(
-    "wasm_order_document",
-    JSON.stringify({ source, mode, commitHistory: commitHistory ?? [] }),
-  );
+export function orderDocument(source: string, mode: OrderMode): string {
+  return callWasm("wasm_order_document", JSON.stringify({ source, mode }));
 }
 
 /**

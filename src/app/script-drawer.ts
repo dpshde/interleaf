@@ -20,7 +20,7 @@ import { BOOK_BY_CODE, humanRefLabel, parseRef, type Translation } from "../core
 import { formatDocument } from "../core/format";
 import { isWasmReady, suggestScriptKeywords } from "../core/wasm-bridge";
 import { sanitizeLayerFilename } from "../core/github-sync";
-import { canonicalizeDocument, orderDocument } from "../core/workspace";
+import { orderDocument } from "../core/workspace";
 import { demoStudyProvider } from "../demo-provider";
 import {
   deleteLinesFromSource,
@@ -86,30 +86,24 @@ interface SortGroupSpec {
 
 const SORT_GROUPS: readonly SortGroupSpec[] = [
   {
+    key: "date",
+    label: "Recent",
+    descMode: "recent",
+    ascMode: "chronological",
+    descTitle: "Newest activity first — click again for oldest",
+    ascTitle: "Oldest activity first — click again for newest",
+  },
+  {
     key: "canonical",
     label: "Canonical",
     descMode: "canonical",
     descTitle: "Sort in Bible order (Genesis → Revelation)",
   },
-  {
-    key: "date",
-    label: "Date",
-    descMode: "recent",
-    ascMode: "chronological",
-    descTitle: "Newest date first — click again for oldest",
-    ascTitle: "Oldest date first — click again for newest",
-  },
 ];
-
-function normalizeUiOrderMode(mode: OrderModeVal): "canonical" | "recent" | "chronological" {
-  if (mode === "canonical") return "canonical";
-  if (mode === "chronological" || mode === "date-added") return "chronological";
-  return "recent";
-}
 
 function nextOrderForGroup(group: SortGroupSpec, current: OrderModeVal): OrderModeVal {
   if (!group.ascMode) return group.descMode;
-  return normalizeUiOrderMode(current) === group.descMode ? group.ascMode : group.descMode;
+  return current === group.descMode ? group.ascMode : group.descMode;
 }
 
 function currentBookCode(chapterRef: string): string {
@@ -138,42 +132,29 @@ function spliceScopedScript(source: string, scope: ScriptScope, currentChapter: 
 }
 
 let cachedFmtSource = "";
+let cachedFmtMode: OrderModeVal = "recent";
 let cachedFmtHasErrors = false;
 let cachedNeedsFormat = false;
 
-function computeNeedsCanonicalFormat(source: string, hasErrors: boolean): boolean {
-  if (source === cachedFmtSource && hasErrors === cachedFmtHasErrors) {
+function computeNeedsFormat(source: string, mode: OrderModeVal, hasErrors: boolean): boolean {
+  if (source === cachedFmtSource && mode === cachedFmtMode && hasErrors === cachedFmtHasErrors) {
     return cachedNeedsFormat;
   }
   const norm = (s: string) => s.replace(/\r\n/g, "\n").trim();
   let dirty = false;
   if (norm(source).length > 0) {
     try {
-      const target = hasErrors ? formatDocument(source) : canonicalizeDocument(source);
+      const target = hasErrors ? formatDocument(source) : orderDocument(source, mode);
       dirty = norm(source) !== norm(target);
     } catch {
       dirty = false;
     }
   }
   cachedFmtSource = source;
+  cachedFmtMode = mode;
   cachedFmtHasErrors = hasErrors;
   cachedNeedsFormat = dirty;
   return dirty;
-}
-
-function buildOrderHistorySnapshots(
-  commits: readonly StudyCommit[],
-  mode: OrderModeVal,
-): Array<{ readonly timestampSec: number; readonly source: string }> {
-  if (mode !== "date-added" && mode !== "date-modified") return [];
-  const out: Array<{ readonly timestampSec: number; readonly source: string }> = [];
-  let prevSource: string | null = null;
-  for (const c of commits) {
-    if (c.source === prevSource) continue;
-    prevSource = c.source;
-    out.push({ timestampSec: c.timestampSec, source: c.source });
-  }
-  return out;
 }
 
 function countRefBlocks(text: string): number {
@@ -346,7 +327,7 @@ function resolveChapterSliceLineMap(
   return chapterSlice?.lineMap ?? null;
 }
 
-export type ScriptDrawerMsgTag = "VerifyLine" | "DeleteLines" | "ApplyGuideFix" | "ApplyAllGuideFixes" | "SetScriptTab" | "SetScriptScope" | "EditorInput" | "EditorCursorMoved" | "EditorInsertLegendToken" | "EditorCompleteMove" | "EditorCompleteAccept" | "EditorCompleteClose" | "FormatSource" | "FormattedSource" | "ApplyOrder" | "OrderedSource" | "ExportLeaf" | "ExportMarkdown" | "ExportHtml" | "ExportCsv" | "ExportJson" | "ToggleExportMenu" | "OpenExportMenu" | "CloseExportMenu" | "DismissImportError" | "ExportGitRepo" | "ImportLeaf" | "OpenPasteImport" | "ClosePasteImport" | "PasteImportInput" | "SubmitPasteImport" | "LoadedLeafFile" | "ImportReady" | "SetImportTag" | "CommitImportMerge" | "CommitImportLayer" | "CommitImportReplace" | "CancelImport" | "ToggleLayer" | "RemoveLayer" | "FoldLayerIntoPrimary" | "CopySkillCurl" | "CopySkillMd" | "SkillMdLoaded";
+export type ScriptDrawerMsgTag = "VerifyLine" | "DeleteLines" | "ApplyGuideFix" | "ApplyAllGuideFixes" | "SetScriptTab" | "SetScriptScope" | "EditorInput" | "EditorCursorMoved" | "EditorFocusChanged" | "EditorInsertLegendToken" | "EditorCompleteMove" | "EditorCompleteAccept" | "EditorCompleteClose" | "FormatSource" | "FormattedSource" | "ApplyOrder" | "OrderedSource" | "ExportLeaf" | "ExportMarkdown" | "ExportHtml" | "ExportCsv" | "ExportJson" | "ToggleExportMenu" | "OpenExportMenu" | "CloseExportMenu" | "DismissImportError" | "ExportGitRepo" | "ImportLeaf" | "OpenPasteImport" | "ClosePasteImport" | "PasteImportInput" | "SubmitPasteImport" | "LoadedLeafFile" | "ImportReady" | "SetImportTag" | "CommitImportMerge" | "CommitImportLayer" | "CommitImportReplace" | "CancelImport" | "ToggleLayer" | "RemoveLayer" | "FoldLayerIntoPrimary" | "CopySkillCurl" | "CopySkillMd" | "SkillMdLoaded";
 
 export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
   VerifyLine: ($, { line }) => {
@@ -384,7 +365,11 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
     const fix = item?.fixes.find((f) => f.id === fixId) ?? item?.fixes[0];
     if (!fix) return $.model;
     if (fix.kind === "format") {
-      return $.run(FormatWithWasm.make({ source: $.model.source }).pipe(Command.map((source) => Msg.FormattedSource({ source }))));
+      return $.run(
+        FormatWithWasm.make({ source: $.model.source, mode: $.model.orderMode }).pipe(
+          Command.map((source) => Msg.FormattedSource({ source })),
+        ),
+      );
     }
     const nextSource = tools.applyGuideFix($.model.source, fix);
     const nextRev = $.model.syncEditRev + 1;
@@ -482,6 +467,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
           text: value,
         },
         editorCursor: cursor,
+        editorFocused: true,
         editorCompleteOpen: items.length > 0,
         editorCompleteIndex: 0,
         syncEditRev: nextRev,
@@ -493,6 +479,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       presetId: "saved",
       chapterEditorDraft: null,
       editorCursor: cursor,
+      editorFocused: true,
       editorCompleteOpen: items.length > 0,
       editorCompleteIndex: 0,
       syncEditRev: nextRev,
@@ -500,6 +487,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
     }).run(...persistSourceCmds($.model, { ...$.model, source: value, presetId: "saved", syncEditRev: nextRev }, nextRev));
   },
   EditorCursorMoved: ($, { cursor }) => $.evolve({ editorCursor: cursor }),
+  EditorFocusChanged: ($, { focused }) => $.evolve({ editorFocused: focused }),
   EditorInsertLegendToken: ($, { insert, replaceStart, replaceEnd }) => {
     const activeText = getActiveEditorText($.model);
     const start = Math.max(0, Math.min(replaceStart, activeText.length));
@@ -643,21 +631,18 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
   FormatSource: ($) => {
     try {
       const hasErrors = parseDocument($.model.source).diagnostics.some((d) => d.severity === "error");
-      const nextSource = hasErrors ? formatDocument($.model.source) : canonicalizeDocument($.model.source);
-      const nextOrderMode = hasErrors ? $.model.orderMode : ("canonical" as const);
+      const nextSource = hasErrors ? formatDocument($.model.source) : orderDocument($.model.source, $.model.orderMode);
       const nextOpenPanel =
         $.model.openPanel === "order" || $.model.openPanel === "scope" ? ("none" as const) : $.model.openPanel;
       const nextModel = {
         ...$.model,
         source: nextSource,
-        orderMode: nextOrderMode,
         presetId: "saved",
         chapterEditorDraft: null,
         openPanel: nextOpenPanel,
       };
       return $.evolve({
         source: nextSource,
-        orderMode: nextOrderMode,
         presetId: "saved",
         chapterEditorDraft: null,
         openPanel: nextOpenPanel,
@@ -667,26 +652,21 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       );
     } catch {
       return $.run(
-        FormatWithWasm.make({ source: $.model.source }).pipe(
+        FormatWithWasm.make({ source: $.model.source, mode: $.model.orderMode }).pipe(
           Command.map((source) => Msg.FormattedSource({ source })),
         ),
       );
     }
   },
   FormattedSource: ($, { source: nextSource }) => {
-    const nextOrderMode = parseDocument(nextSource).diagnostics.some((d) => d.severity === "error")
-      ? $.model.orderMode
-      : ("canonical" as const);
     const nextModel = {
       ...$.model,
       source: nextSource,
-      orderMode: nextOrderMode,
       presetId: "saved",
       chapterEditorDraft: null,
     };
     return $.evolve({
       source: nextSource,
-      orderMode: nextOrderMode,
       presetId: "saved",
       chapterEditorDraft: null,
     }).run(
@@ -696,9 +676,8 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
   },
   ApplyOrder: ($, { mode }) => {
     const fromOmni = $.model.openPanel === "omni";
-    const history = buildOrderHistorySnapshots($.model.commits, mode);
     try {
-      const nextSource = orderDocument($.model.source, mode, history);
+      const nextSource = orderDocument($.model.source, mode);
       const shouldExpandAll =
         $.model.scriptScope !== "all" &&
         countRefBlocks(extractScopedScript(nextSource, $.model.scriptScope, $.model.currentChapter).text) < 2;
@@ -736,7 +715,6 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
         OrderWithWasm.make({
           source: $.model.source,
           mode,
-          commits: history,
           openScript: fromOmni,
         }).pipe(Command.map((res) => Msg.OrderedSource(res))),
       );
@@ -1106,7 +1084,7 @@ export function computeScriptDrawerState(
         })
       : [];
   const needsCanonicalFormat = isScriptSourceOpen
-    ? computeNeedsCanonicalFormat(model.source, errorCount > 0)
+    ? computeNeedsFormat(model.source, model.orderMode, errorCount > 0)
     : false;
   return {
     isScriptSourceOpen,
@@ -1129,17 +1107,14 @@ export function renderRawTopPill(h: Html.H<Msg>, model: Model, needsCanonicalFor
   const activeScopeLabel =
     model.scriptScope === "chapter" ? chapterLabel : model.scriptScope === "book" ? bookLabel : "All";
 
-  const uiOrderMode = normalizeUiOrderMode(model.orderMode);
+  const uiOrderMode = model.orderMode;
   const activeSortGroup =
     SORT_GROUPS.find((g) => g.descMode === uiOrderMode || g.ascMode === uiOrderMode) ?? SORT_GROUPS[0];
   const sortIsAsc = Boolean(activeSortGroup.ascMode && uiOrderMode === activeSortGroup.ascMode);
   const sortHasDir = Boolean(activeSortGroup.ascMode);
+  const activeSortLabel = sortIsAsc ? "Oldest" : activeSortGroup.label;
 
-  const fmtTitle = needsCanonicalFormat
-    ? model.orderMode !== "canonical"
-      ? "Out of canonical order — format & sort canonically"
-      : "Format & sort canonically"
-    : "Formatted & canonical";
+  const fmtTitle = needsCanonicalFormat ? "Format .leaf script" : "Formatted";
 
   return h.div
     .class("raw-pill-dock", (scopeOpen || orderOpen) && "has-popover")
@@ -1179,7 +1154,7 @@ export function renderRawTopPill(h: Html.H<Msg>, model: Model, needsCanonicalFor
           )
           .on("click", Msg.TogglePanel({ panel: "order" }))
           .children(
-            h.span.class("raw-pill-lbl").children(activeSortGroup.label),
+            h.span.class("raw-pill-lbl").children(activeSortLabel),
             sortHasDir
               ? icon(h, sortIsAsc ? I.arrowUp : I.arrowDown, 12)
               : icon(h, I.caret, 11),
@@ -1249,7 +1224,7 @@ export function renderRawTopPill(h: Html.H<Msg>, model: Model, needsCanonicalFor
                   .attr("title", title)
                   .on("click", Msg.ApplyOrder({ mode: targetMode }))
                   .children(
-                    h.span.class("raw-pill-lbl").children(group.label),
+                    h.span.class("raw-pill-lbl").children(active && isAsc ? "Oldest" : group.label),
                     active && group.ascMode
                       ? icon(h, isAsc ? I.arrowUp : I.arrowDown, 12)
                       : null,
@@ -1323,7 +1298,9 @@ function renderRawEditorBody(
 ) {
   const { activeEditorText, chapterLineMap, activeFullLine, primaryGuided, editorCompletions } = state;
   const fullGuideLines = new Set(
-    primaryGuided.filter((g) => g.tone === "suggestion").map((g) => g.line),
+    primaryGuided
+      .filter((g) => g.tone === "suggestion" && !(model.editorFocused && g.line === activeFullLine))
+      .map((g) => g.line),
   );
   const origToSliceLine =
     chapterLineMap !== null
@@ -1343,16 +1320,15 @@ function renderRawEditorBody(
       : fullGuideLines;
   const guideKey = guideLines.size > 0 ? Array.from(guideLines).sort((a, b) => a - b).join(",") : "";
   const tokenLines = getCachedScriptTokens(activeEditorText, tools);
+  // Only show syntax hits for finished lines (never flag the line the user is actively typing on)
   const visibleGuided = (
     origToSliceLine !== null
       ? primaryGuided.filter((g) => origToSliceLine.has(g.line))
       : primaryGuided
-  ).filter(
-    (g) => !(editorCompletions.length > 0 && g.tone === "typing" && g.line === activeFullLine),
-  );
+  ).filter((g) => !(model.editorFocused && g.line === activeFullLine));
   const otherCount =
     origToSliceLine !== null
-      ? primaryGuided.filter((g) => !origToSliceLine.has(g.line)).length
+      ? primaryGuided.filter((g) => !origToSliceLine.has(g.line) && !(model.editorFocused && g.line === activeFullLine)).length
       : 0;
   const fixableCount = visibleGuided.filter(
     (g) => g.tone !== "typing" && g.fixes.length > 0,
@@ -1388,6 +1364,8 @@ function renderRawEditorBody(
             .on("input", ({ value, selectionStart }) =>
               Msg.EditorInput({ value, cursor: selectionStart ?? value.length }),
             )
+            .on("focus", Msg.EditorFocusChanged({ focused: true }))
+            .on("blur", Msg.EditorFocusChanged({ focused: false }))
             .on("selectionchange", ({ selectionStart }) =>
               selectionStart !== null ? Msg.EditorCursorMoved({ cursor: selectionStart }) : undefined,
             )

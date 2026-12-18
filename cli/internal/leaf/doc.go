@@ -414,7 +414,7 @@ func CanonicalizeSource(source string) string {
 	return out
 }
 
-// OrderSource reorders a `.leaf` document according to mode (`canonical|chronological|recent|date-added|date-modified`).
+// OrderSource reorders a `.leaf` document according to mode (`recent|canonical|chronological`).
 func OrderSource(source, mode string) string {
 	payload, _ := json.Marshal(struct {
 		Source string `json:"source"`

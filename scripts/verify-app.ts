@@ -241,11 +241,17 @@ assert(
   orderedChrono.orderMode === "chronological" && orderedChrono.source !== orderedRecent.source,
   "ApplyOrder synchronously reorders source between recent and chronological",
 );
-const formattedCanon = step(orderedChrono, { _tag: "FormatSource" }).model;
+const formattedKeptOrder = step(orderedChrono, { _tag: "FormatSource" }).model;
 assert(
-  formattedCanon.orderMode === "canonical" &&
-    formattedCanon.source.indexOf("@PSA.51.1") < formattedCanon.source.indexOf("@ROM.8"),
-  "FormatSource formats and sorts canonically and resets orderMode to canonical",
+  formattedKeptOrder.orderMode === "chronological" &&
+    formattedKeptOrder.source === orderedChrono.source,
+  "FormatSource formats cleanly while preserving active orderMode",
+);
+const orderedCanon = step(formattedKeptOrder, { _tag: "ApplyOrder", mode: "canonical" }).model;
+assert(
+  orderedCanon.orderMode === "canonical" &&
+    orderedCanon.source.indexOf("@PSA.51.1") < orderedCanon.source.indexOf("@ROM.8"),
+  "ApplyOrder(canonical) sorts in Bible order",
 );
 const backToReader = step(orderOpen, { _tag: "SetViewMode", mode: "reader" }).model;
 assert(backToReader.viewMode === "reader" && backToReader.openPanel === "none", "SetViewMode(reader) returns to Reader and closes order popover");

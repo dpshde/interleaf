@@ -238,6 +238,10 @@ enum LeafMutations {
     // MARK: - Chapter-Scoped Raw Editor Extract & Splice
 
     static func extractChapterScript(source: String, chapterRef: String) -> String {
+        extractChapterScriptSlice(source: source, chapterRef: chapterRef).text
+    }
+
+    static func extractChapterScriptSlice(source: String, chapterRef: String) -> InterleafFFI.ScopedSliceResponse {
         let json = InterleafFFI.applyMutation([
             "op": "extractScopedScript",
             "source": source,
@@ -247,9 +251,9 @@ enum LeafMutations {
         guard let data = json.data(using: .utf8),
               let slice = try? decoder.decode(InterleafFFI.ScopedSliceResponse.self, from: data)
         else {
-            return ""
+            return InterleafFFI.ScopedSliceResponse(text: "", lineMap: [], blockCount: 0)
         }
-        return slice.text
+        return slice
     }
 
     static func spliceChapterScript(fullSource: String, chapterRef: String, editedChapterText: String) -> String {

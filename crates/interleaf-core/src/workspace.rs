@@ -14,31 +14,21 @@ pub struct LeafSourceFile {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum OrderMode {
+    Recent,
     #[default]
     Canonical,
     Chronological,
-    Recent,
-    DateAdded,
-    DateModified,
 }
 
 impl OrderMode {
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
+            "recent" | "newest" | "date-modified" | "modified" => Some(OrderMode::Recent),
             "canonical" | "bible" | "scripture" => Some(OrderMode::Canonical),
-            "chronological" | "chrono" | "oldest" => Some(OrderMode::Chronological),
-            "recent" | "newest" => Some(OrderMode::Recent),
-            "date-added" | "added" => Some(OrderMode::DateAdded),
-            "date-modified" | "modified" => Some(OrderMode::DateModified),
+            "chronological" | "chrono" | "oldest" | "date-added" | "added" => Some(OrderMode::Chronological),
             _ => None,
         }
     }
-}
-
-#[derive(Debug, Clone)]
-pub struct CommitHistorySnapshot {
-    pub timestamp_sec: i64,
-    pub source: String,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -50,7 +40,6 @@ pub struct CombineOptions {
     pub tag_from_filename: bool,
     pub dedupe: bool,
     pub order: OrderMode,
-    pub commit_history: Vec<CommitHistorySnapshot>,
 }
 
 #[derive(Debug, Clone)]
@@ -261,7 +250,6 @@ struct RefBucket {
     xrefs: Vec<(String, bool, String, Blame)>,
     notes: Vec<(String, Vec<String>, Blame)>,
     reads: Vec<(String, Option<String>, Option<String>, Blame)>,
-    first_order: usize,
 }
 
 impl RefBucket {
@@ -290,46 +278,19 @@ impl RefBucket {
     }
 }
 
-fn extract_ref_blocks_raw(source: &str) -> BTreeMap<String, String> {
-    let mut map: BTreeMap<String, String> = BTreeMap::new();
-    let mut cur_ref: Option<String> = None;
-    let mut buf: Vec<&str> = Vec::new();
-    let flush = |cur: &mut Option<String>, buf: &mut Vec<&str>, map: &mut BTreeMap<String, String>| {
-        if let Some(r) = cur.take() {
-            let body = buf.join("\n").trim().to_string();
-            match map.get_mut(&r) {
-                Some(prev) => {
-                    prev.push('\n');
-                    prev.push_str(&body);
-                }
-                None => {
-                    map.insert(r, body);
-                }
-            }
-        }
-        buf.clear();
-    };
-    for line in source.lines() {
-        let trimmed = line.trim();
-        if !line.starts_with(' ') && !line.starts_with('\t') && !trimmed.is_empty() {
-            flush(&mut cur_ref, &mut buf, &mut map);
-            if let Some(rest) = trimmed.strip_prefix('@') {
-                cur_ref = Some(rest.trim().to_string());
-            } else {
-                cur_ref = None;
-            }
-            continue;
-        }
-        if cur_ref.is_some() {
-            buf.push(line);
-        }
-    }
-    flush(&mut cur_ref, &mut buf, &mut map);
-    map
-}
-
 pub fn order_document(source: &str, mode: OrderMode) -> String {
-    order_document_with_history(source, mode, &[])
+    combine_documents_to_source(
+        &[LeafSourceFile {
+            name: "study.leaf".into(),
+            source: source.to_string(),
+        }],
+        &CombineOptions {
+            dedupe: true,
+            order: mode,
+            ..Default::default()
+        },
+    )
+    .source
 }
 
 /// Produces a strictly deterministic, permutation-invariant canonical `.leaf` file
@@ -606,12 +567,8 @@ pub fn serialize_document(doc: &ParsedDocument) -> String {
         ref_order: &mut Vec<String>,
     ) -> &'a mut RefBucket {
         if !buckets.contains_key(ref_key) {
-            let order = ref_order.len();
             ref_order.push(ref_key.to_string());
-            buckets.insert(
-                ref_key.to_string(),
-                RefBucket { first_order: order, ..Default::default() },
-            );
+            buckets.insert(ref_key.to_string(), RefBucket::default());
         }
         buckets.get_mut(ref_key).unwrap()
     }
@@ -670,26 +627,6 @@ pub fn serialize_document(doc: &ParsedDocument) -> String {
     )
 }
 
-pub fn order_document_with_history(
-    source: &str,
-    mode: OrderMode,
-    commit_history: &[CommitHistorySnapshot],
-) -> String {
-    combine_documents_to_source(
-        &[LeafSourceFile {
-            name: "study.leaf".into(),
-            source: source.to_string(),
-        }],
-        &CombineOptions {
-            dedupe: true,
-            order: mode,
-            commit_history: commit_history.to_vec(),
-            ..Default::default()
-        },
-    )
-    .source
-}
-
 /// Collapses one or more `.leaf` files into ONE canonical, deduplicated single `.leaf` document
 /// sorted by canonical Scripture reference — preserving strict per-statement provenance (`by`,
 /// `verified`, `date`, `tr`, `plan`, `rel`) and optionally tagging statements per source file.
@@ -725,7 +662,6 @@ pub fn combine_documents_to_source(
         .collect();
 
     let mut buckets: BTreeMap<String, RefBucket> = BTreeMap::new();
-    let mut next_order = 0usize;
     let mut seen_marks = HashSet::new();
     let mut seen_xrefs = HashSet::new();
     let mut seen_notes = HashSet::new();
@@ -761,11 +697,7 @@ pub fn combine_documents_to_source(
                         skipped_duplicates += 1;
                         continue;
                     }
-                    let entry = buckets.entry(ref_str.clone()).or_insert_with(|| {
-                        let o = next_order;
-                        next_order += 1;
-                        RefBucket { first_order: o, ..Default::default() }
-                    });
+                    let entry = buckets.entry(ref_str.clone()).or_default();
                     entry.marks.push((
                         style.clone(),
                         quote.clone(),
@@ -785,11 +717,7 @@ pub fn combine_documents_to_source(
                         skipped_duplicates += 1;
                         continue;
                     }
-                    let entry = buckets.entry(from.clone()).or_insert_with(|| {
-                        let o = next_order;
-                        next_order += 1;
-                        RefBucket { first_order: o, ..Default::default() }
-                    });
+                    let entry = buckets.entry(from.clone()).or_default();
                     entry.xrefs.push((
                         to.clone(),
                         *bidirectional,
@@ -805,11 +733,7 @@ pub fn combine_documents_to_source(
                         skipped_duplicates += 1;
                         continue;
                     }
-                    let entry = buckets.entry(ref_str.clone()).or_insert_with(|| {
-                        let o = next_order;
-                        next_order += 1;
-                        RefBucket { first_order: o, ..Default::default() }
-                    });
+                    let entry = buckets.entry(ref_str.clone()).or_default();
                     entry.notes.push((
                         text.clone(),
                         merged,
@@ -828,11 +752,7 @@ pub fn combine_documents_to_source(
                         skipped_duplicates += 1;
                         continue;
                     }
-                    let entry = buckets.entry(ref_str.clone()).or_insert_with(|| {
-                        let o = next_order;
-                        next_order += 1;
-                        RefBucket { first_order: o, ..Default::default() }
-                    });
+                    let entry = buckets.entry(ref_str.clone()).or_default();
                     entry.reads.push((
                         date.clone(),
                         plan.clone(),
@@ -878,39 +798,11 @@ pub fn combine_documents_to_source(
         }
     }
 
-    let mut first_seen_sec: BTreeMap<String, i64> = BTreeMap::new();
-    let mut last_mod_sec: BTreeMap<String, i64> = BTreeMap::new();
-    let needs_commit_history = matches!(opts.order, OrderMode::DateAdded | OrderMode::DateModified);
-    if needs_commit_history && !opts.commit_history.is_empty() {
-        let mut prev_bodies: BTreeMap<String, String> = BTreeMap::new();
-        for snap in &opts.commit_history {
-            let blocks = extract_ref_blocks_raw(&snap.source);
-            for (r, body) in blocks {
-                first_seen_sec.entry(r.clone()).or_insert(snap.timestamp_sec);
-                if prev_bodies.get(&r) != Some(&body) {
-                    last_mod_sec.insert(r.clone(), snap.timestamp_sec);
-                    prev_bodies.insert(r, body);
-                }
-            }
-        }
-    }
-
     let mut refs: Vec<String> = buckets.keys().cloned().collect();
     refs.sort_by(|a, b| {
         let ba = &buckets[a];
         let bb = &buckets[b];
         match opts.order {
-            OrderMode::Canonical => compare_canonical_ref(a, b),
-            OrderMode::Chronological => {
-                let (ea, _) = ba.date_bounds();
-                let (eb, _) = bb.date_bounds();
-                match (ea.is_empty(), eb.is_empty()) {
-                    (true, true) => compare_canonical_ref(a, b),
-                    (true, false) => std::cmp::Ordering::Greater,
-                    (false, true) => std::cmp::Ordering::Less,
-                    (false, false) => ea.cmp(&eb).then_with(|| compare_canonical_ref(a, b)),
-                }
-            }
             OrderMode::Recent => {
                 let (_, la) = ba.date_bounds();
                 let (_, lb) = bb.date_bounds();
@@ -921,36 +813,15 @@ pub fn combine_documents_to_source(
                     (false, false) => lb.cmp(&la).then_with(|| compare_canonical_ref(a, b)),
                 }
             }
-            OrderMode::DateAdded => {
-                match (first_seen_sec.get(a), first_seen_sec.get(b)) {
-                    (Some(&ta), Some(&tb)) if ta != tb => return ta.cmp(&tb),
-                    (Some(_), None) => return std::cmp::Ordering::Less,
-                    (None, Some(_)) => return std::cmp::Ordering::Greater,
-                    _ => {}
-                }
+            OrderMode::Canonical => compare_canonical_ref(a, b),
+            OrderMode::Chronological => {
                 let (ea, _) = ba.date_bounds();
                 let (eb, _) = bb.date_bounds();
                 match (ea.is_empty(), eb.is_empty()) {
-                    (true, true) => ba.first_order.cmp(&bb.first_order),
-                    (true, false) => std::cmp::Ordering::Greater,
-                    (false, true) => std::cmp::Ordering::Less,
-                    (false, false) => ea.cmp(&eb).then_with(|| ba.first_order.cmp(&bb.first_order)),
-                }
-            }
-            OrderMode::DateModified => {
-                match (last_mod_sec.get(a), last_mod_sec.get(b)) {
-                    (Some(&ma), Some(&mb)) if ma != mb => return mb.cmp(&ma),
-                    (Some(_), None) => return std::cmp::Ordering::Greater,
-                    (None, Some(_)) => return std::cmp::Ordering::Less,
-                    _ => {}
-                }
-                let (_, la) = ba.date_bounds();
-                let (_, lb) = bb.date_bounds();
-                match (la.is_empty(), lb.is_empty()) {
                     (true, true) => compare_canonical_ref(a, b),
                     (true, false) => std::cmp::Ordering::Greater,
                     (false, true) => std::cmp::Ordering::Less,
-                    (false, false) => lb.cmp(&la).then_with(|| compare_canonical_ref(a, b)),
+                    (false, false) => ea.cmp(&eb).then_with(|| compare_canonical_ref(a, b)),
                 }
             }
         }

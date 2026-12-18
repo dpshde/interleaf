@@ -428,7 +428,7 @@ try {
   fs.rmSync(tmpDir, { recursive: true, force: true });
 }
 
-// 10. Auto-ordering modes (canonical, chronological, recent, date-added, date-modified)
+// 10. Auto-ordering modes (recent, canonical, chronological)
 const unorderedSrc = `title "Order Test"
 v11n eng
 by human:dylan
@@ -460,25 +460,9 @@ assert(
     ordRecent.indexOf("@PSA.23.1") < ordRecent.indexOf("@GEN.1.1"),
   "recent order: Mar > Feb > Jan",
 );
-const mockCommits = [
-  { timestampSec: 1000, source: "v11n eng\nby human:dylan\n\n@ROM.8.1\n  note \"First\"\n" },
-  { timestampSec: 2000, source: "v11n eng\nby human:dylan\n\n@ROM.8.1\n  note \"First\"\n\n@PSA.23.1\n  note \"Second\"\n" },
-  {
-    timestampSec: 3000,
-    source: "v11n eng\nby human:dylan\n\n@ROM.8.1\n  note \"First\"\n\n@PSA.23.1\n  note \"Second — edited\"\n\n@GEN.1.1\n  note \"Third\"\n",
-  },
-];
-const ordAdded = orderDocument(unorderedSrc, "date-added", mockCommits);
 assert(
-  ordAdded.indexOf("@ROM.8.1") < ordAdded.indexOf("@PSA.23.1") &&
-    ordAdded.indexOf("@PSA.23.1") < ordAdded.indexOf("@GEN.1.1"),
-  "date-added uses commit first-seen order (ROM -> PSA -> GEN)",
-);
-const ordModified = orderDocument(unorderedSrc, "date-modified", mockCommits);
-assert(
-  ordModified.indexOf("@ROM.8.1") > ordModified.indexOf("@PSA.23.1") &&
-    ordModified.indexOf("@ROM.8.1") > ordModified.indexOf("@GEN.1.1"),
-  "date-modified places untouched older ROM.8.1 last",
+  ordRecent === orderDocument(ordRecent, "recent"),
+  "recent order is idempotent",
 );
 
 // 11. Deterministic auto-tag rules on notes & highlights

@@ -362,16 +362,11 @@ export const syncHandlers: AppHandlerMap<SyncMsgTag> = {
           ? appendCommitIfChanged($.model.commits, "Auto-save before account sync", $.model.source, $.model.layers)
           : $.model.commits;
       let nextSyncedSource = source;
-      let nextOrderMode = $.model.orderMode;
       if (changed && $.model.orderMode !== "canonical") {
-        if ($.model.orderMode === "chronological" || $.model.orderMode === "recent") {
-          try {
-            nextSyncedSource = orderDocument(source, $.model.orderMode, []);
-          } catch {
-            nextOrderMode = "canonical";
-          }
-        } else {
-          nextOrderMode = "canonical";
+        try {
+          nextSyncedSource = orderDocument(source, $.model.orderMode);
+        } catch {
+          // Keep incoming canonical source if WASM hasn't booted yet
         }
       }
       const nextModel = changed
@@ -379,7 +374,6 @@ export const syncHandlers: AppHandlerMap<SyncMsgTag> = {
             ...$.model,
             ...cbPatch,
             source: nextSyncedSource,
-            orderMode: nextOrderMode,
             commits: nextCommits,
             presetId: "saved",
             chapterEditorDraft: null,

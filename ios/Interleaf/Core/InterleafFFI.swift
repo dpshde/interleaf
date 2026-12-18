@@ -148,12 +148,10 @@ enum InterleafFFI {
         return out.isEmpty ? "Update \(path)" : out
     }
 
-    static func orderDocument(_ source: String, mode: OrderMode, commits: [StudyCommit] = []) -> String {
-        let history = commits.map { ["timestampSec": $0.timestampSec, "source": $0.source] as [String: Any] }
+    static func orderDocument(_ source: String, mode: OrderMode) -> String {
         let payload: [String: Any] = [
             "source": source,
             "mode": mode.rawValue,
-            "commitHistory": history,
         ]
         guard let str = encodeJSON(payload) else { return source }
         let out = str.withCString { takeString(interleaf_order_document($0)) }

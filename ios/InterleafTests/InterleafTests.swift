@@ -321,7 +321,7 @@ by human:dylan
   note "No condemnation in Christ" #gospel #grace [date 2026-03-01]
 """
         for mode in OrderMode.allCases {
-            let reordered = InterleafFFI.orderDocument(original, mode: mode, commits: [])
+            let reordered = InterleafFFI.orderDocument(original, mode: mode)
             XCTAssertFalse(
                 InterleafFFI.hasSemanticLeafChanges(before: original, after: reordered),
                 "OrderMode \(mode.rawValue) must never count as a semantic change"
@@ -353,7 +353,7 @@ by human:dylan
         // Insert pure reorders and a legacy mislabeled "Order script: Date added" commit whose real delta was adding a title
         let withoutTitle = "v11n eng\nby human:dylan\n\n@GEN.1.1\n  mark gold #creation #first [date 2026-01-10]\n"
         let withTitle = "title \"DPS Study Bible\"\n" + withoutTitle
-        let reorderedWithTitle = InterleafFFI.orderDocument(withTitle, mode: .recent, commits: [])
+        let reorderedWithTitle = InterleafFFI.orderDocument(withTitle, mode: .recent)
         let legacyWithMislabeledTitle = [
             StudyCommit(id: "c:4", message: "Order script: Recent", timestampSec: 400, source: reorderedWithTitle, layers: []),
             StudyCommit(id: "c:3", message: "Order script: Date added", timestampSec: 350, source: withTitle, layers: []),
@@ -436,5 +436,23 @@ by human:dylan
         let anchor = InterleafFFI.suggestScriptKeywords(source: atSrc, cursor: atSrc.utf16.count, currentChapter: "ROM.8")
         XCTAssertEqual(anchor.context, "anchor")
         XCTAssertTrue(anchor.items.contains { $0.token == "@ROM." })
+
+        // 1-tap `today` chip stamps today's date onto any statement line (plain or bracketed)
+        let markLine = "by human:dylan\n@ROM.8.1\n  mark gold \"no condemnation\""
+        let withToday = InterleafFFI.suggestScriptKeywords(source: markLine, cursor: markLine.utf16.count, todayIso: "2026-12-18")
+        let todayItem = withToday.items.first { $0.token == "today" }
+        XCTAssertEqual(todayItem?.insert, " [date 2026-12-18]")
+
+        let bracketLine = "by human:dylan\n@ROM.8.1\n  xref -> ISA.53.5 [rel fulfills]"
+        let withBracketToday = InterleafFFI.suggestScriptKeywords(source: bracketLine, cursor: bracketLine.utf16.count, todayIso: "2026-12-18")
+        XCTAssertEqual(withBracketToday.items.first { $0.token == "today" }?.insert, ", date 2026-12-18]")
+    }
+
+    func testOrderModeDefaultsToRecentAndMigratesLegacyModes() throws {
+        XCTAssertEqual(OrderMode.allCases, [.recent, .canonical, .chronological])
+        let dec = JSONDecoder()
+        XCTAssertEqual(try dec.decode(OrderMode.self, from: Data(#""date-modified""#.utf8)), .recent)
+        XCTAssertEqual(try dec.decode(OrderMode.self, from: Data(#""date-added""#.utf8)), .chronological)
+        XCTAssertEqual(try dec.decode(OrderMode.self, from: Data(#""canonical""#.utf8)), .canonical)
     }
 }

@@ -5057,6 +5057,10 @@ body,
   color: var(--sumi-muted);
 }
 
+.script-legend-chip.is-value {
+  color: #6cd09a;
+}
+
 /* Floating Study Controls — Option 1 Colophon Slip (compact pill-width ledger + clean drill-in) */
 .slip-popover {
   width: min(296px, calc(100vw - 24px));

@@ -90,8 +90,22 @@ export interface SavedCommit {
 }
 
 export type SavedReadingFont = "newsreader" | "literata" | "sans" | "mono";
-export type SavedOrderMode = "canonical" | "chronological" | "recent" | "date-added" | "date-modified";
+export type SavedOrderMode = "recent" | "canonical" | "chronological";
 export type SavedMarginNotes = "markers" | "preview";
+
+export function normalizeSavedOrderMode(raw: string | undefined | null): SavedOrderMode {
+  switch (raw) {
+    case "canonical":
+      return "canonical";
+    case "chronological":
+    case "date-added":
+      return "chronological";
+    case "recent":
+    case "date-modified":
+    default:
+      return "recent";
+  }
+}
 
 export interface SavedWorkspace {
   readonly source: string;
@@ -423,7 +437,7 @@ export const SaveWorkspace = Command.make(
       marginNotes: Schema.Literals(["markers", "preview"]),
       theme: Schema.Literals(["paper", "ink"]),
       font: Schema.Literals(["newsreader", "literata", "sans", "mono"]),
-      orderMode: Schema.Literals(["canonical", "chronological", "recent", "date-added", "date-modified"]),
+      orderMode: Schema.Literals(["recent", "canonical", "chronological"]),
       authorId: Schema.String,
       keybindings: Schema.optional(Schema.Record(Schema.String, Schema.String)),
       omniHistory: Schema.optional(Schema.Array(Schema.String)),
@@ -1705,35 +1719,34 @@ export const LoadFontStyle = Command.make(
 
 export const FormatWithWasm = Command.make(
   "FormatWithWasm",
-  { args: { source: Schema.String } },
-  ({ source }) =>
+  {
+    args: {
+      source: Schema.String,
+      mode: Schema.Literals(["recent", "canonical", "chronological"]),
+    },
+  },
+  ({ source, mode }) =>
     Effect.promise(async () => {
       const tools = await ensureWasmReady();
       const hasErrors = parseDocument(source).diagnostics.some((d) => d.severity === "error");
-      return hasErrors ? tools.formatDocument(source) : tools.canonicalizeDocument(source);
+      return hasErrors ? tools.formatDocument(source) : tools.orderDocument(source, mode);
     }),
 );
-
-const OrderHistorySnapshotSchema = Schema.Struct({
-  timestampSec: Schema.Number,
-  source: Schema.String,
-});
 
 export const OrderWithWasm = Command.make(
   "OrderWithWasm",
   {
     args: {
       source: Schema.String,
-      mode: Schema.Literals(["canonical", "chronological", "recent", "date-added", "date-modified"]),
-      commits: Schema.Array(OrderHistorySnapshotSchema),
+      mode: Schema.Literals(["recent", "canonical", "chronological"]),
       openScript: Schema.Boolean,
     },
   },
-  ({ source, mode, commits, openScript }) =>
+  ({ source, mode, openScript }) =>
     Effect.promise(async () => {
       const tools = await ensureWasmReady();
       return {
-        source: tools.orderDocument(source, mode, commits),
+        source: tools.orderDocument(source, mode),
         mode,
         openScript,
       };

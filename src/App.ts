@@ -15,7 +15,9 @@ import {
   LoadStudyTools,
   loadSavedWorkspace,
   NavigateToUrl,
+  normalizeSavedOrderMode,
   OpenUrlInNewTab,
+  OrderWithWasm,
 } from "./storage";
 import {
   applyShortcutOverride,
@@ -29,6 +31,8 @@ import {
 } from "./core/shortcuts";
 import { formatActorDisplay } from "./core/actor-display";
 import { makeBlankLeafSource } from "./core/github-sync";
+import { orderDocument } from "./core/workspace";
+import { isWasmReady } from "./core/wasm-bridge";
 import { sanitizeStudyCommits } from "./core/workspace";
 import { PRESETS } from "./core/presets";
 import { defaultShareTitle, type ShareScopeKind } from "./core/share";
@@ -588,8 +592,33 @@ const shellHandlers: AppHandlerMap<ShellMsgTag> = {
   },
   SetViewMode: ($, { mode }) => {
     if (mode === "raw") {
+      let nextSource = $.model.source;
+      const cmds: AppCmd[] = [];
+      if (!getStudyTools()) {
+        cmds.push(LoadStudyTools.make().pipe(Command.map(() => Msg.DataHydrated())));
+      }
+      const hasErrors = parseDocument($.model.source).diagnostics.some((d) => d.severity === "error");
+      if (!hasErrors) {
+        if (isWasmReady()) {
+          try {
+            nextSource = orderDocument($.model.source, $.model.orderMode);
+          } catch {
+            // Keep existing source if ordering fails
+          }
+        } else {
+          cmds.push(
+            OrderWithWasm.make({
+              source: $.model.source,
+              mode: $.model.orderMode,
+              openScript: false,
+            }).pipe(Command.map((res) => Msg.OrderedSource(res))),
+          );
+        }
+      }
       const step = $.evolve({
         viewMode: "raw",
+        source: nextSource,
+        chapterEditorDraft: nextSource !== $.model.source ? null : $.model.chapterEditorDraft,
         openPanel: "none",
         chapterPickerBook: null,
         selAnchor: null,
@@ -600,14 +629,13 @@ const shellHandlers: AppHandlerMap<ShellMsgTag> = {
         editorCompleteOpen: false,
         editorCompleteIndex: 0,
       });
-      return !getStudyTools()
-        ? step.run(LoadStudyTools.make().pipe(Command.map(() => Msg.DataHydrated())))
-        : step;
+      return cmds.length > 0 ? step.run(...cmds) : step;
     }
     return $.evolve({
       viewMode: "reader",
       openPanel: $.model.openPanel === "order" || $.model.openPanel === "scope" ? ("none" as const) : $.model.openPanel,
       chapterPickerBook: null,
+      editorFocused: false,
       editorCompleteOpen: false,
       editorCompleteIndex: 0,
     });
@@ -1079,6 +1107,7 @@ export const App = AppDef.make({
       filterPickerOpen: false,
       filterSearch: "",
       editorCursor: startSource.length,
+      editorFocused: false,
       editorCompleteOpen: false,
       editorCompleteIndex: 0,
       copiedItem: null,
@@ -1138,7 +1167,7 @@ export const App = AppDef.make({
       toggledMarginRefs: [],
       theme: saved?.theme ?? "paper",
       font: startFont,
-      orderMode: saved?.orderMode ?? "canonical",
+      orderMode: normalizeSavedOrderMode(saved?.orderMode),
       authorId: saved?.authorId ?? "",
       authorDraft: saved?.authorId ?? "",
       keybindings: saved?.keybindings ? { ...saved.keybindings } : {},

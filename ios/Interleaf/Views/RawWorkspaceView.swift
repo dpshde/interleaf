@@ -9,6 +9,7 @@ struct RawWorkspaceView: View {
     @Binding var dockHidden: Bool
     var keyboardVisible: Bool = false
     @State private var chapterDraft: String = ""
+    @State private var chapterLineMap: [Int?] = []
     @State private var lastSyncedSource: String = ""
     @State private var lastSyncedChapter: String = ""
     @State private var cursorUTF16: Int = 0
@@ -107,6 +108,11 @@ struct RawWorkspaceView: View {
             Rectangle().fill(p.border).frame(height: 1)
 
             let activeText = store.rawScope == .all ? store.source : chapterDraft
+            let activeFullLine = resolvedActiveFullLine(in: activeText)
+            // Only show syntax hits on finished lines (never flag the line the user is actively typing on)
+            let visibleDiags = diags.filter { d in
+                !(keyboardVisible && activeFullLine != nil && d.line == activeFullLine)
+            }
             let legend = InterleafFFI.suggestScriptKeywords(
                 source: activeText,
                 cursor: cursorUTF16,
@@ -159,13 +165,14 @@ struct RawWorkspaceView: View {
                 )
             }
 
-            // Live Diagnostics & Syntax Suggestions Tray
-            if !diags.isEmpty {
-                diagnosticsTray(diags: diags, palette: p)
+            // Live Diagnostics & Syntax Suggestions Tray (finished-line hits only)
+            if !visibleDiags.isEmpty {
+                diagnosticsTray(diags: visibleDiags, palette: p)
             }
         }
         .background(p.bg)
         .onAppear {
+            store.syncRawOrderIfClean()
             syncChapterDraft(force: true)
         }
         .onChange(of: store.currentChapter) { _, _ in
@@ -204,10 +211,27 @@ struct RawWorkspaceView: View {
 
     private func syncChapterDraft(force: Bool) {
         if force || store.currentChapter != lastSyncedChapter || store.source != lastSyncedSource {
-            chapterDraft = LeafMutations.extractChapterScript(source: store.source, chapterRef: store.currentChapter)
+            let slice = LeafMutations.extractChapterScriptSlice(source: store.source, chapterRef: store.currentChapter)
+            chapterDraft = slice.text
+            chapterLineMap = slice.lineMap
             lastSyncedSource = store.source
             lastSyncedChapter = store.currentChapter
         }
+    }
+
+    private func resolvedActiveFullLine(in activeText: String) -> Int? {
+        let ns = activeText as NSString
+        let clamped = max(0, min(cursorUTF16, ns.length))
+        let prefix = ns.substring(to: clamped)
+        let localLine = prefix.reduce(1) { $0 + ($1 == "\n" ? 1 : 0) }
+        if store.rawScope == .all {
+            return localLine
+        }
+        let idx = localLine - 1
+        if idx >= 0 && idx < chapterLineMap.count {
+            return chapterLineMap[idx]
+        }
+        return nil
     }
 
     @ViewBuilder
@@ -324,13 +348,24 @@ private struct ScriptKeywordLegendBar: View {
                         Button {
                             onTapItem(item)
                         } label: {
-                            Text(item.token)
-                                .font(InterleafFonts.mono(12, weight: .semibold))
-                                .foregroundStyle(chipTint(for: item.kind))
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5.5)
-                                .background(palette.cardBg, in: Capsule())
-                                .overlay(Capsule().stroke(palette.cardBorder, lineWidth: 0.75))
+                            HStack(spacing: 4) {
+                                if item.token == "today" {
+                                    Image(systemName: "calendar")
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                }
+                                Text(item.token)
+                                    .font(InterleafFonts.mono(12, weight: .semibold))
+                            }
+                            .foregroundStyle(chipTint(for: item))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5.5)
+                            .background(item.token == "today" ? palette.okSoft : palette.cardBg, in: Capsule())
+                            .overlay(
+                                Capsule().stroke(
+                                    item.token == "today" ? palette.ok.opacity(0.32) : palette.cardBorder,
+                                    lineWidth: 0.75
+                                )
+                            )
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("\(item.token), \(item.hint)")
@@ -346,11 +381,13 @@ private struct ScriptKeywordLegendBar: View {
         }
     }
 
-    private func chipTint(for kind: String) -> Color {
-        switch kind {
+    private func chipTint(for item: ScriptLegendItem) -> Color {
+        if item.token == "today" { return palette.ok }
+        switch item.kind {
         case "sigil": return palette.accentInk
         case "style": return palette.guide
         case "meta", "field": return palette.ai
+        case "value": return palette.ok
         case "operator": return palette.inkSoft
         default: return palette.ink
         }

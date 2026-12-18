@@ -80,11 +80,9 @@ export const MarginNotesMode = Schema.Literals(["markers", "preview"]);
 export type MarginNotesMode = typeof MarginNotesMode.Type;
 
 export const OrderModeSchema = Schema.Literals([
+  "recent",
   "canonical",
   "chronological",
-  "recent",
-  "date-added",
-  "date-modified",
 ]);
 export type OrderModeVal = typeof OrderModeSchema.Type;
 
@@ -261,6 +259,7 @@ export const Model = Schema.Struct({
   filterSearch: Schema.String,
   // Script drawer autocomplete
   editorCursor: Schema.Number,
+  editorFocused: Schema.Boolean,
   editorCompleteOpen: Schema.Boolean,
   editorCompleteIndex: Schema.Number,
   copiedItem: Schema.NullOr(Schema.Literals(["curl", "skill"])),
@@ -423,6 +422,7 @@ export const Msg = UiSchema.TaggedEnum({
   SetScriptScope: { scope: ScriptScope },
   EditorInput: { value: Schema.String, cursor: Schema.Number },
   EditorCursorMoved: { cursor: Schema.Number },
+  EditorFocusChanged: { focused: Schema.Boolean },
   EditorInsertLegendToken: {
     insert: Schema.String,
     replaceStart: Schema.Number,

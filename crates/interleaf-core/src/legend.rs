@@ -471,6 +471,229 @@ fn style_items(partial: &str, replace_start: usize, replace_end: usize) -> Vec<S
         .collect()
 }
 
+/// Builds a 1-tap `today` chip that stamps today's ISO date onto the current statement/read/header
+/// line regardless of where the cursor sits on that line.
+fn today_chip_for_line(
+    full_line: &str,
+    line_start_utf16: usize,
+    today: &str,
+) -> Option<ScriptLegendItem> {
+    let trimmed_end = full_line.trim_end().len();
+    let line_trimmed = &full_line[..trimmed_end];
+    let trimmed = line_trimmed.trim_start();
+    if trimmed.is_empty()
+        || trimmed.starts_with("//")
+        || trimmed.starts_with('@')
+        || trimmed.starts_with("title ")
+        || trimmed.starts_with("v11n ")
+        || trimmed.starts_with("by ")
+    {
+        return None;
+    }
+
+    let first_tok = trimmed.split_whitespace().next().unwrap_or("");
+
+    // Header `date ...` line
+    if first_tok == "date" {
+        if trimmed.contains(today) {
+            return None;
+        }
+        let end_u16 = line_start_utf16 + byte_to_utf16(full_line, trimmed_end);
+        let date_kw_start = full_line.find("date").unwrap_or(0);
+        let after_kw = date_kw_start + 4;
+        if trimmed == "date" {
+            let need_space = !full_line[after_kw..].starts_with(' ');
+            let ins_pos = if need_space {
+                end_u16
+            } else {
+                line_start_utf16 + byte_to_utf16(full_line, after_kw + 1)
+            };
+            return Some(ScriptLegendItem {
+                token: "today".to_string(),
+                insert: if need_space { format!(" {}", today) } else { today.to_string() },
+                kind: "value",
+                hint: format!("Set date to {}", today),
+                replace_start_utf16: ins_pos,
+                replace_end_utf16: ins_pos,
+            });
+        }
+        let val_start_byte = full_line[after_kw..]
+            .find(|c: char| !c.is_whitespace())
+            .map(|o| after_kw + o)
+            .unwrap_or(trimmed_end);
+        let start_u16 = line_start_utf16 + byte_to_utf16(full_line, val_start_byte);
+        return Some(ScriptLegendItem {
+            token: "today".to_string(),
+            insert: today.to_string(),
+            kind: "value",
+            hint: format!("Update date to {}", today),
+            replace_start_utf16: start_u16,
+            replace_end_utf16: end_u16,
+        });
+    }
+
+    // `read` line — appends today's ISO date before any trailing `[plan ...]` bracket
+    if first_tok == "read" {
+        if line_trimmed.contains(today) {
+            return None;
+        }
+        let bracket_pos = find_first_unquoted_byte(line_trimmed, b'[');
+        let date_zone = match bracket_pos {
+            Some(pos) => line_trimmed[..pos].trim_end(),
+            None => line_trimmed,
+        };
+        let insert_u16 = line_start_utf16 + byte_to_utf16(full_line, date_zone.len());
+        let after_read = date_zone.trim_start().strip_prefix("read").unwrap_or("").trim();
+        let has_existing_date = after_read
+            .split(|c: char| c.is_whitespace() || c == ',')
+            .any(|t| t.as_bytes().first().is_some_and(|b| b.is_ascii_digit()));
+        let insert = if has_existing_date {
+            format!(", {}", today)
+        } else {
+            format!(" {}", today)
+        };
+        return Some(ScriptLegendItem {
+            token: "today".to_string(),
+            insert,
+            kind: "value",
+            hint: format!("Add {} to read log", today),
+            replace_start_utf16: insert_u16,
+            replace_end_utf16: insert_u16,
+        });
+    }
+
+    // Statement / rule / chain lines — stamp `[date YYYY-MM-DD]` cleanly
+    if !matches!(first_tok, "mark" | "note" | "note:" | "xref" | "chain" | "rule") {
+        return None;
+    }
+
+    // Don't offer `today` if the line is still just the bare keyword (`mark`, `xref`, etc.)
+    if trimmed == first_tok && first_tok != "note:" {
+        return None;
+    }
+
+    // Scan full line outside quotes for balanced quotes & trailing metadata bracket
+    let (in_quote, last_open, last_close) = scan_full_line_brackets(line_trimmed);
+    if in_quote {
+        return None;
+    }
+
+    // Check if the line already has a `date` key inside a metadata bracket
+    if let Some(open_idx) = last_open {
+        let meta_end = last_close.unwrap_or(trimmed_end);
+        let inside = &line_trimmed[open_idx + 1..meta_end];
+        let has_date = inside.split(',').any(|seg| {
+            let k = seg.trim().split_whitespace().next().unwrap_or("");
+            k == "date"
+        });
+        if has_date {
+            return None;
+        }
+        if let Some(close_idx) = last_close {
+            let close_u16 = line_start_utf16 + byte_to_utf16(full_line, close_idx);
+            let insert = if inside.trim().is_empty() {
+                format!("date {}]", today)
+            } else {
+                format!(", date {}]", today)
+            };
+            return Some(ScriptLegendItem {
+                token: "today".to_string(),
+                insert,
+                kind: "value",
+                hint: format!("Add [date {}] to line", today),
+                replace_start_utf16: close_u16,
+                replace_end_utf16: close_u16 + 1,
+            });
+        } else {
+            let end_u16 = line_start_utf16 + byte_to_utf16(full_line, trimmed_end);
+            let trimmed_in = inside.trim();
+            let insert = if trimmed_in.is_empty() {
+                format!("date {}]", today)
+            } else if trimmed_in.ends_with(',') {
+                format!(" date {}]", today)
+            } else {
+                format!(", date {}]", today)
+            };
+            return Some(ScriptLegendItem {
+                token: "today".to_string(),
+                insert,
+                kind: "value",
+                hint: format!("Add date {} and close bracket", today),
+                replace_start_utf16: end_u16,
+                replace_end_utf16: end_u16,
+            });
+        }
+    }
+
+    let end_u16 = line_start_utf16 + byte_to_utf16(full_line, trimmed_end);
+    Some(ScriptLegendItem {
+        token: "today".to_string(),
+        insert: format!(" [date {}]", today),
+        kind: "value",
+        hint: format!("Add [date {}] to line", today),
+        replace_start_utf16: end_u16,
+        replace_end_utf16: end_u16,
+    })
+}
+
+fn find_first_unquoted_byte(s: &str, needle: u8) -> Option<usize> {
+    let bytes = s.as_bytes();
+    let mut in_quote = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_quote {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b == b'"' {
+                in_quote = false;
+            }
+        } else if b == b'"' {
+            in_quote = true;
+        } else if b == needle {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn scan_full_line_brackets(s: &str) -> (bool, Option<usize>, Option<usize>) {
+    let bytes = s.as_bytes();
+    let mut in_quote = false;
+    let mut last_open: Option<usize> = None;
+    let mut last_close: Option<usize> = None;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_quote {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b == b'"' {
+                in_quote = false;
+            }
+        } else {
+            match b {
+                b'"' => in_quote = true,
+                b'[' => {
+                    last_open = Some(i);
+                    last_close = None;
+                }
+                b']' if last_open.is_some() => {
+                    last_close = Some(i);
+                }
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    (in_quote, last_open, last_close)
+}
+
 pub fn suggest_script_keywords(
     source: &str,
     cursor_utf16: usize,
@@ -480,7 +703,54 @@ pub fn suggest_script_keywords(
     let today = today_iso.filter(|s| !s.is_empty()).unwrap_or("2026-01-01");
     let (cursor_byte, clamped_u16) = utf16_to_byte(source, cursor_utf16);
     let line_start_byte = source[..cursor_byte].rfind('\n').map(|i| i + 1).unwrap_or(0);
+    let line_end_byte = source[cursor_byte..]
+        .find('\n')
+        .map(|off| cursor_byte + off)
+        .unwrap_or(source.len());
     let line_start_utf16 = byte_to_utf16(source, line_start_byte);
+    let full_line = &source[line_start_byte..line_end_byte];
+    let line_prefix = &source[line_start_byte..cursor_byte];
+    let (partial_word, _, _) = partial_word_bounds(line_prefix, line_start_utf16, clamped_u16);
+
+    let mut legend = suggest_script_keywords_inner(
+        source,
+        cursor_byte,
+        clamped_u16,
+        line_start_byte,
+        line_start_utf16,
+        current_chapter,
+        today,
+    );
+
+    // Attach 1-tap `today` chip on any statement/read/date line that doesn't have today's date yet
+    let is_typing_narrow_token = !partial_word.is_empty()
+        && matches!(legend.context, "mark_style" | "anchor" | "tag" | "actor" | "v11n");
+    if !is_typing_narrow_token {
+        if let Some(today_chip) = today_chip_for_line(full_line, line_start_utf16, today) {
+            if !legend.items.iter().any(|i| i.token == "today") {
+                // Remove redundant raw date value chip if present so `today` is the single clean date button
+                legend.items.retain(|i| i.token != today);
+                if partial_word.is_empty() {
+                    legend.items.insert(0, today_chip);
+                } else {
+                    legend.items.push(today_chip);
+                }
+            }
+        }
+    }
+
+    legend
+}
+
+fn suggest_script_keywords_inner(
+    source: &str,
+    cursor_byte: usize,
+    clamped_u16: usize,
+    line_start_byte: usize,
+    line_start_utf16: usize,
+    current_chapter: Option<&str>,
+    today: &str,
+) -> ScriptLegend {
     let line_prefix = &source[line_start_byte..cursor_byte];
     let before_line = &source[..line_start_byte];
 
@@ -1352,5 +1622,37 @@ mod tests {
         assert_eq!(l_utf16.context, "tag");
         assert_eq!(l_utf16.items[0].replace_end_utf16, cur_u16);
         assert_eq!(l_utf16.items[0].replace_start_utf16, cur_u16 - 2);
+
+        // 1-tap `today` chip works on plain statement lines, mid-line cursor, existing brackets, and `read` lines
+        let s_plain = "by human:dylan\n@ROM.8.1\n  mark gold \"grace\"";
+        let l_plain = suggest_script_keywords(s_plain, s_plain.encode_utf16().count(), None, Some("2026-12-18"));
+        let today_plain = l_plain.items.iter().find(|i| i.token == "today").expect("today chip on mark");
+        assert_eq!(today_plain.insert, " [date 2026-12-18]");
+
+        // Even with cursor mid-line, `today` appends cleanly at the end of the line
+        let mid_u16 = "by human:dylan\n@ROM.8.1\n  mark ".encode_utf16().count();
+        let l_mid = suggest_script_keywords(s_plain, mid_u16, None, Some("2026-12-18"));
+        let today_mid = l_mid.items.iter().find(|i| i.token == "today").expect("today chip mid-line");
+        assert_eq!(today_mid.replace_start_utf16, s_plain.encode_utf16().count());
+        assert_eq!(today_mid.insert, " [date 2026-12-18]");
+
+        // Existing bracket: inserts `, date YYYY-MM-DD]` cleanly inside the bracket
+        let s_br = "by human:dylan\n@ROM.8.1\n  xref -> ISA.53.5 [rel fulfills]";
+        let l_br = suggest_script_keywords(s_br, s_br.encode_utf16().count(), None, Some("2026-12-18"));
+        let today_br = l_br.items.iter().find(|i| i.token == "today").expect("today chip with bracket");
+        assert_eq!(today_br.insert, ", date 2026-12-18]");
+        assert_eq!(today_br.replace_start_utf16, s_br.encode_utf16().count() - 1);
+        assert_eq!(today_br.replace_end_utf16, s_br.encode_utf16().count());
+
+        // Already dated line: hides `today` chip
+        let s_dated = "by human:dylan\n@ROM.8.1\n  mark gold [date 2026-12-18]";
+        let l_dated = suggest_script_keywords(s_dated, s_dated.encode_utf16().count(), None, Some("2026-12-18"));
+        assert!(!l_dated.items.iter().any(|i| i.token == "today"));
+
+        // `read` line with existing date + [plan ...]: inserts `, 2026-12-18` before `[plan ...]`
+        let s_read = "by human:dylan\n@ROM.8\n  read 2026-12-15 [plan \"Church\"]";
+        let l_read = suggest_script_keywords(s_read, s_read.encode_utf16().count(), None, Some("2026-12-18"));
+        let today_read = l_read.items.iter().find(|i| i.token == "today").expect("today chip on read");
+        assert_eq!(today_read.insert, ", 2026-12-18");
     }
 }

@@ -70,10 +70,16 @@ final class ReaderStore {
 
     // UI state
     var openPanel: ActivePanel = .none
-    var viewMode: ViewMode = .reader
+    var viewMode: ViewMode = .reader {
+        didSet {
+            if viewMode == .raw && oldValue != .raw {
+                syncRawOrderIfClean()
+            }
+        }
+    }
     var controlsTab: ControlsTab = .files
     var rawScope: RawScope = .chapter
-    var orderMode: OrderMode = .canonical
+    var orderMode: OrderMode = .recent { didSet { persistState() } }
     var chapterPickerBook: String?
 
     // Passage modal / sheet state
@@ -579,13 +585,21 @@ final class ReaderStore {
 
     // MARK: - Formatting, Ordering, Presets & Snapshots
 
+    func syncRawOrderIfClean() {
+        guard !primaryDoc.diagnostics.contains(where: { $0.severity == "error" }) else { return }
+        let ordered = InterleafFFI.orderDocument(source, mode: orderMode)
+        if !ordered.isEmpty && ordered != source {
+            source = ordered
+        }
+    }
+
     func formatSource() {
-        let formatted = InterleafFFI.formatDocument(source)
+        let hasErrors = primaryDoc.diagnostics.contains(where: { $0.severity == "error" })
+        let formatted = hasErrors
+            ? InterleafFFI.formatDocument(source)
+            : InterleafFFI.orderDocument(source, mode: orderMode)
         if !formatted.isEmpty && formatted != source {
             if !isAccountWorkspace { presetId = "saved" }
-            if !InterleafFFI.parseDocument(formatted).diagnostics.contains(where: { $0.severity == "error" }) {
-                orderMode = .canonical
-            }
             source = formatted
             InterleafHaptics.success()
             showToast("Formatted .leaf file")
@@ -596,7 +610,7 @@ final class ReaderStore {
 
     func applyOrder(_ mode: OrderMode) {
         orderMode = mode
-        let ordered = InterleafFFI.orderDocument(source, mode: mode, commits: commits)
+        let ordered = InterleafFFI.orderDocument(source, mode: mode)
         if !ordered.isEmpty && ordered != source {
             if !isAccountWorkspace { presetId = "saved" }
             source = ordered
@@ -749,11 +763,10 @@ final class ReaderStore {
                 let changed = InterleafFFI.hasSemanticLeafChanges(before: source, after: remoteSource)
                 if changed || presetId != "account" {
                     let nextText: String
-                    if orderMode == .chronological || orderMode == .recent {
-                        let ordered = InterleafFFI.orderDocument(remoteSource, mode: orderMode, commits: [])
+                    if orderMode != .canonical {
+                        let ordered = InterleafFFI.orderDocument(remoteSource, mode: orderMode)
                         nextText = ordered.isEmpty ? remoteSource : ordered
                     } else {
-                        if orderMode != .canonical { orderMode = .canonical }
                         nextText = remoteSource
                     }
                     isApplyingRemoteSync = true
@@ -773,11 +786,10 @@ final class ReaderStore {
                 let changed = InterleafFFI.hasSemanticLeafChanges(before: source, after: remoteSource)
                 if changed {
                     let nextText: String
-                    if orderMode == .chronological || orderMode == .recent {
-                        let ordered = InterleafFFI.orderDocument(remoteSource, mode: orderMode, commits: [])
+                    if orderMode != .canonical {
+                        let ordered = InterleafFFI.orderDocument(remoteSource, mode: orderMode)
                         nextText = ordered.isEmpty ? remoteSource : ordered
                     } else {
-                        if orderMode != .canonical { orderMode = .canonical }
                         nextText = remoteSource
                     }
                     isApplyingRemoteSync = true
@@ -1071,6 +1083,7 @@ final class ReaderStore {
         var welcomeDismissed: Bool
         var omniHistory: [String]
         var isAccountWorkspace: Bool?
+        var orderMode: OrderMode?
     }
 
     private func persistState() {
@@ -1094,7 +1107,8 @@ final class ReaderStore {
             authorId: authorId,
             welcomeDismissed: welcomeDismissed,
             omniHistory: omniHistory,
-            isAccountWorkspace: isAccountWorkspace
+            isAccountWorkspace: isAccountWorkspace,
+            orderMode: orderMode
         )
         if let data = try? JSONEncoder().encode(prefs) {
             UserDefaults.standard.set(data, forKey: Self.prefsKey)
@@ -1145,6 +1159,7 @@ final class ReaderStore {
             self.welcomeDismissed = prefs.welcomeDismissed
             self.omniHistory = prefs.omniHistory
             self.isAccountWorkspace = prefs.isAccountWorkspace ?? false
+            self.orderMode = prefs.orderMode ?? .recent
 
             // Migrate any legacy unedited sample study preset to a clean personal `.leaf` study
             if StudyPresets.legacySampleIds.contains(prefs.presetId) {

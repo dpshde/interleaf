@@ -35,21 +35,27 @@ enum XrefRel: String, CaseIterable, Codable, Sendable, Hashable {
 }
 
 enum OrderMode: String, CaseIterable, Codable, Sendable, Identifiable {
+    case recent
     case canonical
     case chronological
-    case recent
-    case dateAdded = "date-added"
-    case dateModified = "date-modified"
 
     var id: String { rawValue }
 
     var label: String {
         switch self {
-        case .canonical: return "Canonical"
-        case .chronological: return "Chronological"
         case .recent: return "Recent"
-        case .dateAdded: return "Date added"
-        case .dateModified: return "Date modified"
+        case .canonical: return "Canonical"
+        case .chronological: return "Oldest"
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let raw = (try? decoder.singleValueContainer().decode(String.self)) ?? ""
+        switch raw {
+        case "canonical": self = .canonical
+        case "chronological", "date-added": self = .chronological
+        case "recent", "date-modified": self = .recent
+        default: self = .recent
         }
     }
 }
