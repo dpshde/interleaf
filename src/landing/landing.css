@@ -2660,6 +2660,12 @@
   align-items: center;
   gap: 8px;
   flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+.il-mini-action:disabled {
+  opacity: 0.62;
+  cursor: wait;
 }
 
 .il-port-textarea {
@@ -3185,6 +3191,10 @@
   }
 
   .il-port-stats {
+    flex-wrap: wrap;
+  }
+
+  .il-port-col-head {
     flex-wrap: wrap;
   }
 

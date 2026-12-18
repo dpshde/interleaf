@@ -1,0 +1,437 @@
+/**
+ * Stateless one-shot YouVersion Platform OAuth 2.0 + PKCE (S256) import client.
+ *
+ * Implements YouVersion's two-hop callback flow (matching `@youversion/platform-core`):
+ *   1. Redirect to `https://<apiHost>/auth/authorize` with PKCE `S256`,
+ *      OAuth scopes (`openid profile read_notes write_notes`), and
+ *      `requested_permissions=highlights` (kept strictly separate from `scope`).
+ *   2. Hop 1 callback arrives with `?state=...` (and optional `granted_permissions`)
+ *      without `code`: verify `state`, stash granted permissions, and perform a
+ *      top-level redirect to `https://<apiHost>/auth/callback?<params>`.
+ *   3. Hop 2 callback arrives with `?code=...&state=...`: clear PKCE state,
+ *      call `POST /api/youversion/import` (which exchanges the code, pages notes +
+ *      chapter highlights, resolves Bible abbreviations, and immediately discards
+ *      the token), and feed the resulting JSON into Rust WASM (`interleaf-import`).
+ */
+
+import type {
+  YouVersionImportResponse,
+  YouVersionWireHighlight,
+  YouVersionWireNote,
+} from "../../worker/youversion";
+
+export type { YouVersionImportResponse, YouVersionWireHighlight, YouVersionWireNote };
+
+export interface YouVersionServerConfig {
+  readonly enabled: boolean;
+  readonly appKey: string | null;
+  readonly apiHost: string;
+}
+
+export interface PendingYouVersionPkce {
+  readonly codeVerifier: string;
+  readonly state: string;
+  readonly redirectUri: string;
+  readonly apiHost: string;
+  readonly grantedPermissions: readonly string[];
+  readonly createdAt: number;
+}
+
+export type YouVersionCallbackAction =
+  | { readonly kind: "none" }
+  | { readonly kind: "error"; readonly message: string }
+  | { readonly kind: "hop1_redirect"; readonly url: string }
+  | {
+      readonly kind: "ready";
+      readonly code: string;
+      readonly codeVerifier: string;
+      readonly redirectUri: string;
+      readonly grantedPermissions: readonly string[];
+    };
+
+export type YouVersionFetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+
+export interface StorageLike {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+  removeItem(key: string): void;
+}
+
+export const YOUVERSION_PKCE_STORAGE_KEY = "interleaf.yv_oauth.pending";
+const DEFAULT_API_HOST = "api.youversion.com";
+const PKCE_TTL_MS = 15 * 60 * 1000;
+const OAUTH_SCOPES = ["openid", "profile", "read_notes", "write_notes"] as const;
+const REQUESTED_PERMISSIONS = ["highlights"] as const;
+
+let cachedConfig: YouVersionServerConfig | null = null;
+
+function b64uEncode(bytes: Uint8Array): string {
+  let bin = "";
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
+function randomB64u(byteLen: number): string {
+  const bytes = new Uint8Array(byteLen);
+  crypto.getRandomValues(bytes);
+  return b64uEncode(bytes);
+}
+
+async function sha256B64u(input: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(input));
+  return b64uEncode(new Uint8Array(digest));
+}
+
+function getBrowserSessionStorage(): StorageLike | null {
+  if (typeof window === "undefined") return null;
+  try {
+    return window.sessionStorage;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Parses `granted_permissions`, `granted_permissions[]`, and `granted_permissions[0]`
+ * callback parameters into a deduplicated, order-preserving list.
+ */
+export function parseGrantedPermissions(params: URLSearchParams): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  params.forEach((value, key) => {
+    if (key !== "granted_permissions" && !/^granted_permissions\[(?:\d+)?\]$/.test(key)) {
+      return;
+    }
+    for (const part of value.split(/[\s,]+/)) {
+      const clean = part.trim().toLowerCase();
+      if (clean && !seen.has(clean)) {
+        seen.add(clean);
+        out.push(clean);
+      }
+    }
+  });
+  return out;
+}
+
+export function normalizeRedirectUri(raw: string): string {
+  return raw.endsWith("/") ? raw.slice(0, -1) : raw;
+}
+
+export function buildYouVersionAuthorizeUrl(params: {
+  readonly appKey: string;
+  readonly apiHost: string;
+  readonly redirectUri: string;
+  readonly state: string;
+  readonly nonce: string;
+  readonly codeChallenge: string;
+  readonly scopes?: readonly string[];
+  readonly permissions?: readonly string[];
+}): string {
+  const url = new URL(`https://${params.apiHost}/auth/authorize`);
+  const scopes = Array.from(new Set(["openid", ...(params.scopes ?? OAUTH_SCOPES)])).sort();
+  const permissions = Array.from(new Set(params.permissions ?? REQUESTED_PERMISSIONS)).sort();
+  const qp = new URLSearchParams({
+    response_type: "code",
+    client_id: params.appKey,
+    redirect_uri: normalizeRedirectUri(params.redirectUri),
+    nonce: params.nonce,
+    state: params.state,
+    code_challenge: params.codeChallenge,
+    code_challenge_method: "S256",
+    scope: scopes.join(" "),
+  });
+  if (permissions.length > 0) {
+    qp.set("requested_permissions", permissions.join(","));
+  }
+  url.search = qp.toString();
+  return url.toString();
+}
+
+export function buildYouVersionServerCallbackUrl(apiHost: string, search: string): string {
+  const incoming = new URLSearchParams(search);
+  const url = new URL(`https://${apiHost}/auth/callback`);
+  incoming.forEach((value, key) => {
+    url.searchParams.append(key, value);
+  });
+  return url.toString();
+}
+
+export async function fetchYouVersionConfig(
+  fetchImpl: YouVersionFetch = fetch,
+  forceRefresh = false,
+): Promise<YouVersionServerConfig> {
+  if (cachedConfig && !forceRefresh) return cachedConfig;
+  try {
+    const res = await fetchImpl("/api/youversion/config", {
+      headers: { Accept: "application/json" },
+    });
+    if (!res.ok) {
+      cachedConfig = { enabled: false, appKey: null, apiHost: DEFAULT_API_HOST };
+      return cachedConfig;
+    }
+    const data = (await res.json()) as {
+      enabled?: unknown;
+      appKey?: unknown;
+      apiHost?: unknown;
+    };
+    const appKey = typeof data.appKey === "string" && data.appKey.trim() ? data.appKey.trim() : null;
+    const apiHost =
+      typeof data.apiHost === "string" && data.apiHost.trim() ? data.apiHost.trim() : DEFAULT_API_HOST;
+    cachedConfig = {
+      enabled: Boolean(data.enabled && appKey),
+      appKey,
+      apiHost,
+    };
+    return cachedConfig;
+  } catch {
+    return { enabled: false, appKey: null, apiHost: DEFAULT_API_HOST };
+  }
+}
+
+export function clearCachedYouVersionConfig(): void {
+  cachedConfig = null;
+}
+
+export function readPendingYouVersionPkce(
+  storage: StorageLike | null = getBrowserSessionStorage(),
+  nowMs = Date.now(),
+): PendingYouVersionPkce | null {
+  if (!storage) return null;
+  const raw = storage.getItem(YOUVERSION_PKCE_STORAGE_KEY);
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<PendingYouVersionPkce>;
+    if (
+      typeof parsed.codeVerifier !== "string" ||
+      typeof parsed.state !== "string" ||
+      typeof parsed.redirectUri !== "string" ||
+      typeof parsed.apiHost !== "string" ||
+      typeof parsed.createdAt !== "number"
+    ) {
+      storage.removeItem(YOUVERSION_PKCE_STORAGE_KEY);
+      return null;
+    }
+    if (nowMs - parsed.createdAt > PKCE_TTL_MS) {
+      storage.removeItem(YOUVERSION_PKCE_STORAGE_KEY);
+      return null;
+    }
+    const grantedPermissions = Array.isArray(parsed.grantedPermissions)
+      ? parsed.grantedPermissions.filter((p): p is string => typeof p === "string")
+      : [];
+    return {
+      codeVerifier: parsed.codeVerifier,
+      state: parsed.state,
+      redirectUri: parsed.redirectUri,
+      apiHost: parsed.apiHost,
+      grantedPermissions,
+      createdAt: parsed.createdAt,
+    };
+  } catch {
+    storage.removeItem(YOUVERSION_PKCE_STORAGE_KEY);
+    return null;
+  }
+}
+
+export async function startYouVersionOAuthImport(options?: {
+  readonly redirectPath?: string;
+  readonly config?: YouVersionServerConfig;
+  readonly storage?: StorageLike | null;
+  readonly navigate?: (url: string) => void;
+}): Promise<{ readonly ok: boolean; readonly error?: string }> {
+  const cfg = options?.config ?? (await fetchYouVersionConfig());
+  if (!cfg.enabled || !cfg.appKey) {
+    return {
+      ok: false,
+      error:
+        "YouVersion OAuth requires YOUVERSION_APP_KEY on the server. Paste or upload a YouVersion export in the box below instead.",
+    };
+  }
+  const storage = options?.storage !== undefined ? options.storage : getBrowserSessionStorage();
+  if (!storage) {
+    return {
+      ok: false,
+      error: "Session storage is unavailable in this browser. Paste or upload a YouVersion export instead.",
+    };
+  }
+
+  const redirectPath = options?.redirectPath ?? "/landing";
+  const redirectUri = normalizeRedirectUri(`${window.location.origin}${redirectPath}`);
+  const codeVerifier = randomB64u(32);
+  const codeChallenge = await sha256B64u(codeVerifier);
+  const state = randomB64u(24);
+  const nonce = randomB64u(24);
+
+  const pending: PendingYouVersionPkce = {
+    codeVerifier,
+    state,
+    redirectUri,
+    apiHost: cfg.apiHost,
+    grantedPermissions: [],
+    createdAt: Date.now(),
+  };
+
+  try {
+    storage.setItem(YOUVERSION_PKCE_STORAGE_KEY, JSON.stringify(pending));
+  } catch {
+    return {
+      ok: false,
+      error: "Could not save temporary OAuth state in session storage. Paste or upload a YouVersion export instead.",
+    };
+  }
+
+  const authorizeUrl = buildYouVersionAuthorizeUrl({
+    appKey: cfg.appKey,
+    apiHost: cfg.apiHost,
+    redirectUri,
+    state,
+    nonce,
+    codeChallenge,
+  });
+
+  if (options?.navigate) {
+    options.navigate(authorizeUrl);
+  } else {
+    window.location.assign(authorizeUrl);
+  }
+  return { ok: true };
+}
+
+/**
+ * Inspects URL query parameters for a pending YouVersion two-hop OAuth callback.
+ * Strictly ignores `rb_auth=1` and any callback whose `state` does not match
+ * this browser's pending YouVersion PKCE attempt.
+ */
+export function inspectYouVersionOAuthCallback(
+  search: string,
+  storage: StorageLike | null = getBrowserSessionStorage(),
+  nowMs = Date.now(),
+): YouVersionCallbackAction {
+  const params = new URLSearchParams(search);
+  if (params.get("rb_auth") === "1") return { kind: "none" };
+  const state = params.get("state");
+  if (!state) return { kind: "none" };
+
+  const pending = readPendingYouVersionPkce(storage, nowMs);
+  if (!pending || pending.state !== state) return { kind: "none" };
+
+  const err = params.get("error");
+  if (err) {
+    storage?.removeItem(YOUVERSION_PKCE_STORAGE_KEY);
+    const desc = params.get("error_description")?.trim();
+    return {
+      kind: "error",
+      message: desc ? `YouVersion sign-in cancelled: ${desc}` : "YouVersion sign-in was cancelled.",
+    };
+  }
+
+  const incomingGrants = parseGrantedPermissions(params);
+  const mergedGrants = Array.from(new Set([...pending.grantedPermissions, ...incomingGrants]));
+  const code = params.get("code")?.trim();
+
+  // Hop 1: YouVersion returns ?state=... (+ optional granted_permissions) without code.
+  // Replay those exact query params to https://<apiHost>/auth/callback via top-level navigation.
+  if (!code) {
+    if (storage) {
+      const updated: PendingYouVersionPkce = {
+        ...pending,
+        grantedPermissions: mergedGrants,
+      };
+      try {
+        storage.setItem(YOUVERSION_PKCE_STORAGE_KEY, JSON.stringify(updated));
+      } catch {
+        // Non-fatal: token scope still conveys granted permissions
+      }
+    }
+    return {
+      kind: "hop1_redirect",
+      url: buildYouVersionServerCallbackUrl(pending.apiHost, search),
+    };
+  }
+
+  // Hop 2: authorization code arrived — clear temporary PKCE state immediately
+  storage?.removeItem(YOUVERSION_PKCE_STORAGE_KEY);
+  return {
+    kind: "ready",
+    code,
+    codeVerifier: pending.codeVerifier,
+    redirectUri: pending.redirectUri,
+    grantedPermissions: mergedGrants,
+  };
+}
+
+export function stripYouVersionCallbackParams(pathname: string, search: string, hash: string): string {
+  const params = new URLSearchParams(search);
+  const keysToDelete: string[] = [];
+  params.forEach((_val, key) => {
+    if (
+      key === "code" ||
+      key === "state" ||
+      key === "error" ||
+      key === "error_description" ||
+      key === "granted_permissions" ||
+      /^granted_permissions\[(?:\d+)?\]$/.test(key)
+    ) {
+      keysToDelete.push(key);
+    }
+  });
+  for (const key of keysToDelete) params.delete(key);
+  const nextSearch = params.toString();
+  return `${pathname}${nextSearch ? `?${nextSearch}` : ""}${hash}`;
+}
+
+export async function completeYouVersionImport(
+  input: {
+    readonly code: string;
+    readonly codeVerifier: string;
+    readonly redirectUri: string;
+    readonly grantedPermissions: readonly string[];
+  },
+  fetchImpl: YouVersionFetch = fetch,
+): Promise<
+  | { readonly ok: true; readonly data: YouVersionImportResponse }
+  | { readonly ok: false; readonly error: string }
+> {
+  try {
+    const res = await fetchImpl("/api/youversion/import", {
+      method: "POST",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(input),
+    });
+    const body = (await res.json().catch(() => null)) as
+      | (YouVersionImportResponse & { error?: string })
+      | { error?: string }
+      | null;
+    if (!res.ok || !body || !("notes" in body) || !Array.isArray(body.notes)) {
+      return {
+        ok: false,
+        error:
+          (body && typeof body.error === "string" && body.error) ||
+          `YouVersion import failed (HTTP ${res.status}).`,
+      };
+    }
+    return { ok: true, data: body };
+  } catch {
+    return {
+      ok: false,
+      error: "Could not reach Interleaf to finish importing from YouVersion. Check your connection and retry.",
+    };
+  }
+}
+
+/**
+ * Formats the imported YouVersion Platform response into clean JSON for the
+ * `#portability` converter textarea (parsed locally by Rust WASM `interleaf-import`).
+ */
+export function formatYouVersionImportJson(data: YouVersionImportResponse): string {
+  const compact: Record<string, unknown> = {
+    source: data.source,
+    notes: data.notes,
+  };
+  if (data.highlights.length > 0) {
+    compact.highlights = data.highlights;
+  }
+  return JSON.stringify(compact, null, 2);
+}

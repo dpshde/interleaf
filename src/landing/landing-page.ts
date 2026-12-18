@@ -24,6 +24,15 @@ import { evaluateQuery, type QueryResult, type QueryResultItem } from "../core/q
 import { mergeLeafForSync } from "../core/sync-merge";
 import { hasSemanticLeafChanges } from "../core/workspace";
 import {
+  completeYouVersionImport,
+  fetchYouVersionConfig,
+  formatYouVersionImportJson,
+  inspectYouVersionOAuthCallback,
+  startYouVersionOAuthImport,
+  stripYouVersionCallbackParams,
+  type YouVersionServerConfig,
+} from "../core/youversion-import";
+import {
   DECADE_FOLDS,
   ILLUSTRATIVE_LEAF_SOURCE,
   IMPORT_SAMPLES,
@@ -103,6 +112,10 @@ function renderUploadIconSvg(): string {
 
 function renderDownloadIconSvg(): string {
   return `<svg class="il-btn-ico" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M7 2.25v7M4 6.5L7 9.5l3-3M2.25 11.25h9.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+}
+
+function renderYouVersionConnectIconSvg(): string {
+  return `<svg class="il-btn-ico" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M3 2.5h5.75A1.75 1.75 0 0 1 10.5 4.25v7.25H4.25A1.25 1.25 0 0 1 3 10.25V2.5Zm0 7.75h7.5M5.25 5.25h3" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 }
 
 function renderChevronSvg(): string {
@@ -470,6 +483,19 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
   let importInputText = activeImportSample.content;
   let exportViewMode: "leaf" | "markdown" = "leaf";
   let importFeedback = "";
+  let importFeedbackKind: "info" | "error" = "info";
+  let importFeedbackShowWorkbench = false;
+  let youversionConfig: YouVersionServerConfig = {
+    enabled: false,
+    appKey: null,
+    apiHost: "api.youversion.com",
+  };
+  let youversionBusy = false;
+  const isLocalLandingHost =
+    typeof window !== "undefined" &&
+    (window.location.hostname.toLowerCase() === "localhost" ||
+      window.location.hostname === "127.0.0.1" ||
+      window.location.hostname === "[::1]");
   let copyFeedback = "";
 
   const container = document.createElement("div");
@@ -737,7 +763,7 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
           <div class="il-section-head">
             <h2 class="il-h2">Bring your highlights. Leave anytime.</h2>
             <p class="il-sub">
-              Convert exports locally in WASM—or sync straight to route.bible.
+              Convert exports locally in WASM, import from YouVersion, or sync straight to route.bible.
             </p>
           </div>
 
@@ -754,6 +780,14 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
               <div class="il-port-col-head">
                 <span class="il-port-filename" data-import-filename></span>
                 <div class="il-port-head-actions">
+                  <button
+                    type="button"
+                    class="il-mini-action"
+                    data-action="connect-youversion"
+                    data-yv-connect-btn
+                    title="One-time OAuth import of your YouVersion notes and chapter highlights. Token is discarded immediately."
+                    hidden
+                  >${renderYouVersionConnectIconSvg()}<span data-yv-connect-label>Connect YouVersion</span></button>
                   <input
                     type="file"
                     accept=".json,.csv,.tsv,.md,.markdown,.html,.htm,.jsonl,.txt,.leaf"
@@ -862,6 +896,8 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
   const queryRecipesEl = container.querySelector<HTMLElement>("[data-query-recipes]")!;
   const importTabsEl = container.querySelector<HTMLElement>("[data-import-tabs]")!;
   const importFilenameEl = container.querySelector<HTMLElement>("[data-import-filename]")!;
+  const yvConnectBtnEl = container.querySelector<HTMLButtonElement>("[data-yv-connect-btn]")!;
+  const yvConnectLabelEl = container.querySelector<HTMLElement>("[data-yv-connect-label]")!;
   const importFileInputEl = container.querySelector<HTMLInputElement>("[data-import-file-input]")!;
   const importInputEl = container.querySelector<HTMLTextAreaElement>("[data-import-input]")!;
   const exportFilenameEl = container.querySelector<HTMLElement>("[data-export-filename]")!;
@@ -1136,6 +1172,8 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
           if (hasChanges) {
             liveAccountClient.sendEdit(merged.merged);
           }
+          importFeedbackKind = "info";
+          importFeedbackShowWorkbench = true;
           importFeedback =
             added > 0
               ? `Imported ${added} ${added === 1 ? "artifact" : "artifacts"} from ${pending.filename || "export"} into ${accountGrant.userName}'s route.bible .leaf.`
@@ -2069,6 +2107,11 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
   }
 
   function renderPortability(): void {
+    const isSampleActive = (sample: ImportSample): boolean =>
+      sample.id === activeImportSample.id &&
+      (importFilename === sample.filename ||
+        (sample.id === "youversion" && importFilename === "youversion-account.json"));
+
     if (importTabEls.length === 0) {
       importTabsEl.innerHTML = IMPORT_SAMPLES.map(
         (sample) => `
@@ -2076,7 +2119,7 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
             type="button"
             class="il-preset-btn"
             data-import-sample="${sample.id}"
-            aria-pressed="${sample.id === activeImportSample.id && importFilename === sample.filename ? "true" : "false"}"
+            aria-pressed="${isSampleActive(sample) ? "true" : "false"}"
           >${escapeHtml(sample.label)}</button>
         `,
       ).join("");
@@ -2085,10 +2128,18 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
       for (let i = 0; i < importTabEls.length; i++) {
         const btn = importTabEls[i];
         const sample = IMPORT_SAMPLES[i];
-        const pressed = sample && sample.id === activeImportSample.id && importFilename === sample.filename ? "true" : "false";
+        const pressed = sample && isSampleActive(sample) ? "true" : "false";
         if (btn.getAttribute("aria-pressed") !== pressed) btn.setAttribute("aria-pressed", pressed);
       }
     }
+
+    const showYouVersionBtn =
+      activeImportSample.id === "youversion" &&
+      (youversionConfig.enabled || isLocalLandingHost || youversionBusy);
+    yvConnectBtnEl.hidden = !showYouVersionBtn;
+    yvConnectBtnEl.disabled = youversionBusy;
+    const nextYvLabel = youversionBusy ? "Importing…" : "Connect YouVersion";
+    if (yvConnectLabelEl.textContent !== nextYvLabel) yvConnectLabelEl.textContent = nextYvLabel;
 
     if (importFilenameEl.textContent !== importFilename) importFilenameEl.textContent = importFilename;
     if (importInputEl.value !== importInputText) {
@@ -2160,11 +2211,14 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
 
     if (importFeedback) {
       portNoticeEl.hidden = false;
-      portNoticeEl.dataset.kind = "info";
+      portNoticeEl.dataset.kind = importFeedbackKind;
+      const wbAction = importFeedbackShowWorkbench
+        ? `<button type="button" class="il-link-btn" data-action="view-imported-top">View in workbench ↑</button>`
+        : "";
       portNoticeEl.innerHTML = `
         <span>${escapeHtml(importFeedback)}</span>
         <span class="il-account-actions">
-          <button type="button" class="il-link-btn" data-action="view-imported-top">View in workbench ↑</button>
+          ${wbAction}
           <button type="button" class="il-link-btn" data-action="dismiss-import-notice">Dismiss</button>
         </span>
       `;
@@ -2340,18 +2394,51 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
           });
           const payload = exportViewMode === "markdown" ? exportToMarkdown(converted.source) : converted.source;
           void navigator.clipboard?.writeText(payload).then(() => {
+            importFeedbackKind = "info";
+            importFeedbackShowWorkbench = false;
             importFeedback = `Copied ${exportViewMode === "markdown" ? "Markdown" : ".leaf"} output to clipboard.`;
             renderPortability();
           });
         } catch {
           // Ignore invalid input
         }
+      } else if (action === "connect-youversion") {
+        stopAutoCycle();
+        if (youversionBusy) return;
+        if (!youversionConfig.enabled) {
+          const redirectUri = `${window.location.origin}/landing`;
+          importFeedbackKind = "info";
+          importFeedbackShowWorkbench = false;
+          importFeedback = `Set YOUVERSION_APP_KEY on the server and register ${redirectUri} at platform.youversion.com to enable live OAuth import, or paste/upload an export below.`;
+          renderPortability();
+          return;
+        }
+        youversionBusy = true;
+        importFeedbackKind = "info";
+        importFeedbackShowWorkbench = false;
+        importFeedback =
+          "Redirecting to YouVersion for one-time notes and highlights import… Interleaf only reads your data and discards the token immediately.";
+        renderPortability();
+        void startYouVersionOAuthImport({
+          redirectPath: "/landing",
+          config: youversionConfig,
+        }).then((res) => {
+          if (!res.ok) {
+            youversionBusy = false;
+            importFeedbackKind = "error";
+            importFeedbackShowWorkbench = false;
+            importFeedback = res.error ?? "Could not start YouVersion sign-in.";
+            renderPortability();
+          }
+        });
       } else if (action === "upload-import-file") {
         importFileInputEl.click();
       } else if (action === "reset-import-sample") {
         importFilename = activeImportSample.filename;
         importInputText = activeImportSample.content;
         importFeedback = "";
+        importFeedbackKind = "info";
+        importFeedbackShowWorkbench = false;
         renderPortability();
       } else if (action === "import-to-account") {
         if (!accountGrant) return;
@@ -2374,6 +2461,8 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
           if (hasChanges) {
             liveAccountClient.sendEdit(merged.merged);
           }
+          importFeedbackKind = "info";
+          importFeedbackShowWorkbench = true;
           importFeedback =
             added > 0
               ? `Imported ${added} ${added === 1 ? "artifact" : "artifacts"} into ${accountGrant.userName}'s route.bible .leaf.`
@@ -2384,6 +2473,8 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
           renderAccountUi();
           renderWorkbench(true);
         } catch (err) {
+          importFeedbackKind = "error";
+          importFeedbackShowWorkbench = false;
           importFeedback = err instanceof Error ? err.message : "Could not import this file.";
           renderPortability();
         }
@@ -2404,6 +2495,8 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
         }
         void startAccountOAuthSignIn(undefined, "/landing").then(({ error }) => {
           if (error) {
+            importFeedbackKind = "error";
+            importFeedbackShowWorkbench = false;
             importFeedback = error;
             renderPortability();
           }
@@ -2830,6 +2923,93 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
     renderWorkbench(true);
   });
 
+  function focusPortabilitySection(): void {
+    const portIdx = snapStops.findIndex((el) => el.id === "portability");
+    if (isDesktopSnapActive() && portIdx >= 0) {
+      snapToStop(portIdx);
+    } else {
+      document.getElementById("portability")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  }
+
+  async function initYouVersionImport(): Promise<void> {
+    const cb = inspectYouVersionOAuthCallback(window.location.search);
+    if (cb.kind === "hop1_redirect") {
+      window.location.assign(cb.url);
+      return;
+    }
+
+    if (cb.kind === "error" || cb.kind === "ready") {
+      const cleanUrl = stripYouVersionCallbackParams(
+        window.location.pathname,
+        window.location.search,
+        "#portability",
+      );
+      try {
+        window.history.replaceState(null, "", cleanUrl);
+      } catch {
+        // Ignore history restrictions
+      }
+      stopAutoCycle();
+      const yvSample = IMPORT_SAMPLES.find((s) => s.id === "youversion");
+      if (yvSample) activeImportSample = yvSample;
+      focusPortabilitySection();
+
+      if (cb.kind === "error") {
+        importFeedbackKind = "error";
+        importFeedbackShowWorkbench = false;
+        importFeedback = cb.message;
+        renderPortability();
+      } else {
+        youversionBusy = true;
+        importFeedbackKind = "info";
+        importFeedbackShowWorkbench = false;
+        importFeedback = "Importing your notes and highlights from YouVersion… Token will be discarded on completion.";
+        renderPortability();
+
+        const res = await completeYouVersionImport({
+          code: cb.code,
+          codeVerifier: cb.codeVerifier,
+          redirectUri: cb.redirectUri,
+          grantedPermissions: cb.grantedPermissions,
+        });
+        youversionBusy = false;
+
+        if (!res.ok) {
+          importFeedbackKind = "error";
+          importFeedbackShowWorkbench = false;
+          importFeedback = res.error;
+          renderPortability();
+        } else {
+          const data = res.data;
+          const who = data.user.name ? ` (${data.user.name})` : "";
+          const warnTail = data.warnings.length > 0 ? ` ${data.warnings[0]}` : "";
+          if (data.notes.length > 0 || data.highlights.length > 0) {
+            importFilename = "youversion-account.json";
+            importInputText = formatYouVersionImportJson(data);
+            const noteCount = `${data.notes.length} ${data.notes.length === 1 ? "note" : "notes"}`;
+            const hlPart =
+              data.highlights.length > 0
+                ? ` and ${data.highlights.length} ${data.highlights.length === 1 ? "highlight" : "highlights"}`
+                : "";
+            importFeedbackKind = "info";
+            importFeedbackShowWorkbench = false;
+            importFeedback = `Imported ${noteCount}${hlPart} from YouVersion${who} · token discarded.${warnTail}`;
+          } else {
+            importFeedbackKind = "info";
+            importFeedbackShowWorkbench = false;
+            importFeedback = `Connected to YouVersion${who}, but no notes were found on this account · token discarded.${warnTail}`;
+          }
+          renderPortability();
+        }
+      }
+    }
+
+    const cfg = await fetchYouVersionConfig();
+    youversionConfig = cfg;
+    renderPortability();
+  }
+
   renderAccountUi();
   renderDecades();
   renderWorkbench();
@@ -2838,6 +3018,7 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
   renderPortability();
   renderProvenanceDemo();
   startAutoCycle();
+  void initYouVersionImport();
   void initAccountSession();
 
   return {

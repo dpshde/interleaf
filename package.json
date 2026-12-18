@@ -26,12 +26,13 @@
     "test:share": "bun run scripts/verify-share.ts",
     "test:engrave": "bun run scripts/verify-engrave.ts",
     "test:app": "bun run scripts/verify-app.ts",
+    "test:youversion": "bun run scripts/verify-youversion-oauth.ts",
     "test:pkg": "bun run build:wasm && bun run scripts/verify-npm-pkg.ts",
     "test:rust": "cargo test --manifest-path crates/Cargo.toml",
     "test:go": "cd cli && CGO_ENABLED=0 go vet ./... && CGO_ENABLED=0 go test -count=1 ./...",
     "build:cli": "cd cli && mkdir -p bin && CGO_ENABLED=0 go build -ldflags=\"-s -w -X main.version=$(node ../scripts/version.mjs --full)\" -o bin/leaf ./cmd/leaf",
     "check:core": "cargo test --manifest-path crates/Cargo.toml -p interleaf-core",
-    "check": "bun run typecheck && bun run build:wasm && bun run scripts/verify-vectors.ts && bun run scripts/verify-v11n.ts && bun run scripts/verify-search.ts && bun run scripts/verify-npm-pkg.ts && bun run test:graph && bun run test:share && bun run test:engrave && bun run test:app && bun run test:rust && bun run test:go && bun run sync:agentic && vite build && bun run check:agentic"
+    "check": "bun run typecheck && bun run build:wasm && bun run scripts/verify-vectors.ts && bun run scripts/verify-v11n.ts && bun run scripts/verify-search.ts && bun run scripts/verify-npm-pkg.ts && bun run test:graph && bun run test:share && bun run test:engrave && bun run test:app && bun run test:youversion && bun run test:rust && bun run test:go && bun run sync:agentic && vite build && bun run check:agentic"
   },
   "dependencies": {
     "effect": "^4.2.1",

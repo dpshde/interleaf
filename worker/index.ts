@@ -19,6 +19,7 @@ import type { D1DatabaseLike, DurableObjectNamespaceLike as AuthDONamespace } fr
 import { handleMcpRequest } from "./mcp";
 import { buildOpenApiSpec } from "./openapi";
 import { UserLeafDO } from "./user-leaf";
+import { handleYouVersionApi } from "./youversion";
 
 export { UserLeafDO };
 
@@ -52,6 +53,8 @@ interface Env {
   GITHUB_CLIENT_ID?: string;
   GITHUB_CLIENT_SECRET?: string;
   GITHUB_APP_SLUG?: string;
+  YOUVERSION_APP_KEY?: string;
+  YOUVERSION_API_HOST?: string;
   BACKUP_ENCRYPTION_KEY?: string;
 }
 
@@ -769,6 +772,11 @@ export default {
     // Optional Single-Repo GitHub App OAuth exchange & refresh (zero server DB or stored user data)
     if (url.pathname.startsWith("/api/github/")) {
       return withApiSecurityHeaders(request, await handleGitHubApi(request, url, env));
+    }
+
+    // Stateless one-shot YouVersion Platform OAuth import (zero server DB or stored tokens)
+    if (url.pathname.startsWith("/api/youversion/")) {
+      return withApiSecurityHeaders(request, await handleYouVersionApi(request, url, env));
     }
 
     // Optional extra UI views (`/graph`, `/landing`, `/s`) — serves the SPA shell cleanly

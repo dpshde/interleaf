@@ -771,3 +771,68 @@ rule "Grace highlights"
     assert!(parse_document(&json_back.source).diagnostics.iter().all(|d| d.severity != "error"));
     assert!(json_back.source.contains("verified human:dylan 2026-12-16"), "json_back:\n{}", json_back.source);
 }
+
+#[test]
+fn importer_youversion_platform_api_v1_payload() {
+    let payload = r#"{
+  "source": "youversion-platform",
+  "notes": [
+    {
+      "id": "40638",
+      "title": "Gospel summary",
+      "content": "God's love is active, not abstract.",
+      "color": "44aa44",
+      "passage": { "bible_id": 111, "passage_id": "JHN.3.16+JHN.3.17", "version_abbreviation": "NIV" },
+      "tags": ["grace", "gospel"],
+      "status": "private",
+      "created_dt": "2026-03-14T15:00:00Z"
+    },
+    {
+      "id": "40639",
+      "title": null,
+      "content": "Paired verses in Romans 8.",
+      "color": null,
+      "passage": { "bible_id": 59, "passage_id": "ROM.8.1+ROM.8.28", "version_abbreviation": "ESV" },
+      "tags": [],
+      "status": "private",
+      "created_dt": "2026-04-02T10:00:00Z"
+    }
+  ],
+  "highlights": [
+    { "bible_id": 111, "passage_id": "PSA.23.1", "color": "00d6ff", "version_abbreviation": "NIV" },
+    { "bible_id": 111, "passage_id": "PSA.23.2", "color": "fffe00", "version_abbreviation": "NIV" },
+    { "bible_id": 111, "passage_id": "PSA.23.3", "color": "ff95ef", "version_abbreviation": "NIV" },
+    { "bible_id": 111, "passage_id": "PSA.23.4", "color": "e99cf5", "version_abbreviation": "NIV" },
+    { "bible_id": 111, "passage_id": "PSA.23.5", "color": "f8b878", "version_abbreviation": "NIV" },
+    { "bible_id": 111, "passage_id": "PSA.23.6", "color": "888888", "version_abbreviation": "NIV" }
+  ]
+}"#;
+    let res = import_to_leaf(
+        payload,
+        &ImportOptions {
+            by: Some("human:dylan".into()),
+            ..Default::default()
+        },
+    );
+    assert_eq!(res.format, "youversion");
+    assert_eq!(res.imported_marks, 7, "source:\n{}", res.source);
+    assert_eq!(res.imported_notes, 3, "source:\n{}", res.source);
+    assert!(res.source.contains("@JHN.3.16-17"), "contiguous + collapsed:\n{}", res.source);
+    assert!(res.source.contains("mark green #gospel #grace [date 2026-03-14, tr NIV]"), "source:\n{}", res.source);
+    assert!(res.source.contains("Gospel summary") && res.source.contains("God's love is active"), "source:\n{}", res.source);
+    assert!(res.source.contains("@ROM.8.1") && res.source.contains("@ROM.8.28"), "non-contiguous + kept:\n{}", res.source);
+    assert!(res.source.contains("@PSA.23.1\n  mark blue [tr NIV]"), "source:\n{}", res.source);
+    assert!(res.source.contains("@PSA.23.2\n  mark gold [tr NIV]"), "source:\n{}", res.source);
+    assert!(res.source.contains("@PSA.23.3\n  mark pink [tr NIV]"), "source:\n{}", res.source);
+    assert!(res.source.contains("@PSA.23.4\n  mark purple [tr NIV]"), "source:\n{}", res.source);
+    assert!(res.source.contains("@PSA.23.5\n  mark orange [tr NIV]"), "source:\n{}", res.source);
+    assert!(res.source.contains("@PSA.23.6\n  mark underline [tr NIV]"), "source:\n{}", res.source);
+    assert!(parse_document(&res.source).diagnostics.iter().all(|d| d.severity != "error"));
+
+    // Raw single-endpoint /v1/notes collection envelope (`{ "data": [...] }`)
+    let raw_page = r#"{"data":[{"id":"1","content":"Single page note","passage":{"bible_id":111,"passage_id":"MAT.5.3"},"status":"private"}],"next_page_token":null}"#;
+    let page_res = import_to_leaf(raw_page, &ImportOptions::default());
+    assert_eq!(page_res.format, "youversion");
+    assert_eq!(page_res.imported_notes, 1);
+    assert!(page_res.source.contains("@MAT.5.3"));
+}

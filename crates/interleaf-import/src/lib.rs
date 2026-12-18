@@ -108,6 +108,9 @@ pub fn map_color_to_style(raw: Option<&str>, fallback: &str) -> String {
     ) {
         return s;
     }
+    if let Some(hex_style) = classify_hex_color(&s) {
+        return hex_style.into();
+    }
     if ["yellow", "gold", "amber", "cream", "ochre", "lemon", "ffe", "ffd", "f5c", "eab", "fef"]
         .iter()
         .any(|k| s.contains(k))
@@ -151,6 +154,45 @@ pub fn map_color_to_style(raw: Option<&str>, fallback: &str) -> String {
         return "underline".into();
     }
     fallback.to_string()
+}
+
+fn classify_hex_color(raw: &str) -> Option<&'static str> {
+    let hex = raw.trim().trim_start_matches('#');
+    if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let r = u8::from_str_radix(&hex[0..2], 16).ok()? as f32;
+    let g = u8::from_str_radix(&hex[2..4], 16).ok()? as f32;
+    let b = u8::from_str_radix(&hex[4..6], 16).ok()? as f32;
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let delta = max - min;
+    if delta < 22.0 || (max > 0.0 && (delta / max) < 0.14) {
+        return Some("underline");
+    }
+    let mut hue = if (max - r).abs() < f32::EPSILON {
+        60.0 * (((g - b) / delta) % 6.0)
+    } else if (max - g).abs() < f32::EPSILON {
+        60.0 * (((b - r) / delta) + 2.0)
+    } else {
+        60.0 * (((r - g) / delta) + 4.0)
+    };
+    if hue < 0.0 {
+        hue += 360.0;
+    }
+    Some(if !(18.0..305.0).contains(&hue) {
+        "pink"
+    } else if hue < 42.0 {
+        "orange"
+    } else if hue < 72.0 {
+        "gold"
+    } else if hue < 165.0 {
+        "green"
+    } else if hue < 252.0 {
+        "blue"
+    } else {
+        "purple"
+    })
 }
 
 fn parse_month_name(word: &str) -> Option<u8> {
@@ -481,6 +523,9 @@ pub fn detect_import_format(content: &str, filename: Option<&str>) -> String {
             || head.contains("\"version_abbreviation\"")
             || head.contains("\"usfm\"")
             || head.contains("\"references\"")
+            || head.contains("\"passage_id\"")
+            || head.contains("\"bible_id\"")
+            || head.contains("\"youversion\"")
         {
             return "youversion".into();
         }
@@ -1374,6 +1419,111 @@ fn import_tsk(content: &str, min_votes: i64, warnings: &mut Vec<String>) -> (Vec
     (entries, skipped)
 }
 
+fn collapse_strictly_contiguous_plus(parts: &[String]) -> Option<String> {
+    let mut parsed: Vec<_> = parts.iter().filter_map(|r| parse_ref(r)).collect();
+    if parsed.len() != parts.len() || parsed.len() < 2 {
+        return None;
+    }
+    let book = parsed[0].book.clone();
+    let chapter = parsed[0].chapter?;
+    if !parsed.iter().all(|p| p.book == book && p.chapter == Some(chapter) && p.end_chapter.unwrap_or(chapter) == chapter && p.verse_start.is_some()) {
+        return None;
+    }
+    parsed.sort_by_key(|p| p.verse_start.unwrap_or(0));
+    let first_v = parsed[0].verse_start?;
+    let mut run_end = parsed[0].verse_end.or(parsed[0].verse_start)?;
+    for p in &parsed[1..] {
+        let vs = p.verse_start?;
+        let ve = p.verse_end.or(p.verse_start)?;
+        if vs > run_end + 1 {
+            return None;
+        }
+        if ve > run_end {
+            run_end = ve;
+        }
+    }
+    let cand = if first_v == run_end {
+        format!("{book}.{chapter}.{first_v}")
+    } else {
+        format!("{book}.{chapter}.{first_v}-{run_end}")
+    };
+    parse_ref(&cand).map(|p| p.canonical)
+}
+
+fn resolve_json_item_refs(item: &JsonVal) -> Vec<(String, Option<String>)> {
+    let mut out = Vec::new();
+    let push_candidate = |raw: &str, dest: &mut Vec<(String, Option<String>)>| {
+        if raw.contains('+') {
+            let parts: Vec<String> = raw
+                .split('+')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect();
+            if let Some(collapsed) = collapse_strictly_contiguous_plus(&parts) {
+                if let Some(res) = normalize_external_ref(&collapsed) {
+                    dest.push(res);
+                    return;
+                }
+            }
+            for part in &parts {
+                if let Some(res) = normalize_external_ref(part) {
+                    if !dest.iter().any(|(r, _)| r == &res.0) {
+                        dest.push(res);
+                    }
+                }
+            }
+            return;
+        }
+        if let Some(res) = normalize_external_ref(raw) {
+            dest.push(res);
+        }
+    };
+
+    if let Some(arr_refs) = item.get("references").and_then(JsonVal::as_arr) {
+        let usfms: Vec<String> = arr_refs
+            .iter()
+            .filter_map(|r| {
+                r.as_str()
+                    .or_else(|| r.get("usfm").and_then(JsonVal::as_str))
+                    .or_else(|| r.get("human").and_then(JsonVal::as_str))
+                    .map(str::to_string)
+            })
+            .collect();
+        if let Some(c) = collapse_contiguous_refs(&usfms) {
+            push_candidate(&c, &mut out);
+        } else {
+            for u in &usfms {
+                push_candidate(u, &mut out);
+            }
+        }
+        if !out.is_empty() {
+            return out;
+        }
+    }
+
+    if let Some(passage_obj) = item.get("passage") {
+        for k in ["passage_id", "usfm", "human_reference", "ref", "reference"] {
+            if let Some(s) = passage_obj.get(k).and_then(JsonVal::as_str) {
+                push_candidate(s, &mut out);
+                if !out.is_empty() {
+                    return out;
+                }
+            }
+        }
+    }
+
+    for k in ["passage_id", "human_reference", "usfm", "ref", "reference", "anchor"] {
+        if let Some(s) = item.get(k).and_then(JsonVal::as_str) {
+            push_candidate(s, &mut out);
+            if !out.is_empty() {
+                return out;
+            }
+        }
+    }
+    out
+}
+
 fn collect_json_array(
     arr: &[JsonVal],
     fallback_kind: &str,
@@ -1383,40 +1533,25 @@ fn collect_json_array(
     skipped: &mut usize,
 ) {
     for item in arr {
-        let mut ref_candidates = Vec::new();
-        if let Some(arr_refs) = item.get("references").and_then(JsonVal::as_arr) {
-            let usfms: Vec<String> = arr_refs
-                .iter()
-                .filter_map(|r| {
-                    r.as_str()
-                        .or_else(|| r.get("usfm").and_then(JsonVal::as_str))
-                        .or_else(|| r.get("human").and_then(JsonVal::as_str))
-                        .map(str::to_string)
-                })
-                .collect();
-            if let Some(c) = collapse_contiguous_refs(&usfms) {
-                ref_candidates.push(c);
-            }
-        }
-        for k in ["human_reference", "usfm", "ref", "reference", "anchor"] {
-            if let Some(s) = item.get(k).and_then(JsonVal::as_str) {
-                ref_candidates.push(s.to_string());
-            }
-        }
-        let resolved = ref_candidates.iter().find_map(|c| normalize_external_ref(c));
-        let Some((canon_ref, ref_tr)) = resolved else {
+        let resolved_refs = resolve_json_item_refs(item);
+        if resolved_refs.is_empty() {
             *skipped += 1;
             continue;
-        };
+        }
 
         let date = ["created_dt", "updated_dt", "created_at", "date", "created"]
             .iter()
             .find_map(|k| normalize_date(item.get(k).and_then(JsonVal::as_str)));
-        let tr = ["version_abbreviation", "translation", "tr", "version"]
+        let item_tr = ["version_abbreviation", "translation", "tr", "version"]
             .iter()
             .find_map(|k| normalize_tr_code(item.get(k).and_then(JsonVal::as_str)))
-            .or(ref_tr)
-            .or_else(|| default_tr.map(str::to_string));
+            .or_else(|| {
+                item.get("passage").and_then(|p| {
+                    ["version_abbreviation", "translation", "tr", "version"]
+                        .iter()
+                        .find_map(|k| normalize_tr_code(p.get(k).and_then(JsonVal::as_str)))
+                })
+            });
         let tags = {
             let mut t = parse_json_tags(item.get("tags").or_else(|| item.get("labels")));
             if let Some(nb) = item.get("notebook").and_then(JsonVal::as_str) {
@@ -1440,57 +1575,75 @@ fn collect_json_array(
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string);
-        let note_text = ["note", "content", "body", "text"]
+        let note_title = item
+            .get("title")
+            .and_then(JsonVal::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let raw_note_body = ["note", "content", "body", "text"]
             .iter()
             .find_map(|k| item.get(k).and_then(JsonVal::as_str))
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string);
+        let note_text = match (note_title, raw_note_body) {
+            (Some(t), Some(b)) if !b.starts_with(&t) => Some(format!("{t}\n{b}")),
+            (Some(t), None) => Some(t),
+            (_, b) => b,
+        };
         let by = item
             .get("by")
             .and_then(JsonVal::as_str)
             .filter(|s| parse_actor(s).is_some())
             .map(str::to_string);
 
-        if fallback_kind == "mark" || color.is_some() || quote.is_some() {
-            entries.push(RawEntry {
-                ref_str: canon_ref.clone(),
-                kind: "mark",
-                style: Some(map_color_to_style(color, default_style)),
-                quote: quote.clone(),
-                text: None,
-                to: None,
-                bidirectional: false,
-                rel: None,
-                date: date.clone(),
-                plan: None,
-                tr: tr.clone(),
-                tags: tags.clone(),
-                by: by.clone(),
-                ..Default::default()
-            });
-        }
         let explicit_note = item.get("note").is_some() || item.get("content").is_some();
-        if let Some(nt) = note_text {
-            if fallback_kind == "note" || (quote.is_none() && color.is_none()) || explicit_note {
-                let mut ntags = tags.clone();
-                ntags.extend(extract_inline_tags(&nt));
+        for (canon_ref, ref_tr) in resolved_refs {
+            let tr = item_tr
+                .clone()
+                .or(ref_tr)
+                .or_else(|| default_tr.map(str::to_string));
+
+            if fallback_kind == "mark" || color.is_some() || quote.is_some() {
                 entries.push(RawEntry {
                     ref_str: canon_ref.clone(),
-                    kind: "note",
-                    style: None,
-                    quote: None,
-                    text: Some(nt),
+                    kind: "mark",
+                    style: Some(map_color_to_style(color, default_style)),
+                    quote: quote.clone(),
+                    text: None,
                     to: None,
                     bidirectional: false,
                     rel: None,
                     date: date.clone(),
                     plan: None,
-                    tr: None,
-                    tags: ntags,
+                    tr: tr.clone(),
+                    tags: tags.clone(),
                     by: by.clone(),
                     ..Default::default()
                 });
+            }
+            if let Some(nt) = note_text.as_ref() {
+                if fallback_kind == "note" || (quote.is_none() && color.is_none()) || explicit_note {
+                    let mut ntags = tags.clone();
+                    ntags.extend(extract_inline_tags(nt));
+                    entries.push(RawEntry {
+                        ref_str: canon_ref.clone(),
+                        kind: "note",
+                        style: None,
+                        quote: None,
+                        text: Some(nt.clone()),
+                        to: None,
+                        bidirectional: false,
+                        rel: None,
+                        date: date.clone(),
+                        plan: None,
+                        tr: None,
+                        tags: ntags,
+                        by: by.clone(),
+                        ..Default::default()
+                    });
+                }
             }
         }
     }
@@ -1651,6 +1804,11 @@ fn import_json(
         }
         if let Some(arr) = root.get("items").and_then(JsonVal::as_arr) {
             collect_json_array(arr, "auto", default_style, default_tr, &mut entries, &mut skipped);
+        }
+        if entries.is_empty() {
+            if let Some(arr) = root.get("data").and_then(JsonVal::as_arr) {
+                collect_json_array(arr, "auto", default_style, default_tr, &mut entries, &mut skipped);
+            }
         }
         if let Some(results) = root.get("results").and_then(JsonVal::as_arr) {
             for book in results {
