@@ -303,6 +303,11 @@
   color: var(--ink);
 }
 
+.engrave-seg.is-auto-fit .engrave-seg-btn {
+  flex: 1 1 auto;
+  padding: 0 8px;
+}
+
 .engrave-seg-btn.is-active {
   background: var(--bg);
   color: var(--ink);

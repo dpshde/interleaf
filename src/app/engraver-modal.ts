@@ -808,7 +808,7 @@ export function renderEngraverModal(
                 h.div.class("engrave-field").children(
                   h.span.class("engrave-label").children("Theme"),
                   h.div
-                    .class("engrave-seg")
+                    .class("engrave-seg is-auto-fit")
                     .attr("role", "group")
                     .attr("aria-label", "Card theme")
                     .children(
