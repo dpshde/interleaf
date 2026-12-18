@@ -310,6 +310,40 @@ export function translitToTag(translit: string): string {
   return slug ? `#${slug}` : "";
 }
 
+export interface StrongsRootLink {
+  readonly code: string;
+  readonly lemma: string;
+  readonly translit: string;
+  readonly gloss: string;
+}
+
+export function extractStrongsRootLinks(
+  code: string,
+  derivation: string | undefined,
+  provider: Pick<StudyProvider, "lookupStrongs">,
+  limit = 3,
+): readonly StrongsRootLink[] {
+  if (!derivation) return [];
+  const selfCode = code.toUpperCase();
+  const seen = new Set<string>([selfCode]);
+  const out: StrongsRootLink[] = [];
+  for (const m of derivation.matchAll(/\b([GH])0*(\d+)\b/gi)) {
+    const refCode = `${m[1].toUpperCase()}${Number(m[2])}`;
+    if (seen.has(refCode)) continue;
+    seen.add(refCode);
+    const hit = provider.lookupStrongs(refCode);
+    if (!hit) continue;
+    out.push({
+      code: hit.code,
+      lemma: hit.lemma,
+      translit: hit.translit,
+      gloss: cleanStrongsGloss(hit.gloss, hit.translit).split(",")[0]?.trim() || hit.translit,
+    });
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
 export function describeQuickRule(
   draft: QuickRuleDraftInput,
   selCanonical: string,
@@ -326,6 +360,9 @@ export function describeQuickRule(
   readonly chapterLabel: string | null;
   readonly labelText: string;
   readonly glossText: string | null;
+  readonly definitionText: string | null;
+  readonly derivationText: string | null;
+  readonly rootLinks: readonly StrongsRootLink[];
 } | null {
   const parsed = parseRef(selCanonical);
   const bookCode = parsed?.book ?? null;
@@ -359,7 +396,8 @@ export function describeQuickRule(
   if (draft.mode === "strongs" && draft.strongsCode) {
     const code = draft.strongsCode.toUpperCase();
     const entry = provider.lookupStrongs(code);
-    const primaryGloss = entry ? entry.gloss.split(",")[0]?.trim() ?? entry.gloss : code;
+    const cleanedGloss = entry ? cleanStrongsGloss(entry.gloss, entry.translit) : "";
+    const primaryGloss = cleanedGloss ? cleanedGloss.split(",")[0]?.trim() ?? cleanedGloss : code;
     const capGloss = primaryGloss.charAt(0).toUpperCase() + primaryGloss.slice(1);
     const coreClause = `strongs = ${code}`;
     const where = scopeClause ? `${scopeClause} and ${coreClause}` : coreClause;
@@ -377,7 +415,10 @@ export function describeQuickRule(
       chapterRef,
       chapterLabel,
       labelText: entry ? `${code} ${entry.lemma} (${entry.translit})` : code,
-      glossText: entry?.gloss ?? null,
+      glossText: cleanedGloss || entry?.gloss || null,
+      definitionText: entry?.definition ?? null,
+      derivationText: entry?.derivation ?? null,
+      rootLinks: extractStrongsRootLinks(code, entry?.derivation, provider),
     };
   }
 
@@ -401,6 +442,9 @@ export function describeQuickRule(
       chapterLabel,
       labelText: `“${clean}”`,
       glossText: null,
+      definitionText: null,
+      derivationText: null,
+      rootLinks: [],
     };
   }
 

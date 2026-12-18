@@ -27,6 +27,24 @@ struct StrongsEntry: Sendable, Hashable, Identifiable {
     let lemma: String
     let translit: String
     let gloss: String
+    let definition: String?
+    let derivation: String?
+
+    init(
+        code: String,
+        lemma: String,
+        translit: String,
+        gloss: String,
+        definition: String? = nil,
+        derivation: String? = nil
+    ) {
+        self.code = code
+        self.lemma = lemma
+        self.translit = translit
+        self.gloss = gloss
+        self.definition = definition
+        self.derivation = derivation
+    }
 }
 
 enum ChapterBlock: Sendable, Hashable, Identifiable {
@@ -209,6 +227,7 @@ final class BibleCorpus {
             else if glossLow.contains(q) { score = 50 }
             else if transLow.contains(normalizedQ) { score = 40 }
             else if s.lemma.contains(q) { score = 60 }
+            else if let def = s.definition?.lowercased(), def.contains(q) { score = 35 }
             if score > 0 {
                 scored.append((s, score))
             }
@@ -541,7 +560,16 @@ final class BibleCorpus {
                    let translit = item["translit"] as? String,
                    let gloss = item["gloss"] as? String {
                     let up = code.uppercased()
-                    let entry = StrongsEntry(code: up, lemma: lemma, translit: translit, gloss: gloss)
+                    let rawDef = (item["definition"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let rawDeriv = (item["derivation"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let entry = StrongsEntry(
+                        code: up,
+                        lemma: lemma,
+                        translit: translit,
+                        gloss: gloss,
+                        definition: rawDef?.isEmpty == false ? rawDef : nil,
+                        derivation: rawDeriv?.isEmpty == false ? rawDeriv : nil
+                    )
                     strongsLexicon.append(entry)
                     strongsByCode[up] = entry
                 }
@@ -692,7 +720,16 @@ final class BibleCorpus {
                 payload.lexicon.reserveCapacity(lexRows.count)
                 for row in lexRows where row.count >= 4 {
                     let up = row[0].uppercased()
-                    let entry = StrongsEntry(code: up, lemma: row[1], translit: row[2], gloss: row[3])
+                    let rawDef = row.count > 4 ? row[4].trimmingCharacters(in: .whitespacesAndNewlines) : ""
+                    let rawDeriv = row.count > 5 ? row[5].trimmingCharacters(in: .whitespacesAndNewlines) : ""
+                    let entry = StrongsEntry(
+                        code: up,
+                        lemma: row[1],
+                        translit: row[2],
+                        gloss: row[3],
+                        definition: rawDef.isEmpty ? nil : rawDef,
+                        derivation: rawDeriv.isEmpty ? nil : rawDeriv
+                    )
                     payload.lexicon.append(entry)
                     payload.strongsByCode[up] = entry
                 }

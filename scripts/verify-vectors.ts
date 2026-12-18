@@ -528,6 +528,21 @@ assert(qComp.some((c) => c.insertText === "H7307"), "completeQuery suggests Stro
 const sComp = completeScript('by human:dylan\nrule "Love"\n  where strongs = agap', 'by human:dylan\nrule "Love"\n  where strongs = agap'.length, "BSB", demoStudyProvider);
 assert(sComp[0]?.insertText === "G26", "completeScript suggests Strong's code G26 when typing 'agap'");
 assert(demoStudyProvider.strongsLexicon.length > 10000, "full 66-book Strong's lexicon loaded (>10,000 entries)");
+const h4428 = demoStudyProvider.lookupStrongs("H4428");
+const h4427 = demoStudyProvider.lookupStrongs("H4427");
+assert(
+  h4428 !== undefined &&
+    h4428.definition === "A king" &&
+    h4428.derivation?.includes("H4427") === true &&
+    h4427 !== undefined &&
+    Boolean(h4427.definition?.toLowerCase().includes("reign")),
+  "full Strong's lexicon carries definitions, derivations, and resolved root entries (H4428 -> H4427)",
+);
+const g4151 = demoStudyProvider.lookupStrongs("G4151");
+assert(
+  g4151 !== undefined && Boolean(g4151.definition?.toLowerCase().includes("breath")),
+  "Greek Strong's lexicon entries carry full definitions (G4151)",
+);
 assert(searchStrongsLexicon("nachum", demoStudyProvider)[0]?.code === "H5151", "searchStrongsLexicon('nachum') finds H5151 Nachūm (Nahum)");
 assert(searchStrongsLexicon("nacham", demoStudyProvider)[0]?.code === "H5162", "searchStrongsLexicon('nacham') finds H5162 nācham (comfort)");
 const nachumFixed = normalizeQueryClauses("verses where strongs = nachum", demoStudyProvider);

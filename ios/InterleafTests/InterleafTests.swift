@@ -606,4 +606,28 @@ by human:dylan
         XCTAssertFalse(store.goToPreviousChapter())
         XCTAssertEqual(store.currentChapter, "GEN.1")
     }
+
+    @MainActor
+    func testStrongsLexiconDefinitionsAndRoots() {
+        let corpus = BibleCorpus()
+        let pneuma = corpus.strongs("G4151")
+        XCTAssertNotNil(pneuma, "Seed lexicon should contain G4151")
+        XCTAssertFalse((pneuma?.definition ?? "").isEmpty, "G4151 must carry a real Strong's definition")
+        XCTAssertTrue(pneuma?.definition?.lowercased().contains("breath") == true)
+        XCTAssertTrue(pneuma?.derivation?.contains("G4154") == true)
+
+        let doc = InterleafFFI.parseDocument(DebugPreviewFixtures.romans8.source)
+        let info = StudyQueryEngine.describeQuickRule(
+            QuickRuleDraft(mode: .strongs, strongsCode: "G4151", phrase: nil, scope: .chapter),
+            anchorRef: "ROM.8.1",
+            translation: .bsb,
+            corpus: corpus,
+            doc: doc
+        )
+        XCTAssertNotNil(info)
+        XCTAssertFalse((info?.definitionText ?? "").isEmpty)
+        XCTAssertTrue(info?.derivationText?.contains("G4154") == true)
+        XCTAssertTrue(info?.rootLinks.contains(where: { $0.code == "G4154" }) == true, "Seed should resolve G4151 root link G4154")
+        XCTAssertEqual(StudyQueryEngine.cleanStrongsGloss("vvv, if, soever"), "if, soever")
+    }
 }

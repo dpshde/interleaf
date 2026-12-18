@@ -156,6 +156,111 @@ function coreWordFromSpan(span) {
   return s;
 }
 
+function normalizeStrongCodesInText(s) {
+  return s.replace(/\b([GH])0*(\d+)\b/g, (_, p, num) => `${p.toUpperCase()}${Number(num)}`);
+}
+
+function balanceParens(s) {
+  let depth = 0;
+  for (const ch of s) {
+    if (ch === "(") depth++;
+    else if (ch === ")" && depth > 0) depth--;
+  }
+  return depth > 0 ? `${s}${")".repeat(depth)}` : s;
+}
+
+function cleanStrongsDefText(raw) {
+  if (!raw || typeof raw !== "string") return "";
+  let s = raw
+    .replace(/\{([^}]*)\}/g, "$1")
+    .replace(/\[\s*\]/g, "")
+    .replace(/\s+/g, " ")
+    .replace(/^\s*[:;,.\s-]+|\s+$/g, "")
+    .replace(/\s+([,.;:!?])/g, "$1")
+    .trim();
+  if (!s) return "";
+  s = balanceParens(normalizeStrongCodesInText(s));
+  if (/^[a-z]/.test(s) && !/^(?:i\.e\.|e\.g\.)/i.test(s)) {
+    s = s[0].toUpperCase() + s.slice(1);
+  }
+  return s;
+}
+
+function cleanStrongsDerivText(raw) {
+  if (!raw || typeof raw !== "string") return "";
+  let s = raw
+    .replace(/\bor\s*\([^)]*\)\s*\[\]\s*;?\s*/gi, "")
+    .replace(/\[\s*\]/g, "")
+    .replace(/\s+/g, " ")
+    .replace(/^\s*[:;,.\s-]+|[;.\s]+$/g, "")
+    .replace(/\s+([,.;:!?])/g, "$1")
+    .trim();
+  if (!s) return "";
+  return balanceParens(normalizeStrongCodesInText(s));
+}
+
+function extractStrongsDefAndDeriv(dict) {
+  if (!dict) return { definition: "", derivation: "" };
+  let definition = cleanStrongsDefText(dict.strongs_def);
+  let derivation = cleanStrongsDerivText(dict.derivation);
+  if (!definition && derivation) {
+    // Some OpenScriptures Greek entries place both origin and definition inside `derivation`.
+    const semiIdx = derivation.indexOf(";");
+    const dotMatch = /(?<!\bi\.e)(?<!\be\.g)(?<!\betc)\.\s+/.exec(derivation);
+    const dotIdx = dotMatch ? dotMatch.index : -1;
+    if (semiIdx > 0 && semiIdx < derivation.length - 6) {
+      definition = cleanStrongsDefText(derivation.slice(semiIdx + 1));
+      derivation = cleanStrongsDerivText(derivation.slice(0, semiIdx));
+    } else if (dotIdx > 0 && dotIdx < derivation.length - 6) {
+      definition = cleanStrongsDefText(derivation.slice(dotIdx + 2));
+      derivation = cleanStrongsDerivText(derivation.slice(0, dotIdx));
+    } else {
+      definition = cleanStrongsDefText(derivation);
+      derivation = "";
+    }
+  }
+  return { definition, derivation };
+}
+
+function toCompactLexiconTuple(code, lemma, translit, gloss, definition, derivation) {
+  if (derivation) return [code, lemma, translit, gloss, definition || "", derivation];
+  if (definition) return [code, lemma, translit, gloss, definition];
+  return [code, lemma, translit, gloss];
+}
+
+function appendReferencedRootEntries(lexiconRows, addedCodes, hebrewDict, greekDict) {
+  const refCodes = new Set();
+  const scan = (txt) => {
+    if (!txt) return;
+    for (const m of txt.matchAll(/\b([GH])0*(\d+)\b/g)) {
+      refCodes.add(`${m[1].toUpperCase()}${Number(m[2])}`);
+    }
+  };
+  for (const row of lexiconRows) {
+    scan(row[4]);
+    scan(row[5]);
+  }
+  const missing = Array.from(refCodes)
+    .filter((c) => !addedCodes.has(c))
+    .sort((a, b) => a.localeCompare(b));
+  let added = 0;
+  for (const code of missing) {
+    const isHebrew = code.startsWith("H");
+    const dict = isHebrew ? hebrewDict[code] : greekDict[code];
+    if (!dict) continue;
+    const lemma = (dict.lemma && String(dict.lemma).trim()) || code;
+    const rawTranslit = isHebrew ? dict.xlit : dict.translit;
+    const translit = normalizeDictTranslit(rawTranslit, isHebrew) || fallbackTransliterate(lemma, isHebrew);
+    const glosses = parseKjvDefGlosses(dict.kjv_def);
+    const { definition, derivation } = extractStrongsDefAndDeriv(dict);
+    const gloss = glosses.join(", ") || (definition ? definition.split(/[;,.]/)[0].trim().slice(0, 32) : code);
+    addedCodes.add(code);
+    lexiconRows.push(toCompactLexiconTuple(code, lemma, translit, gloss, definition, derivation));
+    added++;
+  }
+  return added;
+}
+
 function parseOpenScripturesJs(src) {
   const start = src.indexOf("{");
   const end = src.lastIndexOf("}");
@@ -192,7 +297,74 @@ async function mapPool(items, concurrency, fn) {
   return results;
 }
 
+async function enrichExistingLexiconOnly() {
+  const corpus = JSON.parse(fs.readFileSync(CORPUS_PATH, "utf8"));
+  const existingLex = JSON.parse(fs.readFileSync(LEXICON_OUT_PATH, "utf8"));
+  const existingAlign = fs.existsSync(ALIGN_OUT_PATH)
+    ? JSON.parse(fs.readFileSync(ALIGN_OUT_PATH, "utf8"))
+    : null;
+
+  const { hebrew: hebrewDict, greek: greekDict } = await fetchOpenScripturesDictionaries();
+
+  for (const s of corpus.strongsLexicon) {
+    const code = s.code.toUpperCase();
+    const dict = code.startsWith("H") ? hebrewDict[code] : greekDict[code];
+    const { definition, derivation } = extractStrongsDefAndDeriv(dict);
+    if (definition) s.definition = definition;
+    if (derivation) s.derivation = derivation;
+  }
+
+  const lexiconRows = [];
+  const addedCodes = new Set();
+  for (const row of existingLex.lexicon ?? []) {
+    const code = String(row[0]).toUpperCase();
+    if (addedCodes.has(code)) continue;
+    addedCodes.add(code);
+    const dict = code.startsWith("H") ? hebrewDict[code] : greekDict[code];
+    const { definition, derivation } = extractStrongsDefAndDeriv(dict);
+    lexiconRows.push(toCompactLexiconTuple(code, row[1], row[2], row[3], definition, derivation));
+  }
+
+  const addedRoots = appendReferencedRootEntries(lexiconRows, addedCodes, hebrewDict, greekDict);
+  const source =
+    "BSB CC0 Public Domain (BSB-publishing/bsb-data) + OpenScriptures Strong's Lexicon (CC-BY-SA)";
+
+  fs.writeFileSync(CORPUS_PATH, JSON.stringify(corpus));
+  fs.writeFileSync(
+    LEXICON_OUT_PATH,
+    JSON.stringify({
+      source,
+      lexicon: lexiconRows,
+    }),
+  );
+  if (existingAlign) {
+    fs.writeFileSync(
+      ALIGN_OUT_PATH,
+      JSON.stringify({
+        source,
+        lexicon: lexiconRows,
+        verses: existingAlign.verses,
+      }),
+    );
+  }
+
+  const withDef = lexiconRows.filter((r) => Boolean(r[4])).length;
+  const withDeriv = lexiconRows.filter((r) => Boolean(r[5])).length;
+  const lexKb = (fs.statSync(LEXICON_OUT_PATH).size / 1024).toFixed(1);
+  const alignMb = fs.existsSync(ALIGN_OUT_PATH)
+    ? (fs.statSync(ALIGN_OUT_PATH).size / 1e6).toFixed(2)
+    : "n/a";
+  console.log(
+    `Enriched ${lexiconRows.length.toLocaleString()} Strong's entries (+${addedRoots} referenced roots): ${withDef.toLocaleString()} definitions, ${withDeriv.toLocaleString()} derivations.`,
+  );
+  console.log(`Sizes: strongs-lexicon.json ${lexKb} KB | strongs-align.json ${alignMb} MB`);
+}
+
 async function main() {
+  if (process.argv.includes("--lexicon-only")) {
+    await enrichExistingLexiconOnly();
+    return;
+  }
   const corpus = JSON.parse(fs.readFileSync(CORPUS_PATH, "utf8"));
   const isTupleFormat = Array.isArray(corpus.verses[0]);
 
@@ -293,8 +465,12 @@ async function main() {
   const addedCodes = new Set();
   for (const s of corpus.strongsLexicon) {
     const code = s.code.toUpperCase();
+    const dict = code.startsWith("H") ? hebrewDict[code] : greekDict[code];
+    const { definition, derivation } = extractStrongsDefAndDeriv(dict);
+    if (definition) s.definition = definition;
+    if (derivation) s.derivation = derivation;
     addedCodes.add(code);
-    lexiconRows.push([code, s.lemma, s.translit, s.gloss]);
+    lexiconRows.push(toCompactLexiconTuple(code, s.lemma, s.translit, s.gloss, definition, derivation));
   }
 
   const extraCodes = Array.from(codeStats.entries())
@@ -325,20 +501,26 @@ async function main() {
         if (mergedGlosses.length >= 3) break;
       }
 
+      const { definition, derivation } = extractStrongsDefAndDeriv(dict);
       const totalFreq = Array.from(st.lemmaCounts.values()).reduce((a, b) => a + b, 0);
       return {
         code,
         lemma,
         translit,
         gloss: mergedGlosses.join(", ") || code,
+        definition,
+        derivation,
         freq: totalFreq,
       };
     })
     .sort((a, b) => b.freq - a.freq || a.code.localeCompare(b.code));
 
   for (const e of extraCodes) {
-    lexiconRows.push([e.code, e.lemma, e.translit, e.gloss]);
+    addedCodes.add(e.code);
+    lexiconRows.push(toCompactLexiconTuple(e.code, e.lemma, e.translit, e.gloss, e.definition, e.derivation));
   }
+
+  appendReferencedRootEntries(lexiconRows, addedCodes, hebrewDict, greekDict);
 
   // Update every verse in corpus.json to preserve existing curated Strong's + append real BSB Strong's
   let coveredVerses = 0;

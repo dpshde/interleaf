@@ -953,12 +953,18 @@ struct OmniboxView: View {
         if raw.count >= 2 && !raw.hasPrefix("#") {
             let strongsHits = store.corpus.searchStrongsLexicon(raw, limit: 4)
             for s in strongsHits {
+                let subtitle: String = {
+                    if let def = s.definition, !def.isEmpty {
+                        return def
+                    }
+                    return StudyQueryEngine.cleanStrongsGloss(s.gloss, fallback: s.translit)
+                }()
                 entries.append(OmniEntry(
                     id: "str:\(s.code)",
                     section: "Strong's",
                     icon: "character.book.closed",
                     title: "\(s.lemma) · \(s.translit) (\(s.code))",
-                    subtitle: s.gloss,
+                    subtitle: subtitle,
                     isSerifSubtitle: false,
                     blame: nil,
                     line: nil,

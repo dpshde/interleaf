@@ -623,13 +623,23 @@ if (strongsAlign) {
   }
   const lexRows = strongsLexiconData?.lexicon ?? strongsAlign.lexicon ?? [];
   const lexMap = new Map(
-    lexRows.map(([code, lemma, translit, gloss]) => [
-      code,
-      { code, lemma, translit, gloss },
-    ]),
+    lexRows.map(([code, lemma, translit, gloss, definition, derivation]) => {
+      const item = { code, lemma, translit, gloss };
+      if (definition) item.definition = definition;
+      if (derivation) item.derivation = derivation;
+      return [code, item];
+    }),
   );
   for (const entry of fullCorpus.strongsLexicon) {
     if (!lexMap.has(entry.code)) lexMap.set(entry.code, entry);
+  }
+  // Include direct root Strong's codes referenced by seed entries so root links work on frame 1.
+  for (const c of Array.from(rom8Codes)) {
+    const entry = lexMap.get(c);
+    if (!entry?.derivation) continue;
+    for (const m of entry.derivation.matchAll(/\b([GH])0*(\d+)\b/gi)) {
+      rom8Codes.add(`${m[1].toUpperCase()}${Number(m[2])}`);
+    }
   }
   seedLexicon = Array.from(rom8Codes)
     .map((c) => lexMap.get(c))

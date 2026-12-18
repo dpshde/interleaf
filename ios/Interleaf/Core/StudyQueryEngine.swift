@@ -22,15 +22,64 @@ enum StudyQueryEngine {
         "H7965": #"\bpeace\b"#,
     ]
 
+    struct StrongsRootLink: Sendable, Hashable, Identifiable {
+        var id: String { code }
+        let code: String
+        let lemma: String
+        let translit: String
+        let gloss: String
+    }
+
     struct QuickRuleInfo: Sendable {
         let name: String
         let whereExpr: String
         let labelText: String
         let glossText: String?
+        let definitionText: String?
+        let derivationText: String?
+        let rootLinks: [StrongsRootLink]
         let matchCount: Int
         let tags: [String]
         let bookLabel: String?
         let chapterLabel: String?
+    }
+
+    static func cleanStrongsGloss(_ raw: String, fallback: String = "") -> String {
+        let parts = raw
+            .split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && $0.range(of: #"^v{2,}$"#, options: [.regularExpression, .caseInsensitive]) == nil }
+        return parts.isEmpty ? fallback : parts.joined(separator: ", ")
+    }
+
+    @MainActor
+    static func extractStrongsRootLinks(
+        code: String,
+        derivation: String?,
+        corpus: BibleCorpus,
+        limit: Int = 3
+    ) -> [StrongsRootLink] {
+        guard let derivation, !derivation.isEmpty else { return [] }
+        guard let regex = try? NSRegularExpression(pattern: #"\b([GH])0*(\d+)\b"#, options: [.caseInsensitive]) else {
+            return []
+        }
+        let ns = derivation as NSString
+        let matches = regex.matches(in: derivation, range: NSRange(location: 0, length: ns.length))
+        var seen: Set<String> = [code.uppercased()]
+        var out: [StrongsRootLink] = []
+        for m in matches where m.numberOfRanges >= 3 {
+            let prefix = ns.substring(with: m.range(at: 1)).uppercased()
+            let numStr = ns.substring(with: m.range(at: 2))
+            guard let num = Int(numStr) else { continue }
+            let refCode = "\(prefix)\(num)"
+            guard seen.insert(refCode).inserted else { continue }
+            guard let hit = corpus.strongs(refCode) else { continue }
+            let cleaned = cleanStrongsGloss(hit.gloss, fallback: hit.translit)
+            let primary = cleaned.split(separator: ",").first.map { $0.trimmingCharacters(in: .whitespaces) } ?? hit.translit
+            out.append(StrongsRootLink(code: hit.code, lemma: hit.lemma, translit: hit.translit, gloss: primary))
+            if out.count >= limit { break }
+        }
+        return out
     }
 
     @MainActor
@@ -60,6 +109,7 @@ enum StudyQueryEngine {
             let whereExpr = scopeClause.map { "\($0) and \(predicate)" } ?? predicate
             let matches = evaluateVerseWhere(whereExpr, verses: corpus.verses, translation: translation, doc: doc)
             let label = entry.map { "\(code) \($0.lemma) (\($0.translit))" } ?? code
+            let cleanedGloss = entry.map { cleanStrongsGloss($0.gloss, fallback: $0.translit) }
             let ruleName: String
             switch draft.scope {
             case .all: ruleName = entry.map { "\($0.translit) (\(code))" } ?? code
@@ -74,7 +124,10 @@ enum StudyQueryEngine {
                 name: ruleName,
                 whereExpr: whereExpr,
                 labelText: label,
-                glossText: entry?.gloss,
+                glossText: cleanedGloss,
+                definitionText: entry?.definition,
+                derivationText: entry?.derivation,
+                rootLinks: extractStrongsRootLinks(code: code, derivation: entry?.derivation, corpus: corpus),
                 matchCount: matches.count,
                 tags: tags,
                 bookLabel: bookLabel,
@@ -98,6 +151,9 @@ enum StudyQueryEngine {
                 whereExpr: whereExpr,
                 labelText: "\"\(phrase)\"",
                 glossText: nil,
+                definitionText: nil,
+                derivationText: nil,
+                rootLinks: [],
                 matchCount: matches.count,
                 tags: [],
                 bookLabel: bookLabel,

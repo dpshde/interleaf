@@ -31,8 +31,10 @@ interface SeedCorpus {
   readonly verses: readonly CompactVerseTuple[];
 }
 
+type StrongsLexiconTuple = readonly [string, string, string, string, string?, string?];
+
 interface StrongsLexiconBundle {
-  readonly lexicon: ReadonlyArray<readonly [string, string, string, string]>;
+  readonly lexicon: ReadonlyArray<StrongsLexiconTuple>;
 }
 
 interface StrongsBookAlignBundle {
@@ -40,7 +42,7 @@ interface StrongsBookAlignBundle {
 }
 
 interface StrongsAlignBundle {
-  readonly lexicon?: ReadonlyArray<readonly [string, string, string, string]>;
+  readonly lexicon?: ReadonlyArray<StrongsLexiconTuple>;
   readonly verses: Record<string, ReadonlyArray<readonly [string, string]>>;
 }
 
@@ -77,14 +79,34 @@ export const STRONGS_LEXICON: readonly StrongsEntry[] = strongsList;
 export const STRONGS_BY_CODE: ReadonlyMap<string, StrongsEntry> = strongsByCode;
 
 function hydrateStrongsLexiconRows(
-  rows: ReadonlyArray<readonly [string, string, string, string]>,
+  rows: ReadonlyArray<StrongsLexiconTuple>,
 ): void {
-  for (const [code, lemma, translit, gloss] of rows) {
+  for (const row of rows) {
+    const [code, lemma, translit, gloss, rawDef, rawDeriv] = row;
     const up = code.toUpperCase();
-    if (!strongsByCode.has(up)) {
-      const entry: StrongsEntry = { code: up, lemma, translit, gloss };
+    const definition = rawDef && rawDef.trim() ? rawDef : undefined;
+    const derivation = rawDeriv && rawDeriv.trim() ? rawDeriv : undefined;
+    const existing = strongsByCode.get(up);
+    if (!existing) {
+      const entry: StrongsEntry = {
+        code: up,
+        lemma,
+        translit,
+        gloss,
+        ...(definition ? { definition } : {}),
+        ...(derivation ? { derivation } : {}),
+      };
       strongsByCode.set(up, entry);
       strongsList.push(entry);
+    } else if ((!existing.definition && definition) || (!existing.derivation && derivation)) {
+      const merged: StrongsEntry = {
+        ...existing,
+        ...(definition && !existing.definition ? { definition } : {}),
+        ...(derivation && !existing.derivation ? { derivation } : {}),
+      };
+      strongsByCode.set(up, merged);
+      const idx = strongsList.indexOf(existing);
+      if (idx !== -1) strongsList[idx] = merged;
     }
   }
 }

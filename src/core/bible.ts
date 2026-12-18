@@ -41,6 +41,8 @@ export interface StrongsEntry {
   readonly lemma: string;
   readonly translit: string;
   readonly gloss: string;
+  readonly definition?: string;
+  readonly derivation?: string;
 }
 
 export type ChapterBlock =

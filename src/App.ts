@@ -116,6 +116,9 @@ import {
   scriptDrawerHandlers,
 } from "./app/script-drawer";
 import { renderSyncHistoryTab, syncHandlers } from "./app/sync";
+import { engraverHandlers, renderEngraverModal } from "./app/engraver-modal";
+import { loadSavedEngraveOptions } from "./engrave/model";
+import "./engrave/engraver.css";
 
 const CHAPTERS_BY_BOOK: ReadonlyArray<{
   readonly code: string;
@@ -171,7 +174,7 @@ const pullPrevChapterStream: Stream.Stream<Msg> = Stream.callback<Msg>(
       if (!(target instanceof Element)) return false;
       return Boolean(
         target.closest(
-          ".omni-backdrop, .omni-modal, .script-drawer, .raw-main, .float-dock, .popover-card, .passage-modal-backdrop, .passage-modal, .selection-dock, .share-backdrop, .share-modal, input, textarea, select",
+          ".omni-backdrop, .omni-modal, .script-drawer, .raw-main, .float-dock, .popover-card, .passage-modal-backdrop, .passage-modal, .selection-dock, .share-backdrop, .share-modal, .engrave-backdrop, .engrave-modal, input, textarea, select",
         ),
       );
     };
@@ -758,6 +761,7 @@ const shellHandlers: AppHandlerMap<ShellMsgTag> = {
     return $.evolve({
       openPanel: "none",
       exportMenuOpen: false,
+      engraveOpen: false,
       shareModalOpen: true,
       shareScope: scope,
       shareQuery: nextQuery,
@@ -1032,6 +1036,7 @@ const allHandlers: AppHandlerMap = {
   ...passageModalHandlers,
   ...scriptDrawerHandlers,
   ...syncHandlers,
+  ...engraverHandlers,
 };
 
 export const App = AppDef.make({
@@ -1051,6 +1056,7 @@ export const App = AppDef.make({
     const startLayers = saved?.layers ? [...saved.layers] : [];
     const startTranslation = urlTranslation ?? saved?.translation ?? "BSB";
     const startFont = saved?.font ?? "newsreader";
+    const savedEngrave = loadSavedEngraveOptions();
     const startCommits =
       saved?.commits && saved.commits.length > 0
         ? sanitizeStudyCommits(saved.commits, layersSignature)
@@ -1090,6 +1096,31 @@ export const App = AppDef.make({
       sharePreviewOpen: false,
       shareError: null,
       shareCopied: false,
+      engraveOpen: false,
+      engraveMode: "note",
+      engraveNoteId: null,
+      engraveChapter: startChapter,
+      engraveTheme: savedEngrave.theme,
+      engraveCustomBg: savedEngrave.customBg,
+      engraveCustomBgInput: savedEngrave.customBg,
+      engraveShape: savedEngrave.shape,
+      engraveFont: savedEngrave.font,
+      engraveTextSize: savedEngrave.textSize,
+      engraveCorners: savedEngrave.corners,
+      engraveScale: savedEngrave.scale,
+      engraveGrain: savedEngrave.grain,
+      engraveFoldRules: savedEngrave.foldRules,
+      engraveShowScripture: savedEngrave.showScripture,
+      engraveShowTags: savedEngrave.showTags,
+      engraveShowAuthor: savedEngrave.showAuthor,
+      engraveIncludeAi: savedEngrave.includeAi,
+      engraveAdvancedOpen: false,
+      engraveReqSeq: 0,
+      engraveRendering: false,
+      engraveSlides: [],
+      engraveStats: "",
+      engraveError: null,
+      engraveNotice: null,
       visibleChapters: initialStreamFor(startChapter, startEndChapter),
       currentChapter: startChapter,
       navElevated: false,
@@ -1303,18 +1334,20 @@ export const App = AppDef.make({
               ...userShortcuts,
               {
                 key: "Escape",
-                whileTyping: model.xrefPreview !== null || model.shareModalOpen,
+                whileTyping: model.xrefPreview !== null || model.shareModalOpen || model.engraveOpen,
                 whileModal: true,
                 message:
-                  model.shareModalOpen
-                    ? Msg.CloseShareModal()
-                    : model.exportMenuOpen
-                      ? Msg.CloseExportMenu()
-                      : model.xrefPreview !== null
-                        ? Msg.CloseXrefPreview()
-                        : model.openPanel !== "none"
-                          ? Msg.ClosePanels()
-                          : Msg.ClearSelection(),
+                  model.engraveOpen
+                    ? Msg.CloseEngraver()
+                    : model.shareModalOpen
+                      ? Msg.CloseShareModal()
+                      : model.exportMenuOpen
+                        ? Msg.CloseExportMenu()
+                        : model.xrefPreview !== null
+                          ? Msg.CloseXrefPreview()
+                          : model.openPanel !== "none"
+                            ? Msg.ClosePanels()
+                            : Msg.ClearSelection(),
               },
               ...(model.openPanel === "omni"
                 ? [
@@ -2026,6 +2059,10 @@ export const App = AppDef.make({
           const chapNotes = chapterNotesByChapter.get(chapKey) ?? [];
           const visibleChapNotes = chapNotes.filter((n) => !isUnverifiedAi(n.blame));
           const hasPendingChapAi = chapNotes.some((n) => isUnverifiedAi(n.blame));
+          const chapTotalNoteCount = ws.allNotes.filter((n) => {
+            const p = parseRef(n.ref);
+            return p !== null && p.chapter !== null && `${p.book}.${p.chapter}` === chapKey;
+          }).length;
 
           return h.section
             .key(`sec:${chapKey}`)
@@ -2063,6 +2100,17 @@ export const App = AppDef.make({
                           icon(h, I.note, 12),
                           `${visibleBookNotes.length} book ${visibleBookNotes.length === 1 ? "note" : "notes"}`,
                         )
+                    : null,
+                  chapTotalNoteCount > 0
+                    ? h.button
+                        .class("chapter-meta-btn")
+                        .attr("type", "button")
+                        .attr(
+                          "title",
+                          `Engrave all ${chapTotalNoteCount} ${chapTotalNoteCount === 1 ? "note" : "notes"} in ${humanRefLabel(chapKey)} as shareable Washi image cards`,
+                        )
+                        .on("click", Msg.OpenEngraver({ mode: "chapter", chapter: chapKey }))
+                        .children(icon(h, I.export, 12), "Engrave")
                     : null,
                   h.button
                     .class("chapter-read-btn", chapReadToday && "is-done", chapReads.length > 0 && "has-reads")
@@ -2129,10 +2177,7 @@ export const App = AppDef.make({
                         .class("chapter-note-starter")
                         .children(
                           h.div.class("chapter-starter-head").children(
-                            h.span.class("chapter-starter-lead").children(
-                              icon(h, I.note, 13),
-                              h.span.children("No chapter notes yet — consider:"),
-                            ),
+                            h.span.class("chapter-starter-lead").children("No chapter notes yet"),
                             h.button
                               .class("chapter-starter-dismiss")
                               .attr("type", "button")
@@ -2170,8 +2215,8 @@ export const App = AppDef.make({
                                     : Msg.StartChapterNote({ ref: chapKey, prefill: st.prefill }),
                                 )
                                 .children(
-                                  h.span.class("chapter-starter-label").children(st.label),
                                   h.span.class("chapter-starter-badge").children(st.badge),
+                                  h.span.class("chapter-starter-label").children(st.label),
                                 );
                             }),
                           ),
@@ -2504,9 +2549,9 @@ export const App = AppDef.make({
                   .children(
                     h.div.class("share-modal-head").children(
                       h.div.class("share-modal-title-group").children(
-                        h.h2.class("share-modal-title").children("Share read-only link"),
+                        h.h2.class("share-modal-title").children("Share study"),
                         h.p.class("share-modal-sub").children(
-                          "Recipients see only the shared study with a Pretty / Raw .leaf toggle — never your query or account.",
+                          "Send a self-contained read-only link with Pretty / Raw .leaf toggle — or engrave Washi note cards.",
                         ),
                       ),
                       h.button
@@ -2516,6 +2561,25 @@ export const App = AppDef.make({
                         .on("click", Msg.CloseShareModal())
                         .children(icon(h, I.close, 16)),
                     ),
+                    h.div
+                      .class("share-top-seg")
+                      .attr("role", "tablist")
+                      .attr("aria-label", "Share format")
+                      .children(
+                        h.button
+                          .class("share-top-seg-btn")
+                          .attr("type", "button")
+                          .attr("role", "tab")
+                          .attr("aria-selected", "false")
+                          .on("click", Msg.OpenEngraver({ mode: "chapter", chapter: model.currentChapter }))
+                          .children("Image card"),
+                        h.button
+                          .class("share-top-seg-btn is-active")
+                          .attr("type", "button")
+                          .attr("role", "tab")
+                          .attr("aria-selected", "true")
+                          .children("Read-only link"),
+                      ),
                     h.div
                       .class("share-scope-seg")
                       .attr("role", "group")
@@ -2609,6 +2673,11 @@ export const App = AppDef.make({
               );
           })()
         : null,
+
+      // =====================================================================
+      // INLINE TYPOGRAPHIC WASHI NOTE ENGRAVER STUDIO
+      // =====================================================================
+      renderEngraverModal(h, model, ws),
     );
   },
 });

@@ -1,0 +1,781 @@
+/*
+ * Interleaf Note Engraver Studio Modal
+ * Strictly follows DESIGN.md (Uncut Washi Sheet + Paper/Ink tokens):
+ * - Zero gold dots, zero underlined buttons, zero doubled borders, zero emojis
+ * - Flush single-border focus rings (inset 0 0 0 1px var(--accent))
+ * - Clean 2-column desktop studio (356px controls + live preview deck), mobile 100dvh sheet
+ */
+
+.engrave-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-modal, 60);
+  background: rgba(20, 18, 16, 0.56);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: clamp(12px, 2.5vw, 28px);
+}
+
+.engrave-modal {
+  width: 100%;
+  max-width: 1080px;
+  max-height: min(92dvh, 880px);
+  background: var(--bg);
+  color: var(--ink);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg, 8px);
+  box-shadow: var(--shadow-lg);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  position: relative;
+}
+
+/* Header: Brand + Share/Engrave switcher + Close */
+.engrave-head {
+  height: 52px;
+  flex: 0 0 auto;
+  padding: 0 16px 0 18px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.engrave-head-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  justify-self: start;
+}
+
+.engrave-title {
+  margin: 0;
+  font-family: var(--font-serif);
+  font-size: 1.08rem;
+  font-weight: 600;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.engrave-head-badge {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--ink-faint);
+  padding: 2px 6px;
+  border-radius: var(--radius-xs, 4px);
+  background: var(--subtle);
+  white-space: nowrap;
+}
+
+/* Shared 2-tab mode switcher (`Engrave` | `Share link`) */
+.share-top-seg {
+  justify-self: center;
+  display: inline-grid;
+  grid-template-columns: 1fr 1fr;
+  padding: 2px;
+  border-radius: var(--radius-sm, 4px);
+  border: 1px solid var(--border-strong);
+  background: var(--subtle);
+}
+
+.share-modal > .share-top-seg {
+  width: 100%;
+}
+
+.share-top-seg-btn {
+  height: 26px;
+  padding: 0 12px;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--ink-soft);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  transition: background var(--dur-fast, 110ms) var(--ease, ease), color var(--dur-fast, 110ms) var(--ease, ease);
+}
+
+.share-top-seg-btn:hover {
+  color: var(--ink);
+}
+
+.share-top-seg-btn.is-active {
+  background: var(--accent);
+  color: var(--bg);
+}
+
+.share-top-seg-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.engrave-head-right {
+  justify-self: end;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Confirmation toast floating calmly inside modal */
+.engrave-toast {
+  position: absolute;
+  top: 62px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 12;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: var(--radius-sm, 4px);
+  background: #1b1a18;
+  color: #f2ede2;
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 600;
+  box-shadow: var(--shadow-md);
+  pointer-events: none;
+}
+
+.theme-ink .engrave-toast {
+  background: #f2ede2;
+  color: #1b1a18;
+}
+
+/* Main 2-column Studio Body */
+.engrave-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 356px minmax(0, 1fr);
+}
+
+/* Left Control Rail */
+.engrave-controls {
+  border-right: 1px solid var(--border);
+  background: var(--bg);
+  padding: 16px 18px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.engrave-group {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding-top: 11px;
+  border-top: 1px solid var(--border);
+}
+
+.engrave-group:first-child {
+  padding-top: 0;
+  border-top: none;
+}
+
+.engrave-field {
+  display: grid;
+  grid-template-columns: 58px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.engrave-field.is-stacked {
+  grid-template-columns: 1fr;
+  gap: 5px;
+}
+
+.engrave-label {
+  font-family: var(--font-ui);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-soft);
+  white-space: nowrap;
+}
+
+/* Segmented control (single outer border, zero doubled borders) */
+.engrave-seg {
+  display: flex;
+  padding: 2px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm, 4px);
+  background: var(--subtle);
+  min-width: 0;
+}
+
+.engrave-seg-btn {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 26px;
+  padding: 0 6px;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--ink-soft);
+  font-family: var(--font-ui);
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  transition: background var(--dur-fast, 110ms) var(--ease, ease), color var(--dur-fast, 110ms) var(--ease, ease);
+}
+
+.engrave-seg-btn:hover {
+  color: var(--ink);
+}
+
+.engrave-seg-btn.is-active {
+  background: var(--bg);
+  color: var(--ink);
+  box-shadow: 0 1px 2px rgba(26, 26, 26, 0.08);
+}
+
+.theme-ink .engrave-seg-btn.is-active {
+  background: #2f2c27;
+  color: #f2ede2;
+}
+
+.engrave-seg-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+/* Theme Swatches inside segment */
+.engrave-swatch {
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  flex: 0 0 auto;
+  box-shadow: inset 0 0 0 1px rgba(26, 26, 26, 0.25);
+}
+
+.engrave-swatch.is-paper { background: #faf8f1; }
+.engrave-swatch.is-ink { background: #1b1a18; }
+.engrave-swatch.is-vermilion { background: #c33d29; }
+
+/* Custom Hex Color Row */
+.engrave-custom-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: 66px;
+}
+
+.engrave-color-well {
+  position: relative;
+  width: 30px;
+  height: 30px;
+  flex: 0 0 auto;
+  border-radius: var(--radius-sm, 4px);
+  border: 1px solid var(--border-strong);
+  overflow: hidden;
+  cursor: pointer;
+}
+
+.engrave-color-well input[type="color"] {
+  position: absolute;
+  inset: -4px;
+  width: calc(100% + 8px);
+  height: calc(100% + 8px);
+  opacity: 0;
+  cursor: pointer;
+}
+
+.engrave-color-well-fill {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.engrave-hex-input {
+  width: 92px;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm, 4px);
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.engrave-hex-input:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.engrave-contrast-note {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-faint);
+  white-space: nowrap;
+}
+
+/* Native Select matching DESIGN.md flush single-border focus */
+.engrave-select {
+  width: 100%;
+  height: 32px;
+  padding: 0 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm, 4px);
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  min-width: 0;
+}
+
+.engrave-select:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+/* On/Off Toggle Chips (clean single hairline container, zero dots) */
+.engrave-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.engrave-chip {
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm, 4px);
+  background: transparent;
+  color: var(--ink-soft);
+  font-family: var(--font-ui);
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  transition: background var(--dur-fast, 110ms) var(--ease, ease), border-color var(--dur-fast, 110ms) var(--ease, ease), color var(--dur-fast, 110ms) var(--ease, ease);
+}
+
+.engrave-chip:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.engrave-chip.is-on {
+  background: var(--subtle);
+  border-color: var(--ink);
+  color: var(--ink);
+}
+
+.engrave-chip.is-ai.is-on {
+  background: var(--ai-soft);
+  border-color: var(--ai);
+  color: var(--ai);
+}
+
+.engrave-chip:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+/* Collapsible Advanced Drawer */
+.engrave-adv-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.engrave-adv-toggle {
+  height: 28px;
+  padding: 0 8px 0 4px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm, 4px);
+  background: transparent;
+  color: var(--ink-soft);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.engrave-adv-toggle:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.engrave-adv-toggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.engrave-adv-count {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--accent-ink, var(--accent));
+}
+
+.engrave-adv-reset {
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-xs, 4px);
+  background: transparent;
+  color: var(--ink-soft);
+  font-family: var(--font-ui);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.engrave-adv-reset:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.engrave-adv-body {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+/* Export Action Toolbar — exact 0px alignment & DESIGN.md 36px md buttons */
+.engrave-actions {
+  margin-top: auto;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.engrave-action-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.engrave-btn-primary {
+  flex: 1 1 auto;
+  height: 36px;
+  padding: 0 14px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-sm, 4px);
+  background: var(--accent);
+  color: var(--bg);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+.engrave-btn-primary:hover:not(:disabled) {
+  filter: brightness(0.94);
+}
+
+.engrave-btn-primary:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.engrave-btn-primary:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 1px var(--bg);
+}
+
+.engrave-btn-ico {
+  width: 36px;
+  height: 36px;
+  flex: 0 0 auto;
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm, 4px);
+  background: transparent;
+  color: var(--ink);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.engrave-btn-ico:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.engrave-btn-ico:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.engrave-btn-ico:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.engrave-meta-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.engrave-err {
+  padding: 8px 10px;
+  border-radius: var(--radius-sm, 4px);
+  background: var(--accent-soft);
+  color: var(--accent-ink, var(--accent));
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+/* Right Preview Stage */
+.engrave-stage {
+  background: var(--subtle);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: clamp(20px, 3vw, 34px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 24px;
+}
+
+.engrave-stage.is-single {
+  justify-content: safe center;
+}
+
+.engrave-stage.is-rendering .engrave-card-img {
+  opacity: 0.62;
+}
+
+.engrave-deck-list {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 24px;
+  width: 100%;
+}
+
+.engrave-slide-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+}
+
+.engrave-card-frame {
+  margin: 0;
+  line-height: 0;
+  max-width: 100%;
+}
+
+.engrave-card-img {
+  display: block;
+  width: auto;
+  height: auto;
+  max-width: min(100%, 540px);
+  max-height: min(68dvh, 760px);
+  border: 1px solid var(--border);
+  box-shadow: 0 14px 28px -18px rgba(26, 24, 20, 0.36);
+  transition: opacity var(--dur-fast, 110ms) var(--ease, ease);
+}
+
+.engrave-stage.is-fit-sheet .engrave-card-img {
+  max-height: none;
+  max-width: min(100%, 520px);
+}
+
+.engrave-stage.is-slide-shape .engrave-card-img {
+  max-width: min(100%, 640px);
+}
+
+.engrave-slide-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  max-width: 540px;
+  padding: 0 2px;
+}
+
+.engrave-slide-label {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--ink-soft);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.engrave-slide-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+
+.engrave-slide-mini-btn {
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-xs, 4px);
+  background: var(--bg);
+  color: var(--ink-soft);
+  font-family: var(--font-ui);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.engrave-slide-mini-btn:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.engrave-slide-mini-btn:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.engrave-empty-stage {
+  max-width: 360px;
+  text-align: center;
+  color: var(--ink-soft);
+  font-size: 13.5px;
+  line-height: 1.55;
+  padding: 36px 20px;
+}
+
+/* Chapter & Note quiet entry buttons */
+.dock-note-share-btn {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius-xs, 4px);
+  background: transparent;
+  color: var(--ink-faint);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.dock-note-share-btn:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.dock-note-share-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* Mobile (`<= 860px` — full-height sheet, zero horizontal overflow at 390×844) */
+@media (max-width: 860px) {
+  .engrave-backdrop {
+    padding: 0;
+    align-items: flex-end;
+  }
+  .engrave-modal {
+    max-width: none;
+    max-height: 100dvh;
+    height: 100dvh;
+    border-radius: 0;
+    border: none;
+    padding-top: env(safe-area-inset-top, 0px);
+  }
+  .engrave-head {
+    grid-template-columns: auto 1fr auto;
+    padding: 0 12px;
+    gap: 8px;
+  }
+  .engrave-head-badge {
+    display: none;
+  }
+  .engrave-body {
+    grid-template-columns: 1fr;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  .engrave-stage {
+    order: -1;
+    overflow-y: visible;
+    padding: 16px 14px;
+    border-bottom: 1px solid var(--border);
+  }
+  .engrave-card-img {
+    max-height: 52dvh;
+  }
+  .engrave-controls {
+    border-right: none;
+    overflow-y: visible;
+    padding: 14px 14px calc(22px + env(safe-area-inset-bottom, 0px));
+  }
+  .engrave-select,
+  .engrave-hex-input {
+    font-size: 16px;
+  }
+  .engrave-custom-row {
+    margin-left: 0;
+  }
+}
+
+@media print {
+  .engrave-backdrop {
+    display: none !important;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .share-top-seg-btn,
+  .engrave-seg-btn,
+  .engrave-chip,
+  .engrave-card-img {
+    transition: none;
+  }
+}

@@ -987,6 +987,12 @@ export function renderPassageModal(
                                         ? `Book · ${scopeBookNoteCount}`
                                         : "Book notes",
                                     ),
+                                  h.button
+                                    .class("dock-scope-btn")
+                                    .attr("type", "button")
+                                    .attr("title", `Engrave all notes in ${humanRefLabel(sel.canonical)} as Washi image cards`)
+                                    .on("click", Msg.OpenEngraver({ mode: "chapter", chapter: sel.canonical }))
+                                    .children(icon(h, I.export, 11), "Engrave"),
                                 ];
                               }
                               const curChapMatchesBook = model.currentChapter.startsWith(`${scopeBook}.`);
@@ -1182,18 +1188,21 @@ export function renderPassageModal(
                     : null,
               ),
 
-              // Whisper-quiet inline Quick Rule Strip (1-click Strong's or phrase highlight rules!)
+              // Whisper-quiet inline Strong's Lexicon & Quick Rule card
               activeQuickRule && quickRuleInfo
                 ? h.div.class("quick-rule-strip").children(
                     h.div.class("qrs-top").children(
                       h.div.class("qrs-title-wrap").children(
-                        h.span.class("qrs-kicker").children(existingQuickRule ? "Active rule" : "Rule"),
+                        h.span.class("qrs-kicker").children(
+                          existingQuickRule
+                            ? "Active rule"
+                            : activeQuickRule.mode === "strongs"
+                              ? "Lexicon"
+                              : "Rule",
+                        ),
                         h.span.class("qrs-title").children(quickRuleInfo.labelText),
-                        quickRuleInfo.glossText
-                          ? h.span.class("qrs-gloss").children(quickRuleInfo.glossText)
-                          : null,
                         h.span.class("qrs-count").children(
-                          `${quickRuleInfo.matchCount} ${quickRuleInfo.matchCount === 1 ? "verse" : "verses"}`,
+                          `${quickRuleInfo.matchCount.toLocaleString()} ${quickRuleInfo.matchCount === 1 ? "verse" : "verses"}`,
                         ),
                       ),
                       h.button
@@ -1203,6 +1212,50 @@ export function renderPassageModal(
                         .on("click", Msg.CloseQuickRule())
                         .children(icon(h, I.close, 13)),
                     ),
+                    quickRuleInfo.definitionText || quickRuleInfo.glossText || quickRuleInfo.derivationText
+                      ? h.div.class("qrs-lexicon").children(
+                          quickRuleInfo.definitionText
+                            ? h.p.class("qrs-def").children(quickRuleInfo.definitionText)
+                            : quickRuleInfo.glossText
+                              ? h.p.class("qrs-def").children(quickRuleInfo.glossText)
+                              : null,
+                          quickRuleInfo.glossText &&
+                          quickRuleInfo.definitionText &&
+                          quickRuleInfo.glossText.toLowerCase() !==
+                            quickRuleInfo.definitionText.replace(/\.$/, "").toLowerCase()
+                            ? h.div.class("qrs-lex-meta").children(
+                                h.span.class("qrs-lex-label").children("Rendered"),
+                                h.span.class("qrs-lex-val").children(quickRuleInfo.glossText),
+                              )
+                            : null,
+                          quickRuleInfo.derivationText
+                            ? h.div.class("qrs-lex-meta").children(
+                                h.span.class("qrs-lex-label").children("Origin"),
+                                h.span.class("qrs-lex-val").children(quickRuleInfo.derivationText),
+                              )
+                            : null,
+                          quickRuleInfo.rootLinks.length > 0
+                            ? h.div.class("qrs-roots").children(
+                                ...quickRuleInfo.rootLinks.map((root) =>
+                                  h.button
+                                    .key(`qroot:${root.code}`)
+                                    .class("qrs-root-btn")
+                                    .attr("type", "button")
+                                    .attr("title", `Inspect root ${root.code} (${root.translit} — ${root.gloss})`)
+                                    .on(
+                                      "click",
+                                      Msg.OpenQuickRule({
+                                        mode: "strongs",
+                                        strongsCode: root.code,
+                                        phrase: null,
+                                      }),
+                                    )
+                                    .children(`${root.code} ${root.lemma} · ${root.gloss}`),
+                                ),
+                              )
+                            : null,
+                        )
+                      : null,
                     h.div.class("qrs-controls").children(
                       activeQuickRule.strongsCode && activeQuickRule.phrase
                         ? h.div.class("qrs-seg").children(
@@ -1420,6 +1473,13 @@ export function renderPassageModal(
                                         )
                                       : null,
                                     h.div.class("dock-note-meta").children(
+                                      h.button
+                                        .class("dock-note-share-btn")
+                                        .attr("type", "button")
+                                        .attr("aria-label", "Engrave note as image card")
+                                        .attr("title", "Engrave note as Washi image card")
+                                        .on("click", Msg.OpenEngraver({ mode: "note", noteId: n.id }))
+                                        .children(icon(h, I.export, 12)),
                                       canEdit
                                         ? h.button
                                             .class("dock-note-edit-btn")
@@ -1498,8 +1558,8 @@ export function renderPassageModal(
                                 .attr(
                                   "title",
                                   s
-                                    ? `${s.gloss} — click to highlight all occurrences as a rule`
-                                    : `${code} — click to create highlight rule`,
+                                    ? `${s.definition ? `${s.definition} (${s.gloss})` : s.gloss} — click for definition & highlight rule`
+                                    : `${code} — click to inspect & create highlight rule`,
                                 )
                                 .on(
                                   "click",

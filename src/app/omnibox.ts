@@ -725,6 +725,20 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
       },
     },
     {
+      match: ["engrave", "card", "image", "png", "share", "notes", "chapter", "washi", "sheet", "carousel", "zip"],
+      entry: {
+        id: "a:engrave-notes",
+        kind: "action",
+        badge: "",
+        icon: "export",
+        ctaLabel: "Engrave",
+        section: "Actions",
+        title: "Engrave study notes",
+        subtitle: "Turn one note or a full chapter's notes into shareable Washi image cards",
+        action: Msg.OpenEngraver({ mode: "chapter", chapter: model.currentChapter }),
+      },
+    },
+    {
       match: ["share", "link", "preview", "send", "readonly", "read-only", "url", "export"],
       entry: {
         id: "a:share-link",
@@ -954,6 +968,13 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
       const cleanedGloss = cleanStrongsGloss(s.gloss, s.translit);
       const primaryGloss = cleanedGloss.split(",")[0]?.trim() || s.translit;
       const countLabel = `${hitCount} ${hitCount === 1 ? "verse" : "verses"}`;
+      const defPreview = s.definition
+        ? s.definition.length > 96
+          ? `${s.definition.slice(0, 95).trimEnd()}…`
+          : s.definition
+        : cleanedGloss !== primaryGloss
+          ? cleanedGloss
+          : undefined;
       entries.push({
         id: `strongs:${s.code}:${scopeLabel}`,
         kind: "query",
@@ -964,7 +985,7 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
         compact: true,
         meta: countLabel,
         title: `${primaryGloss} · ${s.code} (${s.translit} — ${s.lemma})${scopeLabel ? ` in ${scopeLabel}` : ""}`,
-        subtitle: cleanedGloss !== primaryGloss ? cleanedGloss : undefined,
+        subtitle: defPreview,
         action: Msg.OmniSetQuery({ query: qStr }),
       });
     }
@@ -1469,6 +1490,32 @@ function renderOmniPreviewPane(
       verseText = VERSE_BY_REF.get(verseRef)?.text[model.translation] ?? null;
     } else {
       secondaryText = `Filter study artifacts tagged ${active.title}.`;
+    }
+  } else if (active.id.startsWith("strongs:")) {
+    const parts = active.id.split(":");
+    const code = (parts[1] ?? "").toUpperCase();
+    const scopePart = parts[2] ?? "";
+    const entry = STRONGS_BY_CODE.get(code);
+    const queryStr = scopePart
+      ? `verses where ref in ${scopePart} and strongs = ${code}`
+      : `verses where strongs = ${code}`;
+    kicker = `LEXICON · ${code}${active.meta ? ` · ${active.meta.toUpperCase()}` : ""}`;
+    codeLines = [
+      {
+        lineNo: 1,
+        tokens: tools ? tools.tokenizeQueryInput(queryStr) : [{ kind: "plain", text: queryStr }],
+      },
+    ];
+    if (entry) {
+      noteText = entry.definition || cleanStrongsGloss(entry.gloss, entry.translit);
+      const metaParts: string[] = [];
+      const cg = cleanStrongsGloss(entry.gloss);
+      if (cg) metaParts.push(`Rendered: ${cg}`);
+      if (entry.derivation) metaParts.push(`Origin: ${entry.derivation}`);
+      secondaryText = metaParts.join(" · ") || null;
+      metaTags = [`${entry.lemma} (${entry.translit})`];
+    } else {
+      secondaryText = active.meta ? `${active.title} — ${active.meta}` : active.title;
     }
   } else if (active.kind === "query") {
     kicker = active.section ? `PREVIEW · ${active.section.toUpperCase()}` : "PREVIEW · QUERY";

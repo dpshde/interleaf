@@ -123,7 +123,14 @@ const strongsRule = describeQuickRule(
   demoStudyProvider,
 );
 assert(
-  strongsRule !== null && strongsRule.where === "ref in ROM and strongs = G5485" && strongsRule.bookCode === "ROM",
+  strongsRule !== null &&
+    strongsRule.where === "ref in ROM and strongs = G5485" &&
+    strongsRule.bookCode === "ROM" &&
+    typeof strongsRule.definitionText === "string" &&
+    strongsRule.definitionText.toLowerCase().includes("graciousness") &&
+    typeof strongsRule.derivationText === "string" &&
+    strongsRule.derivationText.includes("G5463") &&
+    strongsRule.rootLinks.some((r) => r.code === "G5463"),
   `unexpected Strong's quick rule: ${JSON.stringify(strongsRule)}`,
 );
 
@@ -199,6 +206,24 @@ assert(
 );
 const closedShare = step(shared.model, { _tag: "CloseShareModal" });
 assert(!closedShare.model.shareModalOpen, "CloseShareModal closes modal");
+
+// Inline Note Engraver Studio transitions (one note <-> full chapter, theme, shape, advanced)
+let eng = step(booted.model, { _tag: "OpenEngraver", mode: "chapter", chapter: "ROM.8" }).model;
+assert(eng.engraveOpen && eng.engraveMode === "chapter" && eng.engraveChapter === "ROM.8", "OpenEngraver opens chapter notes studio");
+eng = step(eng, { _tag: "SetEngraveTheme", theme: "vermilion" }).model;
+assert(eng.engraveTheme === "vermilion", "SetEngraveTheme switches to Vermilion Kozo");
+eng = step(eng, { _tag: "SetEngraveShape", shape: "fit" }).model;
+assert(eng.engraveShape === "fit", "SetEngraveShape switches to Fit study sheet");
+eng = step(eng, { _tag: "SetEngraveMode", mode: "note" }).model;
+assert(eng.engraveMode === "note", "SetEngraveMode switches to One note");
+eng = step(eng, { _tag: "ToggleEngraveAdvanced" }).model;
+assert(eng.engraveAdvancedOpen === true, "ToggleEngraveAdvanced expands advanced drawer");
+eng = step(eng, { _tag: "SetEngraveScale", scale: 3 }).model;
+assert(eng.engraveScale === 3, "SetEngraveScale sets 3x output");
+eng = step(eng, { _tag: "ResetEngraveAdvanced" }).model;
+assert(eng.engraveScale === 2 && eng.engraveFont === "newsreader", "ResetEngraveAdvanced restores defaults");
+const closedEng = step(eng, { _tag: "CloseEngraver" }).model;
+assert(!closedEng.engraveOpen, "CloseEngraver closes studio modal");
 
 // Full-page Reader / Raw mode & Book -> Chapter picker transitions
 let rawModel = step(booted.model, { _tag: "SetViewMode", mode: "raw" }).model;
@@ -311,6 +336,7 @@ for (const [label, vm] of [
   ["script-ir", scriptIrModel],
   ["script-spec", scriptSpecModel],
   ["share-modal", shared.model],
+  ["engrave-modal", eng],
 ] as const) {
   const node = App.view(vm, {});
   assert(node !== null && node !== undefined, `App.view failed for ${label}`);

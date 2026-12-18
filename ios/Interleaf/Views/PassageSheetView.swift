@@ -427,16 +427,30 @@ struct PassageSheetView: View {
                                         store.quickRule = isOpen ? nil : QuickRuleDraft(mode: .strongs, strongsCode: code, phrase: nil, scope: .all)
                                     }
                                 } label: {
-                                    Text(entry.map { "\($0.lemma) · \($0.translit)" } ?? code)
-                                        .font(InterleafFonts.mono(12, weight: .medium))
-                                        .foregroundStyle(isOpen ? p.accent : p.ink)
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 7)
-                                        .background(isOpen ? p.accentSoft : p.cardBg, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                                .stroke(isOpen ? p.accent : p.cardBorder, lineWidth: 1)
-                                        )
+                                    Group {
+                                        if let entry {
+                                            HStack(spacing: 5) {
+                                                Text(entry.lemma)
+                                                    .font(.system(size: 13.5, weight: .regular))
+                                                Text("·")
+                                                    .font(InterleafFonts.ui(11.5))
+                                                    .foregroundStyle(isOpen ? p.accent.opacity(0.6) : p.inkFaint)
+                                                Text(entry.translit)
+                                                    .font(InterleafFonts.mono(12, weight: .medium))
+                                            }
+                                        } else {
+                                            Text(code)
+                                                .font(InterleafFonts.mono(12, weight: .medium))
+                                        }
+                                    }
+                                    .foregroundStyle(isOpen ? p.accent : p.ink)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 7)
+                                    .background(isOpen ? p.accentSoft : p.cardBg, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                            .stroke(isOpen ? p.accent : p.cardBorder, lineWidth: 1)
+                                    )
                                 }
                                 .buttonStyle(.plain)
                             }
@@ -924,10 +938,19 @@ struct PassageSheetView: View {
             $0.whereExpr.trimmingCharacters(in: .whitespaces).lowercased() == info.whereExpr.lowercased()
         }
 
-        VStack(alignment: .leading, spacing: 12) {
-            // Strong headline hierarchy: lemma title + match count + quiet xmark
+        let showSeparateGloss: Bool = {
+            guard let gloss = info.glossText, !gloss.isEmpty else { return false }
+            guard let def = info.definitionText, !def.isEmpty else { return false }
+            return gloss.lowercased() != def.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased()
+        }()
+        let hasLexiconBody = (info.definitionText?.isEmpty == false)
+            || (info.glossText?.isEmpty == false)
+            || (info.derivationText?.isEmpty == false)
+
+        VStack(alignment: .leading, spacing: 11) {
+            // Headline: Strong's code + original lemma + transliteration + occurrence count + quiet xmark
             HStack(alignment: .top, spacing: 8) {
-                VStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
                         Image(systemName: "sparkles")
                             .font(.system(size: 11.5, weight: .semibold))
@@ -935,10 +958,10 @@ struct PassageSheetView: View {
                         Text(info.labelText)
                             .font(InterleafFonts.ui(15.5, weight: .semibold))
                             .foregroundStyle(p.ink)
-                            .lineLimit(1)
+                            .lineLimit(2)
                     }
                     HStack(spacing: 6) {
-                        if let gloss = info.glossText, !gloss.isEmpty {
+                        if !hasLexiconBody, let gloss = info.glossText, !gloss.isEmpty {
                             Text(gloss)
                                 .font(InterleafFonts.ui(13))
                                 .foregroundStyle(p.inkSoft)
@@ -946,8 +969,8 @@ struct PassageSheetView: View {
                             Text("·")
                                 .foregroundStyle(p.inkFaint)
                         }
-                        Text("\(info.matchCount)v")
-                            .font(InterleafFonts.mono(12, weight: .medium))
+                        Text("\(info.matchCount.formatted()) \(info.matchCount == 1 ? "verse" : "verses")")
+                            .font(InterleafFonts.mono(11.5, weight: .medium))
                             .monospacedDigit()
                             .foregroundStyle(p.inkFaint)
                     }
@@ -963,7 +986,92 @@ struct PassageSheetView: View {
                         .frame(width: 28, height: 28)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Dismiss rule")
+                .accessibilityLabel("Dismiss lexicon card")
+            }
+
+            // Strong's Lexicon Definition, Renderings, Origin & Tappable Root Links
+            if hasLexiconBody {
+                VStack(alignment: .leading, spacing: 6) {
+                    if let def = info.definitionText, !def.isEmpty {
+                        Text(def)
+                            .font(InterleafFonts.ui(14))
+                            .foregroundStyle(p.ink)
+                            .lineSpacing(3)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else if let gloss = info.glossText, !gloss.isEmpty {
+                        Text(gloss)
+                            .font(InterleafFonts.ui(14))
+                            .foregroundStyle(p.ink)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    if showSeparateGloss, let gloss = info.glossText {
+                        HStack(alignment: .firstTextBaseline, spacing: 5) {
+                            Text("RENDERED")
+                                .font(InterleafFonts.ui(10, weight: .semibold))
+                                .tracking(0.5)
+                                .foregroundStyle(p.inkFaint)
+                            Text(gloss)
+                                .font(InterleafFonts.ui(12.5))
+                                .foregroundStyle(p.inkSoft)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+
+                    if let deriv = info.derivationText, !deriv.isEmpty {
+                        HStack(alignment: .firstTextBaseline, spacing: 5) {
+                            Text("ORIGIN")
+                                .font(InterleafFonts.ui(10, weight: .semibold))
+                                .tracking(0.5)
+                                .foregroundStyle(p.inkFaint)
+                            Text(deriv)
+                                .font(InterleafFonts.ui(12.5))
+                                .foregroundStyle(p.inkSoft)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+
+                    if !info.rootLinks.isEmpty {
+                        FlowLayout(spacing: 6) {
+                            ForEach(info.rootLinks) { root in
+                                Button {
+                                    InterleafHaptics.select()
+                                    withAnimation(.easeOut(duration: 0.16)) {
+                                        store.quickRule = QuickRuleDraft(
+                                            mode: .strongs,
+                                            strongsCode: root.code,
+                                            phrase: nil,
+                                            scope: draft.scope
+                                        )
+                                    }
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Text(root.code)
+                                            .font(InterleafFonts.mono(11, weight: .semibold))
+                                            .foregroundStyle(p.accentInk)
+                                        Text(root.lemma)
+                                            .font(.system(size: 12))
+                                            .foregroundStyle(p.ink)
+                                        Text("· \(root.gloss)")
+                                            .font(InterleafFonts.ui(11.5))
+                                            .foregroundStyle(p.inkSoft)
+                                            .lineLimit(1)
+                                    }
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .background(p.sheetBg, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Inspect root \(root.code) \(root.translit)")
+                            }
+                        }
+                        .padding(.top, 2)
+                    }
+                }
+
+                Rectangle()
+                    .fill(p.border.opacity(0.6))
+                    .frame(height: 0.5)
             }
 
             // Liquid Glass segmented scope control

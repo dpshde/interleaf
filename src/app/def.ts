@@ -194,6 +194,19 @@ export const XrefPreviewSchema = Schema.Struct({
   notePrefill: Schema.optional(Schema.String),
 });
 
+export const EngraveSlideView = Schema.Struct({
+  index: Schema.Number,
+  total: Schema.Number,
+  label: Schema.String,
+  url: Schema.String,
+  name: Schema.String,
+  widthPx: Schema.Number,
+  heightPx: Schema.Number,
+  logicalWidth: Schema.Number,
+  logicalHeight: Schema.Number,
+});
+export type EngraveSlideView = typeof EngraveSlideView.Type;
+
 export const Model = Schema.Struct({
   presetId: Schema.String,
   source: Schema.String,
@@ -222,6 +235,32 @@ export const Model = Schema.Struct({
   sharePreviewOpen: Schema.Boolean,
   shareError: Schema.NullOr(Schema.String),
   shareCopied: Schema.Boolean,
+  // Inline typographic Washi Note Engraver Studio
+  engraveOpen: Schema.Boolean,
+  engraveMode: Schema.Literals(["note", "chapter"]),
+  engraveNoteId: Schema.NullOr(Schema.String),
+  engraveChapter: Schema.String,
+  engraveTheme: Schema.Literals(["paper", "ink", "vermilion", "custom"]),
+  engraveCustomBg: Schema.String,
+  engraveCustomBgInput: Schema.String,
+  engraveShape: Schema.Literals(["fit", "portrait", "square", "story", "slide"]),
+  engraveFont: Schema.Literals(["newsreader", "literata", "sans"]),
+  engraveTextSize: Schema.Literals(["small", "auto", "large"]),
+  engraveCorners: Schema.Literals(["square", "soft", "round"]),
+  engraveScale: Schema.Literals([2, 3]),
+  engraveGrain: Schema.Boolean,
+  engraveFoldRules: Schema.Boolean,
+  engraveShowScripture: Schema.Boolean,
+  engraveShowTags: Schema.Boolean,
+  engraveShowAuthor: Schema.Boolean,
+  engraveIncludeAi: Schema.Boolean,
+  engraveAdvancedOpen: Schema.Boolean,
+  engraveReqSeq: Schema.Number,
+  engraveRendering: Schema.Boolean,
+  engraveSlides: Schema.Array(EngraveSlideView),
+  engraveStats: Schema.String,
+  engraveError: Schema.NullOr(Schema.String),
+  engraveNotice: Schema.NullOr(Schema.String),
   // Infinite scroll stream of consecutive chapters
   visibleChapters: Schema.Array(Schema.String),
   currentChapter: Schema.String,
@@ -484,6 +523,42 @@ export const Msg = UiSchema.TaggedEnum({
   },
   CopyShareLink: {},
   OpenSharePreview: {},
+  // Inline Washi Note Engraver Studio
+  OpenEngraver: {
+    mode: Schema.optional(Schema.Literals(["note", "chapter"])),
+    noteId: Schema.optional(Schema.NullOr(Schema.String)),
+    chapter: Schema.optional(Schema.String),
+  },
+  CloseEngraver: {},
+  SetEngraveMode: { mode: Schema.Literals(["note", "chapter"]) },
+  SetEngraveNote: { noteId: Schema.String },
+  SetEngraveChapter: { chapter: Schema.String },
+  SetEngraveTheme: { theme: Schema.Literals(["paper", "ink", "vermilion", "custom"]) },
+  SetEngraveCustomBg: { hex: Schema.String },
+  EditEngraveCustomBg: { value: Schema.String },
+  SetEngraveShape: { shape: Schema.Literals(["fit", "portrait", "square", "story", "slide"]) },
+  SetEngraveFont: { font: Schema.Literals(["newsreader", "literata", "sans"]) },
+  SetEngraveTextSize: { textSize: Schema.Literals(["small", "auto", "large"]) },
+  SetEngraveCorners: { corners: Schema.Literals(["square", "soft", "round"]) },
+  SetEngraveScale: { scale: Schema.Literals([2, 3]) },
+  ToggleEngraveFlag: {
+    flag: Schema.Literals(["grain", "foldRules", "showScripture", "showTags", "showAuthor", "includeAi"]),
+  },
+  ToggleEngraveAdvanced: {},
+  ResetEngraveAdvanced: {},
+  EngraveDeckRendered: {
+    ok: Schema.Boolean,
+    requestSeq: Schema.Number,
+    slides: Schema.Array(EngraveSlideView),
+    stats: Schema.String,
+    error: Schema.NullOr(Schema.String),
+  },
+  DownloadEngrave: { slideIndex: Schema.NullOr(Schema.Number) },
+  CopyEngraveImage: { slideIndex: Schema.Number },
+  CopyEngraveLink: {},
+  NativeShareEngrave: { title: Schema.String },
+  EngraveNoticed: { message: Schema.String },
+  ClearEngraveNotice: {},
   ObsidianLinkFolder: {},
   ObsidianSyncNow: {},
   ObsidianUnlinkFolder: {},
@@ -887,6 +962,8 @@ export const I = {
     "M213.66,82.34l-56-56A8,8,0,0,0,152,24H56A16,16,0,0,0,40,40V216a16,16,0,0,0,16,16H200a16,16,0,0,0,16-16V88A8,8,0,0,0,213.66,82.34ZM160,51.31,188.69,80H160ZM200,216H56V40h88V88a8,8,0,0,0,8,8h48V216Zm-32-80a8,8,0,0,1-8,8H96a8,8,0,0,1,0-16h64A8,8,0,0,1,168,136Zm0,32a8,8,0,0,1-8,8H96a8,8,0,0,1,0-16h64A8,8,0,0,1,168,168Z",
   panelRight:
     "M216,40H40A16,16,0,0,0,24,56V200a16,16,0,0,0,16,16H216a16,16,0,0,0,16-16V56A16,16,0,0,0,216,40ZM152,200H40V56H152V200Zm64,0H168V56h48V200Z",
+  export:
+    "M216,112v96a16,16,0,0,1-16,16H56a16,16,0,0,1-16-16V112A16,16,0,0,1,56,96H80a8,8,0,0,1,0,16H56v96H200V112H176a8,8,0,0,1,0-16h24A16,16,0,0,1,216,112ZM93.66,69.66,120,43.31V136a8,8,0,0,0,16,0V43.31l26.34,26.35a8,8,0,0,0,11.32-11.32l-40-40a8,8,0,0,0-11.32,0l-40,40A8,8,0,0,0,93.66,69.66Z",
 } as const;
 
 export type IconName = keyof typeof I;
