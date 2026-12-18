@@ -117,70 +117,91 @@ struct StudyControlsSheet: View {
 
             VStack(alignment: .leading, spacing: 10) {
                 if let grant = store.accountGrant {
-                    HStack(spacing: 11) {
+                    let initial = grant.userName
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                        .first
+                        .map { String($0).uppercased() } ?? "R"
+
+                    HStack(spacing: 12) {
                         ZStack {
                             Circle()
                                 .fill(p.accentSoft)
-                                .frame(width: 36, height: 36)
-                            Image(systemName: "person.crop.circle.fill")
-                                .font(.system(size: 18, weight: .medium))
-                                .foregroundStyle(p.accent)
+                                .frame(width: 38, height: 38)
+                            Text(initial)
+                                .font(InterleafFonts.serif(18, weight: .semibold))
+                                .foregroundStyle(p.accentInk)
                         }
 
                         VStack(alignment: .leading, spacing: 2) {
                             Text(grant.userName)
-                                .font(InterleafFonts.ui(15, weight: .semibold))
+                                .font(InterleafFonts.ui(15.5, weight: .semibold))
                                 .foregroundStyle(p.ink)
                                 .lineLimit(1)
 
-                            HStack(spacing: 6) {
+                            HStack(spacing: 5) {
                                 Circle()
                                     .fill(syncStatusColor(palette: p))
-                                    .frame(width: 7, height: 7)
+                                    .frame(width: 6.5, height: 6.5)
                                 Text(store.accountSyncStatus.label)
-                                    .font(InterleafFonts.mono(11.5, weight: .medium))
+                                    .font(InterleafFonts.ui(12.5, weight: .medium))
                                     .foregroundStyle(p.inkSoft)
-
-                                if store.accountRev > 0 {
-                                    Text("· r\(store.accountRev)")
-                                        .font(InterleafFonts.mono(11))
-                                        .foregroundStyle(p.inkFaint)
-                                }
-
-                                if let stats = store.accountStats {
-                                    Text("· \(stats.notes)n \(stats.marks)m \(stats.xrefs)x")
-                                        .font(InterleafFonts.mono(11))
-                                        .foregroundStyle(p.inkFaint)
-                                        .lineLimit(1)
-                                }
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
                             }
                         }
 
-                        Spacer(minLength: 4)
+                        Spacer(minLength: 8)
 
-                        Button {
-                            store.syncNowWithRouteBible()
-                        } label: {
-                            Image(systemName: "arrow.triangle.2.circlepath")
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundStyle(p.inkSoft)
-                                .frame(width: 34, height: 34)
-                                .background(p.subtle, in: Circle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Sync with route.bible")
+                        HStack(spacing: 8) {
+                            Button {
+                                store.syncNowWithRouteBible()
+                            } label: {
+                                Image(systemName: "arrow.triangle.2.circlepath")
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                    .foregroundStyle(p.inkSoft)
+                                    .frame(width: 32, height: 32)
+                                    .background(p.subtle, in: Circle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Sync with route.bible")
 
-                        Button {
-                            store.signOutOfRouteBible()
-                        } label: {
-                            Image(systemName: "rectangle.portrait.and.arrow.right")
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundStyle(p.inkSoft)
-                                .frame(width: 34, height: 34)
-                                .background(p.subtle, in: Circle())
+                            Button {
+                                store.signOutOfRouteBible()
+                            } label: {
+                                Image(systemName: "rectangle.portrait.and.arrow.right")
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                    .foregroundStyle(p.inkSoft)
+                                    .frame(width: 32, height: 32)
+                                    .background(p.subtle, in: Circle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Sign out of route.bible")
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Sign out of route.bible")
+                    }
+
+                    if store.accountStats != nil || store.accountRev > 0 {
+                        Rectangle()
+                            .fill(p.border.opacity(0.65))
+                            .frame(height: 0.5)
+
+                        HStack(spacing: 12) {
+                            if let stats = store.accountStats {
+                                HStack(spacing: 10) {
+                                    accountStatItem(count: stats.notes, singular: "note", plural: "notes", palette: p)
+                                    accountStatItem(count: stats.marks, singular: "mark", plural: "marks", palette: p)
+                                    accountStatItem(count: stats.xrefs, singular: "link", plural: "links", palette: p)
+                                }
+                            }
+
+                            Spacer(minLength: 4)
+
+                            if store.accountRev > 0 {
+                                Text("rev \(store.accountRev)")
+                                    .font(InterleafFonts.ui(11.5, weight: .medium))
+                                    .monospacedDigit()
+                                    .foregroundStyle(p.inkFaint)
+                            }
+                        }
                     }
 
                     if !store.isAccountWorkspace {
@@ -267,6 +288,21 @@ struct StudyControlsSheet: View {
                     .stroke(p.cardBorder, lineWidth: 1)
             )
         }
+    }
+
+    @ViewBuilder
+    private func accountStatItem(count: Int, singular: String, plural: String, palette p: ThemePalette) -> some View {
+        HStack(spacing: 3) {
+            Text("\(count)")
+                .font(InterleafFonts.ui(12.5, weight: .semibold))
+                .monospacedDigit()
+                .foregroundStyle(p.ink)
+            Text(count == 1 ? singular : plural)
+                .font(InterleafFonts.ui(12.5))
+                .foregroundStyle(p.inkFaint)
+        }
+        .lineLimit(1)
+        .fixedSize(horizontal: true, vertical: false)
     }
 
     private func syncStatusColor(palette p: ThemePalette) -> Color {

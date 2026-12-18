@@ -348,12 +348,16 @@ struct ReaderStreamView: View {
         let visibleMinY = CGFloat(new.visibleMinY)
         snapMetrics.currentY = visibleMinY
 
-        if let active = ReaderChapterNavigationMath.activeChapter(
-            at: visibleMinY,
-            chapterOrder: snapMetrics.visibleChapters,
-            chapterTopY: snapMetrics.chapterTopY
-        ), active != store.currentChapter {
-            store.updateVisibleCurrentChapter(active)
+        if snapMetrics.isUserScrolling,
+           let active = ReaderChapterNavigationMath.activeChapter(
+               at: visibleMinY,
+               chapterOrder: snapMetrics.visibleChapters,
+               chapterTopY: snapMetrics.chapterTopY
+           ),
+           active != store.currentChapter {
+            DispatchQueue.main.async {
+                store.updateVisibleCurrentChapter(active)
+            }
         }
 
         if newY <= 20 {
