@@ -2085,19 +2085,16 @@ body.is-dock-dragging * {
 }
 
 .v-sup.is-shifted {
-  color: var(--accent);
+  border-bottom: 1px dotted currentColor;
+  padding-bottom: 1px;
 }
 
 .v-sup.has-note {
   color: var(--accent);
 }
 
-.v-sup.has-ai::after {
-  content: "·";
+.v-sup.has-ai {
   color: var(--ai);
-  font-size: 14px;
-  margin-left: 1px;
-  font-weight: 800;
 }
 
 /* Traditional paper-book highlighter tightly hugging the words */

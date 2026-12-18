@@ -34,12 +34,14 @@ import {
 } from "../demo-provider";
 import {
   type Blame,
+  type ChainDef,
   extractAllTags,
   type MarkArtifact,
   type MarkStyle,
   type NoteArtifact,
   type ParsedDocument,
   parseDocument,
+  type ReadArtifact,
   type XrefArtifact,
 } from "../core/parser";
 import { applyTagRules, evaluateRules } from "../core/query";
@@ -1015,6 +1017,8 @@ export interface DerivedWorkspace {
   readonly xrefsByVerse: ReadonlyMap<string, XrefArtifact[]>;
   readonly incomingXrefsByVerse: ReadonlyMap<string, XrefArtifact[]>;
   readonly notesByVerse: ReadonlyMap<string, NoteArtifact[]>;
+  readonly chainsByVerse: ReadonlyMap<string, ChainDef[]>;
+  readonly readsByVerse: ReadonlyMap<string, ReadArtifact[]>;
   readonly chapterNotesByChapter: ReadonlyMap<string, NoteArtifact[]>;
   readonly bookNotesByBook: ReadonlyMap<string, NoteArtifact[]>;
   readonly errorCount: number;
@@ -1140,6 +1144,29 @@ export function getDerivedWorkspace(
     }
   }
 
+  const chainsByVerse = new Map<string, ChainDef[]>();
+  for (const ch of doc.chains) {
+    for (const ref of ch.refs) {
+      for (const vr of expandRefToVerses(ref)) {
+        const list = chainsByVerse.get(vr) ?? [];
+        if (!list.some((item) => item.name === ch.name && item.line === ch.line)) list.push(ch);
+        chainsByVerse.set(vr, list);
+      }
+    }
+  }
+
+  const readsByVerse = new Map<string, ReadArtifact[]>();
+  for (const a of doc.artifacts) {
+    if (a.kind !== "read") continue;
+    const p = parseRef(a.ref);
+    if (!p || p.verseStart === null) continue;
+    for (const vr of expandRefToVerses(a.ref)) {
+      const list = readsByVerse.get(vr) ?? [];
+      if (!list.some((item) => item.id === a.id)) list.push(a);
+      readsByVerse.set(vr, list);
+    }
+  }
+
   const entitiesSet = new Set<string>();
   for (const v of demoStudyProvider.verses) {
     for (const e of v.entities) {
@@ -1172,6 +1199,8 @@ export function getDerivedWorkspace(
     xrefsByVerse,
     incomingXrefsByVerse,
     notesByVerse,
+    chainsByVerse,
+    readsByVerse,
     chapterNotesByChapter,
     bookNotesByBook,
     errorCount,

@@ -163,6 +163,8 @@ final class ReaderStore {
     private(set) var notesByVerse: [String: [NoteArtifact]] = [:]
     private(set) var xrefsByVerse: [String: [XrefArtifact]] = [:]
     private(set) var incomingXrefsByVerse: [String: [XrefArtifact]] = [:]
+    private(set) var chainsByVerse: [String: [ChainDef]] = [:]
+    private(set) var readsByVerse: [String: [ReadArtifact]] = [:]
     private(set) var chapterNotesByChapter: [String: [NoteArtifact]] = [:]
     private(set) var bookNotesByBook: [String: [NoteArtifact]] = [:]
     private(set) var readsByChapter: [String: [ReadArtifact]] = [:]
@@ -278,6 +280,8 @@ final class ReaderStore {
         var chapNotes: [String: [NoteArtifact]] = [:]
         var bkNotes: [String: [NoteArtifact]] = [:]
         var rMap: [String: [ReadArtifact]] = [:]
+        var rvMap: [String: [ReadArtifact]] = [:]
+        var cMap: [String: [ChainDef]] = [:]
         var tagCounts: [String: Int] = [:]
 
         for a in merged.artifacts {
@@ -315,6 +319,21 @@ final class ReaderStore {
                 }
             case .read(let r):
                 rMap[r.ref, default: []].append(r)
+                if let p = BibleCanon.parseRef(r.ref), p.verseStart != nil {
+                    for vr in BibleCanon.expandRefToVerses(r.ref) {
+                        rvMap[vr, default: []].append(r)
+                    }
+                }
+            }
+        }
+
+        for ch in merged.chains {
+            for ref in ch.refs {
+                for vr in BibleCanon.expandRefToVerses(ref) {
+                    if !(cMap[vr]?.contains(where: { $0.id == ch.id }) ?? false) {
+                        cMap[vr, default: []].append(ch)
+                    }
+                }
             }
         }
 
@@ -327,6 +346,8 @@ final class ReaderStore {
         self.notesByVerse = nMap
         self.xrefsByVerse = xMap
         self.incomingXrefsByVerse = inXMap
+        self.chainsByVerse = cMap
+        self.readsByVerse = rvMap
         self.chapterNotesByChapter = chapNotes
         self.bookNotesByBook = bkNotes
         self.readsByChapter = rMap

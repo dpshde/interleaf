@@ -650,7 +650,10 @@ export const App = AppDef.make({
       doc,
       marksByVerse,
       xrefsByVerse,
+      incomingXrefsByVerse,
       notesByVerse,
+      chainsByVerse,
+      readsByVerse,
       chapterNotesByChapter,
       bookNotesByBook,
     } = ws;
@@ -1587,12 +1590,21 @@ export const App = AppDef.make({
                         const ruleMarks = vMarks.filter((m) => m.ruleName);
                         const vNotes = notesByVerse.get(vr) ?? [];
                         const vXrefs = xrefsByVerse.get(vr) ?? [];
-                        const hasVerifiedMargin =
+                        const vInXrefs = incomingXrefsByVerse.get(vr) ?? [];
+                        const vChains = chainsByVerse.get(vr) ?? [];
+                        const vReads = readsByVerse.get(vr) ?? [];
+                        const hasHumanArtifact =
                           vNotes.some((n) => !isUnverifiedAi(n.blame)) ||
-                          vXrefs.some((x) => !isUnverifiedAi(x.blame));
+                          vXrefs.some((x) => !isUnverifiedAi(x.blame)) ||
+                          vInXrefs.some((x) => !isUnverifiedAi(x.blame)) ||
+                          vChains.some((c) => !isUnverifiedAi(c.blame)) ||
+                          vReads.some((r) => !isUnverifiedAi(r.blame));
                         const hasPendingAi =
                           vNotes.some((n) => isUnverifiedAi(n.blame)) ||
-                          vXrefs.some((x) => isUnverifiedAi(x.blame));
+                          vXrefs.some((x) => isUnverifiedAi(x.blame)) ||
+                          vInXrefs.some((x) => isUnverifiedAi(x.blame)) ||
+                          vChains.some((c) => isUnverifiedAi(c.blame)) ||
+                          vReads.some((r) => isUnverifiedAi(r.blame));
                         const isSelected = selectedSet.has(vr);
                         const numDisp = displayVerseNumber(v, model.viewV11n);
 
@@ -1625,14 +1637,14 @@ export const App = AppDef.make({
                               .class(
                                 "v-sup",
                                 numDisp.shifted && "is-shifted",
-                                hasVerifiedMargin && "has-note",
-                                hasPendingAi && "has-ai",
+                                hasHumanArtifact && "has-note",
+                                !hasHumanArtifact && hasPendingAi && "has-ai",
                               )
                               .attr(
                                 "title",
                                 numDisp.note ??
-                                  (hasVerifiedMargin
-                                    ? `${humanRefLabel(vr)} — click to view notes & cross-references`
+                                  (hasHumanArtifact || hasPendingAi
+                                    ? `${humanRefLabel(vr)} — click to view study artifacts`
                                     : humanRefLabel(vr)),
                               )
                               .children(numDisp.label),

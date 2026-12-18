@@ -31,6 +31,9 @@ struct FlowingParagraphView: UIViewRepresentable {
     let marksByVerse: [String: [MarkArtifact]]
     let notesByVerse: [String: [NoteArtifact]]
     let xrefsByVerse: [String: [XrefArtifact]]
+    let incomingXrefsByVerse: [String: [XrefArtifact]]
+    let chainsByVerse: [String: [ChainDef]]
+    let readsByVerse: [String: [ReadArtifact]]
     let selectedVerses: Set<String>
     let workspaceRevision: Int
     let corpus: BibleCorpus
@@ -121,17 +124,27 @@ struct FlowingParagraphView: UIViewRepresentable {
             let ruleMarks = vMarks.filter { $0.ruleName != nil }
             let vNotes = notesByVerse[verse.ref] ?? []
             let vXrefs = xrefsByVerse[verse.ref] ?? []
-            let hasVerifiedMargin =
+            let vInXrefs = incomingXrefsByVerse[verse.ref] ?? []
+            let vChains = chainsByVerse[verse.ref] ?? []
+            let vReads = readsByVerse[verse.ref] ?? []
+            let hasHumanArtifact =
                 vNotes.contains { !$0.blame.isUnverifiedAi } ||
-                vXrefs.contains { !$0.blame.isUnverifiedAi }
+                vXrefs.contains { !$0.blame.isUnverifiedAi } ||
+                vInXrefs.contains { !$0.blame.isUnverifiedAi } ||
+                vChains.contains { !$0.blame.isUnverifiedAi } ||
+                vReads.contains { !$0.blame.isUnverifiedAi }
             let hasPendingAi =
                 vNotes.contains { $0.blame.isUnverifiedAi } ||
-                vXrefs.contains { $0.blame.isUnverifiedAi }
+                vXrefs.contains { $0.blame.isUnverifiedAi } ||
+                vInXrefs.contains { $0.blame.isUnverifiedAi } ||
+                vChains.contains { $0.blame.isUnverifiedAi } ||
+                vReads.contains { $0.blame.isUnverifiedAi }
             let isSelected = selectedVerses.contains(verse.ref)
             let numDisp = BibleCanon.displayVerseNumber(book: verse.book, chapter: verse.chapter, verse: verse.verse, v11n: v11n)
 
-            // Verse number superscript (or aligned mono lead in VBV) — clean color semantics, zero stray dots
-            let numColor: UIColor = (numDisp.shifted || hasVerifiedMargin)
+            // Verse number superscript (or aligned mono lead in VBV) — clean color semantics, zero stray dots.
+            // Numbering shifts (v11n) use a subtle dotted underline so they never collide with user study color.
+            let numColor: UIColor = hasHumanArtifact
                 ? palette.uiAccent
                 : (hasPendingAi ? palette.uiAi : palette.uiInkFaint)
             var numAttrs: [NSAttributedString.Key: Any] = [
@@ -140,6 +153,9 @@ struct FlowingParagraphView: UIViewRepresentable {
                 .paragraphStyle: paraStyle,
                 .interleafVerseRef: verse.ref,
             ]
+            if numDisp.shifted {
+                numAttrs[.underlineStyle] = NSUnderlineStyle.single.rawValue | NSUnderlineStyle.patternDot.rawValue
+            }
             if !isVbv {
                 numAttrs[.baselineOffset] = 5.5
             }

@@ -629,6 +629,9 @@ struct ReaderStreamView: View {
                             marksByVerse: store.marksByVerse,
                             notesByVerse: store.notesByVerse,
                             xrefsByVerse: store.xrefsByVerse,
+                            incomingXrefsByVerse: store.incomingXrefsByVerse,
+                            chainsByVerse: store.chainsByVerse,
+                            readsByVerse: store.readsByVerse,
                             selectedVerses: selectedSet,
                             workspaceRevision: store.workspaceRevision,
                             corpus: store.corpus
