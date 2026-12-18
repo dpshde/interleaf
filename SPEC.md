@@ -2,7 +2,7 @@
 
 > **Working name:** `Interleaf` (`.leaf`) is a **tentative** working name and may change before v1.0.
 
-Interleaf is an **agent-first, human-editable plain-text format** for lifelong Bible study artifacts: highlights (`mark`), cross-references (`xref`), margin notes and outlines (`note` / `note:`), ordered chains (`chain`), and declarative study layers (`rule` + `where`).
+Interleaf is an **open-source, human-editable plain-text format** for lifelong Bible study artifacts: highlights (`mark`), cross-references (`xref`), margin notes and outlines (`note` / `note:`), ordered chains (`chain`), and declarative study layers (`rule` + `where`).
 
 It is designed around four durability rules:
 

@@ -32,6 +32,13 @@ assert(html.includes('rel="canonical"'), "index.html missing canonical URL");
 assert(html.includes('property="og:image"'), "index.html missing og:image");
 assert(html.includes('property="og:type"'), "index.html missing og:type");
 assert(html.includes('<html lang="en">'), "index.html missing html lang");
+assert(!/agent[- ]+first/i.test(html), "index.html must not contain 'agent-first' copy or title");
+
+// 1a. Verify public HTML/Markdown discovery pages never regress to 'agent-first' framing
+for (const rel of ["about/index.html", "docs/index.html", "docs/automate/agents/index.html", "llms.txt", "index.md", "SPEC.md", "skills/interleaf/SKILL.md"]) {
+  const txt = readDist(rel);
+  assert(!/agent[- ]+first/i.test(txt), `dist/${rel} must not contain 'agent-first' copy`);
+}
 
 // 1b. Verify JSON-LD contains complete SoftwareApplication (with url) + Organization (with contactPoint + PostalAddress)
 const ldMatch = /<script type="application\/ld\+json">([\s\S]*?)<\/script>/.exec(html);

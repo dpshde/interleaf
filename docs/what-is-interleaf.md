@@ -1,6 +1,6 @@
 ---
 title: "What's Interleaf"
-description: "Interleaf is an agent-first, human-editable plain-text Bible study language (.leaf), zero-dependency Rust core, and calm book-style web reader."
+description: "Interleaf is an open-source, human-editable plain-text Bible study language (.leaf), zero-dependency Rust core, and calm book-style web reader."
 section: ""
 order: 1
 ---

@@ -2,7 +2,7 @@
 name = "interleaf-core"
 version = "0.1.0"
 edition = "2024"
-description = "Zero-dependency Rust core for Interleaf, an agent-first plain-text Bible study language."
+description = "Zero-dependency Rust core for Interleaf, an open-source plain-text Bible study language (.leaf)."
 license = "MIT"
 
 [lib]

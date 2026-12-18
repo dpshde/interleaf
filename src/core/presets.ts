@@ -149,7 +149,7 @@ status verified
   },
 ];
 
-export const AGENT_SPEC_SUMMARY = `# Agent-First Bible Study Language (v0.1 — Trimmed & Strict)
+export const AGENT_SPEC_SUMMARY = `# Interleaf Bible Study Language (v0.1 — Strict Plain-Text Spec)
 # Zero redundant keywords · Impossible illegal blame states · Cross-chapter refs
 
 ## Header (required: \`by\`)

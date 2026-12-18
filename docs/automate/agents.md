@@ -7,7 +7,7 @@ order: 12
 
 # Agents & MCP
 
-Interleaf is built to be **agent-first without weakening human ownership**. Coding agents and Bible study assistants can read, draft, query, and validate `.leaf` files deterministically while the grammar guarantees every AI contribution remains `proposed` until a human verifies it.
+Interleaf supports coding agents and Bible study assistants cleanly without weakening human ownership. Agents can read, draft, query, and validate `.leaf` files deterministically while the grammar guarantees every AI contribution remains `proposed` until a human verifies it.
 
 ## Install the Agent Skill
 

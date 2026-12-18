@@ -15,6 +15,7 @@ for: Every brand, copy, UI, or visual task for Interleaf.
   3. **Simple human-readable syntax:** Anyone can open a `.leaf` file in a plain text editor sixty years from now and read every line immediately.
   4. **Instant queries across decades:** Filter highlights, notes, tags, Strong's numbers, reading logs, and authors locally in milliseconds via Rust + WASM.
 - **Strict human–AI boundary (Trust Pillar):** Every file declares `by <actor>`. AI-authored artifacts (`ai:*`) stay strictly marked `proposed` until a human explicitly stamps `verified human:<id> YYYY-MM-DD`, which never erases the original `by ai:...` attribution. Never blur human study notes with AI suggestions in copy or UI.
+- **Quiet agent support, never "agent-first":** Never describe Interleaf as "agent-first" in HTML titles, metadata, docs, or UI copy. Lifelong plain-text human ownership is the product; clean agent/MCP/CLI support is a quiet capability underneath.
 
 ## Naming & Stewardship
 - `Interleaf` is the permanent project name (`.leaf` file extension).

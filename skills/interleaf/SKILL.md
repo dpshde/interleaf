@@ -9,7 +9,7 @@ description: >-
 
 # Interleaf (.leaf) Agent Skill (v0.1)
 
-Interleaf is an agent-first, human-editable plain-text format for lifelong Bible study artifacts.
+Interleaf is an open-source, human-editable plain-text format for lifelong Bible study artifacts.
 When writing or editing `.leaf` files, follow these exact rules so every file passes strict validation on the first try.
 
 ## 1. Required Header & Strict Blame Rules

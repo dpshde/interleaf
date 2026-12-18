@@ -105,7 +105,7 @@ fs.writeFileSync(path.join(PUBLIC, "sitemap.xml"), sitemap);
 // 5. Emit lean, high-signal llms.txt
 const llmsTxt = `# Interleaf
 
-> Agent-first, human-editable plain-text Bible study language (.leaf), zero-dependency Rust core, and calm Effect UI reader.
+> Open-source, human-editable plain-text Bible study language (.leaf), zero-dependency Rust core, and calm book-style reader.
 
 Interleaf stores a lifelong Bible study—highlights, cross-references, chains, multi-line outlines, completed reading logs, and Strong's marking rules—in one readable UTF-8 text file with strict structural human/AI blame.
 
@@ -148,7 +148,7 @@ fs.writeFileSync(path.join(PUBLIC, "llms.txt"), llmsTxt);
 // 6. Emit full Markdown mirror of homepage (/index.md)
 const indexMd = `---
 title: "Interleaf — Plain-Text Bible Study Language & Reader"
-description: "Agent-first, human-editable plain-text Bible study language (.leaf) with strict human/AI blame, zero-dependency Rust core, Strong's rules, and Effect UI reader."
+description: "Open-source, human-editable plain-text Bible study language (.leaf) with a zero-dependency Rust core, Strong's rules, strict human/AI attribution, and a calm book-style reader."
 spec: "/SPEC.md"
 skill: "/skills/interleaf/SKILL.md"
 llms: "/llms.txt"
@@ -156,7 +156,7 @@ llms: "/llms.txt"
 
 # Interleaf
 
-**An agent-first, human-editable plain-text Bible study language (\`.leaf\`), zero-dependency Rust core, and calm book-style Effect UI reader.**
+**An open-source, human-editable plain-text Bible study language (\`.leaf\`), zero-dependency Rust core, and calm book-style reader.**
 
 An entire 50-year lifelong Bible study—highlights (\`mark\`), cross-references (\`xref\`), multi-line outlines (\`note:\`), completed reading logs (\`read\`), ordered chains (\`chain\`), and Strong's rules (\`rule\`)—fits cleanly in one readable UTF-8 text file (~2–3 MB).
 
@@ -306,7 +306,7 @@ const TRUST_PAGES = [
     slug: "about",
     title: "About Interleaf",
     description:
-      "About Interleaf: an open-source, agent-first plain-text Bible study language (.leaf), zero-dependency Rust core, and Effect UI reader by DPS Labs.",
+      "About Interleaf: an open-source, human-editable plain-text Bible study language (.leaf), zero-dependency Rust core, and calm book-style reader by DPS Labs.",
     md: `# About Interleaf
 
 Interleaf is an open-source, plain-text Bible study artifacts language (\`.leaf\`), a zero-dependency Rust core (\`interleaf-core\`), and a calm book-style web reader built with Effect UI by Dylan Shade at DPS Labs.
