@@ -12,13 +12,16 @@
 set -euo pipefail
 
 TARGET_SHA="${1:-HEAD}"
+COMMON_ROOT="${2:-}"
 LOCK_DIR="/tmp/interleaf-ios-ota.lock"
 PENDING_FILE="/tmp/interleaf-ios-ota.pending"
 WT_DIR="/tmp/interleaf-ios-ota-wt"
 
-# Resolve the shared primary repo root (works from both main checkout and sibling worktrees)
-COMMON_GIT_DIR="$(git rev-parse --path-format=absolute --git-common-dir)"
-COMMON_ROOT="$(cd "$COMMON_GIT_DIR/.." && pwd)"
+# Resolve the shared primary repo root (works from main checkout, sibling worktrees, or /tmp snapshot)
+if [[ -z "$COMMON_ROOT" ]]; then
+  COMMON_GIT_DIR="$(git rev-parse --path-format=absolute --git-common-dir)"
+  COMMON_ROOT="$(cd "$COMMON_GIT_DIR/.." && pwd)"
+fi
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
 cd "$COMMON_ROOT"
 RESOLVED_SHA="$(git -C "$COMMON_ROOT" rev-parse "$TARGET_SHA")"
@@ -84,5 +87,8 @@ while [[ -f "$PENDING_FILE" ]]; do
     echo "[ios-ota-bg] $(date -u '+%Y-%m-%dT%H:%M:%SZ') SUCCESS: Uploaded iOS OTA IPA for ${SHA:0:7}"
   else
     echo "[ios-ota-bg] $(date -u '+%Y-%m-%dT%H:%M:%SZ') ERROR: iOS OTA build/upload failed for ${SHA:0:7}" >&2
+    if command -v osascript >/dev/null 2>&1; then
+      osascript -e "display notification \"iOS OTA upload failed for ${SHA:0:7}. Check /tmp/interleaf-ios-ota.log\" with title \"Interleaf iOS OTA\"" >/dev/null 2>&1 || true
+    fi
   fi
 done

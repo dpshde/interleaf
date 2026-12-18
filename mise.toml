@@ -290,6 +290,11 @@ xcrun simctl launch "$SIM_ID" dev.dpshade.interleaf
 """
 
 [tasks."ios:ota"]
-description = "Archive, Ad-Hoc sign Interleaf.ipa, generate manifest.plist, and upload to Cloudflare R2 at https://interleaf.bible/ios/ (supports `-- --serve-only` / `-- --build-only`)"
+description = "Archive, Ad-Hoc sign Interleaf.ipa via asc, generate commit-linked manifest.plist/index.html/version.json, and upload to Cloudflare R2 at https://interleaf.bible/ios/"
 depends = ["ios:core", "ios:proj"]
-run = "./scripts/ios-ota.sh"
+run = "./scripts/ios-ship.sh ota"
+
+[tasks."ios:testflight"]
+description = "Archive, App-Store sign Interleaf.ipa via asc, and upload to TestFlight (supports `-- --build-only`, `-- --app APP_ID`, `-- --group GROUP_ID`)"
+depends = ["ios:core", "ios:proj"]
+run = "./scripts/ios-ship.sh testflight"

@@ -664,6 +664,11 @@ export default {
           contentType: "application/octet-stream",
           cacheControl: "no-cache",
         },
+        "/ios/version.json": {
+          key: "version.json",
+          contentType: "application/json; charset=utf-8",
+          cacheControl: "no-cache",
+        },
         "/ios/icon-512.png": { key: "icon-512.png", contentType: "image/png", cacheControl: "public, max-age=3600" },
         "/ios/icon-57.png": { key: "icon-57.png", contentType: "image/png", cacheControl: "public, max-age=3600" },
       };

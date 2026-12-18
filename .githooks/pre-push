@@ -32,12 +32,15 @@ if [ -n "$DRIFTED" ]; then
 fi
 
 # Non-blocking background iOS IPA archive + Ad-Hoc sign + Cloudflare R2 upload on push to main (macOS only).
+# Triggers only when the pushed range changes iOS, Rust core, icons, or iOS build scripts.
 # Set INTERLEAF_SKIP_IOS_OTA=1 to skip for a push.
 PUSHED_MAIN_SHA=""
+PUSHED_MAIN_PREV=""
 ZERO_SHA="0000000000000000000000000000000000000000"
-while read -r _local_ref local_sha remote_ref _remote_sha; do
+while read -r _local_ref local_sha remote_ref remote_sha; do
   if [ "$remote_ref" = "refs/heads/main" ] && [ -n "$local_sha" ] && [ "$local_sha" != "$ZERO_SHA" ]; then
     PUSHED_MAIN_SHA="$local_sha"
+    PUSHED_MAIN_PREV="$remote_sha"
   fi
 done
 
@@ -48,6 +51,21 @@ if [ -n "$PUSHED_MAIN_SHA" ] \
   && [ "${INTERLEAF_SKIP_IOS_OTA:-0}" != "1" ] \
   && [ -x "scripts/ios-ota-bg.sh" ]; then
   SHORT_SHA="$(printf '%s' "$PUSHED_MAIN_SHA" | cut -c1-7)"
-  nohup ./scripts/ios-ota-bg.sh "$PUSHED_MAIN_SHA" >>/tmp/interleaf-ios-ota.log 2>&1 </dev/null &
-  echo "[pre-push] Queued background iOS OTA IPA upload for ${SHORT_SHA} (log: /tmp/interleaf-ios-ota.log; INTERLEAF_SKIP_IOS_OTA=1 to skip)." >&2
+  IOS_PATHS_RE='^(ios/|crates/|assets/pwa/|scripts/ios-|scripts/build-ios-|scripts/generate-ios-|scripts/version\.mjs$|package\.json$)'
+  if [ -n "$PUSHED_MAIN_PREV" ] && [ "$PUSHED_MAIN_PREV" != "$ZERO_SHA" ] && git cat-file -e "${PUSHED_MAIN_PREV}^{commit}" 2>/dev/null; then
+    CHANGED_FILES="$(git diff --name-only "$PUSHED_MAIN_PREV" "$PUSHED_MAIN_SHA" || true)"
+  else
+    CHANGED_FILES="$(git diff-tree --no-commit-id --name-only -r "$PUSHED_MAIN_SHA" || true)"
+  fi
+  if printf '%s\n' "$CHANGED_FILES" | grep -Eq "$IOS_PATHS_RE"; then
+    COMMON_GIT_DIR="$(git rev-parse --path-format=absolute --git-common-dir)"
+    COMMON_ROOT="$(cd "$COMMON_GIT_DIR/.." && pwd)"
+    BG_TMP="/tmp/interleaf-ios-ota-bg.sh"
+    git show "${PUSHED_MAIN_SHA}:scripts/ios-ota-bg.sh" > "$BG_TMP"
+    chmod +x "$BG_TMP"
+    (cd "$COMMON_ROOT" && nohup "$BG_TMP" "$PUSHED_MAIN_SHA" "$COMMON_ROOT" >>/tmp/interleaf-ios-ota.log 2>&1 </dev/null &)
+    echo "[pre-push] Queued background iOS OTA IPA upload for ${SHORT_SHA} (log: /tmp/interleaf-ios-ota.log; INTERLEAF_SKIP_IOS_OTA=1 to skip)." >&2
+  else
+    echo "[pre-push] Skipping iOS OTA upload for ${SHORT_SHA} (no iOS/Rust changes in pushed range)." >&2
+  fi
 fi
