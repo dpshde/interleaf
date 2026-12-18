@@ -185,7 +185,8 @@ self.addEventListener("fetch", (event) => {
 
   // Navigation requests:
   // - /docs/* uses stale-while-revalidate for sub-10ms repeat loads while refreshing silently
-  // - Reader & other routes stay network-first with cached app shell fallback for offline reading
+  // - Reader (/) & other routes stay network-first so new deploys never serve stale hashed chunk HTML,
+  //   with cached app shell fallback for offline reading
   if (req.mode === "navigate") {
     if (url.pathname === "/docs" || url.pathname.startsWith("/docs/")) {
       event.respondWith(

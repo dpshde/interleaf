@@ -1459,6 +1459,9 @@ export const DOCS_JS = `(() => {
   const siteOrigin = (document.body.dataset.siteOrigin || window.location.origin).replace(/\\/+$/, "");
   let currentSlug = document.body.dataset.docSlug || "what-is-interleaf";
   let defaultSlug = "what-is-interleaf";
+  let activeView = "docs";
+  let lastDocsTitle = document.title;
+  document.documentElement.dataset.ilActiveView = "docs";
 
   // Preloaded in-memory caches (zero network wait after initial load)
   let pagesData = null;
@@ -1815,8 +1818,18 @@ export const DOCS_JS = `(() => {
   }
 
   window.addEventListener("popstate", () => {
+    const cleanPath = window.location.pathname.replace(/\\/+$/, "") || "/";
+    if (cleanPath === "/") {
+      if (activeView !== "reader") {
+        void activateReader(window.location.pathname + window.location.search + window.location.hash, false);
+      }
+      return;
+    }
     const parsed = parseDocsUrl(window.location.href);
     if (!parsed) return;
+    if (activeView === "reader") {
+      restoreDocsView();
+    }
     if (parsed.slug === currentSlug) {
       if (parsed.hash) scrollToHash(parsed.hash, false);
       return;
@@ -1871,6 +1884,7 @@ export const DOCS_JS = `(() => {
   }
 
   function onScrollSpy() {
+    if (activeView !== "docs") return;
     if (!spyTicking) {
       spyTicking = true;
       requestAnimationFrame(updateSpyNow);
@@ -1897,7 +1911,9 @@ export const DOCS_JS = `(() => {
   }
 
   window.addEventListener("scroll", onScrollSpy, { passive: true });
-  window.addEventListener("resize", () => requestAnimationFrame(refreshSpyLayout), { passive: true });
+  window.addEventListener("resize", () => {
+    if (activeView === "docs") requestAnimationFrame(refreshSpyLayout);
+  }, { passive: true });
   rebuildSpy();
 
   // =========================================================================
@@ -2093,6 +2109,7 @@ export const DOCS_JS = `(() => {
   }
 
   document.addEventListener("keydown", (e) => {
+    if (activeView !== "docs") return;
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
       e.preventDefault();
       if (dialog && dialog.open) closeSearch(false);
@@ -2103,6 +2120,13 @@ export const DOCS_JS = `(() => {
         e.preventDefault();
         openSearch();
       }
+    }
+  });
+
+  // Registered before Reader mounts so hidden Reader shortcuts never fire after navigating Back to /docs
+  window.addEventListener("keydown", (e) => {
+    if (activeView === "docs") {
+      e.stopImmediatePropagation();
     }
   });
 
@@ -2121,6 +2145,21 @@ export const DOCS_JS = `(() => {
   document.addEventListener("click", (e) => {
     const target = e.target;
     if (!(target instanceof Element)) return;
+
+    if (activeView === "reader") {
+      if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      const anchor = target.closest("a[href]");
+      if (!anchor || anchor.hasAttribute("download") || (anchor.target && anchor.target !== "_self")) return;
+      const href = anchor.getAttribute("href");
+      if (!href || href.startsWith("#")) return;
+      const parsedDocs = parseDocsUrl(href);
+      if (parsedDocs) {
+        e.preventDefault();
+        restoreDocsView();
+        navigateTo(href);
+      }
+      return;
+    }
 
     // 1. Copy code button
     const copyBtn = target.closest(".copy-code");
@@ -2162,6 +2201,23 @@ export const DOCS_JS = `(() => {
 
     const parsed = parseDocsUrl(href);
     if (!parsed) {
+      let targetUrl = null;
+      try {
+        targetUrl = new URL(href, window.location.href);
+      } catch {
+        targetUrl = null;
+      }
+      if (targetUrl && targetUrl.origin === window.location.origin && (targetUrl.pathname === "/" || targetUrl.pathname === "")) {
+        e.preventDefault();
+        if (mobileMenu && mobileMenu.classList.contains("is-open")) {
+          mobileMenu.classList.remove("is-open");
+          if (menuBtn) menuBtn.setAttribute("aria-expanded", "false");
+          document.body.style.overflow = "";
+        }
+        if (dialog && dialog.open) closeSearch(true);
+        void activateReader(targetUrl.pathname + targetUrl.search + targetUrl.hash, true);
+        return;
+      }
       if (mobileMenu && mobileMenu.contains(anchor)) {
         mobileMenu.classList.remove("is-open");
         if (menuBtn) menuBtn.setAttribute("aria-expanded", "false");
@@ -2177,36 +2233,183 @@ export const DOCS_JS = `(() => {
     navigateTo(href);
   });
 
-  // Warm the Reader HTML + entry JS/CSS into browser cache on hover/touch for instant Docs -> Reader handoff
-  let readerWarmed = false;
-  const warmReader = () => {
-    if (readerWarmed) return;
-    readerWarmed = true;
-    fetch("/", { credentials: "same-origin" })
+  // =========================================================================
+  // INSTANT DOCS -> READER HANDOFF (< 50ms click to final pixel render)
+  // =========================================================================
+  const READER_TITLE = "Interleaf — Plain-Text Bible Study Language & Reader";
+  const docsShellNodes = Array.from(document.body.children).filter((el) => el.tagName !== "SCRIPT");
+  let readerWarmPromise = null;
+  let readerCssLink = null;
+  let readerHost = null;
+
+  function readSavedReaderTheme() {
+    try {
+      const raw = window.localStorage.getItem("interleaf.workspace.v1");
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && parsed.theme === "ink") return "ink";
+      }
+    } catch {
+      // Ignore restricted storage
+    }
+    return "paper";
+  }
+
+  function ensureReaderFontPreload() {
+    if (!document.head.querySelector('link[href="/fonts/Newsreader-Variable.woff2"]')) {
+      const fontLink = document.createElement("link");
+      fontLink.rel = "preload";
+      fontLink.as = "font";
+      fontLink.type = "font/woff2";
+      fontLink.crossOrigin = "";
+      fontLink.href = "/fonts/Newsreader-Variable.woff2";
+      document.head.appendChild(fontLink);
+    }
+    if (document.fonts && typeof document.fonts.load === "function") {
+      document.fonts.load('400 18px "Newsreader"').catch(() => {});
+    }
+  }
+
+  const CONCEALED_HOST_CSS =
+    "position:fixed;inset:0;visibility:hidden;pointer-events:none;z-index:-1;overflow:hidden;contain:layout style paint;";
+
+  function ensureReaderHost(concealed) {
+    if (!readerHost) {
+      readerHost = document.createElement("div");
+      readerHost.id = "app";
+      if (concealed) {
+        readerHost.style.cssText = CONCEALED_HOST_CSS;
+        readerHost.inert = true;
+      }
+      document.body.appendChild(readerHost);
+    }
+    return readerHost;
+  }
+
+  function warmReader() {
+    if (readerWarmPromise) return readerWarmPromise;
+    ensureReaderFontPreload();
+    readerWarmPromise = fetch("/", { credentials: "same-origin" })
       .then((r) => (r.ok ? r.text() : ""))
       .then((html) => {
-        if (!html) return;
-        const urls = new Set();
-        for (const m of html.matchAll(/(?:src|href)="(\\/assets\\/[^"]+)"/g)) urls.add(m[1]);
-        urls.forEach((u) => {
+        if (!html) return null;
+        const cssMatch = /<link[^>]+rel="stylesheet"[^>]+href="([^"]+)"/i.exec(html) ||
+          /<link[^>]+href="([^"]+\\.css[^"]*)"[^>]+rel="stylesheet"/i.exec(html);
+        if (cssMatch && !readerCssLink) {
           const link = document.createElement("link");
-          link.rel = u.endsWith(".js") ? "modulepreload" : "preload";
-          if (u.endsWith(".css")) link.as = "style";
-          link.href = u;
+          link.rel = "stylesheet";
+          link.href = cssMatch[1];
+          link.media = "not all";
+          link.setAttribute("data-il-reader-css", "true");
           document.head.appendChild(link);
+          readerCssLink = link;
+        }
+        const wasmMatch = /<link[^>]+href="(\\/interleaf_wasm\\.wasm[^"]*)"/i.exec(html);
+        if (wasmMatch && !document.head.querySelector('link[data-il-wasm-preload]')) {
+          const wl = document.createElement("link");
+          wl.rel = "preload";
+          wl.as = "fetch";
+          wl.crossOrigin = "";
+          wl.href = wasmMatch[1];
+          wl.setAttribute("data-il-wasm-preload", "true");
+          document.head.appendChild(wl);
+        }
+        const jsMatch = /<script[^>]+type="module"[^>]+src="([^"]+)"/i.exec(html) ||
+          /<script[^>]+src="([^"]+)"[^>]+type="module"/i.exec(html);
+        if (!jsMatch) return null;
+        window.__INTERLEAF_DOCS_SHELL__ = true;
+        return import(/* @vite-ignore */ jsMatch[1]).then(() => {
+          const api = window.__INTERLEAF_READER_HANDOFF__;
+          if (!api) return null;
+          return api.ready.then(() => {
+            // Pre-mount Reader into a concealed layer (matching /landing) so clicking
+            // "Open Reader" is a single-frame visibility swap (< 50ms to final pixel).
+            const host = ensureReaderHost(activeView !== "reader");
+            return api.mount(host).then(() => api);
+          });
         });
       })
-      .catch(() => {});
-  };
+      .catch(() => null);
+    return readerWarmPromise;
+  }
+
+  function restoreDocsView() {
+    activeView = "docs";
+    document.documentElement.dataset.ilActiveView = "docs";
+    document.documentElement.classList.remove("theme-ink");
+    if (readerHost) {
+      readerHost.style.cssText = CONCEALED_HOST_CSS;
+      readerHost.inert = true;
+    }
+    if (readerCssLink) readerCssLink.media = "not all";
+    const docsCss = document.getElementById("docs-inline-css");
+    if (docsCss) docsCss.disabled = false;
+    for (const el of docsShellNodes) {
+      el.hidden = false;
+      el.inert = false;
+    }
+    if (lastDocsTitle) document.title = lastDocsTitle;
+  }
+
+  async function activateReader(targetUrl, pushHistory) {
+    if (activeView === "reader") return;
+    lastDocsTitle = document.title;
+    activeView = "reader";
+    document.documentElement.dataset.ilActiveView = "reader";
+
+    const warmP = warmReader();
+
+    // Swap stylesheets and theme synchronously to prevent any FOUC
+    const savedTheme = readSavedReaderTheme();
+    document.documentElement.classList.toggle("theme-ink", savedTheme === "ink");
+    if (readerCssLink) readerCssLink.media = "all";
+    const docsCss = document.getElementById("docs-inline-css");
+    if (docsCss) docsCss.disabled = true;
+
+    for (const el of docsShellNodes) {
+      el.hidden = true;
+      el.inert = true;
+    }
+
+    const host = ensureReaderHost(false);
+    host.style.cssText = "";
+    host.hidden = false;
+    host.inert = false;
+    document.title = READER_TITLE;
+    window.scrollTo({ top: 0, behavior: "instant" });
+
+    if (pushHistory) {
+      try {
+        history.pushState({ view: "reader", fromDocs: true }, "", targetUrl || "/");
+      } catch {
+        // Ignore history restrictions
+      }
+    }
+
+    window.dispatchEvent(new Event("interleaf:reader-activated"));
+
+    const immediateApi = window.__INTERLEAF_READER_HANDOFF__;
+    if (immediateApi && immediateApi.isReady()) {
+      await immediateApi.mount(host);
+      return;
+    }
+
+    const api = await warmP;
+    if (activeView !== "reader") return;
+    if (readerCssLink) readerCssLink.media = "all";
+    if (!api) {
+      window.location.href = targetUrl || "/";
+      return;
+    }
+    await api.mount(host);
+  }
+
   document.querySelectorAll('a[href="/"]').forEach((a) => {
     a.addEventListener("pointerenter", warmReader, { once: true, passive: true });
     a.addEventListener("touchstart", warmReader, { once: true, passive: true });
     a.addEventListener("focus", warmReader, { once: true });
   });
-  if (document.readyState === "complete") {
-    setTimeout(warmReader, 150);
-  } else {
-    window.addEventListener("load", () => setTimeout(warmReader, 150), { once: true });
-  }
+  // Warm immediately after first paint so Docs -> Reader is ready before the user clicks
+  requestAnimationFrame(() => setTimeout(warmReader, 0));
 })();
 `;

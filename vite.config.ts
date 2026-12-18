@@ -172,12 +172,33 @@ function markdownNegotiation(): Plugin {
   };
 }
 
+function wasmPreloadHtml(): Plugin {
+  const wasmHref = `/interleaf_wasm.wasm?v=${WASM_HASH}`;
+  return {
+    name: "interleaf-wasm-preload",
+    transformIndexHtml() {
+      return [
+        {
+          tag: "link",
+          attrs: {
+            rel: "preload",
+            href: wasmHref,
+            as: "fetch",
+            crossorigin: "",
+          },
+          injectTo: "head",
+        },
+      ];
+    },
+  };
+}
+
 export default defineConfig({
   define: {
     "import.meta.env.VITE_WASM_HASH": JSON.stringify(WASM_HASH),
     "import.meta.env.VITE_SEARCH_PACK_HASH": JSON.stringify(SEARCH_PACK_HASH),
   },
-  plugins: [markdownNegotiation(), cloudflare()],
+  plugins: [wasmPreloadHtml(), markdownNegotiation(), cloudflare()],
   server: {
     host: "0.0.0.0",
     port: 4179,

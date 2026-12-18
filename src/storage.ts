@@ -602,36 +602,53 @@ export const CompleteGitHubOAuth = Command.make(
     }),
 );
 
+function whenReaderVisible(): Promise<void> {
+  if (typeof document === "undefined" || document.documentElement.dataset.ilActiveView !== "docs") {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    window.addEventListener(
+      "interleaf:reader-activated",
+      () => {
+        // Yield until after the first painted Reader frame so heavy corpus/index
+        // hydration never contends with the Docs -> Reader visual handoff.
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+      },
+      { once: true },
+    );
+  });
+}
+
 export const LoadBookBsb = Command.make(
   "LoadBookBsb",
   { args: { book: Schema.String } },
-  ({ book }) => Effect.promise(() => loadBookBsb(book)),
+  ({ book }) => Effect.promise(() => whenReaderVisible().then(() => loadBookBsb(book))),
 );
 
 export const LoadBookKjv = Command.make(
   "LoadBookKjv",
   { args: { book: Schema.String } },
-  ({ book }) => Effect.promise(() => loadBookKjv(book)),
+  ({ book }) => Effect.promise(() => whenReaderVisible().then(() => loadBookKjv(book))),
 );
 
 export const LoadFullBsb = Command.make("LoadFullBsb", {}, () =>
-  Effect.promise(() => loadFullBsbCorpus()),
+  Effect.promise(() => whenReaderVisible().then(() => loadFullBsbCorpus())),
 );
 
 export const LoadKjv = Command.make("LoadKjv", {}, () =>
-  Effect.promise(() => loadKjvTranslation()),
+  Effect.promise(() => whenReaderVisible().then(() => loadKjvTranslation())),
 );
 
 export const LoadStudyTools = Command.make("LoadStudyTools", {}, () =>
-  Effect.promise(() => ensureStudyTools().then(() => true)),
+  Effect.promise(() => whenReaderVisible().then(() => ensureStudyTools().then(() => true))),
 );
 
 export const LoadRouteBibleSuggestions = Command.make("LoadRouteBibleSuggestions", {}, () =>
-  Effect.promise(() => loadRouteBibleSuggestions()),
+  Effect.promise(() => whenReaderVisible().then(() => loadRouteBibleSuggestions())),
 );
 
 export const LoadSearchPack = Command.make("LoadSearchPack", {}, () =>
-  Effect.promise(() => loadSearchPack()),
+  Effect.promise(() => whenReaderVisible().then(() => loadSearchPack())),
 );
 
 let cachedSkillMd: string | null = null;

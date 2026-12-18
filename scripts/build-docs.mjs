@@ -585,7 +585,7 @@ function renderDocPageHtml(page, pages, groups, isIndex = false) {
     <link href="https://fonts.googleapis.com/css2?family=Puritan:wght@700&display=swap" rel="stylesheet" media="print" onload="this.media='all'" />
     <style id="docs-inline-css">${MINIFIED_DOCS_CSS}</style>
     <link rel="prefetch" href="/docs/docs.css" as="style" />
-    <script type="speculationrules">{"prerender":[{"urls":["/"],"eagerness":"moderate"}],"prefetch":[{"urls":["/"],"eagerness":"immediate"},{"where":{"href_matches":"/docs/*"},"eagerness":"moderate"}]}</script>
+    <script type="speculationrules">{"prerender":[{"urls":["/"],"eagerness":"eager"}],"prefetch":[{"urls":["/"],"eagerness":"immediate"},{"where":{"href_matches":"/docs/*"},"eagerness":"moderate"}]}</script>
   </head>
   <body data-doc-slug="${escapeHtml(page.slug)}" data-site-origin="${escapeHtml(SITE_ORIGIN)}">
     <div id="docs-progress" class="docs-progress" aria-hidden="true"></div>

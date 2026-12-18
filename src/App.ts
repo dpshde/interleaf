@@ -209,6 +209,7 @@ const pullPrevChapterStream: Stream.Stream<Msg> = Stream.callback<Msg>(
     };
 
     const onTouchStart = (e: TouchEvent) => {
+      if (document.documentElement.dataset.ilActiveView === "docs") return;
       if (e.touches.length !== 1) return;
       if (window.scrollY > 2) return;
       if (isInsideOverlayOrScrollable(e.target)) return;
@@ -265,6 +266,7 @@ const pullPrevChapterStream: Stream.Stream<Msg> = Stream.callback<Msg>(
     };
 
     const onWheel = (e: WheelEvent) => {
+      if (document.documentElement.dataset.ilActiveView === "docs") return;
       if (e.ctrlKey || e.metaKey) return;
       if (window.scrollY > 1 || e.deltaY >= 0) {
         if (wheelAccum > 0) {
