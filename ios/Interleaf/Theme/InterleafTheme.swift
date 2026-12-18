@@ -337,8 +337,24 @@ enum InterleafFonts {
         return .system(size: size, weight: weight)
     }
 
+    private static func monoPostScriptName(for weight: Font.Weight) -> String {
+        switch weight {
+        case .bold, .heavy, .black: return "HelixMono-Bold"
+        case .semibold: return "HelixMono-SemiBold"
+        case .medium: return "HelixMono-Medium"
+        default: return "HelixMono-Regular"
+        }
+    }
+
+    private static func monoPostScriptName(for weight: UIFont.Weight) -> String {
+        if weight.rawValue >= UIFont.Weight.bold.rawValue { return "HelixMono-Bold" }
+        if weight.rawValue >= UIFont.Weight.semibold.rawValue { return "HelixMono-SemiBold" }
+        if weight.rawValue >= UIFont.Weight.medium.rawValue { return "HelixMono-Medium" }
+        return "HelixMono-Regular"
+    }
+
     static func mono(_ size: CGFloat, weight: Font.Weight = .regular) -> Font {
-        if let ui = variableUIFont(postScriptName: "JetBrainsMono-Regular", size: size, wght: wghtValue(for: weight)) {
+        if let ui = UIFont(name: monoPostScriptName(for: weight), size: size) {
             return Font(ui)
         }
         return .system(size: size, weight: weight, design: .monospaced)
@@ -358,8 +374,7 @@ enum InterleafFonts {
 
     static func uiVerseNumberFont(vbv: Bool) -> UIFont {
         if vbv {
-            return variableUIFont(postScriptName: "JetBrainsMono-Regular", size: 11.5, wght: 600)
-                ?? UIFont.monospacedSystemFont(ofSize: 11.5, weight: .semibold)
+            return uiMonoFont(11.5, weight: .semibold)
         }
         return variableUIFont(postScriptName: "SourceSans3-Roman", size: 11, wght: 600)
             ?? UIFont.systemFont(ofSize: 11, weight: .semibold)
@@ -379,7 +394,7 @@ enum InterleafFonts {
     }
 
     static func uiMonoFont(_ size: CGFloat, weight: UIFont.Weight = .regular) -> UIFont {
-        variableUIFont(postScriptName: "JetBrainsMono-Regular", size: size, wght: uiWghtValue(for: weight))
+        UIFont(name: monoPostScriptName(for: weight), size: size)
             ?? UIFont.monospacedSystemFont(ofSize: size, weight: weight)
     }
 }

@@ -1,4 +1,4 @@
-/* Self-hosted instanced & subsetted Variable WOFF2 fonts (109 KB total, 100% offline PWA, zero third-party requests) */
+/* Self-hosted subsetted WOFF2 fonts (~130 KB total, 100% offline PWA, zero third-party requests) */
 @font-face {
   font-family: "Newsreader";
   src: url("/fonts/Newsreader-Variable.woff2") format("woff2");
@@ -24,9 +24,33 @@
 }
 
 @font-face {
-  font-family: "JetBrains Mono";
-  src: url("/fonts/JetBrainsMono-Variable.woff2") format("woff2");
-  font-weight: 400 700;
+  font-family: "Helix Mono";
+  src: url("/fonts/HelixMono-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Helix Mono";
+  src: url("/fonts/HelixMono-Medium.woff2") format("woff2");
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Helix Mono";
+  src: url("/fonts/HelixMono-SemiBold.woff2") format("woff2");
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Helix Mono";
+  src: url("/fonts/HelixMono-Bold.woff2") format("woff2");
+  font-weight: 700;
   font-style: normal;
   font-display: swap;
 }
@@ -34,7 +58,7 @@
 :root {
   --font-ui: "Source Sans 3", -apple-system, BlinkMacSystemFont, sans-serif;
   --font-serif: "Newsreader", Georgia, "Times New Roman", serif;
-  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-mono: "Helix Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 
   /* Shape & radii scale — crisp fine-paper corners (see DESIGN.md) */
   --radius-xs: 4px;
@@ -78,7 +102,7 @@
 }
 
 .font-mono {
-  --font-serif: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-serif: "Helix Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
 .font-sans .prose-p,

@@ -808,10 +808,16 @@ by human:dylan
     func testVariableFontsResolveAllFamiliesAndWeights() {
         let serif = InterleafFonts.uiReadingFont(family: .serif, size: 19)
         let sans = InterleafFonts.uiSansFont(14, weight: .semibold)
-        let mono = InterleafFonts.uiMonoFont(13, weight: .bold)
+        let monoRegular = InterleafFonts.uiMonoFont(13, weight: .regular)
+        let monoMedium = InterleafFonts.uiMonoFont(13, weight: .medium)
+        let monoSemi = InterleafFonts.uiMonoFont(13, weight: .semibold)
+        let monoBold = InterleafFonts.uiMonoFont(13, weight: .bold)
         XCTAssertTrue(serif.fontName.lowercased().contains("newsreader"), "Expected Newsreader, got \(serif.fontName)")
         XCTAssertTrue(sans.fontName.lowercased().contains("sourcesans"), "Expected SourceSans3, got \(sans.fontName)")
-        XCTAssertTrue(mono.fontName.lowercased().contains("jetbrains"), "Expected JetBrainsMono, got \(mono.fontName)")
+        XCTAssertEqual(monoRegular.fontName, "HelixMono-Regular")
+        XCTAssertEqual(monoMedium.fontName, "HelixMono-Medium")
+        XCTAssertEqual(monoSemi.fontName, "HelixMono-SemiBold")
+        XCTAssertEqual(monoBold.fontName, "HelixMono-Bold")
     }
 
     @MainActor

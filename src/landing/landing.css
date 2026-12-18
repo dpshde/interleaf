@@ -112,11 +112,11 @@
   --w-hl-blue: rgba(84, 148, 224, 0.26);
   --w-hl-gold: rgba(195, 140, 41, 0.22);
 
-  /* Typography — Puritan ranked display + Source Sans 3 body + Literata Scripture + JetBrains Mono code */
+  /* Typography — Puritan ranked display + Source Sans 3 body + Literata Scripture + Helix Mono code */
   --w-font-display: "Puritan", "Source Sans 3", -apple-system, BlinkMacSystemFont, sans-serif;
   --w-font-body: "Source Sans 3", -apple-system, BlinkMacSystemFont, sans-serif;
   --w-font-serif: "Literata", Georgia, "Times New Roman", serif;
-  --w-font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --w-font-mono: "Helix Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 
   /* Motion */
   --w-ease: cubic-bezier(0.16, 1, 0.3, 1);

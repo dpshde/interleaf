@@ -87,7 +87,10 @@ const PRECACHE_URLS = [
   "/fonts/Newsreader-Variable.woff2",
   "/fonts/Newsreader-Italic-Variable.woff2",
   "/fonts/SourceSans3-Variable.woff2",
-  "/fonts/JetBrainsMono-Variable.woff2",
+  "/fonts/HelixMono-Regular.woff2",
+  "/fonts/HelixMono-Medium.woff2",
+  "/fonts/HelixMono-SemiBold.woff2",
+  "/fonts/HelixMono-Bold.woff2",
 ];
 const OFFLINE_DATA_URLS = [
   "/pack/corpus-web.ilpack?v=${corpusVersion}",

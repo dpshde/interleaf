@@ -34,7 +34,10 @@
 		1639209ED76F61B5826EE3C8 /* RootReaderView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD340FA15C0E0225D24B9D72 /* RootReaderView.swift */; };
 		D6F8D35A667A8D459D83E6BE /* InterleafTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 800F4D75F1C717F5F257BAB1 /* InterleafTests.swift */; };
 		1003C56686D9D2122DCCEF8B /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 0F5634211760CD9CE38512DF /* Assets.xcassets */; };
-		D4A5BF7D73FAF6C1038B7454 /* JetBrainsMono-Variable.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 26798E4DD10E62DFD5BE66E4 /* JetBrainsMono-Variable.ttf */; };
+		549C44705C13202FD4258D55 /* HelixMono-Bold.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 7E1EF27759D5D1475991CC62 /* HelixMono-Bold.ttf */; };
+		220724B7539982824FC19E28 /* HelixMono-Medium.ttf in Resources */ = {isa = PBXBuildFile; fileRef = A3B683F145A9717481219185 /* HelixMono-Medium.ttf */; };
+		38F11E3211C6875AB6031B47 /* HelixMono-Regular.ttf in Resources */ = {isa = PBXBuildFile; fileRef = D928CE27525FBF2C3A291A15 /* HelixMono-Regular.ttf */; };
+		F1B00DE1454919ECC1D05589 /* HelixMono-SemiBold.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 9C23E6C7B06A3CED56438A87 /* HelixMono-SemiBold.ttf */; };
 		374245D24FF18E53AA38E9CA /* Newsreader-Italic-Variable.ttf in Resources */ = {isa = PBXBuildFile; fileRef = B9F2E3AC0EE56C33A2A70563 /* Newsreader-Italic-Variable.ttf */; };
 		6E9742400E68AC0FE963394A /* Newsreader-Variable.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 0864F641E589E291D74016B3 /* Newsreader-Variable.ttf */; };
 		3237E59326AFF631EB34DC81 /* SourceSans3-Variable.ttf in Resources */ = {isa = PBXBuildFile; fileRef = E7A2925CB00F5A3B63C6F952 /* SourceSans3-Variable.ttf */; };
@@ -84,7 +87,10 @@
 		800F4D75F1C717F5F257BAB1 /* InterleafTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "InterleafTests.swift"; path = "InterleafTests/InterleafTests.swift"; sourceTree = "<group>"; };
 		0F5634211760CD9CE38512DF /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; name = Assets.xcassets; path = Interleaf/Resources/Assets.xcassets; sourceTree = "<group>"; };
 		F2BE7F381111A31CC9E2E6F1 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; name = Info.plist; path = Interleaf/Info.plist; sourceTree = "<group>"; };
-		26798E4DD10E62DFD5BE66E4 /* JetBrainsMono-Variable.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; name = "JetBrainsMono-Variable.ttf"; path = "Interleaf/Resources/Fonts/JetBrainsMono-Variable.ttf"; sourceTree = "<group>"; };
+		7E1EF27759D5D1475991CC62 /* HelixMono-Bold.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; name = "HelixMono-Bold.ttf"; path = "Interleaf/Resources/Fonts/HelixMono-Bold.ttf"; sourceTree = "<group>"; };
+		A3B683F145A9717481219185 /* HelixMono-Medium.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; name = "HelixMono-Medium.ttf"; path = "Interleaf/Resources/Fonts/HelixMono-Medium.ttf"; sourceTree = "<group>"; };
+		D928CE27525FBF2C3A291A15 /* HelixMono-Regular.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; name = "HelixMono-Regular.ttf"; path = "Interleaf/Resources/Fonts/HelixMono-Regular.ttf"; sourceTree = "<group>"; };
+		9C23E6C7B06A3CED56438A87 /* HelixMono-SemiBold.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; name = "HelixMono-SemiBold.ttf"; path = "Interleaf/Resources/Fonts/HelixMono-SemiBold.ttf"; sourceTree = "<group>"; };
 		B9F2E3AC0EE56C33A2A70563 /* Newsreader-Italic-Variable.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; name = "Newsreader-Italic-Variable.ttf"; path = "Interleaf/Resources/Fonts/Newsreader-Italic-Variable.ttf"; sourceTree = "<group>"; };
 		0864F641E589E291D74016B3 /* Newsreader-Variable.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; name = "Newsreader-Variable.ttf"; path = "Interleaf/Resources/Fonts/Newsreader-Variable.ttf"; sourceTree = "<group>"; };
 		E7A2925CB00F5A3B63C6F952 /* SourceSans3-Variable.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; name = "SourceSans3-Variable.ttf"; path = "Interleaf/Resources/Fonts/SourceSans3-Variable.ttf"; sourceTree = "<group>"; };
@@ -165,7 +171,10 @@
 		A42D719B29B6FD4DF63F6038 /* Fonts */ = {
 			isa = PBXGroup;
 			children = (
-				26798E4DD10E62DFD5BE66E4 /* JetBrainsMono-Variable.ttf */,
+				7E1EF27759D5D1475991CC62 /* HelixMono-Bold.ttf */,
+				A3B683F145A9717481219185 /* HelixMono-Medium.ttf */,
+				D928CE27525FBF2C3A291A15 /* HelixMono-Regular.ttf */,
+				9C23E6C7B06A3CED56438A87 /* HelixMono-SemiBold.ttf */,
 				B9F2E3AC0EE56C33A2A70563 /* Newsreader-Italic-Variable.ttf */,
 				0864F641E589E291D74016B3 /* Newsreader-Variable.ttf */,
 				E7A2925CB00F5A3B63C6F952 /* SourceSans3-Variable.ttf */,
@@ -290,7 +299,10 @@
 			buildActionMask = 2147483647;
 			files = (
 				1003C56686D9D2122DCCEF8B /* Assets.xcassets */,
-				D4A5BF7D73FAF6C1038B7454 /* JetBrainsMono-Variable.ttf */,
+				549C44705C13202FD4258D55 /* HelixMono-Bold.ttf */,
+				220724B7539982824FC19E28 /* HelixMono-Medium.ttf */,
+				38F11E3211C6875AB6031B47 /* HelixMono-Regular.ttf */,
+				F1B00DE1454919ECC1D05589 /* HelixMono-SemiBold.ttf */,
 				374245D24FF18E53AA38E9CA /* Newsreader-Italic-Variable.ttf */,
 				6E9742400E68AC0FE963394A /* Newsreader-Variable.ttf */,
 				3237E59326AFF631EB34DC81 /* SourceSans3-Variable.ttf */,

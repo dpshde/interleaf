@@ -186,7 +186,10 @@ for (const font of [
   "fonts/Newsreader-Variable.woff2",
   "fonts/Newsreader-Italic-Variable.woff2",
   "fonts/SourceSans3-Variable.woff2",
-  "fonts/JetBrainsMono-Variable.woff2",
+  "fonts/HelixMono-Regular.woff2",
+  "fonts/HelixMono-Medium.woff2",
+  "fonts/HelixMono-SemiBold.woff2",
+  "fonts/HelixMono-Bold.woff2",
 ]) {
   assert(fs.existsSync(path.join(DIST, font)), `Missing self-hosted font dist/${font}`);
 }

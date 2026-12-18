@@ -1203,7 +1203,7 @@ private struct ScriptKeywordLegendBar: View {
     }
 }
 
-/// Live syntax-highlighted `UITextView` for editing `.leaf` plain text in `JetBrains Mono`
+/// Live syntax-highlighted `UITextView` for editing `.leaf` plain text in `Helix Mono`
 /// with cursor preservation and native interactive keyboard dismissal.
 struct LeafSyntaxEditor: UIViewRepresentable {
     @Binding var text: String

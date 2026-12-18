@@ -140,7 +140,9 @@ async function ensureFontsReady(readingFont: EngraveFont): Promise<void> {
     document.fonts.load('italic 400 16px "Newsreader"'),
     document.fonts.load('400 14px "Source Sans 3"'),
     document.fonts.load('600 14px "Source Sans 3"'),
-    document.fonts.load('500 12px "JetBrains Mono"'),
+    document.fonts.load('400 12px "Helix Mono"'),
+    document.fonts.load('500 12px "Helix Mono"'),
+    document.fonts.load('600 12px "Helix Mono"'),
   ];
   if (readingFont === "literata") {
     loads.push(

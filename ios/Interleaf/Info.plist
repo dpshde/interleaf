@@ -40,7 +40,10 @@
 		<string>Newsreader-Variable.ttf</string>
 		<string>Newsreader-Italic-Variable.ttf</string>
 		<string>SourceSans3-Variable.ttf</string>
-		<string>JetBrainsMono-Variable.ttf</string>
+		<string>HelixMono-Regular.ttf</string>
+		<string>HelixMono-Medium.ttf</string>
+		<string>HelixMono-SemiBold.ttf</string>
+		<string>HelixMono-Bold.ttf</string>
 	</array>
 	<key>UIApplicationSceneManifest</key>
 	<dict>

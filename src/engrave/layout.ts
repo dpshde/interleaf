@@ -64,7 +64,7 @@ export function resolveFontFamilyCss(
   readingFont: EngraveFont,
 ): string {
   if (role === "mono") {
-    return '"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace';
+    return '"Helix Mono", ui-monospace, SFMono-Regular, Menlo, monospace';
   }
   if (role === "ui") {
     return '"Source Sans 3", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';

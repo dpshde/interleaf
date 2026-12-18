@@ -24,8 +24,8 @@ Do not invent one-off hex colors, ad-hoc button sizes, or extra border wrappers 
 - **Clean inline SVGs only:** Minimal stroke SVGs (`stroke="currentColor"` / `fill="currentColor"`). Never decorative emojis, and never raw ASCII `->` / `<->` in rendered reading UI (render inline SVG arrows).
 
 ## Typography
-- **Landing (Uncut Washi Sheet):** `Puritan` (display headlines & wordmark), `Source Sans 3` (UI chrome & copy), `Literata` (Scripture & inspected margin notes), `JetBrains Mono` (`.leaf` syntax, timestamps, refs, QL).
-- **Reader & App:** `Newsreader` (Scripture reading), `Source Sans 3` (UI chrome), `JetBrains Mono` (code, refs, shortcuts).
+- **Landing (Uncut Washi Sheet):** `Puritan` (display headlines & wordmark), `Source Sans 3` (UI chrome & copy), `Literata` (Scripture & inspected margin notes), `Helix Mono` (`.leaf` syntax, timestamps, refs, QL).
+- **Reader & App:** `Newsreader` (Scripture reading), `Source Sans 3` (UI chrome), `Helix Mono` (code, refs, shortcuts).
 - Always use `font-variant-numeric: tabular-nums` on years, dates, match counts, and line numbers.
 
 ## Semantic Color Roles

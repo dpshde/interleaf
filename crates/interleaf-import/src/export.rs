@@ -1299,7 +1299,7 @@ a{color:var(--accent-ink);text-decoration:none;border-bottom:1px solid rgba(157,
 a:hover{border-bottom-color:var(--accent);}\n\
 .doc-head{border-bottom:1.5px solid var(--accent);padding-bottom:1.1rem;margin-bottom:1.75rem;display:flex;justify-content:space-between;align-items:flex-end;gap:1rem;flex-wrap:wrap;}\n\
 .doc-head h1{margin:0 0 .35rem;font-size:2rem;line-height:1.15;letter-spacing:-.02em;font-weight:700;}\n\
-.doc-meta{margin:0;font-family:ui-monospace,\"JetBrains Mono\",Menlo,monospace;font-size:.78rem;color:var(--soft);font-variant-numeric:tabular-nums;}\n\
+.doc-meta{margin:0;font-family:ui-monospace,\"Helix Mono\",Menlo,monospace;font-size:.78rem;color:var(--soft);font-variant-numeric:tabular-nums;}\n\
 .print-btn{font-family:-apple-system,BlinkMacSystemFont,\"Source Sans 3\",sans-serif;font-size:.82rem;font-weight:600;padding:.45rem .85rem;border:1px solid rgba(26,26,26,.24);border-radius:4px;background:#fffefa;color:var(--ink);cursor:pointer;white-space:nowrap;}\n\
 .print-btn:hover{border-color:var(--accent);color:var(--accent-ink);}\n\
 .toc{margin:0 0 2rem;padding:.9rem 1.1rem;background:var(--subtle);border:1px solid var(--rule);border-radius:4px;font-family:-apple-system,BlinkMacSystemFont,\"Source Sans 3\",sans-serif;font-size:.86rem;}\n\
@@ -1315,14 +1315,14 @@ a:hover{border-bottom-color:var(--accent);}\n\
 .hl mark,.hl-whole mark{background:var(--hl-gold);color:inherit;padding:.08em .22em;border-radius:2px;-webkit-box-decoration-break:clone;box-decoration-break:clone;}\n\
 .hl-blue mark{background:var(--hl-blue);}.hl-green mark{background:var(--hl-green);}.hl-pink mark{background:var(--hl-pink);}.hl-purple mark{background:var(--hl-purple);}.hl-orange mark{background:var(--hl-orange);}\n\
 .hl-underline mark{background:transparent;border-bottom:1.5px solid var(--ink);border-radius:0;padding:0;}\n\
-.hl footer,.meta-line,.note-foot{margin-top:.35rem;font-family:ui-monospace,\"JetBrains Mono\",Menlo,monospace;font-size:.75rem;color:var(--soft);font-variant-numeric:tabular-nums;}\n\
+.hl footer,.meta-line,.note-foot{margin-top:.35rem;font-family:ui-monospace,\"Helix Mono\",Menlo,monospace;font-size:.75rem;color:var(--soft);font-variant-numeric:tabular-nums;}\n\
 .hl-whole{margin:.4rem 0 .65rem;font-size:.92rem;}\n\
 .note{margin:.55rem 0 .75rem;}\n\
 .note p{margin:.35rem 0;}\n\
 .note-list{margin:.35rem 0;padding-left:1.3rem;}\n\
 .note-list li{margin:.2rem 0;}\n\
-.tag{display:inline-block;font-family:ui-monospace,\"JetBrains Mono\",Menlo,monospace;font-size:.74rem;color:var(--accent-ink);margin-right:.35rem;}\n\
-.prov{display:inline-block;font-family:ui-monospace,\"JetBrains Mono\",Menlo,monospace;font-size:.73rem;color:var(--soft);}\n\
+.tag{display:inline-block;font-family:ui-monospace,\"Helix Mono\",Menlo,monospace;font-size:.74rem;color:var(--accent-ink);margin-right:.35rem;}\n\
+.prov{display:inline-block;font-family:ui-monospace,\"Helix Mono\",Menlo,monospace;font-size:.73rem;color:var(--soft);}\n\
 .prov-ai{color:var(--ai);background:var(--ai-soft);padding:.05rem .35rem;border-radius:3px;}\n\
 .prov-verified{color:var(--ok);background:var(--ok-soft);padding:.05rem .35rem;border-radius:3px;}\n\
 .meta-row{margin:.45rem 0;font-size:.9rem;}\n\
@@ -1330,8 +1330,8 @@ a:hover{border-bottom-color:var(--accent);}\n\
 .chain-item{margin:0 0 1.1rem;break-inside:avoid;}\n\
 .chain-item h3{margin:0 0 .25rem;font-size:1.02rem;}\n\
 .rule-list{padding-left:1.25rem;font-size:.9rem;}\n\
-.rule-list code{font-family:ui-monospace,\"JetBrains Mono\",Menlo,monospace;font-size:.82rem;background:var(--subtle);padding:.08rem .3rem;border-radius:3px;}\n\
-.colophon{margin-top:3rem;padding-top:1rem;border-top:1px solid var(--rule);font-family:ui-monospace,\"JetBrains Mono\",Menlo,monospace;font-size:.74rem;color:var(--soft);}\n\
+.rule-list code{font-family:ui-monospace,\"Helix Mono\",Menlo,monospace;font-size:.82rem;background:var(--subtle);padding:.08rem .3rem;border-radius:3px;}\n\
+.colophon{margin-top:3rem;padding-top:1rem;border-top:1px solid var(--rule);font-family:ui-monospace,\"Helix Mono\",Menlo,monospace;font-size:.74rem;color:var(--soft);}\n\
 @page{margin:18mm 16mm;}\n\
 @media (max-width:600px){.toc ul{columns:1;}}\n\
 @media print{html{background:#fff;color:#111;font-size:11pt;line-height:1.5;}body{max-width:none;padding:0;}.no-print{display:none!important;}a{color:#111;border-bottom:none;}.hl,.hl mark,.hl-whole mark,.prov-ai,.prov-verified{-webkit-print-color-adjust:exact;print-color-adjust:exact;}.toc{background:#fff;}h2,h3{break-after:avoid;}}\n\

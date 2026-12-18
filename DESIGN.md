@@ -126,14 +126,14 @@ Four deliberate families, each with one strict job:
 | Display | `--w-font-display` | `Puritan` (`700`) | Hero `clamp(3.15rem, 4.75vw, 4.45rem)` / `1.03` lh / `-0.025em` tracking (`13.6ch` max); Section H2 `clamp(2rem, 3.1vw, 2.85rem)` / `1.1` lh; Wordmark `20px` / `0.14em` tracking | Editorial headlines, wordmark, section titles |
 | UI & Copy | `--w-font-body` | `Source Sans 3` (`400`–`700`) | Lead `clamp(17.5px, 1.32vw, 19.5px)` / `1.54` lh; Body `16px` / `1.55` lh; Controls `12px–13.5px` / `600` weight | Pitch copy, navigation, buttons, filter selects, contrast tables |
 | Scripture & Notes | `--w-font-serif` | `Literata` (`400`–`600`) | Verse preview `15.5px` / `1.56` lh; Inspected margin notes `14.5px` / `1.54–1.56` lh | Bible passages and unfolded margin note prose |
-| Code & Metadata | `--w-font-mono` | `JetBrains Mono` (`400`–`600`) | `.leaf` source `13px` / `1.72` lh; Table dates/refs `12px`; Metadata/tags `11.5px` | `.leaf` plain text, BCV refs, Strong's codes, dates, decade years, QL |
+| Code & Metadata | `--w-font-mono` | `Helix Mono` (`400`–`600`) | `.leaf` source `13px` / `1.72` lh; Table dates/refs `12px`; Metadata/tags `11.5px` | `.leaf` plain text, BCV refs, Strong's codes, dates, decade years, QL |
 
 ### Reader & App Stack (`src/styles.css`)
 | Role | Token | Family | Usage |
 |---|---|---|---|
 | Reading text | `--font-serif` | `Newsreader` (optional `Literata`) | Long-form Scripture reading (`680px` text measure inside `728px` column), verse previews |
 | UI chrome | `--font-ui` | `Source Sans 3` | Sticky reader header, Omnibox, popovers, guidance |
-| Code & refs | `--font-mono` | `JetBrains Mono` | Script Drawer, BCV refs, Strong's, query tokens, keycaps |
+| Code & refs | `--font-mono` | `Helix Mono` | Script Drawer, BCV refs, Strong's, query tokens, keycaps |
 
 ### Universal Typographic Rules
 - **Tabular numerals:** Always apply `font-variant-numeric: tabular-nums` to dates, match counts, line numbers, decade years, and chapter grids.

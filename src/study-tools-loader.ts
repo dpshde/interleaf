@@ -7,7 +7,7 @@ let loadPromise: Promise<StudyTools> | null = null;
 const loadedFonts = new Set<string>();
 
 const FONT_URLS: Readonly<Partial<Record<"mono" | "literata", string>>> = {
-  // JetBrains Mono is self-hosted in /fonts/JetBrainsMono-Variable.woff2.
+  // Helix Mono is self-hosted in /fonts/HelixMono-{Regular,Medium,SemiBold,Bold}.woff2.
   literata:
     "https://fonts.googleapis.com/css2?family=Literata:ital,opsz,wght@0,7..72,400..500;1,7..72,400..500&display=swap",
 };
