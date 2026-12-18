@@ -361,6 +361,7 @@ export class LiveAccountClient {
   private inFlightSince = 0;
   private lastSendAt = 0;
   private lifecycleBound = false;
+  private syncStatus: AccountSyncStatus = "disconnected";
 
   private readonly onPageHide = (): void => {
     this.flushPendingEdit(true);
@@ -415,6 +416,9 @@ export class LiveAccountClient {
   }
 
   private emit(ev: AccountEvent): void {
+    if (ev.type === "status" && ev.status) {
+      this.syncStatus = ev.status;
+    }
     for (const fn of this.listeners) {
       try {
         fn(ev);
@@ -459,6 +463,43 @@ export class LiveAccountClient {
     this.backoffMs = 1000;
     this.bindLifecycleFlush();
     this.openSocket();
+    void this.refreshAccountIdentity(grant);
+  }
+
+  private currentUserName(fallback: string): string {
+    return this.grant?.userName || fallback;
+  }
+
+  private async refreshAccountIdentity(active: AccountGrant): Promise<void> {
+    if (typeof fetch === "undefined") return;
+    try {
+      const res = await fetch(`${active.origin}/auth/me?profile=1`, {
+        method: "GET",
+        cache: "no-store",
+        headers: {
+          Accept: "application/json",
+          Authorization: `Bearer ${active.accessToken}`,
+        },
+      });
+      if (!res.ok) return;
+      const data = (await res.json().catch(() => null)) as {
+        user?: { id?: string; name?: string | null };
+      } | null;
+      const nextName = typeof data?.user?.name === "string" ? data.user.name.trim() : "";
+      if (!nextName || !this.grant || this.grant.userId !== active.userId) return;
+      if (this.grant.userName === nextName) return;
+      const updated: AccountGrant = { ...this.grant, userName: nextName };
+      this.grant = updated;
+      saveAccountGrant(updated);
+      this.emit({
+        type: "status",
+        status: this.syncStatus === "disconnected" ? "connecting" : this.syncStatus,
+        userId: updated.userId,
+        userName: updated.userName,
+      });
+    } catch {
+      // Non-fatal: keep cached account name
+    }
   }
 
   private openSocket(): void {
@@ -473,7 +514,12 @@ export class LiveAccountClient {
     ws.onopen = () => {
       if (this.ws !== ws) return;
       this.backoffMs = 1000;
-      this.emit({ type: "status", status: "connected", userId: active.userId, userName: active.userName });
+      this.emit({
+        type: "status",
+        status: "connected",
+        userId: active.userId,
+        userName: this.currentUserName(active.userName),
+      });
       this.clearInFlight();
     };
 
@@ -488,9 +534,9 @@ export class LiveAccountClient {
           snapshot?: ServerSnapshot;
           error?: string;
         };
+        const userName = this.currentUserName(active.userName);
         if (msg.type === "snapshot" && typeof msg.snapshot?.leafSource === "string") {
           this.baseSource = msg.snapshot.leafSource;
-          const userName = msg.snapshot.library?.name || active.userName;
           this.emit({
             type: "snapshot",
             rev: msg.rev ?? msg.snapshot.rev ?? 0,
@@ -508,7 +554,7 @@ export class LiveAccountClient {
             rev: msg.rev ?? msg.snapshot.rev ?? 0,
             source: msg.snapshot.leafSource,
             userId: msg.snapshot.library?.id || active.userId,
-            userName: msg.snapshot.library?.name || active.userName,
+            userName,
             self,
             stats: extractStats(msg.snapshot),
             coldBackup: msg.snapshot.coldBackup,
@@ -521,7 +567,7 @@ export class LiveAccountClient {
             rev: msg.rev ?? msg.snapshot.rev ?? 0,
             source: msg.snapshot.leafSource,
             userId: msg.snapshot.library?.id || active.userId,
-            userName: msg.snapshot.library?.name || active.userName,
+            userName,
             self: true,
             stats: extractStats(msg.snapshot),
             coldBackup: msg.snapshot.coldBackup,
@@ -553,7 +599,12 @@ export class LiveAccountClient {
         return;
       }
 
-      this.emit({ type: "status", status: "reconnecting", userId: active.userId, userName: active.userName });
+      this.emit({
+        type: "status",
+        status: "reconnecting",
+        userId: active.userId,
+        userName: this.currentUserName(active.userName),
+      });
       const delay = this.backoffMs;
       this.backoffMs = Math.min(this.backoffMs * 2, 15_000);
       this.reconnectTimer = setTimeout(() => {
@@ -610,7 +661,7 @@ export class LiveAccountClient {
           rev: snap.rev ?? 0,
           source: snap.leafSource,
           userId: snap.library?.id || active.userId,
-          userName: snap.library?.name || active.userName,
+          userName: this.currentUserName(active.userName),
           self: false,
           stats: extractStats(snap),
           coldBackup: snap.coldBackup,
@@ -756,7 +807,7 @@ export class LiveAccountClient {
             rev: data.rev ?? data.snapshot.rev ?? 0,
             source: data.snapshot.leafSource,
             userId: data.snapshot.library?.id || active.userId,
-            userName: data.snapshot.library?.name || active.userName,
+            userName: this.currentUserName(active.userName),
             self: !forceUnion,
             stats: extractStats(data.snapshot),
             coldBackup: data.snapshot.coldBackup,
@@ -812,7 +863,7 @@ export class LiveAccountClient {
           rev: data.snapshot.rev ?? 0,
           source: data.snapshot.leafSource,
           userId: data.snapshot.library?.id || active.userId,
-          userName: data.snapshot.library?.name || active.userName,
+          userName: this.currentUserName(active.userName),
           self: true,
           stats: extractStats(data.snapshot),
           coldBackup: data.snapshot.coldBackup ?? data.status,
@@ -932,7 +983,7 @@ export class LiveAccountClient {
           rev: data.snapshot.rev ?? 0,
           source: data.snapshot.leafSource,
           userId: data.snapshot.library?.id || active.userId,
-          userName: data.snapshot.library?.name || active.userName,
+          userName: this.currentUserName(active.userName),
           self: true,
           stats: extractStats(data.snapshot),
           coldBackup: data.snapshot.coldBackup ?? data.status,

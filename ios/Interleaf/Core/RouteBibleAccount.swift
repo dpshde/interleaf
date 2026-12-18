@@ -580,7 +580,9 @@ final class RouteBibleLiveSyncClient {
     private var keepaliveTask: Task<Void, Never>?
     private var snapshotFallbackTask: Task<Void, Never>?
     private var reconnectTask: Task<Void, Never>?
+    private var identityTask: Task<Void, Never>?
     private var editCoalesceTask: Task<Void, Never>?
+    private var syncStatus: RouteBibleSyncStatus = .disconnected
     private var pendingEdit: (source: String, forceUnion: Bool)?
     private var inFlightOpId: String?
     private var inFlightSince: Date?
@@ -609,6 +611,66 @@ final class RouteBibleLiveSyncClient {
         self.baseSource = initialBaseSource
         self.backoffSec = 1.0
         openSocket()
+        refreshAccountIdentity(for: grant)
+    }
+
+    private func currentUserName(fallback: String) -> String {
+        grant?.userName ?? fallback
+    }
+
+    private func emitStatus(_ status: RouteBibleSyncStatus, userId: String?, userName: String?) {
+        syncStatus = status
+        onEvent?(.status(status, userId: userId, userName: userName))
+    }
+
+    private struct AuthMePayload: Decodable {
+        struct User: Decodable {
+            let id: String?
+            let name: String?
+        }
+        let user: User?
+    }
+
+    private func refreshAccountIdentity(for active: RouteBibleGrant) {
+        identityTask?.cancel()
+        identityTask = Task { @MainActor [weak self] in
+            guard let url = URL(string: "\(active.origin)/auth/me?profile=1") else { return }
+            var req = URLRequest(url: url)
+            req.httpMethod = "GET"
+            req.cachePolicy = .reloadIgnoringLocalCacheData
+            req.setValue("application/json", forHTTPHeaderField: "Accept")
+            req.setValue("Bearer \(active.accessToken)", forHTTPHeaderField: "Authorization")
+
+            guard let (data, response) = try? await URLSession.shared.data(for: req),
+                  !Task.isCancelled,
+                  let http = response as? HTTPURLResponse,
+                  (200..<300).contains(http.statusCode),
+                  let decoded = try? JSONDecoder().decode(AuthMePayload.self, from: data),
+                  let rawName = decoded.user?.name else {
+                return
+            }
+            let nextName = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !nextName.isEmpty,
+                  let self,
+                  let current = self.grant,
+                  current.userId == active.userId,
+                  current.userName != nextName else {
+                return
+            }
+            let updated = RouteBibleGrant(
+                origin: current.origin,
+                accessToken: current.accessToken,
+                refreshToken: current.refreshToken,
+                expiresAt: current.expiresAt,
+                userId: current.userId,
+                userName: nextName,
+                scopes: current.scopes
+            )
+            self.grant = updated
+            RouteBibleKeychain.save(updated)
+            let status: RouteBibleSyncStatus = self.syncStatus == .disconnected ? .connecting : self.syncStatus
+            self.emitStatus(status, userId: updated.userId, userName: updated.userName)
+        }
     }
 
     /// Verifies the WebSocket is genuinely alive after foregrounding / network changes,
@@ -656,14 +718,17 @@ final class RouteBibleLiveSyncClient {
         let hadGrant = grant != nil
         grant = nil
         lastKnownRev = 0
+        identityTask?.cancel()
+        identityTask = nil
         editCoalesceTask?.cancel()
         editCoalesceTask = nil
         pendingEdit = nil
         inFlightOpId = nil
         inFlightSince = nil
         teardownSocketOnly()
+        syncStatus = .disconnected
         if emitEvent && hadGrant {
-            onEvent?(.status(.disconnected, userId: nil, userName: nil))
+            emitStatus(.disconnected, userId: nil, userName: nil)
         }
     }
 
@@ -687,7 +752,7 @@ final class RouteBibleLiveSyncClient {
         guard let active = grant, let url = wsURL(origin: active.origin) else { return }
         teardownSocketOnly()
         receivedInitialSnapshot = false
-        onEvent?(.status(.connecting, userId: active.userId, userName: active.userName))
+        emitStatus(.connecting, userId: active.userId, userName: currentUserName(fallback: active.userName))
 
         // Native iOS can send standard RFC 6750 Bearer auth directly (checked first by worker/auth/clients.ts)
         // plus clean `Sec-WebSocket-Protocol: interleaf-v1` (avoids token-in-subprotocol issues on CFNetwork).
@@ -708,7 +773,7 @@ final class RouteBibleLiveSyncClient {
             Task { @MainActor [weak self] in
                 guard let self, self.wsTask === openedTask else { return }
                 self.backoffSec = 1.0
-                self.onEvent?(.status(.connected, userId: active.userId, userName: active.userName))
+                self.emitStatus(.connected, userId: active.userId, userName: self.currentUserName(fallback: active.userName))
                 self.clearInFlight(opId: nil)
                 self.startKeepaliveLoop(task: openedTask, active: active)
 
@@ -790,7 +855,7 @@ final class RouteBibleLiveSyncClient {
             return
         }
 
-        onEvent?(.status(.reconnecting, userId: active.userId, userName: active.userName))
+        emitStatus(.reconnecting, userId: active.userId, userName: currentUserName(fallback: active.userName))
         let delay = backoffSec
         backoffSec = min(backoffSec * 2.0, 15.0)
         reconnectTask?.cancel()
@@ -819,8 +884,8 @@ final class RouteBibleLiveSyncClient {
             let rev = msg.rev ?? snap.rev ?? snap.seq ?? 0
             lastKnownRev = max(lastKnownRev, rev)
             let uid = snap.library?.id ?? active.userId
-            let uname = snap.library?.name ?? active.userName
-            onEvent?(.status(.connected, userId: uid, userName: uname))
+            let uname = currentUserName(fallback: active.userName)
+            emitStatus(.connected, userId: uid, userName: uname)
             onEvent?(.snapshot(
                 rev: rev,
                 source: leaf,
@@ -841,7 +906,7 @@ final class RouteBibleLiveSyncClient {
                 rev: rev,
                 source: leaf,
                 userId: snap.library?.id ?? active.userId,
-                userName: snap.library?.name ?? active.userName,
+                userName: currentUserName(fallback: active.userName),
                 isSelf: isSelf,
                 stats: snap.extractStats(),
                 coldBackup: snap.coldBackup
@@ -857,7 +922,7 @@ final class RouteBibleLiveSyncClient {
                 rev: rev,
                 source: leaf,
                 userId: snap.library?.id ?? active.userId,
-                userName: snap.library?.name ?? active.userName,
+                userName: currentUserName(fallback: active.userName),
                 isSelf: true,
                 stats: snap.extractStats(),
                 coldBackup: snap.coldBackup
@@ -932,7 +997,7 @@ final class RouteBibleLiveSyncClient {
             rev: rev,
             source: leaf,
             userId: snap.library?.id ?? active.userId,
-            userName: snap.library?.name ?? active.userName,
+            userName: currentUserName(fallback: active.userName),
             isSelf: false,
             stats: snap.extractStats(),
             coldBackup: snap.coldBackup
@@ -1141,7 +1206,7 @@ final class RouteBibleLiveSyncClient {
                 rev: decoded?.rev ?? snap.rev ?? 0,
                 source: leaf,
                 userId: snap.library?.id ?? active.userId,
-                userName: snap.library?.name ?? active.userName,
+                userName: currentUserName(fallback: active.userName),
                 isSelf: !forceUnion,
                 stats: snap.extractStats(),
                 coldBackup: snap.coldBackup

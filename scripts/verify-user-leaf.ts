@@ -2290,6 +2290,107 @@ async function run() {
     "GET /oauth/authorize must render optically matched 38x38 route.bible mark, profile avatar photo, and display name",
   );
 
+  // Verify OAuth authorization_code, refresh_token, OAuth-scoped /auth/me?profile=1, and passkey registration
+  // all return account display name ("Dylan S."), NEVER the .leaf library title ("D").
+  const approveNameRes = await workerDefault.fetch(
+    new Request("https://account.route.bible/oauth/authorize", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${ownerToken}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        client_id: "interleaf",
+        redirect_uri: "https://interleaf.bible/oauth/callback",
+        scope: "read leaf:write",
+        code_challenge: iosChallenge,
+        code_challenge_method: "S256",
+        state: "name_sep_state_1234",
+        approve: true,
+      }),
+    }),
+    workerEnv,
+  );
+  assert(approveNameRes.status === 200, "POST /oauth/authorize for name separation check must succeed");
+  const approveNameBody = (await approveNameRes.json()) as { redirect_to: string };
+  const approveNameCode = new URL(approveNameBody.redirect_to).searchParams.get("code")!;
+
+  const oauthExchangeRes = await workerDefault.fetch(
+    new Request("https://account.route.bible/oauth/token", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        grant_type: "authorization_code",
+        code: approveNameCode,
+        redirect_uri: "https://interleaf.bible/oauth/callback",
+        client_id: "interleaf",
+        code_verifier: iosVerifier,
+      }),
+    }),
+    workerEnv,
+  );
+  assert(oauthExchangeRes.status === 200, "POST /oauth/token authorization_code must succeed");
+  const oauthExchange = (await oauthExchangeRes.json()) as {
+    access_token: string;
+    refresh_token: string;
+    user: { id: string; name: string };
+  };
+  assert(
+    oauthExchange.user.name === "Dylan S.",
+    `POST /oauth/token (authorization_code) must return users.name instead of .leaf libraryName (got ${oauthExchange.user.name})`,
+  );
+
+  const oauthRefreshRes = await workerDefault.fetch(
+    new Request("https://account.route.bible/oauth/token", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        grant_type: "refresh_token",
+        refresh_token: oauthExchange.refresh_token,
+        client_id: "interleaf",
+      }),
+    }),
+    workerEnv,
+  );
+  assert(oauthRefreshRes.status === 200, "POST /oauth/token refresh_token must succeed");
+  const oauthRefresh = (await oauthRefreshRes.json()) as {
+    access_token: string;
+    user: { id: string; name: string };
+  };
+  assert(
+    oauthRefresh.user.name === "Dylan S.",
+    `POST /oauth/token (refresh_token) must return users.name instead of .leaf libraryName (got ${oauthRefresh.user.name})`,
+  );
+
+  const oauthMeRes = await workerDefault.fetch(
+    new Request("https://account.route.bible/auth/me?profile=1", {
+      headers: { authorization: `Bearer ${oauthRefresh.access_token}` },
+    }),
+    workerEnvWithProfileBridge,
+  );
+  const oauthMe = (await oauthMeRes.json()) as { user: { name: string } };
+  assert(
+    oauthMeRes.status === 200 && oauthMe.user.name === "Dylan S.",
+    `GET /auth/me?profile=1 with OAuth Bearer token must return account display name (got ${oauthMe.user?.name})`,
+  );
+
+  const pkOptsRes = await workerDefault.fetch(
+    new Request("https://account.route.bible/auth/passkey/register/options", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${ownerToken}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({}),
+    }),
+    workerEnv,
+  );
+  const pkOpts = (await pkOptsRes.json()) as { user?: { displayName?: string } };
+  assert(
+    pkOptsRes.status === 200 && pkOpts.user?.displayName === "Dylan S.",
+    `POST /auth/passkey/register/options must default to users.name instead of .leaf libraryName (got ${pkOpts.user?.displayName})`,
+  );
+
   // 11. Account deletion wipes D1 + DO and notifies route.bible social cleanup when ROUTE_BIBLE is bound
   const delAcctRes = await workerDefault.fetch(
     new Request("https://account.route.bible/api/me/account", {

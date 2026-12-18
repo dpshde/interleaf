@@ -364,10 +364,15 @@ async function handlePasskeyRegisterOptions(
   }
   const existing = await verifyBearerOrCookie(env, request);
   const userId = existing ? existing.parsed.userId : newUserId();
-  const displayName =
-    typeof body.name === "string" && body.name.trim()
-      ? body.name.trim().slice(0, 80)
-      : (existing?.library.name ?? "Personal");
+  let displayName =
+    typeof body.name === "string" && body.name.trim() ? body.name.trim().slice(0, 80) : "";
+  if (!displayName && existing) {
+    const userRow = await env.DB.prepare("SELECT name FROM users WHERE id = ?")
+      .bind(userId)
+      .first<{ name: string | null }>();
+    displayName = userRow?.name?.trim() || existing.library.name?.trim() || "Personal";
+  }
+  if (!displayName) displayName = "Personal";
 
   const challenge = b64uEncode(crypto.getRandomValues(new Uint8Array(32)));
   const challengeId = `ch_${b64uEncode(crypto.getRandomValues(new Uint8Array(12)))}`;
@@ -1597,26 +1602,32 @@ async function handleOAuthToken(
       sha256Hex(nextToken.secret),
       sha256Hex(nextRefresh.secret),
     ]);
-    const rotRes = await callUserLeafInternal(env, parsedRefresh.userId, "/_internal/refresh", {
-      clientId,
-      refreshHash,
-      nextSecretHash,
-      nextRefreshHash,
-      ttlSec: OAUTH_GRANT_TTL_SEC,
-      refreshTtlSec: OAUTH_REFRESH_TTL_SEC,
-    });
+    const [rotRes, userRow] = await Promise.all([
+      callUserLeafInternal(env, parsedRefresh.userId, "/_internal/refresh", {
+        clientId,
+        refreshHash,
+        nextSecretHash,
+        nextRefreshHash,
+        ttlSec: OAUTH_GRANT_TTL_SEC,
+        refreshTtlSec: OAUTH_REFRESH_TTL_SEC,
+      }),
+      env.DB.prepare("SELECT name FROM users WHERE id = ?")
+        .bind(parsedRefresh.userId)
+        .first<{ name: string | null }>(),
+    ]);
     if (!rotRes.ok) return json({ error: "invalid_grant" }, 400);
     const rot = (await rotRes.json()) as {
       scopes: string;
       library?: { id: string; name: string };
     };
+    const accountName = userRow?.name?.trim() || rot.library?.name?.trim() || "Personal";
     return json({
       access_token: nextToken.raw,
       refresh_token: nextRefresh.raw,
       token_type: "Bearer",
       expires_in: OAUTH_GRANT_TTL_SEC,
       scope: rot.scopes,
-      user: { id: parsedRefresh.userId, name: rot.library?.name ?? "Personal" },
+      user: { id: parsedRefresh.userId, name: accountName },
     });
   }
 
@@ -1684,7 +1695,7 @@ async function handleOAuthToken(
     refreshTtlSec: OAUTH_REFRESH_TTL_SEC,
   });
   const reg = (await regRes.json()) as { library?: { id: string; name: string } };
-  const libName = reg.library?.name ?? userRow?.name ?? "Personal";
+  const accountName = userRow?.name?.trim() || reg.library?.name?.trim() || "Personal";
 
   return json({
     access_token: token.raw,
@@ -1692,7 +1703,7 @@ async function handleOAuthToken(
     token_type: "Bearer",
     expires_in: OAUTH_GRANT_TTL_SEC,
     scope: row.scopes,
-    user: { id: row.user_id, name: libName },
+    user: { id: row.user_id, name: accountName },
   });
 }
 

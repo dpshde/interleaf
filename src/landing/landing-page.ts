@@ -1166,6 +1166,9 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
   liveAccountClient.subscribe((ev) => {
     if (ev.type === "status" && ev.status) {
       accountStatus = ev.status;
+      if (accountGrant && ev.userName && ev.userName !== accountGrant.userName) {
+        accountGrant = { ...accountGrant, userName: ev.userName };
+      }
       renderAccountUi();
     } else if ((ev.type === "snapshot" || ev.type === "sync_update") && typeof ev.source === "string") {
       personalSource = ev.source;
