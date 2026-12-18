@@ -90,6 +90,7 @@ import {
   renderExportTab,
   renderImportErrorBar,
   renderLayersBar,
+  renderMergeTab,
   renderPasteImportBar,
   renderPendingImportBar,
   renderSkillTab,
@@ -1489,17 +1490,20 @@ export function renderScriptDrawer(
     model.scriptTab === "history" ||
     model.scriptTab === "ir" ||
     model.scriptTab === "spec" ||
+    model.scriptTab === "merge" ||
     hasImportOverlay;
 
   const drillTitle = hasImportOverlay
     ? "Import"
-    : model.scriptTab === "export"
-      ? "Export"
-      : model.scriptTab === "history"
-        ? "Sync & History"
-        : model.scriptTab === "ir"
-          ? "JSON"
-          : "Agent Skill";
+    : model.scriptTab === "merge"
+      ? "Merge .leaf files"
+      : model.scriptTab === "export"
+        ? "Export"
+        : model.scriptTab === "history"
+          ? "Sync & History"
+          : model.scriptTab === "ir"
+            ? "JSON"
+            : "Agent Skill";
 
   const backMsg = model.pasteImportOpen
     ? Msg.ClosePasteImport()
@@ -1507,7 +1511,9 @@ export function renderScriptDrawer(
       ? Msg.CancelImport()
       : model.importError
         ? Msg.DismissImportError()
-        : Msg.SetScriptTab({ tab: "source" });
+        : model.scriptTab === "merge"
+          ? Msg.CloseMergePanel()
+          : Msg.SetScriptTab({ tab: "source" });
 
   const syncSummary = model.accountUserId
     ? model.accountStatus === "connected"
@@ -1653,8 +1659,10 @@ export function renderScriptDrawer(
                 ),
               ),
             )
-          : model.scriptTab === "export"
-            ? renderExportTab(h)
+          : model.scriptTab === "merge"
+            ? renderMergeTab(h, model, tools)
+            : model.scriptTab === "export"
+              ? renderExportTab(h)
             : model.scriptTab === "history"
               ? renderHistoryTab()
               : model.scriptTab === "ir"

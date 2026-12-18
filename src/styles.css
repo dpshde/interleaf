@@ -8125,6 +8125,184 @@ body.is-dock-dragging * {
   color: var(--accent-ink, var(--accent));
 }
 
+.import-fmt-pill.is-ok {
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+
+.leaf-files-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--subtle);
+}
+
+.leaf-files-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.leaf-files-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.leaf-file-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-height: 28px;
+  padding: 2px 6px 2px 8px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.leaf-file-row.is-primary {
+  background: var(--subtle);
+}
+
+.leaf-file-toggle {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--ink-soft);
+  cursor: pointer;
+  text-align: left;
+}
+
+.leaf-file-row.is-active .leaf-file-toggle {
+  color: var(--ink);
+}
+
+.leaf-file-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--border-strong);
+  flex-shrink: 0;
+}
+
+.leaf-file-dot.is-on {
+  background: var(--ok);
+}
+
+.leaf-file-name {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.leaf-file-badge {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  text-transform: uppercase;
+  color: var(--ink-faint);
+}
+
+.leaf-file-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.merge-panel {
+  gap: 10px;
+}
+
+.merge-auto-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.merge-select-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.merge-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.merge-field--inline {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.merge-field-lbl {
+  font-family: var(--font-ui);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-soft);
+}
+
+.merge-select {
+  height: 30px;
+  padding: 0 8px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border-strong);
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  min-width: 0;
+}
+
+.merge-select:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.merge-options-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.merge-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-family: var(--font-ui);
+  font-size: 12px;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.merge-preview-block {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.merge-preview-meta {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-soft);
+}
+
 .import-error-bar {
   display: flex;
   flex-direction: column;

@@ -410,13 +410,15 @@ enum InterleafFFI {
     static func combineDocuments(
         _ files: [(name: String, source: String)],
         extraTags: [String] = [],
-        dedupe: Bool = true
+        dedupe: Bool = true,
+        order: String = "canonical"
     ) -> CombineDocumentsResult {
         let payload: [String: Any] = [
             "files": files.map { ["name": $0.name, "source": $0.source] },
             "options": [
                 "extraTags": extraTags,
                 "dedupe": dedupe,
+                "order": order,
             ],
         ]
         guard let str = encodeJSON(payload) else {

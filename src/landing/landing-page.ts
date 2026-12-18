@@ -23,7 +23,8 @@ import {
 import { evaluateQuery, type QueryResult, type QueryResultItem } from "../core/query";
 import { mergeLeafForSync } from "../core/sync-merge";
 import { initInterleafWasm, isWasmReady } from "../core/wasm-bridge";
-import { hasSemanticLeafChanges } from "../core/workspace";
+import { hasSemanticLeafChanges, normalizeTag } from "../core/workspace";
+import { saveSeparateLeafLayerToIdb } from "../storage";
 import {
   completeYouVersionImport,
   fetchYouVersionConfig,
@@ -251,12 +252,15 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
     apiHost: "api.youversion.com",
   };
   let youversionBusy = false;
+  let yvMergeTagMode: "none" | "youversion" | "custom" = "none";
+  let yvMergeCustomTag = "";
   let youversionReview: {
     readonly kind: "busy" | "ready" | "empty" | "error";
     readonly headline: string;
     readonly details: readonly string[];
     readonly warnings: readonly string[];
     readonly parsedSummary: string | null;
+    readonly savedLeafName: string | null;
     readonly hasArtifacts: boolean;
   } | null = null;
   const isLocalLandingHost =
@@ -1573,7 +1577,9 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
         youversionReview.kind === "busy"
           ? "Importing"
           : youversionReview.kind === "ready"
-            ? "Ready to import"
+            ? youversionReview.savedLeafName
+              ? `Saved as ${youversionReview.savedLeafName}`
+              : "Ready to import"
             : youversionReview.kind === "empty"
               ? "0 notes found"
               : "Import error";
@@ -1586,23 +1592,39 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
       const warningItems = youversionReview.warnings
         .map((line) => `<li class="il-yv-review-warn">${escapeHtml(line)}</li>`)
         .join("");
+      const tagRowHtml = youversionReview.hasArtifacts
+        ? `
+          <div class="il-yv-tag-row" role="group" aria-label="Optional tag when merging into primary .leaf">
+            <span class="il-yv-tag-lbl">Merge tag:</span>
+            <button type="button" class="il-yv-tag-chip" data-yv-tag-mode="none" aria-pressed="${yvMergeTagMode === "none" ? "true" : "false"}">No tags</button>
+            <button type="button" class="il-yv-tag-chip" data-yv-tag-mode="youversion" aria-pressed="${yvMergeTagMode === "youversion" ? "true" : "false"}">#youversion</button>
+            <button type="button" class="il-yv-tag-chip" data-yv-tag-mode="custom" aria-pressed="${yvMergeTagMode === "custom" ? "true" : "false"}">Custom</button>
+            ${
+              yvMergeTagMode === "custom"
+                ? `<input type="text" class="il-yv-tag-input" data-yv-custom-tag placeholder="#custom-tag" value="${escapeHtml(yvMergeCustomTag)}" aria-label="Custom merge tag" />`
+                : ""
+            }
+          </div>
+        `
+        : "";
       const primaryBtn = youversionReview.hasArtifacts
         ? accountGrant
-          ? `<button type="button" class="il-btn-compose" data-action="import-to-account">Import to my .leaf</button>`
-          : `<button type="button" class="il-btn-compose" data-action="signin-and-import">Sign in &amp; import</button>`
+          ? `<button type="button" class="il-btn-compose" data-action="import-to-account">Merge into my .leaf</button>`
+          : `<button type="button" class="il-btn-compose" data-action="signin-and-import">Sign in &amp; merge</button>`
         : youversionReview.kind !== "busy"
           ? `<button type="button" class="il-mini-action" data-action="connect-youversion">Retry YouVersion</button>`
           : "";
       const secondaryBtns = youversionReview.hasArtifacts
         ? `
-          <button type="button" class="il-mini-action" data-action="download-converted">${renderDownloadIconSvg()}Download .leaf</button>
+          <a class="il-mini-action il-yv-open-reader" href="/" data-full-nav="1">Open in Reader</a>
+          <button type="button" class="il-mini-action" data-action="download-converted">${renderDownloadIconSvg()}Download ${escapeHtml(youversionReview.savedLeafName ?? "youversion.leaf")}</button>
           <button type="button" class="il-link-btn" data-action="copy-converted">Copy .leaf</button>
         `
         : "";
       yvReviewEl.innerHTML = `
         <div class="il-yv-review-head">
           <div class="il-yv-review-title-wrap">
-            <span class="il-yv-review-badge">${badgeLabel}</span>
+            <span class="il-yv-review-badge">${escapeHtml(badgeLabel)}</span>
             <strong class="il-yv-review-title">${escapeHtml(youversionReview.headline)}</strong>
           </div>
           ${youversionReview.kind !== "busy" ? `<button type="button" class="il-link-btn" data-action="dismiss-yv-review">Dismiss</button>` : ""}
@@ -1612,6 +1634,7 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
           ${detailItems}
           ${warningItems}
         </ul>
+        ${tagRowHtml}
         ${
           primaryBtn || secondaryBtns
             ? `<div class="il-yv-review-actions">${primaryBtn}${secondaryBtns}</div>`
@@ -1650,6 +1673,7 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
     const readerLink = target.closest<HTMLAnchorElement>('a[href="/"]');
     if (
       readerLink &&
+      readerLink.dataset.fullNav !== "1" &&
       options.onOpenReader &&
       ev.button === 0 &&
       !ev.metaKey &&
@@ -1877,10 +1901,12 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
         withWasm(() => {
           if (!accountGrant) return;
           try {
+            const extraTags = resolveLandingMergeTags();
             const converted = importToLeaf(importInputText, {
               format: "auto",
               filename: importFilename,
               by: userHandleFor(accountGrant),
+              ...(extraTags.length > 0 ? { extraTags } : {}),
             });
             const current = personalSource ?? makeStarterPersonalLeaf(accountGrant.userName);
             const merged = mergeLeafForSync(current, converted.source, null);
@@ -1897,15 +1923,17 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
             }
             importFeedbackKind = "info";
             importFeedbackShowWorkbench = true;
+            const tagNote = extraTags.length > 0 ? ` (${extraTags.join(" ")})` : " (no added tags)";
             importFeedback =
               added > 0
-                ? `Imported ${added} ${added === 1 ? "artifact" : "artifacts"} into ${accountGrant.userName}'s route.bible .leaf.`
+                ? `Merged ${added} ${added === 1 ? "artifact" : "artifacts"}${tagNote} into ${accountGrant.userName}'s route.bible .leaf.`
                 : hasChanges
                   ? `Updated existing entries in ${accountGrant.userName}'s route.bible .leaf.`
                   : `Those entries are already in ${accountGrant.userName}'s .leaf.`;
             setStatus(importFeedback);
             renderAccountUi();
             renderWorkbench(true);
+            renderPortability();
           } catch (err) {
             importFeedbackKind = "error";
             importFeedbackShowWorkbench = false;
@@ -1917,10 +1945,12 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
         stopAutoCycle();
         withWasm(() => {
           try {
+            const extraTags = resolveLandingMergeTags();
             const converted = importToLeaf(importInputText, {
               format: "auto",
               filename: importFilename,
               by: "human:reader",
+              ...(extraTags.length > 0 ? { extraTags } : {}),
             });
             window.sessionStorage.setItem(
               PENDING_IMPORT_STORAGE_KEY,
@@ -1999,6 +2029,17 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
       const active = SYNTAX_ANATOMY.find((item) => item.id === activeAnatomyId) ?? SYNTAX_ANATOMY[0];
       anatomyDraftText = active.sampleLine;
       withWasm(() => renderSyntaxAnatomy());
+      return;
+    }
+
+    const yvTagBtn = target.closest<HTMLElement>("[data-yv-tag-mode]");
+    if (
+      yvTagBtn?.dataset.yvTagMode === "none" ||
+      yvTagBtn?.dataset.yvTagMode === "youversion" ||
+      yvTagBtn?.dataset.yvTagMode === "custom"
+    ) {
+      yvMergeTagMode = yvTagBtn.dataset.yvTagMode;
+      withWasm(() => renderPortability());
       return;
     }
 
@@ -2369,6 +2410,22 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
     });
   });
 
+  function resolveLandingMergeTags(): string[] {
+    if (!youversionReview || yvMergeTagMode === "none") return [];
+    if (yvMergeTagMode === "youversion") return ["#youversion"];
+    const out: string[] = [];
+    for (const part of yvMergeCustomTag.split(/[\s,]+/)) {
+      const t = normalizeTag(part);
+      if (t && !out.includes(t)) out.push(t);
+    }
+    return out;
+  }
+
+  yvReviewEl.addEventListener("input", (ev) => {
+    const inp = (ev.target as HTMLElement | null)?.closest<HTMLInputElement>("[data-yv-custom-tag]");
+    if (inp) yvMergeCustomTag = inp.value;
+  });
+
   function focusPortabilitySection(instant = false): void {
     const portIdx = snapStops.findIndex((el) => el.id === "portability");
     if (isDesktopSnapActive() && portIdx >= 0) {
@@ -2409,6 +2466,7 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
           details: ["No YouVersion data was imported and no token was stored."],
           warnings: [],
           parsedSummary: null,
+          savedLeafName: null,
           hasArtifacts: false,
         };
         importFeedback = "";
@@ -2427,6 +2485,7 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
           ],
           warnings: [],
           parsedSummary: null,
+          savedLeafName: null,
           hasArtifacts: false,
         };
         importFeedback = "";
@@ -2449,6 +2508,7 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
             details: ["No token was stored. You can retry YouVersion OAuth or paste/upload an export below."],
             warnings: [],
             parsedSummary: null,
+            savedLeafName: null,
             hasArtifacts: false,
           };
           renderPortability();
@@ -2460,6 +2520,7 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
             importFilename = "youversion-account.json";
             importInputText = formatYouVersionImportJson(data);
             let parsedSummary: string | null = null;
+            let savedLeafName: string | null = null;
             let hasArtifacts = false;
             try {
               const converted = importToLeaf(importInputText, {
@@ -2473,10 +2534,19 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
                 converted.importedXrefs +
                 converted.importedReads;
               hasArtifacts = total > 0;
+              if (hasArtifacts) {
+                try {
+                  savedLeafName = await saveSeparateLeafLayerToIdb("youversion.leaf", converted.source);
+                } catch {
+                  savedLeafName = "youversion.leaf";
+                }
+              }
               const marksLbl = `${converted.importedMarks} ${converted.importedMarks === 1 ? "highlight" : "highlights"}`;
               const notesLbl = `${converted.importedNotes} ${converted.importedNotes === 1 ? "note" : "notes"}`;
               const skippedPart = converted.skipped > 0 ? ` · ${converted.skipped} skipped` : "";
-              parsedSummary = `Parsed into .leaf (Rust WASM): ${marksLbl} · ${notesLbl}${skippedPart}. Review the .leaf output below and choose whether to import or download.`;
+              parsedSummary = hasArtifacts
+                ? `Saved automatically as a separate ${savedLeafName ?? "youversion.leaf"} file (${marksLbl} · ${notesLbl}${skippedPart}). Open it in Reader as-is, or optionally merge into your primary .leaf below.`
+                : `Parsed into .leaf: ${marksLbl} · ${notesLbl}${skippedPart}.`;
             } catch {
               parsedSummary = "Fetched YouVersion JSON into the converter below.";
             }
@@ -2486,6 +2556,7 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
               details: summary.details,
               warnings: summary.warnings,
               parsedSummary,
+              savedLeafName,
               hasArtifacts,
             };
           } else {
@@ -2495,6 +2566,7 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
               details: summary.details,
               warnings: summary.warnings,
               parsedSummary: "Parsed into .leaf: 0 highlights · 0 notes (nothing to import yet).",
+              savedLeafName: null,
               hasArtifacts: false,
             };
           }

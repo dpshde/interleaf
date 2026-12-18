@@ -16,6 +16,7 @@ import {
   listAccessibleGitHubRepos,
   normalizeRepoFilePath,
   normalizeRepoSlug,
+  sanitizeLayerFilename,
   verifyGitHubToken,
 } from "./core/github-sync";
 import {
@@ -666,7 +667,7 @@ export const CompleteYouVersionImport = Command.make(
       }
       return {
         ok: true,
-        filename: "youversion-account.json",
+        filename: "youversion.leaf",
         jsonText: formatYouVersionImportJson(res.data),
         error: null,
         details: summary.details,
@@ -866,8 +867,43 @@ export interface ImportWasmOutcome {
   readonly warningCount: number;
   readonly warnings: readonly string[];
   readonly details?: readonly string[];
+  readonly autoMountLayer?: boolean;
   readonly error: string | null;
   readonly hint: string | null;
+}
+
+/**
+ * Persists a separate `.leaf` layer non-destructively into the browser's IndexedDB
+ * workspace (used by `/landing` so YouVersion OAuth imports are immediately saved as
+ * a separate `youversion.leaf` file before opening the Reader).
+ */
+export async function saveSeparateLeafLayerToIdb(name: string, source: string): Promise<string> {
+  const cleanName = sanitizeLayerFilename(name);
+  const existing = await loadIdbVault();
+  const baseWs = existing?.workspace;
+  const prevLayers = baseWs?.layers ?? [];
+  const nextLayers: SavedOverlayLayer[] = [
+    ...prevLayers.filter((l) => sanitizeLayerFilename(l.name) !== cleanName),
+    { id: `layer:${cleanName}`, name: cleanName, source, enabled: true },
+  ];
+  const nextWs: SavedWorkspace = baseWs
+    ? { ...baseWs, layers: nextLayers }
+    : {
+        source: "",
+        layers: nextLayers,
+        currentChapter: "ROM.8",
+        translation: "BSB",
+        viewV11n: "eng",
+        layout: "paragraph",
+        marginNotes: "markers",
+        theme: "paper",
+        font: "newsreader",
+        orderMode: "canonical",
+        authorId: "",
+        keybindings: {},
+      };
+  await saveIdbWorkspace(nextWs);
+  return cleanName;
 }
 
 function detectBinaryFileKind(filename: string, content: string): string | null {
@@ -922,9 +958,10 @@ export const ImportWithWasm = Command.make(
       content: Schema.String,
       extraDetails: Schema.optional(Schema.Array(Schema.String)),
       extraWarnings: Schema.optional(Schema.Array(Schema.String)),
+      autoMountLayer: Schema.optional(Schema.Boolean),
     },
   },
-  ({ filename, content, extraDetails, extraWarnings }) =>
+  ({ filename, content, extraDetails, extraWarnings, autoMountLayer }) =>
     Effect.promise<ImportWasmOutcome>(async () => {
       const trimmed = content.trim();
       if (!trimmed) {
@@ -1019,6 +1056,7 @@ export const ImportWithWasm = Command.make(
           warningCount: mergedWarnings.length,
           warnings: mergedWarnings,
           details: mergedDetails,
+          autoMountLayer: Boolean(autoMountLayer),
           error: null,
           hint: null,
         };

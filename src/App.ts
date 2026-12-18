@@ -326,6 +326,8 @@ export const App = AppDef.make({
       ghError: null,
       yvOAuthEnabled: false,
       yvImporting: false,
+      mergeConfig: null,
+      autoImportNotice: null,
       syncEditRev: 0,
       translation: startTranslation,
       viewV11n: saved?.viewV11n ?? "eng",

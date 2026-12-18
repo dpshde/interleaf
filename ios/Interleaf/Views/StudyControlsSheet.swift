@@ -12,6 +12,7 @@ struct StudyControlsSheet: View {
     @State private var expandedCommitIds: Set<String> = []
     @State private var cachedLocalDiffs: [String: LeafDiff] = [:]
     @State private var youVersionOAuthEnabled = false
+    @State private var mergeSheetConfig: ReaderStore.LeafMergeConfig?
     @FocusState private var pasteFocused: Bool
 
     var body: some View {
@@ -122,6 +123,14 @@ struct StudyControlsSheet: View {
         .preferredColorScheme(store.theme.colorScheme)
         .task {
             await refreshYouVersionConfig()
+        }
+        .sheet(isPresented: Binding(
+            get: { mergeSheetConfig != nil },
+            set: { if !$0 { mergeSheetConfig = nil } }
+        )) {
+            if let cfg = mergeSheetConfig {
+                mergeLeafSheet(initial: cfg, palette: p)
+            }
         }
     }
 
@@ -1155,7 +1164,7 @@ struct StudyControlsSheet: View {
             }
 
             HStack(spacing: 8) {
-                Button("Merge into file") { store.commitImportMerge() }
+                Button("Save as .leaf") { store.commitImportLayer() }
                     .font(InterleafFonts.ui(12.5, weight: .semibold))
                     .foregroundStyle(p.bg)
                     .padding(.horizontal, 11)
@@ -1163,7 +1172,7 @@ struct StudyControlsSheet: View {
                     .background(p.accent, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                     .buttonStyle(.plain)
 
-                Button("Mount layer") { store.commitImportLayer() }
+                Button("Merge primary") { store.commitImportMerge() }
                     .font(InterleafFonts.ui(12.5, weight: .semibold))
                     .foregroundStyle(p.ink)
                     .padding(.horizontal, 10)
@@ -1196,42 +1205,162 @@ struct StudyControlsSheet: View {
 
     @ViewBuilder
     private func layersBar(palette p: ThemePalette) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                Text("LAYERS")
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(".LEAF FILES (\(store.layers.count + 1))")
                     .font(InterleafFonts.ui(10.5, weight: .semibold))
+                    .tracking(0.5)
                     .foregroundStyle(p.inkFaint)
-                ForEach(store.layers) { layer in
-                    HStack(spacing: 5) {
-                        Button(layer.name) { store.toggleLayer(layer.id) }
-                            .font(InterleafFonts.mono(11.5, weight: .medium))
-                            .foregroundStyle(layer.enabled ? p.ink : p.inkFaint)
+                Spacer()
+                Button {
+                    InterleafHaptics.tap()
+                    mergeSheetConfig = store.defaultMergeConfig()
+                } label: {
+                    Label("Merge…", systemImage: "arrow.triangle.merge")
+                        .font(InterleafFonts.ui(11.5, weight: .semibold))
+                        .foregroundStyle(p.accentInk)
+                }
+                .buttonStyle(.plain)
+            }
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(store.layers) { layer in
+                        HStack(spacing: 5) {
+                            Button(layer.name) { store.toggleLayer(layer.id) }
+                                .font(InterleafFonts.mono(11.5, weight: .medium))
+                                .foregroundStyle(layer.enabled ? p.ink : p.inkFaint)
+                                .buttonStyle(.plain)
+                            Button {
+                                InterleafHaptics.tap()
+                                mergeSheetConfig = store.defaultMergeConfig(sourceId: layer.id, targetId: ReaderStore.primaryLeafID)
+                            } label: {
+                                Image(systemName: "arrow.triangle.merge")
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(p.inkSoft)
+                            }
                             .buttonStyle(.plain)
-                        Button { store.foldLayerIntoPrimary(layer.id) } label: {
-                            Image(systemName: "arrow.triangle.merge")
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(p.inkSoft)
+                            Button { store.removeLayer(layer.id) } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 10, weight: .bold))
+                                    .foregroundStyle(p.inkFaint)
+                            }
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
-                        Button { store.removeLayer(layer.id) } label: {
-                            Image(systemName: "xmark")
-                                .font(.system(size: 10, weight: .bold))
-                                .foregroundStyle(p.inkFaint)
-                        }
-                        .buttonStyle(.plain)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(layer.enabled ? p.bg : p.subtle, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .stroke(layer.enabled ? p.borderStrong : p.border, lineWidth: 1)
+                        )
                     }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(layer.enabled ? p.bg : p.subtle, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .stroke(layer.enabled ? p.borderStrong : p.border, lineWidth: 1)
-                    )
                 }
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
         }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(p.subtle)
+    }
+
+    @ViewBuilder
+    private func mergeLeafSheet(initial: ReaderStore.LeafMergeConfig, palette p: ThemePalette) -> some View {
+        let cfg = Binding<ReaderStore.LeafMergeConfig>(
+            get: { mergeSheetConfig ?? initial },
+            set: { next in
+                var adjusted = next
+                if adjusted.sourceId == adjusted.targetId {
+                    if let other = store.allLeafFiles.first(where: { $0.id != adjusted.sourceId }) {
+                        adjusted.targetId = other.id
+                    }
+                }
+                if adjusted.sourceId == ReaderStore.primaryLeafID {
+                    adjusted.removeSource = false
+                }
+                mergeSheetConfig = adjusted
+            }
+        )
+        let current = cfg.wrappedValue
+        let preview = store.previewLeafMerge(current)
+        let srcFile = store.allLeafFiles.first(where: { $0.id == current.sourceId })
+
+        NavigationStack {
+            Form {
+                Section("Files") {
+                    Picker("From (.leaf)", selection: cfg.sourceId) {
+                        ForEach(store.allLeafFiles) { f in
+                            Text(f.isPrimary ? "\(f.name) (primary)" : f.name).tag(f.id)
+                        }
+                    }
+                    Picker("Into (.leaf)", selection: cfg.targetId) {
+                        ForEach(store.allLeafFiles) { f in
+                            Text(f.isPrimary ? "\(f.name) (primary)" : f.name).tag(f.id)
+                        }
+                    }
+                }
+
+                Section("Incoming Tags") {
+                    Picker("Tag mode", selection: cfg.tagMode) {
+                        Text("No tags").tag(ReaderStore.LeafMergeTagMode.none)
+                        Text(store.sourceTagForFilename(srcFile?.name ?? "import.leaf")).tag(ReaderStore.LeafMergeTagMode.sourceTag)
+                        Text("Custom").tag(ReaderStore.LeafMergeTagMode.custom)
+                    }
+                    .pickerStyle(.segmented)
+                    if current.tagMode == .custom {
+                        TextField("#youversion #sermon", text: cfg.customTag)
+                            .font(InterleafFonts.mono(13))
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    }
+                }
+
+                Section("Merge Config") {
+                    Toggle("Deduplicate identical artifacts", isOn: cfg.dedupe)
+                    Picker("Order", selection: cfg.order) {
+                        Text("Canonical").tag(OrderMode.canonical)
+                        Text("Recent").tag(OrderMode.recent)
+                        Text("Chronological").tag(OrderMode.chronological)
+                    }
+                    Toggle("Save as new separate .leaf", isOn: cfg.writeAsNewFile)
+                    if current.writeAsNewFile {
+                        TextField("merged-study.leaf", text: cfg.newFileName)
+                            .font(InterleafFonts.mono(13))
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    }
+                    if current.sourceId != ReaderStore.primaryLeafID {
+                        Toggle("Remove \(srcFile?.name ?? "source") after merge", isOn: cfg.removeSource)
+                    }
+                }
+
+                if let preview {
+                    Section("Preview") {
+                        Text("\(preview.outputName) · \(preview.added) merged · \(preview.skippedDuplicates) duplicates skipped · \(preview.appliedTags.isEmpty ? "no added tags" : preview.appliedTags.joined(separator: " "))")
+                            .font(InterleafFonts.mono(11.5))
+                            .foregroundStyle(p.inkSoft)
+                        Text(preview.combinedSource.split(separator: "\n", omittingEmptySubsequences: false).prefix(18).joined(separator: "\n"))
+                            .font(InterleafFonts.mono(11.5))
+                            .foregroundStyle(p.ink)
+                    }
+                }
+            }
+            .navigationTitle("Merge .leaf Files")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { mergeSheetConfig = nil }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(current.writeAsNewFile ? "Create" : "Merge") {
+                        store.executeLeafMerge(current)
+                        mergeSheetConfig = nil
+                    }
+                    .disabled(preview == nil)
+                }
+            }
+        }
+        .tint(p.accent)
+        .preferredColorScheme(store.theme.colorScheme)
     }
 
     @ViewBuilder

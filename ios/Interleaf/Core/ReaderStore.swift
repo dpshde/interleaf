@@ -1368,27 +1368,161 @@ final class ReaderStore {
         InterleafHaptics.warning()
     }
 
-    func foldLayerIntoPrimary(_ id: String) {
-        guard let layer = layers.first(where: { $0.id == id }) else { return }
-        let combined = InterleafFFI.combineDocuments(
-            [(Self.primaryFileName, source), (layer.name, layer.source)],
-            extraTags: [],
-            dedupe: true
-        ).source
-        layers.removeAll { $0.id == id }
-        if isRouteBibleConnected && isAccountWorkspace {
-            isApplyingRemoteSync = true
-            presetId = "account"
-            source = combined
-            isApplyingRemoteSync = false
-            accountSync.sendEdit(combined, forceUnion: true)
-        } else {
-            presetId = "saved"
-            source = combined
+    static let primaryLeafID = "__primary__"
+
+    enum LeafMergeTagMode: String, CaseIterable, Equatable, Sendable {
+        case none
+        case sourceTag
+        case custom
+    }
+
+    struct LeafMergeConfig: Equatable, Sendable {
+        var sourceId: String
+        var targetId: String
+        var tagMode: LeafMergeTagMode = .none
+        var customTag: String = ""
+        var dedupe: Bool = true
+        var order: OrderMode = .canonical
+        var removeSource: Bool = false
+        var writeAsNewFile: Bool = false
+        var newFileName: String = "merged-study.leaf"
+    }
+
+    struct LeafMergePreview: Equatable, Sendable {
+        let sourceName: String
+        let targetName: String
+        let outputName: String
+        let appliedTags: [String]
+        let combinedSource: String
+        let added: Int
+        let skippedDuplicates: Int
+    }
+
+    struct LeafFileDescriptor: Identifiable, Equatable, Sendable {
+        let id: String
+        let name: String
+        let source: String
+        let isPrimary: Bool
+    }
+
+    var allLeafFiles: [LeafFileDescriptor] {
+        [LeafFileDescriptor(id: Self.primaryLeafID, name: Self.primaryFileName, source: source, isPrimary: true)]
+            + layers.map { LeafFileDescriptor(id: $0.id, name: $0.name, source: $0.source, isPrimary: false) }
+    }
+
+    func defaultMergeConfig(sourceId: String? = nil, targetId: String? = nil) -> LeafMergeConfig {
+        let fallbackSource = layers.last?.id ?? Self.primaryLeafID
+        let src = sourceId ?? fallbackSource
+        var dst = targetId ?? (src == Self.primaryLeafID ? fallbackSource : Self.primaryLeafID)
+        if dst == src {
+            dst = layers.first(where: { $0.id != src })?.id ?? Self.primaryLeafID
         }
-        appendCommit(message: "Folded layer \(layer.name)")
+        return LeafMergeConfig(sourceId: src, targetId: dst)
+    }
+
+    func sourceTagForFilename(_ filename: String) -> String {
+        let stem = filename.replacingOccurrences(of: ".leaf", with: "")
+        return parseImportTags(stem).first ?? "#import"
+    }
+
+    func previewLeafMerge(_ config: LeafMergeConfig) -> LeafMergePreview? {
+        let files = allLeafFiles
+        guard let src = files.first(where: { $0.id == config.sourceId }),
+              let dst = files.first(where: { $0.id == config.targetId }),
+              src.id != dst.id
+        else { return nil }
+
+        let appliedTags: [String]
+        switch config.tagMode {
+        case .none:
+            appliedTags = []
+        case .sourceTag:
+            appliedTags = [sourceTagForFilename(src.name)]
+        case .custom:
+            appliedTags = parseImportTags(config.customTag)
+        }
+
+        let preparedSource = appliedTags.isEmpty
+            ? src.source
+            : InterleafFFI.combineDocuments(
+                [(src.name, src.source)],
+                extraTags: appliedTags,
+                dedupe: config.dedupe,
+                order: config.order.rawValue
+            ).source
+
+        let res = InterleafFFI.combineDocuments(
+            [(dst.name, dst.source), (src.name, preparedSource)],
+            extraTags: [],
+            dedupe: config.dedupe,
+            order: config.order.rawValue
+        )
+
+        let rawNew = config.newFileName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanNew: String = {
+            let base = rawNew.isEmpty ? "merged-study.leaf" : rawNew
+            return base.hasSuffix(".leaf") ? base : "\(base).leaf"
+        }()
+
+        return LeafMergePreview(
+            sourceName: src.name,
+            targetName: dst.name,
+            outputName: config.writeAsNewFile ? cleanNew : dst.name,
+            appliedTags: appliedTags,
+            combinedSource: res.source,
+            added: res.added,
+            skippedDuplicates: res.skippedDuplicates
+        )
+    }
+
+    func executeLeafMerge(_ config: LeafMergeConfig) {
+        guard let preview = previewLeafMerge(config) else { return }
+
+        if config.writeAsNewFile {
+            let newName = preview.outputName
+            layers.removeAll { $0.name == newName }
+            layers.append(OverlayLayer(id: "layer:\(newName)", name: newName, source: preview.combinedSource, enabled: true))
+        } else if config.targetId == Self.primaryLeafID {
+            if isRouteBibleConnected && isAccountWorkspace {
+                isApplyingRemoteSync = true
+                presetId = "account"
+                source = preview.combinedSource
+                isApplyingRemoteSync = false
+                accountSync.sendEdit(preview.combinedSource, forceUnion: true)
+            } else {
+                presetId = "saved"
+                source = preview.combinedSource
+            }
+        } else if let idx = layers.firstIndex(where: { $0.id == config.targetId }) {
+            layers[idx] = OverlayLayer(
+                id: layers[idx].id,
+                name: layers[idx].name,
+                source: preview.combinedSource,
+                enabled: true
+            )
+        }
+
+        if config.removeSource && config.sourceId != Self.primaryLeafID {
+            layers.removeAll { $0.id == config.sourceId }
+        }
+
+        let tagNote = preview.appliedTags.isEmpty ? "no added tags" : preview.appliedTags.joined(separator: " ")
+        appendCommit(message: "Merged \(preview.sourceName) into \(preview.outputName) (\(tagNote))")
         InterleafHaptics.success()
-        showToast("Merged \(layer.name) into study.leaf")
+        showToast("Merged into \(preview.outputName)")
+    }
+
+    func foldLayerIntoPrimary(_ id: String) {
+        executeLeafMerge(
+            LeafMergeConfig(
+                sourceId: id,
+                targetId: Self.primaryLeafID,
+                tagMode: .none,
+                dedupe: true,
+                order: .canonical,
+                removeSource: true
+            )
+        )
     }
 
     func pushOmniHistory(_ query: String) {

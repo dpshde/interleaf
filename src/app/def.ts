@@ -66,7 +66,7 @@ export type ViewMode = typeof ViewMode.Type;
 export const DockEdge = Schema.Literals(["bottom", "top", "left", "right"]);
 export type DockEdge = typeof DockEdge.Type;
 
-export const ScriptTab = Schema.Literals(["source", "export", "history", "ir", "spec"]);
+export const ScriptTab = Schema.Literals(["source", "export", "history", "ir", "spec", "merge"]);
 export type ScriptTab = typeof ScriptTab.Type;
 
 export const ScriptScope = Schema.Literals(["chapter", "book", "all"]);
@@ -119,8 +119,30 @@ export const PendingImport = Schema.Struct({
   warningCount: Schema.Number,
   warnings: Schema.Array(Schema.String),
   details: Schema.optional(Schema.Array(Schema.String)),
+  autoMountLayer: Schema.optional(Schema.Boolean),
   error: Schema.NullOr(Schema.String),
   hint: Schema.NullOr(Schema.String),
+});
+
+export const LeafMergeTagModeSchema = Schema.Literals(["none", "source-tag", "custom"]);
+
+export const LeafMergeConfigSchema = Schema.Struct({
+  sourceId: Schema.String,
+  targetId: Schema.String,
+  tagMode: LeafMergeTagModeSchema,
+  customTag: Schema.String,
+  dedupe: Schema.Boolean,
+  order: OrderModeSchema,
+  removeSource: Schema.Boolean,
+  writeAsNewFile: Schema.Boolean,
+  newFileName: Schema.String,
+});
+
+export const AutoImportedNoticeSchema = Schema.Struct({
+  filename: Schema.String,
+  summary: Schema.String,
+  details: Schema.Array(Schema.String),
+  warnings: Schema.Array(Schema.String),
 });
 
 export const ImportErrorState = Schema.Struct({
@@ -350,6 +372,8 @@ export const Model = Schema.Struct({
   // Stateless one-shot YouVersion OAuth import state
   yvOAuthEnabled: Schema.Boolean,
   yvImporting: Schema.Boolean,
+  mergeConfig: Schema.NullOr(LeafMergeConfigSchema),
+  autoImportNotice: Schema.NullOr(AutoImportedNoticeSchema),
   syncEditRev: Schema.Number,
   // Reading preferences & lazy hydration state
   translation: Schema.Literals(["BSB", "KJV"]),
@@ -710,6 +734,25 @@ export const Msg = UiSchema.TaggedEnum({
   ToggleLayer: { id: Schema.String },
   RemoveLayer: { id: Schema.String },
   FoldLayerIntoPrimary: { id: Schema.String },
+  ExportLayerLeaf: { id: Schema.String },
+  OpenMergeLeafPanel: {
+    sourceId: Schema.optional(Schema.String),
+    targetId: Schema.optional(Schema.String),
+  },
+  UpdateMergeConfig: {
+    sourceId: Schema.optional(Schema.String),
+    targetId: Schema.optional(Schema.String),
+    tagMode: Schema.optional(LeafMergeTagModeSchema),
+    customTag: Schema.optional(Schema.String),
+    dedupe: Schema.optional(Schema.Boolean),
+    order: Schema.optional(OrderModeSchema),
+    removeSource: Schema.optional(Schema.Boolean),
+    writeAsNewFile: Schema.optional(Schema.Boolean),
+    newFileName: Schema.optional(Schema.String),
+  },
+  ExecuteLeafMerge: {},
+  CloseMergePanel: {},
+  DismissAutoImportNotice: {},
   CopySkillCurl: {},
   CopySkillMd: {},
   // Account sync, automatic GitHub backup OAuth & IndexedDB vault hydration

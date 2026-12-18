@@ -1595,8 +1595,100 @@ const yvPendingHtml = JSON.stringify(App.view(yvPendingPreview, {}));
 assert(
   yvPendingHtml.includes("Notes API: 1 note fetched") &&
     yvPendingHtml.includes("@JHN.3.16") &&
-    yvPendingHtml.includes("Merge into file"),
-  "Study Controls Import Review must display YouVersion fetch details, parsed .leaf preview, and Merge action",
+    yvPendingHtml.includes("Save as .leaf") &&
+    yvPendingHtml.includes("Merge into primary"),
+  "Study Controls Import Review must display YouVersion fetch details, parsed .leaf preview, Save as .leaf, and Merge into primary",
+);
+
+// Auto-import separate .leaf file (YouVersion OAuth flow) + arbitrary .leaf <-> .leaf merge with custom config
+await ensureStudyTools();
+const autoImported = step(yvHydrated, {
+  _tag: "ImportReady",
+  pending: {
+    ok: true,
+    filename: "youversion.leaf",
+    format: "youversion",
+    leafSource: "v11n eng\n\n@JHN.3.16\n  mark green [tr NIV]\n  note \"Gospel anchor\"",
+    tag: "#youversion",
+    summary: "1 marks · 1 notes",
+    warningCount: 0,
+    warnings: [],
+    details: ["Notes API: 1 note fetched across 1 page."],
+    autoMountLayer: true,
+    error: null,
+    hint: null,
+  },
+}).model;
+assert(
+  autoImported.layers.some((l) => l.name === "youversion.leaf" && l.enabled) &&
+    autoImported.scriptTab === "merge" &&
+    autoImported.mergeConfig?.sourceId === "layer:youversion.leaf" &&
+    autoImported.mergeConfig?.targetId === "__primary__" &&
+    autoImported.mergeConfig?.tagMode === "none",
+  "Auto-mounted YouVersion import must save as separate youversion.leaf and open Merge panel defaulting to no added tags",
+);
+const mergePanelHtml = JSON.stringify(App.view(autoImported, {}));
+assert(
+  mergePanelHtml.includes("Saved as youversion.leaf") &&
+    mergePanelHtml.includes("No tags") &&
+    mergePanelHtml.includes("#youversion") &&
+    mergePanelHtml.includes("Keep separate"),
+  "Merge panel must display auto-saved banner, No tags / #youversion / Custom tag choices, and Keep separate",
+);
+
+// Add a second separate .leaf file and merge youversion.leaf -> logos.leaf with custom tag while keeping source
+const withSecondLeaf = step(autoImported, {
+  _tag: "ImportReady",
+  pending: {
+    ok: true,
+    filename: "logos.leaf",
+    format: "logos",
+    leafSource: "v11n eng\n\n@PSA.23.1\n  mark gold\n  note \"Shepherd psalm\"",
+    tag: "",
+    summary: "1 marks · 1 notes",
+    warningCount: 0,
+    warnings: [],
+    autoMountLayer: true,
+    error: null,
+    hint: null,
+  },
+}).model;
+const configuredCrossLeaf = step(withSecondLeaf, {
+  _tag: "UpdateMergeConfig",
+  sourceId: "layer:youversion.leaf",
+  targetId: "layer:logos.leaf",
+  tagMode: "custom",
+  customTag: "#from-yv",
+  removeSource: false,
+  writeAsNewFile: false,
+}).model;
+const mergedCrossLeaf = step(configuredCrossLeaf, { _tag: "ExecuteLeafMerge" }).model;
+const updatedLogos = mergedCrossLeaf.layers.find((l) => l.name === "logos.leaf");
+const keptYv = mergedCrossLeaf.layers.find((l) => l.name === "youversion.leaf");
+assert(
+  Boolean(updatedLogos && updatedLogos.source.includes("@JHN.3.16") && updatedLogos.source.includes("#from-yv") && updatedLogos.source.includes("@PSA.23.1")),
+  "Merging separate .leaf into another separate .leaf must preserve target artifacts and apply custom tag to source only",
+);
+assert(
+  Boolean(keptYv && !keptYv.source.includes("#from-yv")),
+  "Keeping separate source file must leave youversion.leaf untouched",
+);
+
+// Merge with No tags into a brand-new separate .leaf file
+const configuredNewFile = step(
+  step(mergedCrossLeaf, { _tag: "OpenMergeLeafPanel", sourceId: "layer:youversion.leaf", targetId: "__primary__" }).model,
+  {
+    _tag: "UpdateMergeConfig",
+    tagMode: "none",
+    writeAsNewFile: true,
+    newFileName: "combined-study.leaf",
+  },
+).model;
+const createdNewFile = step(configuredNewFile, { _tag: "ExecuteLeafMerge" }).model;
+const combinedLayer = createdNewFile.layers.find((l) => l.name === "combined-study.leaf");
+assert(
+  Boolean(combinedLayer && combinedLayer.source.includes("@JHN.3.16") && !combinedLayer.source.includes("#youversion")),
+  "Merging with tagMode=none and writeAsNewFile=true must create a new separate .leaf with no added import tag",
 );
 
 console.log(`PASS verify-app (${assertions} assertions)`);

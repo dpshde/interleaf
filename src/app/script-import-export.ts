@@ -1,6 +1,13 @@
 import { Command } from "effect/ui";
 import type { Html } from "effect/ui/html";
 import { sanitizeLayerFilename } from "../core/github-sync";
+import {
+  computeLeafMergePreview,
+  defaultLeafMergeConfig,
+  executeLeafMerge,
+  listAllLeafFiles,
+  PRIMARY_LEAF_ID,
+} from "../core/leaf-merge";
 import { parseDocument } from "../core/parser";
 import {
   CopySkillFromUrl,
@@ -13,6 +20,7 @@ import {
   ExportMarkdownFile,
   ImportLeafFile,
   ImportWithWasm,
+  LoadStudyTools,
   StartYouVersionOAuth,
 } from "../storage";
 import { getStudyTools } from "../study-tools-loader";
@@ -70,6 +78,12 @@ export type ScriptImportExportMsgTag =
   | "ToggleLayer"
   | "RemoveLayer"
   | "FoldLayerIntoPrimary"
+  | "ExportLayerLeaf"
+  | "OpenMergeLeafPanel"
+  | "UpdateMergeConfig"
+  | "ExecuteLeafMerge"
+  | "CloseMergePanel"
+  | "DismissAutoImportNotice"
   | "CopySkillCurl"
   | "CopySkillMd"
   | "SkillMdLoaded";
@@ -197,6 +211,7 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
         content: jsonText,
         extraDetails: [...details],
         extraWarnings: [...warnings],
+        autoMountLayer: true,
       }).pipe(
         Command.map((pending) => Msg.ImportReady({ pending })),
       ),
@@ -256,31 +271,72 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
       ),
     );
   },
-  ImportReady: ($, { pending }) =>
-    pending.ok
-      ? $.evolve({
-          pendingImport: pending,
-          importError: null,
-          pasteImportOpen: false,
-          pasteImportDraft: "",
+  ImportReady: ($, { pending }) => {
+    if (!pending.ok) {
+      return $.evolve({
+        pendingImport: null,
+        importError: {
+          filename: pending.filename,
+          format: pending.format,
+          error: pending.error ?? `Could not import "${pending.filename}".`,
+          hint:
+            pending.hint ??
+            "Supported formats: .leaf, route.bible (.leaf, .jsonl), Obsidian/Markdown (.md), HTML (.html), Olive Tree/Readwise CSV, YouVersion, Logos, TSK, and JSON.",
+          warnings: [...pending.warnings],
+        },
+        openPanel: "script",
+        scriptTab: "source",
+      });
+    }
+
+    if (pending.autoMountLayer) {
+      const layerName = sanitizeLayerFilename(
+        pending.filename.endsWith(".leaf")
+          ? pending.filename
+          : `${pending.filename.replace(/\.[^.]+$/, "")}.leaf`,
+      );
+      const layerId = `layer:${layerName}`;
+      const nextLayers = [
+        ...$.model.layers.filter((l) => sanitizeLayerFilename(l.name) !== layerName),
+        { id: layerId, name: layerName, source: pending.leafSource, enabled: true },
+      ];
+      const mergeConfig = defaultLeafMergeConfig(nextLayers, layerId, PRIMARY_LEAF_ID);
+      const extraCmds = getStudyTools()
+        ? []
+        : [LoadStudyTools.make().pipe(Command.map(() => Msg.DataHydrated()))];
+      return commitSourceChange(
+        $,
+        {
+          layers: nextLayers,
+          ...CLEAR_IMPORT_STATE,
           openPanel: "script",
-          scriptTab: "source",
-          dataRev: $.model.dataRev + 1,
-        })
-      : $.evolve({
-          pendingImport: null,
-          importError: {
-            filename: pending.filename,
-            format: pending.format,
-            error: pending.error ?? `Could not import "${pending.filename}".`,
-            hint:
-              pending.hint ??
-              "Supported formats: .leaf, route.bible (.leaf, .jsonl), Obsidian/Markdown (.md), HTML (.html), Olive Tree/Readwise CSV, YouVersion, Logos, TSK, and JSON.",
+          scriptTab: "merge",
+          mergeConfig,
+          autoImportNotice: {
+            filename: layerName,
+            summary: pending.summary,
+            details: [...(pending.details ?? [])],
             warnings: [...pending.warnings],
           },
-          openPanel: "script",
-          scriptTab: "source",
-        }),
+          dataRev: $.model.dataRev + 1,
+        },
+        {
+          commitSummary: `Import separate file ${layerName} (${pending.format})`,
+          extraCmds,
+        },
+      );
+    }
+
+    return $.evolve({
+      pendingImport: pending,
+      importError: null,
+      pasteImportOpen: false,
+      pasteImportDraft: "",
+      openPanel: "script",
+      scriptTab: "source",
+      dataRev: $.model.dataRev + 1,
+    });
+  },
   SetImportTag: ($, { tag }) =>
     $.model.pendingImport
       ? $.evolve({ pendingImport: { ...$.model.pendingImport, tag } })
@@ -315,7 +371,7 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
     return commitSourceChange(
       $,
       { layers: nextLayers, ...CLEAR_IMPORT_STATE },
-      { commitSummary: `Mount layer ${layerName}` },
+      { commitSummary: `Save separate file ${layerName}` },
     );
   },
   CommitImportReplace: ($) => {
@@ -339,36 +395,101 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
     const nextLayers = $.model.layers.map((l) => (l.id === id ? { ...l, enabled: !l.enabled } : l));
     return $.evolve({ layers: nextLayers }).run(persistCmd({ ...$.model, layers: nextLayers }));
   },
-  RemoveLayer: ($, { id }) =>
-    commitSourceChange($, { layers: $.model.layers.filter((l) => l.id !== id) }),
+  RemoveLayer: ($, { id }) => {
+    const nextLayers = $.model.layers.filter((l) => l.id !== id);
+    const nextMerge =
+      $.model.mergeConfig &&
+      ($.model.mergeConfig.sourceId === id || $.model.mergeConfig.targetId === id)
+        ? nextLayers.length > 0
+          ? defaultLeafMergeConfig(nextLayers)
+          : null
+        : $.model.mergeConfig;
+    return commitSourceChange($, {
+      layers: nextLayers,
+      mergeConfig: nextMerge,
+      ...(nextLayers.length === 0 && $.model.scriptTab === "merge" ? { scriptTab: "source" as const } : {}),
+    });
+  },
   FoldLayerIntoPrimary: ($, { id }) => {
     const target = $.model.layers.find((l) => l.id === id);
+    if (!target) return $.model;
+    const cfg = defaultLeafMergeConfig($.model.layers, target.id, PRIMARY_LEAF_ID);
+    const step = $.evolve({
+      openPanel: "script",
+      scriptTab: "merge",
+      mergeConfig: cfg,
+      autoImportNotice: null,
+    });
+    return getStudyTools()
+      ? step
+      : step.run(LoadStudyTools.make().pipe(Command.map(() => Msg.DataHydrated())));
+  },
+  ExportLayerLeaf: ($, { id }) => {
+    const target = $.model.layers.find((l) => l.id === id);
+    if (!target) return $.model;
+    return $.run(ExportLeafFile.make({ filename: target.name, source: target.source }));
+  },
+  OpenMergeLeafPanel: ($, { sourceId, targetId }) => {
+    if ($.model.layers.length === 0) return $.model;
+    const cfg = defaultLeafMergeConfig($.model.layers, sourceId, targetId);
+    const step = $.evolve({
+      openPanel: "script",
+      scriptTab: "merge",
+      mergeConfig: cfg,
+      autoImportNotice: null,
+    });
+    return getStudyTools()
+      ? step
+      : step.run(LoadStudyTools.make().pipe(Command.map(() => Msg.DataHydrated())));
+  },
+  UpdateMergeConfig: ($, patch) => {
+    const base = $.model.mergeConfig ?? defaultLeafMergeConfig($.model.layers);
+    let nextSourceId = patch.sourceId ?? base.sourceId;
+    let nextTargetId = patch.targetId ?? base.targetId;
+    if (nextSourceId === nextTargetId) {
+      if (patch.sourceId !== undefined) {
+        nextTargetId = base.sourceId !== nextSourceId ? base.sourceId : PRIMARY_LEAF_ID;
+      } else if (patch.targetId !== undefined) {
+        nextSourceId = base.targetId !== nextTargetId ? base.targetId : PRIMARY_LEAF_ID;
+      }
+    }
+    return $.evolve({
+      mergeConfig: {
+        ...base,
+        ...patch,
+        sourceId: nextSourceId,
+        targetId: nextTargetId,
+        removeSource:
+          nextSourceId === PRIMARY_LEAF_ID ? false : (patch.removeSource ?? base.removeSource),
+      },
+    });
+  },
+  ExecuteLeafMerge: ($) => {
+    const cfg = $.model.mergeConfig;
     const tools = getStudyTools();
-    if (!target || !tools) return $.model;
-    const layerTag = tools.tagFromFilename(target.name);
-    const taggedLayer = layerTag
-      ? tools.combineDocumentsToSource([{ name: target.name, source: target.source }], {
-          extraTags: [layerTag],
-          dedupe: true,
-        }).source
-      : target.source;
-    const combined = tools.combineDocumentsToSource(
-      [
-        { name: PRIMARY_FILE_NAME, source: $.model.source },
-        { name: target.name, source: taggedLayer },
-      ],
-      { dedupe: true },
-    ).source;
+    if (!cfg || !tools) return $.model;
+    const outcome = executeLeafMerge(PRIMARY_LEAF_ID ? PRIMARY_FILE_NAME : PRIMARY_FILE_NAME, $.model.source, $.model.layers, cfg, tools);
+    if (!outcome.ok) return $.model;
     return commitSourceChange(
       $,
       {
-        source: combined,
-        presetId: "saved",
-        layers: $.model.layers.filter((l) => l.id !== id),
+        source: outcome.nextPrimarySource,
+        layers: [...outcome.nextLayers],
+        presetId: outcome.nextPrimarySource !== $.model.source ? "saved" : $.model.presetId,
+        scriptTab: "source",
+        mergeConfig: null,
+        autoImportNotice: null,
       },
-      { commitSummary: `Fold layer ${target.name} into primary file` },
+      { commitSummary: outcome.commitSummary },
     );
   },
+  CloseMergePanel: ($) =>
+    $.evolve({
+      scriptTab: "source",
+      mergeConfig: null,
+      autoImportNotice: null,
+    }),
+  DismissAutoImportNotice: ($) => $.evolve({ autoImportNotice: null }),
   CopySkillCurl: ($) =>
     $.evolve({ copiedItem: "curl" }).run(CopyToClipboard.make({ text: SKILL_INSTALL_CURL })),
   CopySkillMd: ($) =>
@@ -574,20 +695,20 @@ export function renderPendingImportBar(
       h.button
         .class("drop-pill is-active")
         .attr("type", "button")
-        .attr(
-          "title",
-          activeTags.length > 0
-            ? `Merge into your .leaf file tagged ${activeTags.join(" ")}`
-            : "Merge into your .leaf file without adding a tag",
-        )
-        .on("click", Msg.CommitImportMerge())
-        .children("Merge into file"),
+        .attr("title", "Save as a separate .leaf file (toggleable & mergeable anytime)")
+        .on("click", Msg.CommitImportLayer())
+        .children("Save as .leaf"),
       h.button
         .class("drop-pill")
         .attr("type", "button")
-        .attr("title", "Keep separate as a toggleable overlay layer")
-        .on("click", Msg.CommitImportLayer())
-        .children("Mount layer"),
+        .attr(
+          "title",
+          activeTags.length > 0
+            ? `Merge into ${PRIMARY_FILE_NAME} tagged ${activeTags.join(" ")}`
+            : `Merge into ${PRIMARY_FILE_NAME} without adding a tag`,
+        )
+        .on("click", Msg.CommitImportMerge())
+        .children("Merge into primary"),
       h.button
         .class("drop-pill")
         .attr("type", "button")
@@ -604,31 +725,252 @@ export function renderPendingImportBar(
 
 export function renderLayersBar(h: Html.H<Msg>, model: Model) {
   if (model.layers.length === 0) return null;
-  return h.div.class("layers-bar").children(
-    h.span.class("layers-label").children("Layers"),
-    ...model.layers.map((layer) =>
-      h.span.key(layer.id).class("layer-chip", layer.enabled && "is-active").children(
-        h.button
-          .class("layer-toggle")
-          .attr("type", "button")
-          .attr("title", layer.enabled ? "Click to hide layer" : "Click to show layer")
-          .on("click", Msg.ToggleLayer({ id: layer.id }))
-          .children(layer.name),
-        h.button
-          .class("layer-act")
-          .attr("type", "button")
-          .attr("aria-label", `Merge layer ${layer.name} into study file`)
-          .attr("title", "Merge this layer into your single .leaf file (tagged by filename)")
-          .on("click", Msg.FoldLayerIntoPrimary({ id: layer.id }))
-          .children(icon(h, I.gitMerge, 12)),
-        h.button
-          .class("layer-act")
-          .attr("type", "button")
-          .attr("aria-label", `Remove layer ${layer.name}`)
-          .attr("title", `Remove layer ${layer.name}`)
-          .on("click", Msg.RemoveLayer({ id: layer.id }))
-          .children(icon(h, I.close, 11)),
+  return h.div.class("leaf-files-bar").children(
+    h.div.class("leaf-files-head").children(
+      h.span.class("layers-label").children(`.leaf files (${model.layers.length + 1})`),
+      h.button
+        .class("slip-inline-btn")
+        .attr("type", "button")
+        .attr("title", "Merge any .leaf file into another with custom tags, dedupe, and ordering")
+        .on("click", Msg.OpenMergeLeafPanel({}))
+        .children(icon(h, I.gitMerge, 12), "Merge…"),
+    ),
+    h.div.class("leaf-files-list").children(
+      h.div.class("leaf-file-row is-primary").children(
+        h.span.class("leaf-file-name").children(PRIMARY_FILE_NAME),
+        h.span.class("leaf-file-badge").children("Primary"),
       ),
+      ...model.layers.map((layer) =>
+        h.div.key(layer.id).class("leaf-file-row", layer.enabled && "is-active").children(
+          h.button
+            .class("leaf-file-toggle")
+            .attr("type", "button")
+            .attr("title", layer.enabled ? "Hide this .leaf file in Reader" : "Show this .leaf file in Reader")
+            .on("click", Msg.ToggleLayer({ id: layer.id }))
+            .children(
+              h.span.class("leaf-file-dot", layer.enabled && "is-on").attr("aria-hidden", "true"),
+              h.span.class("leaf-file-name").children(layer.name),
+            ),
+          h.span.class("leaf-file-actions").children(
+            h.button
+              .class("layer-act")
+              .attr("type", "button")
+              .attr("aria-label", `Merge ${layer.name} into another .leaf file`)
+              .attr("title", `Configure merge from ${layer.name}`)
+              .on("click", Msg.OpenMergeLeafPanel({ sourceId: layer.id, targetId: PRIMARY_LEAF_ID }))
+              .children(icon(h, I.gitMerge, 12)),
+            h.button
+              .class("layer-act")
+              .attr("type", "button")
+              .attr("aria-label", `Download ${layer.name}`)
+              .attr("title", `Download ${layer.name}`)
+              .on("click", Msg.ExportLayerLeaf({ id: layer.id }))
+              .children(icon(h, I.download, 12)),
+            h.button
+              .class("layer-act")
+              .attr("type", "button")
+              .attr("aria-label", `Remove ${layer.name}`)
+              .attr("title", `Remove ${layer.name}`)
+              .on("click", Msg.RemoveLayer({ id: layer.id }))
+              .children(icon(h, I.close, 11)),
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+export function renderMergeTab(h: Html.H<Msg>, model: Model, tools: StudyTools | null) {
+  if (model.layers.length === 0) {
+    return h.div.class("import-bar").children(
+      h.div.class("import-error-msg").children("Import or add another .leaf file first to merge files."),
+    );
+  }
+
+  const allFiles = listAllLeafFiles(PRIMARY_FILE_NAME, model.source, model.layers);
+  const cfg = model.mergeConfig ?? defaultLeafMergeConfig(model.layers);
+  const srcFile = allFiles.find((f) => f.id === cfg.sourceId) ?? allFiles[1] ?? allFiles[0];
+  const srcTag =
+    (tools?.tagFromFilename ?? ((n: string) => fallbackNormalizeTag(n.replace(/\.[^.]+$/, ""))))(
+      srcFile.name,
+    ) ?? "#import";
+
+  const preview = tools
+    ? computeLeafMergePreview(PRIMARY_FILE_NAME, model.source, model.layers, cfg, tools)
+    : null;
+  const previewLines = preview?.ok ? preview.combinedSource.split("\n") : [];
+  const maxPreviewLines = 22;
+  const previewSnippet =
+    previewLines.length > maxPreviewLines
+      ? `${previewLines.slice(0, maxPreviewLines).join("\n")}\n… (${previewLines.length - maxPreviewLines} more lines)`
+      : (preview?.combinedSource ?? "");
+
+  return h.div.class("import-bar merge-panel").children(
+    model.autoImportNotice
+      ? h.div.class("merge-auto-banner").children(
+          h.div.class("import-bar-head").children(
+            h.span.class("import-bar-title").children(
+              `Saved as ${model.autoImportNotice.filename} `,
+              h.span.class("import-fmt-pill is-ok").children("separate .leaf"),
+            ),
+            h.span.class("import-bar-meta").children(model.autoImportNotice.summary),
+          ),
+          h.div.class("import-report-list").children(
+            ...model.autoImportNotice.details.map((line, i) =>
+              h.div.key(`amd:${i}`).class("import-report-line").children(line),
+            ),
+            ...model.autoImportNotice.warnings.map((line, i) =>
+              h.div.key(`amw:${i}`).class("import-report-line is-warn").children(line),
+            ),
+          ),
+        )
+      : null,
+
+    h.div.class("merge-select-grid").children(
+      h.label.class("merge-field").children(
+        h.span.class("merge-field-lbl").children("From (.leaf)"),
+        h.select
+          .class("merge-select")
+          .value(cfg.sourceId)
+          .on("change", ({ value }) => Msg.UpdateMergeConfig({ sourceId: value }))
+          .children(
+            ...allFiles.map((f) =>
+              h.option
+                .key(`msrc:${f.id}`)
+                .attr("value", f.id)
+                .children(f.isPrimary ? `${f.name} (primary)` : f.name),
+            ),
+          ),
+      ),
+      h.label.class("merge-field").children(
+        h.span.class("merge-field-lbl").children("Into (.leaf)"),
+        h.select
+          .class("merge-select")
+          .value(cfg.targetId)
+          .on("change", ({ value }) => Msg.UpdateMergeConfig({ targetId: value }))
+          .children(
+            ...allFiles.map((f) =>
+              h.option
+                .key(`mdst:${f.id}`)
+                .attr("value", f.id)
+                .children(f.isPrimary ? `${f.name} (primary)` : f.name),
+            ),
+          ),
+      ),
+    ),
+
+    h.div.class("import-tag-section").children(
+      h.div
+        .class("import-tag-presets")
+        .attr("role", "group")
+        .attr("aria-label", "Incoming artifact tags")
+        .children(
+          h.span.class("import-tag-lbl").children("Tag"),
+          h.button
+            .class("import-tag-chip", cfg.tagMode === "none" && "is-active")
+            .attr("type", "button")
+            .on("click", Msg.UpdateMergeConfig({ tagMode: "none" }))
+            .children("No tags"),
+          h.button
+            .class("import-tag-chip", cfg.tagMode === "source-tag" && "is-active")
+            .attr("type", "button")
+            .on("click", Msg.UpdateMergeConfig({ tagMode: "source-tag" }))
+            .children(srcTag),
+          h.button
+            .class("import-tag-chip", cfg.tagMode === "custom" && "is-active")
+            .attr("type", "button")
+            .on("click", Msg.UpdateMergeConfig({ tagMode: "custom" }))
+            .children("Custom"),
+        ),
+      cfg.tagMode === "custom"
+        ? h.input
+            .class("import-tag-input")
+            .attr("type", "text")
+            .attr("aria-label", "Custom merge tags")
+            .attr("placeholder", "#youversion #sermon")
+            .value(cfg.customTag)
+            .on("input", ({ value }) => Msg.UpdateMergeConfig({ customTag: value }))
+        : null,
+    ),
+
+    h.div.class("merge-options-grid").children(
+      h.label.class("merge-check").children(
+        h.input
+          .attr("type", "checkbox")
+          .prop("checked", cfg.dedupe)
+          .on("change", () => Msg.UpdateMergeConfig({ dedupe: !cfg.dedupe })),
+        h.span.children("Deduplicate identical artifacts"),
+      ),
+      h.label.class("merge-field merge-field--inline").children(
+        h.span.class("merge-field-lbl").children("Order"),
+        h.select
+          .class("merge-select")
+          .value(cfg.order)
+          .on("change", ({ value }) =>
+            Msg.UpdateMergeConfig({
+              order: value === "recent" || value === "chronological" ? value : "canonical",
+            }),
+          )
+          .children(
+            h.option.attr("value", "canonical").children("Canonical"),
+            h.option.attr("value", "recent").children("Recent"),
+            h.option.attr("value", "chronological").children("Chronological"),
+          ),
+      ),
+      h.label.class("merge-check").children(
+        h.input
+          .attr("type", "checkbox")
+          .prop("checked", cfg.writeAsNewFile)
+          .on("change", () => Msg.UpdateMergeConfig({ writeAsNewFile: !cfg.writeAsNewFile })),
+        h.span.children("Save result as a new separate .leaf file"),
+      ),
+      cfg.writeAsNewFile
+        ? h.input
+            .class("import-tag-input")
+            .attr("type", "text")
+            .attr("aria-label", "New merged .leaf filename")
+            .attr("placeholder", "merged-study.leaf")
+            .value(cfg.newFileName)
+            .on("input", ({ value }) => Msg.UpdateMergeConfig({ newFileName: value }))
+        : null,
+      cfg.sourceId !== PRIMARY_LEAF_ID
+        ? h.label.class("merge-check").children(
+            h.input
+              .attr("type", "checkbox")
+              .prop("checked", cfg.removeSource)
+              .on("change", () => Msg.UpdateMergeConfig({ removeSource: !cfg.removeSource })),
+            h.span.children(`Remove ${srcFile.name} after merge`),
+          )
+        : null,
+    ),
+
+    preview
+      ? preview.ok
+        ? h.div.class("merge-preview-block").children(
+            h.div.class("merge-preview-meta").children(
+              `Preview -> ${preview.outputName} · ${preview.added} merged · ${preview.skippedDuplicates} duplicates skipped · ${preview.appliedTags.length > 0 ? preview.appliedTags.join(" ") : "no added tags"}`,
+            ),
+            h.pre.class("import-preview-pre").children(previewSnippet),
+          )
+        : h.div.class("import-report-line is-warn").children(preview.error ?? "Choose two different .leaf files.")
+      : h.div.class("import-report-line").children("Loading Rust WASM merge preview…"),
+
+    h.div.class("import-bar-controls").children(
+      h.button
+        .class("drop-pill is-active")
+        .attr("type", "button")
+        .prop("disabled", !preview?.ok)
+        .on("click", Msg.ExecuteLeafMerge())
+        .children(
+          cfg.writeAsNewFile
+            ? `Create ${preview?.outputName ?? "merged.leaf"}`
+            : `Merge into ${preview?.outputName ?? "target"}`,
+        ),
+      h.button
+        .class("drop-pill")
+        .attr("type", "button")
+        .on("click", Msg.CloseMergePanel())
+        .children(model.autoImportNotice ? "Keep separate" : "Cancel"),
     ),
   );
 }

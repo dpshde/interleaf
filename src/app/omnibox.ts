@@ -1003,6 +1003,24 @@ function computeOmniEntries(model: Model): OmniEntriesResult {
           },
         ]
       : []),
+    ...(model.layers.length > 0
+      ? [
+          {
+            match: ["merge", "combine", "leaf", "files", "layers", "dedupe", "tag", "youversion"],
+            entry: {
+              id: "a:merge-leaf-files",
+              kind: "action" as const,
+              badge: "",
+              icon: "gitMerge" as const,
+              ctaLabel: "Merge",
+              section: "Actions",
+              title: "Merge .leaf files",
+              subtitle: "Combine any .leaf file into another with custom tags, dedupe, and order",
+              action: Msg.OpenMergeLeafPanel({}),
+            },
+          },
+        ]
+      : []),
     {
       match: ["graph", "xref", "xrefs", "network", "canvas", "mermaid", "map", "visual", "history", "timeline"],
       entry: {

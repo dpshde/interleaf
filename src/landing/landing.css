@@ -2904,6 +2904,66 @@ body {
   flex-wrap: wrap;
 }
 
+.il-yv-open-reader {
+  text-decoration: none;
+}
+
+.il-yv-tag-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.il-yv-tag-lbl {
+  font-family: var(--w-font-mono);
+  font-size: 11.5px;
+  color: var(--w-fade);
+}
+
+.il-yv-tag-chip {
+  height: 26px;
+  padding: 0 9px;
+  border-radius: var(--w-rad-xs);
+  border: 1px solid rgba(26, 26, 26, 0.24);
+  background: transparent;
+  color: var(--w-sumi);
+  font-family: var(--w-font-mono);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.il-yv-tag-chip[aria-pressed="true"] {
+  background: var(--w-sumi-surface);
+  border-color: var(--w-sumi-surface);
+  color: var(--w-sumi-text);
+}
+
+.il-yv-tag-chip:focus-visible {
+  outline: none;
+  border-color: var(--w-vermilion);
+  box-shadow: inset 0 0 0 1px var(--w-vermilion);
+}
+
+.il-yv-tag-input {
+  height: 26px;
+  width: 140px;
+  padding: 0 8px;
+  border-radius: var(--w-rad-xs);
+  border: 1px solid rgba(26, 26, 26, 0.24);
+  background: #fffefa;
+  color: var(--w-sumi);
+  font-family: var(--w-font-mono);
+  font-size: 12px;
+}
+
+.il-yv-tag-input:focus-visible {
+  outline: none;
+  border-color: var(--w-vermilion);
+  box-shadow: inset 0 0 0 1px var(--w-vermilion);
+}
+
 /* SECTION 6: PROVENANCE TRUST BAND ON VERMILION */
 .il-provenance-band {
   padding: clamp(56px, 7vw, 92px) clamp(24px, 5vw, 72px);
