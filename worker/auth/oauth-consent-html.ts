@@ -16,6 +16,7 @@ export interface OAuthInitialUser {
   id: string;
   name?: string | null;
   email?: string | null;
+  avatarUrl?: string | null;
 }
 
 const GRANT_DAYS = 90;
@@ -61,7 +62,7 @@ const ICONS: Record<ConsentIcon | "check" | "x", string> = {
   x: "M205.66,194.34a8,8,0,0,1-11.32,11.32L128,139.31,61.66,205.66a8,8,0,0,1-11.32-11.32L116.69,128,50.34,61.66A8,8,0,0,1,61.66,50.34L128,116.69l66.34-66.35a8,8,0,0,1,11.32,11.32L139.31,128Z",
 };
 
-const ROUTE_BIBLE_MARK_SVG = `<svg viewBox="0 0 100 100" width="26" height="26" aria-hidden="true" focusable="false"><path d="M32.5 32.5 L45 45 L45 35 L55 35 L55 45 L67.5 32.5 L52.828 17.828 A4 4 0 0 0 47.172 17.828 Z" fill="#8FA37A"/><path d="M67.5 32.5 L55 45 L65 45 L65 55 L55 55 L67.5 67.5 L82.172 52.828 A4 4 0 0 0 82.172 47.172 Z" fill="#C9A24E"/><path d="M67.5 67.5 L55 55 L55 58 L57.111 72.247 A2.5 2.5 0 0 0 61.352 73.648 Z" fill="#4D3C22"/><path d="M32.5 67.5 L38.648 73.648 A2.5 2.5 0 0 0 42.889 72.247 L45 58 L45 55 Z" fill="#4D3C22"/><path d="M32.5 67.5 L45 55 L35 55 L35 45 L45 45 L32.5 32.5 L17.828 47.172 A4 4 0 0 0 17.828 52.828 Z" fill="#C9A24E"/></svg>`;
+const ROUTE_BIBLE_MARK_SVG = `<svg viewBox="0 0 100 100" width="38" height="38" aria-hidden="true" focusable="false"><path d="M32.5 32.5 L45 45 L45 35 L55 35 L55 45 L67.5 32.5 L52.828 17.828 A4 4 0 0 0 47.172 17.828 Z" fill="#8FA37A"/><path d="M67.5 32.5 L55 45 L65 45 L65 55 L55 55 L67.5 67.5 L82.172 52.828 A4 4 0 0 0 82.172 47.172 Z" fill="#C9A24E"/><path d="M67.5 67.5 L55 55 L55 58 L57.111 72.247 A2.5 2.5 0 0 0 61.352 73.648 Z" fill="#4D3C22"/><path d="M32.5 67.5 L38.648 73.648 A2.5 2.5 0 0 0 42.889 72.247 L45 58 L45 55 Z" fill="#4D3C22"/><path d="M32.5 67.5 L45 55 L35 55 L35 45 L45 45 L32.5 32.5 L17.828 47.172 A4 4 0 0 0 17.828 52.828 Z" fill="#C9A24E"/></svg>`;
 
 const INTERLEAF_MARK_SVG = `<svg viewBox="0 0 100 100" width="32" height="32" fill="none" aria-hidden="true" focusable="false"><g transform="translate(-0.34 0.15) rotate(14 50 50)"><path d="M 36 15 A 3 3 0 0 1 39 12 L 61 12 A 3 3 0 0 1 64 15 L 64 18.7 A 1.8 1.8 0 0 1 62.2 20.5 L 37.8 20.5 A 1.8 1.8 0 0 1 36 18.7 Z" fill="#1B1A18"/><defs><clipPath id="il-oauth-nib"><path d="M 35.947 25.383 A 2.2 2.2 0 0 1 37.989 24 L 62.011 24 A 2.2 2.2 0 0 1 64.053 25.383 L 72.84 47.35 A 3.6 3.6 0 0 1 72.591 50.527 L 51.891 85.322 A 2.2 2.2 0 0 1 48.109 85.322 L 27.409 50.527 A 3.6 3.6 0 0 1 27.16 47.35 Z"/></clipPath></defs><g clip-path="url(#il-oauth-nib)"><polygon points="15,20 50,20 50,69 15,63.5" fill="#C33D29"/><polygon points="50,20 85,20 85,63.5 50,69" fill="#942818"/><polygon points="15,63.5 50,69 85,63.5 50,92" fill="#C9A24E"/><polyline points="20,63.5 50,69 80,63.5" fill="none" stroke="#F8F6E7" stroke-width="3"/><g transform="translate(50 46.5) scale(0.75) translate(-50 -46.5)"><path d="M 51.5 30.5 C 56.2 37.5 59 43 58.8 49 C 58.6 54.8 54.6 58.4 50 59.4 C 44.8 58.4 40.8 54.4 41.2 48.5 C 41.4 45.5 42.4 43 43.8 41.2 C 43.8 44 45 45.2 45.6 45.4 C 45.2 41.2 47.6 35.5 51.5 30.5 Z" fill="#F8F6E7"/></g><polygon points="48.40,53.63 51.60,53.63 51.00,90 49.00,90" fill="#F8F6E7"/></g></g></svg>`;
 
@@ -199,9 +200,24 @@ function userDisplayLabel(user: OAuthInitialUser): string {
   return user.name?.trim() || user.id;
 }
 
+function userDisplaySub(user: OAuthInitialUser): string {
+  const label = userDisplayLabel(user);
+  const email = user.email?.trim() || "";
+  if (email && email.toLowerCase() !== label.toLowerCase()) return email;
+  return "";
+}
+
 function userInitial(user: OAuthInitialUser): string {
   const src = (userDisplayLabel(user)[0] ?? "U").toUpperCase();
   return src;
+}
+
+function safeAvatarUrl(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 512) return null;
+  if (trimmed.startsWith("/u/") || trimmed.startsWith("https://")) return trimmed;
+  return null;
 }
 
 export function renderOAuthConsentHtml(input: {
@@ -225,6 +241,8 @@ export function renderOAuthConsentHtml(input: {
   const clientName = input.client?.name ?? input.clientId ?? "App";
   const scopes = input.scopes ?? ["read"];
   const initialUser = input.initialUser ?? null;
+  const initialAvatarUrl = safeAvatarUrl(initialUser?.avatarUrl);
+  const initialSub = initialUser ? userDisplaySub(initialUser) : "";
   const isSignedInAtBoot = Boolean(initialUser);
   const cancelHref = safeCancelUrl(input.redirectUri, input.state);
 
@@ -655,18 +673,30 @@ export function renderOAuthConsentHtml(input: {
       min-width: 0;
     }
     .oauth-avatar {
-      width: 30px;
-      height: 30px;
+      width: 34px;
+      height: 34px;
       border-radius: 50%;
       background: color-mix(in srgb, var(--accent) 16%, var(--surface));
       border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--line));
       color: var(--accent);
-      font-size: 12.5px;
+      font-size: 13px;
       font-weight: 600;
       display: inline-flex;
       align-items: center;
       justify-content: center;
+      overflow: hidden;
       flex: none;
+    }
+    .oauth-avatar.has-photo {
+      border-color: var(--line);
+      background: var(--surface);
+    }
+    .oauth-avatar img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+      border-radius: 50%;
     }
     .oauth-account-meta { display: grid; min-width: 0; }
     .oauth-account-label { font-size: 11px; color: var(--muted); line-height: 1.2; }
@@ -674,6 +704,14 @@ export function renderOAuthConsentHtml(input: {
       font-size: 13.5px;
       font-weight: 600;
       color: var(--fg);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .oauth-account-sub {
+      font-size: 11.5px;
+      color: var(--muted);
+      line-height: 1.25;
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
@@ -868,10 +906,17 @@ export function renderOAuthConsentHtml(input: {
              <section id="step-consent"${isSignedInAtBoot ? "" : " hidden"}>
                <div class="oauth-account">
                  <div class="oauth-account-main">
-                   <span class="oauth-avatar" id="user-avatar" aria-hidden="true">${initialUser ? escHtml(userInitial(initialUser)) : "U"}</span>
+                   <span class="oauth-avatar${initialAvatarUrl ? " has-photo" : ""}" id="user-avatar" aria-hidden="true">${
+                     initialAvatarUrl
+                       ? `<img src="${escHtml(initialAvatarUrl)}" alt="" decoding="async">`
+                       : initialUser
+                         ? escHtml(userInitial(initialUser))
+                         : "U"
+                   }</span>
                    <div class="oauth-account-meta">
                      <span class="oauth-account-label">Signed in as</span>
                      <span class="oauth-account-val" id="signed-in-as">${initialUser ? escHtml(userDisplayLabel(initialUser)) : ""}</span>
+                     <span class="oauth-account-sub" id="signed-in-email"${initialSub ? "" : " hidden"}>${escHtml(initialSub)}</span>
                    </div>
                  </div>
                  <button type="button" id="btn-switch" class="text-link">Switch</button>
@@ -935,6 +980,7 @@ export function renderOAuthConsentHtml(input: {
       var stepConsent = document.getElementById("step-consent");
       var errEl = document.getElementById("err");
       var signedInAs = document.getElementById("signed-in-as");
+      var signedInEmail = document.getElementById("signed-in-email");
       var userAvatar = document.getElementById("user-avatar");
       var btnPasskey = document.getElementById("btn-passkey");
       var btnPasskeyReg = document.getElementById("btn-passkey-register");
@@ -978,25 +1024,68 @@ export function renderOAuthConsentHtml(input: {
         if (boot.googleConfigured) btnGoogle.hidden = false;
         if (boot.emailConfigured) btnEmail.hidden = false;
       }
-      function showConsent(user) {
+      function renderUserAvatar(user, label) {
+        var initial = ((label.trim()[0]) || "U").toUpperCase();
+        var src = typeof user.avatarUrl === "string" ? user.avatarUrl.trim() : "";
+        var validSrc = src && (src.indexOf("/u/") === 0 || src.indexOf("https://") === 0) ? src : "";
+        if (!validSrc) {
+          userAvatar.classList.remove("has-photo");
+          userAvatar.textContent = initial;
+          return;
+        }
+        var existing = userAvatar.querySelector("img");
+        if (existing && existing.getAttribute("src") === validSrc && existing.complete && existing.naturalWidth > 0) {
+          userAvatar.classList.add("has-photo");
+          return;
+        }
+        userAvatar.textContent = "";
+        userAvatar.classList.add("has-photo");
+        var img = document.createElement("img");
+        img.src = validSrc;
+        img.alt = "";
+        img.decoding = "async";
+        img.addEventListener("error", function () {
+          userAvatar.classList.remove("has-photo");
+          userAvatar.textContent = initial;
+        });
+        userAvatar.appendChild(img);
+      }
+      function applyUserIdentity(user) {
+        var label = (user.name && user.name.trim() && user.name.trim() !== "Personal")
+          ? user.name.trim()
+          : (user.email || user.name || user.id || "");
+        signedInAs.textContent = label;
+        if (signedInEmail) {
+          var email = (user.email || "").trim();
+          var showEmail = Boolean(email && email.toLowerCase() !== label.toLowerCase());
+          signedInEmail.textContent = showEmail ? email : "";
+          signedInEmail.hidden = !showEmail;
+        }
+        renderUserAvatar(user, label);
+      }
+      function showConsent(user, skipProfileFetch) {
         showErr("");
         eyebrowEl.textContent = "Allow access";
         titleEl.textContent = "Allow " + boot.clientName;
         stepSignin.hidden = true;
         stepConsent.hidden = false;
         if (footCancel) footCancel.hidden = true;
-        var label = (user.name && user.name.trim() && user.name.trim() !== "Personal")
-          ? user.name.trim()
-          : (user.email || user.name || user.id || "");
-        signedInAs.textContent = label;
-        userAvatar.textContent = ((label.trim()[0]) || "U").toUpperCase();
+        applyUserIdentity(user);
+        if (!skipProfileFetch && !user.avatarUrl) {
+          fetch("/auth/me?profile=1", { credentials: "include", cache: "no-store" })
+            .then(function (r) { return r.ok ? r.json() : null; })
+            .then(function (d) {
+              if (d && d.user && !stepConsent.hidden) applyUserIdentity(d.user);
+            })
+            .catch(function () {});
+        }
       }
       function checkMe() {
-        if (boot.initialUser) { showConsent(boot.initialUser); return; }
-        fetch("/auth/me", { credentials: "include", cache: "no-store" })
+        if (boot.initialUser) { showConsent(boot.initialUser, true); return; }
+        fetch("/auth/me?profile=1", { credentials: "include", cache: "no-store" })
           .then(function (r) { return r.ok ? r.json() : null; })
           .then(function (d) {
-            if (d && d.user) { showConsent(d.user); return; }
+            if (d && d.user) { showConsent(d.user, true); return; }
             showSignIn();
           })
           .catch(function () { showSignIn(); });

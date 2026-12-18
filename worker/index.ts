@@ -385,6 +385,7 @@ function asAuthEnv(env: Env): AuthEnv | null {
   return {
     DB: env.DB,
     USER_LEAFS: env.USER_LEAFS,
+    ROUTE_BIBLE: env.ROUTE_BIBLE,
     APPLE_CLIENT_ID: env.APPLE_CLIENT_ID,
     GOOGLE_CLIENT_ID: env.GOOGLE_CLIENT_ID,
     GOOGLE_CLIENT_SECRET: env.GOOGLE_CLIENT_SECRET,

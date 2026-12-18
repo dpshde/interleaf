@@ -55,9 +55,14 @@ export interface EmailMessage {
   fromAddress?: string;
 }
 
+export interface ServiceFetcherLike {
+  fetch(request: Request | string, init?: RequestInit): Promise<Response>;
+}
+
 export interface AuthEnv {
   DB: D1DatabaseLike;
   USER_LEAFS: DurableObjectNamespaceLike;
+  ROUTE_BIBLE?: ServiceFetcherLike;
   APPLE_CLIENT_ID?: string;
   GOOGLE_CLIENT_ID?: string;
   GOOGLE_CLIENT_SECRET?: string;

@@ -2178,6 +2178,118 @@ async function run() {
   );
   assert(afterPatRevoke.status === 401, "revoked PAT must immediately fail with 401");
 
+  // 10b. Account identity separation (`users.name` vs `.leaf` libraryName), PATCH /auth/me, and OAuth consent avatar + icon sizing
+  const curLeafBeforeTitle = await workerDefault.fetch(
+    new Request("https://account.route.bible/v1/leaf", {
+      headers: { authorization: `Bearer ${ownerToken}` },
+    }),
+    workerEnv,
+  );
+  const curLeafEtag = curLeafBeforeTitle.headers.get("etag")!;
+  const curLeafBody = await curLeafBeforeTitle.text();
+  const renamedLeafBody = curLeafBody.replace(/^title\s+"[^"]*"/m, 'title "D"');
+  const renameLibToD = await workerDefault.fetch(
+    new Request("https://account.route.bible/v1/leaf", {
+      method: "PUT",
+      headers: {
+        authorization: `Bearer ${ownerToken}`,
+        "content-type": "text/plain; charset=utf-8",
+        "if-match": curLeafEtag,
+      },
+      body: renamedLeafBody.includes('title "D"') ? renamedLeafBody : `leaf 0.1\ntitle "D"\n\n@JAS.1.5\n  mark yellow\n`,
+    }),
+    workerEnv,
+  );
+  assert(renameLibToD.status === 200, "updating .leaf title to D must succeed");
+  const patchMeBad = await workerDefault.fetch(
+    new Request("https://account.route.bible/auth/me", {
+      method: "PATCH",
+      headers: { authorization: `Bearer ${ownerToken}`, "content-type": "application/json" },
+      body: JSON.stringify({ name: "   " }),
+    }),
+    workerEnv,
+  );
+  assert(patchMeBad.status === 400, "PATCH /auth/me must reject blank display names");
+  const patchMeOk = await workerDefault.fetch(
+    new Request("https://account.route.bible/auth/me", {
+      method: "PATCH",
+      headers: { authorization: `Bearer ${ownerToken}`, "content-type": "application/json" },
+      body: JSON.stringify({ name: "Dylan Shade" }),
+    }),
+    workerEnv,
+  );
+  assert(patchMeOk.status === 200, "PATCH /auth/me must update account display name");
+  const meAfterRename = (await (
+    await workerDefault.fetch(
+      new Request("https://account.route.bible/auth/me", {
+        headers: { authorization: `Bearer ${ownerToken}` },
+      }),
+      workerEnv,
+    )
+  ).json()) as { user: { name: string; email: string | null } };
+  assert(
+    meAfterRename.user.name === "Dylan Shade",
+    `GET /auth/me must return users.name instead of .leaf libraryName (got ${meAfterRename.user.name})`,
+  );
+
+  const profileMockCalls: string[] = [];
+  const workerEnvWithProfileBridge = {
+    ...workerEnv,
+    ROUTE_BIBLE: {
+      fetch: async (req: Request | string) => {
+        const u = new URL(typeof req === "string" ? req : req.url);
+        profileMockCalls.push(`${u.pathname}${u.search}`);
+        if (u.pathname === "/api/profile") {
+          return new Response(
+            JSON.stringify({
+              profile: {
+                handle: "dpshde",
+                displayName: "Dylan S.",
+                avatarUrl: "/u/dpshde/avatar?v=1797625000",
+              },
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response("not found", { status: 404 });
+      },
+    },
+  };
+
+  const meWithProfileRes = await workerDefault.fetch(
+    new Request("https://account.route.bible/auth/me?profile=1", {
+      headers: { authorization: `Bearer ${ownerToken}` },
+    }),
+    workerEnvWithProfileBridge,
+  );
+  const meWithProfile = (await meWithProfileRes.json()) as {
+    user: { name: string; avatarUrl?: string | null };
+  };
+  assert(
+    meWithProfileRes.status === 200 &&
+      meWithProfile.user.name === "Dylan S." &&
+      meWithProfile.user.avatarUrl === "/u/dpshde/avatar?v=1797625000" &&
+      profileMockCalls.includes("/api/profile?lite=1"),
+    "GET /auth/me?profile=1 must enrich name & avatarUrl via ROUTE_BIBLE /api/profile?lite=1",
+  );
+
+  const oauthAvatarRes = await workerDefault.fetch(
+    new Request(
+      `https://account.route.bible/oauth/authorize?client_id=interleaf&redirect_uri=${encodeURIComponent("https://interleaf.bible/oauth/callback")}&response_type=code&scope=${encodeURIComponent("read leaf:write")}&code_challenge=${encodeURIComponent(iosChallenge)}&code_challenge_method=S256&state=avatar_state_1234`,
+      { headers: { cookie: `selah_session=${ownerToken}` } },
+    ),
+    workerEnvWithProfileBridge,
+  );
+  const oauthAvatarHtml = await oauthAvatarRes.text();
+  assert(
+    oauthAvatarRes.status === 200 &&
+      oauthAvatarHtml.includes('width="38" height="38"') &&
+      oauthAvatarHtml.includes('<img src="/u/dpshde/avatar?v=1797625000"') &&
+      oauthAvatarHtml.includes(">Dylan S.<") &&
+      oauthAvatarHtml.includes('class="oauth-avatar has-photo"'),
+    "GET /oauth/authorize must render optically matched 38x38 route.bible mark, profile avatar photo, and display name",
+  );
+
   // 11. Account deletion wipes D1 + DO and notifies route.bible social cleanup when ROUTE_BIBLE is bound
   const delAcctRes = await workerDefault.fetch(
     new Request("https://account.route.bible/api/me/account", {

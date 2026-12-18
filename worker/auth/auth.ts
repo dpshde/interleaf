@@ -296,10 +296,10 @@ async function issueSession(
     ttlSec: SESSION_TTL_SEC,
   });
   const reg = (await regRes.json()) as { library?: { id: string; name: string } };
-  const libName = reg.library?.name ?? user.name;
+  const accountName = user.name?.trim() || reg.library?.name?.trim() || "Personal";
   return {
     token: token.raw,
-    user: { id: user.id, email: user.email, name: libName },
+    user: { id: user.id, email: user.email, name: accountName },
     cookies: sessionCookieHeaders(token.raw, request.url),
   };
 }
@@ -1113,16 +1113,88 @@ async function handleMethodsRename(request: Request, env: AuthEnv): Promise<Resp
   return json(await methodsPayload(env, userId));
 }
 
+const ACCOUNT_NAME_MAX = 40;
+const ROUTE_BIBLE_PROFILE_TIMEOUT_MS = 1200;
+
+function sanitizeAccountName(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const cleaned = raw.replace(/\s+/g, " ").trim();
+  if (cleaned.length < 1 || cleaned.length > ACCOUNT_NAME_MAX) return null;
+  return cleaned;
+}
+
+function sanitizeProfileAvatarUrl(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 512) return null;
+  if (trimmed.startsWith("/u/") || trimmed.startsWith("https://")) return trimmed;
+  return null;
+}
+
+async function fetchRouteBibleProfileIdentity(
+  env: AuthEnv,
+  request: Request,
+): Promise<{ displayName: string | null; avatarUrl: string | null } | null> {
+  if (!env.ROUTE_BIBLE) return null;
+  const cookie = request.headers.get("cookie");
+  const auth = request.headers.get("authorization");
+  if (!cookie && !auth) return null;
+
+  const headers = new Headers({ Accept: "application/json" });
+  if (cookie) headers.set("cookie", cookie);
+  if (auth) headers.set("authorization", auth);
+
+  const req = new Request("https://route.bible/api/profile?lite=1", {
+    method: "GET",
+    headers,
+  });
+
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const res = await Promise.race<Response | null>([
+      env.ROUTE_BIBLE.fetch(req),
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), ROUTE_BIBLE_PROFILE_TIMEOUT_MS);
+      }),
+    ]);
+    if (!res || !res.ok) return null;
+    const data = (await res.json().catch(() => null)) as {
+      profile?: { displayName?: unknown; avatarUrl?: unknown } | null;
+    } | null;
+    if (!data?.profile) return null;
+    const displayName = sanitizeAccountName(data.profile.displayName);
+    const avatarUrl = sanitizeProfileAvatarUrl(data.profile.avatarUrl);
+    if (!displayName && !avatarUrl) return null;
+    return { displayName, avatarUrl };
+  } catch {
+    return null;
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
 async function handleMe(request: Request, env: AuthEnv): Promise<Response> {
   const parsed = extractTokenFromRequest(request, false);
   if (!parsed) return json({ error: "unauthorized" }, 401);
-  const [verified, row] = await Promise.all([
+  const includeProfile = new URL(request.url).searchParams.get("profile") === "1";
+  const [verified, row, profile] = await Promise.all([
     verifyBearerOrCookie(env, request),
-    env.DB.prepare("SELECT email FROM users WHERE id = ?")
+    env.DB.prepare("SELECT email, name FROM users WHERE id = ?")
       .bind(parsed.userId)
-      .first<{ email: string | null }>(),
+      .first<{ email: string | null; name: string | null }>(),
+    includeProfile ? fetchRouteBibleProfileIdentity(env, request) : Promise.resolve(null),
   ]);
   if (!verified) return json({ error: "unauthorized" }, 401);
+  let accountName = row?.name?.trim() || "Personal";
+  if (profile?.displayName) {
+    if (profile.displayName !== row?.name) {
+      await env.DB.prepare("UPDATE users SET name = ? WHERE id = ?")
+        .bind(profile.displayName, verified.parsed.userId)
+        .run()
+        .catch(() => {});
+    }
+    accountName = profile.displayName;
+  }
   const extra: Record<string, string> = {};
   if (
     !hasBearerAuthorization(request) &&
@@ -1136,13 +1208,40 @@ async function handleMe(request: Request, env: AuthEnv): Promise<Response> {
       user: {
         id: verified.parsed.userId,
         email: row?.email ?? null,
-        name: verified.library.name,
+        name: accountName,
+        ...(includeProfile ? { avatarUrl: profile?.avatarUrl ?? null } : {}),
       },
       scopes: verified.scopes,
     },
     200,
     extra,
   );
+}
+
+async function handleMeUpdate(request: Request, env: AuthEnv): Promise<Response> {
+  const auth = await requireOwnerSession(env, request);
+  if ("error" in auth) return auth.error;
+  let body: Record<string, unknown>;
+  try {
+    const text = await request.text();
+    body = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+  } catch {
+    return json({ error: "invalid JSON" }, 400);
+  }
+  const name = sanitizeAccountName(body.name);
+  if (!name) return json({ error: "name must be 1–40 characters" }, 400);
+  const userId = auth.verified.parsed.userId;
+  await env.DB.prepare("UPDATE users SET name = ? WHERE id = ?").bind(name, userId).run();
+  const row = await env.DB.prepare("SELECT id, email, name FROM users WHERE id = ?")
+    .bind(userId)
+    .first<{ id: string; email: string | null; name: string }>();
+  return json({
+    user: {
+      id: userId,
+      email: row?.email ?? null,
+      name: row?.name ?? name,
+    },
+  });
 }
 
 async function handleLogout(request: Request, env: AuthEnv): Promise<Response> {
@@ -1343,15 +1442,34 @@ async function handleAuthorizeGet(request: Request, env: AuthEnv, url: URL): Pro
     return json({ client, client_id: clientId, redirect_uri: redirectUri, scopes, state });
   }
 
-  let initialUser: { id: string; name?: string | null; email?: string | null } | null = null;
+  let initialUser: {
+    id: string;
+    name?: string | null;
+    email?: string | null;
+    avatarUrl?: string | null;
+  } | null = null;
   if (readCookie(request.headers.get("cookie"), "selah_session")) {
     try {
-      const verified = await verifyBearerOrCookie(env, request);
+      const [verified, profile] = await Promise.all([
+        verifyBearerOrCookie(env, request),
+        fetchRouteBibleProfileIdentity(env, request),
+      ]);
       if (verified && verified.scopes.includes("*")) {
         const row = await env.DB.prepare("SELECT id, name, email FROM users WHERE id = ?")
           .bind(verified.parsed.userId)
           .first<{ id: string; name: string | null; email: string | null }>();
-        initialUser = row ?? { id: verified.parsed.userId };
+        if (profile?.displayName && profile.displayName !== row?.name) {
+          await env.DB.prepare("UPDATE users SET name = ? WHERE id = ?")
+            .bind(profile.displayName, verified.parsed.userId)
+            .run()
+            .catch(() => {});
+        }
+        initialUser = {
+          id: verified.parsed.userId,
+          name: profile?.displayName ?? row?.name ?? null,
+          email: row?.email ?? null,
+          avatarUrl: profile?.avatarUrl ?? null,
+        };
       }
     } catch {
       initialUser = null;
@@ -1678,6 +1796,7 @@ async function dispatchAuthAndOAuth(request: Request, env: AuthEnv): Promise<Res
     return handleGoogleOAuthCallback(request, env, nowMs, googleDeps);
   }
   if (path === "/auth/me" && method === "GET") return handleMe(request, env);
+  if (path === "/auth/me" && method === "PATCH") return handleMeUpdate(request, env);
   if (path === "/auth/logout" && method === "POST") return handleLogout(request, env);
   if (path === "/auth/methods" && method === "GET") return handleMethodsGet(request, env);
   if (path === "/auth/methods" && method === "DELETE") return handleMethodsRemove(request, env);
