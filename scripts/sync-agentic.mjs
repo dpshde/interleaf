@@ -256,7 +256,7 @@ function renderTrustHtml({ slug, title, description, bodyHtml }) {
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>${title} — Interleaf</title>
+    <title>${title} | Interleaf</title>
     <meta name="description" content="${description}" />
     <meta property="og:title" content="${title} — Interleaf" />
     <meta property="og:description" content="${description}" />

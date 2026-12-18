@@ -373,7 +373,7 @@ export interface LandingHandle {
 
 export function mountLandingPage(root: HTMLElement, options: LandingMountOptions = {}): LandingHandle {
   ensureLandingFonts();
-  document.title = "Interleaf — Digital notes you can pass on";
+  document.title = "Interleaf | Digital notes you can pass on";
   document.documentElement.classList.remove("theme-ink");
   document.documentElement.classList.add("il-landing-snap");
 
@@ -2850,7 +2850,7 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
       }
     },
     resume() {
-      document.title = "Interleaf — Digital notes you can pass on";
+      document.title = "Interleaf | Digital notes you can pass on";
       document.documentElement.classList.remove("theme-ink");
       document.documentElement.classList.add("il-landing-snap");
       refreshSnapOffsets();

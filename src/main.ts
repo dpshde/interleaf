@@ -3,7 +3,7 @@ import { BrowserHost } from "effect/ui/html";
 import { initInterleafWasm } from "./core/wasm-bridge";
 import "./styles.css";
 
-const READER_TITLE = "Interleaf — Plain-Text Bible Study Language & Reader";
+const READER_TITLE = "Interleaf | Plain-Text Bible Study Language & Reader";
 
 function syncPwaThemeChrome(): void {
   const isInk = document.documentElement.classList.contains("theme-ink");
@@ -176,12 +176,12 @@ void initInterleafWasm().then(() => {
       }
     });
   } else if (pathname === "/s" || pathname === "/share") {
-    document.title = "Interleaf — Shared Study";
+    document.title = "Interleaf | Shared Study";
     void import("./share/share-view").then(({ mountShareView }) => {
       mountShareView(root);
     });
   } else if (pathname === "/graph" || pathname === "/preview/graph") {
-    document.title = "Interleaf — Graph View";
+    document.title = "Interleaf | Graph View";
     void import("./extensions/graph-view").then(({ mountGraphView }) => {
       mountGraphView(root);
     });

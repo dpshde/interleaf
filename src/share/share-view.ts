@@ -739,14 +739,14 @@ export function mountShareView(root: HTMLElement): void {
     if (!decoded.ok) {
       currentSource = null;
       currentDoc = null;
-      document.title = "Interleaf — Shared Study";
+      document.title = "Interleaf | Shared Study";
       render(decoded.error);
       return;
     }
     currentSource = decoded.source;
     currentDoc = parseDocument(decoded.source);
     const title = currentDoc.header.title ?? "Shared Bible Study";
-    document.title = `${title} — Interleaf`;
+    document.title = `${title} | Interleaf`;
     render();
 
     // Lazily hydrate bundled BSB Scripture for any books present in the shared study

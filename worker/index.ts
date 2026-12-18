@@ -856,7 +856,7 @@ export default {
       return withPageSecurityHeaders(
         request,
         new Response(
-          `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>404 — Interleaf</title><link rel="icon" type="image/svg+xml" href="/favicon.svg"><link rel="shortcut icon" href="/favicon.ico"><link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png"></head><body style="max-width:600px;margin:48px auto;font-family:Georgia,serif;padding:0 24px"><h1>404 — Not Found</h1><p>The path <code>${escapeHtml(url.pathname)}</code> does not exist.</p><ul><li><a href="/">Interleaf Reader</a></li><li><a href="/docs">Interleaf Docs</a></li><li><a href="/about">About</a></li><li><a href="/llms.txt">llms.txt</a></li><li><a href="/SPEC.md">SPEC.md</a></li><li><a href="/sitemap.xml">sitemap.xml</a></li></ul></body></html>`,
+          `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>404 | Interleaf</title><link rel="icon" type="image/svg+xml" href="/favicon.svg"><link rel="shortcut icon" href="/favicon.ico"><link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png"></head><body style="max-width:600px;margin:48px auto;font-family:Georgia,serif;padding:0 24px"><h1>404 — Not Found</h1><p>The path <code>${escapeHtml(url.pathname)}</code> does not exist.</p><ul><li><a href="/">Interleaf Reader</a></li><li><a href="/docs">Interleaf Docs</a></li><li><a href="/about">About</a></li><li><a href="/llms.txt">llms.txt</a></li><li><a href="/SPEC.md">SPEC.md</a></li><li><a href="/sitemap.xml">sitemap.xml</a></li></ul></body></html>`,
           {
             status: 404,
             headers: { "Content-Type": "text/html; charset=utf-8", Vary: "Accept" },
