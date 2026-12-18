@@ -26,10 +26,23 @@ interface AssetsBinding {
   fetch(request: Request | string): Promise<Response>;
 }
 
+interface R2ObjectLike {
+  body?: ReadableStream | null;
+  size: number;
+  httpEtag?: string;
+}
+
+interface R2BucketLike {
+  get(key: string): Promise<R2ObjectLike | null>;
+  head(key: string): Promise<R2ObjectLike | null>;
+}
+
 interface Env {
   ASSETS: AssetsBinding;
   USER_LEAFS?: AuthDONamespace;
   DB?: D1DatabaseLike;
+  /** Optional R2 bucket hosting Ad-Hoc signed iOS OTA artifacts at `/ios/*`. */
+  OTA_BUCKET?: R2BucketLike;
   /** Optional Service Binding to `route-bible` for legacy `/v2/circles*` & `/v2/profile*` transition forwarding. */
   ROUTE_BIBLE?: AssetsBinding;
   APPLE_CLIENT_ID?: string;
@@ -614,6 +627,57 @@ export default {
         return new Response(request.method === "HEAD" ? null : assetRes.body, init);
       }
       return new Response("Search pack unavailable", { status: 404 });
+    }
+
+    // Ad-Hoc signed iOS OTA distribution (`/ios/`, `/ios/manifest.plist`, `/ios/Interleaf.ipa`)
+    if (url.pathname === "/ios" || url.pathname.startsWith("/ios/")) {
+      if (!isRead) {
+        return new Response("Method Not Allowed", { status: 405, headers: { Allow: "GET, HEAD" } });
+      }
+      if (url.pathname === "/ios") {
+        return Response.redirect(new URL("/ios/", url.origin).toString(), 302);
+      }
+      if (!env.OTA_BUCKET) {
+        return new Response("iOS OTA hosting is not configured on this server.", { status: 404 });
+      }
+      const OTA_FILES: Record<string, { key: string; contentType: string; cacheControl: string }> = {
+        "/ios/": { key: "index.html", contentType: "text/html; charset=utf-8", cacheControl: "no-cache" },
+        "/ios/index.html": { key: "index.html", contentType: "text/html; charset=utf-8", cacheControl: "no-cache" },
+        "/ios/manifest.plist": {
+          key: "manifest.plist",
+          contentType: "application/xml; charset=utf-8",
+          cacheControl: "no-cache",
+        },
+        "/ios/Interleaf.ipa": {
+          key: "Interleaf.ipa",
+          contentType: "application/octet-stream",
+          cacheControl: "no-cache",
+        },
+        "/ios/icon-512.png": { key: "icon-512.png", contentType: "image/png", cacheControl: "public, max-age=3600" },
+        "/ios/icon-57.png": { key: "icon-57.png", contentType: "image/png", cacheControl: "public, max-age=3600" },
+      };
+      const entry = OTA_FILES[url.pathname];
+      if (!entry) {
+        return new Response("Not Found", { status: 404 });
+      }
+      const obj =
+        request.method === "HEAD"
+          ? await env.OTA_BUCKET.head(entry.key)
+          : await env.OTA_BUCKET.get(entry.key);
+      if (!obj) {
+        return new Response("iOS OTA artifact not yet uploaded.", { status: 404 });
+      }
+      const headers = new Headers();
+      headers.set("Content-Type", entry.contentType);
+      headers.set("Cache-Control", entry.cacheControl);
+      headers.set("Content-Length", String(obj.size));
+      headers.set("X-Content-Type-Options", "nosniff");
+      headers.set("X-Robots-Tag", "noindex, nofollow");
+      if (obj.httpEtag) headers.set("ETag", obj.httpEtag);
+      return new Response(request.method === "HEAD" ? null : (obj.body ?? null), {
+        status: 200,
+        headers,
+      });
     }
 
     // OpenAPI 3.1.0 specification (`/openapi.json` and `/docs/openapi.json`, bound to active origin)

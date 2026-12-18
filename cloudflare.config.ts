@@ -63,6 +63,8 @@ export default defineConfig(({ mode }) => ({
         id: AUTH_D1_ID,
       }),
       USER_LEAFS: bindings.durableObject({ worker: "interleaf", exportName: "UserLeafDO" }),
+      // Optional R2 bucket hosting Ad-Hoc signed iOS OTA builds (`/ios/`, `/ios/manifest.plist`, `/ios/Interleaf.ipa`).
+      OTA_BUCKET: bindings.r2({ name: "interleaf-ota" }),
       // Optional transition bridge forwarding legacy route.bible `/v2/circles*`, `/v2/profile*`,
       // and `/u/:handle/avatar` requests from already-shipped iOS builds to `route-bible`
       // (which owns `route-bible-social` D1). Self-hosted Interleaf deployments omit this binding.

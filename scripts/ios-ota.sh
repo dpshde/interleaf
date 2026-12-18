@@ -2,13 +2,15 @@
 set -euo pipefail
 
 # Build, Ad-Hoc sign, generate manifest.plist, and expose Interleaf.ipa over
-# Tailscale HTTPS (`tailscale serve`) for wireless iPhone install via itms-services.
-# Supports serving locally or pushing to a remote macOS/Linux Tailscale host via Rex.
+# Tailscale HTTPS (`tailscale serve`) or Cloudflare R2 (`--cf`) for wireless iPhone install via itms-services.
+# Supports serving locally, pushing to a remote macOS/Linux Tailscale host via Rex, or uploading to Cloudflare R2.
 #
 # Usage:
-#   ./scripts/ios-ota.sh                # Full build + archive + sign + Tailscale HTTPS serve
-#   ./scripts/ios-ota.sh --build-only   # Build signed IPA + manifest.plist without serving
-#   ./scripts/ios-ota.sh --serve-only   # Serve previously built ios/build/ota/ over Tailscale HTTPS
+#   ./scripts/ios-ota.sh                    # Full build + archive + sign + Tailscale HTTPS serve
+#   ./scripts/ios-ota.sh --cf               # Full build + archive + sign + upload to Cloudflare R2 (/ios/)
+#   ./scripts/ios-ota.sh --cf --serve-only  # Upload previously built ios/build/ota/Interleaf.ipa to Cloudflare R2
+#   ./scripts/ios-ota.sh --build-only       # Build signed IPA + manifest.plist without serving
+#   ./scripts/ios-ota.sh --serve-only       # Serve previously built ios/build/ota/ over Tailscale HTTPS
 #
 # Optional env overrides (put personal host/profile overrides in gitignored mise.local.toml):
 #   IOS_TEAM_ID=467UZHSCC3
@@ -18,6 +20,8 @@ set -euo pipefail
 #   ASC_KEY_PATH=""                     # Optional App Store Connect API .p8 key for headless signing
 #   ASC_KEY_ID=""
 #   ASC_ISSUER_ID=""
+#   IOS_OTA_CF_URL="https://interleaf.dpshade.workers.dev/ios" # Public base URL when using --cf
+#   IOS_OTA_R2_BUCKET="interleaf-ota"   # Cloudflare R2 bucket name when using --cf
 #   IOS_OTA_HOST=""                     # Tailscale DNS hostname (auto-detected if omitted)
 #   IOS_OTA_LOCAL_PORT=8448
 #   IOS_OTA_HTTPS_PORT=8448             # Exposed as https://<host>.ts.net:8448/ (avoids colliding with :443)
@@ -42,15 +46,19 @@ HTTPS_PORT="${IOS_OTA_HTTPS_PORT:-8448}"
 REX_SERVER="${IOS_OTA_REX_SERVER:-}"
 REX_SESSION="${IOS_OTA_REX_SESSION:-}"
 REMOTE_DIR="${IOS_OTA_REMOTE_DIR:-interleaf-ota}"
+CF_URL="${IOS_OTA_CF_URL:-https://interleaf.dpshade.workers.dev/ios}"
+R2_BUCKET="${IOS_OTA_R2_BUCKET:-interleaf-ota}"
 
 BUILD_ONLY=0
 SERVE_ONLY=0
+CF_PUBLISH=0
 for arg in "$@"; do
   case "$arg" in
     --build-only) BUILD_ONLY=1 ;;
     --serve-only) SERVE_ONLY=1 ;;
+    --cf|--r2) CF_PUBLISH=1 ;;
     -h|--help)
-      sed -n '3,26p' "$0"
+      sed -n '3,30p' "$0"
       exit 0
       ;;
     *)
@@ -88,41 +96,45 @@ run_remote_rex() {
   rex -S "$REX_SERVER" block close -s "$REX_SESSION" "$bid" >/dev/null 2>&1 || true
 }
 
-# 1. Detect Tailscale DNS hostname
-TS_HOST="${IOS_OTA_HOST:-}"
-if [[ -z "$TS_HOST" ]]; then
-  if [[ -n "$REX_SERVER" ]]; then
-    resolve_rex_session
-    TS_HOST="$(run_remote_rex "ota-host" 'tailscale status --json 2>/dev/null | python3 -c "import sys,json; d=json.load(sys.stdin); print((d.get(\"Self\",{}).get(\"DNSName\") or \"\").rstrip(\".\"))"' | tail -n 1 | tr -d '\r')"
-    if [[ -z "$TS_HOST" ]]; then
-      echo "Error: Could not detect Tailscale DNSName on remote Rex host ($REX_SERVER). Set IOS_OTA_HOST explicitly." >&2
-      exit 1
-    fi
-  else
-    if ! command -v tailscale >/dev/null 2>&1; then
-      echo "Error: tailscale CLI not found. Install Tailscale and enable HTTPS certs in Tailscale admin." >&2
-      exit 1
-    fi
-    TS_JSON="$(tailscale status --json 2>/dev/null || true)"
-    TS_STATE="$(python3 -c 'import sys,json; d=json.loads(sys.argv[1] or "{}"); print(d.get("BackendState",""))' "$TS_JSON" 2>/dev/null || true)"
-    TS_HOST="$(python3 -c 'import sys,json; d=json.loads(sys.argv[1] or "{}"); print((d.get("Self",{}).get("DNSName") or "").rstrip("."))' "$TS_JSON" 2>/dev/null || true)"
-    if [[ "$SERVE_ONLY" -eq 1 || "$BUILD_ONLY" -eq 0 ]]; then
-      if [[ "$TS_STATE" != "Running" ]]; then
-        echo "Error: Tailscale is not running (state: ${TS_STATE:-unknown})." >&2
-        echo "Start Tailscale (menu bar or 'tailscale up'), or set IOS_OTA_REX_SERVER in mise.local.toml to serve via a remote Rex host." >&2
+# 1. Resolve public base URL (Cloudflare R2 or Tailscale HTTPS)
+if [[ "$CF_PUBLISH" -eq 1 ]]; then
+  BASE_URL="${CF_URL%/}"
+else
+  TS_HOST="${IOS_OTA_HOST:-}"
+  if [[ -z "$TS_HOST" ]]; then
+    if [[ -n "$REX_SERVER" ]]; then
+      resolve_rex_session
+      TS_HOST="$(run_remote_rex "ota-host" 'tailscale status --json 2>/dev/null | python3 -c "import sys,json; d=json.load(sys.stdin); print((d.get(\"Self\",{}).get(\"DNSName\") or \"\").rstrip(\".\"))"' | tail -n 1 | tr -d '\r')"
+      if [[ -z "$TS_HOST" ]]; then
+        echo "Error: Could not detect Tailscale DNSName on remote Rex host ($REX_SERVER). Set IOS_OTA_HOST explicitly." >&2
         exit 1
       fi
-    fi
-    if [[ -z "$TS_HOST" ]]; then
-      TS_HOST="your-mac.your-tailnet.ts.net"
+    else
+      if ! command -v tailscale >/dev/null 2>&1; then
+        echo "Error: tailscale CLI not found. Install Tailscale and enable HTTPS certs in Tailscale admin." >&2
+        exit 1
+      fi
+      TS_JSON="$(tailscale status --json 2>/dev/null || true)"
+      TS_STATE="$(python3 -c 'import sys,json; d=json.loads(sys.argv[1] or "{}"); print(d.get("BackendState",""))' "$TS_JSON" 2>/dev/null || true)"
+      TS_HOST="$(python3 -c 'import sys,json; d=json.loads(sys.argv[1] or "{}"); print((d.get("Self",{}).get("DNSName") or "").rstrip("."))' "$TS_JSON" 2>/dev/null || true)"
+      if [[ "$SERVE_ONLY" -eq 1 || "$BUILD_ONLY" -eq 0 ]]; then
+        if [[ "$TS_STATE" != "Running" ]]; then
+          echo "Error: Tailscale is not running (state: ${TS_STATE:-unknown})." >&2
+          echo "Start Tailscale (menu bar or 'tailscale up'), or set IOS_OTA_REX_SERVER in mise.local.toml to serve via a remote Rex host." >&2
+          exit 1
+        fi
+      fi
+      if [[ -z "$TS_HOST" ]]; then
+        TS_HOST="your-mac.your-tailnet.ts.net"
+      fi
     fi
   fi
-fi
 
-if [[ "$HTTPS_PORT" == "443" ]]; then
-  BASE_URL="https://${TS_HOST}"
-else
-  BASE_URL="https://${TS_HOST}:${HTTPS_PORT}"
+  if [[ "$HTTPS_PORT" == "443" ]]; then
+    BASE_URL="https://${TS_HOST}"
+  else
+    BASE_URL="https://${TS_HOST}:${HTTPS_PORT}"
+  fi
 fi
 
 mkdir -p "$OTA_DIR"
@@ -304,12 +316,19 @@ cat > "$OTA_DIR/manifest.plist" <<EOF
 EOF
 
 # 5. Generate clean Interleaf-styled iPhone Safari install page
+if [[ "$CF_PUBLISH" -eq 1 ]]; then
+  INSTALL_NOTE="Open this page in iPhone Safari on a registered device. After tapping Install, return to your Home Screen to watch ${APP_TITLE} download."
+else
+  INSTALL_NOTE="Open this page in iPhone Safari while Tailscale is active. After tapping Install, return to your Home Screen to watch ${APP_TITLE} download."
+fi
+
 cat > "$OTA_DIR/index.html" <<EOF
 <!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="robots" content="noindex, nofollow" />
   <title>Install ${APP_TITLE} for iOS</title>
   <style>
     :root { color-scheme: light dark; --bg:#FAF8F1; --subtle:#F2EDE2; --ink:#1A1A1A; --soft:#5C5851; --accent:#C33D29; --border:rgba(26,26,26,0.14); }
@@ -332,17 +351,17 @@ cat > "$OTA_DIR/index.html" <<EOF
 <body>
   <main>
     <div class="head">
-      <img class="icon" src="/icon-512.png" alt="Interleaf icon" />
+      <img class="icon" src="./icon-512.png" alt="Interleaf icon" />
       <div>
         <h1>${APP_TITLE}</h1>
         <p class="meta">v${APP_VERSION} (${APP_BUILD}) · ${IPA_SIZE}</p>
       </div>
     </div>
     <a class="cta" href="${ITMS_URL}">Install on iPhone</a>
-    <p class="note">Open this page in iPhone Safari while Tailscale is active. After tapping Install, return to your Home Screen to watch ${APP_TITLE} download.</p>
+    <p class="note">${INSTALL_NOTE}</p>
     <div class="links">
-      <a href="/manifest.plist">manifest.plist</a>
-      <a href="/Interleaf.ipa">Interleaf.ipa</a>
+      <a href="./manifest.plist">manifest.plist</a>
+      <a href="./Interleaf.ipa">Interleaf.ipa</a>
     </div>
   </main>
 </body>
@@ -355,11 +374,40 @@ echo "    Version   : $APP_VERSION ($APP_BUILD)"
 echo "    Manifest  : $MANIFEST_URL"
 
 if [[ "$BUILD_ONLY" -eq 1 ]]; then
-  echo "Done (--build-only). Run 'mise run ios:ota -- --serve-only' when Tailscale is active."
+  echo "Done (--build-only). Run 'mise run ios:ota -- --cf --serve-only' (Cloudflare R2) or 'mise run ios:ota -- --serve-only' (Tailscale)."
   exit 0
 fi
 
-# 6. Serve OTA bundle (either via remote Rex host or local Tailscale HTTPS)
+# 6. Publish to Cloudflare R2 (`--cf`) or serve over Tailscale HTTPS
+if [[ "$CF_PUBLISH" -eq 1 ]]; then
+  echo "==> Uploading OTA bundle to Cloudflare R2 bucket '${R2_BUCKET}'..."
+  upload_r2() {
+    local key="$1"
+    local mime="$2"
+    if [[ -f "$OTA_DIR/$key" ]]; then
+      bunx cf r2 objects put "$key" --bucket-name "$R2_BUCKET" --file "$OTA_DIR/$key" --content-type "$mime" >/dev/null
+    fi
+  }
+  upload_r2 "Interleaf.ipa" "application/octet-stream"
+  upload_r2 "manifest.plist" "application/xml; charset=utf-8"
+  upload_r2 "index.html" "text/html; charset=utf-8"
+  upload_r2 "icon-512.png" "image/png"
+  upload_r2 "icon-57.png" "image/png"
+
+  echo "==> Verifying live Cloudflare OTA endpoints..."
+  curl -fsSI --max-time 10 "${BASE_URL}/manifest.plist" >/dev/null
+  curl -fsSI --max-time 10 "${BASE_URL}/Interleaf.ipa" >/dev/null
+
+  echo ""
+  echo "================================================================"
+  echo "  Open in iPhone Safari (Cloudflare HTTPS — no Tailscale needed):"
+  echo "  ${BASE_URL}/"
+  echo ""
+  echo "  Direct itms-services install URL:"
+  echo "  ${ITMS_URL}"
+  echo "================================================================"
+  exit 0
+fi
 if [[ -n "$REX_SERVER" ]]; then
   resolve_rex_session
   echo "==> Publishing OTA bundle to remote Rex host ($REX_SERVER -> ~/${REMOTE_DIR})..."
