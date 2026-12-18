@@ -273,6 +273,19 @@ final class BibleCorpus {
             ))
         }
 
+        if let keyVerse = chapterKeyVerses[chapKey], !keyVerse.isEmpty,
+           !seenRefs.contains(keyVerse) {
+            seenRefs.insert(keyVerse)
+            out.append(ChapterNoteStarter(
+                id: "key:\(keyVerse)",
+                kind: .key,
+                ref: keyVerse,
+                label: BibleCanon.humanRefLabel(keyVerse),
+                badge: "Key verse",
+                prefill: "Key verse [[\(keyVerse)]]: "
+            ))
+        }
+
         for ref in chapterCrossTestament[chapKey] ?? [] {
             guard !seenRefs.contains(ref) else { continue }
             seenRefs.insert(ref)
@@ -284,20 +297,7 @@ final class BibleCorpus {
                 badge: otherTestament,
                 prefill: "Compare with [[\(ref)]] — "
             ))
-            if out.count >= 3 { break }
-        }
-
-        if let keyVerse = chapterKeyVerses[chapKey], !keyVerse.isEmpty,
-           !seenRefs.contains(keyVerse), out.count < 4 {
-            seenRefs.insert(keyVerse)
-            out.append(ChapterNoteStarter(
-                id: "key:\(keyVerse)",
-                kind: .key,
-                ref: keyVerse,
-                label: BibleCanon.humanRefLabel(keyVerse),
-                badge: "Key verse",
-                prefill: "Key verse [[\(keyVerse)]]: "
-            ))
+            if out.count >= 4 { break }
         }
 
         if out.isEmpty {

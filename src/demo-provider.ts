@@ -680,6 +680,19 @@ export function getChapterNoteStarters(chapKey: string): readonly ChapterNoteSta
     });
   }
 
+  const keyVerse = rbBundle?.keyVerses[chapKey];
+  if (keyVerse && !seenRefs.has(keyVerse)) {
+    seenRefs.add(keyVerse);
+    out.push({
+      id: `key:${keyVerse}`,
+      kind: "key",
+      ref: keyVerse,
+      label: humanRefLabel(keyVerse),
+      badge: "Key verse",
+      prefill: `Key verse [[${keyVerse}]]: `,
+    });
+  }
+
   const ctRefs = rbBundle?.crossTestament?.[chapKey] ?? [];
   for (const ref of ctRefs) {
     if (seenRefs.has(ref)) continue;
@@ -692,20 +705,7 @@ export function getChapterNoteStarters(chapKey: string): readonly ChapterNoteSta
       badge: otherTestament,
       prefill: `Compare with [[${ref}]] — `,
     });
-    if (out.length >= 3) break;
-  }
-
-  const keyVerse = rbBundle?.keyVerses[chapKey];
-  if (keyVerse && !seenRefs.has(keyVerse) && out.length < 4) {
-    seenRefs.add(keyVerse);
-    out.push({
-      id: `key:${keyVerse}`,
-      kind: "key",
-      ref: keyVerse,
-      label: humanRefLabel(keyVerse),
-      badge: "Key verse",
-      prefill: `Key verse [[${keyVerse}]]: `,
-    });
+    if (out.length >= 4) break;
   }
 
   if (out.length === 0) {

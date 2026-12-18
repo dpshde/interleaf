@@ -786,74 +786,89 @@ private struct ChapterNoteStarterCardView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 6) {
-                Image(systemName: "square.and.pencil")
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(palette.inkFaint)
+        VStack(alignment: .leading, spacing: 0) {
+            Rectangle()
+                .fill(palette.border)
+                .frame(height: 0.75)
 
-                Text("No chapter notes yet — consider:")
-                    .font(InterleafFonts.ui(12.5, weight: .medium))
-                    .foregroundStyle(palette.inkSoft)
-                    .lineLimit(1)
+            // Whisper-quiet editorial header
+            HStack(spacing: 6) {
+                Text("NO CHAPTER NOTES YET")
+                    .font(InterleafFonts.ui(10, weight: .semibold))
+                    .tracking(0.8)
+                    .foregroundStyle(palette.inkFaint)
 
                 Spacer(minLength: 4)
 
                 Button(action: onDismiss) {
                     Image(systemName: "xmark")
-                        .font(.system(size: 10.5, weight: .semibold))
+                        .font(.system(size: 10, weight: .medium))
                         .foregroundStyle(palette.inkFaint)
-                        .frame(width: 24, height: 24)
+                        .frame(width: 24, height: 22)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Dismiss chapter note suggestions")
             }
+            .padding(.top, 9)
+            .padding(.bottom, 4)
 
-            FlowLayout(spacing: 7) {
-                ForEach(starters) { starter in
-                    let isEcho = starter.kind == .echo
-                    let isActive = activeStarterId == starter.id
-                    Button {
-                        if starter.ref != nil {
-                            InterleafHaptics.select()
-                            withAnimation(.easeOut(duration: 0.18)) {
-                                activeStarterId = isActive ? nil : starter.id
+            // Unboxed hairline-divided serif ledger (Echo & Key verse side by side)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 0) {
+                    ForEach(Array(starters.enumerated()), id: \.element.id) { idx, starter in
+                        let isEcho = starter.kind == .echo
+                        let isActive = activeStarterId == starter.id
+
+                        if idx > 0 {
+                            Rectangle()
+                                .fill(palette.border)
+                                .frame(width: 0.75, height: 28)
+                        }
+
+                        Button {
+                            if starter.ref != nil {
+                                InterleafHaptics.select()
+                                withAnimation(.easeOut(duration: 0.16)) {
+                                    activeStarterId = isActive ? nil : starter.id
+                                }
+                            } else {
+                                onStartNote(starter)
                             }
-                        } else {
-                            onStartNote(starter)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(starter.badge.uppercased())
+                                    .font(InterleafFonts.ui(9.5, weight: .semibold))
+                                    .tracking(0.65)
+                                    .foregroundStyle(
+                                        isActive || isEcho ? palette.accentInk : palette.inkFaint
+                                    )
+                                Text(starter.label)
+                                    .font(InterleafFonts.serif(15.5, weight: isActive || isEcho ? .semibold : .medium))
+                                    .foregroundStyle(
+                                        isActive || isEcho ? palette.accentInk : palette.ink
+                                    )
+                            }
+                            .padding(.leading, idx == 0 ? 2 : 13)
+                            .padding(.trailing, 13)
+                            .padding(.vertical, 8)
+                            .background(
+                                isActive
+                                    ? (isEcho ? palette.accentSoft : palette.subtle)
+                                    : Color.clear
+                            )
+                            .overlay(alignment: .bottom) {
+                                if isActive {
+                                    Rectangle()
+                                        .fill(palette.accent)
+                                        .frame(height: 2)
+                                }
+                            }
+                            .contentShape(Rectangle())
                         }
-                    } label: {
-                        HStack(spacing: 5) {
-                            Text(starter.label)
-                                .font(InterleafFonts.ui(12.5, weight: .medium))
-                                .foregroundStyle(isActive ? palette.bg : (isEcho ? palette.accentInk : palette.ink))
-                            Text(starter.badge)
-                                .font(InterleafFonts.mono(10, weight: .medium))
-                                .foregroundStyle(
-                                    isActive
-                                        ? palette.bg.opacity(0.84)
-                                        : (isEcho ? palette.accentInk.opacity(0.82) : palette.inkFaint)
-                                )
-                        }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(
-                            Capsule()
-                                .fill(isActive ? palette.accent : (isEcho ? palette.accentSoft : palette.subtle))
-                        )
-                        .overlay(
-                            Capsule()
-                                .stroke(
-                                    isActive
-                                        ? palette.accent
-                                        : (isEcho ? palette.accent.opacity(0.28) : palette.border),
-                                    lineWidth: 0.75
-                                )
-                        )
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Preview \(starter.label), \(starter.badge)")
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Preview \(starter.label), \(starter.badge)")
                 }
             }
 
@@ -861,17 +876,13 @@ private struct ChapterNoteStarterCardView: View {
                 starterPreviewPanel(starter: starter, ref: ref)
                     .transition(.opacity)
             }
+
+            Rectangle()
+                .fill(palette.border)
+                .frame(height: 0.75)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
+        .clipped()
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(palette.cardBg)
-        .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 13, style: .continuous)
-                .stroke(palette.cardBorder, lineWidth: 1)
-        )
-        .shadow(color: palette.cardShadow, radius: 8, x: 0, y: 3)
         .onChange(of: chapterKey) { _, _ in
             activeStarterId = nil
         }
@@ -883,47 +894,40 @@ private struct ChapterNoteStarterCardView: View {
         let loaded = allVerses.prefix(4).compactMap { corpus.verse($0) }
         let pair = comparePair(for: starter)
 
-        VStack(alignment: .leading, spacing: 9) {
+        VStack(alignment: .leading, spacing: 10) {
             Rectangle()
-                .fill(palette.border)
+                .fill(palette.border.opacity(0.75))
                 .frame(height: 0.75)
-
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(starter.label)
-                    .font(InterleafFonts.serif(15, weight: .semibold))
-                    .foregroundStyle(palette.ink)
-                Text(starter.badge)
-                    .font(InterleafFonts.mono(10, weight: .semibold))
-                    .foregroundStyle(palette.accentInk)
-                Spacer(minLength: 4)
-                Text(translation.rawValue)
-                    .font(InterleafFonts.mono(10, weight: .medium))
-                    .foregroundStyle(palette.inkFaint)
-            }
 
             if !loaded.isEmpty {
                 let text = loaded.map { "\($0.verse) \($0.text(for: translation))" }.joined(separator: " ")
                 Text(text + (allVerses.count > 4 ? " …" : ""))
                     .font(InterleafFonts.serif(15.5))
                     .foregroundStyle(palette.ink)
-                    .lineSpacing(4.5)
+                    .lineSpacing(5)
                     .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 2)
             } else {
                 Text("Loading \(starter.label)…")
                     .font(InterleafFonts.ui(13))
                     .foregroundStyle(palette.inkFaint)
+                    .padding(.top, 2)
             }
 
             HStack(spacing: 8) {
                 Button {
                     onStartNote(starter)
                 } label: {
-                    Label("Note", systemImage: "square.and.pencil")
-                        .font(InterleafFonts.ui(12.5, weight: .semibold))
-                        .foregroundStyle(palette.bg)
-                        .padding(.horizontal, 12)
-                        .frame(height: 32)
-                        .background(palette.accent, in: Capsule())
+                    HStack(spacing: 5) {
+                        Image(systemName: "square.and.pencil")
+                            .font(.system(size: 11.5, weight: .semibold))
+                        Text("Start note")
+                            .font(InterleafFonts.ui(12.5, weight: .semibold))
+                    }
+                    .foregroundStyle(palette.bg)
+                    .padding(.horizontal, 11)
+                    .frame(height: 30)
+                    .background(palette.accent, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
                 }
                 .buttonStyle(.plain)
 
@@ -931,18 +935,29 @@ private struct ChapterNoteStarterCardView: View {
                     Button {
                         onCompare(pair.anchorRef, pair.targetRef, pair.targetRole, starter.prefill)
                     } label: {
-                        Label("Compare", systemImage: "rectangle.split.2x1")
-                            .font(InterleafFonts.ui(12.5, weight: .semibold))
-                            .foregroundStyle(palette.ink)
-                            .padding(.horizontal, 11)
-                            .frame(height: 32)
-                            .background(palette.subtle, in: Capsule())
-                            .overlay(Capsule().stroke(palette.borderStrong, lineWidth: 0.75))
+                        HStack(spacing: 5) {
+                            Image(systemName: "rectangle.split.2x1")
+                                .font(.system(size: 11.5, weight: .medium))
+                            Text("Compare")
+                                .font(InterleafFonts.ui(12.5, weight: .semibold))
+                        }
+                        .foregroundStyle(palette.ink)
+                        .padding(.horizontal, 10)
+                        .frame(height: 30)
+                        .background(palette.bg, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                .stroke(palette.borderStrong, lineWidth: 0.75)
+                        )
                     }
                     .buttonStyle(.plain)
                 }
 
                 Spacer(minLength: 4)
+
+                Text(translation.rawValue)
+                    .font(InterleafFonts.ui(10.5, weight: .medium))
+                    .foregroundStyle(palette.inkFaint)
 
                 Button {
                     onJumpToRef(ref)
@@ -950,14 +965,13 @@ private struct ChapterNoteStarterCardView: View {
                     Image(systemName: "arrow.up.right")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(palette.inkSoft)
-                        .frame(width: 32, height: 32)
-                        .background(palette.subtle, in: Circle())
-                        .overlay(Circle().stroke(palette.border, lineWidth: 0.75))
+                        .frame(width: 30, height: 30)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Open \(starter.label)")
             }
-            .padding(.top, 1)
+            .padding(.bottom, 10)
         }
     }
 }
