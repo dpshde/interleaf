@@ -1756,6 +1756,46 @@ export const ScrollRawFindMatch = Command.make(
     }),
 );
 
+export const ScrollRawToBottom = Command.make(
+  "ScrollRawToBottom",
+  { args: { smooth: Schema.Boolean, focus: Schema.Boolean } },
+  ({ smooth, focus }) =>
+    Effect.sync(() => {
+      if (typeof window !== "undefined" && typeof document !== "undefined") {
+        const jumpToBottom = (): boolean => {
+          const scrollEl = document.querySelector<HTMLElement>(".raw-editor-host .code-scroll");
+          const ta = document.querySelector<HTMLTextAreaElement>(".raw-editor-host .code-raw-layer");
+          if (!scrollEl && !ta) return false;
+          if (ta) {
+            const end = ta.value.length;
+            const isCoarsePointer = window.matchMedia?.("(pointer: coarse)").matches ?? false;
+            if (focus && !isCoarsePointer) {
+              ta.focus({ preventScroll: true });
+              ta.setSelectionRange(end, end);
+            } else if (document.activeElement === ta) {
+              ta.setSelectionRange(end, end);
+            }
+          }
+          if (scrollEl) {
+            scrollEl.scrollTo({
+              top: scrollEl.scrollHeight,
+              behavior: smooth ? "smooth" : "auto",
+            });
+          }
+          return true;
+        };
+        window.requestAnimationFrame(() => {
+          if (!jumpToBottom()) {
+            window.requestAnimationFrame(() => {
+              jumpToBottom();
+            });
+          }
+        });
+      }
+      return Component.noop;
+    }),
+);
+
 export const ScrollRawToLine = Command.make(
   "ScrollRawToLine",
   { args: { line: Schema.Number, smooth: Schema.Boolean } },

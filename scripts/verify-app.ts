@@ -326,7 +326,8 @@ assert(
   bookEdited.source.includes("Book-level study note") && bookEdited.source.includes("@PSA.51.1"),
   "Editing inside book scope splices cleanly without disturbing other books",
 );
-const orderedRecent = step(orderOpen, { _tag: "ApplyOrder", mode: "recent" }).model;
+const orderedRecentStep = step(orderOpen, { _tag: "ApplyOrder", mode: "recent" });
+const orderedRecent = orderedRecentStep.model;
 assert(
   orderedRecent.orderMode === "recent" && orderedRecent.openPanel === "none",
   "ApplyOrder(recent) updates orderMode immediately and closes order popover",
@@ -335,10 +336,16 @@ assert(
   orderedRecent.scriptScope === "all",
   "ApplyOrder auto-switches from empty chapter scope to All so sort change is immediately visible",
 );
+assert(
+  orderedRecent.editorCursor === orderedRecent.source.length && orderedRecent.source.endsWith("\n"),
+  "ApplyOrder(recent) jumps cursor to the next line at the bottom of the file",
+);
 const orderedChrono = step(orderedRecent, { _tag: "ApplyOrder", mode: "chronological" }).model;
 assert(
-  orderedChrono.orderMode === "chronological" && orderedChrono.source !== orderedRecent.source,
-  "ApplyOrder synchronously reorders source between recent and chronological",
+  orderedChrono.orderMode === "chronological" &&
+    orderedChrono.source !== orderedRecent.source &&
+    orderedChrono.editorCursor === 0,
+  "ApplyOrder synchronously reorders source between recent and chronological and resets cursor to top for oldest",
 );
 const formattedKeptOrder = step(orderedChrono, { _tag: "FormatSource" }).model;
 assert(

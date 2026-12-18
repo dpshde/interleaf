@@ -1091,14 +1091,15 @@ rule "Auto"
         // Statement inside `rule` block must NOT be stamped
         XCTAssertEqual(LeafMutations.stampStatementLineDate(source: s2, lineNum: 10, date: "2026-12-18"), s2)
 
-        // GUI mark stamps date and inserts new @REF block at top, preserving same-day Recent order
-        let base = "v11n eng\nby human:dylan\n\n@GEN.1.1\n  note \"Earlier today\" [date 2026-12-18]\n"
-        let withRev = LeafMutations.applyGuiMark(source: base, ref: "REV.22.20", style: .gold, actor: "human:dylan", date: "2026-12-18")
-        XCTAssertTrue(withRev.contains("  mark gold [date 2026-12-18]"))
-        let ordered = InterleafFFI.orderDocument(withRev, mode: .recent)
+        // GUI mark stamps date and appends new @REF block at bottom, preserving same-day Recent order (most recent at bottom)
+        let base = "v11n eng\nby human:dylan\n\n@REV.22.20\n  note \"Earlier today\" [date 2026-12-18]\n"
+        let withGen = LeafMutations.applyGuiMark(source: base, ref: "GEN.1.1", style: .gold, actor: "human:dylan", date: "2026-12-18")
+        XCTAssertTrue(withGen.contains("  mark gold [date 2026-12-18]"))
+        let ordered = InterleafFFI.orderDocument(withGen, mode: .recent)
         let revPos = ordered.range(of: "@REV.22.20")!.lowerBound
         let genPos = ordered.range(of: "@GEN.1.1")!.lowerBound
-        XCTAssertTrue(revPos < genPos, "Recent ordering preserves same-day top-most block instead of Genesis->Revelation")
+        XCTAssertTrue(revPos < genPos, "Recent ordering appends new notes at bottom and keeps most recent at bottom")
+        XCTAssertTrue(ordered.hasSuffix("\n"), "Ordered document ends with newline so jumping to end lands on the next line")
     }
 
     func testRawScriptFindReplaceWithRegexAndAuthorRename() {

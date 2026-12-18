@@ -65,8 +65,8 @@ As a single `.leaf` file grows over months or years, you can reorder its `@REF` 
 | --- | --- | --- |
 | `canonical` | Genesis 1:1 through Revelation 22:21 | Master study archives and clean diffs |
 | `chronological` | Oldest dated passage first (`date` / `read` / `verified`) | Tracing how your understanding grew over time |
-| `recent` | Most recently dated passage first | Keeping active studies at the top of the file |
+| `recent` | Most recently dated passage at the bottom | Appending active study notes naturally at the end of the file |
 | `date-added` | Earliest date present on any artifact in the block | Preserving first-study order |
-| `date-modified` | Latest date present on any artifact in the block | Surfacing recently revisited passages |
+| `date-modified` | Latest date present on any artifact in the block | Surfacing recently revisited passages at the bottom |
 
-`chain` and `rule` blocks remain cleanly grouped at the end of the file so passage blocks stay contiguous.
+In `recent` mode, `chain` and `rule` blocks are grouped above passage blocks so the most recent note always sits at the very bottom; in `canonical` and `chronological` modes they remain cleanly grouped at the end of the file.

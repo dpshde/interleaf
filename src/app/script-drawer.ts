@@ -7,6 +7,7 @@ import {
   LoadStudyTools,
   OrderWithWasm,
   ScrollActiveIntelliSenseItem,
+  ScrollRawToBottom,
   ScrollRawToLine,
 } from "../storage";
 import { humanRefLabel, type Translation } from "../core/bible";
@@ -118,8 +119,8 @@ const SORT_GROUPS: readonly SortGroupSpec[] = [
     label: "Recent",
     descMode: "recent",
     ascMode: "chronological",
-    descTitle: "Newest activity first — click again for oldest",
-    ascTitle: "Oldest activity first — click again for newest",
+    descTitle: "Most recent activity at bottom — click again for oldest first",
+    ascTitle: "Oldest first-study date at top — click again for recent at bottom",
   },
   {
     key: "canonical",
@@ -277,15 +278,23 @@ type ScriptCoreMsgTag =
 export type ScriptDrawerMsgTag = ScriptCoreMsgTag | ScriptFindMcMsgTag | ScriptImportExportMsgTag;
 
 function applyFormattedSource($: AppUpdate, nextSource: string, openPanel = $.model.openPanel) {
+  const activeText =
+    $.model.scriptScope === "all"
+      ? nextSource
+      : extractScopedScript(nextSource, $.model.scriptScope, $.model.currentChapter).text;
+  const jumpBottom = $.model.orderMode === "recent";
   const patch = {
     source: nextSource,
     presetId: "saved",
     chapterEditorDraft: null,
+    editorCursor: jumpBottom ? activeText.length : 0,
     openPanel,
   };
   return $.evolve(patch).run(
     persistCmd({ ...$.model, ...patch }),
-    HtmlCommand.scrollIntoView(RawTopRef, () => Msg.Noop()),
+    jumpBottom
+      ? ScrollRawToBottom.make({ smooth: false, focus: true })
+      : HtmlCommand.scrollIntoView(RawTopRef, () => Msg.Noop()),
   );
 }
 
@@ -293,18 +302,27 @@ function applyOrderedSource($: AppUpdate, nextSource: string, mode: OrderModeVal
   const shouldExpandAll =
     $.model.scriptScope !== "all" &&
     countRefBlocks(extractScopedScript(nextSource, $.model.scriptScope, $.model.currentChapter).text) < 2;
+  const nextScope = shouldExpandAll ? ("all" as const) : $.model.scriptScope;
+  const activeText =
+    nextScope === "all"
+      ? nextSource
+      : extractScopedScript(nextSource, nextScope, $.model.currentChapter).text;
+  const jumpBottom = mode === "recent";
   const patch = {
     source: nextSource,
     presetId: "saved",
     chapterEditorDraft: null,
     orderMode: mode,
-    scriptScope: shouldExpandAll ? ("all" as const) : $.model.scriptScope,
+    scriptScope: nextScope,
+    editorCursor: jumpBottom ? activeText.length : 0,
     openPanel: openScript || $.model.openPanel === "order" ? ("none" as const) : $.model.openPanel,
     viewMode: openScript ? ("raw" as const) : $.model.viewMode,
   };
   return $.evolve(patch).run(
     persistCmd({ ...$.model, ...patch }),
-    HtmlCommand.scrollIntoView(RawTopRef, () => Msg.Noop()),
+    jumpBottom
+      ? ScrollRawToBottom.make({ smooth: false, focus: true })
+      : HtmlCommand.scrollIntoView(RawTopRef, () => Msg.Noop()),
   );
 }
 
@@ -462,17 +480,28 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
     }
     return cmds.length > 0 ? step.run(...cmds) : step;
   },
-  SetScriptScope: ($, { scope }) =>
-    $.evolve({
+  SetScriptScope: ($, { scope }) => {
+    const activeText =
+      scope === "all"
+        ? $.model.source
+        : extractScopedScript($.model.source, scope, $.model.currentChapter).text;
+    const jumpBottom = $.model.orderMode === "recent";
+    return $.evolve({
       scriptScope: scope,
       openPanel: $.model.openPanel === "scope" ? ("none" as const) : $.model.openPanel,
       chapterEditorDraft: null,
+      editorCursor: jumpBottom ? activeText.length : 0,
       editorCursors: [],
       multiBatchNotice: null,
       editorCompleteOpen: false,
       editorCompleteManual: false,
       editorCompleteIndex: 0,
-    }),
+    }).run(
+      jumpBottom
+        ? ScrollRawToBottom.make({ smooth: false, focus: false })
+        : HtmlCommand.scrollIntoView(RawTopRef, () => Msg.Noop()),
+    );
+  },
   EditorInput: ($, { value, cursor }) => {
     resetRawEscape();
     const tools = getStudyTools();

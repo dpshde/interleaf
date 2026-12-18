@@ -267,28 +267,6 @@ pub fn insert_into_ref_block(source: &str, ref_str: &str, stmt: &str) -> String 
             return lines.join("\n");
         }
     }
-    // Insert brand-new @REF blocks right after the document header (before the first top-level
-    // @REF / chain / rule block) so fresh study entries surface at the top and win same-day ties
-    // in Recent order without disturbing canonical Git ordering.
-    let first_block_idx = lines.iter().position(|line| {
-        let t = line.trim();
-        !line.starts_with(' ')
-            && !line.starts_with('\t')
-            && (t.starts_with('@') || t.starts_with("chain ") || t.starts_with("rule "))
-    });
-    if let Some(idx) = first_block_idx {
-        let mut new_block_lines: Vec<String> = Vec::new();
-        new_block_lines.push(block_header);
-        for l in stmt.split('\n') {
-            new_block_lines.push(l.to_string());
-        }
-        new_block_lines.push(String::new());
-        let mut out = Vec::with_capacity(lines.len() + new_block_lines.len());
-        out.extend_from_slice(&lines[..idx]);
-        out.extend(new_block_lines);
-        out.extend_from_slice(&lines[idx..]);
-        return out.join("\n");
-    }
     let base = source.trim_end();
     if base.is_empty() {
         format!("{block_header}\n{stmt}\n")

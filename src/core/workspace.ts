@@ -82,9 +82,9 @@ export function mergeDocuments(files: readonly LeafSourceFile[]): ParsedDocument
 
 /**
  * Reorders a single `.leaf` document cleanly via Rust WASM according to `OrderMode`:
- * - `recent`: newest recorded date -> oldest (default)
+ * - `recent`: most recent activity at bottom (default)
  * - `canonical`: Genesis -> Revelation (Scripture order)
- * - `chronological`: oldest recorded date -> newest
+ * - `chronological`: oldest recorded date first
  */
 export function orderDocument(source: string, mode: OrderMode): string {
   return callWasm("wasm_order_document", JSON.stringify({ source, mode }));

@@ -512,6 +512,7 @@ fn render_buckets_to_source(
     mut chains: Vec<ChainDef>,
     mut rules: Vec<RuleDef>,
     canonical_sort: bool,
+    chains_before_refs: bool,
     comments: Option<&DocComments>,
 ) -> String {
     let mut lines = Vec::new();
@@ -527,6 +528,81 @@ fn render_buckets_to_source(
     lines.push(format!("by {header_by}"));
     if let Some(d) = header_date {
         lines.push(format!("date {d}"));
+    }
+
+    for r in &mut rules {
+        r.tags.sort();
+        r.tags.dedup();
+        r.apply_tags.sort();
+        r.apply_tags.dedup();
+    }
+    if canonical_sort {
+        chains.sort_by(|a, b| {
+            a.name
+                .cmp(&b.name)
+                .then_with(|| a.rel.cmp(&b.rel))
+                .then_with(|| a.blame.by.cmp(&b.blame.by))
+                .then_with(|| a.refs.cmp(&b.refs))
+        });
+        rules.sort_by(|a, b| {
+            a.name
+                .cmp(&b.name)
+                .then_with(|| a.where_expr.cmp(&b.where_expr))
+                .then_with(|| a.blame.by.cmp(&b.blame.by))
+        });
+    }
+
+    let push_chains_and_rules = |lines: &mut Vec<String>, chains: &[ChainDef], rules: &[RuleDef]| {
+        for c in chains {
+            let meta = build_meta_parts(
+                &c.blame,
+                header_by,
+                header_date,
+                Some(&c.rel),
+                None,
+                None,
+                true,
+            );
+            lines.push(String::new());
+            if let Some(cm) = comments {
+                if let Some(block_lines) = cm.by_block.get(&format!("chain:{}", c.name)) {
+                    for cl in block_lines {
+                        lines.push(cl.clone());
+                    }
+                }
+            }
+            lines.push(format!("chain \"{}\"{meta}", escape_quoted(&c.name)));
+            lines.push(format!("  {}", c.refs.join(" -> ")));
+        }
+
+        for r in rules {
+            let meta = build_meta_parts(&r.blame, header_by, header_date, None, None, None, true);
+            lines.push(String::new());
+            if let Some(cm) = comments {
+                if let Some(block_lines) = cm.by_block.get(&format!("rule:{}", r.name)) {
+                    for cl in block_lines {
+                        lines.push(cl.clone());
+                    }
+                }
+            }
+            lines.push(format!("rule \"{}\"{meta}", escape_quoted(&r.name)));
+            lines.push(format!("  where {}", r.where_expr));
+            if let Some(ref st) = r.style {
+                let t = if r.tags.is_empty() {
+                    String::new()
+                } else {
+                    format!(" {}", r.tags.join(" "))
+                };
+                lines.push(format!("  mark {st}{t}"));
+            }
+            if !r.apply_tags.is_empty() {
+                lines.push(format!("  tag {}", r.apply_tags.join(" ")));
+            }
+        }
+    };
+
+    if chains_before_refs {
+        push_chains_and_rules(&mut lines, &chains, &rules);
     }
 
     for ref_key in refs {
@@ -686,73 +762,8 @@ fn render_buckets_to_source(
         }
     }
 
-    for r in &mut rules {
-        r.tags.sort();
-        r.tags.dedup();
-        r.apply_tags.sort();
-        r.apply_tags.dedup();
-    }
-    if canonical_sort {
-        chains.sort_by(|a, b| {
-            a.name
-                .cmp(&b.name)
-                .then_with(|| a.rel.cmp(&b.rel))
-                .then_with(|| a.blame.by.cmp(&b.blame.by))
-                .then_with(|| a.refs.cmp(&b.refs))
-        });
-        rules.sort_by(|a, b| {
-            a.name
-                .cmp(&b.name)
-                .then_with(|| a.where_expr.cmp(&b.where_expr))
-                .then_with(|| a.blame.by.cmp(&b.blame.by))
-        });
-    }
-
-    for c in chains {
-        let meta = build_meta_parts(
-            &c.blame,
-            header_by,
-            header_date,
-            Some(&c.rel),
-            None,
-            None,
-            true,
-        );
-        lines.push(String::new());
-        if let Some(cm) = comments {
-            if let Some(block_lines) = cm.by_block.get(&format!("chain:{}", c.name)) {
-                for cl in block_lines {
-                    lines.push(cl.clone());
-                }
-            }
-        }
-        lines.push(format!("chain \"{}\"{meta}", escape_quoted(&c.name)));
-        lines.push(format!("  {}", c.refs.join(" -> ")));
-    }
-
-    for r in rules {
-        let meta = build_meta_parts(&r.blame, header_by, header_date, None, None, None, true);
-        lines.push(String::new());
-        if let Some(cm) = comments {
-            if let Some(block_lines) = cm.by_block.get(&format!("rule:{}", r.name)) {
-                for cl in block_lines {
-                    lines.push(cl.clone());
-                }
-            }
-        }
-        lines.push(format!("rule \"{}\"{meta}", escape_quoted(&r.name)));
-        lines.push(format!("  where {}", r.where_expr));
-        if let Some(ref st) = r.style {
-            let t = if r.tags.is_empty() {
-                String::new()
-            } else {
-                format!(" {}", r.tags.join(" "))
-            };
-            lines.push(format!("  mark {st}{t}"));
-        }
-        if !r.apply_tags.is_empty() {
-            lines.push(format!("  tag {}", r.apply_tags.join(" ")));
-        }
+    if !chains_before_refs {
+        push_chains_and_rules(&mut lines, &chains, &rules);
     }
 
     if let Some(cm) = comments {
@@ -849,6 +860,7 @@ pub fn serialize_document(doc: &ParsedDocument) -> String {
         ref_order,
         doc.chains.clone(),
         rules,
+        false,
         false,
         None,
     )
@@ -1166,9 +1178,9 @@ fn combine_documents_to_source_inner(
                 let (_, lb) = bb.date_bounds();
                 match (la.is_empty(), lb.is_empty()) {
                     (true, true) => ba.first_pos.cmp(&bb.first_pos),
-                    (true, false) => std::cmp::Ordering::Greater,
-                    (false, true) => std::cmp::Ordering::Less,
-                    (false, false) => lb.cmp(&la).then_with(|| ba.first_pos.cmp(&bb.first_pos)),
+                    (true, false) => std::cmp::Ordering::Less,
+                    (false, true) => std::cmp::Ordering::Greater,
+                    (false, false) => la.cmp(&lb).then_with(|| ba.first_pos.cmp(&bb.first_pos)),
                 }
             }
             OrderMode::Canonical => compare_canonical_ref(a, b),
@@ -1195,6 +1207,7 @@ fn combine_documents_to_source_inner(
         chains,
         rules,
         opts.order == OrderMode::Canonical,
+        opts.order == OrderMode::Recent,
         comments,
     );
 
@@ -1923,6 +1936,7 @@ pub fn merge_leaf_for_sync(
         .windows(2)
         .all(|w| compare_canonical_ref(&w[0], &w[1]) != std::cmp::Ordering::Greater);
 
+    let mut chains_before_refs = false;
     let refs: Vec<String> = if local_is_canonical || local_ref_order.len() < 2 {
         let mut sorted: Vec<String> = buckets.keys().cloned().collect();
         sorted.sort_by(|a, b| compare_canonical_ref(a, b));
@@ -1939,39 +1953,41 @@ pub fn merge_leaf_for_sync(
             .filter(|k| !kept_set.contains(*k))
             .cloned()
             .collect();
-        // Check if local looks Recent-ordered (non-increasing latest dates)
+        // Check if local looks Recent-ordered (non-decreasing latest dates, most recent at bottom)
         let local_dates: Vec<String> = kept_local
             .iter()
             .map(|r| buckets[r].date_bounds().1)
             .filter(|d| !d.is_empty())
             .collect();
         let local_looks_recent = local_dates.len() >= 2
-            && local_dates.windows(2).all(|w| w[0] >= w[1])
-            && local_dates.first() > local_dates.last();
+            && local_dates.windows(2).all(|w| w[0] <= w[1])
+            && local_dates.first() < local_dates.last();
         if local_looks_recent {
-            // Merge new remote refs into Recent order (newer dates near top)
+            chains_before_refs = true;
+            // Merge new remote refs into Recent order (most recent at bottom)
             for (idx, r) in kept_local.iter().enumerate() {
-                if let Some(b) = buckets.get_mut(r) {
-                    b.first_pos = idx + new_remote.len();
-                }
-            }
-            new_remote.sort_by(|a, b| compare_canonical_ref(a, b));
-            for (idx, r) in new_remote.iter().enumerate() {
                 if let Some(b) = buckets.get_mut(r) {
                     b.first_pos = idx;
                 }
             }
-            let mut combined = new_remote;
-            combined.extend(kept_local);
+            new_remote.sort_by(|a, b| compare_canonical_ref(a, b));
+            let base_pos = kept_local.len();
+            for (idx, r) in new_remote.iter().enumerate() {
+                if let Some(b) = buckets.get_mut(r) {
+                    b.first_pos = base_pos + idx;
+                }
+            }
+            let mut combined = kept_local;
+            combined.extend(new_remote);
             combined.sort_by(|a, b| {
                 let (_, la) = buckets[a].date_bounds();
                 let (_, lb) = buckets[b].date_bounds();
                 match (la.is_empty(), lb.is_empty()) {
                     (true, true) => buckets[a].first_pos.cmp(&buckets[b].first_pos),
-                    (true, false) => std::cmp::Ordering::Greater,
-                    (false, true) => std::cmp::Ordering::Less,
-                    (false, false) => lb
-                        .cmp(&la)
+                    (true, false) => std::cmp::Ordering::Less,
+                    (false, true) => std::cmp::Ordering::Greater,
+                    (false, false) => la
+                        .cmp(&lb)
                         .then_with(|| buckets[a].first_pos.cmp(&buckets[b].first_pos)),
                 }
             });
@@ -2000,6 +2016,7 @@ pub fn merge_leaf_for_sync(
         chains,
         rules,
         true,
+        chains_before_refs,
         if has_comments { Some(&merged_comments) } else { None },
     );
     let changed = norm(&formatted) != l_norm;

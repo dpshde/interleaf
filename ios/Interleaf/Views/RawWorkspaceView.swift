@@ -63,6 +63,7 @@ struct RawWorkspaceView: View {
                             if scope == .chapter {
                                 syncChapterDraft(force: true)
                             }
+                            jumpForOrderMode(store.orderMode)
                         } label: {
                             Text(scope == .chapter ? BibleCanon.humanRefLabel(store.currentChapter) : "All")
                                 .font(InterleafFonts.ui(12.5, weight: .medium))
@@ -96,6 +97,7 @@ struct RawWorkspaceView: View {
                         Button {
                             store.applyOrder(mode)
                             syncChapterDraft(force: true)
+                            jumpForOrderMode(mode)
                         } label: {
                             if store.orderMode == mode {
                                 Label(mode.label, systemImage: "checkmark")
@@ -157,6 +159,7 @@ struct RawWorkspaceView: View {
                         InterleafHaptics.tap()
                         store.formatSource()
                         syncChapterDraft(force: true)
+                        jumpForOrderMode(store.orderMode)
                     } label: {
                         Image(systemName: "sparkles")
                             .font(.system(size: 14.5, weight: .medium))
@@ -288,6 +291,7 @@ struct RawWorkspaceView: View {
                     palette: p,
                     placeholder: editorPlaceholder,
                     keyboardVisible: keyboardVisible,
+                    initialScrollToBottom: store.orderMode == .recent,
                     bridge: editorBridge,
                     findMatches: findOpen ? findResult.matches : [],
                     findActiveIndex: safeFindIdx,
@@ -334,6 +338,7 @@ struct RawWorkspaceView: View {
         .background(p.bg)
         .onAppear {
             syncChapterDraft(force: true)
+            jumpForOrderMode(store.orderMode)
         }
         .onChange(of: store.currentChapter) { _, _ in
             syncChapterDraft(force: true)
@@ -397,6 +402,17 @@ struct RawWorkspaceView: View {
             editorBridge.lastLocalSource = store.source
             lastSyncedSource = store.source
             lastSyncedChapter = store.currentChapter
+        }
+    }
+
+    private func jumpForOrderMode(_ mode: OrderMode) {
+        let text = store.rawScope == .all ? store.source : chapterDraft
+        if mode == .recent {
+            cursorUTF16 = (text as NSString).length
+            editorBridge.requestScrollToBottom()
+        } else {
+            cursorUTF16 = 0
+            editorBridge.requestScrollToTop()
         }
     }
 
@@ -997,9 +1013,15 @@ struct RawWorkspaceView: View {
 /// avoiding synchronous `@State` mutations inside `updateUIView` and preventing trimmed chapter-splice echoes.
 @MainActor
 final class LeafEditorBridge {
+    enum PendingEdgeScroll {
+        case bottom
+        case top
+    }
+
     weak var coordinator: LeafSyntaxEditor.Coordinator?
     var lastLocalSource: String = ""
     var pendingScrollRange: NSRange? = nil
+    var pendingEdgeScroll: PendingEdgeScroll? = nil
 
     var isEditing: Bool {
         coordinator?.textView?.isFirstResponder == true
@@ -1008,6 +1030,85 @@ final class LeafEditorBridge {
     func consumePendingScrollRange() -> NSRange? {
         defer { pendingScrollRange = nil }
         return pendingScrollRange
+    }
+
+    func requestScrollToBottom() {
+        pendingScrollRange = nil
+        pendingEdgeScroll = .bottom
+        DispatchQueue.main.async { [weak self] in
+            self?.flushPendingEdgeScrollIfReady(animated: false)
+        }
+    }
+
+    func requestScrollToTop() {
+        pendingScrollRange = nil
+        pendingEdgeScroll = .top
+        DispatchQueue.main.async { [weak self] in
+            self?.flushPendingEdgeScrollIfReady(animated: false)
+        }
+    }
+
+    func flushPendingEdgeScrollIfReady(animated: Bool = false) {
+        guard let edge = pendingEdgeScroll, let tv = coordinator?.textView, tv.bounds.height > 0 else {
+            return
+        }
+        pendingEdgeScroll = nil
+        switch edge {
+        case .bottom:
+            scrollToBottom(animated: animated)
+        case .top:
+            scrollToTop(animated: animated)
+        }
+    }
+
+    func scrollToBottom(animated: Bool = false) {
+        guard let coordinator, let tv = coordinator.textView else { return }
+        let end = (tv.text as NSString).length
+        let safe = NSRange(location: end, length: 0)
+
+        let wasUpdating = coordinator.isUpdating
+        coordinator.isUpdating = true
+        tv.selectedRange = safe
+        coordinator.isUpdating = wasUpdating
+        if coordinator.parent.cursorUTF16 != end {
+            DispatchQueue.main.async {
+                coordinator.parent.cursorUTF16 = end
+            }
+        }
+
+        guard tv.bounds.height > 0 else { return }
+        if let tlm = tv.textLayoutManager {
+            tlm.ensureLayout(for: tlm.documentRange)
+            tv.layoutIfNeeded()
+            let usageH = tlm.usageBoundsForTextContainer.height
+            let contentH = max(tv.contentSize.height, usageH + tv.textContainerInset.top + tv.textContainerInset.bottom)
+            let minY = -tv.adjustedContentInset.top
+            let maxY = max(minY, contentH + tv.adjustedContentInset.bottom - tv.bounds.height)
+            tv.setContentOffset(CGPoint(x: tv.contentOffset.x, y: maxY), animated: animated)
+            return
+        }
+        tv.layoutIfNeeded()
+        tv.scrollRangeToVisible(safe)
+        let minY = -tv.adjustedContentInset.top
+        let maxY = max(minY, tv.contentSize.height + tv.adjustedContentInset.bottom - tv.bounds.height)
+        tv.setContentOffset(CGPoint(x: tv.contentOffset.x, y: maxY), animated: animated)
+    }
+
+    func scrollToTop(animated: Bool = false) {
+        guard let coordinator, let tv = coordinator.textView else { return }
+        let wasUpdating = coordinator.isUpdating
+        coordinator.isUpdating = true
+        tv.selectedRange = NSRange(location: 0, length: 0)
+        coordinator.isUpdating = wasUpdating
+        if coordinator.parent.cursorUTF16 != 0 {
+            DispatchQueue.main.async {
+                coordinator.parent.cursorUTF16 = 0
+            }
+        }
+
+        guard tv.bounds.height > 0 else { return }
+        let minY = -tv.adjustedContentInset.top
+        tv.setContentOffset(CGPoint(x: tv.contentOffset.x, y: minY), animated: animated)
     }
 
     func applyIntelliSenseInsert(_ item: LeafIntelliSenseItem) {
@@ -1352,6 +1453,17 @@ private struct ScriptKeywordLegendBar: View {
     }
 }
 
+/// Lightweight `UITextView` subclass that fires `onDidLayout` once UIKit assigns non-zero bounds
+/// so initial bottom-jump in Recent mode never races TextKit 2's first layout pass.
+final class LeafTextView: UITextView {
+    var onDidLayout: (() -> Void)?
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        onDidLayout?()
+    }
+}
+
 /// Live syntax-highlighted `UITextView` for editing `.leaf` plain text in `Helix Mono`
 /// with cursor preservation and native interactive keyboard dismissal.
 struct LeafSyntaxEditor: UIViewRepresentable {
@@ -1361,6 +1473,7 @@ struct LeafSyntaxEditor: UIViewRepresentable {
     let palette: ThemePalette
     let placeholder: String
     let keyboardVisible: Bool
+    var initialScrollToBottom: Bool = false
     var bridge: LeafEditorBridge? = nil
     var findMatches: [NSRange] = []
     var findActiveIndex: Int = 0
@@ -1370,8 +1483,8 @@ struct LeafSyntaxEditor: UIViewRepresentable {
         Coordinator(self)
     }
 
-    func makeUIView(context: Context) -> UITextView {
-        let tv = UITextView()
+    func makeUIView(context: Context) -> LeafTextView {
+        let tv = LeafTextView()
         tv.backgroundColor = palette.uiBg
         tv.tintColor = palette.uiAccent
         tv.autocorrectionType = .no
@@ -1384,20 +1497,30 @@ struct LeafSyntaxEditor: UIViewRepresentable {
         tv.textContainerInset = UIEdgeInsets(top: 16, left: 16, bottom: 112, right: 16)
         tv.typingAttributes = LeafHighlighter.baseSourceAttributes(palette: palette, fontSize: 14.5)
         tv.text = text
-        tv.selectedRange = NSRange(location: 0, length: 0)
+        let initialLoc = initialScrollToBottom ? (text as NSString).length : 0
+        tv.selectedRange = NSRange(location: initialLoc, length: 0)
         LeafHighlighter.applyHighlightingInPlace(to: tv.textStorage, range: nil, palette: palette, fontSize: 14.5)
         tv.delegate = context.coordinator
         context.coordinator.textView = tv
         context.coordinator.lastSyncedText = text
         bridge?.coordinator = context.coordinator
+        if initialScrollToBottom {
+            bridge?.pendingEdgeScroll = .bottom
+        }
+        tv.onDidLayout = { [weak bridge] in
+            bridge?.flushPendingEdgeScrollIfReady(animated: false)
+        }
 
         return tv
     }
 
-    func updateUIView(_ tv: UITextView, context: Context) {
+    func updateUIView(_ tv: LeafTextView, context: Context) {
         context.coordinator.parent = self
         context.coordinator.textView = tv
         bridge?.coordinator = context.coordinator
+        tv.onDidLayout = { [weak bridge] in
+            bridge?.flushPendingEdgeScrollIfReady(animated: false)
+        }
         if tv.backgroundColor != palette.uiBg { tv.backgroundColor = palette.uiBg }
         if tv.tintColor != palette.uiAccent { tv.tintColor = palette.uiAccent }
 
@@ -1426,7 +1549,11 @@ struct LeafSyntaxEditor: UIViewRepresentable {
             context.coordinator.lastSyncedText = text
             context.coordinator.lastIsDark = palette.isDark
             context.coordinator.isUpdating = false
-            if let pending = bridge?.consumePendingScrollRange() {
+            if bridge?.pendingEdgeScroll != nil {
+                DispatchQueue.main.async {
+                    bridge?.flushPendingEdgeScrollIfReady(animated: false)
+                }
+            } else if let pending = bridge?.consumePendingScrollRange() {
                 DispatchQueue.main.async {
                     bridge?.scrollToRange(pending)
                 }
@@ -1441,6 +1568,11 @@ struct LeafSyntaxEditor: UIViewRepresentable {
             context.coordinator.isUpdating = false
         } else {
             context.coordinator.applyFindHighlights(in: tv, matches: findMatches, activeIndex: findActiveIndex, palette: palette)
+            if bridge?.pendingEdgeScroll != nil {
+                DispatchQueue.main.async {
+                    bridge?.flushPendingEdgeScrollIfReady(animated: false)
+                }
+            }
         }
     }
 

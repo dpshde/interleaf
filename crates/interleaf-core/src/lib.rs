@@ -525,16 +525,23 @@ chain "Seed of the Woman" [rel fulfills, by human:dylan]
     #[test]
     fn auto_ordering_modes() {
         // Auto-ordering modes (canonical, chronological, recent, date-added, date-modified)
-        let unordered = "v11n eng\nby human:dylan\n\n@ROM.8.1\n  note \"March\" [date 2026-03-01]\n\n@GEN.1.1\n  note \"Jan\" [date 2026-01-10]\n\n@PSA.23.1\n  note \"Feb\" [date 2026-02-05]\n";
+        let unordered = "v11n eng\nby human:dylan\n\n@ROM.8.1\n  note \"March\" [date 2026-03-01]\n\n@GEN.1.1\n  note \"Jan\" [date 2026-01-10]\n  note \"Revisited in April\" [date 2026-04-02]\n\n@PSA.23.1\n  note \"Feb\" [date 2026-02-05]\n\n@EXO.1.1\n  note \"Undated\"\n\nrule \"Grace\"\n  where text ~ /grace/i\n  mark gold #grace\n";
         let canon = order_document(unordered, OrderMode::Canonical);
-        assert!(canon.find("@GEN.1.1").unwrap() < canon.find("@PSA.23.1").unwrap());
+        assert!(canon.find("@GEN.1.1").unwrap() < canon.find("@EXO.1.1").unwrap());
+        assert!(canon.find("@EXO.1.1").unwrap() < canon.find("@PSA.23.1").unwrap());
         assert!(canon.find("@PSA.23.1").unwrap() < canon.find("@ROM.8.1").unwrap());
+        assert!(canon.find("@ROM.8.1").unwrap() < canon.find("rule \"Grace\"").unwrap());
+        // Recent puts chains/rules & undated blocks above dated blocks and places the most recently active passage at the bottom
         let recent = order_document(unordered, OrderMode::Recent);
-        assert!(recent.find("@ROM.8.1").unwrap() < recent.find("@PSA.23.1").unwrap());
-        assert!(recent.find("@PSA.23.1").unwrap() < recent.find("@GEN.1.1").unwrap());
+        assert!(recent.find("rule \"Grace\"").unwrap() < recent.find("@EXO.1.1").unwrap());
+        assert!(recent.find("@EXO.1.1").unwrap() < recent.find("@PSA.23.1").unwrap());
+        assert!(recent.find("@PSA.23.1").unwrap() < recent.find("@ROM.8.1").unwrap());
+        assert!(recent.find("@ROM.8.1").unwrap() < recent.find("@GEN.1.1").unwrap());
+        // Chronological orders by earliest first-study date (Jan < Feb < Mar, undated last)
         let chrono = order_document(unordered, OrderMode::Chronological);
         assert!(chrono.find("@GEN.1.1").unwrap() < chrono.find("@PSA.23.1").unwrap());
         assert!(chrono.find("@PSA.23.1").unwrap() < chrono.find("@ROM.8.1").unwrap());
+        assert!(chrono.find("@ROM.8.1").unwrap() < chrono.find("@EXO.1.1").unwrap());
 
         // Permutation invariance: shuffling blocks, statements, tags, xref targets, read dates, and sort modes
         // produces byte-for-byte identical canonical output (0 Git diff lines)
@@ -593,13 +600,13 @@ chain "Beta"
         let r2 = order_document(&r1, OrderMode::Recent);
         assert_eq!(r1, r2, "Recent must be idempotent on undated blocks");
 
-        // Same-day ties in Recent preserve top-to-bottom document order instead of Genesis->Revelation
-        let same_day = "v11n eng\nby human:dylan\n\n@REV.22.20\n  note \"Latest today\" [date 2026-12-18]\n\n@GEN.1.1\n  note \"Earlier today\" [date 2026-12-18]\n\n@PSA.23.1\n  note \"Yesterday\" [date 2026-12-17]\n";
+        // Same-day ties in Recent preserve top-to-bottom document order so newly appended notes stay at the bottom
+        let same_day = "v11n eng\nby human:dylan\n\n@PSA.23.1\n  note \"Yesterday\" [date 2026-12-17]\n\n@REV.22.20\n  note \"Earlier today\" [date 2026-12-18]\n\n@GEN.1.1\n  note \"Latest today\" [date 2026-12-18]\n";
         let recent_same = order_document(same_day, OrderMode::Recent);
         assert!(
-            recent_same.find("@REV.22.20").unwrap() < recent_same.find("@GEN.1.1").unwrap()
-                && recent_same.find("@GEN.1.1").unwrap() < recent_same.find("@PSA.23.1").unwrap(),
-            "Recent preserves same-day document order while keeping newer dates above older dates"
+            recent_same.find("@PSA.23.1").unwrap() < recent_same.find("@REV.22.20").unwrap()
+                && recent_same.find("@REV.22.20").unwrap() < recent_same.find("@GEN.1.1").unwrap(),
+            "Recent preserves same-day document order while keeping newer dates at the bottom"
         );
     }
 
@@ -631,12 +638,12 @@ chain "Beta"
         // Line 16: `mark gold #grace` inside `rule` block -> untouched!
         assert_eq!(stamp_statement_line_date(&s4, 16, "2026-12-18"), s4);
 
-        // GUI mark creation stamps date & places new @REF block at top, while in-place style swap preserves existing date
-        let existing = "by human:dylan\n\n@GEN.1.1\n  note \"Earlier\" [date 2026-12-18]\n";
-        let m1 = apply_gui_mark_dated(existing, "REV.22.20", "gold", "human:dylan", Some("2026-12-18"));
+        // GUI mark creation stamps date & appends new @REF block at bottom, while in-place style swap preserves existing date
+        let existing = "by human:dylan\n\n@REV.22.20\n  note \"Earlier\" [date 2026-12-18]\n";
+        let m1 = apply_gui_mark_dated(existing, "GEN.1.1", "gold", "human:dylan", Some("2026-12-18"));
         assert!(m1.contains("  mark gold [date 2026-12-18]"));
-        assert!(m1.find("@REV.22.20").unwrap() < m1.find("@GEN.1.1").unwrap(), "new GUI @REF block inserts at top");
-        let m2 = apply_gui_mark_dated(&m1, "REV.22.20", "blue", "human:dylan", Some("2026-12-20"));
+        assert!(m1.find("@REV.22.20").unwrap() < m1.find("@GEN.1.1").unwrap(), "new GUI @REF block appends at bottom");
+        let m2 = apply_gui_mark_dated(&m1, "GEN.1.1", "blue", "human:dylan", Some("2026-12-20"));
         assert!(m2.contains("  mark blue [date 2026-12-18]"), "in-place style replace preserves original date");
     }
 
@@ -1531,13 +1538,13 @@ rule "Tag Romans 8 marks"
             "v11n eng\n",
             "by human:dylan\n",
             "\n",
+            "@PSA.23.1\n",
+            "  mark gold [date 2026-01-10]\n",
+            "\n",
             "# --- Fall Romans Seminar ---\n",
-            "@ROM.8.1\n",
+            "@GEN.1.1\n",
             "  note: #grace [date 2026-12-18]\n",
             "    Forensic acquittal in Christ.\n",
-            "\n",
-            "@GEN.1.1\n",
-            "  mark gold [date 2026-01-10]\n",
             "\n",
             "# End of file note\n",
         );
@@ -1545,7 +1552,7 @@ rule "Tag Romans 8 marks"
         assert!(ordered_recent.contains("# Master study archive"));
         assert!(ordered_recent.contains("# --- Fall Romans Seminar ---"));
         assert!(ordered_recent.contains("# End of file note"));
-        assert!(ordered_recent.find("@ROM.8.1").unwrap() < ordered_recent.find("@GEN.1.1").unwrap());
+        assert!(ordered_recent.find("@PSA.23.1").unwrap() < ordered_recent.find("@GEN.1.1").unwrap());
         assert_eq!(ordered_recent, order_document(&ordered_recent, OrderMode::Recent));
         // canonicalize_document ignores comments so Git semantic diff stays invariant
         assert!(!canonicalize_document(base).contains("# Master study archive"));
@@ -1561,20 +1568,20 @@ rule "Tag Romans 8 marks"
         );
         let merged = merge_leaf_for_sync(&local_text_edit, &remote_tag_edit, Some(base));
         let parsed_merged = parse_document(&merged.merged);
-        let rom_notes: Vec<_> = parsed_merged
+        let gen_notes: Vec<_> = parsed_merged
             .artifacts
             .iter()
             .filter_map(|a| match a {
-                Artifact::Note { ref_str, text, tags, .. } if ref_str == "ROM.8.1" => Some((text.as_str(), tags.clone())),
+                Artifact::Note { ref_str, text, tags, .. } if ref_str == "GEN.1.1" => Some((text.as_str(), tags.clone())),
                 _ => None,
             })
             .collect();
-        assert_eq!(rom_notes.len(), 1, "concurrent text+tag edit must not duplicate note: {:?}", rom_notes);
-        assert_eq!(rom_notes[0].0, "Forensic acquittal in Christ Jesus.");
-        assert!(rom_notes[0].1.contains(&"#justification".to_string()));
+        assert_eq!(gen_notes.len(), 1, "concurrent text+tag edit must not duplicate note: {:?}", gen_notes);
+        assert_eq!(gen_notes[0].0, "Forensic acquittal in Christ Jesus.");
+        assert!(gen_notes[0].1.contains(&"#justification".to_string()));
         assert!(merged.merged.contains("# --- Fall Romans Seminar ---"));
         assert!(
-            merged.merged.find("@ROM.8.1").unwrap() < merged.merged.find("@GEN.1.1").unwrap(),
+            merged.merged.find("@PSA.23.1").unwrap() < merged.merged.find("@GEN.1.1").unwrap(),
             "Recent order from local must survive sync merge"
         );
 

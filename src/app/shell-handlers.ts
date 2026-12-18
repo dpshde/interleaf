@@ -14,7 +14,9 @@ import {
   NavigateToUrl,
   OpenUrlInNewTab,
   OrderWithWasm,
+  ScrollRawToBottom,
 } from "../storage";
+import { extractScopedScript } from "./script-scope";
 import { applyShortcutOverride, type ShortcutId } from "../core/shortcuts";
 import { makeBlankLeafSource } from "../core/github-sync";
 import { orderDocument } from "../core/workspace";
@@ -167,12 +169,21 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
       }
       const nextScope = scope ?? $.model.scriptScope;
       const scopeChanged = nextScope !== $.model.scriptScope;
+      const activeText =
+        nextScope === "all"
+          ? nextSource
+          : extractScopedScript(nextSource, nextScope, $.model.currentChapter).text;
+      const jumpBottom = $.model.orderMode === "recent";
+      if (jumpBottom) {
+        cmds.push(ScrollRawToBottom.make({ smooth: false, focus: true }));
+      }
       const step = $.evolve({
         viewMode: "raw",
         scriptScope: nextScope,
         pillHidden: false,
         source: nextSource,
         chapterEditorDraft: nextSource !== $.model.source || scopeChanged ? null : $.model.chapterEditorDraft,
+        editorCursor: jumpBottom ? activeText.length : 0,
         openPanel: "none",
         chapterPickerBook: null,
         selAnchor: null,

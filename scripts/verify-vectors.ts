@@ -438,27 +438,34 @@ by human:dylan
 
 @GEN.1.1
   note "Added in Jan" [date 2026-01-10]
+  note "Revisited in April" [date 2026-04-02]
 
 @PSA.23.1
-  note "Added in Feb, edited later" [date 2026-02-05]
+  note "Added in Feb" [date 2026-02-05]
+
+@EXO.1.1
+  note "Undated"
 `;
 const ordCanon = orderDocument(unorderedSrc, "canonical");
 assert(
-  ordCanon.indexOf("@GEN.1.1") < ordCanon.indexOf("@PSA.23.1") &&
+  ordCanon.indexOf("@GEN.1.1") < ordCanon.indexOf("@EXO.1.1") &&
+    ordCanon.indexOf("@EXO.1.1") < ordCanon.indexOf("@PSA.23.1") &&
     ordCanon.indexOf("@PSA.23.1") < ordCanon.indexOf("@ROM.8.1"),
-  "canonical order: GEN < PSA < ROM",
+  "canonical order: GEN < EXO < PSA < ROM",
 );
 const ordChrono = orderDocument(unorderedSrc, "chronological");
 assert(
   ordChrono.indexOf("@GEN.1.1") < ordChrono.indexOf("@PSA.23.1") &&
-    ordChrono.indexOf("@PSA.23.1") < ordChrono.indexOf("@ROM.8.1"),
-  "chronological order: Jan < Feb < Mar",
+    ordChrono.indexOf("@PSA.23.1") < ordChrono.indexOf("@ROM.8.1") &&
+    ordChrono.indexOf("@ROM.8.1") < ordChrono.indexOf("@EXO.1.1"),
+  "chronological order: Jan < Feb < Mar < undated",
 );
 const ordRecent = orderDocument(unorderedSrc, "recent");
 assert(
-  ordRecent.indexOf("@ROM.8.1") < ordRecent.indexOf("@PSA.23.1") &&
-    ordRecent.indexOf("@PSA.23.1") < ordRecent.indexOf("@GEN.1.1"),
-  "recent order: Mar > Feb > Jan",
+  ordRecent.indexOf("@EXO.1.1") < ordRecent.indexOf("@PSA.23.1") &&
+    ordRecent.indexOf("@PSA.23.1") < ordRecent.indexOf("@ROM.8.1") &&
+    ordRecent.indexOf("@ROM.8.1") < ordRecent.indexOf("@GEN.1.1"),
+  "recent order: undated < Feb < Mar < Apr (most recent at bottom)",
 );
 assert(
   ordRecent === orderDocument(ordRecent, "recent"),
