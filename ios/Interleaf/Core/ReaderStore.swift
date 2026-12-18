@@ -322,6 +322,20 @@ final class ReaderStore {
         persistState()
     }
 
+    @discardableResult
+    func goToNextChapter() -> Bool {
+        guard let next = BibleCanon.nextChapter(after: currentChapter) else { return false }
+        selectChapter(next)
+        return true
+    }
+
+    @discardableResult
+    func goToPreviousChapter() -> Bool {
+        guard let prev = BibleCanon.prevChapter(before: currentChapter) else { return false }
+        selectChapter(prev)
+        return true
+    }
+
     func jumpToRef(_ rawRef: String) {
         guard let parsed = BibleCanon.parseRef(rawRef) else { return }
         let chap = parsed.chapter.map { "\(parsed.book).\($0)" } ?? "\(parsed.book).1"

@@ -497,4 +497,113 @@ by human:dylan
         XCTAssertEqual(try dec.decode(OrderMode.self, from: Data(#""date-added""#.utf8)), .chronological)
         XCTAssertEqual(try dec.decode(OrderMode.self, from: Data(#""canonical""#.utf8)), .canonical)
     }
+
+    @MainActor
+    func testContinuousScrollNextChapterSnapAndHorizontalSwipeNavigation() {
+        let order = ["ROM.8", "ROM.9", "ROM.10"]
+        let tops: [String: CGFloat] = ["ROM.8": 14, "ROM.9": 1854, "ROM.10": 3714]
+
+        // 1. Reading middle of ROM.8 does NOT snap prematurely
+        let midSnap = ReaderChapterNavigationMath.nextChapterSnapY(
+            proposedY: 900,
+            currentY: 400,
+            velocityY: 1.2,
+            containerHeight: 800,
+            contentHeight: 5500,
+            scrollingDown: true,
+            chapterOrder: order,
+            chapterTopY: tops
+        )
+        XCTAssertNil(midSnap)
+
+        // 2. Advancing across the boundary into ROM.9 snaps cleanly to ROM.9's top anchor (1854 - 14 = 1840)
+        let forwardSnap = ReaderChapterNavigationMath.nextChapterSnapY(
+            proposedY: 2150,
+            currentY: 1300,
+            velocityY: 1.8,
+            containerHeight: 800,
+            contentHeight: 5500,
+            scrollingDown: true,
+            chapterOrder: order,
+            chapterTopY: tops
+        )
+        XCTAssertEqual(forwardSnap, 1840)
+
+        // 3. Slow drag into ROM.9's upper half (zero flick velocity) still snaps cleanly to ROM.9
+        let slowSnap = ReaderChapterNavigationMath.nextChapterSnapY(
+            proposedY: 1560,
+            currentY: 1520,
+            velocityY: 0,
+            containerHeight: 800,
+            contentHeight: 5500,
+            scrollingDown: true,
+            chapterOrder: order,
+            chapterTopY: tops
+        )
+        XCTAssertEqual(slowSnap, 1840)
+
+        // 4. Once anchored at ROM.9 (currentY == 1840), normal scrolling down through ROM.9 does NOT re-snap to ROM.9
+        let withinNext = ReaderChapterNavigationMath.nextChapterSnapY(
+            proposedY: 2400,
+            currentY: 1840,
+            velocityY: 1.1,
+            containerHeight: 800,
+            contentHeight: 5500,
+            scrollingDown: true,
+            chapterOrder: order,
+            chapterTopY: tops
+        )
+        XCTAssertNil(withinNext)
+
+        // 5. Pulling down / scrolling up from ROM.9 back into ROM.8 NEVER snaps forward (uninhibited return)
+        let pullBack = ReaderChapterNavigationMath.nextChapterSnapY(
+            proposedY: 1620,
+            currentY: 1840,
+            velocityY: -1.0,
+            containerHeight: 800,
+            contentHeight: 5500,
+            scrollingDown: false,
+            chapterOrder: order,
+            chapterTopY: tops
+        )
+        XCTAssertNil(pullBack)
+
+        // 6. Active chapter tracking updates cleanly when scrolling both down and back up
+        XCTAssertEqual(ReaderChapterNavigationMath.activeChapter(at: 1840, chapterOrder: order, chapterTopY: tops), "ROM.9")
+        XCTAssertEqual(ReaderChapterNavigationMath.activeChapter(at: 1600, chapterOrder: order, chapterTopY: tops), "ROM.8")
+
+        // 7. Horizontal swipe math: left = next (+1), right = prev (-1), vertical / shallow diagonal = 0
+        XCTAssertEqual(
+            ReaderChapterNavigationMath.horizontalSwipeDirection(
+                translation: CGSize(width: -92, height: -18),
+                predictedEndTranslation: CGSize(width: -160, height: -24)
+            ),
+            1
+        )
+        XCTAssertEqual(
+            ReaderChapterNavigationMath.horizontalSwipeDirection(
+                translation: CGSize(width: 84, height: 12),
+                predictedEndTranslation: CGSize(width: 140, height: 16)
+            ),
+            -1
+        )
+        XCTAssertEqual(
+            ReaderChapterNavigationMath.horizontalSwipeDirection(
+                translation: CGSize(width: -28, height: -140),
+                predictedEndTranslation: CGSize(width: -40, height: -220)
+            ),
+            0
+        )
+
+        // 8. ReaderStore next/previous chapter helpers advance and clamp cleanly at canon boundaries
+        let store = ReaderStore()
+        store.selectChapter("ROM.8")
+        XCTAssertTrue(store.goToNextChapter())
+        XCTAssertEqual(store.currentChapter, "ROM.9")
+        XCTAssertTrue(store.goToPreviousChapter())
+        XCTAssertEqual(store.currentChapter, "ROM.8")
+        store.selectChapter("GEN.1")
+        XCTAssertFalse(store.goToPreviousChapter())
+        XCTAssertEqual(store.currentChapter, "GEN.1")
+    }
 }

@@ -334,8 +334,19 @@ struct PendingLegendInsert: Equatable {
     let item: ScriptLegendItem
 }
 
-/// Compact context-aware `.leaf` keyword legend powered by `interleaf-core` Rust FFI.
-/// Updates live with the cursor/character and lets users tap any acceptable keyword to insert it.
+/// Flat, tactile Uncut Washi rail cell press feedback (zero bounce, zero drop shadow).
+private struct WashiRailSegmentButtonStyle: ButtonStyle {
+    let pressedFill: Color
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background(configuration.isPressed ? pressedFill : Color.clear)
+            .animation(.easeOut(duration: 0.11), value: configuration.isPressed)
+    }
+}
+
+/// Architectural Uncut Washi `.leaf` keyword rail powered by `interleaf-core` Rust FFI.
+/// Flush, zero-shadow hairline-divided segments mirroring `.il-qtab-btn` / `.il-decade-rail` in DESIGN.md.
 private struct ScriptKeywordLegendBar: View {
     enum Edge { case top, bottom }
     let legend: ScriptLegend
@@ -346,55 +357,52 @@ private struct ScriptKeywordLegendBar: View {
     var body: some View {
         VStack(spacing: 0) {
             if edge == .bottom {
-                Rectangle().fill(palette.border).frame(height: 0.5)
+                Rectangle().fill(palette.border).frame(height: 1)
             }
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 7) {
-                    ForEach(legend.items) { item in
+                HStack(spacing: 0) {
+                    ForEach(Array(legend.items.enumerated()), id: \.element.id) { idx, item in
                         let isToday = item.token == "today"
+                        let isLeadingAccent = idx == 0 && (item.kind == "sigil" || isToday)
+
+                        if idx > 0 {
+                            Rectangle()
+                                .fill(palette.borderStrong.opacity(0.65))
+                                .frame(width: 0.75, height: 18)
+                        }
+
                         Button {
                             onTapItem(item)
                         } label: {
                             HStack(spacing: 5) {
                                 if isToday {
                                     Image(systemName: "calendar")
-                                        .font(.system(size: 11.5, weight: .semibold))
+                                        .font(.system(size: 11, weight: .medium))
                                 }
                                 Text(item.token)
-                                    .font(InterleafFonts.mono(13.5, weight: .semibold))
+                                    .font(InterleafFonts.mono(13.5, weight: (item.kind == "sigil" || isToday) ? .semibold : .medium))
+                                    .tracking(-0.15)
                             }
                             .foregroundStyle(chipTint(for: item))
-                            .padding(.horizontal, 12)
-                            .frame(minWidth: 42, minHeight: 36)
-                            .background(
-                                RoundedRectangle(cornerRadius: 8.5, style: .continuous)
-                                    .fill(isToday ? palette.okSoft : palette.cardBg)
-                                    .shadow(
-                                        color: palette.isDark ? Color.black.opacity(0.65) : Color.black.opacity(0.14),
-                                        radius: 0.5,
-                                        x: 0,
-                                        y: 1
-                                    )
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 8.5, style: .continuous)
-                                    .stroke(
-                                        isToday ? palette.ok.opacity(0.35) : palette.cardBorder,
-                                        lineWidth: 0.75
-                                    )
-                            )
-                            .contentShape(RoundedRectangle(cornerRadius: 8.5, style: .continuous))
+                            .padding(.horizontal, 16)
+                            .frame(minWidth: 50, minHeight: 46)
+                            .overlay(alignment: .top) {
+                                if isLeadingAccent {
+                                    Rectangle()
+                                        .fill(isToday ? palette.ok : palette.accent)
+                                        .frame(height: 2)
+                                }
+                            }
+                            .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(WashiRailSegmentButtonStyle(pressedFill: pressedFill(for: item)))
                         .accessibilityLabel("\(item.token), \(item.hint)")
                     }
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 9)
             }
             .background(palette.subtle)
             if edge == .top {
-                Rectangle().fill(palette.border).frame(height: 0.5)
+                Rectangle().fill(palette.border).frame(height: 1)
             }
         }
     }
@@ -403,12 +411,17 @@ private struct ScriptKeywordLegendBar: View {
         if item.token == "today" { return palette.ok }
         switch item.kind {
         case "sigil": return palette.accentInk
-        case "style": return palette.guide
-        case "meta", "field": return palette.ai
+        case "style", "meta", "field": return palette.guide
         case "value": return palette.ok
         case "operator": return palette.inkSoft
         default: return palette.ink
         }
+    }
+
+    private func pressedFill(for item: ScriptLegendItem) -> Color {
+        if item.token == "today" { return palette.okSoft }
+        if item.kind == "sigil" { return palette.accentSoft }
+        return palette.hover
     }
 }
 
