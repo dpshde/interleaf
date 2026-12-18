@@ -9,7 +9,7 @@ import { Database } from "bun:sqlite";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { handleAuthAndOAuth, type AuthEnv, type D1DatabaseLike, type D1PreparedStatementLike } from "../worker/auth/auth";
-import { sha256B64u } from "../worker/auth/clients";
+import { sha256B64u, validateOAuthClient } from "../worker/auth/clients";
 import type { DurableObjectNamespaceLike, DurableObjectStubLike, SqlStorageLike } from "../worker/auth/types";
 import { decryptBackupSecret, encryptBackupSecret, executeColdBackupSync } from "../worker/cold-backup";
 import { buildColdBackupCommitMessage, diffLeafForCommit } from "../worker/cold-backup-diff";
@@ -478,6 +478,90 @@ async function run() {
   const tokJson = (await tokRes!.json()) as { access_token: string; refresh_token: string };
   assert(tokJson.access_token.startsWith(`sv2.${userId}.`), "OAuth access token must be sv2");
   assert(tokJson.refresh_token.startsWith(`svr2.${userId}.`), "OAuth refresh token must be svr2");
+
+  // 10a. Native Interleaf iOS OAuth 2.1 + PKCE (`interleaf-ios` -> `interleaf://oauth/callback`)
+  const iosMeta = validateOAuthClient("interleaf-ios", "interleaf://oauth/callback");
+  assert(
+    iosMeta?.id === "interleaf-ios" && iosMeta?.name === "Interleaf",
+    "interleaf-ios with interleaf://oauth/callback must validate as Interleaf",
+  );
+  assert(
+    validateOAuthClient("evil-client", "interleaf://oauth/callback") === null,
+    "unknown client_id must be rejected for interleaf://oauth/callback",
+  );
+  const iosVerifier = "interleafIosPkceVerifier0123456789abcdefghijklmnopqrstuvwxyz";
+  const iosChallenge = await sha256B64u(iosVerifier);
+  const iosAuthGetUrl =
+    `https://account.route.bible/oauth/authorize?client_id=interleaf-ios` +
+    `&redirect_uri=${encodeURIComponent("interleaf://oauth/callback")}` +
+    `&response_type=code&scope=${encodeURIComponent("read leaf:write")}` +
+    `&code_challenge=${encodeURIComponent(iosChallenge)}&code_challenge_method=S256&state=rb_ios_state_1234`;
+  const iosAuthGetJson = await handleAuthAndOAuth(
+    new Request(iosAuthGetUrl, { headers: { accept: "application/json" } }),
+    authEnv,
+  );
+  assert(iosAuthGetJson?.status === 200, "GET /oauth/authorize JSON for interleaf-ios must succeed");
+  const iosAuthMeta = (await iosAuthGetJson!.json()) as { client?: { id: string; name: string } };
+  assert(
+    iosAuthMeta.client?.id === "interleaf-ios" && iosAuthMeta.client?.name === "Interleaf",
+    "GET /oauth/authorize JSON must identify interleaf-ios as Interleaf",
+  );
+  const iosAuthGetHtml = await handleAuthAndOAuth(new Request(iosAuthGetUrl), authEnv);
+  assert(iosAuthGetHtml?.status === 200, "GET /oauth/authorize HTML for interleaf-ios must succeed");
+  const iosAuthHtmlText = await iosAuthGetHtml!.text();
+  assert(
+    iosAuthHtmlText.includes("Connect Interleaf") && !iosAuthHtmlText.includes("CONNECTION ERROR"),
+    "GET /oauth/authorize HTML for interleaf-ios must render Interleaf consent page",
+  );
+  const iosAuthPost = await handleAuthAndOAuth(
+    new Request("https://account.route.bible/oauth/authorize", {
+      method: "POST",
+      headers: { authorization: `Bearer ${ownerToken}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        client_id: "interleaf-ios",
+        redirect_uri: "interleaf://oauth/callback",
+        scope: "read leaf:write",
+        code_challenge: iosChallenge,
+        code_challenge_method: "S256",
+        state: "rb_ios_state_1234",
+        approve: true,
+      }),
+    }),
+    authEnv,
+  );
+  assert(iosAuthPost?.status === 200, "POST /oauth/authorize for interleaf-ios must succeed");
+  const iosAuthOut = (await iosAuthPost!.json()) as { redirect_to: string };
+  assert(
+    iosAuthOut.redirect_to.startsWith("interleaf://oauth/callback?"),
+    "interleaf-ios authorize redirect must target interleaf://oauth/callback",
+  );
+  const iosCode = new URL(iosAuthOut.redirect_to).searchParams.get("code")!;
+  const iosTokRes = await handleAuthAndOAuth(
+    new Request("https://account.route.bible/oauth/token", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        grant_type: "authorization_code",
+        code: iosCode,
+        redirect_uri: "interleaf://oauth/callback",
+        client_id: "interleaf-ios",
+        code_verifier: iosVerifier,
+      }),
+    }),
+    authEnv,
+  );
+  assert(iosTokRes?.status === 200, "POST /oauth/token for interleaf-ios must succeed");
+  const iosTokJson = (await iosTokRes!.json()) as { access_token: string; refresh_token: string };
+  assert(iosTokJson.access_token.startsWith(`sv2.${userId}.`), "interleaf-ios access token must be sv2");
+  // Revoke the extra interleaf-ios grant so downstream grant-count assertions stay exact
+  const iosRevokeRes = await workerDefault.fetch(
+    new Request("https://account.route.bible/api/me/grants/self", {
+      method: "DELETE",
+      headers: { authorization: `Bearer ${iosTokJson.access_token}` },
+    }),
+    workerEnv,
+  );
+  assert(iosRevokeRes.status === 200, "DELETE /api/me/grants/self for interleaf-ios must succeed");
 
   // Legacy /v2/bootstrap + /v2/events from iOS OAuth token writes directly into `.leaf`
   const v2Write = await workerDefault.fetch(

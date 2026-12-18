@@ -142,7 +142,10 @@ const ROUTE_IDS = new Set([
 
 const INTERLEAF_IDS = new Set([
   "interleaf",
+  "interleaf-ios",
   "interleaf-cli",
+  "dev.dpshade.interleaf",
+  "interleaf://oauth/callback",
   "interleaf.dpshade.workers.dev",
   "https://interleaf.dpshade.workers.dev",
 ]);
@@ -185,6 +188,16 @@ export function validateOAuthClient(
       name: "route.bible",
       icon: "https://route.bible/favicon.svg",
       homepage: "https://route.bible",
+    };
+  }
+
+  if (redirectUri === "interleaf://oauth/callback") {
+    if (!INTERLEAF_IDS.has(clientId)) return null;
+    return {
+      id: clientId,
+      name: "Interleaf",
+      icon: null,
+      homepage: "https://interleaf.dpshade.workers.dev",
     };
   }
 
