@@ -6605,10 +6605,7 @@ body.is-dock-dragging * {
   font-family: var(--font-mono);
   font-size: 10px;
   font-weight: 600;
-  color: var(--ink-soft);
-  background: var(--hover);
-  padding: 1px 5px;
-  border-radius: 4px;
+  color: var(--ink-faint);
 }
 
 .raw-ref-hover-body {
