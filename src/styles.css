@@ -3410,17 +3410,6 @@ body.is-dock-dragging * {
   gap: 8px;
 }
 
-.xc-tr-badge {
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-  font-weight: 600;
-  color: var(--ink-soft);
-  background: var(--subtle);
-  border: 1px solid var(--border);
-  padding: 1px 6px;
-  border-radius: var(--radius-xs);
-}
-
 .xc-head-actions {
   display: inline-flex;
   align-items: center;

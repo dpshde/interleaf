@@ -1032,7 +1032,6 @@ export function renderPassageModal(
                               .on("click", Msg.CloseXrefPreview())
                               .children(icon(h, I.arrowLeft, 14)),
                             h.span.class("qrs-kicker").children("Compare passages"),
-                            h.span.class("xc-tr-badge").children(model.translation),
                           ),
                           h.div.class("xc-head-actions").children(
                             h.button
