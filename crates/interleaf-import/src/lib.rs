@@ -3992,9 +3992,7 @@ fn entries_to_leaf_source(
     extra_tags: &[String],
     doc_meta: Option<&MarkdownDocMeta>,
 ) -> String {
-    let v11n = doc_meta
-        .and_then(|m| m.v11n.as_deref())
-        .unwrap_or("eng");
+    let v11n = "eng";
     let header_date = doc_meta.and_then(|m| m.date.as_deref());
 
     let mut lines = Vec::new();

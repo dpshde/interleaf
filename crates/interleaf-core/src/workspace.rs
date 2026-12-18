@@ -223,6 +223,12 @@ fn build_meta_parts(
     if let Some(t) = tr {
         parts.push(format!("tr {t}"));
     }
+    for ext in &blame.extra_meta {
+        let trimmed = ext.trim();
+        if !trimmed.is_empty() && !parts.iter().any(|p| p == trimmed) {
+            parts.push(trimmed.to_string());
+        }
+    }
     if parts.is_empty() {
         String::new()
     } else {
@@ -279,8 +285,182 @@ impl RefBucket {
     }
 }
 
+#[derive(Debug, Clone, Default)]
+struct DocComments {
+    header: Vec<String>,
+    by_block: BTreeMap<String, Vec<String>>,
+    trailing: Vec<String>,
+}
+
+fn extract_quoted_block_name(rest: &str) -> Option<String> {
+    let s = rest.trim_start();
+    if !s.starts_with('"') {
+        return None;
+    }
+    let mut out = String::new();
+    let mut escaped = false;
+    for ch in s[1..].chars() {
+        if escaped {
+            out.push(ch);
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' {
+            escaped = true;
+            continue;
+        }
+        if ch == '"' {
+            return Some(out);
+        }
+        out.push(ch);
+    }
+    None
+}
+
+fn extract_doc_comments(source: &str) -> DocComments {
+    let mut out = DocComments::default();
+    let lines: Vec<&str> = source.lines().collect();
+    let mut pending: Vec<String> = Vec::new();
+    let mut seen_any_block = false;
+    let mut in_note = false;
+    let mut note_indent = 0usize;
+
+    for (idx, raw) in lines.iter().enumerate() {
+        let indent = raw.len() - raw.trim_start().len();
+        let trimmed = raw.trim();
+
+        if in_note {
+            if trimmed.is_empty() {
+                let mut next_indent = 0usize;
+                for later in &lines[idx + 1..] {
+                    if !later.trim().is_empty() {
+                        next_indent = later.len() - later.trim_start().len();
+                        break;
+                    }
+                }
+                if next_indent > note_indent {
+                    continue;
+                }
+                in_note = false;
+                continue;
+            }
+            if indent > note_indent {
+                continue;
+            }
+            in_note = false;
+        }
+
+        if trimmed.is_empty() {
+            if !pending.is_empty() && !seen_any_block {
+                out.header.append(&mut pending);
+            }
+            continue;
+        }
+
+        if indent == 0 && trimmed.starts_with('#') {
+            pending.push(trimmed.to_string());
+            continue;
+        }
+
+        if indent == 0 {
+            let low = trimmed.to_ascii_lowercase();
+            let is_header_kw = low.starts_with("title ")
+                || low.starts_with("v11n ")
+                || low.starts_with("by ")
+                || low.starts_with("date ")
+                || low.starts_with("translation ")
+                || low.starts_with("status ");
+            if is_header_kw {
+                if !pending.is_empty() {
+                    out.header.append(&mut pending);
+                }
+                continue;
+            }
+            if let Some(raw_ref) = trimmed.strip_prefix('@') {
+                seen_any_block = true;
+                if !pending.is_empty() {
+                    let norm_ref = raw_ref.replace(['\u{2013}', '\u{2014}'], "-");
+                    let canon = crate::refs::parse_ref_canonical(&norm_ref)
+                        .unwrap_or_else(|| norm_ref.trim().to_string());
+                    out.by_block
+                        .entry(format!("@{canon}"))
+                        .or_default()
+                        .append(&mut pending);
+                }
+                continue;
+            }
+            if low.starts_with("chain ") {
+                seen_any_block = true;
+                if !pending.is_empty() {
+                    if let Some(name) = extract_quoted_block_name(&trimmed[6..]) {
+                        out.by_block
+                            .entry(format!("chain:{name}"))
+                            .or_default()
+                            .append(&mut pending);
+                    } else {
+                        out.trailing.append(&mut pending);
+                    }
+                }
+                continue;
+            }
+            if low.starts_with("rule ") {
+                seen_any_block = true;
+                if !pending.is_empty() {
+                    if let Some(name) = extract_quoted_block_name(&trimmed[5..]) {
+                        out.by_block
+                            .entry(format!("rule:{name}"))
+                            .or_default()
+                            .append(&mut pending);
+                    } else {
+                        out.trailing.append(&mut pending);
+                    }
+                }
+                continue;
+            }
+        } else {
+            let low = trimmed.to_ascii_lowercase();
+            if low == "note:" || low.starts_with("note: ") || low.starts_with("note :") {
+                in_note = true;
+                note_indent = indent;
+            }
+        }
+    }
+
+    if !pending.is_empty() {
+        if !seen_any_block {
+            out.header.append(&mut pending);
+        } else {
+            out.trailing.append(&mut pending);
+        }
+    }
+    out
+}
+
+fn push_unique_lines(dst: &mut Vec<String>, src: &[String]) {
+    for line in src {
+        if !dst.iter().any(|existing| existing == line) {
+            dst.push(line.clone());
+        }
+    }
+}
+
+fn merge_doc_comments(local: &DocComments, remote: &DocComments) -> DocComments {
+    let mut merged = local.clone();
+    push_unique_lines(&mut merged.header, &remote.header);
+    for (k, lines) in &remote.by_block {
+        let entry = merged.by_block.entry(k.clone()).or_default();
+        push_unique_lines(entry, lines);
+    }
+    push_unique_lines(&mut merged.trailing, &remote.trailing);
+    merged
+}
+
 pub fn order_document(source: &str, mode: OrderMode) -> String {
-    combine_documents_to_source(
+    let comments = extract_doc_comments(source);
+    let has_comments = !comments.header.is_empty()
+        || !comments.by_block.is_empty()
+        || !comments.trailing.is_empty();
+    combine_documents_to_source_inner(
         &[LeafSourceFile {
             name: "study.leaf".into(),
             source: source.to_string(),
@@ -290,6 +470,7 @@ pub fn order_document(source: &str, mode: OrderMode) -> String {
             order: mode,
             ..Default::default()
         },
+        if has_comments { Some(&comments) } else { None },
     )
     .source
 }
@@ -302,10 +483,22 @@ pub fn order_document(source: &str, mode: OrderMode) -> String {
 /// - `xref` targets sorted in canonical Scripture order; `read` dates sorted ascending
 /// - Top-level `chain` and `rule` blocks sorted deterministically
 ///
-/// Any rearrangement of blocks/statements or change in UI sort mode yields the exact
+/// Any rearrangement of blocks/statements, comments, or change in UI sort mode yields the exact
 /// same bytes (`0` Git diff lines).
 pub fn canonicalize_document(source: &str) -> String {
-    order_document(source, OrderMode::Canonical)
+    combine_documents_to_source_inner(
+        &[LeafSourceFile {
+            name: "study.leaf".into(),
+            source: source.to_string(),
+        }],
+        &CombineOptions {
+            dedupe: true,
+            order: OrderMode::Canonical,
+            ..Default::default()
+        },
+        None,
+    )
+    .source
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -319,8 +512,14 @@ fn render_buckets_to_source(
     mut chains: Vec<ChainDef>,
     mut rules: Vec<RuleDef>,
     canonical_sort: bool,
+    comments: Option<&DocComments>,
 ) -> String {
     let mut lines = Vec::new();
+    if let Some(c) = comments {
+        for h in &c.header {
+            lines.push(h.clone());
+        }
+    }
     if let Some(t) = header_title {
         lines.push(format!("title \"{}\"", escape_quoted(t)));
     }
@@ -335,6 +534,13 @@ fn render_buckets_to_source(
             continue;
         };
         lines.push(String::new());
+        if let Some(c) = comments {
+            if let Some(block_lines) = c.by_block.get(&format!("@{ref_key}")) {
+                for cl in block_lines {
+                    lines.push(cl.clone());
+                }
+            }
+        }
         lines.push(format!("@{ref_key}"));
 
         // Compact read lines grouped by (plan, tr, blame)
@@ -513,6 +719,13 @@ fn render_buckets_to_source(
             true,
         );
         lines.push(String::new());
+        if let Some(cm) = comments {
+            if let Some(block_lines) = cm.by_block.get(&format!("chain:{}", c.name)) {
+                for cl in block_lines {
+                    lines.push(cl.clone());
+                }
+            }
+        }
         lines.push(format!("chain \"{}\"{meta}", escape_quoted(&c.name)));
         lines.push(format!("  {}", c.refs.join(" -> ")));
     }
@@ -520,6 +733,13 @@ fn render_buckets_to_source(
     for r in rules {
         let meta = build_meta_parts(&r.blame, header_by, header_date, None, None, None, true);
         lines.push(String::new());
+        if let Some(cm) = comments {
+            if let Some(block_lines) = cm.by_block.get(&format!("rule:{}", r.name)) {
+                for cl in block_lines {
+                    lines.push(cl.clone());
+                }
+            }
+        }
         lines.push(format!("rule \"{}\"{meta}", escape_quoted(&r.name)));
         lines.push(format!("  where {}", r.where_expr));
         if let Some(ref st) = r.style {
@@ -532,6 +752,15 @@ fn render_buckets_to_source(
         }
         if !r.apply_tags.is_empty() {
             lines.push(format!("  tag {}", r.apply_tags.join(" ")));
+        }
+    }
+
+    if let Some(cm) = comments {
+        if !cm.trailing.is_empty() {
+            lines.push(String::new());
+            for tl in &cm.trailing {
+                lines.push(tl.clone());
+            }
         }
     }
 
@@ -621,6 +850,7 @@ pub fn serialize_document(doc: &ParsedDocument) -> String {
         doc.chains.clone(),
         rules,
         false,
+        None,
     )
 }
 
@@ -685,6 +915,14 @@ fn rule_identity_key(
 pub fn combine_documents_to_source(
     files: &[LeafSourceFile],
     opts: &CombineOptions,
+) -> CombineResult {
+    combine_documents_to_source_inner(files, opts, None)
+}
+
+fn combine_documents_to_source_inner(
+    files: &[LeafSourceFile],
+    opts: &CombineOptions,
+    comments: Option<&DocComments>,
 ) -> CombineResult {
     let parsed: Vec<(&LeafSourceFile, ParsedDocument)> =
         files.iter().map(|f| (f, parse_document(&f.source))).collect();
@@ -957,6 +1195,7 @@ pub fn combine_documents_to_source(
         chains,
         rules,
         opts.order == OrderMode::Canonical,
+        comments,
     );
 
     CombineResult {
@@ -983,17 +1222,30 @@ pub struct LeafSyncMergeResult {
 }
 
 fn blame_sig(b: &Blame) -> String {
+    let mut extras = b.extra_meta.clone();
+    extras.sort();
     format!(
-        "{}|{}|{}|{}",
+        "{}|{}|{}|{}|{}",
         b.by,
         b.verified_by.as_deref().unwrap_or(""),
         b.verified_date.as_deref().unwrap_or(""),
-        b.date.as_deref().unwrap_or("")
+        b.date.as_deref().unwrap_or(""),
+        extras.join(",")
     )
 }
 
+fn union_extra_meta(local: &[String], remote: &[String]) -> Vec<String> {
+    let mut out = local.to_vec();
+    for ext in remote {
+        if !out.iter().any(|existing| existing == ext) {
+            out.push(ext.clone());
+        }
+    }
+    out
+}
+
 fn merge_blame(local: &Blame, remote: &Blame) -> Blame {
-    // Never lose a human verification stamp or original date if either side has one
+    // Never lose a human verification stamp, original date, or extension metadata if either side carries it
     let mut out = if local.verified_by.is_some() && remote.verified_by.is_none() {
         local.clone()
     } else if remote.verified_by.is_some() && local.verified_by.is_none() {
@@ -1009,6 +1261,276 @@ fn merge_blame(local: &Blame, remote: &Blame) -> Blame {
     };
     if out.date.is_none() {
         out.date = local.date.clone().or_else(|| remote.date.clone());
+    }
+    out.extra_meta = union_extra_meta(&local.extra_meta, &remote.extra_meta);
+    out
+}
+
+fn note_word_tokens(text: &str) -> HashSet<String> {
+    let mut out = HashSet::new();
+    let mut cur = String::new();
+    for ch in text.chars() {
+        if ch.is_alphanumeric() {
+            for low in ch.to_lowercase() {
+                cur.push(low);
+            }
+        } else if !cur.is_empty() {
+            out.insert(std::mem::take(&mut cur));
+        }
+    }
+    if !cur.is_empty() {
+        out.insert(cur);
+    }
+    out
+}
+
+fn note_edit_similarity(a: &str, b: &str) -> f64 {
+    let ta = a.trim();
+    let tb = b.trim();
+    if ta.is_empty() || tb.is_empty() {
+        return 0.0;
+    }
+    let la = ta.to_lowercase();
+    let lb = tb.to_lowercase();
+    let min_len = la.len().min(lb.len());
+    if min_len >= 24 && (la.contains(&lb) || lb.contains(&la)) {
+        return 0.9;
+    }
+    let wa = note_word_tokens(ta);
+    let wb = note_word_tokens(tb);
+    let total = wa.len() + wb.len();
+    if total == 0 {
+        return 0.0;
+    }
+    let shared = wa.iter().filter(|w| wb.contains(*w)).count();
+    (2.0 * shared as f64) / (total as f64)
+}
+
+fn merge_tag_delta(edited_tags: &[String], base_tags: &[String], other_tags: &[String]) -> Vec<String> {
+    let mut out = merge_tags(edited_tags, &[]);
+    for t in other_tags {
+        if !base_tags.contains(t) && !out.contains(t) {
+            out.push(t.clone());
+        }
+    }
+    for t in base_tags {
+        if !other_tags.contains(t) {
+            out.retain(|x| x != t);
+        }
+    }
+    out.sort();
+    out
+}
+
+type SyncNoteVal = (String, String, Vec<String>, Blame);
+
+fn merge_notes_smart(
+    base_map: Option<&BTreeMap<String, SyncNoteVal>>,
+    local_map: &BTreeMap<String, SyncNoteVal>,
+    remote_map: &BTreeMap<String, SyncNoteVal>,
+    stats: &mut SyncMergeStats,
+) -> Vec<SyncNoteVal> {
+    let sig_of = |v: &SyncNoteVal| format!("{}|{}", v.2.join(","), blame_sig(&v.3));
+    let mut keys: Vec<&String> = local_map.keys().collect();
+    for k in remote_map.keys() {
+        if !local_map.contains_key(k) {
+            keys.push(k);
+        }
+    }
+    keys.sort();
+
+    let mut out: Vec<SyncNoteVal> = Vec::with_capacity(keys.len());
+    let mut local_added: Vec<SyncNoteVal> = Vec::new();
+    let mut remote_added: Vec<SyncNoteVal> = Vec::new();
+    let mut remote_changed_local_missing: Vec<(SyncNoteVal, SyncNoteVal)> = Vec::new(); // (base, remote)
+    let mut local_changed_remote_missing: Vec<(SyncNoteVal, SyncNoteVal)> = Vec::new(); // (base, local)
+
+    for key in keys {
+        let l = local_map.get(key);
+        let r = remote_map.get(key);
+        let b = base_map.and_then(|m| m.get(key));
+        match (l, r) {
+            (Some(lv), Some(rv)) => {
+                if let Some(bv) = b {
+                    let b_sig = sig_of(bv);
+                    let l_sig = sig_of(lv);
+                    let r_sig = sig_of(rv);
+                    if l_sig == b_sig && r_sig != b_sig {
+                        out.push(rv.clone());
+                        continue;
+                    }
+                    if r_sig == b_sig && l_sig != b_sig {
+                        out.push(lv.clone());
+                        continue;
+                    }
+                }
+                out.push((
+                    lv.0.clone(),
+                    lv.1.clone(),
+                    merge_tags(&lv.2, &rv.2),
+                    merge_blame(&lv.3, &rv.3),
+                ));
+            }
+            (Some(lv), None) => {
+                if let Some(bv) = b {
+                    if sig_of(bv) == sig_of(lv) {
+                        stats.respected_deletions += 1;
+                    } else {
+                        local_changed_remote_missing.push((bv.clone(), lv.clone()));
+                    }
+                } else {
+                    local_added.push(lv.clone());
+                }
+            }
+            (None, Some(rv)) => {
+                if let Some(bv) = b {
+                    if sig_of(bv) == sig_of(rv) {
+                        stats.respected_deletions += 1;
+                    } else {
+                        remote_changed_local_missing.push((bv.clone(), rv.clone()));
+                    }
+                } else {
+                    remote_added.push(rv.clone());
+                }
+            }
+            (None, None) => {}
+        }
+    }
+
+    // 3-way reconciliation: if one side edited a note's text while the other side only edited
+    // its tags/blame, fold the tag/blame delta onto the edited note instead of duplicating it.
+    let mut consumed_local_added = vec![false; local_added.len()];
+    for (bv, rv) in remote_changed_local_missing {
+        let same_group: Vec<usize> = local_added
+            .iter()
+            .enumerate()
+            .filter(|(i, lv)| !consumed_local_added[*i] && lv.0 == bv.0 && lv.3.by == bv.3.by)
+            .map(|(i, _)| i)
+            .collect();
+        let best = if same_group.len() == 1 {
+            Some(same_group[0])
+        } else {
+            same_group
+                .into_iter()
+                .map(|i| (i, note_edit_similarity(&bv.1, &local_added[i].1)))
+                .filter(|(_, sim)| *sim >= 0.45)
+                .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
+                .map(|(i, _)| i)
+        };
+        if let Some(idx) = best {
+            consumed_local_added[idx] = true;
+            let lv = &local_added[idx];
+            out.push((
+                lv.0.clone(),
+                lv.1.clone(),
+                merge_tag_delta(&lv.2, &bv.2, &rv.2),
+                merge_blame(&lv.3, &rv.3),
+            ));
+            stats.kept_local += 1;
+            stats.respected_deletions += 1;
+        } else {
+            out.push(rv);
+            stats.kept_remote += 1;
+        }
+    }
+
+    let mut consumed_remote_added = vec![false; remote_added.len()];
+    for (bv, lv) in local_changed_remote_missing {
+        let same_group: Vec<usize> = remote_added
+            .iter()
+            .enumerate()
+            .filter(|(i, rv)| !consumed_remote_added[*i] && rv.0 == bv.0 && rv.3.by == bv.3.by)
+            .map(|(i, _)| i)
+            .collect();
+        let best = if same_group.len() == 1 {
+            Some(same_group[0])
+        } else {
+            same_group
+                .into_iter()
+                .map(|i| (i, note_edit_similarity(&bv.1, &remote_added[i].1)))
+                .filter(|(_, sim)| *sim >= 0.45)
+                .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
+                .map(|(i, _)| i)
+        };
+        if let Some(idx) = best {
+            consumed_remote_added[idx] = true;
+            let rv = &remote_added[idx];
+            out.push((
+                rv.0.clone(),
+                rv.1.clone(),
+                merge_tag_delta(&rv.2, &bv.2, &lv.2),
+                merge_blame(&lv.3, &rv.3),
+            ));
+            stats.kept_remote += 1;
+            stats.respected_deletions += 1;
+        } else {
+            out.push(lv);
+            stats.kept_local += 1;
+        }
+    }
+
+    // 2-way union coalescing when no base is available: merge high-similarity in-place edits
+    // by the same author on the same @REF instead of keeping both drafts forever.
+    if base_map.is_none() {
+        for (li, lv) in local_added.iter().enumerate() {
+            if consumed_local_added[li] {
+                continue;
+            }
+            let best_remote = remote_added
+                .iter()
+                .enumerate()
+                .filter(|(ri, rv)| !consumed_remote_added[*ri] && rv.0 == lv.0 && rv.3.by == lv.3.by)
+                .map(|(ri, rv)| (ri, note_edit_similarity(&lv.1, &rv.1)))
+                .filter(|(_, sim)| *sim >= 0.75)
+                .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
+                .map(|(ri, _)| ri);
+            if let Some(ri) = best_remote {
+                consumed_local_added[li] = true;
+                consumed_remote_added[ri] = true;
+                let rv = &remote_added[ri];
+                let chosen_text = if rv.1.len() > lv.1.len() {
+                    rv.1.clone()
+                } else {
+                    lv.1.clone()
+                };
+                out.push((
+                    lv.0.clone(),
+                    chosen_text,
+                    merge_tags(&lv.2, &rv.2),
+                    merge_blame(&lv.3, &rv.3),
+                ));
+                stats.kept_local += 1;
+            }
+        }
+    }
+
+    for (li, lv) in local_added.into_iter().enumerate() {
+        if !consumed_local_added[li] {
+            out.push(lv);
+            stats.kept_local += 1;
+        }
+    }
+    for (ri, rv) in remote_added.into_iter().enumerate() {
+        if !consumed_remote_added[ri] {
+            out.push(rv);
+            stats.kept_remote += 1;
+        }
+    }
+    out
+}
+
+fn merge_chain_refs(local_refs: &[String], remote_refs: &[String]) -> Vec<String> {
+    if remote_refs.len() >= local_refs.len() && remote_refs.starts_with(local_refs) {
+        return remote_refs.to_vec();
+    }
+    if local_refs.len() >= remote_refs.len() && local_refs.starts_with(remote_refs) {
+        return local_refs.to_vec();
+    }
+    let mut out = local_refs.to_vec();
+    for r in remote_refs {
+        if !out.contains(r) {
+            out.push(r.clone());
+        }
     }
     out
 }
@@ -1236,10 +1758,14 @@ pub fn merge_leaf_for_sync(
             }
         }
         for c in &doc.chains {
-            let k = chain_identity_key(c);
+            let k = format!("{}|{}", c.name, c.blame.by);
             idx.chains
                 .entry(k)
                 .and_modify(|existing| {
+                    existing.refs = merge_chain_refs(&existing.refs, &c.refs);
+                    if existing.rel == "see" && c.rel != "see" {
+                        existing.rel = c.rel.clone();
+                    }
                     existing.blame = merge_blame(&existing.blame, &c.blame);
                 })
                 .or_insert_with(|| c.clone());
@@ -1248,19 +1774,15 @@ pub fn merge_leaf_for_sync(
             let mut norm_rule = r.clone();
             norm_rule.tags = merge_tags(&r.tags, &[]);
             norm_rule.apply_tags = merge_tags(&r.apply_tags, &[]);
-            let k = rule_identity_key(
-                &norm_rule.name,
-                &norm_rule.where_expr,
-                norm_rule.style.as_deref(),
-                &norm_rule.apply_tags,
-                &norm_rule.blame.by,
-            );
+            let k = format!("{}|{}", norm_rule.name, norm_rule.blame.by);
             idx.rules
                 .entry(k)
                 .and_modify(|existing| {
-                    if existing.style.is_some() {
-                        existing.tags = merge_tags(&existing.tags, &norm_rule.tags);
+                    if existing.style.is_none() {
+                        existing.style = norm_rule.style.clone();
                     }
+                    existing.tags = merge_tags(&existing.tags, &norm_rule.tags);
+                    existing.apply_tags = merge_tags(&existing.apply_tags, &norm_rule.apply_tags);
                     existing.blame = merge_blame(&existing.blame, &norm_rule.blame);
                 })
                 .or_insert(norm_rule);
@@ -1289,12 +1811,10 @@ pub fn merge_leaf_for_sync(
         |l, r| (l.0.clone(), l.1.clone(), l.2, l.3.clone(), merge_blame(&l.4, &r.4)),
         &mut stats,
     );
-    let notes = merge_keyed_map(
+    let notes = merge_notes_smart(
         b_idx.as_ref().map(|x| &x.notes),
         &l_idx.notes,
         &r_idx.notes,
-        |v| format!("{}|{}", v.2.join(","), blame_sig(&v.3)),
-        |l, r| (l.0.clone(), l.1.clone(), merge_tags(&l.2, &r.2), merge_blame(&l.3, &r.3)),
         &mut stats,
     );
     let reads = merge_keyed_map(
@@ -1309,9 +1829,13 @@ pub fn merge_leaf_for_sync(
         b_idx.as_ref().map(|x| &x.chains),
         &l_idx.chains,
         &r_idx.chains,
-        |c| blame_sig(&c.blame),
+        |c| format!("{}|{}|{}", c.rel, c.refs.join("->"), blame_sig(&c.blame)),
         |l, r| {
             let mut out = l.clone();
+            out.refs = merge_chain_refs(&l.refs, &r.refs);
+            if out.rel == "see" && r.rel != "see" {
+                out.rel = r.rel.clone();
+            }
             out.blame = merge_blame(&l.blame, &r.blame);
             out
         },
@@ -1321,10 +1845,23 @@ pub fn merge_leaf_for_sync(
         b_idx.as_ref().map(|x| &x.rules),
         &l_idx.rules,
         &r_idx.rules,
-        |r| format!("{}|{}", r.tags.join(","), blame_sig(&r.blame)),
+        |r| {
+            format!(
+                "{}|{}|{}|{}|{}",
+                r.where_expr,
+                r.style.as_deref().unwrap_or(""),
+                r.tags.join(","),
+                r.apply_tags.join(","),
+                blame_sig(&r.blame)
+            )
+        },
         |l, r| {
             let mut out = l.clone();
+            if out.style.is_none() {
+                out.style = r.style.clone();
+            }
             out.tags = merge_tags(&l.tags, &r.tags);
+            out.apply_tags = merge_tags(&l.apply_tags, &r.apply_tags);
             out.blame = merge_blame(&l.blame, &r.blame);
             out
         },
@@ -1368,8 +1905,91 @@ pub fn merge_leaf_for_sync(
         buckets.entry(ref_str).or_default().reads.push((date, plan, tr, blame));
     }
 
-    let mut refs: Vec<String> = buckets.keys().cloned().collect();
-    refs.sort_by(|a, b| compare_canonical_ref(a, b));
+    let mut local_ref_order: Vec<String> = Vec::new();
+    let mut local_ref_seen: HashSet<String> = HashSet::new();
+    for a in &local_doc.artifacts {
+        let r = match a {
+            Artifact::Mark { ref_str, .. }
+            | Artifact::Note { ref_str, .. }
+            | Artifact::Read { ref_str, .. } => ref_str,
+            Artifact::Xref { from, from_chain, .. } if !from_chain => from,
+            _ => continue,
+        };
+        if local_ref_seen.insert(r.clone()) {
+            local_ref_order.push(r.clone());
+        }
+    }
+    let local_is_canonical = local_ref_order
+        .windows(2)
+        .all(|w| compare_canonical_ref(&w[0], &w[1]) != std::cmp::Ordering::Greater);
+
+    let refs: Vec<String> = if local_is_canonical || local_ref_order.len() < 2 {
+        let mut sorted: Vec<String> = buckets.keys().cloned().collect();
+        sorted.sort_by(|a, b| compare_canonical_ref(a, b));
+        sorted
+    } else {
+        // Preserve local's custom / Recent / Chronological block order while placing new remote blocks cleanly
+        let mut kept_local: Vec<String> = local_ref_order
+            .into_iter()
+            .filter(|r| buckets.contains_key(r))
+            .collect();
+        let kept_set: HashSet<String> = kept_local.iter().cloned().collect();
+        let mut new_remote: Vec<String> = buckets
+            .keys()
+            .filter(|k| !kept_set.contains(*k))
+            .cloned()
+            .collect();
+        // Check if local looks Recent-ordered (non-increasing latest dates)
+        let local_dates: Vec<String> = kept_local
+            .iter()
+            .map(|r| buckets[r].date_bounds().1)
+            .filter(|d| !d.is_empty())
+            .collect();
+        let local_looks_recent = local_dates.len() >= 2
+            && local_dates.windows(2).all(|w| w[0] >= w[1])
+            && local_dates.first() > local_dates.last();
+        if local_looks_recent {
+            // Merge new remote refs into Recent order (newer dates near top)
+            for (idx, r) in kept_local.iter().enumerate() {
+                if let Some(b) = buckets.get_mut(r) {
+                    b.first_pos = idx + new_remote.len();
+                }
+            }
+            new_remote.sort_by(|a, b| compare_canonical_ref(a, b));
+            for (idx, r) in new_remote.iter().enumerate() {
+                if let Some(b) = buckets.get_mut(r) {
+                    b.first_pos = idx;
+                }
+            }
+            let mut combined = new_remote;
+            combined.extend(kept_local);
+            combined.sort_by(|a, b| {
+                let (_, la) = buckets[a].date_bounds();
+                let (_, lb) = buckets[b].date_bounds();
+                match (la.is_empty(), lb.is_empty()) {
+                    (true, true) => buckets[a].first_pos.cmp(&buckets[b].first_pos),
+                    (true, false) => std::cmp::Ordering::Greater,
+                    (false, true) => std::cmp::Ordering::Less,
+                    (false, false) => lb
+                        .cmp(&la)
+                        .then_with(|| buckets[a].first_pos.cmp(&buckets[b].first_pos)),
+                }
+            });
+            combined
+        } else {
+            new_remote.sort_by(|a, b| compare_canonical_ref(a, b));
+            kept_local.extend(new_remote);
+            kept_local
+        }
+    };
+
+    let local_comments = extract_doc_comments(local_source);
+    let remote_comments = extract_doc_comments(remote_source);
+    let merged_comments = merge_doc_comments(&local_comments, &remote_comments);
+    let has_comments = !merged_comments.header.is_empty()
+        || !merged_comments.by_block.is_empty()
+        || !merged_comments.trailing.is_empty();
+
     let formatted = render_buckets_to_source(
         header_title.as_deref(),
         &header_v11n,
@@ -1380,6 +2000,7 @@ pub fn merge_leaf_for_sync(
         chains,
         rules,
         true,
+        if has_comments { Some(&merged_comments) } else { None },
     );
     let changed = norm(&formatted) != l_norm;
     LeafSyncMergeResult {

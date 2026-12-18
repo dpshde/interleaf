@@ -552,18 +552,18 @@ assert(nachumEval.ok && nachumEval.items.some((it) => it.ref === "NAM.1.1"), "ve
 const nachamEval = evaluateQuery("verses where strongs = H5162", strongsTagged, [], "BSB", demoStudyProvider);
 assert(nachamEval.ok && nachamEval.items.length >= 90, `verses where strongs = H5162 matches >=90 OT verses (got ${nachamEval.items.length})`);
 
-// 12b. Deuterocanonical USFM 3.0 codes + v11n eng/cath/lxx chapter scoping parity
+// 12b. Deuterocanonical USFM 3.0 codes under canonical v11n eng + E007 on unsupported v11n
 assert(evaluateQuery("chapters", strongsTagged, [], "BSB", demoStudyProvider).items.length === 1189, "v11n eng unfiltered chapters stays 1,189");
 assert(evaluateQuery("chapters where ref in WIS", strongsTagged, [], "BSB", demoStudyProvider).items.length === 19, "chapters where ref in WIS returns 19 chapters");
 assert(evaluateQuery("chapters where ref in DC", strongsTagged, [], "BSB", demoStudyProvider).items.length === 217, "chapters where ref in DC returns 217 deuterocanonical chapters");
-const cathDoc = parseDocument("v11n cath\nby human:dylan\n@WIS.2.23\n  note \"Created for incorruption.\" #wisdom\n@1MA.2.50\n  read 2026-12-16\n@S3Y.1.29\n  mark gold\n");
-assert(cathDoc.diagnostics.length === 0, "v11n cath document with WIS/1MA/S3Y parses cleanly");
-assert(evaluateQuery("chapters", cathDoc, [], "BSB", demoStudyProvider).items.length === 1326, "v11n cath unfiltered chapters returns 1,326 (73 Catholic books)");
-assert(evaluateQuery("notes where ref in DC", cathDoc, [], "BSB", demoStudyProvider).items.length === 1, "notes where ref in DC matches WIS.2.23");
-assert(evaluateQuery("notes where ref in Deuterocanon", cathDoc, [], "BSB", demoStudyProvider).items.length === 1, "notes where ref in Deuterocanon matches WIS.2.23");
-const lxxDoc = parseDocument("v11n lxx\nby human:dylan\n@PS2.1.1\n  note \"Psalm 151.\"\n");
-assert(lxxDoc.diagnostics.length === 0, "v11n lxx document with PS2.1.1 parses cleanly");
-assert(evaluateQuery("chapters", lxxDoc, [], "BSB", demoStudyProvider).items.length === 1406, "v11n lxx unfiltered chapters returns 1,406 (85 USFM books)");
+const dcDoc = parseDocument("v11n eng\nby human:dylan\n@WIS.2.23\n  note \"Created for incorruption.\" #wisdom\n@1MA.2.50\n  read 2026-12-16\n@S3Y.1.29\n  mark gold\n@PS2.1.1\n  note \"Psalm 151.\"\n");
+assert(dcDoc.diagnostics.length === 0, "v11n eng document with WIS/1MA/S3Y/PS2 parses cleanly");
+assert(evaluateQuery("notes where ref in DC", dcDoc, [], "BSB", demoStudyProvider).items.length === 2, "notes where ref in DC matches WIS.2.23 and PS2.1.1");
+assert(evaluateQuery("notes where ref in Deuterocanon", dcDoc, [], "BSB", demoStudyProvider).items.length === 2, "notes where ref in Deuterocanon matches WIS.2.23 and PS2.1.1");
+for (const badV11n of ["v11n cath\nby human:dylan\n", "v11n org\nby human:dylan\n", "v11n lxx\nby human:dylan\n"]) {
+  const badDoc = parseDocument(badV11n);
+  assert(badDoc.diagnostics.some((d) => d.code === "E007"), `unsupported ${badV11n.split("\n")[0]} must fail E007`);
+}
 
 // 13. Chapter-scoped script slice/splice round-trips & @Ref linkification
 const preset0 = PRESETS[0].source;

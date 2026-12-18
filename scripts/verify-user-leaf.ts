@@ -1463,6 +1463,20 @@ async function run() {
   );
   assert(patchInvalidVerse.status === 422, "invalid verse bound must return 422 on PATCH /v1/leaf");
   const patchInvalidJson = (await patchInvalidVerse.json()) as { diagnostics: Array<{ code: string }> };
+
+  // Strict condition on leaf:propose: unrecognized [meta] (W004) fails 422 so agents cannot hallucinate metadata
+  const proposeUnknownMetaBlocked = await workerDefault.fetch(
+    new Request("https://account.route.bible/v1/leaf", {
+      method: "PATCH",
+      headers: { authorization: `Bearer ${proposePat.token}`, "content-type": "text/plain" },
+      body: "by ai:study-agent\n\n@ROM.8.28\n  mark gold [lemma G2631]\n",
+    }),
+    workerEnv,
+  );
+  assert(
+    proposeUnknownMetaBlocked.status === 422,
+    "leaf:propose must reject unrecognized [meta] (W004) with 422",
+  );
   assert(patchInvalidJson.diagnostics.some((d) => d.code === "E004"), "422 response must include E004 diagnostic");
 
   // Valid AI proposal succeeds, preserves owner header, and respects Idempotency-Key

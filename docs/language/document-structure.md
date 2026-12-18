@@ -24,7 +24,7 @@ date 2026-12-16
 | --- | --- | --- | --- |
 | `by` | Yes (`E001`) | `human:<id>`, `source:<id>`, `ai:<model>`, `group:<id>` | Default author for every artifact in the file unless overridden per line |
 | `title` | No | Double-quoted string | Human-readable title for the study file |
-| `v11n` | No | `eng` (default), `org`, `lxx` | Versification system used to validate chapter and verse bounds (`E007`) |
+| `v11n` | No | `eng` (default) | Canonical Paratext `eng` versification covering all 85 books (66 Protestant + 19 USFM 3.0 Deuterocanonical); translate other versifications at the display edge (`E007`) |
 | `date` | No | ISO-8601 `YYYY-MM-DD` | Document date or default timestamp |
 
 Two legacy directives are intentionally excluded from canonical v0.1 syntax:

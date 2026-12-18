@@ -208,7 +208,7 @@ export function buildOpenApiSpec(origin = "https://account.route.bible") {
           operationId: "putLeaf",
           summary: "Replace or edit the .leaf document with optimistic concurrency",
           description:
-            "Commits a full `.leaf` document requiring `If-Match: \"<leaf_rev>\"` (`428` if missing). Fast-forwards at current `leaf_rev`, performs a server-side Rust WASM 3-way semantic merge across the 16-revision ring buffer (returning `merged: true` and authoritative `source`), or returns `412 Precondition Failed` with current `.leaf` source and `ETag`.",
+            "Commits a full `.leaf` document requiring `If-Match: \"<leaf_rev>\"` (`428` if missing). Fast-forwards at current `leaf_rev`, performs a server-side Rust WASM 3-way semantic merge across the byte-budgeted revision ring buffer (up to 64 revisions), or returns `412 Precondition Failed` with current `.leaf` source and `ETag`.",
           security: [{ bearerAuth: [] }, { oauth2: ["leaf:write"] }],
           parameters: [
             {

@@ -72,7 +72,9 @@ export const MAX_IMPORT_BYTES = 16 * 1024 * 1024;
 export const MAX_LEAF_BYTES = 8 * 1024 * 1024;
 export const MAX_BODY_BYTES = 2 * 1024 * 1024;
 const MAX_COMPAT_EVENTS = 5_000;
-const MAX_LEAF_REV_HISTORY = 16;
+const MAX_LEAF_REV_HISTORY = 64;
+const MIN_LEAF_REV_HISTORY = 4;
+const MAX_LEAF_REV_BYTES = 4 * 1024 * 1024;
 /** Safe outbound WebSocket frame ceiling; larger snapshots send a compact `poke` so clients pull `/api/me/snapshot`. */
 const WS_MAX_FRAME_CHARS = 768_000;
 
@@ -434,10 +436,26 @@ export class UserLeafEngine {
       source,
       this.now(),
     );
-    this.sql.exec(
-      "DELETE FROM leaf_revs WHERE rev NOT IN (SELECT rev FROM leaf_revs ORDER BY rev DESC LIMIT ?1)",
-      MAX_LEAF_REV_HISTORY,
-    );
+    // Keep up to 64 recent revisions within a 4 MB byte budget (always retaining at least 4)
+    // so typical files get 4x deeper 3-way merge coverage while 50-year multi-MB files stay bounded.
+    const rows = this.sql
+      .exec("SELECT rev, LENGTH(source) AS len FROM leaf_revs ORDER BY rev DESC")
+      .toArray();
+    let totalBytes = 0;
+    let keepCount = 0;
+    for (const row of rows) {
+      const len = typeof row.len === "number" ? row.len : 0;
+      if (keepCount >= MAX_LEAF_REV_HISTORY) break;
+      if (keepCount >= MIN_LEAF_REV_HISTORY && totalBytes + len > MAX_LEAF_REV_BYTES) break;
+      totalBytes += len;
+      keepCount++;
+    }
+    if (keepCount < rows.length) {
+      const oldestKeptRev = rows[keepCount - 1]?.rev;
+      if (typeof oldestKeptRev === "number") {
+        this.sql.exec("DELETE FROM leaf_revs WHERE rev < ?1", oldestKeptRev);
+      }
+    }
   }
 
   private getLeafRevSource(rev: number): string | null {
@@ -1733,6 +1751,17 @@ export class UserLeafEngine {
       }
 
       if (!fullWrite) {
+        const strictMetaWarnings = parsedFragment.diagnostics.filter((d) => d.code === "W004");
+        if (strictMetaWarnings.length > 0) {
+          return jsonResp(
+            {
+              ok: false,
+              error: `Strict proposal check failed (${strictMetaWarnings[0]!.code}): ${strictMetaWarnings[0]!.message}`,
+              diagnostics: parsedFragment.diagnostics,
+            },
+            422,
+          );
+        }
         const violation = findDisallowedProposal(parsedFragment);
         if (violation) {
           return jsonResp({ ok: false, error: "insufficient_scope", detail: violation }, 403);

@@ -403,22 +403,27 @@ chain "Seed of the Woman" [rel fulfills, by human:dylan]
         // verses target honestly reports corpus-free limitation
         assert!(!evaluate_query("verses where ref in ROM.8", &doc).ok);
 
-        // Deuterocanonical USFM 3.0 codes + v11n eng/cath/lxx chapter bounds
+        // Deuterocanonical USFM 3.0 codes work natively under canonical v11n eng; unsupported v11n fails E007
         assert_eq!(evaluate_query("chapters", &doc).items.len(), 1189);
         assert_eq!(evaluate_query("chapters where ref in WIS", &doc).items.len(), 19);
         assert_eq!(evaluate_query("chapters where ref in DC", &doc).items.len(), 217);
 
-        let cath_doc = parse_document(
-            "v11n cath\nby human:dylan\n@WIS.2.23\n  note \"Created for incorruption.\" #wisdom\n@1MA.2.50\n  read 2026-12-16\n@S3Y.1.29\n  mark gold\n",
+        let dc_doc = parse_document(
+            "v11n eng\nby human:dylan\n@WIS.2.23\n  note \"Created for incorruption.\" #wisdom\n@1MA.2.50\n  read 2026-12-16\n@S3Y.1.29\n  mark gold\n@PS2.1.1\n  note \"Psalm 151.\"\n",
         );
-        assert!(cath_doc.diagnostics.is_empty(), "cath diags: {:?}", cath_doc.diagnostics);
-        assert_eq!(evaluate_query("chapters", &cath_doc).items.len(), 1326);
-        assert_eq!(evaluate_query("notes where ref in DC", &cath_doc).items.len(), 1);
-        assert_eq!(evaluate_query("notes where ref in Deuterocanon", &cath_doc).items.len(), 1);
+        assert!(dc_doc.diagnostics.is_empty(), "dc diags: {:?}", dc_doc.diagnostics);
+        assert_eq!(evaluate_query("notes where ref in DC", &dc_doc).items.len(), 2);
+        assert_eq!(evaluate_query("notes where ref in Deuterocanon", &dc_doc).items.len(), 2);
 
-        let lxx_doc = parse_document("v11n lxx\nby human:dylan\n@PS2.1.1\n  note \"Psalm 151.\"\n");
-        assert!(lxx_doc.diagnostics.is_empty(), "lxx diags: {:?}", lxx_doc.diagnostics);
-        assert_eq!(evaluate_query("chapters", &lxx_doc).items.len(), 1406);
+        for unsupported in ["v11n cath\nby human:dylan\n", "v11n org\nby human:dylan\n", "v11n lxx\nby human:dylan\n"] {
+            let bad = parse_document(unsupported);
+            assert!(
+                bad.diagnostics.iter().any(|d| d.code == "E007"),
+                "expected E007 for unsupported v11n: {unsupported}"
+            );
+            let fixed = apply_diagnostic_fix(unsupported, "E007", 1, "human:dylan");
+            assert!(fixed.starts_with("v11n eng\n"), "E007 fix must normalize to v11n eng: {fixed}");
+        }
     }
 
     #[test]
@@ -1454,5 +1459,162 @@ rule "Tag Romans 8 marks"
         let third = merge_leaf_for_sync(&synced.merged, incremental_v2, None);
         assert_eq!(third.stats.kept_remote, 0);
         assert!(!has_semantic_leaf_changes(&synced.merged, &third.merged));
+    }
+
+    #[test]
+    fn inherited_authorship_preserved_on_header_actor_change() {
+        let dad_study = concat!(
+            "title \"Family Study Bible\"\n",
+            "v11n eng\n",
+            "by human:dad\n",
+            "\n",
+            "@ROM.8.1\n",
+            "  mark gold [date 2020-05-01]\n",
+            "  note: #grace\n",
+            "    Forensic acquittal in Christ.\n",
+            "  xref -> ROM.5.1 [by source:tsk]\n",
+            "  read 2020-05-01\n",
+            "\n",
+            "chain \"Seed of the Woman\" [rel fulfills]\n",
+            "  GEN.3.15 -> ISA.53.5\n",
+            "\n",
+            "rule \"Grace\"\n",
+            "  where text contains \"grace\"\n",
+            "  mark gold #grace\n",
+        );
+
+        let inherited = update_human_header_actor(dad_study, "human:sarah");
+        let parsed = parse_document(&inherited);
+        assert!(parsed.diagnostics.is_empty(), "unexpected diagnostics: {:?}", parsed.diagnostics);
+        assert_eq!(parsed.header.by.as_deref(), Some("human:sarah"));
+
+        // Every entry originally authored by Dad stays attributed to human:dad (never silently reassigned to Sarah)
+        for a in &parsed.artifacts {
+            match a {
+                Artifact::Xref { from_chain: false, blame, .. } => assert_eq!(blame.by, "source:tsk"),
+                Artifact::Mark { blame, .. }
+                | Artifact::Note { blame, .. }
+                | Artifact::Read { blame, .. } => assert_eq!(blame.by, "human:dad"),
+                _ => {}
+            }
+        }
+        assert_eq!(parsed.chains[0].blame.by, "human:dad");
+        assert_eq!(parsed.rules[0].blame.by, "human:dad");
+
+        // Sarah clicking gold on @ROM.8.1 adds her own mark instead of deleting Dad's whole-verse mark
+        let sarah_marked = apply_gui_mark_dated(&inherited, "ROM.8.1", "gold", "human:sarah", Some("2026-12-18"));
+        let parsed_both = parse_document(&sarah_marked);
+        let rom_marks: Vec<&str> = parsed_both
+            .artifacts
+            .iter()
+            .filter_map(|a| match a {
+                Artifact::Mark { ref_str, blame, .. } if ref_str == "ROM.8.1" => Some(blame.by.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(rom_marks.contains(&"human:dad") && rom_marks.contains(&"human:sarah"));
+
+        // Adopting from default placeholder `human:reader` updates cleanly without cluttering lines
+        let starter = "v11n eng\nby human:reader\n\n@ROM.8.1\n  mark gold\n";
+        let claimed = update_human_header_actor(starter, "human:dylan");
+        assert!(!claimed.contains("human:reader"));
+        assert!(claimed.contains("by human:dylan"));
+    }
+
+    #[test]
+    fn merge_preserves_comments_order_edits_and_extra_meta() {
+        // 1. Comments & Recent order survive order_document and merge_leaf_for_sync while canonicalize stays invariant
+        let base = concat!(
+            "# Master study archive\n",
+            "title \"Romans\"\n",
+            "v11n eng\n",
+            "by human:dylan\n",
+            "\n",
+            "# --- Fall Romans Seminar ---\n",
+            "@ROM.8.1\n",
+            "  note: #grace [date 2026-12-18]\n",
+            "    Forensic acquittal in Christ.\n",
+            "\n",
+            "@GEN.1.1\n",
+            "  mark gold [date 2026-01-10]\n",
+            "\n",
+            "# End of file note\n",
+        );
+        let ordered_recent = order_document(base, OrderMode::Recent);
+        assert!(ordered_recent.contains("# Master study archive"));
+        assert!(ordered_recent.contains("# --- Fall Romans Seminar ---"));
+        assert!(ordered_recent.contains("# End of file note"));
+        assert!(ordered_recent.find("@ROM.8.1").unwrap() < ordered_recent.find("@GEN.1.1").unwrap());
+        assert_eq!(ordered_recent, order_document(&ordered_recent, OrderMode::Recent));
+        // canonicalize_document ignores comments so Git semantic diff stays invariant
+        assert!(!canonicalize_document(base).contains("# Master study archive"));
+
+        // 2. 3-way concurrent text edit (local) + tag addition (remote) folds cleanly into ONE note
+        let local_text_edit = base.replace(
+            "Forensic acquittal in Christ.",
+            "Forensic acquittal in Christ Jesus.",
+        );
+        let remote_tag_edit = base.replace(
+            "  note: #grace [date 2026-12-18]",
+            "  note: #grace #justification [date 2026-12-18]",
+        );
+        let merged = merge_leaf_for_sync(&local_text_edit, &remote_tag_edit, Some(base));
+        let parsed_merged = parse_document(&merged.merged);
+        let rom_notes: Vec<_> = parsed_merged
+            .artifacts
+            .iter()
+            .filter_map(|a| match a {
+                Artifact::Note { ref_str, text, tags, .. } if ref_str == "ROM.8.1" => Some((text.as_str(), tags.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(rom_notes.len(), 1, "concurrent text+tag edit must not duplicate note: {:?}", rom_notes);
+        assert_eq!(rom_notes[0].0, "Forensic acquittal in Christ Jesus.");
+        assert!(rom_notes[0].1.contains(&"#justification".to_string()));
+        assert!(merged.merged.contains("# --- Fall Romans Seminar ---"));
+        assert!(
+            merged.merged.find("@ROM.8.1").unwrap() < merged.merged.find("@GEN.1.1").unwrap(),
+            "Recent order from local must survive sync merge"
+        );
+
+        // 3. 2-way merge coalesces near-identical typo edit but keeps genuinely distinct notes
+        let local_typo = "v11n eng\nby human:dylan\n\n@ROM.8.1\n  note:\n    Forensic acquittal shifts Paul out of ch. 7 defeat into union with Christ.\n";
+        let remote_typo = "v11n eng\nby human:dylan\n\n@ROM.8.1\n  note: #justification\n    Forensic acquittal shifts Paul out of ch. 7's defeat into union with Christ!\n";
+        let union_typo = merge_leaf_for_sync(local_typo, remote_typo, None);
+        let union_doc = parse_document(&union_typo.merged);
+        assert_eq!(union_doc.artifacts.len(), 1, "near-identical 2-way note edit must coalesce");
+
+        let remote_distinct = "v11n eng\nby human:dylan\n\n@ROM.8.1\n  note:\n    Compare Galatians 4 adoption and Spirit-led sonship.\n";
+        let union_distinct = merge_leaf_for_sync(local_typo, remote_distinct, None);
+        assert_eq!(parse_document(&union_distinct.merged).artifacts.len(), 2, "distinct notes must both be preserved");
+
+        // 4. Chain hop extension & rule edit update in place without duplicating
+        let chain_base = "v11n eng\nby human:dylan\n\nchain \"Seed\" [rel fulfills]\n  GEN.3.15 -> ISA.53.5\n\nrule \"Spirit\"\n  where ref in ROM.8 and strongs = G4151\n  mark gold #pneuma\n";
+        let chain_local = "v11n eng\nby human:dylan\n\nchain \"Seed\" [rel fulfills]\n  GEN.3.15 -> ISA.53.5 -> GAL.4.4\n\nrule \"Spirit\"\n  where ref in ROM and strongs = G4151\n  mark blue #pneuma\n";
+        let chain_remote = "v11n eng\nby human:dylan\n\nchain \"Seed\" [rel fulfills]\n  GEN.3.15 -> ISA.53.5\n\nrule \"Spirit\"\n  where ref in ROM.8 and strongs = G4151\n  mark gold #pneuma\n";
+        let chain_merged = merge_leaf_for_sync(chain_local, chain_remote, Some(chain_base));
+        let chain_doc = parse_document(&chain_merged.merged);
+        assert_eq!(chain_doc.chains.len(), 1);
+        assert_eq!(chain_doc.chains[0].refs, vec!["GEN.3.15", "ISA.53.5", "GAL.4.4"]);
+        assert_eq!(chain_doc.rules.len(), 1);
+        assert_eq!(chain_doc.rules[0].where_expr, "ref in ROM and strongs = G4151");
+
+        // 5. Forward-compatible unknown [meta] warns W004 and survives fmt/merge/JSON round-trip
+        let future_src = "v11n eng\nby human:dylan\n\n@ROM.8.1\n  mark gold [date 2026-12-18, lemma G2631]\n";
+        let parsed_future = parse_document(future_src);
+        assert!(!parsed_future.diagnostics.iter().any(|d| d.severity == "error"));
+        assert!(parsed_future.diagnostics.iter().any(|d| d.code == "W004"));
+        assert!(format_document(future_src).contains("lemma G2631"));
+        assert!(canonicalize_document(future_src).contains("lemma G2631"));
+        let json_rt = parse_json(&parsed_future.to_json()).unwrap();
+        let doc_rt = parsed_document_from_json(&json_rt);
+        assert!(serialize_document(&doc_rt).contains("lemma G2631"));
+    }
+
+    #[test]
+    fn simple_regex_bounds_prevent_quantifier_explosion() {
+        assert!(validate_where_expr("text ~ /[a-z]{1,8}/i").is_ok());
+        assert!(validate_where_expr("text ~ /a{1,10000}/i").is_err());
+        assert!(validate_where_expr("text ~ /(a|b){65}/i").is_err());
     }
 }

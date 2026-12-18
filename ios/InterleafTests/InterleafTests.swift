@@ -1274,4 +1274,39 @@ by human:dylan
         let hideTyped = RawWorkspaceView.filteredVisibleDiagnostics(noisy, activeFullLine: 5, isEditing: true, jumpedLine: nil)
         XCTAssertEqual(hideTyped.map(\.line), [8], "Actively edited line stays hidden until committed")
     }
+
+    func testInheritedAuthorshipV11nTrimAndForwardMeta() {
+        // 1. Inherited authorship preserved when header actor changes
+        let dadFile = """
+        v11n eng
+        by human:dad
+
+        @ROM.8.1
+          mark gold [date 2020-05-01]
+          note:
+            Forensic acquittal in Christ.
+        """
+        let adopted = LeafMutations.updateHumanHeaderActor(in: dadFile, actor: "human:sarah")
+        let parsedAdopted = InterleafFFI.parseDocument(adopted)
+        XCTAssertEqual(parsedAdopted.header.by, "human:sarah")
+        XCTAssertTrue(parsedAdopted.diagnostics.isEmpty)
+        for artifact in parsedAdopted.artifacts {
+            XCTAssertEqual(artifact.blame.by, "human:dad")
+        }
+
+        // 2. Unsupported v11n fails with E007 and repairs to v11n eng
+        let badV11n = "v11n org\nby human:dylan\n@ROM.8.1\n  mark gold\n"
+        let parsedBad = InterleafFFI.parseDocument(badV11n)
+        let e007 = parsedBad.diagnostics.first(where: { $0.code == "E007" })
+        XCTAssertNotNil(e007)
+        let fixedV11n = LeafMutations.applyDiagnosticFix(source: badV11n, diagnostic: e007!, defaultActor: "human:dylan")
+        XCTAssertTrue(fixedV11n.hasPrefix("v11n eng\n"))
+
+        // 3. Forward-compatible unknown [meta] warns W004 and survives formatDocument
+        let futureMeta = "v11n eng\nby human:dylan\n\n@ROM.8.1\n  mark gold [date 2026-12-18, lemma G2631]\n"
+        let parsedFuture = InterleafFFI.parseDocument(futureMeta)
+        XCTAssertFalse(parsedFuture.diagnostics.contains(where: { $0.severity == "error" }))
+        XCTAssertTrue(parsedFuture.diagnostics.contains(where: { $0.code == "W004" }))
+        XCTAssertTrue(InterleafFFI.formatDocument(futureMeta).contains("lemma G2631"))
+    }
 }

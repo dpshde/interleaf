@@ -188,7 +188,7 @@ const MCP_TOOLS = [
   {
     name: "leaf_put",
     description:
-      "Replace or edit the full `.leaf` document via PUT /v1/leaf with optimistic concurrency (`if_match` ETag required; requires `leaf:write`). Performs server-side 3-way semantic merge across the 16-revision window or returns 412 conflict details.",
+      "Replace or edit the full `.leaf` document via PUT /v1/leaf with optimistic concurrency (`if_match` ETag required; requires `leaf:write`). Performs server-side 3-way semantic merge across the byte-budgeted revision window (up to 64 revisions) or returns 412 conflict details.",
     inputSchema: {
       type: "object",
       required: ["source", "if_match"],
@@ -525,7 +525,7 @@ async function handleToolCall(
       const currentSource = await res.text();
       const etag = res.headers.get("etag") ?? "";
       return toolErr(
-        `Precondition failed (412): document moved outside the 16-rev merge window. Current ETag: ${etag}.\n\n${currentSource}`,
+        `Precondition failed (412): document moved outside the server revision merge window. Current ETag: ${etag}.\n\n${currentSource}`,
       );
     }
     const bodyText = await res.text();

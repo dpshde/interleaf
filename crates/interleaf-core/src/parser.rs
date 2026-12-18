@@ -21,6 +21,8 @@ pub struct Blame {
     pub verified_by: Option<String>,
     pub verified_date: Option<String>,
     pub date: Option<String>,
+    /// Preserved unrecognized `[key value]` bracket segments for lossless forward compatibility.
+    pub extra_meta: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -176,9 +178,6 @@ pub fn canonical_mark_style(raw: &str) -> Option<&'static str> {
 fn canonical_v11n(raw: &str) -> Option<&'static str> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "eng" | "english" => Some("eng"),
-        "org" | "hebrew" => Some("org"),
-        "lxx" | "septuagint" => Some("lxx"),
-        "cath" | "catholic" => Some("cath"),
         _ => None,
     }
 }
@@ -830,6 +829,16 @@ fn resolve_blame(header: &DocHeader, meta: Option<&Meta>, line: usize, diags: &m
         "verified"
     };
 
+    let mut extra_meta = Vec::new();
+    if let Some(m) = meta {
+        for raw_ext in &m.invalid {
+            let trimmed = raw_ext.trim();
+            if !trimmed.is_empty() && !extra_meta.iter().any(|e| e == trimmed) {
+                extra_meta.push(trimmed.to_string());
+            }
+        }
+    }
+
     Blame {
         by: raw_by,
         actor_kind,
@@ -837,6 +846,7 @@ fn resolve_blame(header: &DocHeader, meta: Option<&Meta>, line: usize, diags: &m
         verified_by,
         verified_date,
         date: meta.and_then(|m| m.date.as_deref()).map(str::to_string).or_else(|| header.date.clone()),
+        extra_meta,
     }
 }
 
@@ -1027,7 +1037,14 @@ pub fn parse_document(source: &str) -> ParsedDocument {
                 if let Some(canon_v) = canonical_v11n(v) {
                     header.v11n = canon_v.into();
                 } else {
-                    diags.push(Diagnostic::new(line_num, "error", "E007", format!("Unknown v11n '{v}'")));
+                    diags.push(Diagnostic::new(
+                        line_num,
+                        "error",
+                        "E007",
+                        format!(
+                            "Unsupported v11n '{v}' — Interleaf uses canonical 'v11n eng' (all 85 books); translate versification at the corpus display edge"
+                        ),
+                    ));
                 }
                 continue;
             } else if let Some(rest) = strip_kw_ci(trimmed, "translation") {
@@ -1198,6 +1215,7 @@ pub fn parse_document(source: &str) -> ParsedDocument {
                         verified_by: None,
                         verified_date: None,
                         date: header.date.clone(),
+                        extra_meta: Vec::new(),
                     }
                 } else {
                     resolve_blame(&header, meta.as_ref(), line_num, &mut diags)
@@ -1350,6 +1368,12 @@ fn format_meta(meta: &Meta) -> String {
     if let Some(ref tr) = meta.tr {
         parts.push(format!("tr {tr}"));
     }
+    for ext in &meta.invalid {
+        let trimmed = ext.trim();
+        if !trimmed.is_empty() && !parts.iter().any(|p| p == trimmed) {
+            parts.push(trimmed.to_string());
+        }
+    }
     parts.join(", ")
 }
 
@@ -1445,7 +1469,7 @@ pub fn format_document(source: &str) -> String {
                 continue;
             }
             if let Some(raw_ref) = trimmed.strip_prefix('@') {
-                if out.last().is_some_and(|l| !l.is_empty()) {
+                if out.last().is_some_and(|l| !l.is_empty() && !l.starts_with('#')) {
                     out.push(String::new());
                 }
                 let ref_norm = normalize_ref_dashes(raw_ref);
@@ -1456,7 +1480,7 @@ pub fn format_document(source: &str) -> String {
             if let Some(rest) = strip_kw_ci(trimmed, "chain") {
                 if rest.starts_with('"') {
                     let (body, meta, _) = split_trailing_bracket(rest);
-                    if out.last().is_some_and(|l| !l.is_empty()) {
+                    if out.last().is_some_and(|l| !l.is_empty() && !l.starts_with('#')) {
                         out.push(String::new());
                     }
                     let fm = meta.as_ref().map(format_meta).unwrap_or_default();
@@ -1468,7 +1492,7 @@ pub fn format_document(source: &str) -> String {
             if let Some(rest) = strip_kw_ci(trimmed, "rule") {
                 if rest.starts_with('"') {
                     let (body, meta, _) = split_trailing_bracket(rest);
-                    if out.last().is_some_and(|l| !l.is_empty()) {
+                    if out.last().is_some_and(|l| !l.is_empty() && !l.starts_with('#')) {
                         out.push(String::new());
                     }
                     let fm = meta.as_ref().map(format_meta).unwrap_or_default();
@@ -1667,6 +1691,10 @@ fn push_json_blame(out: &mut String, b: &Blame) {
     push_json_opt_str(out, b.verified_date.as_deref());
     out.push_str(",\"date\":");
     push_json_opt_str(out, b.date.as_deref());
+    if !b.extra_meta.is_empty() {
+        out.push_str(",\"extraMeta\":");
+        push_json_str_array(out, &b.extra_meta);
+    }
     out.push('}');
 }
 
@@ -1978,6 +2006,7 @@ pub fn blame_from_json(val: Option<&JsonVal>, default_by: &str) -> Blame {
             }
         }
     };
+    let extra_meta = json_str_vec(val.and_then(|b| b.get("extraMeta")));
     Blame {
         by,
         actor_kind,
@@ -1985,6 +2014,7 @@ pub fn blame_from_json(val: Option<&JsonVal>, default_by: &str) -> Blame {
         verified_by,
         verified_date,
         date,
+        extra_meta,
     }
 }
 

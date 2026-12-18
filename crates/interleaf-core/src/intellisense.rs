@@ -248,10 +248,7 @@ const TRANSLATION_CODES: &[(&str, &str)] = &[
 ];
 
 const V11N_SCHEMES: &[(&str, &str)] = &[
-    ("eng", "English Protestant (66 books)"),
-    ("org", "Original Hebrew/Greek"),
-    ("cath", "Catholic (73 books)"),
-    ("lxx", "Septuagint / Orthodox (85 books)"),
+    ("eng", "Canonical Paratext eng (all 85 books)"),
 ];
 
 const DEFAULT_TAGS: &[&str] = &[
@@ -4234,7 +4231,7 @@ fn complete_script_mode_inner(req: &IntelliSenseRequest) -> IntelliSenseResult {
         if !blk.seen_body || !q.is_empty() {
             top_cands.push(("title \"\"".to_string(), "title \"\"".to_string(), "keyword", "document study title".to_string(), false));
             top_cands.push((format!("by {}", me), format!("by {}", me), "keyword", "strict-blame document actor".to_string(), false));
-            top_cands.push(("v11n eng".to_string(), "v11n eng".to_string(), "keyword", "versification (eng | org | lxx | cath)".to_string(), false));
+            top_cands.push(("v11n eng".to_string(), "v11n eng".to_string(), "keyword", "canonical versification (eng — all 85 books)".to_string(), false));
         }
 
         if single_word_alpha || line_prefix.is_empty() {

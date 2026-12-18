@@ -80,8 +80,155 @@ pub fn sanitize_author_slug(raw: &str) -> String {
     trimmed.chars().take(32).collect()
 }
 
+fn is_placeholder_actor(actor: &str) -> bool {
+    matches!(
+        actor.trim().to_ascii_lowercase().as_str(),
+        "human:reader" | "human:unknown" | "human:you"
+    )
+}
+
+fn split_inline_comment(line: &str) -> (&str, &str) {
+    let bytes = line.as_bytes();
+    let mut in_quote = false;
+    let mut prev = b' ';
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b'"' && prev != b'\\' {
+            in_quote = !in_quote;
+        } else if b == b'#' && !in_quote {
+            let next = bytes.get(i + 1).copied();
+            if (i == 0 || prev.is_ascii_whitespace())
+                && matches!(next, None | Some(b' ') | Some(b'\t') | Some(b'#'))
+            {
+                return (line[..i].trim_end(), &line[i..]);
+            }
+        }
+        prev = b;
+    }
+    (line.trim_end(), "")
+}
+
+fn bracket_has_explicit_by(bracket: &str) -> bool {
+    let inner = bracket
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim();
+    if inner.is_empty() {
+        return false;
+    }
+    let bytes = inner.as_bytes();
+    let mut in_quote = false;
+    let mut prev = b' ';
+    let mut start = 0usize;
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b'"' && prev != b'\\' {
+            in_quote = !in_quote;
+        } else if b == b',' && !in_quote {
+            let seg = inner[start..i].trim().to_ascii_lowercase();
+            if seg.starts_with("by ") || seg.starts_with("by\t") {
+                return true;
+            }
+            start = i + 1;
+        }
+        prev = b;
+    }
+    let tail = inner[start..].trim().to_ascii_lowercase();
+    tail.starts_with("by ") || tail.starts_with("by\t")
+}
+
+fn stamp_line_explicit_by(line: &str, actor: &str) -> String {
+    let indent_len = line
+        .bytes()
+        .take_while(|b| *b == b' ' || *b == b'\t')
+        .count();
+    let indent = &line[..indent_len];
+    let (code_part, comment_part) = split_inline_comment(&line[indent_len..]);
+    if code_part.trim().is_empty() {
+        return line.to_string();
+    }
+    let (body, bracket) = split_trailing_bracket(code_part);
+    if !bracket.is_empty() && bracket_has_explicit_by(&bracket) {
+        return line.to_string();
+    }
+    let updated_code = if bracket.is_empty() {
+        format!("{indent}{body} [by {actor}]")
+    } else {
+        let inner = bracket
+            .trim()
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .trim();
+        if inner.is_empty() {
+            format!("{indent}{body} [by {actor}]")
+        } else {
+            format!("{indent}{body} [{inner}, by {actor}]")
+        }
+    };
+    if comment_part.is_empty() {
+        updated_code
+    } else {
+        format!("{updated_code} {comment_part}")
+    }
+}
+
+/// Updates the top-level `by <actor>` header while protecting heirloom provenance:
+/// whenever an existing non-placeholder author (`by human:dad`) owns unmarked statements,
+/// chains, or rules, those lines are stamped with `[by <prior_actor>]` BEFORE changing the
+/// header so inherited study entries are never silently re-attributed to the new custodian.
 pub fn update_human_header_actor(source: &str, actor: &str) -> String {
+    let next_actor = actor.trim();
+    if next_actor.is_empty() {
+        return source.to_string();
+    }
+    let doc = parse_document(source);
+    let old_actor = doc.header.by.as_deref();
+    if old_actor == Some(next_actor) {
+        return source.to_string();
+    }
+
     let mut lines = split_lines_owned(source);
+    if let Some(prev) = old_actor {
+        if !is_placeholder_actor(prev) {
+            let mut inherited_lines: BTreeSet<usize> = BTreeSet::new();
+            for a in &doc.artifacts {
+                match a {
+                    Artifact::Mark { line, blame, .. }
+                    | Artifact::Note { line, blame, .. }
+                    | Artifact::Read { line, blame, .. }
+                        if blame.by == prev =>
+                    {
+                        inherited_lines.insert(*line);
+                    }
+                    Artifact::Xref {
+                        line,
+                        blame,
+                        from_chain,
+                        ..
+                    } if !from_chain && blame.by == prev => {
+                        inherited_lines.insert(*line);
+                    }
+                    _ => {}
+                }
+            }
+            for c in &doc.chains {
+                if c.blame.by == prev {
+                    inherited_lines.insert(c.line);
+                }
+            }
+            for r in &doc.rules {
+                if r.blame.by == prev {
+                    inherited_lines.insert(r.line);
+                }
+            }
+            for ln in inherited_lines {
+                let idx = ln.saturating_sub(1);
+                if let Some(target) = lines.get_mut(idx) {
+                    *target = stamp_line_explicit_by(target, prev);
+                }
+            }
+        }
+    }
+
     for line in &mut lines {
         let trimmed = line.trim();
         if trimmed.starts_with('@')
@@ -90,12 +237,12 @@ pub fn update_human_header_actor(source: &str, actor: &str) -> String {
         {
             break;
         }
-        if trimmed.starts_with("by ") {
-            *line = format!("by {actor}");
+        if trimmed.len() >= 3 && trimmed[..2].eq_ignore_ascii_case("by") && trimmed.as_bytes()[2].is_ascii_whitespace() {
+            *line = format!("by {next_actor}");
             return lines.join("\n");
         }
     }
-    lines.insert(0, format!("by {actor}"));
+    lines.insert(0, format!("by {next_actor}"));
     lines.join("\n")
 }
 
@@ -304,7 +451,7 @@ pub fn apply_gui_mark_dated(
             ..
         } = a
         {
-            if m_ref == ref_str && blame.actor_kind == ActorKind::Human {
+            if m_ref == ref_str && blame.actor_kind == ActorKind::Human && blame.by == actor {
                 if m_style == style {
                     return delete_lines(source, *line, *line);
                 }
@@ -747,6 +894,7 @@ pub fn apply_rule(
     // Smart upsert: update style/tags in place if an identical human rule already exists
     if let Some(existing) = doc.rules.iter().find(|r| {
         r.blame.actor_kind == ActorKind::Human
+            && r.blame.by == actor
             && r.style.is_some()
             && normalize_ws_lower(&r.where_expr) == norm_where
     }) {
@@ -872,6 +1020,16 @@ pub fn apply_diagnostic_fix(source: &str, code: &str, line_num: usize, default_a
                     format!("{indent}{body} [{}]", kept.join(", "))
                 };
                 return lines.join("\n");
+            }
+            source.to_string()
+        }
+        "E007" => {
+            if idx < lines.len() {
+                let trimmed = lines[idx].trim();
+                if trimmed.len() >= 4 && trimmed[..4].eq_ignore_ascii_case("v11n") {
+                    lines[idx] = "v11n eng".to_string();
+                    return lines.join("\n");
+                }
             }
             source.to_string()
         }

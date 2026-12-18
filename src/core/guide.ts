@@ -1666,7 +1666,7 @@ export function guideDocumentDiagnostics(
           line: d.line,
           code: d.code,
           tone: "suggestion",
-          message: "Choose a supported versification: eng (English), org (Hebrew), or lxx (Septuagint).",
+          message: "Interleaf uses canonical 'v11n eng' (all 85 Protestant + Deuterocanonical books); translate versification at the corpus display edge.",
           fixes: [
             {
               id: `fix:E007:${d.line}`,

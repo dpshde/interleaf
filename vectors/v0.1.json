@@ -89,10 +89,22 @@
     },
     {
       "id": "catholic-deuterocanon-document",
-      "source": "v11n cath\nby human:dylan\n@WIS.2.23\n  note \"God created mankind for incorruption.\" #wisdom\n  xref -> ROM.5.12 [rel alludes]\n@1MA.2.50\n  mark gold\n",
+      "source": "v11n eng\nby human:dylan\n@WIS.2.23\n  note \"God created mankind for incorruption.\" #wisdom\n  xref -> ROM.5.12 [rel alludes]\n@1MA.2.50\n  mark gold\n",
       "expectErrors": [],
       "expectArtifacts": 3,
       "expectFirstRef": "WIS.2.23"
+    },
+    {
+      "id": "strict-reject-unsupported-v11n",
+      "source": "v11n org\nby human:dylan\n@ROM.8.1\n  mark gold\n",
+      "expectErrors": ["E007"]
+    },
+    {
+      "id": "forward-compatible-unknown-meta-warns",
+      "source": "by human:dylan\n@ROM.8.1\n  mark gold [lemma G2631, date 2026-12-18]\n",
+      "expectErrors": [],
+      "expectWarnings": ["W004"],
+      "expectArtifacts": 1
     },
     {
       "id": "chain-default-rel-see",

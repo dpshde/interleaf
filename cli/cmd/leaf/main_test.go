@@ -188,7 +188,26 @@ func TestCLIBatchCommands(t *testing.T) {
 		t.Fatalf("sync should merge Custom.md @JHN.3.16 into merged.leaf:\n%s", string(afterSync))
 	}
 
-	// 7. 50-year archive benchmark (20,000 annotations)
+	// 7. Condition-based strict check: unknown [meta] (W004) warns on normal check, fails --strict, and survives fmt
+	extPath := filepath.Join(dir, "future-ext.leaf")
+	if err := os.WriteFile(extPath, []byte("v11n eng\nby human:dylan\n\n@ROM.8.1\n  mark gold [date 2026-12-18, lemma G2631]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := run([]string{"check", extPath}); err != nil {
+		t.Fatalf("ordinary check should allow forward-compatible W004 metadata: %v", err)
+	}
+	if err := run([]string{"check", "--strict", extPath}); err == nil {
+		t.Fatalf("check --strict must fail on W004 unrecognized metadata")
+	}
+	if err := run([]string{"fmt", "--write", extPath}); err != nil {
+		t.Fatalf("fmt --write failed on W004 metadata: %v", err)
+	}
+	extAfter, _ := os.ReadFile(extPath)
+	if !strings.Contains(string(extAfter), "lemma G2631") {
+		t.Fatalf("fmt must preserve forward-compatible W004 metadata losslessly:\n%s", string(extAfter))
+	}
+
+	// 8. 50-year archive benchmark (20,000 annotations)
 	if err := run([]string{"bench"}); err != nil {
 		t.Fatalf("bench failed: %v", err)
 	}

@@ -6,7 +6,7 @@ It is designed around four durability rules:
 
 1. **Readable without software:** A `.leaf` file holding 50 years of Scripture study (~2–3 MB) must remain legible to human eyes in any plain-text viewer decades from now.
 2. **Structurally strict human–AI blame:** Every artifact carries unambiguous origin (`human:*`, `source:*`, `ai:*`, `group:*`). Illegal blame states are unrepresentable: an `ai:*` actor is **always** `proposed` until a `human:*` actor stamps `verified human:<id> [YYYY-MM-DD]`, preserving original AI attribution forever.
-3. **Translation & versification safety:** One `.leaf` file works across **any** Bible translation. Every coordinate anchors to a canonical Book–Chapter–Verse address (`ROM.8.1-4`, `ISA.52.13-53.12`, `WIS.2.23`) under a file-level versification (`v11n: eng` default, `cath`, `org`, or `lxx`, with the complete Paratext `eng.vrs` verse-count table covering all 66 Protestant books + 19 standard USFM 3.0 Deuterocanonical/Apocryphal books embedded in every compliant parser). Translation is **never** a file-level lock; phrase-quoted marks (and optionally `read` entries) may carry an optional open-ended `[tr <CODE>]` tag (e.g. `[tr BSB]`, `[tr ESV]`, `[tr KJV]`) and degrade gracefully to verse-level when viewed in another translation.
+3. **Translation & versification safety:** One `.leaf` file works across **any** Bible translation. Every coordinate anchors to a canonical Book–Chapter–Verse address (`ROM.8.1-4`, `ISA.52.13-53.12`, `WIS.2.23`) under Interleaf's single canonical wire versification (`v11n eng`, backed by the complete Paratext `eng.vrs` verse-count table covering all 66 Protestant books + 19 standard USFM 3.0 Deuterocanonical/Apocryphal books embedded in every compliant parser). Host readers displaying Hebrew, Septuagint, or Catholic verse numbering translate coordinates at the corpus display edge so `.leaf` files from different traditions compose and merge with zero coordinate drift. Translation is **never** a file-level lock; phrase-quoted marks (and optionally `read` entries) may carry an optional open-ended `[tr <CODE>]` tag (e.g. `[tr BSB]`, `[tr ESV]`, `[tr KJV]`) and degrade gracefully to verse-level when viewed in another translation.
 4. **Layered durability & multi-client conformance:** This specification is split into **Part I (Core Data Format)** and **Part II (Optional Rules & Query Layer)**. Part I is the finishable, freeze-target storage contract—small enough to re-implement in a weekend decades from now. Part II is optional compute that may evolve or be omitted without ever invalidating a `.leaf` file. Every client (Rust CLI, Web/TS, iOS, Obsidian, MCP, `route.bible`) proves conformance against the self-contained `vectors/v0.1.json` suite.
 
 ---
@@ -21,11 +21,12 @@ Top-level key-value directives (column 0). **`by` is mandatory (`E001`)**.
 
 ```text
 title "Romans 8 — Life in the Spirit"
-v11n eng                      # eng (default) | cath | org | lxx
+v11n eng                      # canonical Paratext eng (all 85 books; default)
 by human:dylan                # required: human:<id> | source:<id> | ai:<model> | group:<id>
 date 2026-12-15               # optional ISO-8601 YYYY-MM-DD
 ```
 
+* **Inherited authorship protection:** Top-level `by <actor>` defines the default author for every unmarked statement in the file. Tools that change a file's top-level `by` from a real prior author (for example, when a family member adopts a handed-down `.leaf` file) MUST first materialize explicit `[by <prior_actor>]` onto existing unmarked entries so historical attribution is never silently reassigned.
 * `status` is **not** part of v0.1 canonical syntax. Trust is derived purely from `by` + `verified`. Legacy `status verified` on an `ai:*` actor MUST fail validation with `E003`.
 * Top-level `translation` is **not** part of canonical syntax (files are translation-agnostic across a lifetime). Legacy top-level `translation <CODE>` emits `W002` and is stripped by `fmt`; tag phrase marks or reads locally with `[tr <CODE>]` instead.
 
@@ -81,6 +82,7 @@ To keep plain-text editing forgiving without duplicating syntax, the parser and 
 
 * Trailing metadata `[...]` MUST be lexed **outside** string quotes so `[bracketed text]` inside a note never triggers metadata parsing.
 * Allowed bracket keys: `by <actor>`, `verified human:<id> [YYYY-MM-DD]`, `rel <rel>`, `plan "<name>"`, `date YYYY-MM-DD`, `tr <CODE>` (open-ended `[A-Z0-9_-]{2,12}`, e.g. `tr BSB`, `tr ESV`, `tr KJV`; legacy `translation <CODE>` is normalized to `tr <CODE>` on `fmt`).
+* **Forward-compatible metadata (`W004`) vs. strict authoring:** Unrecognized comma-separated segments inside valid `[...]` brackets emit warning `W004` and MUST be preserved losslessly across `fmt`, serialization, and 3-way sync merges so older readers never corrupt files written by future minor versions. Authoring/proposal gates (`leaf check --strict` and `leaf:propose`) reject `W004` so AI agents cannot hallucinate metadata.
 * Unrecognized trailing tokens outside `#tags` and `[...]` MUST fail validation with `E018` (strict agent validate-and-repair contract).
 
 ## 5. Chains
@@ -110,8 +112,8 @@ rule "Auto-tag covenant notes" [by human:dylan]
   tag #covenant
 ```
 
-* **`mark <style> [#tag...]`** compiles deterministically to computed `mark` artifacts stamped `by rule:<slug>`, inheriting the rule's trust/verification state.
-* **`tag <#tag...>`** evaluates deterministically against existing `note` and `mark` artifacts in rule declaration order, attaching computed `#tags` without mutating the source `.leaf` file or creating bare-verse tags.
+* **`mark <style> [#tag...]`** compiles deterministically (for a given host corpus and `StudyProvider`) to computed `mark` artifacts stamped `by rule:<slug>`, inheriting the rule's trust/verification state.
+* **`tag <#tag...>`** evaluates deterministically (for a given host corpus and `StudyProvider`) against existing `note` and `mark` artifacts in rule declaration order, attaching computed `#tags` without mutating the source `.leaf` file or creating bare-verse tags.
 * A `rule` block MUST include `where <expr>` plus at least one `mark` or `tag` line (`E006`).
 
 ## 7. Query Grammar (`where` Expressions)
@@ -124,7 +126,7 @@ rule "Auto-tag covenant notes" [by human:dylan]
 * **Operators & predicates:**
   * `=` / `!=` — exact canonical ref match on `ref`/`from`/`to`/`links`; exact or `*` suffix wildcard match on strings (`by = ai:*`, `date = 2026-*`, `tag = #just*`); `none` matches missing optional fields (`verified = none`, `plan = none`, `tr = none`, `date = none`).
   * `in` / `not in` — scope containment/overlap on `ref`/`from`/`to`/`links` (`OT`, `NT`, `DC`, section or traditional alias, book, chapter, or pericope, including unquoted human refs like `ref in Rom 8` and `ref in 1 John 4`), or parenthesized value lists `(a, b, ...)` on any field (`tag in (#justification, #adoption)`, `book not in (ROM, GAL)`).
-  * `contains` / `not contains` and `~` / `!~` — case-insensitive Unicode substring `"..."` or regex `/.../i` match (and negation) on `text`, `text[<TR>]`, and string fields (`text contains "condemnation"`, `text !~ /sin/i`, `plan contains "Church"`). Prefix `[not] contains "..."` defaults its subject to `text` and attaches directly after a preceding clause (`ref in ROM.8 contains "condemnation"`).
+  * `contains` / `not contains` and `~` / `!~` — case-insensitive Unicode substring `"..."` or bounded NFA regex `/.../i` match (supporting `^`, `$`, `.`, `|`, `(...)`, `[...]`, `\d`/`\w`/`\s`/`\b`, `*`, `+`, `?`, and `{m,n}` up to 64 repetitions, max 4,096 NFA states) and negation on `text`, `text[<TR>]`, and string fields (`text contains "condemnation"`, `text !~ /sin/i`, `plan contains "Church"`). Prefix `[not] contains "..."` defaults its subject to `text` and attaches directly after a preceding clause (`ref in ROM.8 contains "condemnation"`).
   * `<`, `<=`, `>`, `>=` — lexicographical ISO date range (`date >= 2026-01-01 and date <= 2026-03-31`) or canonical Scripture order (`ref >= ROM.8.1 and ref <= ROM.8.17`).
   * **Existence predicate (`has`):** `has <kind>`, `has (<k1>, <k2>)`, `has no <kind>`, `has no (<k1>, <k2>)`, and `not has <kind>` (`verses where has note`, `chapters where ref in ROM and has no read`, `notes where has no tag`, `marks where has no quote`, `reads where has no plan`). Legacy `has =`/`!=`/`in`/`not in` aliases remain accepted.
   * **Cross-reference arrows (`->`, `<->`, `--`):**
@@ -158,13 +160,14 @@ rule "Auto-tag covenant notes" [by human:dylan]
 | `E004` | error | Invalid Bible reference or verse out of canonical `v11n: eng` bounds |
 | `E005` | error | Non-human actor listed in `verified` |
 | `E006` | error | Incomplete `rule` block (missing `where`, or missing both `mark` and `tag`) |
-| `E007` | error | Unknown `v11n` identifier |
+| `E007` | error | Unsupported `v11n` identifier (canonical coordinate space is `v11n eng`) |
 | `E011`–`E016` | error | Malformed `mark`, `xref`, `note`, `where`, or unknown statement |
 | `E017` | error | Unmatched `]` or unterminated string quote |
 | `E018` | error | Unrecognized trailing token (only `#tags` and `[...]` allowed) |
 | `E019` | error | Invalid or missing ISO `YYYY-MM-DD` date on `read` statement |
 | `W002` | warning | Deprecated file-level `translation` header (use per-statement `[tr <CODE>]`) |
 | `W003` | warning | Non-canonical reference (run `fmt`) |
+| `W004` | warning | Unrecognized `[key value]` bracket metadata (preserved losslessly on read/fmt/merge; rejected by `--strict` and `leaf:propose`) |
 | `W005` | warning | Redundant `status` keyword (trust is derived from `by` + `verified`) |
 
 ## 9. Conformance & Round-Trip Contract

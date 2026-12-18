@@ -25,7 +25,7 @@ rule "Hebrew Chesed (H2617)" [by human:dylan]
   mark pink #chesed
 ```
 
-When evaluated against a Bible text or `StudyProvider`, each matching verse emits a deterministic computed `mark` stamped `by rule:<slug>` that inherits the rule's trust and verification state (`proposed` if authored by `ai:*` until human-verified).
+When evaluated against a given host Bible corpus or `StudyProvider`, each matching verse emits a deterministic computed `mark` stamped `by rule:<slug>` that inherits the rule's trust and verification state (`proposed` if authored by `ai:*` until human-verified).
 
 Because Strong's numbers anchor to the original Greek (`G...`) and Hebrew (`H...`) lemmas, a single rule like `strongs = G4151` or `strongs = H2617` works identically across BSB, ESV, KJV, or any Strong's-tagged translation.
 

@@ -4,8 +4,8 @@ use crate::parser::{
 };
 use crate::refs::{
     book_matches_section, book_sections, classify_ref_scope, compare_canonical_ref,
-    expand_ref_to_verses, human_ref_label, is_catholic_dc_book, is_valid_section_name, lookup_book,
-    parse_ref, ref_in_scope, ref_overlaps, BOOKS,
+    expand_ref_to_verses, human_ref_label, is_valid_section_name, lookup_book, parse_ref,
+    ref_in_scope, ref_overlaps, BOOKS,
 };
 use crate::v11n_eng::eng_max_verse;
 use std::cmp::Ordering;
@@ -243,6 +243,9 @@ enum ReNode {
     Opt(Box<ReNode>),
 }
 
+const MAX_BRACE_QUANTIFIER: usize = 64;
+const MAX_REGEX_STATES: usize = 4096;
+
 impl SimpleRegex {
     pub fn compile(pattern: &str, flags: &str) -> Result<Self, String> {
         let chars: Vec<char> = pattern.chars().collect();
@@ -253,6 +256,11 @@ impl SimpleRegex {
         }
         let mut states = Vec::new();
         let (start, end) = Self::emit(&node, &mut states);
+        if states.len() > MAX_REGEX_STATES {
+            return Err(format!(
+                "Regex complexity exceeds limit ({MAX_REGEX_STATES} states)"
+            ));
+        }
         let match_id = states.len();
         states.push(NfaState::Match);
         Self::patch(&mut states, end, match_id);
@@ -296,6 +304,13 @@ impl SimpleRegex {
                     };
                 } else if *pos < chars.len() && chars[*pos] == '{' {
                     if let Some((min_n, max_opt, next_pos)) = Self::try_parse_brace_quantifier(chars, *pos)? {
+                        if min_n > MAX_BRACE_QUANTIFIER
+                            || max_opt.is_some_and(|m| m > MAX_BRACE_QUANTIFIER)
+                        {
+                            return Err(format!(
+                                "Regex quantifier exceeds limit (max {MAX_BRACE_QUANTIFIER})"
+                            ));
+                        }
                         *pos = next_pos;
                         if *pos < chars.len() && chars[*pos] == '?' {
                             *pos += 1;
@@ -3702,6 +3717,7 @@ pub fn evaluate_rules_with_corpus(
             verified_by: rule.blame.verified_by.clone(),
             verified_date: rule.blame.verified_date.clone(),
             date: rule.blame.date.clone(),
+            extra_meta: Vec::new(),
         };
         let id_prefix = match rule.source_file {
             Some(ref sf) => format!("rule:{sf}:{}:", rule.line),
@@ -4045,7 +4061,6 @@ pub fn evaluate_query_with_index(
     }
 
     if parsed.target == "chapters" {
-        let v11n = doc.header.v11n.as_str();
         let query_mentions_dc = ast_mentions_deuterocanon(&ast);
         let doc_index = DocRefIndex::build(doc, &computed_marks, true);
         let required_book = extract_required_book_order(&ast);
@@ -4056,14 +4071,7 @@ pub fn evaluate_query_with_index(
                 }
             }
             if book.testament == "DC" && !query_mentions_dc {
-                let in_v11n = match v11n {
-                    "lxx" => true,
-                    "cath" => is_catholic_dc_book(book.code),
-                    _ => false,
-                };
-                if !in_v11n {
-                    continue;
-                }
+                continue;
             }
             let order = book.order as u8;
             for ch in 1..=book.chapters {

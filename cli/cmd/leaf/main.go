@@ -433,9 +433,16 @@ func printRawQueryItems(res leaf.RawQueryResult) {
 }
 
 func cmdInfo(g globalOpts, strictCheck bool, args []string) error {
+	fs := flag.NewFlagSet("check", flag.ContinueOnError)
+	strictWarnings := fs.Bool("strict", false, "Fail on warnings such as unrecognized [meta] (W004)")
+	if err := parseFlexFlags(fs, args); err != nil {
+		return err
+	}
+	posArgs := fs.Args()
+
 	// Multi-file or directory validation/summary when 1+ paths include a directory or multiple paths
-	if len(args) > 1 || (len(args) == 1 && func() bool { fi, err := os.Stat(args[0]); return err == nil && fi.IsDir() }()) {
-		files, err := loadLeafSources(args)
+	if len(posArgs) > 1 || (len(posArgs) == 1 && func() bool { fi, err := os.Stat(posArgs[0]); return err == nil && fi.IsDir() }()) {
+		files, err := loadLeafSources(posArgs)
 		if err != nil {
 			return err
 		}
@@ -445,7 +452,11 @@ func cmdInfo(g globalOpts, strictCheck bool, args []string) error {
 		fmt.Printf("Artifacts: %d marks, %d notes, %d xrefs, %d reads, %d chains, %d rules\n",
 			s.Marks, s.Notes, s.Xrefs, s.Reads, s.Chains, s.Rules)
 		fmt.Printf("Blame:     %d proposed (AI awaiting verification), %d human-verified\n", s.Proposed, s.Verified)
+		warnings := 0
 		for _, d := range doc.Diagnostics {
+			if d.Severity == "warning" {
+				warnings++
+			}
 			prefix := ""
 			if d.SourceFile != "" {
 				prefix = d.SourceFile + ":"
@@ -455,12 +466,15 @@ func cmdInfo(g globalOpts, strictCheck bool, args []string) error {
 		if strictCheck && s.Errors > 0 {
 			return fmt.Errorf("%d validation error(s) found", s.Errors)
 		}
+		if *strictWarnings && warnings > 0 {
+			return fmt.Errorf("%d validation warning(s) found (--strict)", warnings)
+		}
 		return nil
 	}
 
 	posFile := ""
-	if len(args) > 0 {
-		posFile = args[0]
+	if len(posArgs) > 0 {
+		posFile = posArgs[0]
 	}
 	st, err := openStore(g, posFile)
 	if err != nil {
@@ -495,11 +509,18 @@ func cmdInfo(g globalOpts, strictCheck bool, args []string) error {
 	fmt.Printf("Artifacts: %d marks, %d notes, %d xrefs, %d reads, %d chains, %d rules\n",
 		s.Marks, s.Notes, s.Xrefs, s.Reads, s.Chains, s.Rules)
 	fmt.Printf("Blame:     %d proposed (AI awaiting verification), %d human-verified\n", s.Proposed, s.Verified)
+	warnings := 0
 	for _, d := range doc.Diagnostics {
+		if d.Severity == "warning" {
+			warnings++
+		}
 		fmt.Printf("  line %d [%s %s]: %s\n", d.Line, d.Severity, d.Code, d.Message)
 	}
 	if strictCheck && s.Errors > 0 {
 		return fmt.Errorf("%d validation error(s) found", s.Errors)
+	}
+	if *strictWarnings && warnings > 0 {
+		return fmt.Errorf("%d validation warning(s) found (--strict)", warnings)
 	}
 	return nil
 }

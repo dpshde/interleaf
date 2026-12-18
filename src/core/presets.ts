@@ -165,7 +165,7 @@ export const AGENT_SPEC_SUMMARY = `# Interleaf Bible Study Language (v0.1 — St
 
 ## Header (required: \`by\`)
 title "<string>"
-v11n eng | org | lxx              # default: eng (66-book Protestant)
+v11n eng                          # canonical Paratext eng (all 85 books)
 by human:<id> | source:<id> | ai:<model> | group:<id>
 date YYYY-MM-DD
 

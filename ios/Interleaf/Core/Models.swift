@@ -277,6 +277,7 @@ struct Diagnostic: Codable, Sendable, Hashable, Identifiable {
         switch code {
         case "E001": return "Add 'by human:reader'"
         case "E003": return "Remove illegal status"
+        case "E007": return "Use v11n eng"
         case "W005": return "Remove redundant status"
         case "W002": return "Remove file-level translation"
         case "W003": return "Normalize reference"

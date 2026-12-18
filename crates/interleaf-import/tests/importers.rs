@@ -124,7 +124,7 @@ fn importers_markdown_csv_youversion_logos_tsk_route_bible() {
 #[test]
 fn export_markdown_and_obsidian_round_trip() {
     let sample = r#"title "Romans 8 — Life in the Spirit"
-v11n org
+v11n eng
 by human:dylan
 date 2026-12-16
 
@@ -163,7 +163,7 @@ rule "Grace highlights"
     let md = export_to_markdown(sample, &ExportMarkdownOptions::markdown_default());
     assert!(md.contains("title: \"Romans 8 — Life in the Spirit\""), "md:\n{md}");
     assert!(md.contains("by: human:dylan"));
-    assert!(md.contains("v11n: org"));
+    assert!(md.contains("v11n: eng"));
     assert!(!md.contains("interleaf-generated: true"), "standalone export omits internal plumbing");
     assert!(!md.contains("\ntags: ["), "standalone export avoids frontmatter tag-union pollution");
     assert!(md.contains("<details>\n<summary><em>Contents · 2 books · 4 passages · 1 chain · 1 rule</em></summary>"), "emits collapsible muted ToC:\n{md}");
@@ -205,7 +205,7 @@ rule "Grace highlights"
     );
     assert_eq!(parsed.header.title.as_deref(), Some("Romans 8 — Life in the Spirit"));
     assert_eq!(parsed.header.by.as_deref(), Some("human:dylan"));
-    assert_eq!(parsed.header.v11n, "org");
+    assert_eq!(parsed.header.v11n, "eng");
     assert_eq!(parsed.header.date.as_deref(), Some("2026-12-16"));
     assert_eq!(reimported.imported_marks, 2, "marks preserved (quoted note NOT misclassified as mark)\n{}", reimported.source);
     assert_eq!(reimported.imported_notes, 4, "all 4 notes preserved including 2 separate notes on ROM.8.1-2\n{}", reimported.source);
@@ -484,7 +484,7 @@ fn strict_100_percent_semantic_round_trip_and_date_normalization() {
 
     // 2. Kitchen-sink .leaf with per-artifact dates, rule mark tags, verified AI, nested bullets, <-> xrefs
     let kitchen_sink = r#"title "Complete Round-Trip Study"
-v11n org
+v11n eng
 by human:dylan
 date 2026-12-16
 

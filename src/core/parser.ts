@@ -33,6 +33,7 @@ export interface Blame {
   readonly verifiedBy: string | null;
   readonly verifiedDate: string | null;
   readonly date: string | null;
+  readonly extraMeta?: readonly string[];
 }
 
 export interface MarkArtifact {
@@ -124,7 +125,7 @@ export interface Diagnostic {
   readonly message: string;
   readonly sourceFile?: string;
   readonly fixLabel?: string;
-  readonly fixKind?: "add-header-by" | "strip-status" | "strip-translation" | "normalize-ref";
+  readonly fixKind?: "add-header-by" | "strip-status" | "strip-translation" | "normalize-ref" | "use-v11n-eng";
 }
 
 export interface DocHeader {
@@ -159,6 +160,9 @@ export function enrichDiagnostics(raw: readonly Diagnostic[]): readonly Diagnost
     }
     if (d.code === "E003") {
       return { ...d, fixLabel: "Remove illegal status", fixKind: "strip-status" as const };
+    }
+    if (d.code === "E007") {
+      return { ...d, fixLabel: "Use v11n eng", fixKind: "use-v11n-eng" as const };
     }
     if (d.code === "W005") {
       return { ...d, fixLabel: "Remove redundant status", fixKind: "strip-status" as const };

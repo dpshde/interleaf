@@ -20,7 +20,7 @@ Interleaf parsers enforce a strict validate-and-repair contract: structural erro
 | `E004` | Invalid Bible reference or verse out of canonical `v11n: eng` bounds | Fix book code, reversed range, or out-of-bounds chapter/verse (e.g. `ROM.13.15` exceeds Romans 13's 14 verses) |
 | `E005` | Non-human actor listed in `verified` | Only `human:<id>` actors may verify an artifact (`verified human:dylan 2026-12-16`) |
 | `E006` | Incomplete `rule` block | Include both a `where <expr>` line and at least one `mark` or `tag` line inside `rule` |
-| `E007` | Unknown `v11n` identifier | Use `eng` (default), `cath`, `org`, or `lxx` |
+| `E007` | Unsupported `v11n` identifier | Use canonical `v11n eng` (covers all 85 Protestant + Deuterocanonical books; translate Hebrew/LXX/Catholic numbering at the corpus display edge) |
 | `E011` | Malformed `mark` statement | Use `mark <style> ["phrase"] [#tag...] [meta]` with a valid style (`gold`, `blue`, `green`, `pink`, `purple`, `orange`, `underline`) |
 | `E012` | Malformed `xref` statement | Use `xref (->|<->) <REF>[, <REF>...] [meta]` with valid canonical target references |
 | `E013` | Malformed `note` / `note:` statement | Quote single-line notes (`note "..."`) or use indented multi-line `note:` blocks |
@@ -37,6 +37,7 @@ Interleaf parsers enforce a strict validate-and-repair contract: structural erro
 | --- | --- | --- |
 | `W002` | Deprecated file-level `translation` header | Stripped by `leaf fmt`; use per-statement `[tr <CODE>]` instead |
 | `W003` | Non-canonical reference alias (such as `Rom 8:1-4`) | Rewritten to canonical USFM form (`ROM.8.1-4`) |
+| `W004` | Unrecognized `[key value]` bracket metadata | Preserved losslessly across `leaf fmt` and 3-way sync merges for forward compatibility; rejected by `leaf check --strict` and `leaf:propose` |
 | `W005` | Redundant `status` keyword (`status proposed` or `status verified` on human/source) | Stripped by `leaf fmt` (trust is derived from `by` + `verified`) |
 
 ## Common Mistakes and Fixes
