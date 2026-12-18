@@ -198,9 +198,23 @@ for (const font of [
   "fonts/HelixMono-Medium.woff2",
   "fonts/HelixMono-SemiBold.woff2",
   "fonts/HelixMono-Bold.woff2",
+  "fonts/Puritan-Regular.woff2",
+  "fonts/Puritan-Bold.woff2",
+  "fonts/Literata-Variable.woff2",
+  "fonts/Literata-Italic.woff2",
 ]) {
   assert(fs.existsSync(path.join(DIST, font)), `Missing self-hosted font dist/${font}`);
 }
+// 5b. Verify pre-rendered /landing shell (instant first paint, inlined CSS, self-hosted fonts, zero WASM preload)
+const landingHtml = readDist("landing/index.html");
+assert(landingHtml.includes('data-il-ssr="1"'), "landing/index.html missing build-time SSR markup");
+assert(landingHtml.includes('<style id="il-landing-css">'), "landing/index.html missing inlined landing CSS");
+assert(landingHtml.includes('href="/fonts/Puritan-Bold.woff2"'), "landing/index.html missing Puritan-Bold font preload");
+assert(landingHtml.includes('href="/fonts/Literata-Variable.woff2"'), "landing/index.html missing Literata font preload");
+assert(/rel="preload"[^>]*vermilion-kozo[^"]*\.webp/i.test(landingHtml), "landing/index.html missing vermilion-kozo plate preload");
+assert(/rel="preload"[^>]*washi-cream[^"]*\.webp/i.test(landingHtml), "landing/index.html missing washi-cream plate preload");
+assert(!landingHtml.includes("fonts.googleapis.com"), "landing/index.html must not reference third-party Google Fonts");
+assert(!landingHtml.includes("interleaf_wasm.wasm"), "landing/index.html must not preload WASM ahead of hero paint");
 const webPackBrFile = path.join(DIST, "data/corpus-web.ilpack.br");
 assert(
   fs.existsSync(webPackBrFile),

@@ -1,3 +1,97 @@
+/* Self-hosted subsetted WOFF2 fonts (zero third-party requests, instant same-origin HTTP/2 preload) */
+@font-face {
+  font-family: "Puritan";
+  src: url("/fonts/Puritan-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Puritan";
+  src: url("/fonts/Puritan-Bold.woff2") format("woff2");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Source Sans 3";
+  src: url("/fonts/SourceSans3-Variable.woff2") format("woff2");
+  font-weight: 400 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Literata";
+  src: url("/fonts/Literata-Variable.woff2") format("woff2");
+  font-weight: 400 600;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Literata";
+  src: url("/fonts/Literata-Italic.woff2") format("woff2");
+  font-weight: 400;
+  font-style: italic;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Helix Mono";
+  src: url("/fonts/HelixMono-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Helix Mono";
+  src: url("/fonts/HelixMono-Medium.woff2") format("woff2");
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Helix Mono";
+  src: url("/fonts/HelixMono-SemiBold.woff2") format("woff2");
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Helix Mono";
+  src: url("/fonts/HelixMono-Bold.woff2") format("woff2");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+html,
+body {
+  margin: 0;
+  background-color: #f7f4ea;
+  color: #1a1a1a;
+}
+
+.il-landing button,
+.il-landing input,
+.il-landing select,
+.il-landing textarea {
+  touch-action: manipulation;
+}
+
+/* Defer layout, paint, and below-the-fold plate/font fetching until scrolled near viewport */
+.il-landing .il-section,
+.il-landing .il-close-snap {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 100dvh;
+}
+
 /* Concealed pre-mounted Reader layer while on /landing so OPEN READER switches in <= 1ms */
 .il-view-concealed {
   position: fixed;

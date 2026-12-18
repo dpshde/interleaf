@@ -79,18 +79,23 @@ function localWasmUrl(): URL {
 }
 
 function loadSyncNode(): InterleafWasmExports {
-  const proc = (globalThis as { process?: { getBuiltinModule?: (id: string) => unknown } }).process;
+  const proc = (globalThis as { process?: { cwd?: () => string; getBuiltinModule?: (id: string) => unknown } }).process;
   const req =
     (import.meta as { require?: (id: string) => unknown }).require ??
     (globalThis as { require?: (id: string) => unknown }).require;
   const fsId = "node:" + "fs";
   const fsMod = (proc?.getBuiltinModule?.(fsId) ?? req?.(fsId)) as
-    | { readFileSync: (p: URL) => Uint8Array<ArrayBuffer> }
+    | { existsSync?: (p: URL | string) => boolean; readFileSync: (p: URL | string) => Uint8Array<ArrayBuffer> }
     | undefined;
   if (!fsMod) {
     throw new Error("Interleaf WASM not initialized. Call await initInterleafWasm() first.");
   }
-  const bytes = fsMod.readFileSync(localWasmUrl());
+  const candidate = localWasmUrl();
+  const target: URL | string =
+    fsMod.existsSync && !fsMod.existsSync(candidate) && typeof proc?.cwd === "function"
+      ? `${proc.cwd()}/src/core/interleaf_wasm.wasm`
+      : candidate;
+  const bytes = fsMod.readFileSync(target);
   const mod = new WebAssembly.Module(bytes);
   const inst = new WebAssembly.Instance(mod, {});
   return inst.exports as unknown as InterleafWasmExports;
@@ -102,9 +107,23 @@ export async function initInterleafWasm(): Promise<void> {
 
   initPromise = (async () => {
     if (!isBrowser()) {
-      const bunGlobal = (globalThis as { Bun?: { file: (u: URL) => { arrayBuffer: () => Promise<ArrayBuffer> } } }).Bun;
+      const bunGlobal = (
+        globalThis as {
+          Bun?: {
+            file: (u: URL | string) => { exists?: () => Promise<boolean>; arrayBuffer: () => Promise<ArrayBuffer> };
+          };
+        }
+      ).Bun;
       if (bunGlobal) {
-        const buf = await bunGlobal.file(localWasmUrl()).arrayBuffer();
+        const candidate = localWasmUrl();
+        let file = bunGlobal.file(candidate);
+        if (typeof file.exists === "function" && !(await file.exists())) {
+          const proc = (globalThis as { process?: { cwd?: () => string } }).process;
+          if (typeof proc?.cwd === "function") {
+            file = bunGlobal.file(`${proc.cwd()}/src/core/interleaf_wasm.wasm`);
+          }
+        }
+        const buf = await file.arrayBuffer();
         const res = await WebAssembly.instantiate(buf, {});
         instance = res.instance.exports as unknown as InterleafWasmExports;
         return;

@@ -109,6 +109,10 @@ const PRECACHE_URLS = [
   "/fonts/HelixMono-Medium.woff2",
   "/fonts/HelixMono-SemiBold.woff2",
   "/fonts/HelixMono-Bold.woff2",
+  "/fonts/Puritan-Regular.woff2",
+  "/fonts/Puritan-Bold.woff2",
+  "/fonts/Literata-Variable.woff2",
+  "/fonts/Literata-Italic.woff2",
 ];
 const OFFLINE_DATA_URLS = [
   "/pack/corpus-web.ilpack?v=${corpusVersion}",

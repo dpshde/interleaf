@@ -125,7 +125,8 @@ if (win.__INTERLEAF_DOCS_SHELL__) {
     });
 
   const guardDocsTheme = (): void => {
-    if (document.documentElement.dataset.ilActiveView === "docs") {
+    const view = document.documentElement.dataset.ilActiveView;
+    if (view === "docs" || view === "landing") {
       if (document.documentElement.classList.contains("theme-ink")) {
         document.documentElement.classList.remove("theme-ink");
       }
@@ -238,7 +239,7 @@ if (win.__INTERLEAF_DOCS_SHELL__) {
         landingHandle?.resume();
       };
 
-      void import("./landing/landing-page").then(({ mountLandingPage }) => {
+      void Promise.all([import("./landing/landing.css"), import("./landing/landing-page")]).then(([, { mountLandingPage }]) => {
         landingHandle = mountLandingPage(landingHost, {
           onOpenReader: () => showReader(true),
           isActive: () => activeView === "landing",

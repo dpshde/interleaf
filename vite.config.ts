@@ -4,6 +4,7 @@ import path from "path";
 import zlib from "zlib";
 import { cloudflare } from "@cloudflare/vite-plugin";
 import { defineConfig, type Plugin } from "vite";
+import { renderLandingSsrHtml } from "./src/landing/landing-ssr";
 
 const wasmFilePath = path.resolve(process.cwd(), "src/core/interleaf_wasm.wasm");
 const WASM_HASH = fs.existsSync(wasmFilePath)
@@ -176,7 +177,10 @@ function wasmPreloadHtml(): Plugin {
   const wasmHref = `/interleaf_wasm.wasm?v=${WASM_HASH}`;
   return {
     name: "interleaf-wasm-preload",
-    transformIndexHtml() {
+    transformIndexHtml(_html, ctx) {
+      // Do not preload the 2.2 MB WASM binary on /landing — landing is pre-rendered
+      // at build time so 100% of first-100ms bandwidth goes to hero fonts & plates.
+      if (ctx.path.includes("landing")) return [];
       return [
         {
           tag: "link",
@@ -193,12 +197,93 @@ function wasmPreloadHtml(): Plugin {
   };
 }
 
+function landingSsrPlugin(): Plugin {
+  let cachedSsrHtml: string | null = null;
+  const getSsrHtml = async (): Promise<string> => {
+    if (cachedSsrHtml === null) {
+      cachedSsrHtml = await renderLandingSsrHtml();
+    }
+    return cachedSsrHtml;
+  };
+
+  return {
+    name: "interleaf-landing-ssr",
+    enforce: "post",
+    configureServer(server) {
+      server.middlewares.use((req, _res, next) => {
+        if (req.url === "/landing" || req.url?.startsWith("/landing?")) {
+          req.url = req.url.replace(/^\/landing/, "/landing/index.html");
+        }
+        next();
+      });
+    },
+    configurePreviewServer(server) {
+      server.middlewares.use((req, _res, next) => {
+        if (req.url === "/landing" || req.url?.startsWith("/landing?")) {
+          req.url = req.url.replace(/^\/landing/, "/landing/index.html");
+        }
+        next();
+      });
+    },
+    async transformIndexHtml(html, ctx) {
+      if (!ctx.path.includes("landing")) return html;
+
+      let out = html.replace("<!--INTERLEAF_LANDING_SSR-->", await getSsrHtml());
+
+      if (ctx.bundle) {
+        // 1. Preload hero texture plates at byte 500 of <head> (parallel with fonts on RTT #1)
+        const platePreloads: string[] = [];
+        for (const fileName of Object.keys(ctx.bundle)) {
+          if (/vermilion-kozo[^/]*\.webp$/i.test(fileName) || /washi-cream[^/]*\.webp$/i.test(fileName)) {
+            platePreloads.push(
+              `<link rel="preload" href="/${fileName}" as="image" type="image/webp" fetchpriority="high" />`,
+            );
+          }
+        }
+        out = out.replace("<!--INTERLEAF_LANDING_PLATE_PRELOADS-->", platePreloads.join("\n    "));
+
+        // 2. Inline the minified landing CSS directly into <head> so first paint needs ZERO CSS RTT
+        out = out.replace(
+          /<link\s+rel="stylesheet"[^>]*href="\/([^"]+\.css)"[^>]*>/g,
+          (match, cssPath: string) => {
+            const asset = ctx.bundle?.[cssPath];
+            if (asset && asset.type === "asset") {
+              const cssSource =
+                typeof asset.source === "string"
+                  ? asset.source
+                  : Buffer.from(asset.source).toString("utf8");
+              return `<style id="il-landing-css">${cssSource}</style>`;
+            }
+            return match;
+          },
+        );
+      } else {
+        out = out.replace("<!--INTERLEAF_LANDING_PLATE_PRELOADS-->", "");
+      }
+
+      return out;
+    },
+  };
+}
+
 export default defineConfig({
   define: {
     "import.meta.env.VITE_WASM_HASH": JSON.stringify(WASM_HASH),
     "import.meta.env.VITE_SEARCH_PACK_HASH": JSON.stringify(SEARCH_PACK_HASH),
   },
-  plugins: [wasmPreloadHtml(), markdownNegotiation(), cloudflare()],
+  environments: {
+    client: {
+      build: {
+        rollupOptions: {
+          input: {
+            main: path.resolve(process.cwd(), "index.html"),
+            landing: path.resolve(process.cwd(), "landing/index.html"),
+          },
+        },
+      },
+    },
+  },
+  plugins: [wasmPreloadHtml(), landingSsrPlugin(), markdownNegotiation(), cloudflare()],
   server: {
     host: "0.0.0.0",
     port: 4179,

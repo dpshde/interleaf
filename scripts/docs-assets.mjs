@@ -53,6 +53,20 @@ export const DOCS_CSS = `/* Interleaf Docs — Uncut Washi Sheet brand & Paper/I
   font-style: normal;
   font-display: swap;
 }
+@font-face {
+  font-family: "Puritan";
+  src: url("/fonts/Puritan-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Puritan";
+  src: url("/fonts/Puritan-Bold.woff2") format("woff2");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
 :root {
   color-scheme: light dark;
   --font-display: "Puritan", "Source Sans 3", -apple-system, BlinkMacSystemFont, sans-serif;

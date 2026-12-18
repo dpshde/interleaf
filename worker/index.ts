@@ -270,17 +270,26 @@ const EXTRA_VIEW_SPA_ROUTES = new Set([
   "/graph/",
   "/preview/graph",
   "/preview/graph/",
-  "/landing",
-  "/landing/",
   "/s",
   "/s/",
   "/share",
   "/share/",
 ]);
 
+const LANDING_PRELOAD_LINKS = [
+  '</fonts/Puritan-Bold.woff2>; rel=preload; as=font; type="font/woff2"; crossorigin',
+  '</fonts/SourceSans3-Variable.woff2>; rel=preload; as=font; type="font/woff2"; crossorigin',
+  '</fonts/Literata-Variable.woff2>; rel=preload; as=font; type="font/woff2"; crossorigin',
+  '</fonts/HelixMono-Regular.woff2>; rel=preload; as=font; type="font/woff2"; crossorigin',
+  '</fonts/HelixMono-SemiBold.woff2>; rel=preload; as=font; type="font/woff2"; crossorigin',
+  '</fonts/HelixMono-Medium.woff2>; rel=preload; as=font; type="font/woff2"; crossorigin',
+];
+
 const MARKDOWN_ROUTES: Readonly<Record<string, string>> = {
   "/": "/index.md",
   "/index.html": "/index.md",
+  "/landing": "/index.md",
+  "/landing/": "/index.md",
   "/about": "/about.md",
   "/about/": "/about.md",
   "/contact": "/contact.md",
@@ -779,7 +788,31 @@ export default {
       return withApiSecurityHeaders(request, await handleYouVersionApi(request, url, env));
     }
 
-    // Optional extra UI views (`/graph`, `/landing`, `/s`) — serves the SPA shell cleanly
+    // Dedicated pre-rendered `/landing` page — serves static SSR HTML + inlined CSS directly
+    // (no SPA Reader JS/CSS/WASM blocking first paint; HTTP Link headers enable Cloudflare 103 Early Hints)
+    if (url.pathname === "/landing" || url.pathname === "/landing/") {
+      if (accept.includes("text/markdown")) {
+        const mdRes = await env.ASSETS.fetch(new Request(new URL("/index.md", url.origin), request));
+        if (mdRes.ok) {
+          const headers = new Headers(mdRes.headers);
+          headers.set("Content-Type", "text/markdown; charset=utf-8");
+          headers.set("Vary", "Accept");
+          headers.set("Access-Control-Allow-Origin", "*");
+          headers.set("Cache-Control", "public, max-age=300, stale-while-revalidate=86400");
+          return new Response(mdRes.body, { status: mdRes.status, headers });
+        }
+      }
+      const landingRes = await env.ASSETS.fetch(new Request(new URL("/landing/", url.origin), request));
+      const headers = new Headers(landingRes.headers);
+      headers.set("Vary", "Accept");
+      headers.set("Cache-Control", "public, max-age=60, s-maxage=3600, stale-while-revalidate=86400");
+      for (const link of LANDING_PRELOAD_LINKS) {
+        headers.append("Link", link);
+      }
+      return withPageSecurityHeaders(request, new Response(landingRes.body, { status: landingRes.status, headers }));
+    }
+
+    // Optional extra UI views (`/graph`, `/s`) — serves the SPA shell cleanly
     if (EXTRA_VIEW_SPA_ROUTES.has(url.pathname)) {
       if (accept.includes("text/markdown")) {
         const isShareRoute =
