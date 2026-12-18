@@ -59,28 +59,33 @@ struct ThemePalette: Sendable {
     var subtle: Color { Color(hex: subtleHex) }
     var hover: Color { Color(hex: hoverHex) }
 
-    /// Native iOS inset-grouped sheet ground (slightly warmer than page canvas in Paper, deeper sumi in Ink).
+    /// Native iOS inset-grouped sheet ground (clean light paper in Paper, true obsidian black in Ink).
     var sheetBg: Color {
-        isDark ? Color(hex: 0x151412) : Color(hex: 0xF3EFE5)
+        isDark ? Color(hex: 0x0B0B0F) : Color(hex: 0xF5F4F0)
     }
 
-    /// Elevated luminous Fold-White vellum slip for notes & grouped sheet rows (never muddy beige).
+    /// Elevated crisp white card in Paper, clean dark grey card in route.bible Dark mode.
     var cardBg: Color {
-        isDark ? Color(hex: 0x24221F) : Color(hex: 0xFFFEFA)
+        isDark ? Color(hex: 0x17171D) : Color(hex: 0xFFFFFF)
     }
 
-    /// Crisp hairline framing elevated paper cards.
+    /// Crisp hairline framing elevated cards.
     var cardBorder: Color {
         isDark
-            ? Color(hex: 0xF2EDE2, alpha: 0.11)
-            : Color(hex: 0x1A1A1A, alpha: 0.09)
+            ? Color(hex: 0xF1F3F7, alpha: 0.10)
+            : Color(hex: 0x18181A, alpha: 0.085)
     }
 
-    /// Soft physical paper-lift shadow for vellum note cards.
+    /// Soft physical paper-lift shadow for note & sheet cards.
     var cardShadow: Color {
         isDark
-            ? Color.black.opacity(0.32)
-            : Color(red: 28.0 / 255.0, green: 24.0 / 255.0, blue: 20.0 / 255.0).opacity(0.065)
+            ? Color.black.opacity(0.45)
+            : Color(red: 24.0 / 255.0, green: 24.0 / 255.0, blue: 26.0 / 255.0).opacity(0.055)
+    }
+
+    /// High-contrast foreground on solid `accent` pills (white on Vermilion, deep ink on route.bible purple).
+    var onAccent: Color {
+        isDark ? Color(hex: 0x120F1B) : Color.white
     }
 
     var ink: Color { Color(hex: inkHex) }
@@ -94,37 +99,37 @@ struct ThemePalette: Sendable {
 
     var border: Color {
         isDark
-            ? Color(hex: 0xF2EDE2, alpha: 0.13)
-            : Color(hex: 0x1A1A1A, alpha: 0.13)
+            ? Color(hex: 0xF1F3F7, alpha: 0.12)
+            : Color(hex: 0x18181A, alpha: 0.12)
     }
 
     var borderStrong: Color {
         isDark
-            ? Color(hex: 0xF2EDE2, alpha: 0.24)
-            : Color(hex: 0x1A1A1A, alpha: 0.24)
+            ? Color(hex: 0xF1F3F7, alpha: 0.22)
+            : Color(hex: 0x18181A, alpha: 0.22)
     }
 
     var accentSoft: Color {
         isDark
-            ? Color(hex: 0xF07867, alpha: 0.15)
+            ? Color(hex: 0xBCAEEA, alpha: 0.16)
             : Color(hex: 0xC33D29, alpha: 0.09)
     }
 
     var selTint: Color {
         isDark
-            ? Color(hex: 0xF07867, alpha: 0.22)
+            ? Color(hex: 0xBCAEEA, alpha: 0.22)
             : Color(hex: 0xC33D29, alpha: 0.13)
     }
 
     var aiSoft: Color {
         isDark
-            ? Color(hex: 0xC2A0F2, alpha: 0.16)
+            ? Color(hex: 0xD4B5FF, alpha: 0.16)
             : Color(hex: 0x683EA1, alpha: 0.10)
     }
 
     var okSoft: Color {
         isDark
-            ? Color(hex: 0x6CD09A, alpha: 0.15)
+            ? Color(hex: 0x7BC79A, alpha: 0.15)
             : Color(hex: 0x1D6840, alpha: 0.10)
     }
 
@@ -134,16 +139,16 @@ struct ThemePalette: Sendable {
             : Color(hex: 0xC38C29, alpha: 0.13)
     }
 
-    // Matte Sumi Ink command header / source pane (shared across Paper & Ink)
-    static let sumiSurface = Color(hex: 0x1B1A18)
-    static let sumiSubtle = Color(hex: 0x252320)
-    static let sumiInk = Color(hex: 0xF2EDE2)
-    static let sumiMuted = Color(hex: 0xA8A094)
-    static let sumiAnchor = Color(hex: 0xF07867)
-    static let sumiAi = Color(hex: 0xC2A0F2)
-    static let sumiBorder = Color(hex: 0xF2EDE2, alpha: 0.18)
+    // Dark command/code surface tokens
+    static let sumiSurface = Color(hex: 0x0D0C12)
+    static let sumiSubtle = Color(hex: 0x15131E)
+    static let sumiInk = Color(hex: 0xF1F3F7)
+    static let sumiMuted = Color(hex: 0xB8BCC8)
+    static let sumiAnchor = Color(hex: 0xBCAEEA)
+    static let sumiAi = Color(hex: 0xD4B5FF)
+    static let sumiBorder = Color(hex: 0xF1F3F7, alpha: 0.14)
     static let vermilion = Color(hex: 0xC33D29)
-    static let foldWhite = Color(hex: 0xF8F6E7)
+    static let foldWhite = Color(hex: 0xFDFCF9)
 
     // UIKit mirrors for TextKit rendering
     var uiBg: UIColor { UIColor(hex: bgHex) }
@@ -156,7 +161,7 @@ struct ThemePalette: Sendable {
     var uiGuide: UIColor { UIColor(hex: guideHex) }
     var uiSelTint: UIColor {
         isDark
-            ? UIColor(hex: 0xF07867, alpha: 0.22)
+            ? UIColor(hex: 0xBCAEEA, alpha: 0.22)
             : UIColor(hex: 0xC33D29, alpha: 0.13)
     }
 
@@ -201,31 +206,31 @@ struct ThemePalette: Sendable {
         }
     }
 
-    // Syntax highlighting palette (Paper Light / Matte Sumi Ink)
+    // Syntax highlighting palette (Crisp Paper Light / route.bible OLED Dark with purple accent)
     func uiSyntaxColor(for kind: LeafTokenKind) -> UIColor {
         if isDark {
             switch kind {
-            case .plain, .bracket: return UIColor(hex: 0xF2EDE2)
-            case .comment: return UIColor(hex: 0x787167)
-            case .headerKw: return UIColor(hex: 0xA8A094)
-            case .anchor: return UIColor(hex: 0xF07867)
-            case .kw: return UIColor(hex: 0x7DB4F0)
+            case .plain, .bracket: return UIColor(hex: 0xF1F3F7)
+            case .comment: return UIColor(hex: 0x848896)
+            case .headerKw: return UIColor(hex: 0xB8BCC8)
+            case .anchor: return UIColor(hex: 0xBCAEEA)
+            case .kw: return UIColor(hex: 0x8ABDF5)
             case .op: return UIColor(hex: 0xF0A169)
-            case .ref: return UIColor(hex: 0x6BD4DF)
+            case .ref: return UIColor(hex: 0x7AD8E3)
             case .strongs: return UIColor(hex: 0xE2B868)
-            case .string, .regex: return UIColor(hex: 0x8FD18B)
-            case .tag: return UIColor(hex: 0xF07867)
-            case .blameAi: return UIColor(hex: 0xC2A0F2)
-            case .blameHuman: return UIColor(hex: 0x6CD09A)
-            case .blameSource: return UIColor(hex: 0x6BD4DF)
-            case .date: return UIColor(hex: 0xA8A094)
+            case .string, .regex: return UIColor(hex: 0x8FD19A)
+            case .tag: return UIColor(hex: 0xCFC4F3)
+            case .blameAi: return UIColor(hex: 0xD4B5FF)
+            case .blameHuman: return UIColor(hex: 0x7BC79A)
+            case .blameSource: return UIColor(hex: 0x7AD8E3)
+            case .date: return UIColor(hex: 0xB8BCC8)
             case .styleGold: return UIColor(hex: 0xF6CE4E)
             case .styleBlue: return UIColor(hex: 0x74B2FA)
-            case .styleGreen: return UIColor(hex: 0x6CD690)
+            case .styleGreen: return UIColor(hex: 0x7BC79A)
             case .stylePink: return UIColor(hex: 0xF088B4)
-            case .stylePurple: return UIColor(hex: 0xC2A0F2)
+            case .stylePurple: return UIColor(hex: 0xBCAEEA)
             case .styleOrange: return UIColor(hex: 0xF8A662)
-            case .styleUnderline: return UIColor(hex: 0xF07867)
+            case .styleUnderline: return UIColor(hex: 0xBCAEEA)
             }
         } else {
             switch kind {
@@ -255,12 +260,12 @@ struct ThemePalette: Sendable {
     }
 
     static let paper = ThemePalette(
-        bgHex: 0xFAF8F1,
-        subtleHex: 0xF2EDE2,
-        hoverHex: 0xEAE3D4,
-        inkHex: 0x1A1A1A,
-        inkSoftHex: 0x5C5851,
-        inkFaintHex: 0x847E74,
+        bgHex: 0xFDFCF9,
+        subtleHex: 0xF3F2EE,
+        hoverHex: 0xEAE9E4,
+        inkHex: 0x18181A,
+        inkSoftHex: 0x575654,
+        inkFaintHex: 0x83827E,
         accentHex: 0xC33D29,
         accentInkHex: 0x9D2B1B,
         aiHex: 0x683EA1,
@@ -269,17 +274,18 @@ struct ThemePalette: Sendable {
         isDark: false
     )
 
+    /// route.bible dark palette — true OLED black, clean greys, and soft lavender-purple accent.
     static let ink = ThemePalette(
-        bgHex: 0x1B1A18,
-        subtleHex: 0x23211E,
-        hoverHex: 0x2C2925,
-        inkHex: 0xF2EDE2,
-        inkSoftHex: 0xA8A094,
-        inkFaintHex: 0x787167,
-        accentHex: 0xF07867,
-        accentInkHex: 0xF07867,
-        aiHex: 0xC2A0F2,
-        okHex: 0x6CD09A,
+        bgHex: 0x000000,
+        subtleHex: 0x141419,
+        hoverHex: 0x1F1E28,
+        inkHex: 0xF1F3F7,
+        inkSoftHex: 0xB8BCC8,
+        inkFaintHex: 0x848896,
+        accentHex: 0xBCAEEA,
+        accentInkHex: 0xCFC4F3,
+        aiHex: 0xD4B5FF,
+        okHex: 0x7BC79A,
         guideHex: 0xE2B868,
         isDark: true
     )

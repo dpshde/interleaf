@@ -223,12 +223,12 @@ struct StudyControlsSheet: View {
                             Group {
                                 if store.accountAuthInFlight {
                                     ProgressView()
-                                        .tint(.white)
+                                        .tint(p.onAccent)
                                         .scaleEffect(0.8)
                                 } else {
                                     Text("Sign in")
                                         .font(InterleafFonts.ui(13.5, weight: .semibold))
-                                        .foregroundStyle(.white)
+                                        .foregroundStyle(p.onAccent)
                                 }
                             }
                             .padding(.horizontal, 14)
@@ -472,11 +472,16 @@ struct StudyControlsSheet: View {
                             .submitLabel(.done)
                             .onSubmit {
                                 let msg = snapshotMessage.trimmingCharacters(in: .whitespacesAndNewlines)
-                                store.appendCommit(message: msg.isEmpty ? "Manual snapshot" : msg)
+                                let saved = store.appendCommit(message: msg.isEmpty ? "Manual snapshot" : msg)
                                 snapshotMessage = ""
                                 snapshotFocused = false
-                                InterleafHaptics.success()
-                                store.showToast("Saved snapshot")
+                                if saved {
+                                    InterleafHaptics.success()
+                                    store.showToast("Saved snapshot")
+                                } else {
+                                    InterleafHaptics.soft()
+                                    store.showToast("No substantive changes to save")
+                                }
                             }
                             .padding(.horizontal, 12)
                             .frame(height: 40)
@@ -488,11 +493,16 @@ struct StudyControlsSheet: View {
 
                         Button {
                             let msg = snapshotMessage.trimmingCharacters(in: .whitespacesAndNewlines)
-                            store.appendCommit(message: msg.isEmpty ? "Manual snapshot" : msg)
+                            let saved = store.appendCommit(message: msg.isEmpty ? "Manual snapshot" : msg)
                             snapshotMessage = ""
                             snapshotFocused = false
-                            InterleafHaptics.success()
-                            store.showToast("Saved snapshot")
+                            if saved {
+                                InterleafHaptics.success()
+                                store.showToast("Saved snapshot")
+                            } else {
+                                InterleafHaptics.soft()
+                                store.showToast("No substantive changes to save")
+                            }
                         } label: {
                             Image(systemName: "plus")
                                 .font(.system(size: 15, weight: .bold))
@@ -673,8 +683,9 @@ struct StudyControlsSheet: View {
     }
 
     private static func computeLeafDiff(before: String, after: String) -> LeafDiff {
-        let oldLines = before.isEmpty ? [] : before.components(separatedBy: "\n")
-        let newLines = after.isEmpty ? [] : after.components(separatedBy: "\n")
+        let pair = InterleafFFI.prepareSemanticLeafDiffPair(before: before, after: after)
+        let oldLines = pair.before.isEmpty ? [] : pair.before.components(separatedBy: "\n")
+        let newLines = pair.after.isEmpty ? [] : pair.after.components(separatedBy: "\n")
         let diff = newLines.difference(from: oldLines)
 
         var removedIndices: Set<Int> = []
