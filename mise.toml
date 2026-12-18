@@ -59,6 +59,11 @@ run = "bunx vite --host 0.0.0.0 --port 4179"
 description = "Refuse to deploy unless working tree is clean and HEAD === origin/main"
 run = "node scripts/check-deploy-safe.mjs"
 
+[tasks.health]
+description = "Print a read-only Interleaf health snapshot (edge, Cloudflare telemetry, CI, trunk; supports --json, --hours N)"
+quiet = true
+run = "bun run scripts/health.ts"
+
 [tasks."deploy:manual"]
 description = "Emergency manual Cloudflare Workers deploy (standard deploys run automatically via Cloudflare Workers Builds on push to main)"
 depends = ["check:deploy", "sync:agentic"]
