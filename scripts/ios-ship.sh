@@ -84,14 +84,15 @@ IPA_PATH="$OUT_DIR/Interleaf.ipa"
 EXPORT_PLIST="$OUT_DIR/ExportOptions.plist"
 mkdir -p "$OUT_DIR"
 
-# 1. Deterministic version + git commit provenance
-DERIVED_VERSION="${IOS_MARKETING_VERSION:-$(node "$ROOT_DIR/scripts/version.mjs" --semver 2>/dev/null || true)}"
-[[ -n "$DERIVED_VERSION" ]] || DERIVED_VERSION="0.1.0"
-DERIVED_BUILD="${IOS_BUILD_NUMBER:-$(node "$ROOT_DIR/scripts/version.mjs" --build 2>/dev/null || true)}"
-[[ -n "$DERIVED_BUILD" ]] || DERIVED_BUILD="$(git -C "$ROOT_DIR" rev-list --count HEAD 2>/dev/null || echo "1")"
-GIT_SHA="$(node "$ROOT_DIR/scripts/version.mjs" --sha 2>/dev/null || true)"
-[[ -n "$GIT_SHA" ]] || GIT_SHA="$(git -C "$ROOT_DIR" rev-parse --short HEAD 2>/dev/null || echo "unknown")"
-GIT_FULL_SHA="$(git -C "$ROOT_DIR" rev-parse HEAD 2>/dev/null || echo "$GIT_SHA")"
+# 1. Deterministic version + git commit provenance (fail loudly if version derivation breaks)
+DERIVED_VERSION="${IOS_MARKETING_VERSION:-$(node "$ROOT_DIR/scripts/version.mjs" --semver)}"
+DERIVED_BUILD="${IOS_BUILD_NUMBER:-$(node "$ROOT_DIR/scripts/version.mjs" --build)}"
+GIT_SHA="$(node "$ROOT_DIR/scripts/version.mjs" --sha)"
+GIT_FULL_SHA="$(git -C "$ROOT_DIR" rev-parse HEAD)"
+if [[ -z "$DERIVED_VERSION" || -z "$DERIVED_BUILD" || -z "$GIT_SHA" ]]; then
+  echo "Error: Failed to derive deterministic version/build/sha from scripts/version.mjs." >&2
+  exit 1
+fi
 GIT_REMOTE_URL="$(git -C "$ROOT_DIR" remote get-url origin 2>/dev/null || true)"
 COMMIT_URL="$(python3 -c '
 import re, sys
@@ -101,15 +102,15 @@ if not remote or not sha or sha == "unknown":
 m = re.match(r"^(?:git@([^:]+):|https?://([^/]+)/)(.+?)(?:\.git)?$", remote.strip())
 if m:
     print(f"https://{m.group(1) or m.group(2)}/{m.group(3)}/commit/{sha}")
-' "$GIT_REMOTE_URL" "$GIT_FULL_SHA" 2>/dev/null || true)"
+' "$GIT_REMOTE_URL" "$GIT_FULL_SHA")"
 
 # 2. Resolve ASC app ID (TestFlight) and ensure remote-safe build number
-if [[ "$CHANNEL" == "testflight" ]]; then
+if [[ "$CHANNEL" == "testflight" && "$BUILD_ONLY" -eq 0 ]]; then
   if [[ -z "$APP_ID" ]]; then
-    APP_ID="$(asc apps list --bundle-id "$BUNDLE_ID" --output json 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin).get("data",[]); print(d[0]["id"] if d else "")' 2>/dev/null || true)"
+    APP_ID="$(asc apps list --bundle-id "$BUNDLE_ID" --output json | python3 -c 'import json,sys; d=json.load(sys.stdin).get("data",[]); print(d[0]["id"] if d else "")')"
   fi
   if [[ -n "$APP_ID" ]]; then
-    REMOTE_NEXT="$(asc builds next-build-number --app "$APP_ID" --platform IOS --output json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("nextBuildNumber",""))' 2>/dev/null || true)"
+    REMOTE_NEXT="$(asc builds next-build-number --app "$APP_ID" --platform IOS --output json | python3 -c 'import json,sys; print(json.load(sys.stdin).get("nextBuildNumber",""))')"
     if [[ -n "$REMOTE_NEXT" && "$REMOTE_NEXT" =~ ^[0-9]+$ && "$REMOTE_NEXT" -gt "$DERIVED_BUILD" ]]; then
       DERIVED_BUILD="$REMOTE_NEXT"
     fi
@@ -259,7 +260,7 @@ if [[ "$CHANNEL" == "testflight" ]]; then
   fi
 
   DEFAULT_GROUP_NAME="${IOS_TESTFLIGHT_GROUP:-Dev}"
-  GROUP_LOOKUP="$(asc testflight groups list --app "$APP_ID" --output json 2>/dev/null | python3 -c '
+  GROUP_LOOKUP="$(asc testflight groups list --app "$APP_ID" --output json | python3 -c '
 import json, sys
 target = sys.argv[1].strip().lower()
 groups = json.load(sys.stdin).get("data", [])
@@ -276,7 +277,7 @@ if matches:
     gid = g.get("id", "")
     gname = attrs.get("name", target)
     print(f"{mode}|{gid}|{gname}")
-' "$DEFAULT_GROUP_NAME" 2>/dev/null || true)"
+' "$DEFAULT_GROUP_NAME")"
 
   GROUP_MODE="${GROUP_LOOKUP%%|*}"
   GROUP_REST="${GROUP_LOOKUP#*|}"
@@ -304,7 +305,7 @@ ITMS_URL="itms-services://?action=download-manifest&url=${MANIFEST_URL}"
 
 if [[ -f "$ROOT_DIR/assets/pwa/icon-512.png" ]]; then
   cp "$ROOT_DIR/assets/pwa/icon-512.png" "$OUT_DIR/icon-512.png"
-  sips -z 57 57 "$ROOT_DIR/assets/pwa/icon-512.png" --out "$OUT_DIR/icon-57.png" >/dev/null 2>&1 || true
+  sips -z 57 57 "$ROOT_DIR/assets/pwa/icon-512.png" --out "$OUT_DIR/icon-57.png" >/dev/null
 fi
 
 cat > "$OUT_DIR/manifest.plist" <<EOF
