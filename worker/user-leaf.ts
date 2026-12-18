@@ -50,6 +50,7 @@ import {
   computeNextBackupTime,
   encryptBackupSecret,
   executeColdBackupPush,
+  fetchColdBackupCommitDiff,
   fetchColdBackupHistory,
   parseStoredColdBackup,
   sanitizeBranch,
@@ -684,6 +685,34 @@ export class UserLeafEngine {
     return {
       ok: out.ok,
       commits: out.commits,
+      ...(out.error ? { error: out.error } : {}),
+    };
+  }
+
+  public async getColdBackupCommitDiff(
+    sha: string,
+    parentSha?: string | null,
+  ): Promise<{ ok: boolean; sha: string; currentSource: string; parentSource: string; error?: string }> {
+    this.ensureSchema();
+    const rec = this.readColdBackupRecord();
+    if (!rec) return { ok: false, sha, currentSource: "", parentSource: "", error: "GitHub backup is not connected." };
+
+    const out = await fetchColdBackupCommitDiff({
+      record: rec,
+      sha,
+      parentSha,
+      env: this.coldBackupEnv,
+      nowMs: this.now(),
+      fetchImpl: this.fetchImpl,
+    });
+    if (out.record.encryptedToken !== rec.encryptedToken || out.record.tokenExpiresAt !== rec.tokenExpiresAt) {
+      this.writeColdBackupRecord(out.record);
+    }
+    return {
+      ok: out.ok,
+      sha: out.sha,
+      currentSource: out.currentSource,
+      parentSource: out.parentSource,
       ...(out.error ? { error: out.error } : {}),
     };
   }
@@ -2259,6 +2288,14 @@ export class UserLeafEngine {
       const rawLimit = Number(url.searchParams.get("limit") ?? "25");
       const limit = Number.isFinite(rawLimit) ? rawLimit : 25;
       const res = await this.getColdBackupHistory(limit);
+      return jsonResp(res, res.ok ? 200 : 400);
+    }
+
+    if (path === "/api/me/backup/github/diff" && method === "GET") {
+      if (!hasReadScope(token.scopes)) return jsonResp({ error: "insufficient_scope" }, 403);
+      const sha = url.searchParams.get("sha") ?? "";
+      const parentSha = url.searchParams.get("parent");
+      const res = await this.getColdBackupCommitDiff(sha, parentSha);
       return jsonResp(res, res.ok ? 200 : 400);
     }
 

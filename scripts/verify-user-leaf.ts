@@ -183,6 +183,16 @@ async function run() {
       if (url.includes("api.github.com/repos/dpshde/study-backup/contents/study.leaf")) {
         const method = (init?.method ?? "GET").toUpperCase();
         if (method === "GET") {
+          const parsedUrl = new URL(url);
+          const refParam = parsedUrl.searchParams.get("ref");
+          if (refParam && mockGitHubRepo.snapshotsBySha.has(refParam)) {
+            const snapContent = mockGitHubRepo.snapshotsBySha.get(refParam)!;
+            return Response.json({
+              sha: `blob_${refParam}`,
+              encoding: "base64",
+              content: Buffer.from(snapContent, "utf8").toString("base64"),
+            });
+          }
           if (mockGitHubRepo.content === null) {
             return new Response(JSON.stringify({ message: "Not Found" }), { status: 404 });
           }
@@ -196,18 +206,22 @@ async function run() {
           const body = JSON.parse(String(init?.body ?? "{}")) as { content?: string; message?: string };
           mockGitHubRepo.content = Buffer.from(body.content ?? "", "base64").toString("utf8");
           mockGitHubRepo.commitCount += 1;
+          const prevCommitSha = mockGitHubRepo.commits[0]?.sha ?? null;
+          const commitSha = `${mockGitHubRepo.commitCount}`.padStart(7, "0") + "abcdef0123456789";
           mockGitHubRepo.sha = `sha_${mockGitHubRepo.commitCount}`;
           mockGitHubRepo.lastMessage = body.message ?? "";
+          mockGitHubRepo.snapshotsBySha.set(commitSha, mockGitHubRepo.content);
           mockGitHubRepo.commits.unshift({
-            sha: `commit_${mockGitHubRepo.commitCount}abcdef`,
-            html_url: `https://github.com/dpshde/study-backup/commit/commit_${mockGitHubRepo.commitCount}abcdef`,
+            sha: commitSha,
+            html_url: `https://github.com/dpshde/study-backup/commit/${commitSha}`,
+            parents: prevCommitSha ? [{ sha: prevCommitSha }] : [],
             commit: {
               message: mockGitHubRepo.lastMessage,
               author: { name: "dpshde", date: "2026-12-16T12:00:00Z" },
             },
           });
           return Response.json({
-            commit: { sha: `commit_${mockGitHubRepo.commitCount}abcdef` },
+            commit: { sha: commitSha },
             content: { sha: mockGitHubRepo.sha },
           });
         }
@@ -223,9 +237,11 @@ async function run() {
     sha: string;
     commitCount: number;
     lastMessage: string;
+    snapshotsBySha: Map<string, string>;
     commits: Array<{
       sha: string;
       html_url: string;
+      parents: Array<{ sha: string }>;
       commit: { message: string; author: { name: string; date: string } };
     }>;
   } = {
@@ -233,6 +249,7 @@ async function run() {
     sha: "",
     commitCount: 0,
     lastMessage: "",
+    snapshotsBySha: new Map(),
     commits: [],
   };
   let lastCode = "";
@@ -762,12 +779,47 @@ async function run() {
   assert(historyRes.status === 200, "GET /api/me/backup/github/history must return 200");
   const historyJson = (await historyRes.json()) as {
     ok: boolean;
-    commits: Array<{ sha: string; shortSha: string; message: string; htmlUrl: string }>;
+    commits: Array<{ sha: string; shortSha: string; parentSha: string | null; message: string; htmlUrl: string }>;
   };
   assert(
-    historyJson.ok && historyJson.commits.length === 2 && historyJson.commits[0]!.shortSha.length === 7,
-    "GET /api/me/backup/github/history must return read-only commit log",
+    historyJson.ok &&
+      historyJson.commits.length === 2 &&
+      historyJson.commits[0]!.shortSha.length === 7 &&
+      historyJson.commits[0]!.parentSha === historyJson.commits[1]!.sha,
+    "GET /api/me/backup/github/history must return read-only commit log with parentSha",
   );
+
+  // Read-only inline diff endpoint must return current and parent `.leaf` snapshots and reject bad SHAs
+  const latestCommit = historyJson.commits[0]!;
+  const diffRes = await workerDefault.fetch(
+    new Request(
+      `https://account.route.bible/api/me/backup/github/diff?sha=${encodeURIComponent(latestCommit.sha)}&parent=${encodeURIComponent(latestCommit.parentSha ?? "")}`,
+      { headers: { authorization: `Bearer ${ownerToken}` } },
+    ),
+    workerEnv,
+  );
+  assert(diffRes.status === 200, "GET /api/me/backup/github/diff must return 200");
+  const diffJson = (await diffRes.json()) as {
+    ok: boolean;
+    sha: string;
+    currentSource: string;
+    parentSource: string;
+  };
+  assert(
+    diffJson.ok &&
+      diffJson.sha === latestCommit.sha &&
+      diffJson.currentSource.includes('plan "Bible in a Year"') &&
+      !diffJson.parentSource.includes('plan "Bible in a Year"'),
+    "GET /api/me/backup/github/diff must return before/after .leaf snapshots for inline diff",
+  );
+
+  const badDiffRes = await workerDefault.fetch(
+    new Request("https://account.route.bible/api/me/backup/github/diff?sha=not-a-sha!", {
+      headers: { authorization: `Bearer ${ownerToken}` },
+    }),
+    workerEnv,
+  );
+  assert(badDiffRes.status === 400, "GET /api/me/backup/github/diff must reject invalid SHA (400)");
 
   // 10c. Regression tests for formatting-only tag-order churn (ff9b8784) & semantic commit messages
   const legacyUnsortedRemote = [

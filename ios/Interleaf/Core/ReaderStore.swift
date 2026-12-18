@@ -115,6 +115,8 @@ final class ReaderStore {
     var coldBackupCommits: [RouteBibleBackupCommit] = []
     var coldBackupHistoryLoading: Bool = false
     var coldBackupHistoryLoaded: Bool = false
+    var coldBackupDiffs: [String: RouteBibleBackupDiff] = [:]
+    var coldBackupLoadingDiffShas: Set<String> = []
     var isAccountWorkspace: Bool = false { didSet { persistState() } }
 
     // Reading preferences
@@ -326,6 +328,9 @@ final class ReaderStore {
         openPanel = .none
         chapterPickerBook = nil
         selection = nil
+        if !corpus.isFullCorpusLoaded && !corpus.isChapterHydrated(chapter) {
+            corpus.loadFullCorpusIfNeeded()
+        }
         persistPrefsDebounced()
     }
 
@@ -364,6 +369,9 @@ final class ReaderStore {
         } else {
             scrollToRef = nil
             selection = nil
+        }
+        if !corpus.isFullCorpusLoaded && !corpus.isChapterHydrated(chap) {
+            corpus.loadFullCorpusIfNeeded()
         }
         persistState()
     }
@@ -758,6 +766,8 @@ final class ReaderStore {
         coldBackupCommits = []
         coldBackupHistoryLoading = false
         coldBackupHistoryLoaded = false
+        coldBackupDiffs = [:]
+        coldBackupLoadingDiffShas = []
         accountError = nil
         Task { @MainActor [weak self] in
             await self?.accountSync.signOut()
@@ -879,6 +889,8 @@ final class ReaderStore {
             coldBackupCommits = []
             coldBackupHistoryLoaded = false
             coldBackupHistoryLoading = false
+            coldBackupDiffs = [:]
+            coldBackupLoadingDiffShas = []
         } else if openPanel == .controls && controlsTab == .history && (!coldBackupHistoryLoaded || prevSha != next.lastCommitSha) {
             loadColdBackupHistory()
         }
@@ -894,6 +906,26 @@ final class ReaderStore {
             self.coldBackupHistoryLoaded = true
             if let fetched {
                 self.coldBackupCommits = fetched
+            }
+        }
+    }
+
+    func loadColdBackupDiff(for commit: RouteBibleBackupCommit) {
+        guard coldBackupStatus?.connected == true,
+              coldBackupDiffs[commit.sha] == nil,
+              !coldBackupLoadingDiffShas.contains(commit.sha) else {
+            return
+        }
+        coldBackupLoadingDiffShas.insert(commit.sha)
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let fetched = await self.accountSync.fetchColdBackupCommitDiff(
+                sha: commit.sha,
+                parentSha: commit.parentSha
+            )
+            self.coldBackupLoadingDiffShas.remove(commit.sha)
+            if let fetched {
+                self.coldBackupDiffs[commit.sha] = fetched
             }
         }
     }

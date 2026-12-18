@@ -44,6 +44,7 @@ export interface ColdBackupStatus {
 export interface ColdBackupCommit {
   readonly sha: string;
   readonly shortSha: string;
+  readonly parentSha: string | null;
   readonly message: string;
   readonly author: string;
   readonly timestampSec: number;
@@ -858,6 +859,55 @@ export class LiveAccountClient {
         ok: false,
         commits: [],
         error: err instanceof Error ? err.message : "Network error loading backup history.",
+      };
+    }
+  }
+
+  public async fetchColdBackupCommitDiff(
+    sha: string,
+    parentSha: string | null,
+  ): Promise<{ ok: boolean; sha: string; currentSource: string; parentSource: string; error?: string }> {
+    const active = this.grant ?? loadSavedAccountGrant();
+    if (!active) return { ok: false, sha, currentSource: "", parentSource: "", error: "Not signed in to route.bible." };
+    try {
+      const qs = new URLSearchParams({ sha });
+      if (parentSha) qs.set("parent", parentSha);
+      const res = await fetch(`${active.origin}/api/me/backup/github/diff?${qs.toString()}`, {
+        method: "GET",
+        headers: {
+          Accept: "application/json",
+          Authorization: `Bearer ${active.accessToken}`,
+        },
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        sha?: string;
+        currentSource?: string;
+        parentSource?: string;
+        error?: string;
+      };
+      if (!res.ok || !data.ok) {
+        return {
+          ok: false,
+          sha,
+          currentSource: "",
+          parentSource: "",
+          error: data.error || `Could not load commit diff (${res.status}).`,
+        };
+      }
+      return {
+        ok: true,
+        sha: data.sha ?? sha,
+        currentSource: typeof data.currentSource === "string" ? data.currentSource : "",
+        parentSource: typeof data.parentSource === "string" ? data.parentSource : "",
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        sha,
+        currentSource: "",
+        parentSource: "",
+        error: err instanceof Error ? err.message : "Network error loading commit diff.",
       };
     }
   }

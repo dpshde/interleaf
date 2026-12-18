@@ -536,35 +536,146 @@ struct StudyControlsSheet: View {
                             .padding(.vertical, 6)
                         } else {
                             ForEach(store.coldBackupCommits.prefix(25)) { commit in
-                                HStack(alignment: .center, spacing: 10) {
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        Text(commit.message)
-                                            .font(InterleafFonts.ui(14, weight: .semibold))
-                                            .foregroundStyle(p.ink)
-                                            .multilineTextAlignment(.leading)
+                                let expandKey = "bk:\(commit.sha)"
+                                let isExpanded = expandedCommitIds.contains(expandKey)
+                                let isLoadingDiff = store.coldBackupLoadingDiffShas.contains(commit.sha)
+                                let loadedDiff = store.coldBackupDiffs[commit.sha]
+                                let diff = loadedDiff.map {
+                                    Self.computeLeafDiff(before: $0.parentSource, after: $0.currentSource)
+                                }
 
-                                        HStack(spacing: 8) {
-                                            Text(relativeTime(commit.timestampSec))
-                                                .font(InterleafFonts.mono(11))
-                                                .foregroundStyle(p.inkFaint)
-                                            Text(commit.shortSha)
-                                                .font(InterleafFonts.mono(11))
-                                                .foregroundStyle(p.inkFaint)
+                                VStack(alignment: .leading, spacing: 0) {
+                                    HStack(alignment: .center, spacing: 10) {
+                                        Button {
+                                            InterleafHaptics.select()
+                                            let willExpand = !isExpanded
+                                            withAnimation(.spring(duration: 0.24, bounce: 0.1)) {
+                                                if willExpand {
+                                                    expandedCommitIds.insert(expandKey)
+                                                } else {
+                                                    expandedCommitIds.remove(expandKey)
+                                                }
+                                            }
+                                            if willExpand {
+                                                store.loadColdBackupDiff(for: commit)
+                                            }
+                                        } label: {
+                                            HStack(alignment: .center, spacing: 10) {
+                                                Image(systemName: "chevron.right")
+                                                    .font(.system(size: 11, weight: .semibold))
+                                                    .foregroundStyle(p.inkFaint)
+                                                    .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                                                    .frame(width: 14)
+
+                                                VStack(alignment: .leading, spacing: 3) {
+                                                    Text(commit.message)
+                                                        .font(InterleafFonts.ui(14, weight: .semibold))
+                                                        .foregroundStyle(p.ink)
+                                                        .multilineTextAlignment(.leading)
+
+                                                    HStack(spacing: 8) {
+                                                        Text(relativeTime(commit.timestampSec))
+                                                            .font(InterleafFonts.mono(11))
+                                                            .foregroundStyle(p.inkFaint)
+                                                        Text(commit.shortSha)
+                                                            .font(InterleafFonts.mono(11))
+                                                            .foregroundStyle(p.inkFaint)
+                                                        if let diff {
+                                                            if diff.added > 0 {
+                                                                Text("+\(diff.added)")
+                                                                    .font(InterleafFonts.mono(11, weight: .semibold))
+                                                                    .foregroundStyle(p.ok)
+                                                                    .monospacedDigit()
+                                                            }
+                                                            if diff.removed > 0 {
+                                                                Text("−\(diff.removed)")
+                                                                    .font(InterleafFonts.mono(11, weight: .semibold))
+                                                                    .foregroundStyle(p.accentInk)
+                                                                    .monospacedDigit()
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                Spacer(minLength: 4)
+                                            }
+                                            .contentShape(Rectangle())
+                                        }
+                                        .buttonStyle(.plain)
+
+                                        if let url = URL(string: commit.htmlUrl) {
+                                            Link(destination: url) {
+                                                Image(systemName: "arrow.up.right")
+                                                    .font(.system(size: 12.5, weight: .semibold))
+                                                    .foregroundStyle(p.inkSoft)
+                                                    .frame(width: 30, height: 30)
+                                                    .background(p.subtle, in: Circle())
+                                            }
+                                            .accessibilityLabel("View \(commit.shortSha) on GitHub")
                                         }
                                     }
-                                    Spacer(minLength: 4)
-                                    if let url = URL(string: commit.htmlUrl) {
-                                        Link(destination: url) {
-                                            Image(systemName: "arrow.up.right")
-                                                .font(.system(size: 12.5, weight: .semibold))
-                                                .foregroundStyle(p.inkSoft)
-                                                .frame(width: 30, height: 30)
-                                                .background(p.subtle, in: Circle())
+                                    .padding(13)
+
+                                    if isExpanded {
+                                        Rectangle().fill(p.border.opacity(0.65)).frame(height: 0.5)
+
+                                        if isLoadingDiff {
+                                            HStack(spacing: 8) {
+                                                ProgressView()
+                                                    .scaleEffect(0.8)
+                                                Text("Loading diff…")
+                                                    .font(InterleafFonts.ui(12.5))
+                                                    .foregroundStyle(p.inkFaint)
+                                            }
+                                            .padding(12)
+                                        } else if let diff {
+                                            if diff.lines.isEmpty {
+                                                Text("No textual changes in this commit.")
+                                                    .font(InterleafFonts.ui(12.5))
+                                                    .foregroundStyle(p.inkFaint)
+                                                    .padding(12)
+                                            } else {
+                                                ScrollView(.horizontal, showsIndicators: false) {
+                                                    VStack(alignment: .leading, spacing: 2) {
+                                                        ForEach(Array(diff.lines.prefix(28).enumerated()), id: \.offset) { _, line in
+                                                            HStack(spacing: 6) {
+                                                                Text(line.prefix)
+                                                                    .font(InterleafFonts.mono(11.5, weight: .bold))
+                                                                    .foregroundStyle(line.kind == .added ? p.ok : (line.kind == .removed ? p.accentInk : p.inkFaint))
+                                                                    .frame(width: 11, alignment: .center)
+                                                                Text(line.text)
+                                                                    .font(InterleafFonts.mono(11.5))
+                                                                    .foregroundStyle(line.kind == .context ? p.inkSoft : p.ink)
+                                                            }
+                                                            .padding(.horizontal, 8)
+                                                            .padding(.vertical, 2.5)
+                                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                                            .background(
+                                                                line.kind == .added
+                                                                    ? p.okSoft
+                                                                    : (line.kind == .removed ? p.accentSoft : Color.clear),
+                                                                in: RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                                            )
+                                                        }
+                                                        if diff.lines.count > 28 {
+                                                            Text("… \(diff.lines.count - 28) more changed lines")
+                                                                .font(InterleafFonts.mono(10.5))
+                                                                .foregroundStyle(p.inkFaint)
+                                                                .padding(.horizontal, 8)
+                                                                .padding(.top, 4)
+                                                        }
+                                                    }
+                                                    .padding(10)
+                                                }
+                                                .background(p.sheetBg.opacity(0.65))
+                                            }
+                                        } else {
+                                            Text("Could not load diff.")
+                                                .font(InterleafFonts.ui(12.5))
+                                                .foregroundStyle(p.inkFaint)
+                                                .padding(12)
                                         }
-                                        .accessibilityLabel("View \(commit.shortSha) on GitHub")
                                     }
                                 }
-                                .padding(13)
                                 .background(p.cardBg, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                                 .overlay(

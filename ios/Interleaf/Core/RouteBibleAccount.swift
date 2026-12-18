@@ -77,12 +77,19 @@ struct RouteBibleColdBackupStatus: Codable, Equatable, Sendable {
 struct RouteBibleBackupCommit: Codable, Equatable, Identifiable, Sendable {
     let sha: String
     let shortSha: String
+    let parentSha: String?
     let message: String
     let author: String
     let timestampSec: Int
     let htmlUrl: String
 
     var id: String { sha }
+}
+
+struct RouteBibleBackupDiff: Equatable, Sendable {
+    let sha: String
+    let currentSource: String
+    let parentSource: String
 }
 
 enum RouteBibleEvent: Sendable {
@@ -502,6 +509,14 @@ private struct HTTPSyncResponse: Decodable {
 private struct BackupHistoryResponse: Decodable {
     let ok: Bool?
     let commits: [RouteBibleBackupCommit]?
+    let error: String?
+}
+
+private struct BackupDiffResponse: Decodable {
+    let ok: Bool?
+    let sha: String?
+    let currentSource: String?
+    let parentSource: String?
     let error: String?
 }
 
@@ -930,6 +945,37 @@ final class RouteBibleLiveSyncClient {
             return nil
         }
         return decoded.commits ?? []
+    }
+
+    func fetchColdBackupCommitDiff(sha: String, parentSha: String?) async -> RouteBibleBackupDiff? {
+        guard let active = grant,
+              var comps = URLComponents(string: "\(active.origin)/api/me/backup/github/diff") else {
+            return nil
+        }
+        var items = [URLQueryItem(name: "sha", value: sha)]
+        if let parentSha, !parentSha.isEmpty {
+            items.append(URLQueryItem(name: "parent", value: parentSha))
+        }
+        comps.queryItems = items
+        guard let url = comps.url else { return nil }
+
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        req.setValue("Bearer \(active.accessToken)", forHTTPHeaderField: "Authorization")
+
+        guard let (data, response) = try? await URLSession.shared.data(for: req),
+              let http = response as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode),
+              let decoded = try? JSONDecoder().decode(BackupDiffResponse.self, from: data),
+              decoded.ok == true else {
+            return nil
+        }
+        return RouteBibleBackupDiff(
+            sha: decoded.sha ?? sha,
+            currentSource: decoded.currentSource ?? "",
+            parentSource: decoded.parentSource ?? ""
+        )
     }
 
     private func hasActiveInFlight() -> Bool {

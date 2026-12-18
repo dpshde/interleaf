@@ -136,10 +136,17 @@ export const GitHubRepoItem = Schema.Struct({
 export const ColdBackupCommitItem = Schema.Struct({
   sha: Schema.String,
   shortSha: Schema.String,
+  parentSha: Schema.NullOr(Schema.String),
   message: Schema.String,
   author: Schema.String,
   timestampSec: Schema.Number,
   htmlUrl: Schema.String,
+});
+
+export const ColdBackupLoadedDiff = Schema.Struct({
+  sha: Schema.String,
+  currentSource: Schema.String,
+  parentSource: Schema.String,
 });
 
 export const QuickRuleMode = Schema.Literals(["strongs", "phrase"]);
@@ -297,6 +304,8 @@ export const Model = Schema.Struct({
   coldBackupCommits: Schema.Array(ColdBackupCommitItem),
   coldBackupHistoryLoading: Schema.Boolean,
   coldBackupHistoryLoaded: Schema.Boolean,
+  coldBackupLoadedDiff: Schema.NullOr(ColdBackupLoadedDiff),
+  coldBackupLoadingDiffSha: Schema.NullOr(Schema.String),
   exportsSectionOpen: Schema.Boolean,
   // Local-first Obsidian / folder sync (File System Access API, zero accounts)
   obsFolderName: Schema.NullOr(Schema.String),
@@ -547,6 +556,14 @@ export const Msg = UiSchema.TaggedEnum({
   ColdBackupHistoryLoaded: {
     ok: Schema.Boolean,
     commits: Schema.Array(ColdBackupCommitItem),
+    error: Schema.NullOr(Schema.String),
+  },
+  ToggleBackupCommitDiff: { sha: Schema.String, parentSha: Schema.NullOr(Schema.String) },
+  BackupCommitDiffLoaded: {
+    ok: Schema.Boolean,
+    sha: Schema.String,
+    currentSource: Schema.String,
+    parentSource: Schema.String,
     error: Schema.NullOr(Schema.String),
   },
   DismissWelcome: {},

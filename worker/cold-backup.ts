@@ -80,6 +80,7 @@ export interface ColdBackupConnectInput {
 export interface ColdBackupCommit {
   readonly sha: string;
   readonly shortSha: string;
+  readonly parentSha: string | null;
   readonly message: string;
   readonly author: string;
   readonly timestampSec: number;
@@ -276,8 +277,10 @@ async function fetchRemoteFile(
   rec: StoredColdBackupRecord,
   token: string,
   fetchImpl: typeof fetch,
+  refOverride?: string,
 ): Promise<{ status: "ok"; content: string; sha: string } | { status: "missing" } | { status: "error"; httpStatus: number; message: string }> {
-  const url = `${GITHUB_API}/repos/${encodeURIComponent(rec.owner)}/${encodeURIComponent(rec.repo)}/contents/${encodePathSegments(rec.path)}?ref=${encodeURIComponent(rec.branch)}`;
+  const ref = refOverride ?? rec.branch;
+  const url = `${GITHUB_API}/repos/${encodeURIComponent(rec.owner)}/${encodeURIComponent(rec.repo)}/contents/${encodePathSegments(rec.path)}?ref=${encodeURIComponent(ref)}`;
   const res = await fetchImpl(url, { headers: githubHeaders(token) });
   if (res.status === 404) return { status: "missing" };
   if (!res.ok) {
@@ -653,6 +656,7 @@ export async function fetchColdBackupHistory(input: {
   const rawList = (await res.json().catch(() => [])) as Array<{
     sha?: string;
     html_url?: string;
+    parents?: Array<{ sha?: string }>;
     commit?: {
       message?: string;
       author?: { name?: string; date?: string };
@@ -667,6 +671,7 @@ export async function fetchColdBackupHistory(input: {
     commits.push({
       sha: item.sha,
       shortSha: item.sha.slice(0, 7),
+      parentSha: item.parents?.[0]?.sha ?? null,
       message: (item.commit?.message ?? "Backup commit").split("\n")[0] ?? "Backup commit",
       author: item.commit?.author?.name ?? rec.login ?? "Interleaf",
       timestampSec: Number.isFinite(ts) ? ts : Math.floor(input.nowMs / 1000),
@@ -675,4 +680,82 @@ export async function fetchColdBackupHistory(input: {
   }
 
   return { ok: true, commits, record: rec };
+}
+
+const VALID_GIT_SHA_RE = /^[0-9a-f]{7,40}$/i;
+
+/**
+ * Fetches read-only before/after `.leaf` snapshots for a single historical backup commit
+ * so clients can render inline diffs when expanding a history log entry.
+ */
+export async function fetchColdBackupCommitDiff(input: {
+  record: StoredColdBackupRecord;
+  sha: string;
+  parentSha?: string | null;
+  env: ColdBackupEnv;
+  nowMs: number;
+  fetchImpl?: typeof fetch;
+}): Promise<{
+  ok: boolean;
+  sha: string;
+  currentSource: string;
+  parentSource: string;
+  record: StoredColdBackupRecord;
+  error?: string;
+}> {
+  const fetchImpl = input.fetchImpl ?? fetch;
+  let rec = { ...input.record };
+  const cleanSha = input.sha.trim();
+  const cleanParent = input.parentSha?.trim() || null;
+  if (!VALID_GIT_SHA_RE.test(cleanSha)) {
+    return { ok: false, sha: cleanSha, currentSource: "", parentSource: "", record: rec, error: "Invalid commit SHA." };
+  }
+  if (cleanParent && !VALID_GIT_SHA_RE.test(cleanParent)) {
+    return { ok: false, sha: cleanSha, currentSource: "", parentSource: "", record: rec, error: "Invalid parent commit SHA." };
+  }
+
+  let token: string;
+  try {
+    const refreshed = await ensureFreshGitHubToken(rec, input.env, input.nowMs, fetchImpl);
+    token = refreshed.token;
+    rec = refreshed.updatedRecord;
+  } catch (err) {
+    return {
+      ok: false,
+      sha: cleanSha,
+      currentSource: "",
+      parentSource: "",
+      record: rec,
+      error: err instanceof Error ? err.message : "Could not unlock backup credentials.",
+    };
+  }
+
+  try {
+    const [curRes, parentRes] = await Promise.all([
+      fetchRemoteFile(rec, token, fetchImpl, cleanSha),
+      cleanParent ? fetchRemoteFile(rec, token, fetchImpl, cleanParent) : Promise.resolve({ status: "missing" as const }),
+    ]);
+    if (curRes.status === "error") {
+      return { ok: false, sha: cleanSha, currentSource: "", parentSource: "", record: rec, error: curRes.message };
+    }
+    if (parentRes.status === "error") {
+      return { ok: false, sha: cleanSha, currentSource: "", parentSource: "", record: rec, error: parentRes.message };
+    }
+    return {
+      ok: true,
+      sha: cleanSha,
+      currentSource: curRes.status === "ok" ? curRes.content : "",
+      parentSource: parentRes.status === "ok" ? parentRes.content : "",
+      record: rec,
+    };
+  } catch {
+    return {
+      ok: false,
+      sha: cleanSha,
+      currentSource: "",
+      parentSource: "",
+      record: rec,
+      error: "Network error loading commit diff from GitHub.",
+    };
+  }
 }

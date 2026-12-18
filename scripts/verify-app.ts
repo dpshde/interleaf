@@ -310,6 +310,46 @@ const cancelledPicker = step(
   { _tag: "GitHubCancelPicker" },
 ).model;
 assert(cancelledPicker.ghOAuthStep === "idle", "GitHubCancelPicker closes repo picker");
+const backupWithHistory = {
+  ...sModel,
+  accountUserId: "u_test",
+  coldBackupConnected: true,
+  coldBackupOwner: "dpshde",
+  coldBackupRepo: "bible-study",
+  coldBackupCommits: [
+    {
+      sha: "abcdef1234567",
+      shortSha: "abcdef1",
+      parentSha: "0123456789abc",
+      message: "Mark Rom 8:28 (gold)",
+      author: "dpshde",
+      timestampSec: 1797400000,
+      htmlUrl: "https://github.com/dpshde/bible-study/commit/abcdef1234567",
+    },
+  ],
+};
+const expandedBackup = step(backupWithHistory, {
+  _tag: "ToggleBackupCommitDiff",
+  sha: "abcdef1234567",
+  parentSha: "0123456789abc",
+}).model;
+assert(
+  expandedBackup.expandedCommitId === "bk:abcdef1234567" && expandedBackup.coldBackupLoadingDiffSha === "abcdef1234567",
+  "ToggleBackupCommitDiff expands backup entry and begins loading inline diff",
+);
+const loadedBackupDiff = step(expandedBackup, {
+  _tag: "BackupCommitDiffLoaded",
+  ok: true,
+  sha: "abcdef1234567",
+  currentSource: "by human:dylan\n\n@ROM.8.28\n  mark gold\n",
+  parentSource: "by human:dylan\n",
+  error: null,
+}).model;
+assert(
+  loadedBackupDiff.coldBackupLoadingDiffSha === null && loadedBackupDiff.coldBackupLoadedDiff?.sha === "abcdef1234567",
+  "BackupCommitDiffLoaded stores diff for inline rendering",
+);
+assert(App.view(loadedBackupDiff, {}) !== null, "App.view renders expanded inline backup commit diff");
 
 // Headless SSR render sanity check of initial Reader view + all 4 view slices via App.view
 const ssr = await Effect.runPromise(HtmlServer.renderToHtml(App, {}));

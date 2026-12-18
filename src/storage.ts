@@ -31,7 +31,9 @@ import {
 } from "./core/account-sync";
 import { exportToCsv, exportToHtml, exportToJson, exportToMarkdown } from "./core/exporters";
 import {
+  loadCachedRemoteSnapshot,
   loadIdbVault,
+  saveCachedRemoteSnapshot,
   saveIdbGitHubConfig,
   saveIdbObsidianFolder,
   saveIdbWorkspace,
@@ -1266,6 +1268,55 @@ export const FetchColdBackupHistory = Command.make("FetchColdBackupHistory", {},
       error: res.error ?? null,
     };
   }),
+);
+
+export interface ColdBackupCommitDiffOutcome {
+  readonly ok: boolean;
+  readonly sha: string;
+  readonly currentSource: string;
+  readonly parentSource: string;
+  readonly error: string | null;
+}
+
+export const FetchColdBackupCommitDiff = Command.make(
+  "FetchColdBackupCommitDiff",
+  {
+    args: {
+      repoKey: Schema.String,
+      sha: Schema.String,
+      parentSha: Schema.NullOr(Schema.String),
+    },
+  },
+  ({ repoKey, sha, parentSha }) =>
+    Effect.promise<ColdBackupCommitDiffOutcome>(async () => {
+      const curKey = `cb:${repoKey}@${sha}`;
+      const parentKey = parentSha ? `cb:${repoKey}@${parentSha}` : null;
+      const [cachedCur, cachedParent] = await Promise.all([
+        loadCachedRemoteSnapshot(curKey),
+        parentKey ? loadCachedRemoteSnapshot(parentKey) : Promise.resolve(""),
+      ]);
+      if (cachedCur !== null && (parentKey === null || cachedParent !== null)) {
+        return {
+          ok: true,
+          sha,
+          currentSource: cachedCur,
+          parentSource: cachedParent ?? "",
+          error: null,
+        };
+      }
+      const res = await liveAccountClient.fetchColdBackupCommitDiff(sha, parentSha);
+      if (res.ok) {
+        void saveCachedRemoteSnapshot(curKey, res.currentSource);
+        if (parentKey) void saveCachedRemoteSnapshot(parentKey, res.parentSource);
+      }
+      return {
+        ok: res.ok,
+        sha: res.sha,
+        currentSource: res.currentSource,
+        parentSource: res.parentSource,
+        error: res.error ?? null,
+      };
+    }),
 );
 
 export const DisconnectColdBackup = Command.make("DisconnectColdBackup", {}, () =>

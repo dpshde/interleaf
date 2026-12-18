@@ -5,6 +5,7 @@ import {
   ConnectRouteBibleAccount,
   DisconnectColdBackup,
   EnableColdBackupOAuthRepo,
+  FetchColdBackupCommitDiff,
   FetchColdBackupHistory,
   LinkObsidianFolder,
   LoadStudyTools,
@@ -183,6 +184,8 @@ export type SyncMsgTag =
   | "ColdBackupDisconnect"
   | "ColdBackupDone"
   | "ColdBackupHistoryLoaded"
+  | "ToggleBackupCommitDiff"
+  | "BackupCommitDiffLoaded"
   | "AccountStartSignIn"
   | "AccountSignInFailed"
   | "AccountSignOut"
@@ -295,6 +298,8 @@ export const syncHandlers: AppHandlerMap<SyncMsgTag> = {
       coldBackupCommits: connected ? [...$.model.coldBackupCommits] : [],
       coldBackupHistoryLoading: ok && connected,
       coldBackupHistoryLoaded: connected ? $.model.coldBackupHistoryLoaded : false,
+      coldBackupLoadedDiff: connected ? $.model.coldBackupLoadedDiff : null,
+      coldBackupLoadingDiffSha: connected ? $.model.coldBackupLoadingDiffSha : null,
       ghOAuthStep: "idle",
       ghRepos: [],
       ghError: null,
@@ -307,6 +312,45 @@ export const syncHandlers: AppHandlerMap<SyncMsgTag> = {
       coldBackupHistoryLoaded: true,
       coldBackupCommits: ok ? [...commits] : [...$.model.coldBackupCommits],
     }),
+  ToggleBackupCommitDiff: ($, { sha, parentSha }) => {
+    const key = `bk:${sha}`;
+    if ($.model.expandedCommitId === key) {
+      return $.evolve({ expandedCommitId: null, coldBackupLoadingDiffSha: null });
+    }
+    const cmds: AppCmd[] = [];
+    if (!getStudyTools()) {
+      cmds.push(LoadStudyTools.make().pipe(Command.map(() => Msg.DataHydrated())));
+    }
+    if ($.model.coldBackupLoadedDiff?.sha === sha) {
+      const step = $.evolve({ expandedCommitId: key, coldBackupLoadingDiffSha: null });
+      return cmds.length > 0 ? step.run(...cmds) : step;
+    }
+    const repoKey = `${$.model.coldBackupOwner ?? ""}/${$.model.coldBackupRepo ?? ""}:${$.model.coldBackupPath}`;
+    cmds.push(
+      FetchColdBackupCommitDiff.make({ repoKey, sha, parentSha }).pipe(
+        Command.map((res) => Msg.BackupCommitDiffLoaded(res)),
+      ),
+    );
+    return $.evolve({
+      expandedCommitId: key,
+      coldBackupLoadingDiffSha: sha,
+      coldBackupError: null,
+    }).run(...cmds);
+  },
+  BackupCommitDiffLoaded: ($, { ok, sha, currentSource, parentSource, error }) => {
+    const clearLoading = $.model.coldBackupLoadingDiffSha === sha ? null : $.model.coldBackupLoadingDiffSha;
+    if (!ok) {
+      return $.evolve({
+        coldBackupLoadingDiffSha: clearLoading,
+        expandedCommitId: $.model.expandedCommitId === `bk:${sha}` ? null : $.model.expandedCommitId,
+        coldBackupError: error ?? "Could not load diff.",
+      });
+    }
+    return $.evolve({
+      coldBackupLoadingDiffSha: clearLoading,
+      coldBackupLoadedDiff: { sha, currentSource, parentSource },
+    });
+  },
   AccountStartSignIn: ($) =>
     $.evolve({ accountStatus: "connecting", accountError: null }).run(
       StartRouteBibleSignIn.make().pipe(
@@ -339,6 +383,8 @@ export const syncHandlers: AppHandlerMap<SyncMsgTag> = {
       coldBackupCommits: [],
       coldBackupHistoryLoading: false,
       coldBackupHistoryLoaded: false,
+      coldBackupLoadedDiff: null,
+      coldBackupLoadingDiffSha: null,
       ghOAuthStep: "idle",
       ghRepos: [],
       ghError: null,
@@ -376,7 +422,13 @@ export const syncHandlers: AppHandlerMap<SyncMsgTag> = {
             coldBackupLastCommitSha: coldBackup.lastCommitSha,
             coldBackupError: coldBackup.lastError,
             ...(!coldBackup.connected
-              ? { coldBackupCommits: [], coldBackupHistoryLoaded: false, coldBackupHistoryLoading: false }
+              ? {
+                  coldBackupCommits: [],
+                  coldBackupHistoryLoaded: false,
+                  coldBackupHistoryLoading: false,
+                  coldBackupLoadedDiff: null,
+                  coldBackupLoadingDiffSha: null,
+                }
               : shouldRefreshHistory
                 ? { coldBackupHistoryLoading: true }
                 : {}),
@@ -910,16 +962,34 @@ export function renderSyncHistoryTab(
     h.div.class("history-list").children(
       ...(model.coldBackupConnected
         ? model.coldBackupCommits.length > 0
-          ? model.coldBackupCommits.slice(0, 25).map((rc) =>
-              h.div.key(`bk:${rc.sha}`).class("history-item").children(
+          ? model.coldBackupCommits.slice(0, 25).map((rc) => {
+              const diffKey = `bk:${rc.sha}`;
+              const isExpanded = model.expandedCommitId === diffKey;
+              const isLoadingDiff = isExpanded && model.coldBackupLoadingDiffSha === rc.sha;
+              const loadedDiff =
+                isExpanded && model.coldBackupLoadedDiff?.sha === rc.sha ? model.coldBackupLoadedDiff : null;
+              const diffData =
+                loadedDiff && tools
+                  ? tools.summarizeSemanticLeafDiff(loadedDiff.parentSource, loadedDiff.currentSource, 2)
+                  : null;
+              return h.div.key(diffKey).class("history-item").children(
                 h.div.class("history-item-head").children(
                   h.div.class("history-item-main").children(
                     h.div.class("history-msg").children(rc.message),
                     h.div.class("history-meta").children(
-                      `${formatCommitTime(rc.timestampSec)} · ${rc.shortSha}`,
+                      `${formatCommitTime(rc.timestampSec)} · ${rc.shortSha}${
+                        diffData ? ` · +${diffData.added} / −${diffData.removed}` : ""
+                      }`,
                     ),
                   ),
                   h.div.class("history-item-actions").children(
+                    h.button
+                      .class("ico-pill", isExpanded && "is-active")
+                      .attr("type", "button")
+                      .attr("aria-label", isExpanded ? "Hide diff" : "Show diff")
+                      .attr("title", isExpanded ? "Hide diff" : `Show diff for ${rc.shortSha}`)
+                      .on("click", Msg.ToggleBackupCommitDiff({ sha: rc.sha, parentSha: rc.parentSha }))
+                      .children(icon(h, I.diff, 14)),
                     h.a
                       .class("ico-pill sync-ext-link")
                       .attr("href", rc.htmlUrl)
@@ -930,8 +1000,21 @@ export function renderSyncHistoryTab(
                       .children(icon(h, I.arrowUpRight, 13)),
                   ),
                 ),
-              ),
-            )
+                isExpanded
+                  ? isLoadingDiff || !diffData
+                    ? h.div.class("leaf-diff-box").children(
+                        h.div.class("leaf-diff-empty").children("Loading diff…"),
+                      )
+                    : renderLeafDiffBox(
+                        h,
+                        tools,
+                        diffData,
+                        `bk:${rc.shortSha}:`,
+                        "No text changes in this file.",
+                      )
+                  : null,
+              );
+            })
           : [
               h.div.key("bk:empty").class("leaf-diff-empty").children(
                 model.coldBackupHistoryLoading
