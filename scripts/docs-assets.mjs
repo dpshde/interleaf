@@ -292,17 +292,14 @@ h1, h2, h3 {
 .brand-mark {
   width: 1.5rem;
   height: 1.5rem;
-  border-radius: 4px;
-  background: #c33d29;
   display: grid;
   place-items: center;
-  color: #f8f6e7;
   flex-shrink: 0;
 }
 
 .brand-mark svg {
-  width: 1.15rem;
-  height: 1.15rem;
+  width: 1.5rem;
+  height: 1.5rem;
 }
 
 .nav-links-wrap {

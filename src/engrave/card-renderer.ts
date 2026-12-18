@@ -237,39 +237,129 @@ function truncateToWidth(
   return `${chars.join("").trimEnd()}…`;
 }
 
-/** Draws the geometric Interleaf folded-sheet brand mark in pure vector strokes. */
+/** Draws the canonical 9I Interleaf fountain-pen nib brand mark in pure vector Canvas 2D. */
 function drawInterleafMark(
   ctx: CanvasRenderingContext2D,
   x: number,
   y: number,
   size: number,
-  palette: CardPalette,
+  _palette: CardPalette,
 ): void {
+  const s = size / 100;
   ctx.save();
-  // Outer square
-  ctx.strokeStyle = palette.accent;
-  ctx.lineWidth = 1.25;
-  ctx.strokeRect(x + 0.5, y + 0.5, size - 1, size - 1);
+  ctx.translate(x, y);
+  ctx.scale(s, s);
 
-  // Inner orthogonal fold lines
-  ctx.globalAlpha = 0.72;
-  ctx.lineWidth = 0.9;
+  // Fold-White rounded tile
   ctx.beginPath();
-  ctx.moveTo(x + size / 2, y + 0.5);
-  ctx.lineTo(x + size / 2, y + size - 0.5);
-  ctx.moveTo(x + 0.5, y + size / 2);
-  ctx.lineTo(x + size - 0.5, y + size / 2);
+  ctx.roundRect(0, 0, 100, 100, 22);
+  ctx.fillStyle = "#F8F6E7";
+  ctx.fill();
+
+  // Rotated +14° fountain-pen nib
+  ctx.save();
+  ctx.translate(-0.34 + 50, 0.15 + 50);
+  ctx.rotate((14 * Math.PI) / 180);
+  ctx.translate(-50, -50);
+
+  // Sumi ferrule collar
+  ctx.beginPath();
+  ctx.moveTo(36, 15);
+  ctx.arcTo(36, 12, 61, 12, 3);
+  ctx.arcTo(64, 12, 64, 18.7, 3);
+  ctx.arcTo(64, 20.5, 37.8, 20.5, 1.8);
+  ctx.arcTo(36, 20.5, 36, 15, 1.8);
+  ctx.closePath();
+  ctx.fillStyle = "#1B1A18";
+  ctx.fill();
+
+  // Clipped faceted nib silhouette
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(35.947, 25.383);
+  ctx.arcTo(36.5, 24, 63.5, 24, 2.2);
+  ctx.arcTo(63.5, 24, 73.5, 49, 2.2);
+  ctx.arcTo(73.5, 49, 50, 88.5, 3.6);
+  ctx.arcTo(50, 88.5, 26.5, 49, 2.2);
+  ctx.arcTo(26.5, 49, 36.5, 24, 3.6);
+  ctx.closePath();
+  ctx.clip();
+
+  // Two-tone Vermilion upper facets + 14k Gold tip
+  ctx.beginPath();
+  ctx.moveTo(15, 20);
+  ctx.lineTo(50, 20);
+  ctx.lineTo(50, 69);
+  ctx.lineTo(15, 63.5);
+  ctx.closePath();
+  ctx.fillStyle = "#C33D29";
+  ctx.fill();
+
+  ctx.beginPath();
+  ctx.moveTo(50, 20);
+  ctx.lineTo(85, 20);
+  ctx.lineTo(85, 63.5);
+  ctx.lineTo(50, 69);
+  ctx.closePath();
+  ctx.fillStyle = "#942818";
+  ctx.fill();
+
+  ctx.beginPath();
+  ctx.moveTo(15, 63.5);
+  ctx.lineTo(50, 69);
+  ctx.lineTo(85, 63.5);
+  ctx.lineTo(50, 92);
+  ctx.closePath();
+  ctx.fillStyle = "#C9A24E";
+  ctx.fill();
+
+  // Fold-White chevron crease
+  ctx.beginPath();
+  ctx.moveTo(20, 63.5);
+  ctx.lineTo(50, 69);
+  ctx.lineTo(80, 63.5);
+  ctx.strokeStyle = "#F8F6E7";
+  ctx.lineWidth = 3;
   ctx.stroke();
 
-  // Inner diagonal creases
-  ctx.globalAlpha = 0.52;
-  ctx.lineWidth = 0.8;
+  // Negative-space flame-leaf breather (75% scale around (50, 46.5))
+  ctx.save();
+  ctx.translate(50, 46.5);
+  ctx.scale(0.75, 0.75);
+  ctx.translate(-50, -46.5);
   ctx.beginPath();
-  ctx.moveTo(x + 0.5, y + 0.5);
-  ctx.lineTo(x + size - 0.5, y + size - 0.5);
-  ctx.moveTo(x + size - 0.5, y + 0.5);
-  ctx.lineTo(x + 0.5, y + size - 0.5);
+  ctx.moveTo(51.5, 30.5);
+  ctx.bezierCurveTo(56.2, 37.5, 59, 43, 58.8, 49);
+  ctx.bezierCurveTo(58.6, 54.8, 54.6, 58.4, 50, 59.4);
+  ctx.bezierCurveTo(44.8, 58.4, 40.8, 54.4, 41.2, 48.5);
+  ctx.bezierCurveTo(41.4, 45.5, 42.4, 43, 43.8, 41.2);
+  ctx.bezierCurveTo(43.8, 44, 45, 45.2, 45.6, 45.4);
+  ctx.bezierCurveTo(45.2, 41.2, 47.6, 35.5, 51.5, 30.5);
+  ctx.closePath();
+  ctx.fillStyle = "#F8F6E7";
+  ctx.fill();
+  ctx.restore();
+
+  // Tapered nib slit
+  ctx.beginPath();
+  ctx.moveTo(48.4, 53.63);
+  ctx.lineTo(51.6, 53.63);
+  ctx.lineTo(51.0, 90);
+  ctx.lineTo(49.0, 90);
+  ctx.closePath();
+  ctx.fillStyle = "#F8F6E7";
+  ctx.fill();
+
+  ctx.restore();
+  ctx.restore();
+
+  // Hairline tile border
+  ctx.beginPath();
+  ctx.roundRect(0.75, 0.75, 98.5, 98.5, 21.25);
+  ctx.strokeStyle = "rgba(26,26,26,0.12)";
+  ctx.lineWidth = 1.5;
   ctx.stroke();
+
   ctx.restore();
 }
 

@@ -416,7 +416,7 @@ export function renderEngraverModal(
           // Header Bar
           h.header.class("engrave-head").children(
             h.div.class("engrave-head-left").children(
-              interleafBrandIcon(h, 18),
+              interleafBrandIcon(h, 20, "engrave"),
               h.h2.class("engrave-title").children("Engrave"),
             ),
             h.button

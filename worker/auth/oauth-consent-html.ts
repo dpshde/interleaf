@@ -63,7 +63,7 @@ const ICONS: Record<ConsentIcon | "check" | "x", string> = {
 
 const ROUTE_BIBLE_MARK_SVG = `<svg viewBox="0 0 100 100" width="26" height="26" aria-hidden="true" focusable="false"><path d="M32.5 32.5 L45 45 L45 35 L55 35 L55 45 L67.5 32.5 L52.828 17.828 A4 4 0 0 0 47.172 17.828 Z" fill="#8FA37A"/><path d="M67.5 32.5 L55 45 L65 45 L65 55 L55 55 L67.5 67.5 L82.172 52.828 A4 4 0 0 0 82.172 47.172 Z" fill="#C9A24E"/><path d="M67.5 67.5 L55 55 L55 58 L57.111 72.247 A2.5 2.5 0 0 0 61.352 73.648 Z" fill="#4D3C22"/><path d="M32.5 67.5 L38.648 73.648 A2.5 2.5 0 0 0 42.889 72.247 L45 58 L45 55 Z" fill="#4D3C22"/><path d="M32.5 67.5 L45 55 L35 55 L35 45 L45 45 L32.5 32.5 L17.828 47.172 A4 4 0 0 0 17.828 52.828 Z" fill="#C9A24E"/></svg>`;
 
-const INTERLEAF_MARK_SVG = `<svg viewBox="0 0 256 256" width="24" height="24" fill="none" stroke="currentColor" stroke-width="18" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M128,84a28,28,0,0,0-28-28H32a8,8,0,0,0-8,8V184a8,8,0,0,0,8,8H100a28,28,0,0,1,28,28V84a28,28,0,0,1,28-28h68a8,8,0,0,1,8,8V184a8,8,0,0,1-8,8H156a28,28,0,0,0-28,28"/></svg>`;
+const INTERLEAF_MARK_SVG = `<svg viewBox="0 0 100 100" width="32" height="32" fill="none" aria-hidden="true" focusable="false"><g transform="translate(-0.34 0.15) rotate(14 50 50)"><path d="M 36 15 A 3 3 0 0 1 39 12 L 61 12 A 3 3 0 0 1 64 15 L 64 18.7 A 1.8 1.8 0 0 1 62.2 20.5 L 37.8 20.5 A 1.8 1.8 0 0 1 36 18.7 Z" fill="#1B1A18"/><defs><clipPath id="il-oauth-nib"><path d="M 35.947 25.383 A 2.2 2.2 0 0 1 37.989 24 L 62.011 24 A 2.2 2.2 0 0 1 64.053 25.383 L 72.84 47.35 A 3.6 3.6 0 0 1 72.591 50.527 L 51.891 85.322 A 2.2 2.2 0 0 1 48.109 85.322 L 27.409 50.527 A 3.6 3.6 0 0 1 27.16 47.35 Z"/></clipPath></defs><g clip-path="url(#il-oauth-nib)"><polygon points="15,20 50,20 50,69 15,63.5" fill="#C33D29"/><polygon points="50,20 85,20 85,63.5 50,69" fill="#942818"/><polygon points="15,63.5 50,69 85,63.5 50,92" fill="#C9A24E"/><polyline points="20,63.5 50,69 80,63.5" fill="none" stroke="#F8F6E7" stroke-width="3"/><g transform="translate(50 46.5) scale(0.75) translate(-50 -46.5)"><path d="M 51.5 30.5 C 56.2 37.5 59 43 58.8 49 C 58.6 54.8 54.6 58.4 50 59.4 C 44.8 58.4 40.8 54.4 41.2 48.5 C 41.4 45.5 42.4 43 43.8 41.2 C 43.8 44 45 45.2 45.6 45.4 C 45.2 41.2 47.6 35.5 51.5 30.5 Z" fill="#F8F6E7"/></g><polygon points="48.40,53.63 51.60,53.63 51.00,90 49.00,90" fill="#F8F6E7"/></g></g></svg>`;
 
 function renderClientMark(client: ClientMetadata | undefined, clientName: string): string {
   const id = (client?.id ?? "").toLowerCase();
@@ -482,6 +482,7 @@ export function renderOAuthConsentHtml(input: {
       color: var(--fg);
       flex: none;
     }
+    .oauth-logo--client { background: #F8F6E7; }
     .oauth-logo--rb { background: var(--tile-rb); }
     .oauth-logo--mono {
       font-family: var(--font-serif);

@@ -97,7 +97,7 @@ const WEB_ORIGINS: Record<string, ClientMetadata> = {
   "https://interleaf.dpshade.workers.dev": {
     id: "interleaf",
     name: "Interleaf",
-    icon: null,
+    icon: "https://interleaf.dpshade.workers.dev/favicon.svg",
     homepage: "https://interleaf.dpshade.workers.dev",
   },
   "https://vault-highlights-route-bible.dpshade.workers.dev": {
@@ -162,7 +162,7 @@ function previewClient(origin: string): ClientMetadata | null {
   return {
     id: host,
     name: isInterleaf ? "Interleaf (preview)" : "route.bible (preview)",
-    icon: isInterleaf ? null : "https://route.bible/favicon.svg",
+    icon: isInterleaf ? "https://interleaf.dpshade.workers.dev/favicon.svg" : "https://route.bible/favicon.svg",
     homepage: origin,
   };
 }
@@ -196,7 +196,7 @@ export function validateOAuthClient(
     return {
       id: clientId,
       name: "Interleaf",
-      icon: null,
+      icon: "https://interleaf.dpshade.workers.dev/favicon.svg",
       homepage: "https://interleaf.dpshade.workers.dev",
     };
   }

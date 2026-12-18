@@ -1990,7 +1990,7 @@ export const App = AppDef.make({
                   .attr("href", "/landing")
                   .attr("aria-label", "Interleaf overview")
                   .attr("title", "Interleaf")
-                  .children(h.span.class("nav-brand-mark").children(interleafBrandIcon(h, 15))),
+                  .children(h.span.class("nav-brand-mark").children(interleafBrandIcon(h, 20, "nav"))),
                 h.button
                   .class("pill-passage-btn", model.openPanel === "chapter" && "is-open")
                   .attr("type", "button")

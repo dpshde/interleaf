@@ -282,7 +282,7 @@ function renderTrustHtml({ slug, title, description, bodyHtml }) {
       header { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; margin-bottom: 32px; font-family: -apple-system, BlinkMacSystemFont, sans-serif; font-size: 13.5px; }
       header a { color: #5c5851; text-decoration: none; font-weight: 600; display: inline-flex; align-items: center; gap: 8px; }
       header a:hover, header a.active { color: #c33d29; }
-      .trust-mark { width: 20px; height: 20px; border-radius: 4px; background: #c33d29; color: #f8f6e7; display: inline-grid; place-items: center; flex-shrink: 0; }
+      .trust-mark { width: 20px; height: 20px; display: inline-grid; place-items: center; flex-shrink: 0; }
       h1 { font-size: 34px; font-weight: 500; margin: 0 0 16px; letter-spacing: -0.02em; }
       h2 { font-size: 20px; font-weight: 600; margin: 28px 0 10px; font-family: -apple-system, BlinkMacSystemFont, sans-serif; }
       p, li { font-size: 18px; color: #2d2925; }
@@ -294,7 +294,7 @@ function renderTrustHtml({ slug, title, description, bodyHtml }) {
   <body>
     <main>
       <header>
-        <a href="/"><span class="trust-mark" aria-hidden="true"><svg viewBox="0 0 32 32" width="16" height="16" fill="none"><rect x="4.5" y="4.5" width="23" height="23" stroke="currentColor" stroke-width="1.9"/><line x1="16" y1="4.5" x2="16" y2="27.5" stroke="currentColor" stroke-width="1.35" opacity="0.78"/><line x1="4.5" y1="16" x2="27.5" y2="16" stroke="currentColor" stroke-width="1.35" opacity="0.78"/><line x1="4.5" y1="4.5" x2="27.5" y2="27.5" stroke="currentColor" stroke-width="1.2" opacity="0.62"/><line x1="27.5" y1="4.5" x2="4.5" y2="27.5" stroke="currentColor" stroke-width="1.2" opacity="0.62"/></svg></span>Interleaf Reader</a>
+        <a href="/"><span class="trust-mark" aria-hidden="true"><svg viewBox="0 0 100 100" width="20" height="20" fill="none"><rect width="100" height="100" rx="22" fill="#F8F6E7"/><g transform="translate(-0.34 0.15) rotate(14 50 50)"><path d="M 36 15 A 3 3 0 0 1 39 12 L 61 12 A 3 3 0 0 1 64 15 L 64 18.7 A 1.8 1.8 0 0 1 62.2 20.5 L 37.8 20.5 A 1.8 1.8 0 0 1 36 18.7 Z" fill="#1B1A18"/><defs><clipPath id="il-trust-nib"><path d="M 35.947 25.383 A 2.2 2.2 0 0 1 37.989 24 L 62.011 24 A 2.2 2.2 0 0 1 64.053 25.383 L 72.84 47.35 A 3.6 3.6 0 0 1 72.591 50.527 L 51.891 85.322 A 2.2 2.2 0 0 1 48.109 85.322 L 27.409 50.527 A 3.6 3.6 0 0 1 27.16 47.35 Z"/></clipPath></defs><g clip-path="url(#il-trust-nib)"><polygon points="15,20 50,20 50,69 15,63.5" fill="#C33D29"/><polygon points="50,20 85,20 85,63.5 50,69" fill="#942818"/><polygon points="15,63.5 50,69 85,63.5 50,92" fill="#C9A24E"/><polyline points="20,63.5 50,69 80,63.5" fill="none" stroke="#F8F6E7" stroke-width="3"/><g transform="translate(50 46.5) scale(0.75) translate(-50 -46.5)"><path d="M 51.5 30.5 C 56.2 37.5 59 43 58.8 49 C 58.6 54.8 54.6 58.4 50 59.4 C 44.8 58.4 40.8 54.4 41.2 48.5 C 41.4 45.5 42.4 43 43.8 41.2 C 43.8 44 45 45.2 45.6 45.4 C 45.2 41.2 47.6 35.5 51.5 30.5 Z" fill="#F8F6E7"/></g><polygon points="48.40,53.63 51.60,53.63 51.00,90 49.00,90" fill="#F8F6E7"/></g></g><rect x="0.75" y="0.75" width="98.5" height="98.5" rx="21.25" fill="none" stroke="rgba(26,26,26,0.12)" stroke-width="1.5"/></svg></span>Interleaf Reader</a>
         <a href="/docs">Docs</a>
         <a href="/about"${slug === "about" ? ' class="active"' : ""}>About</a>
         <a href="/contact"${slug === "contact" ? ' class="active"' : ""}>Contact</a>

@@ -585,9 +585,7 @@ body.is-dock-dragging * {
   place-items: center;
   width: 20px;
   height: 20px;
-  border-radius: var(--radius-xs);
-  background: #c33d29;
-  color: #f8f6e7;
+  flex-shrink: 0;
 }
 
 .pill-passage-btn {
