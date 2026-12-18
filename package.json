@@ -17,7 +17,7 @@
     "dev": "bun run build:wasm && bun run sync:agentic && vite --host 0.0.0.0 --port 4179",
     "build": "bun run build:wasm && bun run sync:agentic && vite build",
     "preview": "vite preview --host 0.0.0.0 --port 4179",
-    "deploy": "node scripts/check-deploy-safe.mjs && bun run build:wasm && bun run sync:agentic && node scripts/check-deploy-safe.mjs && cf deploy",
+    "deploy:manual": "node scripts/check-deploy-safe.mjs && bun run build:wasm && bun run sync:agentic && node scripts/check-deploy-safe.mjs && cf deploy",
     "typecheck": "tsc --noEmit",
     "test:vectors": "bun run build:wasm && bun run scripts/verify-vectors.ts",
     "test:v11n": "bun run build:wasm && bun run scripts/verify-v11n.ts",

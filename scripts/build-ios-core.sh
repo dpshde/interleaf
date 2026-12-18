@@ -3,6 +3,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 CRATES_MANIFEST="$ROOT_DIR/crates/Cargo.toml"
+TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT_DIR/crates/target}"
 HEADERS_DIR="$ROOT_DIR/crates/interleaf-ffi/include"
 OUT_XCFRAMEWORK="$ROOT_DIR/ios/Frameworks/InterleafCore.xcframework"
 
@@ -25,7 +26,7 @@ if [[ "$SIM_ONLY" -eq 1 ]]; then
     CARGO_PROFILE_DEV_DEBUG=0 \
     cargo build --manifest-path "$CRATES_MANIFEST" -p interleaf-ffi --target aarch64-apple-ios-sim
 
-  SIM_LIB="$ROOT_DIR/crates/target/aarch64-apple-ios-sim/debug/libinterleaf_ffi.a"
+  SIM_LIB="$TARGET_DIR/aarch64-apple-ios-sim/debug/libinterleaf_ffi.a"
   SIM_SLICE_DIR="$OUT_XCFRAMEWORK/ios-arm64-simulator"
   if [[ -d "$SIM_SLICE_DIR" && -f "$OUT_XCFRAMEWORK/Info.plist" ]]; then
     cp "$SIM_LIB" "$SIM_SLICE_DIR/libinterleaf_ffi.a"
@@ -67,8 +68,8 @@ build_target() {
 build_target aarch64-apple-ios
 build_target aarch64-apple-ios-sim
 
-IOS_LIB="$ROOT_DIR/crates/target/aarch64-apple-ios/release/libinterleaf_ffi.a"
-SIM_LIB="$ROOT_DIR/crates/target/aarch64-apple-ios-sim/release/libinterleaf_ffi.a"
+IOS_LIB="$TARGET_DIR/aarch64-apple-ios/release/libinterleaf_ffi.a"
+SIM_LIB="$TARGET_DIR/aarch64-apple-ios-sim/release/libinterleaf_ffi.a"
 
 mkdir -p "$(dirname "$OUT_XCFRAMEWORK")"
 rm -rf "$OUT_XCFRAMEWORK"

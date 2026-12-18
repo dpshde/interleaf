@@ -19,6 +19,8 @@ WT_DIR="/tmp/interleaf-ios-ota-wt"
 # Resolve the shared primary repo root (works from both main checkout and sibling worktrees)
 COMMON_GIT_DIR="$(git rev-parse --path-format=absolute --git-common-dir)"
 COMMON_ROOT="$(cd "$COMMON_GIT_DIR/.." && pwd)"
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+cd "$COMMON_ROOT"
 RESOLVED_SHA="$(git -C "$COMMON_ROOT" rev-parse "$TARGET_SHA")"
 
 # Record newest target SHA first so an in-flight worker will pick it up
@@ -64,6 +66,7 @@ while [[ -f "$PENDING_FILE" ]]; do
   echo "================================================================"
 
   git -C "$COMMON_ROOT" worktree remove --force "$WT_DIR" >/dev/null 2>&1 || rm -rf "$WT_DIR"
+  git -C "$COMMON_ROOT" worktree prune >/dev/null 2>&1 || true
   git -C "$COMMON_ROOT" worktree add --force --detach "$WT_DIR" "$SHA"
 
   # Reuse main repo's node_modules and gitignored mise.local.toml (signing/team overrides)
@@ -77,7 +80,7 @@ while [[ -f "$PENDING_FILE" ]]; do
   # Reuse shared Cargo target dir so Rust FFI builds stay incremental and fast
   export CARGO_TARGET_DIR="$COMMON_ROOT/crates/target"
 
-  if (cd "$WT_DIR" && mise trust --yes >/dev/null 2>&1 || true; cd "$WT_DIR" && mise run ios:ota -- --cf); then
+  if (cd "$WT_DIR" && mise trust --yes >/dev/null 2>&1 || true; cd "$WT_DIR" && mise run ios:ota); then
     echo "[ios-ota-bg] $(date -u '+%Y-%m-%dT%H:%M:%SZ') SUCCESS: Uploaded iOS OTA IPA for ${SHA:0:7}"
   else
     echo "[ios-ota-bg] $(date -u '+%Y-%m-%dT%H:%M:%SZ') ERROR: iOS OTA build/upload failed for ${SHA:0:7}" >&2

@@ -59,8 +59,8 @@ run = "bunx vite --host 0.0.0.0 --port 4179"
 description = "Refuse to deploy unless working tree is clean and HEAD === origin/main"
 run = "node scripts/check-deploy-safe.mjs"
 
-[tasks.deploy]
-description = "Build and deploy Interleaf to Cloudflare Workers (enforces clean trunk at origin/main)"
+[tasks."deploy:manual"]
+description = "Emergency manual Cloudflare Workers deploy (standard deploys run automatically via Cloudflare Workers Builds on push to main)"
 depends = ["check:deploy", "sync:agentic"]
 run = "node scripts/check-deploy-safe.mjs && bunx cf deploy"
 
@@ -290,6 +290,6 @@ xcrun simctl launch "$SIM_ID" dev.dpshade.interleaf
 """
 
 [tasks."ios:ota"]
-description = "Archive, Ad-Hoc sign Interleaf.ipa, generate manifest.plist, and publish to Cloudflare R2 (`-- --cf`) or Tailscale HTTPS (supports `-- --serve-only` / `-- --build-only`)"
+description = "Archive, Ad-Hoc sign Interleaf.ipa, generate manifest.plist, and upload to Cloudflare R2 at https://interleaf.bible/ios/ (supports `-- --serve-only` / `-- --build-only`)"
 depends = ["ios:core", "ios:proj"]
 run = "./scripts/ios-ota.sh"
