@@ -1,0 +1,1341 @@
+import SwiftUI
+import UIKit
+
+/// Layer 1 — Old Growth Mobile Search Sheet:
+/// One job — find any passage, phrase, tag, Strong's word, or study artifact — at the calculator floor.
+/// Single unified syntax-highlighted wrapping search bar (filter integrated inline), zero duplicated settings/chrome,
+/// inset-grouped Fold-White cards, and human-formatted Scripture citations throughout.
+struct OmniboxView: View {
+    @Bindable var store: ReaderStore
+    @State private var inputFocused: Bool = false
+    @FocusState private var filterFocused: Bool
+
+    private static let queryTargets = ["verses", "marks", "xrefs", "notes", "reads", "artifacts", "chapters", "chains"]
+
+    var body: some View {
+        let p = store.palette
+        let results = computeResults()
+        let structured = parseStructuredQuery(store.omniInput)
+
+        VStack(spacing: 0) {
+            // Single elevated Fold-White search bar anchored cleanly below the native sheet grabber
+            searchBar(palette: p, isStructured: structured != nil, results: results)
+                .padding(.horizontal, 16)
+                .padding(.top, 24)
+                .padding(.bottom, 10)
+
+            // Interactive QL Token Bar (only when a structured query is active)
+            if let structured, !store.filterPickerOpen {
+                tokenBar(structured: structured, resultCount: results.totalMatches, palette: p)
+            }
+
+            // Body: Filter Builder, Calm Study Index Launchpad, or Grouped Results
+            if store.filterPickerOpen {
+                filterBuilderBody(palette: p)
+            } else if store.omniInput.trimmingCharacters(in: .whitespaces).isEmpty {
+                emptyLaunchpad(palette: p)
+            } else {
+                activeResultsList(results: results, palette: p)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(p.sheetBg.ignoresSafeArea())
+        .tint(p.accent)
+        .preferredColorScheme(store.theme.colorScheme)
+        .onAppear {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
+                if store.filterPickerOpen {
+                    filterFocused = true
+                } else {
+                    inputFocused = true
+                }
+            }
+        }
+    }
+
+    // MARK: - Unified Auto-Wrapping Search Bar (Inline Filter Toggle, Zero Orphan Buttons)
+
+    @ViewBuilder
+    private func searchBar(palette p: ThemePalette, isStructured: Bool, results: OmniResults) -> some View {
+        let isFocused = inputFocused || filterFocused
+
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: store.filterPickerOpen ? "line.3.horizontal.decrease" : "magnifyingglass")
+                .font(.system(size: 16, weight: .medium))
+                .foregroundStyle((isFocused || store.filterPickerOpen) ? p.accent : p.inkFaint)
+                .padding(.top, 2)
+
+            if store.filterPickerOpen {
+                TextField(
+                    "",
+                    text: $store.filterSearch,
+                    prompt: Text("Filter by book, Strong's, blame, #tag…")
+                        .foregroundStyle(p.inkFaint),
+                    axis: .vertical
+                )
+                .font(InterleafFonts.ui(16))
+                .foregroundStyle(p.ink)
+                .tint(p.accent)
+                .lineLimit(1...3)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+                .focused($filterFocused)
+
+                if !store.filterSearch.isEmpty {
+                    clearFieldButton(palette: p) { store.filterSearch = "" }
+                }
+            } else {
+                let queryLike = isStructured || LeafHighlighter.isStructuredQueryLike(store.omniInput)
+                ZStack(alignment: .topLeading) {
+                    if store.omniInput.isEmpty {
+                        Text("Search Scripture, notes, Strong's…")
+                            .font(InterleafFonts.ui(16))
+                            .foregroundStyle(p.inkFaint)
+                            .allowsHitTesting(false)
+                    }
+                    SyntaxQueryField(
+                        text: $store.omniInput,
+                        isFocused: $inputFocused,
+                        palette: p,
+                        isStructured: queryLike,
+                        onSubmit: {
+                            if let first = results.entries.first {
+                                executeEntry(first)
+                            }
+                        }
+                    )
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                if !store.omniInput.isEmpty {
+                    clearFieldButton(palette: p) { store.omniInput = "" }
+                }
+            }
+
+            // Subtle hairline divider + integrated filter toggle inside the bar
+            Rectangle()
+                .fill(p.border.opacity(0.7))
+                .frame(width: 0.75, height: 18)
+                .padding(.top, 2)
+
+            Button {
+                InterleafHaptics.tap()
+                withAnimation(.easeOut(duration: 0.16)) {
+                    store.filterPickerOpen.toggle()
+                }
+                if store.filterPickerOpen {
+                    inputFocused = false
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                        filterFocused = true
+                    }
+                } else {
+                    filterFocused = false
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                        inputFocused = true
+                    }
+                }
+            } label: {
+                Image(systemName: store.filterPickerOpen ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease")
+                    .font(.system(size: store.filterPickerOpen ? 18 : 15.5, weight: .medium))
+                    .foregroundStyle(store.filterPickerOpen ? p.accent : p.inkSoft)
+                    .frame(width: 24, height: 22)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(store.filterPickerOpen ? "Close filters" : "Browse filters")
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .background(
+            RoundedRectangle(cornerRadius: 15, style: .continuous)
+                .fill(p.cardBg)
+                .shadow(color: p.cardShadow, radius: 7, y: 2)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 15, style: .continuous)
+                .stroke(isFocused ? p.accent.opacity(0.45) : p.cardBorder, lineWidth: 1)
+        )
+    }
+
+    @ViewBuilder
+    private func clearFieldButton(palette p: ThemePalette, action: @escaping () -> Void) -> some View {
+        Button {
+            InterleafHaptics.soft()
+            action()
+        } label: {
+            Image(systemName: "xmark.circle.fill")
+                .font(.system(size: 16))
+                .foregroundStyle(p.inkFaint.opacity(0.8))
+                .padding(.top, 2)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Clear")
+    }
+
+    // MARK: - Unified Query Token Bar
+
+    private struct StructuredQuery {
+        let target: String
+        let whereExpr: String?
+        let clauses: [String]
+    }
+
+    private func parseStructuredQuery(_ input: String) -> StructuredQuery? {
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parts = trimmed.split(maxSplits: 1, whereSeparator: \.isWhitespace)
+        guard let first = parts.first else { return nil }
+        let target = String(first).lowercased()
+        guard Self.queryTargets.contains(target) else { return nil }
+
+        guard parts.count > 1 else {
+            return StructuredQuery(target: target, whereExpr: nil, clauses: [])
+        }
+        let rest = String(parts[1]).trimmingCharacters(in: .whitespaces)
+        let lowRest = rest.lowercased()
+        if lowRest.hasPrefix("where ") {
+            let wherePart = String(rest.dropFirst(6)).trimmingCharacters(in: .whitespaces)
+            let clauses = wherePart.components(separatedBy: " and ")
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+                .filter { !$0.isEmpty }
+            return StructuredQuery(target: target, whereExpr: wherePart.isEmpty ? nil : wherePart, clauses: clauses)
+        }
+        return StructuredQuery(target: target, whereExpr: nil, clauses: [])
+    }
+
+    @ViewBuilder
+    private func tokenBar(structured: StructuredQuery, resultCount: Int, palette p: ThemePalette) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                Menu {
+                    ForEach(Self.queryTargets, id: \.self) { t in
+                        Button(t) {
+                            InterleafHaptics.select()
+                            if let w = structured.whereExpr {
+                                store.omniInput = "\(t) where \(w)"
+                            } else {
+                                store.omniInput = t
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(structured.target)
+                            .font(InterleafFonts.mono(12, weight: .semibold))
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 9, weight: .bold))
+                    }
+                    .foregroundStyle(p.accentInk)
+                    .padding(.horizontal, 10)
+                    .frame(height: 28)
+                    .background(p.accentSoft, in: Capsule())
+                }
+
+                ForEach(structured.clauses, id: \.self) { clause in
+                    Button {
+                        InterleafHaptics.soft()
+                        removeClause(clause, from: structured)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(Self.formatReadableText(clause))
+                                .font(InterleafFonts.mono(11.5, weight: .medium))
+                                .foregroundStyle(p.inkSoft)
+                            Image(systemName: "xmark")
+                                .font(.system(size: 8.5, weight: .bold))
+                                .foregroundStyle(p.inkFaint)
+                        }
+                        .padding(.horizontal, 10)
+                        .frame(height: 28)
+                        .background(p.cardBg, in: Capsule())
+                        .overlay(Capsule().stroke(p.cardBorder, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                // Pin as Rule swatches for `verses where ...`
+                if structured.target == "verses", let whereExpr = structured.whereExpr, resultCount > 0 {
+                    HStack(spacing: 6) {
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(p.inkFaint)
+                        ForEach(MarkStyle.quickSwatches, id: \.self) { st in
+                            Button {
+                                store.pinOmniboxQueryAsRule(whereExpr: whereExpr, style: st)
+                            } label: {
+                                ZStack {
+                                    Circle()
+                                        .fill(p.swatchFill(for: st))
+                                        .frame(width: 22, height: 22)
+                                        .overlay(Circle().stroke(p.cardBorder, lineWidth: 1))
+                                    if st == .underline {
+                                        Image(systemName: "underline")
+                                            .font(.system(size: 9.5, weight: .semibold))
+                                            .foregroundStyle(p.inkSoft)
+                                    }
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Pin rule \(st.rawValue)")
+                        }
+                    }
+                    .padding(.leading, 6)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 10)
+        }
+    }
+
+    private func removeClause(_ clause: String, from structured: StructuredQuery) {
+        let remaining = structured.clauses.filter { $0 != clause }
+        if remaining.isEmpty {
+            store.omniInput = structured.target
+        } else {
+            store.omniInput = "\(structured.target) where \(remaining.joined(separator: " and "))"
+        }
+    }
+
+    // MARK: - Searchable Filter Builder
+
+    private struct FilterChoice: Identifiable {
+        let id: String
+        let category: String
+        let label: String
+        let detail: String
+        let query: String
+    }
+
+    @ViewBuilder
+    private func filterBuilderBody(palette p: ThemePalette) -> some View {
+        let choices = buildFilterChoices()
+
+        ScrollView {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("FILTERS")
+                    .font(InterleafFonts.ui(11, weight: .semibold))
+                    .tracking(0.6)
+                    .foregroundStyle(p.inkFaint)
+                    .padding(.leading, 4)
+
+                LazyVStack(spacing: 0) {
+                    ForEach(Array(choices.enumerated()), id: \.element.id) { idx, opt in
+                        Button {
+                            InterleafHaptics.select()
+                            store.omniInput = opt.query
+                            store.filterPickerOpen = false
+                            store.filterSearch = ""
+                        } label: {
+                            HStack(spacing: 10) {
+                                Text(opt.category)
+                                    .font(InterleafFonts.mono(10, weight: .semibold))
+                                    .foregroundStyle(p.inkFaint)
+                                    .frame(width: 56, alignment: .leading)
+                                Text(opt.label)
+                                    .font(InterleafFonts.ui(14.5, weight: .medium))
+                                    .foregroundStyle(p.ink)
+                                    .lineLimit(1)
+                                Spacer(minLength: 6)
+                                Text(opt.detail)
+                                    .font(InterleafFonts.mono(11))
+                                    .foregroundStyle(p.inkFaint)
+                                    .lineLimit(1)
+                            }
+                            .padding(.horizontal, 14)
+                            .frame(minHeight: 46)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+
+                        if idx + 1 < choices.count {
+                            Rectangle()
+                                .fill(p.border.opacity(0.6))
+                                .frame(height: 0.5)
+                                .padding(.leading, 14)
+                        }
+                    }
+                }
+                .background(p.cardBg, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(p.cardBorder, lineWidth: 1))
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 4)
+            .padding(.bottom, 24)
+        }
+        .scrollDismissesKeyboard(.interactively)
+    }
+
+    private func buildFilterChoices() -> [FilterChoice] {
+        let q = store.filterSearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let me = store.activeHumanActor
+        var all: [FilterChoice] = [
+            FilterChoice(id: "st:G5485", category: "STRONG'S", label: "grace · G5485", detail: "charis (χάρις)", query: "verses where strongs = G5485"),
+            FilterChoice(id: "st:G4151", category: "STRONG'S", label: "Spirit · G4151", detail: "pneuma (πνεῦμα)", query: "verses where strongs = G4151"),
+            FilterChoice(id: "st:H2617", category: "STRONG'S", label: "loving devotion · H2617", detail: "chesed (חֶסֶד)", query: "verses where strongs = H2617"),
+            FilterChoice(id: "b:ai", category: "BLAME", label: "Unverified AI", detail: "ai:* · proposed", query: "artifacts where by = ai:* and verified = none"),
+            FilterChoice(id: "b:mine", category: "BLAME", label: "Mine (\(BibleCanon.formatActorDisplay(me)))", detail: BibleCanon.formatActorDisplay(me), query: "artifacts where by = \(me)"),
+            FilterChoice(id: "b:tsk", category: "BLAME", label: "Treasury of Scripture Knowledge", detail: "TSK", query: "xrefs where by = source:tsk"),
+            FilterChoice(id: "x:ntot", category: "XREF", label: "NT → OT links", detail: "NT → OT", query: "xrefs where NT -> OT"),
+            FilterChoice(id: "x:otnt", category: "XREF", label: "OT → NT links", detail: "OT → NT", query: "xrefs where OT -> NT"),
+            FilterChoice(id: "h:note", category: "HAS", label: "Has note", detail: "notes", query: "verses where has note"),
+            FilterChoice(id: "h:mark", category: "HAS", label: "Has highlight", detail: "marks", query: "verses where has mark"),
+            FilterChoice(id: "r:all", category: "READ", label: "Reading log", detail: "reads", query: "reads"),
+        ]
+        for item in store.allTags.prefix(10) {
+            all.append(FilterChoice(
+                id: "tag:\(item.tag)",
+                category: "TAG",
+                label: item.tag,
+                detail: "\(item.count)",
+                query: "artifacts where tag = \(item.tag)"
+            ))
+        }
+        for bk in BibleCanon.books {
+            all.append(FilterChoice(
+                id: "bk:\(bk.code)",
+                category: bk.testament.rawValue,
+                label: bk.name,
+                detail: bk.code,
+                query: "verses where in \(bk.code)"
+            ))
+        }
+        if q.isEmpty {
+            return Array(all.prefix(24))
+        }
+        var out = all.filter {
+            $0.label.lowercased().contains(q) ||
+            $0.detail.lowercased().contains(q) ||
+            $0.category.lowercased().contains(q) ||
+            $0.query.lowercased().contains(q)
+        }
+        if out.count < 8 {
+            for s in store.corpus.searchStrongsLexicon(q, limit: 6) {
+                let id = "st:\(s.code)"
+                if !out.contains(where: { $0.id == id }) {
+                    out.insert(FilterChoice(
+                        id: id,
+                        category: "STRONG'S",
+                        label: "\(s.gloss) · \(s.code)",
+                        detail: "\(s.translit) (\(s.lemma))",
+                        query: "verses where strongs = \(s.code)"
+                    ), at: 0)
+                }
+            }
+        }
+        return Array(out.prefix(24))
+    }
+
+    // MARK: - Calm, Zero-Duplication Study Index Launchpad
+
+    private struct StudyIndexRow: Identifiable {
+        let id: String
+        let icon: String
+        let title: String
+        let detail: String?
+        let count: Int
+        let tint: Color
+        let emphasizeCount: Bool
+        let query: String
+    }
+
+    @ViewBuilder
+    private func emptyLaunchpad(palette p: ThemePalette) -> some View {
+        let artifacts = store.mergedDoc.artifacts
+        let aiUnverified = artifacts.filter { $0.blame.isUnverifiedAi }.count
+        let noteCount = artifacts.filter { $0.kind == "note" }.count
+        let markCount = artifacts.filter { $0.kind == "mark" }.count
+        let xrefCount = artifacts.filter { $0.kind == "xref" }.count
+        let readCount = artifacts.filter { $0.kind == "read" }.count
+
+        let rows: [StudyIndexRow] = {
+            var list: [StudyIndexRow] = []
+            if aiUnverified > 0 {
+                list.append(StudyIndexRow(
+                    id: "ai",
+                    icon: "sparkles",
+                    title: "Unverified AI",
+                    detail: "Needs your review",
+                    count: aiUnverified,
+                    tint: p.ai,
+                    emphasizeCount: true,
+                    query: "artifacts where by = ai:* and verified = none"
+                ))
+            }
+            list.append(StudyIndexRow(
+                id: "notes",
+                icon: "text.quote",
+                title: "Notes",
+                detail: nil,
+                count: noteCount,
+                tint: p.accent,
+                emphasizeCount: false,
+                query: "notes"
+            ))
+            list.append(StudyIndexRow(
+                id: "xrefs",
+                icon: "link",
+                title: "Cross-references",
+                detail: xrefCount > 0 ? "NT → OT & parallels" : nil,
+                count: xrefCount,
+                tint: p.inkSoft,
+                emphasizeCount: false,
+                query: xrefCount > 0 ? "xrefs where NT -> OT" : "xrefs"
+            ))
+            list.append(StudyIndexRow(
+                id: "marks",
+                icon: "highlighter",
+                title: "Highlights",
+                detail: nil,
+                count: markCount,
+                tint: p.inkSoft,
+                emphasizeCount: false,
+                query: "marks"
+            ))
+            list.append(StudyIndexRow(
+                id: "reads",
+                icon: "checkmark.circle",
+                title: "Reading log",
+                detail: nil,
+                count: readCount,
+                tint: p.ok,
+                emphasizeCount: false,
+                query: "reads"
+            ))
+            return list
+        }()
+
+        ScrollView {
+            VStack(alignment: .leading, spacing: 22) {
+                // Recent searches (shown only when user has history)
+                if !store.omniHistory.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("RECENT")
+                                .font(InterleafFonts.ui(11, weight: .semibold))
+                                .tracking(0.6)
+                                .foregroundStyle(p.inkFaint)
+                            Spacer()
+                            Button {
+                                InterleafHaptics.soft()
+                                store.clearOmniHistory()
+                            } label: {
+                                Image(systemName: "trash")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(p.inkFaint)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Clear recent searches")
+                        }
+                        .padding(.horizontal, 4)
+
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 7) {
+                                ForEach(store.omniHistory.prefix(6), id: \.self) { q in
+                                    Button {
+                                        InterleafHaptics.select()
+                                        store.omniInput = q
+                                    } label: {
+                                        Text(Self.formatReadableText(q))
+                                            .font(InterleafFonts.mono(12))
+                                            .foregroundStyle(p.inkSoft)
+                                            .lineLimit(1)
+                                            .padding(.horizontal, 11)
+                                            .padding(.vertical, 6)
+                                            .background(p.subtle, in: Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Primary Section: Single Inset-Grouped Study Index Card
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("STUDY")
+                        .font(InterleafFonts.ui(11, weight: .semibold))
+                        .tracking(0.6)
+                        .foregroundStyle(p.inkFaint)
+                        .padding(.leading, 4)
+
+                    VStack(spacing: 0) {
+                        ForEach(Array(rows.enumerated()), id: \.element.id) { idx, row in
+                            Button {
+                                InterleafHaptics.tap()
+                                store.omniInput = row.query
+                            } label: {
+                                HStack(spacing: 12) {
+                                    Image(systemName: row.icon)
+                                        .font(.system(size: 15, weight: .medium))
+                                        .foregroundStyle(row.tint)
+                                        .frame(width: 22)
+
+                                    VStack(alignment: .leading, spacing: 1.5) {
+                                        Text(row.title)
+                                            .font(InterleafFonts.ui(15.5, weight: .medium))
+                                            .foregroundStyle(p.ink)
+                                        if let detail = row.detail {
+                                            Text(detail)
+                                                .font(InterleafFonts.ui(12.5))
+                                                .foregroundStyle(p.inkFaint)
+                                        }
+                                    }
+
+                                    Spacer()
+
+                                    if row.emphasizeCount {
+                                        Text("\(row.count)")
+                                            .font(InterleafFonts.mono(12, weight: .semibold))
+                                            .monospacedDigit()
+                                            .foregroundStyle(row.tint)
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 2.5)
+                                            .background(p.aiSoft, in: Capsule())
+                                    } else {
+                                        Text("\(row.count)")
+                                            .font(InterleafFonts.mono(13, weight: .medium))
+                                            .monospacedDigit()
+                                            .foregroundStyle(p.inkFaint)
+                                    }
+
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 11.5, weight: .semibold))
+                                        .foregroundStyle(p.inkFaint.opacity(0.65))
+                                }
+                                .padding(.horizontal, 15)
+                                .frame(minHeight: 50)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+
+                            if idx + 1 < rows.count {
+                                Rectangle()
+                                    .fill(p.border.opacity(0.6))
+                                    .frame(height: 0.5)
+                                    .padding(.leading, 49)
+                            }
+                        }
+                    }
+                    .background(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .fill(p.cardBg)
+                            .shadow(color: p.cardShadow, radius: 5, y: 2)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .stroke(p.cardBorder, lineWidth: 1)
+                    )
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 4)
+            .padding(.bottom, 28)
+        }
+        .scrollDismissesKeyboard(.interactively)
+    }
+
+    // MARK: - Active Search & QL Results (Unified Inset-Grouped Sections)
+
+    private struct OmniEntry: Identifiable {
+        let id: String
+        let section: String
+        let icon: String
+        let title: String
+        let subtitle: String?
+        let isSerifSubtitle: Bool
+        let blame: Blame?
+        let line: Int?
+        let action: OmniAction
+    }
+
+    private enum OmniAction {
+        case jump(String)
+        case query(String)
+        case toggleTheme
+        case setTranslation(BibleTranslation)
+        case toggleLayout
+        case toggleRaw
+        case format
+        case markRead
+        case routeBibleAuth
+    }
+
+    private struct OmniResults {
+        let entries: [OmniEntry]
+        let totalMatches: Int
+        let error: String?
+    }
+
+    private struct ResultSectionGroup: Identifiable {
+        let title: String
+        let entries: [OmniEntry]
+        var id: String { title }
+    }
+
+    private func groupBySection(_ entries: [OmniEntry]) -> [ResultSectionGroup] {
+        var groups: [ResultSectionGroup] = []
+        for entry in entries {
+            if let last = groups.last, last.title == entry.section {
+                groups[groups.count - 1] = ResultSectionGroup(title: last.title, entries: last.entries + [entry])
+            } else {
+                groups.append(ResultSectionGroup(title: entry.section, entries: [entry]))
+            }
+        }
+        return groups
+    }
+
+    @ViewBuilder
+    private func activeResultsList(results: OmniResults, palette p: ThemePalette) -> some View {
+        let groups = groupBySection(results.entries)
+
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                if let err = results.error {
+                    HStack(spacing: 8) {
+                        Image(systemName: "info.circle")
+                            .foregroundStyle(p.guide)
+                        Text(err)
+                            .font(InterleafFonts.ui(13.5))
+                            .foregroundStyle(p.inkSoft)
+                    }
+                    .padding(14)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(p.guideSoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+
+                if results.entries.isEmpty && results.error == nil {
+                    VStack(spacing: 6) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 22))
+                            .foregroundStyle(p.inkFaint.opacity(0.6))
+                        Text("No matches")
+                            .font(InterleafFonts.ui(15, weight: .semibold))
+                            .foregroundStyle(p.inkSoft)
+                        Text("Try Romans 8:15, grace, #justification, or G5485")
+                            .font(InterleafFonts.ui(13))
+                            .foregroundStyle(p.inkFaint)
+                            .multilineTextAlignment(.center)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 44)
+                }
+
+                ForEach(groups) { group in
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text(group.title.uppercased())
+                                .font(InterleafFonts.ui(11, weight: .semibold))
+                                .tracking(0.6)
+                                .foregroundStyle(p.inkFaint)
+                            Spacer()
+                            if groups.count == 1 && results.totalMatches > 0 {
+                                Text("\(results.totalMatches)")
+                                    .font(InterleafFonts.mono(11, weight: .semibold))
+                                    .monospacedDigit()
+                                    .foregroundStyle(p.inkFaint)
+                            }
+                        }
+                        .padding(.horizontal, 4)
+
+                        VStack(spacing: 0) {
+                            ForEach(Array(group.entries.enumerated()), id: \.element.id) { idx, entry in
+                                resultRow(entry, palette: p)
+                                if idx + 1 < group.entries.count {
+                                    Rectangle()
+                                        .fill(p.border.opacity(0.6))
+                                        .frame(height: 0.5)
+                                        .padding(.leading, 46)
+                                }
+                            }
+                        }
+                        .background(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .fill(p.cardBg)
+                                .shadow(color: p.cardShadow, radius: 5, y: 2)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .stroke(p.cardBorder, lineWidth: 1)
+                        )
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 4)
+            .padding(.bottom, 30)
+        }
+        .scrollDismissesKeyboard(.interactively)
+    }
+
+    @ViewBuilder
+    private func resultRow(_ entry: OmniEntry, palette p: ThemePalette) -> some View {
+        HStack(alignment: .top, spacing: 11) {
+            Button {
+                executeEntry(entry)
+            } label: {
+                HStack(alignment: .top, spacing: 11) {
+                    Image(systemName: entry.icon)
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(entry.blame?.isUnverifiedAi == true ? p.ai : p.accent)
+                        .frame(width: 20)
+                        .padding(.top, 2)
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(entry.title)
+                            .font(InterleafFonts.ui(15, weight: .semibold))
+                            .foregroundStyle(p.ink)
+
+                        if let sub = entry.subtitle, !sub.isEmpty {
+                            Text(highlightedResultText(sub, query: store.omniInput, isSerif: entry.isSerifSubtitle, palette: p))
+                                .lineSpacing(3)
+                                .lineLimit(2)
+                        }
+
+                        if let b = entry.blame {
+                            if b.isUnverifiedAi {
+                                Text("\(BibleCanon.formatActorDisplay(b.by, compactAi: true)) · proposed")
+                                    .font(InterleafFonts.mono(10.5, weight: .semibold))
+                                    .foregroundStyle(p.ai)
+                            } else if b.isVerifiedAi {
+                                Text("\(BibleCanon.formatActorDisplay(b.by, compactAi: true)) · ✓ \(BibleCanon.formatActorDisplay(b.verifiedBy))")
+                                    .font(InterleafFonts.mono(10.5, weight: .medium))
+                                    .foregroundStyle(p.ok)
+                            } else {
+                                Text(BibleCanon.formatActorDisplay(b.by))
+                                    .font(InterleafFonts.mono(10.5, weight: .medium))
+                                    .foregroundStyle(p.inkFaint)
+                            }
+                        }
+                    }
+                    Spacer(minLength: 4)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if let b = entry.blame, b.isUnverifiedAi, let ln = entry.line {
+                Button {
+                    store.verifyLine(ln)
+                } label: {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 22))
+                        .foregroundStyle(p.ok)
+                        .frame(width: 32, height: 32)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Verify AI suggestion")
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+    }
+
+    // MARK: - Query Evaluation & Human Formatting
+
+    private func computeResults() -> OmniResults {
+        let raw = store.omniInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return OmniResults(entries: [], totalMatches: 0, error: nil) }
+        let lower = raw.lowercased()
+
+        // 1. Structured QL query (`verses where ...`, `artifacts where ...`, `xrefs where ...`, etc.)
+        if let structured = parseStructuredQuery(raw) {
+            if structured.target == "verses" {
+                let matches = StudyQueryEngine.evaluateVerseWhere(
+                    structured.whereExpr ?? "",
+                    verses: store.corpus.verses,
+                    translation: store.translation,
+                    doc: store.mergedDoc
+                )
+                let entries = matches.prefix(60).map { v in
+                    OmniEntry(
+                        id: "v:\(v.ref)",
+                        section: "Verses",
+                        icon: "book",
+                        title: BibleCanon.humanRefLabel(v.ref),
+                        subtitle: v.text(for: store.translation),
+                        isSerifSubtitle: true,
+                        blame: nil,
+                        line: nil,
+                        action: .jump(v.ref)
+                    )
+                }
+                return OmniResults(entries: entries, totalMatches: matches.count, error: nil)
+            } else {
+                var files: [(name: String, source: String)] = [("study.leaf", store.source)]
+                for l in store.layers where l.enabled { files.append((l.name, l.source)) }
+                let coreRes = InterleafFFI.evaluateQuery(raw, files: files)
+                let entries = coreRes.items.prefix(60).map { item -> OmniEntry in
+                    let blame: Blame? = item.blame.map { b in
+                        let kind: ActorKind = b.by.hasPrefix("ai:") ? .ai : (b.by.hasPrefix("source:") ? .source : .human)
+                        return Blame(
+                            by: b.by,
+                            actorKind: kind,
+                            actorId: BibleCanon.formatActorDisplay(b.by),
+                            status: b.status == "proposed" ? .proposed : .verified,
+                            verifiedBy: b.verifiedBy,
+                            verifiedDate: nil,
+                            date: item.date
+                        )
+                    }
+                    let icon: String
+                    switch item.kind {
+                    case "mark": icon = "highlighter"
+                    case "xref": icon = "arrow.right"
+                    case "note": icon = "text.quote"
+                    case "read": icon = "checkmark.circle"
+                    default: icon = "book"
+                    }
+
+                    // Format human-readable titles (never raw ASCII `ROM.8.1-2 -> ISA.53.5`)
+                    let formattedTitle: String
+                    if item.kind == "xref", let toRef = item.toRef, !toRef.isEmpty {
+                        let arrow = item.title.contains("<->") ? "↔" : "→"
+                        formattedTitle = "\(BibleCanon.humanRefLabel(item.ref)) \(arrow) \(BibleCanon.humanRefLabel(toRef))"
+                    } else if !item.ref.isEmpty {
+                        formattedTitle = BibleCanon.humanRefLabel(item.ref)
+                    } else {
+                        formattedTitle = Self.formatReadableText(item.title)
+                    }
+
+                    // Format clean subtitle (expanding `[[GAL.4.6]]` and cleaning raw `rel ...`)
+                    let cleanedSnippet: String?
+                    let rawSnip = item.snippet.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if item.kind == "xref", rawSnip.hasPrefix("rel ") {
+                        cleanedSnippet = String(rawSnip.dropFirst(4)).capitalized
+                    } else {
+                        cleanedSnippet = rawSnip.isEmpty ? nil : Self.formatReadableText(rawSnip)
+                    }
+
+                    return OmniEntry(
+                        id: "q:\(item.id)",
+                        section: structured.target.capitalized,
+                        icon: icon,
+                        title: formattedTitle,
+                        subtitle: cleanedSnippet,
+                        isSerifSubtitle: item.kind == "note",
+                        blame: blame,
+                        line: item.line,
+                        action: .jump(item.ref)
+                    )
+                }
+                return OmniResults(entries: entries, totalMatches: coreRes.total, error: coreRes.ok ? nil : coreRes.error)
+            }
+        }
+
+        var entries: [OmniEntry] = []
+
+        // 2. Direct BCV reference jump (`rom8:15`, `ps 51 1`, `isa 53`, `@ROM.8.1`)
+        let refCandidate = raw.hasPrefix("@") ? String(raw.dropFirst()).trimmingCharacters(in: .whitespaces) : raw
+        if let parsed = BibleCanon.parseRef(refCandidate) {
+            let firstVerse = parsed.chapter != nil
+                ? "\(parsed.book).\(parsed.chapter!).\(parsed.verseStart ?? 1)"
+                : "\(parsed.book).1.1"
+            let preview = store.corpus.verse(firstVerse)?.text(for: store.translation)
+            entries.append(OmniEntry(
+                id: "bcv:\(parsed.canonical)",
+                section: "Passages",
+                icon: "book",
+                title: BibleCanon.humanRefLabel(parsed.canonical),
+                subtitle: preview ?? "Open \(BibleCanon.humanRefLabel(parsed.canonical)) in reader",
+                isSerifSubtitle: true,
+                blame: nil,
+                line: nil,
+                action: .jump(parsed.canonical)
+            ))
+        }
+
+        // 3. Matching #tag suggestions (appear once typing `#...` or 2+ chars matching a tag name)
+        if raw.hasPrefix("#") || raw.count >= 2 {
+            let tagQuery = raw.hasPrefix("#") ? String(lower.dropFirst()) : lower
+            let matchingTags = store.allTags.filter { item in
+                if raw == "#" { return true }
+                let bare = item.tag.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "#"))
+                return bare.contains(tagQuery)
+            }
+            for item in matchingTags.prefix(raw.hasPrefix("#") ? 8 : 4) {
+                entries.append(OmniEntry(
+                    id: "tag:\(item.tag)",
+                    section: "Tags",
+                    icon: "tag",
+                    title: item.tag,
+                    subtitle: "\(item.count) tagged item\(item.count == 1 ? "" : "s")",
+                    isSerifSubtitle: false,
+                    blame: nil,
+                    line: nil,
+                    action: .query("artifacts where tag = \(item.tag)")
+                ))
+            }
+        }
+
+        // 4. Strong's code or gloss suggestions (`G5485`, `chesed`, `grace`) — only once typing
+        if raw.count >= 2 && !raw.hasPrefix("#") {
+            let strongsHits = store.corpus.searchStrongsLexicon(raw, limit: 4)
+            for s in strongsHits {
+                entries.append(OmniEntry(
+                    id: "str:\(s.code)",
+                    section: "Strong's",
+                    icon: "character.book.closed",
+                    title: "\(s.lemma) · \(s.translit) (\(s.code))",
+                    subtitle: s.gloss,
+                    isSerifSubtitle: false,
+                    blame: nil,
+                    line: nil,
+                    action: .query("verses where strongs = \(s.code)")
+                ))
+            }
+        }
+
+        // 5. Typed commands (`kjv`, `bsb`, `ink`, `paper`, `vbv`, `raw`, `format`, `unverified ai`)
+        if "unverified ai proposed".contains(lower) && lower.count >= 2 {
+            entries.append(OmniEntry(
+                id: "nl:ai",
+                section: "Study",
+                icon: "sparkles",
+                title: "Unverified AI suggestions",
+                subtitle: "Review proposed AI notes & links",
+                isSerifSubtitle: false,
+                blame: nil,
+                line: nil,
+                action: .query("artifacts where by = ai:* and verified = none")
+            ))
+        }
+        if ["kjv", "king james"].contains(where: { $0.contains(lower) }) {
+            entries.append(OmniEntry(id: "act:kjv", section: "Actions", icon: "arrow.left.arrow.right", title: "Switch translation to KJV", subtitle: nil, isSerifSubtitle: false, blame: nil, line: nil, action: .setTranslation(.kjv)))
+        }
+        if ["bsb", "berean"].contains(where: { $0.contains(lower) }) {
+            entries.append(OmniEntry(id: "act:bsb", section: "Actions", icon: "arrow.left.arrow.right", title: "Switch translation to BSB", subtitle: nil, isSerifSubtitle: false, blame: nil, line: nil, action: .setTranslation(.bsb)))
+        }
+        if ["dark", "light", "theme", "ink", "paper"].contains(where: { $0.contains(lower) }) {
+            entries.append(OmniEntry(id: "act:theme", section: "Actions", icon: store.theme == .paper ? "moon" : "sun.max", title: "Switch to \(store.theme == .paper ? "Ink" : "Paper") theme", subtitle: nil, isSerifSubtitle: false, blame: nil, line: nil, action: .toggleTheme))
+        }
+        if ["vbv", "verses", "prose", "paragraph", "layout"].contains(where: { $0.contains(lower) }) {
+            entries.append(OmniEntry(id: "act:layout", section: "Actions", icon: "list.bullet", title: "Toggle Prose / Verse-by-Verse layout", subtitle: nil, isSerifSubtitle: false, blame: nil, line: nil, action: .toggleLayout))
+        }
+        if ["raw", "leaf", "source", "code"].contains(where: { $0.contains(lower) }) {
+            entries.append(OmniEntry(id: "act:raw", section: "Actions", icon: "chevron.left.forwardslash.chevron.right", title: "Toggle Raw .leaf editor", subtitle: nil, isSerifSubtitle: false, blame: nil, line: nil, action: .toggleRaw))
+        }
+        if ["format", "clean", "tidy"].contains(where: { $0.contains(lower) }) {
+            entries.append(OmniEntry(id: "act:fmt", section: "Actions", icon: "sparkles", title: "Format .leaf study file", subtitle: nil, isSerifSubtitle: false, blame: nil, line: nil, action: .format))
+        }
+        if ["route.bible", "sign in", "login", "account", "sync"].contains(where: { $0.contains(lower) }) {
+            entries.append(OmniEntry(
+                id: "act:rb-auth",
+                section: "Actions",
+                icon: store.accountGrant == nil ? "person.crop.circle.badge.plus" : "arrow.triangle.2.circlepath",
+                title: store.accountGrant == nil ? "Sign in with route.bible" : "Sync with route.bible",
+                subtitle: store.accountGrant.map { "Signed in as \($0.userName)" } ?? "Live sync your personal .leaf study",
+                isSerifSubtitle: false,
+                blame: nil,
+                line: nil,
+                action: .routeBibleAuth
+            ))
+        }
+
+        // 6. Full-text Scripture & Notes search across all 66 books (for 3+ chars)
+        let cleanedText = raw.trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+        var verseMatchTotal = 0
+        if cleanedText.count >= 3 && !raw.hasPrefix("#") && !raw.hasPrefix("@") {
+            let matchingNotes = store.mergedDoc.artifacts.compactMap { a -> NoteArtifact? in
+                guard case .note(let n) = a, n.text.localizedCaseInsensitiveContains(cleanedText) else { return nil }
+                return n
+            }
+            for n in matchingNotes.prefix(6) {
+                entries.append(OmniEntry(
+                    id: "note:\(n.id)",
+                    section: "Notes",
+                    icon: "text.quote",
+                    title: BibleCanon.humanRefLabel(n.ref),
+                    subtitle: Self.formatReadableText(n.text),
+                    isSerifSubtitle: true,
+                    blame: n.blame,
+                    line: n.line,
+                    action: .jump(n.ref)
+                ))
+            }
+
+            let matchedVerses = store.corpus.verses.filter {
+                $0.text(for: store.translation).localizedCaseInsensitiveContains(cleanedText)
+            }
+            verseMatchTotal = matchedVerses.count
+            for v in matchedVerses.prefix(30) {
+                entries.append(OmniEntry(
+                    id: "ft:\(v.ref)",
+                    section: "Verses",
+                    icon: "book",
+                    title: BibleCanon.humanRefLabel(v.ref),
+                    subtitle: v.text(for: store.translation),
+                    isSerifSubtitle: true,
+                    blame: nil,
+                    line: nil,
+                    action: .jump(v.ref)
+                ))
+            }
+        }
+
+        return OmniResults(entries: entries, totalMatches: max(entries.count, verseMatchTotal), error: nil)
+    }
+
+    private func executeEntry(_ entry: OmniEntry) {
+        InterleafHaptics.tap()
+        switch entry.action {
+        case .jump(let ref):
+            store.pushOmniHistory(store.omniInput)
+            store.jumpToRef(ref)
+        case .query(let q):
+            store.omniInput = q
+        case .toggleTheme:
+            store.theme = store.theme == .paper ? .ink : .paper
+            closeOmnibox()
+        case .setTranslation(let tr):
+            store.translation = tr
+            closeOmnibox()
+        case .toggleLayout:
+            store.layout = store.layout == .paragraph ? .vbv : .paragraph
+            closeOmnibox()
+        case .toggleRaw:
+            store.viewMode = store.viewMode == .raw ? .reader : .raw
+            closeOmnibox()
+        case .format:
+            store.formatSource()
+            closeOmnibox()
+        case .markRead:
+            store.markReadToday(ref: store.currentChapter)
+            closeOmnibox()
+        case .routeBibleAuth:
+            closeOmnibox()
+            if store.accountGrant == nil {
+                store.signInWithRouteBible()
+            } else {
+                store.syncNowWithRouteBible()
+            }
+        }
+    }
+
+    private func closeOmnibox() {
+        inputFocused = false
+        filterFocused = false
+        store.pushOmniHistory(store.omniInput)
+        store.filterPickerOpen = false
+        store.openPanel = .none
+    }
+
+    /// Formats `[[REF]]` inline links and ASCII `->`/`<->` arrows cleanly for human reading UI (brand/visual.md).
+    private static func formatReadableText(_ raw: String) -> String {
+        var out = raw
+            .replacingOccurrences(of: "<->", with: "↔")
+            .replacingOccurrences(of: "->", with: "→")
+        let ns = out as NSString
+        guard let re = try? NSRegularExpression(pattern: #"\[\[([^\]]+)\]\]"#) else { return out }
+        for m in re.matches(in: out, range: NSRange(location: 0, length: ns.length)).reversed() {
+            let inner = ns.substring(with: m.range(at: 1))
+            if let r = Range(m.range, in: out) {
+                out.replaceSubrange(r, with: BibleCanon.humanRefLabel(inner))
+            }
+        }
+        return out
+    }
+
+    /// Bolds matching query keywords inside result snippets (matching `src/core/omniHighlight.ts`).
+    private func highlightedResultText(_ text: String, query: String, isSerif: Bool, palette p: ThemePalette) -> AttributedString {
+        var attr = AttributedString(text)
+        attr.font = isSerif ? InterleafFonts.serif(15) : InterleafFonts.ui(13.5)
+        attr.foregroundColor = p.inkSoft
+
+        let terms = Self.extractHighlightTerms(from: query)
+        guard !terms.isEmpty else { return attr }
+
+        let boldFont = isSerif ? InterleafFonts.serif(15, weight: .semibold) : InterleafFonts.ui(13.5, weight: .bold)
+        let lowerText = text.lowercased()
+        for term in terms {
+            var searchStart = lowerText.startIndex
+            while let range = lowerText.range(of: term, range: searchStart..<lowerText.endIndex) {
+                if let attrStart = AttributedString.Index(range.lowerBound, within: attr),
+                   let attrEnd = AttributedString.Index(range.upperBound, within: attr) {
+                    attr[attrStart..<attrEnd].font = boldFont
+                    attr[attrStart..<attrEnd].foregroundColor = p.ink
+                }
+                searchStart = range.upperBound
+            }
+        }
+        return attr
+    }
+
+    private static func extractHighlightTerms(from rawQuery: String) -> [String] {
+        let trimmed = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        if LeafHighlighter.isStructuredQueryLike(trimmed) {
+            var out: [String] = []
+            let ns = trimmed as NSString
+            if let re = try? NSRegularExpression(pattern: #""([^"]{2,})""#) {
+                for m in re.matches(in: trimmed, range: NSRange(location: 0, length: ns.length)) {
+                    let s = ns.substring(with: m.range(at: 1)).lowercased().trimmingCharacters(in: .whitespaces)
+                    if s.count >= 2 && !out.contains(s) { out.append(s) }
+                }
+            }
+            return out
+        }
+        let stop: Set<String> = ["a", "an", "the", "in", "of", "to", "by", "at", "on", "or", "is", "it", "as", "be", "and", "for"]
+        let rawTokens = trimmed
+            .trimmingCharacters(in: CharacterSet(charactersIn: "\"'#"))
+            .split(whereSeparator: { !$0.isLetter && !$0.isNumber })
+            .map { $0.lowercased() }
+            .filter { $0.count >= 2 }
+        let filtered = rawTokens.count > 1 ? rawTokens.filter { !stop.contains($0) } : rawTokens
+        return Array(NSOrderedSet(array: filtered.isEmpty ? rawTokens : filtered)) as? [String] ?? []
+    }
+}
+
+/// Self-sizing, multi-line wrapping `UITextView` with live Interleaf QL syntax highlighting
+/// matching `src/core/highlight.ts` `tokenizeQueryInput`.
+private struct SyntaxQueryField: UIViewRepresentable {
+    @Binding var text: String
+    @Binding var isFocused: Bool
+    let palette: ThemePalette
+    let isStructured: Bool
+    let onSubmit: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(self)
+    }
+
+    func makeUIView(context: Context) -> UITextView {
+        let tv = UITextView()
+        tv.delegate = context.coordinator
+        tv.backgroundColor = .clear
+        tv.tintColor = palette.uiAccent
+        tv.textContainerInset = .zero
+        tv.textContainer.lineFragmentPadding = 0
+        tv.textContainer.lineBreakMode = .byWordWrapping
+        tv.autocorrectionType = .no
+        tv.autocapitalizationType = .none
+        tv.smartQuotesType = .no
+        tv.smartDashesType = .no
+        tv.spellCheckingType = .no
+        tv.returnKeyType = .search
+        tv.enablesReturnKeyAutomatically = false
+        tv.isScrollEnabled = false
+        tv.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        tv.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        applyHighlight(to: tv, coordinator: context.coordinator, force: true)
+        return tv
+    }
+
+    func updateUIView(_ uiView: UITextView, context: Context) {
+        context.coordinator.parent = self
+        uiView.tintColor = palette.uiAccent
+        applyHighlight(to: uiView, coordinator: context.coordinator, force: false)
+
+        if isFocused && !uiView.isFirstResponder && uiView.window != nil {
+            DispatchQueue.main.async {
+                if self.isFocused && !uiView.isFirstResponder {
+                    uiView.becomeFirstResponder()
+                }
+            }
+        } else if !isFocused && uiView.isFirstResponder {
+            DispatchQueue.main.async {
+                if !self.isFocused && uiView.isFirstResponder {
+                    uiView.resignFirstResponder()
+                }
+            }
+        }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
+        let targetWidth = proposal.width ?? uiView.bounds.width
+        guard targetWidth > 0 else { return nil }
+        let measured = uiView.sizeThatFits(CGSize(width: targetWidth, height: .greatestFiniteMagnitude))
+        let minHeight: CGFloat = 22
+        let maxHeight: CGFloat = 92
+        let clamped = min(max(measured.height, minHeight), maxHeight)
+        let needsScroll = measured.height > maxHeight + 1
+        if uiView.isScrollEnabled != needsScroll {
+            uiView.isScrollEnabled = needsScroll
+        }
+        return CGSize(width: targetWidth, height: clamped)
+    }
+
+    private func applyHighlight(to tv: UITextView, coordinator: Coordinator, force: Bool) {
+        if tv.markedTextRange != nil { return }
+        let needsUpdate = force
+            || coordinator.lastRenderedText != text
+            || coordinator.lastIsDark != palette.isDark
+            || coordinator.lastIsStructured != isStructured
+        guard needsUpdate else { return }
+
+        coordinator.isApplyingHighlight = true
+        if tv.text != text {
+            tv.text = text
+        }
+        LeafHighlighter.applyQueryHighlightingInPlace(to: tv.textStorage, palette: palette, isStructured: isStructured)
+
+        let fontSize: CGFloat = isStructured ? 14.5 : 16
+        tv.typingAttributes = [
+            .font: isStructured
+                ? InterleafFonts.uiMonoFont(fontSize, weight: .regular)
+                : InterleafFonts.uiSansFont(fontSize, weight: .regular),
+            .foregroundColor: palette.uiInk,
+        ]
+        coordinator.lastRenderedText = text
+        coordinator.lastIsDark = palette.isDark
+        coordinator.lastIsStructured = isStructured
+        coordinator.isApplyingHighlight = false
+        tv.invalidateIntrinsicContentSize()
+    }
+
+    final class Coordinator: NSObject, UITextViewDelegate {
+        var parent: SyntaxQueryField
+        var isApplyingHighlight = false
+        var lastRenderedText: String = ""
+        var lastIsDark: Bool = false
+        var lastIsStructured: Bool = false
+
+        init(_ parent: SyntaxQueryField) {
+            self.parent = parent
+        }
+
+        func textViewDidBeginEditing(_ textView: UITextView) {
+            if !parent.isFocused {
+                DispatchQueue.main.async { self.parent.isFocused = true }
+            }
+        }
+
+        func textViewDidEndEditing(_ textView: UITextView) {
+            if parent.isFocused {
+                DispatchQueue.main.async { self.parent.isFocused = false }
+            }
+        }
+
+        func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
+            if text == "\n" {
+                parent.onSubmit()
+                return false
+            }
+            return true
+        }
+
+        func textViewDidChange(_ textView: UITextView) {
+            guard !isApplyingHighlight else { return }
+            let newText = textView.text ?? ""
+            lastRenderedText = newText
+            parent.text = newText
+
+            guard textView.markedTextRange == nil else { return }
+            let structured = LeafHighlighter.isStructuredQueryLike(newText)
+            isApplyingHighlight = true
+            LeafHighlighter.applyQueryHighlightingInPlace(
+                to: textView.textStorage,
+                palette: parent.palette,
+                isStructured: structured
+            )
+            let fontSize: CGFloat = structured ? 14.5 : 16
+            textView.typingAttributes = [
+                .font: structured
+                    ? InterleafFonts.uiMonoFont(fontSize, weight: .regular)
+                    : InterleafFonts.uiSansFont(fontSize, weight: .regular),
+                .foregroundColor: parent.palette.uiInk,
+            ]
+            lastIsDark = parent.palette.isDark
+            lastIsStructured = structured
+            isApplyingHighlight = false
+            textView.invalidateIntrinsicContentSize()
+        }
+    }
+}

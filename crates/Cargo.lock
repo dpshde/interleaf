@@ -7,6 +7,14 @@ name = "interleaf-core"
 version = "0.1.0"
 
 [[package]]
+name = "interleaf-ffi"
+version = "0.1.0"
+dependencies = [
+ "interleaf-core",
+ "interleaf-import",
+]
+
+[[package]]
 name = "interleaf-import"
 version = "0.1.0"
 dependencies = [

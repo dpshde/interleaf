@@ -1,0 +1,15 @@
+[package]
+name = "interleaf-ffi"
+version = "0.1.0"
+edition = "2024"
+description = "Zero-dependency C ABI static library exposing interleaf-core and interleaf-import for native iOS/macOS Swift clients."
+license = "MIT"
+
+[lib]
+name = "interleaf_ffi"
+crate-type = ["staticlib", "rlib"]
+path = "src/lib.rs"
+
+[dependencies]
+interleaf-core = { path = "../interleaf-core" }
+interleaf-import = { path = "../interleaf-import" }

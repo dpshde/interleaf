@@ -170,3 +170,45 @@ done
 )
 ls -lh dist/*.tar.gz dist/checksums.txt
 """
+
+# --- Native Swift iOS App (iOS 26 Liquid Glass + Rust Core FFI) ---
+
+[tasks."ios:core"]
+description = "Build zero-dependency Rust interleaf-ffi static XCFramework for iOS device & simulator"
+sources = [
+  "crates/Cargo.toml",
+  "crates/interleaf-core/src/**/*.rs",
+  "crates/interleaf-import/src/**/*.rs",
+  "crates/interleaf-ffi/src/**/*.rs",
+  "crates/interleaf-ffi/include/*",
+]
+outputs = ["ios/Frameworks/InterleafCore.xcframework"]
+run = "./scripts/build-ios-core.sh"
+
+[tasks."ios:proj"]
+description = "Regenerate ios/Interleaf.xcodeproj cleanly from ios/ source files & bundled assets"
+run = "python3 scripts/generate-ios-xcodeproj.py"
+
+[tasks."ios:test"]
+description = "Build and run native Swift InterleafTests on the iOS 26 Simulator"
+depends = ["ios:core", "ios:proj"]
+run = 'SIM_ID=$(xcrun simctl list devices booted -j | python3 -c "import sys,json; d=json.load(sys.stdin)[\"devices\"]; devs=[x[\"udid\"] for v in d.values() for x in v if x.get(\"state\")==\"Booted\"]; print(devs[0] if devs else \"\")"); DEST=${SIM_ID:+"platform=iOS Simulator,id=$SIM_ID"}; DEST=${DEST:-"platform=iOS Simulator,name=iPhone 17 Pro"}; xcodebuild -project ios/Interleaf.xcodeproj -scheme Interleaf -destination "$DEST" -derivedDataPath ios/build test'
+
+[tasks."ios:sim"]
+description = "Build, install, and launch Interleaf on the booted iOS 26 Simulator"
+depends = ["ios:core", "ios:proj"]
+run = """
+SIM_ID=$(xcrun simctl list devices booted -j | python3 -c 'import sys,json; d=json.load(sys.stdin)["devices"]; devs=[x["udid"] for v in d.values() for x in v if x.get("state")=="Booted"]; print(devs[0] if devs else "")')
+if [ -z "$SIM_ID" ]; then
+  SIM_ID=$(xcrun simctl list devices available -j | python3 -c 'import sys,json; d=json.load(sys.stdin)["devices"]; devs=[x["udid"] for k,v in d.items() if "iOS" in k for x in v if "iPhone" in x["name"]]; print(devs[0])')
+  xcrun simctl boot "$SIM_ID"
+fi
+xcodebuild -project ios/Interleaf.xcodeproj -scheme Interleaf -destination "platform=iOS Simulator,id=$SIM_ID" -derivedDataPath ios/build build
+xcrun simctl install "$SIM_ID" ios/build/Build/Products/Debug-iphonesimulator/Interleaf.app
+xcrun simctl launch "$SIM_ID" dev.dpshade.interleaf
+"""
+
+[tasks."ios:ota"]
+description = "Archive, Ad-Hoc sign Interleaf.ipa, generate manifest.plist, and publish over Tailscale HTTPS (local or remote Rex host via gitignored mise.local.toml; supports `-- --serve-only` / `-- --build-only`)"
+depends = ["ios:core", "ios:proj"]
+run = "./scripts/ios-ota.sh"

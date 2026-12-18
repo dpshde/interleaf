@@ -1,0 +1,1089 @@
+import Foundation
+import Observation
+import SwiftUI
+
+enum ActivePanel: Equatable, Sendable {
+    case none
+    case chapter
+    case display
+    case controls
+    case omnibox
+}
+
+enum ViewMode: String, Equatable, Sendable {
+    case reader
+    case raw
+}
+
+enum ControlsTab: String, CaseIterable, Identifiable, Sendable {
+    case files = "Files"
+    case history = "History"
+    case json = "JSON"
+    case skill = "Skill"
+
+    var id: String { rawValue }
+}
+
+enum RawScope: String, CaseIterable, Sendable {
+    case chapter
+    case all
+}
+
+struct PassageSelection: Equatable, Sendable, Identifiable {
+    var id: String { canonical }
+    let anchor: String
+    let focus: String
+    let canonical: String
+    let verses: [String]
+    let isChapterOrBook: Bool
+}
+
+@MainActor
+@Observable
+final class ReaderStore {
+    // Document & layers
+    var presetId: String
+    var source: String {
+        didSet {
+            if source != oldValue {
+                recomputeWorkspace()
+                persistState()
+                if !isApplyingRemoteSync && isAccountWorkspace && accountGrant != nil {
+                    accountSync.sendEdit(source, forceUnion: false)
+                }
+            }
+        }
+    }
+    var layers: [OverlayLayer] = [] {
+        didSet {
+            recomputeWorkspace()
+            persistState()
+        }
+    }
+    var commits: [StudyCommit] = []
+
+    // Reading navigation
+    var visibleChapters: [String]
+    var currentChapter: String
+    var scrollToRef: String?
+    var streamEpoch: Int = 0
+
+    // UI state
+    var openPanel: ActivePanel = .none
+    var viewMode: ViewMode = .reader
+    var controlsTab: ControlsTab = .files
+    var rawScope: RawScope = .chapter
+    var orderMode: OrderMode = .canonical
+    var chapterPickerBook: String?
+
+    // Passage modal / sheet state
+    var selection: PassageSelection?
+    var selectedPhrase: String?
+    var quickRule: QuickRuleDraft?
+    var xrefCompare: XrefCompareTarget?
+    var touchHistoryOpen: Bool = false
+
+    // Omnibox state
+    var omniInput: String = ""
+    var omniHistory: [String] = []
+    var filterPickerOpen: Bool = false
+    var filterSearch: String = ""
+
+    // Import & toast feedback
+    var pendingImport: PendingImportState?
+    var importError: String?
+    var welcomeDismissed: Bool = false
+    var toastMessage: String?
+
+    // route.bible Account & Live Sync
+    var accountGrant: RouteBibleGrant?
+    var accountSyncStatus: RouteBibleSyncStatus = .disconnected
+    var accountAuthInFlight: Bool = false
+    var accountError: String?
+    var accountRev: Int = 0
+    var accountStats: RouteBibleLeafStats?
+    var isAccountWorkspace: Bool = false { didSet { persistState() } }
+
+    // Reading preferences
+    var translation: BibleTranslation = .bsb { didSet { recomputeWorkspace(); persistState() } }
+    var v11n: VersificationMode = .eng { didSet { persistState() } }
+    var layout: ReaderLayout = .paragraph { didSet { persistState() } }
+    var marginNotes: MarginNotesMode = .markers { didSet { persistState() } }
+    var fontFamily: ReaderFontFamily = .serif { didSet { persistState() } }
+    var theme: ReaderTheme = .paper { didSet { persistState() } }
+    var authorId: String = "" { didSet { persistState() } }
+
+    // Derived workspace (recomputed whenever source, layers, translation, or corpus changes)
+    private(set) var primaryDoc: ParsedDocument = .empty
+    private(set) var mergedDoc: ParsedDocument = .empty
+    private(set) var computedMarks: [MarkArtifact] = []
+    private(set) var marksByVerse: [String: [MarkArtifact]] = [:]
+    private(set) var notesByVerse: [String: [NoteArtifact]] = [:]
+    private(set) var xrefsByVerse: [String: [XrefArtifact]] = [:]
+    private(set) var incomingXrefsByVerse: [String: [XrefArtifact]] = [:]
+    private(set) var chapterNotesByChapter: [String: [NoteArtifact]] = [:]
+    private(set) var bookNotesByBook: [String: [NoteArtifact]] = [:]
+    private(set) var readsByChapter: [String: [ReadArtifact]] = [:]
+    private(set) var allTags: [(tag: String, count: Int)] = []
+
+    let corpus: BibleCorpus
+
+    private var lastCorpusRevision: Int = -1
+    private var toastDismissTask: Task<Void, Never>?
+    private let accountOAuth = RouteBibleOAuthCoordinator()
+    private let accountSync = RouteBibleLiveSyncClient()
+    private var isApplyingRemoteSync: Bool = false
+
+    private static let prefsKey = "interleaf.ios.prefs.v1"
+    private static let commitsFileName = "commits.json"
+    private static let layersFileName = "layers.json"
+    private static let primaryFileName = "study.leaf"
+
+    init(corpus: BibleCorpus = .shared) {
+        self.corpus = corpus
+        self.presetId = "personal"
+        self.source = StudyPresets.makeBlankSource(authorSlug: "reader")
+        self.currentChapter = "GEN.1"
+        self.visibleChapters = Self.initialStream(around: "GEN.1")
+
+        loadPersistedState()
+        if commits.isEmpty {
+            commits = [
+                StudyCommit(
+                    id: "c:init",
+                    message: "Initial study snapshot",
+                    timestampSec: Int(Date().timeIntervalSince1970),
+                    source: source,
+                    layers: layers
+                )
+            ]
+        }
+        recomputeWorkspace()
+        corpus.loadFullCorpusIfNeeded()
+
+        accountSync.onEvent = { [weak self] event in
+            self?.handleAccountEvent(event)
+        }
+        let isPreviewLaunch = ProcessInfo.processInfo.arguments.contains("--preview-state")
+        if !isPreviewLaunch, let savedGrant = RouteBibleKeychain.load() {
+            self.accountGrant = savedGrant
+            let base = isAccountWorkspace ? source : nil
+            accountSync.connect(grant: savedGrant, initialBaseSource: base)
+        }
+    }
+
+    var palette: ThemePalette { theme.palette }
+
+    var activeHumanActor: String {
+        let slug = LeafMutations.sanitizeAuthorSlug(authorId)
+        if !slug.isEmpty { return "human:\(slug)" }
+        if let headerBy = primaryDoc.header.by, headerBy.hasPrefix("human:") {
+            return headerBy
+        }
+        return "human:reader"
+    }
+
+    var diagnosticErrorCount: Int {
+        primaryDoc.diagnostics.filter { $0.severity == "error" }.count
+    }
+
+    var totalArtifactCount: Int {
+        mergedDoc.artifacts.count
+    }
+
+    var skillMarkdown: String {
+        if let url = Bundle.main.url(forResource: "SKILL", withExtension: "md"),
+           let text = try? String(contentsOf: url, encoding: .utf8) {
+            return text
+        }
+        return "# Interleaf Agent Skill\n\nStore highlights, margin notes, cross-references, chains, and Strong's rules in one durable plain-text .leaf file."
+    }
+
+    func syncCorpusRevisionIfNeeded() {
+        if corpus.revision != lastCorpusRevision {
+            recomputeWorkspace()
+        }
+    }
+
+    // MARK: - Workspace Derivation
+
+    func recomputeWorkspace() {
+        lastCorpusRevision = corpus.revision
+        let primary = InterleafFFI.parseDocument(source)
+        self.primaryDoc = primary
+
+        let enabledLayers = layers.filter(\.enabled)
+        let merged: ParsedDocument
+        if enabledLayers.isEmpty {
+            merged = primary
+        } else {
+            var files: [(name: String, source: String)] = [(Self.primaryFileName, source)]
+            for l in enabledLayers { files.append((l.name, l.source)) }
+            merged = InterleafFFI.mergeDocuments(files)
+        }
+        self.mergedDoc = merged
+
+        let computed = StudyQueryEngine.evaluateRules(doc: merged, verses: corpus.verses, translation: translation)
+        self.computedMarks = computed
+
+        var mMap: [String: [MarkArtifact]] = [:]
+        var nMap: [String: [NoteArtifact]] = [:]
+        var xMap: [String: [XrefArtifact]] = [:]
+        var inXMap: [String: [XrefArtifact]] = [:]
+        var chapNotes: [String: [NoteArtifact]] = [:]
+        var bkNotes: [String: [NoteArtifact]] = [:]
+        var rMap: [String: [ReadArtifact]] = [:]
+        var tagCounts: [String: Int] = [:]
+
+        for a in merged.artifacts {
+            switch a {
+            case .mark(let m):
+                for t in m.tags { tagCounts[t, default: 0] += 1 }
+                for vr in BibleCanon.expandRefToVerses(m.ref) {
+                    mMap[vr, default: []].append(m)
+                }
+            case .note(let n):
+                for t in n.tags { tagCounts[t, default: 0] += 1 }
+                if let p = BibleCanon.parseRef(n.ref) {
+                    if p.chapter == nil {
+                        bkNotes[p.book, default: []].append(n)
+                    } else if p.verseStart == nil {
+                        chapNotes["\(p.book).\(p.chapter!)", default: []].append(n)
+                    } else {
+                        for vr in BibleCanon.expandRefToVerses(n.ref) {
+                            nMap[vr, default: []].append(n)
+                        }
+                    }
+                }
+            case .xref(let x):
+                for vr in BibleCanon.expandRefToVerses(x.from) {
+                    xMap[vr, default: []].append(x)
+                }
+                if x.bidirectional {
+                    for vr in BibleCanon.expandRefToVerses(x.to) {
+                        xMap[vr, default: []].append(x)
+                    }
+                } else {
+                    for vr in BibleCanon.expandRefToVerses(x.to) {
+                        inXMap[vr, default: []].append(x)
+                    }
+                }
+            case .read(let r):
+                rMap[r.ref, default: []].append(r)
+            }
+        }
+
+        for cm in computed {
+            for t in cm.tags { tagCounts[t, default: 0] += 1 }
+            mMap[cm.ref, default: []].append(cm)
+        }
+
+        self.marksByVerse = mMap
+        self.notesByVerse = nMap
+        self.xrefsByVerse = xMap
+        self.incomingXrefsByVerse = inXMap
+        self.chapterNotesByChapter = chapNotes
+        self.bookNotesByBook = bkNotes
+        self.readsByChapter = rMap
+        self.allTags = tagCounts
+            .map { (tag: $0.key, count: $0.value) }
+            .sorted { $0.count != $1.count ? $0.count > $1.count : $0.tag < $1.tag }
+    }
+
+    // MARK: - Navigation & Infinite Scroll
+
+    static func initialStream(around chapter: String) -> [String] {
+        var list = [chapter]
+        if let next = BibleCanon.nextChapter(after: chapter) {
+            list.append(next)
+        }
+        return list
+    }
+
+    func selectChapter(_ chapter: String) {
+        currentChapter = chapter
+        visibleChapters = Self.initialStream(around: chapter)
+        streamEpoch += 1
+        scrollToRef = nil
+        openPanel = .none
+        chapterPickerBook = nil
+        selection = nil
+        persistState()
+    }
+
+    func jumpToRef(_ rawRef: String) {
+        guard let parsed = BibleCanon.parseRef(rawRef) else { return }
+        let chap = parsed.chapter.map { "\(parsed.book).\($0)" } ?? "\(parsed.book).1"
+        let chapChanged = chap != currentChapter || visibleChapters.first != chap
+        currentChapter = chap
+        visibleChapters = Self.initialStream(around: chap)
+        if chapChanged {
+            streamEpoch += 1
+        }
+        viewMode = .reader
+        openPanel = .none
+        chapterPickerBook = nil
+        xrefCompare = nil
+        if let vs = parsed.verseStart {
+            let vStart = "\(parsed.book).\(parsed.chapter ?? 1).\(vs)"
+            let vEnd = parsed.verseEnd.map { "\(parsed.book).\(parsed.endChapter ?? parsed.chapter ?? 1).\($0)" } ?? vStart
+            scrollToRef = vStart
+            openVerseSelection(anchor: vStart, focus: vEnd)
+        } else {
+            scrollToRef = nil
+            selection = nil
+        }
+        persistState()
+    }
+
+    /// Opens a clicked Bible reference from the Raw `.leaf` viewer directly in the Reader.
+    func openRefFromRaw(_ rawRef: String) {
+        guard let parsed = BibleCanon.parseRef(rawRef) else { return }
+        let chap = parsed.chapter.map { "\(parsed.book).\($0)" } ?? "\(parsed.book).1"
+        let chapChanged = chap != currentChapter || visibleChapters.first != chap
+        currentChapter = chap
+        visibleChapters = Self.initialStream(around: chap)
+        if chapChanged {
+            streamEpoch += 1
+        }
+        withAnimation(.spring(duration: 0.28, bounce: 0.12)) {
+            viewMode = .reader
+            openPanel = .none
+            selection = nil
+            xrefCompare = nil
+        }
+        scrollToRef = parsed.canonical
+        persistState()
+    }
+
+    func appendNextChapter() {
+        guard let last = visibleChapters.last,
+              let next = BibleCanon.nextChapter(after: last),
+              !visibleChapters.contains(next)
+        else { return }
+        visibleChapters.append(next)
+    }
+
+    func prependPrevChapter() {
+        guard let first = visibleChapters.first,
+              let prev = BibleCanon.prevChapter(before: first),
+              !visibleChapters.contains(prev)
+        else { return }
+        visibleChapters.insert(prev, at: 0)
+        currentChapter = prev
+        persistState()
+    }
+
+    func updateVisibleCurrentChapter(_ chapter: String) {
+        guard chapter != currentChapter else { return }
+        currentChapter = chapter
+        InterleafHaptics.soft(intensity: 0.45)
+        persistState()
+    }
+
+    // MARK: - Passage Selection & Study Mutations
+
+    func openVerseSelection(anchor: String, focus: String? = nil) {
+        let f = focus ?? anchor
+        let range = BibleCanon.buildVerseRange(anchor: anchor, focus: f)
+        selection = PassageSelection(
+            anchor: anchor,
+            focus: f,
+            canonical: range.canonical,
+            verses: range.verses,
+            isChapterOrBook: false
+        )
+        selectedPhrase = nil
+        quickRule = nil
+        xrefCompare = nil
+        touchHistoryOpen = false
+        openPanel = .none
+    }
+
+    func openScopeSelection(ref: String) {
+        let parsed = BibleCanon.parseRef(ref)
+        let isScope = parsed?.verseStart == nil
+        selection = PassageSelection(
+            anchor: ref,
+            focus: ref,
+            canonical: parsed?.canonical ?? ref,
+            verses: isScope ? [] : BibleCanon.expandRefToVerses(ref),
+            isChapterOrBook: isScope
+        )
+        selectedPhrase = nil
+        quickRule = nil
+        xrefCompare = nil
+        touchHistoryOpen = false
+        openPanel = .none
+    }
+
+    func extendSelection(by delta: Int) {
+        guard let sel = selection, !sel.isChapterOrBook,
+              let parsed = BibleCanon.parseRef(sel.focus),
+              let ch = parsed.chapter, let v = parsed.verseStart
+        else { return }
+        let maxV = BibleCanon.engMaxVerse(book: parsed.book, chapter: ch) ?? 176
+        let nextV = max(1, min(maxV, v + delta))
+        let nextFocus = "\(parsed.book).\(ch).\(nextV)"
+        let range = BibleCanon.buildVerseRange(anchor: sel.anchor, focus: nextFocus)
+        selection = PassageSelection(
+            anchor: sel.anchor,
+            focus: nextFocus,
+            canonical: range.canonical,
+            verses: range.verses,
+            isChapterOrBook: false
+        )
+        selectedPhrase = nil
+    }
+
+    func clearSelection() {
+        selection = nil
+        selectedPhrase = nil
+        quickRule = nil
+        xrefCompare = nil
+        touchHistoryOpen = false
+    }
+
+    func toggleMark(style: MarkStyle) {
+        guard let sel = selection else { return }
+        presetId = "saved"
+        if let phrase = selectedPhrase {
+            source = LeafMutations.applyGuiPhraseMark(
+                source: source,
+                ref: sel.canonical,
+                style: style,
+                phrase: phrase,
+                actor: activeHumanActor,
+                translation: translation
+            )
+            selectedPhrase = nil
+        } else {
+            source = LeafMutations.applyGuiMark(
+                source: source,
+                ref: sel.canonical,
+                style: style,
+                actor: activeHumanActor
+            )
+        }
+        InterleafHaptics.medium()
+    }
+
+    func submitInlineComposer(_ draft: String) {
+        guard let sel = selection else { return }
+        let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        presetId = "saved"
+        source = LeafMutations.applyInlineInput(
+            source: source,
+            ref: sel.canonical,
+            rawInput: trimmed,
+            actor: activeHumanActor
+        )
+        InterleafHaptics.success()
+    }
+
+    func updateNote(startLine: Int, endLine: Int, text: String) {
+        presetId = "saved"
+        source = LeafMutations.updateNoteLines(source: source, startLine: startLine, endLine: endLine, nextText: text)
+        InterleafHaptics.success()
+    }
+
+    func deleteLines(startLine: Int, endLine: Int) {
+        presetId = "saved"
+        source = LeafMutations.deleteLines(from: source, startLine: startLine, endLine: endLine)
+        InterleafHaptics.warning()
+    }
+
+    func verifyLine(_ line: Int) {
+        presetId = "saved"
+        let next = LeafMutations.verifyLine(in: source, lineNum: line, verifier: activeHumanActor)
+        source = next
+        appendCommit(message: "Verify AI proposal (line \(line))")
+        InterleafHaptics.success()
+        showToast("Verified by \(BibleCanon.formatActorDisplay(activeHumanActor))")
+    }
+
+    func addXref(anchorRef: String, targetRef: String, bidirectional: Bool) {
+        presetId = "saved"
+        source = LeafMutations.applyGuiXref(
+            source: source,
+            anchorRef: anchorRef,
+            targetRef: targetRef,
+            actor: activeHumanActor,
+            bidirectional: bidirectional
+        )
+        xrefCompare = nil
+        InterleafHaptics.success()
+        showToast("Added cross-reference to \(BibleCanon.humanRefLabel(targetRef))")
+    }
+
+    func markReadToday(ref: String) {
+        presetId = "saved"
+        let next = LeafMutations.applyGuiRead(source: source, ref: ref, actor: activeHumanActor)
+        if next != source {
+            source = next
+            InterleafHaptics.success()
+            showToast("Logged \(BibleCanon.humanRefLabel(ref)) read")
+        } else {
+            InterleafHaptics.soft()
+        }
+    }
+
+    func applyQuickRule(style: MarkStyle) {
+        guard let sel = selection, let draft = quickRule,
+              let info = StudyQueryEngine.describeQuickRule(draft, anchorRef: sel.canonical, translation: translation, corpus: corpus, doc: mergedDoc)
+        else { return }
+        presetId = "saved"
+        source = LeafMutations.applyRule(
+            source: source,
+            ruleName: info.name,
+            whereExpr: info.whereExpr,
+            style: style,
+            actor: activeHumanActor,
+            tags: info.tags
+        )
+        InterleafHaptics.detent()
+        showToast("Rule saved · \(info.matchCount) verses")
+    }
+
+    func pinOmniboxQueryAsRule(whereExpr: String, style: MarkStyle) {
+        let label = whereExpr.count > 36 ? String(whereExpr.prefix(36)) + "…" : whereExpr
+        presetId = "saved"
+        source = LeafMutations.applyRule(
+            source: source,
+            ruleName: label,
+            whereExpr: whereExpr,
+            style: style,
+            actor: activeHumanActor
+        )
+        openPanel = .none
+        InterleafHaptics.detent()
+        showToast("Pinned live rule")
+    }
+
+    func commitAuthor(_ raw: String) {
+        let slug = LeafMutations.sanitizeAuthorSlug(raw)
+        authorId = slug
+        if !slug.isEmpty {
+            presetId = "saved"
+            source = LeafMutations.updateHumanHeaderActor(in: source, actor: "human:\(slug)")
+            InterleafHaptics.success()
+        }
+    }
+
+    // MARK: - Formatting, Ordering, Presets & Snapshots
+
+    func formatSource() {
+        let formatted = InterleafFFI.formatDocument(source)
+        if !formatted.isEmpty && formatted != source {
+            presetId = "saved"
+            source = formatted
+            appendCommit(message: "Format canonically")
+            InterleafHaptics.success()
+            showToast("Formatted .leaf file")
+        } else {
+            InterleafHaptics.soft()
+        }
+    }
+
+    func applyOrder(_ mode: OrderMode) {
+        orderMode = mode
+        let ordered = InterleafFFI.orderDocument(source, mode: mode, commits: commits)
+        if !ordered.isEmpty && ordered != source {
+            presetId = "saved"
+            source = ordered
+            appendCommit(message: "Order script: \(mode.label)")
+            InterleafHaptics.select()
+            showToast("Ordered: \(mode.label)")
+        } else {
+            InterleafHaptics.select()
+        }
+    }
+
+    func applyDiagnosticFix(_ diag: Diagnostic) {
+        presetId = "saved"
+        source = LeafMutations.applyDiagnosticFix(source: source, diagnostic: diag, defaultActor: activeHumanActor)
+        InterleafHaptics.success()
+        showToast("Fixed \(diag.code)")
+    }
+
+    var isRouteBibleConnected: Bool {
+        accountGrant != nil
+    }
+
+    // MARK: - route.bible OAuth & Live Sync
+
+    func signInWithRouteBible() {
+        guard !accountAuthInFlight else { return }
+        accountAuthInFlight = true
+        accountError = nil
+        InterleafHaptics.tap()
+
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let grant = try await self.accountOAuth.signIn()
+                self.accountGrant = grant
+                self.accountAuthInFlight = false
+                self.accountError = nil
+                self.isAccountWorkspace = true
+                self.presetId = "account"
+                if self.authorId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    let slug = LeafMutations.sanitizeAuthorSlug(grant.userName)
+                    if !slug.isEmpty { self.authorId = slug }
+                }
+                self.accountSync.connect(grant: grant, initialBaseSource: nil)
+                InterleafHaptics.success()
+                self.showToast("Signed in as \(grant.userName)")
+            } catch let authErr as RouteBibleAuthError {
+                self.accountAuthInFlight = false
+                if case .cancelled = authErr {
+                    self.accountError = nil
+                } else {
+                    self.accountError = authErr.localizedDescription
+                    InterleafHaptics.warning()
+                }
+            } catch {
+                self.accountAuthInFlight = false
+                self.accountError = error.localizedDescription
+                InterleafHaptics.warning()
+            }
+        }
+    }
+
+    func openAccountWorkspace() {
+        guard let grant = accountGrant else { return }
+        InterleafHaptics.select()
+        isAccountWorkspace = true
+        presetId = "account"
+        accountSync.connect(grant: grant, initialBaseSource: nil)
+        Task { @MainActor [weak self] in
+            await self?.accountSync.fetchSnapshot()
+        }
+        showToast("Opened \(grant.userName)'s route.bible study")
+    }
+
+    func syncNowWithRouteBible() {
+        guard accountGrant != nil else { return }
+        InterleafHaptics.tap()
+        if isAccountWorkspace {
+            accountSync.flushPendingEdit()
+        }
+        Task { @MainActor [weak self] in
+            await self?.accountSync.fetchSnapshot()
+            self?.showToast("Synced with route.bible")
+        }
+    }
+
+    func signOutOfRouteBible() {
+        InterleafHaptics.warning()
+        isAccountWorkspace = false
+        accountGrant = nil
+        accountSyncStatus = .disconnected
+        accountRev = 0
+        accountStats = nil
+        accountError = nil
+        Task { @MainActor [weak self] in
+            await self?.accountSync.signOut()
+        }
+        showToast("Signed out of route.bible")
+    }
+
+    func flushAccountSync() {
+        guard accountGrant != nil, isAccountWorkspace else { return }
+        accountSync.flushPendingEdit()
+    }
+
+    func refreshAccountConnectionIfNeeded() {
+        guard let grant = accountGrant else { return }
+        if accountSyncStatus == .disconnected {
+            accountSync.connect(grant: grant, initialBaseSource: isAccountWorkspace ? source : nil)
+        } else if isAccountWorkspace {
+            Task { @MainActor [weak self] in
+                await self?.accountSync.fetchSnapshot()
+            }
+        }
+    }
+
+    private func handleAccountEvent(_ event: RouteBibleEvent) {
+        switch event {
+        case .status(let status, _, let userName):
+            accountSyncStatus = status
+            if let userName, let current = accountGrant, userName != current.userName {
+                let updated = RouteBibleGrant(
+                    origin: current.origin,
+                    accessToken: current.accessToken,
+                    refreshToken: current.refreshToken,
+                    expiresAt: current.expiresAt,
+                    userId: current.userId,
+                    userName: userName,
+                    scopes: current.scopes
+                )
+                accountGrant = updated
+                RouteBibleKeychain.save(updated)
+            }
+            if status == .connected {
+                accountError = nil
+            }
+
+        case .snapshot(let rev, let remoteSource, _, let userName, let stats):
+            accountRev = rev
+            accountStats = stats
+            accountError = nil
+            if let current = accountGrant, userName != current.userName {
+                let updated = RouteBibleGrant(
+                    origin: current.origin,
+                    accessToken: current.accessToken,
+                    refreshToken: current.refreshToken,
+                    expiresAt: current.expiresAt,
+                    userId: current.userId,
+                    userName: userName,
+                    scopes: current.scopes
+                )
+                accountGrant = updated
+                RouteBibleKeychain.save(updated)
+            }
+            if isAccountWorkspace && !remoteSource.isEmpty {
+                isApplyingRemoteSync = true
+                presetId = "account"
+                source = remoteSource
+                isApplyingRemoteSync = false
+            }
+
+        case .syncUpdate(let rev, let remoteSource, _, _, let isSelf, let stats):
+            accountRev = rev
+            if let stats { accountStats = stats }
+            accountError = nil
+            if isAccountWorkspace && !remoteSource.isEmpty {
+                // Never overwrite active Raw `.leaf` buffer on our own self-ack echo
+                if isSelf && viewMode == .raw { return }
+                let normLocal = source.replacingOccurrences(of: "\r\n", with: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+                let normRemote = remoteSource.replacingOccurrences(of: "\r\n", with: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+                if !isSelf || normLocal != normRemote {
+                    isApplyingRemoteSync = true
+                    presetId = "account"
+                    source = remoteSource
+                    isApplyingRemoteSync = false
+                }
+            }
+
+        case .error(let message):
+            accountError = message
+            if RouteBibleKeychain.load() == nil {
+                accountGrant = nil
+                accountSyncStatus = .disconnected
+                isAccountWorkspace = false
+            }
+        }
+    }
+
+    func startBlankStudy() {
+        if isRouteBibleConnected {
+            InterleafHaptics.warning()
+            showToast("Sign out of route.bible to start a blank local file")
+            return
+        }
+        let slug = LeafMutations.sanitizeAuthorSlug(authorId)
+        presetId = "saved"
+        layers = []
+        source = StudyPresets.makeBlankSource(authorSlug: slug.isEmpty ? "reader" : slug)
+        welcomeDismissed = true
+        appendCommit(message: "Started blank study")
+        InterleafHaptics.warning()
+        showToast("Started fresh .leaf file")
+    }
+
+    func appendCommit(message: String) {
+        let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if let latest = commits.first, latest.source == source && latest.layers == layers {
+            return
+        }
+        let commit = StudyCommit(
+            id: "c:\(Int(Date().timeIntervalSince1970)):\(UUID().uuidString.prefix(4))",
+            message: trimmed,
+            timestampSec: Int(Date().timeIntervalSince1970),
+            source: source,
+            layers: layers
+        )
+        commits.insert(commit, at: 0)
+        if commits.count > 40 { commits = Array(commits.prefix(40)) }
+        persistCommits()
+    }
+
+    func restoreCommit(_ commit: StudyCommit) {
+        if isRouteBibleConnected {
+            InterleafHaptics.warning()
+            showToast("Sign out of route.bible to restore local snapshots")
+            return
+        }
+        presetId = "saved"
+        layers = commit.layers
+        source = commit.source
+        appendCommit(message: "Restored: \(commit.message)")
+        InterleafHaptics.success()
+        showToast("Restored snapshot")
+    }
+
+    // MARK: - Import & Layers
+
+    func prepareImport(content: String, filename: String) {
+        let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            importError = "\"\(filename)\" is empty."
+            InterleafHaptics.warning()
+            return
+        }
+        let res = InterleafFFI.importToLeaf(content: content, filename: filename, by: activeHumanActor)
+        if res.source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            importError = res.warnings.first ?? "Could not detect Bible study annotations in \"\(filename)\"."
+            InterleafHaptics.warning()
+            return
+        }
+        importError = nil
+        InterleafHaptics.tap()
+        let defaultTag = res.format != "leaf" ? "#\(res.format.lowercased())" : ""
+        pendingImport = PendingImportState(
+            filename: filename,
+            format: res.format,
+            leafSource: res.source,
+            tag: defaultTag,
+            summary: res.summary,
+            warnings: res.warnings
+        )
+    }
+
+    func commitImportMerge() {
+        guard let pending = pendingImport else { return }
+        let tags = parseImportTags(pending.tag)
+        let tagged = tags.isEmpty
+            ? pending.leafSource
+            : InterleafFFI.combineDocuments([(pending.filename, pending.leafSource)], extraTags: tags, dedupe: true).source
+        let combined = InterleafFFI.combineDocuments(
+            [(Self.primaryFileName, source), (pending.filename, tagged)],
+            extraTags: [],
+            dedupe: true
+        ).source
+        if isRouteBibleConnected && isAccountWorkspace {
+            isApplyingRemoteSync = true
+            presetId = "account"
+            source = combined
+            isApplyingRemoteSync = false
+            accountSync.sendEdit(combined, forceUnion: true)
+        } else {
+            presetId = "saved"
+            source = combined
+        }
+        pendingImport = nil
+        appendCommit(message: "Merged \(pending.filename) (\(pending.format))")
+        InterleafHaptics.success()
+        showToast("Merged \(pending.filename)")
+    }
+
+    func commitImportLayer() {
+        guard let pending = pendingImport else { return }
+        let tags = parseImportTags(pending.tag)
+        let layerSource = tags.isEmpty
+            ? pending.leafSource
+            : InterleafFFI.combineDocuments([(pending.filename, pending.leafSource)], extraTags: tags, dedupe: true).source
+        let name = pending.filename.hasSuffix(".leaf")
+            ? pending.filename
+            : "\(pending.filename.components(separatedBy: ".").first ?? pending.filename).leaf"
+        layers.removeAll { $0.name == name }
+        layers.append(OverlayLayer(id: "layer:\(name)", name: name, source: layerSource, enabled: true))
+        pendingImport = nil
+        appendCommit(message: "Mounted layer \(name)")
+        InterleafHaptics.success()
+        showToast("Mounted layer \(name)")
+    }
+
+    func commitImportReplace() {
+        if isRouteBibleConnected {
+            InterleafHaptics.warning()
+            showToast("Use Merge while synced with route.bible")
+            return
+        }
+        guard let pending = pendingImport else { return }
+        let tags = parseImportTags(pending.tag)
+        let nextSource = tags.isEmpty
+            ? pending.leafSource
+            : InterleafFFI.combineDocuments([(pending.filename, pending.leafSource)], extraTags: tags, dedupe: true).source
+        presetId = "saved"
+        source = nextSource
+        pendingImport = nil
+        appendCommit(message: "Replaced with \(pending.filename)")
+        InterleafHaptics.success()
+        showToast("Replaced study file")
+    }
+
+    func toggleLayer(_ id: String) {
+        if let idx = layers.firstIndex(where: { $0.id == id }) {
+            layers[idx].enabled.toggle()
+            InterleafHaptics.select()
+        }
+    }
+
+    func removeLayer(_ id: String) {
+        layers.removeAll { $0.id == id }
+        InterleafHaptics.warning()
+    }
+
+    func foldLayerIntoPrimary(_ id: String) {
+        guard let layer = layers.first(where: { $0.id == id }) else { return }
+        let combined = InterleafFFI.combineDocuments(
+            [(Self.primaryFileName, source), (layer.name, layer.source)],
+            extraTags: [],
+            dedupe: true
+        ).source
+        layers.removeAll { $0.id == id }
+        if isRouteBibleConnected && isAccountWorkspace {
+            isApplyingRemoteSync = true
+            presetId = "account"
+            source = combined
+            isApplyingRemoteSync = false
+            accountSync.sendEdit(combined, forceUnion: true)
+        } else {
+            presetId = "saved"
+            source = combined
+        }
+        appendCommit(message: "Folded layer \(layer.name)")
+        InterleafHaptics.success()
+        showToast("Merged \(layer.name) into study.leaf")
+    }
+
+    func pushOmniHistory(_ query: String) {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return }
+        omniHistory.removeAll { $0 == q }
+        omniHistory.insert(q, at: 0)
+        if omniHistory.count > 8 { omniHistory = Array(omniHistory.prefix(8)) }
+        persistState()
+    }
+
+    func clearOmniHistory() {
+        omniHistory = []
+        persistState()
+    }
+
+    func showToast(_ message: String) {
+        toastDismissTask?.cancel()
+        toastMessage = message
+        toastDismissTask = Task {
+            try? await Task.sleep(for: .seconds(2.2))
+            if !Task.isCancelled {
+                toastMessage = nil
+            }
+        }
+    }
+
+    private func parseImportTags(_ raw: String) -> [String] {
+        raw.split(whereSeparator: { $0.isWhitespace || $0 == "," }).compactMap { tok in
+            let cleaned = tok.trimmingCharacters(in: CharacterSet(charactersIn: "#"))
+                .lowercased()
+                .replacingOccurrences(of: #"[^a-z0-9_-]+"#, with: "-", options: .regularExpression)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+            return cleaned.isEmpty ? nil : "#\(cleaned)"
+        }
+    }
+
+    // MARK: - Local Persistence
+
+    private var documentsDir: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+    }
+
+    private struct SavedPrefs: Codable {
+        var presetId: String
+        var currentChapter: String
+        var translation: BibleTranslation
+        var v11n: VersificationMode
+        var layout: ReaderLayout
+        var marginNotes: MarginNotesMode
+        var fontFamily: ReaderFontFamily
+        var theme: ReaderTheme
+        var authorId: String
+        var welcomeDismissed: Bool
+        var omniHistory: [String]
+        var isAccountWorkspace: Bool?
+    }
+
+    private func persistState() {
+        let leafURL = documentsDir.appendingPathComponent(Self.primaryFileName)
+        try? source.write(to: leafURL, atomically: true, encoding: .utf8)
+
+        let layersURL = documentsDir.appendingPathComponent(Self.layersFileName)
+        if let data = try? JSONEncoder().encode(layers) {
+            try? data.write(to: layersURL, options: .atomic)
+        }
+
+        let prefs = SavedPrefs(
+            presetId: presetId,
+            currentChapter: currentChapter,
+            translation: translation,
+            v11n: v11n,
+            layout: layout,
+            marginNotes: marginNotes,
+            fontFamily: fontFamily,
+            theme: theme,
+            authorId: authorId,
+            welcomeDismissed: welcomeDismissed,
+            omniHistory: omniHistory,
+            isAccountWorkspace: isAccountWorkspace
+        )
+        if let data = try? JSONEncoder().encode(prefs) {
+            UserDefaults.standard.set(data, forKey: Self.prefsKey)
+        }
+    }
+
+    private func persistCommits() {
+        let url = documentsDir.appendingPathComponent(Self.commitsFileName)
+        if let data = try? JSONEncoder().encode(commits) {
+            try? data.write(to: url, options: .atomic)
+        }
+    }
+
+    private func loadPersistedState() {
+        let leafURL = documentsDir.appendingPathComponent(Self.primaryFileName)
+        if let savedSource = try? String(contentsOf: leafURL, encoding: .utf8), !savedSource.isEmpty {
+            self.source = savedSource
+        }
+
+        let layersURL = documentsDir.appendingPathComponent(Self.layersFileName)
+        if let data = try? Data(contentsOf: layersURL),
+           let decoded = try? JSONDecoder().decode([OverlayLayer].self, from: data) {
+            self.layers = decoded
+        }
+
+        let commitsURL = documentsDir.appendingPathComponent(Self.commitsFileName)
+        if let data = try? Data(contentsOf: commitsURL),
+           let decoded = try? JSONDecoder().decode([StudyCommit].self, from: data) {
+            self.commits = decoded
+        }
+
+        if let data = UserDefaults.standard.data(forKey: Self.prefsKey),
+           let prefs = try? JSONDecoder().decode(SavedPrefs.self, from: data) {
+            self.presetId = prefs.presetId
+            self.currentChapter = prefs.currentChapter
+            self.visibleChapters = Self.initialStream(around: prefs.currentChapter)
+            self.translation = prefs.translation
+            self.v11n = prefs.v11n
+            self.layout = prefs.layout
+            self.marginNotes = prefs.marginNotes
+            self.fontFamily = prefs.fontFamily
+            self.theme = prefs.theme
+            self.authorId = prefs.authorId
+            self.welcomeDismissed = prefs.welcomeDismissed
+            self.omniHistory = prefs.omniHistory
+            self.isAccountWorkspace = prefs.isAccountWorkspace ?? false
+
+            // Migrate any legacy unedited sample study preset to a clean personal `.leaf` study
+            if StudyPresets.legacySampleIds.contains(prefs.presetId) {
+                let slug = LeafMutations.sanitizeAuthorSlug(prefs.authorId)
+                self.presetId = "personal"
+                self.source = StudyPresets.makeBlankSource(authorSlug: slug.isEmpty ? "reader" : slug)
+                self.currentChapter = "GEN.1"
+                self.visibleChapters = Self.initialStream(around: "GEN.1")
+            }
+        }
+    }
+}

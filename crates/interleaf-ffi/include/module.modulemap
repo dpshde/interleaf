@@ -1,0 +1,4 @@
+module InterleafCoreFFI {
+    header "interleaf_ffi.h"
+    export *
+}

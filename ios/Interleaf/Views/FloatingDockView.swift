@@ -1,0 +1,517 @@
+import SwiftUI
+
+/// Layer 0 — Whisper-quiet iOS 26 Liquid Glass floating bottom pill + sibling Reader/Raw FAB.
+/// Book/Chapter picker and Display (`Aa`) settings open as native iOS bottom sheets from `RootReaderView`.
+struct FloatingDockView: View {
+    @Bindable var store: ReaderStore
+    @Namespace private var glassNamespace
+
+    var body: some View {
+        let p = store.palette
+
+        GlassEffectContainer(spacing: 10) {
+            HStack(spacing: 10) {
+                // Main Reader Pill — Native iOS 26 interactive Liquid Glass capsule
+                HStack(spacing: 2) {
+                    // Vermilion Interleaf brand mark -> route.bible sync & personal study menu
+                    Menu {
+                        if let grant = store.accountGrant {
+                            Section("route.bible · \(grant.userName)") {
+                                Button {
+                                    store.syncNowWithRouteBible()
+                                } label: {
+                                    Label("Sync now (\(store.accountSyncStatus.label))", systemImage: "arrow.triangle.2.circlepath")
+                                }
+                                Button(role: .destructive) {
+                                    store.signOutOfRouteBible()
+                                } label: {
+                                    Label("Sign out of route.bible", systemImage: "rectangle.portrait.and.arrow.right")
+                                }
+                            }
+                        } else {
+                            Button {
+                                store.signInWithRouteBible()
+                            } label: {
+                                Label("Sign in with route.bible", systemImage: "person.crop.circle.badge.plus")
+                            }
+                            Divider()
+                            Button {
+                                store.startBlankStudy()
+                            } label: {
+                                Label("New blank .leaf study", systemImage: "doc.badge.plus")
+                            }
+                        }
+                    } label: {
+                        InterleafBrandMark(size: 22)
+                            .frame(width: 40, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Interleaf account and study menu")
+
+                    // Passage selector button (`Romans 8`) -> Native Chapter Sheet
+                    Button {
+                        InterleafHaptics.tap()
+                        store.chapterPickerBook = nil
+                        store.openPanel = .chapter
+                    } label: {
+                        Text(BibleCanon.humanRefLabel(store.currentChapter))
+                            .font(InterleafFonts.ui(14, weight: .semibold))
+                            .foregroundStyle(store.openPanel == .chapter ? p.accent : p.ink)
+                            .lineLimit(1)
+                            .padding(.horizontal, 10)
+                            .frame(height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Choose book and chapter, currently \(BibleCanon.humanRefLabel(store.currentChapter))")
+
+                    // Subtle hairline separator
+                    Rectangle()
+                        .fill(p.border)
+                        .frame(width: 1, height: 18)
+                        .padding(.horizontal, 2)
+                        .allowsHitTesting(false)
+
+                    // `Aa` Display Settings button -> Native Display Sheet
+                    Button {
+                        InterleafHaptics.tap()
+                        store.openPanel = .display
+                    } label: {
+                        Text("Aa")
+                            .font(InterleafFonts.serif(15.5, weight: .medium))
+                            .foregroundStyle(store.openPanel == .display ? p.accent : p.inkSoft)
+                            .frame(width: 40, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Display and translation settings")
+
+                    // Study Controls (Files, History, JSON, Skill)
+                    Button {
+                        InterleafHaptics.tap()
+                        store.openPanel = .controls
+                    } label: {
+                        ZStack(alignment: .topTrailing) {
+                            Image(systemName: "slider.horizontal.3")
+                                .font(.system(size: 15, weight: .medium))
+                                .foregroundStyle(store.openPanel == .controls ? p.accent : p.inkSoft)
+                                .frame(width: 40, height: 44)
+                            if store.diagnosticErrorCount > 0 {
+                                Circle()
+                                    .fill(p.guide)
+                                    .frame(width: 6, height: 6)
+                                    .offset(x: -7, y: 11)
+                            }
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Study controls, files, history, and JSON")
+
+                    // Omnibox Search button
+                    Button {
+                        InterleafHaptics.medium()
+                        store.openPanel = .omnibox
+                    } label: {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundStyle(p.inkSoft)
+                            .frame(width: 40, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Search passages, notes, and Strong's")
+                }
+                .padding(.horizontal, 6)
+                .frame(height: 50)
+                .glassEffect(.regular.interactive(), in: .capsule)
+                .glassEffectID("readerPill", in: glassNamespace)
+
+                // Sibling Circular Native Liquid Glass FAB: Toggles Reader <-> Raw `.leaf`
+                Button {
+                    InterleafHaptics.medium()
+                    withAnimation(.spring(duration: 0.32, bounce: 0.14)) {
+                        store.openPanel = .none
+                        store.viewMode = store.viewMode == .raw ? .reader : .raw
+                    }
+                } label: {
+                    Image(systemName: store.viewMode == .raw ? "book" : "chevron.left.forwardslash.chevron.right")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(store.viewMode == .raw ? p.accent : p.inkSoft)
+                        .contentTransition(.symbolEffect(.replace))
+                        .frame(width: 50, height: 50)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .glassEffect(.regular.interactive(), in: .circle)
+                .glassEffectID("modeFab", in: glassNamespace)
+                .accessibilityLabel(store.viewMode == .raw ? "Switch to Reader view" : "Switch to Raw .leaf view")
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.bottom, 8)
+    }
+}
+
+// MARK: - Native Book & Chapter Navigation Sheet
+
+struct ChapterPickerSheetView: View {
+    @Bindable var store: ReaderStore
+
+    var body: some View {
+        let p = store.palette
+        let currentBookCode = String(store.currentChapter.split(separator: ".").first ?? "")
+        let pickedBook = store.chapterPickerBook.flatMap { BibleCanon.bookByCode[$0] }
+
+        NavigationStack {
+            Group {
+                if let pickedBook {
+                    ScrollView {
+                        let cols = Array(repeating: GridItem(.flexible(), spacing: 8), count: 6)
+                        LazyVGrid(columns: cols, spacing: 8) {
+                            ForEach(1...pickedBook.chapters, id: \.self) { num in
+                                let ref = "\(pickedBook.code).\(num)"
+                                let isActive = store.currentChapter == ref
+                                let isRead = !(store.readsByChapter[ref]?.isEmpty ?? true)
+                                Button {
+                                    InterleafHaptics.select()
+                                    store.selectChapter(ref)
+                                } label: {
+                                    ZStack(alignment: .bottom) {
+                                        Text("\(num)")
+                                            .font(InterleafFonts.ui(15.5, weight: isActive ? .bold : .medium))
+                                            .monospacedDigit()
+                                            .foregroundStyle(isActive ? p.accent : p.ink)
+                                            .frame(maxWidth: .infinity)
+                                            .frame(height: 46)
+                                            .background(
+                                                isActive ? p.accentSoft : p.cardBg,
+                                                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                            )
+                                            .overlay(
+                                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                                    .stroke(isActive ? p.accent.opacity(0.45) : p.cardBorder, lineWidth: 1)
+                                            )
+                                        if isRead {
+                                            Circle()
+                                                .fill(p.ok)
+                                                .frame(width: 4.5, height: 4.5)
+                                                .padding(.bottom, 5)
+                                        }
+                                    }
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(16)
+                    }
+                } else {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 20) {
+                            bookGridGroup(title: "OLD TESTAMENT", books: BibleCanon.otBooks, currentBookCode: currentBookCode, palette: p)
+                            bookGridGroup(title: "NEW TESTAMENT", books: BibleCanon.ntBooks, currentBookCode: currentBookCode, palette: p)
+                        }
+                        .padding(16)
+                    }
+                }
+            }
+            .background(p.sheetBg.ignoresSafeArea())
+            .navigationTitle(pickedBook?.name ?? "Books")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                if pickedBook != nil {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button {
+                            InterleafHaptics.soft()
+                            withAnimation(.easeOut(duration: 0.16)) {
+                                store.chapterPickerBook = nil
+                            }
+                        } label: {
+                            Image(systemName: "chevron.left")
+                        }
+                        .accessibilityLabel("All books")
+                    }
+                } else {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button {
+                            InterleafHaptics.medium()
+                            store.chapterPickerBook = nil
+                            store.openPanel = .omnibox
+                        } label: {
+                            Image(systemName: "magnifyingglass")
+                        }
+                        .accessibilityLabel("Search passages and queries")
+                    }
+                }
+            }
+        }
+        .tint(p.accent)
+        .preferredColorScheme(store.theme.colorScheme)
+    }
+
+    @ViewBuilder
+    private func bookGridGroup(title: String, books: [BookMeta], currentBookCode: String, palette p: ThemePalette) -> some View {
+        let cols = Array(repeating: GridItem(.flexible(), spacing: 7), count: 3)
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title)
+                .font(InterleafFonts.ui(11, weight: .semibold))
+                .tracking(0.6)
+                .foregroundStyle(p.inkFaint)
+                .padding(.leading, 4)
+
+            LazyVGrid(columns: cols, spacing: 7) {
+                ForEach(books) { bk in
+                    let isCurrent = bk.code == currentBookCode
+                    let hasRead = (1...bk.chapters).contains { !(store.readsByChapter["\(bk.code).\($0)"]?.isEmpty ?? true) }
+                    Button {
+                        InterleafHaptics.select()
+                        if bk.chapters == 1 {
+                            store.selectChapter("\(bk.code).1")
+                        } else {
+                            withAnimation(.easeOut(duration: 0.16)) {
+                                store.chapterPickerBook = bk.code
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(bk.name)
+                                .font(InterleafFonts.ui(13.5, weight: isCurrent ? .semibold : .medium))
+                                .foregroundStyle(isCurrent ? p.accentInk : p.ink)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                            Spacer(minLength: 2)
+                            if hasRead {
+                                Circle()
+                                    .fill(p.ok)
+                                    .frame(width: 4.5, height: 4.5)
+                            }
+                        }
+                        .padding(.horizontal, 10)
+                        .frame(height: 38)
+                        .background(
+                            isCurrent ? p.accentSoft : p.cardBg,
+                            in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .stroke(isCurrent ? p.accent.opacity(0.4) : p.cardBorder, lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Native Display Settings (`Aa`) Sheet
+
+struct DisplaySettingsSheetView: View {
+    @Bindable var store: ReaderStore
+    @Binding var detent: PresentationDetent
+    @State private var authorDraft: String = ""
+    @FocusState private var authorFocused: Bool
+
+    var body: some View {
+        let p = store.palette
+
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 14) {
+                    // Grouped reading typography & appearance card with Liquid Glass segmented controls
+                    VStack(spacing: 0) {
+                        nativeSettingRow("Translation", palette: p) {
+                            LiquidGlassSegmentedControl(
+                                selection: $store.translation,
+                                palette: p,
+                                height: 34,
+                                options: [
+                                    (.bsb, { Text("BSB") }),
+                                    (.kjv, { Text("KJV") }),
+                                ]
+                            )
+                            .frame(width: 176)
+                        }
+                        rowDivider(palette: p)
+
+                        nativeSettingRow("Layout", palette: p) {
+                            LiquidGlassSegmentedControl(
+                                selection: $store.layout,
+                                palette: p,
+                                height: 34,
+                                options: [
+                                    (.paragraph, { Image(systemName: "text.alignleft") }),
+                                    (.vbv, { Image(systemName: "list.bullet") }),
+                                ]
+                            )
+                            .frame(width: 176)
+                        }
+                        rowDivider(palette: p)
+
+                        nativeSettingRow("Notes", palette: p) {
+                            LiquidGlassSegmentedControl(
+                                selection: $store.marginNotes,
+                                palette: p,
+                                height: 34,
+                                options: [
+                                    (.markers, { Text("Compact") }),
+                                    (.preview, { Text("Inline") }),
+                                ]
+                            )
+                            .frame(width: 176)
+                        }
+                        rowDivider(palette: p)
+
+                        nativeSettingRow("Typeface", palette: p) {
+                            LiquidGlassSegmentedControl(
+                                selection: $store.fontFamily,
+                                palette: p,
+                                height: 34,
+                                options: [
+                                    (.serif, { Text("Serif") }),
+                                    (.sans, { Text("Sans") }),
+                                ]
+                            )
+                            .frame(width: 176)
+                        }
+                        rowDivider(palette: p)
+
+                        nativeSettingRow("Theme", palette: p) {
+                            LiquidGlassSegmentedControl(
+                                selection: $store.theme,
+                                palette: p,
+                                height: 34,
+                                options: [
+                                    (.paper, { Image(systemName: "sun.max") }),
+                                    (.ink, { Image(systemName: "moon") }),
+                                ]
+                            )
+                            .frame(width: 176)
+                        }
+
+                        if store.currentChapter == "PSA.51" {
+                            rowDivider(palette: p)
+                            nativeSettingRow("Numbering", palette: p) {
+                                LiquidGlassSegmentedControl(
+                                    selection: $store.v11n,
+                                    palette: p,
+                                    height: 34,
+                                    options: [
+                                        (.eng, { Text("English") }),
+                                        (.org, { Text("Hebrew +2") }),
+                                    ]
+                                )
+                                .frame(width: 176)
+                            }
+                        }
+                    }
+                    .background(p.cardBg, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .stroke(p.cardBorder, lineWidth: 1)
+                    )
+
+                    // Grouped Author & History card
+                    VStack(spacing: 0) {
+                        nativeSettingRow("Author", palette: p) {
+                            TextField(
+                                BibleCanon.formatActorDisplay(store.activeHumanActor),
+                                text: $authorDraft
+                            )
+                            .font(InterleafFonts.mono(13.5))
+                            .foregroundStyle(p.ink)
+                            .multilineTextAlignment(.trailing)
+                            .tint(p.accent)
+                            .autocorrectionDisabled()
+                            .textInputAutocapitalization(.never)
+                            .submitLabel(.done)
+                            .focused($authorFocused)
+                            .onSubmit {
+                                store.commitAuthor(authorDraft)
+                                authorFocused = false
+                            }
+                            .frame(maxWidth: 176)
+                        }
+                        rowDivider(palette: p)
+
+                        Button {
+                            InterleafHaptics.tap()
+                            authorFocused = false
+                            store.controlsTab = .history
+                            store.openPanel = .controls
+                        } label: {
+                            nativeSettingRow("Snapshots", palette: p) {
+                                HStack(spacing: 6) {
+                                    Text("\(store.commits.count)")
+                                        .font(InterleafFonts.mono(13, weight: .medium))
+                                        .monospacedDigit()
+                                        .foregroundStyle(p.inkSoft)
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundStyle(p.inkFaint)
+                                }
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .background(p.cardBg, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .stroke(p.cardBorder, lineWidth: 1)
+                    )
+                }
+                .padding(16)
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .background(p.sheetBg.ignoresSafeArea())
+            .navigationTitle("Display")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("Done") {
+                        InterleafHaptics.soft()
+                        store.commitAuthor(authorDraft)
+                        authorFocused = false
+                    }
+                    .font(InterleafFonts.ui(14, weight: .semibold))
+                    .foregroundStyle(p.accent)
+                }
+            }
+        }
+        .tint(p.accent)
+        .preferredColorScheme(store.theme.colorScheme)
+        .onAppear {
+            authorDraft = store.authorId
+        }
+        .onChange(of: authorFocused) { _, focused in
+            if focused {
+                withAnimation(.easeOut(duration: 0.2)) {
+                    detent = .large
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func nativeSettingRow<Content: View>(_ label: String, palette p: ThemePalette, @ViewBuilder content: () -> Content) -> some View {
+        HStack(spacing: 12) {
+            Text(label)
+                .font(InterleafFonts.ui(15, weight: .regular))
+                .foregroundStyle(p.ink)
+            Spacer(minLength: 8)
+            content()
+        }
+        .padding(.horizontal, 14)
+        .frame(minHeight: 48)
+    }
+
+    @ViewBuilder
+    private func rowDivider(palette p: ThemePalette) -> some View {
+        Rectangle()
+            .fill(p.border.opacity(0.65))
+            .frame(height: 0.5)
+            .padding(.leading, 14)
+    }
+}

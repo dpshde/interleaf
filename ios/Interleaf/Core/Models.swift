@@ -1,0 +1,466 @@
+import Foundation
+
+enum ActorKind: String, Codable, Sendable, Hashable {
+    case human
+    case source
+    case ai
+    case group
+    case rule
+}
+
+enum BlameStatus: String, Codable, Sendable, Hashable {
+    case verified
+    case proposed
+}
+
+enum MarkStyle: String, CaseIterable, Codable, Sendable, Hashable {
+    case gold
+    case blue
+    case green
+    case pink
+    case purple
+    case orange
+    case underline
+
+    static let quickSwatches: [MarkStyle] = [.gold, .blue, .green, .pink, .underline]
+}
+
+enum XrefRel: String, CaseIterable, Codable, Sendable, Hashable {
+    case quotes
+    case alludes
+    case fulfills
+    case parallel
+    case contrasts
+    case see
+}
+
+enum OrderMode: String, CaseIterable, Codable, Sendable, Identifiable {
+    case canonical
+    case chronological
+    case recent
+    case dateAdded = "date-added"
+    case dateModified = "date-modified"
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .canonical: return "Canonical"
+        case .chronological: return "Chronological"
+        case .recent: return "Recent"
+        case .dateAdded: return "Date added"
+        case .dateModified: return "Date modified"
+        }
+    }
+}
+
+struct Blame: Codable, Sendable, Hashable {
+    let by: String
+    let actorKind: ActorKind
+    let actorId: String
+    let status: BlameStatus
+    let verifiedBy: String?
+    let verifiedDate: String?
+    let date: String?
+
+    var isUnverifiedAi: Bool {
+        (actorKind == .ai || status == .proposed) && verifiedBy == nil
+    }
+
+    var isVerifiedAi: Bool {
+        actorKind == .ai && verifiedBy != nil
+    }
+}
+
+struct MarkArtifact: Codable, Sendable, Hashable, Identifiable {
+    let id: String
+    let line: Int
+    let endLine: Int
+    let ref: String
+    let style: MarkStyle
+    let quote: String?
+    let tr: String?
+    var tags: [String]
+    var computedTags: [String]?
+    let blame: Blame
+    let sourceFile: String?
+    let ruleName: String?
+    let matchedStrongs: [String]?
+}
+
+struct XrefArtifact: Codable, Sendable, Hashable, Identifiable {
+    let id: String
+    let line: Int
+    let endLine: Int
+    let from: String
+    let to: String
+    let bidirectional: Bool
+    let rel: String
+    let blame: Blame
+    let sourceFile: String?
+}
+
+struct NoteArtifact: Codable, Sendable, Hashable, Identifiable {
+    let id: String
+    let line: Int
+    let endLine: Int
+    let ref: String
+    let text: String
+    let outlineLines: [String]?
+    let inlineRefs: [String]
+    var tags: [String]
+    var computedTags: [String]?
+    let blame: Blame
+    let sourceFile: String?
+}
+
+struct ReadArtifact: Codable, Sendable, Hashable, Identifiable {
+    let id: String
+    let line: Int
+    let endLine: Int
+    let ref: String
+    let date: String
+    let plan: String?
+    let tr: String?
+    let blame: Blame
+    let sourceFile: String?
+}
+
+enum Artifact: Codable, Sendable, Hashable, Identifiable {
+    case mark(MarkArtifact)
+    case xref(XrefArtifact)
+    case note(NoteArtifact)
+    case read(ReadArtifact)
+
+    var id: String {
+        switch self {
+        case .mark(let m): return m.id
+        case .xref(let x): return x.id
+        case .note(let n): return n.id
+        case .read(let r): return r.id
+        }
+    }
+
+    var kind: String {
+        switch self {
+        case .mark: return "mark"
+        case .xref: return "xref"
+        case .note: return "note"
+        case .read: return "read"
+        }
+    }
+
+    var ref: String {
+        switch self {
+        case .mark(let m): return m.ref
+        case .xref(let x): return x.from
+        case .note(let n): return n.ref
+        case .read(let r): return r.ref
+        }
+    }
+
+    var line: Int {
+        switch self {
+        case .mark(let m): return m.line
+        case .xref(let x): return x.line
+        case .note(let n): return n.line
+        case .read(let r): return r.line
+        }
+    }
+
+    var endLine: Int {
+        switch self {
+        case .mark(let m): return m.endLine
+        case .xref(let x): return x.endLine
+        case .note(let n): return n.endLine
+        case .read(let r): return r.endLine
+        }
+    }
+
+    var blame: Blame {
+        switch self {
+        case .mark(let m): return m.blame
+        case .xref(let x): return x.blame
+        case .note(let n): return n.blame
+        case .read(let r): return r.blame
+        }
+    }
+
+    var sourceFile: String? {
+        switch self {
+        case .mark(let m): return m.sourceFile
+        case .xref(let x): return x.sourceFile
+        case .note(let n): return n.sourceFile
+        case .read(let r): return r.sourceFile
+        }
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case kind
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let kind = try container.decode(String.self, forKey: .kind)
+        switch kind {
+        case "mark":
+            self = .mark(try MarkArtifact(from: decoder))
+        case "xref":
+            self = .xref(try XrefArtifact(from: decoder))
+        case "note":
+            self = .note(try NoteArtifact(from: decoder))
+        case "read":
+            self = .read(try ReadArtifact(from: decoder))
+        default:
+            throw DecodingError.dataCorruptedError(forKey: .kind, in: container, debugDescription: "Unknown artifact kind: \(kind)")
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        switch self {
+        case .mark(let m): try m.encode(to: encoder)
+        case .xref(let x): try x.encode(to: encoder)
+        case .note(let n): try n.encode(to: encoder)
+        case .read(let r): try r.encode(to: encoder)
+        }
+    }
+}
+
+struct ChainDef: Codable, Sendable, Hashable, Identifiable {
+    var id: String { "\(name):\(line)" }
+    let name: String
+    let line: Int
+    let endLine: Int
+    let refs: [String]
+    let rel: String
+    let blame: Blame
+    let sourceFile: String?
+}
+
+struct RuleDef: Codable, Sendable, Hashable, Identifiable {
+    var id: String { "\(name):\(line)" }
+    let name: String
+    let line: Int
+    let endLine: Int
+    let whereExpr: String
+    let style: MarkStyle?
+    let tags: [String]
+    let applyTags: [String]
+    let blame: Blame
+    let sourceFile: String?
+}
+
+struct Diagnostic: Codable, Sendable, Hashable, Identifiable {
+    var id: String { "\(line):\(code):\(message)" }
+    let line: Int
+    let severity: String
+    let code: String
+    let message: String
+    let sourceFile: String?
+
+    var fixLabel: String? {
+        switch code {
+        case "E001": return "Add 'by human:reader'"
+        case "E003": return "Remove illegal status"
+        case "W005": return "Remove redundant status"
+        case "W002": return "Remove file-level translation"
+        case "W003": return "Normalize reference"
+        default: return nil
+        }
+    }
+}
+
+struct DocHeader: Codable, Sendable, Hashable {
+    let title: String?
+    let v11n: String
+    let by: String?
+    let date: String?
+}
+
+struct ParsedDocument: Codable, Sendable, Hashable {
+    let header: DocHeader
+    let artifacts: [Artifact]
+    let chains: [ChainDef]
+    let rules: [RuleDef]
+    let diagnostics: [Diagnostic]
+
+    static let empty = ParsedDocument(
+        header: DocHeader(title: nil, v11n: "eng", by: nil, date: nil),
+        artifacts: [],
+        chains: [],
+        rules: [],
+        diagnostics: []
+    )
+}
+
+struct CoreQueryBlame: Codable, Sendable, Hashable {
+    let by: String
+    let status: String
+    let verifiedBy: String?
+}
+
+struct CoreQueryItem: Codable, Sendable, Hashable, Identifiable {
+    var id: String { "\(kind):\(ref):\(toRef ?? ""):\(line ?? -1):\(title)" }
+    let kind: String
+    let ref: String
+    let toRef: String?
+    let title: String
+    let snippet: String
+    let style: String?
+    let rel: String?
+    let date: String?
+    let blame: CoreQueryBlame?
+    let groupKey: String
+    let file: String?
+    let line: Int?
+}
+
+struct CoreQueryResult: Codable, Sendable {
+    let ok: Bool
+    let error: String?
+    let target: String
+    let groupBy: String?
+    let total: Int
+    let count: Int
+    let items: [CoreQueryItem]
+}
+
+struct ImportLeafResult: Codable, Sendable {
+    let format: String
+    let source: String
+    let importedMarks: Int
+    let importedNotes: Int
+    let importedXrefs: Int
+    let importedReads: Int
+    let skipped: Int
+    let warnings: [String]
+
+    var totalImported: Int {
+        importedMarks + importedNotes + importedXrefs + importedReads
+    }
+
+    var summary: String {
+        var parts: [String] = []
+        if importedMarks > 0 { parts.append("\(importedMarks) mark\(importedMarks == 1 ? "" : "s")") }
+        if importedNotes > 0 { parts.append("\(importedNotes) note\(importedNotes == 1 ? "" : "s")") }
+        if importedXrefs > 0 { parts.append("\(importedXrefs) xref\(importedXrefs == 1 ? "" : "s")") }
+        if importedReads > 0 { parts.append("\(importedReads) read\(importedReads == 1 ? "" : "s")") }
+        return parts.isEmpty ? "No annotations detected" : parts.joined(separator: " · ")
+    }
+}
+
+struct CombineDocumentsResult: Codable, Sendable {
+    let source: String
+    let added: Int
+    let skippedDuplicates: Int
+    let filesMerged: Int
+}
+
+struct OverlayLayer: Codable, Sendable, Hashable, Identifiable {
+    let id: String
+    let name: String
+    let source: String
+    var enabled: Bool
+}
+
+struct StudyCommit: Codable, Sendable, Hashable, Identifiable {
+    let id: String
+    let message: String
+    let timestampSec: Int
+    let source: String
+    let layers: [OverlayLayer]
+}
+
+struct StudyPreset: Sendable, Identifiable {
+    let id: String
+    let label: String
+    let chapter: String
+    let defaultQuery: String
+    let source: String
+}
+
+enum LeafTokenKind: Sendable, Hashable {
+    case plain
+    case comment
+    case headerKw
+    case anchor
+    case kw
+    case op
+    case ref
+    case strongs
+    case string
+    case regex
+    case tag
+    case styleGold
+    case styleBlue
+    case styleGreen
+    case stylePink
+    case stylePurple
+    case styleOrange
+    case styleUnderline
+    case bracket
+    case blameAi
+    case blameHuman
+    case blameSource
+    case date
+}
+
+struct HighlightToken: Sendable, Hashable {
+    let kind: LeafTokenKind
+    let text: String
+}
+
+struct TouchEvent: Sendable, Hashable, Identifiable {
+    var id: String { "\(date):\(kind):\(plan ?? "")" }
+    let date: String
+    let kind: String
+    let plan: String?
+}
+
+struct TouchDateSummary: Sendable, Hashable, Identifiable {
+    var id: String { date }
+    let date: String
+    let label: String
+    let summary: String
+}
+
+struct ChainHop: Sendable, Hashable, Identifiable {
+    var id: String { name }
+    let name: String
+    let prev: String?
+    let next: String?
+}
+
+struct XrefCompareTarget: Sendable, Hashable, Identifiable {
+    var id: String { "\(anchorRef)->\(targetRef)" }
+    let anchorRef: String
+    let targetRef: String
+}
+
+enum QuickRuleMode: String, CaseIterable, Sendable {
+    case strongs
+    case phrase
+}
+
+enum QuickRuleScope: String, CaseIterable, Sendable {
+    case all
+    case book
+    case chapter
+}
+
+struct QuickRuleDraft: Sendable, Hashable {
+    var mode: QuickRuleMode
+    var strongsCode: String?
+    var phrase: String?
+    var scope: QuickRuleScope
+}
+
+struct PendingImportState: Sendable, Identifiable {
+    let id = UUID()
+    let filename: String
+    let format: String
+    let leafSource: String
+    var tag: String
+    let summary: String
+    let warnings: [String]
+}

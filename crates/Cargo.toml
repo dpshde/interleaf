@@ -4,6 +4,7 @@ members = [
     "interleaf-core",
     "interleaf-import",
     "interleaf-wasm",
+    "interleaf-ffi",
 ]
 
 [profile.release]

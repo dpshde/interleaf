@@ -1,0 +1,278 @@
+import XCTest
+@testable import Interleaf
+
+final class InterleafTests: XCTestCase {
+    func testParseAndFormatPresetDocument() {
+        let doc = InterleafFFI.parseDocument(DebugPreviewFixtures.romans8.source)
+        XCTAssertEqual(doc.header.by, "human:dylan")
+        XCTAssertEqual(doc.header.v11n, "eng")
+        XCTAssertTrue(doc.diagnostics.isEmpty, "Initial fixture should have zero diagnostics")
+        XCTAssertFalse(doc.artifacts.isEmpty)
+        XCTAssertEqual(doc.chains.count, 1)
+        XCTAssertEqual(doc.rules.count, 1)
+
+        let formattedOnce = InterleafFFI.formatDocument(DebugPreviewFixtures.romans8.source)
+        let formattedTwice = InterleafFFI.formatDocument(formattedOnce)
+        XCTAssertEqual(formattedOnce, formattedTwice, "Formatter must be idempotent")
+    }
+
+    func testStrictBlameGuardrail() {
+        let violation = DebugPreviewFixtures.blameViolation
+        let doc = InterleafFFI.parseDocument(violation.source)
+        let codes = Set(doc.diagnostics.map(\.code))
+        XCTAssertTrue(codes.contains("E003"), "AI actor with status verified must fail with E003")
+
+        // Verify that fixing E003 removes the violation
+        if let e003 = doc.diagnostics.first(where: { $0.code == "E003" }) {
+            let fixed = LeafMutations.applyDiagnosticFix(source: violation.source, diagnostic: e003, defaultActor: "human:dylan")
+            let reparsed = InterleafFFI.parseDocument(fixed)
+            XCTAssertTrue(reparsed.diagnostics.filter { $0.code == "E003" && $0.line == e003.line }.isEmpty)
+        }
+    }
+
+    func testRefParsingAndExpansion() {
+        XCTAssertEqual(BibleCanon.parseRef("rom8:15")?.canonical, "ROM.8.15")
+        XCTAssertEqual(BibleCanon.parseRef("ps 51 1")?.canonical, "PSA.51.1")
+        XCTAssertEqual(BibleCanon.parseRef("Isa 52:13-53:12")?.canonical, "ISA.52.13-53.12")
+        XCTAssertNil(BibleCanon.parseRef("ROM.13.15"), "Romans 13 only has 14 verses in v11n: eng")
+        XCTAssertEqual(BibleCanon.parseRef("ROM.13.14")?.canonical, "ROM.13.14")
+        XCTAssertEqual(BibleCanon.expandRefToVerses("ROM.8.1-3"), ["ROM.8.1", "ROM.8.2", "ROM.8.3"])
+        XCTAssertEqual(BibleCanon.humanRefLabel("ISA.52.13-53.12"), "Isaiah 52:13–53:12")
+    }
+
+    func testHumanAiActorDisplay() {
+        XCTAssertEqual(BibleCanon.formatActorDisplay("human:dylan"), "dylan")
+        XCTAssertEqual(BibleCanon.formatActorDisplay("human:pastor-mark"), "pastor-mark")
+        XCTAssertEqual(BibleCanon.formatActorDisplay("source:tsk"), "tsk")
+        XCTAssertEqual(BibleCanon.formatActorDisplay("ai:gemini-4-neon"), "ai:gemini-4-neon")
+        XCTAssertEqual(BibleCanon.formatActorDisplay("ai:gemini-4-neon", compactAi: true), "ai:gemini")
+    }
+
+    func testTwoWayGuiMutations() {
+        let base = """
+by human:dylan
+
+@ROM.8.1
+  note "Initial note" #grace
+"""
+        // Add gold mark
+        let marked = LeafMutations.applyGuiMark(source: base, ref: "ROM.8.1", style: .gold, actor: "human:dylan")
+        XCTAssertTrue(marked.contains("  mark gold"))
+        // Switch gold -> blue in place
+        let blue = LeafMutations.applyGuiMark(source: marked, ref: "ROM.8.1", style: .blue, actor: "human:dylan")
+        XCTAssertTrue(blue.contains("  mark blue"))
+        XCTAssertFalse(blue.contains("  mark gold"))
+        // Toggle blue off
+        let unmarked = LeafMutations.applyGuiMark(source: blue, ref: "ROM.8.1", style: .blue, actor: "human:dylan")
+        XCTAssertFalse(unmarked.contains("mark blue"))
+
+        // Verify AI line preserves original `by ai:...`
+        let aiSrc = """
+by human:dylan
+
+@ROM.8.15
+  note "AI note" [by ai:gemini-4-neon]
+"""
+        let verified = LeafMutations.verifyLine(in: aiSrc, lineNum: 4, verifier: "human:dylan")
+        XCTAssertTrue(verified.contains("by ai:gemini-4-neon"))
+        XCTAssertTrue(verified.contains("verified human:dylan"))
+        let parsed = InterleafFFI.parseDocument(verified)
+        if case .note(let n) = parsed.artifacts.first {
+            XCTAssertFalse(n.blame.isUnverifiedAi)
+            XCTAssertTrue(n.blame.isVerifiedAi)
+            XCTAssertEqual(n.blame.by, "ai:gemini-4-neon")
+            XCTAssertEqual(n.blame.verifiedBy, "human:dylan")
+        } else {
+            XCTFail("Expected note artifact")
+        }
+    }
+
+    func testChapterScriptExtractAndSpliceRoundTrip() {
+        let src = DebugPreviewFixtures.romans8.source
+        let slice = LeafMutations.extractChapterScript(source: src, chapterRef: "ROM.8")
+        XCTAssertTrue(slice.contains("@ROM.8.1-2"))
+        XCTAssertFalse(slice.contains("@PSA.51.1"))
+
+        let edited = slice + "\n\n@ROM.8.38\n  mark gold \"neither death nor life\""
+        let spliced = LeafMutations.spliceChapterScript(fullSource: src, chapterRef: "ROM.8", editedChapterText: edited)
+        XCTAssertTrue(spliced.contains("@ROM.8.38"))
+        XCTAssertTrue(spliced.contains("@PSA.51.1"), "Other chapters must remain untouched")
+        XCTAssertTrue(spliced.contains("rule \"Spirit (G4151) in Romans 8\""), "Rules must remain untouched")
+    }
+
+    func testSyntaxHighlighterTokens() {
+        let tokens = LeafHighlighter.tokenizeLine("  xref -> ISA.53.5 [rel fulfills, by ai:gemini-4-neon]")
+        let kinds = tokens.map(\.kind)
+        XCTAssertTrue(kinds.contains(.kw))
+        XCTAssertTrue(kinds.contains(.op))
+        XCTAssertTrue(kinds.contains(.ref))
+        XCTAssertTrue(kinds.contains(.blameAi))
+    }
+
+    func testQuerySyntaxHighlighter() {
+        let ql = LeafHighlighter.tokenizeQueryInput("artifacts where by = ai:* and verified = none")
+        XCTAssertEqual(ql.first?.kind, .anchor)
+        XCTAssertTrue(ql.contains(where: { $0.text == "where" && $0.kind == .headerKw }))
+        XCTAssertTrue(ql.contains(where: { $0.text == "by" && $0.kind == .kw }))
+        XCTAssertTrue(ql.contains(where: { $0.text == "=" && $0.kind == .op }))
+        XCTAssertTrue(ql.contains(where: { $0.text == "ai:*" && $0.kind == .blameAi }))
+        XCTAssertTrue(ql.contains(where: { $0.text == "and" && $0.kind == .op }))
+        XCTAssertTrue(ql.contains(where: { $0.text == "verified" && $0.kind == .kw }))
+
+        let strongsQl = LeafHighlighter.tokenizeQueryInput("verses where strongs = G5485 and ref in ROM")
+        XCTAssertTrue(strongsQl.contains(where: { $0.text == "G5485" && $0.kind == .strongs }))
+        XCTAssertTrue(strongsQl.contains(where: { $0.text == "ROM" && $0.kind == .ref }))
+
+        // Plain English phrase should not falsely highlight "in" as a QL operator, while inline tags/Strong's still highlight
+        let plain = LeafHighlighter.tokenizeQueryInput("no condemnation in Christ")
+        XCTAssertTrue(plain.allSatisfy { $0.kind == .plain })
+
+        let tagged = LeafHighlighter.tokenizeQueryInput("grace #justification G5485")
+        XCTAssertTrue(tagged.contains(where: { $0.text == "#justification" && $0.kind == .tag }))
+        XCTAssertTrue(tagged.contains(where: { $0.text == "G5485" && $0.kind == .strongs }))
+    }
+
+    func testRawScriptClickableRefAttributes() {
+        let src = """
+@ROM.8.1-2
+  xref -> ISA.53.5 [tr BSB]
+  note "Answers [[GAL.4.6]] in NT"
+"""
+        let attr = LeafHighlighter.highlightSource(src, palette: .paper)
+        var linkedRefs: [String] = []
+        attr.enumerateAttribute(LeafHighlighter.refLinkKey, in: NSRange(location: 0, length: attr.length)) { val, _, _ in
+            if let ref = val as? String {
+                linkedRefs.append(ref)
+            }
+        }
+        XCTAssertEqual(linkedRefs, ["ROM.8.1-2", "ISA.53.5", "GAL.4.6"])
+
+        // Verify incremental in-place NSTextStorage highlighting preserves text & updates newly added ref links
+        let storage = NSTextStorage(string: src)
+        LeafHighlighter.applyHighlightingInPlace(to: storage, range: nil, palette: .paper)
+        let appended = "\n  xref -> JHN.3.16"
+        storage.append(NSAttributedString(string: appended))
+        LeafHighlighter.applyHighlightingInPlace(
+            to: storage,
+            range: NSRange(location: (src as NSString).length, length: (appended as NSString).length),
+            palette: .paper
+        )
+        XCTAssertEqual(storage.string, src + appended)
+        var afterRefs: [String] = []
+        storage.enumerateAttribute(LeafHighlighter.refLinkKey, in: NSRange(location: 0, length: storage.length)) { val, _, _ in
+            if let ref = val as? String { afterRefs.append(ref) }
+        }
+        XCTAssertEqual(afterRefs, ["ROM.8.1-2", "ISA.53.5", "GAL.4.6", "JHN.3.16"])
+    }
+
+    func testCorpusQueryAndRuleEvaluation() {
+        let doc = InterleafFFI.parseDocument(DebugPreviewFixtures.romans8.source)
+        let sampleVerses = [
+            VerseEntry(ref: "ROM.8.1", book: "ROM", chapter: 8, verse: 1, bsb: "Therefore, there is now no condemnation...", kjv: "There is therefore now no condemnation...", entities: [], strongs: ["G4151", "G2631"]),
+            VerseEntry(ref: "ROM.8.4", book: "ROM", chapter: 8, verse: 4, bsb: "...walk according to the Spirit.", kjv: "...walk after the Spirit.", entities: [], strongs: ["G4151"]),
+            VerseEntry(ref: "PSA.51.1", book: "PSA", chapter: 51, verse: 1, bsb: "Have mercy on me, O God, according to Your loving devotion", kjv: "Have mercy upon me...", entities: [], strongs: ["H2617"]),
+        ]
+        let computed = StudyQueryEngine.evaluateRules(doc: doc, verses: sampleVerses, translation: .bsb)
+        XCTAssertEqual(computed.count, 2, "Rule 'Spirit (G4151) in Romans 8' should match both ROM.8 verses")
+        XCTAssertTrue(computed.allSatisfy { $0.style == .gold && $0.ruleName == "Spirit (G4151) in Romans 8" })
+
+        let queryRes = InterleafFFI.evaluateQuery("artifacts where by = ai:* and verified = none", files: [("study.leaf", DebugPreviewFixtures.romans8.source)])
+        XCTAssertTrue(queryRes.ok)
+        XCTAssertGreaterThan(queryRes.count, 0)
+    }
+
+    func testImportAndExportBridges() {
+        let md = """
+## Romans 8:1
+No condemnation in Christ Jesus.
+"""
+        let imported = InterleafFFI.importToLeaf(content: md, filename: "notes.md", by: "human:dylan")
+        XCTAssertFalse(imported.source.isEmpty)
+        let exportedMd = InterleafFFI.exportMarkdown(DebugPreviewFixtures.romans8.source, wikilinks: true)
+        XCTAssertTrue(exportedMd.contains("Romans 8"))
+        let exportedJson = InterleafFFI.exportJSON(DebugPreviewFixtures.romans8.source)
+        XCTAssertTrue(exportedJson.contains("\"ROM.8.1-2\""))
+    }
+
+    func testRouteBiblePKCEAndAuthorizeURL() {
+        let verifier = RouteBiblePKCE.randomBase64URL(byteCount: 32)
+        XCTAssertGreaterThanOrEqual(verifier.count, 43)
+        XCTAssertFalse(verifier.contains("+"))
+        XCTAssertFalse(verifier.contains("/"))
+        XCTAssertFalse(verifier.contains("="))
+
+        // RFC 7636 Appendix B test vector
+        let rfcChallenge = RouteBiblePKCE.sha256Base64URL("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk")
+        XCTAssertEqual(rfcChallenge, "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM")
+
+        let url = RouteBiblePKCE.buildAuthorizeURL(codeChallenge: rfcChallenge, state: "rb_teststate1234")
+        XCTAssertNotNil(url)
+        let comps = URLComponents(url: url!, resolvingAgainstBaseURL: false)
+        XCTAssertEqual(comps?.host, "account.route.bible")
+        XCTAssertEqual(comps?.path, "/oauth/authorize")
+        let q = Dictionary(uniqueKeysWithValues: (comps?.queryItems ?? []).map { ($0.name, $0.value ?? "") })
+        XCTAssertEqual(q["client_id"], "interleaf-ios")
+        XCTAssertEqual(q["redirect_uri"], "interleaf://oauth/callback")
+        XCTAssertEqual(q["response_type"], "code")
+        XCTAssertEqual(q["code_challenge_method"], "S256")
+        XCTAssertEqual(q["code_challenge"], rfcChallenge)
+        XCTAssertEqual(q["scope"], "read leaf:write")
+        XCTAssertEqual(q["state"], "rb_teststate1234")
+    }
+
+    @MainActor
+    func testRouteBibleSyncExclusivityGuards() {
+        let store = ReaderStore()
+        let syncedSource = "by human:dylan\n\n@ROM.8.1\n  note \"Synced from route.bible\"\n"
+        store.accountGrant = RouteBibleGrant(
+            origin: RouteBibleConfig.defaultOrigin,
+            accessToken: "tok_test",
+            refreshToken: nil,
+            expiresAt: nil,
+            userId: "u_test",
+            userName: "Dylan",
+            scopes: ["read", "leaf:write"]
+        )
+        store.isAccountWorkspace = true
+        store.source = syncedSource
+        XCTAssertTrue(store.isRouteBibleConnected)
+
+        // Competing local overwrite methods must be disabled while connected to route.bible
+        store.startBlankStudy()
+        XCTAssertEqual(store.source, syncedSource)
+
+        let olderCommit = StudyCommit(id: "c:old", message: "Old", timestampSec: 1, source: "by human:reader\n", layers: [])
+        store.restoreCommit(olderCommit)
+        XCTAssertEqual(store.source, syncedSource)
+
+        store.pendingImport = PendingImportState(
+            filename: "other.leaf",
+            format: "leaf",
+            leafSource: "by human:reader\n\n@JHN.1.1\n  mark gold\n",
+            tag: "",
+            summary: "1 mark",
+            warnings: []
+        )
+        store.commitImportReplace()
+        XCTAssertEqual(store.source, syncedSource)
+
+        // Clean up so persisted state isn't polluted
+        store.accountGrant = nil
+        store.isAccountWorkspace = false
+    }
+
+    @MainActor
+    func testBundledBsbLoadsSynchronouslyForInstantRendering() {
+        let corpus = BibleCorpus()
+        XCTAssertTrue(corpus.isBsbLoaded, "Bundled bsb.dat.gz must load synchronously at launch")
+        XCTAssertGreaterThan(corpus.verses.count, 31_000, "Full BSB Bible must be immediately available")
+        XCTAssertTrue(corpus.isChapterHydrated("GEN.1"))
+        XCTAssertTrue(corpus.isChapterHydrated("PSA.23"))
+        XCTAssertTrue(corpus.isChapterHydrated("ROM.8"))
+        XCTAssertTrue(corpus.isChapterHydrated("REV.22"))
+        XCTAssertTrue(corpus.verse("GEN.1.1")?.bsb.contains("In the beginning") == true)
+        XCTAssertFalse(corpus.verse("REV.22.21")?.bsb.isEmpty ?? true)
+        XCTAssertFalse(corpus.layoutForChapter("GEN.1").isEmpty)
+        XCTAssertFalse(corpus.layoutForChapter("REV.22").isEmpty)
+    }
+}

@@ -1,0 +1,513 @@
+import Foundation
+import UIKit
+
+/// Single-pass deterministic `.leaf` syntax highlighter matching `src/core/highlight.ts`.
+enum LeafHighlighter {
+    private static let styleWords: Set<String> = ["gold", "blue", "green", "pink", "purple", "orange", "underline"]
+    private static let headerKws: Set<String> = ["title", "v11n", "by", "status", "date"]
+    private static let stmtKws: Set<String> = ["mark", "xref", "note", "read", "chain", "rule", "where", "tag", "rel", "plan", "tr", "verified"]
+    private static let queryOps: Set<String> = ["in", "and", "or", "not", "group"]
+
+    private static let masterRegex = try! NSRegularExpression(
+        pattern: #"("(?:[^"\\]|\\.)*")|(\/(?:[^/\\]|\\.)+\/[gimsuy]*)|(@(?:[1-4]?\s*[A-Za-z]+(?:\s+(?:of|and|the)\s+[A-Za-z]+)*\s+\d+(?::\d+(?:-\d+(?::\d+)?)?|-\d+)?|(?:[1-4]?[A-Za-z]+|S3Y|PS2)(?:\.\d+(?:\.\d+(?:-\d+(?:\.\d+)?)?|-\d+)?)?))|(\b(?:ai|human|source|group|rule):[A-Za-z0-9._-]+\b)|(\b\d{4}-\d{2}-\d{2}\b)|(\b[GH]\d{1,5}\b)|(\b[1-3]?[A-Z]{2,3}\.\d+(?:\.\d+(?:-\d+(?:\.\d+)?)?)?\b)|(#[A-Za-z][A-Za-z0-9_-]*)|(<->|->|--|!=|[=~])|(\[|\])|(\bnote:|\b[A-Za-z][A-Za-z0-9_-]*\b)"#
+    )
+
+    private static func splitComment(_ line: String) -> (code: String, comment: String) {
+        let chars = Array(line)
+        var inQuote = false
+        var inRegex = false
+        for i in 0..<chars.count {
+            let ch = chars[i]
+            let prevEscaped = i > 0 && chars[i - 1] == "\\"
+            if ch == "\"" && !inRegex && !prevEscaped {
+                inQuote.toggle()
+            } else if ch == "/" && !inQuote && !prevEscaped {
+                inRegex.toggle()
+            } else if ch == "#" && !inQuote && !inRegex {
+                let prev = i == 0 ? Character(" ") : chars[i - 1]
+                let next = i + 1 < chars.count ? chars[i + 1] : Character(" ")
+                if (i == 0 || prev.isWhitespace) && (next == " " || next == "\t" || next == "#" || i + 1 == chars.count) {
+                    return (String(chars[0..<i]), String(chars[i..<chars.count]))
+                }
+            }
+        }
+        return (line, "")
+    }
+
+    static func tokenizeLine(_ line: String) -> [HighlightToken] {
+        let (code, comment) = splitComment(line)
+        let ns = code as NSString
+        var tokens: [HighlightToken] = []
+        let isTopLevel = !(line.first == " " || line.first == "\t")
+        var last = 0
+        var firstWordSeen = false
+        var prevKeyword = ""
+        var prevWordLower = ""
+
+        for m in masterRegex.matches(in: code, range: NSRange(location: 0, length: ns.length)) {
+            let r = m.range
+            if r.location > last {
+                tokens.append(HighlightToken(kind: .plain, text: ns.substring(with: NSRange(location: last, length: r.location - last))))
+            }
+            let text = ns.substring(with: r)
+            var kind: LeafTokenKind = .plain
+
+            if m.range(at: 1).location != NSNotFound {
+                kind = .string
+            } else if m.range(at: 2).location != NSNotFound {
+                kind = .regex
+            } else if m.range(at: 3).location != NSNotFound {
+                kind = .anchor
+            } else if m.range(at: 4).location != NSNotFound {
+                if text.hasPrefix("ai:") { kind = .blameAi }
+                else if text.hasPrefix("human:") { kind = .blameHuman }
+                else { kind = .blameSource }
+            } else if m.range(at: 5).location != NSNotFound {
+                kind = .date
+            } else if m.range(at: 6).location != NSNotFound {
+                kind = .strongs
+            } else if m.range(at: 7).location != NSNotFound {
+                kind = .ref
+            } else if m.range(at: 8).location != NSNotFound {
+                kind = .tag
+            } else if m.range(at: 9).location != NSNotFound {
+                kind = .op
+            } else if m.range(at: 10).location != NSNotFound {
+                kind = .bracket
+            } else if m.range(at: 11).location != NSNotFound {
+                let lower = text.lowercased()
+                if lower == "note:" {
+                    kind = .kw
+                    prevKeyword = "note"
+                } else if !firstWordSeen && isTopLevel && headerKws.contains(lower) {
+                    kind = .headerKw
+                    prevKeyword = lower
+                } else if stmtKws.contains(lower) && (prevKeyword != "status" || lower == "verified") {
+                    kind = lower == "verified" ? .blameHuman : .kw
+                    prevKeyword = lower
+                } else if lower == "by" || lower == "status" {
+                    kind = .headerKw
+                    prevKeyword = lower
+                } else if prevKeyword == "status" && (lower == "proposed" || lower == "draft") {
+                    kind = .blameAi
+                } else if prevKeyword == "status" && lower == "verified" {
+                    kind = .blameHuman
+                } else if prevKeyword == "mark" && styleWords.contains(lower) {
+                    switch lower {
+                    case "gold": kind = .styleGold
+                    case "blue": kind = .styleBlue
+                    case "green": kind = .styleGreen
+                    case "pink": kind = .stylePink
+                    case "purple": kind = .stylePurple
+                    case "orange": kind = .styleOrange
+                    case "underline": kind = .styleUnderline
+                    default: kind = .plain
+                    }
+                } else if prevKeyword == "where" && lower == "has" {
+                    kind = .kw
+                } else if prevKeyword == "where" && prevWordLower == "has" && lower == "no" {
+                    kind = .op
+                } else if queryOps.contains(lower) {
+                    kind = .op
+                } else if text == "BSB" || text == "KJV" || text == "OT" || text == "NT" || text == "DC" {
+                    kind = .ref
+                }
+                prevWordLower = lower
+                firstWordSeen = true
+            } else {
+                prevWordLower = ""
+            }
+
+            tokens.append(HighlightToken(kind: kind, text: text))
+            last = r.location + r.length
+        }
+
+        if last < ns.length {
+            tokens.append(HighlightToken(kind: .plain, text: ns.substring(from: last)))
+        }
+        if !comment.isEmpty {
+            tokens.append(HighlightToken(kind: .comment, text: comment))
+        }
+        return tokens
+    }
+
+    /// Custom attribute storing canonical Bible references (`ROM.8.1-2`, `ISA.53.5`, `GAL.4.6`)
+    /// so tapping any reference in the Raw `.leaf` viewer opens it straight in the Reader.
+    static let refLinkKey = NSAttributedString.Key("interleafRefLink")
+
+    private static let nonPassageRefTokens: Set<String> = ["BSB", "KJV", "OT", "NT", "DC"]
+    private static let wikilinkRegex = try! NSRegularExpression(pattern: #"\[\[([^\]]+)\]\]"#)
+
+    static func highlightSource(
+        _ source: String,
+        palette: ThemePalette,
+        fontSize: CGFloat = 14.5
+    ) -> NSAttributedString {
+        let storage = NSTextStorage(string: source)
+        applyHighlightingInPlace(to: storage, range: nil, palette: palette, fontSize: fontSize)
+        return NSAttributedString(attributedString: storage)
+    }
+
+    static func baseSourceAttributes(palette: ThemePalette, fontSize: CGFloat = 14.5) -> [NSAttributedString.Key: Any] {
+        let paraStyle = NSMutableParagraphStyle()
+        paraStyle.lineSpacing = 5.5
+        return [
+            .font: InterleafFonts.uiMonoFont(fontSize, weight: .regular),
+            .foregroundColor: palette.uiInk,
+            .paragraphStyle: paraStyle,
+        ]
+    }
+
+    /// Applies `.leaf` syntax highlighting **in-place** on `NSTextStorage` without replacing text.
+    /// Preserves cursor position, scroll offset, TextKit 2 layout, and the native undo stack.
+    /// Pass `range` to incrementally re-highlight only the edited line(s) while typing.
+    static func applyHighlightingInPlace(
+        to textStorage: NSTextStorage,
+        range targetRange: NSRange? = nil,
+        palette: ThemePalette,
+        fontSize: CGFloat = 14.5
+    ) {
+        let text = textStorage.string
+        let ns = text as NSString
+        guard ns.length > 0 else { return }
+
+        let clamped: NSRange
+        if let targetRange {
+            let loc = max(0, min(targetRange.location, ns.length))
+            let len = max(0, min(targetRange.length, ns.length - loc))
+            clamped = ns.lineRange(for: NSRange(location: loc, length: len))
+        } else {
+            clamped = NSRange(location: 0, length: ns.length)
+        }
+        guard clamped.length > 0 else { return }
+
+        let baseFont = InterleafFonts.uiMonoFont(fontSize, weight: .regular)
+        let boldFont = InterleafFonts.uiMonoFont(fontSize, weight: .bold)
+        let paraStyle = NSMutableParagraphStyle()
+        paraStyle.lineSpacing = 5.5
+        let baseAttrs: [NSAttributedString.Key: Any] = [
+            .font: baseFont,
+            .foregroundColor: palette.uiInk,
+            .paragraphStyle: paraStyle,
+        ]
+
+        textStorage.beginEditing()
+        textStorage.setAttributes(baseAttrs, range: clamped)
+
+        var lineStart = clamped.location
+        let rangeEnd = clamped.location + clamped.length
+        while lineStart < rangeEnd {
+            var lineEnd = 0
+            var contentsEnd = 0
+            ns.getLineStart(nil, end: &lineEnd, contentsEnd: &contentsEnd, for: NSRange(location: lineStart, length: 0))
+            let lineLen = contentsEnd - lineStart
+            if lineLen > 0 {
+                let lineStr = ns.substring(with: NSRange(location: lineStart, length: lineLen))
+                applyLineAttributesInPlace(
+                    lineStr,
+                    lineOffset: lineStart,
+                    to: textStorage,
+                    palette: palette,
+                    baseFont: baseFont,
+                    boldFont: boldFont,
+                    paraStyle: paraStyle
+                )
+            }
+            if lineEnd <= lineStart { break }
+            lineStart = lineEnd
+        }
+        textStorage.endEditing()
+    }
+
+    private static func applyLineAttributesInPlace(
+        _ line: String,
+        lineOffset: Int,
+        to textStorage: NSTextStorage,
+        palette: ThemePalette,
+        baseFont: UIFont,
+        boldFont: UIFont,
+        paraStyle: NSParagraphStyle
+    ) {
+        let tokens = tokenizeLine(line)
+        var cursor = lineOffset
+        for tok in tokens {
+            let tokLen = (tok.text as NSString).length
+            guard tokLen > 0 else { continue }
+            let tokRange = NSRange(location: cursor, length: tokLen)
+            cursor += tokLen
+
+            let color = palette.uiSyntaxColor(for: tok.kind)
+            if (tok.kind == .string || tok.kind == .plain) && tok.text.contains("[[") {
+                textStorage.addAttribute(.foregroundColor, value: color, range: tokRange)
+                applyWikilinkAttributesInPlace(
+                    tok.text,
+                    tokenOffset: tokRange.location,
+                    to: textStorage,
+                    palette: palette,
+                    boldFont: boldFont
+                )
+                continue
+            }
+
+            let isStrong: Bool
+            switch tok.kind {
+            case .anchor, .headerKw, .kw, .op, .strongs, .blameAi, .blameHuman, .blameSource:
+                isStrong = true
+            default:
+                isStrong = false
+            }
+
+            var attrs: [NSAttributedString.Key: Any] = [
+                .font: isStrong ? boldFont : baseFont,
+                .foregroundColor: color,
+                .paragraphStyle: paraStyle,
+            ]
+
+            if tok.kind == .anchor {
+                let rawRef = tok.text.hasPrefix("@") ? String(tok.text.dropFirst()) : tok.text
+                if let parsed = BibleCanon.parseRef(rawRef) {
+                    attrs[refLinkKey] = parsed.canonical
+                    attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue
+                    attrs[.underlineColor] = color.withAlphaComponent(0.35)
+                }
+            } else if tok.kind == .ref && !nonPassageRefTokens.contains(tok.text.uppercased()) {
+                if let parsed = BibleCanon.parseRef(tok.text) {
+                    attrs[refLinkKey] = parsed.canonical
+                    attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue
+                    attrs[.underlineColor] = color.withAlphaComponent(0.35)
+                }
+            }
+
+            textStorage.setAttributes(attrs, range: tokRange)
+        }
+    }
+
+    private static func applyWikilinkAttributesInPlace(
+        _ text: String,
+        tokenOffset: Int,
+        to textStorage: NSTextStorage,
+        palette: ThemePalette,
+        boldFont: UIFont
+    ) {
+        let ns = text as NSString
+        let refColor = palette.uiSyntaxColor(for: .ref)
+        for m in wikilinkRegex.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
+            let inner = ns.substring(with: m.range(at: 1))
+            if let parsed = BibleCanon.parseRef(inner) {
+                let absRange = NSRange(location: tokenOffset + m.range.location, length: m.range.length)
+                textStorage.addAttributes([
+                    .font: boldFont,
+                    .foregroundColor: refColor,
+                    refLinkKey: parsed.canonical,
+                    .underlineStyle: NSUnderlineStyle.single.rawValue,
+                    .underlineColor: refColor.withAlphaComponent(0.4),
+                ], range: absRange)
+            }
+        }
+    }
+
+    // MARK: - Live Omnibox Query Syntax Highlighting (matching src/core/highlight.ts `tokenizeQueryInput`)
+
+    private static let qlTargets: Set<String> = [
+        "verses", "marks", "xrefs", "notes", "reads", "artifacts", "chains", "chapters",
+    ]
+    private static let qlKws: Set<String> = [
+        "where", "group", "order", "limit", "asc", "desc",
+    ]
+    private static let qlOps: Set<String> = [
+        "and", "or", "not", "in", "contains",
+    ]
+    private static let qlFields: Set<String> = [
+        "ref", "from", "to", "links", "scope", "strongs", "has", "text", "word", "entity",
+        "testament", "section", "book", "by", "actor", "verified", "trusted", "style",
+        "tag", "rel", "plan", "tr", "date", "kind", "file", "bidirectional",
+    ]
+    private static let qlBookCodes: Set<String> = Set(BibleCanon.books.map(\.code))
+        .union(["OT", "NT", "DC", "BSB", "KJV"])
+
+    private static let qlRegex = try! NSRegularExpression(
+        pattern: #"("(?:[^"\\]|\\.)*")|(\/(?:[^/\\]|\\.)+\/[gimsuy]*)|(\b(?:ai|human|source|group|rule):[A-Za-z0-9._*-]+)|(\b\d{4}-\d{2}-(?:\d{2}|\*)|\b\d{4}-\*)|(\b[GH]\d{1,5}\b)|(\b(?:[1-4]?[A-Z]{2,3}|S3Y|PS2)\.\d+(?:\.\d+(?:-\d+(?:\.\d+)?)?)?\b)|(#[A-Za-z][A-Za-z0-9_-]*)|(<->|->|--|!=|!~|>=|<=|[=~<>()])|(\b(?:text|word)\[[A-Za-z0-9_-]{2,12}\])|(\b[A-Za-z][A-Za-z0-9_-]*\b)"#,
+        options: [.caseInsensitive]
+    )
+
+    private static let queryStartRegex = try! NSRegularExpression(
+        pattern: #"^\s*(?:verses|marks|xrefs|notes|reads|artifacts|chains|chapters|where|has|contains)\b|(<->|->|!=|!~|>=|<=|[=~])"#,
+        options: [.caseInsensitive]
+    )
+
+    /// Returns true when the input contains structured QL syntax (target/keyword/operator).
+    static func isStructuredQueryLike(_ input: String) -> Bool {
+        let ns = input as NSString
+        guard ns.length > 0 else { return false }
+        return queryStartRegex.firstMatch(in: input, range: NSRange(location: 0, length: ns.length)) != nil
+    }
+
+    /// Highlights live Omnibox QL queries (`artifacts where by = ai:* and verified = none`,
+    /// `verses where strongs = G5485 and ref in ROM`) as well as inline `#tags`, Strong's codes,
+    /// blame actors, and canonical refs — matching `tokenizeQueryInput` on the website.
+    static func tokenizeQueryInput(_ input: String) -> [HighlightToken] {
+        guard !input.isEmpty else { return [] }
+        let ns = input as NSString
+        let structuredMode = isStructuredQueryLike(input)
+        var out: [HighlightToken] = []
+        var last = 0
+        var tokenIdx = 0
+        var prevWordLower = ""
+
+        for m in qlRegex.matches(in: input, range: NSRange(location: 0, length: ns.length)) {
+            let r = m.range
+            if r.location > last {
+                out.append(HighlightToken(kind: .plain, text: ns.substring(with: NSRange(location: last, length: r.location - last))))
+            }
+            let text = ns.substring(with: r)
+            var kind: LeafTokenKind = .plain
+
+            if m.range(at: 1).location != NSNotFound {
+                kind = .string
+                prevWordLower = ""
+            } else if m.range(at: 2).location != NSNotFound {
+                kind = .regex
+                prevWordLower = ""
+            } else if m.range(at: 3).location != NSNotFound {
+                let lower = text.lowercased()
+                if lower.hasPrefix("ai:") { kind = .blameAi }
+                else if lower.hasPrefix("human:") { kind = .blameHuman }
+                else { kind = .blameSource }
+                prevWordLower = ""
+            } else if m.range(at: 4).location != NSNotFound {
+                kind = .date
+                prevWordLower = ""
+            } else if m.range(at: 5).location != NSNotFound {
+                kind = .strongs
+                prevWordLower = ""
+            } else if m.range(at: 6).location != NSNotFound {
+                kind = .ref
+                prevWordLower = ""
+            } else if m.range(at: 7).location != NSNotFound {
+                kind = .tag
+                prevWordLower = ""
+            } else if m.range(at: 8).location != NSNotFound {
+                kind = .op
+                prevWordLower = ""
+            } else if m.range(at: 9).location != NSNotFound {
+                kind = .kw
+                prevWordLower = ""
+            } else if m.range(at: 10).location != NSNotFound {
+                let lower = text.lowercased()
+                if structuredMode {
+                    if tokenIdx == 0 && qlTargets.contains(lower) {
+                        kind = .anchor
+                    } else if qlKws.contains(lower) {
+                        kind = .headerKw
+                    } else if qlOps.contains(lower) || (prevWordLower == "has" && lower == "no") {
+                        kind = .op
+                    } else if qlFields.contains(lower) {
+                        kind = .kw
+                    } else if styleWords.contains(lower) {
+                        switch lower {
+                        case "gold": kind = .styleGold
+                        case "blue": kind = .styleBlue
+                        case "green": kind = .styleGreen
+                        case "pink": kind = .stylePink
+                        case "purple": kind = .stylePurple
+                        case "orange": kind = .styleOrange
+                        case "underline": kind = .styleUnderline
+                        default: kind = .plain
+                        }
+                    } else if qlBookCodes.contains(text.uppercased()) {
+                        kind = .ref
+                    }
+                }
+                prevWordLower = lower
+            }
+
+            out.append(HighlightToken(kind: kind, text: text))
+            last = r.location + r.length
+            tokenIdx += 1
+        }
+
+        if last < ns.length {
+            out.append(HighlightToken(kind: .plain, text: ns.substring(from: last)))
+        }
+        return out
+    }
+
+    static func highlightQuery(
+        _ input: String,
+        palette: ThemePalette,
+        isStructured: Bool
+    ) -> NSAttributedString {
+        let storage = NSTextStorage(string: input)
+        applyQueryHighlightingInPlace(to: storage, palette: palette, isStructured: isStructured)
+        return NSAttributedString(attributedString: storage)
+    }
+
+    static func applyQueryHighlightingInPlace(
+        to textStorage: NSTextStorage,
+        palette: ThemePalette,
+        isStructured: Bool
+    ) {
+        let input = textStorage.string
+        let ns = input as NSString
+        guard ns.length > 0 else { return }
+
+        let fontSize: CGFloat = isStructured ? 14.5 : 16
+        let baseFont = isStructured
+            ? InterleafFonts.uiMonoFont(fontSize, weight: .regular)
+            : InterleafFonts.uiSansFont(fontSize, weight: .regular)
+        let boldFont = isStructured
+            ? InterleafFonts.uiMonoFont(fontSize, weight: .bold)
+            : InterleafFonts.uiSansFont(fontSize, weight: .bold)
+
+        let paraStyle = NSMutableParagraphStyle()
+        paraStyle.lineSpacing = isStructured ? 3.5 : 2.5
+
+        textStorage.beginEditing()
+        textStorage.setAttributes([
+            .font: baseFont,
+            .foregroundColor: palette.uiInk,
+            .paragraphStyle: paraStyle,
+        ], range: NSRange(location: 0, length: ns.length))
+
+        var cursor = 0
+        for tok in tokenizeQueryInput(input) {
+            let tokLen = (tok.text as NSString).length
+            guard tokLen > 0 else { continue }
+            let tokRange = NSRange(location: cursor, length: tokLen)
+            cursor += tokLen
+
+            let isBold: Bool
+            switch tok.kind {
+            case .anchor, .headerKw, .kw, .op, .ref, .strongs,
+                 .blameAi, .blameHuman, .blameSource,
+                 .styleGold, .styleBlue, .styleGreen, .stylePink, .stylePurple, .styleOrange, .styleUnderline:
+                isBold = true
+            default:
+                isBold = false
+            }
+
+            var attrs: [NSAttributedString.Key: Any] = [
+                .font: isBold ? boldFont : baseFont,
+                .foregroundColor: palette.uiSyntaxColor(for: tok.kind),
+                .paragraphStyle: paraStyle,
+            ]
+
+            switch tok.kind {
+            case .styleGold: attrs[.backgroundColor] = palette.uiHighlightColor(for: .gold)
+            case .styleBlue: attrs[.backgroundColor] = palette.uiHighlightColor(for: .blue)
+            case .styleGreen: attrs[.backgroundColor] = palette.uiHighlightColor(for: .green)
+            case .stylePink: attrs[.backgroundColor] = palette.uiHighlightColor(for: .pink)
+            case .stylePurple: attrs[.backgroundColor] = palette.uiHighlightColor(for: .purple)
+            case .styleOrange: attrs[.backgroundColor] = palette.uiHighlightColor(for: .orange)
+            case .styleUnderline:
+                attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue
+                attrs[.underlineColor] = palette.uiAccent
+            default:
+                break
+            }
+
+            textStorage.setAttributes(attrs, range: tokRange)
+        }
+        textStorage.endEditing()
+    }
+}

@@ -1,0 +1,499 @@
+import SwiftUI
+
+/// Layer 0 — Calm book-style flowing Scripture stream with infinite-scroll chapters,
+/// chapter-level read logging, book/chapter notes, and optional inline margin previews.
+struct ReaderStreamView: View {
+    private struct ScrollMetrics: Equatable {
+        let offsetY: CGFloat
+        let maxOffsetY: CGFloat
+    }
+
+    @Bindable var store: ReaderStore
+    @Binding var dockHidden: Bool
+    let onOpenImport: () -> Void
+
+    @State private var scrollAnchorY: CGFloat = 0
+    @State private var scrollingDown: Bool = false
+    @State private var isUserScrolling: Bool = false
+
+    var body: some View {
+        let p = store.palette
+        let todayIso = LeafMutations.todayISO()
+        let lastVisible = store.visibleChapters.last
+        let nextChap = lastVisible.flatMap { BibleCanon.nextChapter(after: $0) }
+        let selectedSet = Set(store.selection?.verses ?? [])
+
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    // Flowing visible chapters
+                    ForEach(Array(store.visibleChapters.enumerated()), id: \.element) { chapIdx, chapKey in
+                        chapterSection(
+                            chapKey: chapKey,
+                            chapIdx: chapIdx,
+                            todayIso: todayIso,
+                            selectedSet: selectedSet,
+                            palette: p
+                        )
+                        .id(chapKey)
+                    }
+
+                    // Infinite-scroll bottom sentinel
+                    if let nextChap {
+                        HStack {
+                            Spacer()
+                            Button {
+                                InterleafHaptics.tap()
+                                store.appendNextChapter()
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Text(BibleCanon.humanRefLabel(nextChap))
+                                        .font(InterleafFonts.ui(13, weight: .medium))
+                                    Image(systemName: "arrow.down")
+                                        .font(.system(size: 11, weight: .semibold))
+                                }
+                                .foregroundStyle(p.inkFaint)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 8)
+                            }
+                            .buttonStyle(.plain)
+                            Spacer()
+                        }
+                        .padding(.top, 12)
+                        .onAppear {
+                            store.appendNextChapter()
+                        }
+                    } else {
+                        Text("End of Scripture · Tap search to jump anywhere")
+                            .font(InterleafFonts.ui(12.5))
+                            .foregroundStyle(p.inkFaint)
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, 20)
+                    }
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, 14)
+                .padding(.bottom, 120)
+                .frame(maxWidth: 660)
+                .frame(maxWidth: .infinity)
+            }
+            .id(store.streamEpoch)
+            .background(p.bg)
+            .scrollIndicators(.hidden)
+            .onScrollPhaseChange { _, newPhase in
+                isUserScrolling = (newPhase == .interacting || newPhase == .decelerating)
+            }
+            .onScrollGeometryChange(for: ScrollMetrics.self) { geo in
+                let offsetY = geo.contentOffset.y + geo.contentInsets.top
+                let maxOffsetY = max(0, geo.contentSize.height + geo.contentInsets.top + geo.contentInsets.bottom - geo.containerSize.height)
+                return ScrollMetrics(offsetY: offsetY, maxOffsetY: maxOffsetY)
+            } action: { oldM, newM in
+                handleScrollMetricsChange(old: oldM, new: newM)
+            }
+            .refreshable {
+                InterleafHaptics.medium()
+                withAnimation(.spring(duration: 0.28)) {
+                    store.prependPrevChapter()
+                }
+            }
+            .onChange(of: store.scrollToRef) { _, target in
+                guard let target else { return }
+                let chapTarget: String
+                if let parsed = BibleCanon.parseRef(target), let ch = parsed.chapter {
+                    chapTarget = "\(parsed.book).\(ch)"
+                } else {
+                    chapTarget = target
+                }
+                if store.visibleChapters.first != chapTarget {
+                    withAnimation(.easeOut(duration: 0.25)) {
+                        proxy.scrollTo(chapTarget, anchor: .top)
+                    }
+                }
+                store.scrollToRef = nil
+            }
+        }
+    }
+
+    private func handleScrollMetricsChange(old: ScrollMetrics, new: ScrollMetrics) {
+        let oldY = old.offsetY
+        let newY = new.offsetY
+
+        if newY <= 20 {
+            scrollAnchorY = newY
+            if dockHidden {
+                dockHidden = false
+            }
+            return
+        }
+
+        // Ignore programmatic scroll jumps, layout hydration shifts, and bottom rubber-band bounce.
+        guard isUserScrolling else {
+            scrollAnchorY = newY
+            return
+        }
+        if new.maxOffsetY > 40 && newY >= new.maxOffsetY - 8 {
+            return
+        }
+
+        let delta = newY - oldY
+        guard abs(delta) > 0.5 else { return }
+
+        if delta > 0 {
+            if !scrollingDown {
+                scrollingDown = true
+                scrollAnchorY = oldY
+            }
+            if !dockHidden && newY > 48 && (newY - scrollAnchorY) > 28 {
+                dockHidden = true
+                scrollAnchorY = newY
+            }
+        } else {
+            if scrollingDown {
+                scrollingDown = false
+                scrollAnchorY = oldY
+            }
+            if dockHidden && (scrollAnchorY - newY) > 18 {
+                dockHidden = false
+                scrollAnchorY = newY
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func chapterSection(
+        chapKey: String,
+        chapIdx: Int,
+        todayIso: String,
+        selectedSet: Set<String>,
+        palette p: ThemePalette
+    ) -> some View {
+        let blocks = store.corpus.layoutForChapter(chapKey)
+        let bookCode = String(chapKey.split(separator: ".").first ?? "")
+        let prevBookCode = chapIdx > 0 ? String(store.visibleChapters[chapIdx - 1].split(separator: ".").first ?? "") : nil
+        let isFirstOfBook = bookCode != prevBookCode
+        let isNewBookBreak = chapIdx > 0 && isFirstOfBook
+
+        let chapNotes = store.chapterNotesByChapter[chapKey] ?? []
+        let visibleChapNotes = chapNotes.filter { !$0.blame.isUnverifiedAi }
+        let chapReads = store.readsByChapter[chapKey] ?? []
+        let chapReadToday = chapReads.contains { $0.date == todayIso }
+
+        VStack(alignment: .leading, spacing: 0) {
+            if isNewBookBreak {
+                Rectangle()
+                    .fill(p.border)
+                    .frame(height: 1)
+                    .padding(.bottom, 28)
+            }
+
+            // Chapter header row (clean book title + quiet read status)
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Button {
+                    InterleafHaptics.tap()
+                    store.openScopeSelection(ref: chapKey)
+                } label: {
+                    Text(BibleCanon.chapterDisplayTitle(chapKey, v11n: store.v11n))
+                        .font(InterleafFonts.serif(31, weight: .medium))
+                        .tracking(-0.6)
+                        .foregroundStyle(store.selection?.canonical == chapKey ? p.accent : p.ink)
+                }
+                .buttonStyle(.plain)
+
+                Spacer(minLength: 6)
+
+                Button {
+                    store.markReadToday(ref: chapKey)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: chapReadToday ? "checkmark.circle.fill" : "checkmark.circle")
+                            .font(.system(size: 16, weight: .medium))
+                        if chapReads.count > 0 {
+                            Text("\(chapReads.count)×")
+                                .font(InterleafFonts.mono(11.5, weight: chapReadToday ? .semibold : .medium))
+                                .monospacedDigit()
+                        }
+                    }
+                    .foregroundStyle(chapReadToday ? p.ok : p.inkFaint)
+                    .frame(height: 30)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(chapReadToday ? "Read today" : "Mark chapter read")
+            }
+            .padding(.bottom, 14)
+            .onGeometryChange(for: CGFloat.self) { geo in
+                geo.frame(in: .global).minY
+            } action: { minY in
+                if minY < 200 && minY > -120 {
+                    store.updateVisibleCurrentChapter(chapKey)
+                }
+            }
+
+            // Chapter notes recessed Washi Paper card (distinct from Scripture prose)
+            if !visibleChapNotes.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(visibleChapNotes) { cn in
+                        InterleavedNoteCardView(
+                            eyebrow: "CHAPTER NOTE",
+                            eyebrowTint: p.inkFaint,
+                            note: cn,
+                            palette: p,
+                            onTapCard: {
+                                store.openScopeSelection(ref: chapKey)
+                            },
+                            onTapTag: { tag in
+                                store.omniInput = "artifacts where tag = \(tag)"
+                                store.openPanel = .omnibox
+                            }
+                        )
+                    }
+                }
+                .padding(.bottom, 18)
+            }
+
+            if blocks.isEmpty && !store.corpus.isChapterHydrated(chapKey) {
+                Text("Loading \(BibleCanon.humanRefLabel(chapKey))…")
+                    .font(InterleafFonts.ui(13.5))
+                    .foregroundStyle(p.inkFaint)
+                    .padding(.vertical, 14)
+            }
+
+            // Paragraphs & section headings
+            ForEach(blocks) { block in
+                switch block {
+                case .heading(_, let text):
+                    Text(text)
+                        .font(InterleafFonts.serif(17.5, weight: .medium, italic: true))
+                        .foregroundStyle(p.inkSoft)
+                        .padding(.top, 16)
+                        .padding(.bottom, 10)
+
+                case .para(_, let poetry, let verseRefs):
+                    let loadedVerses = verseRefs.compactMap { store.corpus.verse($0) }
+                    if !loadedVerses.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            FlowingParagraphView(
+                                verses: loadedVerses,
+                                translation: store.translation,
+                                v11n: store.v11n,
+                                layout: store.layout,
+                                fontFamily: store.fontFamily,
+                                palette: p,
+                                marksByVerse: store.marksByVerse,
+                                notesByVerse: store.notesByVerse,
+                                xrefsByVerse: store.xrefsByVerse,
+                                selectedVerses: selectedSet,
+                                corpus: store.corpus
+                            ) { tappedRef in
+                                store.openVerseSelection(anchor: tappedRef)
+                            }
+                            .padding(.leading, poetry ? 14 : 0)
+
+                            if store.marginNotes == .preview {
+                                let previewNotes = collectParagraphMarginNotes(verseRefs: verseRefs)
+                                if !previewNotes.isEmpty {
+                                    VStack(alignment: .leading, spacing: 8) {
+                                        ForEach(previewNotes, id: \.note.id) { item in
+                                            InterleavedNoteCardView(
+                                                eyebrow: "NOTE · \(item.verseLabel)",
+                                                eyebrowTint: p.accentInk,
+                                                note: item.note,
+                                                palette: p,
+                                                onTapCard: {
+                                                    store.openVerseSelection(anchor: item.verseRef)
+                                                },
+                                                onTapTag: { tag in
+                                                    store.omniInput = "artifacts where tag = \(tag)"
+                                                    store.openPanel = .omnibox
+                                                }
+                                            )
+                                        }
+                                    }
+                                    .padding(.top, 4)
+                                    .padding(.bottom, 4)
+                                }
+                            }
+                        }
+                        .padding(.bottom, store.layout == .vbv ? 10 : 18)
+                    }
+                }
+            }
+        }
+        .padding(.bottom, 42)
+    }
+
+    private func readLabel(today: Bool, count: Int) -> String {
+        if today {
+            return count > 1 ? "Read · \(count)×" : "Read"
+        }
+        return count > 0 ? "Mark read · \(count)×" : "Mark read"
+    }
+
+    private func collectParagraphMarginNotes(verseRefs: [String]) -> [(verseRef: String, verseLabel: String, note: NoteArtifact)] {
+        var out: [(String, String, NoteArtifact)] = []
+        var seen: Set<String> = []
+        for vr in verseRefs {
+            guard let v = store.corpus.verse(vr) else { continue }
+            for n in store.notesByVerse[vr] ?? [] {
+                guard !n.blame.isUnverifiedAi, seen.insert(n.id).inserted else { continue }
+                let expanded = BibleCanon.expandRefToVerses(n.ref)
+                if expanded.first == vr {
+                    let startLbl = BibleCanon.displayVerseNumber(book: v.book, chapter: v.chapter, verse: v.verse, v11n: store.v11n).label
+                    let rangeLbl: String
+                    if expanded.count > 1, let lastRef = expanded.last, let lastV = store.corpus.verse(lastRef) {
+                        let endLbl = BibleCanon.displayVerseNumber(book: lastV.book, chapter: lastV.chapter, verse: lastV.verse, v11n: store.v11n).label
+                        rangeLbl = "v.\(startLbl)–\(endLbl)"
+                    } else {
+                        rangeLbl = "v.\(startLbl)"
+                    }
+                    out.append((vr, rangeLbl, n))
+                }
+            }
+        }
+        return out
+    }
+}
+
+/// Elevated Fold-White vellum note card that rests softly on the warm Bible leaf
+/// so interleaved study notes feel tactile, editorial, and unmistakably distinct from Scripture.
+struct InterleavedNoteCardView: View {
+    let eyebrow: String
+    let eyebrowTint: Color
+    let note: NoteArtifact
+    let palette: ThemePalette
+    let onTapCard: () -> Void
+    let onTapTag: (String) -> Void
+
+    @State private var tagsExpanded = false
+
+    var body: some View {
+        let lines = note.text
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+
+        VStack(alignment: .leading, spacing: 7) {
+            // Compact editorial header strip (quote glyph + label left, expandable tag icon + chevron right)
+            HStack(alignment: .center, spacing: 6) {
+                Image(systemName: "text.quote")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(palette.accent.opacity(0.85))
+
+                Text(eyebrow)
+                    .font(InterleafFonts.mono(10, weight: .semibold))
+                    .tracking(0.6)
+                    .monospacedDigit()
+                    .foregroundStyle(eyebrowTint)
+
+                Spacer(minLength: 4)
+
+                if !note.tags.isEmpty {
+                    Button {
+                        InterleafHaptics.select()
+                        withAnimation(.spring(duration: 0.22, bounce: 0.1)) {
+                            tagsExpanded.toggle()
+                        }
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: tagsExpanded ? "tag.fill" : "tag")
+                                .font(.system(size: 11, weight: .medium))
+                            if note.tags.count > 1 {
+                                Text("\(note.tags.count)")
+                                    .font(InterleafFonts.mono(10, weight: .semibold))
+                                    .monospacedDigit()
+                            }
+                        }
+                        .foregroundStyle(tagsExpanded ? palette.accentInk : palette.inkFaint)
+                        .padding(.horizontal, 5)
+                        .frame(height: 22)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(tagsExpanded ? "Hide tags" : "Show \(note.tags.count) tags")
+                }
+
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(palette.inkFaint.opacity(0.7))
+            }
+
+            // Crisp editorial prose / bullets in full ink contrast on luminous Fold White
+            VStack(alignment: .leading, spacing: 5) {
+                ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                    if line.hasPrefix("- ") || line.hasPrefix("• ") {
+                        let body = String(line.dropFirst(2))
+                        HStack(alignment: .firstTextBaseline, spacing: 7) {
+                            Text("–")
+                                .font(InterleafFonts.mono(11.5, weight: .semibold))
+                                .foregroundStyle(palette.accent)
+                            Text(formattedNoteText(body))
+                                .font(InterleafFonts.ui(13.5))
+                                .foregroundStyle(palette.ink.opacity(0.88))
+                                .lineSpacing(3.5)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    } else {
+                        Text(formattedNoteText(line))
+                            .font(InterleafFonts.ui(13.5))
+                            .foregroundStyle(palette.ink.opacity(0.88))
+                            .lineSpacing(3.5)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+
+            // Expandable tag drawer revealed on tapping the tag icon
+            if tagsExpanded && !note.tags.isEmpty {
+                FlowLayout(spacing: 6) {
+                    ForEach(note.tags, id: \.self) { tag in
+                        Button {
+                            InterleafHaptics.soft()
+                            onTapTag(tag)
+                        } label: {
+                            Text(tag)
+                                .font(InterleafFonts.mono(11, weight: .medium))
+                                .foregroundStyle(palette.accentInk)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3.5)
+                                .background(palette.accentSoft, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.top, 2)
+                .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 11)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .fill(palette.cardBg)
+                .shadow(color: palette.cardShadow, radius: 6, x: 0, y: 2)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .stroke(palette.cardBorder, lineWidth: 1)
+        )
+        .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .onTapGesture {
+            InterleafHaptics.tap()
+            onTapCard()
+        }
+    }
+
+    private func formattedNoteText(_ raw: String) -> String {
+        let ns = raw as NSString
+        guard let re = try? NSRegularExpression(pattern: #"\[\[([^\]]+)\]\]"#) else { return raw }
+        var out = raw
+        for m in re.matches(in: raw, range: NSRange(location: 0, length: ns.length)).reversed() {
+            let inner = ns.substring(with: m.range(at: 1))
+            let label = BibleCanon.humanRefLabel(inner)
+            if let r = Range(m.range, in: out) {
+                out.replaceSubrange(r, with: label)
+            }
+        }
+        return out
+    }
+}

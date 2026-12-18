@@ -1,0 +1,993 @@
+import SwiftUI
+
+/// Study Controls Sheet (`Files` | `History` | `JSON` | `Skill`) matching `src/app/script-drawer.ts`.
+struct StudyControlsSheet: View {
+    @Bindable var store: ReaderStore
+    let onOpenFileImporter: () -> Void
+
+    @State private var pasteOpen = false
+    @State private var pasteDraft = ""
+    @State private var snapshotMessage = ""
+    @State private var copiedKind: String?
+    @State private var expandedCommitIds: Set<String> = []
+    @FocusState private var pasteFocused: Bool
+    @FocusState private var snapshotFocused: Bool
+
+    var body: some View {
+        let p = store.palette
+
+        NavigationStack {
+            VStack(spacing: 0) {
+                // Liquid Glass segmented tab bar
+                LiquidGlassSegmentedControl(
+                    selection: $store.controlsTab,
+                    palette: p,
+                    height: 36,
+                    options: ControlsTab.allCases.map { tab in
+                        (tab, { Text(tab.rawValue) })
+                    }
+                )
+                .padding(.horizontal, 16)
+                .padding(.top, 4)
+                .padding(.bottom, 12)
+
+                // Active Import Error / Paste Bar / Pending Import Review
+                if let err = store.importError {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Label("Import could not be parsed", systemImage: "info.circle")
+                                .font(InterleafFonts.ui(13, weight: .semibold))
+                                .foregroundStyle(p.accentInk)
+                            Spacer()
+                            Button {
+                                InterleafHaptics.soft()
+                                store.importError = nil
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(p.inkSoft)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        Text(err)
+                            .font(InterleafFonts.ui(12.5))
+                            .foregroundStyle(p.inkSoft)
+                    }
+                    .padding(14)
+                    .background(p.accentSoft)
+                }
+
+                if pasteOpen {
+                    pasteImportBar(palette: p)
+                }
+
+                if let pending = store.pendingImport {
+                    pendingImportBar(pending: pending, palette: p)
+                }
+
+                if !store.layers.isEmpty {
+                    layersBar(palette: p)
+                }
+
+                // Tab Body
+                switch store.controlsTab {
+                case .files:
+                    filesTab(palette: p)
+                case .history:
+                    historyTab(palette: p)
+                case .json:
+                    jsonTab(palette: p)
+                case .skill:
+                    skillTab(palette: p)
+                }
+            }
+            .background(p.sheetBg.ignoresSafeArea())
+            .navigationTitle("Study")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("Done") {
+                        InterleafHaptics.soft()
+                        pasteFocused = false
+                        snapshotFocused = false
+                    }
+                    .font(InterleafFonts.ui(14, weight: .semibold))
+                    .foregroundStyle(p.accent)
+                }
+            }
+        }
+        .tint(p.accent)
+        .preferredColorScheme(store.theme.colorScheme)
+    }
+
+    // MARK: - Files Tab
+
+    @ViewBuilder
+    private func routeBibleAccountSection(palette p: ThemePalette) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            sectionHeader("ROUTE.BIBLE", palette: p)
+
+            VStack(alignment: .leading, spacing: 10) {
+                if let grant = store.accountGrant {
+                    HStack(spacing: 11) {
+                        ZStack {
+                            Circle()
+                                .fill(p.accentSoft)
+                                .frame(width: 36, height: 36)
+                            Image(systemName: "person.crop.circle.fill")
+                                .font(.system(size: 18, weight: .medium))
+                                .foregroundStyle(p.accent)
+                        }
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(grant.userName)
+                                .font(InterleafFonts.ui(15, weight: .semibold))
+                                .foregroundStyle(p.ink)
+                                .lineLimit(1)
+
+                            HStack(spacing: 6) {
+                                Circle()
+                                    .fill(syncStatusColor(palette: p))
+                                    .frame(width: 7, height: 7)
+                                Text(store.accountSyncStatus.label)
+                                    .font(InterleafFonts.mono(11.5, weight: .medium))
+                                    .foregroundStyle(p.inkSoft)
+
+                                if let stats = store.accountStats {
+                                    Text("· \(stats.notes)n \(stats.marks)m \(stats.xrefs)x")
+                                        .font(InterleafFonts.mono(11))
+                                        .foregroundStyle(p.inkFaint)
+                                        .lineLimit(1)
+                                }
+                            }
+                        }
+
+                        Spacer(minLength: 4)
+
+                        Button {
+                            store.syncNowWithRouteBible()
+                        } label: {
+                            Image(systemName: "arrow.triangle.2.circlepath")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(p.inkSoft)
+                                .frame(width: 34, height: 34)
+                                .background(p.subtle, in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Sync with route.bible")
+
+                        Button {
+                            store.signOutOfRouteBible()
+                        } label: {
+                            Image(systemName: "rectangle.portrait.and.arrow.right")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(p.inkSoft)
+                                .frame(width: 34, height: 34)
+                                .background(p.subtle, in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Sign out of route.bible")
+                    }
+
+                    if !store.isAccountWorkspace {
+                        Button {
+                            store.openAccountWorkspace()
+                            store.openPanel = .none
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "arrow.uturn.backward.circle.fill")
+                                    .font(.system(size: 14))
+                                Text("Return to my route.bible study")
+                                    .font(InterleafFonts.ui(13.5, weight: .semibold))
+                            }
+                            .foregroundStyle(p.accentInk)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 36)
+                            .background(p.accentSoft, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                } else {
+                    HStack(spacing: 12) {
+                        InterleafBrandMark(size: 32)
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Sync your personal .leaf")
+                                .font(InterleafFonts.ui(14.5, weight: .semibold))
+                                .foregroundStyle(p.ink)
+                            Text("Live sync across route.bible, web & iOS")
+                                .font(InterleafFonts.ui(12.5))
+                                .foregroundStyle(p.inkFaint)
+                                .lineLimit(2)
+                        }
+
+                        Spacer(minLength: 6)
+
+                        Button {
+                            store.signInWithRouteBible()
+                        } label: {
+                            Group {
+                                if store.accountAuthInFlight {
+                                    ProgressView()
+                                        .tint(.white)
+                                        .scaleEffect(0.8)
+                                } else {
+                                    Text("Sign in")
+                                        .font(InterleafFonts.ui(13.5, weight: .semibold))
+                                        .foregroundStyle(.white)
+                                }
+                            }
+                            .padding(.horizontal, 14)
+                            .frame(height: 34)
+                            .background(p.accent, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(store.accountAuthInFlight)
+                    }
+                }
+
+                if let err = store.accountError, !err.isEmpty {
+                    HStack(spacing: 6) {
+                        Image(systemName: "exclamationmark.circle")
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(p.accent)
+                        Text(err)
+                            .font(InterleafFonts.ui(12.5))
+                            .foregroundStyle(p.accentInk)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(p.accentSoft, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                }
+            }
+            .padding(14)
+            .background(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(p.cardBg)
+                    .shadow(color: p.cardShadow, radius: 5, y: 2)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .stroke(p.cardBorder, lineWidth: 1)
+            )
+        }
+    }
+
+    private func syncStatusColor(palette p: ThemePalette) -> Color {
+        switch store.accountSyncStatus {
+        case .connected: return p.ok
+        case .connecting, .reconnecting: return p.guide
+        case .disconnected: return p.inkFaint
+        }
+    }
+
+    @ViewBuilder
+    private func filesTab(palette p: ThemePalette) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                // route.bible Account & Live Sync
+                routeBibleAccountSection(palette: p)
+
+                // Import
+                VStack(alignment: .leading, spacing: 8) {
+                    sectionHeader("IMPORT", palette: p)
+                    HStack(spacing: 8) {
+                        Button {
+                            InterleafHaptics.tap()
+                            onOpenFileImporter()
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "square.and.arrow.down")
+                                    .font(.system(size: 13))
+                                Text("Import file…")
+                                    .font(InterleafFonts.ui(13.5, weight: .semibold))
+                            }
+                            .foregroundStyle(p.ink)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 42)
+                            .background(p.cardBg, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                    .stroke(p.cardBorder, lineWidth: 1)
+                            )
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            InterleafHaptics.tap()
+                            pasteOpen.toggle()
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "doc.on.clipboard")
+                                    .font(.system(size: 13))
+                                Text("Paste text")
+                                    .font(InterleafFonts.ui(13.5, weight: .semibold))
+                            }
+                            .foregroundStyle(p.ink)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 42)
+                            .background(p.cardBg, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                    .stroke(p.cardBorder, lineWidth: 1)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    Text("Supports .leaf, Logos, YouVersion, Olive Tree CSV, Obsidian/Markdown, HTML, TSK, route.bible, and JSON.")
+                        .font(InterleafFonts.ui(12))
+                        .foregroundStyle(p.inkFaint)
+                }
+
+                // Share & Export
+                VStack(alignment: .leading, spacing: 8) {
+                    sectionHeader("SHARE & EXPORT", palette: p)
+                    VStack(spacing: 6) {
+                        exportRow(
+                            title: "Interleaf study",
+                            ext: ".leaf",
+                            desc: "Canonical plain-text archive (lossless)",
+                            content: store.source,
+                            filename: "interleaf-study.leaf",
+                            palette: p
+                        )
+                        exportRow(
+                            title: "Printable HTML",
+                            ext: ".html",
+                            desc: "Self-contained book layout (prints to paper or PDF)",
+                            content: InterleafFFI.exportHTML(store.source),
+                            filename: "interleaf-study.html",
+                            palette: p
+                        )
+                        exportRow(
+                            title: "Markdown",
+                            ext: ".md",
+                            desc: "Clean notes, highlights & cross-references",
+                            content: InterleafFFI.exportMarkdown(store.source, wikilinks: false),
+                            filename: "interleaf-study.md",
+                            palette: p
+                        )
+                        exportRow(
+                            title: "Obsidian Markdown",
+                            ext: "[[md]]",
+                            desc: "With [[wikilinks]] & YAML frontmatter",
+                            content: InterleafFFI.exportMarkdown(store.source, wikilinks: true),
+                            filename: "interleaf-obsidian.md",
+                            palette: p
+                        )
+                        exportRow(
+                            title: "Spreadsheet CSV",
+                            ext: ".csv",
+                            desc: "For Numbers, Excel, Google Sheets & Anki",
+                            content: InterleafFFI.exportCSV(store.source),
+                            filename: "interleaf-study.csv",
+                            palette: p
+                        )
+                        exportRow(
+                            title: "Structured JSON",
+                            ext: ".json",
+                            desc: "Parsed document IR for scripts & agents",
+                            content: InterleafFFI.exportJSON(store.source),
+                            filename: "interleaf-study.json",
+                            palette: p
+                        )
+                    }
+                }
+            }
+            .padding(16)
+        }
+        .scrollDismissesKeyboard(.interactively)
+    }
+
+    @ViewBuilder
+    private func exportRow(
+        title: String,
+        ext: String,
+        desc: String,
+        content: String,
+        filename: String,
+        palette p: ThemePalette
+    ) -> some View {
+        let exportURL = writeTempExport(filename: filename, content: content)
+        ShareLink(item: exportURL) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack {
+                    Text(title)
+                        .font(InterleafFonts.ui(13.5, weight: .semibold))
+                        .foregroundStyle(p.ink)
+                    Spacer()
+                    Text(ext)
+                        .font(InterleafFonts.mono(11, weight: .semibold))
+                        .foregroundStyle(p.accentInk)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(p.accentSoft, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                }
+                Text(desc)
+                    .font(InterleafFonts.ui(12))
+                    .foregroundStyle(p.inkSoft)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 11)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(p.cardBg, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .stroke(p.cardBorder, lineWidth: 1)
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func writeTempExport(filename: String, content: String) -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(filename)
+        try? content.write(to: url, atomically: true, encoding: .utf8)
+        return url
+    }
+
+    // MARK: - History Tab
+
+    @ViewBuilder
+    private func historyTab(palette p: ThemePalette) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                // Study Stats Strip
+                let marks = store.mergedDoc.artifacts.filter { $0.kind == "mark" }.count
+                let notes = store.mergedDoc.artifacts.filter { $0.kind == "note" }.count
+                let xrefs = store.mergedDoc.artifacts.filter { $0.kind == "xref" }.count
+                let reads = store.mergedDoc.artifacts.filter { $0.kind == "read" }.count
+
+                HStack(spacing: 8) {
+                    statBox("Marks", count: marks, palette: p)
+                    statBox("Notes", count: notes, palette: p)
+                    statBox("Xrefs", count: xrefs, palette: p)
+                    statBox("Reads", count: reads, palette: p)
+                }
+
+                // Save Snapshot input
+                VStack(alignment: .leading, spacing: 8) {
+                    sectionHeader("SAVE SNAPSHOT", palette: p)
+                    HStack(spacing: 8) {
+                        TextField("Snapshot note (e.g. Romans 8 study)…", text: $snapshotMessage)
+                            .font(InterleafFonts.ui(14))
+                            .foregroundStyle(p.ink)
+                            .tint(p.accent)
+                            .focused($snapshotFocused)
+                            .submitLabel(.done)
+                            .onSubmit {
+                                let msg = snapshotMessage.trimmingCharacters(in: .whitespacesAndNewlines)
+                                store.appendCommit(message: msg.isEmpty ? "Manual snapshot" : msg)
+                                snapshotMessage = ""
+                                snapshotFocused = false
+                                InterleafHaptics.success()
+                                store.showToast("Saved snapshot")
+                            }
+                            .padding(.horizontal, 12)
+                            .frame(height: 40)
+                            .background(p.cardBg, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .stroke(p.cardBorder, lineWidth: 1)
+                            )
+
+                        Button {
+                            let msg = snapshotMessage.trimmingCharacters(in: .whitespacesAndNewlines)
+                            store.appendCommit(message: msg.isEmpty ? "Manual snapshot" : msg)
+                            snapshotMessage = ""
+                            snapshotFocused = false
+                            InterleafHaptics.success()
+                            store.showToast("Saved snapshot")
+                        } label: {
+                            Image(systemName: "plus")
+                                .font(.system(size: 15, weight: .bold))
+                                .foregroundStyle(p.bg)
+                                .frame(width: 40, height: 40)
+                                .background(p.accent, in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Save snapshot")
+                    }
+                }
+
+                // Expandable Local Snapshots with live `.leaf` diff view
+                VStack(alignment: .leading, spacing: 8) {
+                    sectionHeader("LOCAL SNAPSHOTS", palette: p)
+                    if store.isRouteBibleConnected {
+                        Text("Synced live with route.bible — snapshot restore is paused while connected.")
+                            .font(InterleafFonts.ui(12))
+                            .foregroundStyle(p.inkFaint)
+                    }
+                    ForEach(Array(store.commits.enumerated()), id: \.element.id) { idx, commit in
+                        let prevSource = idx + 1 < store.commits.count ? store.commits[idx + 1].source : ""
+                        let diff = Self.computeLeafDiff(before: prevSource, after: commit.source)
+                        let isExpanded = expandedCommitIds.contains(commit.id)
+
+                        VStack(alignment: .leading, spacing: 0) {
+                            HStack(alignment: .center, spacing: 10) {
+                                Button {
+                                    InterleafHaptics.select()
+                                    withAnimation(.spring(duration: 0.24, bounce: 0.1)) {
+                                        if isExpanded {
+                                            expandedCommitIds.remove(commit.id)
+                                        } else {
+                                            expandedCommitIds.insert(commit.id)
+                                        }
+                                    }
+                                } label: {
+                                    HStack(alignment: .center, spacing: 10) {
+                                        Image(systemName: "chevron.right")
+                                            .font(.system(size: 11, weight: .semibold))
+                                            .foregroundStyle(p.inkFaint)
+                                            .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                                            .frame(width: 14)
+
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            Text(commit.message)
+                                                .font(InterleafFonts.ui(14, weight: .semibold))
+                                                .foregroundStyle(p.ink)
+                                                .multilineTextAlignment(.leading)
+
+                                            HStack(spacing: 8) {
+                                                Text(relativeTime(commit.timestampSec))
+                                                    .font(InterleafFonts.mono(11))
+                                                    .foregroundStyle(p.inkFaint)
+
+                                                if diff.added > 0 {
+                                                    Text("+\(diff.added)")
+                                                        .font(InterleafFonts.mono(11, weight: .semibold))
+                                                        .foregroundStyle(p.ok)
+                                                        .monospacedDigit()
+                                                }
+                                                if diff.removed > 0 {
+                                                    Text("−\(diff.removed)")
+                                                        .font(InterleafFonts.mono(11, weight: .semibold))
+                                                        .foregroundStyle(p.accentInk)
+                                                        .monospacedDigit()
+                                                }
+                                                if diff.added == 0 && diff.removed == 0 {
+                                                    Text("no diff")
+                                                        .font(InterleafFonts.mono(10.5))
+                                                        .foregroundStyle(p.inkFaint)
+                                                }
+                                            }
+                                        }
+                                        Spacer(minLength: 4)
+                                    }
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+
+                                if !store.isRouteBibleConnected {
+                                    Button {
+                                        store.restoreCommit(commit)
+                                    } label: {
+                                        Image(systemName: "arrow.counterclockwise")
+                                            .font(.system(size: 13.5, weight: .semibold))
+                                            .foregroundStyle(p.accentInk)
+                                            .frame(width: 34, height: 34)
+                                            .background(p.accentSoft, in: Circle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel("Restore snapshot")
+                                }
+                            }
+                            .padding(13)
+
+                            if isExpanded {
+                                Rectangle().fill(p.border.opacity(0.65)).frame(height: 0.5)
+
+                                if diff.lines.isEmpty {
+                                    Text("No textual changes from previous snapshot.")
+                                        .font(InterleafFonts.ui(12.5))
+                                        .foregroundStyle(p.inkFaint)
+                                        .padding(12)
+                                } else {
+                                    ScrollView(.horizontal, showsIndicators: false) {
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            ForEach(Array(diff.lines.prefix(28).enumerated()), id: \.offset) { _, line in
+                                                HStack(spacing: 6) {
+                                                    Text(line.prefix)
+                                                        .font(InterleafFonts.mono(11.5, weight: .bold))
+                                                        .foregroundStyle(line.kind == .added ? p.ok : (line.kind == .removed ? p.accentInk : p.inkFaint))
+                                                        .frame(width: 11, alignment: .center)
+                                                    Text(line.text)
+                                                        .font(InterleafFonts.mono(11.5))
+                                                        .foregroundStyle(line.kind == .context ? p.inkSoft : p.ink)
+                                                }
+                                                .padding(.horizontal, 8)
+                                                .padding(.vertical, 2.5)
+                                                .frame(maxWidth: .infinity, alignment: .leading)
+                                                .background(
+                                                    line.kind == .added
+                                                        ? p.okSoft
+                                                        : (line.kind == .removed ? p.accentSoft : Color.clear),
+                                                    in: RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                                )
+                                            }
+                                            if diff.lines.count > 28 {
+                                                Text("… \(diff.lines.count - 28) more changed lines")
+                                                    .font(InterleafFonts.mono(10.5))
+                                                    .foregroundStyle(p.inkFaint)
+                                                    .padding(.horizontal, 8)
+                                                    .padding(.top, 4)
+                                            }
+                                        }
+                                        .padding(10)
+                                    }
+                                    .background(p.sheetBg.opacity(0.65))
+                                }
+                            }
+                        }
+                        .background(p.cardBg, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .stroke(p.cardBorder, lineWidth: 1)
+                        )
+                    }
+                }
+            }
+            .padding(16)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .onAppear {
+            if expandedCommitIds.isEmpty, let first = store.commits.first {
+                expandedCommitIds.insert(first.id)
+            }
+        }
+    }
+
+    private struct DiffLine {
+        enum Kind { case added, removed, context }
+        let kind: Kind
+        let text: String
+        var prefix: String {
+            switch kind {
+            case .added: return "+"
+            case .removed: return "−"
+            case .context: return " "
+            }
+        }
+    }
+
+    private struct LeafDiff {
+        let lines: [DiffLine]
+        let added: Int
+        let removed: Int
+    }
+
+    private static func computeLeafDiff(before: String, after: String) -> LeafDiff {
+        let oldLines = before.isEmpty ? [] : before.components(separatedBy: "\n")
+        let newLines = after.isEmpty ? [] : after.components(separatedBy: "\n")
+        let diff = newLines.difference(from: oldLines)
+
+        var removedIndices: Set<Int> = []
+        var insertedIndices: Set<Int> = []
+        for change in diff {
+            switch change {
+            case .remove(let offset, _, _): removedIndices.insert(offset)
+            case .insert(let offset, _, _): insertedIndices.insert(offset)
+            }
+        }
+
+        var out: [DiffLine] = []
+        var o = 0
+        var n = 0
+        while o < oldLines.count || n < newLines.count {
+            if o < oldLines.count && removedIndices.contains(o) {
+                let t = oldLines[o]
+                if !t.trimmingCharacters(in: .whitespaces).isEmpty {
+                    out.append(DiffLine(kind: .removed, text: t))
+                }
+                o += 1
+            } else if n < newLines.count && insertedIndices.contains(n) {
+                let t = newLines[n]
+                if !t.trimmingCharacters(in: .whitespaces).isEmpty {
+                    out.append(DiffLine(kind: .added, text: t))
+                }
+                n += 1
+            } else {
+                // Include up to 1 context anchor line when directly adjacent to a change
+                let nearChange =
+                    removedIndices.contains(o + 1) ||
+                    insertedIndices.contains(n + 1) ||
+                    (o > 0 && removedIndices.contains(o - 1)) ||
+                    (n > 0 && insertedIndices.contains(n - 1))
+                if nearChange, n < newLines.count {
+                    let t = newLines[n]
+                    if !t.trimmingCharacters(in: .whitespaces).isEmpty {
+                        out.append(DiffLine(kind: .context, text: t))
+                    }
+                }
+                o += 1
+                n += 1
+            }
+        }
+        return LeafDiff(lines: out, added: insertedIndices.count, removed: removedIndices.count)
+    }
+
+    @ViewBuilder
+    private func statBox(_ label: String, count: Int, palette p: ThemePalette) -> some View {
+        VStack(spacing: 2) {
+            Text("\(count)")
+                .font(InterleafFonts.mono(16, weight: .semibold))
+                .monospacedDigit()
+                .foregroundStyle(p.ink)
+            Text(label)
+                .font(InterleafFonts.ui(11, weight: .medium))
+                .foregroundStyle(p.inkFaint)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 11)
+        .background(p.cardBg, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(p.cardBorder, lineWidth: 1)
+        )
+    }
+
+    // MARK: - JSON Tab
+
+    private static func prettyJSON(_ raw: String) -> String {
+        guard let data = raw.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data),
+              let pretty = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys]),
+              let str = String(data: pretty, encoding: .utf8)
+        else { return raw }
+        return str
+    }
+
+    @ViewBuilder
+    private func jsonTab(palette p: ThemePalette) -> some View {
+        let jsonStr = Self.prettyJSON(InterleafFFI.exportJSON(store.source))
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Structured JSON parsed from your .leaf file — the canonical contract consumed by iOS, Web, CLI, and MCP.")
+                    .font(InterleafFonts.ui(12.5))
+                    .foregroundStyle(p.inkSoft)
+                Spacer()
+                Button {
+                    UIPasteboard.general.string = jsonStr
+                    copiedKind = "json"
+                    InterleafHaptics.success()
+                    store.showToast("Copied JSON IR")
+                } label: {
+                    Image(systemName: copiedKind == "json" ? "checkmark" : "doc.on.doc")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(p.accentInk)
+                        .frame(width: 34, height: 34)
+                        .background(p.accentSoft, in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Copy JSON")
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
+
+            ScrollView([.vertical, .horizontal]) {
+                Text(jsonStr)
+                    .font(InterleafFonts.mono(12))
+                    .foregroundStyle(ThemePalette.sumiInk)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                    .padding(14)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .background(ThemePalette.sumiSurface)
+        }
+    }
+
+    // MARK: - Skill Tab
+
+    @ViewBuilder
+    private func skillTab(palette p: ThemePalette) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("Install globally into ~/.agents/skills/interleaf")
+                            .font(InterleafFonts.ui(12.5, weight: .semibold))
+                            .foregroundStyle(p.ink)
+                        Spacer()
+                        Button {
+                            UIPasteboard.general.string = StudyPresets.skillInstallCurl
+                            copiedKind = "curl"
+                            InterleafHaptics.success()
+                            store.showToast("Copied install command")
+                        } label: {
+                            Image(systemName: copiedKind == "curl" ? "checkmark" : "doc.on.doc")
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundStyle(p.accentInk)
+                                .frame(width: 32, height: 32)
+                                .background(p.accentSoft, in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Copy curl command")
+                    }
+
+                    Text(StudyPresets.skillInstallCurl)
+                        .font(InterleafFonts.mono(11.5))
+                        .foregroundStyle(ThemePalette.sumiInk)
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(ThemePalette.sumiSurface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                }
+
+                Text(store.skillMarkdown)
+                    .font(InterleafFonts.mono(12))
+                    .foregroundStyle(p.inkSoft)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(12)
+                    .background(p.subtle, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            }
+            .padding(16)
+        }
+    }
+
+    // MARK: - Import & Layer Bars
+
+    @ViewBuilder
+    private func pasteImportBar(palette p: ThemePalette) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Paste study text (YouVersion, Logos, Markdown, CSV, JSON, .leaf)")
+                .font(InterleafFonts.ui(12.5, weight: .semibold))
+                .foregroundStyle(p.ink)
+
+            TextEditor(text: $pasteDraft)
+                .font(InterleafFonts.mono(12.5))
+                .foregroundStyle(p.ink)
+                .tint(p.accent)
+                .focused($pasteFocused)
+                .scrollContentBackground(.hidden)
+                .frame(height: 96)
+                .padding(8)
+                .background(p.bg, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .stroke(p.borderStrong, lineWidth: 1)
+                )
+
+            HStack(spacing: 8) {
+                Button("Preview import") {
+                    store.prepareImport(content: pasteDraft, filename: "pasted-study.txt")
+                    pasteOpen = false
+                }
+                .font(InterleafFonts.ui(12.5, weight: .semibold))
+                .foregroundStyle(p.bg)
+                .padding(.horizontal, 12)
+                .frame(height: 32)
+                .background(p.accent, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .buttonStyle(.plain)
+
+                Button("Cancel") {
+                    InterleafHaptics.soft()
+                    pasteOpen = false
+                    pasteDraft = ""
+                }
+                .font(InterleafFonts.ui(12.5, weight: .medium))
+                .foregroundStyle(p.inkSoft)
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(14)
+        .background(p.subtle)
+    }
+
+    @ViewBuilder
+    private func pendingImportBar(pending: PendingImportState, palette p: ThemePalette) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(pending.filename)
+                    .font(InterleafFonts.ui(13, weight: .semibold))
+                    .foregroundStyle(p.ink)
+                Text(pending.format.uppercased())
+                    .font(InterleafFonts.mono(10.5, weight: .semibold))
+                    .foregroundStyle(p.accent)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(p.accentSoft, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                Spacer()
+                Text(pending.summary)
+                    .font(InterleafFonts.mono(11))
+                    .foregroundStyle(p.inkSoft)
+            }
+
+            HStack(spacing: 8) {
+                Button("Merge into file") { store.commitImportMerge() }
+                    .font(InterleafFonts.ui(12.5, weight: .semibold))
+                    .foregroundStyle(p.bg)
+                    .padding(.horizontal, 11)
+                    .frame(height: 32)
+                    .background(p.accent, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .buttonStyle(.plain)
+
+                Button("Mount layer") { store.commitImportLayer() }
+                    .font(InterleafFonts.ui(12.5, weight: .semibold))
+                    .foregroundStyle(p.ink)
+                    .padding(.horizontal, 10)
+                    .frame(height: 32)
+                    .background(p.bg, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).stroke(p.borderStrong, lineWidth: 1))
+                    .buttonStyle(.plain)
+
+                if !store.isRouteBibleConnected {
+                    Button("Replace") { store.commitImportReplace() }
+                        .font(InterleafFonts.ui(12.5, weight: .medium))
+                        .foregroundStyle(p.inkSoft)
+                        .buttonStyle(.plain)
+                }
+
+                Spacer()
+
+                Button("Cancel") {
+                    InterleafHaptics.soft()
+                    store.pendingImport = nil
+                }
+                    .font(InterleafFonts.ui(12.5, weight: .medium))
+                    .foregroundStyle(p.inkFaint)
+                    .buttonStyle(.plain)
+            }
+        }
+        .padding(14)
+        .background(p.subtle)
+    }
+
+    @ViewBuilder
+    private func layersBar(palette p: ThemePalette) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                Text("LAYERS")
+                    .font(InterleafFonts.ui(10.5, weight: .semibold))
+                    .foregroundStyle(p.inkFaint)
+                ForEach(store.layers) { layer in
+                    HStack(spacing: 5) {
+                        Button(layer.name) { store.toggleLayer(layer.id) }
+                            .font(InterleafFonts.mono(11.5, weight: .medium))
+                            .foregroundStyle(layer.enabled ? p.ink : p.inkFaint)
+                            .buttonStyle(.plain)
+                        Button { store.foldLayerIntoPrimary(layer.id) } label: {
+                            Image(systemName: "arrow.triangle.merge")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(p.inkSoft)
+                        }
+                        .buttonStyle(.plain)
+                        Button { store.removeLayer(layer.id) } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(p.inkFaint)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(layer.enabled ? p.bg : p.subtle, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .stroke(layer.enabled ? p.borderStrong : p.border, lineWidth: 1)
+                    )
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+        }
+    }
+
+    @ViewBuilder
+    private func sectionHeader(_ text: String, palette p: ThemePalette) -> some View {
+        Text(text)
+            .font(InterleafFonts.ui(10.5, weight: .semibold))
+            .tracking(0.6)
+            .foregroundStyle(p.inkFaint)
+    }
+
+    private func relativeTime(_ timestampSec: Int) -> String {
+        let date = Date(timeIntervalSince1970: TimeInterval(timestampSec))
+        let rel = RelativeDateTimeFormatter()
+        rel.unitsStyle = .abbreviated
+        return rel.localizedString(for: date, relativeTo: Date())
+    }
+}

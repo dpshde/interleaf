@@ -9,5 +9,31 @@ crates/*/target/
 cli/bin/
 cli/dist/
 src/core/interleaf_wasm.wasm
+
+# Local environment, secrets, and tool overrides
+.env
+.env.*
+!.env.example
+.dev.vars
+.dev.vars.*
+mise.local.toml
+.mise.local.toml
+.impeccable/
+
+# iOS build artifacts, Xcode user state, and signing credentials
+ios/Frameworks/InterleafCore.xcframework/
+ios/build/
+ios/**/xcuserdata/
+ios/**/DerivedData/
+ExportOptions.plist
+*.ipa
+*.xcarchive
+*.mobileprovision
+*.p8
+*.p12
+*.cer
+*.key
+*.pem
+
 .DS_Store
 *.log
