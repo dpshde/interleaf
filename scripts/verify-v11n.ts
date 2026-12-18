@@ -151,6 +151,11 @@ for (const forbidden of [
     `worker/cold-backup-diff.ts must delegate semantic commit diffing to Rust WASM (found '${forbidden}')`,
   );
 }
+const landingTs = readRepoFile("src/landing/landing-page.ts");
+assert(
+  !landingTs.includes("function mergeLeafSource") && landingTs.includes("mergeLeafForSync"),
+  "src/landing/landing-page.ts must delegate .leaf import merging to Rust WASM mergeLeafForSync (no duplicate mergeLeafSource)",
+);
 
 // 6. Runtime single-source-of-truth checks via WASM bridge.
 await initInterleafWasm();
@@ -181,6 +186,24 @@ const mutated = callWasm(
   }),
 );
 assert(mutated.includes("@ROM.8.1\n  mark gold"), "wasm_apply_mutation must produce canonical mark block");
+
+const incrementalCombined = JSON.parse(
+  callWasm(
+    "wasm_combine_documents",
+    JSON.stringify({
+      files: [
+        { name: "study.leaf", source: "by human:dylan\n@ROM.8.1\n  mark gold #study [date 2026-10-01]\n" },
+        { name: "export-v2.leaf", source: "by human:dylan\n@ROM.8.1\n  mark gold #export\n@ROM.8.28\n  mark blue\n" },
+      ],
+      options: { dedupe: true },
+    }),
+  ),
+) as { source: string; skippedDuplicates: number };
+assert(
+  incrementalCombined.skippedDuplicates === 1 &&
+    incrementalCombined.source.includes("mark gold #export #study [date 2026-10-01]"),
+  `wasm_combine_documents must deduplicate incremental .leaf marks and union tags (got ${JSON.stringify(incrementalCombined)})`,
+);
 
 console.log(
   `ALL SINGLE-SOURCE CORE CHECKS PASSED (${checks} assertions, 85 books, MAT 12 = ${mat12}, zero TS/Swift engine drift, WASM SHA-256 synced).`,

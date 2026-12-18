@@ -1345,4 +1345,112 @@ rule "Tag Romans 8 marks"
         assert!(mixed_desc.subject.starts_with("Study: +1 mark, +1 note, +1 read"));
         assert!(mixed_desc.subject.chars().count() <= 72);
     }
+
+    #[test]
+    fn incremental_leaf_reimport_dedupes_and_merges_tags_and_blame() {
+        let local_after_v1 = concat!(
+            "title \"Personal Study\"\n",
+            "v11n eng\n",
+            "by human:dylan\n",
+            "\n",
+            "@ROM.8.1\n",
+            "  mark gold \"no condemnation\" #study [date 2026-10-01, tr BSB]\n",
+            "  xref -> ISA.53.5 [rel fulfills, by ai:claude-sonnet-4, date 2026-10-02]\n",
+            "  note: #grace [date 2026-10-01]\n",
+            "    Forensic acquittal in Christ.\n",
+            "\n",
+            "rule \"Covenant\" [by ai:claude-sonnet-4, date 2026-10-02]\n",
+            "  where ref in ROM.8\n",
+            "  mark blue #romans\n",
+        );
+
+        let incremental_v2 = concat!(
+            "title \"External Export\"\n",
+            "v11n eng\n",
+            "by human:dylan\n",
+            "\n",
+            "@ROM.8.1\n",
+            "  mark gold \"no condemnation\" #export [tr BSB]\n",
+            "  xref -> ISA.53.5 [rel fulfills, by ai:claude-sonnet-4, verified human:dylan 2026-12-18]\n",
+            "  note: #romans\n",
+            "    Forensic acquittal in Christ.\n",
+            "\n",
+            "@ROM.8.28\n",
+            "  mark blue #providence [date 2026-12-18]\n",
+            "\n",
+            "rule \"Covenant\" [by ai:claude-sonnet-4, verified human:dylan 2026-12-18]\n",
+            "  where ref in ROM.8\n",
+            "  mark blue #verified-layer\n",
+        );
+
+        // 1. combine_documents_to_source must not duplicate marks/notes/xrefs/rules when tags or
+        //    verification stamps differ across incremental imports; it unions tags and merges blame.
+        let combined = combine_documents_to_source(
+            &[
+                LeafSourceFile { name: "study.leaf".into(), source: local_after_v1.into() },
+                LeafSourceFile { name: "export-v2.leaf".into(), source: incremental_v2.into() },
+            ],
+            &CombineOptions { dedupe: true, ..Default::default() },
+        );
+        let parsed = parse_document(&combined.source);
+        assert!(parsed.diagnostics.is_empty(), "unexpected diagnostics: {:?}", parsed.diagnostics);
+        assert_eq!(combined.skipped_duplicates, 4, "all 4 common entries must be deduplicated");
+        assert_eq!(
+            parsed.artifacts.iter().filter(|a| matches!(a, Artifact::Mark { .. })).count(),
+            2,
+            "ROM.8.1 mark must not duplicate when tags differ:\n{}",
+            combined.source
+        );
+        assert_eq!(
+            parsed.artifacts.iter().filter(|a| matches!(a, Artifact::Note { .. })).count(),
+            1,
+            "ROM.8.1 note must not duplicate when tags differ:\n{}",
+            combined.source
+        );
+        assert_eq!(
+            parsed.artifacts.iter().filter(|a| matches!(a, Artifact::Xref { .. })).count(),
+            1
+        );
+        assert_eq!(parsed.rules.len(), 1);
+        assert!(
+            combined.source.contains("mark gold \"no condemnation\" #export #study [date 2026-10-01, tr BSB]"),
+            "mark must union tags and keep date:\n{}",
+            combined.source
+        );
+        assert!(
+            combined.source.contains("xref -> ISA.53.5 [rel fulfills, by ai:claude-sonnet-4, verified human:dylan 2026-12-18, date 2026-10-02]"),
+            "xref must preserve both human verification and original date:\n{}",
+            combined.source
+        );
+        assert!(
+            combined.source.contains("note: #grace #romans [date 2026-10-01]"),
+            "note must union tags and keep date:\n{}",
+            combined.source
+        );
+        assert!(
+            combined.source.contains("rule \"Covenant\" [by ai:claude-sonnet-4, verified human:dylan 2026-12-18, date 2026-10-02]"),
+            "rule must preserve verification and original date:\n{}",
+            combined.source
+        );
+        assert!(
+            combined.source.contains("  mark blue #romans #verified-layer"),
+            "rule mark tags must union across incremental imports:\n{}",
+            combined.source
+        );
+
+        // 2. merge_leaf_for_sync (2-way union) must produce the exact same semantic result,
+        //    reporting only the 1 genuinely new entry in kept_remote and preserving local header.
+        let synced = merge_leaf_for_sync(local_after_v1, incremental_v2, None);
+        assert_eq!(synced.stats.kept_remote, 1, "only ROM.8.28 mark is newly added");
+        assert!(!has_semantic_leaf_changes(&combined.source, &synced.merged),
+            "combine_documents_to_source and merge_leaf_for_sync must agree semantically:\ncombine:\n{}\nsync:\n{}",
+            combined.source,
+            synced.merged
+        );
+
+        // 3. Re-importing incremental_v2 a third time is a strict semantic no-op.
+        let third = merge_leaf_for_sync(&synced.merged, incremental_v2, None);
+        assert_eq!(third.stats.kept_remote, 0);
+        assert!(!has_semantic_leaf_changes(&synced.merged, &third.merged));
+    }
 }

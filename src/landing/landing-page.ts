@@ -21,6 +21,8 @@ import {
   type ParsedDocument,
 } from "../core/parser";
 import { evaluateQuery, type QueryResult, type QueryResultItem } from "../core/query";
+import { mergeLeafForSync } from "../core/sync-merge";
+import { hasSemanticLeafChanges } from "../core/workspace";
 import {
   DECADE_FOLDS,
   ILLUSTRATIVE_LEAF_SOURCE,
@@ -321,54 +323,6 @@ interface PendingDraftNote {
 interface PendingImportPayload {
   readonly leafSource: string;
   readonly filename: string;
-}
-
-function mergeLeafSource(targetSource: string, incomingLeaf: string): { source: string; added: number } {
-  let out = targetSource;
-  let added = 0;
-  let currentRef: string | null = null;
-  const lines = incomingLeaf.split("\n");
-  const topBlocks: string[] = [];
-
-  for (let i = 0; i < lines.length; i++) {
-    const raw = lines[i];
-    const trimmed = raw.trim();
-    if (!trimmed) continue;
-    if (/^(title|v11n|by|date)\s+/.test(trimmed) && currentRef === null) continue;
-
-    if (trimmed.startsWith("@")) {
-      currentRef = trimmed.slice(1).trim();
-      continue;
-    }
-
-    if ((raw.startsWith("  ") || raw.startsWith("\t")) && currentRef) {
-      const stmt = `  ${trimmed}`;
-      if (!out.includes(stmt)) {
-        out = insertIntoRefBlock(out, currentRef, stmt);
-        added++;
-      }
-      continue;
-    }
-
-    currentRef = null;
-    if (/^(chain|rule)\s+/.test(trimmed)) {
-      const blockLines = [raw];
-      while (i + 1 < lines.length && (lines[i + 1].startsWith("  ") || lines[i + 1].startsWith("\t"))) {
-        i++;
-        blockLines.push(lines[i]);
-      }
-      const blockStr = blockLines.join("\n");
-      if (!out.includes(blockStr)) {
-        topBlocks.push(blockStr);
-        added++;
-      }
-    }
-  }
-
-  if (topBlocks.length > 0) {
-    out = `${out.trimEnd()}\n\n${topBlocks.join("\n\n")}\n`;
-  }
-  return { source: out, added };
 }
 
 function userHandleFor(grant: AccountGrant | null): string {
@@ -1170,18 +1124,24 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
         const pending = JSON.parse(rawImport) as Partial<PendingImportPayload>;
         if (pending.leafSource) {
           const current = personalSource ?? makeStarterPersonalLeaf(accountGrant.userName);
-          const merged = mergeLeafSource(current, pending.leafSource);
-          personalSource = merged.source;
+          const merged = mergeLeafForSync(current, pending.leafSource, null);
+          const added = merged.stats.keptRemote;
+          const hasChanges = added > 0 || hasSemanticLeafChanges(current, merged.merged);
+          personalSource = hasChanges ? merged.merged : current;
           sourceMode = "personal";
           qbTarget = "artifacts";
           qbScope = "";
           qbAuthor = "";
           qbTag = "";
-          liveAccountClient.sendEdit(merged.source);
+          if (hasChanges) {
+            liveAccountClient.sendEdit(merged.merged);
+          }
           importFeedback =
-            merged.added > 0
-              ? `Imported ${merged.added} ${merged.added === 1 ? "artifact" : "artifacts"} from ${pending.filename || "export"} into ${accountGrant.userName}'s route.bible .leaf.`
-              : `Those entries are already in ${accountGrant.userName}'s .leaf.`;
+            added > 0
+              ? `Imported ${added} ${added === 1 ? "artifact" : "artifacts"} from ${pending.filename || "export"} into ${accountGrant.userName}'s route.bible .leaf.`
+              : hasChanges
+                ? `Updated existing entries from ${pending.filename || "export"} in ${accountGrant.userName}'s route.bible .leaf.`
+                : `Those entries are already in ${accountGrant.userName}'s .leaf.`;
           setStatus(importFeedback);
           renderAccountUi();
           renderWorkbench(true);
@@ -2399,18 +2359,24 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
             by: userHandleFor(accountGrant),
           });
           const current = personalSource ?? makeStarterPersonalLeaf(accountGrant.userName);
-          const merged = mergeLeafSource(current, converted.source);
-          personalSource = merged.source;
+          const merged = mergeLeafForSync(current, converted.source, null);
+          const added = merged.stats.keptRemote;
+          const hasChanges = added > 0 || hasSemanticLeafChanges(current, merged.merged);
+          personalSource = hasChanges ? merged.merged : current;
           sourceMode = "personal";
           qbTarget = "artifacts";
           qbScope = "";
           qbAuthor = "";
           qbTag = "";
-          liveAccountClient.sendEdit(merged.source);
+          if (hasChanges) {
+            liveAccountClient.sendEdit(merged.merged);
+          }
           importFeedback =
-            merged.added > 0
-              ? `Imported ${merged.added} ${merged.added === 1 ? "artifact" : "artifacts"} into ${accountGrant.userName}'s route.bible .leaf.`
-              : `Those entries are already in ${accountGrant.userName}'s .leaf.`;
+            added > 0
+              ? `Imported ${added} ${added === 1 ? "artifact" : "artifacts"} into ${accountGrant.userName}'s route.bible .leaf.`
+              : hasChanges
+                ? `Updated existing entries in ${accountGrant.userName}'s route.bible .leaf.`
+                : `Those entries are already in ${accountGrant.userName}'s .leaf.`;
           setStatus(importFeedback);
           renderAccountUi();
           renderWorkbench(true);

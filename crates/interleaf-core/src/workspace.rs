@@ -2,7 +2,7 @@ use crate::parser::{
     format_document, parse_document, Artifact, Blame, ChainDef, DocHeader, ParsedDocument, RuleDef,
 };
 use crate::refs::compare_canonical_ref;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -624,6 +624,61 @@ pub fn serialize_document(doc: &ParsedDocument) -> String {
     )
 }
 
+fn mark_identity_key(
+    ref_str: &str,
+    style: &str,
+    quote: Option<&str>,
+    tr: Option<&str>,
+    by: &str,
+) -> String {
+    format!(
+        "{ref_str}|{style}|{}|{}|{by}",
+        quote.unwrap_or(""),
+        tr.unwrap_or(""),
+    )
+}
+
+fn xref_identity_key(from: &str, to: &str, bidirectional: bool, rel: &str, by: &str) -> String {
+    let arrow = if bidirectional { "<->" } else { "->" };
+    format!("{from}|{arrow}|{to}|{rel}|{by}")
+}
+
+fn note_identity_key(ref_str: &str, text: &str, by: &str) -> String {
+    format!("{ref_str}|{}|{by}", text.trim())
+}
+
+fn read_identity_key(
+    ref_str: &str,
+    date: &str,
+    plan: Option<&str>,
+    tr: Option<&str>,
+    by: &str,
+) -> String {
+    format!(
+        "{ref_str}|{date}|{}|{}|{by}",
+        plan.unwrap_or(""),
+        tr.unwrap_or(""),
+    )
+}
+
+fn chain_identity_key(c: &ChainDef) -> String {
+    format!("{}|{}|{}|{}", c.name, c.rel, c.refs.join("->"), c.blame.by)
+}
+
+fn rule_identity_key(
+    name: &str,
+    where_expr: &str,
+    style: Option<&str>,
+    norm_apply_tags: &[String],
+    by: &str,
+) -> String {
+    format!(
+        "{name}|{where_expr}|{}|{}|{by}",
+        style.unwrap_or(""),
+        norm_apply_tags.join(","),
+    )
+}
+
 /// Collapses one or more `.leaf` files into ONE canonical, deduplicated single `.leaf` document
 /// sorted by canonical Scripture reference — preserving strict per-statement provenance (`by`,
 /// `verified`, `date`, `tr`, `plan`, `rel`) and optionally tagging statements per source file.
@@ -660,12 +715,12 @@ pub fn combine_documents_to_source(
 
     let mut buckets: BTreeMap<String, RefBucket> = BTreeMap::new();
     let mut next_bucket_pos = 0usize;
-    let mut seen_marks = HashSet::new();
-    let mut seen_xrefs = HashSet::new();
-    let mut seen_notes = HashSet::new();
-    let mut seen_reads = HashSet::new();
-    let mut seen_chains = HashSet::new();
-    let mut seen_rules = HashSet::new();
+    let mut seen_marks: HashMap<String, usize> = HashMap::new();
+    let mut seen_xrefs: HashMap<String, usize> = HashMap::new();
+    let mut seen_notes: HashMap<String, usize> = HashMap::new();
+    let mut seen_reads: HashMap<String, usize> = HashMap::new();
+    let mut seen_chains: HashMap<String, usize> = HashMap::new();
+    let mut seen_rules: HashMap<String, usize> = HashMap::new();
 
     let mut chains: Vec<ChainDef> = Vec::new();
     let mut rules: Vec<RuleDef> = Vec::new();
@@ -684,22 +739,28 @@ pub fn combine_documents_to_source(
             match a {
                 Artifact::Mark { ref_str, style, quote, tr, tags, blame, .. } => {
                     let merged = merge_tags(tags, &per_file_tags);
-                    let key = format!(
-                        "{ref_str}|{style}|{}|{}|{}|{}",
-                        quote.as_deref().unwrap_or(""),
-                        tr.as_deref().unwrap_or(""),
-                        blame.by,
-                        merged.join(",")
+                    let key = mark_identity_key(
+                        ref_str,
+                        style,
+                        quote.as_deref(),
+                        tr.as_deref(),
+                        &blame.by,
                     );
-                    if opts.dedupe && !seen_marks.insert(key) {
-                        skipped_duplicates += 1;
-                        continue;
+                    if opts.dedupe {
+                        if let Some(&idx) = seen_marks.get(&key) {
+                            let existing = &mut buckets.get_mut(ref_str).unwrap().marks[idx];
+                            existing.3 = merge_tags(&existing.3, &merged);
+                            existing.4 = merge_blame(&existing.4, blame);
+                            skipped_duplicates += 1;
+                            continue;
+                        }
                     }
                     let entry = buckets.entry(ref_str.clone()).or_insert_with(|| {
                         let pos = next_bucket_pos;
                         next_bucket_pos += 1;
                         RefBucket { first_pos: pos, ..Default::default() }
                     });
+                    let idx = entry.marks.len();
                     entry.marks.push((
                         style.clone(),
                         quote.clone(),
@@ -707,107 +768,152 @@ pub fn combine_documents_to_source(
                         merged,
                         blame.clone(),
                     ));
+                    if opts.dedupe {
+                        seen_marks.insert(key, idx);
+                    }
                     added += 1;
                 }
                 Artifact::Xref { from, to, bidirectional, rel, blame, from_chain, .. } => {
                     if *from_chain {
                         continue;
                     }
-                    let arrow = if *bidirectional { "<->" } else { "->" };
-                    let key = format!("{from}|{arrow}|{to}|{rel}|{}", blame.by);
-                    if opts.dedupe && !seen_xrefs.insert(key) {
-                        skipped_duplicates += 1;
-                        continue;
+                    let key = xref_identity_key(from, to, *bidirectional, rel, &blame.by);
+                    if opts.dedupe {
+                        if let Some(&idx) = seen_xrefs.get(&key) {
+                            let existing = &mut buckets.get_mut(from).unwrap().xrefs[idx];
+                            existing.3 = merge_blame(&existing.3, blame);
+                            skipped_duplicates += 1;
+                            continue;
+                        }
                     }
                     let entry = buckets.entry(from.clone()).or_insert_with(|| {
                         let pos = next_bucket_pos;
                         next_bucket_pos += 1;
                         RefBucket { first_pos: pos, ..Default::default() }
                     });
+                    let idx = entry.xrefs.len();
                     entry.xrefs.push((
                         to.clone(),
                         *bidirectional,
                         rel.clone(),
                         blame.clone(),
                     ));
+                    if opts.dedupe {
+                        seen_xrefs.insert(key, idx);
+                    }
                     added += 1;
                 }
                 Artifact::Note { ref_str, text, tags, blame, .. } => {
                     let merged = merge_tags(tags, &per_file_tags);
-                    let key = format!("{ref_str}|{}|{}", text.trim(), blame.by);
-                    if opts.dedupe && !seen_notes.insert(key) {
-                        skipped_duplicates += 1;
-                        continue;
+                    let key = note_identity_key(ref_str, text, &blame.by);
+                    if opts.dedupe {
+                        if let Some(&idx) = seen_notes.get(&key) {
+                            let existing = &mut buckets.get_mut(ref_str).unwrap().notes[idx];
+                            existing.1 = merge_tags(&existing.1, &merged);
+                            existing.2 = merge_blame(&existing.2, blame);
+                            skipped_duplicates += 1;
+                            continue;
+                        }
                     }
                     let entry = buckets.entry(ref_str.clone()).or_insert_with(|| {
                         let pos = next_bucket_pos;
                         next_bucket_pos += 1;
                         RefBucket { first_pos: pos, ..Default::default() }
                     });
+                    let idx = entry.notes.len();
                     entry.notes.push((
                         text.clone(),
                         merged,
                         blame.clone(),
                     ));
+                    if opts.dedupe {
+                        seen_notes.insert(key, idx);
+                    }
                     added += 1;
                 }
                 Artifact::Read { ref_str, date, plan, tr, blame, .. } => {
-                    let key = format!(
-                        "{ref_str}|{date}|{}|{}|{}",
-                        plan.as_deref().unwrap_or(""),
-                        tr.as_deref().unwrap_or(""),
-                        blame.by
+                    let key = read_identity_key(
+                        ref_str,
+                        date,
+                        plan.as_deref(),
+                        tr.as_deref(),
+                        &blame.by,
                     );
-                    if opts.dedupe && !seen_reads.insert(key) {
-                        skipped_duplicates += 1;
-                        continue;
+                    if opts.dedupe {
+                        if let Some(&idx) = seen_reads.get(&key) {
+                            let existing = &mut buckets.get_mut(ref_str).unwrap().reads[idx];
+                            existing.3 = merge_blame(&existing.3, blame);
+                            skipped_duplicates += 1;
+                            continue;
+                        }
                     }
                     let entry = buckets.entry(ref_str.clone()).or_insert_with(|| {
                         let pos = next_bucket_pos;
                         next_bucket_pos += 1;
                         RefBucket { first_pos: pos, ..Default::default() }
                     });
+                    let idx = entry.reads.len();
                     entry.reads.push((
                         date.clone(),
                         plan.clone(),
                         tr.clone(),
                         blame.clone(),
                     ));
+                    if opts.dedupe {
+                        seen_reads.insert(key, idx);
+                    }
                     added += 1;
                 }
             }
         }
 
         for c in &doc.chains {
-            let key = format!("{}|{}|{}|{}", c.name, c.rel, c.refs.join("->"), c.blame.by);
-            if opts.dedupe && !seen_chains.insert(key) {
-                skipped_duplicates += 1;
-                continue;
+            let key = chain_identity_key(c);
+            if opts.dedupe {
+                if let Some(&idx) = seen_chains.get(&key) {
+                    chains[idx].blame = merge_blame(&chains[idx].blame, &c.blame);
+                    skipped_duplicates += 1;
+                    continue;
+                }
             }
+            let idx = chains.len();
             chains.push(c.clone());
+            if opts.dedupe {
+                seen_chains.insert(key, idx);
+            }
             added += 1;
         }
 
         for r in &doc.rules {
             let norm_apply_tags = merge_tags(&r.apply_tags, &[]);
-            let key = format!(
-                "{}|{}|{}|{}|{}",
-                r.name,
-                r.where_expr,
-                r.style.as_deref().unwrap_or(""),
-                norm_apply_tags.join(","),
-                r.blame.by
+            let key = rule_identity_key(
+                &r.name,
+                &r.where_expr,
+                r.style.as_deref(),
+                &norm_apply_tags,
+                &r.blame.by,
             );
-            if opts.dedupe && !seen_rules.insert(key) {
-                skipped_duplicates += 1;
-                continue;
+            if opts.dedupe {
+                if let Some(&idx) = seen_rules.get(&key) {
+                    if rules[idx].style.is_some() {
+                        let incoming_tags = merge_tags(&r.tags, &per_file_tags);
+                        rules[idx].tags = merge_tags(&rules[idx].tags, &incoming_tags);
+                    }
+                    rules[idx].blame = merge_blame(&rules[idx].blame, &r.blame);
+                    skipped_duplicates += 1;
+                    continue;
+                }
             }
             let mut rc = r.clone();
             rc.apply_tags = norm_apply_tags;
             if rc.style.is_some() {
                 rc.tags = merge_tags(&r.tags, &per_file_tags);
             }
+            let idx = rules.len();
             rules.push(rc);
+            if opts.dedupe {
+                seen_rules.insert(key, idx);
+            }
             added += 1;
         }
     }
@@ -887,25 +993,24 @@ fn blame_sig(b: &Blame) -> String {
 }
 
 fn merge_blame(local: &Blame, remote: &Blame) -> Blame {
-    // Never lose a human verification stamp if either side verified an ai:* proposal
-    if local.verified_by.is_some() && remote.verified_by.is_none() {
-        return local.clone();
-    }
-    if remote.verified_by.is_some() && local.verified_by.is_none() {
-        return remote.clone();
-    }
-    if local.verified_by.is_some() && remote.verified_by.is_some() {
+    // Never lose a human verification stamp or original date if either side has one
+    let mut out = if local.verified_by.is_some() && remote.verified_by.is_none() {
+        local.clone()
+    } else if remote.verified_by.is_some() && local.verified_by.is_none() {
+        remote.clone()
+    } else if local.verified_by.is_some() && remote.verified_by.is_some() {
         if remote.verified_date.as_deref().unwrap_or("") > local.verified_date.as_deref().unwrap_or("") {
-            return remote.clone();
+            remote.clone()
+        } else {
+            local.clone()
         }
-        return local.clone();
+    } else {
+        local.clone()
+    };
+    if out.date.is_none() {
+        out.date = local.date.clone().or_else(|| remote.date.clone());
     }
-    if local.date.is_none() && remote.date.is_some() {
-        let mut out = local.clone();
-        out.date = remote.date.clone();
-        return out;
-    }
-    local.clone()
+    out
 }
 
 fn merge_keyed_map<T: Clone>(
@@ -1059,59 +1164,106 @@ pub fn merge_leaf_for_sync(
         for a in &doc.artifacts {
             match a {
                 Artifact::Mark { ref_str, style, quote, tr, tags, blame, .. } => {
-                    let k = format!(
-                        "{ref_str}|{style}|{}|{}|{}",
-                        quote.as_deref().unwrap_or(""),
-                        tr.as_deref().unwrap_or(""),
-                        blame.by
+                    let k = mark_identity_key(
+                        ref_str,
+                        style,
+                        quote.as_deref(),
+                        tr.as_deref(),
+                        &blame.by,
                     );
                     let norm_tags = merge_tags(tags, &[]);
-                    idx.marks.insert(k, (ref_str.clone(), style.clone(), quote.clone(), tr.clone(), norm_tags, blame.clone()));
+                    idx.marks
+                        .entry(k)
+                        .and_modify(|existing| {
+                            existing.4 = merge_tags(&existing.4, &norm_tags);
+                            existing.5 = merge_blame(&existing.5, blame);
+                        })
+                        .or_insert_with(|| {
+                            (
+                                ref_str.clone(),
+                                style.clone(),
+                                quote.clone(),
+                                tr.clone(),
+                                norm_tags,
+                                blame.clone(),
+                            )
+                        });
                 }
                 Artifact::Xref { from, to, bidirectional, rel, blame, from_chain, .. } => {
                     if *from_chain {
                         continue;
                     }
-                    let k = format!(
-                        "{from}|{}|{to}|{rel}|{}",
-                        if *bidirectional { "<->" } else { "->" },
-                        blame.by
-                    );
-                    idx.xrefs.insert(k, (from.clone(), to.clone(), *bidirectional, rel.clone(), blame.clone()));
+                    let k = xref_identity_key(from, to, *bidirectional, rel, &blame.by);
+                    idx.xrefs
+                        .entry(k)
+                        .and_modify(|existing| {
+                            existing.4 = merge_blame(&existing.4, blame);
+                        })
+                        .or_insert_with(|| {
+                            (from.clone(), to.clone(), *bidirectional, rel.clone(), blame.clone())
+                        });
                 }
                 Artifact::Note { ref_str, text, tags, blame, .. } => {
-                    let k = format!("{ref_str}|{}|{}", text.trim(), blame.by);
+                    let k = note_identity_key(ref_str, text, &blame.by);
                     let norm_tags = merge_tags(tags, &[]);
-                    idx.notes.insert(k, (ref_str.clone(), text.clone(), norm_tags, blame.clone()));
+                    idx.notes
+                        .entry(k)
+                        .and_modify(|existing| {
+                            existing.2 = merge_tags(&existing.2, &norm_tags);
+                            existing.3 = merge_blame(&existing.3, blame);
+                        })
+                        .or_insert_with(|| {
+                            (ref_str.clone(), text.clone(), norm_tags, blame.clone())
+                        });
                 }
                 Artifact::Read { ref_str, date, plan, tr, blame, .. } => {
-                    let k = format!(
-                        "{ref_str}|{date}|{}|{}|{}",
-                        plan.as_deref().unwrap_or(""),
-                        tr.as_deref().unwrap_or(""),
-                        blame.by
+                    let k = read_identity_key(
+                        ref_str,
+                        date,
+                        plan.as_deref(),
+                        tr.as_deref(),
+                        &blame.by,
                     );
-                    idx.reads.insert(k, (ref_str.clone(), date.clone(), plan.clone(), tr.clone(), blame.clone()));
+                    idx.reads
+                        .entry(k)
+                        .and_modify(|existing| {
+                            existing.4 = merge_blame(&existing.4, blame);
+                        })
+                        .or_insert_with(|| {
+                            (ref_str.clone(), date.clone(), plan.clone(), tr.clone(), blame.clone())
+                        });
                 }
             }
         }
         for c in &doc.chains {
-            let k = format!("{}|{}|{}|{}", c.name, c.rel, c.refs.join("->"), c.blame.by);
-            idx.chains.insert(k, c.clone());
+            let k = chain_identity_key(c);
+            idx.chains
+                .entry(k)
+                .and_modify(|existing| {
+                    existing.blame = merge_blame(&existing.blame, &c.blame);
+                })
+                .or_insert_with(|| c.clone());
         }
         for r in &doc.rules {
             let mut norm_rule = r.clone();
             norm_rule.tags = merge_tags(&r.tags, &[]);
             norm_rule.apply_tags = merge_tags(&r.apply_tags, &[]);
-            let k = format!(
-                "{}|{}|{}|{}|{}",
-                norm_rule.name,
-                norm_rule.where_expr,
-                norm_rule.style.as_deref().unwrap_or(""),
-                norm_rule.apply_tags.join(","),
-                norm_rule.blame.by
+            let k = rule_identity_key(
+                &norm_rule.name,
+                &norm_rule.where_expr,
+                norm_rule.style.as_deref(),
+                &norm_rule.apply_tags,
+                &norm_rule.blame.by,
             );
-            idx.rules.insert(k, norm_rule);
+            idx.rules
+                .entry(k)
+                .and_modify(|existing| {
+                    if existing.style.is_some() {
+                        existing.tags = merge_tags(&existing.tags, &norm_rule.tags);
+                    }
+                    existing.blame = merge_blame(&existing.blame, &norm_rule.blame);
+                })
+                .or_insert(norm_rule);
         }
         idx
     };
