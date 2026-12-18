@@ -630,4 +630,121 @@ by human:dylan
         XCTAssertTrue(info?.rootLinks.contains(where: { $0.code == "G4154" }) == true, "Seed should resolve G4151 root link G4154")
         XCTAssertEqual(StudyQueryEngine.cleanStrongsGloss("vvv, if, soever"), "if, soever")
     }
+
+    @MainActor
+    func testActiveLineDiagnosticSuppressionInChapterAndAllScope() {
+        let base = "by human:dylan\n\n@GEN.1.1\n  note \"Creation\""
+        let chapterBase = LeafMutations.spliceChapterScript(
+            fullSource: base,
+            chapterRef: "GEN.2",
+            editedChapterText: ""
+        )
+
+        // 1. Empty chapter (GEN.2): mid-typing `@GEN.2.2\n  mark ` maps to spliced full line and suppresses diagnostic
+        let typingMark = "@GEN.2.2\n  mark "
+        let splicedMark = LeafMutations.spliceChapterScript(
+            fullSource: chapterBase,
+            chapterRef: "GEN.2",
+            editedChapterText: typingMark
+        )
+        let markDoc = InterleafFFI.parseDocument(splicedMark)
+        let markDiag = markDoc.diagnostics.first { $0.message.contains("mark") }
+        XCTAssertNotNil(markDiag, "Incomplete `mark` statement should produce a parser diagnostic")
+
+        let markSlice = LeafMutations.extractChapterScriptSlice(source: splicedMark, chapterRef: "GEN.2")
+        let activeWhileTypingMark = RawWorkspaceView.resolveActiveFullLine(
+            activeText: typingMark,
+            cursorUTF16: typingMark.utf16.count,
+            isAllScope: false,
+            chapterLineMap: markSlice.lineMap,
+            chapterBaseSource: chapterBase,
+            fullSource: splicedMark
+        )
+        XCTAssertEqual(activeWhileTypingMark, markDiag?.line, "Active line must match diagnostic line while typing `mark`")
+
+        // 2. Moving to the next line after incomplete `mark` stops suppressing it so the suggestion surfaces
+        let afterNewline = "@GEN.2.2\n  mark \n"
+        let activeAfterNewline = RawWorkspaceView.resolveActiveFullLine(
+            activeText: afterNewline,
+            cursorUTF16: afterNewline.utf16.count,
+            isAllScope: false,
+            chapterLineMap: markSlice.lineMap,
+            chapterBaseSource: chapterBase,
+            fullSource: splicedMark
+        )
+        XCTAssertNotEqual(activeAfterNewline, markDiag?.line, "Finished invalid line must surface once cursor moves to next line")
+
+        // 3. Mid-typing a bare invalid keyword before any `@GEN.2` anchor (empty chapterLineMap) is still suppressed
+        let bareMark = "mark "
+        let splicedBare = LeafMutations.spliceChapterScript(
+            fullSource: chapterBase,
+            chapterRef: "GEN.2",
+            editedChapterText: bareMark
+        )
+        let bareDoc = InterleafFFI.parseDocument(splicedBare)
+        let bareDiag = bareDoc.diagnostics.first { $0.message.contains("mark") }
+        XCTAssertNotNil(bareDiag)
+        let emptySlice = LeafMutations.extractChapterScriptSlice(source: splicedBare, chapterRef: "GEN.2")
+        XCTAssertTrue(emptySlice.lineMap.isEmpty)
+        let activeWhileTypingBare = RawWorkspaceView.resolveActiveFullLine(
+            activeText: bareMark,
+            cursorUTF16: bareMark.utf16.count,
+            isAllScope: false,
+            chapterLineMap: emptySlice.lineMap,
+            chapterBaseSource: chapterBase,
+            fullSource: splicedBare
+        )
+        XCTAssertEqual(activeWhileTypingBare, bareDiag?.line, "Mid-typing bare keyword must be suppressed even when slice is empty")
+
+        // 4. Moving to line 2 after unfinished `@GEN.2.` surfaces line-1 error while hiding line-2's active typing
+        let anchorThenMark = "@GEN.2.\n  mark "
+        let splicedBoth = LeafMutations.spliceChapterScript(
+            fullSource: chapterBase,
+            chapterRef: "GEN.2",
+            editedChapterText: anchorThenMark
+        )
+        let bothDoc = InterleafFFI.parseDocument(splicedBoth)
+        let line1Diag = bothDoc.diagnostics.first { $0.message.contains("GEN.2.") || $0.line < (bothDoc.diagnostics.last?.line ?? 0) }
+        let line2Diag = bothDoc.diagnostics.first { $0.message.contains("mark") }
+        XCTAssertNotNil(line1Diag)
+        XCTAssertNotNil(line2Diag)
+        let activeOnLine2 = RawWorkspaceView.resolveActiveFullLine(
+            activeText: anchorThenMark,
+            cursorUTF16: anchorThenMark.utf16.count,
+            isAllScope: false,
+            chapterLineMap: [],
+            chapterBaseSource: chapterBase,
+            fullSource: splicedBoth
+        )
+        XCTAssertEqual(activeOnLine2, line2Diag?.line, "Line 2 being typed must be suppressed")
+        XCTAssertNotEqual(activeOnLine2, line1Diag?.line, "Finished line 1 error must surface once cursor is on line 2")
+
+        // 5. All scope resolves active 1-based line directly (cursor at end of `  mark `, before trailing newline)
+        let trimmedSpliced = splicedMark.trimmingCharacters(in: .newlines)
+        let allActive = RawWorkspaceView.resolveActiveFullLine(
+            activeText: trimmedSpliced,
+            cursorUTF16: trimmedSpliced.utf16.count,
+            isAllScope: true,
+            chapterLineMap: []
+        )
+        XCTAssertEqual(allActive, markDiag?.line)
+    }
+
+    @MainActor
+    func testChapterPickerSheetDetentFitsContentHeight() {
+        let haggai = ChapterPickerSheetView.fittedDetentHeight(forChapters: 2)
+        let romans = ChapterPickerSheetView.fittedDetentHeight(forChapters: 16)
+        let genesis = ChapterPickerSheetView.fittedDetentHeight(forChapters: 50)
+        let isaiah = ChapterPickerSheetView.fittedDetentHeight(forChapters: 66)
+        let psalms = ChapterPickerSheetView.fittedDetentHeight(forChapters: 150)
+
+        XCTAssertNotNil(haggai)
+        XCTAssertLessThan(haggai ?? 999, 200, "2-chapter book like Haggai should hug its single row tightly")
+        XCTAssertNotNil(romans)
+        XCTAssertGreaterThan(romans ?? 0, haggai ?? 0)
+        XCTAssertNotNil(genesis)
+        XCTAssertGreaterThan(genesis ?? 0, romans ?? 0)
+        XCTAssertNil(isaiah, "66-chapter book should expand to .large scrollable detent")
+        XCTAssertNil(psalms, "150-chapter book should expand to .large scrollable detent")
+    }
 }

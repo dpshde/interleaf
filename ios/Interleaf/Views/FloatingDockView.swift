@@ -158,6 +158,25 @@ struct FloatingDockView: View {
 struct ChapterPickerSheetView: View {
     @Bindable var store: ReaderStore
 
+    private static let chapterColumns = 6
+    private static let chapterCellHeight: CGFloat = 46
+    private static let chapterRowSpacing: CGFloat = 8
+    private static let sheetHeaderChromeHeight: CGFloat = 72
+    private static let chapterVerticalPadding: CGFloat = 28 // 12pt top + 16pt bottom
+    private static let chapterBottomBreath: CGFloat = 14
+    private static let maxFittedDetentHeight: CGFloat = 600
+
+    /// Returns an exact content-fitted sheet detent height for a book's chapter grid,
+    /// or `nil` when the book is tall enough to warrant the full `.large` scrollable sheet
+    /// (e.g., Isaiah 66ch, Psalms 150ch).
+    static func fittedDetentHeight(forChapters chapters: Int) -> CGFloat? {
+        let rows = max(1, (chapters + chapterColumns - 1) / chapterColumns)
+        let gridHeight = CGFloat(rows) * chapterCellHeight
+            + CGFloat(max(0, rows - 1)) * chapterRowSpacing
+        let total = sheetHeaderChromeHeight + chapterVerticalPadding + gridHeight + chapterBottomBreath
+        return total <= maxFittedDetentHeight ? total : nil
+    }
+
     var body: some View {
         let p = store.palette
         let currentBookCode = String(store.currentChapter.split(separator: ".").first ?? "")
@@ -167,8 +186,8 @@ struct ChapterPickerSheetView: View {
             Group {
                 if let pickedBook {
                     ScrollView {
-                        let cols = Array(repeating: GridItem(.flexible(), spacing: 8), count: 6)
-                        LazyVGrid(columns: cols, spacing: 8) {
+                        let cols = Array(repeating: GridItem(.flexible(), spacing: Self.chapterRowSpacing), count: Self.chapterColumns)
+                        LazyVGrid(columns: cols, spacing: Self.chapterRowSpacing) {
                             ForEach(1...pickedBook.chapters, id: \.self) { num in
                                 let ref = "\(pickedBook.code).\(num)"
                                 let isActive = store.currentChapter == ref
@@ -183,7 +202,7 @@ struct ChapterPickerSheetView: View {
                                             .monospacedDigit()
                                             .foregroundStyle(isActive ? p.accent : p.ink)
                                             .frame(maxWidth: .infinity)
-                                            .frame(height: 46)
+                                            .frame(height: Self.chapterCellHeight)
                                             .background(
                                                 isActive ? p.accentSoft : p.cardBg,
                                                 in: RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -203,8 +222,11 @@ struct ChapterPickerSheetView: View {
                                 .buttonStyle(.plain)
                             }
                         }
-                        .padding(16)
+                        .padding(.horizontal, 16)
+                        .padding(.top, 12)
+                        .padding(.bottom, 16)
                     }
+                    .scrollBounceBehavior(.basedOnSize)
                 } else {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 20) {

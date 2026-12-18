@@ -12,6 +12,8 @@ struct RootReaderView: View {
     @State private var dockHiddenByScroll = false
     @State private var passageDetent: PresentationDetent = .medium
     @State private var displayDetent: PresentationDetent = .height(475)
+    @State private var chapterBooksDetent: PresentationDetent = .medium
+    @State private var chapterLargeBookDetent: PresentationDetent = .large
 
     var body: some View {
         let p = store.palette
@@ -118,11 +120,13 @@ struct RootReaderView: View {
                         if !$0 && store.openPanel == .chapter {
                             store.openPanel = .none
                             store.chapterPickerBook = nil
+                            chapterBooksDetent = .medium
+                            chapterLargeBookDetent = .large
                         }
                     }
                 )) {
                     ChapterPickerSheetView(store: store)
-                        .presentationDetents([.medium, .large])
+                        .presentationDetents(chapterPickerDetents, selection: chapterPickerDetentSelection)
                         .presentationDragIndicator(.visible)
                         .presentationCornerRadius(22)
                 }
@@ -367,9 +371,48 @@ struct RootReaderView: View {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
                 store.openPanel = .controls
             }
+        case "chapter-haggai":
+            store.selectChapter("HAG.1")
+            store.chapterPickerBook = "HAG"
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                store.openPanel = .chapter
+            }
         default:
             break
         }
     }
     #endif
+
+    private var chapterPickerDetents: Set<PresentationDetent> {
+        guard let code = store.chapterPickerBook,
+              let book = BibleCanon.bookByCode[code] else {
+            return [.medium, .large]
+        }
+        if let fitted = ChapterPickerSheetView.fittedDetentHeight(forChapters: book.chapters) {
+            return [.height(fitted)]
+        }
+        return [.medium, .large]
+    }
+
+    private var chapterPickerDetentSelection: Binding<PresentationDetent> {
+        Binding(
+            get: {
+                guard let code = store.chapterPickerBook,
+                      let book = BibleCanon.bookByCode[code] else {
+                    return chapterBooksDetent
+                }
+                if let fitted = ChapterPickerSheetView.fittedDetentHeight(forChapters: book.chapters) {
+                    return .height(fitted)
+                }
+                return chapterLargeBookDetent
+            },
+            set: { newValue in
+                if store.chapterPickerBook == nil {
+                    chapterBooksDetent = newValue
+                } else {
+                    chapterLargeBookDetent = newValue
+                }
+            }
+        )
+    }
 }

@@ -251,7 +251,9 @@ struct RawWorkspaceView: View {
             activeText: activeText,
             cursorUTF16: cursorUTF16,
             isAllScope: store.rawScope == .all,
-            chapterLineMap: lineMap
+            chapterLineMap: lineMap,
+            chapterBaseSource: chapterBaseSource,
+            fullSource: store.source
         )
     }
 
@@ -259,7 +261,9 @@ struct RawWorkspaceView: View {
         activeText: String,
         cursorUTF16: Int,
         isAllScope: Bool,
-        chapterLineMap: [Int?]
+        chapterLineMap: [Int?],
+        chapterBaseSource: String = "",
+        fullSource: String = ""
     ) -> Int? {
         let ns = activeText as NSString
         let clamped = max(0, min(cursorUTF16, ns.length))
@@ -269,15 +273,34 @@ struct RawWorkspaceView: View {
             return localLine
         }
         // Account for leading blank lines in chapterDraft that `splice_scoped_script` trims
-        let leadingBlankLines = activeText
-            .split(separator: "\n", omittingEmptySubsequences: false)
+        let draftLines = activeText.split(separator: "\n", omittingEmptySubsequences: false)
+        let leadingBlankLines = draftLines
             .prefix(while: { $0.trimmingCharacters(in: .whitespaces).isEmpty })
             .count
         let idx = localLine - 1 - leadingBlankLines
-        if idx >= 0 && idx < chapterLineMap.count {
-            return chapterLineMap[idx]
+        if idx >= 0 && idx < chapterLineMap.count, let mapped = chapterLineMap[idx] {
+            return mapped
         }
-        return nil
+        // Fallback when the actively typed line isn't yet recognized as belonging to the chapter
+        // (e.g., mid-typing `@GEN.2.` or a bare keyword before `@GEN.2`): find where `spliceChapterScript`
+        // placed the trimmed draft inside `fullSource`.
+        guard idx >= 0, !fullSource.isEmpty else { return nil }
+        let trimmedDraft = activeText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedDraft.isEmpty else { return nil }
+        let baseLines = chapterBaseSource.split(separator: "\n", omittingEmptySubsequences: false)
+        let fullLines = fullSource.split(separator: "\n", omittingEmptySubsequences: false)
+        var diffIdx = 0
+        while diffIdx < baseLines.count && diffIdx < fullLines.count && baseLines[diffIdx] == fullLines[diffIdx] {
+            diffIdx += 1
+        }
+        let firstTrimmedLine = trimmedDraft.split(separator: "\n", omittingEmptySubsequences: false).first ?? ""
+        while diffIdx < fullLines.count
+            && fullLines[diffIdx].trimmingCharacters(in: .whitespaces).isEmpty
+            && !firstTrimmedLine.trimmingCharacters(in: .whitespaces).isEmpty {
+            diffIdx += 1
+        }
+        let fullLine = diffIdx + 1 + idx
+        return fullLine <= fullLines.count ? fullLine : nil
     }
 
     @ViewBuilder
