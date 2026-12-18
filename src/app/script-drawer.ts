@@ -19,7 +19,7 @@ import {
   ScrollRawFindMatch,
   ScrollRawToLine,
 } from "../storage";
-import { BOOK_BY_CODE, humanRefLabel, parseRef, type Translation } from "../core/bible";
+import { BOOK_BY_CODE, expandRefToVerses, humanRefLabel, parseRef, type Translation } from "../core/bible";
 import {
   findAllMatches,
   replaceAllMatches,
@@ -53,7 +53,7 @@ import { formatDocument } from "../core/format";
 import { completeLeaf, isWasmReady } from "../core/wasm-bridge";
 import { sanitizeLayerFilename } from "../core/github-sync";
 import { orderDocument } from "../core/workspace";
-import { demoStudyProvider } from "../demo-provider";
+import { demoStudyProvider, VERSE_BY_REF } from "../demo-provider";
 import {
   batchApplyLinesInSource,
   deleteLinesFromSource,
@@ -86,6 +86,7 @@ import {
   getDerivedWorkspace,
   I,
   icon,
+  loadBooksForChapters,
   type Model,
   Msg,
   MultiBatchInputRef,
@@ -249,14 +250,18 @@ function renderScriptStringToken(
   while ((m = re.exec(text)) !== null) {
     const start = m.index;
     if (start > last) {
-      parts.push(...renderTextWithAtRefs(h, text.slice(last, start), `${keyPrefix}:a:${last}`, "tok-anchor-link"));
+      parts.push(
+        ...renderTextWithAtRefs(h, text.slice(last, start), `${keyPrefix}:a:${last}`, "tok-anchor-link", true),
+      );
     }
     const inner = m[1];
     const parsed = parseRef(inner);
     if (parsed) {
       parts.push(
         h.text("[["),
-        renderRefLink(h, `${keyPrefix}:w:${start}`, parsed.canonical, inner, "tok-ref-link"),
+        renderRefLink(h, `${keyPrefix}:w:${start}`, parsed.canonical, inner, "tok-ref-link", {
+          hoverPreview: true,
+        }),
         h.text("]]"),
       );
     } else {
@@ -265,7 +270,7 @@ function renderScriptStringToken(
     last = start + m[0].length;
   }
   if (last < text.length) {
-    parts.push(...renderTextWithAtRefs(h, text.slice(last), `${keyPrefix}:a:${last}`, "tok-anchor-link"));
+    parts.push(...renderTextWithAtRefs(h, text.slice(last), `${keyPrefix}:a:${last}`, "tok-anchor-link", true));
   }
   return parts;
 }
@@ -543,7 +548,58 @@ function measureEditorCaretAnchor(
   };
 }
 
-export type ScriptDrawerMsgTag = "VerifyLine" | "DeleteLines" | "ApplyGuideFix" | "ApplyAllGuideFixes" | "JumpToScriptLine" | "StepGuideSuggestion" | "ToggleGuideShowAll" | "SetScriptTab" | "SetScriptScope" | "EditorInput" | "EditorCursorMoved" | "EditorFocusChanged" | "EditorBlur" | "EditorCompleteMove" | "EditorCompleteAccept" | "EditorCompleteTrigger" | "EditorCompleteClose" | "OpenScriptFind" | "CloseScriptFind" | "ToggleScriptFindReplace" | "SetScriptFindQuery" | "SetScriptFindReplace" | "ToggleScriptFindOption" | "StepScriptFindMatch" | "ReplaceScriptFindCurrent" | "ReplaceScriptFindAll" | "ToggleMultiCursorAt" | "ClearMultiCursors" | "MultiCursorAddNext" | "MultiCursorSelectAll" | "MultiCursorAddVertical" | "MultiCursorSplitLines" | "MultiCursorSelectFindMatches" | "MultiCursorSnapLineEnds" | "MultiCursorInsertText" | "MultiCursorEnter" | "MultiCursorDelete" | "MultiCursorIndent" | "MultiCursorMove" | "MultiCursorPaste" | "MultiCursorCopy" | "SetMultiBatchDraft" | "ApplyMultiBatchOp" | "FormatSource" | "FormattedSource" | "ApplyOrder" | "OrderedSource" | "ExportLeaf" | "ExportMarkdown" | "ExportHtml" | "ExportCsv" | "ExportJson" | "ToggleExportMenu" | "OpenExportMenu" | "CloseExportMenu" | "DismissImportError" | "ExportGitRepo" | "ImportLeaf" | "OpenPasteImport" | "ClosePasteImport" | "PasteImportInput" | "SubmitPasteImport" | "LoadedLeafFile" | "ImportReady" | "SetImportTag" | "CommitImportMerge" | "CommitImportLayer" | "CommitImportReplace" | "CancelImport" | "ToggleLayer" | "RemoveLayer" | "FoldLayerIntoPrimary" | "CopySkillCurl" | "CopySkillMd" | "SkillMdLoaded";
+export interface RawRefPreview {
+  readonly label: string;
+  readonly translation: Translation;
+  readonly chaptersToLoad: readonly string[];
+  readonly verses: readonly { readonly ref: string; readonly verse: number; readonly text: string }[];
+  readonly remaining: number;
+  readonly loading: boolean;
+}
+
+export function resolveRawRefPreview(
+  canonicalRef: string,
+  translation: Translation,
+): RawRefPreview | null {
+  const parsed = parseRef(canonicalRef);
+  if (!parsed) return null;
+  const maxShown =
+    parsed.chapter === null
+      ? 3
+      : parsed.verseStart === null
+        ? 4
+        : (parsed.verseEnd !== null && parsed.verseEnd !== parsed.verseStart) ||
+            (parsed.endChapter !== null && parsed.endChapter !== parsed.chapter)
+          ? 6
+          : 1;
+  const allRefs = expandRefToVerses(parsed.chapter === null ? `${parsed.book}.1` : parsed.canonical);
+  const sliceRefs = allRefs.slice(0, maxShown);
+  const chapters = new Set<string>();
+  const verses: { ref: string; verse: number; text: string }[] = [];
+  let missingActive = false;
+
+  for (const vr of sliceRefs) {
+    const parts = vr.split(".");
+    if (parts.length >= 2) chapters.add(`${parts[0]}.${parts[1]}`);
+    const entry = VERSE_BY_REF.get(vr);
+    const trText = entry?.text[translation];
+    if (!trText) missingActive = true;
+    const text = trText ?? entry?.text.BSB ?? "";
+    if (entry && text) verses.push({ ref: vr, verse: entry.verse, text });
+  }
+  if (chapters.size === 0) chapters.add(`${parsed.book}.${parsed.chapter ?? 1}`);
+
+  return {
+    label: humanRefLabel(parsed.canonical),
+    translation,
+    chaptersToLoad: Array.from(chapters),
+    verses,
+    remaining: Math.max(0, allRefs.length - verses.length),
+    loading: sliceRefs.length > 0 && (verses.length === 0 || missingActive),
+  };
+}
+
+export type ScriptDrawerMsgTag = "VerifyLine" | "DeleteLines" | "ApplyGuideFix" | "ApplyAllGuideFixes" | "JumpToScriptLine" | "StepGuideSuggestion" | "ToggleGuideShowAll" | "SetScriptTab" | "SetScriptScope" | "EditorInput" | "EditorCursorMoved" | "EditorFocusChanged" | "EditorBlur" | "EditorCompleteMove" | "EditorCompleteAccept" | "EditorCompleteTrigger" | "EditorCompleteClose" | "OpenScriptFind" | "CloseScriptFind" | "ToggleScriptFindReplace" | "SetScriptFindQuery" | "SetScriptFindReplace" | "ToggleScriptFindOption" | "StepScriptFindMatch" | "ReplaceScriptFindCurrent" | "ReplaceScriptFindAll" | "ToggleMultiCursorAt" | "ClearMultiCursors" | "MultiCursorAddNext" | "MultiCursorSelectAll" | "MultiCursorAddVertical" | "MultiCursorSplitLines" | "MultiCursorSelectFindMatches" | "MultiCursorSnapLineEnds" | "MultiCursorInsertText" | "MultiCursorEnter" | "MultiCursorDelete" | "MultiCursorIndent" | "MultiCursorMove" | "MultiCursorPaste" | "MultiCursorCopy" | "SetMultiBatchDraft" | "ApplyMultiBatchOp" | "SetRawRefHover" | "FormatSource" | "FormattedSource" | "ApplyOrder" | "OrderedSource" | "ExportLeaf" | "ExportMarkdown" | "ExportHtml" | "ExportCsv" | "ExportJson" | "ToggleExportMenu" | "OpenExportMenu" | "CloseExportMenu" | "DismissImportError" | "ExportGitRepo" | "ImportLeaf" | "OpenPasteImport" | "ClosePasteImport" | "PasteImportInput" | "SubmitPasteImport" | "LoadedLeafFile" | "ImportReady" | "SetImportTag" | "CommitImportMerge" | "CommitImportLayer" | "CommitImportReplace" | "CancelImport" | "ToggleLayer" | "RemoveLayer" | "FoldLayerIntoPrimary" | "CopySkillCurl" | "CopySkillMd" | "SkillMdLoaded";
 
 let pendingAltClickPrev: CursorRange | null = null;
 
@@ -1575,6 +1631,16 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       clearBatchDraft: action === "addTag" || action === "removeTag" || action === "addXref",
     });
   },
+  SetRawRefHover: ($, { hover }) => {
+    if (!hover || $.model.viewMode !== "raw" || $.model.editorCursors.length > 1) {
+      return $.model.rawRefHover === null ? $.model : $.evolve({ rawRefHover: null });
+    }
+    const preview = resolveRawRefPreview(hover.ref, $.model.translation);
+    if (!preview) return $.model;
+    const step = $.evolve({ rawRefHover: hover });
+    const cmds = preview.loading ? loadBooksForChapters(preview.chaptersToLoad, $.model.translation) : [];
+    return cmds.length > 0 ? step.run(...cmds) : step;
+  },
   FormatSource: ($) => {
     try {
       const hasErrors = parseDocument($.model.source).diagnostics.some((d) => d.severity === "error");
@@ -2363,7 +2429,7 @@ function renderCodeHighlightLayer(
                     parsedAnchor.canonical,
                     tok.text,
                     "tok-anchor tok-anchor-link",
-                    curLineStart + tokEnd,
+                    { altClickOffset: curLineStart + tokEnd, hoverPreview: true },
                   );
                 }
               }
@@ -2376,7 +2442,7 @@ function renderCodeHighlightLayer(
                     parsedRef.canonical,
                     tok.text,
                     "tok-ref tok-ref-link",
-                    curLineStart + tokEnd,
+                    { altClickOffset: curLineStart + tokEnd, hoverPreview: true },
                   );
                 }
               }
@@ -2795,7 +2861,10 @@ function renderRawEditorBody(
       : null,
     hasMultiCursor ? renderMultiCursorBar(h, model, activeEditorText) : null,
     h.div.class("code-editor-wrap").children(
-      h.div.class("code-scroll").children(
+      h.div
+        .class("code-scroll")
+        .on("scroll", () => (model.rawRefHover !== null ? Msg.SetRawRefHover({ hover: null }) : undefined))
+        .children(
         h.div.ref(RawTopRef).class("raw-top-anchor"),
         h.div.class("code-stage", hasMultiCursor && "has-multi-cursor").children(
           lineMatchesByLine || lineCursorsByLine
@@ -3091,6 +3160,46 @@ function renderRawEditorBody(
   );
 }
 
+function renderRawRefHoverPopover(h: Html.H<Msg>, model: Model) {
+  const hover = model.rawRefHover;
+  if (!hover || model.viewMode !== "raw" || model.editorCursors.length > 1) return null;
+  const preview = resolveRawRefPreview(hover.ref, model.translation);
+  if (!preview) return null;
+
+  const winW = typeof window !== "undefined" ? window.innerWidth : 1280;
+  const winH = typeof window !== "undefined" ? window.innerHeight : 800;
+  const popW = Math.min(376, Math.max(240, winW - 24));
+  const left = Math.round(Math.max(12, Math.min(hover.x - 16, winW - popW - 12)));
+  const flipUp = winH - hover.y < 220 && hover.y > winH - hover.y;
+  const posStyle = flipUp
+    ? `left:${left}px;bottom:${Math.round(Math.max(12, winH - hover.y + 14))}px;width:${popW}px`
+    : `left:${left}px;top:${Math.round(Math.max(12, hover.y + 16))}px;width:${popW}px`;
+
+  return h.aside
+    .class("raw-ref-hover-card")
+    .attr("role", "tooltip")
+    .attr("style", posStyle)
+    .children(
+      h.div.class("raw-ref-hover-head").children(
+        h.span.class("raw-ref-hover-ref").children(preview.label),
+        h.span.class("raw-ref-hover-tr").children(preview.translation),
+      ),
+      h.div.class("raw-ref-hover-body").children(
+        ...(preview.verses.length > 0
+          ? preview.verses.map((v) =>
+              h.span.key(`rhv:${v.ref}`).children(
+                h.sup.class("raw-ref-hover-vnum").children(String(v.verse)),
+                `${v.text} `,
+              ),
+            )
+          : [h.span.class("raw-ref-hover-muted").children(preview.loading ? `Loading ${preview.label}…` : "Text unavailable")]),
+        preview.verses.length > 0 && preview.remaining > 0
+          ? h.div.class("raw-ref-hover-more").children(`+ ${preview.remaining} more verse${preview.remaining === 1 ? "" : "s"}`)
+          : null,
+      ),
+    );
+}
+
 export function renderRawWorkspace(
   h: Html.H<Msg>,
   model: Model,
@@ -3103,6 +3212,7 @@ export function renderRawWorkspace(
     .attr("aria-label", "Raw .leaf source")
     .children(
       h.div.class("raw-editor-host").children(renderRawEditorBody(h, model, tools, state)),
+      renderRawRefHoverPopover(h, model),
     );
 }
 

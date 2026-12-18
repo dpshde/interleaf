@@ -5,7 +5,7 @@ import { Effect } from "effect";
 import { HtmlServer } from "effect/ui/html";
 import { App, resolveNearestDockEdge } from "../src/App";
 import { collectPassageTags } from "../src/app/passage-modal";
-import { computeEditorIntelliSense, lineStartOffset } from "../src/app/script-drawer";
+import { computeEditorIntelliSense, lineStartOffset, resolveRawRefPreview } from "../src/app/script-drawer";
 import { guideDocumentDiagnostics } from "../src/core/guide";
 import { ensureStudyTools } from "../src/study-tools-loader";
 import { summarizeDiffHunks } from "../src/core/diff";
@@ -1123,5 +1123,33 @@ assert(
 // Verify Esc clears multi-cursors cleanly
 const clearedMc = step(pastedMc, { _tag: "ClearMultiCursors" }).model;
 assert(clearedMc.editorCursors.length === 0, "ClearMultiCursors returns cleanly to single-cursor mode");
+
+// Verify minimal Raw .leaf @ref hover Scripture glance card
+const rom81Preview = resolveRawRefPreview("ROM.8.1", "BSB");
+assert(
+  rom81Preview !== null &&
+    rom81Preview.label === "Romans 8:1" &&
+    rom81Preview.verses.length === 1 &&
+    rom81Preview.verses[0].text.toLowerCase().includes("condemnation"),
+  "resolveRawRefPreview resolves hydrated verse text offline",
+);
+const rom8ChapPreview = resolveRawRefPreview("ROM.8", "BSB");
+assert(
+  rom8ChapPreview !== null && rom8ChapPreview.verses.length === 4 && rom8ChapPreview.remaining > 0,
+  "resolveRawRefPreview caps chapter glance to 4 verses with remaining count",
+);
+const hovered = step(clearedMc, {
+  _tag: "SetRawRefHover",
+  hover: { ref: "ROM.8.1", x: 120, y: 200 },
+}).model;
+const hoverJson = JSON.stringify(App.view(hovered, {}));
+assert(
+  hoverJson.includes("raw-ref-hover-card") &&
+    hoverJson.includes("Romans 8:1") &&
+    hoverJson.toLowerCase().includes("condemnation"),
+  "Raw workspace renders read-only Scripture glance card on @ref hover",
+);
+const hoverCleared = step(hovered, { _tag: "SetRawRefHover", hover: null }).model;
+assert(hoverCleared.rawRefHover === null, "SetRawRefHover(null) dismisses hover card cleanly");
 
 console.log(`PASS verify-app (${assertions} assertions)`);

@@ -6571,6 +6571,77 @@ body.is-dock-dragging * {
   50%, 100% { opacity: 0.15; }
 }
 
+/* Read-only Scripture glance card on hover of Raw .leaf @ref / xref / [[REF]] links */
+.raw-ref-hover-card {
+  position: fixed;
+  z-index: 60;
+  pointer-events: none;
+  background: var(--bg);
+  color: var(--ink);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-lg);
+}
+
+.raw-ref-hover-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--subtle);
+  border-radius: var(--radius-md) var(--radius-md) 0 0;
+}
+
+.raw-ref-hover-ref {
+  font-family: var(--font-ui);
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.raw-ref-hover-tr {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--ink-soft);
+  background: var(--hover);
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+
+.raw-ref-hover-body {
+  padding: 10px 12px;
+  font-family: var(--font-serif);
+  font-size: 14.5px;
+  line-height: 1.6;
+  color: var(--ink);
+}
+
+.raw-ref-hover-vnum {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--ink-faint);
+  margin-right: 3px;
+  vertical-align: super;
+  line-height: 0;
+}
+
+.raw-ref-hover-muted,
+.raw-ref-hover-more {
+  font-family: var(--font-ui);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-faint);
+}
+
+.raw-ref-hover-more {
+  margin-top: 6px;
+}
+
 .code-line.is-jump-flash {
   border-radius: 3px;
   animation: code-line-jump-flash 1.35s ease-out;

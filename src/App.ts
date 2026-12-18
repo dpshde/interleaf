@@ -1521,6 +1521,7 @@ export const App = AppDef.make({
       editorCursors: [],
       multiBatchDraft: "",
       multiBatchNotice: null,
+      rawRefHover: null,
       findOpen: false,
       findReplaceExpanded: false,
       findQuery: "",

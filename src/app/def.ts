@@ -286,6 +286,7 @@ export const Model = Schema.Struct({
   editorCursors: Schema.Array(Schema.Struct({ anchor: Schema.Number, head: Schema.Number })),
   multiBatchDraft: Schema.String,
   multiBatchNotice: Schema.NullOr(Schema.String),
+  rawRefHover: Schema.NullOr(Schema.Struct({ ref: Schema.String, x: Schema.Number, y: Schema.Number })),
   findOpen: Schema.Boolean,
   findReplaceExpanded: Schema.Boolean,
   findQuery: Schema.String,
@@ -513,6 +514,9 @@ export const Msg = UiSchema.TaggedEnum({
   ApplyMultiBatchOp: {
     action: Schema.Literals(["addTag", "removeTag", "addMark", "addXref", "stampDate"]),
     value: Schema.String,
+  },
+  SetRawRefHover: {
+    hover: Schema.NullOr(Schema.Struct({ ref: Schema.String, x: Schema.Number, y: Schema.Number })),
   },
   FormatSource: {},
   ApplyOrder: { mode: OrderModeSchema },
@@ -1229,20 +1233,29 @@ export function refLinkTitle(canon: string): string {
     : `${humanRefLabel(canon)} — invalid chapter reference`;
 }
 
+export interface RefLinkOptions {
+  readonly altClickOffset?: number;
+  readonly hoverPreview?: boolean;
+}
+
 export function renderRefLink(
   h: Html.H<Msg>,
   key: string,
   canon: string,
   label: string,
   cls: string,
-  altClickOffset?: number,
+  opts?: number | RefLinkOptions,
 ) {
   const loaded = resolveLoadedChapterForRef(canon) !== null;
-  return h.a
+  const altClickOffset = typeof opts === "number" ? opts : opts?.altClickOffset;
+  const hoverPreview = typeof opts === "object" && Boolean(opts?.hoverPreview);
+  const titleText = refLinkTitle(canon);
+  const el = h.a
     .key(key)
     .class(cls, !loaded && "is-unloaded")
     .attr("href", readerHrefForRef(canon))
-    .attr("title", refLinkTitle(canon))
+    .attr("title", hoverPreview ? undefined : titleText)
+    .attr("aria-label", titleText)
     .attr("draggable", "false")
     .on(
       "click",
@@ -1261,8 +1274,17 @@ export function renderRefLink(
         return meta || ctrl || shift || alt || button !== 0 ? undefined : Msg.JumpToRef({ ref: canon });
       },
       { preventDefault: true },
-    )
-    .children(label);
+    );
+  const withHover = hoverPreview
+    ? el
+        .on("pointerenter", ({ x, y, pointerType }) =>
+          pointerType === "touch" ? undefined : Msg.SetRawRefHover({ hover: { ref: canon, x, y } }),
+        )
+        .on("pointerleave", ({ pointerType }) =>
+          pointerType === "touch" ? undefined : Msg.SetRawRefHover({ hover: null }),
+        )
+    : el;
+  return withHover.children(label);
 }
 
 export function renderTextWithAtRefs(
@@ -1270,13 +1292,21 @@ export function renderTextWithAtRefs(
   text: string,
   keyPrefix: string,
   cls = "at-ref-link",
+  hoverPreview = false,
 ): Array<View.Content<Msg>> {
   const segs = splitTextWithAtRefs(text);
   if (segs.length === 1 && segs[0].kind === "text") return [h.text(text)];
   return segs.map((seg, i) =>
     seg.kind === "text"
       ? h.text(seg.text)
-      : renderRefLink(h, `${keyPrefix}:${i}:${seg.canonical}`, seg.canonical, seg.text, cls),
+      : renderRefLink(
+          h,
+          `${keyPrefix}:${i}:${seg.canonical}`,
+          seg.canonical,
+          seg.text,
+          cls,
+          hoverPreview ? { hoverPreview: true } : undefined,
+        ),
   );
 }
 
