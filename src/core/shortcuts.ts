@@ -8,6 +8,7 @@ export type ShortcutId =
   | "next_chapter"
   | "graph"
   | "raw"
+  | "raw_all"
   | "script"
   | "display"
   | "shortcuts"
@@ -89,6 +90,13 @@ export const SHORTCUT_COMMANDS: readonly ShortcutCommandDef[] = [
     description: "Toggle between rendered Bible reading and full-page raw .leaf",
     category: "Panels",
     defaultKey: "r",
+  },
+  {
+    id: "raw_all",
+    label: "Raw view (all)",
+    description: "Open full-page raw .leaf across the entire file (unscoped)",
+    category: "Panels",
+    defaultKey: "shift+r",
   },
   {
     id: "script",

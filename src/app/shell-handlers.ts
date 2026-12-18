@@ -139,7 +139,7 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
     }
     return cmds.length > 0 ? step.run(...cmds) : step;
   },
-  SetViewMode: ($, { mode }) => {
+  SetViewMode: ($, { mode, scope }) => {
     resetRawEscape();
     if (mode === "raw") {
       let nextSource = $.model.source;
@@ -165,11 +165,14 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
           );
         }
       }
+      const nextScope = scope ?? $.model.scriptScope;
+      const scopeChanged = nextScope !== $.model.scriptScope;
       const step = $.evolve({
         viewMode: "raw",
+        scriptScope: nextScope,
         pillHidden: false,
         source: nextSource,
-        chapterEditorDraft: nextSource !== $.model.source ? null : $.model.chapterEditorDraft,
+        chapterEditorDraft: nextSource !== $.model.source || scopeChanged ? null : $.model.chapterEditorDraft,
         openPanel: "none",
         chapterPickerBook: null,
         selAnchor: null,

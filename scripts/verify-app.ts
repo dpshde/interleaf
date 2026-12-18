@@ -297,6 +297,11 @@ assert(!closedEng.engraveOpen, "CloseEngraver closes studio modal");
 // Full-page Reader / Raw mode & Book -> Chapter picker transitions
 let rawModel = step(booted.model, { _tag: "SetViewMode", mode: "raw" }).model;
 assert(rawModel.viewMode === "raw" && rawModel.openPanel === "none", "SetViewMode(raw) switches main canvas to raw .leaf");
+const rawAllModel = step(booted.model, { _tag: "SetViewMode", mode: "raw", scope: "all" }).model;
+assert(
+  rawAllModel.viewMode === "raw" && rawAllModel.scriptScope === "all" && rawAllModel.openPanel === "none",
+  "SetViewMode(raw, scope: all) opens full-file unscoped Raw view immediately",
+);
 rawModel = step(rawModel, { _tag: "SelectChapter", chapter: "JHN.3" }).model;
 assert(rawModel.viewMode === "raw" && rawModel.currentChapter === "JHN.3", "SelectChapter preserves Raw view mode");
 const controlsOverRaw = step(rawModel, { _tag: "TogglePanel", panel: "script" }).model;

@@ -395,6 +395,10 @@ export const App = AppDef.make({
           return Msg.OpenGraphView({ tab: "xrefs" });
         case "raw":
           return Msg.SetViewMode({ mode: model.viewMode === "raw" ? "reader" : "raw" });
+        case "raw_all":
+          return model.viewMode === "raw" && model.scriptScope === "all"
+            ? Msg.SetViewMode({ mode: "reader" })
+            : Msg.SetViewMode({ mode: "raw", scope: "all" });
         case "script":
           return Msg.TogglePanel({ panel: "script" });
         case "display":
