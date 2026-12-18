@@ -533,7 +533,7 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
         </div>
 
         <div class="il-left-footer">
-          <span>One ~2 MB UTF-8 file</span>
+          <span>Plain UTF-8 text</span>
           <span class="il-dot-sep" aria-hidden="true">·</span>
           <span>1,189 chapters offline</span>
           <span class="il-dot-sep" aria-hidden="true">·</span>
@@ -672,7 +672,7 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
           <div class="il-section-head">
             <h2 class="il-h2">A worn paper Bible passes down. Most Bible apps do not.</h2>
             <p class="il-sub">
-              One plain-text file you own outright—readable in fifty years.
+              One plain-text file you own outright—readable decades from now.
             </p>
           </div>
 
@@ -684,7 +684,7 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
               </div>
               <div class="il-contrast-row" role="row">
                 <span class="il-contrast-col-theirs" role="cell">Locked behind logins &amp; cloud DBs.</span>
-                <span class="il-contrast-col-ours" role="cell">One ~2 MB plain-text file.</span>
+                <span class="il-contrast-col-ours" role="cell">One ~1–2 MB plain-text file for decades of notes.</span>
               </div>
               <div class="il-contrast-row" role="row">
                 <span class="il-contrast-col-theirs" role="cell">App shuts down; notes break.</span>
@@ -736,23 +736,23 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
 
           <div class="il-queries-layout">
             <div class="il-facts-panel">
-              <div class="il-panel-head">Measured engine scale</div>
+              <div class="il-panel-head">Local engine</div>
               <ul class="il-facts-list">
                 <li>
-                  <span class="il-fact-val">~15–70 ms</span>
-                  <span class="il-fact-desc">Parse 20,000 annotations (~50 years of study).</span>
+                  <span class="il-fact-val">~100 ms</span>
+                  <span class="il-fact-desc">Parse 20,000 notes locally in WASM.</span>
                 </li>
                 <li>
-                  <span class="il-fact-val">1,189 chapters</span>
-                  <span class="il-fact-desc">Canonical <code>v11n eng</code> validated offline.</span>
+                  <span class="il-fact-val">0 databases</span>
+                  <span class="il-fact-desc">Plain UTF-8 file queried directly offline.</span>
                 </li>
                 <li>
-                  <span class="il-fact-val">62 vectors</span>
-                  <span class="il-fact-desc">Verified in both Rust and TypeScript.</span>
+                  <span class="il-fact-val">0 dependencies</span>
+                  <span class="il-fact-desc">Std-only Rust core; core format rebuildable in a weekend.</span>
                 </li>
                 <li>
-                  <span class="il-fact-val">2-part spec</span>
-                  <span class="il-fact-desc">Core format rebuildable in a weekend.</span>
+                  <span class="il-fact-val">Open spec</span>
+                  <span class="il-fact-desc">Public grammar and cross-language conformance suite.</span>
                 </li>
               </ul>
             </div>
@@ -1100,7 +1100,7 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
     if (accountGrant && sourceMode === "personal") {
       fileMetaEl.innerHTML = `<strong>personal.leaf</strong><span>${escapeHtml(accountGrant.userName)} · live sync</span>`;
     } else {
-      fileMetaEl.innerHTML = `<strong>dylan-bible.leaf</strong><span>Live 60-yr sample</span>`;
+      fileMetaEl.innerHTML = `<strong>dylan-bible.leaf</strong><span>Illustrative 60-yr file</span>`;
     }
     const nextIdentity = accountGrant ? `${accountGrant.userName}` : "";
     if (nextIdentity !== lastAccountIdentity) {
@@ -1964,9 +1964,7 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
   function renderQueryRecipes(): void {
     const activeSource = getActiveSource();
     const activePreset = QUERY_PRESETS.find((p) => p.id === activeRecipeId) ?? QUERY_PRESETS[0];
-    const t0 = performance.now();
     const res = getCachedQuery(activeSource, activePreset.query);
-    const elapsed = Math.max(0.1, Math.round((performance.now() - t0) * 10) / 10);
 
     if (!queryPanelInitialized) {
       queryPanelInitialized = true;
@@ -2012,7 +2010,7 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
 
     if (queryMetaEl) {
       queryMetaEl.textContent = res.ok
-        ? `${res.items.length} ${res.items.length === 1 ? "match" : "matches"} · ${elapsed} ms in WASM`
+        ? `${res.items.length} ${res.items.length === 1 ? "match" : "matches"} · local WASM`
         : "";
     }
     if (queryExprCodeEl) queryExprCodeEl.innerHTML = renderHighlightedQueryHtml(activePreset.query);

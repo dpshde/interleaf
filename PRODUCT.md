@@ -37,8 +37,8 @@ A digital Bible you can actually pass on:
 
 - **Confirmed capabilities:**
   - Formal two-part spec (`SPEC.md`): Part I Core Data Format (`mark`, `xref`, `note`, `note:`, `read`, `chain`, `#tags`, `[metadata]`) and Part II Optional Rules & Query Layer (`rule`, `where` queries).
-  - Zero-dependency Rust core (`interleaf-core`) compiled to WASM (`interleaf-wasm`) for browser & Cloudflare Worker execution; parses 20,000 annotations (~1.3 MB, a 50-year study archive) in ~15–70 ms; 1,189 Protestant `v11n: eng` chapter verse bounds validated offline.
-  - 62 conformance vectors (`vectors/v0.1.json`) verified in Rust and TypeScript.
+  - Zero-dependency Rust core (`interleaf-core`) compiled to WASM (`interleaf-wasm`) for browser & Cloudflare Worker execution; parses 20,000 annotations (~1.2 MB, a 50-year study archive) in ~100 ms in WASM; 1,189 Protestant `v11n: eng` chapter verse bounds validated offline.
+  - Self-contained conformance test suite (`vectors/v0.1.json`, 118 vectors) verified in Rust, TypeScript, and Go.
   - Multi-format importers (`route.bible`, YouVersion, Logos, Obsidian/Markdown, CSV/Readwise, TSK/OpenBible, JSON) and exporters (`.leaf`, Markdown, Obsidian vault, Git `.bundle`).
   - Existing live web reader at `/` (must stay untouched while exploring the landing page on `/landing` or a preview route).
 - **Licensing & pricing:** 100% free and open-source (MIT license). No paid tier or commercial plans.
@@ -55,8 +55,8 @@ A digital Bible you can actually pass on:
 ## Evidence on Hand
 
 - Working `.leaf` sample files: `examples/romans-8-study.leaf`
-- Specification & conformance suite: `SPEC.md`, `vectors/v0.1.json` (62 vectors)
-- Measured metrics from `README.md` / `docs/what-is-interleaf.md`: `1,189` validated chapters (`v11n eng`), `~2–3 MB` for a 50-year study file, `20,000` annotations parsed in `~15–70 ms`
+- Specification & conformance suite: `SPEC.md`, `vectors/v0.1.json` (118 vectors)
+- Measured metrics from `README.md` / `docs/what-is-interleaf.md`: `1,189` validated chapters (`v11n eng`), `~1–2 MB` for a 50-year study file, `20,000` annotations parsed in `~100 ms` in WASM
 - Working web reader & WASM engine in `src/` and `crates/`
 - Documentation in `docs/` (`quickstart.md`, `what-is-interleaf.md`, language, query, workflows, automate)
 - **Absences (do not fabricate):** No customer testimonials, user counts, press quotes, reviews, or commercial pricing tiers. Any multi-decade family `.leaf` study excerpts shown for demonstration must be clearly framed/labeled as illustrative examples.

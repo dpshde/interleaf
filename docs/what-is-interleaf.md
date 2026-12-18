@@ -64,7 +64,7 @@ The [Interleaf specification](/SPEC.md) separates the language by change rate so
 
 Interleaf ships in six focused pieces:
 
-- **`interleaf-core`** is a zero-dependency (`std`-only) Rust library embedding the canonical 1,189-chapter `v11n: eng` verse-bound table, parser, strict blame checker, idempotent formatter, auto-orderer, and corpus-free query engine. It parses 20,000 annotations (~1.3 MB, a 50-year study archive) in ~15–70 ms.
+- **`interleaf-core`** is a zero-dependency (`std`-only) Rust library embedding the canonical 1,189-chapter `v11n: eng` verse-bound table, parser, strict blame checker, idempotent formatter, auto-orderer, and corpus-free query engine. It parses 20,000 annotations (~1.2 MB, a 50-year study archive) in ~100 ms in WASM.
 - **`interleaf-import`** converts studies from `route.bible` (Selah Vault v2 `.jsonl`), Obsidian/Markdown, YouVersion, Logos, CSV/Readwise, TSK/OpenBible, and JSON into valid Part I `.leaf` files.
 - **The `leaf` CLI, Bubbletea TUI & stdio MCP server** (zero-CGo Go) gives you an interactive terminal reader, quick shell commands (`mark`, `note`, `log`, `xref`, `verify`, `query`), and a local stdio MCP server (`leaf mcp`) that works 100% offline with local `.leaf` files or synced with `/v1/leaf`. See [The CLI & TUI](/docs/automate/cli).
 - **The `interleaf` Rust CLI** validates, formats, queries, merges, imports, exports, syncs with Obsidian vaults, and benchmarks `.leaf` files with zero dependencies.

@@ -42,7 +42,7 @@ Notice the strict human–AI boundary: **`ai:*` artifacts are always `proposed`*
 Separated by change rate so the durable core stays small and finishable while bridges and clients evolve freely:
 
 * **`SPEC.md`** — Formal v0.1 specification split into **Part I (Core Data Format)** and **Part II (Optional Rules & Query Layer)**, plus diagnostic codes and conformance rules.
-* **`vectors/v0.1.json`** — Self-contained, language-agnostic conformance test suite (62 vectors + `queryFixture` across refs, cross-chapter spans, strict blame, multi-line `note:`, read logs, per-statement `[tr]`, and positive + negative queries), verified by both Rust (`cargo test`) and TypeScript (`bun run test:vectors`).
+* **`vectors/v0.1.json`** — Self-contained, language-agnostic conformance test suite (118 vectors + `queryFixture` across refs, cross-chapter spans, strict blame, multi-line `note:`, read logs, per-statement `[tr]`, and positive + negative queries), verified by both Rust (`cargo test`) and TypeScript (`bun run test:vectors`).
 * **`crates/`** — **Zero-external-crate (`std`-only) Rust workspace:**
   * **`crates/interleaf-core/`** — Pure format engine (`v11n: eng` 1,189-chapter table, canonical refs, parser, strict blame, formatter, workspace merge/order, and corpus-free query engine). Zero external crates.
   * **`crates/interleaf-import/`** — Consumable third-party bridges: multi-format importers (`route.bible` Selah Vault v2 `.jsonl` + `/v2/bootstrap`, Markdown/Obsidian, HTML for Logos/AndBible, Olive Tree & Readwise CSV/TSV, YouVersion, TSK/OpenBible, JSON, and `stdin`/clipboard text) and zero-dependency Markdown, Obsidian vault, self-contained printable HTML, RFC 4180 CSV, and JSON exporters.

@@ -30,8 +30,6 @@ export interface SyntaxAnatomyItem {
   readonly token: string;
   readonly sampleLine: string;
   readonly plainEnglish: string;
-  readonly whyItLasts: string;
-  readonly renderedNote: string;
 }
 
 export interface ImportSample {
@@ -230,48 +228,36 @@ export const SYNTAX_ANATOMY: readonly SyntaxAnatomyItem[] = [
     token: "@ROM.8.1-2",
     sampleLine: "@ROM.8.1-2",
     plainEnglish: "Romans 8:1–2 in any translation.",
-    whyItLasts: "Canonical v11n eng coordinates across 1,189 chapters.",
-    renderedNote: "Never tied to a single translation.",
   },
   {
     id: "mark",
     token: "mark",
     sampleLine: 'mark blue "no condemnation" #justification [date 1998-04-12]',
     plainEnglish: "Colored highlight, tag, and date.",
-    whyItLasts: "Try changing blue to gold, green, or pink.",
-    renderedNote: "Translucent wash on paper.",
   },
   {
     id: "note",
     token: "note:",
     sampleLine: 'note: #justification [date 2006-09-18]\n  - Forensic acquittal shifts Paul into union with Christ.\n  - "No condemnation" (G2631) answers [[ROM.5.16]].',
     plainEnglish: "Single or multi-line margin note.",
-    whyItLasts: "Supports [[REF]] links and Strong's codes.",
-    renderedNote: "Reads cleanly in any editor.",
   },
   {
     id: "xref",
     token: "xref",
     sampleLine: "xref -> ROM.5.1, JHN.3.18 [rel parallel, by source:tsk]",
     plainEnglish: "Typed cross-reference link.",
-    whyItLasts: "Explicit direction (-> or <->) and relation.",
-    renderedNote: "Zero database required.",
   },
   {
     id: "read",
     token: "read",
     sampleLine: 'read 1998-04-12, 2006-09-18, 2026-12-15 [plan "Church 2026"]',
     plainEnglish: "Dated chapter reading history.",
-    whyItLasts: "Queryable by year, book, or plan.",
-    renderedNote: "Compact ISO dates.",
   },
   {
     id: "chain",
     token: "chain",
     sampleLine: 'chain "Seed of the Woman" [rel fulfills]\n  GEN.3.15 -> ISA.53.5 -> GAL.4.4 -> ROM.8.3 -> REV.12.9',
     plainEnglish: "Ordered theme chain across Scripture.",
-    whyItLasts: "Navigable hop-by-hop across 1,189 chapters.",
-    renderedNote: "Readable on paper and in any reader.",
   },
 ];
 
