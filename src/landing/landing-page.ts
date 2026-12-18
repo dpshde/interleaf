@@ -10,7 +10,7 @@ import {
 import { formatActorDisplay } from "../core/actor-display";
 import { humanRefLabel, parseRef } from "../core/bible";
 import { exportToMarkdown } from "../core/exporters";
-import { tokenizeScriptLine } from "../core/highlight";
+import { tokenizeScript, tokenizeScriptLine, type HighlightToken } from "../core/highlight";
 import { importToLeaf, normalizeExternalRef } from "../core/importers";
 import {
   insertIntoRefBlock,
@@ -243,9 +243,8 @@ function renderHighlightedQueryHtml(query: string): string {
     .join("");
 }
 
-function renderHighlightedLine(line: string): string {
-  if (!line.trim()) return " ";
-  const tokens = tokenizeScriptLine(line);
+function renderHighlightedTokens(tokens: readonly HighlightToken[]): string {
+  if (tokens.length === 0) return " ";
   return tokens
     .map((tok) => {
       const safe = escapeHtml(tok.text);
@@ -253,6 +252,11 @@ function renderHighlightedLine(line: string): string {
       return `<span class="il-tok-${tok.kind}">${safe}</span>`;
     })
     .join("");
+}
+
+function renderHighlightedLine(line: string): string {
+  if (!line.trim()) return " ";
+  return renderHighlightedTokens(tokenizeScriptLine(line));
 }
 
 function renderFoldDiagramSvg(stepIndex: number): string {
@@ -369,8 +373,13 @@ function makeStarterPersonalLeaf(userName: string): string {
 function formatNoteStatement(body: string, tag: string): string {
   const cleanTag = tag.trim().replace(/^#+/, "").replace(/[^A-Za-z0-9_-]/g, "");
   const tagPart = cleanTag ? ` #${cleanTag}` : "";
-  const escaped = body.trim().replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\s+/g, " ");
-  return `  note "${escaped}"${tagPart} [date ${todayIsoDate()}]`;
+  const indented = body
+    .trim()
+    .replace(/\r\n/g, "\n")
+    .split("\n")
+    .map((l) => (l.trim() ? `    ${l.trim()}` : ""))
+    .join("\n");
+  return `  note:${tagPart} [date ${todayIsoDate()}]\n${indented}`;
 }
 
 function resolveCanonicalRef(raw: string): string | null {
@@ -1588,16 +1597,16 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
     // Surgical .leaf code update: rebuild tokenized DOM only when source text actually changes
     if (lastRenderedScriptSource !== activeSource) {
       lastRenderedScriptSource = activeSource;
-      const lines = activeSource.split("\n");
-      scriptCodeEl.innerHTML = lines
-        .map((line, i) => {
+      const tokenizedLines = tokenizeScript(activeSource);
+      scriptCodeEl.innerHTML = tokenizedLines
+        .map((tokens, i) => {
           const lineNum = i + 1;
           const focused = focusedLines.has(lineNum);
           const hot = nextHotLines.has(lineNum);
           return `
             <div class="il-code-line" data-line="${lineNum}" data-hot="${hot ? "true" : "false"}" data-focus="${focused ? "true" : "false"}">
               <span class="il-ln">${String(lineNum).padStart(2, "0")}</span>
-              <span class="il-code-text">${renderHighlightedLine(line)}</span>
+              <span class="il-code-text">${renderHighlightedTokens(tokens)}</span>
             </div>
           `;
         })
@@ -1662,7 +1671,7 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
       return 'Keep going: mark blue "no condemnation" #justification [date 1998-04-12]';
     }
     if (trimmed.startsWith("note") || activeId === "note") {
-      return 'Keep going: note "Your margin note" #tag or note: followed by indented - bullets.';
+      return "Keep going: note: #tag followed by indented prose or - bullets.";
     }
     if (trimmed.startsWith("xref") || activeId === "xref") {
       return "Keep going: xref -> ROM.5.1, JHN.3.18 [rel parallel]";

@@ -124,10 +124,6 @@ function renderArtifactLine(
     case "note": {
       const tagPart = a.tags.length > 0 ? ` ${a.tags.join(" ")}` : "";
       const meta = formatMetaBracket(a.blame, headerBy, headerDate);
-      const isMultiline = a.text.includes("\n") || a.text.length > 140 || a.text.trimStart().startsWith("- ");
-      if (!isMultiline) {
-        return `  note "${escapeQuoted(a.text)}"${tagPart}${meta}`;
-      }
       const bodyLines = a.text.split("\n").map((line) => (line.trim().length === 0 ? "" : `    ${line}`));
       return `  note:${tagPart}${meta}\n${bodyLines.join("\n")}`;
     }

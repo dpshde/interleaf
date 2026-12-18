@@ -777,8 +777,7 @@ export function completeScript(
           : "directed cross-reference",
       },
       { label: "xref <-> ", detail: "bidirectional cross-reference" },
-      { label: 'note ""', detail: "single-line note" },
-      { label: "note:\n    - ", detail: "multi-line outline note" },
+      { label: "note:\n    ", detail: "study note (prose or - outline)" },
       { label: "read 2026-12-15", detail: "log date you actually read this passage" },
     ]
       .filter((c) => c.label.startsWith(q))

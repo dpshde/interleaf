@@ -216,11 +216,24 @@ pub fn stamp_statement_line_date(source: &str, line_num: usize, date: &str) -> S
         return source.to_string();
     }
 
-    let is_multiline_note_header = trimmed == "note:" || trimmed.starts_with("note: ");
+    let is_multiline_note_header = trimmed.eq_ignore_ascii_case("note:")
+        || (trimmed.len() >= 6 && trimmed.is_char_boundary(5) && trimmed[..5].eq_ignore_ascii_case("note:") && trimmed.as_bytes()[5].is_ascii_whitespace())
+        || trimmed.to_ascii_lowercase().starts_with("note :");
+    let low_start = trimmed.to_ascii_lowercase();
     let is_stampable_stmt = is_multiline_note_header
-        || trimmed.starts_with("mark ")
-        || trimmed.starts_with("xref ")
-        || trimmed.starts_with("note ");
+        || low_start.starts_with("mark ")
+        || low_start.starts_with("hl ")
+        || low_start.starts_with("highlight ")
+        || low_start.starts_with("xref ")
+        || low_start.starts_with("link ")
+        || low_start.starts_with("cf ")
+        || low_start.starts_with("note ")
+        || trimmed.starts_with("->")
+        || trimmed.starts_with("<->")
+        || trimmed.starts_with("=>")
+        || trimmed.starts_with("<=>")
+        || trimmed.starts_with('→')
+        || trimmed.starts_with('↔');
     if !is_stampable_stmt {
         return source.to_string();
     }
@@ -591,20 +604,15 @@ pub fn update_note_lines(
         )
     };
 
-    let replacement: Vec<String> = if cleaned.contains('"') || cleaned.contains('\n') {
-        let mut out = vec![format!("  note:{tag_str}{meta_str}")];
-        for l in cleaned.replace("\r\n", "\n").split('\n') {
-            let t = l.trim();
-            if t.is_empty() {
-                out.push(String::new());
-            } else {
-                out.push(format!("    {t}"));
-            }
+    let mut replacement: Vec<String> = vec![format!("  note:{tag_str}{meta_str}")];
+    for l in cleaned.replace("\r\n", "\n").split('\n') {
+        let t = l.trim();
+        if t.is_empty() {
+            replacement.push(String::new());
+        } else {
+            replacement.push(format!("    {t}"));
         }
-        out
-    } else {
-        vec![format!("  note \"{cleaned}\"{tag_str}{meta_str}")]
-    };
+    }
 
     lines.splice(s_idx..s_idx + count, replacement);
     lines.join("\n")

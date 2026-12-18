@@ -98,14 +98,14 @@ All Reader, Omnibox, Graph View, and Docs surfaces share the same vermilion / su
 
 | Token | Paper (Light) | Ink (Dark) | Contrast vs `--bg` | Role |
 |---|---|---|---|---|
-| `--bg` | `#faf8f1` | `#1b1a18` | — | Primary page & modal canvas; text on solid accent fills |
-| `--subtle` | `#f2ede2` | `#23211e` | — | Secondary surfaces, token bars, quiet pills, ribbons |
-| `--hover` | `#eae3d4` | `#2c2925` | — | Hover tint on quiet controls |
-| `--border` | `rgba(26, 26, 26, 0.13)` | `rgba(242, 237, 226, 0.13)` | — | Standard 1px hairline dividers and borders |
-| `--border-strong` | `rgba(26, 26, 26, 0.24)` | `rgba(242, 237, 226, 0.24)` | — | Emphasized borders, modals, inputs, hover borders |
-| `--ink` | `#1a1a1a` | `#f2ede2` | `>= 14.5:1` | Primary reading and UI ink |
-| `--ink-soft` | `#5c5851` | `#a8a094` | `>= 6.4:1` | Secondary labels, subtitles, metadata |
-| `--ink-faint` | `#847e74` | `#787167` | — | Micro-labels, keyboard hints, placeholders |
+| `--bg` | `#fdfcf9` | `#1b1a18` | — | Primary page & modal canvas; text on solid accent fills |
+| `--subtle` | `#f4f4f2` | `#23211e` | — | Secondary surfaces, quote inlays, token bars, quiet pills, ribbons |
+| `--hover` | `#ebebea` | `#2c2925` | — | Hover tint on quiet controls |
+| `--border` | `rgba(24, 24, 26, 0.11)` | `rgba(242, 237, 226, 0.13)` | — | Standard 1px hairline dividers and borders |
+| `--border-strong` | `rgba(24, 24, 26, 0.22)` | `rgba(242, 237, 226, 0.24)` | — | Emphasized borders, modals, inputs, hover borders |
+| `--ink` | `#18181a` | `#f2ede2` | `>= 14.5:1` | Primary reading and UI ink |
+| `--ink-soft` | `#575654` | `#a8a094` | `>= 6.7:1` | Secondary labels, subtitles, metadata |
+| `--ink-faint` | `#7d7c78` | `#787167` | — | Micro-labels, keyboard hints, placeholders |
 | `--accent` / `--accent-ink` | `#c33d29` / `#9d2b1b` | `#f07867` | `4.8:1` / `6.4:1` | Primary human focus, active selection, `@` anchors, `#tags`, solid primary CTA |
 | `--ai` / `--ai-soft` | `#683ea1` | `#c2a0f2` | `6.8:1` / `8.2:1` | AI-authored / `proposed` provenance **only** |
 | `--ok` / `--ok-soft` | `#1d6840` | `#6cd09a` | `6.5:1` / `10.5:1` | Human-`verified` state, read indicators, passing checks |

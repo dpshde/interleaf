@@ -31,8 +31,8 @@ const manifest = {
     client_mode: "focus-existing",
   },
   orientation: "any",
-  background_color: "#faf8f1",
-  theme_color: "#faf8f1",
+  background_color: "#fdfcf9",
+  theme_color: "#fdfcf9",
   categories: ["books", "education", "productivity"],
   icons: [
     { src: "/favicon.svg", sizes: "any", type: "image/svg+xml", purpose: "any" },

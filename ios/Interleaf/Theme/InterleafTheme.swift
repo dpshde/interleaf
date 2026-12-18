@@ -62,7 +62,7 @@ struct ThemePalette: Sendable {
 
     /// Native iOS inset-grouped sheet ground (clean light paper in Paper, true obsidian black in Ink).
     var sheetBg: Color {
-        isDark ? Color(hex: 0x0B0B0F) : Color(hex: 0xF5F4F0)
+        isDark ? Color(hex: 0x0B0B0F) : Color(hex: 0xF4F4F2)
     }
 
     /// Elevated crisp white card in Paper, clean dark grey card in route.bible Dark mode.
@@ -235,7 +235,7 @@ struct ThemePalette: Sendable {
             }
         } else {
             switch kind {
-            case .plain, .bracket: return UIColor(hex: 0x1A1A1A)
+            case .plain, .bracket: return uiInk
             case .comment: return UIColor(hex: 0x847E74)
             case .headerKw: return UIColor(hex: 0x726758)
             case .anchor: return UIColor(hex: 0xC33D29)
@@ -262,11 +262,11 @@ struct ThemePalette: Sendable {
 
     static let paper = ThemePalette(
         bgHex: 0xFDFCF9,
-        subtleHex: 0xF3F2EE,
-        hoverHex: 0xEAE9E4,
+        subtleHex: 0xF4F4F2,
+        hoverHex: 0xEBEBEA,
         inkHex: 0x18181A,
         inkSoftHex: 0x575654,
-        inkFaintHex: 0x83827E,
+        inkFaintHex: 0x7D7C78,
         accentHex: 0xC33D29,
         accentInkHex: 0x9D2B1B,
         aiHex: 0x683EA1,

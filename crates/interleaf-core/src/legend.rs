@@ -445,14 +445,13 @@ fn book_ref_items(
                         ));
                         items.push(
                             ScriptLegendItem::new(
-                                "↳ note",
-                                "\n  note \"\"",
+                                "↳ note:",
+                                "\n  note:\n    ",
                                 "keyword",
                                 "Start note in block",
                                 replace_end,
                                 replace_end,
-                            )
-                            .with_caret_back(1),
+                            ),
                         );
                         items.push(ScriptLegendItem::new(
                             "↳ xref",
@@ -510,14 +509,13 @@ fn book_ref_items(
                         ));
                         items.push(
                             ScriptLegendItem::new(
-                                "↳ note",
-                                "\n  note \"\"",
+                                "↳ note:",
+                                "\n  note:\n    ",
                                 "keyword",
                                 "Add study note",
                                 replace_end,
                                 replace_end,
-                            )
-                            .with_caret_back(1),
+                            ),
                         );
                         items.push(ScriptLegendItem::new(
                             "↳ xref",
@@ -1450,10 +1448,9 @@ fn suggest_script_keywords_inner(
                 None => "Statement".to_string(),
             };
             let read_insert = format!("read {} ", today);
-            let candidates: [(&str, &str, &str, usize); 5] = [
+            let candidates: [(&str, &str, &str, usize); 4] = [
                 ("mark", "mark ", "Highlight verse or phrase", 0),
-                ("note", "note \"\"", "Inline study note", 1),
-                ("note:", "note:\n    ", "Multi-line study note", 0),
+                ("note:", "note:\n    ", "Add study note", 0),
                 ("xref", "xref -> ", "Link another passage", 0),
                 ("read", read_insert.as_str(), "Log reading date", 0),
             ];
@@ -1724,14 +1721,13 @@ fn suggest_script_keywords_inner(
                 clamped_u16,
             ),
             ScriptLegendItem::new(
-                "note",
-                "  note \"\"",
+                "note:",
+                "  note:\n    ",
                 "keyword",
                 "Note in block",
                 clamped_u16,
                 clamped_u16,
-            )
-            .with_caret_back(1),
+            ),
             ScriptLegendItem::new(
                 "xref",
                 "  xref -> ",
@@ -1848,7 +1844,8 @@ mod tests {
         let leg = suggest_script_keywords(src, src.encode_utf16().count(), Some("ROM.8"), Some("2026-12-17"));
         assert_eq!(leg.context, "statement");
         assert!(leg.items.iter().any(|i| i.token == "mark"));
-        assert!(leg.items.iter().any(|i| i.token == "note"));
+        assert!(leg.items.iter().any(|i| i.token == "note:" && i.insert == "note:\n    "));
+        assert!(!leg.items.iter().any(|i| i.token == "note"), "only single canonical note: chip is offered");
         assert!(leg.items.iter().any(|i| i.token == "xref"));
         assert!(leg.items.iter().any(|i| i.token == "read" && i.insert == "read 2026-12-17 "));
 

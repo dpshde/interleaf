@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use crate::json::JsonVal;
 use crate::query::validate_where_expr as validate_query_where_expr;
 use crate::refs::{extract_inline_refs, parse_ref_canonical};
@@ -148,8 +150,251 @@ pub struct ParsedDocument {
     pub diagnostics: Vec<Diagnostic>,
 }
 
-const STYLES: &[&str] = &["gold", "blue", "green", "pink", "purple", "orange", "underline"];
 const RELS: &[&str] = &["quotes", "alludes", "fulfills", "parallel", "contrasts", "see"];
+
+/// Curated table of unambiguous human typos automatically converted by both the
+/// `.leaf` parser and canonical formatter (`format_document`):
+/// - Mark color/style aliases (`yellow`/`amber` -> `gold`, `red`/`rose`/`crimson` -> `pink`,
+///   `violet`/`lavender` -> `purple`, `cyan`/`teal` -> `blue`, `u`/`ul`/`under` -> `underline`)
+/// - Capitalized keywords (`Note:`, `Mark`, `Xref`, `Read`, `Title`, `By`, `Chain`, `Rule`, `Where`, `Tag`)
+/// - Smart/curly punctuation (`“`/`”` -> `"`, `–`/`—` in refs -> `-`)
+/// - Shorthand keywords & arrows (`hl`/`highlight` -> `mark`, bare `->`/`<->`/`=>`/`→`/`↔` and `link`/`cf` + arrow -> `xref`)
+/// - Legacy inline quoted notes (`note "..." [#tags] [meta]` -> canonical `note: [#tags] [meta]\n    ...`)
+pub fn canonical_mark_style(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "gold" | "yellow" | "amber" => Some("gold"),
+        "blue" | "cyan" | "teal" => Some("blue"),
+        "green" | "olive" | "sage" => Some("green"),
+        "pink" | "red" | "rose" | "crimson" => Some("pink"),
+        "purple" | "violet" | "lavender" => Some("purple"),
+        "orange" | "peach" => Some("orange"),
+        "underline" | "u" | "ul" | "under" => Some("underline"),
+        _ => None,
+    }
+}
+
+fn canonical_v11n(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "eng" | "english" => Some("eng"),
+        "org" | "hebrew" => Some("org"),
+        "lxx" | "septuagint" => Some("lxx"),
+        "cath" | "catholic" => Some("cath"),
+        _ => None,
+    }
+}
+
+fn normalize_smart_quotes(s: &str) -> Cow<'_, str> {
+    if !s.contains(['\u{201C}', '\u{201D}']) {
+        return Cow::Borrowed(s);
+    }
+    Cow::Owned(s.replace(['\u{201C}', '\u{201D}'], "\""))
+}
+
+fn normalize_ref_dashes(s: &str) -> Cow<'_, str> {
+    if !s.contains(['\u{2013}', '\u{2014}']) {
+        return Cow::Borrowed(s);
+    }
+    Cow::Owned(s.replace(['\u{2013}', '\u{2014}'], "-"))
+}
+
+fn normalize_actor_prefix(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some((prefix, id)) = trimmed.split_once(':') {
+        let low = prefix.to_ascii_lowercase();
+        if matches!(low.as_str(), "human" | "source" | "ai" | "group" | "rule") {
+            return format!("{low}:{id}");
+        }
+    }
+    trimmed.to_string()
+}
+
+fn strip_kw_ci<'a>(s: &'a str, kw: &str) -> Option<&'a str> {
+    let bytes = s.as_bytes();
+    let klen = kw.len();
+    if bytes.len() <= klen {
+        return None;
+    }
+    if !s.is_char_boundary(klen) || !s[..klen].eq_ignore_ascii_case(kw) {
+        return None;
+    }
+    if !bytes[klen].is_ascii_whitespace() {
+        return None;
+    }
+    Some(s[klen + 1..].trim_start())
+}
+
+fn strip_note_colon_ci<'a>(s: &'a str) -> Option<&'a str> {
+    if s.len() < 5 || !s.is_char_boundary(4) || !s[..4].eq_ignore_ascii_case("note") {
+        return None;
+    }
+    let after_note = s[4..].trim_start_matches([' ', '\t']);
+    let after_colon = after_note.strip_prefix(':')?;
+    if after_colon.is_empty() {
+        return Some("");
+    }
+    if after_colon.as_bytes()[0].is_ascii_whitespace() {
+        return Some(after_colon.trim());
+    }
+    None
+}
+
+fn strip_leading_arrow(s: &str) -> Option<(bool, &str)> {
+    let trimmed = s.trim_start();
+    for (pat, bidir) in [
+        ("<-->", true),
+        ("<->", true),
+        ("<=>", true),
+        ("↔", true),
+        ("-->", false),
+        ("->", false),
+        ("=>", false),
+        ("→", false),
+    ] {
+        if let Some(rest) = trimmed.strip_prefix(pat) {
+            return Some((bidir, rest.trim()));
+        }
+    }
+    None
+}
+
+fn split_chain_segments(s: &str) -> Vec<String> {
+    let normalized = s
+        .replace("<-->", "->")
+        .replace("<->", "->")
+        .replace("<=>", "->")
+        .replace('↔', "->")
+        .replace("-->", "->")
+        .replace("=>", "->")
+        .replace('→', "->");
+    normalized
+        .split("->")
+        .map(|seg| normalize_ref_dashes(seg.trim()).into_owned())
+        .collect()
+}
+
+fn contains_chain_arrow(s: &str) -> bool {
+    s.contains("->") || s.contains("=>") || s.contains('→') || s.contains('↔')
+}
+
+/// Normalizes a `@REF`-block statement body (before trailing `[meta]`) using our
+/// curated table of unambiguous typos. Returns `Cow::Borrowed` on already-clean lines.
+pub(crate) fn normalize_ref_statement_body(raw_body: &str) -> Cow<'_, str> {
+    if let Some(tail) = strip_note_colon_ci(raw_body) {
+        if raw_body == "note:" || (raw_body.starts_with("note: ") && tail == &raw_body[6..]) {
+            return Cow::Borrowed(raw_body);
+        }
+        return Cow::Owned(if tail.is_empty() {
+            "note:".to_string()
+        } else {
+            format!("note: {tail}")
+        });
+    }
+
+    if let Some(rest) = strip_kw_ci(raw_body, "note") {
+        if raw_body.starts_with("note ") {
+            return Cow::Borrowed(raw_body);
+        }
+        return Cow::Owned(format!("note {rest}"));
+    }
+
+    if let Some(rest) = strip_kw_ci(raw_body, "mark")
+        .or_else(|| strip_kw_ci(raw_body, "hl"))
+        .or_else(|| strip_kw_ci(raw_body, "highlight"))
+    {
+        let (st, after_style) = match rest.find(char::is_whitespace) {
+            Some(i) => (&rest[..i], rest[i..].trim()),
+            None => (rest, ""),
+        };
+        let resolved = canonical_mark_style(st).unwrap_or(st);
+        if raw_body.starts_with("mark ") && resolved == st {
+            return Cow::Borrowed(raw_body);
+        }
+        return Cow::Owned(if after_style.is_empty() {
+            format!("mark {resolved}")
+        } else {
+            format!("mark {resolved} {after_style}")
+        });
+    }
+
+    if let Some(rest) = strip_kw_ci(raw_body, "xref") {
+        if let Some((bidir, targets)) = strip_leading_arrow(rest) {
+            let arrow = if bidir { "<->" } else { "->" };
+            let targets_norm = normalize_ref_dashes(targets);
+            let rebuilt = format!("xref {arrow} {targets_norm}");
+            if rebuilt == raw_body {
+                return Cow::Borrowed(raw_body);
+            }
+            return Cow::Owned(rebuilt);
+        }
+        if raw_body.starts_with("xref ") {
+            return Cow::Borrowed(raw_body);
+        }
+        return Cow::Owned(format!("xref {rest}"));
+    }
+
+    if let Some(rest) = strip_kw_ci(raw_body, "link").or_else(|| strip_kw_ci(raw_body, "cf")) {
+        if let Some((bidir, targets)) = strip_leading_arrow(rest) {
+            if !targets.is_empty() {
+                let arrow = if bidir { "<->" } else { "->" };
+                let targets_norm = normalize_ref_dashes(targets);
+                return Cow::Owned(format!("xref {arrow} {targets_norm}"));
+            }
+        }
+    }
+
+    if let Some((bidir, targets)) = strip_leading_arrow(raw_body) {
+        if !targets.is_empty() {
+            let arrow = if bidir { "<->" } else { "->" };
+            let targets_norm = normalize_ref_dashes(targets);
+            return Cow::Owned(format!("xref {arrow} {targets_norm}"));
+        }
+    }
+
+    if let Some(rest) = strip_kw_ci(raw_body, "read") {
+        if raw_body.starts_with("read ") {
+            return Cow::Borrowed(raw_body);
+        }
+        return Cow::Owned(format!("read {rest}"));
+    }
+
+    Cow::Borrowed(raw_body)
+}
+
+fn normalize_rule_line(raw: &str) -> Cow<'_, str> {
+    if let Some(rest) = strip_kw_ci(raw, "where") {
+        return if raw.starts_with("where ") {
+            Cow::Borrowed(raw)
+        } else {
+            Cow::Owned(format!("where {rest}"))
+        };
+    }
+    if let Some(rest) = strip_kw_ci(raw, "mark")
+        .or_else(|| strip_kw_ci(raw, "hl"))
+        .or_else(|| strip_kw_ci(raw, "highlight"))
+    {
+        let (st, after_style) = match rest.find(char::is_whitespace) {
+            Some(i) => (&rest[..i], rest[i..].trim()),
+            None => (rest, ""),
+        };
+        let resolved = canonical_mark_style(st).unwrap_or(st);
+        if raw.starts_with("mark ") && resolved == st {
+            return Cow::Borrowed(raw);
+        }
+        return Cow::Owned(if after_style.is_empty() {
+            format!("mark {resolved}")
+        } else {
+            format!("mark {resolved} {after_style}")
+        });
+    }
+    if let Some(rest) = strip_kw_ci(raw, "tag") {
+        return if raw.starts_with("tag ") {
+            Cow::Borrowed(raw)
+        } else {
+            Cow::Owned(format!("tag {rest}"))
+        };
+    }
+    Cow::Borrowed(raw)
+}
 
 pub fn parse_actor(raw: &str) -> Option<(ActorKind, &str)> {
     let (prefix, id) = raw.trim().split_once(':')?;
@@ -168,13 +413,13 @@ pub fn parse_actor(raw: &str) -> Option<(ActorKind, &str)> {
 }
 
 #[derive(Default)]
-struct Meta<'a> {
-    by: Option<&'a str>,
-    deprecated_status: Option<&'a str>,
-    verified_by: Option<&'a str>,
-    verified_date: Option<&'a str>,
-    rel: Option<&'a str>,
-    date: Option<&'a str>,
+struct Meta {
+    by: Option<String>,
+    deprecated_status: Option<String>,
+    verified_by: Option<String>,
+    verified_date: Option<String>,
+    rel: Option<String>,
+    date: Option<String>,
     plan: Option<String>,
     tr: Option<String>,
     invalid: Vec<String>,
@@ -214,7 +459,7 @@ fn is_iso_date(raw: &str) -> bool {
 }
 
 /// Strictly parses trailing `[...]` ONLY when brackets are outside quotes (catches `]` inside `"..."`!)
-fn split_trailing_bracket<'a>(line: &'a str) -> (&'a str, Option<Meta<'a>>, Option<&'static str>) {
+fn split_trailing_bracket<'a>(line: &'a str) -> (&'a str, Option<Meta>, Option<&'static str>) {
     let trimmed = line.trim_end();
     if !trimmed.ends_with(']') {
         return (trimmed.trim(), None, None);
@@ -249,7 +494,7 @@ fn split_trailing_bracket<'a>(line: &'a str) -> (&'a str, Option<Meta<'a>>, Opti
     let inside = &trimmed[start + 1..trimmed.len() - 1];
     let mut meta = Meta::default();
     for_each_meta_part(inside, |part| {
-        if let Some(rest) = part.strip_prefix("plan ") {
+        if let Some(rest) = strip_kw_ci(part, "plan") {
             if let Some((plan_name, rem)) = parse_quoted_prefix(rest.trim()) {
                 if rem.is_empty() {
                     meta.plan = Some(plan_name);
@@ -258,26 +503,27 @@ fn split_trailing_bracket<'a>(line: &'a str) -> (&'a str, Option<Meta<'a>>, Opti
             }
         }
         let mut ws = part.split_whitespace();
-        let t0 = ws.next();
+        let t0 = ws.next().map(str::to_ascii_lowercase);
         let t1 = ws.next();
         let t2 = ws.next();
         let t3 = ws.next();
-        match (t0, t1, t2, t3) {
-            (Some("by"), Some(val), None, None) => meta.by = Some(val),
-            (Some("status"), Some(val), None, None) => meta.deprecated_status = Some(val),
-            (Some("verified"), Some(who), None, None) => meta.verified_by = Some(who),
+        match (t0.as_deref(), t1, t2, t3) {
+            (Some("by"), Some(val), None, None) => meta.by = Some(normalize_actor_prefix(val)),
+            (Some("status"), Some(val), None, None) => meta.deprecated_status = Some(val.to_ascii_lowercase()),
+            (Some("verified"), Some(who), None, None) => meta.verified_by = Some(normalize_actor_prefix(who)),
             (Some("verified"), Some(who), Some(dt), None) => {
-                meta.verified_by = Some(who);
-                meta.verified_date = Some(dt);
+                meta.verified_by = Some(normalize_actor_prefix(who));
+                meta.verified_date = Some(dt.to_string());
             }
             (Some("rel"), Some(val), None, None) => {
-                if RELS.contains(&val) {
-                    meta.rel = Some(val);
+                let low = val.to_ascii_lowercase();
+                if RELS.contains(&low.as_str()) {
+                    meta.rel = Some(low);
                 } else {
                     meta.invalid.push(format!("unknown rel '{val}'"));
                 }
             }
-            (Some("date"), Some(dt), None, None) => meta.date = Some(dt),
+            (Some("date"), Some(dt), None, None) => meta.date = Some(dt.to_string()),
             (Some("tr" | "translation"), Some(code), None, None) => {
                 let valid = (2..=12).contains(&code.len())
                     && code.as_bytes()[0].is_ascii_alphanumeric()
@@ -490,9 +736,9 @@ fn parse_quoted_prefix(s: &str) -> Option<(String, &str)> {
     None
 }
 
-fn resolve_blame(header: &DocHeader, meta: Option<&Meta<'_>>, line: usize, diags: &mut Vec<Diagnostic>) -> Blame {
+fn resolve_blame(header: &DocHeader, meta: Option<&Meta>, line: usize, diags: &mut Vec<Diagnostic>) -> Blame {
     let raw_by_str = meta
-        .and_then(|m| m.by)
+        .and_then(|m| m.by.as_deref())
         .or(header.by.as_deref())
         .unwrap_or("human:unknown");
     let raw_by = raw_by_str.to_string();
@@ -500,16 +746,16 @@ fn resolve_blame(header: &DocHeader, meta: Option<&Meta<'_>>, line: usize, diags
     let actor_kind = match parse_actor(raw_by_str) {
         Some((k, _)) => k,
         None => {
-            if meta.and_then(|m| m.by).is_some() {
+            if meta.and_then(|m| m.by.as_deref()).is_some() {
                 diags.push(Diagnostic::new(line, "error", "E002", format!("Invalid actor '{raw_by_str}'")));
             }
             ActorKind::Human
         }
     };
 
-    let verified_by_str = meta.and_then(|m| m.verified_by);
+    let verified_by_str = meta.and_then(|m| m.verified_by.as_deref());
     let verified_by = verified_by_str.map(str::to_string);
-    let verified_date = meta.and_then(|m| m.verified_date).map(str::to_string);
+    let verified_date = meta.and_then(|m| m.verified_date.as_deref()).map(str::to_string);
 
     if let Some(vb) = verified_by_str {
         if !matches!(parse_actor(vb), Some((ActorKind::Human, _))) {
@@ -517,7 +763,7 @@ fn resolve_blame(header: &DocHeader, meta: Option<&Meta<'_>>, line: usize, diags
         }
     }
 
-    if let Some(st) = meta.and_then(|m| m.deprecated_status) {
+    if let Some(st) = meta.and_then(|m| m.deprecated_status.as_deref()) {
         if actor_kind == ActorKind::Ai && st == "verified" && verified_by.is_none() {
             diags.push(Diagnostic::new(line, "error", "E003", format!("AI actor '{raw_by_str}' cannot claim 'status verified'")));
         } else {
@@ -537,7 +783,7 @@ fn resolve_blame(header: &DocHeader, meta: Option<&Meta<'_>>, line: usize, diags
         status,
         verified_by,
         verified_date,
-        date: meta.and_then(|m| m.date).map(str::to_string).or_else(|| header.date.clone()),
+        date: meta.and_then(|m| m.date.as_deref()).map(str::to_string).or_else(|| header.date.clone()),
     }
 }
 
@@ -709,27 +955,29 @@ pub fn parse_document(source: &str) -> ParsedDocument {
         if clean.trim().is_empty() {
             continue;
         }
-        let trimmed = clean.trim();
+        let trimmed_raw = clean.trim();
+        let trimmed_cow = normalize_smart_quotes(trimmed_raw);
+        let trimmed = trimmed_cow.as_ref();
 
         if indent == 0 {
             flush_block(&mut block, &mut open_note, &mut artifacts, &mut chains, &mut rules, &mut diags);
 
-            if let Some(rest) = trimmed.strip_prefix("title ") {
+            if let Some(rest) = strip_kw_ci(trimmed, "title") {
                 if let Some((t, tail)) = parse_quoted_prefix(rest.trim()) {
                     if tail.is_empty() {
                         header.title = Some(t);
                         continue;
                     }
                 }
-            } else if let Some(rest) = trimmed.strip_prefix("v11n ") {
+            } else if let Some(rest) = strip_kw_ci(trimmed, "v11n") {
                 let v = rest.trim();
-                if matches!(v, "eng" | "org" | "lxx" | "cath") {
-                    header.v11n = v.into();
+                if let Some(canon_v) = canonical_v11n(v) {
+                    header.v11n = canon_v.into();
                 } else {
                     diags.push(Diagnostic::new(line_num, "error", "E007", format!("Unknown v11n '{v}'")));
                 }
                 continue;
-            } else if let Some(rest) = trimmed.strip_prefix("translation ") {
+            } else if let Some(rest) = strip_kw_ci(trimmed, "translation") {
                 let code = rest.trim().to_ascii_uppercase();
                 diags.push(Diagnostic::new(
                     line_num,
@@ -740,16 +988,16 @@ pub fn parse_document(source: &str) -> ParsedDocument {
                     ),
                 ));
                 continue;
-            } else if let Some(rest) = trimmed.strip_prefix("by ") {
-                let actor = rest.trim();
-                header.by = Some(actor.into());
-                match parse_actor(actor) {
+            } else if let Some(rest) = strip_kw_ci(trimmed, "by") {
+                let actor = normalize_actor_prefix(rest);
+                header.by = Some(actor.clone());
+                match parse_actor(&actor) {
                     Some((k, _)) => header_actor_kind = k,
                     None => diags.push(Diagnostic::new(line_num, "error", "E002", format!("Invalid header actor '{actor}'"))),
                 }
                 continue;
-            } else if let Some(rest) = trimmed.strip_prefix("status ") {
-                let st = rest.trim();
+            } else if let Some(rest) = strip_kw_ci(trimmed, "status") {
+                let st = rest.trim().to_ascii_lowercase();
                 let is_ai = header.by.as_deref().and_then(parse_actor).is_some_and(|(k, _)| k == ActorKind::Ai);
                 if is_ai && st == "verified" {
                     diags.push(Diagnostic::new(line_num, "error", "E003", "AI header cannot set status verified"));
@@ -757,11 +1005,12 @@ pub fn parse_document(source: &str) -> ParsedDocument {
                     diags.push(Diagnostic::new(line_num, "warning", "W005", format!("Redundant status '{st}'")));
                 }
                 continue;
-            } else if let Some(rest) = trimmed.strip_prefix("date ") {
+            } else if let Some(rest) = strip_kw_ci(trimmed, "date") {
                 header.date = Some(rest.trim().into());
                 continue;
             } else if let Some(raw_ref) = trimmed.strip_prefix('@') {
-                match parse_ref_canonical(raw_ref) {
+                let ref_norm = normalize_ref_dashes(raw_ref);
+                match parse_ref_canonical(&ref_norm) {
                     Some(canon) => {
                         if canon != raw_ref.trim() {
                             diags.push(Diagnostic::new(line_num, "warning", "W003", format!("Non-canonical ref '@{raw_ref}'")));
@@ -771,7 +1020,7 @@ pub fn parse_document(source: &str) -> ParsedDocument {
                     None => diags.push(Diagnostic::new(line_num, "error", "E004", format!("Invalid ref '@{raw_ref}'"))),
                 }
                 continue;
-            } else if let Some(rest) = trimmed.strip_prefix("chain ") {
+            } else if let Some(rest) = strip_kw_ci(trimmed, "chain") {
                 let (body, meta, err) = split_trailing_bracket(rest);
                 if let Some(e) = err {
                     diags.push(Diagnostic::new(line_num, "error", "E017", e));
@@ -787,12 +1036,12 @@ pub fn parse_document(source: &str) -> ParsedDocument {
                     }
                 }
                 if let Some((name, _)) = parse_quoted_prefix(body) {
-                    let rel = meta.as_ref().and_then(|m| m.rel).unwrap_or("see").to_string();
+                    let rel = meta.as_ref().and_then(|m| m.rel.as_deref()).unwrap_or("see").to_string();
                     let blame = resolve_blame(&header, meta.as_ref(), line_num, &mut diags);
                     block = Some(Block::Chain { name, line: line_num, end_line: line_num, rel, blame, refs: Vec::new() });
                     continue;
                 }
-            } else if let Some(rest) = trimmed.strip_prefix("rule ") {
+            } else if let Some(rest) = strip_kw_ci(trimmed, "rule") {
                 let (body, meta, err) = split_trailing_bracket(rest);
                 if let Some(e) = err {
                     diags.push(Diagnostic::new(line_num, "error", "E017", e));
@@ -833,8 +1082,8 @@ pub fn parse_document(source: &str) -> ParsedDocument {
             None => diags.push(Diagnostic::new(line_num, "error", "E010", "Indented outside block")),
             Some(Block::Chain { ref mut refs, ref mut end_line, .. }) => {
                 *end_line = line_num;
-                for seg in trimmed.split("->") {
-                    match parse_ref_canonical(seg) {
+                for seg in split_chain_segments(trimmed) {
+                    match parse_ref_canonical(&seg) {
                         Some(canon) => refs.push(canon),
                         None => diags.push(Diagnostic::new(line_num, "error", "E004", format!("Invalid chain ref '{seg}'"))),
                     }
@@ -842,19 +1091,21 @@ pub fn parse_document(source: &str) -> ParsedDocument {
             }
             Some(Block::Rule { ref mut end_line, ref mut where_line, ref mut where_expr, ref mut style, ref mut tags, ref mut apply_tags, .. }) => {
                 *end_line = line_num;
-                if let Some(w) = trimmed.strip_prefix("where ") {
+                let rule_line_cow = normalize_rule_line(trimmed);
+                let rule_line = rule_line_cow.as_ref();
+                if let Some(w) = rule_line.strip_prefix("where ") {
                     *where_line = line_num;
                     *where_expr = w.trim().to_string();
-                } else if let Some(m) = trimmed.strip_prefix("mark ") {
+                } else if let Some(m) = rule_line.strip_prefix("mark ") {
                     let mut parts = m.split_whitespace();
                     let st = parts.next().unwrap_or("");
-                    if STYLES.contains(&st) {
-                        *style = Some(st.to_string());
+                    if let Some(canon_st) = canonical_mark_style(st) {
+                        *style = Some(canon_st.to_string());
                         *tags = parts.filter(|t| t.starts_with('#')).map(str::to_string).collect();
                     } else {
                         diags.push(Diagnostic::new(line_num, "error", "E011", format!("Unknown style '{st}'")));
                     }
-                } else if let Some(t_rest) = trimmed.strip_prefix("tag ") {
+                } else if let Some(t_rest) = rule_line.strip_prefix("tag ") {
                     let parsed_tags = parse_tags_strict(t_rest, line_num, &mut diags);
                     if parsed_tags.is_empty() {
                         diags.push(Diagnostic::new(line_num, "error", "E012", "Expected at least one #tag after 'tag' in rule"));
@@ -870,7 +1121,7 @@ pub fn parse_document(source: &str) -> ParsedDocument {
                 }
             }
             Some(Block::Ref(ref anchor)) => {
-                let (body, meta, err) = split_trailing_bracket(trimmed);
+                let (raw_body, meta, err) = split_trailing_bracket(trimmed);
                 if let Some(e) = err {
                     diags.push(Diagnostic::new(line_num, "error", "E017", e));
                     continue;
@@ -899,16 +1150,19 @@ pub fn parse_document(source: &str) -> ParsedDocument {
                     resolve_blame(&header, meta.as_ref(), line_num, &mut diags)
                 };
 
+                let body_cow = normalize_ref_statement_body(raw_body);
+                let body = body_cow.as_ref();
+
                 if let Some(rest) = body.strip_prefix("mark ") {
                     let rest = rest.trim();
                     let (st, after_style) = match rest.find(char::is_whitespace) {
                         Some(i) => (&rest[..i], rest[i..].trim()),
                         None => (rest, ""),
                     };
-                    if !STYLES.contains(&st) {
+                    let Some(canon_st) = canonical_mark_style(st) else {
                         diags.push(Diagnostic::new(line_num, "error", "E011", format!("Unknown mark style '{st}'")));
                         continue;
-                    }
+                    };
                     let (quote, tag_str) = if after_style.starts_with('"') {
                         match parse_quoted_prefix(after_style) {
                             Some((q, rem)) => (Some(q), rem),
@@ -922,7 +1176,7 @@ pub fn parse_document(source: &str) -> ParsedDocument {
                     };
                     let tags = parse_tags_strict(tag_str, line_num, &mut diags);
                     let tr = meta.as_ref().and_then(|m| m.tr.clone());
-                    artifacts.push(Artifact::Mark { line: line_num, ref_str: anchor.clone(), style: st.into(), quote, tr, tags, computed_tags: Vec::new(), blame, source_file: None });
+                    artifacts.push(Artifact::Mark { line: line_num, ref_str: anchor.clone(), style: canon_st.into(), quote, tr, tags, computed_tags: Vec::new(), blame, source_file: None });
                 } else if let Some(rest) = body.strip_prefix("xref ") {
                     let rest = rest.trim();
                     let (bidir, targets) = if let Some(t) = rest.strip_prefix("<->") {
@@ -933,7 +1187,7 @@ pub fn parse_document(source: &str) -> ParsedDocument {
                         diags.push(Diagnostic::new(line_num, "error", "E013", "Expected -> or <-> in xref"));
                         continue;
                     };
-                    let rel = meta.as_ref().and_then(|m| m.rel).unwrap_or("see").to_string();
+                    let rel = meta.as_ref().and_then(|m| m.rel.as_deref()).unwrap_or("see").to_string();
                     for t in targets.split(',') {
                         match parse_ref_canonical(t) {
                             Some(canon) => artifacts.push(Artifact::Xref {
@@ -1047,19 +1301,24 @@ fn format_meta(meta: &Meta) -> String {
 }
 
 /// Canonical, idempotent `.leaf` formatter (`interleaf fmt`).
+/// Also auto-converts legacy `note "..."` lines and curated common syntax typos
+/// (capitalized keywords, smart quotes, color aliases, arrow variants) into the
+/// single canonical `.leaf` grammar.
 pub fn format_document(source: &str) -> String {
     let lines: Vec<&str> = source.lines().collect();
     let mut out: Vec<String> = Vec::new();
     let mut in_note = false;
     let mut note_indent = 0usize;
     let mut note_body_base: Option<usize> = None;
+    let mut in_rule = false;
+    let mut in_chain = false;
 
     for (i, raw) in lines.iter().enumerate() {
         let indent = raw.len() - raw.trim_start().len();
-        let trimmed = raw.trim();
+        let trimmed_raw = raw.trim();
 
         if in_note {
-            if trimmed.is_empty() {
+            if trimmed_raw.is_empty() {
                 let mut next_indent = 0usize;
                 for later in &lines[i + 1..] {
                     if !later.trim().is_empty() {
@@ -1087,50 +1346,109 @@ pub fn format_document(source: &str) -> String {
                     }
                 };
                 let extra = indent.saturating_sub(base);
-                out.push(format!("    {}{trimmed}", " ".repeat(extra)));
+                out.push(format!("    {}{trimmed_raw}", " ".repeat(extra)));
                 continue;
             }
             in_note = false;
             note_body_base = None;
         }
 
-        if trimmed.is_empty() {
+        if trimmed_raw.is_empty() {
             if out.last().is_some_and(|l| !l.is_empty()) {
                 out.push(String::new());
             }
             continue;
         }
-        if trimmed.starts_with('#') {
-            out.push(trimmed.to_string());
+        if trimmed_raw.starts_with('#') {
+            out.push(trimmed_raw.to_string());
             continue;
         }
-        if trimmed.starts_with("status ") || trimmed.starts_with("translation ") {
-            continue;
-        }
-        if ["title ", "v11n ", "by ", "date "].iter().any(|k| trimmed.starts_with(k)) {
-            let (k, v) = trimmed.split_once(' ').unwrap();
-            out.push(format!("{k} {}", v.trim()));
-            continue;
-        }
-        if let Some(raw_ref) = trimmed.strip_prefix('@') {
-            if out.last().is_some_and(|l| !l.is_empty()) {
-                out.push(String::new());
+
+        let trimmed_cow = normalize_smart_quotes(trimmed_raw);
+        let trimmed = trimmed_cow.as_ref();
+
+        if indent == 0 {
+            in_rule = false;
+            in_chain = false;
+            if strip_kw_ci(trimmed, "status").is_some() || strip_kw_ci(trimmed, "translation").is_some() {
+                continue;
             }
-            let canon = parse_ref_canonical(raw_ref).unwrap_or_else(|| raw_ref.trim().to_string());
-            out.push(format!("@{canon}"));
+            if let Some(rest) = strip_kw_ci(trimmed, "title") {
+                out.push(format!("title {}", rest.trim()));
+                continue;
+            }
+            if let Some(rest) = strip_kw_ci(trimmed, "v11n") {
+                let v = rest.trim();
+                let canon_v = canonical_v11n(v).unwrap_or(v);
+                out.push(format!("v11n {canon_v}"));
+                continue;
+            }
+            if let Some(rest) = strip_kw_ci(trimmed, "by") {
+                out.push(format!("by {}", normalize_actor_prefix(rest)));
+                continue;
+            }
+            if let Some(rest) = strip_kw_ci(trimmed, "date") {
+                out.push(format!("date {}", rest.trim()));
+                continue;
+            }
+            if let Some(raw_ref) = trimmed.strip_prefix('@') {
+                if out.last().is_some_and(|l| !l.is_empty()) {
+                    out.push(String::new());
+                }
+                let ref_norm = normalize_ref_dashes(raw_ref);
+                let canon = parse_ref_canonical(&ref_norm).unwrap_or_else(|| ref_norm.trim().to_string());
+                out.push(format!("@{canon}"));
+                continue;
+            }
+            if let Some(rest) = strip_kw_ci(trimmed, "chain") {
+                if rest.starts_with('"') {
+                    let (body, meta, _) = split_trailing_bracket(rest);
+                    if out.last().is_some_and(|l| !l.is_empty()) {
+                        out.push(String::new());
+                    }
+                    let fm = meta.as_ref().map(format_meta).unwrap_or_default();
+                    out.push(if fm.is_empty() { format!("chain {body}") } else { format!("chain {body} [{fm}]") });
+                    in_chain = true;
+                    continue;
+                }
+            }
+            if let Some(rest) = strip_kw_ci(trimmed, "rule") {
+                if rest.starts_with('"') {
+                    let (body, meta, _) = split_trailing_bracket(rest);
+                    if out.last().is_some_and(|l| !l.is_empty()) {
+                        out.push(String::new());
+                    }
+                    let fm = meta.as_ref().map(format_meta).unwrap_or_default();
+                    out.push(if fm.is_empty() { format!("rule {body}") } else { format!("rule {body} [{fm}]") });
+                    in_rule = true;
+                    continue;
+                }
+            }
+        }
+
+        if in_chain && contains_chain_arrow(trimmed) {
+            let chain_refs: Vec<String> = split_chain_segments(trimmed)
+                .into_iter()
+                .map(|t| parse_ref_canonical(&t).unwrap_or(t))
+                .collect();
+            out.push(format!("  {}", chain_refs.join(" -> ")));
             continue;
         }
-        if trimmed.starts_with("chain \"") || trimmed.starts_with("rule \"") {
-            let (body, meta, _) = split_trailing_bracket(trimmed);
-            if out.last().is_some_and(|l| !l.is_empty()) {
-                out.push(String::new());
-            }
+
+        if in_rule {
+            let rule_cow = normalize_rule_line(trimmed);
+            let (body, meta, _) = split_trailing_bracket(&rule_cow);
+            let body = canonicalize_statement_tags(body);
             let fm = meta.as_ref().map(format_meta).unwrap_or_default();
-            out.push(if fm.is_empty() { body.to_string() } else { format!("{body} [{fm}]") });
+            out.push(if fm.is_empty() { format!("  {body}") } else { format!("  {body} [{fm}]") });
             continue;
         }
-        if trimmed.starts_with("note:") {
-            let (body, meta, _) = split_trailing_bracket(trimmed);
+
+        let (raw_body, meta, _) = split_trailing_bracket(trimmed);
+        let body_cow = normalize_ref_statement_body(raw_body);
+        let body = body_cow.as_ref();
+
+        if body == "note:" || body.starts_with("note: ") {
             let body = canonicalize_statement_tags(body);
             let fm = meta.as_ref().map(format_meta).unwrap_or_default();
             out.push(if fm.is_empty() { format!("  {body}") } else { format!("  {body} [{fm}]") });
@@ -1138,35 +1456,68 @@ pub fn format_document(source: &str) -> String {
             note_indent = indent;
             continue;
         }
-        if trimmed.starts_with("xref ") {
-            let (body, meta, _) = split_trailing_bracket(trimmed);
-            if let Some(rest) = body.strip_prefix("xref ") {
-                let (arrow, targets) = if let Some(t) = rest.trim().strip_prefix("<->") {
-                    ("<->", t)
-                } else if let Some(t) = rest.trim().strip_prefix("->") {
-                    ("->", t)
-                } else {
-                    ("->", rest)
-                };
-                let canon_targets: Vec<String> = targets
-                    .split(',')
-                    .map(|t| parse_ref_canonical(t).unwrap_or_else(|| t.trim().to_string()))
-                    .collect();
-                let fm = meta.as_ref().map(format_meta).unwrap_or_default();
-                let base = format!("  xref {arrow} {}", canon_targets.join(", "));
-                out.push(if fm.is_empty() { base } else { format!("{base} [{fm}]") });
-                continue;
+
+        // Auto-convert legacy inline quoted `note "..." [#tags] [meta]` -> canonical `note:` block
+        if let Some(rest) = body.strip_prefix("note ") {
+            if let Some((text, tag_tail)) = parse_quoted_prefix(rest.trim()) {
+                if !text.trim().is_empty() {
+                    if let Some(sorted_tags) = canonicalize_tag_tail(tag_tail) {
+                        let tag_part = if sorted_tags.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" {sorted_tags}")
+                        };
+                        let fm = meta.as_ref().map(format_meta).unwrap_or_default();
+                        let meta_part = if fm.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" [{fm}]")
+                        };
+                        out.push(format!("  note:{tag_part}{meta_part}"));
+                        for nl in text.replace("\r\n", "\n").split('\n') {
+                            if nl.trim().is_empty() {
+                                out.push(String::new());
+                            } else {
+                                out.push(format!("    {}", nl.trim_end()));
+                            }
+                        }
+                        continue;
+                    }
+                }
             }
         }
-        if trimmed.contains("->") && !trimmed.starts_with("note ") && !trimmed.starts_with("where ") {
-            let chain_refs: Vec<String> = trimmed
-                .split("->")
-                .map(|t| parse_ref_canonical(t).unwrap_or_else(|| t.trim().to_string()))
+
+        if let Some(rest) = body.strip_prefix("xref ") {
+            let rest = rest.trim();
+            let (arrow, targets) = if let Some(t) = rest.strip_prefix("<->") {
+                ("<->", t)
+            } else if let Some(t) = rest.strip_prefix("->") {
+                ("->", t)
+            } else {
+                ("->", rest)
+            };
+            let canon_targets: Vec<String> = targets
+                .split(',')
+                .map(|t| {
+                    let norm = normalize_ref_dashes(t.trim());
+                    parse_ref_canonical(&norm).unwrap_or_else(|| norm.into_owned())
+                })
+                .collect();
+            let fm = meta.as_ref().map(format_meta).unwrap_or_default();
+            let base = format!("  xref {arrow} {}", canon_targets.join(", "));
+            out.push(if fm.is_empty() { base } else { format!("{base} [{fm}]") });
+            continue;
+        }
+
+        if contains_chain_arrow(trimmed) && !body.starts_with("note ") && !body.starts_with("where ") {
+            let chain_refs: Vec<String> = split_chain_segments(trimmed)
+                .into_iter()
+                .map(|t| parse_ref_canonical(&t).unwrap_or(t))
                 .collect();
             out.push(format!("  {}", chain_refs.join(" -> ")));
             continue;
         }
-        let (body, meta, _) = split_trailing_bracket(trimmed);
+
         let body = canonicalize_statement_tags(body);
         let fm = meta.as_ref().map(format_meta).unwrap_or_default();
         out.push(if fm.is_empty() { format!("  {body}") } else { format!("  {body} [{fm}]") });

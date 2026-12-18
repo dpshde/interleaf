@@ -40,12 +40,14 @@ by human:dylan
 date 2026-12-15
 
 @ROM
-  note "Written from Corinth (~AD 57) before visiting Rome — Paul's fullest exposition of the gospel." #intro
+  note: #intro
+    Written from Corinth (~AD 57) before visiting Rome — Paul's fullest exposition of the gospel.
 
 @ROM.8
   read 2024-03-14, 2025-09-02
   read 2026-12-15 [plan "Church 2026"]
-  note "Turning point of Romans: bookended by 'no condemnation' (v. 1) and 'no separation' (v. 39)." #overview
+  note: #overview
+    Turning point of Romans: bookended by 'no condemnation' (v. 1) and 'no separation' (v. 39).
 
 @ROM.8.1-2
   mark blue "no condemnation" #justification
@@ -59,20 +61,24 @@ date 2026-12-15
 @ROM.8.15-17
   mark underline "Abba, Father!" #adoption
   xref <-> GAL.4.6 [rel quotes, by ai:claude-sonnet-4, verified human:dylan 2026-12-15]
-  note "Compare the Aramaic cry of Jesus in Gethsemane and [[GAL.4.6]]." [by ai:gemini-4-neon]
+  note: [by ai:gemini-4-neon]
+    Compare the Aramaic cry of Jesus in Gethsemane and [[GAL.4.6]].
 
 @ROM.8.28-30
   mark green "work together for the good" #providence
   xref -> GEN.3.15 [rel alludes, by human:pastor-mark, date 2026-12-08]
-  note "Golden chain of redemption — all five verbs are aorist, grounded in God's purpose." [by human:pastor-mark]
+  note: [by human:pastor-mark]
+    Golden chain of redemption — all five verbs are aorist, grounded in God's purpose.
 
 @PSA.51.1
   mark pink "loving devotion" #chesed [tr BSB]
   xref -> ROM.5.8 [rel parallel, by ai:gemini-4-neon]
-  note "Switch translation to KJV or v11n to Hebrew (+2) to watch graceful phrase fallback + verse shift."
+  note:
+    Switch translation to KJV or v11n to Hebrew (+2) to watch graceful phrase fallback + verse shift.
 
 @ISA.52.13-53.12
-  note "The Fourth Servant Song spans across the chapter break (52:13–53:12)." #servant
+  note: #servant
+    The Fourth Servant Song spans across the chapter break (52:13–53:12).
 
 chain "Seed of the Woman" [rel fulfills, by human:dylan]
   GEN.3.15 -> ISA.53.5 -> GAL.4.4 -> ROM.8.3 -> REV.12.9
@@ -97,7 +103,8 @@ status verified
 @Rom 8:1
   mark blue "no condemnation"
   xref -> ROM.5.1 [by ai:gemini-4-neon, status verified]
-  note "Illegal 'status verified' on AI raises E003; trust is derived solely from 'by' + 'verified human:<id>'."
+  note:
+    Illegal 'status verified' on AI raises E003; trust is derived solely from 'by' + 'verified human:<id>'.
 """
     )
 }

@@ -271,16 +271,12 @@ function buildProposalFragmentFromArgs(args: Record<string, unknown>): { fragmen
   if (kind === "note") {
     const text = typeof args.text === "string" ? args.text.trim() : "";
     if (!text) return { error: "`text` is required when kind = 'note'." };
-    if (text.includes("\n") || text.includes('"')) {
-      const indented = text
-        .replace(/\r\n/g, "\n")
-        .split("\n")
-        .map((l) => (l.trim() ? `    ${l}` : ""))
-        .join("\n");
-      stmt = `  note:${tagPart}\n${indented}\n`;
-    } else {
-      stmt = `  note "${escapeLeafQuoted(text)}"${tagPart}\n`;
-    }
+    const indented = text
+      .replace(/\r\n/g, "\n")
+      .split("\n")
+      .map((l) => (l.trim() ? `    ${l}` : ""))
+      .join("\n");
+    stmt = `  note:${tagPart}\n${indented}\n`;
   } else if (kind === "mark") {
     const style = typeof args.style === "string" ? args.style.trim().toLowerCase() : "gold";
     const quote = typeof args.quote === "string" && args.quote.trim() ? ` "${escapeLeafQuoted(args.quote.trim())}"` : "";

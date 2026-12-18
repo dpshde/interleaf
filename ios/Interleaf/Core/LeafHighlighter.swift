@@ -137,9 +137,138 @@ enum LeafHighlighter {
 
     private static let nonPassageRefTokens: Set<String> = ["BSB", "KJV", "OT", "NT", "DC"]
     private static let wikilinkRegex = try! NSRegularExpression(pattern: #"\[\[([^\]]+)\]\]"#)
+    private static let noteBodyRefRegex = try! NSRegularExpression(
+        pattern: #"(\[\[[^\]]+\]\])|(@(?:[1-4]?\s*[A-Za-z]+(?:\s+(?:of|and|the)\s+[A-Za-z]+)*\s+\d+(?::\d+(?:-\d+(?::\d+)?)?|-\d+)?|(?:[1-4]?[A-Z]{2,3}|S3Y|PS2)(?:\.\d+(?:\.\d+(?:-\d+(?:\.\d+)?)?|-\d+)?)?))"#
+    )
     private static let inlineNoteRefRegex = try! NSRegularExpression(
         pattern: #"\[\[([^\]]+)\]\]|@([A-Z0-9]{2,4}\.\d+(?:\.\d+(?:-(?:[A-Z0-9]{2,4}\.)?\d+(?:\.\d+)?)?)?)"#
     )
+
+    static func tokenizeNoteBodyLine(_ line: String) -> [HighlightToken] {
+        let ns = line as NSString
+        guard ns.length > 0 else { return [] }
+        var tokens: [HighlightToken] = []
+        var last = 0
+        for m in noteBodyRefRegex.matches(in: line, range: NSRange(location: 0, length: ns.length)) {
+            let r = m.range
+            if m.range(at: 2).location != NSNotFound {
+                if r.location > 0 {
+                    let prev = ns.character(at: r.location - 1)
+                    if let scalar = UnicodeScalar(prev),
+                       CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "._%+-")).contains(scalar) {
+                        continue
+                    }
+                }
+                let rawAt = ns.substring(with: r)
+                let rawRef = String(rawAt.dropFirst())
+                guard let parsed = BibleCanon.parseRef(rawRef),
+                      parsed.chapter != nil || rawRef.allSatisfy({ $0.isUppercase || $0.isNumber }) else {
+                    continue
+                }
+            }
+            if r.location > last {
+                tokens.append(HighlightToken(kind: .plain, text: ns.substring(with: NSRange(location: last, length: r.location - last))))
+            }
+            if m.range(at: 1).location != NSNotFound {
+                let full = ns.substring(with: r)
+                let inner = String(full.dropFirst(2).dropLast(2))
+                if BibleCanon.parseRef(inner) != nil {
+                    tokens.append(HighlightToken(kind: .bracket, text: "[["))
+                    tokens.append(HighlightToken(kind: .ref, text: inner))
+                    tokens.append(HighlightToken(kind: .bracket, text: "]]"))
+                } else {
+                    tokens.append(HighlightToken(kind: .plain, text: full))
+                }
+            } else {
+                tokens.append(HighlightToken(kind: .anchor, text: ns.substring(with: r)))
+            }
+            last = r.location + r.length
+        }
+        if last < ns.length {
+            tokens.append(HighlightToken(kind: .plain, text: ns.substring(from: last)))
+        }
+        return tokens
+    }
+
+    private static func isNoteHeaderLine(_ trimmed: String) -> Bool {
+        let lower = trimmed.lowercased()
+        guard lower.hasPrefix("note") else { return false }
+        let afterNote = lower.dropFirst(4).drop(while: { $0 == " " || $0 == "\t" })
+        guard afterNote.hasPrefix(":") else { return false }
+        let tail = afterNote.dropFirst()
+        return tail.isEmpty || tail.first == " " || tail.first == "\t"
+    }
+
+    private static func leadingIndentCount(_ line: String) -> Int {
+        var count = 0
+        for ch in line {
+            if ch == " " || ch == "\t" { count += 1 } else { break }
+        }
+        return count
+    }
+
+    private static func nextNonEmptyIndent(after offset: Int, in ns: NSString) -> Int {
+        var pos = offset
+        while pos < ns.length {
+            var lineEnd = 0
+            var contentsEnd = 0
+            ns.getLineStart(nil, end: &lineEnd, contentsEnd: &contentsEnd, for: NSRange(location: pos, length: 0))
+            let lineStr = ns.substring(with: NSRange(location: pos, length: contentsEnd - pos))
+            if !lineStr.trimmingCharacters(in: .whitespaces).isEmpty {
+                return leadingIndentCount(lineStr)
+            }
+            if lineEnd <= pos { break }
+            pos = lineEnd
+        }
+        return 0
+    }
+
+    private static func noteBodyState(before offset: Int, in ns: NSString) -> (inNote: Bool, noteIndent: Int) {
+        guard offset > 0 else { return (false, 0) }
+        // Walk back to the nearest column-0 block boundary so incremental edits stay O(block lines)
+        var blockStart = 0
+        var scan = offset
+        while scan > 0 {
+            var ls = 0
+            var le = 0
+            var ce = 0
+            ns.getLineStart(&ls, end: &le, contentsEnd: &ce, for: NSRange(location: scan - 1, length: 0))
+            let lineStr = ns.substring(with: NSRange(location: ls, length: ce - ls))
+            if !lineStr.trimmingCharacters(in: .whitespaces).isEmpty && leadingIndentCount(lineStr) == 0 {
+                blockStart = ls
+                break
+            }
+            if ls == 0 { break }
+            scan = ls
+        }
+        var inNote = false
+        var noteIndent = 0
+        var pos = blockStart
+        while pos < offset {
+            var le = 0
+            var ce = 0
+            ns.getLineStart(nil, end: &le, contentsEnd: &ce, for: NSRange(location: pos, length: 0))
+            let lineStr = ns.substring(with: NSRange(location: pos, length: ce - pos))
+            let trimmed = lineStr.trimmingCharacters(in: .whitespaces)
+            let indent = leadingIndentCount(lineStr)
+            if inNote {
+                if trimmed.isEmpty {
+                    if nextNonEmptyIndent(after: le, in: ns) <= noteIndent {
+                        inNote = false
+                    }
+                } else if indent <= noteIndent {
+                    inNote = false
+                }
+            }
+            if !inNote && isNoteHeaderLine(trimmed) {
+                inNote = true
+                noteIndent = indent
+            }
+            if le <= pos { break }
+            pos = le
+        }
+        return (inNote, noteIndent)
+    }
 
     /// Builds a SwiftUI `AttributedString` for rendered note prose turning every `[[ref]]` wiki link
     /// and `@BOOK.CH.V` mention into a tappable `interleaf-ref://<CANONICAL>` link.
@@ -211,11 +340,26 @@ enum LeafHighlighter {
         let ns = text as NSString
         guard ns.length > 0 else { return }
 
-        let clamped: NSRange
+        var clamped: NSRange
         if let targetRange {
             let loc = max(0, min(targetRange.location, ns.length))
             let len = max(0, min(targetRange.length, ns.length - loc))
             clamped = ns.lineRange(for: NSRange(location: loc, length: len))
+            // Extend through indented lines directly beneath the edited line so toggling `note:` re-highlights its body
+            var tailPos = clamped.location + clamped.length
+            while tailPos < ns.length {
+                var le = 0
+                var ce = 0
+                ns.getLineStart(nil, end: &le, contentsEnd: &ce, for: NSRange(location: tailPos, length: 0))
+                let lineStr = ns.substring(with: NSRange(location: tailPos, length: ce - tailPos))
+                let trimmed = lineStr.trimmingCharacters(in: .whitespaces)
+                if !trimmed.isEmpty && leadingIndentCount(lineStr) <= 2 {
+                    break
+                }
+                clamped.length = le - clamped.location
+                if le <= tailPos { break }
+                tailPos = le
+            }
         } else {
             clamped = NSRange(location: 0, length: ns.length)
         }
@@ -234,6 +378,7 @@ enum LeafHighlighter {
         textStorage.beginEditing()
         textStorage.setAttributes(baseAttrs, range: clamped)
 
+        var (inNote, noteIndent) = noteBodyState(before: clamped.location, in: ns)
         var lineStart = clamped.location
         let rangeEnd = clamped.location + clamped.length
         while lineStart < rangeEnd {
@@ -243,15 +388,38 @@ enum LeafHighlighter {
             let lineLen = contentsEnd - lineStart
             if lineLen > 0 {
                 let lineStr = ns.substring(with: NSRange(location: lineStart, length: lineLen))
+                let trimmed = lineStr.trimmingCharacters(in: .whitespaces)
+                let indent = leadingIndentCount(lineStr)
+                var treatAsNoteBody = false
+                if inNote {
+                    if trimmed.isEmpty {
+                        if nextNonEmptyIndent(after: lineEnd, in: ns) <= noteIndent {
+                            inNote = false
+                        }
+                    } else if indent > noteIndent {
+                        treatAsNoteBody = true
+                    } else {
+                        inNote = false
+                    }
+                }
                 applyLineAttributesInPlace(
                     lineStr,
                     lineOffset: lineStart,
+                    isNoteBody: treatAsNoteBody,
                     to: textStorage,
                     palette: palette,
                     baseFont: baseFont,
                     boldFont: boldFont,
                     paraStyle: paraStyle
                 )
+                if !treatAsNoteBody && isNoteHeaderLine(trimmed) {
+                    inNote = true
+                    noteIndent = indent
+                }
+            } else if inNote {
+                if nextNonEmptyIndent(after: lineEnd, in: ns) <= noteIndent {
+                    inNote = false
+                }
             }
             if lineEnd <= lineStart { break }
             lineStart = lineEnd
@@ -262,13 +430,14 @@ enum LeafHighlighter {
     private static func applyLineAttributesInPlace(
         _ line: String,
         lineOffset: Int,
+        isNoteBody: Bool = false,
         to textStorage: NSTextStorage,
         palette: ThemePalette,
         baseFont: UIFont,
         boldFont: UIFont,
         paraStyle: NSParagraphStyle
     ) {
-        let tokens = tokenizeLine(line)
+        let tokens = isNoteBody ? tokenizeNoteBodyLine(line) : tokenizeLine(line)
         var cursor = lineOffset
         for tok in tokens {
             let tokLen = (tok.text as NSString).length

@@ -692,14 +692,9 @@ export function buildEngravedLeafSlice(data: EngraveSourceData): string {
         metaParts.push(`date ${n.blame.date}`);
       }
       const meta = metaParts.length > 0 ? ` [${metaParts.join(", ")}]` : "";
-      const multi = n.text.includes("\n") || n.text.length > 140 || n.text.trimStart().startsWith("- ");
-      if (!multi) {
-        lines.push(`  note "${escapeQ(n.text)}"${tags}${meta}`);
-      } else {
-        lines.push(`  note:${tags}${meta}`);
-        for (const row of n.text.split("\n")) {
-          lines.push(row.trim().length === 0 ? "" : `    ${row}`);
-        }
+      lines.push(`  note:${tags}${meta}`);
+      for (const row of n.text.split("\n")) {
+        lines.push(row.trim().length === 0 ? "" : `    ${row}`);
       }
     }
   }

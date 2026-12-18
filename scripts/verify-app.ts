@@ -7,6 +7,8 @@ import { App, resolveNearestDockEdge } from "../src/App";
 import { collectPassageTags } from "../src/app/passage-modal";
 import { summarizeDiffHunks } from "../src/core/diff";
 import { findAllMatches, replaceAllMatches, replaceMatchAt } from "../src/core/find-replace";
+import { formatDocument } from "../src/core/format";
+import { tokenizeScript } from "../src/core/highlight";
 import { decodeIlpackRaw } from "../src/core/ilpack";
 import { seedCachedBackupDiff } from "../src/storage";
 import {
@@ -718,6 +720,44 @@ assert(
     rom85ViewJson.includes("#covenant") &&
     rom85ViewJson.includes("#route-bible"),
   "Opening a verse with only a tagged mark (no note) must display #covenant and #route-bible inside study-modal-body",
+);
+
+// Verify note: prose highlighting never mis-colors English words ("and", "And", quotes) while preserving [[REF]]/@REF links
+const noteProseSample = [
+  "@HAG.1.11-13",
+  "  note: [date 2026-12-18]",
+  '    What happens between 11 and 13 that switches the Lords tone from warning and correction to saying "I am with you"? And echoes [[MAT.6.33]] and @EZR.5.1?',
+  "  mark pink #motivation [date 2026-12-18]",
+].join("\n");
+const noteTokLines = tokenizeScript(noteProseSample);
+assert(
+  noteTokLines[1].some((t) => t.kind === "kw" && t.text === "note:") &&
+    noteTokLines[1].some((t) => t.kind === "date" && t.text === "2026-12-18"),
+  "note: header line keeps normal syntax highlighting",
+);
+assert(
+  !noteTokLines[2].some((t) => t.kind === "op" || t.kind === "string" || t.kind === "kw") &&
+    noteTokLines[2].some((t) => t.kind === "ref" && t.text === "MAT.6.33") &&
+    noteTokLines[2].some((t) => t.kind === "anchor" && t.text === "@EZR.5.1"),
+  "note: prose body must not highlight 'and'/'And'/quotes as syntax while preserving [[REF]] and @REF links",
+);
+assert(
+  noteTokLines[3].some((t) => t.kind === "kw" && t.text === "mark") &&
+    noteTokLines[3].some((t) => t.kind === "style-pink" && t.text === "pink"),
+  "statement following note: block resumes normal syntax highlighting",
+);
+
+// Verify WASM typo auto-conversion + canonical note: rewrite end-to-end
+const typoFormatted = formatDocument(
+  'By Human:dylan\n@HAG.1.2\n  Note "Push off calling?" #calling\n  hl yellow\n  -> MAT.6.33\n',
+);
+assert(
+  typoFormatted.includes("by human:dylan") &&
+    typoFormatted.includes("  note: #calling\n    Push off calling?") &&
+    typoFormatted.includes("  mark gold\n") &&
+    typoFormatted.includes("  xref -> MAT.6.33\n") &&
+    !typoFormatted.includes('note "'),
+  `WASM formatDocument must auto-convert common typos and rewrite note "..." into note: (got:\n${typoFormatted})`,
 );
 
 console.log(`PASS verify-app (${assertions} assertions)`);

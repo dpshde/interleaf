@@ -233,7 +233,7 @@ rule "Grace highlights"
         reimported.source
     );
     assert!(
-        reimported.source.contains("note \"Second independent reflection on life in the Spirit.\" #spirit [by human:coauthor]"),
+        reimported.source.contains("note: #spirit [by human:coauthor]\n    Second independent reflection on life in the Spirit."),
         "per-note author preserved\n{}",
         reimported.source
     );

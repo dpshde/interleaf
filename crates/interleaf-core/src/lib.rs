@@ -593,8 +593,8 @@ rule "Auto tag"
             "format_document must preserve quoted text verbatim while sorting trailing tags: {fmt_unsorted}"
         );
         assert!(
-            fmt_unsorted.contains("note \"Single line #z #a\" #first #second"),
-            "format_document must sort single-line note tags without touching quoted text"
+            fmt_unsorted.contains("  note: #first #second\n    Single line #z #a"),
+            "format_document must convert legacy note \"...\" to canonical note: and sort trailing tags without touching prose: {fmt_unsorted}"
         );
         assert!(
             fmt_unsorted.contains("  note: #alpha #zeta [date 2026-10-07]"),
@@ -638,6 +638,83 @@ rule "Auto tag"
             "merged mark must keep remaining tag: {}",
             merged.merged
         );
+    }
+
+    #[test]
+    fn common_syntax_typos_auto_convert_and_canonical_note_rewrite() {
+        let typo_source = concat!(
+            "Title \u{201C}Haggai Study\u{201D}\n",
+            "V11n ENG\n",
+            "By Human:dylan\n",
+            "Date 2026-12-18\n",
+            "\n",
+            "@HAG.1.2\n",
+            "  Note \u{201C}Where in our life are we pushing off a righteous calling?\u{201D} #calling\n",
+            "\n",
+            "@HAG.1.11\u{2013}13\n",
+            "  note : [date 2026-12-18]\n",
+            "    He switches to saying \u{201C}I am with you\u{201D}.\n",
+            "\n",
+            "@HAG.1.14\n",
+            "  hl yellow #motivation [by Human:dylan, date 2026-12-18]\n",
+            "  highlight red \u{201C}stirred up the spirit\u{201D} #revival\n",
+            "  Mark u\n",
+            "  -> MAT.6.33 [rel Parallel]\n",
+            "  xref => EZR.5.1\n",
+            "  <-> ZEC.1.3\n",
+            "  link \u{2192} ROM.8.1\n",
+            "  cf \u{2194} GAL.4.6\n",
+            "  Read 2026-12-18 [plan \u{201C}Minor Prophets\u{201D}]\n",
+            "\n",
+            "Chain \u{201C}Temple Rebuild\u{201D}\n",
+            "  HAG.1.14 \u{2192} EZR.5.1 => ZEC.1.3\n",
+            "\n",
+            "Rule \u{201C}Spirit\u{201D}\n",
+            "  Where strongs = H7307\n",
+            "  Mark violet #spirit\n",
+            "  Tag #auto\n",
+        );
+
+        let parsed = parse_document(typo_source);
+        let errs: Vec<_> = parsed.diagnostics.iter().filter(|d| d.severity == "error").collect();
+        assert!(errs.is_empty(), "curated typos must parse cleanly with 0 errors: {errs:?}");
+        assert_eq!(parsed.header.title.as_deref(), Some("Haggai Study"));
+        assert_eq!(parsed.header.v11n, "eng");
+        assert_eq!(parsed.header.by.as_deref(), Some("human:dylan"));
+        assert_eq!(parsed.chains.len(), 1);
+        assert_eq!(parsed.chains[0].refs, vec!["HAG.1.14", "EZR.5.1", "ZEC.1.3"]);
+        assert_eq!(parsed.rules.len(), 1);
+        assert_eq!(parsed.rules[0].style.as_deref(), Some("purple"));
+
+        let formatted = format_document(typo_source);
+        assert!(formatted.contains("title \"Haggai Study\""));
+        assert!(formatted.contains("v11n eng"));
+        assert!(formatted.contains("by human:dylan"));
+        assert!(formatted.contains("  note: #calling\n    Where in our life are we pushing off a righteous calling?"));
+        assert!(formatted.contains("@HAG.1.11-13\n  note: [date 2026-12-18]\n    He switches to saying \u{201C}I am with you\u{201D}."));
+        assert!(formatted.contains("  mark gold #motivation [by human:dylan, date 2026-12-18]"));
+        assert!(formatted.contains("  mark pink \"stirred up the spirit\" #revival"));
+        assert!(formatted.contains("  mark underline"));
+        assert!(formatted.contains("  xref -> MAT.6.33 [rel parallel]"));
+        assert!(formatted.contains("  xref -> EZR.5.1"));
+        assert!(formatted.contains("  xref <-> ZEC.1.3"));
+        assert!(formatted.contains("  xref -> ROM.8.1"));
+        assert!(formatted.contains("  xref <-> GAL.4.6"));
+        assert!(formatted.contains("  read 2026-12-18 [plan \"Minor Prophets\"]"));
+        assert!(formatted.contains("  HAG.1.14 -> EZR.5.1 -> ZEC.1.3"));
+        assert!(formatted.contains("  where strongs = H7307\n  mark purple #spirit\n  tag #auto"));
+        assert!(!formatted.contains("note \""), "format_document must rewrite all legacy note \"...\" to note:");
+        assert_eq!(formatted, format_document(&formatted), "auto-converted output must be idempotent");
+
+        // Bogus styles & missing-arrow xrefs must still fail strictly (never swallowed!)
+        let invalid = parse_document("by human:dylan\n@ROM.8.1\n  mark bogus_style\n  xref ROM.5.1\n");
+        assert!(invalid.diagnostics.iter().any(|d| d.code == "E011"));
+        assert!(invalid.diagnostics.iter().any(|d| d.code == "E013"));
+
+        // Legacy note "..." and canonical note: produce identical canonical bytes (0 sync diff)
+        let legacy = "by human:dylan\n\n@HAG.1.2\n  note \"Calling\" #grace\n";
+        let canon = "by human:dylan\n\n@HAG.1.2\n  note: #grace\n    Calling\n";
+        assert_eq!(canonicalize_document(legacy), canonicalize_document(canon));
     }
 
     #[test]

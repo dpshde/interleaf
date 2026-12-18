@@ -267,7 +267,7 @@ function renderTrustHtml({ slug, title, description, bodyHtml }) {
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:image" content="${SITE_ORIGIN}/og.png" />
     <link rel="manifest" href="/manifest.webmanifest" />
-    <meta name="theme-color" content="#faf8f1" />
+    <meta name="theme-color" content="#fdfcf9" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png" />
     <link rel="shortcut icon" href="/favicon.ico" />
@@ -275,7 +275,7 @@ function renderTrustHtml({ slug, title, description, bodyHtml }) {
     <link rel="canonical" href="${canonical}" />
     <link rel="alternate" type="text/markdown" href="/${slug}.md" title="Markdown mirror" />
     <style>
-      body { margin: 0; background: #faf8f1; color: #1a1a1a; font-family: Georgia, "Times New Roman", serif; line-height: 1.75; }
+      body { margin: 0; background: #fdfcf9; color: #18181a; font-family: Georgia, "Times New Roman", serif; line-height: 1.75; }
       main { max-width: 680px; margin: 0 auto; padding: 36px 24px 80px; }
       header { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; margin-bottom: 32px; font-family: -apple-system, BlinkMacSystemFont, sans-serif; font-size: 13.5px; }
       header a { color: #5c5851; text-decoration: none; font-weight: 600; display: inline-flex; align-items: center; gap: 8px; }
@@ -285,7 +285,7 @@ function renderTrustHtml({ slug, title, description, bodyHtml }) {
       h2 { font-size: 20px; font-weight: 600; margin: 28px 0 10px; font-family: -apple-system, BlinkMacSystemFont, sans-serif; }
       p, li { font-size: 18px; color: #2d2925; }
       a { color: #c33d29; }
-      code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.88em; background: #f2ede2; padding: 1px 5px; border-radius: 4px; }
+      code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.88em; background: #f4f4f2; padding: 1px 5px; border-radius: 4px; }
       footer { margin-top: 48px; padding-top: 16px; border-top: 1px solid rgba(26,26,26,0.13); font-family: -apple-system, BlinkMacSystemFont, sans-serif; font-size: 13px; color: #5c5851; display: flex; gap: 16px; flex-wrap: wrap; }
     </style>
   </head>

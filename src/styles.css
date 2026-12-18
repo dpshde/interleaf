@@ -95,14 +95,14 @@
 
 .theme-paper {
   color-scheme: light;
-  --bg: #faf8f1;
-  --subtle: #f2ede2;
-  --hover: #eae3d4;
-  --border: rgba(26, 26, 26, 0.13);
-  --border-strong: rgba(26, 26, 26, 0.24);
-  --ink: #1a1a1a;
-  --ink-soft: #5c5851;
-  --ink-faint: #847e74;
+  --bg: #fdfcf9;
+  --subtle: #f4f4f2;
+  --hover: #ebebea;
+  --border: rgba(24, 24, 26, 0.11);
+  --border-strong: rgba(24, 24, 26, 0.22);
+  --ink: #18181a;
+  --ink-soft: #575654;
+  --ink-faint: #7d7c78;
   --accent: #c33d29;
   --accent-ink: #9d2b1b;
   --accent-deep: #a32e1d;
@@ -4456,9 +4456,9 @@ body.is-dock-dragging * {
 .omni-preview-verse.is-specimen-paper {
   padding: 13px 14px;
   border-radius: var(--radius-sm);
-  background: #faf8f1;
-  border: 1px solid rgba(26, 26, 26, 0.14);
-  --ink: #1a1a1a;
+  background: #fdfcf9;
+  border: 1px solid rgba(24, 24, 26, 0.12);
+  --ink: #18181a;
   --accent: #c33d29;
   --accent-ink: #9d2b1b;
   --hl-blue: rgba(84, 148, 224, 0.25);

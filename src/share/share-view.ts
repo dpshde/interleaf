@@ -14,7 +14,7 @@ import {
   humanRefLabel,
   parseRef,
 } from "../core/bible";
-import { tokenizeScriptLine } from "../core/highlight";
+import { tokenizeScript } from "../core/highlight";
 import {
   parseDocument,
   type Blame,
@@ -574,13 +574,12 @@ function renderRawView(source: string): HTMLElement {
   const main = el("main", "sh-raw-main");
   const inner = el("div", "sh-raw-inner");
   const pre = el("pre", "sh-raw-pre");
-  const lines = source.replace(/\r\n/g, "\n").split("\n");
+  const tokenizedLines = tokenizeScript(source.replace(/\r\n/g, "\n"));
 
-  lines.forEach((line, idx) => {
+  tokenizedLines.forEach((tokens, idx) => {
     const row = el("div", "sh-raw-line");
     row.append(el("span", "sh-raw-num", String(idx + 1)));
     const code = el("span", "sh-raw-code");
-    const tokens = tokenizeScriptLine(line);
     if (tokens.length === 0) {
       code.append(document.createTextNode(" "));
     } else {

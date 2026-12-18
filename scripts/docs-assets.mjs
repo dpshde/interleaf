@@ -66,8 +66,8 @@ export const DOCS_CSS = `/* Interleaf Docs — Uncut Washi Sheet brand & Paper/I
   --radius-panel: 6px;
 
   /* Interleaf Paper (light — Uncut Washi Sheet) */
-  --color-paper: #faf8f1;
-  --color-paper-soft: #f2ede2;
+  --color-paper: #fdfcf9;
+  --color-paper-soft: #f4f4f2;
   --color-surface: #fffefa;
   --color-ink: #1a1a1a;
   --color-soft: #5c5851;

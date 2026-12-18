@@ -493,7 +493,8 @@ by human:dylan
         )
         XCTAssertEqual(stmt.context, "statement")
         XCTAssertTrue(stmt.items.contains { $0.token == "mark" })
-        XCTAssertTrue(stmt.items.contains { $0.token == "note" })
+        XCTAssertTrue(stmt.items.contains { $0.token == "note:" && $0.insert == "note:\n    " })
+        XCTAssertFalse(stmt.items.contains { $0.token == "note" })
         XCTAssertTrue(stmt.items.contains { $0.token == "xref" })
 
         let styleSrc = "by human:dylan\n@ROM.8.1\n  mark g"
@@ -1131,5 +1132,65 @@ by human:reader
         XCTAssertEqual(tags.first(where: { $0.tag == "#adoption" })?.isAuto, false)
         XCTAssertEqual(tags.first(where: { $0.tag == "#auto-tag" })?.isAuto, true)
         XCTAssertEqual(tags.first(where: { $0.tag == "#pneuma" })?.isAuto, true)
+    }
+
+    func testCanonicalNoteSyntaxTyposAndProseHighlighting() {
+        // 1. iOS inline composer always emits canonical `note:` (never `note "..."`)
+        let base = "by human:dylan\n"
+        let added = LeafMutations.applyInlineInput(
+            source: base,
+            ref: "HAG.1.2",
+            rawInput: "Where in our life are we pushing off a calling? #calling",
+            actor: "human:dylan"
+        )
+        XCTAssertTrue(added.contains("  note: #calling [date "), "iOS inline composer emits canonical note: header: \(added)")
+        XCTAssertTrue(added.contains("\n    Where in our life are we pushing off a calling?"), "iOS inline composer indents note prose: \(added)")
+        XCTAssertFalse(added.contains("note \""), "iOS inline composer must not emit legacy note \"...\": \(added)")
+
+        // 2. Rust C-FFI auto-converts common typos & rewrites legacy `note "..."` into canonical `note:`
+        let messy = """
+By Human:dylan
+@HAG.1.2
+  Note "Push off calling?" #calling
+  hl yellow
+  -> MAT.6.33
+"""
+        let parsed = InterleafFFI.parseDocument(messy)
+        XCTAssertTrue(parsed.diagnostics.filter { $0.severity == "error" }.isEmpty)
+        let formatted = InterleafFFI.formatDocument(messy)
+        XCTAssertTrue(formatted.contains("by human:dylan"))
+        XCTAssertTrue(formatted.contains("  note: #calling\n    Push off calling?"))
+        XCTAssertTrue(formatted.contains("  mark gold"))
+        XCTAssertTrue(formatted.contains("  xref -> MAT.6.33"))
+        XCTAssertFalse(formatted.contains("note \""))
+
+        // 3. `note:` prose highlighting does not color English "and" / "And" / quotes while preserving [[REF]] and @REF
+        let proseSample = """
+@HAG.1.11-13
+  note: [date 2026-12-18]
+    What happens between 11 and 13 saying "I am with you"? And echoes [[MAT.6.33]] and @EZR.5.1?
+  mark pink #motivation
+"""
+        let palette = ThemePalette.paper
+        let attr = LeafHighlighter.highlightSource(proseSample, palette: palette)
+        let ns = attr.string as NSString
+        let andRange = ns.range(of: "and 13")
+        XCTAssertNotEqual(andRange.location, NSNotFound)
+        let andColor = attr.attribute(.foregroundColor, at: andRange.location, effectiveRange: nil) as? UIColor
+        XCTAssertEqual(andColor, palette.uiInk, "'and' inside note: prose must remain calm body ink")
+
+        let quoteRange = ns.range(of: "\"I am with you\"")
+        XCTAssertNotEqual(quoteRange.location, NSNotFound)
+        let quoteColor = attr.attribute(.foregroundColor, at: quoteRange.location, effectiveRange: nil) as? UIColor
+        XCTAssertEqual(quoteColor, palette.uiInk, "Quoted Scripture inside note: prose must remain calm body ink")
+
+        let wikiRange = ns.range(of: "MAT.6.33")
+        XCTAssertEqual(attr.attribute(LeafHighlighter.refLinkKey, at: wikiRange.location, effectiveRange: nil) as? String, "MAT.6.33")
+        let atRange = ns.range(of: "@EZR.5.1")
+        XCTAssertEqual(attr.attribute(LeafHighlighter.refLinkKey, at: atRange.location, effectiveRange: nil) as? String, "EZR.5.1")
+
+        let markRange = ns.range(of: "mark pink")
+        let markColor = attr.attribute(.foregroundColor, at: markRange.location, effectiveRange: nil) as? UIColor
+        XCTAssertEqual(markColor, palette.uiSyntaxColor(for: .kw), "Statements after note: resume syntax highlighting")
     }
 }

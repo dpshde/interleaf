@@ -18,12 +18,14 @@ by human:dylan
 date 2026-12-15
 
 @ROM
-  note "Written from Corinth (~AD 57) before visiting Rome — Paul's fullest exposition of the gospel." #intro
+  note: #intro
+    Written from Corinth (~AD 57) before visiting Rome — Paul's fullest exposition of the gospel.
 
 @ROM.8
   read 2024-03-14, 2025-09-02
   read 2026-12-15 [plan "Church 2026"]
-  note "Turning point of Romans: bookended by 'no condemnation' (v. 1) and 'no separation' (v. 39)." #overview
+  note: #overview
+    Turning point of Romans: bookended by 'no condemnation' (v. 1) and 'no separation' (v. 39).
 
 @ROM.8.1-2
   mark blue "no condemnation" #justification
@@ -37,20 +39,24 @@ date 2026-12-15
 @ROM.8.15-17
   mark underline "Abba, Father!" #adoption
   xref <-> GAL.4.6 [rel quotes, by ai:claude-sonnet-4, verified human:dylan 2026-12-15]
-  note "Compare the Aramaic cry of Jesus in Gethsemane and [[GAL.4.6]]." [by ai:gemini-4-neon]
+  note: [by ai:gemini-4-neon]
+    Compare the Aramaic cry of Jesus in Gethsemane and [[GAL.4.6]].
 
 @ROM.8.28-30
   mark green "work together for the good" #providence
   xref -> GEN.3.15 [rel alludes, by human:pastor-mark, date 2026-12-08]
-  note "Golden chain of redemption — all five verbs are aorist, grounded in God's purpose." [by human:pastor-mark]
+  note: [by human:pastor-mark]
+    Golden chain of redemption — all five verbs are aorist, grounded in God's purpose.
 
 @PSA.51.1
   mark pink "loving devotion" #chesed [tr BSB]
   xref -> ROM.5.8 [rel parallel, by ai:gemini-4-neon]
-  note "Switch translation to KJV or v11n to Hebrew (+2) to watch graceful phrase fallback + verse shift."
+  note:
+    Switch translation to KJV or v11n to Hebrew (+2) to watch graceful phrase fallback + verse shift.
 
 @ISA.52.13-53.12
-  note "The Fourth Servant Song spans across the chapter break (52:13–53:12)." #servant
+  note: #servant
+    The Fourth Servant Song spans across the chapter break (52:13–53:12).
 
 chain "Seed of the Woman" [rel fulfills, by human:dylan]
   GEN.3.15 -> ISA.53.5 -> GAL.4.4 -> ROM.8.3 -> REV.12.9
@@ -71,7 +77,8 @@ by human:dylan
 date 2026-12-15
 
 @PSA.51.1
-  note "H2617 (chesed): BSB renders 'loving devotion', KJV renders 'lovingkindness' / 'mercy'. Strong's rules match across both." #chesed
+  note: #chesed
+    H2617 (chesed): BSB renders 'loving devotion', KJV renders 'lovingkindness' / 'mercy'. Strong's rules match across both.
 
 @PSA.23.6
   mark gold "loving devotion" #chesed [tr BSB]
@@ -107,10 +114,12 @@ date 2026-12-15
 @GEN.3.15
   mark gold "crush your head" #protoevangelium
   xref -> ROM.8.3, REV.12.9 [rel fulfills, by source:tsk]
-  note "First gospel promise inside the curse on the serpent."
+  note:
+    First gospel promise inside the curse on the serpent.
 
 @ISA.52.13-53.12
-  note "Fourth Servant Song (cross-chapter pericope)." #atonement
+  note: #atonement
+    Fourth Servant Song (cross-chapter pericope).
 
 @ISA.53.4-6
   mark pink "pierced for our transgressions" #atonement
@@ -122,7 +131,8 @@ date 2026-12-15
 
 @JHN.1.14
   xref -> PSA.23.6 [rel alludes, by ai:gemini-4-neon]
-  note "Grace and truth echoes Exodus 34:6 (chesed ve-emet)."
+  note:
+    Grace and truth echoes Exodus 34:6 (chesed ve-emet).
 
 @REV.12.9
   xref -> GEN.3.15 [rel fulfills, by source:tsk]
@@ -144,7 +154,8 @@ status verified
 @Rom 8:1
   mark blue "no condemnation"
   xref -> ROM.5.1 [by ai:gemini-4-neon, status verified]
-  note "Illegal 'status verified' on AI raises E003; trust is derived solely from 'by' + 'verified human:<id>'."
+  note:
+    Illegal 'status verified' on AI raises E003; trust is derived solely from 'by' + 'verified human:<id>'.
 `,
   },
 ];
@@ -168,9 +179,8 @@ date YYYY-MM-DD
 @ROM.8.1-4
   mark <gold|blue|green|pink|purple|orange|underline> ["phrase"] [#tag...] [meta]
   xref ->|<-> <REF>[, <REF>...] [rel quotes|alludes|fulfills|parallel|contrasts|see, meta]
-  note "<one-line note with optional [[REF]]>" [#tag...] [meta]
   note: [#tag...] [meta]
-    - Multi-line outline bullet with "unescaped quotes" and [[REF]] links.
+    Single or multi-line note prose or - outline bullets with "unescaped quotes" and [[REF]] links.
 
 ## Chains & Declarative Rules
 chain "<name>" [rel see|fulfills|parallel, meta]

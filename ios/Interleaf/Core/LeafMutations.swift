@@ -252,13 +252,13 @@ enum LeafMutations {
         let cleanedNote = tokens.joined(separator: " ").trimmingCharacters(in: .whitespaces)
         let tagStr = trailingTags.isEmpty ? "" : " \(trailingTags.joined(separator: " "))"
 
-        if cleanedNote.contains("\"") || cleanedNote.contains("\n") {
-            let indented = cleanedNote.components(separatedBy: "\n").map { "    \($0)" }.joined(separator: "\n")
-            return insertIntoRefBlock(source: source, ref: ref, stmt: "  note:\(tagStr)\(meta)\n\(indented)")
-        } else {
-            let finalNote = cleanedNote.isEmpty ? textBody.replacingOccurrences(of: "\"", with: "'") : cleanedNote
-            return insertIntoRefBlock(source: source, ref: ref, stmt: "  note \"\(finalNote)\"\(tagStr)\(meta)")
-        }
+        let finalNote = cleanedNote.isEmpty ? textBody : cleanedNote
+        let indented = finalNote
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .components(separatedBy: "\n")
+            .map { $0.trimmingCharacters(in: .whitespaces).isEmpty ? "" : "    \($0)" }
+            .joined(separator: "\n")
+        return insertIntoRefBlock(source: source, ref: ref, stmt: "  note:\(tagStr)\(meta)\n\(indented)")
     }
 
     // MARK: - Chapter-Scoped Raw Editor Extract & Splice

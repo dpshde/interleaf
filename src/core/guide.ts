@@ -576,14 +576,12 @@ function splitTrailingTagsAndBracket(raw: string): {
 function formatNoteStatement(text: string, tags: readonly string[], bracket: string): string {
   const tagStr = tags.length > 0 ? ` ${tags.join(" ")}` : "";
   const brStr = bracket ? ` ${bracket}` : "";
-  if (text.includes('"') || text.includes("\n")) {
-    const bodyLines = text
-      .split(/\r?\n/)
-      .map((l) => `    ${l.trim()}`)
-      .join("\n");
-    return `note:${tagStr}${brStr}\n${bodyLines}`;
-  }
-  return `note "${text}"${tagStr}${brStr}`;
+  const bodyLines = text
+    .replace(/\r\n/g, "\n")
+    .split("\n")
+    .map((l) => (l.trim() ? `    ${l.trim()}` : ""))
+    .join("\n");
+  return `note:${tagStr}${brStr}\n${bodyLines}`;
 }
 
 function parseRefsList(raw: string): { canonicals: string[]; changed: boolean } | null {
@@ -1960,10 +1958,9 @@ export function guideDocumentDiagnostics(
           const clean = core.replace(/^"|"$/g, "").trim();
           const formatted = formatNoteStatement(clean || core, tags, bracket);
           const nextLines = indentStatement(formatted, indent);
-          const isBlock = formatted.startsWith("note:");
           fixes.push({
             id: `fix:E014:wrap:${d.line}`,
-            label: isBlock ? "Convert to note: block" : 'Wrap in note "..."',
+            label: "Convert to note: block",
             preview: nextLines[0].trim(),
             startLine: d.line,
             endLine: d.line,
@@ -1973,9 +1970,7 @@ export function guideDocumentDiagnostics(
             line: d.line,
             code: d.code,
             tone: "suggestion",
-            message: isBlock
-              ? "Notes with quotation marks inside work best as a multi-line 'note:' block."
-              : 'Single-line notes go inside quotes — like note "Your thought".',
+            message: "Use a canonical 'note:' header with your prose indented on the next line.",
             fixes,
           });
         }
@@ -2402,9 +2397,9 @@ function buildTypingHint(
   }
   if (/^note:?$/i.test(trimmed)) {
     return {
-      message: 'Wrap a single-line note in quotes (note "..."), or indent lines below note: for an outline.',
-      example: 'note "Your thought" #tag',
-      fixes: [{ id: "typ:note-outline", label: "Use note: outline", replacement: ["  note:", "    - "] }],
+      message: "Add a colon and indent your note text on the line below note:.",
+      example: "note: #tag\n    Your thought",
+      fixes: [{ id: "typ:note-outline", label: "Use note: block", replacement: ["  note:", "    "] }],
     };
   }
   if (/^note\s+"[^"]*$/i.test(trimmed) || /^mark\s+\S+\s+"[^"]*$/i.test(trimmed)) {
@@ -2499,7 +2494,7 @@ export function applyAllGuideFixes(
   for (const fix of actionable.filter((f) => f.kind === "prepend" || f.startLine === 0)) {
     next = applyGuideFix(next, fix, formatFn);
   }
-  if (actionable.some((f) => f.kind === "format") && formatFn) {
+  if (formatFn) {
     next = formatFn(next);
   }
   return next;

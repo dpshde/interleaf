@@ -146,8 +146,88 @@ export function tokenizeScriptLine(line: string): readonly HighlightToken[] {
   return tokens;
 }
 
+const NOTE_BODY_REF_RE = new RegExp(`(\\[\\[[^\\]]+\\]\\])|(${AT_REF_PATTERN})`, "g");
+
+/**
+ * Highlights an indented prose line inside a `note:` block without coloring English words
+ * like `and`, `or`, `mark`, `read`, or `"quoted Scripture"` as `.leaf` code syntax.
+ * Only intentional Scripture links (`[[REF]]` and valid `@REF`) are highlighted.
+ */
+export function tokenizeNoteBodyLine(line: string): readonly HighlightToken[] {
+  if (!line) return [];
+  const tokens: HighlightToken[] = [];
+  let last = 0;
+  for (const m of line.matchAll(NOTE_BODY_REF_RE)) {
+    const idx = m.index ?? 0;
+    if (m[2]) {
+      if (idx > 0 && /[A-Za-z0-9._%+-]/.test(line[idx - 1])) continue;
+      const rawRef = m[2].slice(1);
+      const parsed = parseRef(rawRef);
+      if (!parsed || (parsed.chapter === null && !/^[1-3]?[A-Z]{2,3}$/.test(rawRef))) continue;
+    }
+    if (idx > last) {
+      tokens.push({ kind: "plain", text: line.slice(last, idx) });
+    }
+    if (m[1]) {
+      const inner = m[1].slice(2, -2);
+      if (parseRef(inner)) {
+        tokens.push({ kind: "bracket", text: "[[" });
+        tokens.push({ kind: "ref", text: inner });
+        tokens.push({ kind: "bracket", text: "]]" });
+      } else {
+        tokens.push({ kind: "plain", text: m[1] });
+      }
+    } else if (m[2]) {
+      tokens.push({ kind: "anchor", text: m[2] });
+    }
+    last = idx + m[0].length;
+  }
+  if (last < line.length) {
+    tokens.push({ kind: "plain", text: line.slice(last) });
+  }
+  return tokens;
+}
+
 export function tokenizeScript(source: string): ReadonlyArray<readonly HighlightToken[]> {
-  return source.split(/\r?\n/).map(tokenizeScriptLine);
+  const lines = source.split(/\r?\n/);
+  const result: Array<readonly HighlightToken[]> = new Array(lines.length);
+  let inNote = false;
+  let noteIndent = 0;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const trimmed = line.trim();
+    const indent = line.length - line.trimStart().length;
+
+    if (inNote) {
+      if (trimmed.length === 0) {
+        let nextIndent = 0;
+        for (let k = i + 1; k < lines.length; k++) {
+          if (lines[k].trim().length > 0) {
+            nextIndent = lines[k].length - lines[k].trimStart().length;
+            break;
+          }
+        }
+        if (nextIndent > noteIndent) {
+          result[i] = [];
+          continue;
+        }
+        inNote = false;
+      } else if (indent > noteIndent) {
+        result[i] = tokenizeNoteBodyLine(line);
+        continue;
+      } else {
+        inNote = false;
+      }
+    }
+
+    result[i] = tokenizeScriptLine(line);
+    if (/^note\s*:(?:\s|$)/i.test(trimmed)) {
+      inNote = true;
+      noteIndent = indent;
+    }
+  }
+  return result;
 }
 
 const QL_TARGETS = new Set(["verses", "marks", "xrefs", "notes", "reads", "artifacts", "chains", "chapters"]);

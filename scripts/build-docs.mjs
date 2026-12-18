@@ -570,12 +570,12 @@ function renderDocPageHtml(page, pages, groups, isIndex = false) {
     <meta name="twitter:title" content="${escapeHtml(fullTitle)}" />
     <meta name="twitter:description" content="${escapeHtml(page.description)}" />
     <link rel="manifest" href="/manifest.webmanifest" />
-    <meta name="theme-color" content="#faf8f1" />
+    <meta name="theme-color" content="#fdfcf9" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png" />
     <link rel="shortcut icon" href="/favicon.ico" />
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
-    <meta name="theme-color" content="#faf8f1" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#fdfcf9" media="(prefers-color-scheme: light)" />
     <meta name="theme-color" content="#1b1a18" media="(prefers-color-scheme: dark)" />
     <link rel="canonical" href="${canonicalUrl}" />
     <link rel="alternate" type="text/markdown" href="${mdHref}" title="Markdown mirror" />

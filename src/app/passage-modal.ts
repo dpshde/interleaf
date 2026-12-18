@@ -401,7 +401,11 @@ export const passageModalHandlers: AppHandlerMap<PassageMsgTag> = {
     const me = activeHumanActor($.model);
     const nextSource = tools
       ? tools.applyInlineInputToSource($.model.source, sel.canonical, draft, me)
-      : `${$.model.source.trimEnd()}\n\n@${sel.canonical}\n  note "${draft.replace(/"/g, "'")}"\n`;
+      : `${$.model.source.trimEnd()}\n\n@${sel.canonical}\n  note:\n${draft
+          .replace(/\r\n/g, "\n")
+          .split("\n")
+          .map((l) => (l.trim() ? `    ${l}` : ""))
+          .join("\n")}\n`;
     const nextRev = $.model.syncEditRev + 1;
     const nextModel = { ...$.model, source: nextSource, presetId: "saved", syncEditRev: nextRev };
     return $.evolve({

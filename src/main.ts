@@ -7,7 +7,7 @@ const READER_TITLE = "Interleaf — Plain-Text Bible Study Language & Reader";
 
 function syncPwaThemeChrome(): void {
   const isInk = document.documentElement.classList.contains("theme-ink");
-  const bgColor = isInk ? "#1b1a18" : "#faf8f1";
+  const bgColor = isInk ? "#1b1a18" : "#fdfcf9";
   const themeMeta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
   if (themeMeta && themeMeta.content !== bgColor) {
     themeMeta.content = bgColor;

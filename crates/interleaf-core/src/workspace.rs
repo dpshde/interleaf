@@ -469,17 +469,13 @@ fn render_buckets_to_source(
                 format!(" {}", tags.join(" "))
             };
             let meta = build_meta_parts(&blame, header_by, header_date, None, None, None, true);
-            if text.contains('\n') || text.contains('"') || text.starts_with("- ") || text.starts_with("  ") || text.len() > 160 {
-                lines.push(format!("  note:{t}{meta}"));
-                for nl in text.lines() {
-                    if nl.trim().is_empty() {
-                        lines.push(String::new());
-                    } else {
-                        lines.push(format!("    {}", nl.trim_end()));
-                    }
+            lines.push(format!("  note:{t}{meta}"));
+            for nl in text.lines() {
+                if nl.trim().is_empty() {
+                    lines.push(String::new());
+                } else {
+                    lines.push(format!("    {}", nl.trim_end()));
                 }
-            } else {
-                lines.push(format!("  note \"{}\"{t}{meta}", escape_quoted(&text)));
             }
         }
     }

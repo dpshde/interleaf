@@ -4097,17 +4097,13 @@ fn entries_to_leaf_source(
                 "note" => {
                     if let Some(ref text) = e.text {
                         let t = text.trim_end();
-                        if t.contains('\n') || t.contains('"') {
-                            lines.push(format!("  note:{tag_str}{meta_str}"));
-                            for nl in t.lines() {
-                                if nl.trim().is_empty() {
-                                    lines.push(String::new());
-                                } else {
-                                    lines.push(format!("    {}", nl.trim_end()));
-                                }
+                        lines.push(format!("  note:{tag_str}{meta_str}"));
+                        for nl in t.lines() {
+                            if nl.trim().is_empty() {
+                                lines.push(String::new());
+                            } else {
+                                lines.push(format!("    {}", nl.trim_end()));
                             }
-                        } else {
-                            lines.push(format!("  note \"{}\"{tag_str}{meta_str}", escape_quoted(t.trim())));
                         }
                     }
                 }

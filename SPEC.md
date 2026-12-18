@@ -64,13 +64,20 @@ A top-level `@REF` anchors all indented statements beneath it until the next top
 * **`xref (->|<->) <REF>[, <REF>...] [meta]`**
   * `->` directed; `<->` bidirectional.
   * Optional `rel`: `quotes | alludes | fulfills | parallel | contrasts | see` (default `see`).
-* **`note "<single-line text>" [#tag...] [meta]`**
-  * Supports inline `[[REF]]` links.
-* **`note: [#tag...] [meta]`** (multi-line / outline block)
-  * Collects all lines indented deeper than `note:`, including blank lines followed by deeper-indented paragraphs. No quote escaping required.
+* **`note: [#tag...] [meta]`** (canonical study note block)
+  * Collects all lines indented deeper than `note:`, including single-line prose, multi-paragraph prose (blank lines followed by deeper-indented paragraphs), and `-` outlines. Supports inline `[[REF]]` links with zero quote escaping.
+  * Legacy `note "<text>" [#tag...] [meta]` is automatically converted into canonical `note:` by the parser and `fmt`.
 * **`read <YYYY-MM-DD>[, <YYYY-MM-DD>...] [plan "<name>", meta]`** (reading touch log)
   * Records **only dates the user actually read the passage**—never unread future schedule days.
   * Optional `[plan "<name>"]` records which reading plan the completed read belonged to.
+
+### Auto-Converted Common Typos
+To keep plain-text editing forgiving without duplicating syntax, the parser and `fmt` automatically convert a small, fixed set of unambiguous typos into canonical `.leaf` (while keeping invalid statements, bogus styles, and broken references strict errors):
+* **Inline notes & spacing:** `note "..."` → `note:` block, `note :` / `Note:` → `note:`.
+* **Smart punctuation (outside note prose):** curly quotes `“` / `”` → `"`, typographic dashes `–` / `—` in refs → `-`.
+* **Capitalized keywords & prefixes:** `Title`, `By Human:dylan`, `V11n ENG`, `Date`, `Mark`, `Xref`, `Read`, `Chain`, `Rule`, `Where`, `Tag` → lowercase canonical forms.
+* **Mark aliases:** `hl` / `highlight` → `mark`; `yellow`/`amber` → `gold`, `red`/`rose`/`crimson` → `pink`, `violet`/`lavender` → `purple`, `cyan`/`teal` → `blue`, `olive`/`sage` → `green`, `peach` → `orange`, `u`/`ul`/`under` → `underline`.
+* **Cross-reference arrows & shorthands:** bare `->`/`<->`/`=>`/`<=>`/`→`/`↔`, `xref =>`/`-->`/`→`/`<=>`/`↔`, and `link`/`cf` + arrow → `xref ->` / `xref <->`.
 
 ## 4. Strict Trailing Metadata (`[...]`) & Tags
 
