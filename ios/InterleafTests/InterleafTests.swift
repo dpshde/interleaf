@@ -1347,4 +1347,35 @@ by human:dylan
         XCTAssertNil(LeafHighlighter.refAtUTF16Offset((trailing as NSString).length, in: trailing))
         XCTAssertNil(LeafHighlighter.refAtUTF16Offset(0, in: ""))
     }
+
+    @MainActor
+    func testChapterStarterPreviewToggleAndDismissState() {
+        let store = ReaderStore()
+        XCTAssertNil(store.activeStarterByChapter["GEN.1"])
+
+        // Selecting key verse expands it, selecting echo switches cleanly, re-tapping collapses
+        store.toggleChapterStarter("GEN.1", starterId: "key:GEN.1.1")
+        XCTAssertEqual(store.activeStarterByChapter["GEN.1"], "key:GEN.1.1")
+
+        store.toggleChapterStarter("GEN.1", starterId: "echo:JHN.1.1")
+        XCTAssertEqual(store.activeStarterByChapter["GEN.1"], "echo:JHN.1.1")
+
+        store.toggleChapterStarter("GEN.1", starterId: "echo:JHN.1.1")
+        XCTAssertNil(store.activeStarterByChapter["GEN.1"])
+
+        // Per-chapter isolation & dismiss resets active starter
+        store.toggleChapterStarter("GEN.1", starterId: "key:GEN.1.1")
+        store.toggleChapterStarter("GEN.2", starterId: "echo:EPH.5.31")
+        XCTAssertEqual(store.activeStarterByChapter["GEN.1"], "key:GEN.1.1")
+        XCTAssertEqual(store.activeStarterByChapter["GEN.2"], "echo:EPH.5.31")
+
+        store.dismissChapterStarter("GEN.1")
+        XCTAssertTrue(store.dismissedChapterStarters.contains("GEN.1"))
+        XCTAssertNil(store.activeStarterByChapter["GEN.1"])
+        XCTAssertEqual(store.activeStarterByChapter["GEN.2"], "echo:EPH.5.31")
+
+        store.restoreChapterStarter("GEN.1")
+        XCTAssertFalse(store.dismissedChapterStarters.contains("GEN.1"))
+        XCTAssertNil(store.activeStarterByChapter["GEN.1"])
+    }
 }

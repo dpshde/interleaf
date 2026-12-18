@@ -530,9 +530,15 @@ struct ReaderStreamView: View {
             ChapterNoteStarterCardView(
                 chapterKey: chapKey,
                 starters: store.corpus.chapterNoteStarters(for: chapKey),
+                activeStarterId: store.activeStarterByChapter[chapKey],
                 translation: store.translation,
                 corpus: store.corpus,
                 palette: p,
+                onToggleStarter: { starterId in
+                    withAnimation(.easeOut(duration: 0.16)) {
+                        store.toggleChapterStarter(chapKey, starterId: starterId)
+                    }
+                },
                 onStartNote: { starter in
                     InterleafHaptics.tap()
                     store.openScopeSelection(
@@ -557,7 +563,7 @@ struct ReaderStreamView: View {
                 onDismiss: {
                     InterleafHaptics.soft()
                     withAnimation(.easeOut(duration: 0.18)) {
-                        store.dismissedChapterStarters.insert(chapKey)
+                        store.dismissChapterStarter(chapKey)
                     }
                 }
             )
@@ -833,15 +839,15 @@ struct InterleavedNoteCardView: View {
 private struct ChapterNoteStarterCardView: View {
     let chapterKey: String
     let starters: [ChapterNoteStarter]
+    let activeStarterId: String?
     let translation: BibleTranslation
     let corpus: BibleCorpus
     let palette: ThemePalette
+    let onToggleStarter: (String) -> Void
     let onStartNote: (ChapterNoteStarter) -> Void
     let onCompare: (_ noteRef: String, _ anchorRef: String, _ targetRef: String, _ targetRole: String, _ prefill: String) -> Void
     let onJumpToRef: (String) -> Void
     let onDismiss: () -> Void
-
-    @State private var activeStarterId: String?
 
     private var activeStarter: ChapterNoteStarter? {
         guard let activeStarterId else { return nil }
@@ -902,9 +908,7 @@ private struct ChapterNoteStarterCardView: View {
                     Button {
                         if starter.ref != nil {
                             InterleafHaptics.select()
-                            withAnimation(.easeOut(duration: 0.16)) {
-                                activeStarterId = isActive ? nil : starter.id
-                            }
+                            onToggleStarter(starter.id)
                         } else {
                             onStartNote(starter)
                         }
@@ -957,15 +961,13 @@ private struct ChapterNoteStarterCardView: View {
                 .fill(palette.border)
                 .frame(height: 0.75)
         }
-        .clipped()
         .frame(maxWidth: .infinity, alignment: .leading)
-        .onChange(of: chapterKey) { _, _ in
-            activeStarterId = nil
-        }
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     @ViewBuilder
     private func starterPreviewPanel(starter: ChapterNoteStarter, ref: String) -> some View {
+        let _ = corpus.revision
         let allVerses = BibleCanon.expandRefToVerses(ref)
         let loaded = allVerses.prefix(4).compactMap { corpus.verse($0) }
         let pair = comparePair(for: starter)

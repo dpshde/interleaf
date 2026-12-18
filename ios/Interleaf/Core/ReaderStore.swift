@@ -114,6 +114,7 @@ final class ReaderStore {
     var xrefCompare: XrefCompareTarget?
     var touchHistoryOpen: Bool = false
     var dismissedChapterStarters: Set<String> = []
+    var activeStarterByChapter: [String: String] = [:]
     var pendingOmniboxCompare: ChapterComparePair?
 
     // Omnibox state
@@ -677,6 +678,22 @@ final class ReaderStore {
 
     func restoreChapterStarter(_ chapKey: String) {
         dismissedChapterStarters.remove(chapKey)
+    }
+
+    func dismissChapterStarter(_ chapKey: String) {
+        dismissedChapterStarters.insert(chapKey)
+        activeStarterByChapter.removeValue(forKey: chapKey)
+    }
+
+    func toggleChapterStarter(_ chapKey: String, starterId: String) {
+        if activeStarterByChapter[chapKey] == starterId {
+            activeStarterByChapter.removeValue(forKey: chapKey)
+        } else {
+            activeStarterByChapter[chapKey] = starterId
+            if !corpus.isFullCorpusLoaded {
+                corpus.loadFullCorpusIfNeeded()
+            }
+        }
     }
 
     func extendSelection(by delta: Int) {
