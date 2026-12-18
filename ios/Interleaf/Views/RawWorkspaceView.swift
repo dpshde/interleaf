@@ -346,7 +346,8 @@ private struct WashiRailSegmentButtonStyle: ButtonStyle {
 }
 
 /// Architectural Uncut Washi `.leaf` keyword rail powered by `interleaf-core` Rust FFI.
-/// Flush, zero-shadow hairline-divided segments mirroring `.il-qtab-btn` / `.il-decade-rail` in DESIGN.md.
+/// Uses clean UI sans (`Source Sans 3`) with Query Language inline accent highlighting
+/// (`.il-ql-tok--ref`, `.il-ql-tok--human`, highlighter ink washes) inside a flush hairline rail.
 private struct ScriptKeywordLegendBar: View {
     enum Edge { case top, bottom }
     let legend: ScriptLegend
@@ -363,36 +364,38 @@ private struct ScriptKeywordLegendBar: View {
                 HStack(spacing: 0) {
                     ForEach(Array(legend.items.enumerated()), id: \.element.id) { idx, item in
                         let isToday = item.token == "today"
-                        let isLeadingAccent = idx == 0 && (item.kind == "sigil" || isToday)
+                        let wash = tokenHighlightFill(for: item)
+                        let isUnderlineStyle = item.kind == "style" && item.token == "underline"
 
                         if idx > 0 {
                             Rectangle()
-                                .fill(palette.borderStrong.opacity(0.65))
+                                .fill(palette.borderStrong.opacity(0.55))
                                 .frame(width: 0.75, height: 18)
                         }
 
                         Button {
                             onTapItem(item)
                         } label: {
-                            HStack(spacing: 5) {
+                            HStack(spacing: 4) {
                                 if isToday {
                                     Image(systemName: "calendar")
-                                        .font(.system(size: 11, weight: .medium))
+                                        .font(.system(size: 11.5, weight: .semibold))
                                 }
                                 Text(item.token)
-                                    .font(InterleafFonts.mono(13.5, weight: (item.kind == "sigil" || isToday) ? .semibold : .medium))
-                                    .tracking(-0.15)
+                                    .font(InterleafFonts.ui(14.5, weight: tokenWeight(for: item)))
+                                    .underline(isUnderlineStyle, color: palette.accent)
                             }
                             .foregroundStyle(chipTint(for: item))
-                            .padding(.horizontal, 16)
-                            .frame(minWidth: 50, minHeight: 46)
-                            .overlay(alignment: .top) {
-                                if isLeadingAccent {
-                                    Rectangle()
-                                        .fill(isToday ? palette.ok : palette.accent)
-                                        .frame(height: 2)
+                            .padding(.horizontal, wash != nil ? 8 : 0)
+                            .padding(.vertical, wash != nil ? 3 : 0)
+                            .background {
+                                if let wash {
+                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                        .fill(wash)
                                 }
                             }
+                            .padding(.horizontal, wash != nil ? 10 : 16)
+                            .frame(minWidth: 48, minHeight: 46)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(WashiRailSegmentButtonStyle(pressedFill: pressedFill(for: item)))
@@ -407,19 +410,43 @@ private struct ScriptKeywordLegendBar: View {
         }
     }
 
+    private func tokenWeight(for item: ScriptLegendItem) -> Font.Weight {
+        if item.token == "today" { return .semibold }
+        switch item.kind {
+        case "sigil", "keyword", "style", "value": return .semibold
+        default: return .medium
+        }
+    }
+
+    private func tokenHighlightFill(for item: ScriptLegendItem) -> Color? {
+        if item.token == "today" || item.kind == "value" {
+            return palette.okSoft
+        }
+        if item.kind == "sigil" {
+            return palette.accentSoft
+        }
+        if item.kind == "style", let markStyle = MarkStyle(rawValue: item.token), markStyle != .underline {
+            return palette.highlightColor(for: markStyle)
+        }
+        if item.kind == "meta" || item.kind == "field" {
+            return palette.guideSoft
+        }
+        return nil
+    }
+
     private func chipTint(for item: ScriptLegendItem) -> Color {
-        if item.token == "today" { return palette.ok }
+        if item.token == "today" || item.kind == "value" { return palette.ok }
         switch item.kind {
         case "sigil": return palette.accentInk
-        case "style", "meta", "field": return palette.guide
-        case "value": return palette.ok
+        case "style": return palette.ink
+        case "meta", "field": return palette.guide
         case "operator": return palette.inkSoft
         default: return palette.ink
         }
     }
 
     private func pressedFill(for item: ScriptLegendItem) -> Color {
-        if item.token == "today" { return palette.okSoft }
+        if item.token == "today" || item.kind == "value" { return palette.okSoft }
         if item.kind == "sigil" { return palette.accentSoft }
         return palette.hover
     }

@@ -5164,20 +5164,27 @@ body,
   justify-content: center;
   min-width: 44px;
   height: 40px;
-  padding: 0 15px;
+  padding: 0 14px;
   border: 0;
   border-right: 1px solid var(--sumi-border);
   background: transparent;
   color: var(--sumi-ink);
-  font-family: var(--font-mono);
-  font-size: 12.5px;
-  font-weight: 500;
+  font-family: var(--font-ui);
+  font-size: 13.5px;
+  font-weight: 600;
   line-height: 1;
   border-radius: 0;
   box-shadow: none;
   white-space: nowrap;
   cursor: pointer;
   transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+
+.script-legend-tok {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 0;
+  border-radius: 3px;
 }
 
 .script-legend-chip:hover {
@@ -5194,23 +5201,61 @@ body,
 }
 
 .script-legend-chip.is-sigil {
-  color: #f07867;
-  font-weight: 600;
+  padding: 0 10px;
 }
 
-.script-legend-chip.is-style,
+.script-legend-chip.is-sigil .script-legend-tok {
+  padding: 3px 7px;
+  background: rgba(240, 120, 103, 0.18);
+  color: #f07867;
+}
+
 .script-legend-chip.is-meta,
 .script-legend-chip.is-field {
+  padding: 0 10px;
+}
+
+.script-legend-chip.is-meta .script-legend-tok,
+.script-legend-chip.is-field .script-legend-tok {
+  padding: 3px 7px;
+  background: rgba(226, 184, 104, 0.15);
   color: #e2b868;
+  font-weight: 500;
+}
+
+.script-legend-chip.is-style {
+  padding: 0 10px;
+}
+
+.script-legend-chip.is-style .script-legend-tok {
+  padding: 3px 7px;
+  color: var(--sumi-ink);
+}
+
+.script-legend-chip.is-style .script-legend-tok.is-style-gold { background: var(--hl-gold); }
+.script-legend-chip.is-style .script-legend-tok.is-style-blue { background: var(--hl-blue); }
+.script-legend-chip.is-style .script-legend-tok.is-style-green { background: var(--hl-green); }
+.script-legend-chip.is-style .script-legend-tok.is-style-pink { background: var(--hl-pink); }
+.script-legend-chip.is-style .script-legend-tok.is-style-purple { background: var(--hl-purple); }
+.script-legend-chip.is-style .script-legend-tok.is-style-orange { background: var(--hl-orange); }
+.script-legend-chip.is-style .script-legend-tok.is-style-underline {
+  text-decoration: underline;
+  text-decoration-color: var(--accent);
 }
 
 .script-legend-chip.is-operator {
   color: var(--sumi-muted);
+  font-weight: 500;
 }
 
 .script-legend-chip.is-value {
+  padding: 0 10px;
+}
+
+.script-legend-chip.is-value .script-legend-tok {
+  padding: 3px 7px;
+  background: rgba(108, 208, 154, 0.16);
   color: #6cd09a;
-  font-weight: 600;
 }
 
 /* Floating Study Controls — Option 1 Colophon Slip (compact pill-width ledger + clean drill-in) */

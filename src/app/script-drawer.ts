@@ -1463,7 +1463,14 @@ function renderRawEditorBody(
                       }),
                       { preventDefault: true },
                     )
-                    .children(item.token),
+                    .children(
+                      h.span
+                        .class(
+                          "script-legend-tok",
+                          item.kind === "style" && `is-style-${item.token}`,
+                        )
+                        .children(item.token),
+                    ),
                 ),
               ),
             )
