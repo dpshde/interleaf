@@ -719,6 +719,8 @@ export const syncHandlers: AppHandlerMap<SyncMsgTag> = {
               filename: res.filename,
               jsonText: res.jsonText,
               error: res.error,
+              details: [...res.details],
+              warnings: [...res.warnings],
             }),
           ),
         ),

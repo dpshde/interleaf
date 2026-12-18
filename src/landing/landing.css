@@ -2819,6 +2819,91 @@ body {
   margin-top: 12px;
 }
 
+.il-yv-review {
+  margin-bottom: 14px;
+  padding: 14px 16px;
+  border: 1px solid var(--w-rule-vermilion);
+  border-radius: var(--w-rad-sm);
+  background: #fffefa;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.il-yv-review[hidden] {
+  display: none;
+}
+
+.il-yv-review-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.il-yv-review-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.il-yv-review-badge {
+  font-family: var(--w-font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 2px 7px;
+  border-radius: var(--w-rad-xs);
+  background: rgba(195, 61, 41, 0.1);
+  color: var(--w-vermilion-ink);
+  white-space: nowrap;
+}
+
+.il-yv-review[data-kind="ready"] .il-yv-review-badge {
+  background: var(--w-ok-soft);
+  color: var(--w-ok);
+}
+
+.il-yv-review-title {
+  font-family: var(--w-font-body);
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--w-sumi);
+  line-height: 1.35;
+}
+
+.il-yv-review-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-family: var(--w-font-body);
+  font-size: 13px;
+  line-height: 1.48;
+  color: var(--w-fade);
+}
+
+.il-yv-review-parsed {
+  color: var(--w-sumi);
+  font-weight: 600;
+}
+
+.il-yv-review-warn {
+  color: var(--w-vermilion-ink);
+}
+
+.il-yv-review-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 /* SECTION 6: PROVENANCE TRUST BAND ON VERMILION */
 .il-provenance-band {
   padding: clamp(56px, 7vw, 92px) clamp(24px, 5vw, 72px);

@@ -701,6 +701,8 @@ export function renderLandingShellHtml(slots: LandingSsrSlots = {}): string {
             </div>
           </div>
 
+          <div class="il-yv-review" data-yv-review hidden></div>
+
           <div class="il-port-grid">
             <div class="il-port-col">
               <div class="il-port-col-head">

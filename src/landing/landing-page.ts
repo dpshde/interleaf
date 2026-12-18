@@ -31,6 +31,7 @@ import {
   inspectYouVersionOAuthCallback,
   startYouVersionOAuthImport,
   stripYouVersionCallbackParams,
+  summarizeYouVersionImport,
   type YouVersionServerConfig,
 } from "../core/youversion-import";
 import {
@@ -45,6 +46,7 @@ import {
   escapeHtml,
   formatRichNoteText,
   renderChevronSvg,
+  renderDownloadIconSvg,
   renderHighlightedLine,
   renderHighlightedQueryHtml,
   renderHighlightedTokens,
@@ -249,6 +251,14 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
     apiHost: "api.youversion.com",
   };
   let youversionBusy = false;
+  let youversionReview: {
+    readonly kind: "busy" | "ready" | "empty" | "error";
+    readonly headline: string;
+    readonly details: readonly string[];
+    readonly warnings: readonly string[];
+    readonly parsedSummary: string | null;
+    readonly hasArtifacts: boolean;
+  } | null = null;
   const isLocalLandingHost =
     typeof window !== "undefined" &&
     (window.location.hostname.toLowerCase() === "localhost" ||
@@ -308,6 +318,7 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
   const portOutputEl = container.querySelector<HTMLElement>("[data-port-output]")!;
   const portStatsEl = container.querySelector<HTMLElement>("[data-port-stats]")!;
   const portNoticeEl = container.querySelector<HTMLElement>("[data-port-notice]")!;
+  const yvReviewEl = container.querySelector<HTMLElement>("[data-yv-review]")!;
   const provSpecimenEl = container.querySelector<HTMLElement>("[data-prov-specimen]")!;
 
   // --- Hot-path caches & surgical DOM handles (< 1ms renders) ---
@@ -1555,6 +1566,63 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
       portStatsEl.innerHTML = `<span>Waiting for valid input</span>`;
     }
 
+    if (youversionReview) {
+      yvReviewEl.hidden = false;
+      yvReviewEl.dataset.kind = youversionReview.kind;
+      const badgeLabel =
+        youversionReview.kind === "busy"
+          ? "Importing"
+          : youversionReview.kind === "ready"
+            ? "Ready to import"
+            : youversionReview.kind === "empty"
+              ? "0 notes found"
+              : "Import error";
+      const detailItems = youversionReview.details
+        .map((line) => `<li>${escapeHtml(line)}</li>`)
+        .join("");
+      const parsedItem = youversionReview.parsedSummary
+        ? `<li class="il-yv-review-parsed">${escapeHtml(youversionReview.parsedSummary)}</li>`
+        : "";
+      const warningItems = youversionReview.warnings
+        .map((line) => `<li class="il-yv-review-warn">${escapeHtml(line)}</li>`)
+        .join("");
+      const primaryBtn = youversionReview.hasArtifacts
+        ? accountGrant
+          ? `<button type="button" class="il-btn-compose" data-action="import-to-account">Import to my .leaf</button>`
+          : `<button type="button" class="il-btn-compose" data-action="signin-and-import">Sign in &amp; import</button>`
+        : youversionReview.kind !== "busy"
+          ? `<button type="button" class="il-mini-action" data-action="connect-youversion">Retry YouVersion</button>`
+          : "";
+      const secondaryBtns = youversionReview.hasArtifacts
+        ? `
+          <button type="button" class="il-mini-action" data-action="download-converted">${renderDownloadIconSvg()}Download .leaf</button>
+          <button type="button" class="il-link-btn" data-action="copy-converted">Copy .leaf</button>
+        `
+        : "";
+      yvReviewEl.innerHTML = `
+        <div class="il-yv-review-head">
+          <div class="il-yv-review-title-wrap">
+            <span class="il-yv-review-badge">${badgeLabel}</span>
+            <strong class="il-yv-review-title">${escapeHtml(youversionReview.headline)}</strong>
+          </div>
+          ${youversionReview.kind !== "busy" ? `<button type="button" class="il-link-btn" data-action="dismiss-yv-review">Dismiss</button>` : ""}
+        </div>
+        <ul class="il-yv-review-list">
+          ${parsedItem}
+          ${detailItems}
+          ${warningItems}
+        </ul>
+        ${
+          primaryBtn || secondaryBtns
+            ? `<div class="il-yv-review-actions">${primaryBtn}${secondaryBtns}</div>`
+            : ""
+        }
+      `;
+    } else {
+      yvReviewEl.hidden = true;
+      yvReviewEl.innerHTML = "";
+    }
+
     if (importFeedback) {
       portNoticeEl.hidden = false;
       portNoticeEl.dataset.kind = importFeedbackKind;
@@ -1879,6 +1947,9 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
         qbTargetEl.focus();
       } else if (action === "dismiss-import-notice") {
         importFeedback = "";
+        withWasm(() => renderPortability());
+      } else if (action === "dismiss-yv-review") {
+        youversionReview = null;
         withWasm(() => renderPortability());
       } else if (action === "reset-anatomy-draft") {
         const active = SYNTAX_ANATOMY.find((item) => item.id === activeAnatomyId) ?? SYNTAX_ANATOMY[0];
@@ -2298,12 +2369,14 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
     });
   });
 
-  function focusPortabilitySection(): void {
+  function focusPortabilitySection(instant = false): void {
     const portIdx = snapStops.findIndex((el) => el.id === "portability");
     if (isDesktopSnapActive() && portIdx >= 0) {
       snapToStop(portIdx);
     } else {
-      document.getElementById("portability")?.scrollIntoView({ behavior: "smooth", block: "start" });
+      document
+        .getElementById("portability")
+        ?.scrollIntoView({ behavior: instant ? "auto" : "smooth", block: "start" });
     }
   }
 
@@ -2328,19 +2401,38 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
       stopAutoCycle();
       const yvSample = IMPORT_SAMPLES.find((s) => s.id === "youversion");
       if (yvSample) activeImportSample = yvSample;
-      focusPortabilitySection();
 
       if (cb.kind === "error") {
-        importFeedbackKind = "error";
-        importFeedbackShowWorkbench = false;
-        importFeedback = cb.message;
+        youversionReview = {
+          kind: "error",
+          headline: cb.message,
+          details: ["No YouVersion data was imported and no token was stored."],
+          warnings: [],
+          parsedSummary: null,
+          hasArtifacts: false,
+        };
+        importFeedback = "";
         renderPortability();
+        focusPortabilitySection(true);
+        window.requestAnimationFrame(() => focusPortabilitySection(true));
       } else {
         youversionBusy = true;
-        importFeedbackKind = "info";
-        importFeedbackShowWorkbench = false;
-        importFeedback = "Importing your notes and highlights from YouVersion… Token will be discarded on completion.";
+        youversionReview = {
+          kind: "busy",
+          headline: "Reading your notes and highlights from YouVersion…",
+          details: [
+            "Exchanging one-time PKCE authorization code with YouVersion.",
+            "Paging /v1/notes and checking /v1/highlights across noted chapters.",
+            "Access token will be discarded immediately on completion.",
+          ],
+          warnings: [],
+          parsedSummary: null,
+          hasArtifacts: false,
+        };
+        importFeedback = "";
         renderPortability();
+        focusPortabilitySection(true);
+        window.requestAnimationFrame(() => focusPortabilitySection(true));
 
         const res = await completeYouVersionImport({
           code: cb.code,
@@ -2351,31 +2443,64 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
         youversionBusy = false;
 
         if (!res.ok) {
-          importFeedbackKind = "error";
-          importFeedbackShowWorkbench = false;
-          importFeedback = res.error;
+          youversionReview = {
+            kind: "error",
+            headline: res.error,
+            details: ["No token was stored. You can retry YouVersion OAuth or paste/upload an export below."],
+            warnings: [],
+            parsedSummary: null,
+            hasArtifacts: false,
+          };
           renderPortability();
+          focusPortabilitySection(true);
         } else {
           const data = res.data;
-          const who = data.user.name ? ` (${data.user.name})` : "";
-          const warnTail = data.warnings.length > 0 ? ` ${data.warnings[0]}` : "";
+          const summary = summarizeYouVersionImport(data);
           if (data.notes.length > 0 || data.highlights.length > 0) {
             importFilename = "youversion-account.json";
             importInputText = formatYouVersionImportJson(data);
-            const noteCount = `${data.notes.length} ${data.notes.length === 1 ? "note" : "notes"}`;
-            const hlPart =
-              data.highlights.length > 0
-                ? ` and ${data.highlights.length} ${data.highlights.length === 1 ? "highlight" : "highlights"}`
-                : "";
-            importFeedbackKind = "info";
-            importFeedbackShowWorkbench = false;
-            importFeedback = `Imported ${noteCount}${hlPart} from YouVersion${who} · token discarded.${warnTail}`;
+            let parsedSummary: string | null = null;
+            let hasArtifacts = false;
+            try {
+              const converted = importToLeaf(importInputText, {
+                format: "auto",
+                filename: importFilename,
+                by: userHandleFor(accountGrant),
+              });
+              const total =
+                converted.importedMarks +
+                converted.importedNotes +
+                converted.importedXrefs +
+                converted.importedReads;
+              hasArtifacts = total > 0;
+              const marksLbl = `${converted.importedMarks} ${converted.importedMarks === 1 ? "highlight" : "highlights"}`;
+              const notesLbl = `${converted.importedNotes} ${converted.importedNotes === 1 ? "note" : "notes"}`;
+              const skippedPart = converted.skipped > 0 ? ` · ${converted.skipped} skipped` : "";
+              parsedSummary = `Parsed into .leaf (Rust WASM): ${marksLbl} · ${notesLbl}${skippedPart}. Review the .leaf output below and choose whether to import or download.`;
+            } catch {
+              parsedSummary = "Fetched YouVersion JSON into the converter below.";
+            }
+            youversionReview = {
+              kind: hasArtifacts ? "ready" : "empty",
+              headline: summary.headline,
+              details: summary.details,
+              warnings: summary.warnings,
+              parsedSummary,
+              hasArtifacts,
+            };
           } else {
-            importFeedbackKind = "info";
-            importFeedbackShowWorkbench = false;
-            importFeedback = `Connected to YouVersion${who}, but no notes were found on this account · token discarded.${warnTail}`;
+            youversionReview = {
+              kind: "empty",
+              headline: summary.headline,
+              details: summary.details,
+              warnings: summary.warnings,
+              parsedSummary: "Parsed into .leaf: 0 highlights · 0 notes (nothing to import yet).",
+              hasArtifacts: false,
+            };
           }
           renderPortability();
+          focusPortabilitySection(true);
+          window.requestAnimationFrame(() => focusPortabilitySection(true));
         }
       }
     }
@@ -2398,8 +2523,7 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
     });
     if (accountGrant || hasAuthCallback) {
       withWasm(() => {
-        void initYouVersionImport();
-    void initAccountSession();
+        void initAccountSession();
       });
     }
   } else {
@@ -2411,6 +2535,7 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
     renderPortability();
     renderProvenanceDemo();
     startAutoCycle();
+    void initYouVersionImport();
     void initAccountSession();
   }
 

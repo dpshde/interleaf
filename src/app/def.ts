@@ -118,6 +118,7 @@ export const PendingImport = Schema.Struct({
   summary: Schema.String,
   warningCount: Schema.Number,
   warnings: Schema.Array(Schema.String),
+  details: Schema.optional(Schema.Array(Schema.String)),
   error: Schema.NullOr(Schema.String),
   hint: Schema.NullOr(Schema.String),
 });
@@ -703,6 +704,8 @@ export const Msg = UiSchema.TaggedEnum({
     filename: Schema.String,
     jsonText: Schema.NullOr(Schema.String),
     error: Schema.NullOr(Schema.String),
+    details: Schema.Array(Schema.String),
+    warnings: Schema.Array(Schema.String),
   },
   ToggleLayer: { id: Schema.String },
   RemoveLayer: { id: Schema.String },

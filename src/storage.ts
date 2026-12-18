@@ -38,6 +38,7 @@ import {
   inspectYouVersionOAuthCallback,
   startYouVersionOAuthImport,
   stripYouVersionCallbackParams,
+  summarizeYouVersionImport,
   type YouVersionServerConfig,
 } from "./core/youversion-import";
 import { exportToCsv, exportToHtml, exportToJson, exportToMarkdown } from "./core/exporters";
@@ -469,7 +470,10 @@ export const HydrateVault = Command.make("HydrateVault", {}, () =>
     let accountGrant: AccountGrant | null = loadSavedAccountGrant();
     let accountJustSignedIn = false;
     let accountError: string | null = null;
-    if (typeof window !== "undefined") {
+    const isLandingView =
+      typeof window !== "undefined" &&
+      window.location.pathname.replace(/\/+$/, "") === "/landing";
+    if (typeof window !== "undefined" && !isLandingView) {
       const yvAction = inspectYouVersionOAuthCallback(window.location.search);
       if (yvAction.kind === "hop1_redirect") {
         window.location.assign(yvAction.url);
@@ -617,6 +621,8 @@ export interface YouVersionCompleteResult {
   readonly filename: string;
   readonly jsonText: string | null;
   readonly error: string | null;
+  readonly details: readonly string[];
+  readonly warnings: readonly string[];
 }
 
 export const CompleteYouVersionImport = Command.make(
@@ -643,16 +649,19 @@ export const CompleteYouVersionImport = Command.make(
           filename: "youversion-account.json",
           jsonText: null,
           error: res.error,
+          details: [],
+          warnings: [],
         };
       }
+      const summary = summarizeYouVersionImport(res.data);
       if (res.data.notes.length === 0 && res.data.highlights.length === 0) {
-        const who = res.data.user.name ? ` (${res.data.user.name})` : "";
-        const warnTail = res.data.warnings.length > 0 ? ` ${res.data.warnings[0]}` : "";
         return {
           ok: false,
           filename: "youversion-account.json",
           jsonText: null,
-          error: `Connected to YouVersion${who}, but no notes were found on this account · token discarded.${warnTail}`,
+          error: summary.headline,
+          details: summary.details,
+          warnings: summary.warnings,
         };
       }
       return {
@@ -660,6 +669,8 @@ export const CompleteYouVersionImport = Command.make(
         filename: "youversion-account.json",
         jsonText: formatYouVersionImportJson(res.data),
         error: null,
+        details: summary.details,
+        warnings: summary.warnings,
       };
     }),
 );
@@ -854,6 +865,7 @@ export interface ImportWasmOutcome {
   readonly summary: string;
   readonly warningCount: number;
   readonly warnings: readonly string[];
+  readonly details?: readonly string[];
   readonly error: string | null;
   readonly hint: string | null;
 }
@@ -904,8 +916,15 @@ function importSupportHint(filename: string, format: string): string {
 
 export const ImportWithWasm = Command.make(
   "ImportWithWasm",
-  { args: { filename: Schema.String, content: Schema.String } },
-  ({ filename, content }) =>
+  {
+    args: {
+      filename: Schema.String,
+      content: Schema.String,
+      extraDetails: Schema.optional(Schema.Array(Schema.String)),
+      extraWarnings: Schema.optional(Schema.Array(Schema.String)),
+    },
+  },
+  ({ filename, content, extraDetails, extraWarnings }) =>
     Effect.promise<ImportWasmOutcome>(async () => {
       const trimmed = content.trim();
       if (!trimmed) {
@@ -956,8 +975,18 @@ export const ImportWithWasm = Command.make(
           imported.format === "leaf" &&
           /^\s*(rule\b|chain\b|@[1-3]?[A-Z]{2,3}\.\d+)/m.test(imported.source);
 
+        const mergedWarnings = Array.from(
+          new Set([...(extraWarnings ?? []), ...imported.warnings]),
+        ).slice(0, 6);
+        const mergedDetails = extraDetails ? [...extraDetails] : [];
+        if (imported.skipped > 0) {
+          mergedDetails.push(
+            `Parser skipped ${imported.skipped} ${imported.skipped === 1 ? "entry" : "entries"} without a valid verse reference.`,
+          );
+        }
+
         if (totalArtifacts === 0 && !hasLeafStructures) {
-          const firstWarning = imported.warnings[0] ?? null;
+          const firstWarning = mergedWarnings[0] ?? null;
           return {
             ok: false,
             filename,
@@ -965,8 +994,9 @@ export const ImportWithWasm = Command.make(
             leafSource: "",
             tag: "",
             summary: "0 artifacts detected",
-            warningCount: imported.warnings.length,
-            warnings: imported.warnings.slice(0, 3),
+            warningCount: mergedWarnings.length,
+            warnings: [...mergedDetails, ...mergedWarnings].slice(0, 6),
+            details: mergedDetails,
             error: firstWarning
               ? `No study artifacts could be imported from "${filename}" (${firstWarning}).`
               : `No recognizable Bible references, highlights, or notes were found in "${filename}" (detected as ${imported.format}).`,
@@ -986,8 +1016,9 @@ export const ImportWithWasm = Command.make(
           leafSource: imported.source,
           tag: defaultTag,
           summary,
-          warningCount: imported.warnings.length,
-          warnings: imported.warnings.slice(0, 3),
+          warningCount: mergedWarnings.length,
+          warnings: mergedWarnings,
+          details: mergedDetails,
           error: null,
           hint: null,
         };

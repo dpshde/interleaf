@@ -83,12 +83,21 @@ async function sha256B64u(input: string): Promise<string> {
   return b64uEncode(new Uint8Array(digest));
 }
 
-function getBrowserSessionStorage(): StorageLike | null {
+function getBrowserPkceStorage(): StorageLike | null {
   if (typeof window === "undefined") return null;
   try {
-    return window.sessionStorage;
+    // Prefer localStorage (matches @youversion/platform-core) so iOS Safari cross-site
+    // hops never lose short-lived PKCE state; cleared immediately on callback or 15m TTL.
+    const probe = "__il_yv_probe__";
+    window.localStorage.setItem(probe, "1");
+    window.localStorage.removeItem(probe);
+    return window.localStorage;
   } catch {
-    return null;
+    try {
+      return window.sessionStorage;
+    } catch {
+      return null;
+    }
   }
 }
 
@@ -194,7 +203,7 @@ export function clearCachedYouVersionConfig(): void {
 }
 
 export function readPendingYouVersionPkce(
-  storage: StorageLike | null = getBrowserSessionStorage(),
+  storage: StorageLike | null = getBrowserPkceStorage(),
   nowMs = Date.now(),
 ): PendingYouVersionPkce | null {
   if (!storage) return null;
@@ -249,7 +258,7 @@ export async function startYouVersionOAuthImport(options?: {
         "YouVersion OAuth requires YOUVERSION_APP_KEY on the server. Paste or upload a YouVersion export in the box below instead.",
     };
   }
-  const storage = options?.storage !== undefined ? options.storage : getBrowserSessionStorage();
+  const storage = options?.storage !== undefined ? options.storage : getBrowserPkceStorage();
   if (!storage) {
     return {
       ok: false,
@@ -310,7 +319,7 @@ export async function startYouVersionOAuthImport(options?: {
  */
 export function inspectYouVersionOAuthCallback(
   search: string,
-  storage: StorageLike | null = getBrowserSessionStorage(),
+  storage: StorageLike | null = getBrowserPkceStorage(),
   nowMs = Date.now(),
 ): YouVersionCallbackAction {
   const params = new URLSearchParams(search);
@@ -394,7 +403,7 @@ export function handleEarlyYouVersionHandoff(options?: {
   const state = params.get("state");
   if (!state) return false;
 
-  const storage = options?.storage !== undefined ? options.storage : getBrowserSessionStorage();
+  const storage = options?.storage !== undefined ? options.storage : getBrowserPkceStorage();
   const pending = readPendingYouVersionPkce(storage, options?.nowMs ?? Date.now());
   if (!pending || pending.state !== state) return false;
 
@@ -501,4 +510,42 @@ export function formatYouVersionImportJson(data: YouVersionImportResponse): stri
     compact.highlights = data.highlights;
   }
   return JSON.stringify(compact, null, 2);
+}
+
+export interface YouVersionImportSummary {
+  readonly headline: string;
+  readonly details: readonly string[];
+  readonly warnings: readonly string[];
+}
+
+export function summarizeYouVersionImport(data: YouVersionImportResponse): YouVersionImportSummary {
+  const who = data.user.name ? ` for ${data.user.name}` : "";
+  const noteWord = data.stats.notes === 1 ? "note" : "notes";
+  const hlWord = data.stats.highlights === 1 ? "highlight" : "highlights";
+  const pageWord = data.stats.pages === 1 ? "page" : "pages";
+  const chapWord = data.stats.chaptersChecked === 1 ? "chapter" : "chapters";
+
+  const headline =
+    data.stats.notes > 0 || data.stats.highlights > 0
+      ? `Found ${data.stats.notes} ${noteWord} and ${data.stats.highlights} ${hlWord} in YouVersion${who}`
+      : `Connected to YouVersion${who} — 0 notes returned`;
+
+  const details: string[] = [
+    `Notes API: ${data.stats.notes} ${noteWord} fetched across ${data.stats.pages} ${pageWord}${data.stats.notesWithoutPassage > 0 ? ` (${data.stats.notesWithoutPassage} without a verse reference)` : ""}.`,
+    data.stats.highlightsGranted
+      ? data.stats.chaptersChecked > 0
+        ? `Highlights API: ${data.stats.highlights} ${hlWord} found across ${data.stats.chaptersChecked} noted ${chapWord}.`
+        : "Highlights API: permission granted, 0 noted chapters to inspect."
+      : "Highlights API: highlights permission was not granted on the YouVersion consent screen.",
+  ];
+  if (data.stats.translations && data.stats.translations.length > 0) {
+    details.push(`Translations resolved: ${data.stats.translations.join(", ")}.`);
+  }
+  details.push("Access token discarded immediately after fetch.");
+
+  return {
+    headline,
+    details,
+    warnings: [...data.warnings],
+  };
 }

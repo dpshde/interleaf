@@ -176,7 +176,7 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
         warnings: [],
       },
     }),
-  YouVersionImportCompleted: ($, { ok, filename, jsonText, error }) => {
+  YouVersionImportCompleted: ($, { ok, filename, jsonText, error, details, warnings }) => {
     if (!ok || !jsonText) {
       return $.evolve({
         yvImporting: false,
@@ -186,13 +186,18 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
           filename,
           format: "youversion-oauth",
           error: error ?? "Could not import notes from YouVersion.",
-          hint: "Try connecting YouVersion again, or paste/upload an exported file.",
-          warnings: [],
+          hint: "You can retry YouVersion OAuth, or paste/upload a YouVersion export file instead.",
+          warnings: [...details, ...warnings],
         },
       });
     }
     return $.evolve({ yvImporting: false, importError: null }).run(
-      ImportWithWasm.make({ filename, content: jsonText }).pipe(
+      ImportWithWasm.make({
+        filename,
+        content: jsonText,
+        extraDetails: [...details],
+        extraWarnings: [...warnings],
+      }).pipe(
         Command.map((pending) => Msg.ImportReady({ pending })),
       ),
     );
@@ -506,6 +511,15 @@ export function renderPendingImportBar(
   for (const { tag } of allTags.slice(0, 4)) {
     pushChoice(tag, `Tag with existing study tag (${tag})`);
   }
+  const detailsList = p.details ?? [];
+  const warningList = p.warnings ?? [];
+  const previewLines = p.leafSource.split("\n");
+  const maxPreviewLines = 24;
+  const previewText =
+    previewLines.length > maxPreviewLines
+      ? `${previewLines.slice(0, maxPreviewLines).join("\n")}\n… (${previewLines.length - maxPreviewLines} more lines)`
+      : p.leafSource;
+
   return h.div.class("import-bar").children(
     h.div.class("import-bar-head").children(
       h.span.class("import-bar-title").children(
@@ -514,6 +528,19 @@ export function renderPendingImportBar(
       ),
       h.span.class("import-bar-meta").children(p.summary),
     ),
+    detailsList.length > 0 || warningList.length > 0
+      ? h.div.class("import-report-list").children(
+          ...detailsList.map((line, i) =>
+            h.div.key(`ird:${i}`).class("import-report-line").children(line),
+          ),
+          ...warningList.map((line, i) =>
+            h.div.key(`irw:${i}`).class("import-report-line is-warn").children(line),
+          ),
+        )
+      : null,
+    p.leafSource.trim().length > 0
+      ? h.pre.class("import-preview-pre").children(previewText)
+      : null,
     h.div.class("import-tag-section").children(
       h.div
         .class("import-tag-presets")

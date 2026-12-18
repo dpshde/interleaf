@@ -46,11 +46,13 @@ export interface YouVersionWireHighlight {
 
 export interface YouVersionImportStats {
   readonly notes: number;
+  readonly notesWithoutPassage: number;
   readonly highlights: number;
   readonly chaptersChecked: number;
   readonly pages: number;
   readonly truncated: boolean;
   readonly highlightsGranted: boolean;
+  readonly translations: readonly string[];
 }
 
 export interface YouVersionImportResponse {
@@ -539,6 +541,14 @@ export async function handleYouVersionApi(
     return abbr ? { ...h, version_abbreviation: abbr } : h;
   });
 
+  const notesWithoutPassage = enrichedNotes.filter((n) => !n.passage).length;
+  const translations = Array.from(new Set(versionMap.values())).sort();
+  if (notesWithoutPassage > 0) {
+    warnings.push(
+      `${notesWithoutPassage} YouVersion ${notesWithoutPassage === 1 ? "note had" : "notes had"} no attached verse reference and ${notesWithoutPassage === 1 ? "was" : "were"} skipped during .leaf conversion.`,
+    );
+  }
+
   const responsePayload: YouVersionImportResponse = {
     source: "youversion-platform",
     user: { name: userName },
@@ -546,11 +556,13 @@ export async function handleYouVersionApi(
     highlights: enrichedHighlights,
     stats: {
       notes: enrichedNotes.length,
+      notesWithoutPassage,
       highlights: enrichedHighlights.length,
       chaptersChecked,
       pages,
       truncated,
       highlightsGranted,
+      translations,
     },
     warnings,
   };

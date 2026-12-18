@@ -1571,5 +1571,32 @@ assert(
     yvErrState.importError?.error === "Cancelled by user.",
   "YouVersionOAuthFailed must clear importing state and surface calm error in Study Controls",
 );
+const yvPendingPreview = step(yvHydrated, {
+  _tag: "ImportReady",
+  pending: {
+    ok: true,
+    filename: "youversion-account.json",
+    format: "youversion",
+    leafSource: "v11n eng\n\n@JHN.3.16\n  mark green [tr NIV]\n  note \"Gospel anchor\"",
+    tag: "#youversion",
+    summary: "1 marks · 1 notes",
+    warningCount: 0,
+    warnings: [],
+    details: [
+      "Notes API: 1 note fetched across 1 page.",
+      "Highlights API: 1 highlight found across 1 noted chapter.",
+      "Access token discarded immediately after fetch.",
+    ],
+    error: null,
+    hint: null,
+  },
+}).model;
+const yvPendingHtml = JSON.stringify(App.view(yvPendingPreview, {}));
+assert(
+  yvPendingHtml.includes("Notes API: 1 note fetched") &&
+    yvPendingHtml.includes("@JHN.3.16") &&
+    yvPendingHtml.includes("Merge into file"),
+  "Study Controls Import Review must display YouVersion fetch details, parsed .leaf preview, and Merge action",
+);
 
 console.log(`PASS verify-app (${assertions} assertions)`);

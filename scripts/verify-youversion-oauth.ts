@@ -18,6 +18,7 @@ import {
   inspectYouVersionOAuthCallback,
   parseGrantedPermissions,
   stripYouVersionCallbackParams,
+  summarizeYouVersionImport,
   type StorageLike,
 } from "../src/core/youversion-import";
 import {
@@ -307,6 +308,13 @@ async function run(): Promise<void> {
   assert(payload.notes[0]?.passage?.version_abbreviation === "NIV", "resolved NIV abbr");
   assert(payload.notes[1]?.passage?.version_abbreviation === "ESV", "resolved ESV abbr");
   assert(payload.highlights[0]?.version_abbreviation === "NIV", "resolved highlight NIV abbr");
+  assert(payload.stats.notesWithoutPassage === 0, "notesWithoutPassage count");
+  assert(payload.stats.translations.join(",") === "ESV,NIV", `translations: ${payload.stats.translations.join(",")}`);
+
+  const summary = summarizeYouVersionImport(payload);
+  assert(summary.headline.includes("Found 2 notes and 1 highlight in YouVersion for Dylan Shade"), `headline: ${summary.headline}`);
+  assert(summary.details.some((d) => d.includes("Translations resolved: ESV, NIV")), "summary includes translations");
+  assert(summary.details.some((d) => d.includes("Access token discarded")), "summary confirms token discard");
 
   // 6. Pipe formatted payload through Rust WASM importer -> valid `.leaf`
   const jsonText = formatYouVersionImportJson(payload);
