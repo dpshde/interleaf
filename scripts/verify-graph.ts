@@ -2,23 +2,32 @@ import { register, render } from "pele/core";
 import flowchart from "pele/diagrams/flowchart";
 import gitGraph from "pele/diagrams/gitGraph";
 import { buildDiffHunks, styleLeafDiffLine, summarizeDiff } from "../src/core/diff";
-import { parseDocument } from "../src/core/parser";
+import { extractScopedLeafDocument, getLayerScopeIndex, parseDocument } from "../src/core/parser";
+import type { LibraryCatalog } from "../src/core/leaf-library";
 import { PRESETS } from "../src/core/presets";
 import { initInterleafWasm } from "../src/core/wasm-bridge";
 import {
   computeSemanticLeafDiff,
   hasSemanticLeafChanges,
+  mergeDocuments,
   safeCanonicalizeDocument,
   summarizeSemanticLeafDiff,
 } from "../src/core/workspace";
 import {
   buildHistoryGraph,
+  buildLayerHistoryGraph,
   buildXrefGraph,
   computeLineDiff,
+  DEFAULT_GRAPH_MAX_EDGES,
+  DEFAULT_GRAPH_MAX_NODES,
   emitHistoryMermaid,
   emitXrefJsonCanvas,
   emitXrefMermaid,
+  formatSourceActorLabel,
+  formatSpaceSourceLabel,
+  MAX_MERMAID_CHARS,
   pickDefaultXrefNodeId,
+  refToNodeId,
 } from "../src/extensions/graph-model";
 import type { SavedCommit } from "../src/storage";
 
@@ -178,6 +187,303 @@ assert(
 assert(
   safeCanonicalizeDocument(unsortedHead) === safeCanonicalizeDocument(sortedTagOnly),
   "safeCanonicalizeDocument must canonicalize valid documents identically regardless of tag order",
+);
+
+// --- Imported Library & Large-Scale Graph Support Checks ---
+
+// 1. Rust LayerIndexStore scopeIndex & extractScopedLeafDocument on multi-book library sources
+const multiBookLibLines: string[] = [
+  'title "Mock Reformed Library"',
+  "v11n eng",
+  "by source:westminster-confession-of-faith",
+  "",
+  "@GEN.1.1",
+  "  note: #creation #wcf",
+  "    God created all things out of nothing. See [[JHN.1.1]] and [[HEB.11.3]].",
+  "",
+  "@PSA.23.1",
+  "  note: #providence #wcf",
+  "    The Lord shepherds his people. See [[JHN.10.11]].",
+  "",
+  "@ROM.8.1",
+  "  note: #justification #wcf",
+  "    No condemnation in Christ. See [[GEN.3.15]] and [[ROM.5.1]].",
+  "  xref -> ROM.5.1 [rel see]",
+  "",
+  "@ROM.8.28",
+  "  note: #providence #wcf",
+  "    All things work together for good.",
+  "",
+  "@ROM.9.16",
+  "  note: #election #wcf",
+  "    Depends not on human will.",
+  "",
+  'chain "WCF 11.1 — Of Justification"',
+  "  ROM.3.24 -> ROM.5.1 -> ROM.8.1",
+  "",
+  'chain "WCF 5.1 — Of Providence"',
+  "  GEN.1.1 -> PSA.23.1 -> ROM.8.28",
+  "",
+];
+const multiBookLibSrc = multiBookLibLines.join("\n");
+const scopeIdx = getLayerScopeIndex(multiBookLibSrc);
+assert(
+  scopeIdx.totalBlocks === 5 &&
+    scopeIdx.extraCount === 2 &&
+    scopeIdx.books.map((b) => b.code).join(",") === "GEN,PSA,ROM" &&
+    scopeIdx.books[2].chapters.join(",") === "8,9",
+  `getLayerScopeIndex must return canonical books & chapters (got ${JSON.stringify(scopeIdx)})`,
+);
+const rom8Slice = extractScopedLeafDocument(multiBookLibSrc, "chapter", "ROM.8", true);
+assert(
+  rom8Slice.includes("by source:westminster-confession-of-faith") &&
+    rom8Slice.includes("@ROM.8.1") &&
+    rom8Slice.includes("@ROM.8.28") &&
+    !rom8Slice.includes("@ROM.9.16") &&
+    !rom8Slice.includes("@PSA.23.1") &&
+    rom8Slice.includes('chain "WCF 11.1'),
+  "extractScopedLeafDocument preserves header, requested chapter blocks, and chains",
+);
+
+// 2. Book scope, Chapter scope, Chain isolation, Edge kind filter, and query search
+const libDoc = parseDocument(multiBookLibSrc);
+const libFull = buildXrefGraph(libDoc);
+assert(
+  libFull.availableBooks.length >= 5 &&
+    libFull.availableChains.length === 2 &&
+    libFull.availableEdgeKinds.includes("xref") &&
+    libFull.availableEdgeKinds.includes("chain") &&
+    libFull.availableEdgeKinds.includes("inline"),
+  "buildXrefGraph discovers books, chains, and all 3 edge kinds",
+);
+
+const romBookGraph = buildXrefGraph(libDoc, {
+  provenance: "all",
+  focusNodeId: null,
+  hopScope: "all",
+  bookScope: "ROM",
+});
+assert(
+  romBookGraph.nodeByRef.has("ROM.8.1") &&
+    romBookGraph.nodeByRef.has("GEN.3.15") &&
+    !romBookGraph.nodeByRef.has("HEB.11.3"),
+  "bookScope keeps cross-book links touching ROM while excluding unrelated books",
+);
+
+const chainOnly = buildXrefGraph(libDoc, {
+  provenance: "all",
+  focusNodeId: null,
+  hopScope: "all",
+  chainName: "WCF 11.1 — Of Justification",
+});
+assert(
+  chainOnly.nodes.length === 3 &&
+    chainOnly.edges.length === 2 &&
+    chainOnly.edges.every((e) => e.chainName === "WCF 11.1 — Of Justification"),
+  `chainName filter isolates doctrinal chain cleanly (got ${chainOnly.nodes.length} nodes, ${chainOnly.edges.length} edges)`,
+);
+
+const inlineOnly = buildXrefGraph(libDoc, {
+  provenance: "all",
+  focusNodeId: null,
+  hopScope: "all",
+  edgeKind: "inline",
+});
+assert(
+  inlineOnly.edges.length > 0 && inlineOnly.edges.every((e) => e.kind === "inline"),
+  "edgeKind=inline isolates commentary [[REF]] links",
+);
+
+const queryFiltered = buildXrefGraph(libDoc, {
+  provenance: "all",
+  focusNodeId: null,
+  hopScope: "all",
+  query: "#providence",
+});
+assert(
+  queryFiltered.edges.length > 0 && queryFiltered.nodeByRef.has("PSA.23.1"),
+  "query filter matches #tags across library notes",
+);
+
+// 3. Large cross-reference pack (320 passages, 600+ xrefs) budgets cleanly & renders below pele's 50k limit
+const hugeXrefLines = ['title "Large Cross-Ref Pack"', "v11n eng", "by source:quotingpassages", ""];
+for (let ch = 1; ch <= 16; ch++) {
+  for (let v = 1; v <= 15; v++) {
+    const nextCh = ch < 16 ? ch + 1 : 1;
+    hugeXrefLines.push(`@ROM.${ch}.${v}`);
+    hugeXrefLines.push(`  xref -> PSA.${ch}.${v}, ISA.${nextCh}.${v} [rel quotes]`);
+  }
+}
+const hugeDoc = parseDocument(hugeXrefLines.join("\n"));
+const hugeBudgeted = buildXrefGraph(hugeDoc, {
+  provenance: "all",
+  focusNodeId: refToNodeId("ROM.8.1"),
+  hopScope: "all",
+  maxNodes: DEFAULT_GRAPH_MAX_NODES,
+  maxEdges: DEFAULT_GRAPH_MAX_EDGES,
+});
+assert(
+  hugeBudgeted.truncated &&
+    hugeBudgeted.nodes.length <= DEFAULT_GRAPH_MAX_NODES &&
+    hugeBudgeted.edges.length <= DEFAULT_GRAPH_MAX_EDGES &&
+    hugeBudgeted.totalScopeNodes > 400 &&
+    hugeBudgeted.nodeByRef.has("ROM.8.1"),
+  `Large library graph must budget cleanly around focus node (got ${hugeBudgeted.nodes.length}/${hugeBudgeted.totalScopeNodes} nodes)`,
+);
+const hugeMmd = emitXrefMermaid(hugeBudgeted, { selectedNodeId: refToNodeId("ROM.8.1") });
+assert(
+  hugeMmd.length <= MAX_MERMAID_CHARS && !hugeMmd.includes("quotingpassages"),
+  "Single-source library Mermaid omits repetitive source slug and stays well below pele char limit",
+);
+const hugeRendered = render(hugeMmd);
+assert(hugeRendered.svg.includes("<svg") && hugeRendered.svg.includes(`data-id="${refToNodeId("ROM.8.1")}"`), "Budgeted large library graph renders deterministically in pele");
+
+// 4. Notes-only library fallback (e.g. Tischendorf Notes / YouVersion highlights with 0 xrefs)
+const notesOnlySrc = [
+  'title "Tischendorf Notes"',
+  "v11n eng",
+  "by source:spurious",
+  "",
+  "@MAT.6.13",
+  "  note: #textual-criticism",
+  "    Doxology omitted in earliest manuscripts.",
+  "",
+  "@MRK.16.9",
+  "  note: #textual-criticism",
+  "    Longer ending of Mark.",
+].join("\n");
+const notesOnlyGraph = buildXrefGraph(parseDocument(notesOnlySrc), {
+  provenance: "all",
+  focusNodeId: null,
+  hopScope: "all",
+  includeIsolated: true,
+  maxNodes: DEFAULT_GRAPH_MAX_NODES,
+});
+assert(
+  notesOnlyGraph.isAnnotatedFallback &&
+    notesOnlyGraph.nodes.length === 2 &&
+    notesOnlyGraph.edges.length === 0,
+  "includeIsolated surfaces notes-only library passages instead of empty diagram",
+);
+const notesOnlySvg = render(emitXrefMermaid(notesOnlyGraph)).svg;
+assert(
+  notesOnlySvg.includes(`data-id="${refToNodeId("MAT.6.13")}"`) &&
+    notesOnlySvg.includes(`data-id="${refToNodeId("MRK.16.9")}"`),
+  "Notes-only library graph renders clickable passage nodes in pele",
+);
+
+// 5. Personal + Library overlay merge (`mergeDocuments`) preserves distinct provenance filtering
+const personalStudy = 'by human:dylan\n\n@ROM.8.1\n  mark blue "no condemnation" #grace\n  xref -> GAL.5.1 [rel parallel]\n';
+const mergedDoc = mergeDocuments([
+  { name: "study.leaf", source: personalStudy },
+  { name: "westminster-confession-of-faith.leaf", source: multiBookLibSrc },
+]);
+const mergedGraph = buildXrefGraph(mergedDoc);
+const mergedHumanOnly = buildXrefGraph(mergedDoc, { provenance: "trusted", focusNodeId: null, hopScope: "all" });
+const mergedSourceOnly = buildXrefGraph(mergedDoc, { provenance: "source", focusNodeId: null, hopScope: "all" });
+assert(
+  mergedGraph.edges.length === mergedHumanOnly.edges.length + mergedSourceOnly.edges.length &&
+    mergedHumanOnly.edges.length === 1 &&
+    mergedSourceOnly.edges.length > 0,
+  "Overlaying personal study with imported library keeps human & source provenance cleanly separable",
+);
+const mergedMmd = emitXrefMermaid(mergedGraph);
+assert(
+  mergedMmd.includes("westminster-con"),
+  `Mixed-provenance graph keeps compact source attribution on library edges (got:\n${mergedMmd})`,
+);
+
+// 6. Layer history extraction & clean human labels for library spaces
+const layerCommits: SavedCommit[] = [
+  {
+    id: "c1",
+    message: "Import YouVersion v1",
+    timestampSec: 1734200000,
+    source: personalStudy,
+    layers: [{ id: "layer:youversion.leaf", name: "youversion.leaf", source: 'by human:dylan\n@ROM.8.1\n  mark gold\n', enabled: true }],
+  },
+  {
+    id: "c2",
+    message: "Personal edit only",
+    timestampSec: 1734210000,
+    source: `${personalStudy}@PSA.23.1\n  mark gold\n`,
+    layers: [{ id: "layer:youversion.leaf", name: "youversion.leaf", source: 'by human:dylan\n@ROM.8.1\n  mark gold\n', enabled: true }],
+  },
+  {
+    id: "c3",
+    message: "Re-import YouVersion v2",
+    timestampSec: 1734220000,
+    source: `${personalStudy}@PSA.23.1\n  mark gold\n`,
+    layers: [{ id: "layer:youversion.leaf", name: "youversion.leaf", source: 'by human:dylan\n@ROM.8.1\n  mark gold\n@JHN.3.16\n  mark blue\n', enabled: true }],
+  },
+];
+const yvHist = buildLayerHistoryGraph(
+  layerCommits,
+  "layer:youversion.leaf",
+  "youversion.leaf",
+  'by human:dylan\n@ROM.8.1\n  mark gold\n@JHN.3.16\n  mark blue\n',
+);
+assert(
+  yvHist.savedCommitCount === 2 && !yvHist.hasWorkingChanges && yvHist.commits.length === 2,
+  `buildLayerHistoryGraph extracts only commits where that layer changed (got ${yvHist.savedCommitCount} commits)`,
+);
+
+const mockCatalog: LibraryCatalog = {
+  version: 1,
+  bucket: "interleaf-library",
+  updatedAt: "2026-12-19T00:00:00Z",
+  totals: { packs: 2, files: 2, notes: 100, xrefs: 10, chains: 10, rawBytes: 1000, brBytes: 200, gzBytes: 300 },
+  packs: [
+    {
+      id: "westminster_confession_of_faith",
+      category: "creeds",
+      title: "Westminster Confession of Faith (1647)",
+      shortTitle: "Westminster Confession",
+      author: "Westminster Assembly",
+      by: "source:westminster-confession-of-faith",
+      description: "Confession proof-texts",
+      license: "Public Domain",
+      licenseUrl: null,
+      upstreamUrl: "https://example.com",
+      kind: "single",
+      notes: 100,
+      xrefs: 10,
+      chains: 10,
+      rawBytes: 1000,
+      brBytes: 200,
+      gzBytes: 300,
+      path: "creeds/westminster_confession_of_faith.leaf",
+    },
+    {
+      id: "john-calvin",
+      category: "commentaries",
+      title: "Calvin's Commentaries",
+      shortTitle: "Calvin's Commentaries",
+      author: "John Calvin",
+      by: "source:john-calvin",
+      description: "Commentaries",
+      license: "Public Domain",
+      licenseUrl: null,
+      upstreamUrl: "https://example.com",
+      kind: "sharded",
+      notes: 100,
+      xrefs: 0,
+      chains: 0,
+      rawBytes: 1000,
+      brBytes: 200,
+      gzBytes: 300,
+      path: "helloao/john-calvin.leaf",
+      books: {
+        ROM: { path: "helloao/john-calvin/ROM.leaf", notes: 50, xrefs: 0, chains: 0, rawBytes: 500, brBytes: 100, gzBytes: 150, sha256: "abc" },
+      },
+    },
+  ],
+};
+assert(
+  formatSpaceSourceLabel("westminster-confession-of-faith.leaf", mockCatalog) === "Westminster Confession" &&
+    formatSpaceSourceLabel("john-calvin-rom.leaf", mockCatalog) === "Calvin's Commentaries · Romans" &&
+    formatSourceActorLabel("westminster-confession-of-faith", mockCatalog) === "Westminster Confession",
+  "Library space and source actor labels format cleanly from catalog metadata",
 );
 
 console.log(`ALL GRAPH EXTENSION CHECKS PASSED (${checks} assertions).`);

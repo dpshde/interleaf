@@ -15,10 +15,12 @@ import {
   expandRefToVerses,
   humanRefLabel,
   parseRef,
+  refInScope,
   type Testament,
   type Translation,
 } from "../core/bible";
 import { computeLineDiff, type DiffLine } from "../core/diff";
+import { groupLoadedSpaces, type LibraryCatalog } from "../core/leaf-library";
 import { computeSemanticLeafDiff, hasSemanticLeafChanges } from "../core/workspace";
 import {
   parseDocument,
@@ -41,6 +43,14 @@ export type ProvenanceFilter = "all" | "trusted" | "ai" | "source";
 export type EdgeKindFilter = "all" | XrefEdgeKind;
 export type HopScope = "all" | "1" | "2";
 export type GraphDirection = "LR" | "TB";
+
+/** Default readable diagram budget so large imported library works stay crisp and legible in `pele`. */
+export const DEFAULT_GRAPH_MAX_NODES = 36;
+export const DEFAULT_GRAPH_MAX_EDGES = 60;
+/** Hard safety ceiling well below `pele`'s 50,000-character parser limit. */
+export const MAX_MERMAID_CHARS = 45_000;
+/** Files above this threshold use Rust `LayerIndexStore` book/chapter slicing before parsing. */
+export const LARGE_GRAPH_SOURCE_BYTES = 2_200_000;
 
 export interface XrefGraphEdge {
   readonly id: string;
@@ -71,6 +81,26 @@ export interface XrefGraphNode {
   readonly chains: readonly ChainDef[];
   readonly outgoing: readonly XrefGraphEdge[];
   readonly incoming: readonly XrefGraphEdge[];
+  /** Unbudgeted connections within the active scope so Inspector can walk beyond viewport limits. */
+  readonly allOutgoing: readonly XrefGraphEdge[];
+  readonly allIncoming: readonly XrefGraphEdge[];
+}
+
+export interface GraphBookSummary {
+  readonly code: string;
+  readonly name: string;
+  readonly count: number;
+}
+
+export interface GraphChapterSummary {
+  readonly ref: string;
+  readonly chapter: number;
+  readonly count: number;
+}
+
+export interface GraphChainSummary {
+  readonly name: string;
+  readonly count: number;
 }
 
 export interface XrefGraph {
@@ -80,12 +110,30 @@ export interface XrefGraph {
   readonly edges: readonly XrefGraphEdge[];
   readonly totalUnfilteredNodes: number;
   readonly totalUnfilteredEdges: number;
+  readonly totalScopeNodes: number;
+  readonly totalScopeEdges: number;
+  readonly truncated: boolean;
+  readonly budgetAnchorNodeId: string | null;
+  readonly isAnnotatedFallback: boolean;
+  readonly availableBooks: readonly GraphBookSummary[];
+  readonly availableChapters: readonly GraphChapterSummary[];
+  readonly availableChains: readonly GraphChainSummary[];
+  readonly availableEdgeKinds: readonly XrefEdgeKind[];
+  readonly allDocRefs: ReadonlySet<string>;
 }
 
 export interface XrefGraphFilter {
   readonly provenance: ProvenanceFilter;
   readonly focusNodeId: string | null;
   readonly hopScope: HopScope;
+  readonly edgeKind?: EdgeKindFilter;
+  readonly bookScope?: string | null;
+  readonly chapterScope?: string | null;
+  readonly chainName?: string | null;
+  readonly query?: string | null;
+  readonly includeIsolated?: boolean;
+  readonly maxNodes?: number;
+  readonly maxEdges?: number;
 }
 
 export interface CommitArtifactStats {
@@ -148,6 +196,47 @@ function compareRefsCanonical(a: string, b: string): number {
   return a.localeCompare(b);
 }
 
+/** Formats a clean human-readable display label for an imported `.leaf` space filename. */
+export function formatSpaceSourceLabel(filename: string, catalog: LibraryCatalog | null): string {
+  const grouped = groupLoadedSpaces(
+    [{ id: `tmp:${filename}`, name: filename, source: "", enabled: false }],
+    catalog,
+  );
+  const work = grouped[0]?.works[0];
+  const entry = work?.entries[0];
+  if (work) {
+    if (entry?.scopeLabel && entry.scopeLabel !== "Full work") {
+      return `${work.title} · ${entry.scopeLabel}`;
+    }
+    return work.title;
+  }
+  const stem = filename.trim().replace(/\.leaf$/i, "");
+  return (
+    stem
+      .split(/[-_\s]+/)
+      .filter(Boolean)
+      .map((w) => (w.length <= 4 && w === w.toUpperCase() && /[A-Z]/.test(w) ? w : w[0].toUpperCase() + w.slice(1)))
+      .join(" ") || filename
+  );
+}
+
+/** Formats a clean display name for a `source:` actor ID (e.g. `westminster-confession-of-faith`). */
+export function formatSourceActorLabel(actorId: string, catalog: LibraryCatalog | null = null): string {
+  const norm = actorId.trim().toLowerCase();
+  if (catalog) {
+    const byMatch = `source:${norm}`;
+    const pack = catalog.packs.find(
+      (p) => p.by.toLowerCase() === byMatch || p.id.replace(/_/g, "-").toLowerCase() === norm,
+    );
+    if (pack) return pack.shortTitle;
+  }
+  return norm
+    .split(/[-_]+/)
+    .filter(Boolean)
+    .map((w) => (w.length <= 3 && /^(tsk|kjv|bsb|ot|nt|wcf|wlc|gnt)$/i.test(w) ? w.toUpperCase() : w[0].toUpperCase() + w.slice(1)))
+    .join(" ");
+}
+
 export function classifyBlame(blame: Blame): NodeProvenance {
   if (blame.actorKind === "ai") return blame.status === "verified" ? "verified" : "ai";
   if (blame.actorKind === "source") return "source";
@@ -179,6 +268,33 @@ function pushMap<T>(map: Map<string, T[]>, key: string, item: T): void {
   else map.set(key, [item]);
 }
 
+function refBookCode(ref: string): string {
+  const dot = ref.indexOf(".");
+  return (dot > 0 ? ref.slice(0, dot) : ref).toUpperCase();
+}
+
+function refChapterNumber(ref: string): number | null {
+  const firstDot = ref.indexOf(".");
+  if (firstDot < 0) return null;
+  const rest = ref.slice(firstDot + 1);
+  const m = /^(\d+)/.exec(rest);
+  return m ? Number(m[1]) : null;
+}
+
+function refMatchesBook(ref: string, bookCode: string): boolean {
+  return refBookCode(ref) === bookCode;
+}
+
+function refMatchesChapter(ref: string, chapterScope: string): boolean {
+  const parsedScope = parseRef(chapterScope);
+  if (!parsedScope || parsedScope.chapter === null) return false;
+  if (refBookCode(ref) !== parsedScope.book) return false;
+  const parsed = parseRef(ref);
+  if (!parsed || parsed.chapter === null) return false;
+  const endCh = parsed.endChapter ?? parsed.chapter;
+  return parsedScope.chapter >= parsed.chapter && parsedScope.chapter <= endCh;
+}
+
 export function lookupPassageVerses(
   ref: string,
   translation: Translation = "BSB",
@@ -208,16 +324,21 @@ export function buildXrefGraph(
   const readsByRef = new Map<string, ReadArtifact[]>();
   const chainsByRef = new Map<string, ChainDef[]>();
   const blamesByRef = new Map<string, Blame[]>();
+  const annotatedRefs = new Set<string>();
+  const edgeKindPresence = new Set<XrefEdgeKind>();
 
   for (const art of doc.artifacts) {
     if (art.kind === "mark") {
       pushMap(marksByRef, art.ref, art);
       pushMap(blamesByRef, art.ref, art.blame);
+      annotatedRefs.add(art.ref);
     } else if (art.kind === "note") {
       pushMap(notesByRef, art.ref, art);
       pushMap(blamesByRef, art.ref, art.blame);
+      annotatedRefs.add(art.ref);
       art.inlineRefs.forEach((target, i) => {
         if (!target || target === art.ref) return;
+        edgeKindPresence.add("inline");
         allEdges.push({
           id: `inline:${art.line}:${i}:${art.ref}->${target}`,
           kind: "inline",
@@ -235,9 +356,11 @@ export function buildXrefGraph(
     } else if (art.kind === "read") {
       pushMap(readsByRef, art.ref, art);
       pushMap(blamesByRef, art.ref, art.blame);
+      annotatedRefs.add(art.ref);
     } else if (art.kind === "xref") {
       // `parseDocument` already compiles `chain` hops into `artifacts` with `id: "chain:..."`
       if (art.id.startsWith("chain:")) continue;
+      edgeKindPresence.add("xref");
       allEdges.push({
         id: `xref:${art.id}`,
         kind: "xref",
@@ -261,6 +384,7 @@ export function buildXrefGraph(
       pushMap(blamesByRef, r, ch.blame);
     }
     for (let i = 0; i < ch.refs.length - 1; i++) {
+      edgeKindPresence.add("chain");
       allEdges.push({
         id: `chain:${ch.line}:${i}:${ch.refs[i]}->${ch.refs[i + 1]}`,
         kind: "chain",
@@ -282,12 +406,128 @@ export function buildXrefGraph(
     unfilteredRefs.add(e.fromRef);
     unfilteredRefs.add(e.toRef);
   }
+  const allDocRefs = new Set<string>(unfilteredRefs);
+  for (const r of annotatedRefs) allDocRefs.add(r);
+
+  const normalizedBookScope = filter.bookScope?.trim().toUpperCase() || null;
+  const normalizedChapterScope = filter.chapterScope?.trim().toUpperCase() || null;
+  const effectiveBookForChapters =
+    normalizedBookScope ?? (normalizedChapterScope ? refBookCode(normalizedChapterScope) : null);
+
+  // Discover canonical books & chapters across the document (edges when present, else annotated refs)
+  const refsForScopes = unfilteredRefs.size > 0 ? unfilteredRefs : annotatedRefs;
+  const bookCounts = new Map<string, number>();
+  const chapterCounts = new Map<number, number>();
+  for (const r of refsForScopes) {
+    const b = refBookCode(r);
+    bookCounts.set(b, (bookCounts.get(b) ?? 0) + 1);
+    if (effectiveBookForChapters && b === effectiveBookForChapters) {
+      const ch = refChapterNumber(r);
+      if (ch !== null) chapterCounts.set(ch, (chapterCounts.get(ch) ?? 0) + 1);
+    }
+  }
+  const availableBooks: GraphBookSummary[] = [...bookCounts.entries()]
+    .map(([code, count]) => ({
+      code,
+      name: BOOK_BY_CODE.get(code)?.name ?? code,
+      count,
+    }))
+    .sort((a, b) => (BOOK_BY_CODE.get(a.code)?.order ?? 999) - (BOOK_BY_CODE.get(b.code)?.order ?? 999) || a.code.localeCompare(b.code));
+
+  const availableChapters: GraphChapterSummary[] = effectiveBookForChapters
+    ? [...chapterCounts.entries()]
+        .sort((a, b) => a[0] - b[0])
+        .map(([chapter, count]) => ({
+          ref: `${effectiveBookForChapters}.${chapter}`,
+          chapter,
+          count,
+        }))
+    : [];
+
+  // Discover available chains (narrowed to current book/chapter scope when active)
+  const availableChains: GraphChainSummary[] = [];
+  const seenChainNames = new Set<string>();
+  for (const ch of doc.chains) {
+    if (seenChainNames.has(ch.name)) continue;
+    if (normalizedChapterScope && !ch.refs.some((r) => refMatchesChapter(r, normalizedChapterScope))) continue;
+    if (!normalizedChapterScope && normalizedBookScope && !ch.refs.some((r) => refMatchesBook(r, normalizedBookScope))) {
+      continue;
+    }
+    seenChainNames.add(ch.name);
+    availableChains.push({ name: ch.name, count: ch.refs.length });
+  }
+
+  const availableEdgeKinds: XrefEdgeKind[] = (["xref", "chain", "inline"] as const).filter((k) =>
+    edgeKindPresence.has(k),
+  );
+
+  // Filter edges cleanly
+  const edgeKindFilter = filter.edgeKind ?? "all";
+  const chainFilter = filter.chainName?.trim() || null;
+  const rawQuery = filter.query?.trim() || "";
+  const queryLower = rawQuery.toLowerCase();
+  const queryParsedRef = rawQuery ? parseRef(rawQuery) : null;
+
+  const refMatchesQuery = (ref: string): boolean => {
+    if (!queryLower) return true;
+    if (ref.toLowerCase().includes(queryLower)) return true;
+    if (queryParsedRef && refInScope(ref, queryParsedRef.canonical)) return true;
+    if (humanRefLabel(ref).toLowerCase().includes(queryLower)) return true;
+    const bookName = BOOK_BY_CODE.get(refBookCode(ref))?.name;
+    if (bookName && bookName.toLowerCase().includes(queryLower)) return true;
+    const ms = marksByRef.get(ref);
+    if (ms) {
+      for (const m of ms) {
+        if (m.tags.some((t) => t.toLowerCase().includes(queryLower))) return true;
+        if (m.quote && m.quote.toLowerCase().includes(queryLower)) return true;
+      }
+    }
+    const ns = notesByRef.get(ref);
+    if (ns) {
+      for (const n of ns) {
+        if (n.tags.some((t) => t.toLowerCase().includes(queryLower))) return true;
+        if (n.text.toLowerCase().includes(queryLower)) return true;
+      }
+    }
+    const chs = chainsByRef.get(ref);
+    if (chs) {
+      for (const c of chs) {
+        if (c.name.toLowerCase().includes(queryLower)) return true;
+      }
+    }
+    return false;
+  };
 
   let filteredEdges = allEdges.filter((e) => {
-    if (filter.provenance === "all") return true;
-    const p = classifyBlame(e.blame);
-    if (filter.provenance === "trusted") return p === "human" || p === "verified";
-    return p === filter.provenance;
+    if (filter.provenance !== "all") {
+      const p = classifyBlame(e.blame);
+      if (filter.provenance === "trusted") {
+        if (p !== "human" && p !== "verified") return false;
+      } else if (p !== filter.provenance) {
+        return false;
+      }
+    }
+    if (edgeKindFilter !== "all" && e.kind !== edgeKindFilter) return false;
+    if (chainFilter && e.chainName !== chainFilter) return false;
+    if (normalizedChapterScope) {
+      if (!refMatchesChapter(e.fromRef, normalizedChapterScope) && !refMatchesChapter(e.toRef, normalizedChapterScope)) {
+        return false;
+      }
+    } else if (normalizedBookScope) {
+      if (!refMatchesBook(e.fromRef, normalizedBookScope) && !refMatchesBook(e.toRef, normalizedBookScope)) {
+        return false;
+      }
+    }
+    if (queryLower) {
+      const edgeSelfMatches =
+        (e.chainName && e.chainName.toLowerCase().includes(queryLower)) ||
+        e.rel.toLowerCase().includes(queryLower) ||
+        e.blame.by.toLowerCase().includes(queryLower);
+      if (!edgeSelfMatches && !refMatchesQuery(e.fromRef) && !refMatchesQuery(e.toRef)) {
+        return false;
+      }
+    }
+    return true;
   });
 
   if (filter.focusNodeId && filter.hopScope !== "all") {
@@ -318,24 +558,217 @@ export function buildXrefGraph(
     }
   }
 
-  const activeRefs = new Set<string>();
+  // Record unbudgeted scope adjacency in O(E) so Inspector always shows every real connection
+  const scopeRefs = new Set<string>();
+  const scopeOutgoingByRef = new Map<string, XrefGraphEdge[]>();
+  const scopeIncomingByRef = new Map<string, XrefGraphEdge[]>();
+  const scopeAdjEdgesByNodeId = new Map<string, XrefGraphEdge[]>();
+  const nodeIdToRef = new Map<string, string>();
+
   for (const e of filteredEdges) {
-    activeRefs.add(e.fromRef);
-    activeRefs.add(e.toRef);
+    scopeRefs.add(e.fromRef);
+    scopeRefs.add(e.toRef);
+    nodeIdToRef.set(e.fromNodeId, e.fromRef);
+    nodeIdToRef.set(e.toNodeId, e.toRef);
+    pushMap(scopeOutgoingByRef, e.fromRef, e);
+    if (e.bidirectional) pushMap(scopeOutgoingByRef, e.toRef, e);
+    pushMap(scopeIncomingByRef, e.toRef, e);
+    if (e.bidirectional) pushMap(scopeIncomingByRef, e.fromRef, e);
+    pushMap(scopeAdjEdgesByNodeId, e.fromNodeId, e);
+    if (e.toNodeId !== e.fromNodeId) pushMap(scopeAdjEdgesByNodeId, e.toNodeId, e);
+  }
+
+  let totalScopeNodes = scopeRefs.size;
+  const totalScopeEdges = filteredEdges.length;
+  let truncated = false;
+  let budgetAnchorNodeId: string | null = null;
+  let isAnnotatedFallback = false;
+
+  const maxNodes = filter.maxNodes;
+  const maxEdges = filter.maxEdges;
+
+  // Deterministic neighborhood budgeting when a large library scope exceeds clean render bounds
+  if (
+    filteredEdges.length > 0 &&
+    ((maxNodes !== undefined && scopeRefs.size > maxNodes) ||
+      (maxEdges !== undefined && filteredEdges.length > maxEdges))
+  ) {
+    const nodeLimit = maxNodes ?? scopeRefs.size;
+    const edgeLimit = maxEdges ?? filteredEdges.length;
+
+    const scoreAnchor = (nid: string): number => {
+      const ref = nodeIdToRef.get(nid) ?? "";
+      const deg = scopeAdjEdgesByNodeId.get(nid)?.length ?? 0;
+      const inChapter = normalizedChapterScope && refMatchesChapter(ref, normalizedChapterScope) ? 500 : 0;
+      const inBook = normalizedBookScope && refMatchesBook(ref, normalizedBookScope) ? 200 : 0;
+      const hasNotes = (notesByRef.get(ref)?.length ?? 0) > 0 ? 15 : 0;
+      const hasMarks = (marksByRef.get(ref)?.length ?? 0) > 0 ? 15 : 0;
+      return inChapter + inBook + hasNotes + hasMarks + deg * 4;
+    };
+
+    let anchorId: string | null =
+      filter.focusNodeId && scopeAdjEdgesByNodeId.has(filter.focusNodeId) ? filter.focusNodeId : null;
+    if (!anchorId) {
+      let bestScore = -1;
+      for (const nid of [...scopeAdjEdgesByNodeId.keys()].sort((a, b) =>
+        compareRefsCanonical(nodeIdToRef.get(a) ?? a, nodeIdToRef.get(b) ?? b),
+      )) {
+        const sc = scoreAnchor(nid);
+        if (sc > bestScore) {
+          bestScore = sc;
+          anchorId = nid;
+        }
+      }
+    }
+
+    if (anchorId) {
+      budgetAnchorNodeId = anchorId;
+      const keptNodes = new Set<string>();
+      const keptEdgeIds = new Set<string>();
+      const keptEdges: XrefGraphEdge[] = [];
+
+      const expandComponentFrom = (seedId: string) => {
+        keptNodes.add(seedId);
+        const queue: string[] = [seedId];
+        let head = 0;
+
+        while (head < queue.length && keptNodes.size < nodeLimit && keptEdges.length < edgeLimit) {
+          const cur = queue[head++];
+          const incident = [...(scopeAdjEdgesByNodeId.get(cur) ?? [])].sort((a, b) => {
+            const nbA = a.fromNodeId === cur ? a.toNodeId : a.fromNodeId;
+            const nbB = b.fromNodeId === cur ? b.toNodeId : b.fromNodeId;
+            const diff = scoreAnchor(nbB) - scoreAnchor(nbA);
+            if (diff !== 0) return diff;
+            return compareRefsCanonical(nodeIdToRef.get(nbA) ?? nbA, nodeIdToRef.get(nbB) ?? nbB);
+          });
+
+          for (const e of incident) {
+            if (keptEdges.length >= edgeLimit) break;
+            const nb = e.fromNodeId === cur ? e.toNodeId : e.fromNodeId;
+            if (!keptNodes.has(nb)) {
+              if (keptNodes.size >= nodeLimit) continue;
+              keptNodes.add(nb);
+              queue.push(nb);
+            }
+            if (!keptEdgeIds.has(e.id)) {
+              keptEdgeIds.add(e.id);
+              keptEdges.push(e);
+            }
+          }
+        }
+      };
+
+      expandComponentFrom(anchorId);
+
+      // If the anchor sits in a tiny disconnected component during broad browsing,
+      // include additional top-scoring components up to a readable cluster size.
+      if (filter.hopScope === "all" && keptNodes.size < Math.min(nodeLimit, 28) && keptEdges.length < edgeLimit) {
+        const rankedSeeds = [...scopeAdjEdgesByNodeId.keys()]
+          .filter((id) => !keptNodes.has(id))
+          .sort((a, b) => {
+            const diff = scoreAnchor(b) - scoreAnchor(a);
+            if (diff !== 0) return diff;
+            return compareRefsCanonical(nodeIdToRef.get(a) ?? a, nodeIdToRef.get(b) ?? b);
+          });
+        for (const seed of rankedSeeds) {
+          if (keptNodes.size >= nodeLimit || keptEdges.length >= edgeLimit) break;
+          if (keptNodes.has(seed)) continue;
+          expandComponentFrom(seed);
+        }
+      }
+
+      // Include any remaining induced edges among the already-selected nodes up to edgeLimit
+      if (keptEdges.length < edgeLimit) {
+        for (const e of filteredEdges) {
+          if (keptEdges.length >= edgeLimit) break;
+          if (keptNodes.has(e.fromNodeId) && keptNodes.has(e.toNodeId) && !keptEdgeIds.has(e.id)) {
+            keptEdgeIds.add(e.id);
+            keptEdges.push(e);
+          }
+        }
+      }
+
+      filteredEdges = keptEdges;
+      truncated = keptNodes.size < scopeRefs.size || keptEdges.length < totalScopeEdges;
+    }
+  }
+
+  let activeRefs: string[];
+  if (filteredEdges.length > 0) {
+    const refSet = new Set<string>();
+    for (const e of filteredEdges) {
+      refSet.add(e.fromRef);
+      refSet.add(e.toRef);
+    }
+    activeRefs = [...refSet].sort(compareRefsCanonical);
+  } else if (filter.includeIsolated && annotatedRefs.size > 0 && !chainFilter && edgeKindFilter === "all") {
+    // Notes/marks-only libraries (e.g. Tischendorf Notes, YouVersion highlights) surface annotated passages cleanly
+    const matchingIsolated: string[] = [];
+    for (const ref of annotatedRefs) {
+      if (filter.provenance !== "all") {
+        const p = mergeProvenance(blamesByRef.get(ref) ?? []);
+        if (filter.provenance === "trusted") {
+          if (p !== "human" && p !== "verified") continue;
+        } else if (p !== filter.provenance) {
+          continue;
+        }
+      }
+      if (normalizedChapterScope && !refMatchesChapter(ref, normalizedChapterScope)) continue;
+      if (!normalizedChapterScope && normalizedBookScope && !refMatchesBook(ref, normalizedBookScope)) continue;
+      if (queryLower && !refMatchesQuery(ref)) continue;
+      matchingIsolated.push(ref);
+    }
+    matchingIsolated.sort(compareRefsCanonical);
+    totalScopeNodes = matchingIsolated.length;
+    const isolatedLimit = maxNodes !== undefined ? Math.min(maxNodes, 32) : undefined;
+    if (isolatedLimit !== undefined && matchingIsolated.length > isolatedLimit) {
+      const focusIdx = filter.focusNodeId
+        ? matchingIsolated.findIndex((r) => refToNodeId(r) === filter.focusNodeId)
+        : -1;
+      const start =
+        focusIdx >= 0
+          ? Math.max(0, Math.min(focusIdx - Math.floor(isolatedLimit / 2), matchingIsolated.length - isolatedLimit))
+          : 0;
+      activeRefs = matchingIsolated.slice(start, start + isolatedLimit);
+      truncated = true;
+      budgetAnchorNodeId = activeRefs[focusIdx >= 0 ? focusIdx - start : 0]
+        ? refToNodeId(activeRefs[focusIdx >= 0 ? focusIdx - start : 0])
+        : null;
+    } else {
+      activeRefs = matchingIsolated;
+    }
+    isAnnotatedFallback = activeRefs.length > 0;
+  } else {
+    activeRefs = [];
+  }
+
+  // O(E) index of rendered edges per ref
+  const renderedOutgoingByRef = new Map<string, XrefGraphEdge[]>();
+  const renderedIncomingByRef = new Map<string, XrefGraphEdge[]>();
+  const renderedBlamesByRef = new Map<string, Blame[]>();
+  for (const e of filteredEdges) {
+    pushMap(renderedOutgoingByRef, e.fromRef, e);
+    if (e.bidirectional) pushMap(renderedOutgoingByRef, e.toRef, e);
+    pushMap(renderedIncomingByRef, e.toRef, e);
+    if (e.bidirectional) pushMap(renderedIncomingByRef, e.fromRef, e);
+    pushMap(renderedBlamesByRef, e.fromRef, e.blame);
+    pushMap(renderedBlamesByRef, e.toRef, e.blame);
   }
 
   const nodes: XrefGraphNode[] = [];
   const nodeById = new Map<string, XrefGraphNode>();
   const nodeByRef = new Map<string, XrefGraphNode>();
 
-  for (const ref of [...activeRefs].sort(compareRefsCanonical)) {
+  for (const ref of activeRefs) {
     const parsed = parseRef(ref);
-    const bookCode = parsed?.book ?? ref.split(".")[0] ?? "UNK";
+    const bookCode = parsed?.book ?? refBookCode(ref) ?? "UNK";
     const bookMeta = BOOK_BY_CODE.get(bookCode);
     const nodeId = refToNodeId(ref);
-    const outgoing = filteredEdges.filter((e) => e.fromRef === ref || (e.bidirectional && e.toRef === ref));
-    const incoming = filteredEdges.filter((e) => e.toRef === ref || (e.bidirectional && e.fromRef === ref));
-    const edgeBlames = filteredEdges.filter((e) => e.fromRef === ref || e.toRef === ref).map((e) => e.blame);
+    const outgoing = renderedOutgoingByRef.get(ref) ?? [];
+    const incoming = renderedIncomingByRef.get(ref) ?? [];
+    const allOutgoing = scopeOutgoingByRef.get(ref) ?? outgoing;
+    const allIncoming = scopeIncomingByRef.get(ref) ?? incoming;
+    const edgeBlames = renderedBlamesByRef.get(ref) ?? [];
 
     const node: XrefGraphNode = {
       nodeId,
@@ -352,6 +785,8 @@ export function buildXrefGraph(
       chains: chainsByRef.get(ref) ?? [],
       outgoing,
       incoming,
+      allOutgoing,
+      allIncoming,
     };
     nodes.push(node);
     nodeById.set(nodeId, node);
@@ -365,11 +800,24 @@ export function buildXrefGraph(
     edges: filteredEdges,
     totalUnfilteredNodes: unfilteredRefs.size,
     totalUnfilteredEdges: allEdges.length,
+    totalScopeNodes,
+    totalScopeEdges,
+    truncated,
+    budgetAnchorNodeId,
+    isAnnotatedFallback,
+    availableBooks,
+    availableChapters,
+    availableChains,
+    availableEdgeKinds,
+    allDocRefs,
   };
 }
 
 /** Picks the richest initial hub node (preferring loaded Scripture + marks/notes + degree). */
 export function pickDefaultXrefNodeId(graph: XrefGraph, translation: Translation = "BSB"): string | null {
+  if (graph.budgetAnchorNodeId && graph.nodeById.has(graph.budgetAnchorNodeId)) {
+    return graph.budgetAnchorNodeId;
+  }
   let best: XrefGraphNode | null = null;
   let bestScore = -1;
   for (const n of graph.nodes) {
@@ -389,17 +837,29 @@ export function emitXrefMermaid(
     readonly direction?: GraphDirection;
     readonly groupByBook?: boolean;
     readonly selectedNodeId?: string | null;
+    readonly maxChars?: number;
   } = {},
 ): string {
   const dir = options.direction ?? "LR";
   const groupByBook = options.groupByBook ?? true;
   const selectedId = options.selectedNodeId ?? null;
+  const charLimit = options.maxChars ?? MAX_MERMAID_CHARS;
   const lines: string[] = [`flowchart ${dir}`];
 
   if (graph.nodes.length === 0) {
-    lines.push(`  EMPTY["No cross-references match the active filter"]`);
+    lines.push(`  EMPTY["No passages match the active filter"]`);
     return lines.join("\n");
   }
+
+  // Detect uniform single-source library graphs so we don't repeat a 35-char source slug on every edge
+  const uniqueSources = new Set<string>();
+  let hasNonSourceEdge = false;
+  for (const e of graph.edges) {
+    const prov = classifyBlame(e.blame);
+    if (prov === "source") uniqueSources.add(e.blame.actorId);
+    else hasNonSourceEdge = true;
+  }
+  const omitRedundantSourceSlug = !hasNonSourceEdge && uniqueSources.size === 1;
 
   const nodeDecl = (n: XrefGraphNode): string => {
     const counts: string[] = [];
@@ -409,28 +869,78 @@ export function emitXrefMermaid(
     return `${n.nodeId}["${escapeMermaidQuoted(`${n.label}${meta}`)}"]`;
   };
 
+  let totalChars = lines[0].length;
+  const pushLine = (line: string): boolean => {
+    if (totalChars + line.length + 1 > charLimit) return false;
+    lines.push(line);
+    totalChars += line.length + 1;
+    return true;
+  };
+
+  const emittedNodeIds = new Set<string>();
+  const isEdgeLessGrid = graph.edges.length === 0 && graph.nodes.length > 1;
+  const gridCols = dir === "LR" ? 4 : 3;
+
+  const emitGridRows = (targetNodes: readonly XrefGraphNode[], indent: string): void => {
+    for (let i = 0; i < targetNodes.length; i += gridCols) {
+      const slice = targetNodes.slice(i, i + gridCols);
+      const rowExpr = slice.map((n) => nodeDecl(n)).join(" ~~~ ");
+      if (!pushLine(`${indent}${rowExpr}`)) break;
+      for (const n of slice) emittedNodeIds.add(n.nodeId);
+    }
+  };
+
   if (groupByBook) {
     const byBook = new Map<string, XrefGraphNode[]>();
     for (const n of graph.nodes) pushMap(byBook, n.book, n);
     for (const [bookCode, bookNodes] of byBook.entries()) {
-      lines.push(`  subgraph BK_${bookCode}["${escapeMermaidQuoted(`${bookNodes[0].bookName} (${bookNodes[0].testament})`)}"]`);
-      for (const n of bookNodes) lines.push(`    ${nodeDecl(n)}`);
-      lines.push("  end");
+      const headerLine = `  subgraph BK_${bookCode}["${escapeMermaidQuoted(`${bookNodes[0].bookName} (${bookNodes[0].testament})`)}"]`;
+      const estChars = headerLine.length + bookNodes.length * 48 + 12;
+      if (totalChars + estChars > charLimit - 2000 && emittedNodeIds.size > 0) break;
+      pushLine(headerLine);
+      if (isEdgeLessGrid) {
+        emitGridRows(bookNodes, "    ");
+      } else {
+        for (const n of bookNodes) {
+          if (!pushLine(`    ${nodeDecl(n)}`)) break;
+          emittedNodeIds.add(n.nodeId);
+        }
+      }
+      pushLine("  end");
     }
+  } else if (isEdgeLessGrid) {
+    emitGridRows(graph.nodes, "  ");
   } else {
-    for (const n of graph.nodes) lines.push(`  ${nodeDecl(n)}`);
+    for (const n of graph.nodes) {
+      if (!pushLine(`  ${nodeDecl(n)}`)) break;
+      emittedNodeIds.add(n.nodeId);
+    }
   }
 
   const seenEdges = new Set<string>();
+  const classReserve = emittedNodeIds.size * 38;
   for (const e of graph.edges) {
+    if (!emittedNodeIds.has(e.fromNodeId) || !emittedNodeIds.has(e.toNodeId)) continue;
     const prov = classifyBlame(e.blame);
     const key = `${e.fromNodeId}|${e.toNodeId}|${e.kind}|${e.rel}|${prov}|${e.bidirectional}`;
     if (seenEdges.has(key)) continue;
     seenEdges.add(key);
 
-    const lblParts = [e.kind === "chain" ? (e.rel === "see" ? "chain" : e.rel) : e.kind === "inline" ? "note link" : e.rel];
+    const baseLbl =
+      e.kind === "chain"
+        ? e.rel === "see"
+          ? "chain"
+          : e.rel
+        : e.kind === "inline"
+          ? "note"
+          : e.rel;
+    const lblParts = [baseLbl];
     if (prov === "ai") lblParts.push("AI");
-    else if (prov === "source") lblParts.push(e.blame.actorId);
+    else if (prov === "source" && !omitRedundantSourceSlug) {
+      const compactActor =
+        e.blame.actorId.length > 16 ? e.blame.actorId.slice(0, 15).trimEnd() + "…" : e.blame.actorId;
+      lblParts.push(compactActor);
+    }
 
     const arrow =
       e.kind === "chain"
@@ -443,12 +953,15 @@ export function emitXrefMermaid(
             ? "<-->"
             : "-->";
 
-    lines.push(`  ${e.fromNodeId} ${arrow}|"${escapeMermaidQuoted(lblParts.join(" · "))}"| ${e.toNodeId}`);
+    const edgeLine = `  ${e.fromNodeId} ${arrow}|"${escapeMermaidQuoted(lblParts.join(" · "))}"| ${e.toNodeId}`;
+    if (totalChars + edgeLine.length + 1 + classReserve > charLimit) break;
+    pushLine(edgeLine);
   }
 
   for (const n of graph.nodes) {
+    if (!emittedNodeIds.has(n.nodeId)) continue;
     const cls = selectedId === n.nodeId ? `node-${n.provenance},is-selected` : `node-${n.provenance}`;
-    lines.push(`  class ${n.nodeId} ${cls}`);
+    pushLine(`  class ${n.nodeId} ${cls}`);
   }
 
   return lines.join("\n");
@@ -519,6 +1032,17 @@ export function emitXrefJsonCanvas(graph: XrefGraph, translation: Translation = 
 }
 
 function summarizeDocStats(source: string): CommitArtifactStats {
+  if (source.length > LARGE_GRAPH_SOURCE_BYTES) {
+    let lines = 0;
+    let pos = 0;
+    while (pos < source.length) {
+      const nl = source.indexOf("\n", pos);
+      const end = nl < 0 ? source.length : nl;
+      if (end > pos) lines++;
+      pos = end + 1;
+    }
+    return { marks: 0, xrefs: 0, notes: 0, reads: 0, chains: 0, lines };
+  }
   const doc = parseDocument(source);
   let marks = 0;
   let xrefs = 0;
@@ -612,7 +1136,9 @@ export function buildHistoryGraph(
     const prevStats = prev
       ? nodes[i - 1].stats
       : { marks: 0, xrefs: 0, notes: 0, reads: 0, chains: 0, lines: 0 };
-    const diff = computeSemanticLeafDiff(prev ? prev.source : "", entry.source);
+    const skipHeavyDiff =
+      entry.source.length > LARGE_GRAPH_SOURCE_BYTES || (prev?.source.length ?? 0) > LARGE_GRAPH_SOURCE_BYTES;
+    const diff = skipHeavyDiff ? [] : computeSemanticLeafDiff(prev ? prev.source : "", entry.source);
 
     let addedLines = 0;
     let removedLines = 0;
@@ -651,6 +1177,68 @@ export function buildHistoryGraph(
   }
 
   return { commits: nodes, commitById, hasWorkingChanges, savedCommitCount: commits.length };
+}
+
+/**
+ * Extracts the real snapshot history of a specific imported `.leaf` space across
+ * saved workspace commits (filtering strictly to commits where that layer changed).
+ */
+export function buildLayerHistoryGraph(
+  workspaceCommits: readonly SavedCommit[],
+  layerId: string,
+  layerName: string,
+  currentSource: string,
+): HistoryGraph {
+  const normName = layerName.trim().toLowerCase();
+  const layerCommits: SavedCommit[] = [];
+  let prevLayerSource: string | null = null;
+  for (const c of workspaceCommits) {
+    const match = c.layers.find((l) => l.id === layerId || l.name.trim().toLowerCase() === normName);
+    if (!match) continue;
+    if (prevLayerSource !== null && match.source === prevLayerSource) continue;
+    prevLayerSource = match.source;
+    layerCommits.push({
+      id: `${c.id}:${layerId}`,
+      message: c.message,
+      timestampSec: c.timestampSec,
+      source: match.source,
+      layers: [],
+    });
+  }
+  // Avoid heavy semantic comparison on multi-megabyte immutable library layers
+  if (currentSource.length > LARGE_GRAPH_SOURCE_BYTES) {
+    const stats = summarizeDocStats(currentSource);
+    const node: HistoryCommitNode = {
+      commitId: "working",
+      rawId: layerId,
+      index: 0,
+      message: `${layerName} (reference snapshot)`,
+      timestampSec: layerCommits[layerCommits.length - 1]?.timestampSec ?? null,
+      isWorking: true,
+      isHead: false,
+      source: currentSource,
+      layers: [],
+      stats,
+      delta: {
+        addedLines: 0,
+        removedLines: 0,
+        changedRefs: [],
+        marksDelta: 0,
+        xrefsDelta: 0,
+        notesDelta: 0,
+        readsDelta: 0,
+        chainsDelta: 0,
+      },
+      diff: [],
+    };
+    return {
+      commits: [node],
+      commitById: new Map([[node.commitId, node]]),
+      hasWorkingChanges: false,
+      savedCommitCount: layerCommits.length,
+    };
+  }
+  return buildHistoryGraph(layerCommits, currentSource, []);
 }
 
 export function emitHistoryMermaid(

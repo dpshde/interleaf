@@ -47,6 +47,7 @@ import {
   consumeRawEscape,
   currentNavOrigin,
   getDerivedWorkspace,
+  graphUrlForModel,
   initialStreamFor,
   loadBooksForChapters,
   Msg,
@@ -646,7 +647,7 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
     }),
   FileDropHover: ($, { active }) => $.evolve({ fileDropActive: active }),
   OpenGraphView: ($, { tab }) => {
-    const url = tab === "history" ? "/graph?tab=history" : "/graph";
+    const url = graphUrlForModel($.model, tab);
     return $.run(persistCmd($.model), NavigateToUrl.make({ url }));
   },
   OpenRoute: ($, { url }) => $.run(persistCmd($.model), NavigateToUrl.make({ url })),

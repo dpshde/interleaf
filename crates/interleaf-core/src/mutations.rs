@@ -9,7 +9,7 @@ use crate::parser::{
     format_document, parse_document, parsed_document_from_json, ActorKind, Artifact, ParsedDocument,
 };
 use crate::query::{evaluate_query_with_index, lift_query, CorpusIndex};
-use crate::refs::{expand_ref_to_verses, parse_ref, ref_overlaps};
+use crate::refs::{expand_ref_to_verses, parse_ref, ref_overlaps, BOOKS};
 use crate::workspace::{
     combine_documents_to_source, normalize_tag, tag_from_filename, CombineOptions, LeafSourceFile,
     OrderMode,
@@ -2908,6 +2908,55 @@ impl LeafSpanIndex {
         self.first_chapter.clone().unwrap_or_default()
     }
 
+    pub fn scope_index_json(&self) -> String {
+        let mut out = String::with_capacity(self.books_present.len() * 48 + 64);
+        out.push_str("{\"totalBlocks\":");
+        push_json_usize(&mut out, self.total_blocks);
+        out.push_str(",\"extraCount\":");
+        push_json_usize(&mut out, self.extra_spans.len());
+        out.push_str(",\"books\":[");
+        let mut emitted_books = 0usize;
+        let mut seen: HashSet<&str> = HashSet::with_capacity(self.books_present.len());
+        let push_book = |out: &mut String, code: &str, emitted: &mut usize| {
+            let blocks = self.book_index.get(code).map_or(0, Vec::len);
+            if *emitted > 0 {
+                out.push(',');
+            }
+            *emitted += 1;
+            out.push_str("{\"code\":");
+            push_json_escaped(out, code);
+            out.push_str(",\"blocks\":");
+            push_json_usize(out, blocks);
+            out.push_str(",\"chapters\":[");
+            let mut first_ch = true;
+            let key_start = (code.to_string(), 0u16);
+            let key_end = (code.to_string(), u16::MAX);
+            for ((b, ch), _) in self.chapter_index.range(key_start..=key_end) {
+                if b == code {
+                    if !first_ch {
+                        out.push(',');
+                    }
+                    first_ch = false;
+                    push_json_usize(out, *ch as usize);
+                }
+            }
+            out.push_str("]}");
+        };
+        for book in BOOKS {
+            if self.books_present.contains(book.code) {
+                seen.insert(book.code);
+                push_book(&mut out, book.code, &mut emitted_books);
+            }
+        }
+        for code in &self.books_present {
+            if !seen.contains(code.as_str()) {
+                push_book(&mut out, code, &mut emitted_books);
+            }
+        }
+        out.push_str("]}");
+        out
+    }
+
     fn push_span(&self, out: &mut String, byte_start: usize, byte_end: usize) {
         let slice = &self.source[byte_start..byte_end];
         if !self.has_cr {
@@ -3091,6 +3140,12 @@ impl LayerIndexStore {
                 self.get(key)
                     .map(|idx| idx.first_chapter_for(current_book))
                     .unwrap_or_default()
+            }
+            "scopeIndex" => {
+                let key = val.get("layerKey").and_then(JsonVal::as_str).unwrap_or("");
+                self.get(key)
+                    .map(LeafSpanIndex::scope_index_json)
+                    .unwrap_or_else(|| r#"{"totalBlocks":0,"extraCount":0,"books":[]}"#.to_string())
             }
             "extractScoped" => {
                 let key = val.get("layerKey").and_then(JsonVal::as_str).unwrap_or("");
@@ -4063,6 +4118,7 @@ pub fn apply_mutation_json_with_corpus(raw: &str, corpus: Option<&CorpusIndex>) 
                 .unwrap_or("");
             first_chapter_in_source(source, current_book)
         }
+        "layerScopeIndex" => LeafSpanIndex::build(source.to_string()).scope_index_json(),
         "composeActiveRawScript" => {
             let scope_kind = val
                 .get("scopeKind")

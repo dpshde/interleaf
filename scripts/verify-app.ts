@@ -15,7 +15,7 @@ import { computeEditorIntelliSense, lineStartOffset, resolveRawRefPreview } from
 import { buildOmniEntries } from "../src/app/omnibox";
 import { rawEditorHistory } from "../src/app/script-find-mc";
 import { refAtTextOffset, urlAtTextOffset } from "../src/app/script-overlay";
-import { getDerivedWorkspace, splitTextWithUrls } from "../src/app/def";
+import { getDerivedWorkspace, graphUrlForModel, splitTextWithUrls } from "../src/app/def";
 import {
   FULL_PACK_BOOK_CODE,
   fullWorkOptionLabel,
@@ -2972,6 +2972,33 @@ assert(
   assert(
     deletedM.savedViews.length === 0 && deletedM.scriptScope === "all" && deletedM.activeViewId === null,
     "Deleting an active saved query view falls back cleanly to All scope",
+  );
+}
+
+// Verify Reader -> Graph View URL handoff carries active imported library space & chapter
+{
+  const urlPrimary = graphUrlForModel(
+    { layers: [{ id: "layer:quotingpassages.leaf", name: "quotingpassages.leaf", source: "", enabled: false }], primaryEnabled: true, currentChapter: "ROM.8" },
+    "xrefs",
+  );
+  assert(urlPrimary === "/graph?chapter=ROM.8", `Primary space Graph URL should carry chapter only (got ${urlPrimary})`);
+
+  const urlLibrary = graphUrlForModel(
+    { layers: [{ id: "layer:quotingpassages.leaf", name: "quotingpassages.leaf", source: "", enabled: true }], primaryEnabled: false, currentChapter: "ROM.8" },
+    "xrefs",
+  );
+  assert(
+    urlLibrary === "/graph?layer=quotingpassages.leaf&chapter=ROM.8",
+    `Active library space Graph URL must carry layer and chapter (got ${urlLibrary})`,
+  );
+
+  const urlHistory = graphUrlForModel(
+    { layers: [{ id: "layer:westminster-confession-of-faith.leaf", name: "westminster-confession-of-faith.leaf", source: "", enabled: true }], primaryEnabled: false, currentChapter: "GEN.1" },
+    "history",
+  );
+  assert(
+    urlHistory === "/graph?tab=history&layer=westminster-confession-of-faith.leaf&chapter=GEN.1",
+    `History Graph URL must preserve tab, layer, and chapter (got ${urlHistory})`,
   );
 }
 

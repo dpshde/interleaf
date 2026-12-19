@@ -2020,6 +2020,24 @@ rule "Tag Romans 8 marks"
             None,
         );
         assert!(idx_chap.contains("by source:geneva") && idx_chap.contains("Geneva commentary."));
+        let scope_idx = store.query_json(
+            r#"{"op":"scopeIndex","layerKey":"k:geneva"}"#,
+            None,
+        );
+        assert!(scope_idx.contains(r#""code":"ROM""#) && scope_idx.contains(r#""chapters":[8]"#));
+        let multi_scope = mutations::apply_mutation_json(
+            &format!(
+                r#"{{"op":"layerScopeIndex","source":{}}}"#,
+                {
+                    let mut esc = String::new();
+                    push_json_escaped(&mut esc, personal);
+                    esc
+                }
+            ),
+        );
+        let psa_pos = multi_scope.find(r#""code":"PSA""#).expect("PSA in scopeIndex");
+        let rom_pos = multi_scope.find(r#""code":"ROM""#).expect("ROM in scopeIndex");
+        assert!(psa_pos < rom_pos, "scopeIndex must order books canonically (PSA before ROM)");
         let idx_merged = store.query_json(
             &format!(
                 r#"{{"op":"composeActiveRaw","scopeKind":"chapter","scopeRef":"ROM.8","order":"canonical","files":[{{"name":"study.leaf","source":{}}},{{"name":"geneva.leaf","layerKey":"k:geneva"}}]}}"#,

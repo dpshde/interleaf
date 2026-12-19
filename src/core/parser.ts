@@ -500,6 +500,71 @@ export function extractBookScript(source: string, bookOrChapterRef: string): Cha
   return json ? (JSON.parse(json) as ChapterScriptSlice) : { text: "", lineMap: [], blockCount: 0 };
 }
 
+export interface LayerScopeBookInfo {
+  readonly code: string;
+  readonly blocks: number;
+  readonly chapters: readonly number[];
+}
+
+export interface LayerScopeIndex {
+  readonly totalBlocks: number;
+  readonly extraCount: number;
+  readonly books: readonly LayerScopeBookInfo[];
+}
+
+/**
+ * Zero-copy fast Rust scan returning all canonical books and chapters present in `source`
+ * (O(N) byte scan once per large layer, cached in Rust `LayerIndexStore`).
+ */
+export function getLayerScopeIndex(source: string): LayerScopeIndex {
+  const lk = ensureLayerIndexed(source);
+  const json = lk
+    ? callWasm("wasm_query_layer", JSON.stringify({ op: "scopeIndex", layerKey: lk }))
+    : callMutation({ op: "layerScopeIndex", source });
+  if (!json) return { totalBlocks: 0, extraCount: 0, books: [] };
+  try {
+    return JSON.parse(json) as LayerScopeIndex;
+  } catch {
+    return { totalBlocks: 0, extraCount: 0, books: [] };
+  }
+}
+
+/**
+ * Extracts a standalone `.leaf` slice (with header `title`/`v11n`/`by` and chains/rules)
+ * for a single book or chapter via Rust `LayerIndexStore`, avoiding full-file parsing on
+ * 40+ MB commentary layers.
+ */
+export function extractScopedLeafDocument(
+  source: string,
+  scopeKind: "book" | "chapter",
+  scopeRef: string,
+  includeChainsAndRules = true,
+): string {
+  if (!scopeRef.trim()) return "";
+  const lk = ensureLayerIndexed(source);
+  const json = lk
+    ? callWasm(
+        "wasm_query_layer",
+        JSON.stringify({
+          op: "extractScoped",
+          layerKey: lk,
+          scopeKind,
+          scopeRef,
+          includeHeader: true,
+          includeChainsAndRules,
+        }),
+      )
+    : callMutation({
+        op: "extractScopedScript",
+        source,
+        scopeKind,
+        scopeRef,
+        includeHeader: true,
+        includeChainsAndRules,
+      });
+  return json ? ((JSON.parse(json) as ChapterScriptSlice).text ?? "") : "";
+}
+
 /**
  * Zero-copy fast Rust extraction of a large read-only `.leaf` layer down to ONLY the
  * currently visible chapters (preserving header `by`/`v11n` plus book intros, chains, and rules).

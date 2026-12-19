@@ -2237,7 +2237,11 @@ export function renderScriptDrawer(
                   h.span.class("slip-dot").attr("aria-hidden", "true").children("·"),
                   h.a.class("slip-inline-btn").attr("href", "/docs").children("Docs"),
                   h.span.class("slip-dot").attr("aria-hidden", "true").children("·"),
-                  h.a.class("slip-inline-btn").attr("href", "/graph").children("Graph"),
+                  h.button
+                    .class("slip-inline-btn")
+                    .attr("type", "button")
+                    .on("click", Msg.OpenGraphView({ tab: "xrefs" }))
+                    .children("Graph"),
                 ),
               ),
             )

@@ -1251,6 +1251,20 @@ export function spaceDisplayName(filename: string): string {
   return words.length > 0 ? words.join(" ") : filename;
 }
 
+/** Builds a `/graph` URL carrying the currently open space & chapter from Reader into Graph View. */
+export function graphUrlForModel(
+  model: Pick<Model, "layers" | "primaryEnabled" | "currentChapter">,
+  tab: "xrefs" | "history" = "xrefs",
+): string {
+  const params = new URLSearchParams();
+  if (tab === "history") params.set("tab", "history");
+  const activeLayer = !model.primaryEnabled ? model.layers.find((l) => l.enabled) : null;
+  if (activeLayer) params.set("layer", activeLayer.name);
+  if (model.currentChapter) params.set("chapter", model.currentChapter);
+  const qs = params.toString();
+  return qs ? `/graph?${qs}` : "/graph";
+}
+
 export function sendTargetSpaces(
   layers: readonly OverlayLayer[],
   excludeSourceFile?: string | null,

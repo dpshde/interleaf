@@ -907,17 +907,24 @@ export interface ImportWasmOutcome {
 
 /**
  * Persists a separate `.leaf` layer non-destructively into the browser's IndexedDB
- * workspace (used by `/landing` so YouVersion OAuth imports are immediately saved as
- * a separate `youversion.leaf` file before opening the Reader).
+ * workspace (used by `/landing` and `/graph` so opened/imported layers are immediately
+ * synced to IndexedDB in MRU order and available across Reader & Graph).
  */
-export async function saveSeparateLeafLayerToIdb(name: string, source: string): Promise<string> {
+export async function saveSeparateLeafLayerToIdb(
+  name: string,
+  source: string,
+  options?: { readonly solo?: boolean },
+): Promise<string> {
   const cleanName = sanitizeLayerFilename(name);
   const existing = await loadIdbVault();
   const baseWs = existing?.workspace;
   const prevLayers = baseWs?.layers ?? [];
+  const others = prevLayers
+    .filter((l) => sanitizeLayerFilename(l.name) !== cleanName)
+    .map((l) => (options?.solo ? { ...l, enabled: false } : l));
   const nextLayers: SavedOverlayLayer[] = [
-    ...prevLayers.filter((l) => sanitizeLayerFilename(l.name) !== cleanName),
     { id: `layer:${cleanName}`, name: cleanName, source, enabled: true },
+    ...others,
   ];
   const nextWs: SavedWorkspace = baseWs
     ? { ...baseWs, layers: nextLayers }
@@ -935,6 +942,7 @@ export async function saveSeparateLeafLayerToIdb(name: string, source: string): 
         authorId: "",
         keybindings: {},
       };
+  writeFastBootMirror(nextWs);
   await saveIdbWorkspace(nextWs);
   return cleanName;
 }
@@ -1734,8 +1742,8 @@ export const NavigateToUrl = Command.make(
   "NavigateToUrl",
   { args: { url: Schema.String } },
   ({ url }) =>
-    Effect.sync(() => {
-      flushPendingSave();
+    Effect.promise(async () => {
+      await flushPendingSaveAsync();
       if (globalThis.window?.location) {
         globalThis.window.location.href = url;
       }

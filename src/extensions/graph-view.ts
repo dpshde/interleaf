@@ -2,24 +2,32 @@
  * Interleaf Graph View — Optional extra UI view mounted on `/graph`.
  *
  * Visualizes:
- *   1. Cross-references (`xref`, `chain`, inline `[[REF]]`) via Mermaid `flowchart` + `pele`
+ *   1. Cross-references (`xref`, `chain`, inline `[[REF]]`) & annotated passages via Mermaid `flowchart` + `pele`
  *   2. Version history (`SavedCommit[]`) via Mermaid `gitGraph` + `pele`
  *
- * Pure UI extension: reads parsed `.leaf` + saved commits via `storage.ts`,
- * memoizes derived graphs/diffs, lazily hydrates Scripture verses, and exports
- * plain open formats (Mermaid / pele.run, JSON Canvas `.canvas`, Git `.bundle`).
+ * Full support for Personal `.leaf` Workspace, all imported Spaces (`savedWorkspace.layers`),
+ * Interleaf's Open `.leaf` Library (Brotli-11 on R2), local file imports, 40+ MB Rust-indexed
+ * commentary slicing, and open-format exports (Mermaid / pele.run, JSON Canvas `.canvas`, Git `.bundle`).
  */
 
 import { register, render } from "pele/core";
 import flowchart from "pele/diagrams/flowchart";
 import gitGraph from "pele/diagrams/gitGraph";
 import { formatActorDisplay } from "../core/actor-display";
-import { humanRefLabel, parseRef, readerHrefForRef, splitTextWithAtRefs, type Translation } from "../core/bible";
+import {
+  BOOK_BY_CODE,
+  humanRefLabel,
+  parseRef,
+  readerHrefForRef,
+  splitTextWithAtRefs,
+  type Translation,
+} from "../core/bible";
 import { buildDiffHunks, styleLeafDiffLine, type DiffLine } from "../core/diff";
 import {
   fetchRemoteCommitLog,
   fetchRemoteFileAtRef,
   normalizeRepoFilePath,
+  sanitizeLayerFilename,
   type GitHubSyncConfig,
 } from "../core/github-sync";
 import {
@@ -28,15 +36,45 @@ import {
   saveCachedRemoteSnapshot,
   saveIdbGitHubConfig,
 } from "../core/idb-store";
-import { parseDocument, type MarkArtifact, type ParsedDocument } from "../core/parser";
-import { resolveCommitMessage } from "../core/workspace";
+import { importToLeaf } from "../core/importers";
+import {
+  bookDisplayName,
+  fetchLibraryCatalog,
+  fetchLibraryLeafSource,
+  formatCompactLicense,
+  formatLibraryBytes,
+  formatLibraryCounts,
+  FULL_PACK_BOOK_CODE,
+  fullWorkOptionLabel,
+  getCachedLibraryCatalog,
+  groupLoadedSpaces,
+  LIBRARY_CATEGORIES,
+  orderedPackBookCodes,
+  pickDefaultBookForPack,
+  resolveLibraryUrl,
+  resolvePackSelection,
+  SPACE_GROUP_PREVIEW_LIMIT,
+  type LibraryCatalog,
+  type LibraryCategory,
+  type LibraryPack,
+} from "../core/leaf-library";
+import {
+  extractScopedLeafDocument,
+  getLayerScopeIndex,
+  parseDocument,
+  type LayerScopeIndex,
+  type MarkArtifact,
+  type ParsedDocument,
+} from "../core/parser";
 import { PRESETS } from "../core/presets";
-import { loadFullBsbCorpus, loadKjvTranslation } from "../demo-provider";
+import { mergeDocuments, resolveCommitMessage } from "../core/workspace";
+import { loadBookBsb, loadBookKjv, loadFullBsbCorpus, loadKjvTranslation } from "../demo-provider";
 import {
   copyTextToClipboard,
   downloadBlobFile,
   exportGitBundleFile,
   loadSavedWorkspace,
+  saveSeparateLeafLayerToIdb,
   saveWorkspacePatch,
   type SavedCommit,
   type SavedOverlayLayer,
@@ -44,20 +82,28 @@ import {
 } from "../storage";
 import {
   buildHistoryGraph,
+  buildLayerHistoryGraph,
   buildXrefGraph,
   classifyBlame,
+  DEFAULT_GRAPH_MAX_EDGES,
+  DEFAULT_GRAPH_MAX_NODES,
   emitHistoryMermaid,
   emitXrefJsonCanvas,
   emitXrefMermaid,
+  formatSourceActorLabel,
+  formatSpaceSourceLabel,
+  LARGE_GRAPH_SOURCE_BYTES,
   lookupPassageVerses,
   pickDefaultXrefNodeId,
   refToNodeId,
+  type EdgeKindFilter,
   type GraphDirection,
   type HistoryCommitNode,
   type HistoryGraph,
   type HopScope,
   type ProvenanceFilter,
   type XrefGraph,
+  type XrefGraphEdge,
   type XrefGraphNode,
 } from "./graph-model";
 import "./graph-view.css";
@@ -65,16 +111,31 @@ import "./graph-view.css";
 register(flowchart, gitGraph);
 
 type ViewTab = "xrefs" | "history";
+type SpacesSheetTab = "spaces" | "library";
+
+const LAYER_SOURCE_PREFIX = "layer:";
+const LARGE_BOOK_AUTO_CHAPTER_BLOCKS = 160;
+const NOTE_COLLAPSE_CHARS = 900;
+const NOTES_INITIAL_VISIBLE = 5;
+const EDGES_INITIAL_VISIBLE = 18;
 
 interface ViewState {
   tab: ViewTab;
   sourceId: string;
+  overlayPersonal: boolean;
   theme: "paper" | "ink";
   translation: Translation;
   direction: GraphDirection;
   provenance: ProvenanceFilter;
+  edgeKind: EdgeKindFilter;
+  bookScope: string | null;
+  chapterScope: string | null;
+  userClearedBookChapter: boolean;
+  chainName: string | null;
+  query: string;
   hopScope: HopScope;
   selectedNodeId: string | null;
+  budgetCenterNodeId: string | null;
   selectedCommitId: string | null;
   showMermaidDrawer: boolean;
   showFullSnapshot: boolean;
@@ -85,6 +146,40 @@ interface ViewState {
   githubLoading: boolean;
   historySource: "local" | "github";
   userPickedHistorySource: boolean;
+  // Spaces & Open .leaf Library picker state
+  spacesOpen: boolean;
+  spacesTab: SpacesSheetTab;
+  spacesQuery: string;
+  spacesExpandedGroups: Set<string>;
+  libraryCatalog: LibraryCatalog | null;
+  libraryLoading: boolean;
+  libraryError: string | null;
+  libraryCategory: "all" | LibraryCategory;
+  librarySelectedBooks: Record<string, string>;
+  libraryDownloadingId: string | null;
+  // Context hints from URL / Reader
+  preferredChapter: string | null;
+  pendingLayerName: string | null;
+  pendingPackId: string | null;
+  pendingPackBook: string | null;
+  // Inspector local disclosures
+  expandedNoteIds: Set<string>;
+  showAllNotesForNode: string | null;
+  showAllEdgesKey: string | null;
+}
+
+interface ActiveSourceData {
+  readonly sourceId: string;
+  readonly kind: "workspace" | "layer" | "preset";
+  readonly label: string;
+  readonly filename: string;
+  readonly source: string;
+  readonly personalSource: string;
+  readonly layer: SavedOverlayLayer | null;
+  readonly layers: readonly SavedOverlayLayer[];
+  readonly commits: readonly SavedCommit[];
+  readonly isWorkspace: boolean;
+  readonly isLargeIndexed: boolean;
 }
 
 function el<K extends keyof HTMLElementTagNameMap>(
@@ -122,13 +217,48 @@ function svgIcon(pathD: string, size = 14): SVGSVGElement {
   return svg;
 }
 
+function layerSourceId(layerName: string): string {
+  return `${LAYER_SOURCE_PREFIX}${sanitizeLayerFilename(layerName)}`;
+}
+
+function findLayerBySourceId(
+  layers: readonly SavedOverlayLayer[],
+  sourceId: string,
+): SavedOverlayLayer | null {
+  if (!sourceId.startsWith(LAYER_SOURCE_PREFIX)) return null;
+  const target = sanitizeLayerFilename(sourceId.slice(LAYER_SOURCE_PREFIX.length));
+  return (
+    layers.find((l) => l.id === sourceId || sanitizeLayerFilename(l.name) === target) ?? null
+  );
+}
+
+function refBookCode(ref: string): string {
+  const dot = ref.indexOf(".");
+  return (dot > 0 ? ref.slice(0, dot) : ref).toUpperCase();
+}
+
+function pickInitialBookFromIndex(index: LayerScopeIndex, preferredBook: string | null): string | null {
+  if (index.books.length === 0) return null;
+  if (preferredBook && index.books.some((b) => b.code === preferredBook)) return preferredBook;
+  for (const fallback of ["ROM", "JHN", "MAT", "GEN", "PSA", "PHM"]) {
+    if (index.books.some((b) => b.code === fallback)) return fallback;
+  }
+  return index.books[0].code;
+}
+
 function appendTextWithAtRefs(
   parent: HTMLElement,
   text: string,
   onGraphRefClick?: (canonicalRef: string) => boolean,
+  openLayerName?: string | null,
 ): void {
   const wikiRe = /\[\[([^\]]+)\]\]/g;
   let lastIdx = 0;
+
+  const hrefFor = (canonical: string) => {
+    const base = readerHrefForRef(canonical);
+    return openLayerName ? `${base}&openLayer=${encodeURIComponent(openLayerName)}` : base;
+  };
 
   const appendPlainWithAt = (chunk: string) => {
     for (const part of splitTextWithAtRefs(chunk)) {
@@ -136,8 +266,8 @@ function appendTextWithAtRefs(
         parent.append(document.createTextNode(part.text));
       } else {
         const a = el("a", "gp-inline-ref", part.text);
-        a.href = readerHrefForRef(part.canonical);
-        a.title = `Open ${humanRefLabel(part.canonical)} in Reader`;
+        a.href = hrefFor(part.canonical);
+        a.title = `Jump to ${humanRefLabel(part.canonical)}`;
         if (onGraphRefClick) {
           a.onclick = (e) => {
             if (onGraphRefClick(part.canonical)) e.preventDefault();
@@ -154,7 +284,7 @@ function appendTextWithAtRefs(
     const parsed = parseRef(m[1].trim());
     if (parsed) {
       const a = el("a", "gp-inline-ref", humanRefLabel(parsed.canonical));
-      a.href = readerHrefForRef(parsed.canonical);
+      a.href = hrefFor(parsed.canonical);
       a.title = `${parsed.canonical} — jump to passage`;
       if (onGraphRefClick) {
         a.onclick = (e) => {
@@ -204,6 +334,7 @@ function appendFormattedNote(
   parent: HTMLElement,
   text: string,
   onGraphRefClick?: (canonicalRef: string) => boolean,
+  openLayerName?: string | null,
 ): void {
   const lines = text.replace(/\r\n/g, "\n").split("\n").filter((l) => l.trim().length > 0);
   const allBullets = lines.length > 0 && lines.every((l) => /^\s*[-*•]\s+/.test(l));
@@ -211,7 +342,7 @@ function appendFormattedNote(
     const ul = el("ul", "gp-note-list");
     for (const line of lines) {
       const li = el("li");
-      appendTextWithAtRefs(li, line.replace(/^\s*[-*•]\s+/, ""), onGraphRefClick);
+      appendTextWithAtRefs(li, line.replace(/^\s*[-*•]\s+/, ""), onGraphRefClick, openLayerName);
       ul.append(li);
     }
     parent.append(ul);
@@ -219,7 +350,7 @@ function appendFormattedNote(
   }
   for (const line of lines) {
     const p = el("p", "gp-note-para");
-    appendTextWithAtRefs(p, line.trim(), onGraphRefClick);
+    appendTextWithAtRefs(p, line.trim(), onGraphRefClick, openLayerName);
     parent.append(p);
   }
 }
@@ -243,16 +374,56 @@ export function mountGraphView(root: HTMLElement): void {
   const params = new URLSearchParams(window.location.search);
   const saved = loadSavedWorkspace();
   const matchedPreset = params.get("preset") ? PRESETS.find((p) => p.id === params.get("preset")) : null;
+  const urlLayerRaw = params.get("layer")?.trim() || null;
+  const urlLayerNorm = urlLayerRaw ? sanitizeLayerFilename(urlLayerRaw) : null;
+  const urlPackId = params.get("pack")?.trim() || null;
+  const urlBookRaw = params.get("book")?.trim().toUpperCase() || null;
+  const urlChapterRaw = params.get("chapter")?.trim().toUpperCase() || null;
+  const urlRefRaw = params.get("ref")?.trim() || null;
+  const parsedUrlRef = urlRefRaw ? parseRef(urlRefRaw) : null;
+  const parsedUrlChapter = urlChapterRaw ? parseRef(urlChapterRaw) : null;
+
+  const initialLayers = saved?.layers ?? [];
+  const matchedUrlLayer = urlLayerNorm
+    ? initialLayers.find((l) => sanitizeLayerFilename(l.name) === urlLayerNorm)
+    : null;
+  const activeSavedLayer = !matchedPreset && !urlLayerNorm ? initialLayers.find((l) => l.enabled) ?? null : null;
+
+  const initialSourceId = matchedPreset
+    ? matchedPreset.id
+    : matchedUrlLayer
+      ? layerSourceId(matchedUrlLayer.name)
+      : activeSavedLayer
+        ? layerSourceId(activeSavedLayer.name)
+        : saved?.source?.trim()
+          ? "workspace"
+          : PRESETS[0].id;
+
+  const preferredChapter =
+    (parsedUrlRef && parsedUrlRef.chapter !== null ? `${parsedUrlRef.book}.${parsedUrlRef.chapter}` : null) ??
+    (parsedUrlChapter && parsedUrlChapter.chapter !== null
+      ? `${parsedUrlChapter.book}.${parsedUrlChapter.chapter}`
+      : null) ??
+    saved?.currentChapter ??
+    null;
 
   const state: ViewState = {
     tab: params.get("tab") === "history" ? "history" : "xrefs",
-    sourceId: matchedPreset ? matchedPreset.id : saved?.source?.trim() ? "workspace" : PRESETS[0].id,
+    sourceId: initialSourceId,
+    overlayPersonal: false,
     theme: saved?.theme === "ink" ? "ink" : "paper",
     translation: saved?.translation === "KJV" ? "KJV" : "BSB",
     direction: "LR",
     provenance: "all",
+    edgeKind: "all",
+    bookScope: urlBookRaw && BOOK_BY_CODE.has(urlBookRaw) ? urlBookRaw : null,
+    chapterScope: null,
+    userClearedBookChapter: false,
+    chainName: null,
+    query: "",
     hopScope: "all",
-    selectedNodeId: params.get("ref") ? refToNodeId(params.get("ref")!) : null,
+    selectedNodeId: parsedUrlRef ? refToNodeId(parsedUrlRef.canonical) : urlRefRaw ? refToNodeId(urlRefRaw) : null,
+    budgetCenterNodeId: parsedUrlRef ? refToNodeId(parsedUrlRef.canonical) : urlRefRaw ? refToNodeId(urlRefRaw) : null,
     selectedCommitId: null,
     showMermaidDrawer: false,
     showFullSnapshot: false,
@@ -263,16 +434,36 @@ export function mountGraphView(root: HTMLElement): void {
     githubLoading: false,
     historySource: "local",
     userPickedHistorySource: false,
+    spacesOpen: false,
+    spacesTab: "spaces",
+    spacesQuery: "",
+    spacesExpandedGroups: new Set<string>(),
+    libraryCatalog: getCachedLibraryCatalog(),
+    libraryLoading: false,
+    libraryError: null,
+    libraryCategory: "all",
+    librarySelectedBooks: {},
+    libraryDownloadingId: null,
+    preferredChapter,
+    pendingLayerName: urlLayerNorm && !matchedUrlLayer ? urlLayerNorm : null,
+    pendingPackId: urlPackId,
+    pendingPackBook: urlBookRaw,
+    expandedNoteIds: new Set<string>(),
+    showAllNotesForNode: null,
+    showAllEdgesKey: null,
   };
 
-  // Memoization caches so clicking nodes/commits is O(1)
-  let cachedDocSrc = "";
+  // Memoization caches so clicking nodes/commits and switching scopes stay O(1) / sub-20ms
+  let cachedScopeIndexSrc = "";
+  let cachedScopeIndex: LayerScopeIndex | null = null;
+  let cachedDocKey = "";
   let cachedDoc: ParsedDocument | null = null;
   let cachedXrefKey = "";
   let cachedXrefGraph: XrefGraph | null = null;
   let cachedHistKey = "";
   let cachedHistGraph: HistoryGraph | null = null;
   let lastGraphRenderKey = "";
+  const requestedBooks = new Set<string>();
 
   // Pan & zoom canvas state
   let panX = 0;
@@ -285,6 +476,7 @@ export function mountGraphView(root: HTMLElement): void {
   let toastEl: HTMLDivElement | null = null;
   let zoomReadoutEl: HTMLButtonElement | null = null;
   let dirBtnEl: HTMLButtonElement | null = null;
+  let searchDebounceTimer: number | null = null;
 
   const shell = el("div", `gp-shell theme-${state.theme}`);
   const topbar = el("header", "gp-topbar");
@@ -292,6 +484,8 @@ export function mountGraphView(root: HTMLElement): void {
   const canvasCol = el("section", "gp-canvas-col");
   const toolbar = el("div", "gp-toolbar");
   const stageWrap = el("div", "gp-stage-wrap");
+  const scopeNotice = el("div", "gp-scope-notice");
+  scopeNotice.style.display = "none";
   const stageViewport = el("div", "gp-stage-viewport");
   const stageCanvas = el("div", "gp-stage-canvas");
   stageViewport.appendChild(stageCanvas);
@@ -300,15 +494,192 @@ export function mountGraphView(root: HTMLElement): void {
   const mermaidDrawer = el("div", "gp-mermaid-drawer");
   const inspector = el("aside", "gp-inspector");
 
-  stageWrap.append(stageViewport, zoomControls);
+  // Anchored Spaces & Open .leaf Library popover
+  const spacesBackdrop = el("div", "gp-spaces-backdrop");
+  spacesBackdrop.style.display = "none";
+  const spacesPopover = el("div", "gp-spaces-sheet");
+  spacesPopover.setAttribute("role", "dialog");
+  spacesPopover.setAttribute("aria-label", "Spaces and Open Library");
+  spacesPopover.style.display = "none";
+
+  // Hidden file input for local `+ Import` right inside Graph View
+  const fileInput = el("input");
+  fileInput.type = "file";
+  fileInput.accept = ".leaf,.md,.markdown,.txt,.csv,.tsv,.json,.jsonl,.ndjson,.html,.htm";
+  fileInput.style.display = "none";
+
+  stageWrap.append(scopeNotice, stageViewport, zoomControls);
   canvasCol.append(toolbar, stageWrap, footerBar, mermaidDrawer);
   main.append(canvasCol, inspector);
-  shell.append(topbar, main);
+  shell.append(topbar, main, spacesBackdrop, spacesPopover, fileInput);
   root.innerHTML = "";
   root.appendChild(shell);
 
   const patchWorkspace = (patch: Partial<SavedWorkspace>) => {
     state.savedWorkspace = saveWorkspacePatch(patch, PRESETS[0].source, PRESETS[0].chapter, state.savedWorkspace);
+  };
+
+  const resetScopeForNewSource = () => {
+    state.bookScope = null;
+    state.chapterScope = null;
+    state.userClearedBookChapter = false;
+    state.chainName = null;
+    state.query = "";
+    state.provenance = "all";
+    state.edgeKind = "all";
+    state.hopScope = "all";
+    state.selectedNodeId = null;
+    state.budgetCenterNodeId = null;
+    state.selectedCommitId = null;
+    state.showFullSnapshot = false;
+    state.expandedNoteIds.clear();
+    state.showAllNotesForNode = null;
+    state.showAllEdgesKey = null;
+  };
+
+  const showToast = (msg: string) => {
+    if (!toastEl) {
+      toastEl = el("div", "gp-toast");
+      document.body.appendChild(toastEl);
+    }
+    toastEl.textContent = msg;
+    toastEl.style.display = "block";
+    if (toastTimer !== null) window.clearTimeout(toastTimer);
+    toastTimer = window.setTimeout(() => {
+      if (toastEl) toastEl.style.display = "none";
+    }, 2600);
+  };
+
+  const ensureLibraryCatalogLoaded = (force = false) => {
+    if (!force && (state.libraryCatalog || state.libraryLoading)) return;
+    state.libraryLoading = true;
+    state.libraryError = null;
+    if (state.spacesOpen) renderSpacesSheet();
+    void fetchLibraryCatalog(force)
+      .then((catalog) => {
+        state.libraryCatalog = catalog;
+        state.libraryLoading = false;
+        state.libraryError = null;
+        renderTopbar();
+        if (state.spacesOpen) refreshSpacesSheetPreservingFocus();
+        // Handle deep-linked `?pack=<packId>&book=<BOOK>` if present
+        if (state.pendingPackId) {
+          const packId = state.pendingPackId;
+          const reqBook = state.pendingPackBook;
+          state.pendingPackId = null;
+          state.pendingPackBook = null;
+          const pack = catalog.packs.find((p) => p.id === packId);
+          if (pack) {
+            const chosenBook =
+              pack.kind === "sharded"
+                ? reqBook && (reqBook === FULL_PACK_BOOK_CODE || pack.books?.[reqBook])
+                  ? reqBook
+                  : pickDefaultBookForPack(pack, state.preferredChapter?.split(".")[0] ?? null)
+                : null;
+            const sel = resolvePackSelection(pack, chosenBook);
+            if (sel) {
+              const existing = (state.savedWorkspace?.layers ?? []).find(
+                (l) => sanitizeLayerFilename(l.name) === sanitizeLayerFilename(sel.filename),
+              );
+              if (existing) {
+                state.sourceId = layerSourceId(existing.name);
+                resetScopeForNewSource();
+                renderAll();
+              } else {
+                void openLibraryPack(pack, sel);
+              }
+            }
+          }
+        }
+      })
+      .catch((err) => {
+        state.libraryLoading = false;
+        state.libraryError = err instanceof Error ? err.message : "Could not load Open .leaf Library.";
+        if (state.spacesOpen) refreshSpacesSheetPreservingFocus();
+      });
+  };
+
+  const openLibraryPack = async (
+    pack: LibraryPack,
+    sel: NonNullable<ReturnType<typeof resolvePackSelection>>,
+  ) => {
+    state.libraryDownloadingId = pack.id;
+    state.libraryError = null;
+    if (state.spacesOpen) renderSpacesSheet();
+    try {
+      const raw = await fetchLibraryLeafSource(sel.path);
+      const normalized = raw.endsWith("\n") ? raw : `${raw}\n`;
+      const savedName = await saveSeparateLeafLayerToIdb(sel.filename, normalized, { solo: true });
+      const prevLayers = state.savedWorkspace?.layers ?? [];
+      const others = prevLayers
+        .filter((l) => sanitizeLayerFilename(l.name) !== savedName)
+        .map((l) => ({ ...l, enabled: false }));
+      const nextLayers: SavedOverlayLayer[] = [
+        { id: `layer:${savedName}`, name: savedName, source: normalized, enabled: true },
+        ...others,
+      ];
+      state.savedWorkspace = {
+        ...(state.savedWorkspace ?? {}),
+        layers: nextLayers,
+      };
+      state.sourceId = layerSourceId(savedName);
+      state.overlayPersonal = false;
+      state.libraryDownloadingId = null;
+      state.spacesOpen = false;
+      resetScopeForNewSource();
+      showToast(`Opened ${sel.label}`);
+      renderAll();
+    } catch (err) {
+      state.libraryDownloadingId = null;
+      state.libraryError = err instanceof Error ? err.message : `Could not load ${sel.label}.`;
+      if (state.spacesOpen) renderSpacesSheet();
+    }
+  };
+
+  fileInput.onchange = () => {
+    const file = fileInput.files?.[0];
+    fileInput.value = "";
+    if (!file) return;
+    void file.text().then(async (content) => {
+      if (!content.trim()) {
+        showToast(`"${file.name}" is empty`);
+        return;
+      }
+      try {
+        const res = importToLeaf(content, { filename: file.name });
+        const total = res.importedMarks + res.importedNotes + res.importedXrefs + res.importedReads;
+        const hasLeafStruct =
+          res.format === "leaf" && /^\s*(rule\b|chain\b|@[1-3]?[A-Z]{2,3}\.\d+)/m.test(res.source);
+        if (total === 0 && !hasLeafStruct) {
+          showToast(`No study artifacts detected in "${file.name}"`);
+          return;
+        }
+        const baseName = file.name.endsWith(".leaf")
+          ? file.name
+          : `${file.name.replace(/\.[^.]+$/, "")}.leaf`;
+        const savedName = await saveSeparateLeafLayerToIdb(baseName, res.source, { solo: true });
+        const prevLayers = state.savedWorkspace?.layers ?? [];
+        const others = prevLayers
+          .filter((l) => sanitizeLayerFilename(l.name) !== savedName)
+          .map((l) => ({ ...l, enabled: false }));
+        const nextLayers: SavedOverlayLayer[] = [
+          { id: `layer:${savedName}`, name: savedName, source: res.source, enabled: true },
+          ...others,
+        ];
+        state.savedWorkspace = {
+          ...(state.savedWorkspace ?? {}),
+          layers: nextLayers,
+        };
+        state.sourceId = layerSourceId(savedName);
+        state.overlayPersonal = false;
+        state.spacesOpen = false;
+        resetScopeForNewSource();
+        showToast(`Imported ${savedName} (${total || "valid"} artifacts)`);
+        renderAll();
+      } catch (err) {
+        showToast(`Import failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    });
   };
 
   let githubHistoryStarted = false;
@@ -366,19 +737,6 @@ export function mountGraphView(root: HTMLElement): void {
     })();
   };
 
-  const showToast = (msg: string) => {
-    if (!toastEl) {
-      toastEl = el("div", "gp-toast");
-      document.body.appendChild(toastEl);
-    }
-    toastEl.textContent = msg;
-    toastEl.style.display = "block";
-    if (toastTimer !== null) window.clearTimeout(toastTimer);
-    toastTimer = window.setTimeout(() => {
-      if (toastEl) toastEl.style.display = "none";
-    }, 2400);
-  };
-
   const applyTransform = () => {
     stageCanvas.style.transform = `translate3d(${panX.toFixed(1)}px, ${panY.toFixed(1)}px, 0) scale(${scale.toFixed(4)})`;
     stageWrap.style.backgroundPosition = `${panX.toFixed(1)}px ${panY.toFixed(1)}px`;
@@ -416,58 +774,204 @@ export function mountGraphView(root: HTMLElement): void {
     applyTransform();
   };
 
-  const getActiveSourceData = (): {
-    source: string;
-    layers: readonly SavedOverlayLayer[];
-    commits: readonly SavedCommit[];
-    isWorkspace: boolean;
-  } => {
-    if (state.sourceId === "workspace" && state.savedWorkspace?.source) {
+  const getActiveSourceData = (): ActiveSourceData => {
+    const layers = state.savedWorkspace?.layers ?? [];
+    const personalSource = state.savedWorkspace?.source ?? "";
+
+    if (state.sourceId.startsWith(LAYER_SOURCE_PREFIX)) {
+      const layer = findLayerBySourceId(layers, state.sourceId);
+      if (layer) {
+        return {
+          sourceId: state.sourceId,
+          kind: "layer",
+          label: formatSpaceSourceLabel(layer.name, state.libraryCatalog),
+          filename: layer.name,
+          source: layer.source,
+          personalSource,
+          layer,
+          layers,
+          commits: state.savedWorkspace?.commits ?? [],
+          isWorkspace: false,
+          isLargeIndexed: layer.source.length > LARGE_GRAPH_SOURCE_BYTES,
+        };
+      }
+    }
+
+    if (state.sourceId === "workspace" && personalSource.trim()) {
       const useGitHub = state.historySource === "github" && state.githubCommits.length > 0;
       return {
-        source: state.savedWorkspace.source,
-        layers: state.savedWorkspace.layers ?? [],
-        commits: useGitHub ? state.githubCommits : (state.savedWorkspace.commits ?? []),
+        sourceId: "workspace",
+        kind: "workspace",
+        label: "My notes",
+        filename: "study.leaf",
+        source: personalSource,
+        personalSource,
+        layer: null,
+        layers,
+        commits: useGitHub ? state.githubCommits : (state.savedWorkspace?.commits ?? []),
         isWorkspace: true,
+        isLargeIndexed: personalSource.length > LARGE_GRAPH_SOURCE_BYTES,
       };
     }
+
     const preset = PRESETS.find((p) => p.id === state.sourceId) ?? PRESETS[0];
-    return { source: preset.source, layers: [], commits: [], isWorkspace: false };
+    return {
+      sourceId: preset.id,
+      kind: "preset",
+      label: preset.label,
+      filename: `${preset.id}.leaf`,
+      source: preset.source,
+      personalSource,
+      layer: null,
+      layers: [],
+      commits: [],
+      isWorkspace: false,
+      isLargeIndexed: false,
+    };
   };
 
-  const getParsedDoc = (source: string): ParsedDocument => {
-    if (cachedDoc && cachedDocSrc === source) return cachedDoc;
-    cachedDocSrc = source;
-    cachedDoc = parseDocument(source);
-    return cachedDoc;
+  const getScopeIndexForLargeSource = (source: string): LayerScopeIndex => {
+    if (cachedScopeIndex && cachedScopeIndexSrc === source) return cachedScopeIndex;
+    cachedScopeIndexSrc = source;
+    cachedScopeIndex = getLayerScopeIndex(source);
+    return cachedScopeIndex;
   };
 
-  const getXrefGraph = (source: string): XrefGraph => {
-    const focus = state.hopScope === "all" ? "" : (state.selectedNodeId ?? "");
-    const key = `${source.length}|${source.slice(0, 64)}|${state.provenance}|${state.hopScope}|${focus}`;
-    if (cachedXrefGraph && cachedXrefKey === key && cachedDocSrc === source) return cachedXrefGraph;
-    const g = buildXrefGraph(getParsedDoc(source), {
+  /** Ensures large >2.2 MB library layers always have a concrete book (and chapter when huge) before parsing. */
+  const ensureLargeLayerScope = (data: ActiveSourceData): LayerScopeIndex | null => {
+    if (!data.isLargeIndexed) return null;
+    const idx = getScopeIndexForLargeSource(data.source);
+    if (idx.books.length === 0) return idx;
+    const preferredBook = state.preferredChapter ? refBookCode(state.preferredChapter) : null;
+    if (!state.bookScope || !idx.books.some((b) => b.code === state.bookScope)) {
+      state.bookScope = pickInitialBookFromIndex(idx, preferredBook);
+      state.chapterScope = null;
+    }
+    const bookInfo = idx.books.find((b) => b.code === state.bookScope) ?? idx.books[0];
+    if (
+      bookInfo &&
+      bookInfo.chapters.length > 1 &&
+      !state.chapterScope &&
+      !state.userClearedBookChapter &&
+      bookInfo.blocks > LARGE_BOOK_AUTO_CHAPTER_BLOCKS
+    ) {
+      const prefChMatch =
+        state.preferredChapter && refBookCode(state.preferredChapter) === bookInfo.code
+          ? Number(state.preferredChapter.split(".")[1])
+          : NaN;
+      const chosenCh =
+        Number.isFinite(prefChMatch) && bookInfo.chapters.includes(prefChMatch)
+          ? prefChMatch
+          : bookInfo.chapters[0];
+      state.chapterScope = `${bookInfo.code}.${chosenCh}`;
+    }
+    return idx;
+  };
+
+  const getParsedDocForSource = (data: ActiveSourceData): ParsedDocument => {
+    const scopeIdx = ensureLargeLayerScope(data);
+    const useOverlay =
+      data.kind === "layer" && state.overlayPersonal && data.personalSource.trim().length > 0;
+
+    let effectiveSource = data.source;
+    let sliceTag = "full";
+    if (data.isLargeIndexed && scopeIdx && state.bookScope) {
+      if (state.chapterScope) {
+        effectiveSource = extractScopedLeafDocument(data.source, "chapter", state.chapterScope, true);
+        sliceTag = `ch:${state.chapterScope}`;
+      } else {
+        effectiveSource = extractScopedLeafDocument(data.source, "book", state.bookScope, true);
+        sliceTag = `bk:${state.bookScope}`;
+      }
+    }
+
+    const docKey = `${data.sourceId}|${data.source.length}|${sliceTag}|ov:${useOverlay ? data.personalSource.length : 0}`;
+    if (cachedDoc && cachedDocKey === docKey) return cachedDoc;
+
+    let parsed: ParsedDocument;
+    if (useOverlay) {
+      const personalSlice =
+        data.isLargeIndexed && state.chapterScope
+          ? extractScopedLeafDocument(data.personalSource, "chapter", state.chapterScope, true)
+          : data.isLargeIndexed && state.bookScope
+            ? extractScopedLeafDocument(data.personalSource, "book", state.bookScope, true)
+            : data.personalSource;
+      const files: { readonly name: string; readonly source: string }[] = [];
+      if (personalSlice.trim()) files.push({ name: "study.leaf", source: personalSlice });
+      if (effectiveSource.trim()) files.push({ name: data.filename, source: effectiveSource });
+      parsed = files.length > 0 ? mergeDocuments(files) : parseDocument("");
+    } else {
+      parsed = parseDocument(effectiveSource);
+    }
+
+    cachedDocKey = docKey;
+    cachedDoc = parsed;
+    return parsed;
+  };
+
+  const getXrefGraph = (data: ActiveSourceData): XrefGraph => {
+    const doc = getParsedDocForSource(data);
+    // When viewing a Rust-sliced large layer, the slice is already scoped to book/chapter
+    const effectiveBookScope = data.isLargeIndexed ? null : state.bookScope;
+    const effectiveChapterScope = data.isLargeIndexed ? null : state.chapterScope;
+    // If no explicit center node is chosen yet, gently prefer a node in the user's current Reader chapter
+    let effectiveCenterId = state.budgetCenterNodeId;
+    if (!effectiveCenterId && state.preferredChapter && !effectiveBookScope && !effectiveChapterScope && !state.query.trim()) {
+      const prefPrefix = `${state.preferredChapter}.`;
+      for (const art of doc.artifacts) {
+        const ref = art.kind === "xref" ? art.from : art.ref;
+        if (ref === state.preferredChapter || ref.startsWith(prefPrefix)) {
+          effectiveCenterId = refToNodeId(ref);
+          break;
+        }
+      }
+    }
+    const key = [
+      cachedDocKey,
+      state.provenance,
+      state.edgeKind,
+      effectiveBookScope ?? "",
+      effectiveChapterScope ?? "",
+      state.chainName ?? "",
+      state.query.trim().toLowerCase(),
+      state.hopScope,
+      effectiveCenterId ?? "",
+    ].join("|");
+    if (cachedXrefGraph && cachedXrefKey === key) return cachedXrefGraph;
+
+    const graph = buildXrefGraph(doc, {
       provenance: state.provenance,
-      focusNodeId: state.selectedNodeId,
+      edgeKind: state.edgeKind,
+      bookScope: effectiveBookScope,
+      chapterScope: effectiveChapterScope,
+      chainName: state.chainName,
+      query: state.query,
+      focusNodeId: effectiveCenterId,
       hopScope: state.hopScope,
+      includeIsolated: true,
+      maxNodes: DEFAULT_GRAPH_MAX_NODES,
+      maxEdges: DEFAULT_GRAPH_MAX_EDGES,
     });
     cachedXrefKey = key;
-    cachedXrefGraph = g;
-    return g;
+    cachedXrefGraph = graph;
+    return graph;
   };
 
-  const getHistoryGraph = (data: ReturnType<typeof getActiveSourceData>): HistoryGraph => {
-    const key = `${data.source.length}|${data.commits.map((c) => c.id).join(",")}|${data.layers.length}`;
+  const getHistoryGraph = (data: ActiveSourceData): HistoryGraph => {
+    const key = `${data.sourceId}|${data.source.length}|${data.commits.map((c) => c.id).join(",")}|${data.layers.length}`;
     if (cachedHistGraph && cachedHistKey === key) return cachedHistGraph;
-    const g = buildHistoryGraph(data.commits, data.source, data.layers);
+    const g =
+      data.kind === "layer" && data.layer
+        ? buildLayerHistoryGraph(data.commits, data.layer.id, data.layer.name, data.source)
+        : buildHistoryGraph(data.commits, data.source, data.layers);
     cachedHistKey = key;
     cachedHistGraph = g;
     return g;
   };
 
-  const getMermaidSource = (data: ReturnType<typeof getActiveSourceData>): string => {
+  const getMermaidSource = (data: ActiveSourceData): string => {
     if (state.tab === "xrefs") {
-      return emitXrefMermaid(getXrefGraph(data.source), {
+      return emitXrefMermaid(getXrefGraph(data), {
         direction: state.direction,
         groupByBook: true,
         selectedNodeId: state.selectedNodeId,
@@ -479,11 +983,21 @@ export function mountGraphView(root: HTMLElement): void {
     });
   };
 
-  const ensureValidSelection = (data: ReturnType<typeof getActiveSourceData>) => {
+  const ensureValidSelection = (data: ActiveSourceData) => {
     if (state.tab === "xrefs") {
-      const g = getXrefGraph(data.source);
+      const g = getXrefGraph(data);
       if (!state.selectedNodeId || !g.nodeById.has(state.selectedNodeId)) {
-        state.selectedNodeId = pickDefaultXrefNodeId(g, state.translation);
+        // Prefer a node in the user's current Reader chapter when available
+        let prefMatch: string | null = null;
+        if (state.preferredChapter) {
+          for (const n of g.nodes) {
+            if (n.chapterRef === state.preferredChapter) {
+              prefMatch = n.nodeId;
+              break;
+            }
+          }
+        }
+        state.selectedNodeId = prefMatch ?? pickDefaultXrefNodeId(g, state.translation);
       }
     } else {
       const h = getHistoryGraph(data);
@@ -491,6 +1005,16 @@ export function mountGraphView(root: HTMLElement): void {
         state.selectedCommitId = h.commits[h.commits.length - 1]?.commitId ?? null;
       }
     }
+  };
+
+  const ensureScriptureBookLoaded = (bookCode: string) => {
+    const key = `${state.translation}:${bookCode}`;
+    if (requestedBooks.has(key)) return;
+    requestedBooks.add(key);
+    const loader = state.translation === "KJV" ? loadBookKjv(bookCode) : loadBookBsb(bookCode);
+    void loader.then((loaded) => {
+      if (loaded && state.tab === "xrefs") renderInspectorAndFooter();
+    });
   };
 
   const syncSelectionClassesInSvg = () => {
@@ -586,8 +1110,12 @@ export function mountGraphView(root: HTMLElement): void {
 
     if (state.tab === "xrefs" && id !== state.selectedNodeId) {
       state.selectedNodeId = id;
-      if (state.hopScope !== "all") renderAll();
-      else {
+      state.showAllNotesForNode = null;
+      state.showAllEdgesKey = null;
+      if (state.hopScope !== "all") {
+        state.budgetCenterNodeId = id;
+        renderAll();
+      } else {
         syncSelectionClassesInSvg();
         renderInspectorAndFooter();
       }
@@ -599,13 +1127,24 @@ export function mountGraphView(root: HTMLElement): void {
     }
   });
 
+  spacesBackdrop.onclick = () => {
+    state.spacesOpen = false;
+    renderSpacesSheet();
+    renderTopbar();
+  };
+
   // Zoom + orientation controls (quiet bottom-right floating pill)
   zoomReadoutEl = btn("gp-zoom-btn", "100%", fitCanvas, "Fit & center graph");
-  dirBtnEl = btn("gp-zoom-btn", "LR", () => {
-    state.direction = state.direction === "LR" ? "TB" : "LR";
-    if (dirBtnEl) dirBtnEl.textContent = state.direction;
-    renderAll();
-  }, "Switch horizontal (LR) / vertical (TB) layout");
+  dirBtnEl = btn(
+    "gp-zoom-btn",
+    "LR",
+    () => {
+      state.direction = state.direction === "LR" ? "TB" : "LR";
+      if (dirBtnEl) dirBtnEl.textContent = state.direction;
+      renderAll();
+    },
+    "Switch horizontal (LR) / vertical (TB) layout",
+  );
   zoomControls.append(
     btn("gp-zoom-btn", "−", () => zoomAt(0.8), "Zoom out"),
     zoomReadoutEl,
@@ -620,11 +1159,519 @@ export function mountGraphView(root: HTMLElement): void {
     }).observe(stageViewport);
   }
 
+  let refreshSpacesBodyFn: (() => void) | null = null;
+  const refreshSpacesSheetPreservingFocus = () => {
+    if (!state.spacesOpen) return;
+    if (refreshSpacesBodyFn) {
+      refreshSpacesBodyFn();
+    } else {
+      renderSpacesSheet();
+    }
+  };
+
+  const renderSpacesSheet = () => {
+    if (!state.spacesOpen) {
+      spacesBackdrop.style.display = "none";
+      spacesPopover.style.display = "none";
+      refreshSpacesBodyFn = null;
+      return;
+    }
+    spacesBackdrop.style.display = "block";
+    spacesPopover.style.display = "flex";
+    spacesPopover.innerHTML = "";
+
+    const layers = state.savedWorkspace?.layers ?? [];
+    const layersByName = new Map(layers.map((l) => [sanitizeLayerFilename(l.name), l]));
+    const activeData = getActiveSourceData();
+    const currentBook =
+      state.bookScope ??
+      (state.preferredChapter ? refBookCode(state.preferredChapter) : null) ??
+      "ROM";
+
+    // Sheet header: Spaces | Library + Import + Close
+    const head = el("div", "gp-spaces-head");
+    const seg = el("div", "gp-segmented gp-segmented-sm");
+    seg.setAttribute("role", "tablist");
+    const mkTab = (id: SpacesSheetTab, label: string) => {
+      const b = btn(
+        `gp-seg-btn${state.spacesTab === id ? " is-active" : ""}`,
+        label,
+        () => {
+          state.spacesTab = id;
+          if (id === "library") ensureLibraryCatalogLoaded();
+          renderSpacesSheet();
+        },
+      );
+      b.setAttribute("role", "tab");
+      b.setAttribute("aria-selected", state.spacesTab === id ? "true" : "false");
+      return b;
+    };
+    seg.append(mkTab("spaces", "Spaces"), mkTab("library", "Library"));
+
+    const headActions = el("div", "gp-spaces-head-actions");
+    const importBtn = el("button", "gp-pill-btn");
+    importBtn.type = "button";
+    importBtn.title = "Import a .leaf, Markdown, HTML, CSV, JSON, Logos, or YouVersion file";
+    importBtn.append(svgIcon("M8 3v10M3 8h10", 12), document.createTextNode("Import"));
+    importBtn.onclick = () => fileInput.click();
+
+    const closeBtn = el("button", "gp-icon-btn");
+    closeBtn.type = "button";
+    closeBtn.setAttribute("aria-label", "Close spaces");
+    closeBtn.append(svgIcon("M4 4l8 8M12 4l-8 8", 13));
+    closeBtn.onclick = () => {
+      state.spacesOpen = false;
+      renderSpacesSheet();
+      renderTopbar();
+    };
+    headActions.append(importBtn, closeBtn);
+    head.append(seg, headActions);
+    spacesPopover.append(head);
+
+    // Unified search bar
+    const searchWrap = el("div", "gp-spaces-search-wrap");
+    const searchIco = el("span", "gp-spaces-search-ico");
+    searchIco.setAttribute("aria-hidden", "true");
+    searchIco.append(svgIcon("M7 12a5 5 0 1 0 0-10a5 5 0 0 0 0 10M14 14l-3.2-3.2", 13));
+    const searchInput = el("input", "gp-spaces-search-input");
+    searchInput.type = "search";
+    searchInput.placeholder = "Search spaces & open library…";
+    searchInput.setAttribute("aria-label", "Search spaces and open library");
+    searchInput.value = state.spacesQuery;
+    searchInput.oninput = () => {
+      state.spacesQuery = searchInput.value;
+      if (state.spacesQuery.trim() && !state.libraryCatalog && !state.libraryLoading) {
+        ensureLibraryCatalogLoaded();
+      }
+      renderSpacesSheetBody();
+    };
+    searchWrap.append(searchIco, searchInput);
+    spacesPopover.append(searchWrap);
+
+    if (state.libraryError) {
+      spacesPopover.append(el("div", "gp-spaces-error", state.libraryError));
+    }
+
+    const bodyHost = el("div", "gp-spaces-body-host");
+    spacesPopover.append(bodyHost);
+
+    const renderPackRow = (pack: LibraryPack): HTMLElement | null => {
+      const chosenBook =
+        pack.kind === "sharded"
+          ? (state.librarySelectedBooks[pack.id] ?? pickDefaultBookForPack(pack, currentBook))
+          : null;
+      const sel = resolvePackSelection(pack, chosenBook);
+      if (!sel) return null;
+      const bookCodes = pack.kind === "sharded" ? orderedPackBookCodes(pack) : [];
+      const isBusy = state.libraryDownloadingId === pack.id;
+      const existing = layersByName.get(sanitizeLayerFilename(sel.filename));
+      const isViewing = Boolean(existing && activeData.layer?.id === existing.id);
+      const counts = formatLibraryCounts(sel.notes, sel.xrefs, sel.chains);
+      const wireSize = formatLibraryBytes(sel.brBytes);
+
+      const row = el("div", "gp-lib-row");
+      const top = el("div", "gp-lib-top");
+      top.append(
+        el("span", "gp-lib-name", pack.shortTitle),
+        el("span", "gp-lib-license", formatCompactLicense(pack.license)),
+      );
+      const desc = el("div", "gp-lib-desc", pack.description);
+      const meta = el("div", "gp-lib-meta", `${counts} · ${wireSize} br`);
+
+      const foot = el("div", "gp-lib-foot");
+      if (pack.kind === "sharded" && bookCodes.length > 0) {
+        const selEl = el("select", "gp-select gp-lib-book-select");
+        selEl.setAttribute("aria-label", `Book scope for ${pack.shortTitle}`);
+        if (pack.path) {
+          const allOpt = el("option", undefined, fullWorkOptionLabel(pack));
+          allOpt.value = FULL_PACK_BOOK_CODE;
+          allOpt.selected = chosenBook === FULL_PACK_BOOK_CODE;
+          selEl.append(allOpt);
+        }
+        for (const code of bookCodes) {
+          const opt = el("option", undefined, bookDisplayName(code));
+          opt.value = code;
+          opt.selected = chosenBook === code;
+          selEl.append(opt);
+        }
+        selEl.onchange = () => {
+          state.librarySelectedBooks[pack.id] = selEl.value;
+          renderSpacesSheetBody();
+        };
+        foot.append(selEl);
+      } else {
+        foot.append(el("span", "gp-lib-scope", "Full work"));
+      }
+
+      const actions = el("div", "gp-lib-actions");
+      const dl = el("a", "gp-pill-btn gp-lib-dl-btn");
+      dl.href = resolveLibraryUrl(sel.path, true);
+      dl.download = sel.filename;
+      dl.setAttribute("aria-label", `Download ${sel.filename}`);
+      dl.title = `Download ${sel.filename} (${wireSize} br → ${formatLibraryBytes(sel.rawBytes)} plain .leaf)`;
+      dl.append(svgIcon("M8 2v8M5 7l3 3 3-3M3 13h10", 12));
+
+      const openBtn = btn(
+        `gp-pill-btn${!isViewing ? " is-active" : ""}`,
+        isBusy ? "Loading…" : isViewing ? "Viewing" : "Open",
+        () => {
+          if (existing) {
+            state.sourceId = layerSourceId(existing.name);
+            state.overlayPersonal = false;
+            state.spacesOpen = false;
+            resetScopeForNewSource();
+            renderAll();
+          } else {
+            void openLibraryPack(pack, sel);
+          }
+        },
+        `Graph ${sel.label}`,
+      );
+      openBtn.disabled = isBusy;
+      actions.append(dl, openBtn);
+      foot.append(actions);
+      row.append(top, desc, meta, foot);
+      return row;
+    };
+
+    const removeLayer = (id: string, title: string) => {
+      const nextLayers = layers.filter((l) => l.id !== id);
+      patchWorkspace({ layers: nextLayers });
+      if (state.sourceId === id || activeData.layer?.id === id) {
+        state.sourceId = state.savedWorkspace?.source?.trim() ? "workspace" : PRESETS[0].id;
+        state.overlayPersonal = false;
+        resetScopeForNewSource();
+      }
+      showToast(`Removed ${title}`);
+      renderAll();
+    };
+
+    const renderSpacesSheetBody = () => {
+      bodyHost.innerHTML = "";
+      const q = state.spacesQuery.trim().toLowerCase();
+      const catalog = state.libraryCatalog;
+
+      if (state.spacesTab === "spaces") {
+        const body = el("div", "gp-spaces-body");
+
+        // Pinned personal workspace
+        const hasPersonal = Boolean(state.savedWorkspace?.source?.trim());
+        const showMyNotes =
+          hasPersonal &&
+          (!q || "my notes personal study.leaf workspace local".includes(q));
+        if (showMyNotes) {
+          const pinned = el("div", "gp-spaces-pinned");
+          const isActive = activeData.kind === "workspace";
+          const row = el("div", `gp-space-row${isActive ? " is-active" : ""}`);
+          const mainBtn = el("button", "gp-space-row-main");
+          mainBtn.type = "button";
+          const chk = el("span", `gp-space-check${isActive ? " is-on" : ""}`);
+          if (isActive) chk.append(svgIcon("M3 8.5l3 3 7-7", 11));
+          const meta = state.githubConfig
+            ? `${state.githubConfig.owner}/${state.githubConfig.repo}`
+            : "Personal";
+          mainBtn.append(
+            chk,
+            el("span", "gp-space-label", "My notes"),
+            el("span", "gp-space-meta", meta),
+          );
+          mainBtn.onclick = () => {
+            state.sourceId = "workspace";
+            state.overlayPersonal = false;
+            state.spacesOpen = false;
+            resetScopeForNewSource();
+            renderAll();
+          };
+          row.append(mainBtn);
+          pinned.append(row);
+          body.append(pinned);
+        }
+
+        // Auto-grouped imported spaces (identical model to Reader Spaces sheet)
+        const groupedSpaces = groupLoadedSpaces(
+          layers.map((l) => ({
+            ...l,
+            enabled: activeData.layer?.id === l.id,
+          })),
+          catalog,
+          state.spacesQuery,
+          state.spacesExpandedGroups,
+        );
+
+        for (const group of groupedSpaces) {
+          const grpEl = el("div", "gp-spaces-group");
+          const gHead = el("div", "gp-spaces-group-head");
+          gHead.append(
+            el("span", "gp-spaces-group-label", group.label),
+            el("span", "gp-spaces-group-count", String(group.totalWorks)),
+          );
+          const list = el("div", "gp-spaces-group-list");
+
+          for (const work of group.works) {
+            if (work.entries.length === 1) {
+              const entry = work.entries[0];
+              const isActive = activeData.layer?.id === entry.id;
+              const row = el("div", `gp-space-row${isActive ? " is-active" : ""}`);
+              const mainBtn = el("button", "gp-space-row-main");
+              mainBtn.type = "button";
+              mainBtn.title = `Graph ${work.title} (${entry.name})`;
+              const chk = el("span", `gp-space-check${isActive ? " is-on" : ""}`);
+              if (isActive) chk.append(svgIcon("M3 8.5l3 3 7-7", 11));
+              mainBtn.append(chk, el("span", "gp-space-label", work.title));
+              if (entry.scopeLabel) {
+                mainBtn.append(el("span", "gp-space-scope", entry.scopeLabel));
+              }
+              mainBtn.onclick = () => {
+                state.sourceId = layerSourceId(entry.name);
+                state.overlayPersonal = false;
+                state.spacesOpen = false;
+                resetScopeForNewSource();
+                renderAll();
+              };
+              const rmBtn = el("button", "gp-space-remove");
+              rmBtn.type = "button";
+              rmBtn.setAttribute("aria-label", `Remove ${work.title}`);
+              rmBtn.title = `Remove ${work.title}`;
+              rmBtn.append(svgIcon("M4 4l8 8M12 4l-8 8", 11));
+              rmBtn.onclick = () => removeLayer(entry.id, work.title);
+              row.append(mainBtn, rmBtn);
+              list.append(row);
+            } else {
+              // Multi-shard work collapsed into one work card with compact book chips
+              const card = el("div", `gp-space-work-card${work.hasActive ? " is-active" : ""}`);
+              const wHead = el("div", "gp-space-work-head");
+              wHead.append(
+                el("span", "gp-space-work-title", work.title),
+                el("span", "gp-space-work-count", `${work.entries.length} scopes`),
+              );
+              const rail = el("div", "gp-space-shard-rail");
+              for (const entry of work.entries) {
+                const isActive = activeData.layer?.id === entry.id;
+                const chipLabel = entry.scopeLabel ?? formatSpaceSourceLabel(entry.name, catalog);
+                const chip = el("div", `gp-space-shard-chip${isActive ? " is-active" : ""}`);
+                const openChip = el("button", "gp-space-shard-open");
+                openChip.type = "button";
+                openChip.title = `Graph ${work.title} — ${chipLabel}`;
+                if (isActive) openChip.append(svgIcon("M3 8.5l3 3 7-7", 10));
+                openChip.append(el("span", undefined, chipLabel));
+                openChip.onclick = () => {
+                  state.sourceId = layerSourceId(entry.name);
+                  state.overlayPersonal = false;
+                  state.spacesOpen = false;
+                  resetScopeForNewSource();
+                  renderAll();
+                };
+                const rmChip = el("button", "gp-space-shard-remove");
+                rmChip.type = "button";
+                rmChip.setAttribute("aria-label", `Remove ${work.title} ${chipLabel}`);
+                rmChip.append(svgIcon("M4 4l8 8M12 4l-8 8", 9));
+                rmChip.onclick = () => removeLayer(entry.id, `${work.title} — ${chipLabel}`);
+                chip.append(openChip, rmChip);
+                rail.append(chip);
+              }
+              card.append(wHead, rail);
+              list.append(card);
+            }
+          }
+
+          if (group.hiddenCount > 0) {
+            list.append(
+              btn("gp-spaces-more-btn", `Show ${group.hiddenCount} more`, () => {
+                state.spacesExpandedGroups.add(group.id);
+                renderSpacesSheetBody();
+              }),
+            );
+          } else if (
+            !q &&
+            group.totalWorks > SPACE_GROUP_PREVIEW_LIMIT &&
+            state.spacesExpandedGroups.has(group.id)
+          ) {
+            list.append(
+              btn("gp-spaces-more-btn", "Show less", () => {
+                state.spacesExpandedGroups.delete(group.id);
+                renderSpacesSheetBody();
+              }),
+            );
+          }
+
+          grpEl.append(gHead, list);
+          body.append(grpEl);
+        }
+
+        // Empty gateway when no external spaces are imported yet
+        if (layers.length === 0 && !q) {
+          const gw = el("div", "gp-spaces-gateway");
+          gw.append(
+            el(
+              "p",
+              "gp-spaces-gateway-copy",
+              "Graph cross-reference packs, creeds, commentaries, or your imported .leaf files.",
+            ),
+            btn("gp-pill-btn is-active", "Browse Library", () => {
+              state.spacesTab = "library";
+              ensureLibraryCatalogLoaded();
+              renderSpacesSheet();
+            }),
+          );
+          body.append(gw);
+        }
+
+        // Inline Open Library cross-search while typing in Spaces
+        const crossLibrary =
+          q && catalog
+            ? catalog.packs.filter((pack) =>
+                `${pack.shortTitle} ${pack.title} ${pack.author} ${pack.description} ${pack.category}`
+                  .toLowerCase()
+                  .includes(q),
+              )
+            : [];
+        if (crossLibrary.length > 0) {
+          const libGrp = el("div", "gp-spaces-group");
+          const libHead = el("div", "gp-spaces-group-head");
+          libHead.append(
+            el("span", "gp-spaces-group-label", "From Open Library"),
+            el("span", "gp-spaces-group-count", String(crossLibrary.length)),
+          );
+          const libList = el("div", "gp-lib-list");
+          for (const pack of crossLibrary.slice(0, 5)) {
+            const r = renderPackRow(pack);
+            if (r) libList.append(r);
+          }
+          libGrp.append(libHead, libList);
+          if (crossLibrary.length > 5) {
+            libGrp.append(
+              btn("gp-spaces-more-btn", `View all ${crossLibrary.length} in Library`, () => {
+                state.spacesTab = "library";
+                renderSpacesSheet();
+              }),
+            );
+          }
+          body.append(libGrp);
+        }
+
+        // Built-in sample presets
+        const matchingPresets = PRESETS.filter(
+          (p) =>
+            p.id !== "blame-violation" &&
+            (!q || `${p.label} ${p.id} sample preset`.toLowerCase().includes(q)),
+        );
+        if (matchingPresets.length > 0) {
+          const sampleGrp = el("div", "gp-spaces-group");
+          const sHead = el("div", "gp-spaces-group-head");
+          sHead.append(
+            el("span", "gp-spaces-group-label", "Samples"),
+            el("span", "gp-spaces-group-count", String(matchingPresets.length)),
+          );
+          const sList = el("div", "gp-spaces-group-list");
+          for (const preset of matchingPresets) {
+            const isActive = activeData.kind === "preset" && activeData.sourceId === preset.id;
+            const row = el("div", `gp-space-row${isActive ? " is-active" : ""}`);
+            const mainBtn = el("button", "gp-space-row-main");
+            mainBtn.type = "button";
+            const chk = el("span", `gp-space-check${isActive ? " is-on" : ""}`);
+            if (isActive) chk.append(svgIcon("M3 8.5l3 3 7-7", 11));
+            mainBtn.append(
+              chk,
+              el("span", "gp-space-label", preset.label),
+              el("span", "gp-space-meta", "Sample"),
+            );
+            mainBtn.onclick = () => {
+              state.sourceId = preset.id;
+              state.overlayPersonal = false;
+              state.spacesOpen = false;
+              resetScopeForNewSource();
+              renderAll();
+            };
+            row.append(mainBtn);
+            sList.append(row);
+          }
+          sampleGrp.append(sHead, sList);
+          body.append(sampleGrp);
+        }
+
+        if (
+          q &&
+          !showMyNotes &&
+          groupedSpaces.length === 0 &&
+          crossLibrary.length === 0 &&
+          matchingPresets.length === 0
+        ) {
+          body.append(
+            el("div", "gp-spaces-empty", `No spaces or library packs match “${state.spacesQuery.trim()}”.`),
+          );
+        }
+
+        bodyHost.append(body);
+      } else {
+        // Library tab
+        const panel = el("div", "gp-spaces-library");
+        const catRow = el("div", "gp-lib-cat-row");
+        catRow.setAttribute("role", "group");
+        catRow.setAttribute("aria-label", "Library categories");
+        for (const cat of LIBRARY_CATEGORIES) {
+          catRow.append(
+            btn(
+              `gp-pill-btn gp-lib-cat-pill${state.libraryCategory === cat.id ? " is-active" : ""}`,
+              cat.label,
+              () => {
+                state.libraryCategory = cat.id;
+                renderSpacesSheetBody();
+              },
+            ),
+          );
+        }
+        panel.append(catRow);
+
+        const summaryText = catalog
+          ? `${catalog.totals.packs} packs · ${catalog.totals.files} .leaf files · ${formatLibraryBytes(catalog.totals.brBytes)} Brotli-11`
+          : "Hosted compressed on R2";
+        panel.append(el("div", "gp-lib-summary", summaryText));
+
+        if (state.libraryLoading) {
+          panel.append(el("div", "gp-spaces-empty", "Loading Open .leaf Library…"));
+        } else if (!catalog) {
+          const retryWrap = el("div", "gp-spaces-empty");
+          retryWrap.append(
+            document.createTextNode("Open .leaf Library unavailable. "),
+            btn("gp-pill-btn", "Retry", () => ensureLibraryCatalogLoaded(true)),
+          );
+          panel.append(retryWrap);
+        } else {
+          const filteredPacks = catalog.packs.filter((pack) => {
+            if (state.libraryCategory !== "all" && pack.category !== state.libraryCategory) return false;
+            if (!q) return true;
+            return `${pack.shortTitle} ${pack.title} ${pack.author} ${pack.description} ${pack.category}`
+              .toLowerCase()
+              .includes(q);
+          });
+          if (filteredPacks.length === 0) {
+            panel.append(el("div", "gp-spaces-empty", "No matching library packs."));
+          } else {
+            const list = el("div", "gp-lib-list");
+            for (const pack of filteredPacks) {
+              const r = renderPackRow(pack);
+              if (r) list.append(r);
+            }
+            panel.append(list);
+          }
+        }
+        bodyHost.append(panel);
+      }
+    };
+
+    refreshSpacesBodyFn = renderSpacesSheetBody;
+    renderSpacesSheetBody();
+  };
+
   const renderTopbar = () => {
     topbar.innerHTML = "";
+    const activeData = getActiveSourceData();
+
     const left = el("div", "gp-topbar-left");
     const back = el("a", "gp-back-link");
-    back.href = "/";
+    back.href = activeData.layer
+      ? `/?openLayer=${encodeURIComponent(activeData.layer.name)}`
+      : "/";
     back.append(svgIcon("M10 3L5 8l5 5", 13), document.createTextNode("Reader"));
     const brandWrap = el("span", "gp-brand-wrap");
     const mark = el("span", "gp-brand-mark");
@@ -669,71 +1716,277 @@ export function mountGraphView(root: HTMLElement): void {
     addTab("history", "Version History", "M4 3v10M4 6a2 2 0 1 0 0-.01M12 6a2 2 0 1 0 0-.01M6 6h4M12 8v5");
 
     const right = el("div", "gp-topbar-right");
-    const select = el("select", "gp-select");
-    select.setAttribute("aria-label", "Study source");
-    if (state.savedWorkspace?.source) {
-      const wsLabel = state.githubConfig
-        ? `Saved Workspace (${state.githubConfig.owner}/${state.githubConfig.repo})`
-        : "Saved Workspace (local)";
-      const opt = el("option", undefined, wsLabel);
-      opt.value = "workspace";
-      opt.selected = state.sourceId === "workspace";
-      select.append(opt);
+    const layerCount = (state.savedWorkspace?.layers ?? []).length;
+    const triggerBtn = el(
+      "button",
+      `gp-space-trigger${state.spacesOpen ? " is-open" : ""}${activeData.kind === "layer" ? " is-library" : ""}`,
+    );
+    triggerBtn.type = "button";
+    triggerBtn.setAttribute("aria-haspopup", "dialog");
+    triggerBtn.setAttribute("aria-expanded", state.spacesOpen ? "true" : "false");
+    triggerBtn.title = "Switch study space or browse Open .leaf Library";
+    const trigLabel = el("span", "gp-space-trigger-label", activeData.label);
+    triggerBtn.append(trigLabel);
+    if (activeData.kind === "layer" && state.overlayPersonal) {
+      triggerBtn.append(el("span", "gp-space-trigger-badge", "+ Notes"));
+    } else if (layerCount > 0 && activeData.kind === "workspace") {
+      triggerBtn.append(el("span", "gp-space-trigger-count", `+${layerCount}`));
     }
-    for (const preset of PRESETS) {
-      if (preset.id === "blame-violation") continue;
-      const opt = el("option", undefined, preset.label);
-      opt.value = preset.id;
-      opt.selected = state.sourceId === preset.id;
-      select.append(opt);
-    }
-    select.onchange = () => {
-      state.sourceId = select.value;
-      state.selectedNodeId = null;
-      state.selectedCommitId = null;
-      state.hopScope = "all";
-      renderAll();
+    triggerBtn.append(svgIcon("M4 6l4 4 4-4", 12));
+    triggerBtn.onclick = () => {
+      state.spacesOpen = !state.spacesOpen;
+      if (state.spacesOpen) ensureLibraryCatalogLoaded();
+      renderTopbar();
+      renderSpacesSheet();
     };
 
-    const themeBtn = btn("gp-pill-btn", state.theme === "paper" ? "Paper" : "Ink", () => {
-      state.theme = state.theme === "paper" ? "ink" : "paper";
-      shell.className = `gp-shell theme-${state.theme}`;
-      patchWorkspace({ theme: state.theme });
-      renderTopbar();
-    }, "Switch Paper / Ink theme");
+    const themeBtn = btn(
+      "gp-pill-btn",
+      state.theme === "paper" ? "Paper" : "Ink",
+      () => {
+        state.theme = state.theme === "paper" ? "ink" : "paper";
+        shell.className = `gp-shell theme-${state.theme}`;
+        patchWorkspace({ theme: state.theme });
+        renderTopbar();
+      },
+      "Switch Paper / Ink theme",
+    );
 
-    right.append(select, themeBtn);
+    right.append(triggerBtn, themeBtn);
     topbar.append(left, seg, right);
   };
 
-  const renderToolbar = (data: ReturnType<typeof getActiveSourceData>) => {
+  const renderToolbar = (data: ActiveSourceData) => {
     toolbar.innerHTML = "";
     const leftGroup = el("div", "gp-filter-group");
 
     if (state.tab === "xrefs") {
-      const seg = el("div", "gp-segmented gp-segmented-sm");
-      for (const [id, lbl] of [
-        ["all", "All"],
-        ["trusted", "Human"],
-        ["ai", "Proposed AI"],
-        ["source", "Sources"],
-      ] as const) {
-        seg.append(btn(`gp-seg-btn${state.provenance === id ? " is-active" : ""}`, lbl, () => {
-          state.provenance = id;
-          renderAll();
-        }));
-      }
-      leftGroup.append(seg);
+      const largeIdx = data.isLargeIndexed ? ensureLargeLayerScope(data) : null;
+      const graph = getXrefGraph(data);
 
+      // 1. Book scope selector (when multi-book or Rust-indexed large file)
+      const bookOptions = largeIdx
+        ? largeIdx.books.map((b) => ({
+            code: b.code,
+            name: BOOK_BY_CODE.get(b.code)?.name ?? b.code,
+            count: b.blocks,
+          }))
+        : graph.availableBooks;
+
+      if (bookOptions.length > 1 || (largeIdx && bookOptions.length > 0)) {
+        const bookSelect = el("select", "gp-select gp-scope-select");
+        bookSelect.setAttribute("aria-label", "Filter by Bible book");
+        if (!largeIdx) {
+          const allOpt = el("option", undefined, `All books (${bookOptions.length})`);
+          allOpt.value = "";
+          allOpt.selected = !state.bookScope;
+          bookSelect.append(allOpt);
+        }
+        for (const b of bookOptions) {
+          const opt = el("option", undefined, `${b.name} (${b.count})`);
+          opt.value = b.code;
+          opt.selected = state.bookScope === b.code;
+          bookSelect.append(opt);
+        }
+        bookSelect.onchange = () => {
+          state.bookScope = bookSelect.value || null;
+          state.chapterScope = null;
+          state.userClearedBookChapter = false;
+          state.chainName = null;
+          state.hopScope = "all";
+          state.selectedNodeId = null;
+          state.budgetCenterNodeId = null;
+          renderAll();
+        };
+        leftGroup.append(bookSelect);
+      }
+
+      // 2. Chapter scope selector (when a single book is selected OR single-book file has >1 chapters)
+      const activeSingleBook =
+        state.bookScope ?? (bookOptions.length === 1 ? bookOptions[0].code : null);
+      const chapterOptions = largeIdx
+        ? (largeIdx.books.find((b) => b.code === activeSingleBook)?.chapters ?? []).map((ch) => ({
+            ref: `${activeSingleBook}.${ch}`,
+            chapter: ch,
+            count: null as number | null,
+          }))
+        : activeSingleBook
+          ? graph.availableChapters.map((c) => ({ ref: c.ref, chapter: c.chapter, count: c.count }))
+          : [];
+
+      if (activeSingleBook && chapterOptions.length > 1) {
+        const chapSelect = el("select", "gp-select gp-scope-select");
+        chapSelect.setAttribute("aria-label", "Filter by chapter");
+        const allChOpt = el("option", undefined, `All ch. (${chapterOptions.length})`);
+        allChOpt.value = "";
+        allChOpt.selected = !state.chapterScope;
+        chapSelect.append(allChOpt);
+        for (const c of chapterOptions) {
+          const lbl = c.count !== null ? `Ch ${c.chapter} (${c.count})` : `Ch ${c.chapter}`;
+          const opt = el("option", undefined, lbl);
+          opt.value = c.ref;
+          opt.selected = state.chapterScope === c.ref;
+          chapSelect.append(opt);
+        }
+        chapSelect.onchange = () => {
+          state.chapterScope = chapSelect.value || null;
+          state.userClearedBookChapter = !chapSelect.value;
+          state.hopScope = "all";
+          state.selectedNodeId = null;
+          state.budgetCenterNodeId = null;
+          renderAll();
+        };
+        leftGroup.append(chapSelect);
+      }
+
+      // 3. Chain / Doctrine selector (e.g. Westminster Confession 442 chains, Heidelberg 298 chains)
+      if (graph.availableChains.length > 1) {
+        const chainSelect = el("select", "gp-select gp-chain-select");
+        chainSelect.setAttribute("aria-label", "Filter by doctrinal chain");
+        const allCh = el("option", undefined, `All chains (${graph.availableChains.length})`);
+        allCh.value = "";
+        allCh.selected = !state.chainName;
+        chainSelect.append(allCh);
+        for (const ch of graph.availableChains) {
+          const shortName = ch.name.length > 42 ? ch.name.slice(0, 40).trimEnd() + "…" : ch.name;
+          const opt = el("option", undefined, `${shortName} (${ch.count})`);
+          opt.value = ch.name;
+          opt.selected = state.chainName === ch.name;
+          chainSelect.append(opt);
+        }
+        chainSelect.onchange = () => {
+          state.chainName = chainSelect.value || null;
+          state.hopScope = "all";
+          state.selectedNodeId = null;
+          state.budgetCenterNodeId = null;
+          renderAll();
+        };
+        leftGroup.append(chainSelect);
+      }
+
+      // 4. Filter / Jump search input (shown for library spaces or larger studies > 20 passages)
+      if (
+        graph.totalUnfilteredNodes > 20 ||
+        graph.allDocRefs.size > 20 ||
+        data.kind === "layer" ||
+        state.query.length > 0
+      ) {
+        const searchWrap = el("div", "gp-filter-search-wrap");
+        const searchIn = el("input", "gp-text-input gp-filter-search");
+        searchIn.type = "search";
+        searchIn.value = state.query;
+        searchIn.placeholder = "Filter ref, #tag, chain…";
+        searchIn.setAttribute("aria-label", "Filter passages, tags, or chains");
+        searchIn.oninput = () => {
+          state.query = searchIn.value;
+          if (searchDebounceTimer !== null) window.clearTimeout(searchDebounceTimer);
+          searchDebounceTimer = window.setTimeout(() => {
+            state.selectedNodeId = null;
+            state.budgetCenterNodeId = null;
+            renderGraphAndInspectorOnly();
+          }, 140);
+        };
+        searchIn.onkeydown = (e) => {
+          if (e.key === "Enter") {
+            if (searchDebounceTimer !== null) window.clearTimeout(searchDebounceTimer);
+            state.selectedNodeId = null;
+            state.budgetCenterNodeId = null;
+            renderGraphAndInspectorOnly();
+          }
+        };
+        searchWrap.append(searchIn);
+        leftGroup.append(searchWrap);
+      }
+
+      // 5. Provenance segmented filter (always shown on personal/preset/overlaid views; compact on pure source packs)
+      const isPureSingleSource = data.kind === "layer" && !state.overlayPersonal;
+      if (!isPureSingleSource) {
+        const seg = el("div", "gp-segmented gp-segmented-sm");
+        for (const [id, lbl] of [
+          ["all", "All"],
+          ["trusted", "Human"],
+          ["ai", "Proposed AI"],
+          ["source", "Sources"],
+        ] as const) {
+          seg.append(
+            btn(`gp-seg-btn${state.provenance === id ? " is-active" : ""}`, lbl, () => {
+              state.provenance = id;
+              renderAll();
+            }),
+          );
+        }
+        leftGroup.append(seg);
+      }
+
+      // 6. Edge kind filter (only when 2+ edge kinds actually exist in the file)
+      if (graph.availableEdgeKinds.length >= 2) {
+        const edgeSeg = el("div", "gp-segmented gp-segmented-sm");
+        const labels: Record<EdgeKindFilter, string> = {
+          all: "All links",
+          xref: "Xrefs",
+          chain: "Chains",
+          inline: "Notes",
+        };
+        for (const id of ["all", ...graph.availableEdgeKinds] as const) {
+          edgeSeg.append(
+            btn(`gp-seg-btn${state.edgeKind === id ? " is-active" : ""}`, labels[id], () => {
+              state.edgeKind = id;
+              state.selectedNodeId = null;
+              renderAll();
+            }),
+          );
+        }
+        leftGroup.append(edgeSeg);
+      }
+
+      // 7. Overlay "+ My notes" toggle when viewing an imported library space alongside a personal study
+      if (data.kind === "layer" && data.personalSource.trim().length > 0) {
+        leftGroup.append(
+          btn(
+            `gp-pill-btn${state.overlayPersonal ? " is-active" : ""}`,
+            state.overlayPersonal ? "My notes + Library" : "+ My notes",
+            () => {
+              state.overlayPersonal = !state.overlayPersonal;
+              if (!state.overlayPersonal && state.provenance !== "all") {
+                state.provenance = "all";
+              }
+              renderAll();
+            },
+            "Overlay your personal study.leaf marks, notes, and cross-references onto this library graph",
+          ),
+        );
+      }
+
+      // 8. Active isolation chips (1-hop / 2-hop / isolated chain)
       if (state.hopScope !== "all") {
         const focusedLabel = state.selectedNodeId
-          ? (getXrefGraph(data.source).nodeById.get(state.selectedNodeId)?.label ?? "Selection")
+          ? (graph.nodeById.get(state.selectedNodeId)?.label ?? "Selection")
           : "Selection";
         leftGroup.append(
-          btn("gp-pill-btn is-active", `1-hop: ${focusedLabel} ×`, () => {
-            state.hopScope = "all";
-            renderAll();
-          }, "Clear local 1-hop filter"),
+          btn(
+            "gp-pill-btn is-active",
+            `${state.hopScope}-hop: ${focusedLabel} ×`,
+            () => {
+              state.hopScope = "all";
+              renderAll();
+            },
+            "Clear local hop filter",
+          ),
+        );
+      }
+      if (state.chainName && graph.availableChains.length <= 1) {
+        const shortChain =
+          state.chainName.length > 26 ? state.chainName.slice(0, 24).trimEnd() + "…" : state.chainName;
+        leftGroup.append(
+          btn(
+            "gp-pill-btn is-active",
+            `${shortChain} ×`,
+            () => {
+              state.chainName = null;
+              renderAll();
+            },
+            "Clear chain isolation",
+          ),
         );
       }
     } else if (data.isWorkspace) {
@@ -743,7 +1996,9 @@ export function mountGraphView(root: HTMLElement): void {
       input.type = "text";
       input.value = state.commitDraft;
       input.placeholder = h.hasWorkingChanges ? "Snapshot message..." : "Working tree matches HEAD";
-      input.oninput = () => { state.commitDraft = input.value; };
+      input.oninput = () => {
+        state.commitDraft = input.value;
+      };
       const doCommit = () => {
         const existingLocal = state.savedWorkspace?.commits ?? [];
         const prevSource = existingLocal[existingLocal.length - 1]?.source ?? null;
@@ -763,14 +2018,45 @@ export function mountGraphView(root: HTMLElement): void {
         showToast(`Committed "${msg}"`);
         renderAll();
       };
-      input.onkeydown = (e) => { if (e.key === "Enter") doCommit(); };
+      input.onkeydown = (e) => {
+        if (e.key === "Enter") doCommit();
+      };
       row.append(
         input,
-        btn(`gp-pill-btn${h.hasWorkingChanges ? " is-active" : ""}`, h.savedCommitCount === 0 ? "Commit first snapshot" : "Commit snapshot", doCommit),
+        btn(
+          `gp-pill-btn${h.hasWorkingChanges ? " is-active" : ""}`,
+          h.savedCommitCount === 0 ? "Commit first snapshot" : "Commit snapshot",
+          doCommit,
+        ),
       );
       leftGroup.append(row);
+    } else if (data.kind === "layer") {
+      const h = getHistoryGraph(data);
+      const note = el(
+        "span",
+        "gp-muted-note",
+        h.savedCommitCount > 1
+          ? `${data.label} — showing ${h.savedCommitCount} saved revisions.`
+          : `${data.label} — imported reference snapshot.`,
+      );
+      leftGroup.append(note);
+      if (data.personalSource.trim()) {
+        leftGroup.append(
+          btn("gp-pill-btn", "View My notes history", () => {
+            state.sourceId = "workspace";
+            state.selectedCommitId = null;
+            renderAll();
+          }),
+        );
+      }
     } else {
-      leftGroup.append(el("span", "gp-muted-note", "Sample study file — switch to Saved Workspace to commit and diff local Git snapshots."));
+      leftGroup.append(
+        el(
+          "span",
+          "gp-muted-note",
+          "Sample study file — switch to My notes to commit and diff local Git snapshots.",
+        ),
+      );
     }
 
     const rightGroup = el("div", "gp-filter-group");
@@ -815,18 +2101,85 @@ export function mountGraphView(root: HTMLElement): void {
         );
         rightGroup.append(seg);
       } else if (state.githubLoading) {
-        rightGroup.append(el("span", "gp-muted-note", `Loading ${state.githubConfig.owner}/${state.githubConfig.repo}…`));
+        rightGroup.append(
+          el("span", "gp-muted-note", `Loading ${state.githubConfig.owner}/${state.githubConfig.repo}…`),
+        );
       }
     }
 
     toolbar.append(leftGroup, rightGroup);
   };
 
-  const renderGraphSvg = (data: ReturnType<typeof getActiveSourceData>) => {
+  const renderScopeNotice = (data: ActiveSourceData) => {
+    scopeNotice.innerHTML = "";
+    if (state.tab !== "xrefs") {
+      scopeNotice.style.display = "none";
+      return;
+    }
+    const g = getXrefGraph(data);
+    const showNotice = g.truncated || g.isAnnotatedFallback || data.isLargeIndexed;
+    if (!showNotice) {
+      scopeNotice.style.display = "none";
+      return;
+    }
+
+    scopeNotice.style.display = "flex";
+    const left = el("div", "gp-scope-notice-text");
+    const selectedNode = state.selectedNodeId ? g.nodeById.get(state.selectedNodeId) : undefined;
+    const anchorNode = g.budgetAnchorNodeId ? g.nodeById.get(g.budgetAnchorNodeId) : selectedNode;
+
+    if (g.isAnnotatedFallback) {
+      const scopeDesc = state.chapterScope
+        ? humanRefLabel(state.chapterScope)
+        : state.bookScope
+          ? bookDisplayName(state.bookScope)
+          : data.label;
+      left.textContent = g.truncated
+        ? `No cross-reference links in ${scopeDesc} — showing ${g.nodes.length} of ${g.totalScopeNodes} annotated passages`
+        : `No cross-reference links in ${scopeDesc} — showing ${g.nodes.length} annotated passage${g.nodes.length === 1 ? "" : "s"}`;
+    } else if (g.truncated) {
+      const focusPart = anchorNode ? ` · focused on ${anchorNode.label}` : "";
+      left.textContent = `Showing ${g.nodes.length} of ${g.totalScopeNodes.toLocaleString()} passages (${g.edges.length} of ${g.totalScopeEdges.toLocaleString()} links)${focusPart}`;
+    } else if (data.isLargeIndexed) {
+      const idx = getScopeIndexForLargeSource(data.source);
+      const scopeDesc = state.chapterScope
+        ? humanRefLabel(state.chapterScope)
+        : state.bookScope
+          ? bookDisplayName(state.bookScope)
+          : data.label;
+      left.textContent = `Indexed ${idx.totalBlocks.toLocaleString()} blocks across ${idx.books.length} books · viewing ${scopeDesc}`;
+    }
+
+    const actions = el("div", "gp-scope-notice-actions");
+    if (g.truncated && selectedNode && !state.chapterScope && selectedNode.chapterRef) {
+      actions.append(
+        btn("gp-scope-notice-btn", `Narrow to ${humanRefLabel(selectedNode.chapterRef)}`, () => {
+          state.bookScope = selectedNode.book;
+          state.chapterScope = selectedNode.chapterRef;
+          state.userClearedBookChapter = false;
+          renderAll();
+        }),
+      );
+    }
+    if (g.truncated && !g.isAnnotatedFallback && state.hopScope === "all" && selectedNode) {
+      actions.append(
+        btn("gp-scope-notice-btn", "1-hop focus", () => {
+          state.budgetCenterNodeId = selectedNode.nodeId;
+          state.hopScope = "1";
+          renderAll();
+        }),
+      );
+    }
+
+    scopeNotice.append(left, actions);
+  };
+
+  const renderGraphSvg = (data: ActiveSourceData) => {
+    if (state.tab === "xrefs") getXrefGraph(data);
     const graphKey =
       state.tab === "xrefs"
-        ? `xrefs|${state.sourceId}|${state.direction}|${state.provenance}|${state.hopScope}|${state.hopScope === "all" ? "" : state.selectedNodeId}|${data.source.length}`
-        : `history|${state.sourceId}|${state.direction}|${getHistoryGraph(data).commits.map((c) => c.commitId + c.message).join(",")}`;
+        ? `xrefs|${cachedXrefKey}|${state.direction}`
+        : `history|${data.sourceId}|${state.direction}|${getHistoryGraph(data).commits.map((c) => c.commitId + c.message).join(",")}`;
 
     if (graphKey === lastGraphRenderKey) {
       syncSelectionClassesInSvg();
@@ -836,7 +2189,7 @@ export function mountGraphView(root: HTMLElement): void {
 
     try {
       const rendered = render(getMermaidSource(data), {
-        fontFamily: "Plus Jakarta Sans, -apple-system, sans-serif",
+        fontFamily: "Source Sans 3, -apple-system, sans-serif",
         fontFamilyMono: '"Helix Mono", ui-monospace, monospace',
         fontSize: 13,
         padding: 20,
@@ -854,50 +2207,87 @@ export function mountGraphView(root: HTMLElement): void {
       globalThis.requestAnimationFrame?.(() => fitCanvas());
     } catch (err) {
       stageCanvas.innerHTML = "";
-      stageCanvas.append(el("div", "gp-banner", `Could not render diagram: ${err instanceof Error ? err.message : String(err)}`));
+      stageCanvas.append(
+        el(
+          "div",
+          "gp-banner",
+          `Could not render diagram: ${err instanceof Error ? err.message : String(err)}`,
+        ),
+      );
     }
   };
 
-  const renderFooterAndDrawer = (data: ReturnType<typeof getActiveSourceData>) => {
+  const renderFooterAndDrawer = (data: ActiveSourceData) => {
     footerBar.innerHTML = "";
     const mermaid = getMermaidSource(data);
 
     let statsText: string;
     if (state.tab === "xrefs") {
-      const g = getXrefGraph(data.source);
-      const filtered = g.nodes.length !== g.totalUnfilteredNodes ? ` (filtered from ${g.totalUnfilteredNodes})` : "";
-      statsText = `${g.nodes.length} passages · ${g.edges.length} links${filtered}`;
+      const g = getXrefGraph(data);
+      if (g.isAnnotatedFallback) {
+        const total = g.totalScopeNodes > g.nodes.length ? ` of ${g.totalScopeNodes.toLocaleString()}` : "";
+        statsText = `${g.nodes.length}${total} annotated passages`;
+      } else {
+        const totalHint =
+          g.totalUnfilteredNodes > g.nodes.length
+            ? ` (of ${g.totalUnfilteredNodes.toLocaleString()})`
+            : "";
+        statsText = `${g.nodes.length} passages · ${g.edges.length} links${totalHint}`;
+      }
     } else {
       const h = getHistoryGraph(data);
-      statsText = h.savedCommitCount === 0
-        ? "Working tree (0 saved snapshots)"
-        : `${h.savedCommitCount} saved snapshot${h.savedCommitCount === 1 ? "" : "s"}${h.hasWorkingChanges ? " + working changes" : ""}`;
+      statsText =
+        h.savedCommitCount === 0
+          ? "Working tree (0 saved snapshots)"
+          : `${h.savedCommitCount} saved snapshot${h.savedCommitCount === 1 ? "" : "s"}${h.hasWorkingChanges ? " + working changes" : ""}`;
     }
 
     const actions = el("div", "gp-export-actions");
     actions.append(
-      btn(`gp-pill-btn${state.showMermaidDrawer ? " is-active" : ""}`, "Mermaid", () => {
-        state.showMermaidDrawer = !state.showMermaidDrawer;
-        renderFooterAndDrawer(getActiveSourceData());
-      }, "Inspect or copy Mermaid source for pele.run / Obsidian / GitHub"),
+      btn(
+        `gp-pill-btn${state.showMermaidDrawer ? " is-active" : ""}`,
+        "Mermaid",
+        () => {
+          state.showMermaidDrawer = !state.showMermaidDrawer;
+          renderFooterAndDrawer(getActiveSourceData());
+        },
+        "Inspect or copy Mermaid source for pele.run / Obsidian / GitHub",
+      ),
     );
 
+    const fileStem = data.filename.replace(/\.leaf$/i, "").replace(/[^a-z0-9._-]+/gi, "-") || "interleaf";
     if (state.tab === "xrefs") {
-      actions.append(btn("gp-pill-btn", "Export .canvas", () => {
-        downloadBlobFile("interleaf-xrefs.canvas", emitXrefJsonCanvas(getXrefGraph(data.source), state.translation), "application/json;charset=utf-8");
-        showToast("Downloaded interleaf-xrefs.canvas (JSON Canvas v1.0)");
-      }, "Export JSON Canvas v1.0 for Obsidian and OSS canvas viewers"));
+      actions.append(
+        btn(
+          "gp-pill-btn",
+          "Export .canvas",
+          () => {
+            const g = getXrefGraph(data);
+            const outName = `${fileStem}-xrefs.canvas`;
+            downloadBlobFile(outName, emitXrefJsonCanvas(g, state.translation), "application/json;charset=utf-8");
+            showToast(`Downloaded ${outName} (${g.nodes.length} nodes)`);
+          },
+          "Export JSON Canvas v1.0 for Obsidian and OSS canvas viewers",
+        ),
+      );
     } else {
-      actions.append(btn("gp-pill-btn", "Export Git (.bundle)", async () => {
-        const count = await exportGitBundleFile({
-          filename: "interleaf-study.bundle",
-          authorName: getParsedDoc(data.source).header.by ?? "human:reader",
-          commits: data.commits,
-          currentSource: data.source,
-          currentLayers: data.layers,
-        });
-        showToast(`Exported Git bundle (${count} commit${count === 1 ? "" : "s"})`);
-      }, "Download standard Git repository bundle"));
+      actions.append(
+        btn(
+          "gp-pill-btn",
+          "Export Git (.bundle)",
+          async () => {
+            const count = await exportGitBundleFile({
+              filename: `${fileStem}.bundle`,
+              authorName: getParsedDocForSource(data).header.by ?? "human:reader",
+              commits: data.commits,
+              currentSource: data.source,
+              currentLayers: data.layers,
+            });
+            showToast(`Exported Git bundle (${count} commit${count === 1 ? "" : "s"})`);
+          },
+          "Download standard Git repository bundle",
+        ),
+      );
     }
 
     footerBar.append(el("span", "gp-stats", statsText), actions);
@@ -922,51 +2312,150 @@ export function mountGraphView(root: HTMLElement): void {
     }
   };
 
-  const renderXrefInspector = (node: XrefGraphNode | undefined, graph: XrefGraph) => {
+  const renderXrefInspector = (
+    node: XrefGraphNode | undefined,
+    graph: XrefGraph,
+    data: ActiveSourceData,
+  ) => {
     inspector.innerHTML = "";
     if (!node) {
       inspector.append(
         el("h2", "gp-inspector-title", "No passage selected"),
-        el("p", "gp-muted-note", "Click any passage node in the graph to inspect its verse text, marks, margin notes, chains, and provenance."),
+        el(
+          "p",
+          "gp-muted-note",
+          "Click any passage node in the graph to inspect its verse text, marks, margin notes, chains, and provenance.",
+        ),
       );
       return;
     }
 
+    const openLayerName = data.layer?.name ?? null;
+
     const focusGraphRef = (canonicalRef: string): boolean => {
       const targetId = refToNodeId(canonicalRef);
-      if (!graph.nodeById.has(targetId)) return false;
-      state.selectedNodeId = targetId;
-      if (state.hopScope !== "all") renderAll();
-      else {
-        syncSelectionClassesInSvg();
-        renderInspectorAndFooter();
+      if (graph.nodeById.has(targetId)) {
+        state.selectedNodeId = targetId;
+        state.showAllNotesForNode = null;
+        state.showAllEdgesKey = null;
+        if (state.hopScope !== "all") {
+          state.budgetCenterNodeId = targetId;
+          renderAll();
+        } else {
+          syncSelectionClassesInSvg();
+          renderInspectorAndFooter();
+        }
+        return true;
       }
-      return true;
+
+      // Target exists in the current parsed doc (outside the 64-node budget or active chapter): re-center cleanly!
+      if (graph.allDocRefs.has(canonicalRef)) {
+        const targetBook = refBookCode(canonicalRef);
+        if (state.chapterScope && !canonicalRef.startsWith(`${state.chapterScope}.`) && canonicalRef !== state.chapterScope) {
+          state.chapterScope = null;
+          state.userClearedBookChapter = true;
+        }
+        if (state.bookScope && state.bookScope !== targetBook) {
+          state.bookScope = null;
+        }
+        state.chainName = null;
+        state.selectedNodeId = targetId;
+        state.budgetCenterNodeId = targetId;
+        state.showAllNotesForNode = null;
+        state.showAllEdgesKey = null;
+        renderAll();
+        return true;
+      }
+
+      // Target lives in another book of a Rust-indexed >2.2 MB library file: switch book slice smoothly!
+      if (data.isLargeIndexed) {
+        const idx = getScopeIndexForLargeSource(data.source);
+        const parsed = parseRef(canonicalRef);
+        if (parsed && idx.books.some((b) => b.code === parsed.book)) {
+          state.bookScope = parsed.book;
+          const bInfo = idx.books.find((b) => b.code === parsed.book);
+          state.chapterScope =
+            parsed.chapter !== null && bInfo && bInfo.blocks > LARGE_BOOK_AUTO_CHAPTER_BLOCKS
+              ? `${parsed.book}.${parsed.chapter}`
+              : null;
+          state.userClearedBookChapter = !state.chapterScope;
+          state.selectedNodeId = targetId;
+          state.budgetCenterNodeId = targetId;
+          state.showAllNotesForNode = null;
+          state.showAllEdgesKey = null;
+          renderAll();
+          return true;
+        }
+      }
+
+      return false;
     };
 
     // Tier 1: Passage Header (quiet, authoritative, unboxed)
     const head = el("div", "gp-inspector-head");
     const kicker = el("div", "gp-inspector-kicker");
-    const provLabel = node.provenance === "ai" ? "proposed AI" : node.provenance === "verified" ? "verified" : node.provenance;
+    const firstSourceActor =
+      node.provenance === "source"
+        ? (node.notes[0]?.blame.actorId ??
+            node.marks[0]?.blame.actorId ??
+            node.allOutgoing[0]?.blame.actorId ??
+            node.allIncoming[0]?.blame.actorId ??
+            null)
+        : null;
+    const provLabel =
+      node.provenance === "ai"
+        ? "proposed AI"
+        : node.provenance === "verified"
+          ? "verified"
+          : node.provenance === "source" && firstSourceActor
+            ? formatSourceActorLabel(firstSourceActor, state.libraryCatalog)
+            : node.provenance;
     const provEl = el("span", `gp-prov-inline is-${node.provenance}`);
     provEl.append(el("span", `gp-dot gp-dot-${node.provenance}`), document.createTextNode(provLabel));
     kicker.append(el("span", undefined, `${node.ref} · ${node.testament}`), provEl);
 
     const actions = el("div", "gp-quiet-actions");
     const openLink = el("a", "gp-action-link", "Open in Reader ↗");
-    openLink.href = readerHrefForRef(node.ref);
+    const baseHref = readerHrefForRef(node.ref);
+    openLink.href = openLayerName ? `${baseHref}&openLayer=${encodeURIComponent(openLayerName)}` : baseHref;
     openLink.onclick = () => {
       patchWorkspace({ currentChapter: node.chapterRef });
     };
-    const focusBtn = btn(
-      `gp-action-btn${state.hopScope === "1" ? " is-active" : ""}`,
-      state.hopScope === "1" ? "Show all passages" : "Focus 1-hop",
-      () => {
-        state.hopScope = state.hopScope === "1" ? "all" : "1";
-        renderAll();
-      },
-    );
-    actions.append(openLink, el("span", "gp-action-sep", "·"), focusBtn);
+    actions.append(openLink);
+
+    if (!graph.isAnnotatedFallback) {
+      actions.append(
+        el("span", "gp-action-sep", "·"),
+        btn(
+          `gp-action-btn${state.hopScope === "1" ? " is-active" : ""}`,
+          state.hopScope === "1" ? "Show scope" : "1-hop",
+          () => {
+            state.budgetCenterNodeId = node.nodeId;
+            state.hopScope = state.hopScope === "1" ? "all" : "1";
+            renderAll();
+          },
+        ),
+        el("span", "gp-action-sep", "·"),
+        btn(
+          `gp-action-btn${state.hopScope === "2" ? " is-active" : ""}`,
+          state.hopScope === "2" ? "Show scope" : "2-hop",
+          () => {
+            state.budgetCenterNodeId = node.nodeId;
+            state.hopScope = state.hopScope === "2" ? "all" : "2";
+            renderAll();
+          },
+        ),
+      );
+      if (graph.truncated && graph.budgetAnchorNodeId !== node.nodeId) {
+        actions.append(
+          el("span", "gp-action-sep", "·"),
+          btn("gp-action-btn", "Center here", () => {
+            state.budgetCenterNodeId = node.nodeId;
+            renderAll();
+          }),
+        );
+      }
+    }
     head.append(kicker, el("h2", "gp-inspector-title", node.label), actions);
     inspector.append(head);
 
@@ -985,10 +2474,12 @@ export function mountGraphView(root: HTMLElement): void {
       }
       scriptureSec.append(prose);
     } else {
-      scriptureSec.append(el("p", "gp-muted-note", `Verse text for ${node.ref} is outside the bundled study chapters.`));
+      ensureScriptureBookLoaded(node.book);
+      scriptureSec.append(
+        el("p", "gp-muted-note", `Loading verse text for ${node.label} (${state.translation})…`),
+      );
     }
 
-    // Show any unmatched or whole-passage marks quietly inline (no redundant cards!)
     const unmatchedMarks = node.marks.filter((m) => !matchedMarkIds.has(m.id));
     if (unmatchedMarks.length > 0) {
       const markStrip = el("div", "gp-unmatched-marks");
@@ -1000,62 +2491,130 @@ export function mountGraphView(root: HTMLElement): void {
       scriptureSec.append(markStrip);
     }
 
-    // Quiet inline tag + translation strip directly beneath Scripture
     const allTags = [...new Set([...node.marks.flatMap((m) => m.tags), ...node.notes.flatMap((n) => n.tags)])];
     const footMeta = el("div", "gp-scripture-meta");
     if (allTags.length > 0) {
       const tagsWrap = el("span", "gp-inline-tags");
-      for (const t of allTags) tagsWrap.append(el("span", "gp-tag-text", t));
+      for (const t of allTags.slice(0, 12)) tagsWrap.append(el("span", "gp-tag-text", t));
       footMeta.append(tagsWrap);
     }
     footMeta.append(el("span", "gp-tr-tag", state.translation));
     scriptureSec.append(footMeta);
     inspector.append(scriptureSec);
 
-    // Tier 3: Margin Notes (clean editorial sidenotes, hairline separated, zero boxes)
+    // Tier 3: Margin Notes (clean editorial sidenotes, bounded disclosure for dense commentaries)
     if (node.notes.length > 0) {
       const sec = el("div", "gp-tier");
-      sec.append(el("h3", "gp-section-title", "Margin Notes"));
-      for (const n of node.notes) {
+      sec.append(
+        el(
+          "h3",
+          "gp-section-title",
+          node.notes.length > 1 ? `Margin Notes · ${node.notes.length}` : "Margin Notes",
+        ),
+      );
+      const showAll = state.showAllNotesForNode === node.nodeId;
+      const visibleNotes = showAll ? node.notes : node.notes.slice(0, NOTES_INITIAL_VISIBLE);
+
+      for (const n of visibleNotes) {
         const isAi = classifyBlame(n.blame) === "ai";
         const isAiOrigin = n.blame.actorKind === "ai";
         const item = el("div", `gp-sidenote${isAi ? " is-ai" : ""}`);
-        appendFormattedNote(item, n.text, focusGraphRef);
-        const actorLabel = formatActorDisplay(n.blame.by);
+        const isLong = n.text.length > NOTE_COLLAPSE_CHARS;
+        const isExpanded = state.expandedNoteIds.has(n.id);
+        const displayText =
+          isLong && !isExpanded ? `${n.text.slice(0, NOTE_COLLAPSE_CHARS).trimEnd()}…` : n.text;
+        appendFormattedNote(item, displayText, focusGraphRef, openLayerName);
+
         const metaRow = el("div", "gp-sidenote-meta");
         if (isAiOrigin) {
           const pillCls = n.blame.verifiedBy ? "gp-ai-pill is-verified" : "gp-ai-pill";
+          const actorLabel = formatActorDisplay(n.blame.by);
           const pillText = n.blame.verifiedBy
             ? `${actorLabel} · verified by ${formatActorDisplay(n.blame.verifiedBy)}`
             : `${actorLabel} · proposed`;
           metaRow.append(el("span", pillCls, pillText));
+        } else if (n.blame.actorKind === "source") {
+          metaRow.textContent = formatSourceActorLabel(n.blame.actorId, state.libraryCatalog);
         } else {
-          metaRow.textContent = actorLabel;
+          metaRow.textContent = formatActorDisplay(n.blame.by);
+        }
+
+        if (isLong) {
+          metaRow.append(
+            el("span", "gp-action-sep", " · "),
+            btn("gp-inline-toggle", isExpanded ? "Collapse" : "Read full note", () => {
+              if (isExpanded) state.expandedNoteIds.delete(n.id);
+              else state.expandedNoteIds.add(n.id);
+              renderInspectorAndFooter();
+            }),
+          );
         }
         item.append(metaRow);
         sec.append(item);
       }
+
+      if (!showAll && node.notes.length > NOTES_INITIAL_VISIBLE) {
+        sec.append(
+          btn(
+            "gp-spaces-more-btn",
+            `Show ${node.notes.length - NOTES_INITIAL_VISIBLE} more note${node.notes.length - NOTES_INITIAL_VISIBLE === 1 ? "" : "s"}`,
+            () => {
+              state.showAllNotesForNode = node.nodeId;
+              renderInspectorAndFooter();
+            },
+          ),
+        );
+      }
       inspector.append(sec);
     }
 
-    // Tier 4: Chains (quiet inline trail)
+    // Tier 4: Chains (quiet inline trail + 1-click Isolate chain)
     if (node.chains.length > 0) {
       const sec = el("div", "gp-tier");
-      sec.append(el("h3", "gp-section-title", "Chains"));
-      for (const ch of node.chains) {
+      sec.append(
+        el(
+          "h3",
+          "gp-section-title",
+          node.chains.length > 1 ? `Chains · ${node.chains.length}` : "Chains",
+        ),
+      );
+      for (const ch of node.chains.slice(0, 12)) {
         const block = el("div", "gp-chain-block");
         const headRow = el("div", "gp-chain-head");
-        const chainActor = formatActorDisplay(ch.blame.by);
-        headRow.append(
-          el("span", "gp-chain-name", ch.name),
+        const isIsolated = state.chainName === ch.name;
+        const chainActor =
+          ch.blame.actorKind === "source"
+            ? formatSourceActorLabel(ch.blame.actorId, state.libraryCatalog)
+            : formatActorDisplay(ch.blame.by);
+        const rightMeta = el("span", "gp-chain-head-right");
+        rightMeta.append(
           el("span", "gp-link-meta", ch.rel && ch.rel !== "see" ? `${ch.rel} · ${chainActor}` : chainActor),
+          btn(
+            `gp-inline-toggle${isIsolated ? " is-active" : ""}`,
+            isIsolated ? "Clear" : "Isolate",
+            () => {
+              state.chainName = isIsolated ? null : ch.name;
+              state.hopScope = "all";
+              renderAll();
+            },
+            isIsolated ? "Show all chains" : `Isolate "${ch.name}" on graph`,
+          ),
         );
+        headRow.append(el("span", "gp-chain-name", ch.name), rightMeta);
+
         const stops = el("div", "gp-chain-stops");
         ch.refs.forEach((r, idx) => {
           if (idx > 0) stops.append(el("span", "gp-link-meta", "→"));
-          stops.append(btn(`gp-ref-chip${r === node.ref ? " is-current" : ""}`, humanRefLabel(r), () => {
-            focusGraphRef(r);
-          }, r));
+          stops.append(
+            btn(
+              `gp-ref-chip${r === node.ref ? " is-current" : ""}`,
+              humanRefLabel(r),
+              () => {
+                focusGraphRef(r);
+              },
+              r,
+            ),
+          );
         });
         block.append(headRow, stops);
         sec.append(block);
@@ -1063,20 +2622,51 @@ export function mountGraphView(root: HTMLElement): void {
       inspector.append(sec);
     }
 
-    // Tier 5: Connected Passages (clean hairline index rows, no boxes)
-    const renderEdges = (title: string, edges: readonly XrefGraphNode["outgoing"][number][], isOutgoing: boolean) => {
+    // Tier 5: Connected Passages (all scope connections, so clicking any link walks smoothly across large libraries!)
+    const renderEdges = (title: string, edges: readonly XrefGraphEdge[], isOutgoing: boolean) => {
       if (edges.length === 0) return;
-      const sec = el("div", "gp-tier");
-      sec.append(el("h3", "gp-section-title", `${title} · ${edges.length}`));
-      const list = el("div", "gp-edge-index");
+      // Deduplicate parallel edges to the same passage in the list
+      const unique: XrefGraphEdge[] = [];
+      const seenKey = new Set<string>();
       for (const e of edges) {
-        const otherRef = isOutgoing ? (e.fromRef === node.ref ? e.toRef : e.fromRef) : (e.toRef === node.ref ? e.fromRef : e.toRef);
+        const otherRef = isOutgoing
+          ? e.fromRef === node.ref
+            ? e.toRef
+            : e.fromRef
+          : e.toRef === node.ref
+            ? e.fromRef
+            : e.toRef;
+        const k = `${otherRef}|${e.kind}|${e.rel}`;
+        if (seenKey.has(k)) continue;
+        seenKey.add(k);
+        unique.push(e);
+      }
+
+      const sec = el("div", "gp-tier");
+      sec.append(el("h3", "gp-section-title", `${title} · ${unique.length}`));
+      const list = el("div", "gp-edge-index");
+      const expandKey = `${node.nodeId}:${title}`;
+      const showAll = state.showAllEdgesKey === expandKey;
+      const visible = showAll ? unique : unique.slice(0, EDGES_INITIAL_VISIBLE);
+
+      for (const e of visible) {
+        const otherRef = isOutgoing
+          ? e.fromRef === node.ref
+            ? e.toRef
+            : e.fromRef
+          : e.toRef === node.ref
+            ? e.fromRef
+            : e.toRef;
         const arrow = e.bidirectional ? "↔" : isOutgoing ? "→" : "←";
         const prov = classifyBlame(e.blame);
-        const row = el("button", "gp-edge-row");
+        const inView = graph.nodeByRef.has(otherRef);
+        const row = el("button", `gp-edge-row${!inView ? " is-offstage" : ""}`);
         row.type = "button";
-        const edgeActor = formatActorDisplay(e.blame.by);
-        row.title = e.rel && e.rel !== "see" ? `${e.rel} · ${edgeActor}` : edgeActor;
+        const edgeActor =
+          e.blame.actorKind === "source"
+            ? formatSourceActorLabel(e.blame.actorId, state.libraryCatalog)
+            : formatActorDisplay(e.blame.by);
+        row.title = `${e.rel && e.rel !== "see" ? `${e.rel} · ` : ""}${edgeActor}${!inView ? " · click to center" : ""}`;
 
         const left = el("span", "gp-edge-left");
         left.append(
@@ -1098,19 +2688,32 @@ export function mountGraphView(root: HTMLElement): void {
         list.append(row);
       }
       sec.append(list);
+
+      if (!showAll && unique.length > EDGES_INITIAL_VISIBLE) {
+        sec.append(
+          btn("gp-spaces-more-btn", `Show all ${unique.length}`, () => {
+            state.showAllEdgesKey = expandKey;
+            renderInspectorAndFooter();
+          }),
+        );
+      }
       inspector.append(sec);
     };
 
-    renderEdges("Outgoing", node.outgoing, true);
-    renderEdges("Incoming", node.incoming, false);
+    renderEdges("Outgoing", node.allOutgoing, true);
+    renderEdges("Incoming", node.allIncoming, false);
   };
 
-  const renderHistoryInspector = (commit: HistoryCommitNode | undefined, data: ReturnType<typeof getActiveSourceData>) => {
+  const renderHistoryInspector = (commit: HistoryCommitNode | undefined, data: ActiveSourceData) => {
     inspector.innerHTML = "";
     if (!commit) {
       inspector.append(
         el("h2", "gp-inspector-title", "No snapshot selected"),
-        el("p", "gp-muted-note", "Click any commit node in the gitGraph to inspect its .leaf diff and artifact deltas."),
+        el(
+          "p",
+          "gp-muted-note",
+          "Click any commit node in the gitGraph to inspect its .leaf diff and artifact deltas.",
+        ),
       );
       return;
     }
@@ -1118,22 +2721,30 @@ export function mountGraphView(root: HTMLElement): void {
     const head = el("div", "gp-inspector-head");
     const kicker = el("div", "gp-inspector-kicker");
     const badgeText = commit.isWorking ? "working tree" : commit.isHead ? "HEAD" : `snapshot ${commit.index + 1}`;
-    const badgeCls = commit.isHead ? "gp-prov-badge is-verified" : commit.isWorking ? "gp-prov-badge is-human" : "gp-prov-badge";
-    kicker.append(el("span", undefined, `${commit.commitId} · ${formatCommitTime(commit.timestampSec)}`), el("span", badgeCls, badgeText));
+    const badgeCls = commit.isHead
+      ? "gp-prov-badge is-verified"
+      : commit.isWorking
+        ? "gp-prov-badge is-human"
+        : "gp-prov-badge";
+    kicker.append(
+      el("span", undefined, `${commit.commitId} · ${formatCommitTime(commit.timestampSec)}`),
+      el("span", badgeCls, badgeText),
+    );
     head.append(kicker, el("h2", "gp-inspector-title", commit.message));
 
     if (data.isWorkspace && !commit.isHead && !commit.isWorking) {
       const actions = el("div", "gp-actions-row");
-      actions.append(btn("gp-primary-btn", "Restore snapshot to Workspace", () => {
-        patchWorkspace({ source: commit.source, layers: commit.layers });
-        showToast(`Restored "${commit.message}" to workspace`);
-        renderAll();
-      }));
+      actions.append(
+        btn("gp-primary-btn", "Restore snapshot to Workspace", () => {
+          patchWorkspace({ source: commit.source, layers: commit.layers });
+          showToast(`Restored "${commit.message}" to workspace`);
+          renderAll();
+        }),
+      );
       head.append(actions);
     }
     inspector.append(head);
 
-    // Calm inline metric strip instead of 6 bordered stat boxes
     const metricStrip = el("div", "gp-metric-strip");
     const metrics: [string, number, number][] = [
       ["marks", commit.stats.marks, commit.delta.marksDelta],
@@ -1157,25 +2768,43 @@ export function mountGraphView(root: HTMLElement): void {
       const refSec = el("div", "gp-tier");
       refSec.append(el("h3", "gp-section-title", `Passages Touched · ${commit.delta.changedRefs.length}`));
       const chips = el("div", "gp-chain-stops");
-      for (const r of commit.delta.changedRefs) {
-        chips.append(btn("gp-ref-chip", humanRefLabel(r), () => {
-          state.tab = "xrefs";
-          state.selectedNodeId = refToNodeId(r);
-          renderAll();
-        }, `${r} — inspect in Cross-References view`));
+      for (const r of commit.delta.changedRefs.slice(0, 40)) {
+        chips.append(
+          btn(
+            "gp-ref-chip",
+            humanRefLabel(r),
+            () => {
+              state.tab = "xrefs";
+              state.selectedNodeId = refToNodeId(r);
+              renderAll();
+            },
+            `${r} — inspect in Cross-References view`,
+          ),
+        );
       }
       refSec.append(chips);
       inspector.append(refSec);
     }
 
     const diffSec = el("div", "gp-tier");
+    const isVeryLarge = commit.source.length > LARGE_GRAPH_SOURCE_BYTES;
     const diffHead = el("div", "gp-inspector-kicker");
     diffHead.append(
-      el("h3", "gp-section-title", state.showFullSnapshot ? `Full .leaf Snapshot (${commit.stats.lines} lines)` : `Diff vs Parent (+${commit.delta.addedLines} / −${commit.delta.removedLines})`),
-      btn("gp-pill-btn", state.showFullSnapshot ? "Show diff" : "Full .leaf", () => {
-        state.showFullSnapshot = !state.showFullSnapshot;
-        renderInspectorAndFooter();
-      }),
+      el(
+        "h3",
+        "gp-section-title",
+        isVeryLarge
+          ? `Large .leaf Reference (${formatLibraryBytes(commit.source.length)})`
+          : state.showFullSnapshot
+            ? `Full .leaf Snapshot (${commit.stats.lines} lines)`
+            : `Diff vs Parent (+${commit.delta.addedLines} / −${commit.delta.removedLines})`,
+      ),
+      !isVeryLarge
+        ? btn("gp-pill-btn", state.showFullSnapshot ? "Show diff" : "Full .leaf", () => {
+            state.showFullSnapshot = !state.showFullSnapshot;
+            renderInspectorAndFooter();
+          })
+        : el("span", "gp-link-meta", "Excerpt"),
     );
     diffSec.append(diffHead);
 
@@ -1198,7 +2827,10 @@ export function mountGraphView(root: HTMLElement): void {
         code.append(document.createTextNode(" "));
       } else {
         for (const seg of segs) {
-          const span = el("span", `${seg.tokenKind !== "plain" ? `tok-${seg.tokenKind}` : ""}${seg.changed ? " leaf-diff-inline" : ""}`.trim());
+          const span = el(
+            "span",
+            `${seg.tokenKind !== "plain" ? `tok-${seg.tokenKind}` : ""}${seg.changed ? " leaf-diff-inline" : ""}`.trim(),
+          );
           appendTextWithAtRefs(span, seg.text);
           code.append(span);
         }
@@ -1208,10 +2840,21 @@ export function mountGraphView(root: HTMLElement): void {
     };
 
     const diffBox = el("div", "leaf-diff-box");
-    if (state.showFullSnapshot) {
-      commit.source.replace(/\r\n/g, "\n").split("\n").forEach((line, idx) => {
+    if (isVeryLarge) {
+      const previewLines = commit.source.slice(0, 12_000).replace(/\r\n/g, "\n").split("\n").slice(0, 80);
+      previewLines.forEach((line, idx) => {
         appendDiffRow(diffBox, { kind: "context", text: line, oldLine: idx + 1, newLine: idx + 1 });
       });
+    } else if (state.showFullSnapshot) {
+      const allLines = commit.source.replace(/\r\n/g, "\n").split("\n");
+      allLines.slice(0, 400).forEach((line, idx) => {
+        appendDiffRow(diffBox, { kind: "context", text: line, oldLine: idx + 1, newLine: idx + 1 });
+      });
+      if (allLines.length > 400) {
+        diffBox.append(
+          el("div", "leaf-diff-empty", `Showing first 400 of ${allLines.length.toLocaleString()} lines.`),
+        );
+      }
     } else {
       const hunks = buildDiffHunks(commit.diff, 2);
       if (hunks.length === 0) {
@@ -1230,13 +2873,27 @@ export function mountGraphView(root: HTMLElement): void {
   const renderInspectorAndFooter = () => {
     const data = getActiveSourceData();
     ensureValidSelection(data);
+    renderScopeNotice(data);
     renderFooterAndDrawer(data);
     if (state.tab === "xrefs") {
-      const g = getXrefGraph(data.source);
-      renderXrefInspector(state.selectedNodeId ? g.nodeById.get(state.selectedNodeId) : undefined, g);
+      const g = getXrefGraph(data);
+      renderXrefInspector(state.selectedNodeId ? g.nodeById.get(state.selectedNodeId) : undefined, g, data);
     } else {
       const h = getHistoryGraph(data);
       renderHistoryInspector(state.selectedCommitId ? h.commitById.get(state.selectedCommitId) : undefined, data);
+    }
+  };
+
+  /** Updates graph + inspector without tearing down toolbar focus (for smooth live filter typing). */
+  const renderGraphAndInspectorOnly = () => {
+    const data = getActiveSourceData();
+    ensureValidSelection(data);
+    renderScopeNotice(data);
+    renderGraphSvg(data);
+    renderFooterAndDrawer(data);
+    if (state.tab === "xrefs") {
+      const g = getXrefGraph(data);
+      renderXrefInspector(state.selectedNodeId ? g.nodeById.get(state.selectedNodeId) : undefined, g, data);
     }
   };
 
@@ -1244,12 +2901,14 @@ export function mountGraphView(root: HTMLElement): void {
     const data = getActiveSourceData();
     ensureValidSelection(data);
     renderTopbar();
+    renderSpacesSheet();
     renderToolbar(data);
+    renderScopeNotice(data);
     renderGraphSvg(data);
     renderFooterAndDrawer(data);
     if (state.tab === "xrefs") {
-      const g = getXrefGraph(data.source);
-      renderXrefInspector(state.selectedNodeId ? g.nodeById.get(state.selectedNodeId) : undefined, g);
+      const g = getXrefGraph(data);
+      renderXrefInspector(state.selectedNodeId ? g.nodeById.get(state.selectedNodeId) : undefined, g, data);
     } else {
       const h = getHistoryGraph(data);
       renderHistoryInspector(state.selectedCommitId ? h.commitById.get(state.selectedCommitId) : undefined, data);
@@ -1258,9 +2917,16 @@ export function mountGraphView(root: HTMLElement): void {
 
   window.addEventListener("keydown", (e) => {
     if (e.key !== "Escape") return;
-    if (state.showMermaidDrawer) {
+    if (state.spacesOpen) {
+      state.spacesOpen = false;
+      renderSpacesSheet();
+      renderTopbar();
+    } else if (state.showMermaidDrawer) {
       state.showMermaidDrawer = false;
       renderInspectorAndFooter();
+    } else if (state.tab === "xrefs" && state.chainName) {
+      state.chainName = null;
+      renderAll();
     } else if (state.tab === "xrefs" && state.hopScope !== "all") {
       state.hopScope = "all";
       renderAll();
@@ -1269,31 +2935,74 @@ export function mountGraphView(root: HTMLElement): void {
 
   renderAll();
 
-  // Hydrate full IndexedDB vault (complete >1.5 MB study + unlimited commits + GitHub connection)
+  if (state.pendingPackId) {
+    ensureLibraryCatalogLoaded();
+  }
+
+  // Hydrate full IndexedDB vault (complete study + all imported library spaces >100 KB + commits)
   void loadIdbVault().then((vault) => {
     if (!vault) return;
     let shouldRender = false;
-    if (vault.workspace?.source?.trim()) {
+    if (vault.workspace) {
       const fullCommits =
-        vault.commits.length > 0 ? vault.commits : (vault.workspace.commits ?? state.savedWorkspace?.commits ?? []);
+        vault.commits.length > 0
+          ? vault.commits
+          : (vault.workspace.commits ?? state.savedWorkspace?.commits ?? []);
+      const hydratedLayers = vault.workspace.layers ?? state.savedWorkspace?.layers ?? [];
       state.savedWorkspace = {
         ...state.savedWorkspace,
         ...vault.workspace,
+        layers: hydratedLayers,
         commits: fullCommits,
       };
-      if (!matchedPreset && state.sourceId !== "workspace") {
-        state.sourceId = "workspace";
-        state.selectedNodeId = params.get("ref") ? refToNodeId(params.get("ref")!) : null;
-        state.selectedCommitId = null;
+
+      if (!state.preferredChapter && vault.workspace.currentChapter) {
+        state.preferredChapter = vault.workspace.currentChapter;
       }
+
+      if (state.pendingLayerName) {
+        const matched = hydratedLayers.find(
+          (l) => sanitizeLayerFilename(l.name) === state.pendingLayerName,
+        );
+        if (matched) {
+          state.sourceId = layerSourceId(matched.name);
+          state.pendingLayerName = null;
+          state.selectedNodeId = parsedUrlRef ? refToNodeId(parsedUrlRef.canonical) : null;
+          state.selectedCommitId = null;
+          shouldRender = true;
+        }
+      } else if (!matchedPreset && !urlLayerNorm && !state.pendingPackId) {
+        const enabledLayer = hydratedLayers.find((l) => l.enabled);
+        if (enabledLayer && state.sourceId !== layerSourceId(enabledLayer.name)) {
+          state.sourceId = layerSourceId(enabledLayer.name);
+          state.selectedNodeId = parsedUrlRef ? refToNodeId(parsedUrlRef.canonical) : null;
+          state.selectedCommitId = null;
+          shouldRender = true;
+        } else if (!enabledLayer && vault.workspace.source?.trim() && state.sourceId !== "workspace") {
+          state.sourceId = "workspace";
+          state.selectedNodeId = parsedUrlRef ? refToNodeId(parsedUrlRef.canonical) : null;
+          state.selectedCommitId = null;
+          shouldRender = true;
+        }
+      }
+
+      if (hydratedLayers.length > 0 && !state.libraryCatalog) {
+        // Warm catalog metadata quietly so imported library spaces display their canonical titles & categories
+        ensureLibraryCatalogLoaded();
+      }
+
       if (vault.workspace.theme && vault.workspace.theme !== state.theme) {
         state.theme = vault.workspace.theme;
         shell.className = `gp-shell theme-${state.theme}`;
+        shouldRender = true;
       }
       if (vault.workspace.translation && vault.workspace.translation !== state.translation) {
         state.translation = vault.workspace.translation;
+        shouldRender = true;
       }
-      shouldRender = true;
+      if (hydratedLayers.length > 0 || vault.workspace.source?.trim()) {
+        shouldRender = true;
+      }
     }
     if (vault.github) {
       state.githubConfig = vault.github;
