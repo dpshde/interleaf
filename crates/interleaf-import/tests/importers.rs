@@ -1483,3 +1483,194 @@ fn commentary_verse_text_leak_scrubbing() {
     assert!(jfb_res.source.contains("But Noah found grace in the eyes of the Lord--favor."));
     assert_clean_idempotent_leaf(&jfb_res.source, "jfb-scrubbed");
 }
+
+#[test]
+fn commentary_cross_reference_completeness_and_deduplication() {
+    // 1. SWORD suffix-digit codes, chained same-book ch:v continuations, triple-bracket guard,
+    //    editorial [[...]] unwrapping, and Roman-numeral chapter citations.
+    let comm_json = r#"{
+      "commentary": { "id": "jamieson-fausset-brown", "name": "JFB" },
+      "books": [{
+        "id": "GEN",
+        "chapters": [{
+          "number": 1,
+          "content": [
+            {
+              "type": "verse",
+              "number": 1,
+              "text": "Compare Pe2 3:13, Co1 15:35, Kg2 7:2, Sa1 2:1, Ch2 7:14, Jo1 2:16, Jde 1:11, Sol 1:1, Es 3:13, Ja 1:6, and Jg 18:27."
+            },
+            {
+              "type": "verse",
+              "number": 2,
+              "text": "See Ps 19:1-6; 97:11; 104:2 and Exod 12:14,21:6 plus [Gen 2:18, Gen 2:23] and [Gen 3:15; 11:7] and [Matt 4:14]."
+            },
+            {
+              "type": "verse",
+              "number": 3,
+              "text": "[[This editorial note cites Rom. xi. 25, John xx. 21, Lev. i. 4, and Is. liii. 5; not Ex. ill. 4]]"
+            }
+          ]
+        }]
+      }]
+    }"#;
+    let comm_res = import_to_leaf(comm_json, &ImportOptions::default());
+    assert_clean_idempotent_leaf(&comm_res.source, "jfb-cross-refs");
+    for expected in [
+        "[[2PE.3.13]]",
+        "[[1CO.15.35]]",
+        "[[2KI.7.2]]",
+        "[[1SA.2.1]]",
+        "[[2CH.7.14]]",
+        "[[1JN.2.16]]",
+        "[[JUD.1.11]]",
+        "[[SNG.1.1]]",
+        "[[EST.3.13]]",
+        "[[JAS.1.6]]",
+        "[[JDG.18.27]]",
+        "[[PSA.19.1-6]]; [[PSA.97.11]]; [[PSA.104.2]]",
+        "[[EXO.12.14]], [[EXO.21.6]]",
+        "[ [[GEN.2.18]], [[GEN.2.23]] ]",
+        "[ [[GEN.3.15]]; [[GEN.11.7]] ]",
+        "[[MAT.4.14]]",
+        "[[ROM.11.25]]",
+        "[[JHN.20.21]]",
+        "[[LEV.1.4]]",
+        "[[ISA.53.5]]",
+    ] {
+        assert!(
+            comm_res.source.contains(expected),
+            "Missing expected link `{expected}` in:\n{}",
+            comm_res.source
+        );
+    }
+    assert!(!comm_res.source.contains("[[["), "No triple opening brackets:\n{}", comm_res.source);
+    assert!(!comm_res.source.contains("]]]"), "No triple closing brackets:\n{}", comm_res.source);
+    assert!(!comm_res.source.contains("[[This editorial"), "Editorial double brackets unwrapped:\n{}", comm_res.source);
+    assert!(comm_res.source.contains("Ex. ill. 4"), "Invalid Roman token must not false-link:\n{}", comm_res.source);
+
+    // 2. QuotingPassages deduplication, range coalescing, bidirectional symmetry collapse,
+    //    verse-part suffix (`2:9c`), and upstream typo (`Exekiel`).
+    let qp_json = r#"{
+      "commentary": { "id": "quotingpassages", "name": "Quoting Scripture" },
+      "books": [
+        {
+          "id": "ISA",
+          "chapters": [
+            {
+              "number": 14,
+              "content": [
+                { "type": "verse", "number": 8, "text": "Related to: Ezek 31:16-17;" },
+                { "type": "verse", "number": 9, "text": "Related to: Ezek 31:16-17;" }
+              ]
+            },
+            {
+              "number": 43,
+              "content": [
+                { "type": "verse", "number": 21, "text": "Cited in: 1Pet 2:9c;" }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "JER",
+          "chapters": [
+            {
+              "number": 25,
+              "content": [
+                { "type": "verse", "number": 11, "text": "Cited in: Dan 9:2;" },
+                { "type": "verse", "number": 12, "text": "Cited in: Dan 9:2;" }
+              ]
+            },
+            {
+              "number": 29,
+              "content": [
+                { "type": "verse", "number": 10, "text": "Cited in: Dan 9:2;" }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "EZK",
+          "chapters": [
+            {
+              "number": 31,
+              "content": [
+                { "type": "verse", "number": 16, "text": "Related to: Isa 14:8-9;" },
+                { "type": "verse", "number": 17, "text": "Related to: Isa 14:8-9;" }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "DAN",
+          "chapters": [
+            {
+              "number": 9,
+              "content": [
+                { "type": "verse", "number": 2, "text": "Refs: Jer 25:11-12; Jer 29:10; Jer 29:14;" }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "JOL",
+          "chapters": [
+            {
+              "number": 2,
+              "content": [
+                { "type": "verse", "number": 3, "text": "Cited in: Exekiel 36:35;" }
+              ]
+            }
+          ]
+        }
+      ]
+    }"#;
+    let qp_res = import_to_leaf(qp_json, &ImportOptions::default());
+    assert_clean_idempotent_leaf(&qp_res.source, "quotingpassages-deduped");
+    assert_eq!(qp_res.imported_notes, 0, "Zero leftover unparsed note blocks:\n{}", qp_res.source);
+    assert!(
+        qp_res.source.contains("@ISA.14.8-9\n  xref <-> EZK.31.16-17 [rel parallel]"),
+        "Symmetric parallel xrefs collapse into one canonical range:\n{}",
+        qp_res.source
+    );
+    assert!(
+        !qp_res.source.contains("@EZK.31.16"),
+        "Reverse duplicate of bidirectional parallel must be eliminated:\n{}",
+        qp_res.source
+    );
+    assert!(
+        qp_res.source.contains("@DAN.9.2\n  xref -> JER.25.11-12, JER.29.10 [rel quotes]\n  xref -> JER.29.14"),
+        "Covered Refs: pruned while non-duplicate Refs: (JER.29.14) preserved:\n{}",
+        qp_res.source
+    );
+    assert!(
+        qp_res.source.contains("@1PE.2.9\n  xref -> ISA.43.21 [rel quotes]"),
+        "Verse-part suffix 1Pet 2:9c resolved cleanly:\n{}",
+        qp_res.source
+    );
+    assert!(
+        qp_res.source.contains("@EZK.36.35\n  xref -> JOL.2.3 [rel quotes]"),
+        "Upstream Exekiel typo resolved cleanly:\n{}",
+        qp_res.source
+    );
+
+    // 3. unfoldingWord multi-ref markdown links & malformed stray Door43 `.md` links
+    let utn_tsv = concat!(
+        "Reference\tID\tTags\tSupportReference\tQuote\tOccurrence\tNote\n",
+        "11:17\tabc1\t\t\t\t0\tSee [2:8, 10, 15](../02/08.md), [Joshua 3 and 4](../../jos/03/01.md), ",
+        "In 11:17, 25\u{2013}26, and 29](../11/29.md), and the Introduction (../front/intro.md) for more.\n",
+    );
+    let utn_res = import_to_leaf(
+        utn_tsv,
+        &ImportOptions {
+            filename: Some("tn_NUM.tsv".into()),
+            ..Default::default()
+        },
+    );
+    assert_clean_idempotent_leaf(&utn_res.source, "utn-md-links");
+    assert!(utn_res.source.contains("[[NUM.2.8]], [[NUM.2.10]], [[NUM.2.15]]"), "utn:\n{}", utn_res.source);
+    assert!(utn_res.source.contains("[[JOS.3]], [[JOS.4]]"), "utn:\n{}", utn_res.source);
+    assert!(!utn_res.source.contains(".md)"), "No leftover .md) links:\n{}", utn_res.source);
+    assert!(utn_res.source.contains("and the Introduction for more."), "Clean spacing after bare .md removal:\n{}", utn_res.source);
+}

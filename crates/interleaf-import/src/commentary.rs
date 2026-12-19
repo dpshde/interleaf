@@ -15,7 +15,7 @@
 use crate::{decode_html_entities, html_to_import_text, MarkdownDocMeta, RawChain, RawEntry};
 use interleaf_core::json::{parse_json, JsonVal};
 use interleaf_core::parser::parse_actor;
-use interleaf_core::refs::{expand_ref_to_verses, lookup_book, parse_ref, BOOKS};
+use interleaf_core::refs::{canonical_ref_order_key, expand_ref_to_verses, lookup_book, parse_ref, BOOKS};
 use interleaf_core::workspace::normalize_tag;
 use std::collections::{BTreeMap, HashSet};
 
@@ -142,29 +142,29 @@ fn legacy_book_code(token: &str) -> Option<&'static str> {
         .to_ascii_lowercase();
     let compact: String = cleaned.chars().filter(|c| !c.is_ascii_whitespace()).collect();
     match compact.as_str() {
-        "1sm" | "1sa" | "1sam" | "1samuel" | "isam" | "isamuel" | "1kgdms" => Some("1SA"),
-        "2sm" | "2sa" | "2sam" | "2samuel" | "iisam" | "iisamuel" | "2kgdms" => Some("2SA"),
-        "1ki" | "1kgs" | "1kg" | "1k" | "1kings" | "ikgs" | "ikings" | "3kgdms" => Some("1KI"),
-        "2ki" | "2kgs" | "2kg" | "2k" | "2kings" | "iikgs" | "iikings" | "4kgdms" => Some("2KI"),
-        "1ch" | "1chr" | "1chron" | "1chronicles" | "ichr" | "ichron" => Some("1CH"),
-        "2ch" | "2chr" | "2chron" | "2chronicles" | "iichr" | "iichron" => Some("2CH"),
-        "jgs" | "judg" | "jdg" | "judges" => Some("JDG"),
+        "1sm" | "1sa" | "sa1" | "1sam" | "1samuel" | "isam" | "isamuel" | "1kgdms" => Some("1SA"),
+        "2sm" | "2sa" | "sa2" | "2sam" | "2samuel" | "iisam" | "iisamuel" | "2kgdms" => Some("2SA"),
+        "1ki" | "ki1" | "1kgs" | "1kg" | "kg1" | "1k" | "1kings" | "ikgs" | "ikings" | "3kgdms" => Some("1KI"),
+        "2ki" | "ki2" | "2kgs" | "2kg" | "kg2" | "2k" | "2kings" | "iikgs" | "iikings" | "4kgdms" => Some("2KI"),
+        "1ch" | "ch1" | "1chr" | "1chron" | "1chronicles" | "ichr" | "ichron" => Some("1CH"),
+        "2ch" | "ch2" | "2chr" | "2chron" | "2chronicles" | "iichr" | "iichron" => Some("2CH"),
+        "jg" | "jgs" | "judg" | "jdg" | "judges" => Some("JDG"),
         "jo" | "jos" | "josh" | "joshua" => Some("JOS"),
         "ru" | "rut" | "ruth" => Some("RUT"),
         "ezr" | "ezra" => Some("EZR"),
         "neh" | "ne" | "nehemiah" => Some("NEH"),
-        "est" | "esth" | "esther" => Some("EST"),
+        "es" | "est" | "esth" | "esther" => Some("EST"),
         "jb" | "job" => Some("JOB"),
         "ps" | "psa" | "pss" | "psalm" | "psalms" => Some("PSA"),
         "prv" | "pro" | "prov" | "pr" | "proverbs" => Some("PRO"),
         "eccl" | "ecc" | "ec" | "qoh" | "ecclesiastes" => Some("ECC"),
-        "sg" | "sng" | "song" | "sos" | "cant" | "canticles" | "songofsolomon" | "songofsongs" => {
+        "sg" | "sng" | "sol" | "song" | "sos" | "cant" | "canticles" | "songofsolomon" | "songofsongs" => {
             Some("SNG")
         }
         "is" | "isa" | "isaiah" => Some("ISA"),
         "jer" | "je" | "jeremiah" => Some("JER"),
         "lam" | "la" | "lamentations" => Some("LAM"),
-        "ez" | "ezk" | "ezek" | "ezekiel" => Some("EZK"),
+        "ez" | "ezk" | "ezek" | "ezekiel" | "exekiel" => Some("EZK"),
         "dn" | "dan" | "da" | "daniel" => Some("DAN"),
         "hos" | "ho" | "hosea" => Some("HOS"),
         "jl" | "jol" | "joe" | "joel" => Some("JOL"),
@@ -184,26 +184,26 @@ fn legacy_book_code(token: &str) -> Option<&'static str> {
         "jn" | "jhn" | "joh" | "john" => Some("JHN"),
         "ac" | "act" | "acts" => Some("ACT"),
         "ro" | "rm" | "rom" | "romans" => Some("ROM"),
-        "1co" | "1cor" | "1corinthians" | "icor" => Some("1CO"),
-        "2co" | "2cor" | "2corinthians" | "iicor" => Some("2CO"),
+        "1co" | "co1" | "1cor" | "1corinthians" | "icor" => Some("1CO"),
+        "2co" | "co2" | "2cor" | "2corinthians" | "iicor" => Some("2CO"),
         "ga" | "gal" | "galatians" => Some("GAL"),
         "eph" | "ephes" | "ephesians" => Some("EPH"),
         "php" | "phil" | "phi" | "philippians" => Some("PHP"),
         "col" | "colossians" => Some("COL"),
-        "1th" | "1thes" | "1thess" | "1thessalonians" | "ithess" => Some("1TH"),
-        "2th" | "2thes" | "2thess" | "2thessalonians" | "iithess" => Some("2TH"),
-        "1ti" | "1tim" | "1timothy" | "itim" => Some("1TI"),
-        "2ti" | "2tim" | "2timothy" | "iitim" => Some("2TI"),
+        "1th" | "th1" | "1thes" | "1thess" | "1thessalonians" | "ithess" => Some("1TH"),
+        "2th" | "th2" | "2thes" | "2thess" | "2thessalonians" | "iithess" => Some("2TH"),
+        "1ti" | "ti1" | "1tim" | "1timothy" | "itim" => Some("1TI"),
+        "2ti" | "ti2" | "2tim" | "2timothy" | "iitim" => Some("2TI"),
         "tit" | "ti" | "titus" => Some("TIT"),
         "phm" | "phlm" | "philemon" => Some("PHM"),
         "heb" | "hebrews" => Some("HEB"),
-        "jas" | "jam" | "jm" | "james" => Some("JAS"),
-        "1pe" | "1pet" | "1pt" | "1peter" | "ipet" => Some("1PE"),
-        "2pe" | "2pet" | "2pt" | "2peter" | "iipet" => Some("2PE"),
-        "1jn" | "1jo" | "1joh" | "1john" | "ijohn" | "ijn" => Some("1JN"),
-        "2jn" | "2jo" | "2joh" | "2john" | "iijohn" | "iijn" => Some("2JN"),
-        "3jn" | "3jo" | "3joh" | "3john" | "iiijohn" | "iiijn" => Some("3JN"),
-        "jud" | "jude" => Some("JUD"),
+        "ja" | "jas" | "jam" | "jm" | "james" => Some("JAS"),
+        "1pe" | "pe1" | "1pet" | "1pt" | "1peter" | "ipet" => Some("1PE"),
+        "2pe" | "pe2" | "2pet" | "2pt" | "2peter" | "iipet" => Some("2PE"),
+        "1jn" | "jn1" | "1jo" | "jo1" | "1joh" | "1john" | "ijohn" | "ijn" => Some("1JN"),
+        "2jn" | "jn2" | "2jo" | "jo2" | "2joh" | "2john" | "iijohn" | "iijn" => Some("2JN"),
+        "3jn" | "jn3" | "3jo" | "jo3" | "3joh" | "3john" | "iiijohn" | "iiijn" => Some("3JN"),
+        "jud" | "jde" | "jude" => Some("JUD"),
         "re" | "rev" | "apoc" | "revelation" | "revelations" => Some("REV"),
         "gn" | "ge" | "gen" | "genesis" => Some("GEN"),
         "ex" | "exo" | "exod" | "exodus" => Some("EXO"),
@@ -246,6 +246,41 @@ pub(crate) fn resolve_book_code(raw: &str) -> Option<&'static str> {
     None
 }
 
+/// Strips verse-part suffixes (`a`..`d`) that follow a verse digit after `:` or `.`
+/// (e.g. `"1Pet 2:9c"` -> `"1Pet 2:9"`, `"Isa 7:14a-15b"` -> `"Isa 7:14-15"`).
+fn strip_verse_part_suffixes(s: &str) -> String {
+    if !s.contains(':') && !s.contains('.') {
+        return s.to_string();
+    }
+    let bytes = s.as_bytes();
+    let len = bytes.len();
+    let mut out = String::with_capacity(len);
+    let mut seen_sep = false;
+    let mut i = 0usize;
+    while i < len {
+        let b = bytes[i];
+        if b == b':' || b == b'.' {
+            seen_sep = true;
+            out.push(b as char);
+            i += 1;
+            continue;
+        }
+        if seen_sep
+            && matches!(b, b'a'..=b'd')
+            && i > 0
+            && bytes[i - 1].is_ascii_digit()
+            && (i + 1 >= len || !bytes[i + 1].is_ascii_alphabetic())
+        {
+            i += 1;
+            continue;
+        }
+        let ch = s[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
 /// Parses OSIS, human, repeated-book range (`Ps.19.1-Ps.19.3`), or contextual shorthand refs
 /// (`4:7-8`, `10-12`) and validates strictly through `interleaf_core::refs::parse_ref`.
 pub(crate) fn parse_flexible_ref(
@@ -253,11 +288,12 @@ pub(crate) fn parse_flexible_ref(
     ctx_book: Option<&str>,
     ctx_chapter: Option<u16>,
 ) -> Option<String> {
-    let cleaned = raw
+    let trimmed = raw
         .trim()
         .replace(['\u{2013}', '\u{2014}'], "-")
         .trim_matches(|c: char| matches!(c, '(' | ')' | '[' | ']' | ';' | ',' | '.' | ' '))
         .to_string();
+    let cleaned = strip_verse_part_suffixes(&trimmed);
     if cleaned.is_empty() {
         return None;
     }
@@ -345,14 +381,17 @@ pub(crate) fn parse_flexible_ref(
 }
 
 /// Splits a reference string into `(book_prefix, chapter_verse_rest)`.
-/// Handles numbered books (`1 Cor 6:19`, `1Cor.6.19`, `2 Kgs 5:1`) and multi-word books (`Song of Solomon 2:1`).
+/// Handles numbered books (`1 Cor 6:19`, `1Cor.6.19`, `2 Kgs 5:1`), SWORD suffix-digit codes
+/// (`Co1 15:35`, `Pe2 3:13`), and multi-word books (`Song of Solomon 2:1`).
 fn split_book_prefix(s: &str) -> Option<(&str, &str)> {
     let bytes = s.as_bytes();
     let len = bytes.len();
     let mut i = 0usize;
+    let mut had_leading_digit = false;
 
     // Optional leading book number ("1 ", "2 ", "3 ", "4 ", or glued "1Cor")
     if i < len && matches!(bytes[i], b'1'..=b'4') {
+        had_leading_digit = true;
         i += 1;
         while i < len && bytes[i] == b' ' {
             i += 1;
@@ -364,6 +403,17 @@ fn split_book_prefix(s: &str) -> Option<(&str, &str)> {
     while i < len {
         let b = bytes[i];
         if b.is_ascii_digit() && i > start_alpha {
+            // Keep SWORD suffix digit (`Sa1`, `Kg2`, `Co1`, `Pe2`) attached to book token
+            if !had_leading_digit
+                && i - start_alpha <= 3
+                && matches!(b, b'1'..=b'3')
+                && bytes[i - 1].is_ascii_alphabetic()
+                && bytes.get(i + 1).is_some_and(|nx| *nx == b' ' || *nx == b'.')
+                && legacy_book_code(&s[..=i]).is_some()
+            {
+                i += 1;
+                continue;
+            }
             // Backtrack trailing spaces/dots before the chapter number
             let mut end_book = i;
             while end_book > 0 && matches!(bytes[end_book - 1], b' ' | b'.') {
@@ -380,12 +430,14 @@ fn split_book_prefix(s: &str) -> Option<(&str, &str)> {
 }
 
 /// Parses a semicolon/comma-separated list of Scripture references while maintaining
-/// carry-forward `(book, chapter)` context (e.g. `"4:7,8; Isa 54:17; Joh 3:18,19; 5:24"`).
+/// carry-forward `(book, chapter)` context (e.g. `"4:7,8; Isa 54:17; Joh 3:18,19; 5:24"`
+/// and chapter lists like `"Joshua 3, 4"`).
 fn parse_ref_list(raw: &str, initial_book: Option<&str>, initial_chapter: Option<u16>) -> Vec<String> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     let mut cur_book: Option<String> = initial_book.map(str::to_string);
     let mut cur_ch: Option<u16> = initial_chapter;
+    let mut chapter_only_mode = false;
 
     for semi in raw.split(';') {
         for part in semi.split(',') {
@@ -393,10 +445,25 @@ fn parse_ref_list(raw: &str, initial_book: Option<&str>, initial_chapter: Option
             if tok.is_empty() {
                 continue;
             }
-            if let Some(canon) = parse_flexible_ref(tok, cur_book.as_deref(), cur_ch) {
+            let parsed_canon = if chapter_only_mode
+                && tok.chars().all(|c| c.is_ascii_digit() || matches!(c, '-' | '\u{2013}' | '\u{2014}' | ' '))
+                && tok.chars().any(|c| c.is_ascii_digit())
+            {
+                cur_book.as_deref().and_then(|bk| {
+                    let norm = tok.replace(['\u{2013}', '\u{2014}'], "-").replace(' ', "");
+                    parse_ref(&format!("{bk}.{norm}")).map(|p| p.canonical)
+                })
+            } else {
+                parse_flexible_ref(tok, cur_book.as_deref(), cur_ch)
+            };
+            if let Some(canon) = parsed_canon {
                 if let Some(p) = parse_ref(&canon) {
                     cur_book = Some(p.book);
-                    if p.chapter.is_some() {
+                    if p.chapter.is_some() && p.verse_start.is_none() {
+                        chapter_only_mode = true;
+                        cur_ch = None;
+                    } else if p.chapter.is_some() {
+                        chapter_only_mode = false;
                         cur_ch = p.chapter;
                     }
                 }
@@ -409,147 +476,132 @@ fn parse_ref_list(raw: &str, initial_book: Option<&str>, initial_chapter: Option
     out
 }
 
-/// Scans prose and wraps unambiguous inline Scripture citations (`Ro 1:16`, `Isa 28:17-18`,
-/// `1 Cor. 6:19`, `Ps 44:22`) in `[[CANON.REF]]` wikilinks.
-///
-/// Safety invariants:
-/// - Never modifies text already inside `[[...]]` or URLs (`http://`, `https://`, `rc://`).
-/// - Requires an explicit `chapter:verse` colon (`:`) AND a capitalized book token (or
-///   digit-prefixed book token like `1 Cor`), eliminating English-word false positives.
-/// - Every match is validated through `interleaf_core::refs::parse_ref`.
-pub(crate) fn link_inline_refs(text: &str) -> String {
-    if !text.contains(':') {
+fn to_roman_upper(mut n: u16) -> String {
+    const TABLE: &[(u16, &str)] = &[
+        (100, "C"),
+        (90, "XC"),
+        (50, "L"),
+        (40, "XL"),
+        (10, "X"),
+        (9, "IX"),
+        (5, "V"),
+        (4, "IV"),
+        (1, "I"),
+    ];
+    let mut out = String::new();
+    for &(val, sym) in TABLE {
+        while n >= val {
+            out.push_str(sym);
+            n -= val;
+        }
+    }
+    out
+}
+
+/// Converts a canonical Roman numeral string (`"i"`..`"cl"`, 1..=150) into its chapter number.
+fn parse_roman_chapter(raw: &str) -> Option<u16> {
+    if raw.is_empty() || raw.len() > 8 {
+        return None;
+    }
+    let mut total: i32 = 0;
+    let mut prev: i32 = 0;
+    for b in raw.bytes().rev() {
+        let val = match b.to_ascii_lowercase() {
+            b'i' => 1,
+            b'v' => 5,
+            b'x' => 10,
+            b'l' => 50,
+            b'c' => 100,
+            _ => return None,
+        };
+        if val < prev {
+            total -= val;
+        } else {
+            total += val;
+            prev = val;
+        }
+    }
+    if (1..=150).contains(&total) && to_roman_upper(total as u16).eq_ignore_ascii_case(raw) {
+        Some(total as u16)
+    } else {
+        None
+    }
+}
+
+/// Unwraps non-reference editorial `[[...]]` comments (e.g. Luther's `[[This sermon is split...]]`)
+/// into single brackets `[...]` while preserving valid canonical `[[CANON.REF]]` wikilinks
+/// and preventing triple brackets `[[[` / `]]]`.
+fn sanitize_non_ref_double_brackets(text: &str) -> String {
+    if !text.contains("[[") {
         return text.to_string();
     }
     let bytes = text.as_bytes();
     let len = bytes.len();
-    let mut out = String::with_capacity(len + 64);
+    let mut out = String::with_capacity(len + 8);
     let mut i = 0usize;
-    let mut in_wikilink = false;
-
     while i < len {
-        if !in_wikilink && i + 1 < len && bytes[i] == b'[' && bytes[i + 1] == b'[' {
-            in_wikilink = true;
-            out.push_str("[[");
-            i += 2;
+        if i + 2 < len && bytes[i] == b'[' && bytes[i + 1] == b'[' && bytes[i + 2] == b'[' {
+            out.push_str("[ ");
+            i += 1;
             continue;
         }
-        if in_wikilink {
-            if i + 1 < len && bytes[i] == b']' && bytes[i + 1] == b']' {
-                in_wikilink = false;
-                out.push_str("]]");
-                i += 2;
-            } else {
-                let ch = text[i..].chars().next().unwrap();
-                out.push(ch);
-                i += ch.len_utf8();
-            }
-            continue;
-        }
-
-        // Skip URLs verbatim
-        if text[i..].starts_with("http://")
-            || text[i..].starts_with("https://")
-            || text[i..].starts_with("rc://")
-        {
-            while i < len && !bytes[i].is_ascii_whitespace() && !matches!(bytes[i], b')' | b']' | b'>') {
-                let ch = text[i..].chars().next().unwrap();
-                out.push(ch);
-                i += ch.len_utf8();
-            }
-            continue;
-        }
-
-        // Candidate citation start: must be on a word boundary and begin with uppercase ASCII or '1'..'4'
-        let at_boundary = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
-        if at_boundary && (bytes[i].is_ascii_uppercase() || matches!(bytes[i], b'1'..=b'4')) {
-            if let Some((canon, end_idx)) = try_match_inline_citation(text, i) {
-                // If wrapped in single brackets like `[Matt 4:14]`, absorb them to avoid `[[[MAT.4.14]]]`.
-                let wrapped_in_single_brackets = out.ends_with('[')
-                    && !out.ends_with("[[")
-                    && end_idx < len
-                    && bytes[end_idx] == b']'
-                    && !(end_idx + 1 < len && bytes[end_idx + 1] == b']');
-                if wrapped_in_single_brackets {
-                    out.pop();
+        if i + 1 < len && bytes[i] == b'[' && bytes[i + 1] == b'[' {
+            if let Some(rel_end) = text[i + 2..].find("]]") {
+                let inner = &text[i + 2..i + 2 + rel_end];
+                let is_valid_ref = !inner.contains('\n')
+                    && parse_ref(inner).is_some_and(|p| p.canonical == inner);
+                if is_valid_ref {
+                    if out.ends_with('[') {
+                        out.push(' ');
+                    }
+                    out.push_str("[[");
+                    out.push_str(inner);
+                    out.push_str("]]");
+                } else {
+                    // Preserve single brackets around editorial notes so inline citations inside still link!
+                    out.push('[');
+                    if inner.starts_with('[') {
+                        out.push(' ');
+                    }
+                    out.push_str(inner);
+                    if inner.ends_with(']') {
+                        out.push(' ');
+                    }
+                    out.push(']');
                 }
-                out.push_str("[[");
-                out.push_str(&canon);
-                out.push_str("]]");
-                i = if wrapped_in_single_brackets { end_idx + 1 } else { end_idx };
+                i = i + 2 + rel_end + 2;
+                if i < len && bytes[i] == b']' && out.ends_with("]]") {
+                    out.push(' ');
+                }
                 continue;
             }
         }
-
         let ch = text[i..].chars().next().unwrap();
         out.push(ch);
         i += ch.len_utf8();
     }
-
     out
 }
 
-fn try_match_inline_citation(text: &str, start: usize) -> Option<(String, usize)> {
+/// Matches a chained same-book `chapter:verse` continuation immediately following `[[BOOK.CH.V]]`,
+/// e.g. `"; 97:11"`, `", 4:1"`, `",21:6"`, `"; 26:4-5"`.
+/// Returns `(separator_to_emit, canonical_ref, end_idx_in_text)`.
+fn try_match_chained_ch_verse(text: &str, start: usize, book_code: &str) -> Option<(&'static str, String, usize)> {
     let bytes = text.as_bytes();
     let len = bytes.len();
-    let mut pos = start;
-
-    // Optional leading book number ("1 ", "2 ", "3 ", "4 ", or glued "1Co")
-    if pos < len && matches!(bytes[pos], b'1'..=b'4') {
-        pos += 1;
-        if pos < len && bytes[pos] == b' ' {
-            pos += 1;
-        }
-        // After a book number, the book name must start with an uppercase ASCII letter
-        if pos >= len || !bytes[pos].is_ascii_uppercase() {
-            return None;
-        }
-    }
-
-    // Scan 1st book word (ASCII letters)
-    let word_start = pos;
-    while pos < len && bytes[pos].is_ascii_alphabetic() {
-        pos += 1;
-    }
-    if pos == word_start {
+    if start >= len || !matches!(bytes[start], b';' | b',') {
         return None;
     }
-
-    // Allow "Song of Solomon" / "Song of Songs"
-    let mut book_end = pos;
-    if text[start..pos].eq_ignore_ascii_case("Song") {
-        let rest = &text[pos..];
-        if rest.starts_with(" of Solomon") {
-            pos += " of Solomon".len();
-            book_end = pos;
-        } else if rest.starts_with(" of Songs") {
-            pos += " of Songs".len();
-            book_end = pos;
-        }
-    }
-
-    let book_raw = &text[start..book_end];
-    // Reject single-letter words like "I" or "A"
-    if book_raw.len() < 2 {
-        return None;
-    }
-    // Optional trailing period after book abbreviation ("Rom.", "1 Cor.")
-    if pos < len && bytes[pos] == b'.' {
-        pos += 1;
-    }
-    // Require at least one space between book and chapter
-    let space_start = pos;
+    let sep_char = bytes[start];
+    let mut pos = start + 1;
+    let had_space = pos < len && bytes[pos] == b' ';
     while pos < len && bytes[pos] == b' ' {
         pos += 1;
     }
-    if pos == space_start || pos >= len || !bytes[pos].is_ascii_digit() {
+    if pos >= len || !bytes[pos].is_ascii_digit() {
         return None;
     }
 
-    // Verify book token before scanning numbers
-    let code = resolve_book_code(book_raw)?;
-
-    // Parse chapter digits
     let ch_start = pos;
     while pos < len && bytes[pos].is_ascii_digit() {
         pos += 1;
@@ -558,9 +610,8 @@ fn try_match_inline_citation(text: &str, start: usize) -> Option<(String, usize)
         return None;
     }
     let ch_str = &text[ch_start..pos];
-    pos += 1; // consume ':'
+    pos += 1;
 
-    // Parse verse start digits
     let v1_start = pos;
     while pos < len && bytes[pos].is_ascii_digit() {
         pos += 1;
@@ -570,8 +621,7 @@ fn try_match_inline_citation(text: &str, start: usize) -> Option<(String, usize)
     }
     let v1_str = &text[v1_start..pos];
 
-    // Optional range "-v2" or "-ch2:v2" (with ASCII hyphen or en/em-dash)
-    let mut candidate = format!("{code}.{ch_str}.{v1_str}");
+    let mut candidate = format!("{book_code}.{ch_str}.{v1_str}");
     let after_v1 = pos;
     let dash_len = if text[pos..].starts_with('-') {
         1
@@ -596,29 +646,348 @@ fn try_match_inline_citation(text: &str, start: usize) -> Option<(String, usize)
                 }
                 if p3 > p3_start {
                     let v2 = &text[p3_start..p3];
-                    candidate = format!("{code}.{ch_str}.{v1_str}-{n2}.{v2}");
+                    candidate = format!("{book_code}.{ch_str}.{v1_str}-{n2}.{v2}");
                     pos = p3;
                 }
             } else {
-                candidate = format!("{code}.{ch_str}.{v1_str}-{n2}");
+                candidate = format!("{book_code}.{ch_str}.{v1_str}-{n2}");
                 pos = p2;
             }
         }
     }
 
-    // Must end on non-alphanumeric boundary (avoid matching partial tokens like "Rom 8:1a2" or "Is 1:2pm")
     if pos < len && bytes[pos].is_ascii_alphanumeric() {
-        // Retry without range if range ended mid-token, otherwise reject
         if pos != after_v1 && (after_v1 >= len || !bytes[after_v1].is_ascii_alphanumeric()) {
             pos = after_v1;
-            candidate = format!("{code}.{ch_str}.{v1_str}");
+            candidate = format!("{book_code}.{ch_str}.{v1_str}");
         } else {
             return None;
         }
     }
 
     let parsed = parse_ref(&candidate)?;
-    Some((parsed.canonical, pos))
+    let sep_out = match (sep_char, had_space) {
+        (b';', _) => "; ",
+        (b',', _) => ", ",
+        _ => "; ",
+    };
+    Some((sep_out, parsed.canonical, pos))
+}
+
+/// Scans prose and wraps unambiguous inline Scripture citations (`Ro 1:16`, `Isa 28:17-18`,
+/// `1 Cor. 6:19`, SWORD `Pe2 3:13` / `Co1 15:35`, Roman `Rom. xi. 25`, and chained
+/// same-book continuations like `Ps 19:1-6; 97:11`) in `[[CANON.REF]]` wikilinks.
+///
+/// Safety invariants:
+/// - Unwraps non-reference editorial `[[...]]` into `[...]` so only valid `[[CANON.REF]]` exist.
+/// - Never creates triple brackets `[[[` or `]]]` when citations appear inside `[...]`.
+/// - Never modifies URLs (`http://`, `https://`, `rc://`).
+/// - Every match is validated through `interleaf_core::refs::parse_ref`.
+pub(crate) fn link_inline_refs(raw_text: &str) -> String {
+    let cleaned = sanitize_non_ref_double_brackets(raw_text);
+    let text = cleaned.as_str();
+    let bytes = text.as_bytes();
+    let len = bytes.len();
+    let mut out = String::with_capacity(len + 64);
+    let mut i = 0usize;
+    let mut in_wikilink = false;
+    let mut last_linked_book: Option<String> = None;
+
+    while i < len {
+        if !in_wikilink && i + 1 < len && bytes[i] == b'[' && bytes[i + 1] == b'[' {
+            in_wikilink = true;
+            if let Some(rel_end) = text[i + 2..].find("]]") {
+                let inner = &text[i + 2..i + 2 + rel_end];
+                if let Some(p) = parse_ref(inner) {
+                    last_linked_book = Some(p.book);
+                }
+            }
+            if out.ends_with('[') {
+                out.push(' ');
+            }
+            out.push_str("[[");
+            i += 2;
+            continue;
+        }
+        if in_wikilink {
+            if i + 1 < len && bytes[i] == b']' && bytes[i + 1] == b']' {
+                in_wikilink = false;
+                out.push_str("]]");
+                i += 2;
+                // Link chained same-book `ch:v` continuations right after an existing `[[BOOK.CH.V]]`
+                if let Some(ref bk) = last_linked_book {
+                    while let Some((sep, canon2, end2)) = try_match_chained_ch_verse(text, i, bk) {
+                        out.push_str(sep);
+                        out.push_str("[[");
+                        out.push_str(&canon2);
+                        out.push_str("]]");
+                        i = end2;
+                    }
+                }
+                if i < len && bytes[i] == b']' && !(i + 1 < len && bytes[i + 1] == b']') {
+                    out.push(' ');
+                }
+            } else {
+                let ch = text[i..].chars().next().unwrap();
+                out.push(ch);
+                i += ch.len_utf8();
+            }
+            continue;
+        }
+
+        // Skip URLs verbatim
+        if text[i..].starts_with("http://")
+            || text[i..].starts_with("https://")
+            || text[i..].starts_with("rc://")
+        {
+            while i < len && !bytes[i].is_ascii_whitespace() && !matches!(bytes[i], b')' | b']' | b'>') {
+                let ch = text[i..].chars().next().unwrap();
+                out.push(ch);
+                i += ch.len_utf8();
+            }
+            continue;
+        }
+
+        // Candidate citation start: must be on a word boundary and begin with uppercase ASCII or '1'..'4'
+        let at_boundary = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
+        if at_boundary && (bytes[i].is_ascii_uppercase() || matches!(bytes[i], b'1'..=b'4')) {
+            if let Some((canon, book_code, end_idx)) = try_match_inline_citation(text, i) {
+                // If wrapped cleanly in single brackets `[Matt 4:14]`, absorb them into `[[MAT.4.14]]`.
+                let wrapped_in_single_brackets = out.ends_with('[')
+                    && !out.ends_with("[[")
+                    && end_idx < len
+                    && bytes[end_idx] == b']'
+                    && !(end_idx + 1 < len && bytes[end_idx + 1] == b']');
+                if wrapped_in_single_brackets {
+                    out.pop();
+                } else if out.ends_with('[') && !out.ends_with("[[") {
+                    // Prevent `[Gen 2:18, Gen 2:23]` from becoming `[[[GEN.2.18]]`
+                    out.push(' ');
+                }
+                out.push_str("[[");
+                out.push_str(&canon);
+                out.push_str("]]");
+                i = if wrapped_in_single_brackets { end_idx + 1 } else { end_idx };
+
+                // Continue linking chained same-book `; 97:11` / `, 4:1` continuations
+                if !wrapped_in_single_brackets {
+                    while let Some((sep, canon2, end2)) = try_match_chained_ch_verse(text, i, &book_code) {
+                        out.push_str(sep);
+                        out.push_str("[[");
+                        out.push_str(&canon2);
+                        out.push_str("]]");
+                        i = end2;
+                    }
+                    // Prevent `... [[GEN.2.23]]]` triple closing bracket
+                    if i < len && bytes[i] == b']' && !(i + 1 < len && bytes[i + 1] == b']') {
+                        out.push(' ');
+                    }
+                }
+                continue;
+            }
+        }
+
+        let ch = text[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+
+    out
+}
+
+fn try_match_inline_citation(text: &str, start: usize) -> Option<(String, String, usize)> {
+    let bytes = text.as_bytes();
+    let len = bytes.len();
+    let mut pos = start;
+    let mut had_leading_digit = false;
+
+    // Optional leading book number ("1 ", "2 ", "3 ", "4 ", or glued "1Co")
+    if pos < len && matches!(bytes[pos], b'1'..=b'4') {
+        had_leading_digit = true;
+        pos += 1;
+        if pos < len && bytes[pos] == b' ' {
+            pos += 1;
+        }
+        // After a book number, the book name must start with an uppercase ASCII letter
+        if pos >= len || !bytes[pos].is_ascii_uppercase() {
+            return None;
+        }
+    }
+
+    // Scan 1st book word (ASCII letters)
+    let word_start = pos;
+    while pos < len && bytes[pos].is_ascii_alphabetic() {
+        pos += 1;
+    }
+    if pos == word_start {
+        return None;
+    }
+
+    // Support SWORD / e-Sword suffix-digit book codes (`Sa1`, `Kg2`, `Ch1`, `Co1`, `Pe2`, `Jo1`, `Ti1`, `Th2`)
+    if !had_leading_digit
+        && pos < len
+        && matches!(bytes[pos], b'1'..=b'3')
+        && pos - word_start <= 3
+        && bytes.get(pos + 1).is_some_and(|b| *b == b' ' || *b == b'.')
+    {
+        pos += 1;
+    }
+
+    // Allow "Song of Solomon" / "Song of Songs"
+    let mut book_end = pos;
+    if text[start..pos].eq_ignore_ascii_case("Song") {
+        let rest = &text[pos..];
+        if rest.starts_with(" of Solomon") {
+            pos += " of Solomon".len();
+            book_end = pos;
+        } else if rest.starts_with(" of Songs") {
+            pos += " of Songs".len();
+            book_end = pos;
+        }
+    }
+
+    let book_raw = &text[start..book_end];
+    // Reject single-letter words like "I" or "A"
+    if book_raw.len() < 2 {
+        return None;
+    }
+    // Optional trailing period after book abbreviation ("Rom.", "1 Cor.")
+    let had_period = pos < len && bytes[pos] == b'.';
+    if had_period {
+        pos += 1;
+    }
+    // Require at least one space between book and chapter
+    let space_start = pos;
+    while pos < len && bytes[pos] == b' ' {
+        pos += 1;
+    }
+    if pos == space_start || pos >= len {
+        return None;
+    }
+
+    // Verify book token before scanning chapter/verse numbers
+    let code = resolve_book_code(book_raw)?;
+
+    // Branch A: Arabic chapter:verse (`Rom 8:1`, `Pe2 3:13`, `Isa 28:17-18`)
+    if bytes[pos].is_ascii_digit() {
+        let ch_start = pos;
+        while pos < len && bytes[pos].is_ascii_digit() {
+            pos += 1;
+        }
+        if pos == ch_start || pos >= len || bytes[pos] != b':' {
+            return None;
+        }
+        let ch_str = &text[ch_start..pos];
+        pos += 1; // consume ':'
+
+        let v1_start = pos;
+        while pos < len && bytes[pos].is_ascii_digit() {
+            pos += 1;
+        }
+        if pos == v1_start {
+            return None;
+        }
+        let v1_str = &text[v1_start..pos];
+
+        let mut candidate = format!("{code}.{ch_str}.{v1_str}");
+        let after_v1 = pos;
+        let dash_len = if text[pos..].starts_with('-') {
+            1
+        } else if text[pos..].starts_with('\u{2013}') || text[pos..].starts_with('\u{2014}') {
+            3
+        } else {
+            0
+        };
+        if dash_len > 0 {
+            let mut p2 = pos + dash_len;
+            let n2_start = p2;
+            while p2 < len && bytes[p2].is_ascii_digit() {
+                p2 += 1;
+            }
+            if p2 > n2_start {
+                let n2 = &text[n2_start..p2];
+                if p2 < len && bytes[p2] == b':' {
+                    let p3_start = p2 + 1;
+                    let mut p3 = p3_start;
+                    while p3 < len && bytes[p3].is_ascii_digit() {
+                        p3 += 1;
+                    }
+                    if p3 > p3_start {
+                        let v2 = &text[p3_start..p3];
+                        candidate = format!("{code}.{ch_str}.{v1_str}-{n2}.{v2}");
+                        pos = p3;
+                    }
+                } else {
+                    candidate = format!("{code}.{ch_str}.{v1_str}-{n2}");
+                    pos = p2;
+                }
+            }
+        }
+
+        if pos < len && bytes[pos].is_ascii_alphanumeric() {
+            if pos != after_v1 && (after_v1 >= len || !bytes[after_v1].is_ascii_alphanumeric()) {
+                pos = after_v1;
+                candidate = format!("{code}.{ch_str}.{v1_str}");
+            } else {
+                return None;
+            }
+        }
+
+        let parsed = parse_ref(&candidate)?;
+        return Some((parsed.canonical, parsed.book, pos));
+    }
+
+    // Branch B: Roman-numeral chapter + verse (`Rom. xi. 25`, `John xx. 21`, `Lev. i. 4`, `Ezek. i. 8`)
+    if (book_raw.len() >= 3 || had_period) && bytes[pos].is_ascii_alphabetic() {
+        let rom_start = pos;
+        while pos < len && matches!(bytes[pos].to_ascii_lowercase(), b'i' | b'v' | b'x' | b'l' | b'c') {
+            pos += 1;
+        }
+        let rom_str = &text[rom_start..pos];
+        let ch_num = parse_roman_chapter(rom_str)?;
+        // Require `.` or `,` immediately after the Roman numeral followed by whitespace + verse digits
+        if pos >= len || !matches!(bytes[pos], b'.' | b',') {
+            return None;
+        }
+        pos += 1;
+        let sp2 = pos;
+        while pos < len && bytes[pos] == b' ' {
+            pos += 1;
+        }
+        if pos == sp2 || pos >= len || !bytes[pos].is_ascii_digit() {
+            return None;
+        }
+        let v1_start = pos;
+        while pos < len && bytes[pos].is_ascii_digit() {
+            pos += 1;
+        }
+        let v1_str = &text[v1_start..pos];
+        let mut candidate = format!("{code}.{ch_num}.{v1_str}");
+        let after_v1 = pos;
+        if pos < len && bytes[pos] == b'-' {
+            let mut p2 = pos + 1;
+            let v2_start = p2;
+            while p2 < len && bytes[p2].is_ascii_digit() {
+                p2 += 1;
+            }
+            if p2 > v2_start {
+                candidate = format!("{code}.{ch_num}.{v1_str}-{}", &text[v2_start..p2]);
+                pos = p2;
+            }
+        }
+        if pos < len && bytes[pos].is_ascii_alphanumeric() {
+            if pos != after_v1 && (after_v1 >= len || !bytes[after_v1].is_ascii_alphanumeric()) {
+                pos = after_v1;
+                candidate = format!("{code}.{ch_num}.{v1_str}");
+            } else {
+                return None;
+            }
+        }
+        let parsed = parse_ref(&candidate)?;
+        return Some((parsed.canonical, parsed.book, pos));
+    }
+
+    None
 }
 
 // ---------- 1. HelloAO Commentary JSON (`helloao`) ----------
@@ -1808,6 +2177,231 @@ fn process_helloao_chapter(
     }
 }
 
+fn xref_rel_priority(rel: Option<&str>) -> u8 {
+    match rel.unwrap_or("see") {
+        "quotes" => 5,
+        "fulfills" => 4,
+        "alludes" => 3,
+        "contrasts" => 2,
+        "parallel" => 1,
+        _ => 0,
+    }
+}
+
+/// Coalesces contiguous same-book, same-chapter verse refs into canonical ranges
+/// (`["JER.25.11", "JER.25.12", "JER.29.10"]` -> `["JER.25.11-12", "JER.29.10"]`).
+fn coalesce_contiguous_verse_refs(refs: &[String]) -> Vec<String> {
+    let mut sorted: Vec<String> = refs.to_vec();
+    sorted.sort_by_key(|r| canonical_ref_order_key(r));
+    sorted.dedup();
+
+    // Separate single-chapter verse refs from chapter/cross-chapter refs
+    let mut out: Vec<String> = Vec::new();
+    let mut run_book = String::new();
+    let mut run_ch: u16 = 0;
+    let mut run_v1: u16 = 0;
+    let mut run_v2: u16 = 0;
+    let mut has_run = false;
+
+    let flush_run = |has_run: &mut bool,
+                     run_book: &str,
+                     run_ch: u16,
+                     run_v1: u16,
+                     run_v2: u16,
+                     out: &mut Vec<String>| {
+        if !*has_run {
+            return;
+        }
+        let cand = if run_v1 == run_v2 {
+            format!("{run_book}.{run_ch}.{run_v1}")
+        } else {
+            format!("{run_book}.{run_ch}.{run_v1}-{run_v2}")
+        };
+        if let Some(p) = parse_ref(&cand) {
+            out.push(p.canonical);
+        }
+        *has_run = false;
+    };
+
+    for r in sorted {
+        if let Some(p) = parse_ref(&r) {
+            if let (Some(ch), Some(vs)) = (p.chapter, p.verse_start) {
+                if p.end_chapter.is_none_or(|ec| ec == ch) {
+                    let ve = p.verse_end.unwrap_or(vs);
+                    if has_run && p.book == run_book && ch == run_ch && vs <= run_v2.saturating_add(1) {
+                        if ve > run_v2 {
+                            run_v2 = ve;
+                        }
+                        continue;
+                    }
+                    flush_run(&mut has_run, &run_book, run_ch, run_v1, run_v2, &mut out);
+                    run_book = p.book;
+                    run_ch = ch;
+                    run_v1 = vs;
+                    run_v2 = ve;
+                    has_run = true;
+                    continue;
+                }
+            }
+        }
+        flush_run(&mut has_run, &run_book, run_ch, run_v1, run_v2, &mut out);
+        out.push(r);
+    }
+    flush_run(&mut has_run, &run_book, run_ch, run_v1, run_v2, &mut out);
+    out.sort_by_key(|r| canonical_ref_order_key(r));
+    out.dedup();
+    out
+}
+
+/// Deduplicates `quotingpassages` `xref` entries cleanly without losing any Scripture pair:
+/// - Normalizes symmetric `<->` pairs to canonical endpoint order (`from <= to`).
+/// - Coalesces contiguous verse targets and sources (`JER.25.11, JER.25.12` -> `JER.25.11-12`,
+///   `ISA.14.8 + ISA.14.9 <-> EZK.31.16-17` -> `ISA.14.8-9 <-> EZK.31.16-17`).
+/// - Resolves duplicate `(from, to)` pairs by highest relation specificity
+///   (`quotes` > `fulfills` > `alludes` > `contrasts` > `parallel` > `see`).
+/// - Prunes generic `Refs:` (`see`) edges whose verse pairs are already covered by a typed edge.
+fn dedupe_quoting_passages_xrefs(entries: &mut Vec<RawEntry>) {
+    let mut non_xrefs: Vec<RawEntry> = Vec::new();
+    let mut raw_edges: Vec<(String, String, String, bool)> = Vec::new();
+
+    for e in entries.drain(..) {
+        if e.kind == "xref" {
+            if let Some(to) = e.to {
+                let mut from = e.ref_str;
+                let mut target = to;
+                if from == target {
+                    continue;
+                }
+                if e.bidirectional && canonical_ref_order_key(&from) > canonical_ref_order_key(&target) {
+                    std::mem::swap(&mut from, &mut target);
+                }
+                let rel = e.rel.unwrap_or_else(|| "see".into());
+                raw_edges.push((from, target, rel, e.bidirectional));
+            }
+        } else {
+            non_xrefs.push(e);
+        }
+    }
+
+    // Step 1: Coalesce contiguous target verses per (from, rel, bidirectional)
+    let mut by_from: BTreeMap<(String, String, bool), Vec<String>> = BTreeMap::new();
+    for (from, to, rel, bidir) in raw_edges {
+        by_from.entry((from, rel, bidir)).or_default().push(to);
+    }
+    let mut step1: Vec<(String, String, String, bool)> = Vec::new();
+    for ((from, rel, bidir), targets) in by_from {
+        for to in coalesce_contiguous_verse_refs(&targets) {
+            if from != to {
+                step1.push((from.clone(), to, rel.clone(), bidir));
+            }
+        }
+    }
+
+    // Step 2: Coalesce contiguous source verses per (to, rel, bidirectional), then re-normalize <->
+    let mut by_to: BTreeMap<(String, String, bool), Vec<String>> = BTreeMap::new();
+    for (from, to, rel, bidir) in step1 {
+        by_to.entry((to, rel, bidir)).or_default().push(from);
+    }
+    let mut step2: Vec<(String, String, String, bool)> = Vec::new();
+    for ((to, rel, bidir), sources) in by_to {
+        for mut from in coalesce_contiguous_verse_refs(&sources) {
+            let mut target = to.clone();
+            if from == target {
+                continue;
+            }
+            if bidir && canonical_ref_order_key(&from) > canonical_ref_order_key(&target) {
+                std::mem::swap(&mut from, &mut target);
+            }
+            step2.push((from, target, rel.clone(), bidir));
+        }
+    }
+
+    // Step 3: Exact (from, to) dedupe keeping highest-priority rel (also merging bidir twins)
+    let mut best_by_pair: BTreeMap<(String, String), (String, bool)> = BTreeMap::new();
+    for (from, to, rel, bidir) in step2 {
+        let prio = xref_rel_priority(Some(&rel));
+        if let Some(existing) = best_by_pair.get_mut(&(from.clone(), to.clone())) {
+            if prio > xref_rel_priority(Some(&existing.0)) {
+                *existing = (rel, bidir);
+            }
+        } else {
+            best_by_pair.insert((from, to), (rel, bidir));
+        }
+    }
+
+    // Step 4: Collect all verse pairs covered by typed (non-`see`) xrefs
+    let mut covered_pairs: HashSet<(String, String)> = HashSet::new();
+    let mut typed_edges: Vec<(String, String, String, bool)> = Vec::new();
+    let mut see_edges: Vec<(String, String)> = Vec::new();
+
+    for ((from, to), (rel, bidir)) in best_by_pair {
+        if rel == "see" {
+            see_edges.push((from, to));
+        } else {
+            let f_verses = expand_ref_to_verses(&from);
+            let t_verses = expand_ref_to_verses(&to);
+            for fv in &f_verses {
+                for tv in &t_verses {
+                    covered_pairs.insert((fv.clone(), tv.clone()));
+                    if bidir {
+                        covered_pairs.insert((tv.clone(), fv.clone()));
+                    }
+                }
+            }
+            typed_edges.push((from, to, rel, bidir));
+        }
+    }
+
+    // Step 5: Keep only uncovered portions of `see` edges
+    let mut final_edges = typed_edges;
+    for (from, to) in see_edges {
+        let f_verses = expand_ref_to_verses(&from);
+        let t_verses = expand_ref_to_verses(&to);
+        if f_verses.is_empty() || t_verses.is_empty() {
+            final_edges.push((from, to, "see".into(), false));
+            continue;
+        }
+        let uncovered_t: Vec<String> = t_verses
+            .iter()
+            .filter(|tv| f_verses.iter().any(|fv| !covered_pairs.contains(&(fv.clone(), (*tv).clone()))))
+            .cloned()
+            .collect();
+        if uncovered_t.is_empty() {
+            continue;
+        }
+        if uncovered_t.len() == t_verses.len() {
+            final_edges.push((from, to, "see".into(), false));
+        } else {
+            for coalesced_to in coalesce_contiguous_verse_refs(&uncovered_t) {
+                if coalesced_to != from {
+                    final_edges.push((from.clone(), coalesced_to, "see".into(), false));
+                }
+            }
+        }
+    }
+
+    // Final canonical sort & exact dedupe
+    final_edges.sort_by(|a, b| {
+        canonical_ref_order_key(&a.0)
+            .cmp(&canonical_ref_order_key(&b.0))
+            .then_with(|| canonical_ref_order_key(&a.1).cmp(&canonical_ref_order_key(&b.1)))
+            .then_with(|| xref_rel_priority(Some(&b.2)).cmp(&xref_rel_priority(Some(&a.2))))
+    });
+    final_edges.dedup_by(|a, b| a.0 == b.0 && a.1 == b.1 && a.2 == b.2 && a.3 == b.3);
+
+    entries.extend(non_xrefs);
+    for (from, to, rel, bidir) in final_edges {
+        entries.push(RawEntry {
+            ref_str: from,
+            kind: "xref",
+            to: Some(to),
+            bidirectional: bidir,
+            rel: Some(rel),
+            ..Default::default()
+        });
+    }
+}
+
 pub(crate) fn import_helloao(
     content: &str,
     warnings: &mut Vec<String>,
@@ -1932,6 +2526,10 @@ pub(crate) fn import_helloao(
         }
     } else {
         warnings.push("HelloAO JSON contained neither 'books' nor 'chapter'.".into());
+    }
+
+    if id_low == "quotingpassages" {
+        dedupe_quoting_passages_xrefs(&mut entries);
     }
 
     (entries, skipped, meta)
@@ -2303,6 +2901,11 @@ fn clean_utn_note(raw: &str, book_code: &str) -> String {
     link_inline_refs(&lines.join("\n"))
 }
 
+fn is_utn_relative_md_target(target: &str) -> bool {
+    let t = target.trim();
+    (t.starts_with("../") || t.starts_with("./")) && (t.ends_with(".md") || t.contains(".md#"))
+}
+
 fn rewrite_utn_md_links(s: &str, book_code: &str) -> String {
     let bytes = s.as_bytes();
     let len = bytes.len();
@@ -2310,6 +2913,7 @@ fn rewrite_utn_md_links(s: &str, book_code: &str) -> String {
     let mut i = 0usize;
 
     while i < len {
+        // Handle well-formed markdown links `[label](target)`
         if bytes[i] == b'[' && !(i + 1 < len && bytes[i + 1] == b'[') {
             if let Some(close_br) = s[i + 1..].find(']') {
                 let label_start = i + 1;
@@ -2329,6 +2933,26 @@ fn rewrite_utn_md_links(s: &str, book_code: &str) -> String {
                             i = end_idx;
                             continue;
                         }
+                        // Multi-reference Door43 links like `[2:8, 10, 15](../02/08.md)` or `[Joshua 3 and 4](../../jos/03/01.md)`
+                        if is_utn_relative_md_target(target) && label.chars().any(|c| c.is_ascii_digit()) {
+                            let mut norm = label.replace(" and ", ", ").replace(" AND ", ", ");
+                            if norm.as_bytes().first().is_some_and(u8::is_ascii_digit) {
+                                norm = norm.replace(". ", ", ");
+                            }
+                            let refs = parse_ref_list(&norm, Some(link_book), None);
+                            if !refs.is_empty() {
+                                for (idx, r) in refs.iter().enumerate() {
+                                    if idx > 0 {
+                                        out.push_str(", ");
+                                    }
+                                    out.push_str("[[");
+                                    out.push_str(r);
+                                    out.push_str("]]");
+                                }
+                                i = end_idx;
+                                continue;
+                            }
+                        }
                         // Non-Scripture link (e.g., rc:// TA article): keep readable label text
                         out.push_str(label);
                         i = end_idx;
@@ -2337,6 +2961,36 @@ fn rewrite_utn_md_links(s: &str, book_code: &str) -> String {
                 }
             }
         }
+
+        // Strip malformed Door43 relative `.md` tails missing an opening `[` (e.g. `29](../11/29.md)`)
+        if bytes[i] == b']' && i + 1 < len && bytes[i + 1] == b'(' {
+            if let Some(close_par) = s[i + 2..].find(')') {
+                let target = &s[i + 2..i + 2 + close_par];
+                if is_utn_relative_md_target(target) {
+                    i = i + 2 + close_par + 1;
+                    continue;
+                }
+            }
+        }
+
+        // Strip bare parenthetical Door43 `.md` links (e.g. `See Introduction (../front/intro.md) for...`)
+        if bytes[i] == b'(' {
+            if let Some(close_par) = s[i + 1..].find(')') {
+                let target = &s[i + 1..i + 1 + close_par];
+                if is_utn_relative_md_target(target) {
+                    let end_idx = i + 1 + close_par + 1;
+                    if out.ends_with(' ')
+                        && (end_idx >= len
+                            || matches!(bytes[end_idx], b' ' | b'.' | b',' | b';' | b':' | b')'))
+                    {
+                        out.pop();
+                    }
+                    i = end_idx;
+                    continue;
+                }
+            }
+        }
+
         let ch = s[i..].chars().next().unwrap();
         out.push(ch);
         i += ch.len_utf8();
