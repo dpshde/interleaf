@@ -26,8 +26,11 @@ jobs:
       - name: Setup toolchain
         uses: ./.github/actions/setup
 
+      - name: Verify committed Go CLI embedded WASM before rebuild
+        run: cd cli && CGO_ENABLED=0 go test -count=1 ./leaf/...
+
       - name: Verify full suite & crates.io packaging (mise run check:all check:crates)
         run: mise run check:all check:crates
 
-      - name: Assert zero manifest, WASM, seed pack, or license drift
-        run: git diff --exit-code packages/interleaf/LICENSE crates/Cargo.lock cli/leaf/interleaf_wasm.wasm.gz src/data/corpus-seed.json ios/Interleaf/Resources/seed.ilpack
+      - name: Assert zero manifest, seed pack, or license drift
+        run: git diff --exit-code packages/interleaf/LICENSE crates/Cargo.lock src/data/corpus-seed.json ios/Interleaf/Resources/seed.ilpack
