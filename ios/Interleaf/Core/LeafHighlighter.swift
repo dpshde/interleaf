@@ -285,20 +285,84 @@ enum LeafHighlighter {
         return (inNote, noteIndent)
     }
 
-    /// Builds a SwiftUI `AttributedString` for rendered note prose turning every `[[ref]]` wiki link
-    /// and `@BOOK.CH.V` mention into a tappable `interleaf-ref://<CANONICAL>` link.
+    static let urlLinkKey = NSAttributedString.Key("interleaf.urlLink")
+
+    private static let httpUrlRegex = try! NSRegularExpression(
+        pattern: #"https?://[^\s<>"'`]+"#
+    )
+
+    static func trimUrlTrailingPunct(_ raw: String) -> String {
+        var chars = Array(raw)
+        while let last = chars.last {
+            if last == "." || last == "," || last == ";" || last == ":" || last == "!" || last == "?" || last == "'" || last == "\"" {
+                chars.removeLast()
+                continue
+            }
+            if last == ")" || last == "]" || last == "}" {
+                let open: Character = last == ")" ? "(" : (last == "]" ? "[" : "{")
+                let opens = chars.filter { $0 == open }.count
+                let closes = chars.filter { $0 == last }.count
+                if closes > opens {
+                    chars.removeLast()
+                    continue
+                }
+            }
+            break
+        }
+        return String(chars)
+    }
+
+    private static func appendPlainWithUrls(_ str: String, to result: inout AttributedString, palette: ThemePalette) {
+        guard str.contains("http://") || str.contains("https://") else {
+            result.append(AttributedString(str))
+            return
+        }
+        let ns = str as NSString
+        let matches = httpUrlRegex.matches(in: str, range: NSRange(location: 0, length: ns.length))
+        guard !matches.isEmpty else {
+            result.append(AttributedString(str))
+            return
+        }
+        var cursor = 0
+        for m in matches {
+            let raw = ns.substring(with: m.range)
+            let cleaned = trimUrlTrailingPunct(raw)
+            let cleanedLen = (cleaned as NSString).length
+            guard cleanedLen > 8, let url = URL(string: cleaned) else { continue }
+            if m.range.location > cursor {
+                result.append(AttributedString(ns.substring(with: NSRange(location: cursor, length: m.range.location - cursor))))
+            }
+            var linkAttr = AttributedString(cleaned)
+            linkAttr.link = url
+            linkAttr.foregroundColor = palette.accentInk
+            linkAttr.underlineStyle = .single
+            result.append(linkAttr)
+            cursor = m.range.location + cleanedLen
+        }
+        if cursor < ns.length {
+            result.append(AttributedString(ns.substring(from: cursor)))
+        }
+    }
+
+    /// Builds a SwiftUI `AttributedString` for rendered note prose turning every `[[ref]]` wiki link,
+    /// `@BOOK.CH.V` mention, and `http(s)://` URL into a tappable link.
     static func attributedNoteLine(_ raw: String, palette: ThemePalette) -> AttributedString {
         let ns = raw as NSString
         let matches = inlineNoteRefRegex.matches(in: raw, range: NSRange(location: 0, length: ns.length))
+        var result = AttributedString()
         guard !matches.isEmpty else {
-            return AttributedString(raw)
+            appendPlainWithUrls(raw, to: &result, palette: palette)
+            return result
         }
 
-        var result = AttributedString()
         var cursor = 0
         for m in matches {
             if m.range.location > cursor {
-                result.append(AttributedString(ns.substring(with: NSRange(location: cursor, length: m.range.location - cursor))))
+                appendPlainWithUrls(
+                    ns.substring(with: NSRange(location: cursor, length: m.range.location - cursor)),
+                    to: &result,
+                    palette: palette
+                )
             }
             let isWiki = m.range(at: 1).location != NSNotFound
             let rawTarget = isWiki ? ns.substring(with: m.range(at: 1)) : ns.substring(with: m.range(at: 2))
@@ -312,12 +376,12 @@ enum LeafHighlighter {
                 linkAttr.underlineStyle = .single
                 result.append(linkAttr)
             } else {
-                result.append(AttributedString(ns.substring(with: m.range)))
+                appendPlainWithUrls(ns.substring(with: m.range), to: &result, palette: palette)
             }
             cursor = m.range.location + m.range.length
         }
         if cursor < ns.length {
-            result.append(AttributedString(ns.substring(from: cursor)))
+            appendPlainWithUrls(ns.substring(from: cursor), to: &result, palette: palette)
         }
         return result
     }
@@ -475,6 +539,9 @@ enum LeafHighlighter {
                     palette: palette,
                     boldFont: boldFont
                 )
+                if tok.text.contains("http://") || tok.text.contains("https://") {
+                    applyUrlAttributesInPlace(tok.text, tokenOffset: tokRange.location, to: textStorage, palette: palette)
+                }
                 continue
             }
 
@@ -504,6 +571,10 @@ enum LeafHighlighter {
             }
 
             textStorage.setAttributes(attrs, range: tokRange)
+            if (tok.kind == .plain || tok.kind == .string || tok.kind == .comment) &&
+                (tok.text.contains("http://") || tok.text.contains("https://")) {
+                applyUrlAttributesInPlace(tok.text, tokenOffset: tokRange.location, to: textStorage, palette: palette)
+            }
         }
     }
 
@@ -527,6 +598,57 @@ enum LeafHighlighter {
                 ], range: absRange)
             }
         }
+    }
+
+    private static func applyUrlAttributesInPlace(
+        _ text: String,
+        tokenOffset: Int,
+        to textStorage: NSTextStorage,
+        palette: ThemePalette
+    ) {
+        let ns = text as NSString
+        let urlColor = palette.uiSyntaxColor(for: .ref)
+        for m in httpUrlRegex.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
+            let raw = ns.substring(with: m.range)
+            let cleaned = trimUrlTrailingPunct(raw)
+            let cleanedLen = (cleaned as NSString).length
+            guard cleanedLen > 8, let url = URL(string: cleaned) else { continue }
+            let absRange = NSRange(location: tokenOffset + m.range.location, length: cleanedLen)
+            textStorage.addAttributes([
+                .foregroundColor: urlColor,
+                .underlineStyle: NSUnderlineStyle.single.rawValue,
+                .underlineColor: urlColor.withAlphaComponent(0.45),
+                urlLinkKey: url,
+            ], range: absRange)
+        }
+    }
+
+    /// Resolves a safe `http://` or `https://` URL touching `utf16Offset` on the active line.
+    static func urlAtUTF16Offset(_ utf16Offset: Int, in source: String) -> URL? {
+        guard source.contains("http://") || source.contains("https://") else { return nil }
+        let ns = source as NSString
+        guard ns.length > 0 else { return nil }
+        let clamped = max(0, min(utf16Offset, ns.length))
+        var lineStart = 0
+        var lineEnd = 0
+        var contentsEnd = 0
+        let probe = clamped == ns.length ? max(0, ns.length - 1) : clamped
+        ns.getLineStart(&lineStart, end: &lineEnd, contentsEnd: &contentsEnd, for: NSRange(location: probe, length: 0))
+        if clamped == ns.length && contentsEnd < lineEnd { return nil }
+        let lineLen = contentsEnd - lineStart
+        guard lineLen > 0 else { return nil }
+        let lineStr = ns.substring(with: NSRange(location: lineStart, length: lineLen))
+        let localOffset = clamped - lineStart
+        for m in httpUrlRegex.matches(in: lineStr, range: NSRange(location: 0, length: lineLen)) {
+            let raw = (lineStr as NSString).substring(with: m.range)
+            let cleaned = trimUrlTrailingPunct(raw)
+            let cleanedLen = (cleaned as NSString).length
+            guard cleanedLen > 8, let url = URL(string: cleaned) else { continue }
+            if localOffset >= m.range.location && localOffset <= m.range.location + cleanedLen {
+                return url
+            }
+        }
+        return nil
     }
 
     /// Resolves the canonical Bible reference under or immediately adjacent to `utf16Offset`

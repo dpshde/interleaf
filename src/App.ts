@@ -277,6 +277,7 @@ export const App = AppDef.make({
       multiBatchDraft: "",
       multiBatchNotice: null,
       rawRefHover: null,
+      rawUrlHover: null,
       findOpen: false,
       findReplaceExpanded: false,
       findQuery: "",

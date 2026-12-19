@@ -323,6 +323,7 @@ export const Model = Schema.Struct({
       mod: Schema.optional(Schema.Boolean),
     }),
   ),
+  rawUrlHover: Schema.NullOr(Schema.String),
   findOpen: Schema.Boolean,
   findReplaceExpanded: Schema.Boolean,
   findQuery: Schema.String,
@@ -580,6 +581,7 @@ export const Msg = UiSchema.TaggedEnum({
       }),
     ),
   },
+  SetRawUrlHover: { url: Schema.NullOr(Schema.String) },
   EditorMoveLines: { direction: Schema.Literals([-1, 1]), selStart: Schema.Number, selEnd: Schema.Number },
   EditorDuplicateLines: { direction: Schema.Literals([-1, 1]), selStart: Schema.Number, selEnd: Schema.Number },
   EditorDeleteLines: { selStart: Schema.Number, selEnd: Schema.Number },
@@ -1462,26 +1464,112 @@ export function renderRefLink(
   return withHover.children(label);
 }
 
+export type UrlSegment =
+  | { readonly kind: "text"; readonly text: string }
+  | { readonly kind: "url"; readonly url: string };
+
+const HTTP_URL_RE = /https?:\/\/[^\s<>"'`]+/g;
+
+function trimUrlTrailingPunct(raw: string): { readonly url: string; readonly trail: string } {
+  let end = raw.length;
+  while (end > 0) {
+    const ch = raw[end - 1];
+    if (ch === "." || ch === "," || ch === ";" || ch === ":" || ch === "!" || ch === "?" || ch === "'" || ch === '"') {
+      end--;
+      continue;
+    }
+    if (ch === ")" || ch === "]" || ch === "}") {
+      const open = ch === ")" ? "(" : ch === "]" ? "[" : "{";
+      let opens = 0;
+      let closes = 0;
+      for (let i = 0; i < end; i++) {
+        if (raw[i] === open) opens++;
+        else if (raw[i] === ch) closes++;
+      }
+      if (closes > opens) {
+        end--;
+        continue;
+      }
+    }
+    break;
+  }
+  return { url: raw.slice(0, end), trail: raw.slice(end) };
+}
+
+/**
+ * Splits prose into plain text and safe `http://` / `https://` URL segments,
+ * stripping trailing sentence punctuation while preserving balanced parentheses.
+ */
+export function splitTextWithUrls(text: string): readonly UrlSegment[] {
+  if (!text.includes("http://") && !text.includes("https://")) {
+    return [{ kind: "text", text }];
+  }
+  const out: UrlSegment[] = [];
+  let last = 0;
+  for (const m of text.matchAll(HTTP_URL_RE)) {
+    const start = m.index ?? 0;
+    const raw = m[0];
+    const { url, trail } = trimUrlTrailingPunct(raw);
+    if (url.length <= 8) continue; // ignore bare `https://`
+    if (start > last) out.push({ kind: "text", text: text.slice(last, start) });
+    out.push({ kind: "url", url });
+    last = start + url.length;
+    if (trail.length > 0 && last < start + raw.length) {
+      // trailing punctuation stays in the following text segment
+    }
+  }
+  if (last < text.length) out.push({ kind: "text", text: text.slice(last) });
+  return out.length > 0 ? out : [{ kind: "text", text }];
+}
+
+function renderTextWithUrls(
+  h: Html.H<Msg>,
+  text: string,
+  keyPrefix: string,
+): Array<View.Content<Msg>> {
+  const segs = splitTextWithUrls(text);
+  if (segs.length === 1 && segs[0].kind === "text") return [h.text(text)];
+  return segs.map((seg, i) =>
+    seg.kind === "text"
+      ? h.text(seg.text)
+      : h.a
+          .key(`${keyPrefix}:u:${i}`)
+          .class("note-url-link")
+          .attr("href", seg.url)
+          .attr("target", "_blank")
+          .attr("rel", "noopener noreferrer")
+          .on("click", Msg.Noop())
+          .children(seg.url),
+  );
+}
+
 export function renderTextWithAtRefs(
   h: Html.H<Msg>,
   text: string,
   keyPrefix: string,
   cls = "at-ref-link",
   hoverPreview = false,
+  linkifyUrls = false,
 ): Array<View.Content<Msg>> {
   const segs = splitTextWithAtRefs(text);
-  if (segs.length === 1 && segs[0].kind === "text") return [h.text(text)];
-  return segs.map((seg, i) =>
+  if (segs.length === 1 && segs[0].kind === "text") {
+    return linkifyUrls ? renderTextWithUrls(h, text, keyPrefix) : [h.text(text)];
+  }
+  return segs.flatMap<View.Content<Msg>>((seg, i) =>
     seg.kind === "text"
-      ? h.text(seg.text)
-      : renderRefLink(
-          h,
-          `${keyPrefix}:${i}:${seg.canonical}`,
-          seg.canonical,
-          seg.text,
-          cls,
-          hoverPreview ? { hoverPreview: true } : undefined,
-        ),
+      ? linkifyUrls
+        ? renderTextWithUrls(h, seg.text, `${keyPrefix}:t:${i}`)
+        : [h.text(seg.text)]
+      : [
+          renderRefLink(
+            h,
+            `${keyPrefix}:${i}:${seg.canonical}`,
+            seg.canonical,
+            seg.text,
+            cls,
+            hoverPreview ? { hoverPreview: true } : undefined,
+          ),
+        ],
   );
 }
 
@@ -1495,7 +1583,7 @@ export function renderNoteInlineSegments(
   for (const m of text.matchAll(/\[\[([^\]]+)\]\]/g)) {
     const start = m.index ?? 0;
     if (start > last) {
-      parts.push(...renderTextWithAtRefs(h, text.slice(last, start), `${keyPrefix}:${last}`, "ref-inline"));
+      parts.push(...renderTextWithAtRefs(h, text.slice(last, start), `${keyPrefix}:${last}`, "ref-inline", false, true));
     }
     const parsed = parseRef(m[1]);
     const canon = parsed?.canonical ?? m[1];
@@ -1503,7 +1591,7 @@ export function renderNoteInlineSegments(
     last = start + m[0].length;
   }
   if (last < text.length) {
-    parts.push(...renderTextWithAtRefs(h, text.slice(last), `${keyPrefix}:${last}`, "ref-inline"));
+    parts.push(...renderTextWithAtRefs(h, text.slice(last), `${keyPrefix}:${last}`, "ref-inline", false, true));
   }
   return parts;
 }

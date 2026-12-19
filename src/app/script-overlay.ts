@@ -6,7 +6,7 @@ import type { LineCursorOverlay } from "../core/multi-cursor";
 import { formatShortcutCombo } from "../core/shortcuts";
 import { VERSE_BY_REF } from "../demo-provider";
 import type { HighlightToken } from "../study-tools-types";
-import { type Model, type Msg, resolveLoadedChapterForRef } from "./def";
+import { type Model, type Msg, resolveLoadedChapterForRef, splitTextWithUrls } from "./def";
 
 export interface CaretAnchorPos {
   readonly left: number;
@@ -188,12 +188,16 @@ export function resolveRawRefPreview(
   };
 }
 
+export type RawPointHit =
+  | { readonly kind: "ref"; readonly ref: string }
+  | { readonly kind: "url"; readonly url: string };
+
 /**
  * O(log N) hit-test against `.code-hl-layer` lines so hover preview and `Cmd+Click`
- * navigation work while `<textarea class="code-raw-layer">` receives 100% of plain
- * clicks, double-clicks, drags, and `Opt+Click` multi-cursor placement.
+ * navigation (both `@REF`/`[[REF]]` and `http(s)://` URLs) work while `<textarea>`
+ * receives 100% of plain clicks, double-clicks, drags, and `Opt+Click` placement.
  */
-export function findRawRefAtPoint(x: number, y: number): string | null {
+export function findRawLinkAtPoint(x: number, y: number): RawPointHit | null {
   if (typeof document === "undefined") return null;
   const hl = document.querySelector<HTMLElement>(".raw-editor-host .code-hl-layer");
   if (!hl) return null;
@@ -215,16 +219,44 @@ export function findRawRefAtPoint(x: number, y: number): string | null {
     }
   }
   if (!hitRow) return null;
-  const refs = hitRow.querySelectorAll<HTMLElement>("[data-raw-ref]");
-  for (let i = 0; i < refs.length; i++) {
-    const el = refs[i];
+  const links = hitRow.querySelectorAll<HTMLElement>("[data-raw-ref], [data-raw-url]");
+  for (let i = 0; i < links.length; i++) {
+    const el = links[i];
     const rects = el.getClientRects();
     for (let j = 0; j < rects.length; j++) {
       const r = rects[j];
       if (x >= r.left - 1 && x <= r.right + 1 && y >= r.top - 1 && y <= r.bottom + 1) {
-        return el.dataset.rawRef ?? null;
+        if (el.dataset.rawRef) return { kind: "ref", ref: el.dataset.rawRef };
+        if (el.dataset.rawUrl) return { kind: "url", url: el.dataset.rawUrl };
       }
     }
+  }
+  return null;
+}
+
+export function findRawRefAtPoint(x: number, y: number): string | null {
+  const hit = findRawLinkAtPoint(x, y);
+  return hit?.kind === "ref" ? hit.ref : null;
+}
+
+/**
+ * Resolves a safe `http://` or `https://` URL touching `offset` (for `F12` in RAW).
+ */
+export function urlAtTextOffset(text: string, offset: number): string | null {
+  if (!text || (!text.includes("http://") && !text.includes("https://"))) return null;
+  const pos = Math.max(0, Math.min(text.length, Math.floor(offset)));
+  const lineStart = Math.max(0, text.lastIndexOf("\n", Math.max(0, pos - 1)) + 1);
+  const lineEndRaw = text.indexOf("\n", pos);
+  const lineEnd = lineEndRaw < 0 ? text.length : lineEndRaw;
+  const line = text.slice(lineStart, lineEnd);
+  const col = pos - lineStart;
+  let cur = 0;
+  for (const seg of splitTextWithUrls(line)) {
+    const len = seg.kind === "text" ? seg.text.length : seg.url.length;
+    if (seg.kind === "url" && col >= cur && col <= cur + len) {
+      return seg.url;
+    }
+    cur += len;
   }
   return null;
 }
@@ -375,25 +407,49 @@ function renderRawCodeRefSpan(
     .children(label);
 }
 
+function renderRawUrlSpans(
+  h: Html.H<Msg>,
+  text: string,
+  keyPrefix: string,
+  modActiveUrl: string | null,
+): Array<View.Content<Msg>> {
+  const segs = splitTextWithUrls(text);
+  if (segs.length === 1 && segs[0].kind === "text") return [h.text(text)];
+  return segs.map((seg, i) =>
+    seg.kind === "text"
+      ? h.text(seg.text)
+      : h.span
+          .key(`${keyPrefix}:u:${i}`)
+          .class("tok-url-link", modActiveUrl === seg.url && "is-mod-active")
+          .attr("data-raw-url", seg.url)
+          .children(seg.url),
+  );
+}
+
 function renderRawAtRefSpans(
   h: Html.H<Msg>,
   text: string,
   keyPrefix: string,
   modActiveRef: string | null,
+  modActiveUrl: string | null,
 ): Array<View.Content<Msg>> {
   const segs = splitTextWithAtRefs(text);
-  if (segs.length === 1 && segs[0].kind === "text") return [h.text(text)];
-  return segs.map((seg, i) =>
+  if (segs.length === 1 && segs[0].kind === "text") {
+    return renderRawUrlSpans(h, text, keyPrefix, modActiveUrl);
+  }
+  return segs.flatMap<View.Content<Msg>>((seg, i) =>
     seg.kind === "text"
-      ? h.text(seg.text)
-      : renderRawCodeRefSpan(
-          h,
-          `${keyPrefix}:${i}:${seg.canonical}`,
-          seg.canonical,
-          seg.text,
-          "tok-anchor-link",
-          modActiveRef,
-        ),
+      ? renderRawUrlSpans(h, seg.text, `${keyPrefix}:t:${i}`, modActiveUrl)
+      : [
+          renderRawCodeRefSpan(
+            h,
+            `${keyPrefix}:${i}:${seg.canonical}`,
+            seg.canonical,
+            seg.text,
+            "tok-anchor-link",
+            modActiveRef,
+          ),
+        ],
   );
 }
 
@@ -402,8 +458,11 @@ function renderScriptStringToken(
   text: string,
   keyPrefix: string,
   modActiveRef: string | null,
+  modActiveUrl: string | null,
 ): Array<View.Content<Msg>> {
-  if (!text.includes("[[") && !text.includes("@")) return [h.text(text)];
+  if (!text.includes("[[") && !text.includes("@") && !text.includes("http://") && !text.includes("https://")) {
+    return [h.text(text)];
+  }
   const parts: Array<View.Content<Msg>> = [];
   const re = /\[\[([^\]]+)\]\]/g;
   let last = 0;
@@ -411,7 +470,7 @@ function renderScriptStringToken(
   while ((m = re.exec(text)) !== null) {
     const start = m.index;
     if (start > last) {
-      parts.push(...renderRawAtRefSpans(h, text.slice(last, start), `${keyPrefix}:a:${last}`, modActiveRef));
+      parts.push(...renderRawAtRefSpans(h, text.slice(last, start), `${keyPrefix}:a:${last}`, modActiveRef, modActiveUrl));
     }
     const inner = m[1];
     const parsed = parseRef(inner);
@@ -427,7 +486,7 @@ function renderScriptStringToken(
     last = start + m[0].length;
   }
   if (last < text.length) {
-    parts.push(...renderRawAtRefSpans(h, text.slice(last), `${keyPrefix}:a:${last}`, modActiveRef));
+    parts.push(...renderRawAtRefSpans(h, text.slice(last), `${keyPrefix}:a:${last}`, modActiveRef, modActiveUrl));
   }
   return parts;
 }
@@ -510,6 +569,7 @@ export function renderCodeHighlightLayer(
   tokenLines: ReadonlyArray<readonly HighlightToken[]>,
   guideKey: string,
   modActiveRef: string | null = null,
+  modActiveUrl: string | null = null,
   lineMatchesByLine: ReadonlyMap<number, readonly LineMatchSpan[]> | null = null,
   lineCursorsByLine: ReadonlyMap<number, LineCursorOverlay> | null = null,
 ) {
@@ -546,7 +606,14 @@ export function renderCodeHighlightLayer(
                   ? h.span.key(`t:${li}:${ti}`).children(...pieces)
                   : h.span.key(`t:${li}:${ti}`).class(`tok-${tok.kind}`).children(...pieces);
               }
-              if (tok.kind === "plain") return h.text(tok.text);
+              if (tok.kind === "plain") {
+                if (tok.text.includes("http://") || tok.text.includes("https://")) {
+                  return h.span
+                    .key(`t:${li}:${ti}`)
+                    .children(...renderRawUrlSpans(h, tok.text, `tu:${li}:${ti}`, modActiveUrl));
+                }
+                return h.text(tok.text);
+              }
               if (tok.kind === "anchor" && tok.text.startsWith("@")) {
                 const parsedAnchor = parseRef(tok.text.slice(1));
                 if (parsedAnchor) {
@@ -573,11 +640,23 @@ export function renderCodeHighlightLayer(
                   );
                 }
               }
-              if (tok.kind === "string" && (tok.text.includes("[[") || tok.text.includes("@"))) {
+              if (
+                tok.kind === "string" &&
+                (tok.text.includes("[[") ||
+                  tok.text.includes("@") ||
+                  tok.text.includes("http://") ||
+                  tok.text.includes("https://"))
+              ) {
                 return h.span
                   .key(`t:${li}:${ti}`)
                   .class("tok-string")
-                  .children(...renderScriptStringToken(h, tok.text, `ts:${li}:${ti}`, modActiveRef));
+                  .children(...renderScriptStringToken(h, tok.text, `ts:${li}:${ti}`, modActiveRef, modActiveUrl));
+              }
+              if (tok.kind === "comment" && (tok.text.includes("http://") || tok.text.includes("https://"))) {
+                return h.span
+                  .key(`t:${li}:${ti}`)
+                  .class("tok-comment")
+                  .children(...renderRawUrlSpans(h, tok.text, `tc:${li}:${ti}`, modActiveUrl));
               }
               return h.span.key(`t:${li}:${ti}`).class(`tok-${tok.kind}`).children(tok.text);
             })

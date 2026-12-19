@@ -14,7 +14,8 @@ import {
 import { computeEditorIntelliSense, lineStartOffset, resolveRawRefPreview } from "../src/app/script-drawer";
 import { buildOmniEntries } from "../src/app/omnibox";
 import { rawEditorHistory } from "../src/app/script-find-mc";
-import { refAtTextOffset } from "../src/app/script-overlay";
+import { refAtTextOffset, urlAtTextOffset } from "../src/app/script-overlay";
+import { splitTextWithUrls } from "../src/app/def";
 import { applyAllGuideFixes, applyGuideFix, guideDocumentDiagnostics } from "../src/core/guide";
 import { ensureStudyTools } from "../src/study-tools-loader";
 import { summarizeDiffHunks } from "../src/core/diff";
@@ -2286,6 +2287,51 @@ assert(
   assert(
     !steppedClosed.findOpen && steppedClosed.editorCursor === secondMarkEnd,
     `StepScriptFindMatch (Cmd+G) when Find is closed must jump & select next match (expected ${secondMarkEnd}, got ${steppedClosed.editorCursor})`,
+  );
+
+  // Clickable http(s):// URLs inside note: prose (Web RAW data-raw-url + F12 + Reader <a> new tab)
+  const urlSegs = splitTextWithUrls("See (https://en.wikipedia.org/wiki/Grace_(Christianity)) and https://example.com/a.");
+  assert(
+    urlSegs.filter((s) => s.kind === "url").map((s) => s.url).join("|") ===
+      "https://en.wikipedia.org/wiki/Grace_(Christianity)|https://example.com/a",
+    `splitTextWithUrls must keep balanced parens and strip trailing sentence punctuation (got ${JSON.stringify(urlSegs)})`,
+  );
+  assert(
+    splitTextWithUrls("javascript:alert(1) data:text/html,hi").every((s) => s.kind === "text"),
+    "splitTextWithUrls must reject non-http(s) schemes",
+  );
+  const urlNoteSrc = [
+    "by human:dylan",
+    "",
+    "@ROM.8.1",
+    "  note: [date 2026-12-18]",
+    "    See https://www.desiringgod.org/articles/from-this-day-onward#:~:text=In%20what%20ways for context.",
+    "",
+  ].join("\n");
+  const urlPos = urlNoteSrc.indexOf("https://") + 10;
+  assert(
+    urlAtTextOffset(urlNoteSrc, urlPos) === "https://www.desiringgod.org/articles/from-this-day-onward#:~:text=In%20what%20ways",
+    "urlAtTextOffset resolves full https URL including fragment at caret",
+  );
+  const rawUrlModel = { ...rawShortBase, source: urlNoteSrc, currentChapter: "ROM.8", visibleChapters: ["ROM.8"] };
+  const rawUrlJson = JSON.stringify(App.view(rawUrlModel, {}));
+  assert(
+    rawUrlJson.includes('"data-raw-url":"https://www.desiringgod.org/articles/from-this-day-onward#:~:text=In%20what%20ways"'),
+    "Raw highlight layer renders non-blocking data-raw-url spans for https URLs",
+  );
+  const f12UrlStep = step(rawUrlModel, { _tag: "EditorOpenRefAtCursor", offset: urlPos });
+  assert(
+    f12UrlStep.commands.length === 1,
+    "EditorOpenRefAtCursor (F12) on an https URL emits OpenUrlInNewTab command",
+  );
+  const readerUrlJson = JSON.stringify(
+    App.view({ ...rawUrlModel, viewMode: "reader" as const, marginNotes: "preview" as const }, {}),
+  );
+  assert(
+    readerUrlJson.includes("note-url-link") &&
+      readerUrlJson.includes('"target":"_blank"') &&
+      readerUrlJson.includes("https://www.desiringgod.org/articles/from-this-day-onward#:~:text=In%20what%20ways"),
+    "Reader margin/inline notes render clickable https URLs opening in a new tab",
   );
 }
 

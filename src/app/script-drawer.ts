@@ -73,7 +73,7 @@ import {
 } from "./script-scope";
 import {
   buildLineMatchMap,
-  findRawRefAtPoint,
+  findRawLinkAtPoint,
   measureEditorCaretAnchor,
   type RawRefPreview,
   renderCodeHighlightLayer,
@@ -274,6 +274,7 @@ type ScriptCoreMsgTag =
   | "EditorCompleteTrigger"
   | "EditorCompleteClose"
   | "SetRawRefHover"
+  | "SetRawUrlHover"
   | "FormatSource"
   | "FormattedSource"
   | "ApplyOrder"
@@ -881,10 +882,17 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
     }
     const preview = resolveRawRefPreview(hover.ref, $.model.translation);
     if (!preview) return $.model;
-    const step = $.evolve({ rawRefHover: hover });
+    const step = $.evolve({ rawRefHover: hover, rawUrlHover: null });
     const cmds = preview.loading ? loadBooksForChapters(preview.chaptersToLoad, $.model.translation) : [];
     return cmds.length > 0 ? step.run(...cmds) : step;
   },
+  SetRawUrlHover: ($, { url }) =>
+    $.model.rawUrlHover === url && (url === null || $.model.rawRefHover === null)
+      ? $.model
+      : $.evolve({
+          rawUrlHover: $.model.viewMode === "raw" && $.model.editorCursors.length <= 1 ? url : null,
+          ...(url !== null ? { rawRefHover: null } : {}),
+        }),
   FormatSource: ($) => {
     try {
       const parsed = parseDocument($.model.source);
@@ -1229,6 +1237,7 @@ function renderRawEditorBody(
     ? buildLineCursorMap(activeEditorText, model.editorCursors)
     : null;
   const modActiveRef = !hasMultiCursor && model.rawRefHover?.mod ? model.rawRefHover.ref : null;
+  const modActiveUrl = !hasMultiCursor ? model.rawUrlHover : null;
   const hasTopBar = model.findOpen || hasMultiCursor;
 
   return h.div.class("script-body", model.findOpen && "has-find-open", hasTopBar && "has-top-bar").children(
@@ -1246,15 +1255,33 @@ function renderRawEditorBody(
     h.div.class("code-editor-wrap").children(
       h.div
         .class("code-scroll")
-        .on("scroll", () => (model.rawRefHover !== null ? Msg.SetRawRefHover({ hover: null }) : undefined))
+        .on("scroll", () =>
+          model.rawRefHover !== null
+            ? Msg.SetRawRefHover({ hover: null })
+            : model.rawUrlHover !== null
+              ? Msg.SetRawUrlHover({ url: null })
+              : undefined,
+        )
         .children(
         h.div.ref(RawTopRef).class("raw-top-anchor"),
         h.div
-          .class("code-stage", hasMultiCursor && "has-multi-cursor", modActiveRef !== null && "is-ref-mod-link")
+          .class(
+            "code-stage",
+            hasMultiCursor && "has-multi-cursor",
+            (modActiveRef !== null || modActiveUrl !== null) && "is-ref-mod-link",
+          )
           .children(
           lineMatchesByLine || lineCursorsByLine
-            ? renderCodeHighlightLayer(h, tokenLines, guideKey, modActiveRef, lineMatchesByLine, lineCursorsByLine)
-            : h.lazy(renderCodeHighlightLayer, tokenLines, guideKey, modActiveRef),
+            ? renderCodeHighlightLayer(
+                h,
+                tokenLines,
+                guideKey,
+                modActiveRef,
+                modActiveUrl,
+                lineMatchesByLine,
+                lineCursorsByLine,
+              )
+            : h.lazy(renderCodeHighlightLayer, tokenLines, guideKey, modActiveRef, modActiveUrl),
           h.textarea
             .ref(ScriptEditorRef)
             .class("code-raw-layer")
@@ -1279,18 +1306,31 @@ function renderRawEditorBody(
             .on("blur", Msg.EditorFocusChanged({ focused: false }))
             .on("pointermove", ({ x, y, meta, ctrl, pointerType }) => {
               if (pointerType === "touch" || model.editorCursors.length > 1) return undefined;
-              const hit = findRawRefAtPoint(x, y);
+              const hit = findRawLinkAtPoint(x, y);
               const mod = Boolean(meta || ctrl);
-              if (hit) {
-                if (model.rawRefHover?.ref === hit && Boolean(model.rawRefHover?.mod) === mod) {
+              if (hit?.kind === "ref") {
+                if (model.rawRefHover?.ref === hit.ref && Boolean(model.rawRefHover?.mod) === mod) {
                   return undefined;
                 }
-                return Msg.SetRawRefHover({ hover: { ref: hit, x, y, mod } });
+                return Msg.SetRawRefHover({ hover: { ref: hit.ref, x, y, mod } });
               }
-              return model.rawRefHover !== null ? Msg.SetRawRefHover({ hover: null }) : undefined;
+              if (hit?.kind === "url") {
+                const nextUrl = mod ? hit.url : null;
+                if (model.rawUrlHover !== nextUrl) {
+                  return Msg.SetRawUrlHover({ url: nextUrl });
+                }
+                return model.rawRefHover !== null ? Msg.SetRawRefHover({ hover: null }) : undefined;
+              }
+              if (model.rawRefHover !== null) return Msg.SetRawRefHover({ hover: null });
+              if (model.rawUrlHover !== null) return Msg.SetRawUrlHover({ url: null });
+              return undefined;
             })
             .on("pointerleave", () =>
-              model.rawRefHover !== null ? Msg.SetRawRefHover({ hover: null }) : undefined,
+              model.rawRefHover !== null
+                ? Msg.SetRawRefHover({ hover: null })
+                : model.rawUrlHover !== null
+                  ? Msg.SetRawUrlHover({ url: null })
+                  : undefined,
             )
             .on("mousedown", ({ alt, meta, ctrl, button }) => {
               if (alt && !meta && !ctrl && button === 0) {
@@ -1302,8 +1342,9 @@ function renderRawEditorBody(
               if (button !== 0) return undefined;
               const live = readRawEditorSelection();
               if ((meta || ctrl) && !alt && !shift) {
-                const hitRef = findRawRefAtPoint(x, y);
-                if (hitRef) return Msg.JumpToRef({ ref: hitRef });
+                const hit = findRawLinkAtPoint(x, y);
+                if (hit?.kind === "ref") return Msg.JumpToRef({ ref: hit.ref });
+                if (hit?.kind === "url") return Msg.OpenExternalUrl({ url: hit.url });
                 return undefined;
               }
               if (alt && !meta && !ctrl) {

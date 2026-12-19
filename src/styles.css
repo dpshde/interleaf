@@ -7047,9 +7047,34 @@ body.is-dock-dragging * {
 }
 
 .code-hl-layer .tok-anchor-link,
-.code-hl-layer .tok-ref-link {
+.code-hl-layer .tok-ref-link,
+.code-hl-layer .tok-url-link {
   pointer-events: none;
   cursor: text;
+}
+
+.tok-url-link {
+  color: var(--syn-ref);
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--syn-ref) 42%, transparent);
+  text-underline-offset: 2px;
+}
+
+.tok-url-link.is-mod-active {
+  text-decoration-color: var(--syn-ref);
+}
+
+.note-url-link {
+  color: var(--accent-ink);
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--accent-ink) 45%, transparent);
+  text-underline-offset: 2px;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.note-url-link:hover {
+  text-decoration-color: var(--accent-ink);
 }
 
 .code-stage.is-ref-mod-link .code-raw-layer {

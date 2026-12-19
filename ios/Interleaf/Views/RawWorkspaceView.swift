@@ -277,6 +277,9 @@ struct RawWorkspaceView: View {
             let cursorRef: String? = keyboardVisible
                 ? LeafHighlighter.refAtUTF16Offset(cursorUTF16, in: activeText)
                 : nil
+            let cursorURL: URL? = keyboardVisible && cursorRef == nil
+                ? LeafHighlighter.urlAtUTF16Offset(cursorUTF16, in: activeText)
+                : nil
             let editorPlaceholder = store.rawScope == .chapter
                 ? "No annotations in \(BibleCanon.humanRefLabel(store.currentChapter)) yet — tap to type @\(store.currentChapter).1 or switch to All"
                 : "by human:reader"
@@ -340,8 +343,8 @@ struct RawWorkspaceView: View {
                 }
             }
 
-            // While typing in the editor (not in Find/Replace), dock the tappable IntelliSense + Open Ref chips above the keyboard.
-            if keyboardVisible && findFocus == nil && (cursorRef != nil || !intelliSense.items.isEmpty) {
+            // While typing in the editor (not in Find/Replace), dock the tappable IntelliSense + Open Ref/URL chips above the keyboard.
+            if keyboardVisible && findFocus == nil && (cursorRef != nil || cursorURL != nil || !intelliSense.items.isEmpty) {
                 ScriptKeywordLegendBar(
                     result: intelliSense,
                     palette: p,
@@ -350,6 +353,11 @@ struct RawWorkspaceView: View {
                     onOpenRef: { canonicalRef in
                         InterleafHaptics.tap()
                         store.openRefFromRaw(canonicalRef)
+                    },
+                    openURL: cursorURL,
+                    onOpenURL: { url in
+                        InterleafHaptics.tap()
+                        UIApplication.shared.open(url)
                     },
                     onTapItem: { item in
                         InterleafHaptics.detent()
@@ -1365,6 +1373,8 @@ private struct ScriptKeywordLegendBar: View {
     let edge: Edge
     var openRef: String? = nil
     var onOpenRef: ((String) -> Void)? = nil
+    var openURL: URL? = nil
+    var onOpenURL: ((URL) -> Void)? = nil
     let onTapItem: (LeafIntelliSenseItem) -> Void
 
     var body: some View {
@@ -1397,6 +1407,36 @@ private struct ScriptKeywordLegendBar: View {
                         }
                         .buttonStyle(WashiRailSegmentButtonStyle(pressedFill: palette.accentSoft))
                         .accessibilityLabel("Open \(BibleCanon.humanRefLabel(openRef)) in Reader")
+
+                        if !result.items.isEmpty {
+                            Rectangle()
+                                .fill(palette.borderStrong.opacity(0.55))
+                                .frame(width: 0.75, height: 18)
+                        }
+                    } else if let openURL, let onOpenURL {
+                        let hostLabel = (openURL.host ?? "Link").replacingOccurrences(of: #"^www\."#, with: "", options: .regularExpression)
+                        Button {
+                            onOpenURL(openURL)
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "safari")
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                Text(hostLabel)
+                                    .font(InterleafFonts.ui(14, weight: .semibold))
+                            }
+                            .foregroundStyle(palette.accentInk)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4)
+                            .background(
+                                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                    .fill(palette.accentSoft)
+                            )
+                            .padding(.horizontal, 10)
+                            .frame(minWidth: 48, minHeight: 46)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(WashiRailSegmentButtonStyle(pressedFill: palette.accentSoft))
+                        .accessibilityLabel("Open \(hostLabel) in browser")
 
                         if !result.items.isEmpty {
                             Rectangle()
@@ -2128,6 +2168,17 @@ struct LeafSyntaxEditor: UIViewRepresentable {
             suggestedActions: [UIMenuElement]
         ) -> UIMenu? {
             guard let ref = refInRange(range, of: textView) else {
+                if let url = urlInRange(range, of: textView) {
+                    let host = (url.host ?? "Link").replacingOccurrences(of: #"^www\."#, with: "", options: .regularExpression)
+                    let openAction = UIAction(
+                        title: "Open \(host)",
+                        image: UIImage(systemName: "safari")
+                    ) { _ in
+                        InterleafHaptics.tap()
+                        UIApplication.shared.open(url)
+                    }
+                    return UIMenu(children: [openAction] + suggestedActions)
+                }
                 return UIMenu(children: suggestedActions)
             }
             let openAction = UIAction(
@@ -2149,6 +2200,17 @@ struct LeafSyntaxEditor: UIViewRepresentable {
                 actions.append(rbAction)
             }
             return UIMenu(children: actions + suggestedActions)
+        }
+
+        private func urlInRange(_ range: NSRange, of tv: UITextView) -> URL? {
+            guard let attr = tv.attributedText, attr.length > 0 else { return nil }
+            let candidates = [range.location, max(0, range.location - 1)]
+            for idx in candidates where idx >= 0 && idx < attr.length {
+                if let url = attr.attribute(LeafHighlighter.urlLinkKey, at: idx, effectiveRange: nil) as? URL {
+                    return url
+                }
+            }
+            return nil
         }
 
         private func refInRange(_ range: NSRange, of tv: UITextView) -> String? {

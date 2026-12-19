@@ -1727,5 +1727,23 @@ by human:dylan
         let outdented = LeafLineEditor.indentLines(in: indented.text, selection: indented.selection, outdent: true, forceLine: true)
         XCTAssertEqual(outdented.text, "  mark gold")
         XCTAssertEqual(outdented.selection, NSRange(location: 5, length: 0))
+
+        // Clickable http(s):// URLs in rendered notes & Raw caret resolution
+        let noteAttr = LeafHighlighter.attributedNoteLine(
+            "See (https://en.wikipedia.org/wiki/Grace_(Christianity)) and [[ROM.8.1]].",
+            palette: .paper
+        )
+        let noteLinks = noteAttr.runs.compactMap(\.link).map(\.absoluteString)
+        XCTAssertEqual(noteLinks, [
+            "https://en.wikipedia.org/wiki/Grace_(Christianity)",
+            "interleaf-ref://ROM.8.1",
+        ])
+        let rawWithURL = "@HAG.1.4\n  note:\n    https://www.desiringgod.org/articles/from-this-day-onward#:~:text=In%20what%20ways.\n"
+        let urlLoc = (rawWithURL as NSString).range(of: "https://").location
+        XCTAssertEqual(
+            LeafHighlighter.urlAtUTF16Offset(urlLoc + 12, in: rawWithURL)?.absoluteString,
+            "https://www.desiringgod.org/articles/from-this-day-onward#:~:text=In%20what%20ways"
+        )
+        XCTAssertNil(LeafHighlighter.urlAtUTF16Offset(2, in: rawWithURL))
     }
 }

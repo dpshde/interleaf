@@ -36,7 +36,7 @@ import {
 } from "../core/multi-cursor";
 import { batchApplyLinesInSource, todayIsoDate } from "../core/parser";
 import { formatShortcutCombo } from "../core/shortcuts";
-import { CopyToClipboard, EnsureRawCaretVisible, ScrollRawFindMatch } from "../storage";
+import { CopyToClipboard, EnsureRawCaretVisible, OpenUrlInNewTab, ScrollRawFindMatch } from "../storage";
 import {
   activeHumanActor,
   type AppCmd,
@@ -55,7 +55,7 @@ import {
   SWATCHES,
 } from "./def";
 import { resetPillScrollState } from "./gestures";
-import { refAtTextOffset } from "./script-overlay";
+import { refAtTextOffset, urlAtTextOffset } from "./script-overlay";
 import {
   commitSourceChange,
   getActiveEditorText,
@@ -764,12 +764,19 @@ export const scriptFindMcHandlers: AppHandlerMap<ScriptFindMcMsgTag> = {
     return restoreEditorHistorySnapshot($, entry.afterSource, entry.afterActiveText, entry.afterCursors, entry.scopeKey);
   },
   EditorOpenRefAtCursor: ($, { offset }) => {
-    const ref = refAtTextOffset(getActiveEditorText($.model), offset);
-    if (!ref) return $.model;
-    const res = buildJumpToRefTransition($.model, ref);
-    if (!res) return $.model;
-    resetPillScrollState(true);
-    return $.evolve({ ...res.patch, rawRefHover: null }).run(...res.cmds);
+    const activeText = getActiveEditorText($.model);
+    const ref = refAtTextOffset(activeText, offset);
+    if (ref) {
+      const res = buildJumpToRefTransition($.model, ref);
+      if (!res) return $.model;
+      resetPillScrollState(true);
+      return $.evolve({ ...res.patch, rawRefHover: null, rawUrlHover: null }).run(...res.cmds);
+    }
+    const url = urlAtTextOffset(activeText, offset);
+    if (url) {
+      return $.run(OpenUrlInNewTab.make({ url }));
+    }
+    return $.model;
   },
 };
 
