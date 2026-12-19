@@ -39,6 +39,7 @@ import {
 import { importToLeaf } from "../core/importers";
 import {
   bookDisplayName,
+  fetchLibraryAtlas,
   fetchLibraryCatalog,
   fetchLibraryLeafSource,
   formatCompactLicense,
@@ -59,10 +60,12 @@ import {
   type LibraryPack,
 } from "../core/leaf-library";
 import {
+  buildLeafAtlas,
   extractScopedLeafDocument,
   getLayerScopeIndex,
   parseDocument,
   type LayerScopeIndex,
+  type LeafAtlas,
   type MarkArtifact,
   type ParsedDocument,
 } from "../core/parser";
@@ -80,6 +83,14 @@ import {
   type SavedOverlayLayer,
   type SavedWorkspace,
 } from "../storage";
+import {
+  AtlasCanvasController,
+  prepareAtlasLayer,
+  type AtlasGranularity,
+  type AtlasLayoutMode,
+  type AtlasPreparedLayer,
+  type AtlasRenderNode,
+} from "./graph-atlas";
 import {
   buildGraphShareUrl,
   buildHistoryGraph,
@@ -102,6 +113,7 @@ import {
   type EdgeKindFilter,
   type GraphDirection,
   type GraphShareTarget,
+  type GraphViewMode,
   type HistoryCommitNode,
   type HistoryGraph,
   type HopScope,
@@ -131,10 +143,19 @@ interface EphemeralPackSource {
   readonly filename: string;
   readonly label: string;
   readonly source: string;
+  readonly prebuiltAtlas?: LeafAtlas | null;
+  readonly packMeta?: LibraryPack | null;
 }
 
 interface ViewState {
   tab: ViewTab;
+  viewMode: GraphViewMode;
+  atlasGranularity: AtlasGranularity;
+  atlasGranularityExplicit: boolean;
+  atlasLayout: AtlasLayoutMode;
+  atlasSelectedId: string | null;
+  atlasLazyShardLoading: string | null;
+  savingFullPack: boolean;
   sourceId: string;
   overlayPersonal: boolean;
   theme: "paper" | "ink";
@@ -201,6 +222,8 @@ interface ActiveSourceData {
   readonly isLargeIndexed: boolean;
   readonly isEphemeralShared: boolean;
   readonly shareTarget: GraphShareTarget | null;
+  readonly prebuiltAtlas: LeafAtlas | null;
+  readonly packMeta: LibraryPack | null;
 }
 
 function el<K extends keyof HTMLElementTagNameMap>(
@@ -422,8 +445,35 @@ export function mountGraphView(root: HTMLElement): void {
 
   const preferredChapter = parsedUrl.preferredChapter ?? saved?.currentChapter ?? null;
 
+  const urlImpliesWholeWorkAtlas =
+    Boolean(urlPackId) &&
+    !parsedUrl.chapterScope &&
+    !parsedUrl.chainName &&
+    parsedUrl.hopScope === "all" &&
+    (!parsedUrl.shard || parsedUrl.shard === FULL_PACK_BOOK_CODE) &&
+    !parsedUrl.bookScope;
+  const initialLayerSource = matchedUrlLayer?.source ?? activeSavedLayer?.source ?? "";
+  const initialLayerIsFullMultiBook =
+    !matchedPreset &&
+    !urlPackId &&
+    !parsedUrl.chapterScope &&
+    !parsedUrl.chainName &&
+    initialLayerSource.length > LARGE_GRAPH_SOURCE_BYTES;
+  const initialViewMode: GraphViewMode =
+    parsedUrl.viewMode ?? (urlImpliesWholeWorkAtlas || initialLayerIsFullMultiBook ? "atlas" : "diagram");
+
   const state: ViewState = {
     tab: parsedUrl.tab,
+    viewMode: initialViewMode,
+    atlasGranularity: parsedUrl.granularity ?? "chapters",
+    atlasGranularityExplicit: parsedUrl.granularity !== null,
+    atlasLayout: parsedUrl.atlasLayout,
+    atlasSelectedId:
+      initialViewMode === "atlas"
+        ? (parsedUrlRef?.canonical ?? parsedUrl.ref ?? null)
+        : null,
+    atlasLazyShardLoading: null,
+    savingFullPack: false,
     sourceId: initialSourceId,
     overlayPersonal: false,
     theme: saved?.theme === "ink" ? "ink" : "paper",
@@ -490,8 +540,14 @@ export function mountGraphView(root: HTMLElement): void {
   let cachedXrefGraph: XrefGraph | null = null;
   let cachedHistKey = "";
   let cachedHistGraph: HistoryGraph | null = null;
+  let cachedAtlasKey = "";
+  let cachedAtlas: LeafAtlas | null = null;
+  let cachedPreparedAtlasKey = "";
+  let cachedPreparedAtlas: AtlasPreparedLayer | null = null;
   let lastGraphRenderKey = "";
   const requestedBooks = new Set<string>();
+  const lazyPackSourceCache = new Map<string, string>();
+  const lazyPackInflight = new Set<string>();
 
   // Pan & zoom canvas state
   let panX = 0;
@@ -518,6 +574,7 @@ export function mountGraphView(root: HTMLElement): void {
   const stageViewport = el("div", "gp-stage-viewport");
   const stageCanvas = el("div", "gp-stage-canvas");
   stageViewport.appendChild(stageCanvas);
+  const atlasHost = el("div", "gp-atlas-host");
   const zoomControls = el("div", "gp-zoom-controls");
   const footerBar = el("div", "gp-footer-bar");
   const mermaidDrawer = el("div", "gp-mermaid-drawer");
@@ -537,7 +594,7 @@ export function mountGraphView(root: HTMLElement): void {
   fileInput.accept = ".leaf,.md,.markdown,.txt,.csv,.tsv,.json,.jsonl,.ndjson,.html,.htm";
   fileInput.style.display = "none";
 
-  stageWrap.append(scopeNotice, stageViewport, zoomControls);
+  stageWrap.append(scopeNotice, stageViewport, atlasHost, zoomControls);
   canvasCol.append(toolbar, stageWrap, footerBar, mermaidDrawer);
   main.append(canvasCol, inspector);
   shell.append(topbar, main, spacesBackdrop, spacesPopover, fileInput);
@@ -560,6 +617,9 @@ export function mountGraphView(root: HTMLElement): void {
     state.selectedNodeId = null;
     state.budgetCenterNodeId = null;
     state.selectedCommitId = null;
+    state.atlasSelectedId = null;
+    state.atlasGranularityExplicit = false;
+    state.atlasLazyShardLoading = null;
     state.showFullSnapshot = false;
     state.expandedNoteIds.clear();
     state.showAllNotesForNode = null;
@@ -580,6 +640,179 @@ export function mountGraphView(root: HTMLElement): void {
     }, 2600);
   };
 
+  const openLibraryAtlasPack = async (
+    pack: LibraryPack,
+    options: { readonly preserveFilters?: boolean } = {},
+  ) => {
+    const preserveFilters = options.preserveFilters ?? false;
+    state.libraryDownloadingId = pack.id;
+    state.libraryError = null;
+    state.sharedPackError = null;
+    if (state.spacesOpen) renderSpacesSheet();
+    try {
+      const graphPath = pack.graphPath ?? `graphs/${pack.id}.graph.json`;
+      const atlas = await fetchLibraryAtlas(graphPath);
+      const fullFilename = sanitizeLayerFilename(`${pack.id.replace(/_/g, "-")}.leaf`);
+      state.ephemeralPack = {
+        packId: pack.id,
+        shard: null,
+        filename: fullFilename,
+        label: pack.shortTitle,
+        source: "",
+        prebuiltAtlas: atlas,
+        packMeta: pack,
+      };
+      state.sourceId = `${PACK_SOURCE_PREFIX}${pack.id}`;
+      state.viewMode = "atlas";
+      state.sharedPackLoading = null;
+      state.overlayPersonal = false;
+      state.libraryDownloadingId = null;
+      state.spacesOpen = false;
+      if (!preserveFilters) {
+        resetScopeForNewSource();
+        showToast(`Opened ${pack.shortTitle} full Atlas`);
+      }
+      renderAll();
+    } catch (err) {
+      // Fallback gracefully to the full .leaf pack if pre-built graph is not reachable
+      const sel = resolvePackSelection(pack, FULL_PACK_BOOK_CODE);
+      if (sel) {
+        await openLibraryPack(pack, sel, { persistToIdb: false, preserveFilters });
+        return;
+      }
+      const msg = err instanceof Error ? err.message : `Could not load ${pack.shortTitle}.`;
+      state.libraryDownloadingId = null;
+      state.libraryError = msg;
+      if (state.sharedPackLoading) {
+        state.sharedPackLoading = null;
+        state.sharedPackError = msg;
+        renderAll();
+      } else if (state.spacesOpen) {
+        renderSpacesSheet();
+      }
+    }
+  };
+
+  const ensureAtlasNotesSource = (data: ActiveSourceData, bookCode: string): string | null => {
+    if (data.source.trim().length > 0) return data.source;
+    const pack = data.packMeta;
+    if (!pack) return null;
+    const shardEntry = pack.kind === "sharded" ? pack.books?.[bookCode] : null;
+    const targetPath = shardEntry?.path ?? pack.path;
+    if (!targetPath) return null;
+    const cacheKey = `${pack.id}:${shardEntry ? bookCode : "ALL"}`;
+    const cached = lazyPackSourceCache.get(cacheKey);
+    if (cached !== undefined) return cached;
+    if (!lazyPackInflight.has(cacheKey)) {
+      lazyPackInflight.add(cacheKey);
+      state.atlasLazyShardLoading = bookCode;
+      void fetchLibraryLeafSource(targetPath)
+        .then((raw) => {
+          lazyPackSourceCache.set(cacheKey, raw.endsWith("\n") ? raw : `${raw}\n`);
+          lazyPackInflight.delete(cacheKey);
+          if (state.atlasLazyShardLoading === bookCode) state.atlasLazyShardLoading = null;
+          if (state.tab === "xrefs" && state.viewMode === "atlas") {
+            renderInspectorAndFooter();
+          }
+        })
+        .catch(() => {
+          lazyPackInflight.delete(cacheKey);
+          if (state.atlasLazyShardLoading === bookCode) state.atlasLazyShardLoading = null;
+          if (state.tab === "xrefs" && state.viewMode === "atlas") {
+            renderInspectorAndFooter();
+          }
+        });
+    }
+    return null;
+  };
+
+  const switchToDiagramFromAtlas = (opts: {
+    readonly bookCode?: string | null;
+    readonly chapterRef?: string | null;
+    readonly ref?: string | null;
+    readonly chainName?: string | null;
+  } = {}) => {
+    const data = getActiveSourceData();
+    const targetBook = opts.bookCode ?? (opts.chapterRef ? refBookCode(opts.chapterRef) : null) ?? state.bookScope;
+    const targetChapter = opts.chapterRef ?? null;
+    const targetRef = opts.ref ?? null;
+    const targetChain = opts.chainName ?? null;
+
+    if (data.source.trim().length > 0) {
+      state.viewMode = "diagram";
+      state.bookScope = targetBook;
+      state.chapterScope = targetChapter;
+      state.userClearedBookChapter = !targetChapter;
+      state.chainName = targetChain;
+      state.hopScope = "all";
+      state.selectedNodeId = targetRef ? refToNodeId(targetRef) : null;
+      state.budgetCenterNodeId = state.selectedNodeId;
+      renderAll();
+      return;
+    }
+
+    // Ephemeral pre-built Atlas pack: load the needed book shard (or single full work) cleanly
+    const pack = data.packMeta;
+    if (!pack) {
+      state.viewMode = "diagram";
+      renderAll();
+      return;
+    }
+    const chosenCode =
+      pack.kind === "sharded"
+        ? targetBook && pack.books?.[targetBook]
+          ? targetBook
+          : FULL_PACK_BOOK_CODE
+        : FULL_PACK_BOOK_CODE;
+    const sel = resolvePackSelection(pack, chosenCode);
+    if (!sel) return;
+
+    const cacheKey = `${pack.id}:${!sel.isFull && chosenCode !== FULL_PACK_BOOK_CODE ? chosenCode : "ALL"}`;
+    const cachedSrc = lazyPackSourceCache.get(cacheKey);
+    const applyLoaded = (raw: string) => {
+      const normalized = raw.endsWith("\n") ? raw : `${raw}\n`;
+      state.ephemeralPack = {
+        packId: pack.id,
+        shard: !sel.isFull && chosenCode !== FULL_PACK_BOOK_CODE ? chosenCode : null,
+        filename: sanitizeLayerFilename(sel.filename),
+        label: sel.label,
+        source: normalized,
+        prebuiltAtlas: data.prebuiltAtlas,
+        packMeta: pack,
+      };
+      state.sharedPackLoading = null;
+      state.viewMode = "diagram";
+      state.bookScope = targetBook;
+      state.chapterScope = targetChapter;
+      state.userClearedBookChapter = !targetChapter;
+      state.chainName = targetChain;
+      state.hopScope = "all";
+      state.selectedNodeId = targetRef ? refToNodeId(targetRef) : null;
+      state.budgetCenterNodeId = state.selectedNodeId;
+      renderAll();
+    };
+
+    if (cachedSrc) {
+      applyLoaded(cachedSrc);
+      return;
+    }
+
+    state.sharedPackLoading = sel.label;
+    state.viewMode = "diagram";
+    renderAll();
+    void fetchLibraryLeafSource(sel.path)
+      .then((raw) => {
+        lazyPackSourceCache.set(cacheKey, raw.endsWith("\n") ? raw : `${raw}\n`);
+        applyLoaded(raw);
+      })
+      .catch((err) => {
+        state.sharedPackLoading = null;
+        state.viewMode = "atlas";
+        showToast(err instanceof Error ? err.message : `Could not load ${sel.label}`);
+        renderAll();
+      });
+  };
+
   const resolvePendingSharedPack = (catalog: LibraryCatalog) => {
     if (!state.pendingPackId) return;
     const packId = state.pendingPackId;
@@ -598,6 +831,34 @@ export function mountGraphView(root: HTMLElement): void {
       renderAll();
       return;
     }
+
+    // Prefer instant pre-built whole-work Atlas whenever opening a full work in Atlas mode
+    const wantsWholeWorkAtlas =
+      state.viewMode === "atlas" &&
+      (!reqShard || reqShard === FULL_PACK_BOOK_CODE) &&
+      !state.chapterScope &&
+      !state.chainName;
+
+    if (wantsWholeWorkAtlas) {
+      const fullName = sanitizeLayerFilename(`${pack.id.replace(/_/g, "-")}.leaf`);
+      const existingFull = (state.savedWorkspace?.layers ?? []).find(
+        (l) => sanitizeLayerFilename(l.name) === fullName,
+      );
+      if (existingFull) {
+        state.sharedPackLoading = null;
+        state.sharedPackError = null;
+        state.ephemeralPack = null;
+        state.sourceId = layerSourceId(existingFull.name);
+        state.viewMode = "atlas";
+        renderAll();
+        return;
+      }
+      state.sharedPackLoading = pack.shortTitle;
+      renderAll();
+      void openLibraryAtlasPack(pack, { preserveFilters: true });
+      return;
+    }
+
     const chosenShard =
       pack.kind === "sharded"
         ? reqShard === FULL_PACK_BOOK_CODE
@@ -716,6 +977,7 @@ export function mountGraphView(root: HTMLElement): void {
           filename: cleanName,
           label: sel.label,
           source: normalized,
+          packMeta: pack,
         };
         state.sourceId = `${PACK_SOURCE_PREFIX}${pack.id}`;
       }
@@ -745,13 +1007,34 @@ export function mountGraphView(root: HTMLElement): void {
   const persistEphemeralPackToSpaces = async (silent = false): Promise<string | null> => {
     const ep = state.ephemeralPack;
     if (!ep) return null;
-    const savedName = await saveSeparateLeafLayerToIdb(ep.filename, ep.source, { solo: true });
+    let sourceToSave = ep.source;
+    let filenameToSave = ep.filename;
+    if (!sourceToSave.trim()) {
+      const fullPath = ep.packMeta?.path;
+      if (!fullPath) return null;
+      state.savingFullPack = true;
+      if (!silent) renderToolbar(getActiveSourceData());
+      try {
+        const raw = await fetchLibraryLeafSource(fullPath);
+        sourceToSave = raw.endsWith("\n") ? raw : `${raw}\n`;
+        filenameToSave = sanitizeLayerFilename(`${ep.packId.replace(/_/g, "-")}.leaf`);
+      } catch (err) {
+        state.savingFullPack = false;
+        if (!silent) {
+          showToast(err instanceof Error ? err.message : `Could not download full ${ep.label}`);
+          renderToolbar(getActiveSourceData());
+        }
+        return null;
+      }
+      state.savingFullPack = false;
+    }
+    const savedName = await saveSeparateLeafLayerToIdb(filenameToSave, sourceToSave, { solo: true });
     const prevLayers = state.savedWorkspace?.layers ?? [];
     const others = prevLayers
       .filter((l) => sanitizeLayerFilename(l.name) !== savedName)
       .map((l) => ({ ...l, enabled: false }));
     const nextLayers: SavedOverlayLayer[] = [
-      { id: `layer:${savedName}`, name: savedName, source: ep.source, enabled: true },
+      { id: `layer:${savedName}`, name: savedName, source: sourceToSave, enabled: true },
       ...others,
     ];
     state.savedWorkspace = {
@@ -761,7 +1044,7 @@ export function mountGraphView(root: HTMLElement): void {
     state.ephemeralPack = null;
     state.sourceId = layerSourceId(savedName);
     if (!silent) {
-      showToast(`Saved ${ep.label} to Spaces`);
+      showToast(`Saved full ${ep.label} to Spaces`);
       renderAll();
     }
     return savedName;
@@ -802,8 +1085,10 @@ export function mountGraphView(root: HTMLElement): void {
           layers: nextLayers,
         };
         state.sourceId = layerSourceId(savedName);
+        state.ephemeralPack = null;
         state.overlayPersonal = false;
         state.spacesOpen = false;
+        state.viewMode = res.source.length > 50_000 ? "atlas" : "diagram";
         resetScopeForNewSource();
         showToast(`Imported ${savedName} (${total || "valid"} artifacts)`);
         renderAll();
@@ -926,6 +1211,8 @@ export function mountGraphView(root: HTMLElement): void {
           isLargeIndexed: ep.source.length > LARGE_GRAPH_SOURCE_BYTES,
           isEphemeralShared: true,
           shareTarget: { kind: "pack", packId: ep.packId, shard: ep.shard },
+          prebuiltAtlas: ep.prebuiltAtlas ?? null,
+          packMeta: ep.packMeta ?? null,
         };
       }
       if (state.sharedPackLoading || state.sharedPackError) {
@@ -944,6 +1231,8 @@ export function mountGraphView(root: HTMLElement): void {
           isLargeIndexed: false,
           isEphemeralShared: true,
           shareTarget: null,
+          prebuiltAtlas: null,
+          packMeta: null,
         };
       }
     }
@@ -968,6 +1257,8 @@ export function mountGraphView(root: HTMLElement): void {
           shareTarget: matchedLib
             ? { kind: "pack", packId: matchedLib.pack.id, shard: matchedLib.bookCode }
             : null,
+          prebuiltAtlas: null,
+          packMeta: matchedLib?.pack ?? null,
         };
       }
     }
@@ -988,6 +1279,8 @@ export function mountGraphView(root: HTMLElement): void {
         isLargeIndexed: personalSource.length > LARGE_GRAPH_SOURCE_BYTES,
         isEphemeralShared: false,
         shareTarget: null,
+        prebuiltAtlas: null,
+        packMeta: null,
       };
     }
 
@@ -1006,22 +1299,69 @@ export function mountGraphView(root: HTMLElement): void {
       isLargeIndexed: false,
       isEphemeralShared: false,
       shareTarget: { kind: "preset", presetId: preset.id },
+      prebuiltAtlas: null,
+      packMeta: null,
     };
+  };
+
+  const getAtlasForSource = (data: ActiveSourceData): LeafAtlas => {
+    if (data.prebuiltAtlas) return data.prebuiltAtlas;
+    const key = `${data.sourceId}|${data.source.length}`;
+    if (cachedAtlas && cachedAtlasKey === key) return cachedAtlas;
+    cachedAtlasKey = key;
+    cachedAtlas = buildLeafAtlas(data.source, 900);
+    return cachedAtlas;
+  };
+
+  const getEffectiveAtlasGranularity = (atlas: LeafAtlas): AtlasGranularity => {
+    if (state.atlasGranularityExplicit) return state.atlasGranularity;
+    if (atlas.chapters.nodes.length <= 14 && atlas.passages.nodes.length > 0) return "passages";
+    return state.atlasGranularity;
+  };
+
+  const getPreparedAtlas = (data: ActiveSourceData): AtlasPreparedLayer => {
+    const atlas = getAtlasForSource(data);
+    const gran = getEffectiveAtlasGranularity(atlas);
+    const key = `${data.sourceId}|${data.source.length}|${Boolean(data.prebuiltAtlas)}|${gran}|${state.atlasLayout}`;
+    if (cachedPreparedAtlas && cachedPreparedAtlasKey === key) return cachedPreparedAtlas;
+    cachedPreparedAtlasKey = key;
+    cachedPreparedAtlas = prepareAtlasLayer(atlas, gran, state.atlasLayout);
+    return cachedPreparedAtlas;
   };
 
   const buildCurrentShareUrl = (data: ActiveSourceData): string | null => {
     if (!data.shareTarget || state.sharedPackLoading) return null;
+    const isAtlas = state.tab === "xrefs" && state.viewMode === "atlas";
+    const origin = typeof window !== "undefined" ? window.location.origin : "";
+    if (isAtlas) {
+      const atlas = getAtlasForSource(data);
+      const gran = getEffectiveAtlasGranularity(atlas);
+      return buildGraphShareUrl(
+        origin,
+        {
+          target: data.shareTarget,
+          tab: state.tab,
+          viewMode: "atlas",
+          granularity: gran,
+          atlasLayout: state.atlasLayout,
+          bookScope: state.bookScope,
+          ref: state.atlasSelectedId,
+          query: state.query,
+        },
+        state.libraryCatalog,
+      );
+    }
     const g = state.tab === "xrefs" ? getXrefGraph(data) : null;
     const selectedRef =
       state.tab === "xrefs" && state.selectedNodeId
         ? (g?.nodeById.get(state.selectedNodeId)?.ref ?? null)
         : null;
-    const origin = typeof window !== "undefined" ? window.location.origin : "";
     return buildGraphShareUrl(
       origin,
       {
         target: data.shareTarget,
         tab: state.tab,
+        viewMode: "diagram",
         bookScope: state.bookScope,
         chapterScope: state.chapterScope,
         chainName: state.chainName,
@@ -1053,13 +1393,18 @@ export function mountGraphView(root: HTMLElement): void {
       }
     }
     if (data.shareTarget) {
-      const scopePart = state.chainName
-        ? state.chainName
-        : state.chapterScope
-          ? humanRefLabel(state.chapterScope)
-          : state.bookScope
-            ? bookDisplayName(state.bookScope)
-            : null;
+      const isAtlas = state.tab === "xrefs" && state.viewMode === "atlas";
+      const scopePart = isAtlas
+        ? state.atlasSelectedId
+          ? humanRefLabel(state.atlasSelectedId)
+          : "Full Atlas"
+        : state.chainName
+          ? state.chainName
+          : state.chapterScope
+            ? humanRefLabel(state.chapterScope)
+            : state.bookScope
+              ? bookDisplayName(state.bookScope)
+              : null;
       document.title = scopePart
         ? `${data.label} · ${scopePart} — Interleaf Graph`
         : `${data.label} — Interleaf Graph`;
@@ -1232,6 +1577,22 @@ export function mountGraphView(root: HTMLElement): void {
   const ensureValidSelection = (data: ActiveSourceData) => {
     if (state.sharedPackLoading || state.pendingPackId) return;
     if (state.tab === "xrefs") {
+      if (state.viewMode === "atlas") {
+        const prepared = getPreparedAtlas(data);
+        if (state.atlasSelectedId && !prepared.nodeById.has(state.atlasSelectedId)) {
+          // If URL passed a passage/chapter while viewing books/chapters, gracefully map to its chapter or book!
+          const parsed = parseRef(state.atlasSelectedId);
+          if (parsed) {
+            const chId = parsed.chapter !== null ? `${parsed.book}.${parsed.chapter}` : parsed.book;
+            if (prepared.nodeById.has(chId)) state.atlasSelectedId = chId;
+            else if (prepared.nodeById.has(parsed.book)) state.atlasSelectedId = parsed.book;
+            else state.atlasSelectedId = null;
+          } else {
+            state.atlasSelectedId = null;
+          }
+        }
+        return;
+      }
       const g = getXrefGraph(data);
       if (!state.selectedNodeId || !g.nodeById.has(state.selectedNodeId)) {
         // Prefer a node in the user's current Reader chapter when available
@@ -1380,22 +1741,75 @@ export function mountGraphView(root: HTMLElement): void {
     renderTopbar();
   };
 
-  // Zoom + orientation controls (quiet bottom-right floating pill)
-  zoomReadoutEl = btn("gp-zoom-btn", "100%", fitCanvas, "Fit & center graph");
+  const isAtlasActive = () => state.tab === "xrefs" && state.viewMode === "atlas";
+
+  const atlasController = new AtlasCanvasController(atlasHost, {
+    onSelectNode: (node) => {
+      state.atlasSelectedId = node ? node.id : null;
+      state.showAllNotesForNode = null;
+      state.showAllEdgesKey = null;
+      renderInspectorAndFooter();
+    },
+    onDrillDown: (node) => {
+      switchToDiagramFromAtlas({
+        bookCode: node.book,
+        chapterRef: node.chapterRef,
+        ref: node.topChild ?? (node.id.includes(".") ? node.id : null),
+      });
+    },
+    onZoomChange: (pct) => {
+      if (isAtlasActive() && zoomReadoutEl) {
+        zoomReadoutEl.textContent = `${pct}%`;
+      }
+    },
+  });
+  atlasController.setTheme(state.theme);
+
+  // Zoom + orientation/layout controls (quiet bottom-right floating pill shared by Atlas & Diagram)
+  zoomReadoutEl = btn(
+    "gp-zoom-btn",
+    "100%",
+    () => {
+      if (isAtlasActive()) atlasController.fit();
+      else fitCanvas();
+    },
+    "Fit & center graph",
+  );
   dirBtnEl = btn(
     "gp-zoom-btn",
     state.direction,
     () => {
-      state.direction = state.direction === "LR" ? "TB" : "LR";
-      if (dirBtnEl) dirBtnEl.textContent = state.direction;
-      renderAll();
+      if (isAtlasActive()) {
+        state.atlasLayout = state.atlasLayout === "constellation" ? "ring" : "constellation";
+        renderAll();
+      } else {
+        state.direction = state.direction === "LR" ? "TB" : "LR";
+        if (dirBtnEl) dirBtnEl.textContent = state.direction;
+        renderAll();
+      }
     },
-    "Switch horizontal (LR) / vertical (TB) layout",
+    "Switch layout",
   );
   zoomControls.append(
-    btn("gp-zoom-btn", "−", () => zoomAt(0.8), "Zoom out"),
+    btn(
+      "gp-zoom-btn",
+      "−",
+      () => {
+        if (isAtlasActive()) atlasController.zoomAt(0.78);
+        else zoomAt(0.8);
+      },
+      "Zoom out",
+    ),
     zoomReadoutEl,
-    btn("gp-zoom-btn", "+", () => zoomAt(1.25), "Zoom in"),
+    btn(
+      "gp-zoom-btn",
+      "+",
+      () => {
+        if (isAtlasActive()) atlasController.zoomAt(1.28);
+        else zoomAt(1.25);
+      },
+      "Zoom in",
+    ),
     el("span", "gp-divider"),
     dirBtnEl,
   );
@@ -1512,7 +1926,9 @@ export function mountGraphView(root: HTMLElement): void {
       const bookCodes = pack.kind === "sharded" ? orderedPackBookCodes(pack) : [];
       const isBusy = state.libraryDownloadingId === pack.id;
       const existing = layersByName.get(sanitizeLayerFilename(sel.filename));
-      const isViewing = Boolean(existing && activeData.layer?.id === existing.id);
+      const isViewing =
+        Boolean(existing && activeData.layer?.id === existing.id) ||
+        Boolean(sel.isFull && state.ephemeralPack?.packId === pack.id && !state.ephemeralPack.shard);
       const counts = formatLibraryCounts(sel.notes, sel.xrefs, sel.chains);
       const wireSize = formatLibraryBytes(sel.brBytes);
 
@@ -1523,7 +1939,11 @@ export function mountGraphView(root: HTMLElement): void {
         el("span", "gp-lib-license", formatCompactLicense(pack.license)),
       );
       const desc = el("div", "gp-lib-desc", pack.description);
-      const meta = el("div", "gp-lib-meta", `${counts} · ${wireSize} br`);
+      const atlasHint =
+        sel.isFull && pack.graphBrBytes
+          ? ` · ${formatLibraryBytes(pack.graphBrBytes)} Atlas`
+          : "";
+      const meta = el("div", "gp-lib-meta", `${counts} · ${wireSize} br${atlasHint}`);
 
       const foot = el("div", "gp-lib-foot");
       if (pack.kind === "sharded" && bookCodes.length > 0) {
@@ -1567,6 +1987,7 @@ export function mountGraphView(root: HTMLElement): void {
           window.location.origin,
           {
             target: { kind: "pack", packId: pack.id, shard: shardParam },
+            viewMode: sel.isFull ? "atlas" : "diagram",
             bookScope: shardParam && shardParam !== FULL_PACK_BOOK_CODE ? shardParam : null,
           },
           state.libraryCatalog,
@@ -1590,13 +2011,17 @@ export function mountGraphView(root: HTMLElement): void {
             state.sourceId = layerSourceId(existing.name);
             state.overlayPersonal = false;
             state.spacesOpen = false;
+            state.viewMode = sel.isFull ? "atlas" : "diagram";
             resetScopeForNewSource();
             renderAll();
+          } else if (sel.isFull && pack.graphPath) {
+            void openLibraryAtlasPack(pack, { preserveFilters: false });
           } else {
+            state.viewMode = sel.isFull ? "atlas" : "diagram";
             void openLibraryPack(pack, sel, { persistToIdb: true, preserveFilters: false });
           }
         },
-        `Graph ${sel.label}`,
+        sel.isFull ? `Open full ${pack.shortTitle} Atlas` : `Graph ${sel.label}`,
       );
       openBtn.disabled = isBusy;
       actions.append(shareBtn, dl, openBtn);
@@ -1698,6 +2123,7 @@ export function mountGraphView(root: HTMLElement): void {
                 state.sourceId = layerSourceId(entry.name);
                 state.overlayPersonal = false;
                 state.spacesOpen = false;
+                state.viewMode = entry.isFull && entry.sourceBytes > 50_000 ? "atlas" : "diagram";
                 resetScopeForNewSource();
                 renderAll();
               };
@@ -1717,6 +2143,7 @@ export function mountGraphView(root: HTMLElement): void {
                         packId: matchedPack.pack.id,
                         shard: matchedPack.bookCode,
                       },
+                      viewMode: matchedPack.isFull ? "atlas" : "diagram",
                       bookScope: matchedPack.bookCode,
                     },
                     catalog,
@@ -2073,6 +2500,7 @@ export function mountGraphView(root: HTMLElement): void {
       () => {
         state.theme = state.theme === "paper" ? "ink" : "paper";
         shell.className = `gp-shell theme-${state.theme}`;
+        atlasController.setTheme(state.theme);
         patchWorkspace({ theme: state.theme });
         renderTopbar();
       },
@@ -2108,6 +2536,143 @@ export function mountGraphView(root: HTMLElement): void {
     }
 
     if (state.tab === "xrefs") {
+      // 0. View mode switcher: whole-work Atlas (<canvas>) vs local Diagram (pele Mermaid)
+      const modeSeg = el("div", "gp-segmented gp-segmented-sm");
+      modeSeg.append(
+        btn(
+          `gp-seg-btn${state.viewMode === "atlas" ? " is-active" : ""}`,
+          "Atlas",
+          () => {
+            if (state.viewMode === "atlas") return;
+            state.viewMode = "atlas";
+            renderAll();
+          },
+          "Whole-work hotspot & cross-reference constellation",
+        ),
+        btn(
+          `gp-seg-btn${state.viewMode === "diagram" ? " is-active" : ""}`,
+          "Diagram",
+          () => {
+            if (state.viewMode === "diagram") return;
+            const prepared = getPreparedAtlas(data);
+            const activeNode = state.atlasSelectedId ? prepared.nodeById.get(state.atlasSelectedId) : null;
+            switchToDiagramFromAtlas({
+              bookCode: activeNode?.book ?? state.bookScope,
+              chapterRef: activeNode?.chapterRef ?? state.chapterScope,
+              ref: activeNode?.topChild ?? null,
+            });
+          },
+          "Detailed passage flowchart (Mermaid / pele)",
+        ),
+      );
+      leftGroup.append(modeSeg);
+
+      if (state.viewMode === "atlas") {
+        const atlas = getAtlasForSource(data);
+        const effGran = getEffectiveAtlasGranularity(atlas);
+
+        const granSeg = el("div", "gp-segmented gp-segmented-sm");
+        for (const [gid, glbl] of [
+          ["books", `Books (${atlas.books.nodes.length})`],
+          ["chapters", `Chapters (${atlas.chapters.nodes.length})`],
+          ["passages", `Hotspots (${atlas.passages.nodes.length})`],
+        ] as const) {
+          granSeg.append(
+            btn(`gp-seg-btn${effGran === gid ? " is-active" : ""}`, glbl, () => {
+              state.atlasGranularity = gid;
+              state.atlasGranularityExplicit = true;
+              renderAll();
+            }),
+          );
+        }
+        leftGroup.append(granSeg);
+
+        const layoutSeg = el("div", "gp-segmented gp-segmented-sm");
+        layoutSeg.append(
+          btn(
+            `gp-seg-btn${state.atlasLayout === "constellation" ? " is-active" : ""}`,
+            "Constellation",
+            () => {
+              if (state.atlasLayout === "constellation") return;
+              state.atlasLayout = "constellation";
+              renderAll();
+            },
+            "Canonical-seeded force-clustered constellation",
+          ),
+          btn(
+            `gp-seg-btn${state.atlasLayout === "ring" ? " is-active" : ""}`,
+            "Bible Ring",
+            () => {
+              if (state.atlasLayout === "ring") return;
+              state.atlasLayout = "ring";
+              renderAll();
+            },
+            "Genesis to Revelation canonical cross-reference ring",
+          ),
+        );
+        leftGroup.append(layoutSeg);
+
+        const searchWrap = el("div", "gp-filter-search-wrap");
+        const searchIn = el("input", "gp-text-input gp-filter-search");
+        searchIn.type = "search";
+        searchIn.value = state.query;
+        searchIn.placeholder = "Filter book, chapter, ref…";
+        searchIn.setAttribute("aria-label", "Filter atlas passages or books");
+        searchIn.oninput = () => {
+          state.query = searchIn.value;
+          atlasController.setFilters(state.query, state.bookScope);
+          if (searchDebounceTimer !== null) window.clearTimeout(searchDebounceTimer);
+          searchDebounceTimer = window.setTimeout(() => {
+            syncBrowserUrl(getActiveSourceData());
+          }, 180);
+        };
+        searchIn.onkeydown = (e) => {
+          if (e.key === "Enter" && state.query.trim()) {
+            const prepared = getPreparedAtlas(getActiveSourceData());
+            const qLow = state.query.trim().toLowerCase();
+            const firstMatch = prepared.nodes.find((nd) =>
+              `${nd.id} ${nd.label} ${nd.shortLabel} ${nd.book}`.toLowerCase().includes(qLow),
+            );
+            if (firstMatch) {
+              state.atlasSelectedId = firstMatch.id;
+              atlasController.setSelectedId(firstMatch.id);
+              atlasController.centerOnNode(firstMatch.id);
+              renderInspectorAndFooter();
+            }
+          }
+        };
+        searchWrap.append(searchIn);
+        leftGroup.append(searchWrap);
+
+        if (data.isEphemeralShared) {
+          const saveBtn = btn(
+            "gp-pill-btn",
+            state.savingFullPack ? "Saving full .leaf…" : "Save to Spaces",
+            () => {
+              void persistEphemeralPackToSpaces(false);
+            },
+            "Download and save the complete full .leaf file into your local Interleaf Spaces",
+          );
+          saveBtn.disabled = state.savingFullPack;
+          leftGroup.append(saveBtn);
+        }
+
+        const rightAtlas = el("div", "gp-filter-group");
+        const legend = el("div", "gp-legend");
+        for (const [dotCls, lbl] of [
+          ["gp-dot-ot", "OT"],
+          ["gp-dot-nt", "NT"],
+          ["gp-dot-human", "Selected"],
+        ]) {
+          const it = el("span", "gp-legend-item");
+          it.append(el("span", `gp-dot ${dotCls}`), document.createTextNode(lbl));
+          legend.append(it);
+        }
+        rightAtlas.append(legend);
+        toolbar.append(leftGroup, rightAtlas);
+        return;
+      }
+
       const largeIdx = data.isLargeIndexed ? ensureLargeLayerScope(data) : null;
       const graph = getXrefGraph(data);
 
@@ -2306,16 +2871,16 @@ export function mountGraphView(root: HTMLElement): void {
       }
 
       if (data.isEphemeralShared) {
-        leftGroup.append(
-          btn(
-            "gp-pill-btn",
-            "Save to Spaces",
-            () => {
-              void persistEphemeralPackToSpaces(false);
-            },
-            "Save this shared library pack into your local Interleaf Spaces",
-          ),
+        const saveBtn = btn(
+          "gp-pill-btn",
+          state.savingFullPack ? "Saving full .leaf…" : "Save to Spaces",
+          () => {
+            void persistEphemeralPackToSpaces(false);
+          },
+          "Save this shared library pack into your local Interleaf Spaces",
         );
+        saveBtn.disabled = state.savingFullPack;
+        leftGroup.append(saveBtn);
       }
 
       // 8. Active isolation chips (1-hop / 2-hop / isolated chain)
@@ -2473,7 +3038,7 @@ export function mountGraphView(root: HTMLElement): void {
 
   const renderScopeNotice = (data: ActiveSourceData) => {
     scopeNotice.innerHTML = "";
-    if (state.tab !== "xrefs" || state.sharedPackLoading || state.sharedPackError) {
+    if (state.tab !== "xrefs" || state.viewMode === "atlas" || state.sharedPackLoading || state.sharedPackError) {
       scopeNotice.style.display = "none";
       return;
     }
@@ -2537,6 +3102,8 @@ export function mountGraphView(root: HTMLElement): void {
 
   const renderGraphSvg = (data: ActiveSourceData) => {
     if (state.sharedPackLoading) {
+      stageViewport.style.display = "block";
+      atlasHost.style.display = "none";
       lastGraphRenderKey = `loading|${state.sharedPackLoading}`;
       stageCanvas.innerHTML = "";
       stageCanvas.append(el("div", "gp-banner gp-loading-banner", `Loading ${state.sharedPackLoading}…`));
@@ -2546,6 +3113,8 @@ export function mountGraphView(root: HTMLElement): void {
       return;
     }
     if (state.sharedPackError) {
+      stageViewport.style.display = "block";
+      atlasHost.style.display = "none";
       lastGraphRenderKey = `err|${state.sharedPackError}`;
       stageCanvas.innerHTML = "";
       stageCanvas.append(el("div", "gp-banner gp-loading-banner", state.sharedPackError));
@@ -2553,6 +3122,34 @@ export function mountGraphView(root: HTMLElement): void {
       naturalH = 0;
       fitCanvas();
       return;
+    }
+
+    if (isAtlasActive()) {
+      stageViewport.style.display = "none";
+      atlasHost.style.display = "block";
+      if (dirBtnEl) {
+        dirBtnEl.textContent = state.atlasLayout === "ring" ? "Ring" : "Constellation";
+        dirBtnEl.title = "Switch Constellation / Bible Ring layout";
+      }
+      const prepared = getPreparedAtlas(data);
+      const atlasRenderKey = `atlas|${cachedPreparedAtlasKey}`;
+      const isNewData = atlasRenderKey !== lastGraphRenderKey;
+      lastGraphRenderKey = atlasRenderKey;
+      atlasController.setTheme(state.theme);
+      atlasController.setFilters(state.query, state.bookScope);
+      atlasController.setData(prepared, state.atlasLayout, {
+        resetView: isNewData,
+        selectedId: state.atlasSelectedId,
+      });
+      if (zoomReadoutEl) zoomReadoutEl.textContent = `${atlasController.getZoomPercent()}%`;
+      return;
+    }
+
+    stageViewport.style.display = "block";
+    atlasHost.style.display = "none";
+    if (dirBtnEl) {
+      dirBtnEl.textContent = state.direction;
+      dirBtnEl.title = "Switch horizontal (LR) / vertical (TB) layout";
     }
     if (state.tab === "xrefs") getXrefGraph(data);
     const graphKey =
@@ -2610,10 +3207,26 @@ export function mountGraphView(root: HTMLElement): void {
       mermaidDrawer.innerHTML = "";
       return;
     }
-    const mermaid = getMermaidSource(data);
+    const inAtlas = isAtlasActive();
+    const mermaid = inAtlas ? "" : getMermaidSource(data);
 
     let statsText: string;
-    if (state.tab === "xrefs") {
+    if (inAtlas) {
+      const atlas = getAtlasForSource(data);
+      const prepared = getPreparedAtlas(data);
+      const unitLbl =
+        prepared.granularity === "books"
+          ? "books"
+          : prepared.granularity === "chapters"
+            ? "chapters"
+            : `hotspots (of ${atlas.stats.passages.toLocaleString()})`;
+      const parts = [
+        `${prepared.nodes.length.toLocaleString()} ${unitLbl}`,
+        `${atlas.stats.totalLinks.toLocaleString()} links`,
+      ];
+      if (atlas.stats.notes > 0) parts.push(`${atlas.stats.notes.toLocaleString()} notes`);
+      statsText = parts.join(" · ");
+    } else if (state.tab === "xrefs") {
       const g = getXrefGraph(data);
       if (g.isAnnotatedFallback) {
         const total = g.totalScopeNodes > g.nodes.length ? ` of ${g.totalScopeNodes.toLocaleString()}` : "";
@@ -2666,6 +3279,37 @@ export function mountGraphView(root: HTMLElement): void {
       actions.append(shareBtn);
     }
 
+    const fileStem = data.filename.replace(/\.leaf$/i, "").replace(/[^a-z0-9._-]+/gi, "-") || "interleaf";
+    if (inAtlas) {
+      actions.append(
+        btn(
+          "gp-pill-btn",
+          "Export PNG",
+          () => {
+            const dataUrl = atlasController.exportPngDataUrl(data.label, statsText);
+            if (!dataUrl) return;
+            const a = document.createElement("a");
+            a.href = dataUrl;
+            a.download = `${fileStem}-atlas.png`;
+            a.click();
+            showToast(`Exported ${fileStem}-atlas.png`);
+          },
+          "Download high-resolution editorial PNG of this whole-work Atlas",
+        ),
+      );
+      if (data.packMeta?.path) {
+        const dlLeaf = el("a", "gp-pill-btn", "Download .leaf");
+        dlLeaf.href = resolveLibraryUrl(data.packMeta.path, true);
+        dlLeaf.download = sanitizeLayerFilename(`${data.packMeta.id.replace(/_/g, "-")}.leaf`);
+        dlLeaf.title = `Download complete full ${data.label} .leaf file`;
+        actions.append(dlLeaf);
+      }
+      footerBar.append(el("span", "gp-stats", statsText), actions);
+      mermaidDrawer.style.display = "none";
+      mermaidDrawer.innerHTML = "";
+      return;
+    }
+
     actions.append(
       btn(
         `gp-pill-btn${state.showMermaidDrawer ? " is-active" : ""}`,
@@ -2678,7 +3322,6 @@ export function mountGraphView(root: HTMLElement): void {
       ),
     );
 
-    const fileStem = data.filename.replace(/\.leaf$/i, "").replace(/[^a-z0-9._-]+/gi, "-") || "interleaf";
     if (state.tab === "xrefs") {
       actions.append(
         btn(
@@ -3314,14 +3957,377 @@ export function mountGraphView(root: HTMLElement): void {
     inspector.append(diffSec);
   };
 
+  const renderAtlasInspector = (data: ActiveSourceData) => {
+    inspector.innerHTML = "";
+    if (state.sharedPackLoading) {
+      inspector.append(
+        el("h2", "gp-inspector-title", `Loading ${state.sharedPackLoading}…`),
+        el("p", "gp-muted-note", "Fetching pre-built whole-work Atlas from Interleaf’s Open .leaf Library."),
+      );
+      return;
+    }
+    if (state.sharedPackError) {
+      inspector.append(
+        el("h2", "gp-inspector-title", "Library pack unavailable"),
+        el("p", "gp-muted-note", state.sharedPackError),
+      );
+      return;
+    }
+
+    const atlas = getAtlasForSource(data);
+    const prepared = getPreparedAtlas(data);
+    const selected = state.atlasSelectedId ? prepared.nodeById.get(state.atlasSelectedId) : undefined;
+    const openLayerName = data.layer?.name ?? (data.isEphemeralShared ? data.filename : null);
+
+    const selectAtlasNode = (nodeId: string, center = true) => {
+      state.atlasSelectedId = nodeId;
+      state.showAllNotesForNode = null;
+      state.showAllEdgesKey = null;
+      atlasController.setSelectedId(nodeId);
+      if (center) atlasController.centerOnNode(nodeId);
+      renderInspectorAndFooter();
+    };
+
+    if (!selected) {
+      // Whole-work overview: summary + clickable Top Hotspots + Doctrinal Chains
+      const head = el("div", "gp-inspector-head");
+      const kicker = el("div", "gp-inspector-kicker");
+      kicker.append(
+        el("span", undefined, `FULL WORK · ${atlas.stats.books} BOOKS`),
+        el("span", "gp-prov-inline", data.packMeta ? "Open Library" : "Local .leaf"),
+      );
+      const actions = el("div", "gp-quiet-actions");
+      actions.append(
+        btn("gp-action-btn", "Fit view", () => atlasController.fit()),
+        el("span", "gp-action-sep", "·"),
+        btn(
+          "gp-action-btn",
+          state.atlasLayout === "ring" ? "Constellation" : "Bible Ring",
+          () => {
+            state.atlasLayout = state.atlasLayout === "ring" ? "constellation" : "ring";
+            renderAll();
+          },
+        ),
+      );
+      head.append(kicker, el("h2", "gp-inspector-title", data.label), actions);
+      inspector.append(head);
+
+      const metricStrip = el("div", "gp-metric-strip");
+      const metrics: [string, number][] = [
+        ["books", atlas.stats.books],
+        ["chapters", atlas.stats.chapters],
+        ["passages", atlas.stats.passages],
+        ["links", atlas.stats.totalLinks],
+        ...(atlas.stats.notes > 0 ? [["notes", atlas.stats.notes] as [string, number]] : []),
+      ];
+      metrics.forEach(([lbl, val], idx) => {
+        if (idx > 0) metricStrip.append(el("span", "gp-action-sep", "·"));
+        const item = el("span", "gp-metric-item");
+        item.append(el("strong", undefined, val.toLocaleString()), document.createTextNode(` ${lbl}`));
+        metricStrip.append(item);
+      });
+      inspector.append(metricStrip);
+
+      // Top Hotspots ranked list
+      if (prepared.rankedIndices.length > 0) {
+        const sec = el("div", "gp-tier");
+        const scopeName =
+          prepared.granularity === "books"
+            ? "Top Books"
+            : prepared.granularity === "chapters"
+              ? "Top Hotspot Chapters"
+              : "Top Hotspot Passages";
+        sec.append(el("h3", "gp-section-title", scopeName));
+        const list = el("div", "gp-edge-index");
+        for (const idx of prepared.rankedIndices.slice(0, 14)) {
+          const nd = prepared.nodes[idx];
+          const row = el("button", "gp-edge-row");
+          row.type = "button";
+          const left = el("span", "gp-edge-left");
+          const dotCls = nd.testament === "NT" ? "gp-dot-nt" : nd.testament === "DC" ? "gp-dot-dc" : "gp-dot-ot";
+          left.append(el("span", `gp-dot ${dotCls}`), el("span", "gp-edge-ref", nd.label));
+          const right = el("span", "gp-edge-right");
+          const totalDeg = nd.inDeg + nd.outDeg;
+          const badgeParts: string[] = [];
+          if (totalDeg > 0) badgeParts.push(`${totalDeg} links`);
+          if (nd.notes > 0) badgeParts.push(`${nd.notes}n`);
+          right.append(el("span", "gp-atlas-weight", badgeParts.join(" · ") || `${nd.marks}m`));
+          row.append(left, right);
+          row.onclick = () => selectAtlasNode(nd.id, true);
+          list.append(row);
+        }
+        sec.append(list);
+        inspector.append(sec);
+      }
+
+      // Doctrinal chains (e.g. Westminster Confession, Heidelberg Catechism)
+      if (atlas.chains.length > 0) {
+        const sec = el("div", "gp-tier");
+        sec.append(el("h3", "gp-section-title", `Chains · ${atlas.chains.length}`));
+        const list = el("div", "gp-edge-index");
+        for (const ch of atlas.chains.slice(0, 12)) {
+          const row = el("button", "gp-edge-row");
+          row.type = "button";
+          const left = el("span", "gp-edge-left");
+          left.append(el("span", "gp-edge-ref", ch.name));
+          const right = el("span", "gp-edge-right");
+          right.append(el("span", "gp-atlas-weight", `${ch.count} stops`));
+          row.append(left, right);
+          row.onclick = () => switchToDiagramFromAtlas({ chainName: ch.name });
+          list.append(row);
+        }
+        sec.append(list);
+        inspector.append(sec);
+      }
+      return;
+    }
+
+    // Selected Atlas node inspector
+    const head = el("div", "gp-inspector-head");
+    const kicker = el("div", "gp-inspector-kicker");
+    const dotCls =
+      selected.testament === "NT" ? "gp-dot-nt" : selected.testament === "DC" ? "gp-dot-dc" : "gp-dot-ot";
+    const provSpan = el("span", "gp-prov-inline");
+    provSpan.append(el("span", `gp-dot ${dotCls}`), document.createTextNode(data.label));
+    kicker.append(el("span", undefined, `${selected.id} · ${selected.testament}`), provSpan);
+
+    const targetRefForReader = selected.topChild ?? (selected.id.includes(".") ? selected.id : `${selected.book}.1`);
+    const actions = el("div", "gp-quiet-actions");
+    const openLink = el("a", "gp-action-link", "Open in Reader ↗");
+    const baseHref = readerHrefForRef(targetRefForReader);
+    openLink.href = openLayerName ? `${baseHref}&openLayer=${encodeURIComponent(openLayerName)}` : baseHref;
+    openLink.onclick = (e) => {
+      if (selected.chapterRef) patchWorkspace({ currentChapter: selected.chapterRef });
+      if (data.isEphemeralShared) {
+        e.preventDefault();
+        void persistEphemeralPackToSpaces(true).then((savedName) => {
+          const href = savedName ? `${baseHref}&openLayer=${encodeURIComponent(savedName)}` : baseHref;
+          window.location.href = href;
+        });
+      }
+    };
+    actions.append(
+      openLink,
+      el("span", "gp-action-sep", "·"),
+      btn("gp-action-btn", "Open Diagram →", () => {
+        switchToDiagramFromAtlas({
+          bookCode: selected.book,
+          chapterRef: selected.chapterRef,
+          ref: selected.topChild ?? (selected.id.includes(".") ? selected.id : null),
+        });
+      }),
+      el("span", "gp-action-sep", "·"),
+      btn("gp-action-btn", "Overview", () => {
+        state.atlasSelectedId = null;
+        atlasController.setSelectedId(null);
+        renderInspectorAndFooter();
+      }),
+    );
+    head.append(kicker, el("h2", "gp-inspector-title", selected.label), actions);
+    inspector.append(head);
+
+    const metricStrip = el("div", "gp-metric-strip");
+    const nodeMetrics: [string, number][] = [
+      ["incoming", selected.inDeg],
+      ["outgoing", selected.outDeg],
+      ...(selected.notes > 0 ? [["notes", selected.notes] as [string, number]] : []),
+      ...(selected.marks > 0 ? [["marks", selected.marks] as [string, number]] : []),
+    ];
+    nodeMetrics.forEach(([lbl, val], idx) => {
+      if (idx > 0) metricStrip.append(el("span", "gp-action-sep", "·"));
+      const item = el("span", "gp-metric-item");
+      item.append(el("strong", undefined, val.toLocaleString()), document.createTextNode(` ${lbl}`));
+      metricStrip.append(item);
+    });
+    inspector.append(metricStrip);
+
+    // Scripture preview (uses top hotspot verse when viewing a book/chapter)
+    const scriptureRef =
+      prepared.granularity === "passages"
+        ? selected.id
+        : (selected.topChild ?? (selected.chapterRef ? `${selected.chapterRef}.1` : `${selected.book}.1.1`));
+    const verses = lookupPassageVerses(scriptureRef, state.translation, 3);
+    const scriptureSec = el("div", "gp-hero-scripture");
+    if (verses.length > 0) {
+      const prose = el("div", "gp-scripture-prose");
+      for (const v of verses) {
+        const p = el("p", "gp-scripture-verse");
+        p.append(el("span", "gp-vnum", v.label), document.createTextNode(v.text));
+        prose.append(p);
+      }
+      scriptureSec.append(prose);
+      const footMeta = el("div", "gp-scripture-meta");
+      if (scriptureRef !== selected.id) {
+        footMeta.append(el("span", "gp-tag-text", `Top hotspot: ${humanRefLabel(scriptureRef)}`));
+      }
+      footMeta.append(el("span", "gp-tr-tag", state.translation));
+      scriptureSec.append(footMeta);
+      inspector.append(scriptureSec);
+    } else {
+      ensureScriptureBookLoaded(selected.book);
+    }
+
+    // Live Margin Notes (from loaded .leaf or lazy-fetched single book shard!)
+    if (selected.notes > 0) {
+      const notesSrc = ensureAtlasNotesSource(data, selected.book);
+      const sec = el("div", "gp-tier");
+      sec.append(el("h3", "gp-section-title", `Margin Notes · ${selected.notes.toLocaleString()}`));
+      if (notesSrc === null) {
+        sec.append(
+          el("p", "gp-muted-note", `Loading ${bookDisplayName(selected.book)} notes…`),
+        );
+      } else {
+        const scopeKind =
+          prepared.granularity === "books" && selected.chapterRef
+            ? "chapter"
+            : selected.chapterRef
+              ? "chapter"
+              : "book";
+        const scopeRef = selected.chapterRef ?? selected.book;
+        const sliced =
+          notesSrc.length > 180_000
+            ? extractScopedLeafDocument(notesSrc, scopeKind, scopeRef, false)
+            : notesSrc;
+        const parsedSlice = parseDocument(sliced);
+        const targetPrefix = prepared.granularity === "passages" ? selected.id : scopeRef;
+        const matchingNotes = parsedSlice.artifacts.filter(
+          (a): a is Extract<ParsedDocument["artifacts"][number], { kind: "note" }> =>
+            a.kind === "note" &&
+            (a.ref === targetPrefix ||
+              a.ref.startsWith(`${targetPrefix}.`) ||
+              (prepared.granularity === "passages" && a.ref.startsWith(`${selected.chapterRef}.`))),
+        );
+        const showAll = state.showAllNotesForNode === selected.id;
+        const visibleNotes = showAll ? matchingNotes : matchingNotes.slice(0, 4);
+        if (visibleNotes.length === 0) {
+          sec.append(
+            el("p", "gp-muted-note", `Open Diagram to browse all notes in ${selected.label}.`),
+          );
+        } else {
+          for (const n of visibleNotes) {
+            const item = el("div", "gp-sidenote");
+            const isLong = n.text.length > 520;
+            const isExpanded = state.expandedNoteIds.has(n.id);
+            const displayText = isLong && !isExpanded ? `${n.text.slice(0, 520).trimEnd()}…` : n.text;
+            appendFormattedNote(
+              item,
+              displayText,
+              (refStr) => {
+                const parsed = parseRef(refStr);
+                if (!parsed) return false;
+                const candIds = [
+                  parsed.canonical,
+                  parsed.chapter !== null ? `${parsed.book}.${parsed.chapter}` : parsed.book,
+                  parsed.book,
+                ];
+                for (const cid of candIds) {
+                  if (prepared.nodeById.has(cid)) {
+                    selectAtlasNode(cid, true);
+                    return true;
+                  }
+                }
+                return false;
+              },
+              openLayerName,
+            );
+            const metaRow = el("div", "gp-sidenote-meta");
+            metaRow.textContent =
+              n.ref !== selected.id ? `${humanRefLabel(n.ref)} · ${data.label}` : data.label;
+            if (isLong) {
+              metaRow.append(
+                el("span", "gp-action-sep", " · "),
+                btn("gp-inline-toggle", isExpanded ? "Collapse" : "Read full note", () => {
+                  if (isExpanded) state.expandedNoteIds.delete(n.id);
+                  else state.expandedNoteIds.add(n.id);
+                  renderInspectorAndFooter();
+                }),
+              );
+            }
+            item.append(metaRow);
+            sec.append(item);
+          }
+          if (!showAll && matchingNotes.length > 4) {
+            sec.append(
+              btn("gp-spaces-more-btn", `Show all ${matchingNotes.length} notes in chapter`, () => {
+                state.showAllNotesForNode = selected.id;
+                renderInspectorAndFooter();
+              }),
+            );
+          }
+        }
+      }
+      inspector.append(sec);
+    }
+
+    // Connected Passages / Chapters / Books sorted by link weight
+    const renderAtlasEdges = (
+      title: string,
+      items: readonly { readonly other: AtlasRenderNode; readonly weight: number }[],
+      arrow: string,
+    ) => {
+      if (items.length === 0) return;
+      const sec = el("div", "gp-tier");
+      sec.append(el("h3", "gp-section-title", `${title} · ${items.length}`));
+      const list = el("div", "gp-edge-index");
+      const expandKey = `atlas:${selected.id}:${title}`;
+      const showAll = state.showAllEdgesKey === expandKey;
+      const visible = showAll ? items : items.slice(0, 14);
+      for (const item of visible) {
+        const row = el("button", "gp-edge-row");
+        row.type = "button";
+        const left = el("span", "gp-edge-left");
+        left.append(el("span", "gp-edge-arrow", arrow), el("span", "gp-edge-ref", item.other.label));
+        const right = el("span", "gp-edge-right");
+        if (item.weight > 1) {
+          right.append(el("span", "gp-atlas-weight", `×${item.weight}`));
+        }
+        const oDot =
+          item.other.testament === "NT"
+            ? "gp-dot-nt"
+            : item.other.testament === "DC"
+              ? "gp-dot-dc"
+              : "gp-dot-ot";
+        right.append(el("span", `gp-dot ${oDot}`));
+        row.append(left, right);
+        row.onclick = () => selectAtlasNode(item.other.id, true);
+        list.append(row);
+      }
+      sec.append(list);
+      if (!showAll && items.length > 14) {
+        sec.append(
+          btn("gp-spaces-more-btn", `Show all ${items.length}`, () => {
+            state.showAllEdgesKey = expandKey;
+            renderInspectorAndFooter();
+          }),
+        );
+      }
+      inspector.append(sec);
+    };
+
+    renderAtlasEdges(
+      "Outgoing",
+      prepared.outEdges[selected.idx].map((e) => ({ other: prepared.nodes[e.to], weight: e.weight })),
+      "→",
+    );
+    renderAtlasEdges(
+      "Incoming",
+      prepared.inEdges[selected.idx].map((e) => ({ other: prepared.nodes[e.from], weight: e.weight })),
+      "←",
+    );
+  };
+
   const renderInspectorAndFooter = () => {
     const data = getActiveSourceData();
     ensureValidSelection(data);
     renderScopeNotice(data);
     renderFooterAndDrawer(data);
     if (state.tab === "xrefs") {
-      const g = getXrefGraph(data);
-      renderXrefInspector(state.selectedNodeId ? g.nodeById.get(state.selectedNodeId) : undefined, g, data);
+      if (state.viewMode === "atlas") {
+        renderAtlasInspector(data);
+      } else {
+        const g = getXrefGraph(data);
+        renderXrefInspector(state.selectedNodeId ? g.nodeById.get(state.selectedNodeId) : undefined, g, data);
+      }
     } else {
       const h = getHistoryGraph(data);
       renderHistoryInspector(state.selectedCommitId ? h.commitById.get(state.selectedCommitId) : undefined, data);
@@ -3337,8 +4343,12 @@ export function mountGraphView(root: HTMLElement): void {
     renderGraphSvg(data);
     renderFooterAndDrawer(data);
     if (state.tab === "xrefs") {
-      const g = getXrefGraph(data);
-      renderXrefInspector(state.selectedNodeId ? g.nodeById.get(state.selectedNodeId) : undefined, g, data);
+      if (state.viewMode === "atlas") {
+        renderAtlasInspector(data);
+      } else {
+        const g = getXrefGraph(data);
+        renderXrefInspector(state.selectedNodeId ? g.nodeById.get(state.selectedNodeId) : undefined, g, data);
+      }
     }
     syncBrowserUrl(data);
   };
@@ -3353,8 +4363,12 @@ export function mountGraphView(root: HTMLElement): void {
     renderGraphSvg(data);
     renderFooterAndDrawer(data);
     if (state.tab === "xrefs") {
-      const g = getXrefGraph(data);
-      renderXrefInspector(state.selectedNodeId ? g.nodeById.get(state.selectedNodeId) : undefined, g, data);
+      if (state.viewMode === "atlas") {
+        renderAtlasInspector(data);
+      } else {
+        const g = getXrefGraph(data);
+        renderXrefInspector(state.selectedNodeId ? g.nodeById.get(state.selectedNodeId) : undefined, g, data);
+      }
     } else {
       const h = getHistoryGraph(data);
       renderHistoryInspector(state.selectedCommitId ? h.commitById.get(state.selectedCommitId) : undefined, data);
@@ -3370,6 +4384,10 @@ export function mountGraphView(root: HTMLElement): void {
       renderTopbar();
     } else if (state.showMermaidDrawer) {
       state.showMermaidDrawer = false;
+      renderInspectorAndFooter();
+    } else if (isAtlasActive() && state.atlasSelectedId) {
+      state.atlasSelectedId = null;
+      atlasController.setSelectedId(null);
       renderInspectorAndFooter();
     } else if (state.tab === "xrefs" && state.chainName) {
       state.chainName = null;
@@ -3414,6 +4432,9 @@ export function mountGraphView(root: HTMLElement): void {
         if (matched) {
           state.sourceId = layerSourceId(matched.name);
           state.pendingLayerName = null;
+          if (!parsedUrl.viewMode && !state.chapterScope && !state.chainName && matched.source.length > LARGE_GRAPH_SOURCE_BYTES) {
+            state.viewMode = "atlas";
+          }
           state.selectedNodeId = parsedUrlRef ? refToNodeId(parsedUrlRef.canonical) : null;
           state.selectedCommitId = null;
           shouldRender = true;
@@ -3422,6 +4443,9 @@ export function mountGraphView(root: HTMLElement): void {
         const enabledLayer = hydratedLayers.find((l) => l.enabled);
         if (enabledLayer && state.sourceId !== layerSourceId(enabledLayer.name)) {
           state.sourceId = layerSourceId(enabledLayer.name);
+          if (!parsedUrl.viewMode && !state.chapterScope && !state.chainName && enabledLayer.source.length > LARGE_GRAPH_SOURCE_BYTES) {
+            state.viewMode = "atlas";
+          }
           state.selectedNodeId = parsedUrlRef ? refToNodeId(parsedUrlRef.canonical) : null;
           state.selectedCommitId = null;
           shouldRender = true;
@@ -3441,6 +4465,7 @@ export function mountGraphView(root: HTMLElement): void {
       if (vault.workspace.theme && vault.workspace.theme !== state.theme) {
         state.theme = vault.workspace.theme;
         shell.className = `gp-shell theme-${state.theme}`;
+        atlasController.setTheme(state.theme);
         shouldRender = true;
       }
       if (vault.workspace.translation && vault.workspace.translation !== state.translation) {

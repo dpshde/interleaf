@@ -3147,6 +3147,17 @@ impl LayerIndexStore {
                     .map(LeafSpanIndex::scope_index_json)
                     .unwrap_or_else(|| r#"{"totalBlocks":0,"extraCount":0,"books":[]}"#.to_string())
             }
+            "atlas" => {
+                let key = val.get("layerKey").and_then(JsonVal::as_str).unwrap_or("");
+                let max_passages = val
+                    .get("maxPassages")
+                    .and_then(JsonVal::as_i64)
+                    .map(|n| n.max(0) as usize)
+                    .unwrap_or(crate::atlas::DEFAULT_ATLAS_MAX_PASSAGES);
+                self.get(key)
+                    .map(|idx| crate::atlas::build_leaf_atlas_json(&idx.source, max_passages))
+                    .unwrap_or_else(|| crate::atlas::build_leaf_atlas_json("", max_passages))
+            }
             "extractScoped" => {
                 let key = val.get("layerKey").and_then(JsonVal::as_str).unwrap_or("");
                 let Some(idx) = self.get(key) else {

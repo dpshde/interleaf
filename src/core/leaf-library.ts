@@ -6,6 +6,7 @@
  * fetched pack arrives directly as clean, validated UTF-8 `.leaf` plain text.
  */
 
+import type { LeafAtlas } from "./parser";
 import { getBooksCatalog } from "./wasm-bridge";
 
 export type LibraryCategory =
@@ -46,6 +47,11 @@ export interface LibraryPack {
   readonly gzBytes: number;
   readonly path?: string;
   readonly sha256?: string;
+  readonly graphPath?: string;
+  readonly graphRawBytes?: number;
+  readonly graphBrBytes?: number;
+  readonly graphGzBytes?: number;
+  readonly graphLinks?: number;
   readonly books?: Readonly<Record<string, LibraryBookShard>>;
 }
 
@@ -270,6 +276,43 @@ export async function fetchLibraryLeafSource(relPath: string): Promise<string> {
     throw new Error(`Could not download ${relPath} (HTTP ${res.status}).`);
   }
   return await res.text();
+}
+
+const cachedAtlases = new Map<string, LeafAtlas>();
+
+export function getCachedLibraryAtlas(graphPath: string): LeafAtlas | null {
+  return cachedAtlases.get(graphPath) ?? null;
+}
+
+export async function fetchLibraryAtlas(graphPath: string): Promise<LeafAtlas> {
+  const existing = cachedAtlases.get(graphPath);
+  if (existing) return existing;
+  const localOrigin = libraryBaseOrigin();
+  const primary = cachedCatalogOrigin || localOrigin;
+  const origins =
+    primary === DEFAULT_LIBRARY_ORIGIN ? [primary] : [primary, DEFAULT_LIBRARY_ORIGIN];
+  let lastErr: unknown = new Error(`Could not load graph pack ${graphPath}`);
+  for (const origin of origins) {
+    try {
+      const res = await fetch(`${origin}/library/${graphPath.replace(/^\/+/, "")}`, {
+        headers: { Accept: "application/json" },
+      });
+      if (!res.ok) {
+        lastErr = new Error(`Graph pack returned HTTP ${res.status}`);
+        continue;
+      }
+      const data = (await res.json()) as LeafAtlas;
+      if (!data || data.v !== 1 || !data.books || !data.chapters) {
+        lastErr = new Error("Malformed graph pack payload.");
+        continue;
+      }
+      cachedAtlases.set(graphPath, data);
+      return data;
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr;
 }
 
 export type SpaceCategoryId = "local" | LibraryCategory;

@@ -830,6 +830,12 @@
 .gp-dot-verified { background: var(--ok); }
 .gp-dot-ai { background: var(--ai); }
 .gp-dot-source { background: var(--ink-faint); }
+.gp-dot-ot { background: #b8933b; }
+.gp-dot-nt { background: #4b647d; }
+.gp-dot-dc { background: #6b4c8a; }
+.gp-shell.theme-ink .gp-dot-ot { background: #d4af5a; }
+.gp-shell.theme-ink .gp-dot-nt { background: #84a4c4; }
+.gp-shell.theme-ink .gp-dot-dc { background: #a98bc7; }
 
 .gp-stage-wrap {
   position: relative;
@@ -870,6 +876,36 @@
 }
 
 .gp-stage-viewport.is-dragging { cursor: grabbing; }
+
+.gp-atlas-host {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  display: none;
+}
+
+.gp-atlas-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.gp-atlas-canvas.is-dragging {
+  cursor: grabbing;
+}
+
+.gp-atlas-weight {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  color: var(--ink-faint);
+}
 
 .gp-stage-canvas {
   position: absolute;

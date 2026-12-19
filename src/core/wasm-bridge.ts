@@ -63,6 +63,7 @@ interface InterleafWasmExports {
   wasm_search_scripture(ptr: number, len: number): number;
   wasm_register_layer(ptr: number, len: number): number;
   wasm_query_layer(ptr: number, len: number): number;
+  wasm_build_leaf_atlas(ptr: number, len: number): number;
 }
 
 let encoder: TextEncoder | null = null;
@@ -213,7 +214,8 @@ export type WasmFnName =
   | "wasm_load_search_pack"
   | "wasm_search_scripture"
   | "wasm_register_layer"
-  | "wasm_query_layer";
+  | "wasm_query_layer"
+  | "wasm_build_leaf_atlas";
 
 export function callWasmBytes(fn: WasmFnName, inBytes: Uint8Array): string {
   const ex = getExports();

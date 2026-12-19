@@ -712,3 +712,109 @@ export function spliceQueryScript(
     activeTranslation,
   });
 }
+
+// ---------------------------------------------------------------------------
+// Whole-Work Leaf Atlas (book / chapter / hotspot passage graph + layout)
+// ---------------------------------------------------------------------------
+
+/** Compact directed/weighted edge tuple: `[fromIdx, toIdx, weight, kindMask]` (1=xref, 2=chain, 4=inline). */
+export type AtlasEdgeTuple = readonly [number, number, number, number];
+
+export interface AtlasBookNode {
+  readonly id: string;
+  readonly l: string;
+  readonly s: string;
+  readonly t: "OT" | "NT" | "DC";
+  readonly o: number;
+  readonly n: number;
+  readonly m: number;
+  readonly in: number;
+  readonly out: number;
+  readonly sc: number;
+  readonly p: "h" | "v" | "a" | "s";
+  readonly x: number;
+  readonly y: number;
+  readonly top?: string;
+}
+
+export interface AtlasChapterNode {
+  readonly id: string;
+  readonly l: string;
+  readonly b: string;
+  readonly ch: number;
+  readonly t: "OT" | "NT" | "DC";
+  readonly o: number;
+  readonly n: number;
+  readonly m: number;
+  readonly in: number;
+  readonly out: number;
+  readonly sc: number;
+  readonly p: "h" | "v" | "a" | "s";
+  readonly x: number;
+  readonly y: number;
+  readonly top?: string;
+}
+
+export interface AtlasPassageNode {
+  readonly id: string;
+  readonly l: string;
+  readonly b: string;
+  readonly ch: string;
+  readonly t: "OT" | "NT" | "DC";
+  readonly o: number;
+  readonly n: number;
+  readonly m: number;
+  readonly in: number;
+  readonly out: number;
+  readonly sc: number;
+  readonly p: "h" | "v" | "a" | "s";
+  readonly x: number;
+  readonly y: number;
+}
+
+export interface LeafAtlas {
+  readonly v: number;
+  readonly title: string | null;
+  readonly by: string | null;
+  readonly stats: {
+    readonly blocks: number;
+    readonly notes: number;
+    readonly marks: number;
+    readonly xrefs: number;
+    readonly chains: number;
+    readonly inlineLinks: number;
+    readonly totalLinks: number;
+    readonly books: number;
+    readonly chapters: number;
+    readonly passages: number;
+  };
+  readonly chains: readonly { readonly name: string; readonly count: number }[];
+  readonly books: {
+    readonly nodes: readonly AtlasBookNode[];
+    readonly edges: readonly AtlasEdgeTuple[];
+  };
+  readonly chapters: {
+    readonly nodes: readonly AtlasChapterNode[];
+    readonly edges: readonly AtlasEdgeTuple[];
+  };
+  readonly passages: {
+    readonly total: number;
+    readonly nodes: readonly AtlasPassageNode[];
+    readonly edges: readonly AtlasEdgeTuple[];
+  };
+}
+
+/**
+ * Builds a deterministic whole-work `.leaf` Atlas (books, chapters, and top hotspot passages
+ * with pre-computed constellation coordinates) inside the single-source Rust WASM core.
+ */
+export function buildLeafAtlas(source: string, maxPassages = 900): LeafAtlas {
+  const lk = ensureLayerIndexed(source);
+  const json = lk
+    ? callWasm("wasm_query_layer", JSON.stringify({ op: "atlas", layerKey: lk, maxPassages }))
+    : callWasm(
+        "wasm_build_leaf_atlas",
+        maxPassages === 900 ? source : JSON.stringify({ source, maxPassages }),
+      );
+  return JSON.parse(json) as LeafAtlas;
+}

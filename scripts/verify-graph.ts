@@ -6,10 +6,11 @@ import gitGraph from "pele/diagrams/gitGraph";
 import worker from "../worker/index";
 import { setWorkerWasmInstanceForTest } from "../worker/wasm";
 import { buildDiffHunks, styleLeafDiffLine, summarizeDiff } from "../src/core/diff";
-import { extractScopedLeafDocument, getLayerScopeIndex, parseDocument } from "../src/core/parser";
+import { buildLeafAtlas, extractScopedLeafDocument, getLayerScopeIndex, parseDocument } from "../src/core/parser";
 import type { LibraryCatalog } from "../src/core/leaf-library";
 import { PRESETS } from "../src/core/presets";
 import { initInterleafWasm } from "../src/core/wasm-bridge";
+import { prepareAtlasLayer } from "../src/extensions/graph-atlas";
 import {
   computeSemanticLeafDiff,
   hasSemanticLeafChanges,
@@ -672,6 +673,95 @@ const presetOgHtml = await presetOgRes.text();
 assert(
   presetOgHtml.includes("<title>Romans 8 · Human + AI + TSK · Romans 8:1–2 — Interleaf Graph</title>"),
   "Worker rewrites preset share preview title with Rust-formatted human passage label",
+);
+
+// 9. Whole-work Rust Atlas builder, Atlas shareable URLs, and Worker /library/graphs/* route
+const presetAtlas = buildLeafAtlas(PRESETS[0].source, 900);
+const presetAtlas2 = buildLeafAtlas(PRESETS[0].source, 900);
+assert(
+  JSON.stringify(presetAtlas) === JSON.stringify(presetAtlas2) &&
+    presetAtlas.books.nodes.length >= 6 &&
+    presetAtlas.chapters.nodes.length >= 6 &&
+    presetAtlas.passages.nodes.length >= 8 &&
+    presetAtlas.stats.totalLinks >= 8,
+  `buildLeafAtlas produces deterministic multi-scale book/chapter/passage atlas (${presetAtlas.books.nodes.length} bk, ${presetAtlas.stats.totalLinks} links)`,
+);
+
+const preparedConstellation = prepareAtlasLayer(presetAtlas, "chapters", "constellation");
+const preparedRing = prepareAtlasLayer(presetAtlas, "chapters", "ring");
+assert(
+  preparedConstellation.nodes.length === presetAtlas.chapters.nodes.length &&
+    preparedRing.nodes.length === presetAtlas.chapters.nodes.length &&
+    preparedRing.nodes.every((nd) => Math.abs(Math.hypot(nd.x, nd.y) - 820) < 2),
+  "prepareAtlasLayer produces valid Constellation and canonical Bible Ring coordinates",
+);
+
+const fullCalvinAtlasUrl = buildGraphShareUrl(
+  "https://interleaf.bible",
+  {
+    target: { kind: "pack", packId: "john-calvin", shard: null },
+    viewMode: "atlas",
+    granularity: "chapters",
+    atlasLayout: "constellation",
+  },
+  mockCatalog,
+);
+assert(
+  fullCalvinAtlasUrl === "https://interleaf.bible/graph?pack=john-calvin",
+  `Whole-work Atlas share URL omits default shard/view/gran/layout clutter (got ${fullCalvinAtlasUrl})`,
+);
+
+const ringAtlasUrl = buildGraphShareUrl(
+  "https://interleaf.bible",
+  {
+    target: { kind: "pack", packId: "john-calvin" },
+    viewMode: "atlas",
+    granularity: "books",
+    atlasLayout: "ring",
+    ref: "ROM",
+  },
+  mockCatalog,
+);
+const parsedRingAtlasUrl = parseGraphShareUrl(new URL(ringAtlasUrl).search);
+assert(
+  parsedRingAtlasUrl.packId === "john-calvin" &&
+    parsedRingAtlasUrl.granularity === "books" &&
+    parsedRingAtlasUrl.atlasLayout === "ring" &&
+    parsedRingAtlasUrl.ref === "ROM",
+  `Whole-work Atlas URL preserves non-default granularity, layout, and selected ref (${ringAtlasUrl})`,
+);
+
+const gzAtlasBytes = Bun.gzipSync(new TextEncoder().encode(JSON.stringify(presetAtlas)));
+const graphRouteRes = await worker.fetch(
+  new Request("https://interleaf.bible/library/graphs/john-calvin.graph.json", {
+    headers: { "Accept-Encoding": "gzip" },
+  }),
+  {
+    ...mockWorkerEnv,
+    LIBRARY_BUCKET: {
+      async get(key: string) {
+        if (key !== "graphs/john-calvin.graph.json.gz") return null;
+        return {
+          size: gzAtlasBytes.byteLength,
+          body: new ReadableStream({
+            start(ctrl) {
+              ctrl.enqueue(gzAtlasBytes);
+              ctrl.close();
+            },
+          }),
+        };
+      },
+      async head() {
+        return null;
+      },
+    },
+  },
+);
+assert(
+  graphRouteRes.status === 200 &&
+    (graphRouteRes.headers.get("content-type") ?? "").includes("application/json") &&
+    graphRouteRes.headers.get("content-encoding") === "gzip",
+  `Worker serves pre-built /library/graphs/<id>.graph.json with compressed JSON headers (status=${graphRouteRes.status})`,
 );
 
 console.log(`ALL GRAPH EXTENSION CHECKS PASSED (${checks} assertions).`);

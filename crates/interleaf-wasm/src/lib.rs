@@ -2,7 +2,8 @@ use interleaf_core::json::{
     parse_json, push_json_escaped, push_json_str_array, push_json_usize, JsonVal,
 };
 use interleaf_core::{
-    apply_mutation_json_with_corpus, apply_tag_rules_with_corpus, books_catalog_json, build_verse_range,
+    apply_mutation_json_with_corpus, apply_tag_rules_with_corpus, books_catalog_json,
+    build_leaf_atlas_json, build_verse_range,
     canonicalize_document, combine_documents_to_source, compare_canonical_ref, complete_leaf_json,
     computed_rule_marks_to_json, describe_leaf_commit, describe_leaf_commit_to_json,
     eng_book_verse_counts, evaluate_query_with_index, evaluate_rules_with_corpus,
@@ -13,7 +14,7 @@ use interleaf_core::{
     safe_canonicalize_document, search_error_json, serialize_document,
     suggest_script_keywords_json, validate_where_expr, CombineOptions, CorpusIndex, LayerIndexStore,
     LeafSourceFile, OrderMode, ParsedDocument, ScriptureSearchEngine, SearchPack, SearchScratch,
-    BOOKS,
+    BOOKS, DEFAULT_ATLAS_MAX_PASSAGES,
 };
 use interleaf_import::{
     detect_import_format, export_to_csv, export_to_html, export_to_json, export_to_markdown,
@@ -824,4 +825,22 @@ pub extern "C" fn wasm_query_layer(ptr: *const u8, len: usize) -> *mut u8 {
         LAYERS.with(|l| l.borrow().query_json(req, corpus_ref.as_ref()))
     });
     write_output(&out)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_build_leaf_atlas(ptr: *const u8, len: usize) -> *mut u8 {
+    let raw = read_input(ptr, len);
+    if raw.trim_start().starts_with('{') {
+        if let Ok(val) = parse_json(raw) {
+            if let Some(src) = val.get("source").and_then(JsonVal::as_str) {
+                let max_p = val
+                    .get("maxPassages")
+                    .and_then(JsonVal::as_i64)
+                    .map(|n| n.max(0) as usize)
+                    .unwrap_or(DEFAULT_ATLAS_MAX_PASSAGES);
+                return write_output(&build_leaf_atlas_json(src, max_p));
+            }
+        }
+    }
+    write_output(&build_leaf_atlas_json(raw, DEFAULT_ATLAS_MAX_PASSAGES))
 }

@@ -1,5 +1,6 @@
 #![doc = include_str!("../README.md")]
 
+pub mod atlas;
 pub mod commit_diff;
 pub mod intellisense;
 pub mod json;
@@ -12,6 +13,7 @@ pub mod search;
 pub mod v11n_eng;
 pub mod workspace;
 
+pub use atlas::{build_leaf_atlas_json, DEFAULT_ATLAS_MAX_PASSAGES};
 pub use commit_diff::{
     collapse_readable_refs, describe_leaf_commit, describe_leaf_commit_to_json,
     diff_leaf_for_commit, format_readable_ref, is_auto_or_generic_commit_message,

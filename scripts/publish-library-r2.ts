@@ -18,7 +18,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import zlib from "node:zlib";
-import { parseDocument } from "../src/core/parser";
+import { buildLeafAtlas, parseDocument } from "../src/core/parser";
 import { getBooksCatalog, initInterleafWasm } from "../src/core/wasm-bridge";
 
 export type LibraryCategory =
@@ -59,6 +59,11 @@ export interface CatalogPack {
   readonly gzBytes: number;
   readonly path?: string;
   readonly sha256?: string;
+  readonly graphPath?: string;
+  readonly graphRawBytes?: number;
+  readonly graphBrBytes?: number;
+  readonly graphGzBytes?: number;
+  readonly graphLinks?: number;
   readonly books?: Record<string, CatalogBookShard>;
 }
 
@@ -403,6 +408,7 @@ async function main(): Promise<void> {
   const args = new Set(process.argv.slice(2));
   const buildOnly = args.has("--build-only");
   const skipExport = args.has("--skip-export");
+  const graphsOnly = args.has("--graphs-only");
   const forceUpload = args.has("--force");
   const bucket =
     process.argv
@@ -414,6 +420,127 @@ async function main(): Promise<void> {
   const leafDir = path.join(root, "exports/leaf");
   const stageDir = path.join(root, "exports/r2-stage");
   const hashCachePath = path.join(root, "exports/r2-uploaded-hashes.json");
+
+  const stagePackGraph = (
+    packId: string,
+    fullLeafText: string,
+    queue: Array<{ key: string; filePath: string; contentType: string; sha256: string }>,
+  ) => {
+    const t0 = Date.now();
+    const atlas = buildLeafAtlas(fullLeafText, 900);
+    const ms = Date.now() - t0;
+    const relGraphPath = `graphs/${packId}.graph.json`;
+    const rawBuf = Buffer.from(`${JSON.stringify(atlas)}\n`, "utf8");
+    const brBuf = compressBrotli11Text(rawBuf);
+    const gzBuf = compressGzip9Deterministic(rawBuf);
+    const brStage = path.join(stageDir, `${relGraphPath}.br`);
+    const gzStage = path.join(stageDir, `${relGraphPath}.gz`);
+    fs.mkdirSync(path.dirname(brStage), { recursive: true });
+    fs.writeFileSync(brStage, brBuf);
+    fs.writeFileSync(gzStage, gzBuf);
+    queue.push({
+      key: `${relGraphPath}.br`,
+      filePath: brStage,
+      contentType: "application/json; charset=utf-8",
+      sha256: crypto.createHash("sha256").update(brBuf).digest("hex"),
+    });
+    queue.push({
+      key: `${relGraphPath}.gz`,
+      filePath: gzStage,
+      contentType: "application/json; charset=utf-8",
+      sha256: crypto.createHash("sha256").update(gzBuf).digest("hex"),
+    });
+    console.log(
+      `  [GRAPH] ${packId.padEnd(32)} ${String(atlas.books.nodes.length).padStart(2)} bk · ${String(atlas.chapters.nodes.length).padStart(4)} ch · ${String(atlas.stats.totalLinks).padStart(6)} links | raw=${formatBytes(rawBuf.length).padStart(8)} -> br11=${formatBytes(brBuf.length).padStart(7)} (${ms}ms)`,
+    );
+    return {
+      graphPath: relGraphPath,
+      graphRawBytes: rawBuf.length,
+      graphBrBytes: brBuf.length,
+      graphGzBytes: gzBuf.length,
+      graphLinks: atlas.stats.totalLinks,
+    };
+  };
+
+  if (graphsOnly) {
+    await initInterleafWasm();
+    fs.mkdirSync(stageDir, { recursive: true });
+    const liveCatalogRes = await fetch("https://interleaf.bible/library/catalog.json", {
+      headers: { Accept: "application/json" },
+    });
+    if (!liveCatalogRes.ok) {
+      throw new Error(`Could not fetch live library catalog (HTTP ${liveCatalogRes.status})`);
+    }
+    const liveCatalog = (await liveCatalogRes.json()) as LibraryCatalog;
+    const uploadQueue: Array<{ key: string; filePath: string; contentType: string; sha256: string }> = [];
+    const updatedPacks: CatalogPack[] = [];
+
+    console.log(`Building pre-computed whole-work Atlas graphs for ${liveCatalog.packs.length} library packs...`);
+    for (const pack of liveCatalog.packs) {
+      if (!pack.path) {
+        updatedPacks.push(pack);
+        continue;
+      }
+      const localPath = path.join(leafDir, pack.path);
+      let fullText: string;
+      if (fs.existsSync(localPath)) {
+        fullText = fs.readFileSync(localPath, "utf8");
+      } else {
+        const res = await fetch(`https://interleaf.bible/library/${pack.path}`, {
+          headers: { Accept: "text/plain" },
+        });
+        if (!res.ok) {
+          throw new Error(`Could not fetch full .leaf for ${pack.id} at ${pack.path} (HTTP ${res.status})`);
+        }
+        fullText = await res.text();
+      }
+      const gMeta = stagePackGraph(pack.id, fullText, uploadQueue);
+      updatedPacks.push({
+        ...pack,
+        ...gMeta,
+      });
+    }
+
+    const nextCatalog: LibraryCatalog = {
+      ...liveCatalog,
+      updatedAt: new Date().toISOString(),
+      packs: updatedPacks,
+    };
+    const catalogRaw = Buffer.from(`${JSON.stringify(nextCatalog)}\n`, "utf8");
+    const catalogBr = compressBrotli11Text(catalogRaw);
+    const catalogGz = compressGzip9Deterministic(catalogRaw);
+    const catRawPath = path.join(stageDir, "catalog.json");
+    const catBrPath = path.join(stageDir, "catalog.json.br");
+    const catGzPath = path.join(stageDir, "catalog.json.gz");
+    fs.writeFileSync(catRawPath, catalogRaw);
+    fs.writeFileSync(catBrPath, catalogBr);
+    fs.writeFileSync(catGzPath, catalogGz);
+    uploadQueue.push({
+      key: "catalog.json.br",
+      filePath: catBrPath,
+      contentType: "application/json; charset=utf-8",
+      sha256: crypto.createHash("sha256").update(catalogBr).digest("hex"),
+    });
+    uploadQueue.push({
+      key: "catalog.json.gz",
+      filePath: catGzPath,
+      contentType: "application/json; charset=utf-8",
+      sha256: crypto.createHash("sha256").update(catalogGz).digest("hex"),
+    });
+
+    if (buildOnly) {
+      console.log(`--build-only set; staged ${uploadQueue.length} graph + catalog objects in ${stageDir}.`);
+      return;
+    }
+
+    console.log(`\nUploading ${uploadQueue.length} pre-built graph + catalog objects to R2 bucket '${bucket}'...`);
+    const tUp = Date.now();
+    await mapConcurrent(uploadQueue, 8, async (item) => {
+      await uploadR2Object(bucket, item.key, item.filePath, item.contentType);
+    });
+    console.log(`Published ${updatedPacks.length} whole-work Atlas graphs + updated catalog.json in ${((Date.now() - tUp) / 1000).toFixed(1)}s.`);
+    return;
+  }
 
   // 1. Run pipe:leaf for every spec in LIBRARY_SPECS unless --skip-export
   if (!skipExport) {
@@ -536,6 +663,7 @@ async function main(): Promise<void> {
     let fullRawBytes = pRaw;
     let fullBrBytes = pBr;
     let fullGzBytes = pGz;
+    let fullLeafTextForGraph = isSingle && singlePath ? fs.readFileSync(path.join(leafDir, singlePath), "utf8") : "";
 
     // For sharded packs, also assemble, Rust-verify, and compress a single complete whole-work .leaf
     if (!isSingle && shardTexts.length > 0) {
@@ -545,6 +673,7 @@ async function main(): Promise<void> {
           a.bookCode.localeCompare(b.bookCode),
       );
       const fullText = assembleFullPackLeaf(rec, shardTexts);
+      fullLeafTextForGraph = fullText;
       const tParse = Date.now();
       const parsed = parseDocument(fullText);
       const parseMs = Date.now() - tParse;
@@ -605,6 +734,10 @@ async function main(): Promise<void> {
       `  [PACK] ${spec.id.padEnd(32)} ${String(rec.files.length).padStart(2)} file(s) | raw=${formatBytes(fullRawBytes).padStart(8)} -> br11=${formatBytes(fullBrBytes).padStart(8)} (-${pct}%)`,
     );
 
+    const gMeta = fullLeafTextForGraph
+      ? stagePackGraph(spec.id, fullLeafTextForGraph, uploadQueue)
+      : {};
+
     catalogPacks.push({
       id: spec.id,
       category: spec.category,
@@ -625,6 +758,7 @@ async function main(): Promise<void> {
       gzBytes: fullGzBytes,
       path: fullPath,
       sha256: fullSha,
+      ...gMeta,
       ...(isSingle ? {} : { books: booksMap }),
     });
   }

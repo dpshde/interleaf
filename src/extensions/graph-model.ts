@@ -251,9 +251,16 @@ export interface GraphShareTarget {
   readonly shard?: string | null;
 }
 
+export type GraphViewMode = "atlas" | "diagram";
+export type AtlasGranularityParam = "books" | "chapters" | "passages";
+export type AtlasLayoutParam = "constellation" | "ring";
+
 export interface GraphShareParams {
   readonly target: GraphShareTarget;
   readonly tab?: "xrefs" | "history";
+  readonly viewMode?: GraphViewMode;
+  readonly granularity?: AtlasGranularityParam | null;
+  readonly atlasLayout?: AtlasLayoutParam | null;
   readonly bookScope?: string | null;
   readonly chapterScope?: string | null;
   readonly chainName?: string | null;
@@ -272,6 +279,9 @@ export interface ParsedGraphShareUrl {
   readonly shard: string | null;
   readonly layerName: string | null;
   readonly tab: "xrefs" | "history";
+  readonly viewMode: GraphViewMode | null;
+  readonly granularity: AtlasGranularityParam | null;
+  readonly atlasLayout: AtlasLayoutParam;
   readonly bookScope: string | null;
   readonly chapterScope: string | null;
   readonly preferredChapter: string | null;
@@ -318,6 +328,7 @@ export function buildGraphShareUrl(
   const qs = new URLSearchParams();
   const bookScope = params.bookScope?.trim().toUpperCase() || null;
   const chapterScope = params.chapterScope?.trim().toUpperCase() || null;
+  const isAtlas = params.viewMode === "atlas";
   let effectiveBookParam = bookScope;
 
   if (params.target.kind === "preset" && params.target.presetId) {
@@ -326,7 +337,12 @@ export function buildGraphShareUrl(
     qs.set("pack", params.target.packId);
     const pack = catalog?.packs.find((p) => p.id === params.target.packId) ?? null;
     const rawShard = params.target.shard?.trim().toUpperCase() || null;
-    if (rawShard && rawShard !== FULL_PACK_BOOK_CODE) {
+    if (isAtlas) {
+      // Full-work Atlas is canonical for ?pack=<id>; omit redundant shard=ALL
+      if (rawShard && rawShard !== FULL_PACK_BOOK_CODE && rawShard !== effectiveBookParam) {
+        qs.set("shard", rawShard);
+      }
+    } else if (rawShard && rawShard !== FULL_PACK_BOOK_CODE) {
       if (!effectiveBookParam || effectiveBookParam === rawShard) {
         effectiveBookParam = rawShard;
       } else {
@@ -334,7 +350,7 @@ export function buildGraphShareUrl(
       }
     } else if (pack?.kind === "sharded") {
       if (effectiveBookParam && pack.books?.[effectiveBookParam]) {
-        // Fast-shard optimization: recipients fetch the lightweight book shard instead of 40+ MB full work
+        // Fast-shard optimization for single-book diagram links
       } else {
         qs.set("shard", FULL_PACK_BOOK_CODE);
       }
@@ -344,6 +360,29 @@ export function buildGraphShareUrl(
   }
 
   if (params.tab === "history") qs.set("tab", "history");
+  if (params.viewMode === "atlas") {
+    const impliedAtlas =
+      params.target.kind === "pack" &&
+      !chapterScope &&
+      !params.chainName?.trim() &&
+      (!params.hopScope || params.hopScope === "all");
+    if (!impliedAtlas) qs.set("view", "atlas");
+    if (params.granularity && params.granularity !== "chapters") {
+      qs.set("gran", params.granularity);
+    }
+    if (params.atlasLayout === "ring") {
+      qs.set("layout", "ring");
+    }
+  } else if (params.viewMode === "diagram") {
+    const impliedDiagram =
+      params.target.kind === "preset" ||
+      Boolean(chapterScope) ||
+      Boolean(params.chainName?.trim()) ||
+      params.hopScope === "1" ||
+      params.hopScope === "2" ||
+      Boolean(effectiveBookParam);
+    if (!impliedDiagram) qs.set("view", "diagram");
+  }
   if (effectiveBookParam && BOOK_BY_CODE.has(effectiveBookParam)) qs.set("book", effectiveBookParam);
   if (chapterScope) {
     const parsedCh = parseRef(chapterScope);
@@ -424,6 +463,17 @@ export function parseGraphShareUrl(search: string): ParsedGraphShareUrl {
   const rawDir = qs.get("dir")?.trim().toUpperCase();
   const direction: GraphDirection = rawDir === "TB" ? "TB" : "LR";
 
+  const rawView = qs.get("view")?.trim().toLowerCase();
+  const viewMode: GraphViewMode | null =
+    rawView === "atlas" ? "atlas" : rawView === "diagram" ? "diagram" : null;
+
+  const rawGran = qs.get("gran")?.trim().toLowerCase();
+  const granularity: AtlasGranularityParam | null =
+    rawGran === "books" || rawGran === "chapters" || rawGran === "passages" ? rawGran : null;
+
+  const rawLayout = qs.get("layout")?.trim().toLowerCase();
+  const atlasLayout: AtlasLayoutParam = rawLayout === "ring" ? "ring" : "constellation";
+
   return {
     kind,
     presetId,
@@ -431,6 +481,9 @@ export function parseGraphShareUrl(search: string): ParsedGraphShareUrl {
     shard,
     layerName,
     tab: qs.get("tab") === "history" ? "history" : "xrefs",
+    viewMode,
+    granularity,
+    atlasLayout,
     bookScope,
     chapterScope,
     preferredChapter,

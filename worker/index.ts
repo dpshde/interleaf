@@ -814,14 +814,22 @@ export default {
       }
       const rawRel = url.pathname.slice("/library/".length);
       const isCatalog = rawRel === "catalog.json";
+      const isSafeGraph =
+        !isCatalog &&
+        rawRel.length > 18 &&
+        rawRel.length <= 128 &&
+        !rawRel.includes("..") &&
+        !rawRel.includes("//") &&
+        /^graphs\/[a-z0-9_-]+\.graph\.json$/.test(rawRel);
       const isSafeLeaf =
         !isCatalog &&
+        !isSafeGraph &&
         rawRel.length > 5 &&
         rawRel.length <= 128 &&
         !rawRel.includes("..") &&
         !rawRel.includes("//") &&
         /^[a-z0-9_-]+(?:\/[a-zA-Z0-9._-]+){0,2}\.leaf$/.test(rawRel);
-      if (!isCatalog && !isSafeLeaf) {
+      if (!isCatalog && !isSafeGraph && !isSafeLeaf) {
         return new Response("Not Found", { status: 404 });
       }
 
@@ -842,7 +850,7 @@ export default {
       const baseTag = (obj.httpEtag ?? `${rawRel}-${obj.size}`).replace(/^W\//, "").replace(/^"|"$/g, "");
       const etag = `"${baseTag}-${variant}"`;
       const headers = new Headers();
-      headers.set("Content-Type", isCatalog ? "application/json; charset=utf-8" : "text/plain; charset=utf-8");
+      headers.set("Content-Type", isCatalog || isSafeGraph ? "application/json; charset=utf-8" : "text/plain; charset=utf-8");
       headers.set(
         "Cache-Control",
         isCatalog
