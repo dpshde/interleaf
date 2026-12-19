@@ -25,6 +25,8 @@ interface WorkerWasmExports {
   wasm_export_markdown(ptr: number, len: number): number;
   wasm_import_to_leaf(ptr: number, len: number): number;
   wasm_human_ref_label(ptr: number, len: number): number;
+  wasm_expand_ref(ptr: number, len: number): number;
+  wasm_normalize_tag(ptr: number, len: number): number;
 }
 
 type WorkerWasmFn =
@@ -38,7 +40,9 @@ type WorkerWasmFn =
   | "wasm_evaluate_query"
   | "wasm_export_markdown"
   | "wasm_import_to_leaf"
-  | "wasm_human_ref_label";
+  | "wasm_human_ref_label"
+  | "wasm_expand_ref"
+  | "wasm_normalize_tag";
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -320,4 +324,20 @@ export function humanRefLabelWasm(ref: string): string {
   } catch {
     return s;
   }
+}
+
+export function expandRefWasm(ref: string): string[] {
+  const s = ref.trim();
+  if (!s) return [];
+  try {
+    const parsed = JSON.parse(callWorkerWasm("wasm_expand_ref", s));
+    return Array.isArray(parsed) ? (parsed as string[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function normalizeTagWasm(raw: string): string | null {
+  const out = callWorkerWasm("wasm_normalize_tag", raw);
+  return out || null;
 }

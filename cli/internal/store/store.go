@@ -257,11 +257,11 @@ func (s *LocalStore) PatchFragment(ctx context.Context, fragment string) error {
 	if err != nil {
 		return err
 	}
-	return s.writeRawAtomic(leaf.Format(merged))
+	return s.writeRawAtomic(merged.Source())
 }
 
 func (s *LocalStore) SaveDocument(ctx context.Context, doc *leaf.Document) (*leaf.Document, string, error) {
-	return s.SaveRaw(ctx, leaf.Format(doc))
+	return s.SaveRaw(ctx, doc.Source())
 }
 
 func (s *LocalStore) writeRawAtomic(raw string) error {
@@ -369,13 +369,15 @@ func (s *RemoteStore) Load(ctx context.Context) (*leaf.Document, string, error) 
 		return nil, "", err
 	}
 	raw := leaf.Format(doc)
+	parsed := leaf.Parse(raw)
+	parsed.Rev = doc.Rev
 	s.mu.Lock()
-	s.doc = doc
+	s.doc = parsed
 	s.raw = raw
 	s.etag = etag
-	s.rev = doc.Rev
+	s.rev = parsed.Rev
 	s.mu.Unlock()
-	return doc, raw, nil
+	return parsed, raw, nil
 }
 
 func (s *RemoteStore) Refresh(ctx context.Context) (*leaf.Document, string, bool, error) {
@@ -391,13 +393,15 @@ func (s *RemoteStore) Refresh(ctx context.Context) (*leaf.Document, string, bool
 		return nil, "", false, nil
 	}
 	raw := leaf.Format(doc)
+	parsed := leaf.Parse(raw)
+	parsed.Rev = doc.Rev
 	s.mu.Lock()
-	s.doc = doc
+	s.doc = parsed
 	s.raw = raw
 	s.etag = etag
-	s.rev = doc.Rev
+	s.rev = parsed.Rev
 	s.mu.Unlock()
-	return doc, raw, true, nil
+	return parsed, raw, true, nil
 }
 
 func (s *RemoteStore) Query(ctx context.Context, expr string) (*leaf.QueryResult, error) {
@@ -440,7 +444,7 @@ func (s *RemoteStore) AppendFragment(ctx context.Context, fragment string) (*lea
 }
 
 func (s *RemoteStore) SaveDocument(ctx context.Context, doc *leaf.Document) (*leaf.Document, string, error) {
-	return s.SaveRaw(ctx, leaf.Format(doc))
+	return s.SaveRaw(ctx, doc.Source())
 }
 
 func (s *RemoteStore) SaveRaw(ctx context.Context, raw string) (*leaf.Document, string, error) {

@@ -1,6 +1,7 @@
 #![doc = include_str!("../README.md")]
 
 pub mod atlas;
+pub mod bridge;
 pub mod commit_diff;
 pub mod intellisense;
 pub mod json;

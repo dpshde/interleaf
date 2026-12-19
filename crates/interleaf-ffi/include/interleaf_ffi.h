@@ -33,6 +33,7 @@ char *interleaf_parse_ref(const char *raw);
 char *interleaf_expand_ref(const char *raw);
 char *interleaf_ref_in_scope(const char *input_json);
 char *interleaf_human_ref_label(const char *raw);
+char *interleaf_normalize_tag(const char *raw);
 char *interleaf_compare_canonical_ref(const char *input_json);
 char *interleaf_build_verse_range(const char *input_json);
 char *interleaf_combine_documents(const char *input_json);

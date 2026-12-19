@@ -7,6 +7,8 @@
 
 import type { ColdBackupStatus } from "./cold-backup";
 import {
+  expandRefWasm,
+  normalizeTagWasm,
   parseDocumentWasm,
   serializeDocumentWasm,
   type WorkerArtifact,
@@ -231,38 +233,20 @@ function escapeLeafStr(s: string): string {
   return s.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\r?\n/g, " ");
 }
 
-function normalizeTag(raw: string): string | null {
-  const cleaned = raw
-    .trim()
-    .replace(/^#+/, "")
-    .toLowerCase()
-    .replace(/[^a-z0-9_-]+/g, "-")
-    .replace(/^-+|-+$/g, "");
-  if (!cleaned) return null;
-  return /^[a-z]/.test(cleaned) ? `#${cleaned}` : `#t-${cleaned}`;
-}
-
 function isoDateToMs(dateStr: string | null | undefined, fallbackMs = 0): number {
   if (!dateStr || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return fallbackMs;
   const ms = Date.parse(`${dateStr}T12:00:00Z`);
   return Number.isFinite(ms) ? ms : fallbackMs;
 }
 
-function expandSameChapterVerseRange(ref: string): string[] {
-  const m = /^([1-3]?[A-Z]{2,3})\.(\d+)\.(\d+)-(\d+)$/.exec(ref.trim().toUpperCase());
-  if (!m) return [ref.trim().toUpperCase()];
-  const book = m[1]!;
-  const ch = Number(m[2]);
-  const v1 = Number(m[3]);
-  const v2 = Number(m[4]);
-  if (v2 < v1 || v2 - v1 > 176) return [ref.trim().toUpperCase()];
-  const out: string[] = [];
-  for (let v = v1; v <= v2; v++) out.push(`${book}.${ch}.${v}`);
-  return out;
-}
-
-function isSingleVerseRef(ref: string): boolean {
-  return /^[1-3]?[A-Z]{2,3}\.\d+\.\d+$/.test(ref);
+function expandVerseRangeRef(ref: string): string[] {
+  const clean = ref.trim().toUpperCase();
+  if (!clean) return [];
+  if (clean.includes("-") || clean.includes("–")) {
+    const expanded = expandRefWasm(clean);
+    if (expanded.length > 0) return expanded;
+  }
+  return [clean];
 }
 
 /** Deterministic ASCII-sortable rank strings for flat/ordered outline rows. */
@@ -388,7 +372,7 @@ export function applyLeafMutations(
         const { style, customTag } = routeColorToLeafStyle(op.style);
         const tags: string[] = [];
         for (const t of op.tags ?? []) {
-          const nt = normalizeTag(t);
+          const nt = normalizeTagWasm(t);
           if (nt && !tags.includes(nt)) tags.push(nt);
         }
         if (customTag && !tags.includes(customTag)) tags.push(customTag);
@@ -454,7 +438,7 @@ export function applyLeafMutations(
       }
       case "mark.remove": {
         const removeSet = new Set(
-          op.refs.flatMap((r) => expandSameChapterVerseRange(r)),
+          op.refs.flatMap((r) => expandVerseRangeRef(r)),
         );
         const nextArtifacts: WorkerArtifact[] = [];
         for (const a of artifacts) {
@@ -463,7 +447,7 @@ export function applyLeafMutations(
             continue;
           }
           if (removeSet.has(a.ref)) continue;
-          const expanded = expandSameChapterVerseRange(a.ref);
+          const expanded = expandVerseRangeRef(a.ref);
           if (expanded.length > 1 && expanded.some((v) => removeSet.has(v))) {
             const remaining = expanded.filter((v) => !removeSet.has(v));
             for (const v of remaining) {
@@ -491,7 +475,7 @@ export function applyLeafMutations(
           const reqTags: string[] = [];
           if (op.tags !== undefined) {
             for (const t of op.tags) {
-              const nt = normalizeTag(t);
+              const nt = normalizeTagWasm(t);
               if (nt && !reqTags.includes(nt)) reqTags.push(nt);
             }
             reqTags.sort();
@@ -511,7 +495,7 @@ export function applyLeafMutations(
           const tags: string[] = [];
           if (op.tags !== undefined) {
             for (const t of op.tags) {
-              const nt = normalizeTag(t);
+              const nt = normalizeTagWasm(t);
               if (nt && !tags.includes(nt)) tags.push(nt);
             }
           } else if (existingNotes.length === 1) {
@@ -1002,11 +986,8 @@ export function projectUserSnapshot(input: {
     if (a.kind === "mark") {
       const ts = isoDateToMs(a.blame.date, fallbackTs);
       const color = leafStyleToRouteColor(a.style, a.tags);
-      const expanded = expandSameChapterVerseRange(a.ref);
+      const expanded = expandVerseRangeRef(a.ref);
       for (const verseRef of expanded) {
-        if (!isSingleVerseRef(verseRef) && expanded.length === 1) {
-          // Chapter/book mark still projects cleanly under its ref
-        }
         highlightsByVerse.set(verseRef, {
           ref: verseRef,
           color,

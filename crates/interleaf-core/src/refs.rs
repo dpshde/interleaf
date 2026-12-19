@@ -886,6 +886,8 @@ pub fn books_catalog_json() -> String {
         push_json_escaped(&mut out, b.code);
         out.push_str(",\"name\":");
         push_json_escaped(&mut out, b.name);
+        out.push_str(",\"short\":");
+        push_json_escaped(&mut out, b.short);
         out.push_str(",\"aliases\":[");
         for (ai, a) in b.aliases.iter().enumerate() {
             if ai > 0 {

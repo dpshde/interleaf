@@ -14,6 +14,7 @@ import { sha256B64u, validateOAuthClient } from "../worker/auth/clients";
 import type { DurableObjectNamespaceLike, DurableObjectStubLike, SqlStorageLike } from "../worker/auth/types";
 import { decryptBackupSecret, encryptBackupSecret, executeColdBackupPush } from "../worker/cold-backup";
 import { buildColdBackupCommitMessage, diffLeafForCommit } from "../worker/cold-backup-diff";
+import { applyLeafMutations, projectUserSnapshot } from "../worker/user-leaf-codec";
 import { UserLeafEngine } from "../worker/user-leaf";
 import { setWorkerWasmInstanceForTest } from "../worker/wasm";
 import workerDefault from "../worker/index";
@@ -2563,6 +2564,51 @@ async function run() {
     assert(
       badPathRes.status === 404 && badDepthRes.status === 404 && badExtRes.status === 404,
       `R2 library must reject path traversal, deep keys, and non-.leaf extensions (got ${badPathRes.status}/${badDepthRes.status}/${badExtRes.status})`,
+    );
+  }
+
+  // Cross-chapter verse range expansion, splitting, and tag normalization via Rust WASM
+  {
+    const baseSrc = 'title "Range Test"\nv11n eng\nby human:dylan\ndate 2026-12-19\n';
+    const marked = applyLeafMutations(
+      baseSrc,
+      [{ op: "mark.set", refs: ["ISA.52.13-53.2"], style: "gold", tags: ["  #Servant Song! ", "2026"] }],
+      { actor: "human:dylan", todayIso: "2026-12-19" },
+    );
+    assert(
+      marked.source.includes("#servant-song") && marked.source.includes("#t-2026"),
+      `applyLeafMutations must normalize tags via Rust WASM (got ${marked.source})`,
+    );
+    const snap = projectUserSnapshot({
+      userId: "u_range",
+      libraryName: "Range Test",
+      actor: "human:dylan",
+      rev: 1,
+      leafSource: marked.source,
+      sidecarEvents: [],
+    });
+    assert(
+      snap.highlights.length === 5 &&
+        snap.highlights.some((h) => h.ref === "ISA.52.15") &&
+        snap.highlights.some((h) => h.ref === "ISA.53.2"),
+      `projectUserSnapshot must expand cross-chapter mark ranges via Rust WASM (got ${snap.highlights.map((h) => h.ref).join(",")})`,
+    );
+    const split = applyLeafMutations(
+      marked.source,
+      [{ op: "mark.remove", refs: ["ISA.52.15"] }],
+      { actor: "human:dylan", todayIso: "2026-12-19" },
+    );
+    const snapAfter = projectUserSnapshot({
+      userId: "u_range",
+      libraryName: "Range Test",
+      actor: "human:dylan",
+      rev: 2,
+      leafSource: split.source,
+      sidecarEvents: [],
+    });
+    assert(
+      snapAfter.highlights.length === 4 && !snapAfter.highlights.some((h) => h.ref === "ISA.52.15"),
+      `mark.remove must split cross-chapter ranges via Rust WASM (got ${snapAfter.highlights.map((h) => h.ref).join(",")})`,
     );
   }
 

@@ -29,6 +29,7 @@ import {
   PRIMARY_LEAF_ID,
 } from "../core/leaf-merge";
 import { parseDocument } from "../core/parser";
+import { normalizeTag, tagFromFilename } from "../core/workspace";
 import {
   CopySkillFromUrl,
   CopyToClipboard,
@@ -126,19 +127,8 @@ export type ScriptImportExportMsgTag =
   | "CopySkillMd"
   | "SkillMdLoaded";
 
-function fallbackNormalizeTag(raw: string): string | null {
-  const cleaned = raw
-    .trim()
-    .replace(/^#+/, "")
-    .toLowerCase()
-    .replace(/[^a-z0-9_-]+/g, "-")
-    .replace(/^-+|-+$/g, "");
-  if (!cleaned) return null;
-  return /^[a-z]/.test(cleaned) ? `#${cleaned}` : `#t-${cleaned}`;
-}
-
 function parseImportTags(raw: string): string[] {
-  const norm = getStudyTools()?.normalizeTag ?? fallbackNormalizeTag;
+  const norm = getStudyTools()?.normalizeTag ?? normalizeTag;
   const out: string[] = [];
   for (const part of raw.split(/[\s,]+/)) {
     const t = norm(part);
@@ -922,10 +912,8 @@ export function renderPendingImportBar(
   const p = model.pendingImport;
   if (!p) return null;
   const activeTags = parseImportTags(p.tag);
-  const formatTag = p.format !== "leaf" ? (tools?.normalizeTag ?? fallbackNormalizeTag)(p.format) : null;
-  const fileTag = tools
-    ? tools.tagFromFilename(p.filename)
-    : fallbackNormalizeTag(p.filename.replace(/\.[^.]+$/, ""));
+  const formatTag = p.format !== "leaf" ? (tools?.normalizeTag ?? normalizeTag)(p.format) : null;
+  const fileTag = (tools?.tagFromFilename ?? tagFromFilename)(p.filename);
   const suggestedTags: Array<{ label: string; value: string; title: string }> = [
     { label: "No tag", value: "", title: "Omit import tag completely" },
   ];
@@ -1391,10 +1379,7 @@ export function renderMergeTab(h: Html.H<Msg>, model: Model, tools: StudyTools |
   const allFiles = listAllLeafFiles(PRIMARY_FILE_NAME, model.source, model.layers);
   const cfg = model.mergeConfig ?? defaultLeafMergeConfig(model.layers);
   const srcFile = allFiles.find((f) => f.id === cfg.sourceId) ?? allFiles[1] ?? allFiles[0];
-  const srcTag =
-    (tools?.tagFromFilename ?? ((n: string) => fallbackNormalizeTag(n.replace(/\.[^.]+$/, ""))))(
-      srcFile.name,
-    ) ?? "#import";
+  const srcTag = (tools?.tagFromFilename ?? tagFromFilename)(srcFile.name) ?? "#import";
 
   const preview = tools
     ? computeLeafMergePreview(PRIMARY_FILE_NAME, model.source, model.layers, cfg, tools)

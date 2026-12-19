@@ -1,0 +1,497 @@
+//! Transport-agnostic JSON bridge helpers shared by `interleaf-wasm` and `interleaf-ffi`.
+//!
+//! Keeps request parsing, response serialization, and cached search-engine lifecycle in one
+//! single-source module so WASM and C-FFI remain thin ABI shells with zero duplicated logic.
+
+use crate::atlas::{build_leaf_atlas_json, DEFAULT_ATLAS_MAX_PASSAGES};
+use crate::commit_diff::{
+    describe_leaf_commit, describe_leaf_commit_to_json, resolve_commit_message,
+};
+use crate::json::{
+    parse_json, push_json_escaped, push_json_str_array, push_json_usize, JsonVal,
+};
+use crate::parser::{
+    parse_document, parsed_document_from_json, validate_where_expr, ParsedDocument,
+};
+use crate::query::{
+    apply_tag_rules_with_corpus, computed_rule_marks_to_json, evaluate_query_with_index,
+    evaluate_rules_with_corpus, CorpusIndex,
+};
+use crate::refs::{
+    build_verse_range, compare_canonical_ref, expand_ref_to_verses, parse_ref,
+    parsed_ref_to_json, ref_in_scope,
+};
+use crate::search::{
+    parse_search_pack_json, search_error_json, ScriptureSearchEngine, SearchPack, SearchScratch,
+};
+use crate::workspace::{
+    combine_documents_to_source, has_semantic_leaf_changes, merge_documents, merge_leaf_for_sync,
+    normalize_tag, order_document, prepare_semantic_leaf_diff_pair, serialize_document,
+    CombineOptions, LeafSourceFile, OrderMode,
+};
+use std::cmp::Ordering;
+
+struct CachedSearchState {
+    engine: ScriptureSearchEngine,
+    scratch: SearchScratch,
+}
+
+/// Manages optional loaded `SearchPack` + lazily compiled `ScriptureSearchEngine` + reusable
+/// scratch buffers. Wrapped in `RefCell` by WASM and `Mutex` by C-FFI.
+#[derive(Default)]
+pub struct SearchEngineCache {
+    pack: Option<SearchPack>,
+    state: Option<CachedSearchState>,
+}
+
+impl SearchEngineCache {
+    pub const fn new() -> Self {
+        Self {
+            pack: None,
+            state: None,
+        }
+    }
+
+    /// Invalidates the compiled search index (call whenever the loaded corpus changes).
+    pub fn invalidate(&mut self) {
+        self.state = None;
+    }
+
+    /// Loads (or clears, when empty) a serialized `SearchPackV3` JSON payload.
+    pub fn load_pack_json(&mut self, raw: &str) -> String {
+        if raw.trim().is_empty() {
+            self.pack = None;
+            self.state = None;
+            return r#"{"ok":true,"v":0,"n":0}"#.to_string();
+        }
+        match parse_search_pack_json(raw) {
+            Ok(pack) => {
+                let v = pack.v as usize;
+                let n = pack.n;
+                self.pack = Some(pack);
+                self.state = None;
+                let mut out = String::with_capacity(48);
+                out.push_str("{\"ok\":true,\"v\":");
+                push_json_usize(&mut out, v);
+                out.push_str(",\"n\":");
+                push_json_usize(&mut out, n);
+                out.push('}');
+                out
+            }
+            Err(err) => {
+                let mut out = String::with_capacity(err.len() + 32);
+                out.push_str("{\"ok\":false,\"error\":");
+                push_json_escaped(&mut out, &err);
+                out.push('}');
+                out
+            }
+        }
+    }
+
+    /// Executes a deterministic Scripture search JSON request against `corpus`.
+    pub fn search_json(&mut self, corpus: Option<&CorpusIndex>, raw: &str) -> String {
+        let Ok(val) = parse_json(raw) else {
+            return search_error_json("Invalid search input JSON");
+        };
+        let query = val.get("query").and_then(JsonVal::as_str).unwrap_or("");
+        let active_tr = val
+            .get("activeTranslation")
+            .and_then(JsonVal::as_str)
+            .unwrap_or("BSB");
+        let limit = val
+            .get("limit")
+            .and_then(JsonVal::as_i64)
+            .unwrap_or(24)
+            .clamp(1, 50) as usize;
+        let ignore_book_hint = val
+            .get("ignoreBookHint")
+            .and_then(JsonVal::as_bool)
+            .unwrap_or(false);
+
+        let Some(corpus) = corpus else {
+            return search_error_json("Corpus not loaded");
+        };
+        if self.state.is_none() {
+            let engine = ScriptureSearchEngine::build(&corpus.verses, self.pack.as_ref());
+            // Once built against the full aligned 31,086-verse pack, free raw JSON pack RAM.
+            if engine.is_pack_aligned() && engine.doc_count() >= 30_000 {
+                self.pack = None;
+            }
+            let scratch = SearchScratch::new(engine.doc_count(), engine.label_count());
+            self.state = Some(CachedSearchState { engine, scratch });
+        }
+        let st = self.state.as_mut().unwrap();
+        st.engine
+            .search(
+                &corpus.verses,
+                query,
+                active_tr,
+                limit,
+                ignore_book_hint,
+                &mut st.scratch,
+            )
+            .to_json()
+    }
+}
+
+pub fn normalize_tag_str(raw: &str) -> String {
+    normalize_tag(raw).unwrap_or_default()
+}
+
+pub fn format_usize_json(n: usize) -> String {
+    let mut out = String::new();
+    push_json_usize(&mut out, n);
+    out
+}
+
+pub fn parse_source_files_from_array(arr: &[JsonVal]) -> Vec<LeafSourceFile> {
+    arr.iter()
+        .map(|f| LeafSourceFile {
+            name: f
+                .get("name")
+                .and_then(JsonVal::as_str)
+                .unwrap_or("study.leaf")
+                .to_string(),
+            source: f
+                .get("source")
+                .and_then(JsonVal::as_str)
+                .unwrap_or("")
+                .to_string(),
+        })
+        .collect()
+}
+
+pub fn parse_doc_from_request(val: &JsonVal) -> ParsedDocument {
+    if let Some(doc_val) = val.get("doc") {
+        parsed_document_from_json(doc_val)
+    } else if let Some(arr) = val.get("files").and_then(JsonVal::as_arr) {
+        let files = parse_source_files_from_array(arr);
+        merge_documents(&files)
+    } else {
+        let src = val.get("source").and_then(JsonVal::as_str).unwrap_or("");
+        parse_document(src)
+    }
+}
+
+pub fn merge_documents_json(raw: &str) -> String {
+    let Ok(val) = parse_json(raw) else {
+        return parse_document("").to_json();
+    };
+    let files = val
+        .as_arr()
+        .or_else(|| val.get("files").and_then(JsonVal::as_arr))
+        .map(|arr| parse_source_files_from_array(arr))
+        .unwrap_or_default();
+    merge_documents(&files).to_json()
+}
+
+pub fn validate_where_result(expr: &str) -> String {
+    match validate_where_expr(expr) {
+        Ok(()) => String::new(),
+        Err(e) => e,
+    }
+}
+
+pub fn evaluate_query_json(raw: &str, corpus: Option<&CorpusIndex>) -> String {
+    let Ok(val) = parse_json(raw) else {
+        return r#"{"ok":false,"error":"Invalid query input JSON","target":"artifacts","groupBy":null,"orderBy":null,"limit":null,"total":0,"totalBeforeLimit":0,"count":0,"items":[]}"#
+            .to_string();
+    };
+    let query = val.get("query").and_then(JsonVal::as_str).unwrap_or("");
+    let active_tr = val
+        .get("activeTranslation")
+        .and_then(JsonVal::as_str)
+        .unwrap_or("BSB");
+    let include_computed = val
+        .get("includeComputedRules")
+        .and_then(JsonVal::as_bool)
+        .unwrap_or(false);
+    let doc = parse_doc_from_request(&val);
+    evaluate_query_with_index(query, &doc, active_tr, corpus, include_computed).to_json()
+}
+
+pub fn evaluate_rules_json(raw: &str, corpus: Option<&CorpusIndex>) -> String {
+    let Ok(val) = parse_json(raw) else {
+        return "[]".to_string();
+    };
+    let active_tr = val
+        .get("activeTranslation")
+        .and_then(JsonVal::as_str)
+        .unwrap_or("BSB");
+    let doc = parse_doc_from_request(&val);
+    let marks = evaluate_rules_with_corpus(&doc, active_tr, corpus);
+    computed_rule_marks_to_json(&marks)
+}
+
+pub fn apply_tag_rules_json(raw: &str, corpus: Option<&CorpusIndex>) -> String {
+    let Ok(val) = parse_json(raw) else {
+        return parse_document("").to_json();
+    };
+    let active_tr = val
+        .get("activeTranslation")
+        .and_then(JsonVal::as_str)
+        .unwrap_or("BSB");
+    let doc = parse_doc_from_request(&val);
+    apply_tag_rules_with_corpus(&doc, active_tr, corpus).to_json()
+}
+
+pub fn parse_ref_json(raw: &str) -> String {
+    match parse_ref(raw) {
+        Some(p) => parsed_ref_to_json(&p),
+        None => "null".to_string(),
+    }
+}
+
+pub fn expand_ref_json(raw: &str) -> String {
+    let verses = expand_ref_to_verses(raw);
+    let mut out = String::with_capacity(verses.len() * 12 + 4);
+    push_json_str_array(&mut out, &verses);
+    out
+}
+
+pub fn ref_in_scope_json(raw: &str) -> &'static str {
+    let Ok(val) = parse_json(raw) else {
+        return "0";
+    };
+    let r = val.get("ref").and_then(JsonVal::as_str).unwrap_or("");
+    let s = val.get("scope").and_then(JsonVal::as_str).unwrap_or("");
+    if ref_in_scope(r, s) { "1" } else { "0" }
+}
+
+pub fn compare_canonical_ref_json(raw: &str) -> &'static str {
+    let Ok(val) = parse_json(raw) else {
+        return "0";
+    };
+    let a = val.get("a").and_then(JsonVal::as_str).unwrap_or("");
+    let b = val.get("b").and_then(JsonVal::as_str).unwrap_or("");
+    match compare_canonical_ref(a, b) {
+        Ordering::Less => "-1",
+        Ordering::Equal => "0",
+        Ordering::Greater => "1",
+    }
+}
+
+pub fn build_verse_range_json(raw: &str) -> String {
+    let Ok(val) = parse_json(raw) else {
+        return r#"{"canonical":"","verses":[]}"#.to_string();
+    };
+    let anchor = val.get("anchor").and_then(JsonVal::as_str).unwrap_or("");
+    let focus = val.get("focus").and_then(JsonVal::as_str).unwrap_or("");
+    let (canonical, verses) = build_verse_range(anchor, focus);
+    let mut out = String::with_capacity(verses.len() * 12 + 48);
+    out.push_str("{\"canonical\":");
+    push_json_escaped(&mut out, &canonical);
+    out.push_str(",\"verses\":");
+    push_json_str_array(&mut out, &verses);
+    out.push('}');
+    out
+}
+
+pub fn has_semantic_leaf_changes_json(raw: &str) -> &'static str {
+    let Ok(val) = parse_json(raw) else {
+        return "1";
+    };
+    let before = val.get("before").and_then(JsonVal::as_str).unwrap_or("");
+    let after = val.get("after").and_then(JsonVal::as_str).unwrap_or("");
+    if has_semantic_leaf_changes(before, after) { "1" } else { "0" }
+}
+
+pub fn prepare_semantic_leaf_diff_pair_json(raw: &str) -> String {
+    let Ok(val) = parse_json(raw) else {
+        return r#"{"before":"","after":""}"#.to_string();
+    };
+    let before = val.get("before").and_then(JsonVal::as_str).unwrap_or("");
+    let after = val.get("after").and_then(JsonVal::as_str).unwrap_or("");
+    let (b, a) = prepare_semantic_leaf_diff_pair(before, after);
+    let mut out = String::with_capacity(b.len() + a.len() + 32);
+    out.push_str("{\"before\":");
+    push_json_escaped(&mut out, &b);
+    out.push_str(",\"after\":");
+    push_json_escaped(&mut out, &a);
+    out.push('}');
+    out
+}
+
+pub fn describe_leaf_commit_json(raw: &str) -> String {
+    let Ok(val) = parse_json(raw) else {
+        let empty = describe_leaf_commit(Some(""), "", "study.leaf");
+        return describe_leaf_commit_to_json(&empty);
+    };
+    let before = val.get("before").and_then(JsonVal::as_str);
+    let after = val.get("after").and_then(JsonVal::as_str).unwrap_or("");
+    let path = val
+        .get("path")
+        .and_then(JsonVal::as_str)
+        .unwrap_or("study.leaf");
+    let desc = describe_leaf_commit(before, after, path);
+    describe_leaf_commit_to_json(&desc)
+}
+
+pub fn resolve_commit_message_json(raw: &str) -> String {
+    let Ok(val) = parse_json(raw) else {
+        return "Update study.leaf".to_string();
+    };
+    let before = val.get("before").and_then(JsonVal::as_str);
+    let after = val.get("after").and_then(JsonVal::as_str).unwrap_or("");
+    let explicit = val.get("message").and_then(JsonVal::as_str);
+    let path = val
+        .get("path")
+        .and_then(JsonVal::as_str)
+        .unwrap_or("study.leaf");
+    let include_body = val
+        .get("includeBody")
+        .and_then(JsonVal::as_bool)
+        .unwrap_or(false);
+    resolve_commit_message(before, after, explicit, path, include_body)
+}
+
+pub fn serialize_document_json(raw: &str) -> String {
+    let Ok(val) = parse_json(raw) else {
+        return String::new();
+    };
+    serialize_document(&parsed_document_from_json(&val))
+}
+
+pub fn order_document_json(raw: &str) -> String {
+    let Ok(val) = parse_json(raw) else {
+        return String::new();
+    };
+    let src = val.get("source").and_then(JsonVal::as_str).unwrap_or("");
+    let mode_str = val.get("mode").and_then(JsonVal::as_str).unwrap_or("recent");
+    let mode = OrderMode::parse(mode_str).unwrap_or(OrderMode::Recent);
+    order_document(src, mode)
+}
+
+pub fn combine_documents_json(raw: &str) -> String {
+    let Ok(val) = parse_json(raw) else {
+        return r#"{"source":"","added":0,"skippedDuplicates":0,"filesMerged":0}"#.to_string();
+    };
+    let files = val
+        .get("files")
+        .and_then(JsonVal::as_arr)
+        .map(|arr| parse_source_files_from_array(arr))
+        .unwrap_or_default();
+    let opts_val = val.get("options");
+    let opts = CombineOptions {
+        title: opts_val
+            .and_then(|o| o.get("title"))
+            .and_then(JsonVal::as_str)
+            .map(str::to_string),
+        by: opts_val
+            .and_then(|o| o.get("by"))
+            .and_then(JsonVal::as_str)
+            .map(str::to_string),
+        date: opts_val
+            .and_then(|o| o.get("date"))
+            .and_then(JsonVal::as_str)
+            .map(str::to_string),
+        extra_tags: opts_val
+            .and_then(|o| o.get("extraTags"))
+            .and_then(JsonVal::as_arr)
+            .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+            .unwrap_or_default(),
+        tag_from_filename: opts_val
+            .and_then(|o| o.get("tagFromFilename"))
+            .and_then(JsonVal::as_bool)
+            .unwrap_or(false),
+        dedupe: opts_val
+            .and_then(|o| o.get("dedupe"))
+            .and_then(JsonVal::as_bool)
+            .unwrap_or(true),
+        order: opts_val
+            .and_then(|o| o.get("order"))
+            .and_then(JsonVal::as_str)
+            .and_then(OrderMode::parse)
+            .unwrap_or(OrderMode::Canonical),
+    };
+    let res = combine_documents_to_source(&files, &opts);
+    let mut json = String::with_capacity(res.source.len() + 128);
+    json.push_str("{\"source\":");
+    push_json_escaped(&mut json, &res.source);
+    json.push_str(",\"added\":");
+    push_json_usize(&mut json, res.added);
+    json.push_str(",\"skippedDuplicates\":");
+    push_json_usize(&mut json, res.skipped_duplicates);
+    json.push_str(",\"filesMerged\":");
+    push_json_usize(&mut json, res.files_merged);
+    json.push('}');
+    json
+}
+
+pub fn merge_leaf_for_sync_json(raw: &str) -> String {
+    let Ok(val) = parse_json(raw) else {
+        return r#"{"merged":"","changed":false,"strategy":"identical","stats":{"keptLocal":0,"keptRemote":0,"respectedDeletions":0}}"#
+            .to_string();
+    };
+    let local = val
+        .get("localSource")
+        .and_then(JsonVal::as_str)
+        .unwrap_or("");
+    let remote = val
+        .get("remoteSource")
+        .and_then(JsonVal::as_str)
+        .unwrap_or("");
+    let base = val.get("baseSource").and_then(JsonVal::as_str);
+    let res = merge_leaf_for_sync(local, remote, base);
+    let mut json = String::with_capacity(res.merged.len() + 192);
+    json.push_str("{\"merged\":");
+    push_json_escaped(&mut json, &res.merged);
+    json.push_str(",\"changed\":");
+    json.push_str(if res.changed { "true" } else { "false" });
+    json.push_str(",\"strategy\":");
+    push_json_escaped(&mut json, res.strategy);
+    json.push_str(",\"stats\":{\"keptLocal\":");
+    push_json_usize(&mut json, res.stats.kept_local);
+    json.push_str(",\"keptRemote\":");
+    push_json_usize(&mut json, res.stats.kept_remote);
+    json.push_str(",\"respectedDeletions\":");
+    push_json_usize(&mut json, res.stats.respected_deletions);
+    json.push_str("}}");
+    json
+}
+
+pub fn build_leaf_atlas_request_json(raw: &str) -> String {
+    if raw.trim_start().starts_with('{') {
+        if let Ok(val) = parse_json(raw) {
+            if let Some(src) = val.get("source").and_then(JsonVal::as_str) {
+                let max_p = val
+                    .get("maxPassages")
+                    .and_then(JsonVal::as_i64)
+                    .map(|n| n.max(0) as usize)
+                    .unwrap_or(DEFAULT_ATLAS_MAX_PASSAGES);
+                return build_leaf_atlas_json(src, max_p);
+            }
+        }
+    }
+    build_leaf_atlas_json(raw, DEFAULT_ATLAS_MAX_PASSAGES)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bridge_json_roundtrips_and_fallbacks() {
+        assert_eq!(ref_in_scope_json(r#"{"ref":"ROM.8.1","scope":"ROM.8"}"#), "1");
+        assert_eq!(ref_in_scope_json("not json"), "0");
+        assert_eq!(compare_canonical_ref_json(r#"{"a":"GEN.1.1","b":"REV.22.21"}"#), "-1");
+        assert_eq!(compare_canonical_ref_json("bad"), "0");
+        assert_eq!(expand_ref_json("ROM.8.1-2"), r#"["ROM.8.1","ROM.8.2"]"#);
+        assert_eq!(parse_ref_json("bogus"), "null");
+        assert!(parse_ref_json("Rom 8:1").contains("\"ROM.8.1\""));
+        assert!(build_verse_range_json(r#"{"anchor":"ROM.8.3","focus":"ROM.8.1"}"#).contains("\"ROM.8.1-3\""));
+        assert_eq!(has_semantic_leaf_changes_json("bad"), "1");
+        assert_eq!(
+            has_semantic_leaf_changes_json(r#"{"before":"by human:d\n@ROM.8.1\n  mark gold #b #a\n","after":"by human:d\n@ROM.8.1\n  mark gold #a #b\n"}"#),
+            "0"
+        );
+        assert!(describe_leaf_commit_json("bad").contains("\"counts\":{"));
+        assert_eq!(resolve_commit_message_json("bad"), "Update study.leaf");
+        assert!(evaluate_query_json("bad", None).contains("\"ok\":false"));
+        assert_eq!(evaluate_rules_json("bad", None), "[]");
+
+        let mut cache = SearchEngineCache::new();
+        assert_eq!(cache.load_pack_json(""), r#"{"ok":true,"v":0,"n":0}"#);
+        assert!(cache.search_json(None, r#"{"query":"grace"}"#).contains("Corpus not loaded"));
+    }
+}

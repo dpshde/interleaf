@@ -106,11 +106,63 @@ type Diagnostic struct {
 // Document is the complete parsed `.leaf` AST.
 type Document struct {
 	Rev         int          `json:"rev,omitempty"`
+	Raw         string       `json:"-"`
 	Header      Header       `json:"header"`
 	Artifacts   []Artifact   `json:"artifacts"`
 	Chains      []Chain      `json:"chains"`
 	Rules       []Rule       `json:"rules"`
 	Diagnostics []Diagnostic `json:"diagnostics"`
+}
+
+// Source returns the document's original `.leaf` text when available (preserving
+// user comments and formatting), falling back to canonical WASM serialization.
+func (d *Document) Source() string {
+	if d == nil {
+		return ""
+	}
+	if d.Raw != "" {
+		return d.Raw
+	}
+	return Format(d)
+}
+
+// BookCatalogEntry mirrors one canonical book from Rust `wasm_books_catalog`.
+type BookCatalogEntry struct {
+	Code       string   `json:"code"`
+	Name       string   `json:"name"`
+	Short      string   `json:"short"`
+	Aliases    []string `json:"aliases"`
+	Testament  string   `json:"testament"`
+	Section    string   `json:"section"`
+	Sections   []string `json:"sections"`
+	Chapters   int      `json:"chapters"`
+	Order      int      `json:"order"`
+	CatholicDC bool     `json:"catholicDc"`
+}
+
+// ParsedRef mirrors the validated canonical reference returned by Rust `wasm_parse_ref`.
+type ParsedRef struct {
+	Book       string `json:"book"`
+	Chapter    *int   `json:"chapter"`
+	VerseStart *int   `json:"verseStart"`
+	EndChapter *int   `json:"endChapter"`
+	VerseEnd   *int   `json:"verseEnd"`
+	Canonical  string `json:"canonical"`
+}
+
+// SyncMergeStats reports item counts from Rust's 2-way/3-way semantic `.leaf` merge.
+type SyncMergeStats struct {
+	KeptLocal          int `json:"keptLocal"`
+	KeptRemote         int `json:"keptRemote"`
+	RespectedDeletions int `json:"respectedDeletions"`
+}
+
+// SyncMergeResult is returned by `MergeLeafForSync`.
+type SyncMergeResult struct {
+	Merged   string         `json:"merged"`
+	Changed  bool           `json:"changed"`
+	Strategy string         `json:"strategy"`
+	Stats    SyncMergeStats `json:"stats"`
 }
 
 // Stats summarizes artifact and provenance counts for quick display.
@@ -349,6 +401,7 @@ func Parse(source string) *Document {
 			}},
 		}
 	}
+	doc.Raw = source
 	return &doc
 }
 
@@ -784,82 +837,48 @@ func ExportJSON(source string) string {
 	return out
 }
 
-// UnionMerge adds non-duplicate artifacts, chains, and rules from fragment into base,
-// always preserving base's header (`title`, `v11n`, `by`, `date`).
+// MergeLeafForSync executes Rust's semantic 2-way union or 3-way `.leaf` merge,
+// preserving comments, block order, and header metadata from localSource.
+func MergeLeafForSync(localSource, remoteSource, baseSource string) (SyncMergeResult, error) {
+	var basePtr *string
+	if baseSource != "" {
+		basePtr = &baseSource
+	}
+	payload, err := json.Marshal(struct {
+		LocalSource  string  `json:"localSource"`
+		RemoteSource string  `json:"remoteSource"`
+		BaseSource   *string `json:"baseSource"`
+	}{LocalSource: localSource, RemoteSource: remoteSource, BaseSource: basePtr})
+	if err != nil {
+		return SyncMergeResult{}, err
+	}
+	out, err := callWasm("wasm_merge_leaf_for_sync", string(payload))
+	if err != nil {
+		return SyncMergeResult{}, err
+	}
+	var res SyncMergeResult
+	if err := json.Unmarshal([]byte(out), &res); err != nil {
+		return SyncMergeResult{}, fmt.Errorf("decode merge result: %w", err)
+	}
+	return res, nil
+}
+
+// UnionMerge adds non-duplicate artifacts, chains, and rules from fragment into base
+// via Rust's single-source `wasm_merge_leaf_for_sync`, preserving base's header and comments.
 func UnionMerge(base, fragment *Document) (*Document, int) {
-	out := Clone(base)
+	if base == nil {
+		base = NewEmpty("", "human:reader")
+	}
 	if fragment == nil {
-		return out, 0
+		return Clone(base), 0
 	}
-	seen := make(map[string]bool, len(out.Artifacts))
-	for _, a := range out.Artifacts {
-		if a.Kind == "xref" && strings.HasPrefix(a.ID, "chain:") {
-			continue
-		}
-		seen[artifactKey(a)] = true
+	res, err := MergeLeafForSync(base.Source(), fragment.Source(), "")
+	if err != nil {
+		return Clone(base), 0
 	}
-	added := 0
-	for _, a := range fragment.Artifacts {
-		if a.Kind == "xref" && strings.HasPrefix(a.ID, "chain:") {
-			continue
-		}
-		k := artifactKey(a)
-		if seen[k] {
-			continue
-		}
-		seen[k] = true
-		out.Artifacts = append(out.Artifacts, a)
-		added++
-	}
-	seenChains := make(map[string]bool, len(out.Chains))
-	for _, c := range out.Chains {
-		seenChains[c.Name+"|"+strings.Join(c.Refs, "->")] = true
-	}
-	for _, c := range fragment.Chains {
-		k := c.Name + "|" + strings.Join(c.Refs, "->")
-		if seenChains[k] {
-			continue
-		}
-		seenChains[k] = true
-		out.Chains = append(out.Chains, c)
-		added++
-	}
-	seenRules := make(map[string]bool, len(out.Rules))
-	for _, r := range out.Rules {
-		seenRules[r.Name+"|"+r.WhereExpr] = true
-	}
-	for _, r := range fragment.Rules {
-		k := r.Name + "|" + r.WhereExpr
-		if seenRules[k] {
-			continue
-		}
-		seenRules[k] = true
-		out.Rules = append(out.Rules, r)
-		added++
-	}
-	return out, added
-}
-
-func artifactKey(a Artifact) string {
-	switch a.Kind {
-	case "mark":
-		return fmt.Sprintf("mark|%s|%s|%s|%s|%s", a.Ref, a.Style, derefStr(a.Quote), derefStr(a.TR), a.Blame.By)
-	case "note":
-		return fmt.Sprintf("note|%s|%s|%s", a.Ref, strings.TrimSpace(a.Text), a.Blame.By)
-	case "xref":
-		return fmt.Sprintf("xref|%s|%v|%s|%s|%s", a.From, a.Bidirectional, a.To, a.Rel, a.Blame.By)
-	case "read":
-		return fmt.Sprintf("read|%s|%s|%s|%s|%s", a.Ref, a.Date, derefStr(a.Plan), derefStr(a.TR), a.Blame.By)
-	default:
-		return a.Kind + "|" + a.ID
-	}
-}
-
-func derefStr(p *string) string {
-	if p == nil {
-		return ""
-	}
-	return *p
+	merged := Parse(res.Merged)
+	merged.Rev = base.Rev
+	return merged, res.Stats.KeptRemote
 }
 
 // Clone returns a deep copy of a Document.
@@ -879,40 +898,153 @@ func Clone(doc *Document) *Document {
 	return &cp
 }
 
-// VerifyArtifact stamps `verified human:<id> YYYY-MM-DD` onto an AI-proposed artifact
-// while strictly preserving its original `by ai:...` authorship.
-func VerifyArtifact(doc *Document, artifactID, humanActor, todayISO string) (*Document, bool) {
-	if !strings.HasPrefix(humanActor, "human:") {
-		humanActor = "human:" + strings.TrimPrefix(strings.TrimSpace(humanActor), "human:")
+// VerifyLine stamps `verified human:<id> YYYY-MM-DD` onto 1-based lineNum in source
+// via Rust `wasm_apply_mutation` ("verifyLine"), preserving comments and layout.
+func VerifyLine(source string, lineNum int, verifier, todayISO string) string {
+	if !strings.HasPrefix(verifier, "human:") {
+		verifier = "human:" + strings.TrimPrefix(strings.TrimSpace(verifier), "human:")
 	}
 	if todayISO == "" {
 		todayISO = time.Now().UTC().Format("2006-01-02")
 	}
-	out := Clone(doc)
-	for i := range out.Artifacts {
-		a := &out.Artifacts[i]
-		if a.ID == artifactID && a.IsProposed() {
-			vb := humanActor
-			vd := todayISO
-			a.Blame.Status = "verified"
-			a.Blame.VerifiedBy = &vb
-			a.Blame.VerifiedDate = &vd
-			return out, true
-		}
+	payload, err := json.Marshal(struct {
+		Op       string `json:"op"`
+		Source   string `json:"source"`
+		LineNum  int    `json:"lineNum"`
+		Verifier string `json:"verifier"`
+		Date     string `json:"date"`
+	}{
+		Op:       "verifyLine",
+		Source:   source,
+		LineNum:  lineNum,
+		Verifier: verifier,
+		Date:     todayISO,
+	})
+	if err != nil {
+		return source
 	}
-	return out, false
+	out, err := callWasm("wasm_apply_mutation", string(payload))
+	if err != nil || out == "" {
+		return source
+	}
+	return out
 }
 
-// DeleteArtifact removes a single artifact by ID.
-func DeleteArtifact(doc *Document, artifactID string) (*Document, bool) {
-	out := Clone(doc)
-	for i := range out.Artifacts {
-		if out.Artifacts[i].ID == artifactID {
-			out.Artifacts = append(out.Artifacts[:i], out.Artifacts[i+1:]...)
-			return out, true
+// DeleteLines deletes 1-based lines [startLine..endLine] (and prunes empty `@REF` headers)
+// via Rust `wasm_apply_mutation` ("deleteLines"), preserving comments and layout.
+func DeleteLines(source string, startLine, endLine int) string {
+	if endLine < startLine {
+		endLine = startLine
+	}
+	payload, err := json.Marshal(struct {
+		Op        string `json:"op"`
+		Source    string `json:"source"`
+		StartLine int    `json:"startLine"`
+		EndLine   int    `json:"endLine"`
+	}{
+		Op:        "deleteLines",
+		Source:    source,
+		StartLine: startLine,
+		EndLine:   endLine,
+	})
+	if err != nil {
+		return source
+	}
+	out, err := callWasm("wasm_apply_mutation", string(payload))
+	if err != nil {
+		return source
+	}
+	return out
+}
+
+func resolveArtifactLineRange(doc *Document, target Artifact) (string, int, int, bool) {
+	if doc.Raw != "" && target.Line > 0 {
+		end := target.EndLine
+		if end < target.Line {
+			end = target.Line
+		}
+		return doc.Raw, target.Line, end, true
+	}
+	src := Format(doc)
+	reparsed := Parse(src)
+	for _, a := range reparsed.Artifacts {
+		if a.Kind != target.Kind || a.PrimaryRef() != target.PrimaryRef() || a.Blame.By != target.Blame.By {
+			continue
+		}
+		switch target.Kind {
+		case "note":
+			if strings.TrimSpace(a.Text) != strings.TrimSpace(target.Text) {
+				continue
+			}
+		case "mark":
+			if a.Style != target.Style {
+				continue
+			}
+		case "xref":
+			if a.To != target.To || a.Rel != target.Rel {
+				continue
+			}
+		case "read":
+			if a.Date != target.Date {
+				continue
+			}
+		}
+		end := a.EndLine
+		if end < a.Line {
+			end = a.Line
+		}
+		return src, a.Line, end, a.Line > 0
+	}
+	return "", 0, 0, false
+}
+
+// VerifyArtifact stamps `verified human:<id> YYYY-MM-DD` onto an AI-proposed artifact
+// via Rust `wasm_apply_mutation` ("verifyLine"), strictly preserving `by ai:...` attribution
+// and surrounding comments.
+func VerifyArtifact(doc *Document, artifactID, humanActor, todayISO string) (*Document, bool) {
+	if doc == nil {
+		return NewEmpty("", "human:reader"), false
+	}
+	for _, a := range doc.Artifacts {
+		if a.ID == artifactID && a.IsProposed() {
+			src, line, _, ok := resolveArtifactLineRange(doc, a)
+			if !ok {
+				return Clone(doc), false
+			}
+			nextRaw := VerifyLine(src, line, humanActor, todayISO)
+			if nextRaw == src {
+				return Clone(doc), false
+			}
+			nextDoc := Parse(nextRaw)
+			nextDoc.Rev = doc.Rev
+			return nextDoc, true
 		}
 	}
-	return out, false
+	return Clone(doc), false
+}
+
+// DeleteArtifact removes a single artifact by ID via Rust `wasm_apply_mutation` ("deleteLines"),
+// preserving comments and pruning empty `@REF` blocks.
+func DeleteArtifact(doc *Document, artifactID string) (*Document, bool) {
+	if doc == nil {
+		return NewEmpty("", "human:reader"), false
+	}
+	for _, a := range doc.Artifacts {
+		if a.ID == artifactID {
+			src, startLine, endLine, ok := resolveArtifactLineRange(doc, a)
+			if !ok {
+				return Clone(doc), false
+			}
+			nextRaw := DeleteLines(src, startLine, endLine)
+			if nextRaw == src {
+				return Clone(doc), false
+			}
+			nextDoc := Parse(nextRaw)
+			nextDoc.Rev = doc.Rev
+			return nextDoc, true
+		}
+	}
+	return Clone(doc), false
 }
 
 // BuildFragment creates a standalone `.leaf` fragment suitable for `PATCH /v1/leaf` or local UnionMerge.
@@ -938,28 +1070,69 @@ func NormalizeRef(raw string) string {
 	return strings.ToUpper(strings.TrimSpace(raw))
 }
 
-// NormalizeTag normalizes a raw tag into a valid lowercase `.leaf` `#tag` matching Rust `normalize_tag`.
+// NormalizeTag normalizes a raw tag into a valid lowercase `.leaf` `#tag` via Rust WASM.
 func NormalizeTag(raw string) string {
-	trimmed := strings.TrimLeft(strings.TrimSpace(raw), "#")
-	var b strings.Builder
-	lastDash := false
-	for _, r := range strings.ToLower(trimmed) {
-		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_' || r == '-' {
-			b.WriteRune(r)
-			lastDash = false
-		} else if !lastDash && b.Len() > 0 {
-			b.WriteByte('-')
-			lastDash = true
-		}
-	}
-	clean := strings.Trim(b.String(), "-")
-	if clean == "" {
+	out, err := callWasm("wasm_normalize_tag", raw)
+	if err != nil {
 		return ""
 	}
-	if clean[0] >= 'a' && clean[0] <= 'z' {
-		return "#" + clean
+	return out
+}
+
+var (
+	booksCatalogOnce sync.Once
+	booksCatalogData []BookCatalogEntry
+)
+
+// BooksCatalog returns the canonical 85-book catalog (66 Protestant + 19 USFM 3.0 DC)
+// from Rust `wasm_books_catalog`.
+func BooksCatalog() []BookCatalogEntry {
+	booksCatalogOnce.Do(func() {
+		out, err := callWasm("wasm_books_catalog", "")
+		if err != nil || out == "" {
+			return
+		}
+		var entries []BookCatalogEntry
+		if err := json.Unmarshal([]byte(out), &entries); err == nil {
+			booksCatalogData = entries
+		}
+	})
+	return booksCatalogData
+}
+
+// ParseRef parses any canonical or natural human Scripture reference via Rust `wasm_parse_ref`.
+func ParseRef(raw string) (ParsedRef, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ParsedRef{}, false
 	}
-	return "#t-" + clean
+	out, err := callWasm("wasm_parse_ref", trimmed)
+	if err != nil || out == "" || out == "null" {
+		return ParsedRef{}, false
+	}
+	var pr ParsedRef
+	if err := json.Unmarshal([]byte(out), &pr); err != nil || pr.Book == "" {
+		return ParsedRef{}, false
+	}
+	return pr, true
+}
+
+// ExpandRef expands any canonical or human Scripture reference into ordered verse refs
+// using Rust's Paratext `eng.vrs` versification table (`wasm_expand_ref`).
+func ExpandRef(raw string) []string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil
+	}
+	out, err := callWasm("wasm_expand_ref", trimmed)
+	if err != nil || out == "" {
+		return nil
+	}
+	var verses []string
+	if err := json.Unmarshal([]byte(out), &verses); err != nil {
+		return nil
+	}
+	return verses
 }
 
 // HumanRef formats an OSIS reference (`ROM.8.28-30` -> `Romans 8:28–30`,

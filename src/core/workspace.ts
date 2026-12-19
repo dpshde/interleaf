@@ -41,15 +41,9 @@ export interface CombineResult {
 }
 
 export function normalizeTag(raw: string): string | null {
-  const cleaned = raw
-    .trim()
-    .replace(/^#+/, "")
-    .toLowerCase()
-    .replace(/[^a-z0-9_-]+/g, "-")
-    .replace(/^-+|-+$/g, "");
-  if (!cleaned) return null;
-  const prefixed = /^[a-z]/.test(cleaned) ? cleaned : `t-${cleaned}`;
-  return `#${prefixed}`;
+  if (!raw.trim()) return null;
+  const out = callWasm("wasm_normalize_tag", raw);
+  return out || null;
 }
 
 export function tagFromFilename(filename: string): string | null {

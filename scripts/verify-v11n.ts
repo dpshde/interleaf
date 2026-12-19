@@ -114,8 +114,9 @@ for (const forbidden of ["func partitionSegments", "func splitTrailingBracket"])
 }
 const tsWorkspace = readRepoFile("src/core/workspace.ts");
 assert(
-  !tsWorkspace.includes("function canonicalizeForSemanticDiff"),
-  "src/core/workspace.ts must delegate semantic diffing to Rust WASM (no duplicate canonicalizeForSemanticDiff)",
+  !tsWorkspace.includes("function canonicalizeForSemanticDiff") &&
+    tsWorkspace.includes(`callWasm("wasm_normalize_tag"`),
+  "src/core/workspace.ts must delegate semantic diffing & tag normalization to Rust WASM",
 );
 const tsComplete = readRepoFile("src/core/complete.ts");
 for (const forbidden of [
@@ -163,6 +164,39 @@ assert(
   !landingTs.includes("function mergeLeafSource") && landingTs.includes("mergeLeafForSync"),
   "src/landing/landing-page.ts must delegate .leaf import merging to Rust WASM mergeLeafForSync (no duplicate mergeLeafSource)",
 );
+
+// 5a. No duplicated canon tables, ref regex parsers, tag normalizers, or merge logic in Go CLI or Worker.
+const cliDocGo = readRepoFile("cli/leaf/doc.go");
+for (const forbidden of ["var BookNames", "func artifactKey("]) {
+  assert(
+    !cliDocGo.includes(forbidden),
+    `cli/leaf/doc.go must delegate canon/merge/tag logic to Rust WASM (found '${forbidden}')`,
+  );
+}
+assert(
+  cliDocGo.includes(`callWasm("wasm_normalize_tag"`) &&
+    cliDocGo.includes(`callWasm("wasm_merge_leaf_for_sync"`),
+  "cli/leaf/doc.go must delegate NormalizeTag and UnionMerge to Rust WASM",
+);
+const cliBibleGo = readRepoFile("cli/internal/bible/bible.go");
+for (const forbidden of [
+  "var Books = []BookMeta",
+  "reNaturalPassage",
+  "reSpanPassage",
+  "func resolveBookAlias",
+]) {
+  assert(
+    !cliBibleGo.includes(forbidden),
+    `cli/internal/bible/bible.go must delegate canon catalog & passage ref parsing to Rust WASM (found '${forbidden}')`,
+  );
+}
+const workerCodecTs = readRepoFile("worker/user-leaf-codec.ts");
+for (const forbidden of ["function expandSameChapterVerseRange", "function normalizeTag("]) {
+  assert(
+    !workerCodecTs.includes(forbidden),
+    `worker/user-leaf-codec.ts must delegate BCV expansion & tag normalization to Rust WASM (found '${forbidden}')`,
+  );
+}
 
 // 5b. SwiftUI Release guard: SWIFT_REFLECTION_METADATA_LEVEL = none breaks @State/@Environment/@Namespace in Release builds.
 for (const rel of ["scripts/generate-ios-xcodeproj.py", "ios/Interleaf.xcodeproj/project.pbxproj"]) {

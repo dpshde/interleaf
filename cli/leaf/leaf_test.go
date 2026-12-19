@@ -84,8 +84,8 @@ func TestUnionMergePreservesHeaderAndDedupes(t *testing.T) {
 	if added != 1 {
 		t.Fatalf("expected 1 added artifact (deduped GEN.1 read), got %d", added)
 	}
-	if derefStr(merged.Header.Title) != "Heirloom Study" {
-		t.Fatalf("header title lost: %q", derefStr(merged.Header.Title))
+	if merged.Header.Title == nil || *merged.Header.Title != "Heirloom Study" {
+		t.Fatalf("header title lost: %v", merged.Header.Title)
 	}
 	if merged.Summary().Marks != 2 {
 		t.Fatalf("expected 2 marks after merge, got %d", merged.Summary().Marks)
@@ -278,5 +278,41 @@ func TestWasmBackedHumanRefAndScope(t *testing.T) {
 	}
 	if !RefInScope("ISA.52.13-53.12", "ISA.53") {
 		t.Fatalf("expected ISA.52.13-53.12 to be in scope ISA.53")
+	}
+	if got := NormalizeTag("  #Grace & Peace! "); got != "#grace-peace" {
+		t.Fatalf("NormalizeTag = %q, want #grace-peace", got)
+	}
+	if got := NormalizeTag("2026"); got != "#t-2026" {
+		t.Fatalf("NormalizeTag numeric = %q, want #t-2026", got)
+	}
+	if cat := BooksCatalog(); len(cat) != 85 {
+		t.Fatalf("BooksCatalog len = %d, want 85", len(cat))
+	}
+	pr, ok := ParseRef("Isa 52:13-53:12")
+	if !ok || pr.Canonical != "ISA.52.13-53.12" {
+		t.Fatalf("ParseRef cross-chapter = %+v, ok=%v", pr, ok)
+	}
+	if verses := ExpandRef("ROM.8.1-3"); len(verses) != 3 || verses[2] != "ROM.8.3" {
+		t.Fatalf("ExpandRef = %v", verses)
+	}
+
+	// Lossless comment preservation across VerifyArtifact and DeleteArtifact
+	commented := "by human:dylan\n\n# Keep this personal margin comment\n@ROM.8.1\n  mark gold\n  note \"AI proposal\" [by ai:helper]\n"
+	doc := Parse(commented)
+	var aiID, markID string
+	for _, a := range doc.Artifacts {
+		if a.IsProposed() {
+			aiID = a.ID
+		} else if a.Kind == "mark" {
+			markID = a.ID
+		}
+	}
+	vDoc, ok := VerifyArtifact(doc, aiID, "human:dylan", "2026-12-18")
+	if !ok || !strings.Contains(vDoc.Source(), "# Keep this personal margin comment") {
+		t.Fatalf("VerifyArtifact must preserve comments, got:\n%s", vDoc.Source())
+	}
+	dDoc, ok := DeleteArtifact(vDoc, markID)
+	if !ok || !strings.Contains(dDoc.Source(), "# Keep this personal margin comment") || dDoc.Summary().Marks != 0 {
+		t.Fatalf("DeleteArtifact must preserve comments and delete mark, got:\n%s", dDoc.Source())
 	}
 }

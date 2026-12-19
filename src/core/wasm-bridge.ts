@@ -34,6 +34,7 @@ interface InterleafWasmExports {
   wasm_expand_ref(ptr: number, len: number): number;
   wasm_ref_in_scope(ptr: number, len: number): number;
   wasm_human_ref_label(ptr: number, len: number): number;
+  wasm_normalize_tag(ptr: number, len: number): number;
   wasm_compare_canonical_ref(ptr: number, len: number): number;
   wasm_build_verse_range(ptr: number, len: number): number;
   wasm_merge_leaf_for_sync(ptr: number, len: number): number;
@@ -185,6 +186,7 @@ export type WasmFnName =
   | "wasm_expand_ref"
   | "wasm_ref_in_scope"
   | "wasm_human_ref_label"
+  | "wasm_normalize_tag"
   | "wasm_compare_canonical_ref"
   | "wasm_build_verse_range"
   | "wasm_merge_leaf_for_sync"
