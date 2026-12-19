@@ -276,7 +276,19 @@ struct FlowingParagraphView: UIViewRepresentable {
         return CGSize(width: width, height: height)
     }
 
-    private func buildAttributedText() -> NSAttributedString {
+    private enum VerseBgWash: Equatable {
+        case selected
+        case mark(MarkStyle)
+
+        func uiColor(in palette: ThemePalette) -> UIColor {
+            switch self {
+            case .selected: return palette.uiSelTint
+            case .mark(let style): return palette.uiHighlightColor(for: style)
+            }
+        }
+    }
+
+    func buildAttributedText() -> NSAttributedString {
         let result = NSMutableAttributedString()
         let isVbv = layout == .vbv
         let bodyFont = InterleafFonts.uiReadingFont(family: fontFamily, size: isVbv ? 18.5 : 19.0)
@@ -291,64 +303,32 @@ struct FlowingParagraphView: UIViewRepresentable {
             paraStyle.tabStops = [NSTextTab(textAlignment: .left, location: 26)]
         }
 
-        for (vIdx, verse) in verses.enumerated() {
+        struct TextSpan {
+            let start: Int
+            let end: Int
+            let style: MarkStyle
+        }
+
+        struct PreparedVerse {
+            let verse: VerseEntry
+            let fullText: String
+            let wholeWrap: MarkArtifact?
+            let spans: [TextSpan]
+            let isSelected: Bool
+            let bgWash: VerseBgWash?
+        }
+
+        // Pre-resolve each verse's marks & continuous background wash so verse numbers,
+        // thin spaces, and inter-verse spaces between matching highlights flow seamlessly.
+        let prepared: [PreparedVerse] = verses.map { verse in
             let vMarks = marksByVerse[verse.ref] ?? []
             let staticMarks = vMarks.filter { $0.ruleName == nil }
             let ruleMarks = vMarks.filter { $0.ruleName != nil }
-            let vNotes = notesByVerse[verse.ref] ?? []
-            let vXrefs = xrefsByVerse[verse.ref] ?? []
-            let vInXrefs = incomingXrefsByVerse[verse.ref] ?? []
-            let vChains = chainsByVerse[verse.ref] ?? []
-            let vReads = readsByVerse[verse.ref] ?? []
-            let hasHumanArtifact =
-                vNotes.contains { !$0.blame.isUnverifiedAi } ||
-                vXrefs.contains { !$0.blame.isUnverifiedAi } ||
-                vInXrefs.contains { !$0.blame.isUnverifiedAi } ||
-                vChains.contains { !$0.blame.isUnverifiedAi } ||
-                vReads.contains { !$0.blame.isUnverifiedAi }
-            let hasPendingAi =
-                vNotes.contains { $0.blame.isUnverifiedAi } ||
-                vXrefs.contains { $0.blame.isUnverifiedAi } ||
-                vInXrefs.contains { $0.blame.isUnverifiedAi } ||
-                vChains.contains { $0.blame.isUnverifiedAi } ||
-                vReads.contains { $0.blame.isUnverifiedAi }
             let isSelected = selectedVerses.contains(verse.ref)
-            let numDisp = BibleCanon.displayVerseNumber(book: verse.book, chapter: verse.chapter, verse: verse.verse, v11n: v11n)
 
-            // Verse number superscript (or aligned mono lead in VBV) — clean color semantics, zero stray dots.
-            // Numbering shifts (v11n) use a subtle dotted underline so they never collide with user study color.
-            let numColor: UIColor = hasHumanArtifact
-                ? palette.uiAccent
-                : (hasPendingAi ? palette.uiAi : palette.uiInkFaint)
-            var numAttrs: [NSAttributedString.Key: Any] = [
-                .font: numFont,
-                .foregroundColor: numColor,
-                .paragraphStyle: paraStyle,
-                .interleafVerseRef: verse.ref,
-            ]
-            if numDisp.shifted {
-                numAttrs[.underlineStyle] = NSUnderlineStyle.single.rawValue | NSUnderlineStyle.patternDot.rawValue
-            }
-            if !isVbv {
-                numAttrs[.baselineOffset] = 5.5
-            }
-            result.append(NSAttributedString(string: numDisp.label, attributes: numAttrs))
-
-            result.append(NSAttributedString(
-                string: isVbv ? "\t" : "\u{2009}",
-                attributes: [.font: bodyFont, .paragraphStyle: paraStyle, .interleafVerseRef: verse.ref]
-            ))
-
-            // Build verse text with inline highlights (whole-verse, phrase, or Strong's word-aligned rules)
             let fullText = verse.text(for: translation)
             let wholeVerseMark = staticMarks.first { $0.quote == nil }
             let nsText = fullText as NSString
-
-            struct TextSpan {
-                let start: Int
-                let end: Int
-                let style: MarkStyle
-            }
 
             var spans: [TextSpan] = []
             var fallbackMark: MarkArtifact?
@@ -424,8 +404,87 @@ struct FlowingParagraphView: UIViewRepresentable {
                 }
             }
 
+            let wholeWrap = wholeVerseMark ?? fallbackMark
+            let bgWash: VerseBgWash?
+            if isSelected {
+                bgWash = .selected
+            } else if let wrap = wholeWrap, wrap.style != .underline {
+                bgWash = .mark(wrap.style)
+            } else {
+                bgWash = nil
+            }
+
+            return PreparedVerse(
+                verse: verse,
+                fullText: fullText,
+                wholeWrap: wholeWrap,
+                spans: spans,
+                isSelected: isSelected,
+                bgWash: bgWash
+            )
+        }
+
+        for (vIdx, item) in prepared.enumerated() {
+            let verse = item.verse
+            let vNotes = notesByVerse[verse.ref] ?? []
+            let vXrefs = xrefsByVerse[verse.ref] ?? []
+            let vInXrefs = incomingXrefsByVerse[verse.ref] ?? []
+            let vChains = chainsByVerse[verse.ref] ?? []
+            let vReads = readsByVerse[verse.ref] ?? []
+            let hasHumanArtifact =
+                vNotes.contains { !$0.blame.isUnverifiedAi } ||
+                vXrefs.contains { !$0.blame.isUnverifiedAi } ||
+                vInXrefs.contains { !$0.blame.isUnverifiedAi } ||
+                vChains.contains { !$0.blame.isUnverifiedAi } ||
+                vReads.contains { !$0.blame.isUnverifiedAi }
+            let hasPendingAi =
+                vNotes.contains { $0.blame.isUnverifiedAi } ||
+                vXrefs.contains { $0.blame.isUnverifiedAi } ||
+                vInXrefs.contains { $0.blame.isUnverifiedAi } ||
+                vChains.contains { $0.blame.isUnverifiedAi } ||
+                vReads.contains { $0.blame.isUnverifiedAi }
+            let numDisp = BibleCanon.displayVerseNumber(book: verse.book, chapter: verse.chapter, verse: verse.verse, v11n: v11n)
+            let inlineBgColor: UIColor? = isVbv ? nil : item.bgWash?.uiColor(in: palette)
+
+            // Verse number superscript (or aligned mono lead in VBV) — clean color semantics, zero stray dots.
+            // In flowing paragraph mode, whole-verse highlight / selection wash includes the verse number and thin space
+            // so consecutive highlighted verses never punch white notches through the highlight ribbon.
+            let numColor: UIColor = hasHumanArtifact
+                ? palette.uiAccent
+                : (hasPendingAi ? palette.uiAi : (inlineBgColor != nil ? palette.uiInkSoft : palette.uiInkFaint))
+            var numAttrs: [NSAttributedString.Key: Any] = [
+                .font: numFont,
+                .foregroundColor: numColor,
+                .paragraphStyle: paraStyle,
+                .interleafVerseRef: verse.ref,
+            ]
+            if let inlineBgColor {
+                numAttrs[.backgroundColor] = inlineBgColor
+            }
+            if numDisp.shifted {
+                numAttrs[.underlineStyle] = NSUnderlineStyle.single.rawValue | NSUnderlineStyle.patternDot.rawValue
+            }
+            if !isVbv {
+                numAttrs[.baselineOffset] = 5.5
+            }
+            result.append(NSAttributedString(string: numDisp.label, attributes: numAttrs))
+
+            var leadSepAttrs: [NSAttributedString.Key: Any] = [
+                .font: bodyFont,
+                .paragraphStyle: paraStyle,
+                .interleafVerseRef: verse.ref,
+            ]
+            if let inlineBgColor {
+                leadSepAttrs[.backgroundColor] = inlineBgColor
+            }
+            result.append(NSAttributedString(
+                string: isVbv ? "\t" : "\u{2009}",
+                attributes: leadSepAttrs
+            ))
+
+            let nsText = item.fullText as NSString
             let verseAttr = NSMutableAttributedString(
-                string: fullText,
+                string: item.fullText,
                 attributes: [
                     .font: bodyFont,
                     .foregroundColor: palette.uiInk,
@@ -435,7 +494,7 @@ struct FlowingParagraphView: UIViewRepresentable {
             )
 
             // Apply whole-verse or cross-translation fallback mark
-            if let wrap = wholeVerseMark ?? fallbackMark {
+            if let wrap = item.wholeWrap {
                 let fullRange = NSRange(location: 0, length: nsText.length)
                 if wrap.style == .underline {
                     verseAttr.addAttributes([
@@ -448,7 +507,7 @@ struct FlowingParagraphView: UIViewRepresentable {
             }
 
             // Apply inline phrase / Strong's rule highlight spans
-            for sp in spans {
+            for sp in item.spans {
                 let r = NSRange(location: sp.start, length: sp.end - sp.start)
                 if sp.style == .underline {
                     verseAttr.addAttributes([
@@ -461,16 +520,23 @@ struct FlowingParagraphView: UIViewRepresentable {
             }
 
             // Selection wash overrides background gently when verse is focused
-            if isSelected {
+            if item.isSelected {
                 verseAttr.addAttribute(.backgroundColor, value: palette.uiSelTint, range: NSRange(location: 0, length: nsText.length))
             }
 
             result.append(verseAttr)
 
-            if vIdx + 1 < verses.count {
+            if vIdx + 1 < prepared.count {
+                var joinAttrs: [NSAttributedString.Key: Any] = [
+                    .font: bodyFont,
+                    .paragraphStyle: paraStyle,
+                ]
+                if !isVbv, let wash = item.bgWash, prepared[vIdx + 1].bgWash == wash {
+                    joinAttrs[.backgroundColor] = wash.uiColor(in: palette)
+                }
                 result.append(NSAttributedString(
                     string: isVbv ? "\n" : " ",
-                    attributes: [.font: bodyFont, .paragraphStyle: paraStyle]
+                    attributes: joinAttrs
                 ))
             }
         }

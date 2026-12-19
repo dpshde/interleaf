@@ -1437,6 +1437,98 @@ by human:reader
         XCTAssertTrue(truncPlain.hasSuffix(" …"))
     }
 
+    @MainActor
+    func testFlowingParagraphHighlightsIncludeVerseNumbersAndJoins() {
+        let blame = Blame(by: "human:dylan", actorKind: .human, actorId: "dylan", status: .verified, verifiedBy: nil, verifiedDate: nil, date: nil)
+        let goldMark = MarkArtifact(
+            id: "m:php4",
+            line: 1,
+            endLine: 1,
+            ref: "PHP.4.11-13",
+            style: .gold,
+            quote: nil,
+            tr: nil,
+            tags: [],
+            computedTags: nil,
+            blame: blame,
+            sourceFile: nil,
+            ruleName: nil,
+            matchedStrongs: nil
+        )
+        let v10 = VerseEntry(ref: "PHP.4.10", book: "PHP", chapter: 4, verse: 10, bsb: "Rejoice.", kjv: "Rejoice.", entities: [], strongs: [])
+        let v11 = VerseEntry(ref: "PHP.4.11", book: "PHP", chapter: 4, verse: 11, bsb: "Not in need.", kjv: "Not in need.", entities: [], strongs: [])
+        let v12 = VerseEntry(ref: "PHP.4.12", book: "PHP", chapter: 4, verse: 12, bsb: "I know how.", kjv: "I know how.", entities: [], strongs: [])
+        let v13 = VerseEntry(ref: "PHP.4.13", book: "PHP", chapter: 4, verse: 13, bsb: "Strength.", kjv: "Strength.", entities: [], strongs: [])
+        let v14 = VerseEntry(ref: "PHP.4.14", book: "PHP", chapter: 4, verse: 14, bsb: "Done well.", kjv: "Done well.", entities: [], strongs: [])
+
+        let marksByVerse: [String: [MarkArtifact]] = [
+            "PHP.4.11": [goldMark],
+            "PHP.4.12": [goldMark],
+            "PHP.4.13": [goldMark],
+        ]
+
+        func makeView(layout: ReaderLayout) -> FlowingParagraphView {
+            FlowingParagraphView(
+                verses: [v10, v11, v12, v13, v14],
+                translation: .bsb,
+                v11n: .eng,
+                layout: layout,
+                fontFamily: .serif,
+                palette: .paper,
+                marksByVerse: marksByVerse,
+                notesByVerse: [:],
+                xrefsByVerse: [:],
+                incomingXrefsByVerse: [:],
+                chainsByVerse: [:],
+                readsByVerse: [:],
+                selectedVerses: [],
+                workspaceRevision: 1,
+                corpus: BibleCorpus.shared,
+                hitRegistry: VerseDragHitRegistry(),
+                onTapVerse: { _ in },
+                onDragSelectBegan: { _ in },
+                onDragSelectMoved: { _ in },
+                onDragSelectEnded: {},
+                onDragSelectCancelled: {}
+            )
+        }
+
+        // Paragraph mode: v11..v13 form one continuous highlight including verse numbers 11/12/13, thin spaces, and spaces between 11-12 and 12-13
+        let paraAttr = makeView(layout: .paragraph).buildAttributedText()
+        let paraNS = paraAttr.string as NSString
+        let range10 = paraNS.range(of: "10\u{2009}Rejoice.")
+        let range11To13 = paraNS.range(of: "11\u{2009}Not in need. 12\u{2009}I know how. 13\u{2009}Strength.")
+        let range14 = paraNS.range(of: "14\u{2009}Done well.")
+        XCTAssertNotEqual(range10.location, NSNotFound)
+        XCTAssertNotEqual(range11To13.location, NSNotFound)
+        XCTAssertNotEqual(range14.location, NSNotFound)
+
+        // Verse 10 and the space before verse 11 must remain unhighlighted
+        XCTAssertNil(paraAttr.attribute(.backgroundColor, at: range10.location, effectiveRange: nil))
+        XCTAssertNil(paraAttr.attribute(.backgroundColor, at: range11To13.location - 1, effectiveRange: nil))
+
+        // Every single character from `11` through `Strength.` must have the continuous gold wash (zero white notches)
+        for pos in range11To13.location..<(range11To13.location + range11To13.length) {
+            XCTAssertNotNil(
+                paraAttr.attribute(.backgroundColor, at: pos, effectiveRange: nil),
+                "Missing highlight wash at offset \(pos) ('\(paraNS.substring(with: NSRange(location: pos, length: 1)))')"
+            )
+        }
+
+        // Space after verse 13 and verse 14 must remain unhighlighted
+        XCTAssertNil(paraAttr.attribute(.backgroundColor, at: range14.location - 1, effectiveRange: nil))
+        XCTAssertNil(paraAttr.attribute(.backgroundColor, at: range14.location, effectiveRange: nil))
+
+        // VBV mode keeps left-gutter verse numbers unhighlighted while highlighting verse text
+        let vbvAttr = makeView(layout: .vbv).buildAttributedText()
+        let vbvNS = vbvAttr.string as NSString
+        let vbvNum11 = vbvNS.range(of: "11\t")
+        let vbvText11 = vbvNS.range(of: "Not in need.")
+        XCTAssertNotEqual(vbvNum11.location, NSNotFound)
+        XCTAssertNil(vbvAttr.attribute(.backgroundColor, at: vbvNum11.location, effectiveRange: nil))
+        XCTAssertNotNil(vbvAttr.attribute(.backgroundColor, at: vbvText11.location, effectiveRange: nil))
+    }
+
     func testCanonicalNoteSyntaxTyposAndProseHighlighting() {
         // 1. iOS inline composer always emits canonical `note:` (never `note "..."`)
         let base = "by human:dylan\n"

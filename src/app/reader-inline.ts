@@ -21,6 +21,27 @@ function quoteMatchesAnyVerseInRange(mark: MarkArtifact, translation: Translatio
   );
 }
 
+export function resolveWholeVerseMark(
+  verse: VerseEntry,
+  translation: Translation,
+  staticMarks: readonly MarkArtifact[],
+): { readonly wrapMark: MarkArtifact | null; readonly translationFallbackMark: MarkArtifact | null } {
+  const fullText = verse.text[translation];
+  const wholeVerseMark = staticMarks.find((m) => m.quote === null) ?? null;
+  let translationFallbackMark: MarkArtifact | null = null;
+  for (const m of staticMarks) {
+    if (!m.quote) continue;
+    const idx = fullText.toLowerCase().indexOf(m.quote.toLowerCase());
+    if (idx === -1 && !quoteMatchesAnyVerseInRange(m, translation)) {
+      translationFallbackMark = m;
+    }
+  }
+  return {
+    wrapMark: wholeVerseMark ?? translationFallbackMark,
+    translationFallbackMark,
+  };
+}
+
 /**
  * Renders pure flowing inline text with real paper-book highlighting (`box-decoration-break: clone`),
  * NEVER full-width verse boxes.
@@ -31,6 +52,7 @@ export function renderInlineVerseText(
   translation: Translation,
   staticMarks: readonly MarkArtifact[],
   ruleMarks: readonly MarkArtifact[],
+  wrapWholeVerse = true,
 ) {
   const fullText = verse.text[translation];
   const wholeVerseMark = staticMarks.find((m) => m.quote === null);
@@ -144,7 +166,7 @@ export function renderInlineVerseText(
   if (cursor < fullText.length) children.push(h.text(fullText.slice(cursor)));
 
   const wrapMark = wholeVerseMark ?? translationFallbackMark;
-  if (wrapMark) {
+  if (wrapMark && (wrapWholeVerse || wrapMark.style === "underline")) {
     return h.span
       .class(`book-hl hl-${wrapMark.style}`)
       .attr(

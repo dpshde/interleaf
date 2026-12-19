@@ -2333,6 +2333,24 @@ body.is-dock-dragging * {
 .hl-pink { background: var(--hl-pink); }
 .hl-purple { background: var(--hl-purple); }
 .hl-orange { background: var(--hl-orange); }
+.v-inline.book-hl .v-sup:not(.has-note):not(.has-ai) {
+  color: var(--ink-soft);
+}
+.v-inline.hl-join-prev {
+  padding-left: 0;
+  margin-left: 0;
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
+.v-inline.hl-join-next {
+  padding-right: 0;
+  margin-right: 0;
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+.v-inline.book-hl.is-selected {
+  background: var(--sel-tint);
+}
 .hl-underline {
   background: transparent;
   padding: 0;

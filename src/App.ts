@@ -93,7 +93,7 @@ import {
   pullPrevChapterStream,
   resolveNearestDockEdge,
 } from "./app/gestures";
-import { renderInlineNote, renderInlineVerseText } from "./app/reader-inline";
+import { renderInlineNote, renderInlineVerseText, resolveWholeVerseMark } from "./app/reader-inline";
 import { shellHandlers } from "./app/shell-handlers";
 
 export { resolveNearestDockEdge };
@@ -1780,7 +1780,20 @@ export const App = AppDef.make({
                     );
                 };
 
-                const renderVerseNode = (vr: string) => {
+                const resolveVerseBgWash = (vr: string): string | null => {
+                  const v = VERSE_BY_REF.get(vr);
+                  if (!v) return null;
+                  if (selectedSet.has(vr)) return "selected";
+                  const staticMarks = (marksByVerse.get(vr) ?? []).filter((m) => !m.ruleName);
+                  const { wrapMark } = resolveWholeVerseMark(v, model.translation, staticMarks);
+                  return wrapMark && wrapMark.style !== "underline" ? wrapMark.style : null;
+                };
+
+                const renderVerseNode = (
+                  vr: string,
+                  joinPrev = false,
+                  joinNext = false,
+                ) => {
                   const v = VERSE_BY_REF.get(vr);
                   if (!v) return null;
                   const vMarks = marksByVerse.get(vr) ?? [];
@@ -1805,11 +1818,32 @@ export const App = AppDef.make({
                     vReads.some((r) => isUnverifiedAi(r.blame));
                   const isSelected = selectedSet.has(vr);
                   const numDisp = displayVerseNumber(v, model.viewV11n);
+                  const { wrapMark, translationFallbackMark } = resolveWholeVerseMark(
+                    v,
+                    model.translation,
+                    staticMarks,
+                  );
+                  const outerHighlightStyle =
+                    !isVbv && wrapMark && wrapMark.style !== "underline" ? wrapMark.style : null;
 
                   return h.span
                     .key(vr)
                     .ref(VerseRef.at(vr))
-                    .class("v-inline", isSelected && "is-selected")
+                    .class(
+                      "v-inline",
+                      outerHighlightStyle && `book-hl hl-${outerHighlightStyle}`,
+                      isSelected && "is-selected",
+                      joinPrev && "hl-join-prev",
+                      joinNext && "hl-join-next",
+                    )
+                    .attr(
+                      "title",
+                      outerHighlightStyle && translationFallbackMark
+                        ? translationFallbackMark.tr
+                          ? `Anchored in ${translationFallbackMark.tr}: "${translationFallbackMark.quote}"`
+                          : `Phrase: "${translationFallbackMark.quote}"`
+                        : undefined,
+                    )
                     .on("pointerdown", ({ shift, button, pointerType }) =>
                       pointerType === "touch" || button !== 0
                         ? undefined
@@ -1846,7 +1880,15 @@ export const App = AppDef.make({
                               : humanRefLabel(vr)),
                         )
                         .children(numDisp.label),
-                      renderInlineVerseText(h, v, model.translation, staticMarks, ruleMarks),
+                      renderInlineVerseText(
+                        h,
+                        v,
+                        model.translation,
+                        staticMarks,
+                        ruleMarks,
+                        isVbv,
+                      ),
+                      joinNext ? h.text(" ") : null,
                     );
                 };
 
@@ -1879,15 +1921,22 @@ export const App = AppDef.make({
                     );
                 }
 
+                const paraWashes = block.verses.map(resolveVerseBgWash);
+
                 return h.div
                   .key(`p:${chapKey}:${bIdx}`)
                   .class("para-row", block.poetry && "is-poetry")
                   .children(
                     h.p.class("bible-para").children(
                       ...block.verses.flatMap((vr, vIdx) => {
-                        const node = renderVerseNode(vr);
+                        const wash = paraWashes[vIdx];
+                        const joinPrev = Boolean(wash && vIdx > 0 && paraWashes[vIdx - 1] === wash);
+                        const joinNext = Boolean(
+                          wash && vIdx < block.verses.length - 1 && paraWashes[vIdx + 1] === wash,
+                        );
+                        const node = renderVerseNode(vr, joinPrev, joinNext);
                         if (!node) return [];
-                        return vIdx < block.verses.length - 1 ? [node, h.text(" ")] : [node];
+                        return vIdx < block.verses.length - 1 && !joinNext ? [node, h.text(" ")] : [node];
                       }),
                     ),
 
