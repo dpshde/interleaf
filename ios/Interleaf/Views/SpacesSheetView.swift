@@ -137,14 +137,14 @@ struct SpacesSheetView: View {
         }
         .onChange(of: store.spacesTab) { _, tab in
             if tab == .library {
-                withAnimation(.easeOut(duration: 0.2)) {
+                withAnimation(InterleafMotion.snap) {
                     detent = .large
                 }
             }
         }
         .onChange(of: searchQuery) { _, query in
             if !query.isEmpty && detent != .large {
-                withAnimation(.easeOut(duration: 0.2)) {
+                withAnimation(InterleafMotion.snap) {
                     detent = .large
                 }
             }
@@ -219,7 +219,7 @@ struct SpacesSheetView: View {
                     if group.hiddenCount > 0 {
                         Button {
                             InterleafHaptics.tap()
-                            withAnimation(.easeOut(duration: 0.18)) {
+                            withAnimation(InterleafMotion.snap) {
                                 _ = expandedGroups.insert(group.id)
                             }
                         } label: {
@@ -233,7 +233,7 @@ struct SpacesSheetView: View {
                     } else if q.isEmpty && group.totalWorks > SpaceGrouping.previewLimit && expandedGroups.contains(group.id) {
                         Button {
                             InterleafHaptics.tap()
-                            withAnimation(.easeOut(duration: 0.18)) {
+                            withAnimation(InterleafMotion.snap) {
                                 _ = expandedGroups.remove(group.id)
                             }
                         } label: {
@@ -272,7 +272,7 @@ struct SpacesSheetView: View {
                             Button {
                                 InterleafHaptics.tap()
                                 store.spacesTab = .library
-                                withAnimation(.easeOut(duration: 0.2)) {
+                                withAnimation(InterleafMotion.snap) {
                                     detent = .large
                                 }
                             } label: {

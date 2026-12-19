@@ -58,12 +58,12 @@ struct PassageSheetView: View {
         }
         .onChange(of: composerFocused) { _, focused in
             if focused {
-                withAnimation(.easeOut(duration: 0.2)) { detent = .large }
+                withAnimation(InterleafMotion.snap) { detent = .large }
             }
         }
         .onChange(of: noteEditorFocused) { _, focused in
             if focused {
-                withAnimation(.easeOut(duration: 0.2)) { detent = .large }
+                withAnimation(InterleafMotion.snap) { detent = .large }
             }
         }
     }
@@ -74,17 +74,16 @@ struct PassageSheetView: View {
         else { return }
         inlineDraft = prefill
         store.pendingNotePrefill = nil
-        withAnimation(.easeOut(duration: 0.2)) {
+        withAnimation(InterleafMotion.snap) {
             detent = .large
         }
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(160))
+        DispatchQueue.main.async {
             composerFocused = true
         }
     }
 
     private func syncDetentForCompare(_ compare: XrefCompareTarget?) {
-        withAnimation(.spring(duration: 0.3, bounce: 0.1)) {
+        withAnimation(InterleafMotion.snap) {
             if let compare {
                 let anchorCount = BibleCanon.expandRefToVerses(compare.anchorRef).count
                 let targetCount = BibleCanon.expandRefToVerses(compare.targetRef).count
@@ -569,7 +568,7 @@ struct PassageSheetView: View {
                     VStack(alignment: .leading, spacing: 8) {
                         Button {
                             InterleafHaptics.select()
-                            withAnimation(.easeOut(duration: 0.16)) {
+                            withAnimation(InterleafMotion.snap) {
                                 if isExpanded {
                                     expandedStrongsRef = nil
                                     if store.quickRule?.mode == .strongs {
@@ -612,7 +611,7 @@ struct PassageSheetView: View {
                                     let isOpen = store.quickRule?.mode == .strongs && store.quickRule?.strongsCode == code
                                     Button {
                                         InterleafHaptics.select()
-                                        withAnimation(.easeOut(duration: 0.16)) {
+                                        withAnimation(InterleafMotion.snap) {
                                             store.quickRule = isOpen ? nil : QuickRuleDraft(mode: .strongs, strongsCode: code, phrase: nil, scope: .all)
                                         }
                                     } label: {
@@ -754,7 +753,7 @@ struct PassageSheetView: View {
                 if !touches.isEmpty && store.selectedPhrase == nil {
                     Button {
                         InterleafHaptics.soft()
-                        withAnimation(.easeOut(duration: 0.16)) {
+                        withAnimation(InterleafMotion.snap) {
                             store.touchHistoryOpen.toggle()
                         }
                     } label: {
@@ -1009,8 +1008,7 @@ struct PassageSheetView: View {
                         editingNote = note
                         editingNoteDraft = note.text
                         store.xrefCompare = nil
-                        Task { @MainActor in
-                            try? await Task.sleep(for: .milliseconds(160))
+                        DispatchQueue.main.async {
                             noteEditorFocused = true
                         }
                     } label: {
@@ -1521,7 +1519,7 @@ struct PassageSheetView: View {
                             ForEach(info.rootLinks) { root in
                                 Button {
                                     InterleafHaptics.select()
-                                    withAnimation(.easeOut(duration: 0.16)) {
+                                    withAnimation(InterleafMotion.snap) {
                                         store.quickRule = QuickRuleDraft(
                                             mode: .strongs,
                                             strongsCode: root.code,
@@ -1797,7 +1795,7 @@ struct PassageSheetView: View {
                         editingNote = note
                         editingNoteDraft = note.text
                         detent = .large
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                        DispatchQueue.main.async {
                             noteEditorFocused = true
                         }
                     }
@@ -1862,7 +1860,7 @@ struct PassageSheetView: View {
                     if !note.tags.isEmpty {
                         Button {
                             InterleafHaptics.select()
-                            withAnimation(.spring(duration: 0.22, bounce: 0.1)) {
+                            withAnimation(InterleafMotion.snap) {
                                 if tagsOpen {
                                     expandedTagNoteIds.remove(note.id)
                                 } else {

@@ -158,6 +158,12 @@ final class BibleCorpus {
 
     init() {
         loadBundledSeedSynchronously()
+        let seedVerses = verses
+        if !seedVerses.isEmpty {
+            Task.detached(priority: .utility) {
+                InterleafFFI.ensureCorpusSynced(seedVerses)
+            }
+        }
     }
 
     func verse(_ ref: String) -> VerseEntry? {
@@ -408,6 +414,9 @@ final class BibleCorpus {
                    let payload = Self.decodePack(raw),
                    payload.isFull,
                    !payload.verses.isEmpty {
+                    // Pre-sync the 31k-verse corpus into Rust FFI off-main so the first Omnibox query
+                    // or rule evaluation never stalls @MainActor.
+                    InterleafFFI.ensureCorpusSynced(payload.verses)
                     await MainActor.run {
                         self.applyPayload(payload)
                         self.isBsbLoaded = true
@@ -424,6 +433,9 @@ final class BibleCorpus {
 
             // 2. First launch: fetch single ~3.2 MB lossless LZMA pack and cache permanently on device.
             let fetched = await Self.downloadAndDecodeFullPack(saveTo: cacheURL)
+            if let payload = fetched, !payload.verses.isEmpty {
+                InterleafFFI.ensureCorpusSynced(payload.verses)
+            }
             await MainActor.run {
                 self.isDownloadingFullCorpus = false
                 self.fullLoadInFlight = false

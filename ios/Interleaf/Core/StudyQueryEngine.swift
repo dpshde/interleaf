@@ -166,16 +166,18 @@ enum StudyQueryEngine {
     static func evaluateRules(
         doc: ParsedDocument,
         verses: [VerseEntry],
-        translation: BibleTranslation
+        translation: BibleTranslation,
+        corpusRevision: Int? = nil
     ) -> [MarkArtifact] {
-        InterleafFFI.evaluateRules(doc: doc, verses: verses, translation: translation)
+        InterleafFFI.evaluateRules(doc: doc, verses: verses, translation: translation, corpusRevision: corpusRevision)
     }
 
     static func evaluateVerseWhere(
         _ expr: String,
         verses: [VerseEntry],
         translation: BibleTranslation,
-        doc: ParsedDocument
+        doc: ParsedDocument,
+        corpusRevision: Int? = nil
     ) -> [VerseEntry] {
         let trimmed = expr.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return verses }
@@ -184,7 +186,8 @@ enum StudyQueryEngine {
             doc: doc,
             verses: verses,
             activeTranslation: translation,
-            includeComputedRules: false
+            includeComputedRules: false,
+            corpusRevision: corpusRevision
         )
         guard res.ok else { return [] }
         let byRef = Dictionary(uniqueKeysWithValues: verses.map { ($0.ref, $0) })

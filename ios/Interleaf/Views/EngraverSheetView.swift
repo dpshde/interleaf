@@ -461,7 +461,7 @@ struct EngraverSheetView: View {
                     let active = options.theme == t
                     Button {
                         InterleafHaptics.select()
-                        withAnimation(.easeOut(duration: 0.16)) {
+                        withAnimation(InterleafMotion.snap) {
                             options.theme = t
                         }
                     } label: {
@@ -514,7 +514,7 @@ struct EngraverSheetView: View {
                     let active = options.shape == s
                     Button {
                         InterleafHaptics.select()
-                        withAnimation(.easeOut(duration: 0.16)) {
+                        withAnimation(InterleafMotion.snap) {
                             options.shape = s
                             activeSlideIndex = 0
                         }
@@ -636,9 +636,9 @@ struct EngraverSheetView: View {
                 // Set raw PNG bytes directly so the embedded `iTXt` `.leaf` chunk is preserved on the clipboard.
                 UIPasteboard.general.setData(slide.pngData, forPasteboardType: UTType.png.identifier)
                 InterleafHaptics.success()
-                withAnimation(.easeOut(duration: 0.16)) { copiedActiveSlide = true }
+                withAnimation(InterleafMotion.snap) { copiedActiveSlide = true }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-                    withAnimation(.easeOut(duration: 0.16)) { copiedActiveSlide = false }
+                    withAnimation(InterleafMotion.snap) { copiedActiveSlide = false }
                 }
             } label: {
                 Image(systemName: copiedActiveSlide ? "checkmark" : "doc.on.doc")

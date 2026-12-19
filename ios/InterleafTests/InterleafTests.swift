@@ -2363,4 +2363,93 @@ by human:dylan
         let renderedUI = LeafHighlighter.attributedNoteLine("**Key:** *katakrima*", palette: .paper, fontStyle: .ui, fontSize: 13.5)
         XCTAssertEqual(String(renderedUI.characters), "Key: katakrima")
     }
+
+    @MainActor
+    func testSub100msInteractionMotionAndMainThreadBudgets() {
+        // 1. All animated interaction budgets stay <= 80ms (+ <= 16.7ms 60Hz frame headroom <= 100ms)
+        XCTAssertLessThanOrEqual(InterleafMotion.snapDuration, 0.085)
+        XCTAssertLessThanOrEqual(InterleafMotion.pressDuration, 0.065)
+
+        // 2. O(1) corpus sync fast-path when corpusRevision is unchanged
+        let corpus = BibleCorpus.shared
+        InterleafFFI.ensureCorpusSynced(corpus.verses, corpusRevision: corpus.revision)
+        let syncStart = CFAbsoluteTimeGetCurrent()
+        for _ in 0..<50 {
+            InterleafFFI.ensureCorpusSynced(corpus.verses, corpusRevision: corpus.revision)
+        }
+        let syncAvgMs = ((CFAbsoluteTimeGetCurrent() - syncStart) / 50.0) * 1000.0
+        XCTAssertLessThan(syncAvgMs, 1.0, "Repeat ensureCorpusSynced with revision should be O(1) (<1ms), got \(syncAvgMs)ms")
+
+        // 3. Deferred Reader derivation while typing in Raw keeps per-keystroke cost well under 100ms
+        let store = ReaderStore()
+        store.accountGrant = nil
+        store.isAccountWorkspace = false
+        var baseLines = ["title \"Perf\"", "v11n eng", "by human:dylan", ""]
+        for v in 1...25 {
+            baseLines.append("@ROM.8.\(v)")
+            baseLines.append("  mark gold #grace [date 2026-12-01]")
+            baseLines.append("  note \"Verse \(v) reflection\" #study [date 2026-12-01]")
+        }
+        baseLines.append("@GEN.1")
+        baseLines.append("  read 2026-12-19")
+        let initial = baseLines.joined(separator: "\n") + "\n"
+        store.viewMode = .reader
+        store.source = initial
+        XCTAssertTrue(store.readBooks.contains("GEN"), "readBooks should be precomputed in O(1)")
+
+        store.viewMode = .raw
+        let editStart = CFAbsoluteTimeGetCurrent()
+        for i in 0..<20 {
+            store.source = initial + "@JHN.3.16\n  note \"Typing char \(i)\"\n"
+        }
+        let avgKeystrokeMs = ((CFAbsoluteTimeGetCurrent() - editStart) / 20.0) * 1000.0
+        XCTAssertLessThan(avgKeystrokeMs, 40.0, "Raw typing keystroke must stay well below 100ms, got \(avgKeystrokeMs)ms")
+
+        // Switching back to Reader flushes deferred Reader workspace indices cleanly
+        store.viewMode = .reader
+        XCTAssertFalse(store.notesByVerse["JHN.3.16"]?.isEmpty ?? true, "Returning to Reader must hydrate deferred notes")
+        store.flushPendingPersistence()
+
+        // 4. Trial FastSheetHost native UISheetPresentationController present -> direct swap -> dismiss on real UIWindow
+        let rootView = RootReaderView(store: store)
+        let host = UIHostingController(rootView: rootView)
+        let window: UIWindow
+        if let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene {
+            window = UIWindow(windowScene: scene)
+        } else {
+            window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        }
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+        defer {
+            store.openPanel = .none
+            RunLoop.main.run(until: Date().addingTimeInterval(0.12))
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+
+        store.openPanel = .chapter
+        RunLoop.main.run(until: Date().addingTimeInterval(0.08))
+        let firstSheet = host.presentedViewController
+        XCTAssertNotNil(firstSheet, "FastSheetHost must present native sheet VC immediately")
+
+        // Direct sheet-to-sheet swap (Chapter -> Omnibox) without 800ms chained dismiss+present
+        store.openPanel = .omnibox
+        RunLoop.main.run(until: Date().addingTimeInterval(0.12))
+        let secondSheet = host.presentedViewController
+        XCTAssertNotNil(secondSheet, "Direct sheet swap Chapter -> Omnibox must present immediately")
+        XCTAssertTrue(secondSheet !== firstSheet, "Direct swap must replace Chapter VC with Omnibox VC")
+
+        // Programmatic fast dismiss (<= 60ms animation + animated:false dismiss)
+        store.openPanel = .none
+        let dismissDeadline = Date().addingTimeInterval(0.30)
+        while host.presentedViewController != nil && Date() < dismissDeadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        XCTAssertNil(host.presentedViewController, "FastSheetHost must dismiss cleanly")
+    }
 }

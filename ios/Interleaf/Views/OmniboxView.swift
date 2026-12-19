@@ -13,13 +13,14 @@ struct OmniboxView: View {
     @State private var saveViewAlertOpen: Bool = false
     @State private var saveViewNameDraft: String = ""
     @State private var saveViewQueryDraft: String = ""
+    @State private var cachedResults = OmniResults(entries: [], totalMatches: 0, error: nil)
     @FocusState private var filterFocused: Bool
 
     private static let queryTargets = ["verses", "marks", "xrefs", "notes", "reads", "artifacts", "chapters", "chains"]
 
     var body: some View {
         let p = store.palette
-        let results = computeResults()
+        let results = cachedResults
         let structured = parseStructuredQuery(store.omniInput)
         let saveableQuery = results.error == nil ? ReaderStore.resolveSaveableQuery(store.omniInput) : nil
 
@@ -49,10 +50,24 @@ struct OmniboxView: View {
         .tint(p.accent)
         .preferredColorScheme(store.theme.colorScheme)
         .onAppear {
+            store.ensureReaderWorkspaceFresh()
             store.corpus.loadSearchPackIfNeeded()
+            cachedResults = computeResults()
             if store.filterPickerOpen {
                 filterFocused = true
             }
+        }
+        .onChange(of: store.omniInput) { _, _ in
+            cachedResults = computeResults()
+        }
+        .onChange(of: store.workspaceRevision) { _, _ in
+            cachedResults = computeResults()
+        }
+        .onChange(of: store.translation) { _, _ in
+            cachedResults = computeResults()
+        }
+        .onChange(of: store.corpus.revision) { _, _ in
+            cachedResults = computeResults()
         }
         .alert("Save Query View", isPresented: $saveViewAlertOpen) {
             TextField("View name", text: $saveViewNameDraft)
@@ -61,7 +76,7 @@ struct OmniboxView: View {
             }
             Button("Save & Open in Raw") {
                 if let saved = store.saveQueryView(name: saveViewNameDraft, query: saveViewQueryDraft) {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) {
+                    DispatchQueue.main.async {
                         store.openSavedViewInRaw(id: saved.id)
                     }
                 }
@@ -144,7 +159,7 @@ struct OmniboxView: View {
 
             Button {
                 InterleafHaptics.tap()
-                withAnimation(.easeOut(duration: 0.16)) {
+                withAnimation(InterleafMotion.snap) {
                     store.filterPickerOpen.toggle()
                 }
                 if store.filterPickerOpen {
@@ -1022,7 +1037,7 @@ struct OmniboxView: View {
         // 1. Structured or targetless Part II QL query (`verses where ...`, `artifacts where ...`, `NT -> OT`, etc.)
         let effectiveQuery: String? = parseStructuredQuery(raw) != nil ? raw : InterleafFFI.liftQuery(raw)
         if let queryText = effectiveQuery {
-            InterleafFFI.ensureCorpusSynced(store.corpus.verses)
+            InterleafFFI.ensureCorpusSynced(store.corpus.verses, corpusRevision: store.corpus.revision)
             let files = store.activeLeafFiles
             let coreRes = InterleafFFI.evaluateQuery(
                 queryText,
@@ -1447,7 +1462,8 @@ struct OmniboxView: View {
                     query: raw,
                     verses: store.corpus.verses,
                     activeTranslation: store.translation,
-                    limit: 25
+                    limit: 25,
+                    corpusRevision: store.corpus.revision
                 )
                 if det.ok && !det.results.isEmpty {
                     verseMatchTotal = det.results.count
@@ -1467,12 +1483,20 @@ struct OmniboxView: View {
                 }
             }
 
-            if verseMatchTotal == 0 && (isQuoted || cleanedText.count >= 3) {
-                let matchedVerses = store.corpus.verses.filter {
-                    $0.text(for: store.translation).localizedCaseInsensitiveContains(cleanedText)
+            // Skip full 31k-verse Swift fallback when v6-Det search pack is already loaded for unquoted queries;
+            // for explicit quoted phrases (or cold fallback), use literal case-insensitive match capped at 30 hits.
+            let shouldRunLiteralScan = isQuoted || (!InterleafFFI.isSearchPackLoaded && cleanedText.count >= 3)
+            if verseMatchTotal == 0 && shouldRunLiteralScan {
+                var matchedVerses: [VerseEntry] = []
+                matchedVerses.reserveCapacity(30)
+                for v in store.corpus.verses {
+                    if v.text(for: store.translation).range(of: cleanedText, options: [.caseInsensitive, .literal]) != nil {
+                        matchedVerses.append(v)
+                        if matchedVerses.count >= 30 { break }
+                    }
                 }
                 verseMatchTotal = matchedVerses.count
-                for v in matchedVerses.prefix(30) {
+                for v in matchedVerses {
                     entries.append(OmniEntry(
                         id: "ft:\(v.ref)",
                         section: "Verses",
@@ -1630,7 +1654,7 @@ private final class FocusableQueryTextView: UITextView {
         if isFirstResponder { return }
         if becomeFirstResponder() { return }
         guard remainingRetries > 0 else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { [weak self] in
             self?.attemptFocus(remainingRetries: remainingRetries - 1)
         }
     }

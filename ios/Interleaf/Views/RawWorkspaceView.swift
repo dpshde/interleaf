@@ -30,6 +30,8 @@ struct RawWorkspaceView: View {
     @State private var findReplaceFocusToken: Int = 0
     @State private var findBlurToken: Int = 0
     @State private var guideShowAll: Bool = false
+    @State private var needsFormat: Bool = false
+    @State private var formatCheckTask: Task<Void, Never>? = nil
     @Namespace private var rawScopeNS
 
     private enum FindField: Hashable {
@@ -137,7 +139,7 @@ struct RawWorkspaceView: View {
                 Spacer(minLength: 4)
 
                 // Quiet borderless utility actions (Find, self-describing Format, and Docs)
-                let needsFormat = !isReadOnly && store.needsCanonicalFormat
+                let showFormatDirty = !isReadOnly && needsFormat
                 HStack(spacing: 2) {
                     Button {
                         InterleafHaptics.tap()
@@ -190,6 +192,7 @@ struct RawWorkspaceView: View {
                             syncChapterDraft(force: true)
                             jumpForOrderMode(store.orderMode)
                         }
+                        needsFormat = false
                     } label: {
                         HStack(spacing: 4) {
                             LeafFormatIcon(size: 13)
@@ -197,12 +200,12 @@ struct RawWorkspaceView: View {
                                 .font(InterleafFonts.ui(12.5, weight: .medium))
                                 .lineLimit(1)
                         }
-                        .foregroundStyle(needsFormat ? p.accentInk : p.inkSoft)
+                        .foregroundStyle(showFormatDirty ? p.accentInk : p.inkSoft)
                         .opacity(isReadOnly ? 0.42 : 1.0)
                         .padding(.horizontal, 8)
                         .frame(height: 32)
                         .background(
-                            needsFormat ? p.accentSoft : Color.clear,
+                            showFormatDirty ? p.accentSoft : Color.clear,
                             in: RoundedRectangle(cornerRadius: 8, style: .continuous)
                         )
                         .contentShape(Rectangle())
@@ -213,7 +216,7 @@ struct RawWorkspaceView: View {
                     .accessibilityLabel(
                         isReadOnly
                             ? "Read-only view — switch to My notes solo to format"
-                            : needsFormat
+                            : showFormatDirty
                                 ? "Format .leaf indentation and order"
                                 : "Already formatted — tap to verify indentation and order"
                     )
@@ -549,6 +552,11 @@ struct RawWorkspaceView: View {
             if store.isPrimarySolo {
                 jumpForOrderMode(store.orderMode)
             }
+            scheduleFormatCheck(immediate: true)
+        }
+        .onDisappear {
+            formatCheckTask?.cancel()
+            formatCheckTask = nil
         }
         .onChange(of: store.currentChapter) { _, _ in
             syncChapterDraft(force: true)
@@ -566,15 +574,45 @@ struct RawWorkspaceView: View {
             } else if lastSyncedScopeKey.hasPrefix("composed:") {
                 syncChapterDraft(force: true)
             }
+            scheduleFormatCheck(immediate: false)
         }
         .onChange(of: store.orderMode) { _, _ in
             if !store.isPrimarySolo {
                 syncChapterDraft(force: true)
             }
+            scheduleFormatCheck(immediate: true)
         }
         .onChange(of: store.source) { _, newVal in
             if store.isPrimarySolo && newVal != lastSyncedSource && newVal != editorBridge.lastLocalSource {
                 syncChapterDraft(force: true)
+            }
+            scheduleFormatCheck(immediate: false)
+        }
+    }
+
+    private func scheduleFormatCheck(immediate: Bool) {
+        formatCheckTask?.cancel()
+        guard store.isPrimarySolo else {
+            needsFormat = false
+            return
+        }
+        let src = store.source
+        let mode = store.orderMode
+        let hasErrors = store.primaryDoc.diagnostics.contains(where: { $0.severity == "error" })
+        formatCheckTask = Task {
+            if !immediate {
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+            guard !Task.isCancelled else { return }
+            let dirty = await Task.detached(priority: .utility) {
+                let preserveLines = hasErrors || ReaderStore.hasEmptyRefBlock(src)
+                return ReaderStore.computeNeedsCanonicalFormat(source: src, mode: mode, preserveLines: preserveLines)
+            }.value
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                if store.source == src && store.orderMode == mode {
+                    needsFormat = dirty
+                }
             }
         }
     }
@@ -610,7 +648,7 @@ struct RawWorkspaceView: View {
     private func selectScope(_ scope: RawScope) {
         guard store.rawScope != scope else { return }
         InterleafHaptics.select()
-        withAnimation(.easeOut(duration: 0.16)) {
+        withAnimation(InterleafMotion.snap) {
             store.rawScope = scope
         }
         if scope != .view {
@@ -665,7 +703,7 @@ struct RawWorkspaceView: View {
                     return
                 }
                 if params.kind == "query" {
-                    InterleafFFI.ensureCorpusSynced(store.corpus.verses)
+                    InterleafFFI.ensureCorpusSynced(store.corpus.verses, corpusRevision: store.corpus.revision)
                 }
                 chapterDraft = newValue
                 let base = chapterBaseSource.isEmpty
@@ -715,7 +753,7 @@ struct RawWorkspaceView: View {
         if force || scopeKey != lastSyncedScopeKey || store.source != lastSyncedSource {
             if let params = activeScopeParams() {
                 if params.kind == "query" {
-                    InterleafFFI.ensureCorpusSynced(store.corpus.verses)
+                    InterleafFFI.ensureCorpusSynced(store.corpus.verses, corpusRevision: store.corpus.revision)
                 }
                 let slice = LeafMutations.extractScopedScriptSlice(
                     source: store.source,
@@ -761,7 +799,7 @@ struct RawWorkspaceView: View {
         if let params = activeScopeParams() {
             if chapterLineMap.isEmpty {
                 if params.kind == "query" {
-                    InterleafFFI.ensureCorpusSynced(store.corpus.verses)
+                    InterleafFFI.ensureCorpusSynced(store.corpus.verses, corpusRevision: store.corpus.revision)
                 }
                 lineMap = LeafMutations.extractScopedScriptSlice(
                     source: store.source,
@@ -887,7 +925,7 @@ struct RawWorkspaceView: View {
             let lineMap: [Int?]
             if chapterLineMap.isEmpty {
                 if params.kind == "query" {
-                    InterleafFFI.ensureCorpusSynced(store.corpus.verses)
+                    InterleafFFI.ensureCorpusSynced(store.corpus.verses, corpusRevision: store.corpus.revision)
                 }
                 lineMap = LeafMutations.extractScopedScriptSlice(
                     source: store.source,
@@ -1030,7 +1068,7 @@ struct RawWorkspaceView: View {
                 if total > 1 {
                     Button(guideShowAll ? "One" : "All") {
                         InterleafHaptics.select()
-                        withAnimation(.easeOut(duration: 0.14)) {
+                        withAnimation(InterleafMotion.snap) {
                             guideShowAll.toggle()
                         }
                     }
@@ -1685,7 +1723,7 @@ final class LeafEditorBridge {
         guard tv.bounds.height > 0 else { return }
 
         // Avoid full-document synchronous TextKit 2 layout on huge files (e.g. 43 MB Calvin).
-        if len > LeafHighlighter.lazyViewportThreshold {
+        if len > 120_000 {
             tv.scrollRangeToVisible(safe)
             coordinator.highlightVisibleViewportIfNeeded(in: tv)
             return
@@ -2077,7 +2115,7 @@ private struct WashiRailSegmentButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .background(configuration.isPressed ? pressedFill : Color.clear)
-            .animation(.easeOut(duration: 0.11), value: configuration.isPressed)
+            .animation(InterleafMotion.press, value: configuration.isPressed)
     }
 }
 
@@ -2091,7 +2129,7 @@ private struct RawHeaderIconButtonStyle: ButtonStyle {
                 configuration.isPressed ? pressedFill : Color.clear,
                 in: RoundedRectangle(cornerRadius: 8, style: .continuous)
             )
-            .animation(.easeOut(duration: 0.1), value: configuration.isPressed)
+            .animation(InterleafMotion.press, value: configuration.isPressed)
     }
 }
 

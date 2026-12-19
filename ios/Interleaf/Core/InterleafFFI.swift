@@ -7,6 +7,8 @@ enum InterleafFFI {
     private static let encoder = JSONEncoder()
     private static let syncLock = NSLock()
     nonisolated(unsafe) private static var lastCorpusSig = ""
+    nonisolated(unsafe) private static var lastCorpusRevision: Int = -1
+    nonisolated(unsafe) private static var lastCorpusCount: Int = -1
     nonisolated(unsafe) private static var searchPackLoaded = false
 
     private static func takeString(_ ptr: UnsafeMutablePointer<CChar>?) -> String {
@@ -111,7 +113,14 @@ enum InterleafFFI {
 
     // MARK: - Corpus, Queries & Rules
 
-    static func ensureCorpusSynced(_ verses: [VerseEntry]) {
+    static func ensureCorpusSynced(_ verses: [VerseEntry], corpusRevision: Int? = nil) {
+        if let rev = corpusRevision {
+            syncLock.lock()
+            let hit = (rev == lastCorpusRevision && verses.count == lastCorpusCount && !lastCorpusSig.isEmpty)
+            syncLock.unlock()
+            if hit { return }
+        }
+
         var kjvCount = 0
         var strongsTotal = 0
         var entitiesTotal = 0
@@ -124,11 +133,21 @@ enum InterleafFFI {
 
         syncLock.lock()
         defer { syncLock.unlock() }
-        if sig == lastCorpusSig { return }
+        if sig == lastCorpusSig {
+            if let rev = corpusRevision {
+                lastCorpusRevision = rev
+                lastCorpusCount = verses.count
+            }
+            return
+        }
 
         if verses.isEmpty {
             _ = "".withCString { takeString(interleaf_load_corpus($0)) }
             lastCorpusSig = sig
+            if let rev = corpusRevision {
+                lastCorpusRevision = rev
+                lastCorpusCount = 0
+            }
             return
         }
 
@@ -144,6 +163,13 @@ enum InterleafFFI {
         let tsv = lines.joined(separator: "\n")
         _ = tsv.withCString { takeString(interleaf_load_corpus($0)) }
         lastCorpusSig = sig
+        if let rev = corpusRevision {
+            lastCorpusRevision = rev
+            lastCorpusCount = verses.count
+        } else {
+            lastCorpusRevision = -1
+            lastCorpusCount = -1
+        }
     }
 
     static func evaluateQuery(
@@ -175,9 +201,10 @@ enum InterleafFFI {
         doc: ParsedDocument,
         verses: [VerseEntry],
         activeTranslation: BibleTranslation = .bsb,
-        includeComputedRules: Bool = false
+        includeComputedRules: Bool = false,
+        corpusRevision: Int? = nil
     ) -> CoreQueryResult {
-        ensureCorpusSynced(verses)
+        ensureCorpusSynced(verses, corpusRevision: corpusRevision)
         guard let docObj = docJSONObject(doc),
               let str = encodeJSON([
                   "query": query,
@@ -200,10 +227,11 @@ enum InterleafFFI {
     static func evaluateRules(
         doc: ParsedDocument,
         verses: [VerseEntry],
-        translation: BibleTranslation
+        translation: BibleTranslation,
+        corpusRevision: Int? = nil
     ) -> [MarkArtifact] {
         guard !doc.rules.isEmpty, !verses.isEmpty else { return [] }
-        ensureCorpusSynced(verses)
+        ensureCorpusSynced(verses, corpusRevision: corpusRevision)
         guard let docObj = docJSONObject(doc),
               let str = encodeJSON([
                   "doc": docObj,
@@ -224,10 +252,11 @@ enum InterleafFFI {
     static func applyTagRules(
         doc: ParsedDocument,
         verses: [VerseEntry],
-        translation: BibleTranslation
+        translation: BibleTranslation,
+        corpusRevision: Int? = nil
     ) -> ParsedDocument {
         guard doc.rules.contains(where: { !$0.applyTags.isEmpty }) else { return doc }
-        ensureCorpusSynced(verses)
+        ensureCorpusSynced(verses, corpusRevision: corpusRevision)
         guard let docObj = docJSONObject(doc),
               let str = encodeJSON([
                   "doc": docObj,
@@ -460,9 +489,10 @@ enum InterleafFFI {
         verses: [VerseEntry],
         activeTranslation: BibleTranslation = .bsb,
         limit: Int = 24,
-        ignoreBookHint: Bool = false
+        ignoreBookHint: Bool = false,
+        corpusRevision: Int? = nil
     ) -> CoreScriptureSearchResponse {
-        ensureCorpusSynced(verses)
+        ensureCorpusSynced(verses, corpusRevision: corpusRevision)
         let payload: [String: Any] = [
             "query": query,
             "activeTranslation": activeTranslation.rawValue,

@@ -691,7 +691,7 @@ struct StudyControlsSheet: View {
                                         Button {
                                             InterleafHaptics.select()
                                             let willExpand = !isExpanded
-                                            withAnimation(.spring(duration: 0.24, bounce: 0.1)) {
+                                            withAnimation(InterleafMotion.snap) {
                                                 if willExpand {
                                                     expandedCommitIds.insert(expandKey)
                                                 } else {
@@ -849,7 +849,7 @@ struct StudyControlsSheet: View {
                                     if willExpand && cachedLocalDiffs[commit.id] == nil {
                                         cachedLocalDiffs[commit.id] = Self.computeLeafDiff(before: prevSource, after: commit.source)
                                     }
-                                    withAnimation(.spring(duration: 0.24, bounce: 0.1)) {
+                                    withAnimation(InterleafMotion.snap) {
                                         if willExpand {
                                             expandedCommitIds.insert(commit.id)
                                         } else {

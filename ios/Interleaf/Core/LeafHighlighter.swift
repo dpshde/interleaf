@@ -659,9 +659,9 @@ enum LeafHighlighter {
         ]
     }
 
-    /// Files above 120k UTF-16 units (e.g. Calvin Romans 1.2 MB or Full Calvin 43 MB)
-    /// highlight lazily around the visible viewport + 16 KB overscan on scroll.
-    static let lazyViewportThreshold = 120_000
+    /// Files above 16k UTF-16 units (~400 lines) highlight lazily around the visible viewport
+    /// + 16 KB overscan on scroll so Raw open and Chapter <-> All switches stay < 10ms.
+    static let lazyViewportThreshold = 16_000
     private static let viewportOverscan = 16_000
 
     /// Applies `.leaf` syntax highlighting **in-place** on `NSTextStorage` without replacing text.

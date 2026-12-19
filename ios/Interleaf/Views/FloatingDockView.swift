@@ -16,7 +16,7 @@ struct FloatingDockView: View {
                 if store.viewMode == .reader && store.canNavigateBack {
                     Button {
                         InterleafHaptics.soft()
-                        withAnimation(.spring(duration: 0.28, bounce: 0.12)) {
+                        withAnimation(InterleafMotion.snap) {
                             store.navigateBack()
                         }
                     } label: {
@@ -205,7 +205,7 @@ struct FloatingDockView: View {
                 // Sibling Circular Native Liquid Glass FAB: Toggles Reader <-> Raw `.leaf`
                 Button {
                     InterleafHaptics.medium()
-                    withAnimation(.spring(duration: 0.32, bounce: 0.14)) {
+                    withAnimation(InterleafMotion.snap) {
                         store.openPanel = .none
                         store.viewMode = store.viewMode == .raw ? .reader : .raw
                     }
@@ -235,7 +235,7 @@ struct LiquidGlassCircleButtonStyle: ButtonStyle {
             .scaleEffect(configuration.isPressed ? 0.93 : 1.0)
             .glassEffect(.regular, in: .circle)
             .contentShape(Circle())
-            .animation(.easeOut(duration: 0.14), value: configuration.isPressed)
+            .animation(InterleafMotion.press, value: configuration.isPressed)
     }
 }
 
@@ -331,7 +331,7 @@ struct ChapterPickerSheetView: View {
                     ToolbarItem(placement: .topBarLeading) {
                         Button {
                             InterleafHaptics.soft()
-                            withAnimation(.easeOut(duration: 0.16)) {
+                            withAnimation(InterleafMotion.snap) {
                                 store.chapterPickerBook = nil
                             }
                         } label: {
@@ -370,13 +370,13 @@ struct ChapterPickerSheetView: View {
             LazyVGrid(columns: cols, spacing: 7) {
                 ForEach(books) { bk in
                     let isCurrent = bk.code == currentBookCode
-                    let hasRead = (1...bk.chapters).contains { !(store.readsByChapter["\(bk.code).\($0)"]?.isEmpty ?? true) }
+                    let hasRead = store.readBooks.contains(bk.code)
                     Button {
                         InterleafHaptics.select()
                         if bk.chapters == 1 {
                             store.selectChapter("\(bk.code).1", recordHistory: true)
                         } else {
-                            withAnimation(.easeOut(duration: 0.16)) {
+                            withAnimation(InterleafMotion.snap) {
                                 store.chapterPickerBook = bk.code
                             }
                         }
@@ -597,7 +597,7 @@ struct DisplaySettingsSheetView: View {
         }
         .onChange(of: authorFocused) { _, focused in
             if focused {
-                withAnimation(.easeOut(duration: 0.2)) {
+                withAnimation(InterleafMotion.snap) {
                     detent = .large
                 }
             }

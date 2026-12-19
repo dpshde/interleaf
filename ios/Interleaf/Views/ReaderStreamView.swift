@@ -302,7 +302,7 @@ struct ReaderStreamView: View {
             }
             .refreshable {
                 InterleafHaptics.medium()
-                withAnimation(.spring(duration: 0.28)) {
+                withAnimation(InterleafMotion.snap) {
                     store.prependPrevChapter()
                 }
             }
@@ -315,7 +315,7 @@ struct ReaderStreamView: View {
                     chapTarget = target
                 }
                 if store.visibleChapters.first != chapTarget {
-                    withAnimation(.easeOut(duration: 0.25)) {
+                    withAnimation(InterleafMotion.snap) {
                         proxy.scrollTo(chapTarget, anchor: .top)
                     }
                 }
@@ -353,7 +353,7 @@ struct ReaderStreamView: View {
             .ignoresSafeArea(.container, edges: .bottom)
             .allowsHitTesting(false)
         }
-        .animation(.easeOut(duration: 0.14), value: dragRangeLabel)
+        .animation(InterleafMotion.snap, value: dragRangeLabel)
         .gesture(
             HorizontalChapterSwipeGesture(
                 direction: .left,
@@ -410,7 +410,7 @@ struct ReaderStreamView: View {
 
     private func handleHorizontalSwipe(forward: Bool) {
         swipeTransitionEdge = forward ? .trailing : .leading
-        let moved: Bool = withAnimation(.spring(duration: 0.26, bounce: 0.05)) {
+        let moved: Bool = withAnimation(InterleafMotion.snap) {
             forward ? store.goToNextChapter() : store.goToPreviousChapter()
         }
         if moved {
@@ -532,7 +532,7 @@ struct ReaderStreamView: View {
                 if visibleChapNotes.isEmpty && !blocks.isEmpty && store.dismissedChapterStarters.contains(chapKey) {
                     Button {
                         InterleafHaptics.tap()
-                        withAnimation(.easeOut(duration: 0.18)) {
+                        withAnimation(InterleafMotion.snap) {
                             store.restoreChapterStarter(chapKey)
                         }
                     } label: {
@@ -627,7 +627,7 @@ struct ReaderStreamView: View {
                 corpus: store.corpus,
                 palette: p,
                 onToggleStarter: { starterId in
-                    withAnimation(.easeOut(duration: 0.16)) {
+                    withAnimation(InterleafMotion.snap) {
                         store.toggleChapterStarter(chapKey, starterId: starterId)
                     }
                 },
@@ -654,7 +654,7 @@ struct ReaderStreamView: View {
                 },
                 onDismiss: {
                     InterleafHaptics.soft()
-                    withAnimation(.easeOut(duration: 0.18)) {
+                    withAnimation(InterleafMotion.snap) {
                         store.dismissChapterStarter(chapKey)
                     }
                 }
@@ -839,7 +839,7 @@ struct InterleavedNoteCardView: View {
                 if !note.tags.isEmpty {
                     Button {
                         InterleafHaptics.select()
-                        withAnimation(.spring(duration: 0.22, bounce: 0.1)) {
+                        withAnimation(InterleafMotion.snap) {
                             tagsExpanded.toggle()
                         }
                     } label: {

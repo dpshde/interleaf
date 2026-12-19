@@ -48,7 +48,7 @@ struct LiquidGlassSegmentedControl<Value: Hashable, Label: View>: View {
                 Button {
                     guard selection != opt.value else { return }
                     InterleafHaptics.select()
-                    withAnimation(.easeOut(duration: 0.16)) {
+                    withAnimation(InterleafMotion.snap) {
                         selection = opt.value
                     }
                 } label: {

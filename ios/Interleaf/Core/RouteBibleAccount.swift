@@ -1140,7 +1140,8 @@ final class RouteBibleLiveSyncClient {
 
     private func dispatchEdit(source: String, forceUnion: Bool) {
         guard let active = grant else { return }
-        if !forceUnion, let base = baseSource, Self.normalized(source) == Self.normalized(base) {
+        if !forceUnion, let base = baseSource,
+           (Self.normalized(source) == Self.normalized(base) || !InterleafFFI.hasSemanticLeafChanges(before: base, after: source)) {
             return
         }
         let now = Date()

@@ -2,6 +2,15 @@ import CoreText
 import SwiftUI
 import UIKit
 
+/// Single source of truth for iOS interaction motion budgets:
+/// every animated interaction settles in <= 80ms (+ <= 16.7ms frame headroom at 60Hz => <= 100ms total).
+enum InterleafMotion {
+    static let pressDuration: TimeInterval = 0.06
+    static let snapDuration: TimeInterval = 0.08
+    static let press: Animation = .easeOut(duration: pressDuration)
+    static let snap: Animation = .easeOut(duration: snapDuration)
+}
+
 enum ReaderTheme: String, CaseIterable, Codable, Sendable {
     case paper
     case ink

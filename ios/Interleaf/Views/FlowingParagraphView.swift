@@ -111,7 +111,7 @@ struct FlowingParagraphView: UIViewRepresentable {
         let layout: ReaderLayout
         let fontFamily: ReaderFontFamily
         let isDark: Bool
-        let workspaceRevision: Int
+        let paragraphArtifactDigest: Int
         let corpusRevision: Int
         let selectedSubset: [String]
     }
@@ -142,6 +142,42 @@ struct FlowingParagraphView: UIViewRepresentable {
         let selSub = selectedVerses.isEmpty
             ? []
             : verses.compactMap { selectedVerses.contains($0.ref) ? $0.ref : nil }
+        var hasher = Hasher()
+        for verse in verses {
+            let ref = verse.ref
+            if let marks = marksByVerse[ref], !marks.isEmpty {
+                hasher.combine(1)
+                hasher.combine(marks.count)
+                for m in marks {
+                    hasher.combine(m.style)
+                    hasher.combine(m.quote)
+                    hasher.combine(m.ruleName)
+                    hasher.combine(m.blame.isUnverifiedAi)
+                }
+            } else {
+                hasher.combine(0)
+            }
+            if let notes = notesByVerse[ref], !notes.isEmpty {
+                hasher.combine(notes.count)
+                for n in notes { hasher.combine(n.blame.isUnverifiedAi) }
+            }
+            if let xrefs = xrefsByVerse[ref], !xrefs.isEmpty {
+                hasher.combine(xrefs.count)
+                for x in xrefs { hasher.combine(x.blame.isUnverifiedAi) }
+            }
+            if let inXrefs = incomingXrefsByVerse[ref], !inXrefs.isEmpty {
+                hasher.combine(inXrefs.count)
+                for x in inXrefs { hasher.combine(x.blame.isUnverifiedAi) }
+            }
+            if let chains = chainsByVerse[ref], !chains.isEmpty {
+                hasher.combine(chains.count)
+                for c in chains { hasher.combine(c.blame.isUnverifiedAi) }
+            }
+            if let reads = readsByVerse[ref], !reads.isEmpty {
+                hasher.combine(reads.count)
+            }
+            hasher.combine(ref)
+        }
         return RenderKey(
             firstRef: verses.first?.ref ?? "",
             count: verses.count,
@@ -150,7 +186,7 @@ struct FlowingParagraphView: UIViewRepresentable {
             layout: layout,
             fontFamily: fontFamily,
             isDark: palette.isDark,
-            workspaceRevision: workspaceRevision,
+            paragraphArtifactDigest: hasher.finalize(),
             corpusRevision: corpus.revision,
             selectedSubset: selSub
         )

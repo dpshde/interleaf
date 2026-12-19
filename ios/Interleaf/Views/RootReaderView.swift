@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 /// Main Reader shell composing Layer 0 (Book), Layer 0B (Raw `.leaf`),
@@ -64,12 +65,7 @@ struct RootReaderView: View {
                 .opacity(isDockHidden ? 0 : 1)
                 .allowsHitTesting(!isDockHidden)
                 .accessibilityHidden(isDockHidden)
-                .animation(
-                    isDockHidden
-                        ? .smooth(duration: 0.28)
-                        : .spring(duration: 0.38, bounce: 0.14),
-                    value: isDockHidden
-                )
+                .animation(InterleafMotion.snap, value: isDockHidden)
         }
         .onChange(of: store.streamEpoch) { _, _ in
             dockHiddenByScroll = false
@@ -101,6 +97,7 @@ struct RootReaderView: View {
         .onChange(of: scenePhase) { _, newPhase in
             switch newPhase {
             case .background:
+                store.flushPendingPersistence()
                 store.flushAccountSync()
             case .active:
                 store.refreshAccountConnectionIfNeeded()
@@ -112,154 +109,30 @@ struct RootReaderView: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
-            withAnimation(.easeOut(duration: 0.2)) {
+            withAnimation(InterleafMotion.snap) {
                 keyboardVisible = true
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
-            withAnimation(.easeOut(duration: 0.2)) {
+            withAnimation(InterleafMotion.snap) {
                 keyboardVisible = false
             }
         }
         .onChange(of: store.corpus.revision) { _, _ in
             store.syncCorpusRevisionIfNeeded()
         }
-        // Layer 1 — Book & Chapter Navigation Sheet
+        // Layer 1 — Unified <=85ms Native UISheetPresentationController Host (replaces 8 stock ~400ms .sheet modals)
         .background(
-            Color.clear
-                .sheet(
-                    isPresented: Binding(
-                        get: { store.openPanel == .chapter },
-                        set: {
-                            if !$0 && store.openPanel == .chapter {
-                                store.openPanel = .none
-                                store.chapterPickerBook = nil
-                                chapterBooksDetent = .medium
-                                chapterLargeBookDetent = .large
-                            }
-                        }
-                    ),
-                    onDismiss: {
-                        handleSheetDismissed()
-                    }
-                ) {
-                    ChapterPickerSheetView(store: store)
-                        .presentationDetents(chapterPickerDetents, selection: chapterPickerDetentSelection)
-                        .presentationDragIndicator(.visible)
-                        .presentationCornerRadius(22)
-                }
-        )
-        // Layer 1 — Display Settings (`Aa`) Sheet
-        .background(
-            Color.clear
-                .sheet(
-                    isPresented: Binding(
-                        get: { store.openPanel == .display },
-                        set: {
-                            if !$0 && store.openPanel == .display {
-                                store.openPanel = .none
-                                displayDetent = .height(475)
-                            }
-                        }
-                    ),
-                    onDismiss: {
-                        handleSheetDismissed()
-                    }
-                ) {
-                    DisplaySettingsSheetView(store: store, detent: $displayDetent)
-                        .presentationDetents([.height(475), .large], selection: $displayDetent)
-                        .presentationDragIndicator(.visible)
-                        .presentationCornerRadius(22)
-                }
-        )
-        // Layer 1 — Focused Passage Modal (Study + Auto-Expanded Compare)
-        .background(
-            Color.clear
-                .sheet(
-                    item: Binding(
-                        get: { store.selection },
-                        set: {
-                            if $0 == nil {
-                                store.clearSelection()
-                                passageDetent = .medium
-                            }
-                        }
-                    ),
-                    onDismiss: {
-                        passageDetent = .medium
-                        handleSheetDismissed()
-                    }
-                ) { sel in
-                    PassageSheetView(store: store, selection: sel, detent: $passageDetent)
-                        .presentationDetents([.medium, .fraction(0.76), .large], selection: $passageDetent)
-                        .presentationDragIndicator(.visible)
-                        .presentationCornerRadius(22)
-                }
-        )
-        // Layer 1 — Study Controls Sheet (Files, History, JSON, Skill)
-        .background(
-            Color.clear
-                .sheet(
-                    isPresented: Binding(
-                        get: { store.openPanel == .controls },
-                        set: { if !$0 && store.openPanel == .controls { store.openPanel = .none } }
-                    ),
-                    onDismiss: {
-                        handleSheetDismissed()
-                    }
-                ) {
-                    StudyControlsSheet(store: store) {
-                        fileImporterPresented = true
-                    }
-                    .presentationDetents([.large])
-                    .presentationDragIndicator(.visible)
-                    .presentationCornerRadius(22)
-                }
-        )
-        // Layer 1 — Native Search / Omnibox Sheet (matches Books, Display, Passage, Study sheets)
-        .background(
-            Color.clear
-                .sheet(
-                    isPresented: Binding(
-                        get: { store.openPanel == .omnibox },
-                        set: {
-                            if !$0 && store.openPanel == .omnibox {
-                                store.filterPickerOpen = false
-                                store.openPanel = .none
-                            }
-                        }
-                    ),
-                    onDismiss: {
-                        handleSheetDismissed()
-                    }
-                ) {
-                    OmniboxView(store: store)
-                        .presentationDetents([.large])
-                        .presentationDragIndicator(.visible)
-                        .presentationCornerRadius(22)
-                }
-        )
-        // Layer 1 — Dedicated Miniature Docs & Help Sheet
-        .background(docsSheetHost)
-        // Layer 1 — Unified Searchable Spaces & Open `.leaf` Library Sheet
-        .background(spacesSheetHost)
-        // Layer 1 — Native Washi Note Engraver Sheet
-        .background(
-            Color.clear
-                .sheet(
-                    item: Binding(
-                        get: { store.engraveRequest },
-                        set: { if $0 == nil { store.engraveRequest = nil } }
-                    ),
-                    onDismiss: {
-                        handleSheetDismissed()
-                    }
-                ) { req in
-                    EngraverSheetView(store: store, request: req)
-                        .presentationDetents([.large])
-                        .presentationDragIndicator(.visible)
-                        .presentationCornerRadius(22)
-                }
+            FastSheetHost(
+                activeSheet: activeSheet,
+                detentSpec: activeSheetDetentSpec,
+                isDark: store.theme == .ink,
+                hasImmediatePendingAction: pendingFileImporter || store.pendingSheetAction != nil,
+                makeContent: { sheet in AnyView(sheetContent(for: sheet)) },
+                onDetentChanged: { handleDetentChanged($0) },
+                onDismissed: { dismissed in handleFastSheetDismissed(dismissed) }
+            )
+            .allowsHitTesting(false)
         )
         // Native iOS Files Importer (supports .leaf, engraved .png, .txt, .md, .html, .csv, .json)
         .fileImporter(
@@ -471,99 +344,471 @@ struct RootReaderView: View {
     }
     #endif
 
+    private var activeSheet: RootSheetKind? {
+        if let sel = store.selection { return .passage(sel) }
+        if let req = store.engraveRequest { return .engraver(req) }
+        switch store.openPanel {
+        case .none: return nil
+        case .chapter: return .chapter
+        case .display: return .display
+        case .controls: return .controls
+        case .omnibox: return .omnibox
+        case .docs: return .docs
+        case .spaces: return .spaces
+        }
+    }
+
+    private var activeSheetDetentSpec: FastSheetDetentSpec {
+        guard let activeSheet else { return FastSheetDetentSpec(detents: [.medium], selected: .medium) }
+        switch activeSheet {
+        case .chapter:
+            if let code = store.chapterPickerBook,
+               let book = BibleCanon.bookByCode[code],
+               let fitted = ChapterPickerSheetView.fittedDetentHeight(forChapters: book.chapters) {
+                return FastSheetDetentSpec(detents: [.height(fitted)], selected: .height(fitted))
+            }
+            let current = store.chapterPickerBook == nil ? chapterBooksDetent : chapterLargeBookDetent
+            return FastSheetDetentSpec(
+                detents: [.medium, .large],
+                selected: FastDetent.fromSwiftUI(current, fallback: store.chapterPickerBook == nil ? .medium : .large)
+            )
+        case .display:
+            return FastSheetDetentSpec(
+                detents: [.height(475), .large],
+                selected: FastDetent.fromSwiftUI(displayDetent, fallback: .height(475))
+            )
+        case .passage:
+            return FastSheetDetentSpec(
+                detents: [.medium, .fraction(0.76), .large],
+                selected: FastDetent.fromSwiftUI(passageDetent, fallback: .medium)
+            )
+        case .spaces:
+            return FastSheetDetentSpec(
+                detents: [.medium, .large],
+                selected: FastDetent.fromSwiftUI(spacesDetent, fallback: .medium)
+            )
+        case .controls, .omnibox, .docs, .engraver:
+            return FastSheetDetentSpec(detents: [.large], selected: .large)
+        }
+    }
+
+    @ViewBuilder
+    private func sheetContent(for sheet: RootSheetKind) -> some View {
+        switch sheet {
+        case .chapter:
+            ChapterPickerSheetView(store: store)
+        case .display:
+            DisplaySettingsSheetView(store: store, detent: $displayDetent)
+        case .passage(let sel):
+            PassageSheetView(store: store, selection: sel, detent: $passageDetent)
+        case .controls:
+            StudyControlsSheet(store: store) {
+                pendingFileImporter = true
+                store.openPanel = .none
+            }
+        case .omnibox:
+            OmniboxView(store: store)
+        case .docs:
+            DocsSheetView(store: store)
+        case .spaces:
+            SpacesSheetView(
+                store: store,
+                detent: $spacesDetent,
+                onRequestImportFile: {
+                    pendingFileImporter = true
+                    store.openPanel = .none
+                }
+            )
+        case .engraver(let req):
+            EngraverSheetView(store: store, request: req)
+        }
+    }
+
+    private func handleDetentChanged(_ detent: FastDetent) {
+        guard let activeSheet else { return }
+        let swiftDetent = detent.toSwiftUI()
+        switch activeSheet {
+        case .chapter:
+            if store.chapterPickerBook == nil {
+                chapterBooksDetent = swiftDetent
+            } else {
+                chapterLargeBookDetent = swiftDetent
+            }
+        case .display:
+            displayDetent = swiftDetent
+        case .passage:
+            passageDetent = swiftDetent
+        case .spaces:
+            spacesDetent = swiftDetent
+        case .controls, .omnibox, .docs, .engraver:
+            break
+        }
+    }
+
+    private func handleFastSheetDismissed(_ dismissed: RootSheetKind) {
+        switch dismissed {
+        case .chapter:
+            if store.openPanel == .chapter { store.openPanel = .none }
+            store.chapterPickerBook = nil
+            chapterBooksDetent = .medium
+            chapterLargeBookDetent = .large
+        case .display:
+            if store.openPanel == .display { store.openPanel = .none }
+            displayDetent = .height(475)
+        case .passage:
+            if store.selection != nil { store.clearSelection() }
+            passageDetent = .medium
+        case .controls:
+            if store.openPanel == .controls { store.openPanel = .none }
+        case .omnibox:
+            store.filterPickerOpen = false
+            if store.openPanel == .omnibox { store.openPanel = .none }
+        case .docs:
+            if store.openPanel == .docs { store.openPanel = .none }
+        case .spaces:
+            if store.openPanel == .spaces { store.openPanel = .none }
+            spacesDetent = .medium
+        case .engraver:
+            if store.engraveRequest != nil { store.engraveRequest = nil }
+        }
+        handleSheetDismissed()
+    }
+
     private func handleSheetDismissed() {
         if pendingFileImporter {
             pendingFileImporter = false
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+            DispatchQueue.main.async {
                 fileImporterPresented = true
             }
             return
         }
         guard store.pendingSheetAction != nil else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-            store.flushPendingSheetAction()
+        store.flushPendingSheetAction()
+    }
+}
+
+// MARK: - <=85ms Native UISheetPresentationController Host
+
+private enum RootSheetKind: Equatable {
+    case chapter
+    case display
+    case passage(PassageSelection)
+    case controls
+    case omnibox
+    case docs
+    case spaces
+    case engraver(EngraveRequest)
+}
+
+private enum FastDetent: Equatable {
+    case medium
+    case large
+    case fraction(CGFloat)
+    case height(CGFloat)
+
+    var identifier: UISheetPresentationController.Detent.Identifier {
+        switch self {
+        case .medium: return .medium
+        case .large: return .large
+        case .fraction(let f): return .init("interleaf.frac.\(Int((f * 1000).rounded()))")
+        case .height(let h): return .init("interleaf.height.\(Int(h.rounded()))")
         }
     }
 
-    private var docsSheetHost: some View {
-        Color.clear
-            .sheet(
-                isPresented: Binding(
-                    get: { store.openPanel == .docs },
-                    set: { if !$0 && store.openPanel == .docs { store.openPanel = .none } }
-                ),
-                onDismiss: {
-                    handleSheetDismissed()
-                }
-            ) {
-                DocsSheetView(store: store)
-                    .presentationDetents([.large])
-                    .presentationDragIndicator(.visible)
-                    .presentationCornerRadius(22)
-            }
+    @MainActor
+    func uiDetent() -> UISheetPresentationController.Detent {
+        switch self {
+        case .medium:
+            return .medium()
+        case .large:
+            return .large()
+        case .fraction(let f):
+            return .custom(identifier: identifier) { ctx in ctx.maximumDetentValue * f }
+        case .height(let h):
+            return .custom(identifier: identifier) { ctx in min(h, ctx.maximumDetentValue) }
+        }
     }
 
-    private var spacesSheetHost: some View {
-        Color.clear
-            .sheet(
-                isPresented: Binding(
-                    get: { store.openPanel == .spaces },
-                    set: {
-                        if !$0 && store.openPanel == .spaces {
-                            store.openPanel = .none
-                            spacesDetent = .medium
+    func toSwiftUI() -> PresentationDetent {
+        switch self {
+        case .medium: return .medium
+        case .large: return .large
+        case .fraction(let f): return .fraction(f)
+        case .height(let h): return .height(h)
+        }
+    }
+
+    static func fromSwiftUI(_ d: PresentationDetent, fallback: FastDetent) -> FastDetent {
+        if d == .medium { return .medium }
+        if d == .large { return .large }
+        if d == .fraction(0.76) { return .fraction(0.76) }
+        if d == .height(475) { return .height(475) }
+        return fallback
+    }
+}
+
+private struct FastSheetDetentSpec: Equatable {
+    let detents: [FastDetent]
+    let selected: FastDetent
+}
+
+private final class FastSheetHostingController: UIHostingController<AnyView> {
+    var onFastDismissRequest: (() -> Void)?
+
+    override func dismiss(animated flag: Bool, completion: (() -> Void)? = nil) {
+        if flag && presentedViewController == nil, let onFastDismissRequest {
+            onFastDismissRequest()
+            completion?()
+        } else {
+            super.dismiss(animated: flag, completion: completion)
+        }
+    }
+}
+
+private final class FastSheetAnchorView: UIView {
+    var onWindowAttach: (() -> Void)?
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil {
+            onWindowAttach?()
+        }
+    }
+}
+
+private final class FastSheetAnchorController: UIViewController {
+    var onAppearInWindow: (() -> Void)?
+
+    override func loadView() {
+        let v = FastSheetAnchorView()
+        v.backgroundColor = .clear
+        v.isUserInteractionEnabled = false
+        v.onWindowAttach = { [weak self] in
+            self?.onAppearInWindow?()
+        }
+        view = v
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        onAppearInWindow?()
+    }
+}
+
+private struct FastSheetHost: UIViewControllerRepresentable {
+    let activeSheet: RootSheetKind?
+    let detentSpec: FastSheetDetentSpec
+    let isDark: Bool
+    let hasImmediatePendingAction: Bool
+    let makeContent: (RootSheetKind) -> AnyView
+    let onDetentChanged: (FastDetent) -> Void
+    let onDismissed: (RootSheetKind) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(self)
+    }
+
+    func makeUIViewController(context: Context) -> FastSheetAnchorController {
+        let vc = FastSheetAnchorController()
+        vc.onAppearInWindow = { [weak coord = context.coordinator, weak vc] in
+            guard let coord, let vc else { return }
+            coord.sync(host: vc)
+        }
+        return vc
+    }
+
+    func updateUIViewController(_ uiViewController: FastSheetAnchorController, context: Context) {
+        context.coordinator.parent = self
+        context.coordinator.sync(host: uiViewController)
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, UISheetPresentationControllerDelegate {
+        var parent: FastSheetHost
+        weak var hostVC: FastSheetAnchorController?
+        weak var presentedHC: FastSheetHostingController?
+        var presentedSheet: RootSheetKind?
+        var appliedDetentSpec: FastSheetDetentSpec?
+        var isDismissing = false
+
+        init(_ parent: FastSheetHost) {
+            self.parent = parent
+        }
+
+        private func presenter(for host: FastSheetAnchorController) -> UIViewController {
+            host.view.window?.rootViewController ?? host
+        }
+
+        func sync(host: FastSheetAnchorController) {
+            hostVC = host
+            guard host.view.window != nil, !isDismissing else { return }
+
+            let target = parent.activeSheet
+
+            // 1. Same sheet still active -> update theme & detents in place (<= 80ms)
+            if let target, target == presentedSheet, let hc = presentedHC {
+                let style: UIUserInterfaceStyle = parent.isDark ? .dark : .light
+                if hc.overrideUserInterfaceStyle != style {
+                    hc.overrideUserInterfaceStyle = style
+                }
+                if appliedDetentSpec != parent.detentSpec, let sheet = hc.sheetPresentationController {
+                    let prev = appliedDetentSpec
+                    appliedDetentSpec = parent.detentSpec
+                    let detentsChanged = prev?.detents != parent.detentSpec.detents
+                    UIView.animate(
+                        withDuration: InterleafMotion.snapDuration,
+                        delay: 0,
+                        options: [.curveEaseOut, .allowUserInteraction]
+                    ) {
+                        if detentsChanged {
+                            sheet.detents = self.parent.detentSpec.detents.map { $0.uiDetent() }
                         }
+                        sheet.selectedDetentIdentifier = self.parent.detentSpec.selected.identifier
+                        sheet.containerView?.layoutIfNeeded()
                     }
-                ),
-                onDismiss: {
-                    spacesDetent = .medium
-                    handleSheetDismissed()
                 }
-            ) {
-                SpacesSheetView(
-                    store: store,
-                    detent: $spacesDetent,
-                    onRequestImportFile: {
-                        pendingFileImporter = true
-                        store.openPanel = .none
-                    }
-                )
-                .presentationDetents([.medium, .large], selection: $spacesDetent)
-                .presentationDragIndicator(.visible)
-                .presentationCornerRadius(22)
+                return
             }
-    }
 
-    private var chapterPickerDetents: Set<PresentationDetent> {
-        guard let code = store.chapterPickerBook,
-              let book = BibleCanon.bookByCode[code] else {
-            return [.medium, .large]
-        }
-        if let fitted = ChapterPickerSheetView.fittedDetentHeight(forChapters: book.chapters) {
-            return [.height(fitted)]
-        }
-        return [.medium, .large]
-    }
+            // 2. Sheet A -> Sheet B direct swap (0ms dismiss + 80ms present)
+            if target != nil, presentedSheet != nil, let currentHC = presentedHC {
+                let activePresenter = currentHC.presentingViewController ?? presenter(for: host)
+                presentedHC = nil
+                presentedSheet = nil
+                appliedDetentSpec = nil
+                isDismissing = true
+                currentHC.onFastDismissRequest = nil
+                currentHC.view.endEditing(true)
+                activePresenter.dismiss(animated: false) { [weak self] in
+                    guard let self else { return }
+                    self.isDismissing = false
+                    if let h = self.hostVC {
+                        self.sync(host: h)
+                    }
+                }
+                return
+            }
 
-    private var chapterPickerDetentSelection: Binding<PresentationDetent> {
-        Binding(
-            get: {
-                guard let code = store.chapterPickerBook,
-                      let book = BibleCanon.bookByCode[code] else {
-                    return chapterBooksDetent
+            // 3. nil -> Sheet (<= 80ms present)
+            if let target {
+                presentSheet(target, from: host)
+                return
+            }
+
+            // 4. Sheet -> nil (programmatic dismiss: 0ms if chaining, else 70ms ease-in fade-down)
+            if let old = presentedSheet, let currentHC = presentedHC {
+                dismissCurrent(old: old, hc: currentHC, from: host, instant: parent.hasImmediatePendingAction)
+            }
+        }
+
+        private func presentSheet(_ sheetKind: RootSheetKind, from host: FastSheetAnchorController) {
+            let activePresenter = presenter(for: host)
+            guard activePresenter.presentedViewController == nil else { return }
+            let hc = FastSheetHostingController(rootView: parent.makeContent(sheetKind))
+            hc.modalPresentationStyle = .pageSheet
+            hc.overrideUserInterfaceStyle = parent.isDark ? .dark : .light
+            if let sheet = hc.sheetPresentationController {
+                sheet.prefersGrabberVisible = true
+                sheet.preferredCornerRadius = 22
+                sheet.detents = parent.detentSpec.detents.map { $0.uiDetent() }
+                sheet.selectedDetentIdentifier = parent.detentSpec.selected.identifier
+                sheet.delegate = self
+            }
+            hc.presentationController?.delegate = self
+            hc.onFastDismissRequest = { [weak self, weak hc, weak host] in
+                guard let self, let hc, let host, let current = self.presentedSheet, self.presentedHC === hc else { return }
+                self.dismissCurrent(old: current, hc: hc, from: host, instant: self.parent.hasImmediatePendingAction)
+            }
+
+            presentedHC = hc
+            presentedSheet = sheetKind
+            appliedDetentSpec = parent.detentSpec
+
+            // Note: animate only hc.view (never containerView, which can stall iOS 26 sheet backdrop compositing)
+            activePresenter.present(hc, animated: false)
+            if let sheetView = hc.sheetPresentationController?.presentedView {
+                sheetView.alpha = 0.01
+                sheetView.transform = CGAffineTransform(translationX: 0, y: 20)
+                UIView.animate(
+                    withDuration: InterleafMotion.snapDuration,
+                    delay: 0,
+                    options: [.curveEaseOut, .allowUserInteraction]
+                ) {
+                    sheetView.alpha = 1
+                    sheetView.transform = .identity
                 }
-                if let fitted = ChapterPickerSheetView.fittedDetentHeight(forChapters: book.chapters) {
-                    return .height(fitted)
+            }
+        }
+
+        private func dismissCurrent(
+            old: RootSheetKind,
+            hc: FastSheetHostingController,
+            from host: FastSheetAnchorController,
+            instant: Bool
+        ) {
+            guard !isDismissing else { return }
+            isDismissing = true
+            hc.onFastDismissRequest = nil
+            hc.view.endEditing(true)
+
+            let finish: () -> Void = { [weak self, weak hc, weak host] in
+                guard let self else { return }
+                let activePresenter = hc?.presentingViewController ?? host.map { self.presenter(for: $0) }
+                let complete: () -> Void = { [weak self] in
+                    guard let self else { return }
+                    self.presentedHC = nil
+                    self.presentedSheet = nil
+                    self.appliedDetentSpec = nil
+                    self.isDismissing = false
+                    self.parent.onDismissed(old)
+                    if let h = self.hostVC {
+                        self.sync(host: h)
+                    }
                 }
-                return chapterLargeBookDetent
-            },
-            set: { newValue in
-                if store.chapterPickerBook == nil {
-                    chapterBooksDetent = newValue
+                if let activePresenter, activePresenter.presentedViewController != nil {
+                    activePresenter.dismiss(animated: false, completion: complete)
                 } else {
-                    chapterLargeBookDetent = newValue
+                    complete()
                 }
             }
-        )
+
+            if instant {
+                finish()
+                return
+            }
+
+            let sheetView = hc.sheetPresentationController?.presentedView ?? hc.view
+            UIView.animate(
+                withDuration: InterleafMotion.pressDuration,
+                delay: 0,
+                options: [.curveEaseIn, .beginFromCurrentState]
+            ) {
+                sheetView?.alpha = 0
+                sheetView?.transform = CGAffineTransform(translationX: 0, y: 18)
+            } completion: { _ in
+                finish()
+            }
+        }
+
+        // Native interactive swipe-down dismiss finished
+        func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+            guard let old = presentedSheet else { return }
+            presentedHC = nil
+            presentedSheet = nil
+            appliedDetentSpec = nil
+            isDismissing = false
+            parent.onDismissed(old)
+        }
+
+        // Native interactive detent drag changed
+        func sheetPresentationControllerDidChangeSelectedDetentIdentifier(
+            _ sheetPresentationController: UISheetPresentationController
+        ) {
+            guard let id = sheetPresentationController.selectedDetentIdentifier,
+                  let matched = parent.detentSpec.detents.first(where: { $0.identifier == id })
+            else { return }
+            appliedDetentSpec = FastSheetDetentSpec(detents: parent.detentSpec.detents, selected: matched)
+            parent.onDetentChanged(matched)
+        }
     }
 }

@@ -76,15 +76,21 @@ final class ReaderStore {
     var presetId: String
     var source: String {
         didSet {
-            if source != oldValue {
+            if source != oldValue && !isHydratingPersistedState {
                 if !isApplyingRemoteSync && !primaryEnabled {
                     primaryEnabled = true
                 }
-                recomputeWorkspace()
+                if viewMode == .raw && isPrimarySolo && openPanel == .none && selection == nil && engraveRequest == nil {
+                    // Separate in time: while typing in Raw solo, only parse primaryDoc for live diagnostics
+                    // and defer Reader-only rule/index derivation until returning to Reader or opening a panel.
+                    self.primaryDoc = InterleafFFI.parseDocument(source)
+                    self.readerWorkspaceDirty = true
+                } else {
+                    recomputeWorkspace()
+                }
                 persistState()
                 let hasSyntaxErrors = primaryDoc.diagnostics.contains(where: { $0.severity == "error" })
-                if !isApplyingRemoteSync && !hasSyntaxErrors && isAccountWorkspace && accountGrant != nil &&
-                    InterleafFFI.hasSemanticLeafChanges(before: oldValue, after: source) {
+                if !isApplyingRemoteSync && !hasSyntaxErrors && isAccountWorkspace && accountGrant != nil {
                     accountSync.sendEdit(source, forceUnion: false)
                 }
             }
@@ -94,20 +100,22 @@ final class ReaderStore {
     /// Set to `false` when viewing a separate `.leaf` (e.g. a commentary) solo.
     var primaryEnabled: Bool = true {
         didSet {
-            if primaryEnabled != oldValue && !isBatchingLayerUpdate {
+            if primaryEnabled != oldValue && !isBatchingLayerUpdate && !isHydratingPersistedState {
                 recomputeWorkspace()
             }
         }
     }
     var layers: [OverlayLayer] = [] {
         didSet {
-            if !isBatchingLayerUpdate {
+            if !isBatchingLayerUpdate && !isHydratingPersistedState {
                 recomputeWorkspace()
                 persistState()
             }
         }
     }
     private var isBatchingLayerUpdate = false
+    @ObservationIgnored private var isHydratingPersistedState = false
+    @ObservationIgnored private var readerWorkspaceDirty = false
 
     var enabledLayers: [OverlayLayer] {
         layers.filter(\.enabled)
@@ -158,7 +166,7 @@ final class ReaderStore {
             return cachedActiveRawSlice
         }
         if resolvedKind == "query" {
-            InterleafFFI.ensureCorpusSynced(corpus.verses)
+            InterleafFFI.ensureCorpusSynced(corpus.verses, corpusRevision: corpus.revision)
         }
         let slice = LeafMutations.composeActiveRawScript(
             files: activeLeafFiles,
@@ -186,11 +194,19 @@ final class ReaderStore {
     var streamEpoch: Int = 0
 
     // UI state
-    var openPanel: ActivePanel = .none
+    var openPanel: ActivePanel = .none {
+        didSet {
+            if openPanel != .none && oldValue != openPanel {
+                ensureReaderWorkspaceFresh()
+            }
+        }
+    }
     var viewMode: ViewMode = .reader {
         didSet {
             if viewMode == .raw && oldValue != .raw {
                 syncRawOrderIfClean()
+            } else if viewMode == .reader && oldValue != .reader {
+                ensureReaderWorkspaceFresh()
             }
         }
     }
@@ -199,7 +215,7 @@ final class ReaderStore {
     var rawScope: RawScope = .chapter
     var savedViews: [SavedQueryView] = []
     var activeViewId: String? = nil
-    var orderMode: OrderMode = .recent { didSet { persistState() } }
+    var orderMode: OrderMode = .recent { didSet { if !isHydratingPersistedState { persistState() } } }
 
     var activeSavedView: SavedQueryView? {
         guard let id = activeViewId else { return nil }
@@ -270,16 +286,16 @@ final class ReaderStore {
     var coldBackupHistoryLoaded: Bool = false
     var coldBackupDiffs: [String: RouteBibleCompactDiff] = [:]
     var coldBackupLoadingDiffShas: Set<String> = []
-    var isAccountWorkspace: Bool = false { didSet { persistState() } }
+    var isAccountWorkspace: Bool = false { didSet { if !isHydratingPersistedState { persistState() } } }
 
     // Reading preferences
-    var translation: BibleTranslation = .bsb { didSet { recomputeWorkspace(); persistState() } }
-    var v11n: VersificationMode = .eng { didSet { persistState() } }
-    var layout: ReaderLayout = .paragraph { didSet { persistState() } }
-    var marginNotes: MarginNotesMode = .markers { didSet { persistState() } }
-    var fontFamily: ReaderFontFamily = .serif { didSet { persistState() } }
-    var theme: ReaderTheme = .paper { didSet { persistState() } }
-    var authorId: String = "" { didSet { persistState() } }
+    var translation: BibleTranslation = .bsb { didSet { if !isHydratingPersistedState { recomputeWorkspace(); persistState() } } }
+    var v11n: VersificationMode = .eng { didSet { if !isHydratingPersistedState { persistState() } } }
+    var layout: ReaderLayout = .paragraph { didSet { if !isHydratingPersistedState { persistState() } } }
+    var marginNotes: MarginNotesMode = .markers { didSet { if !isHydratingPersistedState { persistState() } } }
+    var fontFamily: ReaderFontFamily = .serif { didSet { if !isHydratingPersistedState { persistState() } } }
+    var theme: ReaderTheme = .paper { didSet { if !isHydratingPersistedState { persistState() } } }
+    var authorId: String = "" { didSet { if !isHydratingPersistedState { persistState() } } }
 
     // Derived workspace (recomputed whenever source, layers, translation, or corpus changes)
     private(set) var primaryDoc: ParsedDocument = .empty
@@ -293,6 +309,7 @@ final class ReaderStore {
     private(set) var readsByVerse: [String: [ReadArtifact]] = [:]
     private(set) var chapterNotesByChapter: [String: [NoteArtifact]] = [:]
     private(set) var readsByChapter: [String: [ReadArtifact]] = [:]
+    private(set) var readBooks: Set<String> = []
     private(set) var allTags: [(tag: String, count: Int)] = []
 
     let corpus: BibleCorpus
@@ -376,9 +393,21 @@ final class ReaderStore {
         }
     }
 
+    private final class PersistGenBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var sourceGen: UInt64 = 0
+        private var prefsGen: UInt64 = 0
+
+        func nextSource() -> UInt64 { lock.lock(); defer { lock.unlock() }; sourceGen &+= 1; return sourceGen }
+        func isLatestSource(_ g: UInt64) -> Bool { lock.lock(); defer { lock.unlock() }; return sourceGen == g }
+        func nextPrefs() -> UInt64 { lock.lock(); defer { lock.unlock() }; prefsGen &+= 1; return prefsGen }
+        func isLatestPrefs(_ g: UInt64) -> Bool { lock.lock(); defer { lock.unlock() }; return prefsGen == g }
+    }
+
     private static let largeLayerScopeThreshold = 400_000
     private static let maxCommitLayerBytes = 120_000
-    private static let layersPersistQueue = DispatchQueue(label: "bible.interleaf.layers-io", qos: .utility)
+    private static let statePersistQueue = DispatchQueue(label: "bible.interleaf.state-io", qos: .utility)
+    @ObservationIgnored private let persistGen = PersistGenBox()
 
     private var hasLargeActiveLayer: Bool {
         layers.contains(where: { $0.enabled && $0.source.utf8.count > Self.largeLayerScopeThreshold })
@@ -402,7 +431,14 @@ final class ReaderStore {
 
     // MARK: - Workspace Derivation
 
+    func ensureReaderWorkspaceFresh() {
+        if readerWorkspaceDirty {
+            recomputeWorkspace()
+        }
+    }
+
     func recomputeWorkspace() {
+        readerWorkspaceDirty = false
         lastCorpusRevision = corpus.revision
         let primary = InterleafFFI.parseDocument(source)
         self.primaryDoc = primary
@@ -429,10 +465,10 @@ final class ReaderStore {
             }
             merged = files.isEmpty ? .empty : InterleafFFI.mergeDocuments(files)
         }
-        let tagged = InterleafFFI.applyTagRules(doc: merged, verses: corpus.verses, translation: translation)
+        let tagged = InterleafFFI.applyTagRules(doc: merged, verses: corpus.verses, translation: translation, corpusRevision: corpus.revision)
         self.mergedDoc = tagged
 
-        let computed = StudyQueryEngine.evaluateRules(doc: tagged, verses: corpus.verses, translation: translation)
+        let computed = StudyQueryEngine.evaluateRules(doc: tagged, verses: corpus.verses, translation: translation, corpusRevision: corpus.revision)
 
         var mMap: [String: [MarkArtifact]] = [:]
         var nMap: [String: [NoteArtifact]] = [:]
@@ -500,6 +536,14 @@ final class ReaderStore {
             mMap[cm.ref, default: []].append(cm)
         }
 
+        var rBooks: Set<String> = []
+        for chKey in rMap.keys {
+            let parts = chKey.split(separator: ".")
+            if parts.count == 2 {
+                rBooks.insert(String(parts[0]))
+            }
+        }
+
         self.marksByVerse = mMap
         self.notesByVerse = nMap
         self.xrefsByVerse = xMap
@@ -508,6 +552,7 @@ final class ReaderStore {
         self.readsByVerse = rvMap
         self.chapterNotesByChapter = chapNotes
         self.readsByChapter = rMap
+        self.readBooks = rBooks
         self.allTags = tagCounts
             .map { (tag: $0.key, count: $0.value) }
             .sorted { $0.count != $1.count ? $0.count > $1.count : $0.tag < $1.tag }
@@ -684,7 +729,7 @@ final class ReaderStore {
         if chapChanged {
             streamEpoch += 1
         }
-        withAnimation(.spring(duration: 0.28, bounce: 0.12)) {
+        withAnimation(InterleafMotion.snap) {
             viewMode = .reader
             openPanel = .none
             selection = nil
@@ -700,6 +745,7 @@ final class ReaderStore {
     /// Opens the native Washi Note Engraver sheet for a specific note, verse range, or chapter.
     /// When a chapter has zero notes and no specific note was requested, defaults automatically to `Passage` mode.
     func openEngraver(chapter: String? = nil, noteId: String? = nil, passageRef: String? = nil) {
+        ensureReaderWorkspaceFresh()
         let targetChap: String
         var startV: Int? = nil
         var endV: Int? = nil
@@ -811,6 +857,7 @@ final class ReaderStore {
     // MARK: - Passage Selection & Study Mutations
 
     func openVerseSelection(anchor: String, focus: String? = nil) {
+        ensureReaderWorkspaceFresh()
         let f = focus ?? anchor
         let range = BibleCanon.buildVerseRange(anchor: anchor, focus: f)
         selection = PassageSelection(
@@ -1251,7 +1298,7 @@ final class ReaderStore {
 
     // MARK: - Formatting, Ordering, Presets & Snapshots
 
-    static func hasEmptyRefBlock(_ source: String) -> Bool {
+    nonisolated static func hasEmptyRefBlock(_ source: String) -> Bool {
         var openRef = false
         var hasBody = false
         for raw in source.components(separatedBy: .newlines) {
@@ -1281,6 +1328,19 @@ final class ReaderStore {
         }
     }
 
+    nonisolated static func computeNeedsCanonicalFormat(source src: String, mode: OrderMode, preserveLines: Bool) -> Bool {
+        let norm: (String) -> String = {
+            $0.replacingOccurrences(of: "\r\n", with: "\n")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let trimmed = norm(src)
+        if trimmed.isEmpty { return false }
+        let target = preserveLines
+            ? InterleafFFI.formatDocument(src)
+            : InterleafFFI.orderDocument(src, mode: mode)
+        return !target.isEmpty && norm(target) != trimmed
+    }
+
     var needsCanonicalFormat: Bool {
         let src = source
         let mode = orderMode
@@ -1288,20 +1348,7 @@ final class ReaderStore {
         if src == cachedFmtSource && mode == cachedFmtMode && preserveLines == cachedFmtPreserve {
             return cachedNeedsFormat
         }
-        let norm: (String) -> String = {
-            $0.replacingOccurrences(of: "\r\n", with: "\n")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        let trimmed = norm(src)
-        let dirty: Bool
-        if trimmed.isEmpty {
-            dirty = false
-        } else {
-            let target = preserveLines
-                ? InterleafFFI.formatDocument(src)
-                : InterleafFFI.orderDocument(src, mode: mode)
-            dirty = !target.isEmpty && norm(target) != trimmed
-        }
+        let dirty = Self.computeNeedsCanonicalFormat(source: src, mode: mode, preserveLines: preserveLines)
         cachedFmtSource = src
         cachedFmtMode = mode
         cachedFmtPreserve = preserveLines
@@ -2210,16 +2257,26 @@ final class ReaderStore {
         var orderMode: OrderMode?
     }
 
+    func flushPendingPersistence() {
+        Self.statePersistQueue.sync {}
+    }
+
     private func persistState() {
         let leafURL = documentsDir.appendingPathComponent(Self.primaryFileName)
-        try? source.write(to: leafURL, atomically: true, encoding: .utf8)
+        let sourceSnapshot = source
+        let genBox = persistGen
+        let gen = genBox.nextSource()
+        Self.statePersistQueue.async {
+            guard genBox.isLatestSource(gen) else { return }
+            try? sourceSnapshot.write(to: leafURL, atomically: true, encoding: .utf8)
+        }
 
         let layersKey = layers.map { "\($0.id):\($0.enabled ? 1 : 0):\($0.source.utf8.count):\($0.source.prefix(48))" }.joined(separator: "\n")
         if layersKey != lastPersistedLayersKey {
             lastPersistedLayersKey = layersKey
             let snapshot = layers
             let layersURL = documentsDir.appendingPathComponent(Self.layersFileName)
-            Self.layersPersistQueue.async {
+            Self.statePersistQueue.async {
                 if let data = try? JSONEncoder().encode(snapshot) {
                     try? data.write(to: layersURL, options: .atomic)
                 }
@@ -2254,25 +2311,37 @@ final class ReaderStore {
             isAccountWorkspace: isAccountWorkspace,
             orderMode: orderMode
         )
-        if let data = try? JSONEncoder().encode(prefs) {
-            UserDefaults.standard.set(data, forKey: Self.prefsKey)
+        let key = Self.prefsKey
+        let genBox = persistGen
+        let gen = genBox.nextPrefs()
+        Self.statePersistQueue.async {
+            guard genBox.isLatestPrefs(gen) else { return }
+            if let data = try? JSONEncoder().encode(prefs) {
+                UserDefaults.standard.set(data, forKey: key)
+            }
         }
     }
 
     private func persistCommits() {
         let url = documentsDir.appendingPathComponent(Self.commitsFileName)
-        if let data = try? JSONEncoder().encode(commits) {
-            try? data.write(to: url, options: .atomic)
+        let snapshot = commits
+        Self.statePersistQueue.async {
+            if let data = try? JSONEncoder().encode(snapshot) {
+                try? data.write(to: url, options: .atomic)
+            }
         }
     }
 
     private func loadPersistedState() {
+        isHydratingPersistedState = true
+        defer { isHydratingPersistedState = false }
+        Self.statePersistQueue.sync {}
+
         let leafURL = documentsDir.appendingPathComponent(Self.primaryFileName)
         if let savedSource = try? String(contentsOf: leafURL, encoding: .utf8), !savedSource.isEmpty {
             self.source = savedSource
         }
 
-        Self.layersPersistQueue.sync {}
         let layersURL = documentsDir.appendingPathComponent(Self.layersFileName)
         if let data = try? Data(contentsOf: layersURL),
            let decoded = try? JSONDecoder().decode([OverlayLayer].self, from: data) {
