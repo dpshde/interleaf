@@ -1,5 +1,5 @@
 use crate::json::{push_json_escaped, push_json_usize};
-use crate::v11n_eng::eng_max_verse;
+use crate::v11n_eng::eng_max_verse_by_order;
 use std::cmp::Ordering;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -122,29 +122,75 @@ pub fn is_catholic_dc_book(code: &str) -> bool {
 }
 
 #[inline]
-fn lookup_usfm_fast(code: &str) -> Option<&'static BookMeta> {
-    let idx = match code {
-        "GEN" => 0, "EXO" => 1, "LEV" => 2, "NUM" => 3, "DEU" => 4,
-        "JOS" => 5, "JDG" => 6, "RUT" => 7, "1SA" => 8, "2SA" => 9,
-        "1KI" => 10, "2KI" => 11, "1CH" => 12, "2CH" => 13, "EZR" => 14,
-        "NEH" => 15, "EST" => 16, "JOB" => 17, "PSA" => 18, "PRO" => 19,
-        "ECC" => 20, "SNG" => 21, "ISA" => 22, "JER" => 23, "LAM" => 24,
-        "EZK" => 25, "DAN" => 26, "HOS" => 27, "JOL" => 28, "AMO" => 29,
-        "OBA" => 30, "JON" => 31, "MIC" => 32, "NAM" => 33, "HAB" => 34,
-        "ZEP" => 35, "HAG" => 36, "ZEC" => 37, "MAL" => 38, "MAT" => 39,
-        "MRK" => 40, "LUK" => 41, "JHN" => 42, "ACT" => 43, "ROM" => 44,
-        "1CO" => 45, "2CO" => 46, "GAL" => 47, "EPH" => 48, "PHP" => 49,
-        "COL" => 50, "1TH" => 51, "2TH" => 52, "1TI" => 53, "2TI" => 54,
-        "TIT" => 55, "PHM" => 56, "HEB" => 57, "JAS" => 58, "1PE" => 59,
-        "2PE" => 60, "1JN" => 61, "2JN" => 62, "3JN" => 63, "JUD" => 64,
-        "REV" => 65, "TOB" => 66, "JDT" => 67, "ESG" => 68, "WIS" => 69,
-        "SIR" => 70, "BAR" => 71, "LJE" => 72, "S3Y" => 73, "SUS" => 74,
-        "BEL" => 75, "1MA" => 76, "2MA" => 77, "1ES" => 78, "MAN" => 79,
-        "PS2" => 80, "3MA" => 81, "2ES" => 82, "4MA" => 83, "DAG" => 84,
+fn lookup_usfm3(b: &[u8]) -> Option<&'static BookMeta> {
+    if b.len() != 3 {
+        return None;
+    }
+    let up = [
+        b[0].to_ascii_uppercase(),
+        b[1].to_ascii_uppercase(),
+        b[2].to_ascii_uppercase(),
+    ];
+    let idx = match &up {
+        b"GEN" => 0, b"EXO" => 1, b"LEV" => 2, b"NUM" => 3, b"DEU" => 4,
+        b"JOS" => 5, b"JDG" => 6, b"RUT" => 7, b"1SA" => 8, b"2SA" => 9,
+        b"1KI" => 10, b"2KI" => 11, b"1CH" => 12, b"2CH" => 13, b"EZR" => 14,
+        b"NEH" => 15, b"EST" => 16, b"JOB" => 17, b"PSA" => 18, b"PRO" => 19,
+        b"ECC" => 20, b"SNG" => 21, b"ISA" => 22, b"JER" => 23, b"LAM" => 24,
+        b"EZK" => 25, b"DAN" => 26, b"HOS" => 27, b"JOL" => 28, b"AMO" => 29,
+        b"OBA" => 30, b"JON" => 31, b"MIC" => 32, b"NAM" => 33, b"HAB" => 34,
+        b"ZEP" => 35, b"HAG" => 36, b"ZEC" => 37, b"MAL" => 38, b"MAT" => 39,
+        b"MRK" => 40, b"LUK" => 41, b"JHN" => 42, b"ACT" => 43, b"ROM" => 44,
+        b"1CO" => 45, b"2CO" => 46, b"GAL" => 47, b"EPH" => 48, b"PHP" => 49,
+        b"COL" => 50, b"1TH" => 51, b"2TH" => 52, b"1TI" => 53, b"2TI" => 54,
+        b"TIT" => 55, b"PHM" => 56, b"HEB" => 57, b"JAS" => 58, b"1PE" => 59,
+        b"2PE" => 60, b"1JN" => 61, b"2JN" => 62, b"3JN" => 63, b"JUD" => 64,
+        b"REV" => 65, b"TOB" => 66, b"JDT" => 67, b"ESG" => 68, b"WIS" => 69,
+        b"SIR" => 70, b"BAR" => 71, b"LJE" => 72, b"S3Y" => 73, b"SUS" => 74,
+        b"BEL" => 75, b"1MA" => 76, b"2MA" => 77, b"1ES" => 78, b"MAN" => 79,
+        b"PS2" => 80, b"3MA" => 81, b"2ES" => 82, b"4MA" => 83, b"DAG" => 84,
         _ => return None,
     };
     Some(&BOOKS[idx])
 }
+
+#[inline]
+const fn first_byte_bucket(b: u8) -> Option<usize> {
+    match b {
+        b'0'..=b'9' => Some((b - b'0') as usize),
+        b'a'..=b'z' => Some(10 + (b - b'a') as usize),
+        b'A'..=b'Z' => Some(10 + (b - b'A') as usize),
+        _ => None,
+    }
+}
+
+const fn build_first_byte_mask() -> [u128; 36] {
+    let mut table = [0u128; 36];
+    let mut i = 0;
+    while i < BOOKS.len() {
+        let bit = 1u128 << i;
+        let b = &BOOKS[i];
+        if let Some(k) = first_byte_bucket(b.code.as_bytes()[0]) {
+            table[k] |= bit;
+        }
+        if let Some(k) = first_byte_bucket(b.name.as_bytes()[0]) {
+            table[k] |= bit;
+        }
+        let mut j = 0;
+        while j < b.aliases.len() {
+            if let Some(k) = first_byte_bucket(b.aliases[j].as_bytes()[0]) {
+                table[k] |= bit;
+            }
+            j += 1;
+        }
+        i += 1;
+    }
+    table
+}
+
+/// Compile-time first-byte candidate bitmask derived directly from `BOOKS`
+/// so alias lookup scans only the 2–10 books sharing the input's leading byte.
+const FIRST_BYTE_BOOK_MASK: [u128; 36] = build_first_byte_mask();
 
 #[inline]
 fn eq_ignore_ascii_ws_case(a: &str, b: &str) -> bool {
@@ -165,58 +211,72 @@ fn eq_ignore_ascii_ws_case(a: &str, b: &str) -> bool {
 
 pub fn lookup_book(raw: &str) -> Option<&'static BookMeta> {
     let trimmed = raw.trim().trim_end_matches('.');
-    if trimmed.len() == 3 {
-        if let Some(hit) = lookup_usfm_fast(trimmed) {
-            return Some(hit);
-        }
-        let mut up = [0u8; 3];
-        let b = trimmed.as_bytes();
-        up[0] = b[0].to_ascii_uppercase();
-        up[1] = b[1].to_ascii_uppercase();
-        up[2] = b[2].to_ascii_uppercase();
-        if let Ok(s) = std::str::from_utf8(&up) {
-            if let Some(hit) = lookup_usfm_fast(s) {
-                return Some(hit);
-            }
-        }
-    }
-    BOOKS.iter().find(|b| {
-        b.code.eq_ignore_ascii_case(trimmed)
-            || b.name.eq_ignore_ascii_case(trimmed)
-            || b.aliases.iter().any(|a| eq_ignore_ascii_ws_case(a, trimmed))
-    })
-}
-
-#[inline]
-fn parse_u16_ascii(s: &str) -> Option<u16> {
-    let b = s.as_bytes();
-    if b.is_empty() || b.len() > 5 {
+    let bytes = trimmed.as_bytes();
+    if bytes.is_empty() {
         return None;
     }
-    let mut val: u32 = 0;
-    for &c in b {
-        if !c.is_ascii_digit() {
-            return None;
+    if bytes.len() == 3 {
+        if let Some(hit) = lookup_usfm3(bytes) {
+            return Some(hit);
         }
-        val = val * 10 + (c - b'0') as u32;
     }
-    u16::try_from(val).ok()
+    let first = bytes[0];
+    let mut mask = FIRST_BYTE_BOOK_MASK[first_byte_bucket(first)?];
+    while mask != 0 {
+        let idx = mask.trailing_zeros() as usize;
+        mask &= mask - 1;
+        let b = &BOOKS[idx];
+        if (b.name.len() == bytes.len() && b.name.eq_ignore_ascii_case(trimmed))
+            || b.aliases.iter().any(|a| {
+                a.as_bytes()[0].eq_ignore_ascii_case(&first) && eq_ignore_ascii_ws_case(a, trimmed)
+            })
+        {
+            return Some(b);
+        }
+    }
+    None
 }
 
 #[inline]
 fn parse_num_pair(part: &str) -> Option<(u16, Option<u16>)> {
-    let mut iter = part
-        .split(|c: char| c == '.' || c == ':' || c.is_ascii_whitespace())
-        .filter(|t| !t.is_empty());
-    let first = parse_u16_ascii(iter.next()?)?;
-    let second = match iter.next() {
-        Some(t) => Some(parse_u16_ascii(t)?),
-        None => None,
-    };
-    if iter.next().is_some() {
-        return None;
+    let bytes = part.as_bytes();
+    let mut i = 0;
+    let mut first: Option<u16> = None;
+    let mut second: Option<u16> = None;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'.' || b == b':' || b.is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        if !b.is_ascii_digit() {
+            return None;
+        }
+        let start = i;
+        let mut val: u32 = 0;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            val = val * 10 + (bytes[i] - b'0') as u32;
+            i += 1;
+        }
+        if i - start > 5 {
+            return None;
+        }
+        let num = u16::try_from(val).ok()?;
+        if i < bytes.len() {
+            let sep = bytes[i];
+            if sep != b'.' && sep != b':' && !sep.is_ascii_whitespace() {
+                return None;
+            }
+        }
+        if first.is_none() {
+            first = Some(num);
+        } else if second.is_none() {
+            second = Some(num);
+        } else {
+            return None;
+        }
     }
-    Some((first, second))
+    Some((first?, second))
 }
 
 #[inline]
@@ -240,64 +300,88 @@ pub fn parse_ref_canonical(raw: &str) -> Option<String> {
     parse_ref_parts(raw).map(|(book, ch, vs, end_ch, ve)| format_canonical(book.code, ch, vs, end_ch, ve))
 }
 
+/// Parses `raw` and appends its canonical ref directly into `out` with zero intermediate `String` allocation.
 #[inline]
-fn format_canonical(code: &str, ch: Option<u16>, vs: Option<u16>, end_ch: Option<u16>, ve: Option<u16>) -> String {
+pub(crate) fn push_canonical_ref(out: &mut String, raw: &str) -> bool {
+    let Some((book, ch, vs, end_ch, ve)) = parse_ref_parts(raw) else {
+        return false;
+    };
+    push_canonical_parts(out, book.code, ch, vs, end_ch, ve);
+    true
+}
+
+#[inline]
+fn push_canonical_parts(
+    out: &mut String,
+    code: &str,
+    ch: Option<u16>,
+    vs: Option<u16>,
+    end_ch: Option<u16>,
+    ve: Option<u16>,
+) {
+    out.push_str(code);
     let Some(ch) = ch else {
-        return code.to_string();
+        return;
     };
     let end_ch = end_ch.unwrap_or(ch);
-    let mut canonical = String::with_capacity(16);
-    canonical.push_str(code);
-    canonical.push('.');
-    push_u16(&mut canonical, ch);
+    out.push('.');
+    push_u16(out, ch);
     match (vs, ve) {
         (None, _) if end_ch != ch => {
-            canonical.push('-');
-            push_u16(&mut canonical, end_ch);
+            out.push('-');
+            push_u16(out, end_ch);
         }
         (None, _) => {}
         (Some(sv), Some(ev)) if end_ch != ch => {
-            canonical.push('.');
-            push_u16(&mut canonical, sv);
-            canonical.push('-');
-            push_u16(&mut canonical, end_ch);
-            canonical.push('.');
-            push_u16(&mut canonical, ev);
+            out.push('.');
+            push_u16(out, sv);
+            out.push('-');
+            push_u16(out, end_ch);
+            out.push('.');
+            push_u16(out, ev);
         }
         (Some(sv), Some(ev)) if ev != sv => {
-            canonical.push('.');
-            push_u16(&mut canonical, sv);
-            canonical.push('-');
-            push_u16(&mut canonical, ev);
+            out.push('.');
+            push_u16(out, sv);
+            out.push('-');
+            push_u16(out, ev);
         }
         (Some(sv), _) => {
-            canonical.push('.');
-            push_u16(&mut canonical, sv);
+            out.push('.');
+            push_u16(out, sv);
         }
     }
+}
+
+#[inline]
+fn format_canonical(code: &str, ch: Option<u16>, vs: Option<u16>, end_ch: Option<u16>, ve: Option<u16>) -> String {
+    if ch.is_none() {
+        return code.to_string();
+    }
+    let mut canonical = String::with_capacity(16);
+    push_canonical_parts(&mut canonical, code, ch, vs, end_ch, ve);
     canonical
 }
 
+#[inline]
 fn split_book_and_nums(s: &str) -> Option<(&'static BookMeta, &str)> {
     let bytes = s.as_bytes();
-    // Handle 3-char USFM codes containing internal/trailing digits (S3Y, PS2) cleanly
+    // Fast path for 3-char USFM codes followed by `.`, space, or tab (also handles S3Y, PS2)
+    if bytes.len() > 3 && matches!(bytes[3], b'.' | b' ' | b'\t') {
+        if let Some(book) = lookup_usfm3(&bytes[..3]) {
+            let num_part = s[3..].trim().trim_start_matches('.').trim();
+            return Some((book, num_part));
+        }
+    }
+
     let mut split_at = bytes.len();
-    if bytes.len() > 3
-        && !bytes[..3].iter().any(|c| c.is_ascii_whitespace())
-        && matches!(bytes[3], b'.' | b' ' | b'\t')
-        && s.is_char_boundary(3)
-        && lookup_book(&s[..3]).is_some()
-    {
-        split_at = 3;
-    } else {
-        for i in 0..bytes.len() {
-            if bytes[i].is_ascii_digit() {
-                if i == 0 && bytes.len() > 1 && matches!(bytes[0], b'1' | b'2' | b'3' | b'4') {
-                    continue;
-                }
-                split_at = i;
-                break;
+    for i in 0..bytes.len() {
+        if bytes[i].is_ascii_digit() {
+            if i == 0 && bytes.len() > 1 && matches!(bytes[0], b'1' | b'2' | b'3' | b'4') {
+                continue;
             }
+            split_at = i;
+            break;
         }
     }
 
@@ -307,15 +391,41 @@ fn split_book_and_nums(s: &str) -> Option<(&'static BookMeta, &str)> {
     Some((book, num_part))
 }
 
+/// Fast check for whether trimmed `s` can possibly match a bare book name/alias
+/// without scanning `BOOKS`. In `BOOKS`, no code/name/alias contains `.`, `:`, or `-`
+/// (after stripping trailing `.`), and the only >3-char entry with a digit at index > 0
+/// is `"Psalm 151"`.
+#[inline]
+fn may_be_bare_book(s: &str) -> bool {
+    let core = s.trim_end_matches('.');
+    let bytes = core.as_bytes();
+    if bytes.len() <= 3 {
+        return true;
+    }
+    let mut has_late_digit = false;
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b'.' || b == b':' || b == b'-' {
+            return false;
+        }
+        if i > 0 && b.is_ascii_digit() {
+            has_late_digit = true;
+        }
+    }
+    !has_late_digit || core.ends_with("151")
+}
+
 fn parse_ref_parts(raw: &str) -> Option<(&'static BookMeta, Option<u16>, Option<u16>, Option<u16>, Option<u16>)> {
     let s = raw.trim();
     if s.is_empty() {
         return None;
     }
 
-    // Handle exact bare book names first (including "Psalm 151", "S3Y", "PS2")
-    if let Some(book) = lookup_book(s) {
-        return Some((book, None, None, None, None));
+    // Handle exact bare book names first (including "Psalm 151", "S3Y", "PS2"),
+    // skipping the scan on chapter/verse refs (`ROM.8.1-4`, `Rom 8:1-4`, `Ps 23`).
+    if may_be_bare_book(s) {
+        if let Some(book) = lookup_book(s) {
+            return Some((book, None, None, None, None));
+        }
     }
 
     let (book, num_part) = split_book_and_nums(s)?;
@@ -325,7 +435,9 @@ fn parse_ref_parts(raw: &str) -> Option<(&'static BookMeta, Option<u16>, Option<
     }
 
     let owned_norm;
-    let norm: &str = if num_part.contains('–') || num_part.contains('—') {
+    let norm: &str = if num_part.as_bytes().contains(&0xE2)
+        && (num_part.contains('–') || num_part.contains('—'))
+    {
         owned_norm = num_part.replace(['–', '—'], "-");
         &owned_norm
     } else {
@@ -338,7 +450,7 @@ fn parse_ref_parts(raw: &str) -> Option<(&'static BookMeta, Option<u16>, Option<
     };
 
     let (ch, vs) = parse_num_pair(lhs)?;
-    let max_start = eng_max_verse(book.code, ch)?;
+    let max_start = eng_max_verse_by_order(book.order, ch)?;
     if let Some(v) = vs {
         if v == 0 || v > max_start {
             return None;
@@ -350,13 +462,13 @@ fn parse_ref_parts(raw: &str) -> Option<(&'static BookMeta, Option<u16>, Option<
         Some(r) if r.bytes().any(|b| b.is_ascii_alphabetic()) => {
             // Repeated same-book OSIS/human range: "JHN.3.16-JHN.4.2", "JON.3-JON.4", "1CO.12.31-1CO.13.4"
             let (end_book, r_nums) = split_book_and_nums(r)?;
-            if end_book.code != book.code || r_nums.is_empty() {
+            if end_book.order != book.order || r_nums.is_empty() {
                 return None;
             }
             let (a, b) = parse_num_pair(r_nums)?;
             match (vs, b) {
                 (Some(s_v), Some(e_v)) => {
-                    let max_end = eng_max_verse(book.code, a)?;
+                    let max_end = eng_max_verse_by_order(book.order, a)?;
                     if a < ch || (a == ch && e_v < s_v) || e_v == 0 || e_v > max_end {
                         return None;
                     }
@@ -373,7 +485,7 @@ fn parse_ref_parts(raw: &str) -> Option<(&'static BookMeta, Option<u16>, Option<
         }
         Some(r) => match parse_num_pair(r)? {
             (a, Some(b)) => {
-                let max_end = eng_max_verse(book.code, a)?;
+                let max_end = eng_max_verse_by_order(book.order, a)?;
                 if a < ch || (a == ch && b < vs.unwrap_or(0)) || b == 0 || b > max_end {
                     return None;
                 }
@@ -492,14 +604,48 @@ pub fn book_matches_section(book: &BookMeta, section: &str) -> bool {
     if s.is_empty() {
         return false;
     }
-    book_sections(book).iter().any(|sec| sec.eq_ignore_ascii_case(s))
+    if book.section.eq_ignore_ascii_case(s) {
+        return true;
+    }
+    match book.section {
+        "Torah" => s.eq_ignore_ascii_case("Pentateuch") || s.eq_ignore_ascii_case("Law"),
+        "Wisdom" => s.eq_ignore_ascii_case("Poetry") || s.eq_ignore_ascii_case("Poetic"),
+        "Prophets" => {
+            if matches!(book.code, "ISA" | "JER" | "LAM" | "EZK" | "DAN") {
+                s.eq_ignore_ascii_case("Major Prophets")
+            } else {
+                s.eq_ignore_ascii_case("Minor Prophets")
+            }
+        }
+        "Epistles" => {
+            if matches!(
+                book.code,
+                "ROM"
+                    | "1CO"
+                    | "2CO"
+                    | "GAL"
+                    | "EPH"
+                    | "PHP"
+                    | "COL"
+                    | "1TH"
+                    | "2TH"
+                    | "1TI"
+                    | "2TI"
+                    | "TIT"
+                    | "PHM"
+            ) {
+                s.eq_ignore_ascii_case("Pauline Epistles") || s.eq_ignore_ascii_case("Pauline")
+            } else {
+                s.eq_ignore_ascii_case("General Epistles") || s.eq_ignore_ascii_case("Catholic Epistles")
+            }
+        }
+        "Deuterocanon" => s.eq_ignore_ascii_case("Apocrypha"),
+        _ => false,
+    }
 }
 
 pub fn ref_in_scope(ref_str: &str, scope: &str) -> bool {
-    let Some(parsed) = parse_ref(ref_str) else {
-        return false;
-    };
-    let Some(book) = lookup_book(&parsed.book) else {
+    let Some((book, p_ch, p_vs_opt, p_ech_opt, p_ve_opt)) = parse_ref_parts(ref_str) else {
         return false;
     };
 
@@ -511,32 +657,32 @@ pub fn ref_in_scope(ref_str: &str, scope: &str) -> bool {
         return true;
     }
 
-    let Some(target) = parse_ref(s) else {
+    let Some((t_book, t_ch, t_vs_opt, t_ech_opt, t_ve_opt)) = parse_ref_parts(s) else {
         return false;
     };
-    if parsed.book != target.book {
+    if book.order != t_book.order {
         return false;
     }
-    let Some(t_start_ch) = target.chapter else {
+    let Some(t_start_ch) = t_ch else {
         return true;
     };
-    let Some(p_start_ch) = parsed.chapter else {
+    let Some(p_start_ch) = p_ch else {
         return false;
     };
-    let p_end_ch = parsed.end_chapter.unwrap_or(p_start_ch);
-    let t_end_ch = target.end_chapter.unwrap_or(t_start_ch);
+    let p_end_ch = p_ech_opt.unwrap_or(p_start_ch);
+    let t_end_ch = t_ech_opt.unwrap_or(t_start_ch);
 
     if p_end_ch < t_start_ch || p_start_ch > t_end_ch {
         return false;
     }
-    let (Some(p_vs), Some(t_vs)) = (parsed.verse_start, target.verse_start) else {
+    let (Some(p_vs), Some(t_vs)) = (p_vs_opt, t_vs_opt) else {
         return true;
     };
 
     let p_start_pos = (p_start_ch as u32) * 1000 + (p_vs as u32);
-    let p_end_pos = (p_end_ch as u32) * 1000 + (parsed.verse_end.unwrap_or(p_vs) as u32);
+    let p_end_pos = (p_end_ch as u32) * 1000 + (p_ve_opt.unwrap_or(p_vs) as u32);
     let t_start_pos = (t_start_ch as u32) * 1000 + (t_vs as u32);
-    let t_end_pos = (t_end_ch as u32) * 1000 + (target.verse_end.unwrap_or(t_vs) as u32);
+    let t_end_pos = (t_end_ch as u32) * 1000 + (t_ve_opt.unwrap_or(t_vs) as u32);
     p_start_pos <= t_end_pos && p_end_pos >= t_start_pos
 }
 
@@ -545,15 +691,14 @@ pub fn ref_overlaps(a: &str, b: &str) -> bool {
 }
 
 pub fn canonical_ref_order_key(ref_str: &str) -> (usize, u16, u16, u16, u16) {
-    let Some(p) = parse_ref(ref_str) else {
+    let Some((book, ch_opt, vs_opt, ech_opt, ve_opt)) = parse_ref_parts(ref_str) else {
         return (999, 0, 0, 0, 0);
     };
-    let order = lookup_book(&p.book).map(|b| b.order).unwrap_or(999);
-    let ch = p.chapter.unwrap_or(0);
-    let vs = p.verse_start.unwrap_or(0);
-    let ech = p.end_chapter.unwrap_or(ch);
-    let ve = p.verse_end.unwrap_or(vs);
-    (order, ch, vs, ech, ve)
+    let ch = ch_opt.unwrap_or(0);
+    let vs = vs_opt.unwrap_or(0);
+    let ech = ech_opt.unwrap_or(ch);
+    let ve = ve_opt.unwrap_or(vs);
+    (book.order, ch, vs, ech, ve)
 }
 
 pub fn compare_canonical_ref(a: &str, b: &str) -> Ordering {
@@ -563,17 +708,17 @@ pub fn compare_canonical_ref(a: &str, b: &str) -> Ordering {
 }
 
 pub fn classify_ref_scope(ref_str: &str) -> &'static str {
-    let Some(p) = parse_ref(ref_str) else {
+    let Some((_, ch_opt, vs_opt, ech_opt, ve_opt)) = parse_ref_parts(ref_str) else {
         return "";
     };
-    let Some(ch) = p.chapter else {
+    let Some(ch) = ch_opt else {
         return "book";
     };
-    let ech = p.end_chapter.unwrap_or(ch);
-    let Some(vs) = p.verse_start else {
+    let ech = ech_opt.unwrap_or(ch);
+    let Some(vs) = vs_opt else {
         return if ech != ch { "range" } else { "chapter" };
     };
-    if ech != ch || p.verse_end.unwrap_or(vs) != vs {
+    if ech != ch || ve_opt.unwrap_or(vs) != vs {
         "range"
     } else {
         "verse"
@@ -581,22 +726,22 @@ pub fn classify_ref_scope(ref_str: &str) -> &'static str {
 }
 
 pub fn human_ref_label(ref_str: &str) -> String {
-    let Some(p) = parse_ref(ref_str) else {
+    let Some((book, ch_opt, vs_opt, ech_opt, ve_opt)) = parse_ref_parts(ref_str) else {
         return ref_str.to_string();
     };
-    let name = lookup_book(&p.book).map(|b| b.name).unwrap_or(p.book.as_str());
-    let Some(ch) = p.chapter else {
+    let name = book.name;
+    let Some(ch) = ch_opt else {
         return name.to_string();
     };
-    let ech = p.end_chapter.unwrap_or(ch);
-    let Some(vs) = p.verse_start else {
+    let ech = ech_opt.unwrap_or(ch);
+    let Some(vs) = vs_opt else {
         return if ech != ch {
             format!("{name} {ch}–{ech}")
         } else {
             format!("{name} {ch}")
         };
     };
-    let ve = p.verse_end.unwrap_or(vs);
+    let ve = ve_opt.unwrap_or(vs);
     if ech != ch {
         format!("{name} {ch}:{vs}–{ech}:{ve}")
     } else if ve != vs {
@@ -607,6 +752,9 @@ pub fn human_ref_label(ref_str: &str) -> String {
 }
 
 pub fn extract_inline_refs(text: &str) -> Vec<String> {
+    if !text.as_bytes().contains(&b'[') {
+        return Vec::new();
+    }
     let mut out = Vec::new();
     let mut rest = text;
     while let Some(open) = rest.find("[[") {
@@ -626,52 +774,74 @@ pub fn extract_inline_refs(text: &str) -> Vec<String> {
 /// Expands any valid canonical or human Scripture reference (`ROM.8.1-4`, `ISA.52.13-53.12`,
 /// `ROM.8`, `JUD`) into its ordered canonical verse refs using the embedded Paratext `eng.vrs` table.
 pub fn expand_ref_to_verses(ref_str: &str) -> Vec<String> {
-    let Some(p) = parse_ref(ref_str) else {
+    let Some((book, ch_opt, vs_opt, ech_opt, ve_opt)) = parse_ref_parts(ref_str) else {
         return Vec::new();
     };
-    let max_v = |book: &str, ch: u16| eng_max_verse(book, ch).unwrap_or(176);
+    let code = book.code;
+    let max_v = |ch: u16| eng_max_verse_by_order(book.order, ch).unwrap_or(176);
 
-    if let (Some(start_ch), Some(vs)) = (p.chapter, p.verse_start) {
-        let end_ch = p.end_chapter.unwrap_or(start_ch);
-        let end_v = p.verse_end.unwrap_or(vs);
+    if let (Some(start_ch), Some(vs)) = (ch_opt, vs_opt) {
+        let end_ch = ech_opt.unwrap_or(start_ch);
+        let end_v = ve_opt.unwrap_or(vs);
         if end_ch == start_ch {
             let mut out = Vec::with_capacity((end_v.saturating_sub(vs) + 1) as usize);
             for v in vs..=end_v {
-                out.push(format!("{}.{}.{}", p.book, start_ch, v));
+                let mut s = String::with_capacity(12);
+                s.push_str(code);
+                s.push('.');
+                push_u16(&mut s, start_ch);
+                s.push('.');
+                push_u16(&mut s, v);
+                out.push(s);
             }
             return out;
         }
         let mut out = Vec::new();
         for ch in start_ch..=end_ch {
             let lo = if ch == start_ch { vs } else { 1 };
-            let hi = if ch == end_ch { end_v } else { max_v(&p.book, ch) };
+            let hi = if ch == end_ch { end_v } else { max_v(ch) };
             for v in lo..=hi {
-                out.push(format!("{}.{}.{}", p.book, ch, v));
+                let mut s = String::with_capacity(12);
+                s.push_str(code);
+                s.push('.');
+                push_u16(&mut s, ch);
+                s.push('.');
+                push_u16(&mut s, v);
+                out.push(s);
             }
         }
         return out;
     }
 
-    if let Some(start_ch) = p.chapter {
-        let end_ch = p.end_chapter.unwrap_or(start_ch);
+    if let Some(start_ch) = ch_opt {
+        let end_ch = ech_opt.unwrap_or(start_ch);
         let mut out = Vec::new();
         for ch in start_ch..=end_ch {
-            let hi = max_v(&p.book, ch);
+            let hi = max_v(ch);
             for v in 1..=hi {
-                out.push(format!("{}.{}.{}", p.book, ch, v));
+                let mut s = String::with_capacity(12);
+                s.push_str(code);
+                s.push('.');
+                push_u16(&mut s, ch);
+                s.push('.');
+                push_u16(&mut s, v);
+                out.push(s);
             }
         }
         return out;
     }
 
-    let Some(book) = lookup_book(&p.book) else {
-        return Vec::new();
-    };
     let mut out = Vec::new();
     for ch in 1..=book.chapters {
-        let hi = max_v(&p.book, ch);
+        let hi = max_v(ch);
         for v in 1..=hi {
-            out.push(format!("{}.{}.{}", p.book, ch, v));
+            let mut s = String::with_capacity(12);
+            s.push_str(code);
+            s.push('.');
+            push_u16(&mut s, ch);
+            s.push('.');
+            push_u16(&mut s, v);
+            out.push(s);
         }
     }
     out
@@ -680,15 +850,15 @@ pub fn expand_ref_to_verses(ref_str: &str) -> Vec<String> {
 /// Builds a canonical contiguous verse range (possibly cross-chapter within the same book)
 /// between `anchor_ref` and `focus_ref`, returning `(canonical_ref, expanded_verses)`.
 pub fn build_verse_range(anchor_ref: &str, focus_ref: &str) -> (String, Vec<String>) {
-    let (Some(a), Some(b)) = (parse_ref(anchor_ref), parse_ref(focus_ref)) else {
-        return (anchor_ref.to_string(), vec![anchor_ref.to_string()]);
-    };
-    let (Some(a_ch), Some(b_ch), Some(a_v), Some(b_v)) =
-        (a.chapter, b.chapter, a.verse_start, b.verse_start)
+    let (Some((a_book, a_ch, a_v, _, _)), Some((b_book, b_ch, b_v, _, _))) =
+        (parse_ref_parts(anchor_ref), parse_ref_parts(focus_ref))
     else {
         return (anchor_ref.to_string(), vec![anchor_ref.to_string()]);
     };
-    if a.book != b.book {
+    let (Some(a_ch), Some(b_ch), Some(a_v), Some(b_v)) = (a_ch, b_ch, a_v, b_v) else {
+        return (anchor_ref.to_string(), vec![anchor_ref.to_string()]);
+    };
+    if a_book.order != b_book.order {
         return (anchor_ref.to_string(), vec![anchor_ref.to_string()]);
     }
     let a_pos = (a_ch as u32) * 1000 + (a_v as u32);
@@ -698,15 +868,7 @@ pub fn build_verse_range(anchor_ref: &str, focus_ref: &str) -> (String, Vec<Stri
     } else {
         (b_ch, b_v, a_ch, a_v)
     };
-    let canonical = if s_ch == e_ch {
-        if s_v == e_v {
-            format!("{}.{}.{}", a.book, s_ch, s_v)
-        } else {
-            format!("{}.{}.{}-{}", a.book, s_ch, s_v, e_v)
-        }
-    } else {
-        format!("{}.{}.{}-{}.{}", a.book, s_ch, s_v, e_ch, e_v)
-    };
+    let canonical = format_canonical(a_book.code, Some(s_ch), Some(s_v), Some(e_ch), Some(e_v));
     let verses = expand_ref_to_verses(&canonical);
     (canonical, verses)
 }

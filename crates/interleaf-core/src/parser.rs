@@ -1,8 +1,11 @@
 use std::borrow::Cow;
 
-use crate::json::JsonVal;
+use crate::json::{
+    push_json_escaped, push_json_escaped_inner, push_json_opt_str, push_json_str_array,
+    push_json_usize, JsonVal,
+};
 use crate::query::validate_where_expr as validate_query_where_expr;
-use crate::refs::{extract_inline_refs, parse_ref_canonical};
+use crate::refs::{extract_inline_refs, parse_ref_canonical, push_canonical_ref};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ActorKind {
@@ -152,7 +155,33 @@ pub struct ParsedDocument {
     pub diagnostics: Vec<Diagnostic>,
 }
 
-const RELS: &[&str] = &["quotes", "alludes", "fulfills", "parallel", "contrasts", "see"];
+#[inline]
+fn canonical_rel(raw: &str) -> Option<&'static str> {
+    match raw {
+        "quotes" => return Some("quotes"),
+        "alludes" => return Some("alludes"),
+        "fulfills" => return Some("fulfills"),
+        "parallel" => return Some("parallel"),
+        "contrasts" => return Some("contrasts"),
+        "see" => return Some("see"),
+        _ => {}
+    }
+    if raw.eq_ignore_ascii_case("quotes") {
+        Some("quotes")
+    } else if raw.eq_ignore_ascii_case("alludes") {
+        Some("alludes")
+    } else if raw.eq_ignore_ascii_case("fulfills") {
+        Some("fulfills")
+    } else if raw.eq_ignore_ascii_case("parallel") {
+        Some("parallel")
+    } else if raw.eq_ignore_ascii_case("contrasts") {
+        Some("contrasts")
+    } else if raw.eq_ignore_ascii_case("see") {
+        Some("see")
+    } else {
+        None
+    }
+}
 
 /// Curated table of unambiguous human typos automatically converted by both the
 /// `.leaf` parser and canonical formatter (`format_document`):
@@ -162,49 +191,101 @@ const RELS: &[&str] = &["quotes", "alludes", "fulfills", "parallel", "contrasts"
 /// - Smart/curly punctuation (`“`/`”` -> `"`, `–`/`—` in refs -> `-`)
 /// - Shorthand keywords & arrows (`hl`/`highlight` -> `mark`, bare `->`/`<->`/`=>`/`→`/`↔` and `link`/`cf` + arrow -> `xref`)
 /// - Legacy inline quoted notes (`note "..." [#tags] [meta]` -> canonical `note: [#tags] [meta]\n    ...`)
+#[inline]
 pub fn canonical_mark_style(raw: &str) -> Option<&'static str> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "gold" | "yellow" | "amber" => Some("gold"),
-        "blue" | "cyan" | "teal" => Some("blue"),
-        "green" | "olive" | "sage" => Some("green"),
-        "pink" | "red" | "rose" | "crimson" => Some("pink"),
-        "purple" | "violet" | "lavender" => Some("purple"),
-        "orange" | "peach" => Some("orange"),
-        "underline" | "u" | "ul" | "under" => Some("underline"),
-        _ => None,
+    let s = raw.trim();
+    match s {
+        "gold" => return Some("gold"),
+        "blue" => return Some("blue"),
+        "green" => return Some("green"),
+        "pink" => return Some("pink"),
+        "purple" => return Some("purple"),
+        "orange" => return Some("orange"),
+        "underline" => return Some("underline"),
+        _ => {}
+    }
+    if s.eq_ignore_ascii_case("gold") || s.eq_ignore_ascii_case("yellow") || s.eq_ignore_ascii_case("amber") {
+        Some("gold")
+    } else if s.eq_ignore_ascii_case("blue") || s.eq_ignore_ascii_case("cyan") || s.eq_ignore_ascii_case("teal") {
+        Some("blue")
+    } else if s.eq_ignore_ascii_case("green") || s.eq_ignore_ascii_case("olive") || s.eq_ignore_ascii_case("sage") {
+        Some("green")
+    } else if s.eq_ignore_ascii_case("pink")
+        || s.eq_ignore_ascii_case("red")
+        || s.eq_ignore_ascii_case("rose")
+        || s.eq_ignore_ascii_case("crimson")
+    {
+        Some("pink")
+    } else if s.eq_ignore_ascii_case("purple")
+        || s.eq_ignore_ascii_case("violet")
+        || s.eq_ignore_ascii_case("lavender")
+    {
+        Some("purple")
+    } else if s.eq_ignore_ascii_case("orange") || s.eq_ignore_ascii_case("peach") {
+        Some("orange")
+    } else if s.eq_ignore_ascii_case("underline")
+        || s.eq_ignore_ascii_case("u")
+        || s.eq_ignore_ascii_case("ul")
+        || s.eq_ignore_ascii_case("under")
+    {
+        Some("underline")
+    } else {
+        None
     }
 }
 
+#[inline]
 fn canonical_v11n(raw: &str) -> Option<&'static str> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "eng" | "english" => Some("eng"),
-        _ => None,
+    let s = raw.trim();
+    if s.eq_ignore_ascii_case("eng") || s.eq_ignore_ascii_case("english") {
+        Some("eng")
+    } else {
+        None
     }
 }
 
+#[inline]
 fn normalize_smart_quotes(s: &str) -> Cow<'_, str> {
-    if !s.contains(['\u{201C}', '\u{201D}']) {
+    if !s.as_bytes().contains(&0xE2) || !s.contains(['\u{201C}', '\u{201D}']) {
         return Cow::Borrowed(s);
     }
     Cow::Owned(s.replace(['\u{201C}', '\u{201D}'], "\""))
 }
 
+#[inline]
 fn normalize_ref_dashes(s: &str) -> Cow<'_, str> {
-    if !s.contains(['\u{2013}', '\u{2014}']) {
+    if !s.as_bytes().contains(&0xE2) || !s.contains(['\u{2013}', '\u{2014}']) {
         return Cow::Borrowed(s);
     }
     Cow::Owned(s.replace(['\u{2013}', '\u{2014}'], "-"))
 }
 
-fn normalize_actor_prefix(raw: &str) -> String {
+#[inline]
+fn normalize_actor_prefix(raw: &str) -> Cow<'_, str> {
     let trimmed = raw.trim();
     if let Some((prefix, id)) = trimmed.split_once(':') {
-        let low = prefix.to_ascii_lowercase();
-        if matches!(low.as_str(), "human" | "source" | "ai" | "group" | "rule") {
-            return format!("{low}:{id}");
+        match prefix {
+            "human" | "source" | "ai" | "group" | "rule" => return Cow::Borrowed(trimmed),
+            _ => {}
+        }
+        let canon = if prefix.eq_ignore_ascii_case("human") {
+            Some("human")
+        } else if prefix.eq_ignore_ascii_case("source") {
+            Some("source")
+        } else if prefix.eq_ignore_ascii_case("ai") {
+            Some("ai")
+        } else if prefix.eq_ignore_ascii_case("group") {
+            Some("group")
+        } else if prefix.eq_ignore_ascii_case("rule") {
+            Some("rule")
+        } else {
+            None
+        };
+        if let Some(low) = canon {
+            return Cow::Owned(format!("{low}:{id}"));
         }
     }
-    trimmed.to_string()
+    Cow::Borrowed(trimmed)
 }
 
 fn strip_kw_ci<'a>(s: &'a str, kw: &str) -> Option<&'a str> {
@@ -319,11 +400,11 @@ pub(crate) fn normalize_ref_statement_body(raw_body: &str) -> Cow<'_, str> {
         if let Some((bidir, targets)) = strip_leading_arrow(rest) {
             let arrow = if bidir { "<->" } else { "->" };
             let targets_norm = normalize_ref_dashes(targets);
-            let rebuilt = format!("xref {arrow} {targets_norm}");
-            if rebuilt == raw_body {
+            let canon_prefix = if bidir { "xref <-> " } else { "xref -> " };
+            if raw_body.strip_prefix(canon_prefix) == Some(targets_norm.as_ref()) {
                 return Cow::Borrowed(raw_body);
             }
-            return Cow::Owned(rebuilt);
+            return Cow::Owned(format!("xref {arrow} {targets_norm}"));
         }
         if raw_body.starts_with("xref ") {
             return Cow::Borrowed(raw_body);
@@ -412,16 +493,16 @@ pub fn parse_actor(raw: &str) -> Option<(ActorKind, &str)> {
 }
 
 #[derive(Default)]
-struct Meta {
-    by: Option<String>,
-    deprecated_status: Option<String>,
-    verified_by: Option<String>,
-    verified_date: Option<String>,
-    rel: Option<String>,
-    date: Option<String>,
+struct Meta<'a> {
+    by: Option<Cow<'a, str>>,
+    deprecated_status: Option<&'a str>,
+    verified_by: Option<Cow<'a, str>>,
+    verified_date: Option<&'a str>,
+    rel: Option<&'static str>,
+    date: Option<&'a str>,
     plan: Option<String>,
-    tr: Option<String>,
-    invalid: Vec<String>,
+    tr: Option<Cow<'a, str>>,
+    invalid: Vec<Cow<'a, str>>,
 }
 
 fn for_each_meta_part<'a>(raw: &'a str, mut f: impl FnMut(&'a str)) {
@@ -452,35 +533,44 @@ fn is_iso_date(raw: &str) -> bool {
     if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
         return false;
     }
-    let Ok(mo) = raw[5..7].parse::<u8>() else { return false };
-    let Ok(dy) = raw[8..10].parse::<u8>() else { return false };
-    b[0..4].iter().all(u8::is_ascii_digit) && (1..=12).contains(&mo) && (1..=31).contains(&dy)
+    if !b[0..4].iter().all(u8::is_ascii_digit)
+        || !b[5].is_ascii_digit()
+        || !b[6].is_ascii_digit()
+        || !b[8].is_ascii_digit()
+        || !b[9].is_ascii_digit()
+    {
+        return false;
+    }
+    let mo = (b[5] - b'0') * 10 + (b[6] - b'0');
+    let dy = (b[8] - b'0') * 10 + (b[9] - b'0');
+    (1..=12).contains(&mo) && (1..=31).contains(&dy)
 }
 
 /// Strictly parses trailing `[...]` ONLY when brackets are outside quotes (catches `]` inside `"..."`!)
-fn split_trailing_bracket<'a>(line: &'a str) -> (&'a str, Option<Meta>, Option<&'static str>) {
+fn split_trailing_bracket<'a>(line: &'a str) -> (&'a str, Option<Meta<'a>>, Option<&'static str>) {
     let trimmed = line.trim_end();
     if !trimmed.ends_with(']') {
         return (trimmed.trim(), None, None);
     }
-    // Scan left-to-right tracking string quotes to find the real matching `[` outside quotes
+    // Scan left-to-right tracking string quotes to find the real matching `[` outside quotes.
+    // Safe on bytes because `"`, `\`, `[` are ASCII (< 0x80) and cannot appear inside multi-byte UTF-8.
     let mut in_quote = false;
     let mut escaped = false;
     let mut open_idx = None;
-    for (i, ch) in trimmed.char_indices() {
+    for (i, &b) in trimmed.as_bytes().iter().enumerate() {
         if escaped {
             escaped = false;
             continue;
         }
-        if ch == '\\' && in_quote {
+        if b == b'\\' && in_quote {
             escaped = true;
             continue;
         }
-        if ch == '"' {
+        if b == b'"' {
             in_quote = !in_quote;
             continue;
         }
-        if !in_quote && ch == '[' {
+        if !in_quote && b == b'[' {
             open_idx = Some(i);
         }
     }
@@ -502,38 +592,52 @@ fn split_trailing_bracket<'a>(line: &'a str) -> (&'a str, Option<Meta>, Option<&
             }
         }
         let mut ws = part.split_whitespace();
-        let t0 = ws.next().map(str::to_ascii_lowercase);
-        let t1 = ws.next();
+        let (Some(k), Some(t1)) = (ws.next(), ws.next()) else {
+            meta.invalid.push(Cow::Borrowed(part));
+            return;
+        };
         let t2 = ws.next();
         let t3 = ws.next();
-        match (t0.as_deref(), t1, t2, t3) {
-            (Some("by"), Some(val), None, None) => meta.by = Some(normalize_actor_prefix(val)),
-            (Some("status"), Some(val), None, None) => meta.deprecated_status = Some(val.to_ascii_lowercase()),
-            (Some("verified"), Some(who), None, None) => meta.verified_by = Some(normalize_actor_prefix(who)),
-            (Some("verified"), Some(who), Some(dt), None) => {
-                meta.verified_by = Some(normalize_actor_prefix(who));
-                meta.verified_date = Some(dt.to_string());
-            }
-            (Some("rel"), Some(val), None, None) => {
-                let low = val.to_ascii_lowercase();
-                if RELS.contains(&low.as_str()) {
-                    meta.rel = Some(low);
+        if t3.is_some() {
+            meta.invalid.push(Cow::Borrowed(part));
+            return;
+        }
+        if t2.is_none() {
+            if k.eq_ignore_ascii_case("by") {
+                meta.by = Some(normalize_actor_prefix(t1));
+            } else if k.eq_ignore_ascii_case("status") {
+                meta.deprecated_status = Some(t1);
+            } else if k.eq_ignore_ascii_case("verified") {
+                meta.verified_by = Some(normalize_actor_prefix(t1));
+            } else if k.eq_ignore_ascii_case("rel") {
+                if let Some(r) = canonical_rel(t1) {
+                    meta.rel = Some(r);
                 } else {
-                    meta.invalid.push(format!("unknown rel '{val}'"));
+                    meta.invalid.push(Cow::Owned(format!("unknown rel '{t1}'")));
                 }
-            }
-            (Some("date"), Some(dt), None, None) => meta.date = Some(dt.to_string()),
-            (Some("tr" | "translation"), Some(code), None, None) => {
-                let valid = (2..=12).contains(&code.len())
-                    && code.as_bytes()[0].is_ascii_alphanumeric()
-                    && code.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-');
+            } else if k.eq_ignore_ascii_case("date") {
+                meta.date = Some(t1);
+            } else if k.eq_ignore_ascii_case("tr") || k.eq_ignore_ascii_case("translation") {
+                let valid = (2..=12).contains(&t1.len())
+                    && t1.as_bytes()[0].is_ascii_alphanumeric()
+                    && t1.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-');
                 if valid {
-                    meta.tr = Some(code.to_ascii_uppercase());
+                    meta.tr = if t1.bytes().any(|b| b.is_ascii_lowercase()) {
+                        Some(Cow::Owned(t1.to_ascii_uppercase()))
+                    } else {
+                        Some(Cow::Borrowed(t1))
+                    };
                 } else {
-                    meta.invalid.push(format!("invalid tr '{code}'"));
+                    meta.invalid.push(Cow::Owned(format!("invalid tr '{t1}'")));
                 }
+            } else {
+                meta.invalid.push(Cow::Borrowed(part));
             }
-            _ => meta.invalid.push(part.to_string()),
+        } else if k.eq_ignore_ascii_case("verified") {
+            meta.verified_by = Some(normalize_actor_prefix(t1));
+            meta.verified_date = t2;
+        } else {
+            meta.invalid.push(Cow::Borrowed(part));
         }
     });
     (trimmed[..start].trim(), Some(meta), None)
@@ -593,65 +697,103 @@ fn parse_tags_strict(raw: &str, line: usize, diags: &mut Vec<Diagnostic>) -> Vec
     tags
 }
 
+#[inline]
 fn find_quoted_prefix_end(s: &str) -> Option<usize> {
-    if !s.starts_with('"') {
+    let bytes = s.as_bytes();
+    if bytes.first() != Some(&b'"') {
         return None;
     }
     let mut escaped = false;
-    for (i, ch) in s[1..].char_indices() {
+    for (i, &b) in bytes[1..].iter().enumerate() {
         if escaped {
             escaped = false;
             continue;
         }
-        if ch == '\\' {
+        if b == b'\\' {
             escaped = true;
             continue;
         }
-        if ch == '"' {
+        if b == b'"' {
             return Some(i + 1);
         }
     }
     None
 }
 
-fn canonicalize_tag_tail(raw: &str) -> Option<String> {
+/// Validates, sorts, and deduplicates `#tags` in `raw`.
+/// Returns `Ok(false)` if empty, `Ok(true)` after writing `prefix_if_nonempty` + sorted tags
+/// into `out`, or `Err(())` if any token is not a valid `#tag` (writing nothing to `out`).
+fn push_sorted_tags_into(out: &mut String, prefix_if_nonempty: &str, raw: &str) -> Result<bool, ()> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Some(String::new());
+        return Ok(false);
     }
-    let mut tags: Vec<&str> = Vec::new();
+    let mut stack = [""; 8];
+    let mut stack_len = 0usize;
+    let mut heap: Vec<&str> = Vec::new();
     for tok in trimmed.split_whitespace() {
         if !is_valid_tag(tok) {
-            return None;
+            return Err(());
         }
-        tags.push(tok);
+        if heap.is_empty() && stack_len < stack.len() {
+            stack[stack_len] = tok;
+            stack_len += 1;
+        } else {
+            if heap.is_empty() {
+                heap.extend_from_slice(&stack[..stack_len]);
+            }
+            heap.push(tok);
+        }
     }
-    tags.sort();
-    tags.dedup();
-    Some(tags.join(" "))
+    out.push_str(prefix_if_nonempty);
+    if heap.is_empty() {
+        let slice = &mut stack[..stack_len];
+        if slice.len() > 1 {
+            slice.sort_unstable();
+        }
+        let mut prev: Option<&str> = None;
+        for &t in slice.iter() {
+            if prev == Some(t) {
+                continue;
+            }
+            if prev.is_some() {
+                out.push(' ');
+            }
+            out.push_str(t);
+            prev = Some(t);
+        }
+    } else {
+        heap.sort_unstable();
+        heap.dedup();
+        for (i, &t) in heap.iter().enumerate() {
+            if i > 0 {
+                out.push(' ');
+            }
+            out.push_str(t);
+        }
+    }
+    Ok(true)
 }
 
-fn canonicalize_statement_tags(body: &str) -> String {
+fn push_canonical_statement_tags(out: &mut String, body: &str) {
     if body == "note:" {
-        return "note:".to_string();
+        out.push_str("note:");
+        return;
     }
     if let Some(rest) = body.strip_prefix("note: ") {
-        if let Some(sorted) = canonicalize_tag_tail(rest) {
-            return if sorted.is_empty() {
-                "note:".to_string()
-            } else {
-                format!("note: {sorted}")
-            };
+        match push_sorted_tags_into(out, "note: ", rest) {
+            Ok(true) => {}
+            Ok(false) => out.push_str("note:"),
+            Err(()) => out.push_str(body),
         }
-        return body.to_string();
+        return;
     }
     if let Some(rest) = body.strip_prefix("tag ") {
-        if let Some(sorted) = canonicalize_tag_tail(rest) {
-            if !sorted.is_empty() {
-                return format!("tag {sorted}");
-            }
+        match push_sorted_tags_into(out, "tag ", rest) {
+            Ok(true) => {}
+            Ok(false) | Err(()) => out.push_str(body),
         }
-        return body.to_string();
+        return;
     }
     if let Some(rest) = body.strip_prefix("mark ") {
         let rest = rest.trim();
@@ -660,47 +802,54 @@ fn canonicalize_statement_tags(body: &str) -> String {
             None => (rest, ""),
         };
         if after_style.is_empty() {
-            return format!("mark {st}");
+            out.push_str("mark ");
+            out.push_str(st);
+            return;
         }
         if after_style.starts_with('"') {
             if let Some(end_idx) = find_quoted_prefix_end(after_style) {
                 let quote_slice = &after_style[..=end_idx];
                 let tail = after_style[end_idx + 1..].trim();
-                if let Some(sorted) = canonicalize_tag_tail(tail) {
-                    return if sorted.is_empty() {
-                        format!("mark {st} {quote_slice}")
-                    } else {
-                        format!("mark {st} {quote_slice} {sorted}")
-                    };
+                let saved = out.len();
+                out.push_str("mark ");
+                out.push_str(st);
+                out.push(' ');
+                out.push_str(quote_slice);
+                if push_sorted_tags_into(out, " ", tail).is_ok() {
+                    return;
                 }
+                out.truncate(saved);
             }
-            return body.to_string();
+            out.push_str(body);
+            return;
         }
-        if let Some(sorted) = canonicalize_tag_tail(after_style) {
-            return if sorted.is_empty() {
-                format!("mark {st}")
-            } else {
-                format!("mark {st} {sorted}")
-            };
+        let saved = out.len();
+        out.push_str("mark ");
+        out.push_str(st);
+        if push_sorted_tags_into(out, " ", after_style).is_ok() {
+            return;
         }
-        return body.to_string();
+        out.truncate(saved);
+        out.push_str(body);
+        return;
     }
     if let Some(rest) = body.strip_prefix("note ") {
         let rest = rest.trim();
         if let Some(end_idx) = find_quoted_prefix_end(rest) {
             let quote_slice = &rest[..=end_idx];
             let tail = rest[end_idx + 1..].trim();
-            if let Some(sorted) = canonicalize_tag_tail(tail) {
-                return if sorted.is_empty() {
-                    format!("note {quote_slice}")
-                } else {
-                    format!("note {quote_slice} {sorted}")
-                };
+            let saved = out.len();
+            out.push_str("note ");
+            out.push_str(quote_slice);
+            if push_sorted_tags_into(out, " ", tail).is_ok() {
+                return;
             }
+            out.truncate(saved);
         }
-        return body.to_string();
+        out.push_str(body);
+        return;
     }
-    body.to_string()
+    out.push_str(body);
 }
 
 fn parse_quoted_prefix(s: &str) -> Option<(String, &str)> {
@@ -788,7 +937,7 @@ fn parse_legacy_note_quoted(s: &str) -> Option<(String, &str)> {
     Some(first)
 }
 
-fn resolve_blame(header: &DocHeader, meta: Option<&Meta>, line: usize, diags: &mut Vec<Diagnostic>) -> Blame {
+fn resolve_blame(header: &DocHeader, meta: Option<&Meta<'_>>, line: usize, diags: &mut Vec<Diagnostic>) -> Blame {
     let raw_by_str = meta
         .and_then(|m| m.by.as_deref())
         .or(header.by.as_deref())
@@ -807,7 +956,7 @@ fn resolve_blame(header: &DocHeader, meta: Option<&Meta>, line: usize, diags: &m
 
     let verified_by_str = meta.and_then(|m| m.verified_by.as_deref());
     let verified_by = verified_by_str.map(str::to_string);
-    let verified_date = meta.and_then(|m| m.verified_date.as_deref()).map(str::to_string);
+    let verified_date = meta.and_then(|m| m.verified_date).map(str::to_string);
 
     if let Some(vb) = verified_by_str {
         if !matches!(parse_actor(vb), Some((ActorKind::Human, _))) {
@@ -815,11 +964,12 @@ fn resolve_blame(header: &DocHeader, meta: Option<&Meta>, line: usize, diags: &m
         }
     }
 
-    if let Some(st) = meta.and_then(|m| m.deprecated_status.as_deref()) {
-        if actor_kind == ActorKind::Ai && st == "verified" && verified_by.is_none() {
+    if let Some(st) = meta.and_then(|m| m.deprecated_status) {
+        let st_low = st.to_ascii_lowercase();
+        if actor_kind == ActorKind::Ai && st_low == "verified" && verified_by.is_none() {
             diags.push(Diagnostic::new(line, "error", "E003", format!("AI actor '{raw_by_str}' cannot claim 'status verified'")));
         } else {
-            diags.push(Diagnostic::new(line, "warning", "W005", format!("Redundant 'status {st}'")));
+            diags.push(Diagnostic::new(line, "warning", "W005", format!("Redundant 'status {st_low}'")));
         }
     }
 
@@ -845,9 +995,88 @@ fn resolve_blame(header: &DocHeader, meta: Option<&Meta>, line: usize, diags: &m
         status,
         verified_by,
         verified_date,
-        date: meta.and_then(|m| m.date.as_deref()).map(str::to_string).or_else(|| header.date.clone()),
+        date: meta.and_then(|m| m.date).map(str::to_string).or_else(|| header.date.clone()),
         extra_meta,
     }
+}
+
+/// Zero-allocation line cursor matching `str::lines()` semantics while exposing the remaining
+/// slice for O(1) forward lookahead on blank lines inside `note:` blocks.
+struct LineIter<'a> {
+    src: &'a str,
+    pos: usize,
+}
+
+impl<'a> LineIter<'a> {
+    #[inline]
+    fn new(src: &'a str) -> Self {
+        Self { src, pos: 0 }
+    }
+
+    #[inline]
+    fn next_line(&mut self) -> Option<&'a str> {
+        let bytes = self.src.as_bytes();
+        if self.pos >= bytes.len() {
+            return None;
+        }
+        let start = self.pos;
+        let rem = &bytes[start..];
+        match rem.iter().position(|&b| b == b'\n') {
+            Some(rel) => {
+                self.pos = start + rel + 1;
+                let end = if rel > 0 && rem[rel - 1] == b'\r' {
+                    start + rel - 1
+                } else {
+                    start + rel
+                };
+                Some(&self.src[start..end])
+            }
+            None => {
+                self.pos = bytes.len();
+                Some(&self.src[start..])
+            }
+        }
+    }
+
+    #[inline]
+    fn rest(&self) -> &'a str {
+        &self.src[self.pos..]
+    }
+}
+
+#[inline]
+fn next_nonempty_indent(rest: &str) -> usize {
+    let mut it = LineIter::new(rest);
+    while let Some(later) = it.next_line() {
+        let trimmed = later.trim_start();
+        if !trimmed.is_empty() {
+            return later.len() - trimmed.len();
+        }
+    }
+    0
+}
+
+#[inline]
+fn push_spaces(out: &mut String, mut n: usize) {
+    const SPACES: &str = "                                ";
+    while n >= SPACES.len() {
+        out.push_str(SPACES);
+        n -= SPACES.len();
+    }
+    if n > 0 {
+        out.push_str(&SPACES[..n]);
+    }
+}
+
+fn join_invalid_meta(items: &[Cow<'_, str>]) -> String {
+    let mut out = String::new();
+    for (i, item) in items.iter().enumerate() {
+        if i > 0 {
+            out.push_str(", ");
+        }
+        out.push_str(item);
+    }
+    out
 }
 
 /// Strict recursive-descent validator for `where` expressions (delegates to `query::validate_where_expr`)
@@ -901,7 +1130,7 @@ pub fn parse_document(source: &str) -> ParsedDocument {
             apply_tags: Vec<String>,
         },
     }
-    struct OpenNote {
+    struct OpenNote<'a> {
         ref_str: String,
         line: usize,
         end_line: usize,
@@ -909,14 +1138,14 @@ pub fn parse_document(source: &str) -> ParsedDocument {
         shorthand_bullet: bool,
         tags: Vec<String>,
         blame: Blame,
-        lines: Vec<(usize, String)>,
+        lines: Vec<(usize, &'a str)>,
     }
 
     let mut header_actor_kind = ActorKind::Human;
     let mut block: Option<Block> = None;
-    let mut open_note: Option<OpenNote> = None;
+    let mut open_note: Option<OpenNote<'_>> = None;
 
-    let flush_note = |open: &mut Option<OpenNote>, arts: &mut Vec<Artifact>, ds: &mut Vec<Diagnostic>| {
+    let flush_note = |open: &mut Option<OpenNote<'_>>, arts: &mut Vec<Artifact>, ds: &mut Vec<Diagnostic>| {
         if let Some(n) = open.take() {
             if n.lines.is_empty() {
                 ds.push(Diagnostic::new(n.line, "warning", "W006", "Empty note: block"));
@@ -928,23 +1157,30 @@ pub fn parse_document(source: &str) -> ParsedDocument {
                     .map(|(ind, _)| *ind)
                     .min()
                     .unwrap_or(0);
-                let normalized: Vec<String> = n
+                let cap: usize = n
                     .lines
-                    .into_iter()
+                    .iter()
                     .map(|(ind, s)| {
                         if s.is_empty() {
-                            String::new()
+                            1
                         } else {
-                            let extra = ind.saturating_sub(min_indent);
-                            if extra == 0 {
-                                s
-                            } else {
-                                format!("{}{s}", " ".repeat(extra))
-                            }
+                            ind.saturating_sub(min_indent) + s.len() + 1
                         }
                     })
-                    .collect();
-                let text = normalized.join("\n");
+                    .sum();
+                let mut text = String::with_capacity(cap);
+                for (i, (ind, s)) in n.lines.into_iter().enumerate() {
+                    if i > 0 {
+                        text.push('\n');
+                    }
+                    if !s.is_empty() {
+                        let extra = ind.saturating_sub(min_indent);
+                        if extra > 0 {
+                            push_spaces(&mut text, extra);
+                        }
+                        text.push_str(s);
+                    }
+                }
                 let inline_refs = extract_inline_refs(&text);
                 arts.push(Artifact::Note {
                     line: n.line,
@@ -962,7 +1198,7 @@ pub fn parse_document(source: &str) -> ParsedDocument {
     };
 
     let flush_block = |blk: &mut Option<Block>,
-                       open: &mut Option<OpenNote>,
+                       open: &mut Option<OpenNote<'_>>,
                        arts: &mut Vec<Artifact>,
                        chs: &mut Vec<ChainDef>,
                        rls: &mut Vec<RuleDef>,
@@ -1004,40 +1240,36 @@ pub fn parse_document(source: &str) -> ParsedDocument {
         }
     };
 
-    let all_lines: Vec<&str> = source.lines().collect();
-    for (idx, raw_line) in all_lines.iter().enumerate() {
-        let line_num = idx + 1;
-        let indent = raw_line.len() - raw_line.trim_start().len();
+    let mut lines = LineIter::new(source);
+    let mut line_num = 0usize;
+    while let Some(raw_line) = lines.next_line() {
+        line_num += 1;
+        let trimmed_start = raw_line.trim_start();
+        let indent = raw_line.len() - trimmed_start.len();
 
         if let Some(ref mut n) = open_note {
             if n.shorthand_bullet {
-                let raw_trimmed = raw_line.trim();
+                let raw_trimmed = trimmed_start.trim_end();
                 if raw_trimmed.is_empty() {
                     flush_note(&mut open_note, &mut artifacts, &mut diags);
                     continue;
                 }
                 if indent >= n.indent && is_shorthand_bullet_line(raw_trimmed) {
-                    n.lines.push((indent, raw_trimmed.to_string()));
+                    n.lines.push((indent, raw_trimmed));
                     n.end_line = line_num;
                     continue;
                 }
                 if indent > n.indent && !looks_like_ref_statement_start(raw_trimmed) {
-                    n.lines.push((indent, raw_trimmed.to_string()));
+                    n.lines.push((indent, raw_trimmed));
                     n.end_line = line_num;
                     continue;
                 }
                 flush_note(&mut open_note, &mut artifacts, &mut diags);
             } else {
-                if raw_line.trim().is_empty() {
-                    let mut next_indent = 0usize;
-                    for later in &all_lines[idx + 1..] {
-                        if !later.trim().is_empty() {
-                            next_indent = later.len() - later.trim_start().len();
-                            break;
-                        }
-                    }
-                    if next_indent > n.indent {
-                        n.lines.push((0, String::new()));
+                let raw_trimmed = trimmed_start.trim_end();
+                if raw_trimmed.is_empty() {
+                    if next_nonempty_indent(lines.rest()) > n.indent {
+                        n.lines.push((0, ""));
                         n.end_line = line_num;
                         continue;
                     }
@@ -1045,7 +1277,7 @@ pub fn parse_document(source: &str) -> ParsedDocument {
                     continue;
                 }
                 if indent > n.indent {
-                    n.lines.push((indent, raw_line.trim().to_string()));
+                    n.lines.push((indent, raw_trimmed));
                     n.end_line = line_num;
                     continue;
                 }
@@ -1056,7 +1288,7 @@ pub fn parse_document(source: &str) -> ParsedDocument {
         // Shorthand bare bullet line (`- ...`) inside an `@REF` block auto-parses as a `note:` block
         // (preserving URLs, `#fragments`, and prose verbatim before comment stripping).
         if let Some(Block::Ref(ref anchor)) = block {
-            let raw_trimmed = raw_line.trim();
+            let raw_trimmed = trimmed_start.trim_end();
             if is_shorthand_bullet_line(raw_trimmed) {
                 let blame = resolve_blame(&header, None, line_num, &mut diags);
                 open_note = Some(OpenNote {
@@ -1067,7 +1299,7 @@ pub fn parse_document(source: &str) -> ParsedDocument {
                     shorthand_bullet: true,
                     tags: Vec::new(),
                     blame,
-                    lines: vec![(indent, raw_trimmed.to_string())],
+                    lines: vec![(indent, raw_trimmed)],
                 });
                 continue;
             }
@@ -1118,12 +1350,12 @@ pub fn parse_document(source: &str) -> ParsedDocument {
                 ));
                 continue;
             } else if let Some(rest) = strip_kw_ci(trimmed, "by") {
-                let actor = normalize_actor_prefix(rest);
-                header.by = Some(actor.clone());
+                let actor = normalize_actor_prefix(rest).into_owned();
                 match parse_actor(&actor) {
                     Some((k, _)) => header_actor_kind = k,
                     None => diags.push(Diagnostic::new(line_num, "error", "E002", format!("Invalid header actor '{actor}'"))),
                 }
+                header.by = Some(actor);
                 continue;
             } else if let Some(rest) = strip_kw_ci(trimmed, "status") {
                 let st = rest.trim().to_ascii_lowercase();
@@ -1160,12 +1392,12 @@ pub fn parse_document(source: &str) -> ParsedDocument {
                             line_num,
                             "warning",
                             "W004",
-                            format!("Unrecognized metadata: {}", m.invalid.join(", ")),
+                            format!("Unrecognized metadata: {}", join_invalid_meta(&m.invalid)),
                         ));
                     }
                 }
                 if let Some((name, _)) = parse_quoted_prefix(body) {
-                    let rel = meta.as_ref().and_then(|m| m.rel.as_deref()).unwrap_or("see").to_string();
+                    let rel = meta.as_ref().and_then(|m| m.rel).unwrap_or("see").to_string();
                     let blame = resolve_blame(&header, meta.as_ref(), line_num, &mut diags);
                     block = Some(Block::Chain { name, line: line_num, end_line: line_num, rel, blame, refs: Vec::new() });
                     continue;
@@ -1181,7 +1413,7 @@ pub fn parse_document(source: &str) -> ParsedDocument {
                             line_num,
                             "warning",
                             "W004",
-                            format!("Unrecognized metadata: {}", m.invalid.join(", ")),
+                            format!("Unrecognized metadata: {}", join_invalid_meta(&m.invalid)),
                         ));
                     }
                 }
@@ -1261,7 +1493,7 @@ pub fn parse_document(source: &str) -> ParsedDocument {
                             line_num,
                             "warning",
                             "W004",
-                            format!("Unrecognized metadata: {}", m.invalid.join(", ")),
+                            format!("Unrecognized metadata: {}", join_invalid_meta(&m.invalid)),
                         ));
                     }
                 }
@@ -1305,7 +1537,7 @@ pub fn parse_document(source: &str) -> ParsedDocument {
                         (None, after_style)
                     };
                     let tags = parse_tags_strict(tag_str, line_num, &mut diags);
-                    let tr = meta.as_ref().and_then(|m| m.tr.clone());
+                    let tr = meta.and_then(|m| m.tr).map(Cow::into_owned);
                     artifacts.push(Artifact::Mark { line: line_num, ref_str: anchor.clone(), style: canon_st.into(), quote, tr, tags, computed_tags: Vec::new(), blame, source_file: None });
                 } else if let Some(rest) = body.strip_prefix("xref ") {
                     let rest = rest.trim();
@@ -1317,20 +1549,36 @@ pub fn parse_document(source: &str) -> ParsedDocument {
                         diags.push(Diagnostic::new(line_num, "error", "E013", "Expected -> or <-> in xref"));
                         continue;
                     };
-                    let rel = meta.as_ref().and_then(|m| m.rel.as_deref()).unwrap_or("see").to_string();
-                    for t in targets.split(',') {
-                        match parse_ref_canonical(t) {
+                    let rel_str = meta.as_ref().and_then(|m| m.rel).unwrap_or("see");
+                    if !targets.as_bytes().contains(&b',') {
+                        match parse_ref_canonical(targets) {
                             Some(canon) => artifacts.push(Artifact::Xref {
                                 line: line_num,
                                 from: anchor.clone(),
                                 to: canon,
                                 bidirectional: bidir,
-                                rel: rel.clone(),
-                                blame: blame.clone(),
+                                rel: rel_str.to_string(),
+                                blame,
                                 from_chain: false,
                                 source_file: None,
                             }),
-                            None => diags.push(Diagnostic::new(line_num, "error", "E004", format!("Invalid xref target '{t}'"))),
+                            None => diags.push(Diagnostic::new(line_num, "error", "E004", format!("Invalid xref target '{targets}'"))),
+                        }
+                    } else {
+                        for t in targets.split(',') {
+                            match parse_ref_canonical(t) {
+                                Some(canon) => artifacts.push(Artifact::Xref {
+                                    line: line_num,
+                                    from: anchor.clone(),
+                                    to: canon,
+                                    bidirectional: bidir,
+                                    rel: rel_str.to_string(),
+                                    blame: blame.clone(),
+                                    from_chain: false,
+                                    source_file: None,
+                                }),
+                                None => diags.push(Diagnostic::new(line_num, "error", "E004", format!("Invalid xref target '{t}'"))),
+                            }
                         }
                     }
                 } else if body == "note:" || body.starts_with("note: ") {
@@ -1365,28 +1613,53 @@ pub fn parse_document(source: &str) -> ParsedDocument {
                         None => diags.push(Diagnostic::new(line_num, "error", "E014", "Malformed note string")),
                     }
                 } else if let Some(rest) = body.strip_prefix("read ") {
-                    let dates: Vec<&str> = rest.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
-                    if dates.is_empty() {
-                        diags.push(Diagnostic::new(line_num, "error", "E019", "Expected ISO date after 'read'"));
-                        continue;
-                    }
-                    let plan = meta.as_ref().and_then(|m| m.plan.clone());
-                    let tr = meta.as_ref().and_then(|m| m.tr.clone());
-                    for dt in dates {
+                    let (plan, tr) = match meta {
+                        Some(m) => (m.plan, m.tr.map(Cow::into_owned)),
+                        None => (None, None),
+                    };
+                    if !rest.as_bytes().contains(&b',') {
+                        let dt = rest.trim();
+                        if dt.is_empty() {
+                            diags.push(Diagnostic::new(line_num, "error", "E019", "Expected ISO date after 'read'"));
+                            continue;
+                        }
                         if !is_iso_date(dt) {
                             diags.push(Diagnostic::new(line_num, "error", "E019", format!("Invalid read date '{dt}'")));
                         } else {
-                            let mut rb = blame.clone();
+                            let mut rb = blame;
                             rb.date = Some(dt.to_string());
                             artifacts.push(Artifact::Read {
                                 line: line_num,
                                 ref_str: anchor.clone(),
                                 date: dt.to_string(),
-                                plan: plan.clone(),
-                                tr: tr.clone(),
+                                plan,
+                                tr,
                                 blame: rb,
                                 source_file: None,
                             });
+                        }
+                    } else {
+                        let mut any_date = false;
+                        for dt in rest.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                            any_date = true;
+                            if !is_iso_date(dt) {
+                                diags.push(Diagnostic::new(line_num, "error", "E019", format!("Invalid read date '{dt}'")));
+                            } else {
+                                let mut rb = blame.clone();
+                                rb.date = Some(dt.to_string());
+                                artifacts.push(Artifact::Read {
+                                    line: line_num,
+                                    ref_str: anchor.clone(),
+                                    date: dt.to_string(),
+                                    plan: plan.clone(),
+                                    tr: tr.clone(),
+                                    blame: rb,
+                                    source_file: None,
+                                });
+                            }
+                        }
+                        if !any_date {
+                            diags.push(Diagnostic::new(line_num, "error", "E019", "Expected ISO date after 'read'"));
                         }
                     }
                 } else {
@@ -1405,9 +1678,9 @@ pub fn parse_document(source: &str) -> ParsedDocument {
     ParsedDocument { header, artifacts, chains, rules, diagnostics: diags }
 }
 
-fn format_meta(meta: &Meta) -> String {
+fn format_meta(meta: &Meta<'_>) -> String {
     let mut parts = Vec::new();
-    if let Some(ref r) = meta.rel {
+    if let Some(r) = meta.rel {
         parts.push(format!("rel {r}"));
     }
     if let Some(ref p) = meta.plan {
@@ -1418,11 +1691,11 @@ fn format_meta(meta: &Meta) -> String {
     }
     if let Some(ref v) = meta.verified_by {
         match meta.verified_date {
-            Some(ref d) => parts.push(format!("verified {v} {d}")),
+            Some(d) => parts.push(format!("verified {v} {d}")),
             None => parts.push(format!("verified {v}")),
         }
     }
-    if let Some(ref d) = meta.date {
+    if let Some(d) = meta.date {
         parts.push(format!("date {d}"));
     }
     if let Some(ref tr) = meta.tr {
@@ -1437,13 +1710,157 @@ fn format_meta(meta: &Meta) -> String {
     parts.join(", ")
 }
 
+#[inline]
+fn push_meta_bracket(out: &mut String, meta: &Meta<'_>) {
+    if !meta.invalid.is_empty() {
+        let fm = format_meta(meta);
+        if !fm.is_empty() {
+            out.push_str(" [");
+            out.push_str(&fm);
+            out.push(']');
+        }
+        return;
+    }
+    let mut any = false;
+    let mut sep = |out: &mut String| {
+        if any {
+            out.push_str(", ");
+        } else {
+            out.push_str(" [");
+            any = true;
+        }
+    };
+    if let Some(r) = meta.rel {
+        sep(out);
+        out.push_str("rel ");
+        out.push_str(r);
+    }
+    if let Some(ref p) = meta.plan {
+        sep(out);
+        out.push_str("plan \"");
+        out.push_str(p);
+        out.push('"');
+    }
+    if let Some(ref b) = meta.by {
+        sep(out);
+        out.push_str("by ");
+        out.push_str(b);
+    }
+    if let Some(ref v) = meta.verified_by {
+        sep(out);
+        out.push_str("verified ");
+        out.push_str(v);
+        if let Some(d) = meta.verified_date {
+            out.push(' ');
+            out.push_str(d);
+        }
+    }
+    if let Some(d) = meta.date {
+        sep(out);
+        out.push_str("date ");
+        out.push_str(d);
+    }
+    if let Some(ref tr) = meta.tr {
+        sep(out);
+        out.push_str("tr ");
+        out.push_str(tr);
+    }
+    if any {
+        out.push(']');
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LastLine {
+    None,
+    Blank,
+    Comment,
+    Content,
+}
+
+/// Single-buffer streaming writer for `format_document`, replacing per-line `Vec<String>`
+/// allocations with O(1) trailing-blank truncation via `last_nonempty_end`.
+struct FmtWriter {
+    buf: String,
+    last: LastLine,
+    last_nonempty_end: usize,
+}
+
+impl FmtWriter {
+    #[inline]
+    fn with_capacity(cap: usize) -> Self {
+        Self {
+            buf: String::with_capacity(cap),
+            last: LastLine::None,
+            last_nonempty_end: 0,
+        }
+    }
+
+    #[inline]
+    fn finish_content_line(&mut self) {
+        self.buf.push('\n');
+        self.last = LastLine::Content;
+        self.last_nonempty_end = self.buf.len();
+    }
+
+    #[inline]
+    fn push_comment_line(&mut self, line: &str) {
+        self.buf.push_str(line);
+        self.buf.push('\n');
+        self.last = LastLine::Comment;
+        self.last_nonempty_end = self.buf.len();
+    }
+
+    #[inline]
+    fn push_blank(&mut self) {
+        self.buf.push('\n');
+        self.last = LastLine::Blank;
+    }
+
+    #[inline]
+    fn push_blank_if_nonempty(&mut self) {
+        if matches!(self.last, LastLine::Content | LastLine::Comment) {
+            self.push_blank();
+        }
+    }
+
+    #[inline]
+    fn push_blank_if_content(&mut self) {
+        if self.last == LastLine::Content {
+            self.push_blank();
+        }
+    }
+
+    #[inline]
+    fn finish(mut self) -> String {
+        self.buf.truncate(self.last_nonempty_end);
+        if self.buf.is_empty() {
+            self.buf.push('\n');
+        }
+        self.buf
+    }
+}
+
+fn push_chain_line(w: &mut FmtWriter, trimmed: &str) {
+    w.buf.push_str("  ");
+    for (idx, seg) in split_chain_segments(trimmed).iter().enumerate() {
+        if idx > 0 {
+            w.buf.push_str(" -> ");
+        }
+        if !push_canonical_ref(&mut w.buf, seg) {
+            w.buf.push_str(seg);
+        }
+    }
+    w.finish_content_line();
+}
+
 /// Canonical, idempotent `.leaf` formatter (`interleaf fmt`).
 /// Also auto-converts legacy `note "..."` lines and curated common syntax typos
 /// (capitalized keywords, smart quotes, color aliases, arrow variants) into the
 /// single canonical `.leaf` grammar.
 pub fn format_document(source: &str) -> String {
-    let lines: Vec<&str> = source.lines().collect();
-    let mut out: Vec<String> = Vec::new();
+    let mut lines = LineIter::new(source);
+    let mut w = FmtWriter::with_capacity(source.len().saturating_add(64));
     let mut in_note = false;
     let mut note_indent = 0usize;
     let mut note_body_base: Option<usize> = None;
@@ -1453,26 +1870,31 @@ pub fn format_document(source: &str) -> String {
     let mut in_rule = false;
     let mut in_chain = false;
 
-    for (i, raw) in lines.iter().enumerate() {
-        let indent = raw.len() - raw.trim_start().len();
-        let trimmed_raw = raw.trim();
+    while let Some(raw) = lines.next_line() {
+        let trimmed_start = raw.trim_start();
+        let indent = raw.len() - trimmed_start.len();
+        let trimmed_raw = trimmed_start.trim_end();
 
         if in_shorthand_bullet {
             if trimmed_raw.is_empty() {
                 in_shorthand_bullet = false;
-                if out.last().is_some_and(|l| !l.is_empty()) {
-                    out.push(String::new());
-                }
+                w.push_blank_if_nonempty();
                 continue;
             }
             if indent >= shorthand_indent && is_shorthand_bullet_line(trimmed_raw) {
                 let extra = indent.saturating_sub(shorthand_indent);
-                out.push(format!("    {}{trimmed_raw}", " ".repeat(extra)));
+                w.buf.push_str("    ");
+                push_spaces(&mut w.buf, extra);
+                w.buf.push_str(trimmed_raw);
+                w.finish_content_line();
                 continue;
             }
             if indent > shorthand_indent && !looks_like_ref_statement_start(trimmed_raw) {
                 let extra = indent.saturating_sub(shorthand_indent);
-                out.push(format!("    {}{trimmed_raw}", " ".repeat(extra)));
+                w.buf.push_str("    ");
+                push_spaces(&mut w.buf, extra);
+                w.buf.push_str(trimmed_raw);
+                w.finish_content_line();
                 continue;
             }
             in_shorthand_bullet = false;
@@ -1480,22 +1902,13 @@ pub fn format_document(source: &str) -> String {
 
         if in_note {
             if trimmed_raw.is_empty() {
-                let mut next_indent = 0usize;
-                for later in &lines[i + 1..] {
-                    if !later.trim().is_empty() {
-                        next_indent = later.len() - later.trim_start().len();
-                        break;
-                    }
-                }
-                if next_indent > note_indent {
-                    out.push(String::new());
+                if next_nonempty_indent(lines.rest()) > note_indent {
+                    w.push_blank();
                     continue;
                 }
                 in_note = false;
                 note_body_base = None;
-                if out.last().is_some_and(|l| !l.is_empty()) {
-                    out.push(String::new());
-                }
+                w.push_blank_if_nonempty();
                 continue;
             }
             if indent > note_indent {
@@ -1507,7 +1920,10 @@ pub fn format_document(source: &str) -> String {
                     }
                 };
                 let extra = indent.saturating_sub(base);
-                out.push(format!("    {}{trimmed_raw}", " ".repeat(extra)));
+                w.buf.push_str("    ");
+                push_spaces(&mut w.buf, extra);
+                w.buf.push_str(trimmed_raw);
+                w.finish_content_line();
                 continue;
             }
             in_note = false;
@@ -1515,19 +1931,20 @@ pub fn format_document(source: &str) -> String {
         }
 
         if trimmed_raw.is_empty() {
-            if out.last().is_some_and(|l| !l.is_empty()) {
-                out.push(String::new());
-            }
+            w.push_blank_if_nonempty();
             continue;
         }
         if trimmed_raw.starts_with('#') {
-            out.push(trimmed_raw.to_string());
+            w.push_comment_line(trimmed_raw);
             continue;
         }
 
         if in_ref && !in_rule && !in_chain && is_shorthand_bullet_line(trimmed_raw) {
-            out.push("  note:".to_string());
-            out.push(format!("    {trimmed_raw}"));
+            w.buf.push_str("  note:");
+            w.finish_content_line();
+            w.buf.push_str("    ");
+            w.buf.push_str(trimmed_raw);
+            w.finish_content_line();
             in_shorthand_bullet = true;
             shorthand_indent = indent;
             continue;
@@ -1545,44 +1962,56 @@ pub fn format_document(source: &str) -> String {
             }
             if let Some(rest) = strip_kw_ci(trimmed, "title") {
                 in_ref = false;
-                out.push(format!("title {}", rest.trim()));
+                w.buf.push_str("title ");
+                w.buf.push_str(rest.trim());
+                w.finish_content_line();
                 continue;
             }
             if let Some(rest) = strip_kw_ci(trimmed, "v11n") {
                 in_ref = false;
                 let v = rest.trim();
                 let canon_v = canonical_v11n(v).unwrap_or(v);
-                out.push(format!("v11n {canon_v}"));
+                w.buf.push_str("v11n ");
+                w.buf.push_str(canon_v);
+                w.finish_content_line();
                 continue;
             }
             if let Some(rest) = strip_kw_ci(trimmed, "by") {
                 in_ref = false;
-                out.push(format!("by {}", normalize_actor_prefix(rest)));
+                let actor = normalize_actor_prefix(rest);
+                w.buf.push_str("by ");
+                w.buf.push_str(&actor);
+                w.finish_content_line();
                 continue;
             }
             if let Some(rest) = strip_kw_ci(trimmed, "date") {
                 in_ref = false;
-                out.push(format!("date {}", rest.trim()));
+                w.buf.push_str("date ");
+                w.buf.push_str(rest.trim());
+                w.finish_content_line();
                 continue;
             }
             if let Some(raw_ref) = trimmed.strip_prefix('@') {
-                if out.last().is_some_and(|l| !l.is_empty() && !l.starts_with('#')) {
-                    out.push(String::new());
-                }
+                w.push_blank_if_content();
                 let ref_norm = normalize_ref_dashes(raw_ref);
-                let canon = parse_ref_canonical(&ref_norm).unwrap_or_else(|| ref_norm.trim().to_string());
-                out.push(format!("@{canon}"));
+                w.buf.push('@');
+                if !push_canonical_ref(&mut w.buf, &ref_norm) {
+                    w.buf.push_str(ref_norm.trim());
+                }
+                w.finish_content_line();
                 in_ref = true;
                 continue;
             }
             if let Some(rest) = strip_kw_ci(trimmed, "chain") {
                 if rest.starts_with('"') {
                     let (body, meta, _) = split_trailing_bracket(rest);
-                    if out.last().is_some_and(|l| !l.is_empty() && !l.starts_with('#')) {
-                        out.push(String::new());
+                    w.push_blank_if_content();
+                    w.buf.push_str("chain ");
+                    w.buf.push_str(body);
+                    if let Some(ref m) = meta {
+                        push_meta_bracket(&mut w.buf, m);
                     }
-                    let fm = meta.as_ref().map(format_meta).unwrap_or_default();
-                    out.push(if fm.is_empty() { format!("chain {body}") } else { format!("chain {body} [{fm}]") });
+                    w.finish_content_line();
                     in_ref = false;
                     in_chain = true;
                     continue;
@@ -1591,11 +2020,13 @@ pub fn format_document(source: &str) -> String {
             if let Some(rest) = strip_kw_ci(trimmed, "rule") {
                 if rest.starts_with('"') {
                     let (body, meta, _) = split_trailing_bracket(rest);
-                    if out.last().is_some_and(|l| !l.is_empty() && !l.starts_with('#')) {
-                        out.push(String::new());
+                    w.push_blank_if_content();
+                    w.buf.push_str("rule ");
+                    w.buf.push_str(body);
+                    if let Some(ref m) = meta {
+                        push_meta_bracket(&mut w.buf, m);
                     }
-                    let fm = meta.as_ref().map(format_meta).unwrap_or_default();
-                    out.push(if fm.is_empty() { format!("rule {body}") } else { format!("rule {body} [{fm}]") });
+                    w.finish_content_line();
                     in_ref = false;
                     in_rule = true;
                     continue;
@@ -1604,20 +2035,19 @@ pub fn format_document(source: &str) -> String {
         }
 
         if in_chain && contains_chain_arrow(trimmed) {
-            let chain_refs: Vec<String> = split_chain_segments(trimmed)
-                .into_iter()
-                .map(|t| parse_ref_canonical(&t).unwrap_or(t))
-                .collect();
-            out.push(format!("  {}", chain_refs.join(" -> ")));
+            push_chain_line(&mut w, trimmed);
             continue;
         }
 
         if in_rule {
             let rule_cow = normalize_rule_line(trimmed);
             let (body, meta, _) = split_trailing_bracket(&rule_cow);
-            let body = canonicalize_statement_tags(body);
-            let fm = meta.as_ref().map(format_meta).unwrap_or_default();
-            out.push(if fm.is_empty() { format!("  {body}") } else { format!("  {body} [{fm}]") });
+            w.buf.push_str("  ");
+            push_canonical_statement_tags(&mut w.buf, body);
+            if let Some(ref m) = meta {
+                push_meta_bracket(&mut w.buf, m);
+            }
+            w.finish_content_line();
             continue;
         }
 
@@ -1626,9 +2056,12 @@ pub fn format_document(source: &str) -> String {
         let body = body_cow.as_ref();
 
         if body == "note:" || body.starts_with("note: ") {
-            let body = canonicalize_statement_tags(body);
-            let fm = meta.as_ref().map(format_meta).unwrap_or_default();
-            out.push(if fm.is_empty() { format!("  {body}") } else { format!("  {body} [{fm}]") });
+            w.buf.push_str("  ");
+            push_canonical_statement_tags(&mut w.buf, body);
+            if let Some(ref m) = meta {
+                push_meta_bracket(&mut w.buf, m);
+            }
+            w.finish_content_line();
             in_note = true;
             note_indent = indent;
             continue;
@@ -1638,28 +2071,26 @@ pub fn format_document(source: &str) -> String {
         if let Some(rest) = body.strip_prefix("note ") {
             if let Some((text, tag_tail)) = parse_legacy_note_quoted(rest.trim()) {
                 if !text.trim().is_empty() {
-                    if let Some(sorted_tags) = canonicalize_tag_tail(tag_tail) {
-                        let tag_part = if sorted_tags.is_empty() {
-                            String::new()
-                        } else {
-                            format!(" {sorted_tags}")
-                        };
-                        let fm = meta.as_ref().map(format_meta).unwrap_or_default();
-                        let meta_part = if fm.is_empty() {
-                            String::new()
-                        } else {
-                            format!(" [{fm}]")
-                        };
-                        out.push(format!("  note:{tag_part}{meta_part}"));
-                        for nl in text.replace("\r\n", "\n").split('\n') {
+                    let saved = w.buf.len();
+                    w.buf.push_str("  note:");
+                    if push_sorted_tags_into(&mut w.buf, " ", tag_tail).is_ok() {
+                        if let Some(ref m) = meta {
+                            push_meta_bracket(&mut w.buf, m);
+                        }
+                        w.finish_content_line();
+                        for raw_nl in text.split('\n') {
+                            let nl = raw_nl.strip_suffix('\r').unwrap_or(raw_nl);
                             if nl.trim().is_empty() {
-                                out.push(String::new());
+                                w.push_blank();
                             } else {
-                                out.push(format!("    {}", nl.trim_end()));
+                                w.buf.push_str("    ");
+                                w.buf.push_str(nl.trim_end());
+                                w.finish_content_line();
                             }
                         }
                         continue;
                     }
+                    w.buf.truncate(saved);
                 }
             }
         }
@@ -1673,96 +2104,39 @@ pub fn format_document(source: &str) -> String {
             } else {
                 ("->", rest)
             };
-            let canon_targets: Vec<String> = targets
-                .split(',')
-                .map(|t| {
-                    let norm = normalize_ref_dashes(t.trim());
-                    parse_ref_canonical(&norm).unwrap_or_else(|| norm.into_owned())
-                })
-                .collect();
-            let fm = meta.as_ref().map(format_meta).unwrap_or_default();
-            let base = format!("  xref {arrow} {}", canon_targets.join(", "));
-            out.push(if fm.is_empty() { base } else { format!("{base} [{fm}]") });
+            w.buf.push_str("  xref ");
+            w.buf.push_str(arrow);
+            w.buf.push(' ');
+            for (idx, t) in targets.split(',').enumerate() {
+                if idx > 0 {
+                    w.buf.push_str(", ");
+                }
+                let norm = normalize_ref_dashes(t.trim());
+                if !push_canonical_ref(&mut w.buf, &norm) {
+                    w.buf.push_str(&norm);
+                }
+            }
+            if let Some(ref m) = meta {
+                push_meta_bracket(&mut w.buf, m);
+            }
+            w.finish_content_line();
             continue;
         }
 
         if contains_chain_arrow(trimmed) && !body.starts_with("note ") && !body.starts_with("where ") {
-            let chain_refs: Vec<String> = split_chain_segments(trimmed)
-                .into_iter()
-                .map(|t| parse_ref_canonical(&t).unwrap_or(t))
-                .collect();
-            out.push(format!("  {}", chain_refs.join(" -> ")));
+            push_chain_line(&mut w, trimmed);
             continue;
         }
 
-        let body = canonicalize_statement_tags(body);
-        let fm = meta.as_ref().map(format_meta).unwrap_or_default();
-        out.push(if fm.is_empty() { format!("  {body}") } else { format!("  {body} [{fm}]") });
-    }
-
-    while out.last().is_some_and(|l| l.is_empty()) {
-        out.pop();
-    }
-    let mut joined = out.join("\n");
-    joined.push('\n');
-    joined
-}
-
-fn push_json_str(out: &mut String, s: &str) {
-    out.push('"');
-    for ch in s.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => {
-                const HEX: &[u8; 16] = b"0123456789abcdef";
-                let v = c as u32;
-                out.push_str("\\u");
-                out.push(HEX[((v >> 12) & 0xf) as usize] as char);
-                out.push(HEX[((v >> 8) & 0xf) as usize] as char);
-                out.push(HEX[((v >> 4) & 0xf) as usize] as char);
-                out.push(HEX[(v & 0xf) as usize] as char);
-            }
-            c => out.push(c),
+        w.buf.push_str("  ");
+        push_canonical_statement_tags(&mut w.buf, body);
+        if let Some(ref m) = meta {
+            push_meta_bracket(&mut w.buf, m);
         }
+        w.finish_content_line();
     }
-    out.push('"');
-}
 
-fn push_json_opt_str(out: &mut String, v: Option<&str>) {
-    match v {
-        Some(s) => push_json_str(out, s),
-        None => out.push_str("null"),
-    }
-}
-
-fn push_json_str_array(out: &mut String, items: &[String]) {
-    out.push('[');
-    for (i, s) in items.iter().enumerate() {
-        if i > 0 {
-            out.push(',');
-        }
-        push_json_str(out, s);
-    }
-    out.push(']');
-}
-
-fn push_json_usize(out: &mut String, mut n: usize) {
-    if n == 0 {
-        out.push('0');
-        return;
-    }
-    let mut buf = [0u8; 20];
-    let mut i = 20;
-    while n > 0 {
-        i -= 1;
-        buf[i] = b'0' + (n % 10) as u8;
-        n /= 10;
-    }
-    out.push_str(unsafe { std::str::from_utf8_unchecked(&buf[i..]) });
+    w.finish()
 }
 
 fn actor_kind_str(kind: &ActorKind) -> &'static str {
@@ -1778,13 +2152,13 @@ fn actor_kind_str(kind: &ActorKind) -> &'static str {
 fn push_json_blame(out: &mut String, b: &Blame) {
     let actor_id = b.by.split_once(':').map(|(_, id)| id).unwrap_or(b.by.as_str());
     out.push_str("{\"by\":");
-    push_json_str(out, &b.by);
+    push_json_escaped(out, &b.by);
     out.push_str(",\"actorKind\":");
-    push_json_str(out, actor_kind_str(&b.actor_kind));
+    push_json_escaped(out, actor_kind_str(&b.actor_kind));
     out.push_str(",\"actorId\":");
-    push_json_str(out, actor_id);
+    push_json_escaped(out, actor_id);
     out.push_str(",\"status\":");
-    push_json_str(out, b.status);
+    push_json_escaped(out, b.status);
     out.push_str(",\"verifiedBy\":");
     push_json_opt_str(out, b.verified_by.as_deref());
     out.push_str(",\"verifiedDate\":");
@@ -1800,11 +2174,19 @@ fn push_json_blame(out: &mut String, b: &Blame) {
 
 impl ParsedDocument {
     pub fn to_json(&self) -> String {
-        let mut out = String::with_capacity(self.artifacts.len() * 192 + 256);
+        let cap = self
+            .artifacts
+            .len()
+            .saturating_mul(360)
+            .saturating_add(self.chains.len().saturating_mul(160))
+            .saturating_add(self.rules.len().saturating_mul(200))
+            .saturating_add(self.diagnostics.len().saturating_mul(96))
+            .saturating_add(512);
+        let mut out = String::with_capacity(cap);
         out.push_str("{\"header\":{\"title\":");
         push_json_opt_str(&mut out, self.header.title.as_deref());
         out.push_str(",\"v11n\":");
-        push_json_str(&mut out, &self.header.v11n);
+        push_json_escaped(&mut out, &self.header.v11n);
         out.push_str(",\"by\":");
         push_json_opt_str(&mut out, self.header.by.as_deref());
         out.push_str(",\"date\":");
@@ -1844,9 +2226,9 @@ impl ParsedDocument {
                     out.push_str(",\"endLine\":");
                     push_json_usize(&mut out, *line);
                     out.push_str(",\"ref\":");
-                    push_json_str(&mut out, ref_str);
+                    push_json_escaped(&mut out, ref_str);
                     out.push_str(",\"style\":");
-                    push_json_str(&mut out, style);
+                    push_json_escaped(&mut out, style);
                     out.push_str(",\"quote\":");
                     push_json_opt_str(&mut out, quote.as_deref());
                     out.push_str(",\"tr\":");
@@ -1861,7 +2243,7 @@ impl ParsedDocument {
                     push_json_blame(&mut out, blame);
                     if let Some(sf) = source_file {
                         out.push_str(",\"sourceFile\":");
-                        push_json_str(&mut out, sf);
+                        push_json_escaped(&mut out, sf);
                     }
                     out.push('}');
                 }
@@ -1875,31 +2257,45 @@ impl ParsedDocument {
                     from_chain,
                     source_file,
                 } => {
-                    out.push_str("{\"kind\":\"xref\",\"id\":");
-                    let id = match (source_file, *from_chain) {
-                        (Some(sf), true) => format!("{sf}:chain:{line}:{from}:{to}:{idx}"),
-                        (Some(sf), false) => format!("{sf}:xref:{line}:{to}:{idx}"),
-                        (None, true) => format!("chain:{line}:{from}:{to}:{idx}"),
-                        (None, false) => format!("xref:{line}:{to}:{idx}"),
-                    };
-                    push_json_str(&mut out, &id);
-                    out.push_str(",\"line\":");
+                    out.push_str("{\"kind\":\"xref\",\"id\":\"");
+                    if let Some(sf) = source_file {
+                        push_json_escaped_inner(&mut out, sf);
+                        out.push(':');
+                    }
+                    if *from_chain {
+                        out.push_str("chain:");
+                        push_json_usize(&mut out, *line);
+                        out.push(':');
+                        push_json_escaped_inner(&mut out, from);
+                        out.push(':');
+                        push_json_escaped_inner(&mut out, to);
+                        out.push(':');
+                        push_json_usize(&mut out, idx);
+                    } else {
+                        out.push_str("xref:");
+                        push_json_usize(&mut out, *line);
+                        out.push(':');
+                        push_json_escaped_inner(&mut out, to);
+                        out.push(':');
+                        push_json_usize(&mut out, idx);
+                    }
+                    out.push_str("\",\"line\":");
                     push_json_usize(&mut out, *line);
                     out.push_str(",\"endLine\":");
                     push_json_usize(&mut out, *line);
                     out.push_str(",\"from\":");
-                    push_json_str(&mut out, from);
+                    push_json_escaped(&mut out, from);
                     out.push_str(",\"to\":");
-                    push_json_str(&mut out, to);
+                    push_json_escaped(&mut out, to);
                     out.push_str(",\"bidirectional\":");
                     out.push_str(if *bidirectional { "true" } else { "false" });
                     out.push_str(",\"rel\":");
-                    push_json_str(&mut out, rel);
+                    push_json_escaped(&mut out, rel);
                     out.push_str(",\"blame\":");
                     push_json_blame(&mut out, blame);
                     if let Some(sf) = source_file {
                         out.push_str(",\"sourceFile\":");
-                        push_json_str(&mut out, sf);
+                        push_json_escaped(&mut out, sf);
                     }
                     out.push('}');
                 }
@@ -1914,24 +2310,32 @@ impl ParsedDocument {
                     blame,
                     source_file,
                 } => {
-                    out.push_str("{\"kind\":\"note\",\"id\":");
-                    let id = match source_file {
-                        Some(sf) => format!("{sf}:note:{line}:{idx}"),
-                        None => format!("note:{line}:{idx}"),
-                    };
-                    push_json_str(&mut out, &id);
-                    out.push_str(",\"line\":");
+                    out.push_str("{\"kind\":\"note\",\"id\":\"");
+                    if let Some(sf) = source_file {
+                        push_json_escaped_inner(&mut out, sf);
+                        out.push(':');
+                    }
+                    out.push_str("note:");
+                    push_json_usize(&mut out, *line);
+                    out.push(':');
+                    push_json_usize(&mut out, idx);
+                    out.push_str("\",\"line\":");
                     push_json_usize(&mut out, *line);
                     out.push_str(",\"endLine\":");
                     push_json_usize(&mut out, *end_line);
                     out.push_str(",\"ref\":");
-                    push_json_str(&mut out, ref_str);
+                    push_json_escaped(&mut out, ref_str);
                     out.push_str(",\"text\":");
-                    push_json_str(&mut out, text);
+                    push_json_escaped(&mut out, text);
                     if *end_line > *line {
-                        let outline: Vec<String> = text.lines().map(str::to_string).collect();
-                        out.push_str(",\"outlineLines\":");
-                        push_json_str_array(&mut out, &outline);
+                        out.push_str(",\"outlineLines\":[");
+                        for (i, ol) in text.lines().enumerate() {
+                            if i > 0 {
+                                out.push(',');
+                            }
+                            push_json_escaped(&mut out, ol);
+                        }
+                        out.push(']');
                     }
                     out.push_str(",\"inlineRefs\":");
                     push_json_str_array(&mut out, inline_refs);
@@ -1945,7 +2349,7 @@ impl ParsedDocument {
                     push_json_blame(&mut out, blame);
                     if let Some(sf) = source_file {
                         out.push_str(",\"sourceFile\":");
-                        push_json_str(&mut out, sf);
+                        push_json_escaped(&mut out, sf);
                     }
                     out.push('}');
                 }
@@ -1958,20 +2362,25 @@ impl ParsedDocument {
                     blame,
                     source_file,
                 } => {
-                    out.push_str("{\"kind\":\"read\",\"id\":");
-                    let id = match source_file {
-                        Some(sf) => format!("{sf}:read:{line}:{date}:{idx}"),
-                        None => format!("read:{line}:{date}:{idx}"),
-                    };
-                    push_json_str(&mut out, &id);
-                    out.push_str(",\"line\":");
+                    out.push_str("{\"kind\":\"read\",\"id\":\"");
+                    if let Some(sf) = source_file {
+                        push_json_escaped_inner(&mut out, sf);
+                        out.push(':');
+                    }
+                    out.push_str("read:");
+                    push_json_usize(&mut out, *line);
+                    out.push(':');
+                    push_json_escaped_inner(&mut out, date);
+                    out.push(':');
+                    push_json_usize(&mut out, idx);
+                    out.push_str("\",\"line\":");
                     push_json_usize(&mut out, *line);
                     out.push_str(",\"endLine\":");
                     push_json_usize(&mut out, *line);
                     out.push_str(",\"ref\":");
-                    push_json_str(&mut out, ref_str);
+                    push_json_escaped(&mut out, ref_str);
                     out.push_str(",\"date\":");
-                    push_json_str(&mut out, date);
+                    push_json_escaped(&mut out, date);
                     out.push_str(",\"plan\":");
                     push_json_opt_str(&mut out, plan.as_deref());
                     out.push_str(",\"tr\":");
@@ -1980,7 +2389,7 @@ impl ParsedDocument {
                     push_json_blame(&mut out, blame);
                     if let Some(sf) = source_file {
                         out.push_str(",\"sourceFile\":");
-                        push_json_str(&mut out, sf);
+                        push_json_escaped(&mut out, sf);
                     }
                     out.push('}');
                 }
@@ -1993,7 +2402,7 @@ impl ParsedDocument {
                 out.push(',');
             }
             out.push_str("{\"name\":");
-            push_json_str(&mut out, &c.name);
+            push_json_escaped(&mut out, &c.name);
             out.push_str(",\"line\":");
             push_json_usize(&mut out, c.line);
             out.push_str(",\"endLine\":");
@@ -2001,12 +2410,12 @@ impl ParsedDocument {
             out.push_str(",\"refs\":");
             push_json_str_array(&mut out, &c.refs);
             out.push_str(",\"rel\":");
-            push_json_str(&mut out, &c.rel);
+            push_json_escaped(&mut out, &c.rel);
             out.push_str(",\"blame\":");
             push_json_blame(&mut out, &c.blame);
             if let Some(ref sf) = c.source_file {
                 out.push_str(",\"sourceFile\":");
-                push_json_str(&mut out, sf);
+                push_json_escaped(&mut out, sf);
             }
             out.push('}');
         }
@@ -2017,13 +2426,13 @@ impl ParsedDocument {
                 out.push(',');
             }
             out.push_str("{\"name\":");
-            push_json_str(&mut out, &r.name);
+            push_json_escaped(&mut out, &r.name);
             out.push_str(",\"line\":");
             push_json_usize(&mut out, r.line);
             out.push_str(",\"endLine\":");
             push_json_usize(&mut out, r.end_line);
             out.push_str(",\"whereExpr\":");
-            push_json_str(&mut out, &r.where_expr);
+            push_json_escaped(&mut out, &r.where_expr);
             out.push_str(",\"style\":");
             push_json_opt_str(&mut out, r.style.as_deref());
             out.push_str(",\"tags\":");
@@ -2034,7 +2443,7 @@ impl ParsedDocument {
             push_json_blame(&mut out, &r.blame);
             if let Some(ref sf) = r.source_file {
                 out.push_str(",\"sourceFile\":");
-                push_json_str(&mut out, sf);
+                push_json_escaped(&mut out, sf);
             }
             out.push('}');
         }
@@ -2047,14 +2456,14 @@ impl ParsedDocument {
             out.push_str("{\"line\":");
             push_json_usize(&mut out, d.line);
             out.push_str(",\"severity\":");
-            push_json_str(&mut out, d.severity);
+            push_json_escaped(&mut out, d.severity);
             out.push_str(",\"code\":");
-            push_json_str(&mut out, d.code);
+            push_json_escaped(&mut out, d.code);
             out.push_str(",\"message\":");
-            push_json_str(&mut out, &d.message);
+            push_json_escaped(&mut out, &d.message);
             if let Some(ref sf) = d.source_file {
                 out.push_str(",\"sourceFile\":");
-                push_json_str(&mut out, sf);
+                push_json_escaped(&mut out, sf);
             }
             out.push('}');
         }

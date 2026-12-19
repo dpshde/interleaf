@@ -276,19 +276,34 @@ pub fn push_json_usize(out: &mut String, mut n: usize) {
     out.push_str(unsafe { std::str::from_utf8_unchecked(&buf[i..]) });
 }
 
-pub fn push_json_escaped(out: &mut String, s: &str) {
-    out.push('"');
-    for ch in s.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => push_hex4(out, c as u32),
-            c => out.push(c),
+#[inline]
+pub fn push_json_escaped_inner(out: &mut String, s: &str) {
+    let bytes = s.as_bytes();
+    let mut start = 0;
+    for (i, &b) in bytes.iter().enumerate() {
+        if b < 0x20 || b == b'"' || b == b'\\' {
+            if i > start {
+                out.push_str(&s[start..i]);
+            }
+            match b {
+                b'"' => out.push_str("\\\""),
+                b'\\' => out.push_str("\\\\"),
+                b'\n' => out.push_str("\\n"),
+                b'\r' => out.push_str("\\r"),
+                b'\t' => out.push_str("\\t"),
+                c => push_hex4(out, c as u32),
+            }
+            start = i + 1;
         }
     }
+    if start < bytes.len() {
+        out.push_str(&s[start..]);
+    }
+}
+
+pub fn push_json_escaped(out: &mut String, s: &str) {
+    out.push('"');
+    push_json_escaped_inner(out, s);
     out.push('"');
 }
 
