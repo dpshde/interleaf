@@ -2172,6 +2172,20 @@ body.is-dock-dragging * {
 }
 
 @media (min-width: 1240px) {
+  .chapter-section:has(.wide-margin) > .chapter-head-row {
+    position: relative;
+  }
+
+  .chapter-section:has(.wide-margin) > .chapter-head-row > .chapter-head-actions {
+    position: absolute;
+    left: calc(100% + 34px);
+    top: 50%;
+    transform: translateY(-50%);
+    width: 230px;
+    padding-left: 5px;
+    justify-content: flex-start;
+  }
+
   .wide-margin {
     display: flex;
     flex-direction: column;
@@ -6982,18 +6996,22 @@ body.is-dock-dragging * {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overflow-x: hidden;
   background: var(--bg);
 }
 
 .code-stage {
   position: relative;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   min-height: 100%;
 }
 
 .code-hl-layer,
 .code-raw-layer {
   grid-area: 1 / 1;
+  min-width: 0;
+  max-width: 100%;
   margin: 0;
   padding: 16px 16px 48px;
   font-family: var(--font-mono);
@@ -7002,7 +7020,7 @@ body.is-dock-dragging * {
   tab-size: 2;
   white-space: pre-wrap;
   word-wrap: break-word;
-  overflow-wrap: break-word;
+  overflow-wrap: anywhere;
   letter-spacing: 0;
 }
 

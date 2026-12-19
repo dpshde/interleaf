@@ -82,7 +82,7 @@ export function measureEditorCaretAnchor(
     mirror.style.pointerEvents = "none";
     mirror.style.whiteSpace = "pre-wrap";
     mirror.style.wordWrap = "break-word";
-    mirror.style.overflowWrap = "break-word";
+    mirror.style.overflowWrap = "anywhere";
     cachedCaretMirror = mirror;
   }
   for (const prop of MIRROR_STYLE_PROPS) {
