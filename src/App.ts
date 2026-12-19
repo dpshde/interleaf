@@ -1604,80 +1604,181 @@ export const App = AppDef.make({
                   }
                 }
 
+                const renderSidenote = ({
+                  ref,
+                  verseLabel,
+                  notes,
+                }: {
+                  ref: string;
+                  verseLabel: string;
+                  notes: NoteArtifact[];
+                }) => {
+                  const isToggled = toggledMarginSet.has(ref);
+                  const isPreviewMode = model.marginNotes === "preview";
+                  const isExpanded = isPreviewMode && !isToggled;
+                  const noteCountLabel =
+                    notes.length > 1 ? `${notes.length} notes` : "note";
+                  return h.div
+                    .key(`sn:${ref}`)
+                    .class("sidenote", isExpanded ? "is-open" : "is-collapsed")
+                    .children(
+                      h.div.class("sidenote-head").children(
+                        h.button
+                          .class("sidenote-toggle")
+                          .attr("type", "button")
+                          .attr("aria-label", `Open margin ${noteCountLabel} for verse ${verseLabel}`)
+                          .attr("title", `Open ${noteCountLabel} on v. ${verseLabel}`)
+                          .on("click", Msg.OpenVerseDock({ ref }))
+                          .children(
+                            icon(h, I.note, 12),
+                            h.span.class("sn-num").children(verseLabel),
+                            notes.length > 1
+                              ? h.span.class("sn-count").children(`· ${notes.length}`)
+                              : null,
+                          ),
+                      ),
+                      isExpanded
+                        ? h.div
+                            .class("sidenote-body")
+                            .attr("role", "button")
+                            .attr("tabindex", "0")
+                            .attr("title", `Open ${noteCountLabel} on v. ${verseLabel}`)
+                            .on("click", Msg.OpenVerseDock({ ref }))
+                            .on(
+                              "keydown",
+                              ({ key }) =>
+                                key === "Enter" || key === " "
+                                  ? Msg.OpenVerseDock({ ref })
+                                  : undefined,
+                              { preventDefault: true },
+                            )
+                            .children(
+                              ...notes.map((note) =>
+                                h.div
+                                  .key(`sn-item:${note.id}`)
+                                  .class("sidenote-item")
+                                  .children(
+                                    renderInlineNote(
+                                      h,
+                                      note.text,
+                                      note.tags,
+                                      note.computedTags,
+                                    ),
+                                  ),
+                              ),
+                            )
+                        : null,
+                    );
+                };
+
+                const renderVerseNode = (vr: string) => {
+                  const v = VERSE_BY_REF.get(vr);
+                  if (!v) return null;
+                  const vMarks = marksByVerse.get(vr) ?? [];
+                  const staticMarks = vMarks.filter((m) => !m.ruleName);
+                  const ruleMarks = vMarks.filter((m) => m.ruleName);
+                  const vNotes = notesByVerse.get(vr) ?? [];
+                  const vXrefs = xrefsByVerse.get(vr) ?? [];
+                  const vInXrefs = incomingXrefsByVerse.get(vr) ?? [];
+                  const vChains = chainsByVerse.get(vr) ?? [];
+                  const vReads = readsByVerse.get(vr) ?? [];
+                  const hasHumanArtifact =
+                    vNotes.some((n) => !isUnverifiedAi(n.blame)) ||
+                    vXrefs.some((x) => !isUnverifiedAi(x.blame)) ||
+                    vInXrefs.some((x) => !isUnverifiedAi(x.blame)) ||
+                    vChains.some((c) => !isUnverifiedAi(c.blame)) ||
+                    vReads.some((r) => !isUnverifiedAi(r.blame));
+                  const hasPendingAi =
+                    vNotes.some((n) => isUnverifiedAi(n.blame)) ||
+                    vXrefs.some((x) => isUnverifiedAi(x.blame)) ||
+                    vInXrefs.some((x) => isUnverifiedAi(x.blame)) ||
+                    vChains.some((c) => isUnverifiedAi(c.blame)) ||
+                    vReads.some((r) => isUnverifiedAi(r.blame));
+                  const isSelected = selectedSet.has(vr);
+                  const numDisp = displayVerseNumber(v, model.viewV11n);
+
+                  return h.span
+                    .key(vr)
+                    .ref(VerseRef.at(vr))
+                    .class("v-inline", isSelected && "is-selected")
+                    .on("pointerdown", ({ shift, button, pointerType }) =>
+                      pointerType === "touch" || button !== 0
+                        ? undefined
+                        : Msg.VersePointerDown({ ref: vr, shift }),
+                    )
+                    .on("pointerenter", ({ pointerType }) =>
+                      pointerType === "touch" ? undefined : Msg.VersePointerEnter({ ref: vr }),
+                    )
+                    .on("click", ({ pointerType }) => {
+                      if (pointerType !== "touch") return undefined;
+                      if (
+                        model.selAnchor === vr &&
+                        model.selFocus === vr &&
+                        !model.editingNoteStart &&
+                        !model.inlineDraft
+                      ) {
+                        return Msg.ClearSelection();
+                      }
+                      return Msg.OpenVerseDock({ ref: vr });
+                    })
+                    .children(
+                      h.sup
+                        .class(
+                          "v-sup",
+                          numDisp.shifted && "is-shifted",
+                          hasHumanArtifact && "has-note",
+                          !hasHumanArtifact && hasPendingAi && "has-ai",
+                        )
+                        .attr(
+                          "title",
+                          numDisp.note ??
+                            (hasHumanArtifact || hasPendingAi
+                              ? `${humanRefLabel(vr)} — click to view study artifacts`
+                              : humanRefLabel(vr)),
+                        )
+                        .children(numDisp.label),
+                      renderInlineVerseText(h, v, model.translation, staticMarks, ruleMarks),
+                    );
+                };
+
+                const isVbv = model.layout === "vbv";
+                if (isVbv) {
+                  return h.div
+                    .key(`p:${chapKey}:${bIdx}`)
+                    .class("para-row", block.poetry && "is-poetry", "is-vbv")
+                    .children(
+                      h.div.class("bible-para").children(
+                        ...block.verses.map((vr) => {
+                          const node = renderVerseNode(vr);
+                          if (!node) return null;
+                          const sn = sideNotesByRef.get(vr);
+                          const hasOpenSn = Boolean(
+                            sn && model.marginNotes === "preview" && !toggledMarginSet.has(vr),
+                          );
+                          return h.div
+                            .key(`vr:${vr}`)
+                            .class("vbv-row", hasOpenSn && "has-open-sidenote")
+                            .children(
+                              node,
+                              sn
+                                ? h.aside
+                                    .class("wide-margin is-vbv-margin")
+                                    .children(renderSidenote(sn))
+                                : null,
+                            );
+                        }),
+                      ),
+                    );
+                }
+
                 return h.div
                   .key(`p:${chapKey}:${bIdx}`)
-                  .class("para-row", block.poetry && "is-poetry", model.layout === "vbv" && "is-vbv")
+                  .class("para-row", block.poetry && "is-poetry")
                   .children(
                     h.p.class("bible-para").children(
                       ...block.verses.flatMap((vr, vIdx) => {
-                        const v = VERSE_BY_REF.get(vr);
-                        if (!v) return [];
-                        const vMarks = marksByVerse.get(vr) ?? [];
-                        const staticMarks = vMarks.filter((m) => !m.ruleName);
-                        const ruleMarks = vMarks.filter((m) => m.ruleName);
-                        const vNotes = notesByVerse.get(vr) ?? [];
-                        const vXrefs = xrefsByVerse.get(vr) ?? [];
-                        const vInXrefs = incomingXrefsByVerse.get(vr) ?? [];
-                        const vChains = chainsByVerse.get(vr) ?? [];
-                        const vReads = readsByVerse.get(vr) ?? [];
-                        const hasHumanArtifact =
-                          vNotes.some((n) => !isUnverifiedAi(n.blame)) ||
-                          vXrefs.some((x) => !isUnverifiedAi(x.blame)) ||
-                          vInXrefs.some((x) => !isUnverifiedAi(x.blame)) ||
-                          vChains.some((c) => !isUnverifiedAi(c.blame)) ||
-                          vReads.some((r) => !isUnverifiedAi(r.blame));
-                        const hasPendingAi =
-                          vNotes.some((n) => isUnverifiedAi(n.blame)) ||
-                          vXrefs.some((x) => isUnverifiedAi(x.blame)) ||
-                          vInXrefs.some((x) => isUnverifiedAi(x.blame)) ||
-                          vChains.some((c) => isUnverifiedAi(c.blame)) ||
-                          vReads.some((r) => isUnverifiedAi(r.blame));
-                        const isSelected = selectedSet.has(vr);
-                        const numDisp = displayVerseNumber(v, model.viewV11n);
-
-                        const node = h.span
-                          .key(vr)
-                          .ref(VerseRef.at(vr))
-                          .class("v-inline", isSelected && "is-selected")
-                          .on("pointerdown", ({ shift, button, pointerType }) =>
-                            pointerType === "touch" || button !== 0
-                              ? undefined
-                              : Msg.VersePointerDown({ ref: vr, shift }),
-                          )
-                          .on("pointerenter", ({ pointerType }) =>
-                            pointerType === "touch" ? undefined : Msg.VersePointerEnter({ ref: vr }),
-                          )
-                          .on("click", ({ pointerType }) => {
-                            if (pointerType !== "touch") return undefined;
-                            if (
-                              model.selAnchor === vr &&
-                              model.selFocus === vr &&
-                              !model.editingNoteStart &&
-                              !model.inlineDraft
-                            ) {
-                              return Msg.ClearSelection();
-                            }
-                            return Msg.OpenVerseDock({ ref: vr });
-                          })
-                          .children(
-                            h.sup
-                              .class(
-                                "v-sup",
-                                numDisp.shifted && "is-shifted",
-                                hasHumanArtifact && "has-note",
-                                !hasHumanArtifact && hasPendingAi && "has-ai",
-                              )
-                              .attr(
-                                "title",
-                                numDisp.note ??
-                                  (hasHumanArtifact || hasPendingAi
-                                    ? `${humanRefLabel(vr)} — click to view study artifacts`
-                                    : humanRefLabel(vr)),
-                              )
-                              .children(numDisp.label),
-                            renderInlineVerseText(h, v, model.translation, staticMarks, ruleMarks),
-                          );
-
+                        const node = renderVerseNode(vr);
+                        if (!node) return [];
                         return vIdx < block.verses.length - 1 ? [node, h.text(" ")] : [node];
                       }),
                     ),
@@ -1685,64 +1786,7 @@ export const App = AppDef.make({
                     // Quiet wide-margin sidenotes (desktop only, never breaks Scripture flow!)
                     paraSideNotes.length > 0
                       ? h.aside.class("wide-margin").children(
-                          ...paraSideNotes.map(({ ref, verseLabel, notes }) => {
-                            const isToggled = toggledMarginSet.has(ref);
-                            const isPreviewMode = model.marginNotes === "preview";
-                            const isExpanded = isPreviewMode && !isToggled;
-                            const noteCountLabel =
-                              notes.length > 1 ? `${notes.length} notes` : "note";
-                              return h.div
-                                .key(`sn:${ref}`)
-                                .class("sidenote", isExpanded ? "is-open" : "is-collapsed")
-                                .children(
-                                  h.div.class("sidenote-head").children(
-                                    h.button
-                                      .class("sidenote-toggle")
-                                      .attr("type", "button")
-                                      .attr("aria-label", `Open margin ${noteCountLabel} for verse ${verseLabel}`)
-                                      .attr("title", `Open ${noteCountLabel} on v. ${verseLabel}`)
-                                      .on("click", Msg.OpenVerseDock({ ref }))
-                                      .children(
-                                        icon(h, I.note, 12),
-                                        h.span.class("sn-num").children(verseLabel),
-                                        notes.length > 1
-                                          ? h.span.class("sn-count").children(`· ${notes.length}`)
-                                          : null,
-                                      ),
-                                  ),
-                                isExpanded
-                                  ? h.div
-                                      .class("sidenote-body")
-                                      .attr("role", "button")
-                                      .attr("tabindex", "0")
-                                      .attr("title", `Open ${noteCountLabel} on v. ${verseLabel}`)
-                                      .on("click", Msg.OpenVerseDock({ ref }))
-                                      .on(
-                                        "keydown",
-                                        ({ key }) =>
-                                          key === "Enter" || key === " "
-                                            ? Msg.OpenVerseDock({ ref })
-                                            : undefined,
-                                        { preventDefault: true },
-                                      )
-                                      .children(
-                                        ...notes.map((note) =>
-                                          h.div
-                                            .key(`sn-item:${note.id}`)
-                                            .class("sidenote-item")
-                                              .children(
-                                                renderInlineNote(
-                                                  h,
-                                                  note.text,
-                                                  note.tags,
-                                                  note.computedTags,
-                                                ),
-                                              ),
-                                          ),
-                                        )
-                                    : null,
-                                );
-                          }),
+                          ...paraSideNotes.map((sn) => renderSidenote(sn)),
                         )
                       : null,
                   );

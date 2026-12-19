@@ -1795,157 +1795,6 @@ export function renderPassageModal(
                     : null,
               ),
 
-              // Whisper-quiet inline Strong's Lexicon & Quick Rule card
-              activeQuickRule && quickRuleInfo
-                ? h.div.class("quick-rule-strip").children(
-                    h.div.class("qrs-top").children(
-                      h.div.class("qrs-title-wrap").children(
-                        h.span.class("qrs-kicker").children(
-                          existingQuickRule
-                            ? "Active rule"
-                            : activeQuickRule.mode === "strongs"
-                              ? "Lexicon"
-                              : "Rule",
-                        ),
-                        h.span.class("qrs-title").children(quickRuleInfo.labelText),
-                        h.span.class("qrs-count").children(
-                          `${quickRuleInfo.matchCount.toLocaleString()} ${quickRuleInfo.matchCount === 1 ? "verse" : "verses"}`,
-                        ),
-                      ),
-                      h.button
-                        .class("qrs-close")
-                        .attr("type", "button")
-                        .attr("aria-label", "Close quick rule")
-                        .on("click", Msg.CloseQuickRule())
-                        .children(icon(h, I.close, 13)),
-                    ),
-                    quickRuleInfo.definitionText || quickRuleInfo.glossText || quickRuleInfo.derivationText
-                      ? h.div.class("qrs-lexicon").children(
-                          quickRuleInfo.definitionText
-                            ? h.p.class("qrs-def").children(quickRuleInfo.definitionText)
-                            : quickRuleInfo.glossText
-                              ? h.p.class("qrs-def").children(quickRuleInfo.glossText)
-                              : null,
-                          quickRuleInfo.glossText &&
-                          quickRuleInfo.definitionText &&
-                          quickRuleInfo.glossText.toLowerCase() !==
-                            quickRuleInfo.definitionText.replace(/\.$/, "").toLowerCase()
-                            ? h.div.class("qrs-lex-meta").children(
-                                h.span.class("qrs-lex-label").children("Rendered"),
-                                h.span.class("qrs-lex-val").children(quickRuleInfo.glossText),
-                              )
-                            : null,
-                          quickRuleInfo.derivationText
-                            ? h.div.class("qrs-lex-meta").children(
-                                h.span.class("qrs-lex-label").children("Origin"),
-                                h.span.class("qrs-lex-val").children(quickRuleInfo.derivationText),
-                              )
-                            : null,
-                          quickRuleInfo.rootLinks.length > 0
-                            ? h.div.class("qrs-roots").children(
-                                ...quickRuleInfo.rootLinks.map((root) =>
-                                  h.button
-                                    .key(`qroot:${root.code}`)
-                                    .class("qrs-root-btn")
-                                    .attr("type", "button")
-                                    .attr("title", `Inspect root ${root.code} (${root.translit} — ${root.gloss})`)
-                                    .on(
-                                      "click",
-                                      Msg.OpenQuickRule({
-                                        mode: "strongs",
-                                        strongsCode: root.code,
-                                        phrase: null,
-                                      }),
-                                    )
-                                    .children(`${root.code} ${root.lemma} · ${root.gloss}`),
-                                ),
-                              )
-                            : null,
-                        )
-                      : null,
-                    h.div.class("qrs-controls").children(
-                      activeQuickRule.strongsCode && activeQuickRule.phrase
-                        ? h.div.class("qrs-seg").children(
-                            h.button
-                              .class("qrs-pill", activeQuickRule.mode === "strongs" && "is-active")
-                              .attr("type", "button")
-                              .on("click", Msg.SetQuickRuleMode({ mode: "strongs" }))
-                              .children(`Strong's ${activeQuickRule.strongsCode}`),
-                            h.button
-                              .class("qrs-pill", activeQuickRule.mode === "phrase" && "is-active")
-                              .attr("type", "button")
-                              .on("click", Msg.SetQuickRuleMode({ mode: "phrase" }))
-                              .children("Word"),
-                          )
-                        : null,
-                      h.div.class("qrs-seg").children(
-                        h.button
-                          .class("qrs-pill", activeQuickRule.scope === "all" && "is-active")
-                          .attr("type", "button")
-                          .on("click", Msg.SetQuickRuleScope({ scope: "all" }))
-                          .children("All"),
-                        quickRuleInfo.bookLabel
-                          ? h.button
-                              .class("qrs-pill", activeQuickRule.scope === "book" && "is-active")
-                              .attr("type", "button")
-                              .on("click", Msg.SetQuickRuleScope({ scope: "book" }))
-                              .children(quickRuleInfo.bookLabel)
-                          : null,
-                        quickRuleInfo.chapterLabel
-                          ? h.button
-                              .class("qrs-pill", activeQuickRule.scope === "chapter" && "is-active")
-                              .attr("type", "button")
-                              .on("click", Msg.SetQuickRuleScope({ scope: "chapter" }))
-                              .children(quickRuleInfo.chapterLabel)
-                          : null,
-                      ),
-                      h.div.class("qrs-swatches").children(
-                        ...SWATCHES.map((st) =>
-                          h.button
-                            .key(`qr:${st}`)
-                            .class(`dot dot-sm dot-${st}`, existingQuickRule?.style === st && "is-current")
-                            .attr("type", "button")
-                            .attr(
-                              "title",
-                              existingQuickRule
-                                ? `Update rule highlight to ${st}`
-                                : `Highlight all ${quickRuleInfo.matchCount} matching verses (${st})`,
-                            )
-                            .on("click", Msg.ApplyQuickRule({ style: st }))
-                            .children(st === "underline" ? "U" : ""),
-                        ),
-                      ),
-                      h.div.class("qrs-actions").children(
-                        existingQuickRule
-                          ? h.button
-                              .class("qrs-ico-btn is-danger")
-                              .attr("type", "button")
-                              .attr("aria-label", "Remove rule")
-                              .attr("title", "Remove this rule from your .leaf file")
-                              .on(
-                                "click",
-                                Msg.DeleteLines({
-                                  startLine: existingQuickRule.line,
-                                  endLine: existingQuickRule.endLine,
-                                }),
-                              )
-                              .children(icon(h, I.trash, 13))
-                          : null,
-                        h.button
-                          .class("qrs-ico-btn")
-                          .attr("type", "button")
-                          .attr("aria-label", "Browse matching verses in Omnibox")
-                          .attr(
-                            "title",
-                            `Browse all matching verses in Omnibox (${formatShortcutCombo(resolveShortcutCombo("omnibox", model.keybindings)) || formatShortcutCombo("mod+k")})`,
-                          )
-                          .on("click", Msg.OmniSetQuery({ query: `verses where ${quickRuleInfo.where}` }))
-                          .children(icon(h, I.search, 13)),
-                      ),
-                    ),
-                  )
-                : null,
-
               // Existing notes, cross-refs, incoming backlinks, chains, expandable touch history, AI proposals, and Strong's
               selNotes.length > 0 || selXrefs.length > 0 || selIncomingXrefs.length > 0 || selRules.length > 0 || selChains.length > 0 || (model.touchHistoryOpen && selTouches.length > 0) || orderedSelStrongs.length > 0
                 ? h.div.class("dock-details").children(
@@ -2325,6 +2174,156 @@ export function renderPassageModal(
                           );
                         })()
                       : null,
+                  )
+                : null,
+              // Whisper-quiet inline Strong's Lexicon & Quick Rule card (directly underneath Strong's list)
+              activeQuickRule && quickRuleInfo
+                ? h.div.class("quick-rule-strip").children(
+                    h.div.class("qrs-top").children(
+                      h.div.class("qrs-title-wrap").children(
+                        h.span.class("qrs-kicker").children(
+                          existingQuickRule
+                            ? "Active rule"
+                            : activeQuickRule.mode === "strongs"
+                              ? "Lexicon"
+                              : "Rule",
+                        ),
+                        h.span.class("qrs-title").children(quickRuleInfo.labelText),
+                        h.span.class("qrs-count").children(
+                          `${quickRuleInfo.matchCount.toLocaleString()} ${quickRuleInfo.matchCount === 1 ? "verse" : "verses"}`,
+                        ),
+                      ),
+                      h.button
+                        .class("qrs-close")
+                        .attr("type", "button")
+                        .attr("aria-label", "Close quick rule")
+                        .on("click", Msg.CloseQuickRule())
+                        .children(icon(h, I.close, 13)),
+                    ),
+                    quickRuleInfo.definitionText || quickRuleInfo.glossText || quickRuleInfo.derivationText
+                      ? h.div.class("qrs-lexicon").children(
+                          quickRuleInfo.definitionText
+                            ? h.p.class("qrs-def").children(quickRuleInfo.definitionText)
+                            : quickRuleInfo.glossText
+                              ? h.p.class("qrs-def").children(quickRuleInfo.glossText)
+                              : null,
+                          quickRuleInfo.glossText &&
+                          quickRuleInfo.definitionText &&
+                          quickRuleInfo.glossText.toLowerCase() !==
+                            quickRuleInfo.definitionText.replace(/\.$/, "").toLowerCase()
+                            ? h.div.class("qrs-lex-meta").children(
+                                h.span.class("qrs-lex-label").children("Rendered"),
+                                h.span.class("qrs-lex-val").children(quickRuleInfo.glossText),
+                              )
+                            : null,
+                          quickRuleInfo.derivationText
+                            ? h.div.class("qrs-lex-meta").children(
+                                h.span.class("qrs-lex-label").children("Origin"),
+                                h.span.class("qrs-lex-val").children(quickRuleInfo.derivationText),
+                              )
+                            : null,
+                          quickRuleInfo.rootLinks.length > 0
+                            ? h.div.class("qrs-roots").children(
+                                ...quickRuleInfo.rootLinks.map((root) =>
+                                  h.button
+                                    .key(`qroot:${root.code}`)
+                                    .class("qrs-root-btn")
+                                    .attr("type", "button")
+                                    .attr("title", `Inspect root ${root.code} (${root.translit} — ${root.gloss})`)
+                                    .on(
+                                      "click",
+                                      Msg.OpenQuickRule({
+                                        mode: "strongs",
+                                        strongsCode: root.code,
+                                        phrase: null,
+                                      }),
+                                    )
+                                    .children(`${root.code} ${root.lemma} · ${root.gloss}`),
+                                ),
+                              )
+                            : null,
+                        )
+                      : null,
+                    h.div.class("qrs-controls").children(
+                      activeQuickRule.strongsCode && activeQuickRule.phrase
+                        ? h.div.class("qrs-seg").children(
+                            h.button
+                              .class("qrs-pill", activeQuickRule.mode === "strongs" && "is-active")
+                              .attr("type", "button")
+                              .on("click", Msg.SetQuickRuleMode({ mode: "strongs" }))
+                              .children(`Strong's ${activeQuickRule.strongsCode}`),
+                            h.button
+                              .class("qrs-pill", activeQuickRule.mode === "phrase" && "is-active")
+                              .attr("type", "button")
+                              .on("click", Msg.SetQuickRuleMode({ mode: "phrase" }))
+                              .children("Word"),
+                          )
+                        : null,
+                      h.div.class("qrs-seg").children(
+                        h.button
+                          .class("qrs-pill", activeQuickRule.scope === "all" && "is-active")
+                          .attr("type", "button")
+                          .on("click", Msg.SetQuickRuleScope({ scope: "all" }))
+                          .children("All"),
+                        quickRuleInfo.bookLabel
+                          ? h.button
+                              .class("qrs-pill", activeQuickRule.scope === "book" && "is-active")
+                              .attr("type", "button")
+                              .on("click", Msg.SetQuickRuleScope({ scope: "book" }))
+                              .children(quickRuleInfo.bookLabel)
+                          : null,
+                        quickRuleInfo.chapterLabel
+                          ? h.button
+                              .class("qrs-pill", activeQuickRule.scope === "chapter" && "is-active")
+                              .attr("type", "button")
+                              .on("click", Msg.SetQuickRuleScope({ scope: "chapter" }))
+                              .children(quickRuleInfo.chapterLabel)
+                          : null,
+                      ),
+                      h.div.class("qrs-swatches").children(
+                        ...SWATCHES.map((st) =>
+                          h.button
+                            .key(`qr:${st}`)
+                            .class(`dot dot-sm dot-${st}`, existingQuickRule?.style === st && "is-current")
+                            .attr("type", "button")
+                            .attr(
+                              "title",
+                              existingQuickRule
+                                ? `Update rule highlight to ${st}`
+                                : `Highlight all ${quickRuleInfo.matchCount} matching verses (${st})`,
+                            )
+                            .on("click", Msg.ApplyQuickRule({ style: st }))
+                            .children(st === "underline" ? "U" : ""),
+                        ),
+                      ),
+                      h.div.class("qrs-actions").children(
+                        existingQuickRule
+                          ? h.button
+                              .class("qrs-ico-btn is-danger")
+                              .attr("type", "button")
+                              .attr("aria-label", "Remove rule")
+                              .attr("title", "Remove this rule from your .leaf file")
+                              .on(
+                                "click",
+                                Msg.DeleteLines({
+                                  startLine: existingQuickRule.line,
+                                  endLine: existingQuickRule.endLine,
+                                }),
+                              )
+                              .children(icon(h, I.trash, 13))
+                          : null,
+                        h.button
+                          .class("qrs-ico-btn")
+                          .attr("type", "button")
+                          .attr("aria-label", "Browse matching verses in Omnibox")
+                          .attr(
+                            "title",
+                            `Browse all matching verses in Omnibox (${formatShortcutCombo(resolveShortcutCombo("omnibox", model.keybindings)) || formatShortcutCombo("mod+k")})`,
+                          )
+                          .on("click", Msg.OmniSetQuery({ query: `verses where ${quickRuleInfo.where}` }))
+                          .children(icon(h, I.search, 13)),
+                      ),
+                    ),
                   )
                 : null,
                         ),

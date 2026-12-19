@@ -242,18 +242,6 @@ struct PassageSheetView: View {
                     .padding(.horizontal, 4)
                 }
 
-                // Active Quick Rule Builder (Strong's or Phrase)
-                if let qr = store.quickRule,
-                   let info = StudyQueryEngine.describeQuickRule(
-                       qr,
-                       anchorRef: selection.canonical,
-                       translation: store.translation,
-                       corpus: store.corpus,
-                       doc: store.mergedDoc
-                   ) {
-                    quickRuleCard(draft: qr, info: info, palette: p)
-                }
-
                 // Expandable Touch History (toggled via top-right clock icon)
                 if store.touchHistoryOpen && !touches.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
@@ -621,6 +609,18 @@ struct PassageSheetView: View {
                             }
                         }
                     }
+                }
+
+                // Active Strong's Lexicon Definition & Quick Rule Builder (directly underneath Strong's list)
+                if let qr = store.quickRule,
+                   let info = StudyQueryEngine.describeQuickRule(
+                       qr,
+                       anchorRef: selection.canonical,
+                       translation: store.translation,
+                       corpus: store.corpus,
+                       doc: store.mergedDoc
+                   ) {
+                    quickRuleCard(draft: qr, info: info, palette: p)
                 }
 
                 // 6. Suggested Cross-References (TSK)
