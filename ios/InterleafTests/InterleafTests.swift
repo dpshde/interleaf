@@ -1375,6 +1375,68 @@ by human:reader
         XCTAssertEqual(tags.first(where: { $0.tag == "#pneuma" })?.isAuto, true)
     }
 
+    @MainActor
+    func testPassageSheetVersePreviewQuoteFormatting() {
+        let p = ThemePalette.paper
+        let v1 = VerseEntry(
+            ref: "MAT.6.33",
+            book: "MAT",
+            chapter: 6,
+            verse: 33,
+            bsb: "But seek first the kingdom of God and His righteousness, and all these things will be added unto you.",
+            kjv: "But seek ye first the kingdom of God, and his righteousness; and all these things shall be added unto you.",
+            entities: [],
+            strongs: []
+        )
+
+        // Empty selection (chapter/book scope) yields nil
+        XCTAssertNil(
+            PassageSheetView.buildVersePreviewQuote(
+                verses: [],
+                totalCount: 0,
+                translation: .bsb,
+                v11n: .eng,
+                fontFamily: .serif,
+                selectedPhrase: nil,
+                palette: p
+            )
+        )
+
+        // Single verse renders superscript number + text + gold wash on selectedPhrase
+        let single = PassageSheetView.buildVersePreviewQuote(
+            verses: [v1],
+            totalCount: 1,
+            translation: .bsb,
+            v11n: .eng,
+            fontFamily: .serif,
+            selectedPhrase: "kingdom",
+            palette: p
+        )
+        XCTAssertNotNil(single)
+        let singlePlain = String(single!.characters)
+        XCTAssertTrue(singlePlain.hasPrefix("33\u{2009}But seek first the kingdom"))
+        XCTAssertFalse(singlePlain.hasSuffix("…"))
+        let hasPhraseWash = single!.runs.contains { run in
+            String(single![run.range].characters).lowercased() == "kingdom" && run.backgroundColor != nil
+        }
+        XCTAssertTrue(hasPhraseWash, "Selected phrase should highlight inside Passage Sheet verse preview")
+
+        // Multi-verse range > 4 appends ellipsis
+        let truncated = PassageSheetView.buildVersePreviewQuote(
+            verses: [v1],
+            totalCount: 6,
+            translation: .kjv,
+            v11n: .eng,
+            fontFamily: .sans,
+            selectedPhrase: nil,
+            palette: p
+        )
+        XCTAssertNotNil(truncated)
+        let truncPlain = String(truncated!.characters)
+        XCTAssertTrue(truncPlain.contains("seek ye first"))
+        XCTAssertTrue(truncPlain.hasSuffix(" …"))
+    }
+
     func testCanonicalNoteSyntaxTyposAndProseHighlighting() {
         // 1. iOS inline composer always emits canonical `note:` (never `note "..."`)
         let base = "by human:dylan\n"

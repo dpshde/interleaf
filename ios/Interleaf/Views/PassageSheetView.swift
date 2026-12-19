@@ -121,8 +121,29 @@ struct PassageSheetView: View {
             ? LeafMutations.passageTouchHistory(doc: store.mergedDoc, ref: selection.canonical)
             : []
 
+        let previewVerses: [VerseEntry] = selection.verses.prefix(4).compactMap { store.corpus.verse($0) }
+
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: 16) {
+                // 0. Flat, borderless verse preview quote (1:1 parity with Web `.study-verse-quote`)
+                if let quoteAttr = Self.buildVersePreviewQuote(
+                    verses: previewVerses,
+                    totalCount: selection.verses.count,
+                    translation: store.translation,
+                    v11n: store.v11n,
+                    fontFamily: store.fontFamily,
+                    selectedPhrase: store.selectedPhrase,
+                    palette: p
+                ) {
+                    Text(quoteAttr)
+                        .lineSpacing(5)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 2)
+                        .accessibilityLabel(
+                            previewVerses.map { "\($0.verse) \($0.text(for: store.translation))" }.joined(separator: " ")
+                        )
+                }
+
                 // 1. Primary Highlight + Compose Surface (clean elevated Fold-White card)
                 VStack(spacing: 0) {
                     // Highlight Swatches Strip
@@ -216,7 +237,7 @@ struct PassageSheetView: View {
                         .stroke(p.cardBorder, lineWidth: 1)
                 )
 
-                // Compact phrase picker ribbon (single verse only — Scripture itself stays visible above!)
+                // Compact phrase picker ribbon (single verse only)
                 if selection.verses.count == 1, let v = store.corpus.verse(selection.verses[0]) {
                     phraseRibbon(for: v, palette: p)
                 }
@@ -713,7 +734,9 @@ struct PassageSheetView: View {
                     }
                 }
             }
-            .padding(16)
+            .padding(.horizontal, 16)
+            .padding(.top, previewVerses.isEmpty ? 16 : 8)
+            .padding(.bottom, 16)
         }
         .scrollDismissesKeyboard(.interactively)
         .navigationTitle(BibleCanon.humanRefLabel(selection.canonical))
@@ -1187,6 +1210,72 @@ struct PassageSheetView: View {
                 .accessibilityLabel("Back to \(BibleCanon.humanRefLabel(store.currentChapter))")
             }
         }
+    }
+
+    static func buildVersePreviewQuote(
+        verses: [VerseEntry],
+        totalCount: Int,
+        translation: BibleTranslation,
+        v11n: VersificationMode,
+        fontFamily: ReaderFontFamily,
+        selectedPhrase: String?,
+        palette p: ThemePalette
+    ) -> AttributedString? {
+        guard !verses.isEmpty else { return nil }
+        let bodyFont = Font(InterleafFonts.uiReadingFont(family: fontFamily, size: 16.5))
+        let numFont = InterleafFonts.ui(10.5, weight: .semibold)
+        let needle = selectedPhrase?.trimmingCharacters(in: .whitespacesAndNewlines)
+        var out = AttributedString()
+
+        for (idx, verse) in verses.enumerated() {
+            if idx > 0 {
+                var space = AttributedString(" ")
+                space.font = bodyFont
+                space.foregroundColor = p.ink
+                out.append(space)
+            }
+
+            let numLabel = BibleCanon.displayVerseNumber(
+                book: verse.book,
+                chapter: verse.chapter,
+                verse: verse.verse,
+                v11n: v11n
+            ).label
+            var numAttr = AttributedString("\(numLabel)\u{2009}")
+            numAttr.font = numFont
+            numAttr.baselineOffset = 4.5
+            numAttr.foregroundColor = p.accentInk
+            out.append(numAttr)
+
+            let rawText = verse.text(for: translation)
+            var verseAttr = AttributedString(rawText)
+            verseAttr.font = bodyFont
+            verseAttr.foregroundColor = p.ink
+
+            if let needle, !needle.isEmpty {
+                var searchStart = rawText.startIndex
+                while let range = rawText.range(
+                    of: needle,
+                    options: [.caseInsensitive, .diacriticInsensitive],
+                    range: searchStart..<rawText.endIndex
+                ) {
+                    if let attrStart = AttributedString.Index(range.lowerBound, within: verseAttr),
+                       let attrEnd = AttributedString.Index(range.upperBound, within: verseAttr) {
+                        verseAttr[attrStart..<attrEnd].backgroundColor = p.highlightColor(for: .gold)
+                    }
+                    searchStart = range.upperBound
+                }
+            }
+            out.append(verseAttr)
+        }
+
+        if totalCount > verses.count {
+            var ellipsis = AttributedString(" …")
+            ellipsis.font = bodyFont
+            ellipsis.foregroundColor = p.inkFaint
+            out.append(ellipsis)
+        }
+        return out
     }
 
     @ViewBuilder
