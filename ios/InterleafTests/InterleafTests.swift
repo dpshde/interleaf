@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 @testable import Interleaf
 
@@ -1270,6 +1271,114 @@ by human:reader
                 "Match \(idx) should be centered inside viewport [24..\(tv.bounds.height - 24)], got visibleY=\(visibleY) (rectInTV=\(rectInTV), contentOffset=\(tv.contentOffset), contentSize=\(tv.contentSize))"
             )
         }
+    }
+
+    @MainActor
+    func testRawFindReplaceFocusAndHitTesting() {
+        let store = ReaderStore()
+        store.viewMode = .raw
+        store.rawScope = .chapter
+        store.source = "title \"Study\"\nv11n eng\nby human:dylan\n\n@GEN.1.1\n  note: [date 2026-12-18]\n    Grace and peace.\n"
+
+        let window: UIWindow
+        if let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene {
+            window = UIWindow(windowScene: scene)
+        } else {
+            window = UIWindow()
+        }
+        window.frame = CGRect(x: 0, y: 0, width: 402, height: 874)
+        let host = UIHostingController(
+            rootView: RawWorkspaceView(
+                store: store,
+                dockHidden: .constant(false),
+                keyboardVisible: false
+            )
+        )
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        host.view.frame = window.bounds
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+
+        func allViews(_ root: UIView) -> [UIView] {
+            [root] + root.subviews.flatMap(allViews)
+        }
+
+        // Trigger openFind(withReplace: true) via LeafTextView's command hook
+        let initialViews = allViews(host.view)
+        guard let leafTV = initialViews.compactMap({ $0 as? LeafTextView }).first else {
+            XCTFail("Expected LeafTextView in RawWorkspaceView")
+            return
+        }
+        _ = leafTV.becomeFirstResponder()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        // Stage 1: Open Find (Replace collapsed, matching tapping the magnifying glass button)
+        leafTV.onCommand?(.openFind(withReplace: false))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+        host.view.layoutIfNeeded()
+
+        let stage1Fields = allViews(host.view).compactMap { $0 as? UITextField }
+        XCTAssertEqual(stage1Fields.count, 1, "Expected Find UITextField when Find opens")
+        guard let findTF = stage1Fields.first(where: { $0.accessibilityLabel == "Find in script" }) else {
+            XCTFail("Missing Find UITextField")
+            return
+        }
+
+        // 1. Opening Find while LeafTextView was editing must resign LeafTextView and focus Find input
+        XCTAssertFalse(leafTV.isFirstResponder, "LeafTextView must resign first responder when Find opens")
+        XCTAssertTrue(findTF.isFirstResponder, "Find input must auto-focus reliably on open")
+
+        // 2. Typing into Find keeps focus across SwiftUI re-renders (never calls resignFirstResponder)
+        findTF.insertText("Grace")
+        RunLoop.main.run(until: Date().addingTimeInterval(0.08))
+        XCTAssertEqual(findTF.text, "Grace")
+        XCTAssertTrue(findTF.isFirstResponder, "Find input must retain focus while typing")
+
+        // Stage 2: Dynamically expand Replace while Find is already open (matching tapping `>`)
+        leafTV.onCommand?(.openFind(withReplace: true))
+        host.view.setNeedsLayout()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+
+        let textFields = allViews(host.view).compactMap { $0 as? UITextField }
+        XCTAssertEqual(textFields.count, 2, "Expected both Find and Replace UITextFields once expanded")
+        guard let replaceTF = textFields.first(where: { $0.accessibilityLabel == "Replacement text" }) else {
+            XCTFail("Missing Replace UITextField")
+            return
+        }
+
+        // 3. Every point across both Find and Replace inputs must hit-test to that UITextField (never LeafTextView!)
+        for tf in [findTF, replaceTF] {
+            let winFrame = tf.convert(tf.bounds, to: window)
+            XCTAssertGreaterThan(winFrame.width, 120)
+            XCTAssertGreaterThanOrEqual(winFrame.height, 28)
+            for x in [winFrame.minX + 8, winFrame.midX, winFrame.maxX - 8] {
+                let hit = window.hitTest(CGPoint(x: x, y: winFrame.midY), with: nil)
+                XCTAssertEqual(
+                    hit?.isDescendant(of: tf),
+                    true,
+                    "Touch at x=\(x) in '\(tf.accessibilityLabel ?? "")' hit \(String(describing: hit)) instead of UITextField"
+                )
+            }
+        }
+
+        // 4. Switching focus to Replace and typing keeps focus and replaces on Return
+        XCTAssertTrue(replaceTF.becomeFirstResponder())
+        RunLoop.main.run(until: Date().addingTimeInterval(0.08))
+        XCTAssertTrue(replaceTF.isFirstResponder, "Replace input must retain focus when tapped")
+        replaceTF.insertText("Mercy")
+        RunLoop.main.run(until: Date().addingTimeInterval(0.08))
+        XCTAssertEqual(replaceTF.text, "Mercy")
+        XCTAssertTrue(replaceTF.isFirstResponder, "Replace input must retain focus while typing")
+
+        _ = replaceTF.delegate?.textFieldShouldReturn?(replaceTF)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.08))
+        XCTAssertTrue(store.source.contains("Mercy and peace."), "Submitting Replace should replace matched text in source")
+        XCTAssertTrue(replaceTF.isFirstResponder, "Replace input should stay focused after Return")
     }
 
     func testPassageSheetCollectsMarkAndRuleTags() {

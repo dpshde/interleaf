@@ -24,7 +24,10 @@ struct RawWorkspaceView: View {
     @State private var findUseRegex: Bool = false
     @State private var findActiveIndex: Int = 0
     @State private var findNotice: String? = nil
-    @State private var findFocus: FindField? = nil
+    @State private var activeFindField: FindField? = nil
+    @State private var findQueryFocusToken: Int = 0
+    @State private var findReplaceFocusToken: Int = 0
+    @State private var findBlurToken: Int = 0
     @Namespace private var rawScopeNS
     @State private var guideShowAll: Bool = false
 
@@ -147,30 +150,30 @@ struct RawWorkspaceView: View {
                 HStack(spacing: 2) {
                     Button {
                         InterleafHaptics.tap()
-                        withAnimation(.easeOut(duration: 0.16)) {
-                            findOpen.toggle()
-                            if findOpen {
-                                store.rawScope = .all
-                                findNotice = nil
-                                editorBridge.resignFirstResponder()
-                                findFocus = .query
-                                if !findQuery.isEmpty {
-                                    let res = ScriptFindReplaceEngine.findAll(
-                                        in: store.source,
-                                        query: findQuery,
-                                        caseSensitive: findCaseSensitive,
-                                        wholeWord: findWholeWord,
-                                        useRegex: findUseRegex
-                                    )
-                                    if !res.matches.isEmpty {
-                                        let idx = ((findActiveIndex % res.matches.count) + res.matches.count) % res.matches.count
-                                        editorBridge.pendingScrollSelect = false
-                                        editorBridge.pendingScrollRange = res.matches[idx]
-                                    }
+                        findOpen.toggle()
+                        if findOpen {
+                            store.rawScope = .all
+                            findNotice = nil
+                            editorBridge.resignFirstResponder()
+                            activeFindField = .query
+                            findQueryFocusToken += 1
+                            if !findQuery.isEmpty {
+                                let res = ScriptFindReplaceEngine.findAll(
+                                    in: store.source,
+                                    query: findQuery,
+                                    caseSensitive: findCaseSensitive,
+                                    wholeWord: findWholeWord,
+                                    useRegex: findUseRegex
+                                )
+                                if !res.matches.isEmpty {
+                                    let idx = ((findActiveIndex % res.matches.count) + res.matches.count) % res.matches.count
+                                    editorBridge.pendingScrollSelect = false
+                                    editorBridge.pendingScrollRange = res.matches[idx]
                                 }
-                            } else {
-                                findFocus = nil
                             }
+                        } else {
+                            activeFindField = nil
+                            findBlurToken += 1
                         }
                     } label: {
                         Image(systemName: "magnifyingglass")
@@ -218,8 +221,9 @@ struct RawWorkspaceView: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 8)
             .background(p.bg)
+            .zIndex(10)
 
-            Rectangle().fill(p.border).frame(height: 1)
+            Rectangle().fill(p.border).frame(height: 1).zIndex(10)
 
             let activeText = store.rawScope == .all ? store.source : chapterDraft
             let findResult = findOpen && !findQuery.isEmpty
@@ -242,7 +246,8 @@ struct RawWorkspaceView: View {
                     result: findResult,
                     activeIdx: safeFindIdx
                 )
-                Rectangle().fill(p.border).frame(height: 1)
+                .zIndex(10)
+                Rectangle().fill(p.border).frame(height: 1).zIndex(10)
             }
 
             let activeFullLine = resolvedActiveFullLine(in: activeText)
@@ -265,7 +270,7 @@ struct RawWorkspaceView: View {
                 return prefix
             }()
             let intelliSense: LeafIntelliSenseResult = {
-                guard keyboardVisible && findFocus == nil else {
+                guard keyboardVisible && activeFindField == nil else {
                     return LeafIntelliSenseResult(context: "idle", label: "", items: [])
                 }
                 var verseTexts: [String: String] = [:]
@@ -333,13 +338,17 @@ struct RawWorkspaceView: View {
                         store.openRefFromRaw(canonicalRef)
                     },
                     onOpenFind: { withReplace in
-                        withAnimation(.easeOut(duration: 0.16)) {
-                            store.rawScope = .all
-                            findOpen = true
-                            if withReplace { findReplaceExpanded = true }
-                            findNotice = nil
-                            editorBridge.resignFirstResponder()
-                            findFocus = withReplace && !findQuery.isEmpty ? .replace : .query
+                        store.rawScope = .all
+                        findOpen = true
+                        if withReplace { findReplaceExpanded = true }
+                        findNotice = nil
+                        editorBridge.resignFirstResponder()
+                        if withReplace && !findQuery.isEmpty {
+                            activeFindField = .replace
+                            findReplaceFocusToken += 1
+                        } else {
+                            activeFindField = .query
+                            findQueryFocusToken += 1
                         }
                     },
                     onStepFind: { delta in
@@ -358,6 +367,11 @@ struct RawWorkspaceView: View {
                         store.formatSource()
                         syncChapterDraft(force: true)
                         jumpForOrderMode(store.orderMode)
+                    },
+                    onEditorBeginEditing: {
+                        if activeFindField != nil {
+                            activeFindField = nil
+                        }
                     }
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -372,9 +386,11 @@ struct RawWorkspaceView: View {
                         .allowsHitTesting(false)
                 }
             }
+            .clipped()
+            .zIndex(0)
 
             // While typing in the editor (not in Find/Replace), dock the tappable IntelliSense + Open Ref/URL chips above the keyboard.
-            if keyboardVisible && findFocus == nil && (cursorRef != nil || cursorURL != nil || !intelliSense.items.isEmpty) {
+            if keyboardVisible && activeFindField == nil && (cursorRef != nil || cursorURL != nil || !intelliSense.items.isEmpty) {
                 ScriptKeywordLegendBar(
                     result: intelliSense,
                     palette: p,
@@ -797,9 +813,7 @@ struct RawWorkspaceView: View {
         HStack(alignment: .top, spacing: 6) {
             Button {
                 InterleafHaptics.tap()
-                withAnimation(.easeOut(duration: 0.14)) {
-                    findReplaceExpanded.toggle()
-                }
+                findReplaceExpanded.toggle()
             } label: {
                 Image(systemName: findReplaceExpanded ? "chevron.down" : "chevron.right")
                     .font(.system(size: 11, weight: .semibold))
@@ -816,22 +830,23 @@ struct RawWorkspaceView: View {
                         RawFindTextField(
                             placeholder: "Find (e.g. human:reader)",
                             text: $findQuery,
-                            isFocused: findFocus == .query,
+                            focusToken: findQueryFocusToken,
+                            blurToken: findBlurToken,
                             returnKeyType: .search,
                             palette: p,
                             accessibilityLabel: "Find in script",
                             onFocusChange: { focused in
                                 if focused {
-                                    findFocus = .query
-                                } else if findFocus == .query {
-                                    findFocus = nil
+                                    activeFindField = .query
+                                } else if activeFindField == .query {
+                                    activeFindField = nil
                                 }
                             },
                             onSubmit: {
                                 stepFindMatch(delta: 1, matches: result.matches)
                             }
                         )
-                        .frame(maxWidth: .infinity, minHeight: 28, maxHeight: 30)
+                        .frame(maxWidth: .infinity, minHeight: 30, maxHeight: 32)
                         .onChange(of: findQuery) { _, _ in
                             findActiveIndex = 0
                             findNotice = nil
@@ -859,10 +874,19 @@ struct RawWorkspaceView: View {
                     }
                     .padding(.horizontal, 8)
                     .frame(height: 32)
-                    .background(p.bg, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .background(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(p.bg)
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                activeFindField = .query
+                                findQueryFocusToken += 1
+                            }
+                    )
                     .overlay(
                         RoundedRectangle(cornerRadius: 6, style: .continuous)
                             .stroke(result.error != nil ? p.accent : p.borderStrong, lineWidth: 1)
+                            .allowsHitTesting(false)
                     )
 
                     if !statusText.isEmpty {
@@ -904,28 +928,38 @@ struct RawWorkspaceView: View {
                         RawFindTextField(
                             placeholder: findUseRegex ? "Replace ($1, \\n)" : "Replace (e.g. human:dylan)",
                             text: $findReplace,
-                            isFocused: findFocus == .replace,
+                            focusToken: findReplaceFocusToken,
+                            blurToken: findBlurToken,
                             returnKeyType: .done,
                             palette: p,
                             accessibilityLabel: "Replacement text",
                             onFocusChange: { focused in
                                 if focused {
-                                    findFocus = .replace
-                                } else if findFocus == .replace {
-                                    findFocus = nil
+                                    activeFindField = .replace
+                                } else if activeFindField == .replace {
+                                    activeFindField = nil
                                 }
                             },
                             onSubmit: {
                                 replaceCurrentMatch(in: activeText, matches: result.matches, activeIdx: activeIdx)
                             }
                         )
-                        .frame(maxWidth: .infinity, minHeight: 28, maxHeight: 30)
+                        .frame(maxWidth: .infinity, minHeight: 30, maxHeight: 32)
                         .padding(.horizontal, 8)
                         .frame(height: 32)
-                        .background(p.bg, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(p.bg)
+                                .contentShape(Rectangle())
+                                .onTapGesture {
+                                    activeFindField = .replace
+                                    findReplaceFocusToken += 1
+                                }
+                        )
                         .overlay(
                             RoundedRectangle(cornerRadius: 6, style: .continuous)
                                 .stroke(p.borderStrong, lineWidth: 1)
+                                .allowsHitTesting(false)
                         )
                         .onChange(of: findReplace) { _, _ in findNotice = nil }
 
@@ -981,8 +1015,9 @@ struct RawWorkspaceView: View {
         .padding(.vertical, 8)
         .background(p.subtle)
         .onAppear {
-            if findFocus == nil {
-                findFocus = .query
+            if findQueryFocusToken == 0 && findReplaceFocusToken == 0 {
+                activeFindField = .query
+                findQueryFocusToken += 1
             }
             if !findQuery.isEmpty, !result.matches.isEmpty {
                 let target = result.matches[activeIdx]
@@ -1402,17 +1437,54 @@ final class LeafEditorBridge {
 /// Code-grade `UITextField` for the Raw Find & Replace bar: disables iOS Smart Quotes, Smart Dashes,
 /// Smart Insert/Delete, autocorrection, and spell-checking so `.leaf` syntax (`"..."`, `->`, `--`)
 /// is searched and replaced literally, and keeps the keyboard open across Return/Search presses.
+/// Focus control is strictly unidirectional (`focusToken` + explicit `blurToken` on dismiss)
+/// matching `OmniboxView.SyntaxQueryField`, so SwiftUI re-renders during typing can never call `resignFirstResponder()`.
 private final class LeafFindInputField: UITextField {
-    var pendingFocus = false
+    private var wantsAutoFocus = false
+    private var focusEpoch = 0
+
+    func requestFocus(remainingRetries: Int = 6) {
+        wantsAutoFocus = true
+        focusEpoch += 1
+        let epoch = focusEpoch
+        attemptFocus(epoch: epoch, remainingRetries: remainingRetries)
+    }
+
+    func cancelPendingFocus() {
+        wantsAutoFocus = false
+        focusEpoch += 1
+    }
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        if pendingFocus && window != nil && !isFirstResponder {
-            pendingFocus = false
-            DispatchQueue.main.async { [weak self] in
-                guard let self, self.window != nil, !self.isFirstResponder else { return }
-                self.becomeFirstResponder()
-            }
+        if window != nil && wantsAutoFocus && !isFirstResponder {
+            attemptFocus(epoch: focusEpoch, remainingRetries: 6)
+        }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if window != nil && bounds.width > 0 && wantsAutoFocus && !isFirstResponder {
+            attemptFocus(epoch: focusEpoch, remainingRetries: 5)
+        }
+    }
+
+    private func attemptFocus(epoch: Int, remainingRetries: Int) {
+        guard wantsAutoFocus, epoch == focusEpoch else { return }
+        if isFirstResponder {
+            wantsAutoFocus = false
+            return
+        }
+        if window != nil && bounds.width > 0 && becomeFirstResponder() {
+            wantsAutoFocus = false
+            return
+        }
+        guard remainingRetries > 0 else {
+            wantsAutoFocus = false
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) { [weak self] in
+            self?.attemptFocus(epoch: epoch, remainingRetries: remainingRetries - 1)
         }
     }
 }
@@ -1420,7 +1492,8 @@ private final class LeafFindInputField: UITextField {
 private struct RawFindTextField: UIViewRepresentable {
     let placeholder: String
     @Binding var text: String
-    let isFocused: Bool
+    let focusToken: Int
+    let blurToken: Int
     let returnKeyType: UIReturnKeyType
     let palette: ThemePalette
     let accessibilityLabel: String
@@ -1459,8 +1532,9 @@ private struct RawFindTextField: UIViewRepresentable {
         )
         tf.delegate = context.coordinator
         tf.addTarget(context.coordinator, action: #selector(Coordinator.textDidChange(_:)), for: .editingChanged)
-        if isFocused {
-            tf.pendingFocus = true
+        if focusToken > 0 {
+            context.coordinator.lastFocusToken = focusToken
+            tf.requestFocus()
         }
         return tf
     }
@@ -1485,34 +1559,37 @@ private struct RawFindTextField: UIViewRepresentable {
         if tf.markedTextRange == nil && tf.text != text {
             tf.text = text
         }
-        let prevFocused = context.coordinator.lastRequestedFocus
-        context.coordinator.lastRequestedFocus = isFocused
-        if isFocused && !prevFocused && !tf.isFirstResponder {
-            if tf.window != nil {
-                DispatchQueue.main.async {
-                    if tf.window != nil && !tf.isFirstResponder {
-                        tf.becomeFirstResponder()
-                    }
-                }
-            } else {
-                tf.pendingFocus = true
+        if blurToken != context.coordinator.lastBlurToken {
+            context.coordinator.lastBlurToken = blurToken
+            tf.cancelPendingFocus()
+            if tf.isFirstResponder {
+                tf.resignFirstResponder()
             }
-        } else if !isFocused && prevFocused && tf.isFirstResponder {
-            tf.resignFirstResponder()
         }
+        if focusToken != context.coordinator.lastFocusToken {
+            context.coordinator.lastFocusToken = focusToken
+            tf.requestFocus()
+        }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: LeafFindInputField, context: Context) -> CGSize? {
+        let targetWidth = proposal.width ?? uiView.bounds.width
+        guard targetWidth > 0 else { return nil }
+        return CGSize(width: targetWidth, height: 30)
     }
 
     final class Coordinator: NSObject, UITextFieldDelegate {
         var parent: RawFindTextField
         var lastPlaceholder: String = ""
         var lastIsDark: Bool
-        var lastRequestedFocus: Bool
+        var lastFocusToken: Int = 0
+        var lastBlurToken: Int
 
         init(_ parent: RawFindTextField) {
             self.parent = parent
             self.lastPlaceholder = parent.placeholder
             self.lastIsDark = parent.palette.isDark
-            self.lastRequestedFocus = parent.isFocused
+            self.lastBlurToken = parent.blurToken
         }
 
         @objc func textDidChange(_ sender: UITextField) {
@@ -1523,10 +1600,12 @@ private struct RawFindTextField: UIViewRepresentable {
         }
 
         func textFieldDidBeginEditing(_ textField: UITextField) {
+            (textField as? LeafFindInputField)?.cancelPendingFocus()
             parent.onFocusChange(true)
         }
 
         func textFieldDidEndEditing(_ textField: UITextField) {
+            (textField as? LeafFindInputField)?.cancelPendingFocus()
             parent.onFocusChange(false)
         }
 
@@ -2261,6 +2340,7 @@ struct LeafSyntaxEditor: UIViewRepresentable {
     var onOpenFind: ((Bool) -> Void)? = nil
     var onStepFind: ((Int) -> Void)? = nil
     var onFormat: (() -> Void)? = nil
+    var onEditorBeginEditing: (() -> Void)? = nil
 
     static func moveLines(
         in text: String,
@@ -2656,6 +2736,10 @@ struct LeafSyntaxEditor: UIViewRepresentable {
                     anchorY = newY
                 }
             }
+        }
+
+        func textViewDidBeginEditing(_ textView: UITextView) {
+            parent.onEditorBeginEditing?()
         }
 
         func textViewDidChangeSelection(_ textView: UITextView) {
