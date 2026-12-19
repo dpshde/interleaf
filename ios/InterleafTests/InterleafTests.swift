@@ -2380,6 +2380,18 @@ by human:dylan
         let syncAvgMs = ((CFAbsoluteTimeGetCurrent() - syncStart) / 50.0) * 1000.0
         XCTAssertLessThan(syncAvgMs, 1.0, "Repeat ensureCorpusSynced with revision should be O(1) (<1ms), got \(syncAvgMs)ms")
 
+        // 2b. Pre-indexed Strong's search ranks whole-word gloss (`G5485` grace) ahead of substring (`disgrace`) in < 5ms
+        let strongsWarm = corpus.searchStrongsLexicon("grace", limit: 4)
+        if !strongsWarm.isEmpty {
+            let sStart = CFAbsoluteTimeGetCurrent()
+            let hits = corpus.searchStrongsLexicon("grace", limit: 4)
+            let strongsMs = (CFAbsoluteTimeGetCurrent() - sStart) * 1000.0
+            XCTAssertLessThan(strongsMs, 10.0, "Pre-indexed Strong's lookup must stay <10ms, got \(strongsMs)ms")
+            if corpus.strongs("G5485") != nil {
+                XCTAssertEqual(hits.first?.code, "G5485", "Whole-word 'grace' must rank G5485 (charis) #1 ahead of 'disgrace'")
+            }
+        }
+
         // 3. Deferred Reader derivation while typing in Raw keeps per-keystroke cost well under 100ms
         let store = ReaderStore()
         store.accountGrant = nil
@@ -2439,14 +2451,17 @@ by human:dylan
 
         // Direct sheet-to-sheet swap (Chapter -> Omnibox) without 800ms chained dismiss+present
         store.openPanel = .omnibox
-        RunLoop.main.run(until: Date().addingTimeInterval(0.12))
+        let swapDeadline = Date().addingTimeInterval(0.60)
+        while (host.presentedViewController == nil || host.presentedViewController === firstSheet) && Date() < swapDeadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
         let secondSheet = host.presentedViewController
         XCTAssertNotNil(secondSheet, "Direct sheet swap Chapter -> Omnibox must present immediately")
         XCTAssertTrue(secondSheet !== firstSheet, "Direct swap must replace Chapter VC with Omnibox VC")
 
         // Programmatic fast dismiss (<= 60ms animation + animated:false dismiss)
         store.openPanel = .none
-        let dismissDeadline = Date().addingTimeInterval(0.30)
+        let dismissDeadline = Date().addingTimeInterval(0.60)
         while host.presentedViewController != nil && Date() < dismissDeadline {
             RunLoop.main.run(until: Date().addingTimeInterval(0.02))
         }

@@ -555,6 +555,31 @@ private struct FastSheetDetentSpec: Equatable {
 private final class FastSheetHostingController: UIHostingController<AnyView> {
     var onFastDismissRequest: (() -> Void)?
 
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        Self.focusAutoFocusResponder(in: view)
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        view.endEditing(true)
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        view.endEditing(true)
+    }
+
+    private static func focusAutoFocusResponder(in root: UIView) {
+        if let target = root as? AutoFocusableTextView {
+            target.focusIfAutoFocusEnabled()
+            return
+        }
+        for sub in root.subviews {
+            focusAutoFocusResponder(in: sub)
+        }
+    }
+
     override func dismiss(animated flag: Bool, completion: (() -> Void)? = nil) {
         if flag && presentedViewController == nil, let onFastDismissRequest {
             onFastDismissRequest()
@@ -563,6 +588,11 @@ private final class FastSheetHostingController: UIHostingController<AnyView> {
             super.dismiss(animated: flag, completion: completion)
         }
     }
+}
+
+@MainActor
+protocol AutoFocusableTextView: AnyObject {
+    func focusIfAutoFocusEnabled()
 }
 
 private final class FastSheetAnchorView: UIView {
@@ -672,6 +702,7 @@ private struct FastSheetHost: UIViewControllerRepresentable {
 
             // 2. Sheet A -> Sheet B direct swap (0ms dismiss + 80ms present)
             if target != nil, presentedSheet != nil, let currentHC = presentedHC {
+                guard !currentHC.isBeingPresented else { return }
                 let activePresenter = currentHC.presentingViewController ?? presenter(for: host)
                 presentedHC = nil
                 presentedSheet = nil
@@ -697,6 +728,7 @@ private struct FastSheetHost: UIViewControllerRepresentable {
 
             // 4. Sheet -> nil (programmatic dismiss: 0ms if chaining, else 70ms ease-in fade-down)
             if let old = presentedSheet, let currentHC = presentedHC {
+                guard !currentHC.isBeingPresented else { return }
                 dismissCurrent(old: old, hc: currentHC, from: host, instant: parent.hasImmediatePendingAction)
             }
         }
@@ -724,11 +756,15 @@ private struct FastSheetHost: UIViewControllerRepresentable {
             presentedSheet = sheetKind
             appliedDetentSpec = parent.detentSpec
 
-            // Note: animate only hc.view (never containerView, which can stall iOS 26 sheet backdrop compositing)
-            activePresenter.present(hc, animated: false)
+            // Note: keep initial alpha >= 0.2 (> 0.01 UIKit hidden threshold) so first-responder focus
+            // and software keyboard presentation succeed immediately on frame 1.
+            activePresenter.present(hc, animated: false) { [weak self] in
+                guard let self, let h = self.hostVC else { return }
+                self.sync(host: h)
+            }
             if let sheetView = hc.sheetPresentationController?.presentedView {
-                sheetView.alpha = 0.01
-                sheetView.transform = CGAffineTransform(translationX: 0, y: 20)
+                sheetView.alpha = 0.2
+                sheetView.transform = CGAffineTransform(translationX: 0, y: 18)
                 UIView.animate(
                     withDuration: InterleafMotion.snapDuration,
                     delay: 0,
@@ -790,8 +826,16 @@ private struct FastSheetHost: UIViewControllerRepresentable {
             }
         }
 
+        // Native interactive swipe-down dismiss starting -> resign keyboard immediately so it never sticks over Reader
+        func presentationControllerWillDismiss(_ presentationController: UIPresentationController) {
+            presentationController.presentedViewController.view.endEditing(true)
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        }
+
         // Native interactive swipe-down dismiss finished
         func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+            presentationController.presentedViewController.view.endEditing(true)
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
             guard let old = presentedSheet else { return }
             presentedHC = nil
             presentedSheet = nil

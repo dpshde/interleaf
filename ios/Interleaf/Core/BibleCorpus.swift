@@ -259,35 +259,147 @@ final class BibleCorpus {
         }
     }
 
+    private struct IndexedStrongs {
+        let entry: StrongsEntry
+        let order: Int
+        let verseCount: Int
+        let codeLow: String
+        let transFolded: String
+        let glossLow: String
+        let primaryGloss: String
+        let glossWords: [String]
+        let defLow: String
+    }
+
+    private var strongsSearchIndex: [IndexedStrongs] = []
+    private var strongsByPrefix2: [String: [Int]] = [:]
+
+    private static func addStrongsPrefix2(_ map: inout [String: [Int]], key: String, index: Int) {
+        guard key.count >= 2 else { return }
+        let prefix = String(key.prefix(2))
+        if var bucket = map[prefix] {
+            if bucket.last != index {
+                bucket.append(index)
+                map[prefix] = bucket
+            }
+        } else {
+            map[prefix] = [index]
+        }
+    }
+
+    private func rebuildStrongsSearchIndex() {
+        var counts: [String: Int] = [:]
+        counts.reserveCapacity(strongsLexicon.count)
+        for v in verses {
+            for code in v.strongs {
+                counts[code, default: 0] += 1
+            }
+        }
+
+        var idx: [IndexedStrongs] = []
+        idx.reserveCapacity(strongsLexicon.count)
+        var byPrefix2: [String: [Int]] = [:]
+        byPrefix2.reserveCapacity(1024)
+
+        for (order, s) in strongsLexicon.enumerated() {
+            let codeLow = s.code.lowercased()
+            let transFolded = s.translit.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
+            let glossLow = s.gloss.lowercased()
+            let primaryRaw = glossLow.split(whereSeparator: { $0 == "," || $0 == ";" }).first.map(String.init) ?? glossLow
+            let primaryGloss = primaryRaw.trimmingCharacters(in: .whitespacesAndNewlines)
+            let glossWords = glossLow
+                .split(whereSeparator: { !$0.isLetter && !$0.isNumber })
+                .map(String.init)
+            let row = IndexedStrongs(
+                entry: s,
+                order: order,
+                verseCount: counts[s.code] ?? 0,
+                codeLow: codeLow,
+                transFolded: transFolded,
+                glossLow: glossLow,
+                primaryGloss: primaryGloss,
+                glossWords: glossWords,
+                defLow: (s.definition ?? "").lowercased()
+            )
+            idx.append(row)
+            Self.addStrongsPrefix2(&byPrefix2, key: codeLow, index: order)
+            Self.addStrongsPrefix2(&byPrefix2, key: transFolded, index: order)
+            for w in glossWords {
+                Self.addStrongsPrefix2(&byPrefix2, key: w, index: order)
+            }
+        }
+        strongsSearchIndex = idx
+        strongsByPrefix2 = byPrefix2
+    }
+
+    private static func scoreStrongsRow(
+        _ row: IndexedStrongs,
+        q: String,
+        normalizedQ: String,
+        matchLemma: Bool,
+        allowSubstring: Bool
+    ) -> Int {
+        if row.codeLow == q { return 100 }
+        if row.transFolded == normalizedQ { return 98 }
+        if row.primaryGloss == q || row.glossLow == q { return 96 }
+        if row.glossWords.contains(q) { return 90 }
+        if row.codeLow.hasPrefix(q) { return 84 }
+        if row.transFolded.hasPrefix(normalizedQ) { return 80 }
+        if row.glossWords.contains(where: { $0.hasPrefix(q) }) { return 74 }
+        if matchLemma && row.entry.lemma.hasPrefix(q) { return 70 }
+        guard allowSubstring else { return 0 }
+        if matchLemma && row.entry.lemma.range(of: q, options: .literal) != nil { return 60 }
+        if row.glossLow.range(of: q, options: .literal) != nil { return 30 }
+        if row.transFolded.range(of: normalizedQ, options: .literal) != nil { return 25 }
+        if !row.defLow.isEmpty && row.defLow.range(of: q, options: .literal) != nil { return 20 }
+        return 0
+    }
+
     func searchStrongsLexicon(_ query: String, limit: Int = 12) -> [StrongsEntry] {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !q.isEmpty else { return Array(strongsLexicon.prefix(limit)) }
+        if strongsSearchIndex.count != strongsLexicon.count {
+            rebuildStrongsSearchIndex()
+        }
         let normalizedQ = q.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
+        let matchLemma = !q.utf8.allSatisfy { $0 < 128 }
 
-        var scored: [(entry: StrongsEntry, score: Int)] = []
-        for s in strongsLexicon {
-            let codeLow = s.code.lowercased()
-            let transLow = s.translit.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
-            let glossLow = s.gloss.lowercased()
-            var score = 0
-            if codeLow == q { score = 100 }
-            else if codeLow.hasPrefix(q) { score = 80 }
-            else if transLow == normalizedQ { score = 90 }
-            else if transLow.hasPrefix(normalizedQ) { score = 70 }
-            else if glossLow == q { score = 85 }
-            else if glossLow.contains(q) { score = 50 }
-            else if transLow.contains(normalizedQ) { score = 40 }
-            else if s.lemma.contains(q) { score = 60 }
-            else if let def = s.definition?.lowercased(), def.contains(q) { score = 35 }
+        // O(bucket) 2-char prefix fast-path matching Web `src/core/query.ts` (~<1ms across 13k entries)
+        if !matchLemma && normalizedQ.count >= 2,
+           let bucket = strongsByPrefix2[String(normalizedQ.prefix(2))],
+           !bucket.isEmpty {
+            var fastHits: [(row: IndexedStrongs, score: Int)] = []
+            fastHits.reserveCapacity(min(bucket.count, 32))
+            for idx in bucket {
+                let row = strongsSearchIndex[idx]
+                let s = Self.scoreStrongsRow(row, q: q, normalizedQ: normalizedQ, matchLemma: false, allowSubstring: false)
+                if s >= 70 {
+                    fastHits.append((row, s))
+                }
+            }
+            if fastHits.count >= limit {
+                fastHits.sort { lhs, rhs in
+                    if lhs.score != rhs.score { return lhs.score > rhs.score }
+                    if lhs.row.verseCount != rhs.row.verseCount { return lhs.row.verseCount > rhs.row.verseCount }
+                    return lhs.row.order < rhs.row.order
+                }
+                return fastHits.prefix(limit).map { $0.row.entry }
+            }
+        }
+
+        var scored: [(row: IndexedStrongs, score: Int)] = []
+        for row in strongsSearchIndex {
+            let score = Self.scoreStrongsRow(row, q: q, normalizedQ: normalizedQ, matchLemma: matchLemma, allowSubstring: true)
             if score > 0 {
-                scored.append((s, score))
+                scored.append((row, score))
             }
         }
         scored.sort { lhs, rhs in
             if lhs.score != rhs.score { return lhs.score > rhs.score }
-            return lhs.entry.code < rhs.entry.code
+            if lhs.row.verseCount != rhs.row.verseCount { return lhs.row.verseCount > rhs.row.verseCount }
+            return lhs.row.order < rhs.row.order
         }
-        return scored.prefix(limit).map(\.entry)
+        return scored.prefix(limit).map { $0.row.entry }
     }
 
     func chapterNoteStarters(for chapKey: String) -> [ChapterNoteStarter] {
@@ -473,6 +585,7 @@ final class BibleCorpus {
         if !payload.lexicon.isEmpty {
             strongsLexicon = payload.lexicon
             strongsByCode = payload.strongsByCode
+            rebuildStrongsSearchIndex()
         }
         if !payload.strongsWords.isEmpty {
             for (k, v) in payload.strongsWords {

@@ -8,13 +8,12 @@ import UIKit
 struct OmniboxView: View {
     @Environment(\.openURL) private var openURL
     @Bindable var store: ReaderStore
-    @State private var inputFocused: Bool = false
+    @State private var inputFocused: Bool = true
     @State private var blurToken: Int = 0
     @State private var saveViewAlertOpen: Bool = false
     @State private var saveViewNameDraft: String = ""
     @State private var saveViewQueryDraft: String = ""
     @State private var cachedResults = OmniResults(entries: [], totalMatches: 0, error: nil)
-    @FocusState private var filterFocused: Bool
 
     private static let queryTargets = ["verses", "marks", "xrefs", "notes", "reads", "artifacts", "chapters", "chains"]
 
@@ -53,9 +52,11 @@ struct OmniboxView: View {
             store.ensureReaderWorkspaceFresh()
             store.corpus.loadSearchPackIfNeeded()
             cachedResults = computeResults()
-            if store.filterPickerOpen {
-                filterFocused = true
-            }
+        }
+        .onDisappear {
+            blurToken += 1
+            inputFocused = false
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         }
         .onChange(of: store.omniInput) { _, _ in
             cachedResults = computeResults()
@@ -91,7 +92,19 @@ struct OmniboxView: View {
 
     @ViewBuilder
     private func searchBar(palette p: ThemePalette, isStructured: Bool, results: OmniResults) -> some View {
-        let isFocused = inputFocused || filterFocused
+        let isFocused = inputFocused
+        let activeText = store.filterPickerOpen ? store.filterSearch : store.omniInput
+        let queryLike = !store.filterPickerOpen && (isStructured || LeafHighlighter.isStructuredQueryLike(store.omniInput))
+        let unifiedText = Binding<String>(
+            get: { store.filterPickerOpen ? store.filterSearch : store.omniInput },
+            set: { next in
+                if store.filterPickerOpen {
+                    store.filterSearch = next
+                } else {
+                    store.omniInput = next
+                }
+            }
+        )
 
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: store.filterPickerOpen ? "line.3.horizontal.decrease" : "magnifyingglass")
@@ -99,55 +112,39 @@ struct OmniboxView: View {
                 .foregroundStyle((isFocused || store.filterPickerOpen) ? p.accent : p.inkFaint)
                 .padding(.top, 2)
 
-            if store.filterPickerOpen {
-                TextField(
-                    "",
-                    text: $store.filterSearch,
-                    prompt: Text("Filter by book, Strong's, blame, #tag…")
-                        .foregroundStyle(p.inkFaint),
-                    axis: .vertical
-                )
-                .font(InterleafFonts.ui(16))
-                .foregroundStyle(p.ink)
-                .tint(p.accent)
-                .lineLimit(1...3)
-                .autocorrectionDisabled()
-                .textInputAutocapitalization(.never)
-                .focused($filterFocused)
-
-                if !store.filterSearch.isEmpty {
-                    clearFieldButton(palette: p) { store.filterSearch = "" }
-                }
-            } else {
-                let queryLike = isStructured || LeafHighlighter.isStructuredQueryLike(store.omniInput)
-                ZStack(alignment: .topLeading) {
-                    Text("Search Scripture, notes, Strong's…")
-                        .font(InterleafFonts.ui(16))
-                        .foregroundStyle(p.inkFaint)
-                        .opacity(store.omniInput.isEmpty ? 1 : 0)
-                        .allowsHitTesting(false)
-                    SyntaxQueryField(
-                        text: $store.omniInput,
-                        autoFocus: !store.filterPickerOpen,
-                        blurToken: blurToken,
-                        palette: p,
-                        isStructured: queryLike,
-                        onFocusChange: { focused in
-                            if inputFocused != focused {
-                                inputFocused = focused
-                            }
-                        },
-                        onSubmit: {
-                            if let first = results.entries.first {
-                                executeEntry(first)
-                            }
+            ZStack(alignment: .topLeading) {
+                Text(store.filterPickerOpen ? "Filter by book, Strong's, blame, #tag…" : "Search Scripture, notes, Strong's…")
+                    .font(InterleafFonts.ui(16))
+                    .foregroundStyle(p.inkFaint)
+                    .opacity(activeText.isEmpty ? 1 : 0)
+                    .allowsHitTesting(false)
+                SyntaxQueryField(
+                    text: unifiedText,
+                    autoFocus: true,
+                    blurToken: blurToken,
+                    palette: p,
+                    isStructured: queryLike,
+                    onFocusChange: { focused in
+                        if inputFocused != focused {
+                            inputFocused = focused
                         }
-                    )
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                    },
+                    onSubmit: {
+                        if !store.filterPickerOpen, let first = results.entries.first {
+                            executeEntry(first)
+                        }
+                    }
+                )
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
 
-                if !store.omniInput.isEmpty {
-                    clearFieldButton(palette: p) { store.omniInput = "" }
+            if !activeText.isEmpty {
+                clearFieldButton(palette: p) {
+                    if store.filterPickerOpen {
+                        store.filterSearch = ""
+                    } else {
+                        store.omniInput = ""
+                    }
                 }
             }
 
@@ -161,14 +158,6 @@ struct OmniboxView: View {
                 InterleafHaptics.tap()
                 withAnimation(InterleafMotion.snap) {
                     store.filterPickerOpen.toggle()
-                }
-                if store.filterPickerOpen {
-                    blurToken += 1
-                    DispatchQueue.main.async {
-                        filterFocused = true
-                    }
-                } else {
-                    filterFocused = false
                 }
             } label: {
                 Image(systemName: store.filterPickerOpen ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease")
@@ -864,15 +853,17 @@ struct OmniboxView: View {
     }
 
     private func groupBySection(_ entries: [OmniEntry]) -> [ResultSectionGroup] {
-        var groups: [ResultSectionGroup] = []
+        var order: [String] = []
+        var buckets: [String: [OmniEntry]] = [:]
         for entry in entries {
-            if let last = groups.last, last.title == entry.section {
-                groups[groups.count - 1] = ResultSectionGroup(title: last.title, entries: last.entries + [entry])
-            } else {
-                groups.append(ResultSectionGroup(title: entry.section, entries: [entry]))
+            if buckets[entry.section] == nil {
+                order.append(entry.section)
             }
+            buckets[entry.section, default: []].append(entry)
         }
-        return groups
+        return order.map { title in
+            ResultSectionGroup(title: title, entries: buckets[title] ?? [])
+        }
     }
 
     @ViewBuilder
@@ -1172,7 +1163,8 @@ struct OmniboxView: View {
 
         // 2. Direct BCV reference jump (`rom8:15`, `ps 51 1`, `isa 53`, `@ROM.8.1`)
         let refCandidate = raw.hasPrefix("@") ? String(raw.dropFirst()).trimmingCharacters(in: .whitespaces) : raw
-        if let parsed = BibleCanon.parseRef(refCandidate) {
+        let parsedDirectRef = BibleCanon.parseRef(refCandidate)
+        if let parsed = parsedDirectRef {
             let firstVerse = parsed.chapter != nil
                 ? "\(parsed.book).\(parsed.chapter!).\(parsed.verseStart ?? 1)"
                 : "\(parsed.book).1.1"
@@ -1277,6 +1269,29 @@ struct OmniboxView: View {
             }
         }
 
+        // 2a. Instant Bible book prefix matches when typing 1+ letters (`r` -> Romans, Ruth, Revelation)
+        // Eliminates the jarring "No matches" flash on single-letter typing.
+        if parsedDirectRef == nil && !raw.hasPrefix("#") && !raw.hasPrefix("@") && !lower.contains(" ") {
+            let bookHits = BibleCanon.protestantBooks.filter { bk in
+                bk.name.lowercased().hasPrefix(lower) || bk.code.lowercased().hasPrefix(lower)
+            }
+            for bk in bookHits.prefix(4) {
+                let firstRef = "\(bk.code).1"
+                let preview = store.corpus.verse("\(bk.code).1.1")?.text(for: store.translation)
+                entries.append(OmniEntry(
+                    id: "bk:\(bk.code)",
+                    section: "Passages",
+                    icon: "book",
+                    title: bk.name,
+                    subtitle: preview ?? "\(bk.chapters) \(bk.chapters == 1 ? "chapter" : "chapters")",
+                    isSerifSubtitle: preview != nil,
+                    blame: nil,
+                    line: nil,
+                    action: .jump(firstRef)
+                ))
+            }
+        }
+
         // 2b. Instant current-chapter Key Verse <-> Echo & restore suggestions (`echo`, `key verse`, `pair`, `compare`, `restore`)
         if lower.count >= 2 && !raw.hasPrefix("#") && !raw.hasPrefix("@") {
             if ["echo", "key verse", "pair", "compare"].contains(where: { $0.contains(lower) || lower.contains($0) }),
@@ -1334,9 +1349,19 @@ struct OmniboxView: View {
             }
         }
 
-        // 4. Strong's code or gloss suggestions (`G5485`, `chesed`, `grace`) — only once typing
-        if raw.count >= 2 && !raw.hasPrefix("#") {
-            let strongsHits = store.corpus.searchStrongsLexicon(raw, limit: 4)
+        // 4. Full-text Scripture & Notes search (v6-Det Rust core for unquoted queries; exact literal when quoted)
+        let _ = store.corpus.revision
+        let isStrongsCodeQuery = raw.range(of: #"^[GHgh]\d{1,5}$"#, options: .regularExpression) != nil
+        let isQuoted =
+            raw.count >= 3 &&
+            ((raw.hasPrefix("\"") && raw.hasSuffix("\"")) || (raw.hasPrefix("'") && raw.hasSuffix("'")))
+        let cleanedText = raw.trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+        var verseMatchTotal = 0
+
+        // When explicitly typing a Strong's code (`G5485`, `H2617`), surface Strong's right at the top.
+        let appendStrongsEntries: (Int) -> Void = { limit in
+            guard raw.count >= 2, !raw.hasPrefix("#") else { return }
+            let strongsHits = store.corpus.searchStrongsLexicon(raw, limit: limit)
             for s in strongsHits {
                 let subtitle: String = {
                     if let def = s.definition, !def.isEmpty {
@@ -1358,87 +1383,11 @@ struct OmniboxView: View {
             }
         }
 
-        // 5. Typed commands (`kjv`, `bsb`, `ink`, `paper`, `vbv`, `raw`, `format`, `unverified ai`)
-        if "unverified ai proposed".contains(lower) && lower.count >= 2 {
-            entries.append(OmniEntry(
-                id: "nl:ai",
-                section: "Study",
-                icon: "sparkles",
-                title: "Unverified AI suggestions",
-                subtitle: "Review proposed AI notes & links",
-                isSerifSubtitle: false,
-                blame: nil,
-                line: nil,
-                action: .query("artifacts where by = ai:* and verified = none")
-            ))
-        }
-        if ["kjv", "king james"].contains(where: { $0.contains(lower) }) {
-            entries.append(OmniEntry(id: "act:kjv", section: "Actions", icon: "arrow.left.arrow.right", title: "Switch translation to KJV", subtitle: nil, isSerifSubtitle: false, blame: nil, line: nil, action: .setTranslation(.kjv)))
-        }
-        if ["bsb", "berean"].contains(where: { $0.contains(lower) }) {
-            entries.append(OmniEntry(id: "act:bsb", section: "Actions", icon: "arrow.left.arrow.right", title: "Switch translation to BSB", subtitle: nil, isSerifSubtitle: false, blame: nil, line: nil, action: .setTranslation(.bsb)))
-        }
-        if ["dark", "light", "theme", "ink", "paper"].contains(where: { $0.contains(lower) }) {
-            entries.append(OmniEntry(id: "act:theme", section: "Actions", icon: store.theme == .paper ? "moon" : "sun.max", title: "Switch to \(store.theme == .paper ? "Ink" : "Paper") theme", subtitle: nil, isSerifSubtitle: false, blame: nil, line: nil, action: .toggleTheme))
-        }
-        if ["vbv", "verses", "prose", "paragraph", "layout"].contains(where: { $0.contains(lower) }) {
-            entries.append(OmniEntry(id: "act:layout", section: "Actions", icon: "list.bullet", title: "Toggle Prose / Verse-by-Verse layout", subtitle: nil, isSerifSubtitle: false, blame: nil, line: nil, action: .toggleLayout))
-        }
-        if ["raw", "leaf", "source", "code"].contains(where: { $0.contains(lower) }) {
-            entries.append(OmniEntry(id: "act:raw", section: "Actions", icon: "chevron.left.forwardslash.chevron.right", title: "Toggle Raw .leaf editor", subtitle: nil, isSerifSubtitle: false, blame: nil, line: nil, action: .toggleRaw))
-        }
-        if ["format", "clean", "tidy"].contains(where: { $0.contains(lower) }) {
-            entries.append(OmniEntry(id: "act:fmt", section: "Actions", icon: "text.alignleft", title: "Format .leaf study file", subtitle: "Normalize .leaf indentation, anchors & order", isSerifSubtitle: false, blame: nil, line: nil, action: .format))
-        }
-        if ["route", "route.bible", "rb", "open", "browser"].contains(where: { $0.contains(lower) }),
-           let rbURL = BibleCanon.routeBibleURL(for: store.currentChapter) {
-            entries.append(OmniEntry(
-                id: "act:rb-open:\(store.currentChapter)",
-                section: "Actions",
-                icon: "route.bible",
-                title: "Open \(BibleCanon.humanRefLabel(store.currentChapter)) in route.bible",
-                subtitle: rbURL.absoluteString.replacingOccurrences(of: "https://", with: ""),
-                isSerifSubtitle: false,
-                blame: nil,
-                line: nil,
-                action: .openURL(rbURL)
-            ))
-        }
-        if ["library", "commentary", "commentaries", "calvin", "geneva", "tyndale", "creed", "creeds", "westminster", "heidelberg", "catena", "aquinas", "patristic", "fathers", "unfoldingword", "luther", "quoting", "import"].contains(where: { $0.contains(lower) }) {
-            entries.append(OmniEntry(
-                id: "act:open-library",
-                section: "Actions",
-                icon: "books.vertical",
-                title: "Open .leaf Library",
-                subtitle: "Mount Geneva 1599, Tyndale, Calvin, Catena Aurea, Creeds & Church Fathers",
-                isSerifSubtitle: false,
-                blame: nil,
-                line: nil,
-                action: .openLibrary
-            ))
-        }
-        if ["route.bible", "sign in", "login", "account", "sync"].contains(where: { $0.contains(lower) }) {
-            entries.append(OmniEntry(
-                id: "act:rb-auth",
-                section: "Actions",
-                icon: store.accountGrant == nil ? "person.crop.circle.badge.plus" : "arrow.triangle.2.circlepath",
-                title: store.accountGrant == nil ? "Sign in with route.bible" : "Sync with route.bible",
-                subtitle: store.accountGrant.map { "Signed in as \($0.userName)" } ?? "Live sync your personal .leaf study",
-                isSerifSubtitle: false,
-                blame: nil,
-                line: nil,
-                action: .routeBibleAuth
-            ))
+        if isStrongsCodeQuery {
+            appendStrongsEntries(4)
         }
 
-        // 6. Full-text Scripture & Notes search across all 66 books (v6-Det Rust core for unquoted queries; exact literal when quoted)
-        let _ = store.corpus.revision
-        let isQuoted =
-            raw.count >= 3 &&
-            ((raw.hasPrefix("\"") && raw.hasSuffix("\"")) || (raw.hasPrefix("'") && raw.hasSuffix("'")))
-        let cleanedText = raw.trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
-        var verseMatchTotal = 0
-        if cleanedText.count >= 2 && !raw.hasPrefix("#") && !raw.hasPrefix("@") {
+        if cleanedText.count >= 2 && !raw.hasPrefix("#") && !raw.hasPrefix("@") && !isStrongsCodeQuery {
             let matchingNotes = store.mergedDoc.artifacts.compactMap { a -> NoteArtifact? in
                 guard case .note(let n) = a, n.text.localizedCaseInsensitiveContains(cleanedText) else { return nil }
                 return n
@@ -1512,6 +1461,92 @@ struct OmniboxView: View {
             }
         }
 
+        // For plain English words (e.g. `grace`), show top 2 Strong's below Verses so they never bury Scripture hits.
+        if !isStrongsCodeQuery {
+            appendStrongsEntries(verseMatchTotal > 0 ? 2 : 4)
+        }
+
+        // 5. Typed commands (`kjv`, `bsb`, `ink`, `paper`, `vbv`, `raw`, `format`, `unverified ai`)
+        // Require >= 2 chars and prefix matching for short tokens so 1-char typing (`r`) never floods Actions.
+        let matchesCommand: ([String]) -> Bool = { keywords in
+            guard lower.count >= 2 else { return false }
+            if lower.count < 4 {
+                return keywords.contains(where: { $0.hasPrefix(lower) })
+            }
+            return keywords.contains(where: { $0.contains(lower) })
+        }
+        if matchesCommand(["unverified", "ai", "proposed"]) {
+            entries.append(OmniEntry(
+                id: "nl:ai",
+                section: "Study",
+                icon: "sparkles",
+                title: "Unverified AI suggestions",
+                subtitle: "Review proposed AI notes & links",
+                isSerifSubtitle: false,
+                blame: nil,
+                line: nil,
+                action: .query("artifacts where by = ai:* and verified = none")
+            ))
+        }
+        if matchesCommand(["kjv", "king james"]) {
+            entries.append(OmniEntry(id: "act:kjv", section: "Actions", icon: "arrow.left.arrow.right", title: "Switch translation to KJV", subtitle: nil, isSerifSubtitle: false, blame: nil, line: nil, action: .setTranslation(.kjv)))
+        }
+        if matchesCommand(["bsb", "berean"]) {
+            entries.append(OmniEntry(id: "act:bsb", section: "Actions", icon: "arrow.left.arrow.right", title: "Switch translation to BSB", subtitle: nil, isSerifSubtitle: false, blame: nil, line: nil, action: .setTranslation(.bsb)))
+        }
+        if matchesCommand(["dark", "light", "theme", "ink", "paper"]) {
+            entries.append(OmniEntry(id: "act:theme", section: "Actions", icon: store.theme == .paper ? "moon" : "sun.max", title: "Switch to \(store.theme == .paper ? "Ink" : "Paper") theme", subtitle: nil, isSerifSubtitle: false, blame: nil, line: nil, action: .toggleTheme))
+        }
+        if matchesCommand(["vbv", "verses", "prose", "paragraph", "layout"]) {
+            entries.append(OmniEntry(id: "act:layout", section: "Actions", icon: "list.bullet", title: "Toggle Prose / Verse-by-Verse layout", subtitle: nil, isSerifSubtitle: false, blame: nil, line: nil, action: .toggleLayout))
+        }
+        if matchesCommand(["raw", "leaf", "source", "code"]) {
+            entries.append(OmniEntry(id: "act:raw", section: "Actions", icon: "chevron.left.forwardslash.chevron.right", title: "Toggle Raw .leaf editor", subtitle: nil, isSerifSubtitle: false, blame: nil, line: nil, action: .toggleRaw))
+        }
+        if matchesCommand(["format", "clean", "tidy"]) {
+            entries.append(OmniEntry(id: "act:fmt", section: "Actions", icon: "text.alignleft", title: "Format .leaf study file", subtitle: "Normalize .leaf indentation, anchors & order", isSerifSubtitle: false, blame: nil, line: nil, action: .format))
+        }
+        if matchesCommand(["route", "route.bible", "rb", "open", "browser"]),
+           let rbURL = BibleCanon.routeBibleURL(for: store.currentChapter) {
+            entries.append(OmniEntry(
+                id: "act:rb-open:\(store.currentChapter)",
+                section: "Actions",
+                icon: "route.bible",
+                title: "Open \(BibleCanon.humanRefLabel(store.currentChapter)) in route.bible",
+                subtitle: rbURL.absoluteString.replacingOccurrences(of: "https://", with: ""),
+                isSerifSubtitle: false,
+                blame: nil,
+                line: nil,
+                action: .openURL(rbURL)
+            ))
+        }
+        if matchesCommand(["library", "commentary", "commentaries", "calvin", "geneva", "tyndale", "creed", "creeds", "westminster", "heidelberg", "catena", "aquinas", "patristic", "fathers", "unfoldingword", "luther", "quoting", "import"]) {
+            entries.append(OmniEntry(
+                id: "act:open-library",
+                section: "Actions",
+                icon: "books.vertical",
+                title: "Open .leaf Library",
+                subtitle: "Mount Geneva 1599, Tyndale, Calvin, Catena Aurea, Creeds & Church Fathers",
+                isSerifSubtitle: false,
+                blame: nil,
+                line: nil,
+                action: .openLibrary
+            ))
+        }
+        if matchesCommand(["route.bible", "sign in", "login", "account", "sync"]) {
+            entries.append(OmniEntry(
+                id: "act:rb-auth",
+                section: "Actions",
+                icon: store.accountGrant == nil ? "person.crop.circle.badge.plus" : "arrow.triangle.2.circlepath",
+                title: store.accountGrant == nil ? "Sign in with route.bible" : "Sync with route.bible",
+                subtitle: store.accountGrant.map { "Signed in as \($0.userName)" } ?? "Live sync your personal .leaf study",
+                isSerifSubtitle: false,
+                blame: nil,
+                line: nil,
+                action: .routeBibleAuth
+            ))
+        }
+
         return OmniResults(entries: entries, totalMatches: max(entries.count, verseMatchTotal), error: nil)
     }
 
@@ -1566,7 +1601,7 @@ struct OmniboxView: View {
     private func closeOmnibox() {
         blurToken += 1
         inputFocused = false
-        filterFocused = false
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         store.pushOmniHistory(store.omniInput)
         store.filterPickerOpen = false
         store.openPanel = .none
@@ -1638,15 +1673,20 @@ struct OmniboxView: View {
     }
 }
 
-private final class FocusableQueryTextView: UITextView {
+private final class FocusableQueryTextView: UITextView, AutoFocusableTextView {
     var autoFocusOnAttach: Bool = false
     private var didFocusOnAttach: Bool = false
+
+    func focusIfAutoFocusEnabled() {
+        guard window != nil, autoFocusOnAttach, !isFirstResponder else { return }
+        attemptFocus(remainingRetries: 4)
+    }
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
         guard window != nil, autoFocusOnAttach, !didFocusOnAttach else { return }
         didFocusOnAttach = true
-        attemptFocus(remainingRetries: 3)
+        attemptFocus(remainingRetries: 4)
     }
 
     private func attemptFocus(remainingRetries: Int) {
@@ -1678,7 +1718,9 @@ private struct SyntaxQueryField: UIViewRepresentable {
     }
 
     func makeUIView(context: Context) -> FocusableQueryTextView {
-        let tv = FocusableQueryTextView()
+        // TextKit 1 (`usingTextLayoutManager: false`) + disabled Writing Tools / inline prediction
+        // avoids a ~420ms warm / ~2.3s cold TextKit 2 focus stall on in-place `textStorage` syntax highlighting.
+        let tv = FocusableQueryTextView(usingTextLayoutManager: false)
         tv.delegate = context.coordinator
         tv.backgroundColor = .clear
         tv.tintColor = palette.uiAccent
@@ -1690,6 +1732,12 @@ private struct SyntaxQueryField: UIViewRepresentable {
         tv.smartQuotesType = .no
         tv.smartDashesType = .no
         tv.spellCheckingType = .no
+        tv.inlinePredictionType = .no
+        if #available(iOS 18.0, *) {
+            tv.writingToolsBehavior = .none
+        }
+        tv.inputAssistantItem.leadingBarButtonGroups = []
+        tv.inputAssistantItem.trailingBarButtonGroups = []
         tv.returnKeyType = .search
         tv.enablesReturnKeyAutomatically = false
         tv.isScrollEnabled = false
