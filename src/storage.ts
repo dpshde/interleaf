@@ -1826,6 +1826,34 @@ export const ScrollRawToLine = Command.make(
     }),
 );
 
+export const EnsureRawCaretVisible = Command.make(
+  "EnsureRawCaretVisible",
+  { args: { line: Schema.Number } },
+  ({ line }) =>
+    Effect.sync(() => {
+      if (typeof window !== "undefined" && typeof document !== "undefined") {
+        window.requestAnimationFrame(() => {
+          const scrollEl = document.querySelector<HTMLElement>(".raw-editor-host .code-scroll");
+          const target = document.querySelector<HTMLElement>(
+            `.raw-editor-host .code-hl-layer .code-line[data-line="${Math.max(1, Math.floor(line))}"]`,
+          );
+          if (!scrollEl || !target) return;
+          const scrollRect = scrollEl.getBoundingClientRect();
+          const lineRect = target.getBoundingClientRect();
+          const hasTopBar = Boolean(scrollEl.closest(".script-body.has-top-bar"));
+          const topPad = hasTopBar ? 20 : 76;
+          const bottomPad = 88;
+          if (lineRect.top < scrollRect.top + topPad) {
+            scrollEl.scrollTop = Math.max(0, scrollEl.scrollTop - (scrollRect.top + topPad - lineRect.top));
+          } else if (lineRect.bottom > scrollRect.bottom - bottomPad) {
+            scrollEl.scrollTop += lineRect.bottom - (scrollRect.bottom - bottomPad);
+          }
+        });
+      }
+      return Component.noop;
+    }),
+);
+
 export const ScrollActiveIntelliSenseItem = Command.make(
   "ScrollActiveIntelliSenseItem",
   {},

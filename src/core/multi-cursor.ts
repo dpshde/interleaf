@@ -470,63 +470,124 @@ export function applyMultiDelete(
   return applyMultiInsert(text, normalizeCursors(text.length, deleteRanges), "");
 }
 
+function cursorLineSpan(
+  starts: readonly number[],
+  c: CursorRange,
+): { readonly startLine: number; readonly endLine: number; readonly exclusiveEndBoundary: boolean } {
+  const s = rangeStart(c);
+  const e = rangeEnd(c);
+  const startPos = offsetToLineCol(starts, s);
+  const endPos = offsetToLineCol(starts, e);
+  if (s < e && endPos.col === 0 && endPos.lineIdx > startPos.lineIdx) {
+    return { startLine: startPos.lineIdx, endLine: endPos.lineIdx - 1, exclusiveEndBoundary: true };
+  }
+  return { startLine: startPos.lineIdx, endLine: endPos.lineIdx, exclusiveEndBoundary: false };
+}
+
+interface LineBlock {
+  startLine: number;
+  endLine: number;
+}
+
+function mergeLineBlocks(spans: readonly { readonly startLine: number; readonly endLine: number }[]): LineBlock[] {
+  if (spans.length === 0) return [];
+  const sorted = [...spans].sort((a, b) => a.startLine - b.startLine || a.endLine - b.endLine);
+  const blocks: LineBlock[] = [{ startLine: sorted[0].startLine, endLine: sorted[0].endLine }];
+  for (let i = 1; i < sorted.length; i++) {
+    const cur = sorted[i];
+    const last = blocks[blocks.length - 1];
+    if (cur.startLine <= last.endLine + 1) {
+      last.endLine = Math.max(last.endLine, cur.endLine);
+    } else {
+      blocks.push({ startLine: cur.startLine, endLine: cur.endLine });
+    }
+  }
+  return blocks;
+}
+
+function lineColToOffset(text: string, starts: readonly number[], lineIdx: number, col: number): number {
+  if (lineIdx < 0) return 0;
+  if (lineIdx >= starts.length) return text.length;
+  const maxCol = lineEndForIndex(text, starts, lineIdx) - starts[lineIdx];
+  return starts[lineIdx] + Math.max(0, Math.min(col, maxCol));
+}
+
 /**
- * Tab / Shift+Tab across all cursor lines (2-space indent matching canonical `.leaf` style).
+ * Tab / Shift+Tab and Cmd+]/[ across 1 or N cursors (2-space indent matching canonical `.leaf` style).
  */
 export function applyMultiIndent(
   text: string,
   cursors: readonly CursorRange[],
   outdent: boolean,
+  forceLineIndent = false,
 ): MultiEditResult {
   const sorted = normalizeCursors(text.length, cursors);
   if (sorted.length === 0) return { text, cursors: [] };
-  if (!outdent && sorted.every((c) => c.anchor === c.head)) {
-    return applyMultiInsert(text, sorted, "  ");
-  }
   const starts = computeLineStarts(text);
+  if (!outdent && !forceLineIndent) {
+    const allSingleLine = sorted.every((c) => {
+      if (c.anchor === c.head) return true;
+      const s = offsetToLineCol(starts, rangeStart(c));
+      const e = offsetToLineCol(starts, rangeEnd(c));
+      return s.lineIdx === e.lineIdx;
+    });
+    if (allSingleLine) {
+      return applyMultiInsert(text, sorted, "  ");
+    }
+  }
   const touchedLines = new Set<number>();
   for (const c of sorted) {
-    const l0 = offsetToLineCol(starts, rangeStart(c)).lineIdx;
-    const l1 = offsetToLineCol(starts, rangeEnd(c)).lineIdx;
-    for (let li = l0; li <= l1; li++) touchedLines.add(li);
+    const span = cursorLineSpan(starts, c);
+    for (let li = span.startLine; li <= span.endLine; li++) touchedLines.add(li);
   }
   const lines = text.split("\n");
   const lineDeltas = new Array<number>(lines.length).fill(0);
+  let changed = false;
   for (const li of touchedLines) {
     if (outdent) {
       if (lines[li].startsWith("  ")) {
         lines[li] = lines[li].slice(2);
         lineDeltas[li] = -2;
+        changed = true;
       } else if (lines[li].startsWith(" ") || lines[li].startsWith("\t")) {
         lines[li] = lines[li].slice(1);
         lineDeltas[li] = -1;
+        changed = true;
       }
     } else {
       lines[li] = `  ${lines[li]}`;
       lineDeltas[li] = 2;
+      changed = true;
     }
   }
+  if (!changed) return { text, cursors: sorted };
   const nextText = lines.join("\n");
   const nextStarts = computeLineStarts(nextText);
-  const shiftPos = (pos: number): number => {
+  const shiftPos = (pos: number, keepZeroCol: boolean): number => {
     const { lineIdx, col } = offsetToLineCol(starts, pos);
-    const nextCol = Math.max(0, col + lineDeltas[lineIdx]);
+    const delta = keepZeroCol && col === 0 ? 0 : lineDeltas[lineIdx];
+    const nextCol = Math.max(0, col + delta);
     const maxCol = lineEndForIndex(nextText, nextStarts, lineIdx) - nextStarts[lineIdx];
     return nextStarts[lineIdx] + Math.min(nextCol, maxCol);
   };
   const nextCursors = normalizeCursors(
     nextText.length,
-    sorted.map((c) => ({ anchor: shiftPos(c.anchor), head: shiftPos(c.head) })),
+    sorted.map((c) => {
+      const hasSel = c.anchor !== c.head;
+      return {
+        anchor: shiftPos(c.anchor, hasSel && c.anchor === rangeStart(c)),
+        head: shiftPos(c.head, hasSel && c.head === rangeStart(c)),
+      };
+    }),
   );
   return { text: nextText, cursors: nextCursors };
 }
 
 /**
- * Option/Alt+Up or Option/Alt+Down: moves the line(s) containing each cursor/selection
- * up or down by one line, merging adjacent/overlapping cursor blocks and preserving
- * exact cursor columns and selection ranges.
+ * Option/Alt+Up / Option/Alt+Down: moves every touched line or contiguous selected block
+ * up or down by one line while preserving exact selection bounds and direction.
  */
-export function applyMultiMoveLines(
+export function applyMoveLines(
   text: string,
   cursors: readonly CursorRange[],
   direction: -1 | 1,
@@ -537,84 +598,322 @@ export function applyMultiMoveLines(
   const lines = text.split("\n");
   if (lines.length <= 1) return { text, cursors: sorted };
 
-  interface LineBlock {
-    start: number;
-    end: number;
-    cursorIndices: number[];
-  }
-  const blocks: LineBlock[] = [];
-  for (let idx = 0; idx < sorted.length; idx++) {
-    const c = sorted[idx];
-    const s = rangeStart(c);
-    const e = rangeEnd(c);
-    const startPos = offsetToLineCol(starts, s);
-    const endPos = offsetToLineCol(starts, e);
-    const firstLine = startPos.lineIdx;
-    const lastLine =
-      s < e && endPos.col === 0 && endPos.lineIdx > firstLine
-        ? endPos.lineIdx - 1
-        : endPos.lineIdx;
-    const prev = blocks[blocks.length - 1];
-    if (prev && firstLine <= prev.end + 1) {
-      prev.end = Math.max(prev.end, lastLine);
-      prev.cursorIndices.push(idx);
-    } else {
-      blocks.push({ start: firstLine, end: lastLine, cursorIndices: [idx] });
-    }
-  }
-
-  const cursorDeltas = new Array<number>(sorted.length).fill(0);
+  const spans = sorted.map((c) => cursorLineSpan(starts, c));
+  const blocks = mergeLineBlocks(spans);
+  const lineShift = new Array<number>(lines.length).fill(0);
   let movedAny = false;
 
   if (direction < 0) {
-    let minAllowed = 0;
-    for (const block of blocks) {
-      if (block.start <= minAllowed) {
-        minAllowed = block.end + 1;
-        continue;
+    for (const b of blocks) {
+      if (b.startLine <= 0) continue;
+      const above = lines[b.startLine - 1];
+      for (let i = b.startLine; i <= b.endLine; i++) {
+        lines[i - 1] = lines[i];
+        lineShift[i] = -1;
       }
-      const swapLine = lines[block.start - 1];
-      lines.splice(block.start - 1, 1);
-      lines.splice(block.end, 0, swapLine);
-      const delta = -(swapLine.length + 1);
-      for (const ci of block.cursorIndices) cursorDeltas[ci] = delta;
-      minAllowed = block.end;
+      lines[b.endLine] = above;
       movedAny = true;
     }
   } else {
-    let maxAllowed = lines.length - 1;
     for (let bi = blocks.length - 1; bi >= 0; bi--) {
-      const block = blocks[bi];
-      if (block.end >= maxAllowed) {
-        maxAllowed = block.start - 1;
-        continue;
+      const b = blocks[bi];
+      if (b.endLine >= lines.length - 1) continue;
+      const below = lines[b.endLine + 1];
+      for (let i = b.endLine; i >= b.startLine; i--) {
+        lines[i + 1] = lines[i];
+        lineShift[i] = 1;
       }
-      const swapLine = lines[block.end + 1];
-      lines.splice(block.end + 1, 1);
-      lines.splice(block.start, 0, swapLine);
-      const delta = swapLine.length + 1;
-      for (const ci of block.cursorIndices) cursorDeltas[ci] = delta;
-      maxAllowed = block.start;
+      lines[b.startLine] = below;
       movedAny = true;
     }
   }
 
   if (!movedAny) return { text, cursors: sorted };
-
   const nextText = lines.join("\n");
+  const nextStarts = computeLineStarts(nextText);
+
+  const mapOffset = (offset: number, span: ReturnType<typeof cursorLineSpan>, isEndBoundary: boolean): number => {
+    const { lineIdx, col } = offsetToLineCol(starts, offset);
+    if (isEndBoundary && span.exclusiveEndBoundary) {
+      const shift = lineShift[span.endLine] ?? 0;
+      const nextLine = lineIdx + shift;
+      return nextLine >= nextStarts.length ? nextText.length : lineColToOffset(nextText, nextStarts, nextLine, 0);
+    }
+    const shift = lineShift[lineIdx] ?? 0;
+    return lineColToOffset(nextText, nextStarts, lineIdx + shift, col);
+  };
+
   const nextCursors = normalizeCursors(
     nextText.length,
-    sorted.map((c, i) => ({
-      anchor: c.anchor + cursorDeltas[i],
-      head: c.head + cursorDeltas[i],
-    })),
+    sorted.map((c, idx) => {
+      const span = spans[idx];
+      const e = rangeEnd(c);
+      return {
+        anchor: mapOffset(c.anchor, span, c.anchor === e),
+        head: mapOffset(c.head, span, c.head === e),
+      };
+    }),
   );
   return { text: nextText, cursors: nextCursors };
 }
 
 /**
+ * Shift+Option/Alt+Up / Shift+Option/Alt+Down: duplicates every touched line or block
+ * above or below, placing the selection on the lower copy (Down) or upper copy (Up).
+ */
+export function applyDuplicateLines(
+  text: string,
+  cursors: readonly CursorRange[],
+  direction: -1 | 1,
+): MultiEditResult {
+  const sorted = normalizeCursors(text.length, cursors);
+  if (sorted.length === 0) return { text, cursors: [] };
+  const starts = computeLineStarts(text);
+  const lines = text.split("\n");
+  const spans = sorted.map((c) => cursorLineSpan(starts, c));
+  const blocks = mergeLineBlocks(spans);
+
+  const nextLines: string[] = [];
+  const lineTarget = new Array<number>(lines.length).fill(0);
+  let blockIdx = 0;
+  let i = 0;
+  while (i < lines.length) {
+    const b = blocks[blockIdx];
+    if (b && i === b.startLine) {
+      const slice = lines.slice(b.startLine, b.endLine + 1);
+      const baseIndex = nextLines.length;
+      nextLines.push(...slice, ...slice);
+      const offsetInBlock = direction > 0 ? slice.length : 0;
+      for (let li = b.startLine; li <= b.endLine; li++) {
+        lineTarget[li] = baseIndex + offsetInBlock + (li - b.startLine);
+      }
+      i = b.endLine + 1;
+      blockIdx++;
+    } else {
+      lineTarget[i] = nextLines.length;
+      nextLines.push(lines[i]);
+      i++;
+    }
+  }
+
+  const nextText = nextLines.join("\n");
+  const nextStarts = computeLineStarts(nextText);
+
+  const mapOffset = (offset: number, span: ReturnType<typeof cursorLineSpan>, isEndBoundary: boolean): number => {
+    const { lineIdx, col } = offsetToLineCol(starts, offset);
+    if (isEndBoundary && span.exclusiveEndBoundary) {
+      const nextLine = lineTarget[span.endLine] + 1;
+      return nextLine >= nextStarts.length ? nextText.length : lineColToOffset(nextText, nextStarts, nextLine, 0);
+    }
+    return lineColToOffset(nextText, nextStarts, lineTarget[lineIdx], col);
+  };
+
+  const nextCursors = normalizeCursors(
+    nextText.length,
+    sorted.map((c, idx) => {
+      const span = spans[idx];
+      const e = rangeEnd(c);
+      return {
+        anchor: mapOffset(c.anchor, span, c.anchor === e),
+        head: mapOffset(c.head, span, c.head === e),
+      };
+    }),
+  );
+  return { text: nextText, cursors: nextCursors };
+}
+
+/**
+ * Cmd/Ctrl+Shift+K: deletes every touched line cleanly and lands each cursor on the
+ * surviving line at the same column (clamped to line length).
+ */
+export function applyDeleteLines(
+  text: string,
+  cursors: readonly CursorRange[],
+): MultiEditResult {
+  const sorted = normalizeCursors(text.length, cursors);
+  if (sorted.length === 0) return { text, cursors: [] };
+  const starts = computeLineStarts(text);
+  const lines = text.split("\n");
+  const spans = sorted.map((c) => cursorLineSpan(starts, c));
+  const deleted = new Set<number>();
+  for (const s of spans) {
+    for (let li = s.startLine; li <= s.endLine; li++) deleted.add(li);
+  }
+
+  const surviving: string[] = [];
+  const oldToNewIdx = new Array<number>(lines.length).fill(0);
+  for (let li = 0; li < lines.length; li++) {
+    oldToNewIdx[li] = surviving.length;
+    if (!deleted.has(li)) {
+      surviving.push(lines[li]);
+    }
+  }
+
+  if (surviving.length === 0) {
+    return { text: "", cursors: [{ anchor: 0, head: 0 }] };
+  }
+
+  const nextText = surviving.join("\n");
+  const nextStarts = computeLineStarts(nextText);
+  const nextCursors = normalizeCursors(
+    nextText.length,
+    sorted.map((c, idx) => {
+      const { col } = offsetToLineCol(starts, c.head);
+      const targetLine = Math.min(oldToNewIdx[spans[idx].startLine], surviving.length - 1);
+      const pos = lineColToOffset(nextText, nextStarts, targetLine, col);
+      return { anchor: pos, head: pos };
+    }),
+  );
+  return { text: nextText, cursors: nextCursors };
+}
+
+/**
+ * Cmd/Ctrl+/: toggles `.leaf` line comments (`# ` with trailing space so `#tag` tokens
+ * are never confused with comments) across every touched line.
+ */
+export function applyToggleLineComment(
+  text: string,
+  cursors: readonly CursorRange[],
+): MultiEditResult {
+  const sorted = normalizeCursors(text.length, cursors);
+  if (sorted.length === 0) return { text, cursors: [] };
+  const starts = computeLineStarts(text);
+  const lines = text.split("\n");
+  const spans = sorted.map((c) => cursorLineSpan(starts, c));
+  const touched = new Set<number>();
+  for (const s of spans) {
+    for (let li = s.startLine; li <= s.endLine; li++) touched.add(li);
+  }
+  const orderedLines = Array.from(touched).sort((a, b) => a - b);
+  const nonEmptyLines = orderedLines.filter((li) => lines[li].trim().length > 0);
+  const targetLines = nonEmptyLines.length > 0 ? nonEmptyLines : orderedLines;
+
+  // A `.leaf` line comment starts with `#` followed by whitespace or EOL (never `#tag`).
+  const isCommentedLine = (line: string): boolean => /^[ \t]*#(?=[ \t]|$)/.test(line);
+  const shouldUncomment = targetLines.every((li) => isCommentedLine(lines[li]));
+
+  const lineEditCol = new Array<number>(lines.length).fill(0);
+  const lineDelta = new Array<number>(lines.length).fill(0);
+
+  if (shouldUncomment) {
+    for (const li of targetLines) {
+      const m = /^([ \t]*)#([ \t]?)/.exec(lines[li]);
+      if (!m) continue;
+      const indentLen = m[1].length;
+      const removeLen = 1 + m[2].length;
+      lines[li] = lines[li].slice(0, indentLen) + lines[li].slice(indentLen + removeLen);
+      lineEditCol[li] = indentLen;
+      lineDelta[li] = -removeLen;
+    }
+  } else {
+    let minIndent = Number.POSITIVE_INFINITY;
+    for (const li of targetLines) {
+      const m = /^[ \t]*/.exec(lines[li]);
+      minIndent = Math.min(minIndent, m ? m[0].length : 0);
+    }
+    if (!Number.isFinite(minIndent)) minIndent = 0;
+    for (const li of targetLines) {
+      const col = Math.min(minIndent, lines[li].length);
+      lines[li] = `${lines[li].slice(0, col)}# ${lines[li].slice(col)}`;
+      lineEditCol[li] = col;
+      lineDelta[li] = 2;
+    }
+  }
+
+  const nextText = lines.join("\n");
+  const nextStarts = computeLineStarts(nextText);
+
+  const mapOffset = (offset: number, keepLeadingSelectionEdge: boolean): number => {
+    const { lineIdx, col } = offsetToLineCol(starts, offset);
+    const delta = lineDelta[lineIdx];
+    const editCol = lineEditCol[lineIdx];
+    let nextCol = col;
+    if (delta > 0) {
+      if (col > editCol || (col === editCol && !keepLeadingSelectionEdge)) {
+        nextCol = col + delta;
+      }
+    } else if (delta < 0) {
+      if (col > editCol) {
+        nextCol = Math.max(editCol, col + delta);
+      }
+    }
+    return lineColToOffset(nextText, nextStarts, lineIdx, nextCol);
+  };
+
+  const nextCursors = normalizeCursors(
+    nextText.length,
+    sorted.map((c) => {
+      const hasSel = c.anchor !== c.head;
+      const s = rangeStart(c);
+      return {
+        anchor: mapOffset(c.anchor, hasSel && c.anchor === s),
+        head: mapOffset(c.head, hasSel && c.head === s),
+      };
+    }),
+  );
+  return { text: nextText, cursors: nextCursors };
+}
+
+/**
+ * Cmd/Ctrl+Enter (below) / Cmd/Ctrl+Shift+Enter (above): opens a new indented line
+ * without splitting the current line.
+ */
+export function applyInsertLine(
+  text: string,
+  cursors: readonly CursorRange[],
+  above: boolean,
+): MultiEditResult {
+  const sorted = normalizeCursors(text.length, cursors);
+  if (sorted.length === 0) return { text, cursors: [] };
+  const starts = computeLineStarts(text);
+  const lines = text.split("\n");
+  const targetSet = new Set<number>();
+  for (const c of sorted) {
+    const span = cursorLineSpan(starts, c);
+    targetSet.add(above ? span.startLine : span.endLine);
+  }
+  const targets = Array.from(targetSet).sort((a, b) => a - b);
+
+  const nextLines: string[] = [];
+  const insertedCols: Array<{ lineIdx: number; col: number }> = [];
+  let ti = 0;
+  for (let li = 0; li < lines.length; li++) {
+    const isTarget = ti < targets.length && targets[ti] === li;
+    if (isTarget) {
+      const indent = /^[ \t]*/.exec(lines[li])?.[0] ?? "";
+      if (above) {
+        insertedCols.push({ lineIdx: nextLines.length, col: indent.length });
+        nextLines.push(indent);
+        nextLines.push(lines[li]);
+      } else {
+        nextLines.push(lines[li]);
+        insertedCols.push({ lineIdx: nextLines.length, col: indent.length });
+        nextLines.push(indent);
+      }
+      ti++;
+    } else {
+      nextLines.push(lines[li]);
+    }
+  }
+
+  const nextText = nextLines.join("\n");
+  const nextStarts = computeLineStarts(nextText);
+  const nextCursors = normalizeCursors(
+    nextText.length,
+    insertedCols.map(({ lineIdx, col }) => {
+      const pos = lineColToOffset(nextText, nextStarts, lineIdx, col);
+      return { anchor: pos, head: pos };
+    }),
+  );
+  return { text: nextText, cursors: nextCursors };
+}
+
+/** Alias retained for callers importing `applyMultiMoveLines` directly. */
+export const applyMultiMoveLines = applyMoveLines;
+
+/**
  * Moves all cursors simultaneously for ArrowLeft/Right/Up/Down, Home, End
- * with optional Shift (extend selection), Alt/Ctrl (word jump), or Cmd (line boundary).
+ * with optional Shift (extend selection), Alt/Ctrl (word jump), or Cmd (line/doc boundary).
  */
 export function moveMultiCursors(
   text: string,
@@ -660,20 +959,30 @@ export function moveMultiCursors(
       const { lineIdx } = offsetToLineCol(starts, c.head);
       nextHead = lineEndForIndex(text, starts, lineIdx);
     } else if (key === "ArrowUp") {
-      const { lineIdx, col } = offsetToLineCol(starts, c.head);
-      if (lineIdx === 0) {
+      if (opts.lineBoundary) {
         nextHead = 0;
       } else {
-        const prevLen = lineEndForIndex(text, starts, lineIdx - 1) - starts[lineIdx - 1];
-        nextHead = starts[lineIdx - 1] + Math.min(col, prevLen);
+        const origin = !opts.shift && s < e ? s : c.head;
+        const { lineIdx, col } = offsetToLineCol(starts, origin);
+        if (lineIdx === 0) {
+          nextHead = 0;
+        } else {
+          const prevLen = lineEndForIndex(text, starts, lineIdx - 1) - starts[lineIdx - 1];
+          nextHead = starts[lineIdx - 1] + Math.min(col, prevLen);
+        }
       }
     } else if (key === "ArrowDown") {
-      const { lineIdx, col } = offsetToLineCol(starts, c.head);
-      if (lineIdx + 1 >= starts.length) {
+      if (opts.lineBoundary) {
         nextHead = text.length;
       } else {
-        const nextLen = lineEndForIndex(text, starts, lineIdx + 1) - starts[lineIdx + 1];
-        nextHead = starts[lineIdx + 1] + Math.min(col, nextLen);
+        const origin = !opts.shift && s < e ? e : c.head;
+        const { lineIdx, col } = offsetToLineCol(starts, origin);
+        if (lineIdx + 1 >= starts.length) {
+          nextHead = text.length;
+        } else {
+          const nextLen = lineEndForIndex(text, starts, lineIdx + 1) - starts[lineIdx + 1];
+          nextHead = starts[lineIdx + 1] + Math.min(col, nextLen);
+        }
       }
     }
 
@@ -681,6 +990,106 @@ export function moveMultiCursors(
   });
 
   return normalizeCursors(text.length, moved);
+}
+
+export interface EditorHistoryEntry {
+  readonly beforeSource: string;
+  readonly afterSource: string;
+  readonly beforeActiveText: string;
+  readonly afterActiveText: string;
+  readonly scopeKey: string;
+  readonly beforeCursors: readonly CursorRange[];
+  readonly afterCursors: readonly CursorRange[];
+  readonly timestampMs: number;
+  readonly kind: "insert" | "delete" | "discrete";
+}
+
+const MAX_EDITOR_HISTORY = 120;
+const COALESCE_WINDOW_MS = 650;
+
+/**
+ * Bounded, deterministic Undo/Redo ring for the RAW `.leaf` editor so programmatic edits
+ * (line moves, duplicates, comment toggles, auto-date stamps, IntelliSense, Format, multi-cursor)
+ * undo and redo reliably alongside ordinary typing.
+ */
+export class EditorHistory {
+  private undoStack: EditorHistoryEntry[] = [];
+  private redoStack: EditorHistoryEntry[] = [];
+
+  record(entry: EditorHistoryEntry): void {
+    if (entry.beforeSource === entry.afterSource && entry.beforeActiveText === entry.afterActiveText) return;
+    this.redoStack = [];
+    const top = this.undoStack[this.undoStack.length - 1];
+    if (
+      top &&
+      entry.kind !== "discrete" &&
+      top.kind === entry.kind &&
+      top.scopeKey === entry.scopeKey &&
+      top.afterSource === entry.beforeSource &&
+      top.afterActiveText === entry.beforeActiveText &&
+      entry.timestampMs - top.timestampMs <= COALESCE_WINDOW_MS
+    ) {
+      this.undoStack[this.undoStack.length - 1] = {
+        ...top,
+        afterSource: entry.afterSource,
+        afterActiveText: entry.afterActiveText,
+        afterCursors: entry.afterCursors,
+        timestampMs: entry.timestampMs,
+      };
+      return;
+    }
+    this.undoStack.push(entry);
+    if (this.undoStack.length > MAX_EDITOR_HISTORY) {
+      this.undoStack.shift();
+    }
+  }
+
+  undo(currentSource: string, currentActiveText?: string): EditorHistoryEntry | null {
+    const top = this.undoStack[this.undoStack.length - 1];
+    if (!top) return null;
+    if (
+      top.afterSource !== currentSource ||
+      (currentActiveText !== undefined && top.afterActiveText !== currentActiveText)
+    ) {
+      this.clear();
+      return null;
+    }
+    this.undoStack.pop();
+    this.redoStack.push(top);
+    return top;
+  }
+
+  redo(currentSource: string, currentActiveText?: string): EditorHistoryEntry | null {
+    const top = this.redoStack[this.redoStack.length - 1];
+    if (!top) return null;
+    if (
+      top.beforeSource !== currentSource ||
+      (currentActiveText !== undefined && top.beforeActiveText !== currentActiveText)
+    ) {
+      this.redoStack = [];
+      return null;
+    }
+    this.redoStack.pop();
+    this.undoStack.push(top);
+    return top;
+  }
+
+  clear(): void {
+    this.undoStack = [];
+    this.redoStack = [];
+  }
+}
+
+/**
+ * Returns the 1-based line number for `offset` in `text`.
+ */
+export function lineNumberAtOffset(text: string, offset: number): number {
+  const clamped = clampOffset(text.length, offset);
+  let line = 1;
+  for (let i = 0; i < clamped; i++) {
+    if (text.charCodeAt(i) === 10) line++;
+  }
+  return line;
 }
 
 /**

@@ -1685,4 +1685,47 @@ by human:dylan
         let nat2 = LeafMutations.stampStatementLineDate(source: nat1, lineNum: 5, date: "2026-12-18")
         XCTAssertTrue(nat2.contains("  mark gold [date 2026-12-14]\n"), "iOS converts `[date Dec 14]` to ISO date")
     }
+
+    func testRawLineEditorHardwareShortcuts() {
+        let doc = "@ROM.8.1\n  mark gold #grace\n  note \"No condemnation\"\n@ROM.8.28"
+
+        // Opt+Down / Opt+Up move line and preserve column
+        let line2Loc = (doc as NSString).range(of: "  mark gold #grace").location
+        let movedDown = LeafLineEditor.moveLines(in: doc, selection: NSRange(location: line2Loc + 4, length: 0), direction: 1)
+        XCTAssertEqual(movedDown.text.components(separatedBy: "\n")[1], "  note \"No condemnation\"")
+        XCTAssertEqual(movedDown.text.components(separatedBy: "\n")[2], "  mark gold #grace")
+        let movedBack = LeafLineEditor.moveLines(in: movedDown.text, selection: movedDown.selection, direction: -1)
+        XCTAssertEqual(movedBack.text, doc)
+
+        // Shift+Opt+Down duplicates line below and shifts selection to lower copy
+        let dup = LeafLineEditor.duplicateLines(in: doc, selection: NSRange(location: line2Loc + 2, length: 4), direction: 1)
+        XCTAssertEqual(dup.text.components(separatedBy: "\n").count, 5)
+        XCTAssertEqual(dup.text.components(separatedBy: "\n")[2], "  mark gold #grace")
+
+        // Cmd+/ toggles `# ` comment while never stripping `#tag`
+        let commented = LeafLineEditor.toggleComment(in: doc, selection: NSRange(location: line2Loc + 2, length: 0))
+        XCTAssertEqual(commented.text.components(separatedBy: "\n")[1], "  # mark gold #grace")
+        let uncommented = LeafLineEditor.toggleComment(in: commented.text, selection: commented.selection)
+        XCTAssertEqual(uncommented.text, doc)
+        let tagOnly = LeafLineEditor.toggleComment(in: "  #grace", selection: NSRange(location: 2, length: 0))
+        XCTAssertEqual(tagOnly.text, "  # #grace")
+
+        // Cmd+Shift+K deletes line cleanly
+        let deleted = LeafLineEditor.deleteLines(in: doc, selection: NSRange(location: line2Loc + 3, length: 0))
+        XCTAssertFalse(deleted.text.contains("mark gold"))
+        XCTAssertEqual(deleted.text.components(separatedBy: "\n").count, 3)
+
+        // Cmd+Enter inserts indented line below without splitting current line
+        let inserted = LeafLineEditor.insertLine(in: doc, selection: NSRange(location: line2Loc + 6, length: 0), above: false)
+        XCTAssertEqual(inserted.text.components(separatedBy: "\n")[1], "  mark gold #grace")
+        XCTAssertEqual(inserted.text.components(separatedBy: "\n")[2], "  ")
+
+        // Cmd+] / Cmd+[ force line indent & outdent
+        let indented = LeafLineEditor.indentLines(in: "  mark gold", selection: NSRange(location: 5, length: 0), outdent: false, forceLine: true)
+        XCTAssertEqual(indented.text, "    mark gold")
+        XCTAssertEqual(indented.selection, NSRange(location: 7, length: 0))
+        let outdented = LeafLineEditor.indentLines(in: indented.text, selection: indented.selection, outdent: true, forceLine: true)
+        XCTAssertEqual(outdented.text, "  mark gold")
+        XCTAssertEqual(outdented.selection, NSRange(location: 5, length: 0))
+    }
 }

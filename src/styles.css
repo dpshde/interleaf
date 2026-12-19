@@ -7028,6 +7028,16 @@ body.is-dock-dragging * {
   caret-color: var(--ink);
 }
 
+.code-hl-layer .tok-anchor-link,
+.code-hl-layer .tok-ref-link {
+  pointer-events: none;
+  cursor: text;
+}
+
+.code-stage.is-ref-mod-link .code-raw-layer {
+  cursor: pointer;
+}
+
 .tok-anchor-link,
 .tok-ref-link {
   pointer-events: auto;
@@ -7053,8 +7063,10 @@ body.is-dock-dragging * {
 
 .tok-anchor-link:hover,
 .tok-anchor-link:focus-visible,
+.tok-anchor-link.is-mod-active,
 .tok-ref-link:hover,
-.tok-ref-link:focus-visible {
+.tok-ref-link:focus-visible,
+.tok-ref-link.is-mod-active {
   text-decoration: underline;
   text-underline-offset: 2px;
 }
@@ -7065,7 +7077,9 @@ body.is-dock-dragging * {
 }
 
 .tok-anchor-link.is-unloaded:hover,
-.tok-ref-link.is-unloaded:hover {
+.tok-anchor-link.is-unloaded.is-mod-active,
+.tok-ref-link.is-unloaded:hover,
+.tok-ref-link.is-unloaded.is-mod-active {
   text-decoration-style: dotted;
 }
 
@@ -7158,6 +7172,19 @@ body.is-dock-dragging * {
   font-size: 12.5px;
   font-weight: 600;
   color: var(--ink);
+}
+
+.raw-ref-hover-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.raw-ref-hover-hint {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--ink-faint);
 }
 
 .raw-ref-hover-tr {

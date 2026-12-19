@@ -465,125 +465,147 @@ export const App = AppDef.make({
           )
         : HtmlSubscription.onDocument(
             "keydown",
-            HtmlKeyboard.shortcuts([
-              ...userShortcuts,
-              ...(model.viewMode === "raw" &&
-              !model.shareModalOpen &&
-              !model.engraveOpen &&
-              model.openPanel !== "omni"
-                ? [
-                    {
-                      key: "f",
-                      mod: true,
-                      alt: true,
-                      whileTyping: true,
-                      whileModal: true,
-                      message: Msg.OpenScriptFind({ withReplace: true }),
-                    },
-                    {
-                      key: "h",
-                      mod: true,
-                      whileTyping: true,
-                      whileModal: true,
-                      message: Msg.OpenScriptFind({ withReplace: true }),
-                    },
-                    {
-                      key: "f",
-                      mod: true,
-                      whileTyping: true,
-                      whileModal: true,
-                      message: Msg.OpenScriptFind({ withReplace: false }),
-                    },
-                  ]
-                : []),
-              {
-                key: "Escape",
-                whileTyping:
-                  model.xrefPreview !== null ||
-                  model.shareModalOpen ||
-                  model.engraveOpen ||
-                  (model.viewMode === "raw" && (model.findOpen || model.editorCursors.length > 1)),
-                whileModal: true,
-                message:
-                  model.engraveOpen
-                    ? Msg.CloseEngraver()
-                    : model.shareModalOpen
-                      ? Msg.CloseShareModal()
-                      : model.exportMenuOpen
-                        ? Msg.CloseExportMenu()
-                        : model.xrefPreview !== null
-                          ? Msg.CloseXrefPreview()
-                          : model.viewMode === "raw" && model.editorCursors.length > 1
-                            ? Msg.ClearMultiCursors({})
-                            : model.viewMode === "raw" && model.findOpen
-                              ? Msg.CloseScriptFind()
-                              : model.openPanel !== "none"
-                                ? Msg.ClosePanels()
-                                : model.viewMode === "raw"
-                                  ? Msg.RawEscape({})
-                                  : Msg.ClearSelection(),
-              },
-              ...(model.openPanel === "omni"
-                ? [
-                    {
-                      key: "Enter",
-                      whileTyping: false,
-                      whileModal: true,
-                      message: Msg.OmniConfirm(),
-                    },
-                    {
-                      key: "ArrowDown",
-                      whileTyping: false,
-                      whileModal: true,
-                      message: Msg.OmniMove({ delta: 1 }),
-                    },
-                    {
-                      key: "ArrowUp",
-                      whileTyping: false,
-                      whileModal: true,
-                      message: Msg.OmniMove({ delta: -1 }),
-                    },
-                    ...(!model.omniInput.trim() && !model.filterPickerOpen
-                      ? [
-                          {
-                            key: "ArrowRight",
-                            whileTyping: false,
-                            whileModal: true,
-                            message: Msg.OmniMove({ delta: 1 }),
-                          },
-                          {
-                            key: "ArrowLeft",
-                            whileTyping: false,
-                            whileModal: true,
-                            message: Msg.OmniMove({ delta: -1 }),
-                          },
-                        ]
-                      : []),
-                  ]
-                : []),
-              ...(model.navBackStack.length > 0 && model.openPanel !== "omni"
-                ? [
-                    {
-                      key: "ArrowLeft",
-                      alt: true,
-                      whileTyping: false,
-                      whileModal: true,
-                      message: Msg.NavBack(),
-                    },
-                  ]
-                : []),
-              ...(model.navForwardStack.length > 0 && model.openPanel !== "omni"
-                ? [
-                    {
-                      key: "ArrowRight",
-                      alt: true,
-                      whileTyping: false,
-                      whileModal: true,
-                      message: Msg.NavForward(),
-                    },
-                  ]
-                : []),
-            ]),
+            (() => {
+              const tableHandler = HtmlKeyboard.shortcuts([
+                ...userShortcuts,
+                ...(model.viewMode === "raw" &&
+                !model.shareModalOpen &&
+                !model.engraveOpen &&
+                model.openPanel !== "omni"
+                  ? [
+                      {
+                        key: "h",
+                        mod: true,
+                        whileTyping: true,
+                        whileModal: true,
+                        message: Msg.OpenScriptFind({ withReplace: true }),
+                      },
+                      {
+                        key: "f",
+                        mod: true,
+                        whileTyping: true,
+                        whileModal: true,
+                        message: Msg.OpenScriptFind({ withReplace: false }),
+                      },
+                    ]
+                  : []),
+                {
+                  key: "Escape",
+                  whileTyping:
+                    model.xrefPreview !== null ||
+                    model.shareModalOpen ||
+                    model.engraveOpen ||
+                    (model.viewMode === "raw" && (model.findOpen || model.editorCursors.length > 1)),
+                  whileModal: true,
+                  message:
+                    model.engraveOpen
+                      ? Msg.CloseEngraver()
+                      : model.shareModalOpen
+                        ? Msg.CloseShareModal()
+                        : model.exportMenuOpen
+                          ? Msg.CloseExportMenu()
+                          : model.xrefPreview !== null
+                            ? Msg.CloseXrefPreview()
+                            : model.viewMode === "raw" && model.editorCursors.length > 1
+                              ? Msg.ClearMultiCursors({})
+                              : model.viewMode === "raw" && model.findOpen
+                                ? Msg.CloseScriptFind()
+                                : model.openPanel !== "none"
+                                  ? Msg.ClosePanels()
+                                  : model.viewMode === "raw"
+                                    ? Msg.RawEscape({})
+                                    : Msg.ClearSelection(),
+                },
+                ...(model.openPanel === "omni"
+                  ? [
+                      {
+                        key: "Enter",
+                        whileTyping: false,
+                        whileModal: true,
+                        message: Msg.OmniConfirm(),
+                      },
+                      {
+                        key: "ArrowDown",
+                        whileTyping: false,
+                        whileModal: true,
+                        message: Msg.OmniMove({ delta: 1 }),
+                      },
+                      {
+                        key: "ArrowUp",
+                        whileTyping: false,
+                        whileModal: true,
+                        message: Msg.OmniMove({ delta: -1 }),
+                      },
+                      ...(!model.omniInput.trim() && !model.filterPickerOpen
+                        ? [
+                            {
+                              key: "ArrowRight",
+                              whileTyping: false,
+                              whileModal: true,
+                              message: Msg.OmniMove({ delta: 1 }),
+                            },
+                            {
+                              key: "ArrowLeft",
+                              whileTyping: false,
+                              whileModal: true,
+                              message: Msg.OmniMove({ delta: -1 }),
+                            },
+                          ]
+                        : []),
+                    ]
+                  : []),
+                ...(model.navBackStack.length > 0 && model.openPanel !== "omni"
+                  ? [
+                      {
+                        key: "ArrowLeft",
+                        alt: true,
+                        whileTyping: false,
+                        whileModal: true,
+                        message: Msg.NavBack(),
+                      },
+                    ]
+                  : []),
+                ...(model.navForwardStack.length > 0 && model.openPanel !== "omni"
+                  ? [
+                      {
+                        key: "ArrowRight",
+                        alt: true,
+                        whileTyping: false,
+                        whileModal: true,
+                        message: Msg.NavForward(),
+                      },
+                    ]
+                  : []),
+              ]);
+              return (ev) => {
+                if (
+                  !ev.defaultPrevented &&
+                  !ev.composing &&
+                  model.viewMode === "raw" &&
+                  !model.shareModalOpen &&
+                  !model.engraveOpen &&
+                  model.openPanel !== "omni"
+                ) {
+                  const mod = ev.meta !== ev.ctrl;
+                  const low = ev.key.toLowerCase();
+                  // Check `code` as well as `key` so macOS Option dead-keys ("Ï", "ƒ") fire reliably.
+                  if (ev.alt && ev.shift && !ev.meta && !ev.ctrl && (low === "f" || ev.code === "KeyF")) {
+                    return Msg.FormatSource();
+                  }
+                  if (mod && ev.alt && !ev.shift && (low === "f" || ev.code === "KeyF")) {
+                    return Msg.OpenScriptFind({ withReplace: true });
+                  }
+                  if (
+                    model.findQuery &&
+                    ((mod && !ev.alt && (low === "g" || ev.code === "KeyG")) ||
+                      (ev.key === "F3" && !ev.meta && !ev.ctrl && !ev.alt))
+                  ) {
+                    return Msg.StepScriptFindMatch({ delta: ev.shift ? -1 : 1 });
+                  }
+                }
+                return tableHandler(ev);
+              };
+            })(),
             { preventDefault: true },
           ),
       HtmlSubscription.onDocument("pointerup", () => Msg.DocumentPointerUp()),

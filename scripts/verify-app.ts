@@ -13,6 +13,8 @@ import {
 } from "../src/app/passage-modal";
 import { computeEditorIntelliSense, lineStartOffset, resolveRawRefPreview } from "../src/app/script-drawer";
 import { buildOmniEntries } from "../src/app/omnibox";
+import { rawEditorHistory } from "../src/app/script-find-mc";
+import { refAtTextOffset } from "../src/app/script-overlay";
 import { applyAllGuideFixes, applyGuideFix, guideDocumentDiagnostics } from "../src/core/guide";
 import { ensureStudyTools } from "../src/study-tools-loader";
 import { summarizeDiffHunks } from "../src/core/diff";
@@ -20,13 +22,19 @@ import { findAllMatches, replaceAllMatches, replaceMatchAt } from "../src/core/f
 import {
   addCursorVertical,
   addNextOccurrence,
+  applyDeleteLines,
+  applyDuplicateLines,
+  applyInsertLine,
+  applyMoveLines,
   applyMultiDelete,
   applyMultiEnter,
   applyMultiIndent,
   applyMultiInsert,
   applyMultiMoveLines,
+  applyToggleLineComment,
   buildLineCursorMap,
   copyMultiCursorText,
+  EditorHistory,
   moveMultiCursors,
   selectAllOccurrences,
   splitSelectionIntoLineEnds,
@@ -2050,6 +2058,234 @@ assert(
   assert(
     stampStatementLineDateInSource(ambigRaw, 4, "2026-12-18") === ambigRaw,
     "Ambiguous numeric slash date 04/05/2026 is not silently auto-converted",
+  );
+}
+
+// ---------------------------------------------------------------------------
+// 11. VS Code Raw .leaf line/cursor transforms, Undo/Redo, Find handoff & @ref F12
+// ---------------------------------------------------------------------------
+{
+  const linesDoc = ["@ROM.8.1", "  mark gold #grace", '  note "No condemnation"', "@ROM.8.28", "  mark blue"].join("\n");
+
+  // Opt+Down / Opt+Up moves line cleanly & keeps caret column
+  const mvDown = applyMoveLines(linesDoc, [{ anchor: lineStartOffset(linesDoc, 2) + 4, head: lineStartOffset(linesDoc, 2) + 4 }], 1);
+  assert(
+    mvDown.text.split("\n")[1] === '  note "No condemnation"' &&
+      mvDown.text.split("\n")[2] === "  mark gold #grace" &&
+      mvDown.text.slice(mvDown.cursors[0].head, mvDown.cursors[0].head + 2) === "rk",
+    "applyMoveLines(+1) swaps line down and preserves exact caret column",
+  );
+  const mvBackUp = applyMoveLines(mvDown.text, mvDown.cursors, -1);
+  assert(mvBackUp.text === linesDoc, "applyMoveLines(-1) moves line back up cleanly");
+  const mvTopNoop = applyMoveLines(linesDoc, [{ anchor: 0, head: 0 }], -1);
+  assert(mvTopNoop.text === linesDoc, "applyMoveLines(-1) at line 1 is a clean no-op");
+
+  // Multi-line selection ending at col 0 of next line (full line + "\n") moves ONLY the selected block
+  const selLine2Full = { anchor: lineStartOffset(linesDoc, 2), head: lineStartOffset(linesDoc, 3) };
+  const mvFullLine = applyMoveLines(linesDoc, [selLine2Full], 1);
+  assert(
+    mvFullLine.text.split("\n")[2] === "  mark gold #grace" &&
+      mvFullLine.text.slice(mvFullLine.cursors[0].anchor, mvFullLine.cursors[0].head) === "  mark gold #grace\n",
+    "applyMoveLines preserves full-line trailing-newline selection without pulling the next line",
+  );
+
+  // Shift+Opt+Down / Up duplicates line & lands selection on the new copy (Down) or upper copy (Up)
+  const dupDown = applyDuplicateLines(linesDoc, [{ anchor: lineStartOffset(linesDoc, 2) + 2, head: lineStartOffset(linesDoc, 2) + 6 }], 1);
+  assert(
+    dupDown.text.split("\n")[1] === "  mark gold #grace" &&
+      dupDown.text.split("\n")[2] === "  mark gold #grace" &&
+      dupDown.cursors[0].anchor === lineStartOffset(dupDown.text, 3) + 2,
+    "applyDuplicateLines(+1) clones line below and shifts selection onto lower copy",
+  );
+  const dupUp = applyDuplicateLines(linesDoc, [{ anchor: lineStartOffset(linesDoc, 2) + 2, head: lineStartOffset(linesDoc, 2) + 6 }], -1);
+  assert(
+    dupUp.text.split("\n").length === 6 && dupUp.cursors[0].anchor === lineStartOffset(dupUp.text, 2) + 2,
+    "applyDuplicateLines(-1) clones line above and keeps selection on upper copy",
+  );
+
+  // Cmd+Shift+K deletes touched line(s)
+  const delLine = applyDeleteLines(linesDoc, [{ anchor: lineStartOffset(linesDoc, 2) + 5, head: lineStartOffset(linesDoc, 2) + 5 }]);
+  assert(
+    !delLine.text.includes("mark gold") && delLine.text.split("\n").length === 4,
+    "applyDeleteLines removes active line cleanly",
+  );
+
+  // Cmd+/ toggles `# ` comment (respecting `.leaf` `#tag` vs `# comment` space rule)
+  const cmtBlock = applyToggleLineComment(linesDoc, [{ anchor: 0, head: lineStartOffset(linesDoc, 2) + 8 }]);
+  assert(
+    cmtBlock.text.startsWith("# @ROM.8.1\n#   mark gold #grace\n"),
+    `applyToggleLineComment comments mixed-indent block at minIndent (got ${JSON.stringify(cmtBlock.text)})`,
+  );
+  const uncmtBlock = applyToggleLineComment(cmtBlock.text, cmtBlock.cursors);
+  assert(uncmtBlock.text === linesDoc, "applyToggleLineComment round-trips cleanly back to original");
+  const tagLine = "  #grace";
+  const cmtTagLine = applyToggleLineComment(tagLine, [{ anchor: 2, head: 2 }]);
+  assert(cmtTagLine.text === "  # #grace", "applyToggleLineComment never treats a bare #tag as a comment");
+
+  // Cmd+Enter / Cmd+Shift+Enter opens indented line below / above without splitting mid-line
+  const insBelow = applyInsertLine(linesDoc, [{ anchor: lineStartOffset(linesDoc, 3) + 10, head: lineStartOffset(linesDoc, 3) + 10 }], false);
+  assert(
+    insBelow.text.split("\n")[2] === '  note "No condemnation"' &&
+      insBelow.text.split("\n")[3] === "  " &&
+      insBelow.cursors[0].head === lineStartOffset(insBelow.text, 4) + 2,
+    "applyInsertLine(below) opens an indented line below without splitting current line",
+  );
+  const insAbove = applyInsertLine(linesDoc, [{ anchor: lineStartOffset(linesDoc, 3) + 10, head: lineStartOffset(linesDoc, 3) + 10 }], true);
+  assert(
+    insAbove.text.split("\n")[2] === "  " && insAbove.text.split("\n")[3] === '  note "No condemnation"',
+    "applyInsertLine(above) opens an indented line above",
+  );
+
+  // Cmd+] / Cmd+[ forceLine indent & outdent from mid-line
+  const fInd = applyMultiIndent("  mark gold", [{ anchor: 5, head: 5 }], false, true);
+  assert(fInd.text === "    mark gold" && fInd.cursors[0].head === 7, "applyMultiIndent(forceLine) indents whole line from mid-line");
+  const fOut = applyMultiIndent(fInd.text, fInd.cursors, true, true);
+  assert(fOut.text === "  mark gold" && fOut.cursors[0].head === 5, "applyMultiIndent(outdent) restores indentation and caret");
+
+  // Multi-cursor Cmd+Up / Cmd+Down jumps to BOF / EOF
+  const bofMove = moveMultiCursors("a\nb\nc", [{ anchor: 2, head: 2 }, { anchor: 4, head: 4 }], "ArrowUp", {
+    shift: false,
+    word: false,
+    lineBoundary: true,
+  });
+  assert(bofMove.length === 1 && bofMove[0].head === 0, "Cmd+Up in multi-cursor mode jumps cleanly to BOF");
+  const eofMove = moveMultiCursors("a\nb\nc", [{ anchor: 0, head: 0 }, { anchor: 2, head: 2 }], "ArrowDown", {
+    shift: false,
+    word: false,
+    lineBoundary: true,
+  });
+  assert(eofMove.length === 1 && eofMove[0].head === 5, "Cmd+Down in multi-cursor mode jumps cleanly to EOF");
+
+  // refAtTextOffset resolves @REF, [[REF]], and bare refs while ignoring prose
+  assert(refAtTextOffset("@ROM.8.28\n  xref -> ISA.53.5\n  note \"See [[MAT.6.33]]\"", 3) === "ROM.8.28", "refAtTextOffset resolves @REF");
+  assert(refAtTextOffset("@ROM.8.28\n  xref -> ISA.53.5\n  note \"See [[MAT.6.33]]\"", 22) === "ISA.53.5", "refAtTextOffset resolves bare xref ref");
+  assert(refAtTextOffset("@ROM.8.28\n  xref -> ISA.53.5\n  note \"See [[MAT.6.33]]\"", 45) === "MAT.6.33", "refAtTextOffset resolves [[REF]]");
+  assert(refAtTextOffset("  mark gold #grace", 4) === null, "refAtTextOffset returns null on non-ref tokens");
+
+  // Pure EditorHistory coalescing + divergence guard
+  const hist = new EditorHistory();
+  hist.record({
+    beforeSource: "a",
+    afterSource: "ab",
+    beforeActiveText: "a",
+    afterActiveText: "ab",
+    scopeKey: "all",
+    beforeCursors: [{ anchor: 1, head: 1 }],
+    afterCursors: [{ anchor: 2, head: 2 }],
+    timestampMs: 1000,
+    kind: "insert",
+  });
+  hist.record({
+    beforeSource: "ab",
+    afterSource: "abc",
+    beforeActiveText: "ab",
+    afterActiveText: "abc",
+    scopeKey: "all",
+    beforeCursors: [{ anchor: 2, head: 2 }],
+    afterCursors: [{ anchor: 3, head: 3 }],
+    timestampMs: 1200,
+    kind: "insert",
+  });
+  const u1 = hist.undo("abc", "abc");
+  assert(u1?.beforeSource === "a", "EditorHistory coalesces rapid single-char typing into one undo step");
+  const r1 = hist.redo("a", "a");
+  assert(r1?.afterSource === "abc", "EditorHistory redo restores coalesced edit");
+  assert(hist.undo("externally-changed", "externally-changed") === null, "EditorHistory refuses to overwrite externally diverged source");
+
+  // Full App.update integration: line moves, Enter auto-date + indent, Cmd+Z / Cmd+Shift+Z, Cmd+A, F12, Find Esc/Cmd+G, non-blocking ref spans
+  rawEditorHistory.clear();
+  const rawShortBase = {
+    ...step(booted.model, { _tag: "SetViewMode", mode: "raw" }).model,
+    source: "by human:dylan\n\n@ROM.8.1\n  mark gold\n  note \"Grace\"\n\n@ROM.8.28\n  mark blue\n",
+    scriptScope: "all" as const,
+    chapterEditorDraft: null,
+    editorFocused: true,
+    editorCursors: [],
+  };
+  // Highlight layer renders non-blocking data-raw-ref spans instead of hijacking <a> links
+  const rawStageJson = JSON.stringify(App.view(rawShortBase, {}));
+  assert(
+    rawStageJson.includes('"data-raw-ref":"ROM.8.1"') && !rawStageJson.includes('"href":"/?ref=ROM.8.1"'),
+    "Raw highlight layer must render non-blocking data-raw-ref spans so plain clicks place the caret on @REF",
+  );
+  // Move line down -> Undo -> Redo
+  const line4Pos = lineStartOffset(rawShortBase.source, 4) + 2;
+  const movedInApp = step(rawShortBase, { _tag: "EditorMoveLines", direction: 1, selStart: line4Pos, selEnd: line4Pos }).model;
+  assert(
+    movedInApp.source.split("\n")[3] === '  note "Grace"' && movedInApp.source.split("\n")[4] === "  mark gold",
+    "EditorMoveLines swaps lines inside App state",
+  );
+  const undoneMove = step(movedInApp, { _tag: "EditorUndo" }).model;
+  assert(undoneMove.source === rawShortBase.source, "EditorUndo reverts programmatic EditorMoveLines cleanly");
+  const redoneMove = step(undoneMove, { _tag: "EditorRedo" }).model;
+  assert(redoneMove.source === movedInApp.source, "EditorRedo replays EditorMoveLines cleanly");
+
+  // Scoped chapter EditorInsertLine (whitespace-only trailing line) -> EditorUndo works cleanly
+  const chapRaw = {
+    ...rawShortBase,
+    currentChapter: "ROM.8",
+    scriptScope: "chapter" as const,
+    chapterEditorDraft: null,
+  };
+  const chapIns = step(chapRaw, { _tag: "EditorInsertLine", above: false, selStart: 12, selEnd: 12 }).model;
+  assert(
+    Boolean(chapIns.chapterEditorDraft && chapIns.chapterEditorDraft.text.includes("\n  \n")),
+    "EditorInsertLine in chapter scope keeps newly opened indented line in chapterEditorDraft",
+  );
+  const chapUndo = step(chapIns, { _tag: "EditorUndo" }).model;
+  assert(
+    Boolean(chapUndo.chapterEditorDraft && !chapUndo.chapterEditorDraft.text.includes("\n  \n")),
+    "EditorUndo in chapter scope restores pre-edit chapterEditorDraft cleanly",
+  );
+
+  // EditorNewline preserves auto-date stamping AND 2-space block indentation
+  const nlSrc = 'by human:dylan\n\n@ROM.8.28\n  note "Auto indent test"';
+  const nlModel = { ...rawShortBase, source: nlSrc };
+  const afterNl = step(nlModel, { _tag: "EditorNewline", selStart: nlSrc.length, selEnd: nlSrc.length }).model;
+  assert(
+    /note "Auto indent test" \[date \d{4}-\d{2}-\d{2}\]\n  $/.test(afterNl.source) &&
+      afterNl.editorCursor === afterNl.source.length,
+    `EditorNewline must stamp date and inherit 2-space indent (got ${JSON.stringify(afterNl.source)})`,
+  );
+
+  // EditorSelectAll clears active multi-cursors cleanly
+  const mcBeforeSelectAll = step(rawShortBase, {
+    _tag: "ToggleMultiCursorAt",
+    offset: lineStartOffset(rawShortBase.source, 5),
+    prevAnchor: lineStartOffset(rawShortBase.source, 4),
+    prevHead: lineStartOffset(rawShortBase.source, 4),
+  }).model;
+  assert(mcBeforeSelectAll.editorCursors.length === 2, "Setup: 2 cursors active");
+  const afterSelAll = step(mcBeforeSelectAll, { _tag: "EditorSelectAll" }).model;
+  assert(
+    afterSelAll.editorCursors.length === 0 && afterSelAll.editorCursor === rawShortBase.source.length,
+    "EditorSelectAll clears multi-cursors and selects full active text",
+  );
+
+  // F12 EditorOpenRefAtCursor jumps to Reader at the ref under caret
+  const refOffset = rawShortBase.source.indexOf("@ROM.8.28") + 3;
+  const f12Jumped = step(rawShortBase, { _tag: "EditorOpenRefAtCursor", offset: refOffset }).model;
+  assert(
+    f12Jumped.viewMode === "reader" && f12Jumped.currentChapter === "ROM.8",
+    "EditorOpenRefAtCursor (F12) opens the ref under caret in Reader",
+  );
+
+  // CloseScriptFind selects active Find match in editor, and StepScriptFindMatch (Cmd+G) steps while Find is closed
+  const findSetup = step(
+    step(rawShortBase, { _tag: "OpenScriptFind", withReplace: false }).model,
+    { _tag: "SetScriptFindQuery", value: "mark" },
+  ).model;
+  const closedKeepMatch = step(findSetup, { _tag: "CloseScriptFind" }).model;
+  const firstMarkEnd = rawShortBase.source.indexOf("mark") + 4;
+  assert(
+    !closedKeepMatch.findOpen && closedKeepMatch.editorCursor === firstMarkEnd,
+    `CloseScriptFind must keep active match selected in editor (expected cursor ${firstMarkEnd}, got ${closedKeepMatch.editorCursor})`,
+  );
+  const steppedClosed = step(closedKeepMatch, { _tag: "StepScriptFindMatch", delta: 1 }).model;
+  const secondMarkEnd = rawShortBase.source.indexOf("mark", firstMarkEnd) + 4;
+  assert(
+    !steppedClosed.findOpen && steppedClosed.editorCursor === secondMarkEnd,
+    `StepScriptFindMatch (Cmd+G) when Find is closed must jump & select next match (expected ${secondMarkEnd}, got ${steppedClosed.editorCursor})`,
   );
 }
 

@@ -1,11 +1,12 @@
 import type { View } from "effect/ui";
 import type { Html } from "effect/ui/html";
-import { expandRefToVerses, humanRefLabel, parseRef, type Translation } from "../core/bible";
+import { expandRefToVerses, humanRefLabel, parseRef, splitTextWithAtRefs, type Translation } from "../core/bible";
 import type { FindMatch } from "../core/find-replace";
 import type { LineCursorOverlay } from "../core/multi-cursor";
+import { formatShortcutCombo } from "../core/shortcuts";
 import { VERSE_BY_REF } from "../demo-provider";
 import type { HighlightToken } from "../study-tools-types";
-import { type Model, type Msg, renderRefLink, renderTextWithAtRefs } from "./def";
+import { type Model, type Msg, resolveLoadedChapterForRef } from "./def";
 
 export interface CaretAnchorPos {
   readonly left: number;
@@ -187,6 +188,95 @@ export function resolveRawRefPreview(
   };
 }
 
+/**
+ * O(log N) hit-test against `.code-hl-layer` lines so hover preview and `Cmd+Click`
+ * navigation work while `<textarea class="code-raw-layer">` receives 100% of plain
+ * clicks, double-clicks, drags, and `Opt+Click` multi-cursor placement.
+ */
+export function findRawRefAtPoint(x: number, y: number): string | null {
+  if (typeof document === "undefined") return null;
+  const hl = document.querySelector<HTMLElement>(".raw-editor-host .code-hl-layer");
+  if (!hl) return null;
+  const rows = hl.querySelectorAll<HTMLElement>(".code-line");
+  if (rows.length === 0) return null;
+  let lo = 0;
+  let hi = rows.length - 1;
+  let hitRow: HTMLElement | null = null;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const rect = rows[mid].getBoundingClientRect();
+    if (y < rect.top - 1) {
+      hi = mid - 1;
+    } else if (y > rect.bottom + 1) {
+      lo = mid + 1;
+    } else {
+      hitRow = rows[mid];
+      break;
+    }
+  }
+  if (!hitRow) return null;
+  const refs = hitRow.querySelectorAll<HTMLElement>("[data-raw-ref]");
+  for (let i = 0; i < refs.length; i++) {
+    const el = refs[i];
+    const rects = el.getClientRects();
+    for (let j = 0; j < rects.length; j++) {
+      const r = rects[j];
+      if (x >= r.left - 1 && x <= r.right + 1 && y >= r.top - 1 && y <= r.bottom + 1) {
+        return el.dataset.rawRef ?? null;
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Resolves a canonical Bible reference touching `offset` (for `F12` and `Cmd+Click` fallback)
+ * by delegating validation to Rust WASM `parseRef`.
+ */
+export function refAtTextOffset(text: string, offset: number): string | null {
+  if (!text) return null;
+  const pos = Math.max(0, Math.min(text.length, Math.floor(offset)));
+  const lineStart = Math.max(0, text.lastIndexOf("\n", Math.max(0, pos - 1)) + 1);
+  const lineEndRaw = text.indexOf("\n", pos);
+  const lineEnd = lineEndRaw < 0 ? text.length : lineEndRaw;
+  const line = text.slice(lineStart, lineEnd);
+  const col = pos - lineStart;
+
+  // 1. Check enclosing `[[...]]` wiki-ref on the current line
+  const openWl = line.lastIndexOf("[[", col);
+  if (openWl !== -1) {
+    const closeWl = line.indexOf("]]", openWl + 2);
+    if (closeWl !== -1 && col <= closeWl + 2) {
+      const parsed = parseRef(line.slice(openWl + 2, closeWl).trim());
+      if (parsed) return parsed.canonical;
+    }
+  }
+
+  // 2. Check contiguous `@REF` or bare `BOOK.CH.V` token touching `col`
+  const isRefTokChar = (ch: string): boolean => /[A-Za-z0-9@.:-]/.test(ch);
+  let s = col;
+  let e = col;
+  if (s < line.length && isRefTokChar(line[s])) {
+    while (s > 0 && isRefTokChar(line[s - 1])) s--;
+    while (e < line.length && isRefTokChar(line[e])) e++;
+  } else if (s > 0 && isRefTokChar(line[s - 1])) {
+    s--;
+    while (s > 0 && isRefTokChar(line[s - 1])) s--;
+  } else {
+    return null;
+  }
+  let candidate = line.slice(s, e);
+  const hasAt = candidate.startsWith("@");
+  if (hasAt) candidate = candidate.slice(1);
+  candidate = candidate.replace(/[.,;:!?)\]]+$/, "");
+  if (!candidate) return null;
+  // Bare tokens without `@` or `[[...]]` must be canonical `BOOK.CH...` refs (so `.leaf`
+  // keywords like `mark` or English words like `job` never false-match book names).
+  if (!hasAt && !/^[1-3]?[A-Z]{2,3}\.\d+/.test(candidate)) return null;
+  const parsed = parseRef(candidate);
+  return parsed ? parsed.canonical : null;
+}
+
 export function renderRawRefHoverPopover(h: Html.H<Msg>, model: Model) {
   const hover = model.rawRefHover;
   if (!hover || model.viewMode !== "raw" || model.editorCursors.length > 1) return null;
@@ -209,7 +299,10 @@ export function renderRawRefHoverPopover(h: Html.H<Msg>, model: Model) {
     .children(
       h.div.class("raw-ref-hover-head").children(
         h.span.class("raw-ref-hover-ref").children(preview.label),
-        h.span.class("raw-ref-hover-tr").children(preview.translation),
+        h.span.class("raw-ref-hover-meta").children(
+          h.span.class("raw-ref-hover-hint").children(`${formatShortcutCombo("mod+Click")}`),
+          h.span.class("raw-ref-hover-tr").children(preview.translation),
+        ),
       ),
       h.div.class("raw-ref-hover-body").children(
         ...(preview.verses.length > 0
@@ -266,10 +359,49 @@ export function buildLineMatchMap(
   return byLine;
 }
 
+function renderRawCodeRefSpan(
+  h: Html.H<Msg>,
+  key: string,
+  canon: string,
+  label: string,
+  cls: string,
+  modActiveRef: string | null,
+) {
+  const loaded = resolveLoadedChapterForRef(canon) !== null;
+  return h.span
+    .key(key)
+    .class(cls, !loaded && "is-unloaded", modActiveRef === canon && "is-mod-active")
+    .attr("data-raw-ref", canon)
+    .children(label);
+}
+
+function renderRawAtRefSpans(
+  h: Html.H<Msg>,
+  text: string,
+  keyPrefix: string,
+  modActiveRef: string | null,
+): Array<View.Content<Msg>> {
+  const segs = splitTextWithAtRefs(text);
+  if (segs.length === 1 && segs[0].kind === "text") return [h.text(text)];
+  return segs.map((seg, i) =>
+    seg.kind === "text"
+      ? h.text(seg.text)
+      : renderRawCodeRefSpan(
+          h,
+          `${keyPrefix}:${i}:${seg.canonical}`,
+          seg.canonical,
+          seg.text,
+          "tok-anchor-link",
+          modActiveRef,
+        ),
+  );
+}
+
 function renderScriptStringToken(
   h: Html.H<Msg>,
   text: string,
   keyPrefix: string,
+  modActiveRef: string | null,
 ): Array<View.Content<Msg>> {
   if (!text.includes("[[") && !text.includes("@")) return [h.text(text)];
   const parts: Array<View.Content<Msg>> = [];
@@ -279,18 +411,14 @@ function renderScriptStringToken(
   while ((m = re.exec(text)) !== null) {
     const start = m.index;
     if (start > last) {
-      parts.push(
-        ...renderTextWithAtRefs(h, text.slice(last, start), `${keyPrefix}:a:${last}`, "tok-anchor-link", true),
-      );
+      parts.push(...renderRawAtRefSpans(h, text.slice(last, start), `${keyPrefix}:a:${last}`, modActiveRef));
     }
     const inner = m[1];
     const parsed = parseRef(inner);
     if (parsed) {
       parts.push(
         h.text("[["),
-        renderRefLink(h, `${keyPrefix}:w:${start}`, parsed.canonical, inner, "tok-ref-link", {
-          hoverPreview: true,
-        }),
+        renderRawCodeRefSpan(h, `${keyPrefix}:w:${start}`, parsed.canonical, inner, "tok-ref-link", modActiveRef),
         h.text("]]"),
       );
     } else {
@@ -299,7 +427,7 @@ function renderScriptStringToken(
     last = start + m[0].length;
   }
   if (last < text.length) {
-    parts.push(...renderTextWithAtRefs(h, text.slice(last), `${keyPrefix}:a:${last}`, "tok-anchor-link", true));
+    parts.push(...renderRawAtRefSpans(h, text.slice(last), `${keyPrefix}:a:${last}`, modActiveRef));
   }
   return parts;
 }
@@ -381,15 +509,14 @@ export function renderCodeHighlightLayer(
   h: Html.H<Msg>,
   tokenLines: ReadonlyArray<readonly HighlightToken[]>,
   guideKey: string,
+  modActiveRef: string | null = null,
   lineMatchesByLine: ReadonlyMap<number, readonly LineMatchSpan[]> | null = null,
   lineCursorsByLine: ReadonlyMap<number, LineCursorOverlay> | null = null,
 ) {
   const guideLines = guideKey ? new Set(guideKey.split(",").map(Number)) : null;
-  let lineOffset = 0;
   return h.pre.class("code-hl-layer").children(
     ...tokenLines.flatMap((lineToks, li) => {
       const lineNum = li + 1;
-      const curLineStart = lineOffset;
       const lineMatches = lineMatchesByLine?.get(lineNum) ?? null;
       const lineCursors = lineCursorsByLine?.get(lineNum) ?? null;
       let col = 0;
@@ -423,26 +550,26 @@ export function renderCodeHighlightLayer(
               if (tok.kind === "anchor" && tok.text.startsWith("@")) {
                 const parsedAnchor = parseRef(tok.text.slice(1));
                 if (parsedAnchor) {
-                  return renderRefLink(
+                  return renderRawCodeRefSpan(
                     h,
                     `t:${li}:${ti}`,
                     parsedAnchor.canonical,
                     tok.text,
                     "tok-anchor tok-anchor-link",
-                    { altClickOffset: curLineStart + tokEnd, hoverPreview: true },
+                    modActiveRef,
                   );
                 }
               }
               if (tok.kind === "ref") {
                 const parsedRef = parseRef(tok.text);
                 if (parsedRef) {
-                  return renderRefLink(
+                  return renderRawCodeRefSpan(
                     h,
                     `t:${li}:${ti}`,
                     parsedRef.canonical,
                     tok.text,
                     "tok-ref tok-ref-link",
-                    { altClickOffset: curLineStart + tokEnd, hoverPreview: true },
+                    modActiveRef,
                   );
                 }
               }
@@ -450,7 +577,7 @@ export function renderCodeHighlightLayer(
                 return h.span
                   .key(`t:${li}:${ti}`)
                   .class("tok-string")
-                  .children(...renderScriptStringToken(h, tok.text, `ts:${li}:${ti}`));
+                  .children(...renderScriptStringToken(h, tok.text, `ts:${li}:${ti}`, modActiveRef));
               }
               return h.span.key(`t:${li}:${ti}`).class(`tok-${tok.kind}`).children(tok.text);
             })
@@ -463,7 +590,6 @@ export function renderCodeHighlightLayer(
             .attr("aria-hidden", "true"),
         );
       }
-      lineOffset += col + 1;
       const row = h.span
         .key(`ln:${li}`)
         .class(

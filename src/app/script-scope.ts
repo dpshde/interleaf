@@ -4,6 +4,8 @@ import {
   extractChapterScript,
   spliceBookScript,
   spliceChapterScript,
+  stampStatementLineDateInSource,
+  todayIsoDate,
 } from "../core/parser";
 import {
   type AppCmd,
@@ -14,6 +16,67 @@ import {
   persistSourceCmds,
   type ScriptScope,
 } from "./def";
+
+const userClearedDateLines = new Set<string>();
+
+/**
+ * Remembers when a user explicitly removes `[date YYYY-MM-DD]` from a line so
+ * subsequent Enter presses never fight their manual override.
+ */
+export function trackUserDateRemoval(prevActive: string, nextValue: string, cursor: number): void {
+  if (nextValue.length >= prevActive.length) return;
+  const prevLineStart = Math.max(0, prevActive.lastIndexOf("\n", Math.max(0, cursor) - 1) + 1);
+  const prevLineEndRaw = prevActive.indexOf("\n", prevLineStart);
+  const prevLine = prevActive.slice(prevLineStart, prevLineEndRaw < 0 ? prevActive.length : prevLineEndRaw);
+  const nextLineStart = Math.max(0, nextValue.lastIndexOf("\n", Math.max(0, cursor) - 1) + 1);
+  const nextLineEndRaw = nextValue.indexOf("\n", nextLineStart);
+  const nextLine = nextValue.slice(nextLineStart, nextLineEndRaw < 0 ? nextValue.length : nextLineEndRaw);
+  if (/\bdate\s+\d{4}-\d{2}-\d{2}\b/.test(prevLine) && !/\bdate\s+\d{4}-\d{2}-\d{2}\b/.test(nextLine)) {
+    const keyTrimmed = nextLine.trim();
+    if (!keyTrimmed) return;
+    let clearedLineNum = 1;
+    for (let i = 0; i < nextLineStart; i++) {
+      if (nextValue.charCodeAt(i) === 10) clearedLineNum++;
+    }
+    const keyLine = `${clearedLineNum}:${keyTrimmed}`;
+    if (userClearedDateLines.size >= 64) {
+      const oldest = userClearedDateLines.values().next().value;
+      if (oldest !== undefined) userClearedDateLines.delete(oldest);
+    }
+    userClearedDateLines.add(keyLine);
+  }
+}
+
+/**
+ * Auto-stamps `[date YYYY-MM-DD]` on the line immediately before `lineBreakOffset`
+ * when finishing a valid statement line at EOL (unless already dated or manually cleared).
+ */
+export function stampLineBeforeNewlineIfEligible(
+  textWithNewline: string,
+  prevActive: string,
+  lineBreakOffset: number,
+): { readonly text: string; readonly delta: number; readonly stamped: boolean } {
+  const nextNlRaw = prevActive.indexOf("\n", lineBreakOffset);
+  const nextNl = nextNlRaw < 0 ? prevActive.length : nextNlRaw;
+  if (prevActive.slice(lineBreakOffset, nextNl).trim().length !== 0) {
+    return { text: textWithNewline, delta: 0, stamped: false };
+  }
+  const prevNl = prevActive.lastIndexOf("\n", lineBreakOffset - 1);
+  const lineStart = prevNl < 0 ? 0 : prevNl + 1;
+  const finishedLine = prevActive.slice(lineStart, lineBreakOffset).trim();
+  let lineNum = 1;
+  for (let i = 0; i < lineBreakOffset; i++) {
+    if (textWithNewline.charCodeAt(i) === 10) lineNum++;
+  }
+  if (!finishedLine || userClearedDateLines.has(`${lineNum}:${finishedLine}`)) {
+    return { text: textWithNewline, delta: 0, stamped: false };
+  }
+  const stamped = stampStatementLineDateInSource(textWithNewline, lineNum, todayIsoDate());
+  if (stamped === textWithNewline) {
+    return { text: textWithNewline, delta: 0, stamped: false };
+  }
+  return { text: stamped, delta: stamped.length - textWithNewline.length, stamped: true };
+}
 
 export function currentBookCode(chapterRef: string): string {
   return chapterRef.split(".")[0]?.trim().toUpperCase() ?? "";

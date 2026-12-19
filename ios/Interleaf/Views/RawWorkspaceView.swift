@@ -297,6 +297,34 @@ struct RawWorkspaceView: View {
                     findActiveIndex: safeFindIdx,
                     onOpenRef: { canonicalRef in
                         store.openRefFromRaw(canonicalRef)
+                    },
+                    onOpenFind: { withReplace in
+                        withAnimation(.easeOut(duration: 0.16)) {
+                            store.rawScope = .all
+                            findOpen = true
+                            if withReplace { findReplaceExpanded = true }
+                            findNotice = nil
+                        }
+                        DispatchQueue.main.async {
+                            findFocus = withReplace && !findQuery.isEmpty ? .replace : .query
+                        }
+                    },
+                    onStepFind: { delta in
+                        guard !findQuery.isEmpty else { return }
+                        let res = ScriptFindReplaceEngine.findAll(
+                            in: activeText,
+                            query: findQuery,
+                            caseSensitive: findCaseSensitive,
+                            wholeWord: findWholeWord,
+                            useRegex: findUseRegex
+                        )
+                        stepFindMatch(delta: delta, matches: res.matches)
+                    },
+                    onFormat: {
+                        InterleafHaptics.tap()
+                        store.formatSource()
+                        syncChapterDraft(force: true)
+                        jumpForOrderMode(store.orderMode)
                     }
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1474,46 +1502,357 @@ private struct ScriptKeywordLegendBar: View {
     }
 }
 
+/// Pure UTF-16 line-ledger buffer transforms for hardware-keyboard VS Code parity in iOS Raw `.leaf`
+/// (zero `.leaf` grammar or canon duplication — operates strictly on lines, indentation, and `# ` comments).
+enum LeafLineEditor {
+    struct EditResult: Equatable {
+        let text: String
+        let selection: NSRange
+    }
+
+    private static func lineStarts(in text: NSString) -> [Int] {
+        var starts = [0]
+        let len = text.length
+        for i in 0..<len where text.character(at: i) == 10 {
+            starts.append(i + 1)
+        }
+        return starts
+    }
+
+    private static func lineEnd(in text: NSString, starts: [Int], lineIdx: Int) -> Int {
+        lineIdx + 1 < starts.count ? starts[lineIdx + 1] - 1 : text.length
+    }
+
+    private static func lineCol(for offset: Int, starts: [Int]) -> (line: Int, col: Int) {
+        var lo = 0
+        var hi = starts.count - 1
+        while lo < hi {
+            let mid = (lo + hi + 1) >> 1
+            if starts[mid] <= offset { lo = mid } else { hi = mid - 1 }
+        }
+        return (lo, offset - starts[lo])
+    }
+
+    private static func touchedSpan(starts: [Int], selection: NSRange) -> (startLine: Int, endLine: Int, exclusiveEnd: Bool) {
+        let s = selection.location
+        let e = selection.location + selection.length
+        let startPos = lineCol(for: s, starts: starts)
+        let endPos = lineCol(for: e, starts: starts)
+        if selection.length > 0 && endPos.col == 0 && endPos.line > startPos.line {
+            return (startPos.line, endPos.line - 1, true)
+        }
+        return (startPos.line, endPos.line, false)
+    }
+
+    private static func offsetFor(text: NSString, starts: [Int], line: Int, col: Int) -> Int {
+        if line < 0 { return 0 }
+        if line >= starts.count { return text.length }
+        let maxCol = lineEnd(in: text, starts: starts, lineIdx: line) - starts[line]
+        return starts[line] + max(0, min(col, maxCol))
+    }
+
+    static func leadingIndent(of line: String) -> String {
+        var out = ""
+        for ch in line {
+            if ch == " " || ch == "\t" { out.append(ch) } else { break }
+        }
+        return out
+    }
+
+    static func moveLines(in raw: String, selection: NSRange, direction: Int) -> EditResult {
+        let ns = raw as NSString
+        let clampedLoc = max(0, min(selection.location, ns.length))
+        let clampedLen = max(0, min(selection.length, ns.length - clampedLoc))
+        let sel = NSRange(location: clampedLoc, length: clampedLen)
+        let starts = lineStarts(in: ns)
+        var lines = raw.components(separatedBy: "\n")
+        guard lines.count > 1 else { return EditResult(text: raw, selection: sel) }
+        let span = touchedSpan(starts: starts, selection: sel)
+        let shift: Int
+        if direction < 0 {
+            guard span.startLine > 0 else { return EditResult(text: raw, selection: sel) }
+            let above = lines[span.startLine - 1]
+            for i in span.startLine...span.endLine { lines[i - 1] = lines[i] }
+            lines[span.endLine] = above
+            shift = -1
+        } else {
+            guard span.endLine < lines.count - 1 else { return EditResult(text: raw, selection: sel) }
+            let below = lines[span.endLine + 1]
+            for i in stride(from: span.endLine, through: span.startLine, by: -1) { lines[i + 1] = lines[i] }
+            lines[span.startLine] = below
+            shift = 1
+        }
+        let next = lines.joined(separator: "\n")
+        let nextNS = next as NSString
+        let nextStarts = lineStarts(in: nextNS)
+        let sPos = lineCol(for: sel.location, starts: starts)
+        let ePos = lineCol(for: sel.location + sel.length, starts: starts)
+        let nextStart = offsetFor(text: nextNS, starts: nextStarts, line: sPos.line + shift, col: sPos.col)
+        let nextEnd: Int
+        if span.exclusiveEnd {
+            let nl = ePos.line + shift
+            nextEnd = nl >= nextStarts.count ? nextNS.length : offsetFor(text: nextNS, starts: nextStarts, line: nl, col: 0)
+        } else {
+            nextEnd = offsetFor(text: nextNS, starts: nextStarts, line: ePos.line + shift, col: ePos.col)
+        }
+        return EditResult(text: next, selection: NSRange(location: nextStart, length: max(0, nextEnd - nextStart)))
+    }
+
+    static func duplicateLines(in raw: String, selection: NSRange, direction: Int) -> EditResult {
+        let ns = raw as NSString
+        let clampedLoc = max(0, min(selection.location, ns.length))
+        let clampedLen = max(0, min(selection.length, ns.length - clampedLoc))
+        let sel = NSRange(location: clampedLoc, length: clampedLen)
+        let starts = lineStarts(in: ns)
+        var lines = raw.components(separatedBy: "\n")
+        let span = touchedSpan(starts: starts, selection: sel)
+        let slice = Array(lines[span.startLine...span.endLine])
+        lines.insert(contentsOf: slice, at: span.endLine + 1)
+        let next = lines.joined(separator: "\n")
+        let nextNS = next as NSString
+        let nextStarts = lineStarts(in: nextNS)
+        let shift = direction > 0 ? slice.count : 0
+        let sPos = lineCol(for: sel.location, starts: starts)
+        let ePos = lineCol(for: sel.location + sel.length, starts: starts)
+        let nextStart = offsetFor(text: nextNS, starts: nextStarts, line: sPos.line + shift, col: sPos.col)
+        let nextEnd: Int
+        if span.exclusiveEnd {
+            let nl = ePos.line + shift
+            nextEnd = nl >= nextStarts.count ? nextNS.length : offsetFor(text: nextNS, starts: nextStarts, line: nl, col: 0)
+        } else {
+            nextEnd = offsetFor(text: nextNS, starts: nextStarts, line: ePos.line + shift, col: ePos.col)
+        }
+        return EditResult(text: next, selection: NSRange(location: nextStart, length: max(0, nextEnd - nextStart)))
+    }
+
+    static func deleteLines(in raw: String, selection: NSRange) -> EditResult {
+        let ns = raw as NSString
+        let clampedLoc = max(0, min(selection.location, ns.length))
+        let clampedLen = max(0, min(selection.length, ns.length - clampedLoc))
+        let sel = NSRange(location: clampedLoc, length: clampedLen)
+        let starts = lineStarts(in: ns)
+        var lines = raw.components(separatedBy: "\n")
+        let span = touchedSpan(starts: starts, selection: sel)
+        let col = lineCol(for: sel.location + sel.length, starts: starts).col
+        lines.removeSubrange(span.startLine...span.endLine)
+        guard !lines.isEmpty else {
+            return EditResult(text: "", selection: NSRange(location: 0, length: 0))
+        }
+        let next = lines.joined(separator: "\n")
+        let nextNS = next as NSString
+        let nextStarts = lineStarts(in: nextNS)
+        let targetLine = min(span.startLine, lines.count - 1)
+        let pos = offsetFor(text: nextNS, starts: nextStarts, line: targetLine, col: col)
+        return EditResult(text: next, selection: NSRange(location: pos, length: 0))
+    }
+
+    static func toggleComment(in raw: String, selection: NSRange) -> EditResult {
+        let ns = raw as NSString
+        let clampedLoc = max(0, min(selection.location, ns.length))
+        let clampedLen = max(0, min(selection.length, ns.length - clampedLoc))
+        let sel = NSRange(location: clampedLoc, length: clampedLen)
+        let starts = lineStarts(in: ns)
+        var lines = raw.components(separatedBy: "\n")
+        let span = touchedSpan(starts: starts, selection: sel)
+        let allLines = Array(span.startLine...span.endLine)
+        let nonEmpty = allLines.filter { !lines[$0].trimmingCharacters(in: .whitespaces).isEmpty }
+        let targets = nonEmpty.isEmpty ? allLines : nonEmpty
+
+        func isCommented(_ line: String) -> Bool {
+            let trimmed = line.drop(while: { $0 == " " || $0 == "\t" })
+            guard trimmed.first == "#" else { return false }
+            let after = trimmed.dropFirst()
+            return after.isEmpty || after.first == " " || after.first == "\t"
+        }
+
+        let shouldUncomment = targets.allSatisfy { isCommented(lines[$0]) }
+        var editCol = Array(repeating: 0, count: lines.count)
+        var delta = Array(repeating: 0, count: lines.count)
+
+        if shouldUncomment {
+            for li in targets {
+                let indent = leadingIndent(of: lines[li])
+                let rest = String(lines[li].dropFirst(indent.count))
+                if rest.hasPrefix("# ") || rest.hasPrefix("#\t") {
+                    lines[li] = indent + String(rest.dropFirst(2))
+                    editCol[li] = (indent as NSString).length
+                    delta[li] = -2
+                } else if rest.hasPrefix("#") {
+                    lines[li] = indent + String(rest.dropFirst(1))
+                    editCol[li] = (indent as NSString).length
+                    delta[li] = -1
+                }
+            }
+        } else {
+            let minIndent = targets.map { (leadingIndent(of: lines[$0]) as NSString).length }.min() ?? 0
+            for li in targets {
+                let lineNS = lines[li] as NSString
+                let col = min(minIndent, lineNS.length)
+                lines[li] = lineNS.substring(to: col) + "# " + lineNS.substring(from: col)
+                editCol[li] = col
+                delta[li] = 2
+            }
+        }
+
+        let next = lines.joined(separator: "\n")
+        let nextNS = next as NSString
+        let nextStarts = lineStarts(in: nextNS)
+        func mapPos(_ off: Int, keepLeading: Bool) -> Int {
+            let p = lineCol(for: off, starts: starts)
+            let d = delta[p.line]
+            let ec = editCol[p.line]
+            var nc = p.col
+            if d > 0 {
+                if p.col > ec || (p.col == ec && !keepLeading) { nc = p.col + d }
+            } else if d < 0 {
+                if p.col > ec { nc = max(ec, p.col + d) }
+            }
+            return offsetFor(text: nextNS, starts: nextStarts, line: p.line, col: nc)
+        }
+        let nextStart = mapPos(sel.location, keepLeading: sel.length > 0)
+        let nextEnd = mapPos(sel.location + sel.length, keepLeading: false)
+        return EditResult(text: next, selection: NSRange(location: nextStart, length: max(0, nextEnd - nextStart)))
+    }
+
+    static func insertLine(in raw: String, selection: NSRange, above: Bool) -> EditResult {
+        let ns = raw as NSString
+        let clampedLoc = max(0, min(selection.location, ns.length))
+        let clampedLen = max(0, min(selection.length, ns.length - clampedLoc))
+        let sel = NSRange(location: clampedLoc, length: clampedLen)
+        let starts = lineStarts(in: ns)
+        var lines = raw.components(separatedBy: "\n")
+        let span = touchedSpan(starts: starts, selection: sel)
+        let refLine = above ? span.startLine : span.endLine
+        let indent = leadingIndent(of: lines[refLine])
+        let insertIdx = above ? refLine : refLine + 1
+        lines.insert(indent, at: insertIdx)
+        let next = lines.joined(separator: "\n")
+        let nextNS = next as NSString
+        let nextStarts = lineStarts(in: nextNS)
+        let pos = offsetFor(text: nextNS, starts: nextStarts, line: insertIdx, col: (indent as NSString).length)
+        return EditResult(text: next, selection: NSRange(location: pos, length: 0))
+    }
+
+    static func indentLines(in raw: String, selection: NSRange, outdent: Bool, forceLine: Bool) -> EditResult {
+        let ns = raw as NSString
+        let clampedLoc = max(0, min(selection.location, ns.length))
+        let clampedLen = max(0, min(selection.length, ns.length - clampedLoc))
+        let sel = NSRange(location: clampedLoc, length: clampedLen)
+        let starts = lineStarts(in: ns)
+        let sPos = lineCol(for: sel.location, starts: starts)
+        let ePos = lineCol(for: sel.location + sel.length, starts: starts)
+        if !outdent && !forceLine && sPos.line == ePos.line {
+            let next = ns.replacingCharacters(in: sel, with: "  ")
+            return EditResult(text: next, selection: NSRange(location: sel.location + 2, length: 0))
+        }
+        var lines = raw.components(separatedBy: "\n")
+        let span = touchedSpan(starts: starts, selection: sel)
+        var deltas = Array(repeating: 0, count: lines.count)
+        var changed = false
+        for li in span.startLine...span.endLine {
+            if outdent {
+                if lines[li].hasPrefix("  ") {
+                    lines[li] = String(lines[li].dropFirst(2))
+                    deltas[li] = -2
+                    changed = true
+                } else if lines[li].hasPrefix(" ") || lines[li].hasPrefix("\t") {
+                    lines[li] = String(lines[li].dropFirst(1))
+                    deltas[li] = -1
+                    changed = true
+                }
+            } else {
+                lines[li] = "  " + lines[li]
+                deltas[li] = 2
+                changed = true
+            }
+        }
+        guard changed else { return EditResult(text: raw, selection: sel) }
+        let next = lines.joined(separator: "\n")
+        let nextNS = next as NSString
+        let nextStarts = lineStarts(in: nextNS)
+        let nextStartCol = sel.length > 0 && sPos.col == 0 ? 0 : max(0, sPos.col + deltas[sPos.line])
+        let nextEndCol = max(0, ePos.col + deltas[ePos.line])
+        let nextStart = offsetFor(text: nextNS, starts: nextStarts, line: sPos.line, col: nextStartCol)
+        let nextEnd = offsetFor(text: nextNS, starts: nextStarts, line: ePos.line, col: nextEndCol)
+        return EditResult(text: next, selection: NSRange(location: nextStart, length: max(0, nextEnd - nextStart)))
+    }
+}
+
 /// Lightweight `UITextView` subclass that fires `onDidLayout` once UIKit assigns non-zero bounds
-/// so initial bottom-jump in Recent mode never races TextKit 2's first layout pass, and captures
-/// hardware-keyboard `Tab` / `Shift+Tab` (2-space indent) and `Option+Up` / `Option+Down` (move lines).
+/// and supports hardware-keyboard VS Code line shortcuts with native UndoManager integration.
 final class LeafTextView: UITextView {
     var onDidLayout: (() -> Void)?
-    var onTabIndent: ((_ outdent: Bool) -> Void)?
-    var onMoveLines: ((_ direction: Int) -> Void)?
+    var onCommand: ((EditorKeyAction) -> Void)?
 
-    override var keyCommands: [UIKeyCommand]? {
-        let indent = UIKeyCommand(input: "\t", modifierFlags: [], action: #selector(handleTabIndent))
-        indent.wantsPriorityOverSystemBehavior = true
-        let outdent = UIKeyCommand(input: "\t", modifierFlags: .shift, action: #selector(handleShiftTabOutdent))
-        outdent.wantsPriorityOverSystemBehavior = true
-        let moveUp = UIKeyCommand(input: UIKeyCommand.inputUpArrow, modifierFlags: .alternate, action: #selector(handleMoveLineUp))
-        moveUp.wantsPriorityOverSystemBehavior = true
-        let moveDown = UIKeyCommand(input: UIKeyCommand.inputDownArrow, modifierFlags: .alternate, action: #selector(handleMoveLineDown))
-        moveDown.wantsPriorityOverSystemBehavior = true
-        return [indent, outdent, moveUp, moveDown] + (super.keyCommands ?? [])
-    }
-
-    @objc private func handleTabIndent() {
-        onTabIndent?(false)
-    }
-
-    @objc private func handleShiftTabOutdent() {
-        onTabIndent?(true)
-    }
-
-    @objc private func handleMoveLineUp() {
-        onMoveLines?(-1)
-    }
-
-    @objc private func handleMoveLineDown() {
-        onMoveLines?(1)
+    enum EditorKeyAction {
+        case moveUp
+        case moveDown
+        case duplicateUp
+        case duplicateDown
+        case deleteLine
+        case toggleComment
+        case insertLineBelow
+        case insertLineAbove
+        case indent(outdent: Bool, forceLine: Bool)
+        case format
+        case openFind(withReplace: Bool)
+        case stepFind(delta: Int)
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
         onDidLayout?()
     }
+
+    override var keyCommands: [UIKeyCommand]? {
+        var cmds: [UIKeyCommand] = [
+            makeCommand(UIKeyCommand.inputUpArrow, .alternate, #selector(cmdMoveUp)),
+            makeCommand(UIKeyCommand.inputDownArrow, .alternate, #selector(cmdMoveDown)),
+            makeCommand(UIKeyCommand.inputUpArrow, [.alternate, .shift], #selector(cmdDupUp)),
+            makeCommand(UIKeyCommand.inputDownArrow, [.alternate, .shift], #selector(cmdDupDown)),
+            makeCommand("k", [.command, .shift], #selector(cmdDeleteLine)),
+            makeCommand("/", .command, #selector(cmdToggleComment)),
+            makeCommand("\r", .command, #selector(cmdInsertBelow)),
+            makeCommand("\r", [.command, .shift], #selector(cmdInsertAbove)),
+            makeCommand("\t", [], #selector(cmdIndent)),
+            makeCommand("\t", .shift, #selector(cmdOutdent)),
+            makeCommand("]", .command, #selector(cmdForceIndent)),
+            makeCommand("[", .command, #selector(cmdForceOutdent)),
+            makeCommand("f", [.alternate, .shift], #selector(cmdFormat)),
+            makeCommand("f", .command, #selector(cmdOpenFind)),
+            makeCommand("f", [.command, .alternate], #selector(cmdOpenReplace)),
+            makeCommand("g", .command, #selector(cmdFindNext)),
+            makeCommand("g", [.command, .shift], #selector(cmdFindPrev)),
+        ]
+        if let base = super.keyCommands {
+            cmds.append(contentsOf: base)
+        }
+        return cmds
+    }
+
+    private func makeCommand(_ input: String, _ modifiers: UIKeyModifierFlags, _ action: Selector) -> UIKeyCommand {
+        let cmd = UIKeyCommand(input: input, modifierFlags: modifiers, action: action)
+        cmd.wantsPriorityOverSystemBehavior = true
+        return cmd
+    }
+
+    @objc private func cmdMoveUp() { onCommand?(.moveUp) }
+    @objc private func cmdMoveDown() { onCommand?(.moveDown) }
+    @objc private func cmdDupUp() { onCommand?(.duplicateUp) }
+    @objc private func cmdDupDown() { onCommand?(.duplicateDown) }
+    @objc private func cmdDeleteLine() { onCommand?(.deleteLine) }
+    @objc private func cmdToggleComment() { onCommand?(.toggleComment) }
+    @objc private func cmdInsertBelow() { onCommand?(.insertLineBelow) }
+    @objc private func cmdInsertAbove() { onCommand?(.insertLineAbove) }
+    @objc private func cmdIndent() { onCommand?(.indent(outdent: false, forceLine: false)) }
+    @objc private func cmdOutdent() { onCommand?(.indent(outdent: true, forceLine: false)) }
+    @objc private func cmdForceIndent() { onCommand?(.indent(outdent: false, forceLine: true)) }
+    @objc private func cmdForceOutdent() { onCommand?(.indent(outdent: true, forceLine: true)) }
+    @objc private func cmdFormat() { onCommand?(.format) }
+    @objc private func cmdOpenFind() { onCommand?(.openFind(withReplace: false)) }
+    @objc private func cmdOpenReplace() { onCommand?(.openFind(withReplace: true)) }
+    @objc private func cmdFindNext() { onCommand?(.stepFind(delta: 1)) }
+    @objc private func cmdFindPrev() { onCommand?(.stepFind(delta: -1)) }
 }
 
 /// Live syntax-highlighted `UITextView` for editing `.leaf` plain text in `Helix Mono`
@@ -1530,6 +1869,9 @@ struct LeafSyntaxEditor: UIViewRepresentable {
     var findMatches: [NSRange] = []
     var findActiveIndex: Int = 0
     var onOpenRef: ((String) -> Void)? = nil
+    var onOpenFind: ((Bool) -> Void)? = nil
+    var onStepFind: ((Int) -> Void)? = nil
+    var onFormat: (() -> Void)? = nil
 
     static func moveLines(
         in text: String,
@@ -1636,13 +1978,9 @@ struct LeafSyntaxEditor: UIViewRepresentable {
         tv.onDidLayout = { [weak bridge] in
             bridge?.flushPendingEdgeScrollIfReady(animated: false)
         }
-        tv.onTabIndent = { [weak coordinator = context.coordinator, weak tv] outdent in
-            guard let coordinator, let tv else { return }
-            coordinator.applyTabIndent(outdent: outdent, in: tv)
-        }
-        tv.onMoveLines = { [weak coordinator = context.coordinator, weak tv] direction in
-            guard let coordinator, let tv else { return }
-            coordinator.applyMoveLines(direction: direction, in: tv)
+        tv.onCommand = { [weak coord = context.coordinator, weak tv] action in
+            guard let coord, let tv else { return }
+            coord.handleKeyAction(action, in: tv)
         }
 
         return tv
@@ -1655,13 +1993,9 @@ struct LeafSyntaxEditor: UIViewRepresentable {
         tv.onDidLayout = { [weak bridge] in
             bridge?.flushPendingEdgeScrollIfReady(animated: false)
         }
-        tv.onTabIndent = { [weak coordinator = context.coordinator, weak tv] outdent in
-            guard let coordinator, let tv else { return }
-            coordinator.applyTabIndent(outdent: outdent, in: tv)
-        }
-        tv.onMoveLines = { [weak coordinator = context.coordinator, weak tv] direction in
-            guard let coordinator, let tv else { return }
-            coordinator.applyMoveLines(direction: direction, in: tv)
+        tv.onCommand = { [weak coord = context.coordinator, weak tv] action in
+            guard let coord, let tv else { return }
+            coord.handleKeyAction(action, in: tv)
         }
         if tv.backgroundColor != palette.uiBg { tv.backgroundColor = palette.uiBg }
         if tv.tintColor != palette.uiAccent { tv.tintColor = palette.uiAccent }
@@ -1936,6 +2270,77 @@ struct LeafSyntaxEditor: UIViewRepresentable {
             parent.cursorUTF16 = clampedCaret
         }
 
+        func handleKeyAction(_ action: LeafTextView.EditorKeyAction, in tv: UITextView) {
+            switch action {
+            case .format:
+                parent.onFormat?()
+                return
+            case .openFind(let withReplace):
+                parent.onOpenFind?(withReplace)
+                return
+            case .stepFind(let delta):
+                parent.onStepFind?(delta)
+                return
+            default:
+                break
+            }
+            let raw = tv.text ?? ""
+            let sel = tv.selectedRange
+            let res: LeafLineEditor.EditResult
+            switch action {
+            case .moveUp:
+                res = LeafLineEditor.moveLines(in: raw, selection: sel, direction: -1)
+            case .moveDown:
+                res = LeafLineEditor.moveLines(in: raw, selection: sel, direction: 1)
+            case .duplicateUp:
+                res = LeafLineEditor.duplicateLines(in: raw, selection: sel, direction: -1)
+            case .duplicateDown:
+                res = LeafLineEditor.duplicateLines(in: raw, selection: sel, direction: 1)
+            case .deleteLine:
+                res = LeafLineEditor.deleteLines(in: raw, selection: sel)
+            case .toggleComment:
+                res = LeafLineEditor.toggleComment(in: raw, selection: sel)
+            case .insertLineBelow:
+                res = LeafLineEditor.insertLine(in: raw, selection: sel, above: false)
+            case .insertLineAbove:
+                res = LeafLineEditor.insertLine(in: raw, selection: sel, above: true)
+            case .indent(let outdent, let forceLine):
+                res = LeafLineEditor.indentLines(in: raw, selection: sel, outdent: outdent, forceLine: forceLine)
+            case .format, .openFind, .stepFind:
+                return
+            }
+            guard res.text != raw || res.selection != sel else { return }
+
+            isUpdating = true
+            let savedOffset = tv.contentOffset
+            if res.text != raw {
+                if let fullRange = tv.textRange(from: tv.beginningOfDocument, to: tv.endOfDocument) {
+                    tv.replace(fullRange, withText: res.text)
+                } else {
+                    tv.text = res.text
+                }
+                LeafHighlighter.applyHighlightingInPlace(
+                    to: tv.textStorage,
+                    range: nil,
+                    palette: parent.palette,
+                    fontSize: 14.5
+                )
+                tv.typingAttributes = LeafHighlighter.baseSourceAttributes(palette: parent.palette, fontSize: 14.5)
+            }
+            let maxLen = (tv.text as NSString).length
+            let safeLoc = max(0, min(res.selection.location, maxLen))
+            let safeLen = max(0, min(res.selection.length, maxLen - safeLoc))
+            let safeSel = NSRange(location: safeLoc, length: safeLen)
+            tv.selectedRange = safeSel
+            tv.contentOffset = savedOffset
+            tv.scrollRangeToVisible(safeSel)
+            lastSyncedText = tv.text ?? res.text
+            isUpdating = false
+
+            parent.text = lastSyncedText
+            parent.cursorUTF16 = safeLoc + safeLen
+        }
+
         private static func lineContainsDateTag(_ line: String) -> Bool {
             line.range(of: #"\bdate\s+\d{4}-\d{2}-\d{2}\b"#, options: .regularExpression) != nil
         }
@@ -2044,7 +2449,7 @@ struct LeafSyntaxEditor: UIViewRepresentable {
         func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
             guard !isUpdating, textView.markedTextRange == nil else { return true }
             if text == "\t" {
-                applyTabIndent(outdent: false, in: textView)
+                handleKeyAction(.indent(outdent: false, forceLine: false), in: textView)
                 return false
             }
             let raw = textView.text ?? ""
@@ -2072,47 +2477,55 @@ struct LeafSyntaxEditor: UIViewRepresentable {
                 return true
             }
 
-            // Auto-stamp `[date YYYY-MM-DD]` once when pressing Return at the end of a completed statement line.
+            // Auto-stamp `[date YYYY-MM-DD]` and inherit leading indentation on Return.
             guard text == "\n", range.length == 0, range.location <= ns.length else { return true }
             let lineRange = ns.lineRange(for: NSRange(location: range.location, length: 0))
+            let finishedLineRange = NSRange(location: lineRange.location, length: range.location - lineRange.location)
+            let finishedLine = ns.substring(with: finishedLineRange)
+            let indent = LeafLineEditor.leadingIndent(of: finishedLine)
             let afterCaretLen = max(0, (lineRange.location + lineRange.length) - range.location)
             let trailing = ns.substring(with: NSRange(location: range.location, length: afterCaretLen))
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            guard trailing.isEmpty else { return true }
 
-            let finishedLineRange = NSRange(location: lineRange.location, length: range.location - lineRange.location)
-            let finishedLine = ns.substring(with: finishedLineRange)
             let finishedTrimmed = finishedLine.trimmingCharacters(in: .whitespaces)
             let prefixBeforeCaret = ns.substring(to: range.location)
             let lineNum = prefixBeforeCaret.reduce(1) { $0 + ($1 == "\n" ? 1 : 0) }
-            guard !finishedTrimmed.isEmpty, !userClearedDateLines.contains("\(lineNum):\(finishedTrimmed)") else { return true }
-            let stampedSource = LeafMutations.stampStatementLineDate(source: raw, lineNum: lineNum)
-            guard stampedSource != raw else { return true }
+            var stampedChunk: String? = nil
+            var nextIndent = indent
+            if trailing.isEmpty && !finishedTrimmed.isEmpty && !userClearedDateLines.contains("\(lineNum):\(finishedTrimmed)") {
+                let stampedSource = LeafMutations.stampStatementLineDate(source: raw, lineNum: lineNum)
+                if stampedSource != raw {
+                    let origLines = raw.components(separatedBy: "\n")
+                    let stampedLines = stampedSource.components(separatedBy: "\n")
+                    let extraLines = max(0, stampedLines.count - origLines.count)
+                    let startIdx = lineNum - 1
+                    let endIdx = startIdx + extraLines
+                    if startIdx >= 0, endIdx < stampedLines.count {
+                        stampedChunk = stampedLines[startIdx...endIdx].joined(separator: "\n")
+                        nextIndent = LeafLineEditor.leadingIndent(of: stampedLines[endIdx])
+                    }
+                }
+            }
+            guard stampedChunk != nil || !nextIndent.isEmpty else { return true }
 
-            let origLines = raw.components(separatedBy: "\n")
-            let stampedLines = stampedSource.components(separatedBy: "\n")
-            let extraLines = max(0, stampedLines.count - origLines.count)
-            let startIdx = lineNum - 1
-            let endIdx = startIdx + extraLines
-            guard startIdx >= 0, endIdx < stampedLines.count else { return true }
-            let stampedChunk = stampedLines[startIdx...endIdx].joined(separator: "\n")
-            let replacement = stampedChunk + "\n"
+            let replaceRange = stampedChunk != nil ? finishedLineRange : NSRange(location: range.location, length: 0)
+            let replacement = (stampedChunk ?? "") + "\n" + nextIndent
             let replacementNS = replacement as NSString
 
             isUpdating = true
             let savedOffset = textView.contentOffset
-            if let startPos = textView.position(from: textView.beginningOfDocument, offset: finishedLineRange.location),
-               let endPos = textView.position(from: startPos, offset: finishedLineRange.length),
+            if let startPos = textView.position(from: textView.beginningOfDocument, offset: replaceRange.location),
+               let endPos = textView.position(from: startPos, offset: replaceRange.length),
                let uiRange = textView.textRange(from: startPos, to: endPos) {
                 textView.replace(uiRange, withText: replacement)
             } else {
-                textView.textStorage.replaceCharacters(in: finishedLineRange, with: replacement)
+                textView.textStorage.replaceCharacters(in: replaceRange, with: replacement)
             }
             let updatedText = textView.text ?? ""
-            let newCaret = min(finishedLineRange.location + replacementNS.length, (updatedText as NSString).length)
+            let newCaret = min(replaceRange.location + replacementNS.length, (updatedText as NSString).length)
             let hlRange = NSRange(
-                location: finishedLineRange.location,
-                length: min((updatedText as NSString).length - finishedLineRange.location, max(1, replacementNS.length + 1))
+                location: replaceRange.location,
+                length: min((updatedText as NSString).length - replaceRange.location, max(1, replacementNS.length + 1))
             )
             LeafHighlighter.applyHighlightingInPlace(
                 to: textView.textStorage,
