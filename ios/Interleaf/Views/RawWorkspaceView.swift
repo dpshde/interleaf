@@ -320,6 +320,8 @@ struct RawWorkspaceView: View {
                 ? "No annotations in \(BibleCanon.humanRefLabel(store.currentChapter)) yet — tap to type @\(store.currentChapter).1 or switch to All"
                 : "by human:reader"
 
+            let showEditorBottomBleed = !keyboardVisible && visibleDiags.isEmpty
+
             // Syntax-Highlighted Editable `.leaf` Editor (tapping always focuses the editor;
             // open any Bible ref in Reader via the keyboard bar chip or native long-press menu)
             ZStack(alignment: .topLeading) {
@@ -386,7 +388,13 @@ struct RawWorkspaceView: View {
                         .allowsHitTesting(false)
                 }
             }
+            .overlay(alignment: .bottom) {
+                if showEditorBottomBleed {
+                    BottomReadingVeil(color: p.bg, dockHidden: dockHidden)
+                }
+            }
             .clipped()
+            .ignoresSafeArea(.container, edges: showEditorBottomBleed ? .bottom : [])
             .zIndex(0)
 
             // While typing in the editor (not in Find/Replace), dock the tappable IntelliSense + Open Ref/URL chips above the keyboard.
@@ -2431,7 +2439,9 @@ struct LeafSyntaxEditor: UIViewRepresentable {
         tv.spellCheckingType = .no
         tv.keyboardDismissMode = .interactive
         tv.alwaysBounceVertical = true
-        tv.textContainerInset = UIEdgeInsets(top: 16, left: 16, bottom: 112, right: 16)
+        tv.contentInsetAdjustmentBehavior = .never
+        tv.textContainerInset = UIEdgeInsets(top: 16, left: 16, bottom: 148, right: 16)
+        tv.verticalScrollIndicatorInsets = UIEdgeInsets(top: 0, left: 0, bottom: 96, right: 0)
         tv.typingAttributes = LeafHighlighter.baseSourceAttributes(palette: palette, fontSize: 14.5)
         tv.text = text
         let initialLoc = initialScrollToBottom ? (text as NSString).length : 0
@@ -2469,9 +2479,13 @@ struct LeafSyntaxEditor: UIViewRepresentable {
         if tv.backgroundColor != palette.uiBg { tv.backgroundColor = palette.uiBg }
         if tv.tintColor != palette.uiAccent { tv.tintColor = palette.uiAccent }
 
-        let desiredInset = UIEdgeInsets(top: 16, left: 16, bottom: keyboardVisible ? 20 : 112, right: 16)
+        let desiredInset = UIEdgeInsets(top: 16, left: 16, bottom: keyboardVisible ? 20 : 148, right: 16)
         if tv.textContainerInset != desiredInset {
             tv.textContainerInset = desiredInset
+        }
+        let desiredIndicatorInset = UIEdgeInsets(top: 0, left: 0, bottom: keyboardVisible ? 0 : 96, right: 0)
+        if tv.verticalScrollIndicatorInsets != desiredIndicatorInset {
+            tv.verticalScrollIndicatorInsets = desiredIndicatorInset
         }
 
         // Ignore echo updates triggered by our own local keystrokes (prevents cursor & scroll jumps)

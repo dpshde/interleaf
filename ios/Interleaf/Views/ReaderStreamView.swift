@@ -346,6 +346,14 @@ struct ReaderStreamView: View {
                 .allowsHitTesting(false)
             }
         }
+        .overlay {
+            VStack(spacing: 0) {
+                Spacer(minLength: 0)
+                BottomReadingVeil(color: p.bg, dockHidden: dockHidden)
+            }
+            .ignoresSafeArea(.container, edges: .bottom)
+            .allowsHitTesting(false)
+        }
         .animation(.easeOut(duration: 0.14), value: dragRangeLabel)
         .gesture(
             HorizontalChapterSwipeGesture(

@@ -594,6 +594,36 @@ struct RouteBibleIcon: View {
     }
 }
 
+/// Soft ground fade at the bottom of scrollable reading/editor surfaces so scrolled lines
+/// dissolve smoothly behind the floating Liquid Glass dock and never appear sliced in half
+/// underneath the pill or along the home-indicator edge.
+struct BottomReadingVeil: View {
+    let color: Color
+    let dockHidden: Bool
+
+    var body: some View {
+        LinearGradient(
+            stops: dockHidden
+                ? [
+                    .init(color: color.opacity(0), location: 0.0),
+                    .init(color: color.opacity(0.92), location: 0.56),
+                    .init(color: color, location: 0.72),
+                    .init(color: color, location: 1.0),
+                ]
+                : [
+                    .init(color: color.opacity(0), location: 0.0),
+                    .init(color: color.opacity(0.84), location: 0.36),
+                    .init(color: color, location: 0.52),
+                    .init(color: color, location: 1.0),
+                ],
+            startPoint: .top,
+            endPoint: .bottom
+        )
+        .frame(height: dockHidden ? 48 : 98)
+        .allowsHitTesting(false)
+    }
+}
+
 extension Color {
     init(hex: UInt32, alpha: Double = 1.0) {
         let r = Double((hex >> 16) & 0xFF) / 255.0

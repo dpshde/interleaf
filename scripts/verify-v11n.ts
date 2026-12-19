@@ -164,6 +164,15 @@ assert(
   "src/landing/landing-page.ts must delegate .leaf import merging to Rust WASM mergeLeafForSync (no duplicate mergeLeafSource)",
 );
 
+// 5b. SwiftUI Release guard: SWIFT_REFLECTION_METADATA_LEVEL = none breaks @State/@Environment/@Namespace in Release builds.
+for (const rel of ["scripts/generate-ios-xcodeproj.py", "ios/Interleaf.xcodeproj/project.pbxproj"]) {
+  const txt = readRepoFile(rel);
+  assert(
+    !/SWIFT_REFLECTION_METADATA_LEVEL\s*=\s*none\b/.test(txt),
+    `${rel} must not set SWIFT_REFLECTION_METADATA_LEVEL = none (SwiftUI DynamicProperty requires field reflection metadata in Release)`,
+  );
+}
+
 // 6. Runtime single-source-of-truth checks via WASM bridge.
 await initInterleafWasm();
 const counts = getEngVerseCounts();
