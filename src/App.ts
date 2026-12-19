@@ -1362,7 +1362,7 @@ export const App = AppDef.make({
                           .attr("rel", "noopener noreferrer")
                           .attr("aria-label", `Open ${humanRefLabel(chapKey)} in route.bible`)
                           .attr("title", `Open ${humanRefLabel(chapKey)} in route.bible`)
-                          .children(icon(h, I.arrowUpRight, 13))
+                          .children(icon(h, I.routeBible, 14))
                       : null;
                   })(),
                   h.button

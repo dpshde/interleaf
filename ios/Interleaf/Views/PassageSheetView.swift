@@ -743,7 +743,7 @@ struct PassageSheetView: View {
 
                 if let rbURL = BibleCanon.routeBibleURL(for: selection.canonical) {
                     Link(destination: rbURL) {
-                        Image(systemName: "arrow.up.right")
+                        RouteBibleIcon(size: 16)
                             .foregroundStyle(p.inkSoft)
                     }
                     .accessibilityLabel("Open \(BibleCanon.humanRefLabel(selection.canonical)) in route.bible")
@@ -1037,8 +1037,7 @@ struct PassageSheetView: View {
                     .foregroundStyle(accentRole ? p.accentInk : p.inkFaint)
                 if let rbURL = BibleCanon.routeBibleURL(for: ref) {
                     Link(destination: rbURL) {
-                        Image(systemName: "arrow.up.right")
-                            .font(.system(size: 12, weight: .medium))
+                        RouteBibleIcon(size: 13)
                             .foregroundStyle(p.inkFaint)
                             .frame(width: 24, height: 24)
                             .contentShape(Rectangle())

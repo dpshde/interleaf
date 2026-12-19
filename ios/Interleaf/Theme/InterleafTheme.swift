@@ -505,6 +505,93 @@ struct InterleafBrandMark: View {
     }
 }
 
+/// Official `route.bible` monochrome brand mark (`viewBox="16 11.5 68 68"`), rendered cleanly
+/// as a SwiftUI `Shape` or template `UIImage` for adaptive tinting across Paper and Ink themes.
+struct RouteBibleMarkShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        let scale = min(rect.width, rect.height) / 68.0
+        let ox = rect.midX - 34.0 * scale
+        let oy = rect.midY - 34.0 * scale
+        func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+            CGPoint(x: ox + (x - 16.0) * scale, y: oy + (y - 11.5) * scale)
+        }
+        let rOuter: CGFloat = 4.0 * scale
+        let rFoot: CGFloat = 2.5 * scale
+
+        var path = Path()
+
+        // Top petal
+        path.move(to: p(32.5, 32.5))
+        path.addLine(to: p(45.0, 45.0))
+        path.addLine(to: p(45.0, 35.0))
+        path.addLine(to: p(55.0, 35.0))
+        path.addLine(to: p(55.0, 45.0))
+        path.addLine(to: p(67.5, 32.5))
+        path.addArc(tangent1End: p(50.0, 15.0), tangent2End: p(32.5, 32.5), radius: rOuter)
+        path.closeSubpath()
+
+        // Right petal
+        path.move(to: p(67.5, 32.5))
+        path.addLine(to: p(55.0, 45.0))
+        path.addLine(to: p(65.0, 45.0))
+        path.addLine(to: p(65.0, 55.0))
+        path.addLine(to: p(55.0, 55.0))
+        path.addLine(to: p(67.5, 67.5))
+        path.addArc(tangent1End: p(85.0, 50.0), tangent2End: p(67.5, 32.5), radius: rOuter)
+        path.closeSubpath()
+
+        // Bottom-right leg
+        path.move(to: p(67.5, 67.5))
+        path.addLine(to: p(55.0, 55.0))
+        path.addLine(to: p(55.0, 58.0))
+        path.addArc(tangent1End: p(57.839, 77.161), tangent2End: p(67.5, 67.5), radius: rFoot)
+        path.closeSubpath()
+
+        // Bottom-left leg
+        path.move(to: p(32.5, 67.5))
+        path.addArc(tangent1End: p(42.161, 77.161), tangent2End: p(45.0, 58.0), radius: rFoot)
+        path.addLine(to: p(45.0, 58.0))
+        path.addLine(to: p(45.0, 55.0))
+        path.closeSubpath()
+
+        // Left petal
+        path.move(to: p(32.5, 67.5))
+        path.addLine(to: p(45.0, 55.0))
+        path.addLine(to: p(35.0, 55.0))
+        path.addLine(to: p(35.0, 45.0))
+        path.addLine(to: p(45.0, 45.0))
+        path.addLine(to: p(32.5, 32.5))
+        path.addArc(tangent1End: p(15.0, 50.0), tangent2End: p(32.5, 67.5), radius: rOuter)
+        path.closeSubpath()
+
+        return path
+    }
+
+    static func uiImage(pointSize: CGFloat = 16) -> UIImage {
+        let size = CGSize(width: pointSize, height: pointSize)
+        let renderer = UIGraphicsImageRenderer(size: size)
+        let img = renderer.image { ctx in
+            let rect = CGRect(origin: .zero, size: size)
+            let cgPath = RouteBibleMarkShape().path(in: rect).cgPath
+            ctx.cgContext.addPath(cgPath)
+            ctx.cgContext.setFillColor(UIColor.label.cgColor)
+            ctx.cgContext.fillPath()
+        }
+        return img.withRenderingMode(.alwaysTemplate)
+    }
+}
+
+struct RouteBibleIcon: View {
+    var size: CGFloat = 15
+
+    var body: some View {
+        RouteBibleMarkShape()
+            .fill(.primary)
+            .frame(width: size, height: size)
+            .accessibilityHidden(true)
+    }
+}
+
 extension Color {
     init(hex: UInt32, alpha: Double = 1.0) {
         let r = Double((hex >> 16) & 0xFF) / 255.0

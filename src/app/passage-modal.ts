@@ -1164,7 +1164,7 @@ export function renderPassageModal(
                 .attr("rel", "noopener noreferrer")
                 .attr("aria-label", `Open ${humanRefLabel(ref)} in route.bible`)
                 .attr("title", `Open ${humanRefLabel(ref)} in route.bible`)
-                .children(icon(h, I.arrowUpRight, 12))
+                .children(icon(h, I.routeBible, 13))
             : null,
         ),
         h.div.class("xc-col-body").children(
@@ -1614,7 +1614,7 @@ export function renderPassageModal(
                                     .attr("rel", "noopener noreferrer")
                                     .attr("aria-label", `Open ${humanRefLabel(sel.canonical)} in route.bible`)
                                     .attr("title", `Open ${humanRefLabel(sel.canonical)} in route.bible`)
-                                    .children(icon(h, I.arrowUpRight, 14))
+                                    .children(icon(h, I.routeBible, 15))
                                 : null;
                             })(),
                             !sel.isChapterOrBook

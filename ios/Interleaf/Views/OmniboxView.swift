@@ -776,11 +776,17 @@ struct OmniboxView: View {
                 executeEntry(entry)
             } label: {
                 HStack(alignment: .top, spacing: 11) {
-                    Image(systemName: entry.icon)
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(entry.blame?.isUnverifiedAi == true ? p.ai : p.accent)
-                        .frame(width: 20)
-                        .padding(.top, 2)
+                    Group {
+                        if entry.icon == "route.bible" {
+                            RouteBibleIcon(size: 15)
+                        } else {
+                            Image(systemName: entry.icon)
+                                .font(.system(size: 14, weight: .medium))
+                        }
+                    }
+                    .foregroundStyle(entry.blame?.isUnverifiedAi == true ? p.ai : p.accent)
+                    .frame(width: 20)
+                    .padding(.top, 2)
 
                     VStack(alignment: .leading, spacing: 4) {
                         Text(entry.title)
@@ -953,7 +959,7 @@ struct OmniboxView: View {
                 entries.append(OmniEntry(
                     id: "rb:cmd:\(parsed.canonical)",
                     section: "Passages",
-                    icon: "arrow.up.right",
+                    icon: "route.bible",
                     title: "Open \(label) in route.bible",
                     subtitle: rbURL.absoluteString.replacingOccurrences(of: "https://", with: ""),
                     isSerifSubtitle: false,
@@ -1072,7 +1078,7 @@ struct OmniboxView: View {
                 entries.append(OmniEntry(
                     id: "rb:ref:\(parsed.canonical)",
                     section: "Passages",
-                    icon: "arrow.up.right",
+                    icon: "route.bible",
                     title: "Open \(BibleCanon.humanRefLabel(parsed.canonical)) in route.bible",
                     subtitle: rbURL.absoluteString.replacingOccurrences(of: "https://", with: ""),
                     isSerifSubtitle: false,
@@ -1201,7 +1207,7 @@ struct OmniboxView: View {
             entries.append(OmniEntry(
                 id: "act:rb-open:\(store.currentChapter)",
                 section: "Actions",
-                icon: "arrow.up.right",
+                icon: "route.bible",
                 title: "Open \(BibleCanon.humanRefLabel(store.currentChapter)) in route.bible",
                 subtitle: rbURL.absoluteString.replacingOccurrences(of: "https://", with: ""),
                 isSerifSubtitle: false,

@@ -1807,7 +1807,7 @@ struct LeafSyntaxEditor: UIViewRepresentable {
             if let rbURL = BibleCanon.routeBibleURL(for: ref) {
                 let rbAction = UIAction(
                     title: "Open in route.bible",
-                    image: UIImage(systemName: "arrow.up.right")
+                    image: RouteBibleMarkShape.uiImage(pointSize: 16)
                 ) { _ in
                     InterleafHaptics.tap()
                     UIApplication.shared.open(rbURL)
