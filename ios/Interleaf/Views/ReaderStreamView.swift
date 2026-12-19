@@ -882,7 +882,7 @@ struct InterleavedNoteCardView: View {
                             Text(bullet.marker)
                                 .font(InterleafFonts.ui(12, weight: .semibold))
                                 .foregroundStyle(palette.inkFaint)
-                            Text(LeafHighlighter.attributedNoteLine(bullet.body, palette: palette))
+                            Text(LeafHighlighter.attributedNoteLine(bullet.body, palette: palette, fontStyle: .ui, fontSize: 13.5))
                                 .font(InterleafFonts.ui(13.5))
                                 .foregroundStyle(palette.ink.opacity(0.88))
                                 .tint(palette.accentInk)
@@ -891,7 +891,7 @@ struct InterleavedNoteCardView: View {
                         }
                         .padding(.leading, CGFloat(bullet.level - 1) * 14)
                     } else {
-                        Text(LeafHighlighter.attributedNoteLine(rawLine.trimmingCharacters(in: .whitespaces), palette: palette))
+                        Text(LeafHighlighter.attributedNoteLine(rawLine.trimmingCharacters(in: .whitespaces), palette: palette, fontStyle: .ui, fontSize: 13.5))
                             .font(InterleafFonts.ui(13.5))
                             .foregroundStyle(palette.ink.opacity(0.88))
                             .tint(palette.accentInk)

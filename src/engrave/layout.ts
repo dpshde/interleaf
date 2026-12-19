@@ -12,6 +12,7 @@
 
 import { formatActorDisplay } from "../core/actor-display";
 import { humanRefLabel, parseRef } from "../core/bible";
+import { splitNoteEmphasis } from "../core/highlight";
 import type { MarkStyle } from "../core/parser";
 import {
   formatNoteProvenance,
@@ -84,6 +85,8 @@ export interface InlineRun {
   readonly text: string;
   readonly kind: "plain" | "ref" | "strongs" | "verseNum";
   readonly highlight?: MarkStyle | null;
+  readonly bold?: boolean;
+  readonly italic?: boolean;
   readonly width: number;
 }
 
@@ -235,27 +238,41 @@ export function parseNoteBlocks(text: string): ParsedNoteBlock[] {
   return out;
 }
 
-/** Tokenizes inline `[[REF]]` links and `(G2631 ...)` / `G2631` Strong's codes inside note prose. */
-export function tokenizeNoteInline(raw: string): Array<{ readonly text: string; readonly kind: "plain" | "ref" | "strongs" }> {
-  const out: Array<{ text: string; kind: "plain" | "ref" | "strongs" }> = [];
+/** Tokenizes inline `[[REF]]` links, Strong's codes, and `*italic*` / `**bold**` emphasis inside note prose. */
+export function tokenizeNoteInline(
+  raw: string,
+): Array<{
+  readonly text: string;
+  readonly kind: "plain" | "ref" | "strongs";
+  readonly bold?: boolean;
+  readonly italic?: boolean;
+}> {
+  const out: Array<{ text: string; kind: "plain" | "ref" | "strongs"; bold?: boolean; italic?: boolean }> = [];
   const re = /\[\[([^\]]+)\]\]|\b([GH]\d{1,5})\b/g;
-  let cursor = 0;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(raw)) !== null) {
-    if (m.index > cursor) {
-      out.push({ text: raw.slice(cursor, m.index), kind: "plain" });
+  for (const seg of splitNoteEmphasis(raw)) {
+    if (seg.kind === "marker") continue;
+    const bold = seg.kind === "bold" || seg.kind === "bold-italic" ? true : undefined;
+    const italic = seg.kind === "italic" || seg.kind === "bold-italic" ? true : undefined;
+    const chunk = seg.text;
+    let cursor = 0;
+    let m: RegExpExecArray | null;
+    re.lastIndex = 0;
+    while ((m = re.exec(chunk)) !== null) {
+      if (m.index > cursor) {
+        out.push({ text: chunk.slice(cursor, m.index), kind: "plain", bold, italic });
+      }
+      if (m[1]) {
+        const inner = m[1].trim();
+        const parsed = parseRef(inner);
+        out.push({ text: parsed ? humanRefLabel(parsed.canonical) : inner, kind: "ref", bold, italic });
+      } else if (m[2]) {
+        out.push({ text: m[2].toUpperCase(), kind: "strongs", bold, italic });
+      }
+      cursor = m.index + m[0].length;
     }
-    if (m[1]) {
-      const inner = m[1].trim();
-      const parsed = parseRef(inner);
-      out.push({ text: parsed ? humanRefLabel(parsed.canonical) : inner, kind: "ref" });
-    } else if (m[2]) {
-      out.push({ text: m[2].toUpperCase(), kind: "strongs" });
+    if (cursor < chunk.length) {
+      out.push({ text: chunk.slice(cursor), kind: "plain", bold, italic });
     }
-    cursor = m.index + m[0].length;
-  }
-  if (cursor < raw.length) {
-    out.push({ text: raw.slice(cursor), kind: "plain" });
   }
   return out.length > 0 ? out : [{ text: raw, kind: "plain" }];
 }
@@ -264,6 +281,8 @@ interface WordToken {
   readonly text: string;
   readonly kind: InlineRun["kind"];
   readonly highlight?: MarkStyle | null;
+  readonly bold?: boolean;
+  readonly italic?: boolean;
   readonly spaceBefore: boolean;
 }
 
@@ -272,12 +291,21 @@ function measureRun(
   kind: InlineRun["kind"],
   baseFont: FontStyleSpec,
   measure: TextMeasurer,
+  bold?: boolean,
+  italic?: boolean,
 ): number {
   if (kind === "ref" || kind === "strongs") {
     return measure(text, { family: "mono", size: baseFont.size * 0.84, weight: 500 });
   }
   if (kind === "verseNum") {
     return measure(text, { family: "mono", size: Math.max(9.5, baseFont.size * 0.64), weight: 600 });
+  }
+  if (bold || italic) {
+    return measure(text, {
+      ...baseFont,
+      weight: bold ? (baseFont.weight >= 600 ? 700 : 600) : baseFont.weight,
+      italic: italic || baseFont.italic,
+    });
   }
   return measure(text, baseFont);
 }
@@ -302,7 +330,7 @@ function wrapTokens(
   };
 
   for (const tok of tokens) {
-    const w = measureRun(tok.text, tok.kind, baseFont, measure);
+    const w = measureRun(tok.text, tok.kind, baseFont, measure, tok.bold, tok.italic);
     const needSpace = tok.spaceBefore && currentRuns.length > 0;
     const addW = (needSpace ? spaceW : 0) + w;
 
@@ -313,7 +341,14 @@ function wrapTokens(
     const emitSpace = tok.spaceBefore && currentRuns.length > 0;
     if (emitSpace) {
       const prev = currentRuns[currentRuns.length - 1];
-      if (prev && prev.kind === "plain" && tok.kind === "plain" && prev.highlight === tok.highlight) {
+      if (
+        prev &&
+        prev.kind === "plain" &&
+        tok.kind === "plain" &&
+        prev.highlight === tok.highlight &&
+        Boolean(prev.bold) === Boolean(tok.bold) &&
+        Boolean(prev.italic) === Boolean(tok.italic)
+      ) {
         currentRuns[currentRuns.length - 1] = {
           ...prev,
           text: `${prev.text} ${tok.text}`,
@@ -336,10 +371,10 @@ function wrapTokens(
       let chunk = "";
       for (const ch of tok.text) {
         const next = chunk + ch;
-        if (chunk.length > 0 && measureRun(next, tok.kind, baseFont, measure) > maxWidth) {
-          const cw = measureRun(chunk, tok.kind, baseFont, measure);
+        if (chunk.length > 0 && measureRun(next, tok.kind, baseFont, measure, tok.bold, tok.italic) > maxWidth) {
+          const cw = measureRun(chunk, tok.kind, baseFont, measure, tok.bold, tok.italic);
           lines.push({
-            runs: [{ text: chunk, kind: tok.kind, highlight: tok.highlight ?? null, width: cw }],
+            runs: [{ text: chunk, kind: tok.kind, highlight: tok.highlight ?? null, bold: tok.bold, italic: tok.italic, width: cw }],
             width: cw,
           });
           chunk = ch;
@@ -348,8 +383,8 @@ function wrapTokens(
         }
       }
       if (chunk) {
-        const cw = measureRun(chunk, tok.kind, baseFont, measure);
-        currentRuns.push({ text: chunk, kind: tok.kind, highlight: tok.highlight ?? null, width: cw });
+        const cw = measureRun(chunk, tok.kind, baseFont, measure, tok.bold, tok.italic);
+        currentRuns.push({ text: chunk, kind: tok.kind, highlight: tok.highlight ?? null, bold: tok.bold, italic: tok.italic, width: cw });
         currentWidth = cw;
       }
       continue;
@@ -361,7 +396,9 @@ function wrapTokens(
       prev &&
       prev.kind === tok.kind &&
       prev.kind === "plain" &&
-      prev.highlight === tok.highlight
+      prev.highlight === tok.highlight &&
+      Boolean(prev.bold) === Boolean(tok.bold) &&
+      Boolean(prev.italic) === Boolean(tok.italic)
     ) {
       currentRuns[currentRuns.length - 1] = {
         ...prev,
@@ -373,6 +410,8 @@ function wrapTokens(
         text: tok.text,
         kind: tok.kind,
         highlight: tok.highlight ?? null,
+        bold: tok.bold,
+        italic: tok.italic,
         width: w,
       });
     }
@@ -395,7 +434,7 @@ function wrapNoteParagraph(
 
   for (const seg of segs) {
     if (seg.kind !== "plain") {
-      words.push({ text: seg.text, kind: seg.kind, spaceBefore: pendingSpace });
+      words.push({ text: seg.text, kind: seg.kind, bold: seg.bold, italic: seg.italic, spaceBefore: pendingSpace });
       pendingSpace = false;
       continue;
     }
@@ -405,7 +444,7 @@ function wrapNoteParagraph(
       if (/^\s+$/.test(part)) {
         pendingSpace = true;
       } else {
-        words.push({ text: part, kind: "plain", spaceBefore: pendingSpace });
+        words.push({ text: part, kind: "plain", bold: seg.bold, italic: seg.italic, spaceBefore: pendingSpace });
         pendingSpace = false;
       }
     }

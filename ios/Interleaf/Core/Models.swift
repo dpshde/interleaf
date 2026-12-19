@@ -419,6 +419,10 @@ enum LeafTokenKind: Sendable, Hashable {
     case blameHuman
     case blameSource
     case date
+    case mdMarker
+    case mdBold
+    case mdItalic
+    case mdBoldItalic
 }
 
 struct HighlightToken: Sendable, Hashable {

@@ -159,12 +159,208 @@ enum LeafHighlighter {
         pattern: #"\[\[([^\]]+)\]\]|@([A-Z0-9]{2,4}\.\d+(?:\.\d+(?:-(?:[A-Z0-9]{2,4}\.)?\d+(?:\.\d+)?)?)?)"#
     )
 
-    static func tokenizeNoteBodyLine(_ line: String) -> [HighlightToken] {
-        let ns = line as NSString
-        guard ns.length > 0 else { return [] }
-        var tokens: [HighlightToken] = []
+    enum NoteEmphasisKind: Sendable, Hashable {
+        case plain
+        case marker
+        case bold
+        case italic
+        case boldItalic
+    }
+
+    struct NoteEmphasisPart: Sendable, Hashable {
+        let kind: NoteEmphasisKind
+        let text: String
+    }
+
+    enum NoteRenderedFontStyle: Sendable {
+        case serif
+        case ui
+    }
+
+    private static func isIndexInUrlToken(_ chars: [Character], _ idx: Int) -> Bool {
+        var start = idx
+        while start > 0 && !chars[start - 1].isWhitespace { start -= 1 }
+        var end = idx
+        while end < chars.count && !chars[end].isWhitespace { end += 1 }
+        return String(chars[start..<end]).contains("://")
+    }
+
+    private static func pushEmphasisPart(_ out: inout [NoteEmphasisPart], _ kind: NoteEmphasisKind, _ text: String) {
+        guard !text.isEmpty else { return }
+        if let last = out.last, last.kind == kind && kind != .marker {
+            out[out.count - 1] = NoteEmphasisPart(kind: kind, text: last.text + text)
+        } else {
+            out.append(NoteEmphasisPart(kind: kind, text: text))
+        }
+    }
+
+    private static func splitSingleItalic(
+        _ chars: [Character],
+        start: Int,
+        end: Int,
+        baseKind: NoteEmphasisKind,
+        emphKind: NoteEmphasisKind,
+        out: inout [NoteEmphasisPart]
+    ) {
+        guard start < end else { return }
+        var hasStar = false
+        for k in start..<end where chars[k] == "*" { hasStar = true; break }
+        guard hasStar else {
+            pushEmphasisPart(&out, baseKind, String(chars[start..<end]))
+            return
+        }
+        var i = start
+        var plainStart = start
+        while i < end {
+            if chars[i] == "*"
+                && (i == start || chars[i - 1] != "\\")
+                && (i + 1 >= end || chars[i + 1] != "*")
+                && (i == start || chars[i - 1] != "*")
+                && !isIndexInUrlToken(chars, i)
+            {
+                let prevCh: Character? = i > start ? chars[i - 1] : nil
+                let nextCh: Character? = i + 1 < end ? chars[i + 1] : nil
+                let prevIsWord = prevCh.map { $0.isLetter || $0.isNumber } ?? false
+                if let nc = nextCh, !nc.isWhitespace, !prevIsWord {
+                    var closeIdx = -1
+                    var j = i + 1
+                    while j < end {
+                        if chars[j] == "\n" { break }
+                        if chars[j] == "*"
+                            && chars[j - 1] != "\\"
+                            && !chars[j - 1].isWhitespace
+                            && (j + 1 >= end || chars[j + 1] != "*")
+                            && chars[j - 1] != "*"
+                            && !isIndexInUrlToken(chars, j)
+                        {
+                            closeIdx = j
+                            break
+                        }
+                        j += 1
+                    }
+                    if closeIdx > i + 1 {
+                        pushEmphasisPart(&out, baseKind, String(chars[plainStart..<i]))
+                        pushEmphasisPart(&out, .marker, "*")
+                        pushEmphasisPart(&out, emphKind, String(chars[(i + 1)..<closeIdx]))
+                        pushEmphasisPart(&out, .marker, "*")
+                        i = closeIdx + 1
+                        plainStart = i
+                        continue
+                    }
+                }
+            }
+            i += 1
+        }
+        pushEmphasisPart(&out, baseKind, String(chars[plainStart..<end]))
+    }
+
+    /// Splits note prose into lightweight inline emphasis runs (`*italic*`, `**bold**`,
+    /// `***bold italic***`) while emitting exact `.marker` runs for the `*` delimiters.
+    ///
+    /// Invariant: `splitNoteEmphasis(s).map(\.text).joined() == s` for every string `s`.
+    /// Raw editors keep `.marker` tokens visible (dimmed); rendered book views omit them.
+    static func splitNoteEmphasis(_ text: String) -> [NoteEmphasisPart] {
+        guard !text.isEmpty else { return [] }
+        guard text.contains("*") else { return [NoteEmphasisPart(kind: .plain, text: text)] }
+
+        let chars = Array(text)
+        let n = chars.count
+        var out: [NoteEmphasisPart] = []
+        var i = 0
+        var plainStart = 0
+
+        while i < n {
+            if chars[i] == "*" && (i == 0 || chars[i - 1] != "\\") && !isIndexInUrlToken(chars, i) {
+                var runEnd = i
+                while runEnd < n && chars[runEnd] == "*" { runEnd += 1 }
+                let runLen = runEnd - i
+
+                if runLen > 3 {
+                    i = runEnd
+                    continue
+                }
+
+                var matched = false
+
+                // 1. `***bold italic***`
+                if runLen == 3, i + 3 < n, !chars[i + 3].isWhitespace {
+                    var closeIdx = -1
+                    var j = i + 3
+                    while j + 2 < n {
+                        if chars[j] == "\n" { break }
+                        if chars[j] == "*" && chars[j + 1] == "*" && chars[j + 2] == "*"
+                            && chars[j - 1] != "\\"
+                            && chars[j - 1] != "*"
+                            && (j + 3 >= n || chars[j + 3] != "*")
+                            && !chars[j - 1].isWhitespace
+                            && !isIndexInUrlToken(chars, j)
+                        {
+                            closeIdx = j
+                            break
+                        }
+                        j += 1
+                    }
+                    if closeIdx > i + 3 {
+                        splitSingleItalic(chars, start: plainStart, end: i, baseKind: .plain, emphKind: .italic, out: &out)
+                        pushEmphasisPart(&out, .marker, "***")
+                        pushEmphasisPart(&out, .boldItalic, String(chars[(i + 3)..<closeIdx]))
+                        pushEmphasisPart(&out, .marker, "***")
+                        i = closeIdx + 3
+                        plainStart = i
+                        matched = true
+                    }
+                }
+
+                // 2. `**bold**` (also handles `**bold with *italic* inside**` and `**bold *tail***`)
+                if !matched, runLen >= 2, i + 2 < n, !chars[i + 2].isWhitespace {
+                    var closeIdx = -1
+                    var j = i + 2
+                    while j + 1 < n {
+                        if chars[j] == "\n" { break }
+                        if chars[j] == "*" && chars[j + 1] == "*" && chars[j - 1] != "\\" && !isIndexInUrlToken(chars, j) {
+                            var cEnd = j
+                            while cEnd < n && chars[cEnd] == "*" { cEnd += 1 }
+                            let cLen = cEnd - j
+                            if cLen == 2 && !chars[j - 1].isWhitespace {
+                                closeIdx = j
+                                break
+                            }
+                            if cLen == 3 && !chars[j - 1].isWhitespace {
+                                closeIdx = j + 1
+                                break
+                            }
+                            j = cEnd - 1
+                        }
+                        j += 1
+                    }
+                    if closeIdx > i + 2 {
+                        splitSingleItalic(chars, start: plainStart, end: i, baseKind: .plain, emphKind: .italic, out: &out)
+                        pushEmphasisPart(&out, .marker, "**")
+                        splitSingleItalic(chars, start: i + 2, end: closeIdx, baseKind: .bold, emphKind: .boldItalic, out: &out)
+                        pushEmphasisPart(&out, .marker, "**")
+                        i = closeIdx + 2
+                        plainStart = i
+                        matched = true
+                    }
+                }
+
+                if !matched {
+                    i = runEnd
+                }
+                continue
+            }
+            i += 1
+        }
+
+        splitSingleItalic(chars, start: plainStart, end: n, baseKind: .plain, emphKind: .italic, out: &out)
+        return out
+    }
+
+    private static func tokenizeNoteBodyChunk(_ chunk: String, baseKind: LeafTokenKind, into tokens: inout [HighlightToken]) {
+        let ns = chunk as NSString
+        guard ns.length > 0 else { return }
         var last = 0
-        for m in noteBodyRefRegex.matches(in: line, range: NSRange(location: 0, length: ns.length)) {
+        for m in noteBodyRefRegex.matches(in: chunk, range: NSRange(location: 0, length: ns.length)) {
             let r = m.range
             if m.range(at: 2).location != NSNotFound {
                 if r.location > 0 {
@@ -182,7 +378,7 @@ enum LeafHighlighter {
                 }
             }
             if r.location > last {
-                tokens.append(HighlightToken(kind: .plain, text: ns.substring(with: NSRange(location: last, length: r.location - last))))
+                tokens.append(HighlightToken(kind: baseKind, text: ns.substring(with: NSRange(location: last, length: r.location - last))))
             }
             if m.range(at: 1).location != NSNotFound {
                 let full = ns.substring(with: r)
@@ -192,7 +388,7 @@ enum LeafHighlighter {
                     tokens.append(HighlightToken(kind: .ref, text: inner))
                     tokens.append(HighlightToken(kind: .bracket, text: "]]"))
                 } else {
-                    tokens.append(HighlightToken(kind: .plain, text: full))
+                    tokens.append(HighlightToken(kind: baseKind, text: full))
                 }
             } else {
                 tokens.append(HighlightToken(kind: .anchor, text: ns.substring(with: r)))
@@ -200,7 +396,26 @@ enum LeafHighlighter {
             last = r.location + r.length
         }
         if last < ns.length {
-            tokens.append(HighlightToken(kind: .plain, text: ns.substring(from: last)))
+            tokens.append(HighlightToken(kind: baseKind, text: ns.substring(from: last)))
+        }
+    }
+
+    static func tokenizeNoteBodyLine(_ line: String) -> [HighlightToken] {
+        guard !line.isEmpty else { return [] }
+        var tokens: [HighlightToken] = []
+        for part in splitNoteEmphasis(line) {
+            switch part.kind {
+            case .marker:
+                tokens.append(HighlightToken(kind: .mdMarker, text: part.text))
+            case .bold:
+                tokenizeNoteBodyChunk(part.text, baseKind: .mdBold, into: &tokens)
+            case .italic:
+                tokenizeNoteBodyChunk(part.text, baseKind: .mdItalic, into: &tokens)
+            case .boldItalic:
+                tokenizeNoteBodyChunk(part.text, baseKind: .mdBoldItalic, into: &tokens)
+            case .plain:
+                tokenizeNoteBodyChunk(part.text, baseKind: .plain, into: &tokens)
+            }
         }
         return tokens
     }
@@ -344,44 +559,81 @@ enum LeafHighlighter {
         }
     }
 
-    /// Builds a SwiftUI `AttributedString` for rendered note prose turning every `[[ref]]` wiki link,
-    /// `@BOOK.CH.V` mention, and `http(s)://` URL into a tappable link.
-    static func attributedNoteLine(_ raw: String, palette: ThemePalette) -> AttributedString {
+    private static func appendStyledChunk(
+        _ raw: String,
+        emph: NoteEmphasisKind,
+        fontStyle: NoteRenderedFontStyle,
+        fontSize: CGFloat,
+        to result: inout AttributedString,
+        palette: ThemePalette
+    ) {
         let ns = raw as NSString
         let matches = inlineNoteRefRegex.matches(in: raw, range: NSRange(location: 0, length: ns.length))
-        var result = AttributedString()
-        guard !matches.isEmpty else {
-            appendPlainWithUrls(raw, to: &result, palette: palette)
-            return result
+        var chunk = AttributedString()
+        if matches.isEmpty {
+            appendPlainWithUrls(raw, to: &chunk, palette: palette)
+        } else {
+            var cursor = 0
+            for m in matches {
+                if m.range.location > cursor {
+                    appendPlainWithUrls(
+                        ns.substring(with: NSRange(location: cursor, length: m.range.location - cursor)),
+                        to: &chunk,
+                        palette: palette
+                    )
+                }
+                let isWiki = m.range(at: 1).location != NSNotFound
+                let rawTarget = isWiki ? ns.substring(with: m.range(at: 1)) : ns.substring(with: m.range(at: 2))
+                if let parsed = BibleCanon.parseRef(rawTarget),
+                   let encoded = parsed.canonical.addingPercentEncoding(withAllowedCharacters: .urlHostAllowed),
+                   let url = URL(string: "interleaf-ref://\(encoded)") {
+                    let label = isWiki ? BibleCanon.humanRefLabel(parsed.canonical) : "@\(parsed.canonical)"
+                    var linkAttr = AttributedString(label)
+                    linkAttr.link = url
+                    linkAttr.foregroundColor = palette.accentInk
+                    linkAttr.underlineStyle = .single
+                    chunk.append(linkAttr)
+                } else {
+                    appendPlainWithUrls(ns.substring(with: m.range), to: &chunk, palette: palette)
+                }
+                cursor = m.range.location + m.range.length
+            }
+            if cursor < ns.length {
+                appendPlainWithUrls(ns.substring(from: cursor), to: &chunk, palette: palette)
+            }
         }
 
-        var cursor = 0
-        for m in matches {
-            if m.range.location > cursor {
-                appendPlainWithUrls(
-                    ns.substring(with: NSRange(location: cursor, length: m.range.location - cursor)),
-                    to: &result,
-                    palette: palette
-                )
-            }
-            let isWiki = m.range(at: 1).location != NSNotFound
-            let rawTarget = isWiki ? ns.substring(with: m.range(at: 1)) : ns.substring(with: m.range(at: 2))
-            if let parsed = BibleCanon.parseRef(rawTarget),
-               let encoded = parsed.canonical.addingPercentEncoding(withAllowedCharacters: .urlHostAllowed),
-               let url = URL(string: "interleaf-ref://\(encoded)") {
-                let label = isWiki ? BibleCanon.humanRefLabel(parsed.canonical) : "@\(parsed.canonical)"
-                var linkAttr = AttributedString(label)
-                linkAttr.link = url
-                linkAttr.foregroundColor = palette.accentInk
-                linkAttr.underlineStyle = .single
-                result.append(linkAttr)
-            } else {
-                appendPlainWithUrls(ns.substring(with: m.range), to: &result, palette: palette)
-            }
-            cursor = m.range.location + m.range.length
+        switch emph {
+        case .bold:
+            chunk.font = fontStyle == .ui
+                ? InterleafFonts.ui(fontSize, weight: .semibold)
+                : InterleafFonts.serif(fontSize, weight: .bold)
+        case .italic:
+            chunk.font = fontStyle == .ui
+                ? InterleafFonts.ui(fontSize, weight: .regular, italic: true)
+                : InterleafFonts.serif(fontSize, weight: .regular, italic: true)
+        case .boldItalic:
+            chunk.font = fontStyle == .ui
+                ? InterleafFonts.ui(fontSize, weight: .semibold, italic: true)
+                : InterleafFonts.serif(fontSize, weight: .bold, italic: true)
+        case .plain, .marker:
+            break
         }
-        if cursor < ns.length {
-            appendPlainWithUrls(ns.substring(from: cursor), to: &result, palette: palette)
+        result.append(chunk)
+    }
+
+    /// Builds a SwiftUI `AttributedString` for rendered note prose turning every `[[ref]]` wiki link,
+    /// `@BOOK.CH.V` mention, `http(s)://` URL, and lightweight `*italic*` / `**bold**` emphasis into styled runs.
+    static func attributedNoteLine(
+        _ raw: String,
+        palette: ThemePalette,
+        fontStyle: NoteRenderedFontStyle = .serif,
+        fontSize: CGFloat = 15
+    ) -> AttributedString {
+        var result = AttributedString()
+        for part in splitNoteEmphasis(raw) {
+            if part.kind == .marker { continue }
+            appendStyledChunk(part.text, emph: part.kind, fontStyle: fontStyle, fontSize: fontSize, to: &result, palette: palette)
         }
         return result
     }
@@ -619,7 +871,7 @@ enum LeafHighlighter {
 
             let isStrong: Bool
             switch tok.kind {
-            case .anchor, .headerKw, .kw, .op, .strongs, .blameAi, .blameHuman, .blameSource:
+            case .anchor, .headerKw, .kw, .op, .strongs, .blameAi, .blameHuman, .blameSource, .mdBold, .mdBoldItalic:
                 isStrong = true
             default:
                 isStrong = false
@@ -630,6 +882,9 @@ enum LeafHighlighter {
                 .foregroundColor: color,
                 .paragraphStyle: paraStyle,
             ]
+            if tok.kind == .mdItalic || tok.kind == .mdBoldItalic {
+                attrs[.obliqueness] = NSNumber(value: 0.18)
+            }
 
             if tok.kind == .anchor {
                 let rawRef = tok.text.hasPrefix("@") ? String(tok.text.dropFirst()) : tok.text
@@ -643,7 +898,7 @@ enum LeafHighlighter {
             }
 
             textStorage.setAttributes(attrs, range: tokRange)
-            if (tok.kind == .plain || tok.kind == .string || tok.kind == .comment) &&
+            if (tok.kind == .plain || tok.kind == .string || tok.kind == .comment || tok.kind == .mdBold || tok.kind == .mdItalic || tok.kind == .mdBoldItalic) &&
                 (tok.text.contains("http://") || tok.text.contains("https://")) {
                 applyUrlAttributesInPlace(tok.text, tokenOffset: tokRange.location, to: textStorage, palette: palette)
             }

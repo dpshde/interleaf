@@ -978,7 +978,7 @@ struct PassageSheetView: View {
                                 Text(bullet.marker)
                                     .font(InterleafFonts.ui(12, weight: .semibold))
                                     .foregroundStyle(p.inkFaint)
-                                Text(LeafHighlighter.attributedNoteLine(bullet.body, palette: p))
+                                Text(LeafHighlighter.attributedNoteLine(bullet.body, palette: p, fontStyle: .serif, fontSize: 15))
                                     .font(InterleafFonts.serif(15))
                                     .foregroundStyle(p.ink)
                                     .tint(p.accentInk)
@@ -986,7 +986,7 @@ struct PassageSheetView: View {
                             }
                             .padding(.leading, CGFloat(bullet.level - 1) * 14)
                         } else {
-                            Text(LeafHighlighter.attributedNoteLine(trimmed, palette: p))
+                            Text(LeafHighlighter.attributedNoteLine(trimmed, palette: p, fontStyle: .serif, fontSize: 15))
                                 .font(InterleafFonts.serif(15))
                                 .foregroundStyle(p.ink)
                                 .tint(p.accentInk)
@@ -1773,7 +1773,7 @@ struct PassageSheetView: View {
                                     Text(bullet.marker)
                                         .font(InterleafFonts.ui(12, weight: .semibold))
                                         .foregroundStyle(p.inkFaint)
-                                    Text(LeafHighlighter.attributedNoteLine(bullet.body, palette: p))
+                                    Text(LeafHighlighter.attributedNoteLine(bullet.body, palette: p, fontStyle: .serif, fontSize: 15.5))
                                         .font(InterleafFonts.serif(15.5))
                                         .foregroundStyle(p.ink)
                                         .tint(p.accentInk)
@@ -1781,7 +1781,7 @@ struct PassageSheetView: View {
                                 }
                                 .padding(.leading, CGFloat(bullet.level - 1) * 14)
                             } else {
-                                Text(LeafHighlighter.attributedNoteLine(trimmed, palette: p))
+                                Text(LeafHighlighter.attributedNoteLine(trimmed, palette: p, fontStyle: .serif, fontSize: 15.5))
                                     .font(InterleafFonts.serif(15.5))
                                     .foregroundStyle(p.ink)
                                     .tint(p.accentInk)

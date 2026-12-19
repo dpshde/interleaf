@@ -24,7 +24,11 @@ export type TokenKind =
   | "blame-ai"
   | "blame-human"
   | "blame-source"
-  | "date";
+  | "date"
+  | "md-marker"
+  | "md-bold"
+  | "md-italic"
+  | "md-bold-italic";
 
 export interface HighlightToken {
   readonly kind: TokenKind;
@@ -160,44 +164,253 @@ export function tokenizeScriptLine(line: string): readonly HighlightToken[] {
   return tokens;
 }
 
-const NOTE_BODY_REF_RE = new RegExp(`(\\[\\[[^\\]]+\\]\\])|(${AT_REF_PATTERN})`, "g");
+export type NoteEmphasisKind = "plain" | "marker" | "bold" | "italic" | "bold-italic";
+
+export interface NoteEmphasisPart {
+  readonly kind: NoteEmphasisKind;
+  readonly text: string;
+}
+
+const WORD_CHAR_RE = /[\p{L}\p{N}]/u;
+
+function isIndexInUrlToken(text: string, idx: number): boolean {
+  let start = idx;
+  while (start > 0 && !/\s/.test(text[start - 1])) start--;
+  let end = idx;
+  while (end < text.length && !/\s/.test(text[end])) end++;
+  return text.slice(start, end).includes("://");
+}
+
+function pushEmphasisPart(out: NoteEmphasisPart[], kind: NoteEmphasisKind, text: string): void {
+  if (!text) return;
+  const prev = out[out.length - 1];
+  if (prev && prev.kind === kind && kind !== "marker") {
+    out[out.length - 1] = { kind, text: prev.text + text };
+  } else {
+    out.push({ kind, text });
+  }
+}
+
+function splitSingleItalic(
+  text: string,
+  baseKind: "plain" | "bold",
+  emphKind: "italic" | "bold-italic",
+  out: NoteEmphasisPart[],
+): void {
+  if (!text.includes("*")) {
+    pushEmphasisPart(out, baseKind, text);
+    return;
+  }
+  let i = 0;
+  let plainStart = 0;
+  while (i < text.length) {
+    if (
+      text[i] === "*" &&
+      (i === 0 || text[i - 1] !== "\\") &&
+      text[i + 1] !== "*" &&
+      (i === 0 || text[i - 1] !== "*") &&
+      !isIndexInUrlToken(text, i)
+    ) {
+      const prevCh = i > 0 ? text[i - 1] : "";
+      const nextCh = text[i + 1] ?? "";
+      if (nextCh && !/\s/.test(nextCh) && (!prevCh || !WORD_CHAR_RE.test(prevCh))) {
+        let closeIdx = -1;
+        for (let j = i + 1; j < text.length; j++) {
+          if (text[j] === "\n") break;
+          if (
+            text[j] === "*" &&
+            text[j - 1] !== "\\" &&
+            !/\s/.test(text[j - 1]) &&
+            text[j + 1] !== "*" &&
+            text[j - 1] !== "*" &&
+            !isIndexInUrlToken(text, j)
+          ) {
+            closeIdx = j;
+            break;
+          }
+        }
+        if (closeIdx > i + 1) {
+          pushEmphasisPart(out, baseKind, text.slice(plainStart, i));
+          pushEmphasisPart(out, "marker", "*");
+          pushEmphasisPart(out, emphKind, text.slice(i + 1, closeIdx));
+          pushEmphasisPart(out, "marker", "*");
+          i = closeIdx + 1;
+          plainStart = i;
+          continue;
+        }
+      }
+    }
+    i++;
+  }
+  pushEmphasisPart(out, baseKind, text.slice(plainStart));
+}
 
 /**
- * Highlights an indented prose line inside a `note:` block without coloring English words
- * like `and`, `or`, `mark`, `read`, or `"quoted Scripture"` as `.leaf` code syntax.
- * Only intentional Scripture links (`[[REF]]` and valid `@REF`) are highlighted.
+ * Splits note prose into lightweight inline emphasis runs (`*italic*`, `**bold**`,
+ * `***bold italic***`) while emitting exact `"marker"` runs for the `*` delimiters.
+ *
+ * Invariant: `splitNoteEmphasis(s).map((p) => p.text).join("") === s` for all `s`.
+ * Raw editors keep `"marker"` tokens visible (dimmed); rendered book views omit them.
  */
-export function tokenizeNoteBodyLine(line: string): readonly HighlightToken[] {
-  if (!line) return [];
-  const tokens: HighlightToken[] = [];
+export function splitNoteEmphasis(text: string): readonly NoteEmphasisPart[] {
+  if (!text) return [];
+  if (!text.includes("*")) return [{ kind: "plain", text }];
+
+  const out: NoteEmphasisPart[] = [];
+  let i = 0;
+  let plainStart = 0;
+
+  while (i < text.length) {
+    if (text[i] === "*" && (i === 0 || text[i - 1] !== "\\") && !isIndexInUrlToken(text, i)) {
+      let runEnd = i;
+      while (runEnd < text.length && text[runEnd] === "*") runEnd++;
+      const runLen = runEnd - i;
+
+      if (runLen > 3) {
+        i = runEnd;
+        continue;
+      }
+
+      let matched = false;
+
+      // 1. `***bold italic***`
+      if (runLen === 3) {
+        const nextCh = text[i + 3] ?? "";
+        if (nextCh && !/\s/.test(nextCh)) {
+          let closeIdx = -1;
+          for (let j = i + 3; j + 2 < text.length; j++) {
+            if (text[j] === "\n") break;
+            if (
+              text[j] === "*" &&
+              text[j + 1] === "*" &&
+              text[j + 2] === "*" &&
+              text[j - 1] !== "\\" &&
+              text[j - 1] !== "*" &&
+              text[j + 3] !== "*" &&
+              !/\s/.test(text[j - 1]) &&
+              !isIndexInUrlToken(text, j)
+            ) {
+              closeIdx = j;
+              break;
+            }
+          }
+          if (closeIdx > i + 3) {
+            splitSingleItalic(text.slice(plainStart, i), "plain", "italic", out);
+            pushEmphasisPart(out, "marker", "***");
+            pushEmphasisPart(out, "bold-italic", text.slice(i + 3, closeIdx));
+            pushEmphasisPart(out, "marker", "***");
+            i = closeIdx + 3;
+            plainStart = i;
+            matched = true;
+          }
+        }
+      }
+
+      // 2. `**bold**` (also handles `**bold with *italic* inside**` and `**bold *and italic***`)
+      if (!matched && runLen >= 2) {
+        const nextCh = text[i + 2] ?? "";
+        if (nextCh && !/\s/.test(nextCh)) {
+          let closeIdx = -1;
+          for (let j = i + 2; j + 1 < text.length; j++) {
+            if (text[j] === "\n") break;
+            if (text[j] === "*" && text[j + 1] === "*" && text[j - 1] !== "\\" && !isIndexInUrlToken(text, j)) {
+              let cEnd = j;
+              while (cEnd < text.length && text[cEnd] === "*") cEnd++;
+              const cLen = cEnd - j;
+              if (cLen === 2 && !/\s/.test(text[j - 1])) {
+                closeIdx = j;
+                break;
+              }
+              if (cLen === 3 && !/\s/.test(text[j - 1])) {
+                // Closing `*` of inner italic + closing `**` of outer bold (`**bold *italic***`)
+                closeIdx = j + 1;
+                break;
+              }
+              j = cEnd - 1;
+            }
+          }
+          if (closeIdx > i + 2) {
+            splitSingleItalic(text.slice(plainStart, i), "plain", "italic", out);
+            pushEmphasisPart(out, "marker", "**");
+            splitSingleItalic(text.slice(i + 2, closeIdx), "bold", "bold-italic", out);
+            pushEmphasisPart(out, "marker", "**");
+            i = closeIdx + 2;
+            plainStart = i;
+            matched = true;
+          }
+        }
+      }
+
+      if (!matched) {
+        i = runEnd;
+      }
+      continue;
+    }
+    i++;
+  }
+
+  splitSingleItalic(text.slice(plainStart), "plain", "italic", out);
+  return out;
+}
+
+const NOTE_BODY_REF_RE = new RegExp(`(\\[\\[[^\\]]+\\]\\])|(${AT_REF_PATTERN})`, "g");
+
+function tokenizeNoteBodyChunk(chunk: string, baseKind: TokenKind, out: HighlightToken[]): void {
+  if (!chunk) return;
   let last = 0;
-  for (const m of line.matchAll(NOTE_BODY_REF_RE)) {
+  for (const m of chunk.matchAll(NOTE_BODY_REF_RE)) {
     const idx = m.index ?? 0;
     if (m[2]) {
-      if (idx > 0 && /[A-Za-z0-9._%+-]/.test(line[idx - 1])) continue;
+      if (idx > 0 && /[A-Za-z0-9._%+-]/.test(chunk[idx - 1])) continue;
       const rawRef = m[2].slice(1);
       const parsed = parseRef(rawRef);
       if (!parsed || (parsed.chapter === null && !/^[1-3]?[A-Z]{2,3}$/.test(rawRef))) continue;
     }
     if (idx > last) {
-      tokens.push({ kind: "plain", text: line.slice(last, idx) });
+      out.push({ kind: baseKind, text: chunk.slice(last, idx) });
     }
     if (m[1]) {
       const inner = m[1].slice(2, -2);
       if (parseRef(inner)) {
-        tokens.push({ kind: "bracket", text: "[[" });
-        tokens.push({ kind: "ref", text: inner });
-        tokens.push({ kind: "bracket", text: "]]" });
+        out.push({ kind: "bracket", text: "[[" });
+        out.push({ kind: "ref", text: inner });
+        out.push({ kind: "bracket", text: "]]" });
       } else {
-        tokens.push({ kind: "plain", text: m[1] });
+        out.push({ kind: baseKind, text: m[1] });
       }
     } else if (m[2]) {
-      tokens.push({ kind: "anchor", text: m[2] });
+      out.push({ kind: "anchor", text: m[2] });
     }
     last = idx + m[0].length;
   }
-  if (last < line.length) {
-    tokens.push({ kind: "plain", text: line.slice(last) });
+  if (last < chunk.length) {
+    out.push({ kind: baseKind, text: chunk.slice(last) });
+  }
+}
+
+/**
+ * Highlights an indented prose line inside a `note:` block without coloring English words
+ * like `and`, `or`, `mark`, `read`, or `"quoted Scripture"` as `.leaf` code syntax.
+ * Highlights intentional Scripture links (`[[REF]]` and valid `@REF`) plus inline
+ * `*italic*` / `**bold**` emphasis while keeping raw `*` asterisks visible (muted).
+ */
+export function tokenizeNoteBodyLine(line: string): readonly HighlightToken[] {
+  if (!line) return [];
+  const tokens: HighlightToken[] = [];
+  for (const part of splitNoteEmphasis(line)) {
+    if (part.kind === "marker") {
+      tokens.push({ kind: "md-marker", text: part.text });
+    } else {
+      const baseKind: TokenKind =
+        part.kind === "bold"
+          ? "md-bold"
+          : part.kind === "italic"
+            ? "md-italic"
+            : part.kind === "bold-italic"
+              ? "md-bold-italic"
+              : "plain";
+      tokenizeNoteBodyChunk(part.text, baseKind, tokens);
+    }
   }
   return tokens;
 }

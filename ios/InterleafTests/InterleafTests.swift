@@ -2380,4 +2380,51 @@ by human:dylan
         XCTAssertTrue(chaps.ok)
         XCTAssertEqual(chaps.items.map(\.ref), ["ROM.8"])
     }
+
+    func testNoteEmphasisInRawAndRenderedViews() {
+        let cases = [
+            "Plain prose with no asterisks.",
+            "Check *katakrima* and **no condemnation** and ***Abba, Father!*** here.",
+            "**Bold with *nested italic* inside** and **bold *tail***.",
+            "See **[[ROM.8.1]]** and *@GAL.4.6* today.",
+            "Math 2 * 3 * 4 and 5*x*2 and * bullet and *unclosed stay plain.",
+            "URL https://example.com/a*b*c stays plain.",
+        ]
+        for s in cases {
+            XCTAssertEqual(LeafHighlighter.splitNoteEmphasis(s).map(\.text).joined(), s)
+            XCTAssertEqual(LeafHighlighter.tokenizeNoteBodyLine(s).map(\.text).joined(), s)
+        }
+
+        // Raw mode keeps `*` delimiters visible as .mdMarker while styling bold/italic/refs
+        let rawLine = "    - **Key:** *katakrima* (***verdict***) in **[[ROM.8.1]]**"
+        let toks = LeafHighlighter.tokenizeNoteBodyLine(rawLine)
+        XCTAssertTrue(toks.contains(HighlightToken(kind: .mdMarker, text: "**")))
+        XCTAssertTrue(toks.contains(HighlightToken(kind: .mdBold, text: "Key:")))
+        XCTAssertTrue(toks.contains(HighlightToken(kind: .mdMarker, text: "*")))
+        XCTAssertTrue(toks.contains(HighlightToken(kind: .mdItalic, text: "katakrima")))
+        XCTAssertTrue(toks.contains(HighlightToken(kind: .mdMarker, text: "***")))
+        XCTAssertTrue(toks.contains(HighlightToken(kind: .mdBoldItalic, text: "verdict")))
+        XCTAssertTrue(toks.contains(HighlightToken(kind: .ref, text: "ROM.8.1")))
+
+        // Math, asterisk bullets, and URLs with `*` stay plain
+        let safeToks = LeafHighlighter.tokenizeNoteBodyLine("  2 * 3 * 4 and 5*x*2 and * bullet and https://example.com/a*b*c")
+        XCTAssertTrue(safeToks.allSatisfy { $0.kind == .plain })
+
+        // Raw NSAttributedString applies bold font + obliqueness to italic while preserving raw text 1:1
+        let rawSource = "title \"Study\"\nv11n eng\nby human:dylan\n\n@ROM.8.1\n  note:\n    **Bold** and *italic*\n"
+        let highlighted = LeafHighlighter.highlightSource(rawSource, palette: .paper)
+        XCTAssertEqual(highlighted.string, rawSource)
+        let nsRaw = rawSource as NSString
+        let italicIdx = nsRaw.range(of: "italic").location
+        let obliq = highlighted.attribute(.obliqueness, at: italicIdx, effectiveRange: nil) as? NSNumber
+        XCTAssertGreaterThan(obliq?.doubleValue ?? 0, 0.1)
+
+        // Rendered attributedNoteLine omits `*` markers and keeps [[REF]] links inside emphasis
+        let renderedSerif = LeafHighlighter.attributedNoteLine("**Key:** *katakrima* in **[[ROM.8.1]]**", palette: .paper, fontStyle: .serif, fontSize: 15)
+        let renderedStr = String(renderedSerif.characters)
+        XCTAssertEqual(renderedStr, "Key: katakrima in Romans 8:1")
+        XCTAssertFalse(renderedStr.contains("*"))
+        let renderedUI = LeafHighlighter.attributedNoteLine("**Key:** *katakrima*", palette: .paper, fontStyle: .ui, fontSize: 13.5)
+        XCTAssertEqual(String(renderedUI.characters), "Key: katakrima")
+    }
 }

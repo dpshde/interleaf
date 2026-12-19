@@ -64,7 +64,7 @@ A top-level `@REF` anchors all indented statements beneath it until the next top
   * `->` directed; `<->` bidirectional.
   * Optional `rel`: `quotes | alludes | fulfills | parallel | contrasts | see` (default `see`).
 * **`note: [#tag...] [meta]`** (canonical study note block)
-  * Collects all lines indented deeper than `note:`, including single-line prose, multi-paragraph prose (blank lines followed by deeper-indented paragraphs), and `-` outlines. Supports inline `[[REF]]` links with zero quote escaping.
+  * Collects all lines indented deeper than `note:`, including single-line prose, multi-paragraph prose (blank lines followed by deeper-indented paragraphs), and `-` outlines. Supports inline `[[REF]]` links with zero quote escaping. Part I treats note bodies as verbatim plain UTF-8 text; clients may optionally style lightweight `*italic*` / `**bold**` inline emphasis (keeping `*` delimiters visible in Raw editors).
   * Legacy `note "<text>" [#tag...] [meta]` is automatically converted into canonical `note:` by the parser and `fmt`.
 * **`read <YYYY-MM-DD>[, <YYYY-MM-DD>...] [plan "<name>", meta]`** (reading touch log)
   * Records **only dates the user actually read the passage**—never unread future schedule days.

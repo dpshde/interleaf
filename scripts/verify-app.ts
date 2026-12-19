@@ -54,7 +54,8 @@ import {
 } from "../src/core/multi-cursor";
 import { formatDocument } from "../src/core/format";
 import { routeBibleUrl } from "../src/core/bible";
-import { tokenizeScript } from "../src/core/highlight";
+import { splitNoteEmphasis, tokenizeNoteBodyLine, tokenizeScript } from "../src/core/highlight";
+import { tokenizeNoteInline } from "../src/engrave/layout";
 import { decodeIlpackRaw } from "../src/core/ilpack";
 import { seedCachedBackupDiff } from "../src/storage";
 import {
@@ -2999,6 +3000,69 @@ assert(
   assert(
     urlHistory === "/graph?tab=history&layer=westminster-confession-of-faith.leaf&chapter=GEN.1",
     `History Graph URL must preserve tab, layer, and chapter (got ${urlHistory})`,
+  );
+}
+
+// Verify client-side note bold/italic emphasis in Raw (asterisks visible) & Rendered/Engraver views
+{
+  const cases = [
+    "Plain text with no asterisks.",
+    "Check *katakrima* and **no condemnation** and ***Abba, Father!*** here.",
+    "**Bold with *nested italic* inside** and **bold *tail***.",
+    "See **[[ROM.8.1]]** and *@GAL.4.6* today.",
+    "Math 2 * 3 * 4 and 5*x*2 and * bullet and *unclosed stay plain.",
+    "URL https://example.com/a*b*c stays plain.",
+  ];
+  for (const s of cases) {
+    const parts = splitNoteEmphasis(s);
+    assert(
+      parts.map((p) => p.text).join("") === s,
+      `splitNoteEmphasis must preserve exact 1:1 characters for: ${s}`,
+    );
+    const rawToks = tokenizeNoteBodyLine(s);
+    assert(
+      rawToks.map((t) => t.text).join("") === s,
+      `tokenizeNoteBodyLine must preserve exact 1:1 characters for: ${s}`,
+    );
+  }
+
+  const rawToks = tokenizeNoteBodyLine("    - **Key:** *katakrima* (***verdict***) in **[[ROM.8.1]]**");
+  assert(
+    rawToks.some((t) => t.kind === "md-marker" && t.text === "**") &&
+      rawToks.some((t) => t.kind === "md-bold" && t.text === "Key:") &&
+      rawToks.some((t) => t.kind === "md-marker" && t.text === "*") &&
+      rawToks.some((t) => t.kind === "md-italic" && t.text === "katakrima") &&
+      rawToks.some((t) => t.kind === "md-marker" && t.text === "***") &&
+      rawToks.some((t) => t.kind === "md-bold-italic" && t.text === "verdict") &&
+      rawToks.some((t) => t.kind === "ref" && t.text === "ROM.8.1"),
+    `Raw note line must keep asterisks visible as md-marker while styling bold/italic/refs: ${JSON.stringify(rawToks)}`,
+  );
+
+  // Math, asterisk bullets, and URLs with `*` must NOT trigger emphasis
+  assert(
+    tokenizeNoteBodyLine("  2 * 3 * 4 and 5*x*2 and * bullet and https://example.com/a*b*c").every(
+      (t) => t.kind === "plain",
+    ),
+    "Math, spaced asterisk bullets, and URLs with `*` must stay plain in Raw note bodies",
+  );
+
+  // Nested bold + italic
+  const nested = splitNoteEmphasis("**bold *italic* end**");
+  assert(
+    nested.some((p) => p.kind === "bold" && p.text === "bold ") &&
+      nested.some((p) => p.kind === "bold-italic" && p.text === "italic") &&
+      nested.some((p) => p.kind === "bold" && p.text === " end"),
+    `Nested bold+italic failed: ${JSON.stringify(nested)}`,
+  );
+
+  // Engraver inline runs strip `*` markers and carry bold/italic flags
+  const engRuns = tokenizeNoteInline("**Key:** *katakrima* in [[ROM.8.1]]");
+  assert(
+    !engRuns.some((r) => r.text.includes("*")) &&
+      engRuns.some((r) => r.text === "Key:" && r.bold === true) &&
+      engRuns.some((r) => r.text === "katakrima" && r.italic === true) &&
+      engRuns.some((r) => r.kind === "ref" && r.text === "Romans 8:1"),
+    `Engraver tokenizeNoteInline must strip markers and set bold/italic: ${JSON.stringify(engRuns)}`,
   );
 }
 

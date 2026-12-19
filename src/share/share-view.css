@@ -666,6 +666,10 @@
 .sh-raw-code .tok-style-purple { color: #c2a0f2; }
 .sh-raw-code .tok-style-orange { color: #f2aa72; }
 .sh-raw-code .tok-style-underline { color: #f2ede2; text-decoration: underline; }
+.sh-raw-code .tok-md-marker { color: #a8a094; opacity: 0.72; }
+.sh-raw-code .tok-md-bold { font-weight: 700; }
+.sh-raw-code .tok-md-italic { font-style: italic; }
+.sh-raw-code .tok-md-bold-italic { font-weight: 700; font-style: italic; }
 
 /* Empty / Error state */
 .sh-empty {

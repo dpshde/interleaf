@@ -11,7 +11,7 @@ import {
   SendAccountEdit,
 } from "../storage";
 import { formatActorDisplay } from "../core/actor-display";
-import { tokenizeScript } from "../core/highlight";
+import { splitNoteEmphasis, tokenizeScript } from "../core/highlight";
 import { hasSemanticLeafChanges, mergeDocuments, resolveCommitMessage } from "../core/workspace";
 import {
   buildVerseRange,
@@ -1783,7 +1783,7 @@ export function renderTextWithAtRefs(
   );
 }
 
-export function renderNoteInlineSegments(
+function renderNoteRefsAndUrls(
   h: Html.H<Msg>,
   text: string,
   keyPrefix: string,
@@ -1804,6 +1804,33 @@ export function renderNoteInlineSegments(
     parts.push(...renderTextWithAtRefs(h, text.slice(last), `${keyPrefix}:${last}`, "ref-inline", false, true));
   }
   return parts;
+}
+
+export function renderNoteInlineSegments(
+  h: Html.H<Msg>,
+  text: string,
+  keyPrefix: string,
+): Array<View.Content<Msg>> {
+  const emph = splitNoteEmphasis(text);
+  if (emph.length === 1 && emph[0].kind === "plain") {
+    return renderNoteRefsAndUrls(h, text, keyPrefix);
+  }
+  const out: Array<View.Content<Msg>> = [];
+  for (let i = 0; i < emph.length; i++) {
+    const seg = emph[i];
+    if (seg.kind === "marker") continue;
+    const inner = renderNoteRefsAndUrls(h, seg.text, `${keyPrefix}:e:${i}`);
+    if (seg.kind === "bold") {
+      out.push(h.strong.key(`${keyPrefix}:b:${i}`).children(...inner));
+    } else if (seg.kind === "italic") {
+      out.push(h.em.key(`${keyPrefix}:i:${i}`).children(...inner));
+    } else if (seg.kind === "bold-italic") {
+      out.push(h.strong.key(`${keyPrefix}:bi:${i}`).children(h.em.children(...inner)));
+    } else {
+      out.push(...inner);
+    }
+  }
+  return out;
 }
 
 function intelliSenseKindBadge(h: Html.H<Msg>, item: CompletionItem) {

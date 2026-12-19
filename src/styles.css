@@ -7710,6 +7710,10 @@ body.is-dock-dragging * {
 .tok-blame-ai { color: var(--ai); font-weight: 600; }
 .tok-blame-human { color: var(--ok); font-weight: 600; }
 .tok-blame-source { color: var(--syn-ref); font-weight: 600; }
+.tok-md-marker { color: var(--ink-faint); opacity: 0.72; }
+.tok-md-bold { font-weight: 700; }
+.tok-md-italic { font-style: italic; }
+.tok-md-bold-italic { font-weight: 700; font-style: italic; }
 
 /* Highlighter style keywords tinted in their actual highlighter ink! */
 .tok-style-gold { background: var(--hl-gold); border-radius: 3px; font-weight: 600; }

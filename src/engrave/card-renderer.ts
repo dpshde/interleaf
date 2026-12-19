@@ -496,7 +496,15 @@ function drawWrappedLines(
         }
       }
 
-      ctx.font = cssFontString(baseFont, readingFont);
+      const runFont: FontStyleSpec =
+        run.bold || run.italic
+          ? {
+              ...baseFont,
+              weight: run.bold ? (baseFont.weight >= 600 ? 700 : 600) : baseFont.weight,
+              italic: run.italic || baseFont.italic,
+            }
+          : baseFont;
+      ctx.font = cssFontString(runFont, readingFont);
       ctx.fillStyle = baseColor;
       ctx.fillText(run.text, curX, baselineY);
       curX += run.width;

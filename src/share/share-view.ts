@@ -14,7 +14,7 @@ import {
   humanRefLabel,
   parseRef,
 } from "../core/bible";
-import { tokenizeScript } from "../core/highlight";
+import { splitNoteEmphasis, tokenizeScript } from "../core/highlight";
 import {
   parseDocument,
   type Blame,
@@ -152,7 +152,7 @@ function buildRefLinkNode(
   return el("span", "sh-inline-ref", label);
 }
 
-function appendInlineNoteText(
+function appendInlineRefsChunk(
   parent: HTMLElement,
   raw: string,
   presentRefs: ReadonlySet<string>,
@@ -175,6 +175,33 @@ function appendInlineNoteText(
   }
   if (cursor < raw.length) {
     parent.append(document.createTextNode(raw.slice(cursor)));
+  }
+}
+
+function appendInlineNoteText(
+  parent: HTMLElement,
+  raw: string,
+  presentRefs: ReadonlySet<string>,
+): void {
+  for (const seg of splitNoteEmphasis(raw)) {
+    if (seg.kind === "marker") continue;
+    if (seg.kind === "bold") {
+      const strong = document.createElement("strong");
+      appendInlineRefsChunk(strong, seg.text, presentRefs);
+      parent.append(strong);
+    } else if (seg.kind === "italic") {
+      const em = document.createElement("em");
+      appendInlineRefsChunk(em, seg.text, presentRefs);
+      parent.append(em);
+    } else if (seg.kind === "bold-italic") {
+      const strong = document.createElement("strong");
+      const em = document.createElement("em");
+      appendInlineRefsChunk(em, seg.text, presentRefs);
+      strong.append(em);
+      parent.append(strong);
+    } else {
+      appendInlineRefsChunk(parent, seg.text, presentRefs);
+    }
   }
 }
 

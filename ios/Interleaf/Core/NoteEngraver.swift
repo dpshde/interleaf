@@ -1586,13 +1586,34 @@ enum WashiCardRenderer {
                     .paragraphStyle: paragraph,
                 ]))
             }
-            // Render inline [[REF]] as crisp human ref labels accented in palette.accentInk
-            let rendered = replaceWikiRefs(body)
-            out.append(NSAttributedString(string: rendered, attributes: [
-                .font: font,
-                .foregroundColor: palette.ink,
-                .paragraphStyle: paragraph,
-            ]))
+            // Render inline [[REF]] and lightweight *italic* / **bold** emphasis
+            let isSans = font.fontName.lowercased().contains("sourcesans")
+            for seg in LeafHighlighter.splitNoteEmphasis(body) {
+                if seg.kind == .marker { continue }
+                let rendered = replaceWikiRefs(seg.text)
+                let segFont: UIFont
+                switch seg.kind {
+                case .bold:
+                    segFont = isSans
+                        ? InterleafFonts.uiSansFont(font.pointSize, weight: .semibold)
+                        : InterleafFonts.uiSerifFont(font.pointSize, weight: .bold)
+                case .italic:
+                    segFont = isSans
+                        ? InterleafFonts.uiSansFont(font.pointSize, weight: .regular, italic: true)
+                        : InterleafFonts.uiSerifFont(font.pointSize, weight: .regular, italic: true)
+                case .boldItalic:
+                    segFont = isSans
+                        ? InterleafFonts.uiSansFont(font.pointSize, weight: .semibold, italic: true)
+                        : InterleafFonts.uiSerifFont(font.pointSize, weight: .bold, italic: true)
+                case .plain, .marker:
+                    segFont = font
+                }
+                out.append(NSAttributedString(string: rendered, attributes: [
+                    .font: segFont,
+                    .foregroundColor: palette.ink,
+                    .paragraphStyle: paragraph,
+                ]))
+            }
         }
         return out
     }

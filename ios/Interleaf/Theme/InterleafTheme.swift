@@ -232,6 +232,8 @@ struct ThemePalette: Sendable {
             case .stylePurple: return UIColor(hex: 0xBCAEEA)
             case .styleOrange: return UIColor(hex: 0xF8A662)
             case .styleUnderline: return UIColor(hex: 0xBCAEEA)
+            case .mdMarker: return uiInkFaint.withAlphaComponent(0.75)
+            case .mdBold, .mdItalic, .mdBoldItalic: return UIColor(hex: 0xF1F3F7)
             }
         } else {
             switch kind {
@@ -256,6 +258,8 @@ struct ThemePalette: Sendable {
             case .stylePurple: return UIColor(hex: 0x683EA1)
             case .styleOrange: return UIColor(hex: 0xB55A18)
             case .styleUnderline: return UIColor(hex: 0xC33D29)
+            case .mdMarker: return uiInkFaint.withAlphaComponent(0.75)
+            case .mdBold, .mdItalic, .mdBoldItalic: return uiInk
             }
         }
     }
@@ -330,7 +334,19 @@ enum InterleafFonts {
         return .system(size: size, weight: weight, design: .serif)
     }
 
-    static func ui(_ size: CGFloat, weight: Font.Weight = .regular) -> Font {
+    private static func uiWeight(for weight: Font.Weight) -> UIFont.Weight {
+        switch weight {
+        case .medium: return .medium
+        case .semibold: return .semibold
+        case .bold, .heavy, .black: return .bold
+        default: return .regular
+        }
+    }
+
+    static func ui(_ size: CGFloat, weight: Font.Weight = .regular, italic: Bool = false) -> Font {
+        if italic {
+            return Font(uiSansFont(size, weight: uiWeight(for: weight), italic: true))
+        }
         if let ui = variableUIFont(postScriptName: "SourceSans3-Roman", size: size, wght: wghtValue(for: weight)) {
             return Font(ui)
         }
@@ -388,9 +404,13 @@ enum InterleafFonts {
             ?? UIFont.systemFont(ofSize: size, weight: weight)
     }
 
-    static func uiSansFont(_ size: CGFloat, weight: UIFont.Weight = .regular) -> UIFont {
-        variableUIFont(postScriptName: "SourceSans3-Roman", size: size, wght: uiWghtValue(for: weight))
+    static func uiSansFont(_ size: CGFloat, weight: UIFont.Weight = .regular, italic: Bool = false) -> UIFont {
+        let base = variableUIFont(postScriptName: "SourceSans3-Roman", size: size, wght: uiWghtValue(for: weight))
             ?? UIFont.systemFont(ofSize: size, weight: weight)
+        guard italic else { return base }
+        let matrix = CGAffineTransform(a: 1, b: 0, c: 0.18, d: 1, tx: 0, ty: 0)
+        let desc = base.fontDescriptor.addingAttributes([.matrix: matrix])
+        return UIFont(descriptor: desc, size: size)
     }
 
     static func uiMonoFont(_ size: CGFloat, weight: UIFont.Weight = .regular) -> UIFont {

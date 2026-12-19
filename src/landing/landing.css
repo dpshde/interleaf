@@ -1733,6 +1733,23 @@ body {
   color: var(--w-sumi-ai);
   font-weight: 500;
 }
+.il-script-pane .il-tok-md-marker {
+  color: var(--w-sumi-muted);
+  opacity: 0.72;
+}
+.il-script-pane .il-tok-md-bold,
+.il-tok-md-bold {
+  font-weight: 700;
+}
+.il-script-pane .il-tok-md-italic,
+.il-tok-md-italic {
+  font-style: italic;
+}
+.il-script-pane .il-tok-md-bold-italic,
+.il-tok-md-bold-italic {
+  font-weight: 700;
+  font-style: italic;
+}
 
 /* Syntax tokens on light Washi surfaces below the fold */
 .il-tok-anchor,
@@ -1764,6 +1781,10 @@ body {
 }
 .il-tok-style-underline {
   text-decoration: underline;
+}
+.il-tok-md-marker {
+  color: var(--w-fade);
+  opacity: 0.72;
 }
 
 /* Full-bleed Matte Sumi Ink account & action footer — bookends the right workbench with high visual weight */
