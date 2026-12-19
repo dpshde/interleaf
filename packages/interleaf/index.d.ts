@@ -50,6 +50,7 @@ export interface Blame {
   readonly verifiedBy: string | null;
   readonly verifiedDate: string | null;
   readonly date: string | null;
+  readonly extraMeta?: readonly string[];
 }
 
 export interface MarkArtifact {
@@ -273,7 +274,9 @@ export interface QueryResultItem {
   readonly strongs?: readonly string[];
   readonly groupKey: string;
   readonly sourceLine?: number;
+  readonly line?: number | null;
   readonly sourceFile?: string;
+  readonly file?: string;
 }
 
 export interface QueryResult {
@@ -328,6 +331,17 @@ export type MutationPayload =
       readonly targetRef: string;
       readonly actor?: string;
       readonly bidirectional?: boolean;
+      readonly rel?: XrefRel | null;
+      readonly date?: string | null;
+    }
+  | {
+      readonly op: "setGuiXrefDirection";
+      readonly source: string;
+      readonly anchorRef: string;
+      readonly targetRef: string;
+      readonly direction: "none" | "out" | "in" | "both";
+      readonly actor?: string;
+      readonly rel?: XrefRel | null;
       readonly date?: string | null;
     }
   | {
@@ -372,27 +386,62 @@ export type MutationPayload =
   | {
       readonly op: "applyDiagnosticFix";
       readonly source: string;
-      readonly fixKind: "add-header-by" | "strip-status" | "strip-translation" | "normalize-ref";
-      readonly lineNum?: number;
+      readonly code: string;
+      readonly line?: number;
+      readonly defaultActor?: string;
       readonly actor?: string;
+      readonly date?: string | null;
     }
   | { readonly op: "updateHumanHeaderActor"; readonly source: string; readonly actor: string }
   | { readonly op: "sanitizeAuthorSlug"; readonly raw: string }
   | {
       readonly op: "extractScopedScript";
       readonly source: string;
-      readonly scopeKind: "chapter" | "book";
+      readonly scopeKind: "chapter" | "book" | "chapters" | "query";
       readonly scopeRef: string;
+      readonly activeTranslation?: string;
+      readonly includeHeader?: boolean;
+      readonly includeChainsAndRules?: boolean;
+    }
+  | { readonly op: "firstChapterInSource"; readonly source: string; readonly currentBook?: string }
+  | { readonly op: "layerScopeIndex"; readonly source: string }
+  | {
+      readonly op: "composeActiveRawScript";
+      readonly files: readonly LeafSourceFile[];
+      readonly scopeKind?: "all" | "chapter" | "book" | "chapters" | "query";
+      readonly scopeRef?: string;
+      readonly activeTranslation?: string;
+      readonly order?: OrderMode;
     }
   | {
       readonly op: "spliceScopedScript";
       readonly source: string;
-      readonly scopeKind: "chapter" | "book";
+      readonly scopeKind: "chapter" | "book" | "query";
       readonly scopeRef: string;
       readonly editedText: string;
+      readonly activeTranslation?: string;
     }
-  | { readonly op: "passageTouchHistory"; readonly doc: ParsedDocument; readonly ref: string }
-  | { readonly op: "chainsContainingVerse"; readonly doc: ParsedDocument; readonly ref: string };
+  | { readonly op: "passageTouchHistory"; readonly ref: string; readonly doc?: ParsedDocument; readonly source?: string }
+  | { readonly op: "chainsContainingVerse"; readonly ref: string; readonly doc?: ParsedDocument; readonly source?: string }
+  | {
+      readonly op: "sendArtifactToLeaf";
+      readonly source: string;
+      readonly kind: "note" | "mark" | "xref";
+      readonly ref: string;
+      readonly text?: string | null;
+      readonly to?: string | null;
+      readonly bidirectional?: boolean;
+      readonly rel?: XrefRel | null;
+      readonly style?: MarkStyle | null;
+      readonly quote?: string | null;
+      readonly tr?: string | null;
+      readonly tags?: readonly string[];
+      readonly by?: string | null;
+      readonly date?: string | null;
+      readonly verifiedBy?: string | null;
+      readonly verifiedDate?: string | null;
+      readonly originFile?: string | null;
+    };
 
 export interface IntelliSenseItem {
   readonly label: string;
@@ -410,22 +459,6 @@ export interface IntelliSenseResult {
   readonly context: string;
   readonly label: string;
   readonly items: readonly IntelliSenseItem[];
-}
-
-export interface ScriptLegendItem {
-  readonly token: string;
-  readonly insert: string;
-  readonly kind: string;
-  readonly hint: string;
-  readonly replaceStart: number;
-  readonly replaceEnd: number;
-  readonly caretOffset: number;
-}
-
-export interface ScriptLegend {
-  readonly context: string;
-  readonly label: string;
-  readonly items: readonly ScriptLegendItem[];
 }
 
 export type ImportFormat =
@@ -543,7 +576,6 @@ export interface InterleafEngine {
 
   applyMutation(payload: MutationPayload): string;
   completeLeaf(request: Record<string, unknown>): IntelliSenseResult;
-  suggestKeywords(request: Record<string, unknown>): ScriptLegend;
 
   detectImportFormat(content: string, filename?: string | null): Exclude<ImportFormat, "auto">;
   mapColorToStyle(raw: string | null | undefined, fallback?: MarkStyle): MarkStyle;

@@ -1254,8 +1254,16 @@ func (m Model) submitComposer() (tea.Model, tea.Cmd) {
 			m.noticeIsErr = true
 			return m, nil
 		}
-		qBody := strings.ReplaceAll(body, `"`, `\"`)
-		fragment = fmt.Sprintf("@%s\n  note \"%s\"%s\n", rawRef, qBody, tagSuffix)
+		var nb strings.Builder
+		fmt.Fprintf(&nb, "@%s\n  note:%s\n", rawRef, tagSuffix)
+		for _, line := range strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n") {
+			if strings.TrimSpace(line) == "" {
+				nb.WriteByte('\n')
+			} else {
+				nb.WriteString("    " + line + "\n")
+			}
+		}
+		fragment = nb.String()
 		summary = "Added margin note on " + leaf.HumanRef(rawRef)
 
 	case modeAddMark:

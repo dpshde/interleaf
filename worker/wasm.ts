@@ -17,19 +17,12 @@ interface WorkerWasmExports {
   wasm_parse_document(ptr: number, len: number): number;
   wasm_format_document(ptr: number, len: number): number;
   wasm_canonicalize_document(ptr: number, len: number): number;
-  wasm_safe_canonicalize_document(ptr: number, len: number): number;
   wasm_has_semantic_leaf_changes(ptr: number, len: number): number;
-  wasm_prepare_semantic_leaf_diff_pair(ptr: number, len: number): number;
   wasm_describe_leaf_commit(ptr: number, len: number): number;
-  wasm_resolve_commit_message(ptr: number, len: number): number;
   wasm_serialize_document(ptr: number, len: number): number;
   wasm_merge_leaf_for_sync(ptr: number, len: number): number;
   wasm_evaluate_query(ptr: number, len: number): number;
-  wasm_combine_documents(ptr: number, len: number): number;
   wasm_export_markdown(ptr: number, len: number): number;
-  wasm_export_html(ptr: number, len: number): number;
-  wasm_export_csv(ptr: number, len: number): number;
-  wasm_export_json(ptr: number, len: number): number;
   wasm_import_to_leaf(ptr: number, len: number): number;
   wasm_human_ref_label(ptr: number, len: number): number;
 }
@@ -38,19 +31,12 @@ type WorkerWasmFn =
   | "wasm_parse_document"
   | "wasm_format_document"
   | "wasm_canonicalize_document"
-  | "wasm_safe_canonicalize_document"
   | "wasm_has_semantic_leaf_changes"
-  | "wasm_prepare_semantic_leaf_diff_pair"
   | "wasm_describe_leaf_commit"
-  | "wasm_resolve_commit_message"
   | "wasm_serialize_document"
   | "wasm_merge_leaf_for_sync"
   | "wasm_evaluate_query"
-  | "wasm_combine_documents"
   | "wasm_export_markdown"
-  | "wasm_export_html"
-  | "wasm_export_csv"
-  | "wasm_export_json"
   | "wasm_import_to_leaf"
   | "wasm_human_ref_label";
 
@@ -209,10 +195,6 @@ export function canonicalizeDocumentWasm(source: string): string {
   return callWorkerWasm("wasm_canonicalize_document", source);
 }
 
-export function safeCanonicalizeDocumentWasm(source: string): string {
-  return callWorkerWasm("wasm_safe_canonicalize_document", source);
-}
-
 export function hasSemanticLeafChangesWasm(before: string, after: string): boolean {
   if (before === after) return false;
   return callWorkerWasm("wasm_has_semantic_leaf_changes", JSON.stringify({ before, after })) === "1";
@@ -263,25 +245,6 @@ export function describeLeafCommitWasm(
   ) as WorkerLeafCommitDescription;
 }
 
-export function resolveCommitMessageWasm(
-  before: string | null,
-  after: string,
-  explicitMessage?: string | null,
-  path = "study.leaf",
-  includeBody = false,
-): string {
-  return callWorkerWasm(
-    "wasm_resolve_commit_message",
-    JSON.stringify({
-      before,
-      after,
-      message: explicitMessage ?? null,
-      path,
-      includeBody,
-    }),
-  );
-}
-
 export function serializeDocumentWasm(doc: {
   title: string | null;
   v11n: string;
@@ -319,21 +282,6 @@ export function exportMarkdownWasm(source: string, wikilinks = false): string {
       options: { wikilinks, includeRules: true, includeFrontmatter: true },
     }),
   );
-}
-
-export function exportHtmlWasm(source: string, includeRules = true): string {
-  return callWorkerWasm(
-    "wasm_export_html",
-    JSON.stringify({ source, options: { includeRules } }),
-  );
-}
-
-export function exportCsvWasm(source: string): string {
-  return callWorkerWasm("wasm_export_csv", source);
-}
-
-export function exportJsonWasm(source: string): string {
-  return callWorkerWasm("wasm_export_json", source);
 }
 
 export interface WorkerImportResult {

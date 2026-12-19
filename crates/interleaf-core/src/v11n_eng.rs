@@ -126,3 +126,32 @@ pub fn eng_max_verse(book: &str, chapter: u16) -> Option<u16> {
     let idx = chapter.checked_sub(1)? as usize;
     counts.get(idx).map(|&v| v as u16)
 }
+
+/// Serializes the canonical 85-book `v11n: eng` chapter verse-count map as JSON.
+pub fn eng_verse_counts_json() -> String {
+    use crate::json::{push_json_escaped, push_json_usize};
+    use crate::refs::BOOKS;
+
+    let mut json = String::with_capacity(6144);
+    json.push('{');
+    let mut first_book = true;
+    for book in BOOKS {
+        if let Some(counts) = eng_book_verse_counts(book.code) {
+            if !first_book {
+                json.push(',');
+            }
+            first_book = false;
+            push_json_escaped(&mut json, book.code);
+            json.push_str(":[");
+            for (i, &v) in counts.iter().enumerate() {
+                if i > 0 {
+                    json.push(',');
+                }
+                push_json_usize(&mut json, v as usize);
+            }
+            json.push(']');
+        }
+    }
+    json.push('}');
+    json
+}

@@ -360,54 +360,6 @@ export function summarizeSemanticLeafDiffHunks(
   return summary;
 }
 
-export interface LeafCommitCounts {
-  readonly header: number;
-  readonly readsAdded: number;
-  readonly readsRemoved: number;
-  readonly marksAdded: number;
-  readonly marksUpdated: number;
-  readonly marksRemoved: number;
-  readonly notesAdded: number;
-  readonly notesUpdated: number;
-  readonly notesRemoved: number;
-  readonly xrefsAdded: number;
-  readonly xrefsRemoved: number;
-  readonly chainsAdded: number;
-  readonly chainsUpdated: number;
-  readonly chainsRemoved: number;
-  readonly rulesAdded: number;
-  readonly rulesUpdated: number;
-  readonly rulesRemoved: number;
-}
-
-export interface LeafCommitDescription {
-  readonly subject: string;
-  readonly body: readonly string[];
-  readonly message: string;
-  readonly hasChanges: boolean;
-  readonly isInitial: boolean;
-  readonly totalChanges: number;
-  readonly headerChanges: readonly {
-    readonly field: "title" | "by" | "v11n";
-    readonly before: string;
-    readonly after: string;
-  }[];
-  readonly counts: LeafCommitCounts;
-}
-
-/**
- * Generates a semantic commit description (`subject` + optional structured `body`)
- * from the true `.leaf` AST delta via the single-source Rust engine (`crates/interleaf-core`).
- */
-export function describeLeafCommit(
-  before: string | null,
-  after: string,
-  path = "study.leaf",
-): LeafCommitDescription {
-  const out = callWasm("wasm_describe_leaf_commit", JSON.stringify({ before, after, path }));
-  return JSON.parse(out) as LeafCommitDescription;
-}
-
 /**
  * Resolves the authoritative commit message via Rust `interleaf-core`: preserves real
  * user-authored messages and replaces empty, generic, or legacy misleading auto-labels

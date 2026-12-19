@@ -152,21 +152,6 @@ type CombineResult struct {
 	FilesMerged       int    `json:"filesMerged"`
 }
 
-// SyncMergeStats summarizes a 3-way or union sync merge.
-type SyncMergeStats struct {
-	KeptLocal         int `json:"keptLocal"`
-	KeptRemote        int `json:"keptRemote"`
-	RespectedDeletions int `json:"respectedDeletions"`
-}
-
-// SyncMergeResult is returned by `MergeForSync`.
-type SyncMergeResult struct {
-	Merged   string         `json:"merged"`
-	Changed  bool           `json:"changed"`
-	Strategy string         `json:"strategy"`
-	Stats    SyncMergeStats `json:"stats"`
-}
-
 // ImportOptions configures `ImportToLeaf` (`leaf import`).
 type ImportOptions struct {
 	Format          string   `json:"format,omitempty"`
@@ -403,15 +388,6 @@ func FormatSource(source string) string {
 	return out
 }
 
-// CanonicalizeSource returns strictly deterministic, permutation-invariant canonical `.leaf` text.
-func CanonicalizeSource(source string) string {
-	out, err := callWasm("wasm_canonicalize_document", source)
-	if err != nil {
-		return source
-	}
-	return out
-}
-
 // OrderSource reorders a `.leaf` document according to mode (`recent|canonical|chronological`).
 func OrderSource(source, mode string) string {
 	payload, _ := json.Marshal(struct {
@@ -481,27 +457,6 @@ func CombineDocuments(files []SourceFile, opts CombineOptions) (CombineResult, e
 	var res CombineResult
 	if err := json.Unmarshal([]byte(out), &res); err != nil {
 		return CombineResult{}, fmt.Errorf("decode combine result: %w", err)
-	}
-	return res, nil
-}
-
-// MergeForSync runs Rust's lossless 3-way (or 2-way union) semantic `.leaf` merge.
-func MergeForSync(local, remote string, base *string) (SyncMergeResult, error) {
-	payload, err := json.Marshal(struct {
-		LocalSource  string  `json:"localSource"`
-		RemoteSource string  `json:"remoteSource"`
-		BaseSource   *string `json:"baseSource"`
-	}{LocalSource: local, RemoteSource: remote, BaseSource: base})
-	if err != nil {
-		return SyncMergeResult{}, err
-	}
-	out, err := callWasm("wasm_merge_leaf_for_sync", string(payload))
-	if err != nil {
-		return SyncMergeResult{}, err
-	}
-	var res SyncMergeResult
-	if err := json.Unmarshal([]byte(out), &res); err != nil {
-		return SyncMergeResult{}, fmt.Errorf("decode sync merge result: %w", err)
 	}
 	return res, nil
 }
@@ -1007,94 +962,38 @@ func NormalizeTag(raw string) string {
 	return "#t-" + clean
 }
 
-// BookNames maps OSIS 3-letter book codes to calm human-readable titles.
-var BookNames = map[string]string{
-	"GEN": "Genesis", "EXO": "Exodus", "LEV": "Leviticus", "NUM": "Numbers", "DEU": "Deuteronomy",
-	"JOS": "Joshua", "JDG": "Judges", "RUT": "Ruth", "1SA": "1 Samuel", "2SA": "2 Samuel",
-	"1KI": "1 Kings", "2KI": "2 Kings", "1CH": "1 Chronicles", "2CH": "2 Chronicles",
-	"EZR": "Ezra", "NEH": "Nehemiah", "EST": "Esther", "JOB": "Job", "PSA": "Psalm",
-	"PRO": "Proverbs", "ECC": "Ecclesiastes", "SNG": "Song of Solomon", "ISA": "Isaiah",
-	"JER": "Jeremiah", "LAM": "Lamentations", "EZK": "Ezekiel", "DAN": "Daniel",
-	"HOS": "Hosea", "JOL": "Joel", "AMO": "Amos", "OBA": "Obadiah", "JON": "Jonah",
-	"MIC": "Micah", "NAM": "Nahum", "HAB": "Habakkuk", "ZEP": "Zephaniah", "HAG": "Haggai",
-	"ZEC": "Zechariah", "MAL": "Malachi",
-	"MAT": "Matthew", "MRK": "Mark", "LUK": "Luke", "JHN": "John", "ACT": "Acts",
-	"ROM": "Romans", "1CO": "1 Corinthians", "2CO": "2 Corinthians", "GAL": "Galatians",
-	"EPH": "Ephesians", "PHP": "Philippians", "COL": "Colossians",
-	"1TH": "1 Thessalonians", "2TH": "2 Thessalonians", "1TI": "1 Timothy", "2TI": "2 Timothy",
-	"TIT": "Titus", "PHM": "Philemon", "HEB": "Hebrews", "JAS": "James",
-	"1PE": "1 Peter", "2PE": "2 Peter", "1JN": "1 John", "2JN": "2 John", "3JN": "3 John",
-	"JUD": "Jude", "REV": "Revelation",
-}
-
-// HumanRef formats an OSIS reference (`ROM.8.28-30` -> `Romans 8:28–30`).
+// HumanRef formats an OSIS reference (`ROM.8.28-30` -> `Romans 8:28–30`,
+// `ISA.52.13-53.12` -> `Isaiah 52:13–53:12`) via the single-source Rust WASM engine.
 func HumanRef(ref string) string {
 	ref = NormalizeRef(ref)
 	if ref == "" {
 		return ""
 	}
-	parts := strings.Split(ref, ".")
-	book, ok := BookNames[parts[0]]
-	if !ok {
+	out, err := callWasm("wasm_human_ref_label", ref)
+	if err != nil || strings.TrimSpace(out) == "" {
 		return ref
 	}
-	if len(parts) == 1 {
-		return book
-	}
-	if len(parts) == 2 {
-		return fmt.Sprintf("%s %s", book, parts[1])
-	}
-	v := strings.ReplaceAll(parts[2], "-", "–")
-	return fmt.Sprintf("%s %s:%s", book, parts[1], v)
+	return out
 }
 
-// ParseBookCode extracts the leading OSIS book code from a ref.
-func ParseBookCode(ref string) string {
-	ref = NormalizeRef(ref)
-	if i := strings.IndexByte(ref, '.'); i > 0 {
-		return ref[:i]
-	}
-	return ref
-}
-
-// RefInScope reports whether `ref` falls inside `scope` (book, chapter, or verse range).
+// RefInScope reports whether `ref` falls inside `scope` (book, chapter, or verse range,
+// including cross-chapter spans) via the single-source Rust WASM engine.
 func RefInScope(ref, scope string) bool {
 	ref = NormalizeRef(ref)
 	scope = NormalizeRef(scope)
+	if ref == "" || scope == "" {
+		return false
+	}
 	if ref == scope {
 		return true
 	}
-	rp := strings.Split(ref, ".")
-	sp := strings.Split(scope, ".")
-	if len(rp) == 0 || len(sp) == 0 || rp[0] != sp[0] {
+	payload, err := json.Marshal(struct {
+		Ref   string `json:"ref"`
+		Scope string `json:"scope"`
+	}{Ref: ref, Scope: scope})
+	if err != nil {
 		return false
 	}
-	if len(sp) == 1 {
-		return true
-	}
-	if len(rp) < 2 || rp[1] != sp[1] {
-		return false
-	}
-	if len(sp) == 2 {
-		return true
-	}
-	if len(rp) < 3 {
-		return false
-	}
-	rStart, rEnd := verseBounds(rp[2])
-	sStart, sEnd := verseBounds(sp[2])
-	return rStart <= sEnd && rEnd >= sStart
-}
-
-func verseBounds(seg string) (int, int) {
-	if a, b, ok := strings.Cut(seg, "-"); ok {
-		x, _ := strconv.Atoi(a)
-		y, _ := strconv.Atoi(b)
-		if y < x {
-			y = x
-		}
-		return x, y
-	}
-	x, _ := strconv.Atoi(seg)
-	return x, x
+	out, err := callWasm("wasm_ref_in_scope", string(payload))
+	return err == nil && strings.TrimSpace(out) == "1"
 }

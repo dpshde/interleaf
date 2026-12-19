@@ -80,7 +80,7 @@ description = "Verify only the zero-dependency Rust core & conformance vectors (
 run = "cargo test --manifest-path crates/Cargo.toml -p interleaf-core"
 
 [tasks."check:rust"]
-description = "Run the full Rust workspace test suite (core, import, cli, wasm)"
+description = "Run the full Rust workspace test suite (core, import, wasm, ffi)"
 run = "cargo test --manifest-path crates/Cargo.toml"
 
 [tasks."check:vectors"]
@@ -107,6 +107,11 @@ run = "bun run scripts/verify-engrave.ts"
 description = "Verify pure Omnibox clause/rule helpers and headless App state transitions"
 depends = ["wasm"]
 run = "bun run scripts/verify-app.ts"
+
+[tasks."check:youversion"]
+description = "Verify stateless YouVersion OAuth PKCE flow, session parsing, and highlight import"
+depends = ["wasm"]
+run = "bun run scripts/verify-youversion-oauth.ts"
 
 [tasks."sync:search"]
 description = "Pull latest route.bible v6-Det SearchPackV3 + golden vectors and verify 100% parity against interleaf-core Rust WASM"
@@ -173,8 +178,8 @@ depends = ["publish:crates", "publish:npm"]
 run = 'echo "Published interleaf-core, interleaf-import (crates.io), and interleaf (npm)."'
 
 [tasks.check]
-description = "Verify TypeScript, conformance vectors, versification, search parity, npm package, Graph View, share links, Note Engraver, App transitions, Rust tests, production build, and agentic checks"
-depends = ["typecheck", "check:vectors", "check:v11n", "check:search", "check:pkg", "check:graph", "check:share", "check:engrave", "check:app", "check:rust", "check:agentic"]
+description = "Verify TypeScript, conformance vectors, versification, search parity, npm package, Graph View, share links, Note Engraver, App transitions, YouVersion OAuth, Rust tests, production build, and agentic checks"
+depends = ["typecheck", "check:vectors", "check:v11n", "check:search", "check:pkg", "check:graph", "check:share", "check:engrave", "check:app", "check:youversion", "check:rust", "check:agentic"]
 
 [tasks."check:all"]
 description = "Full gate across Web, Rust, WASM, /v1/leaf + /mcp API, and Go CLI/TUI/MCP"
@@ -184,8 +189,8 @@ depends = ["check", "check:api", "tui:test"]
 
 [tasks.cli]
 description = "Build the single zero-CGo leaf CLI, Bubbletea TUI & MCP binary into cli/bin/leaf"
-depends = ["wasm"]
-run = "bun run build:cli"
+depends = ["tui:build"]
+run = 'true'
 
 [tasks.bench]
 description = "Run the 50-year lifelong study archive benchmark (20,000 annotations)"
@@ -209,7 +214,7 @@ depends = ["wasm"]
 dir = "cli"
 env = { CGO_ENABLED = "0" }
 shell = "bash -c"
-run = 'mkdir -p bin && ver="${LEAF_VERSION:-$(node ../scripts/version.mjs --full)}" && go build -ldflags="-s -w -X main.version=${ver}" -o bin/leaf ./cmd/leaf'
+run = 'mkdir -p bin && ver="${LEAF_VERSION:-$(node ../scripts/version.mjs --full)}" && go build -trimpath -ldflags="-s -w -X main.version=${ver}" -o bin/leaf ./cmd/leaf'
 
 [tasks."tui:install"]
 description = "Install the Go CLI, Bubbletea TUI & MCP binary (`leaf`) into ~/.local/bin (or $GOBIN)"
@@ -264,8 +269,11 @@ ls -lh dist/*.tar.gz dist/checksums.txt
 description = "Build fast simulator-only Rust interleaf-ffi XCFramework (stable std, no LTO, ~2s) for ios:test and ios:sim"
 sources = [
   "crates/Cargo.toml",
+  "crates/interleaf-core/Cargo.toml",
   "crates/interleaf-core/src/**/*.rs",
+  "crates/interleaf-import/Cargo.toml",
   "crates/interleaf-import/src/**/*.rs",
+  "crates/interleaf-ffi/Cargo.toml",
   "crates/interleaf-ffi/src/**/*.rs",
   "crates/interleaf-ffi/include/*",
 ]
@@ -276,12 +284,18 @@ run = "./scripts/build-ios-core.sh --sim-only"
 description = "Build full release Rust interleaf-ffi static XCFramework (device + simulator, -Z build-std) for Archive/OTA"
 sources = [
   "crates/Cargo.toml",
+  "crates/interleaf-core/Cargo.toml",
   "crates/interleaf-core/src/**/*.rs",
+  "crates/interleaf-import/Cargo.toml",
   "crates/interleaf-import/src/**/*.rs",
+  "crates/interleaf-ffi/Cargo.toml",
   "crates/interleaf-ffi/src/**/*.rs",
   "crates/interleaf-ffi/include/*",
 ]
-outputs = ["ios/Frameworks/InterleafCore.xcframework/ios-arm64/libinterleaf_ffi.a"]
+outputs = [
+  "ios/Frameworks/InterleafCore.xcframework/ios-arm64/libinterleaf_ffi.a",
+  "ios/Frameworks/InterleafCore.xcframework/ios-arm64-simulator/libinterleaf_ffi.a",
+]
 run = "./scripts/build-ios-core.sh"
 
 [tasks."ios:proj"]

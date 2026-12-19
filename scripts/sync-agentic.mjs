@@ -50,8 +50,10 @@ copyFile("src/core/interleaf_wasm.wasm", "interleaf_wasm.wasm");
 copyFile("packages/interleaf/index.js", "interleaf-core.mjs");
 copyFile("packages/interleaf/index.d.ts", "interleaf-core.d.ts");
 
-// 1a. Copy self-hosted subsetted Variable WOFF2 fonts into public/fonts/
+// 1a. Copy self-hosted subsetted Variable WOFF2 fonts into public/fonts/ (clean stale fonts first)
 const FONTS_SRC_DIR = path.join(ROOT, "src/assets/fonts");
+const FONTS_OUT_DIR = path.join(PUBLIC, "fonts");
+fs.rmSync(FONTS_OUT_DIR, { recursive: true, force: true });
 if (fs.existsSync(FONTS_SRC_DIR)) {
   for (const name of fs.readdirSync(FONTS_SRC_DIR)) {
     if (!name.endsWith(".woff2")) continue;
@@ -351,7 +353,7 @@ Readers and pastors pour decades into Bible highlights, margin notes, cross-refe
 - **Plain text that outlives every app:** Highlights (\`mark\`), cross-references (\`xref\`), multi-line outlines (\`note:\`), completed reading logs (\`read\`), chains (\`chain\`), and declarative Strong's rules (\`rule\`) remain legible in any text editor decades from now.
 - **Structurally strict human–AI blame:** Every file requires a \`by <actor>\` header. AI-authored artifacts (\`ai:*\`) are always \`proposed\` until a human explicitly stamps \`verified human:<id> YYYY-MM-DD\`, preserving original provenance forever.
 - **Multi-client conformance:** Any reader, CLI, Obsidian plugin, or MCP server (with \`route.bible\` as Consumer #1) can implement the v0.1 specification and verify parity against \`/vectors/v0.1.json\`.
-- **Zero-dependency core:** The Rust library and CLI embed the canonical 1,189-chapter \`v11n: eng\` verse-bound table with zero external crate dependencies.
+- **Zero-dependency core:** The Rust library (\`interleaf-core\`) and WASM/FFI bridges embed the canonical 85-book \`v11n: eng\` verse-bound table with zero external crate dependencies.
 
 ## Maintainer & License
 
@@ -366,7 +368,7 @@ Interleaf is created and maintained by Dylan Shade (DPS Labs) in Louisville, Ken
         <li><strong>Plain text that outlives every app:</strong> Highlights (<code>mark</code>), cross-references (<code>xref</code>), multi-line outlines (<code>note:</code>), completed reading logs (<code>read</code>), ordered chains (<code>chain</code>), and declarative Strong's rules (<code>rule</code>) remain legible in any plain-text viewer decades from now.</li>
         <li><strong>Structurally strict human–AI blame:</strong> Every file requires a top-level <code>by &lt;actor&gt;</code> header. AI-authored items (<code>ai:*</code>) are always <code>proposed</code> until a human stamps <code>verified human:&lt;id&gt; YYYY-MM-DD</code>, preserving original provenance forever.</li>
         <li><strong>Multi-client conformance:</strong> Any Bible reader, CLI, Obsidian plugin, or MCP server (with <a href="https://route.bible">route.bible</a> as Consumer #1) can implement <a href="/SPEC.md">SPEC.md</a> and verify exact parity against <a href="/vectors/v0.1.json">vectors/v0.1.json</a>.</li>
-        <li><strong>Zero-dependency core:</strong> The Rust library and CLI embed the canonical 1,189-chapter <code>v11n: eng</code> verse-bound table with zero third-party crate dependencies.</li>
+        <li><strong>Zero-dependency core:</strong> The Rust library (<code>interleaf-core</code>) and WASM/FFI bridges embed the canonical 85-book <code>v11n: eng</code> verse-bound table with zero third-party crate dependencies.</li>
       </ul>
       <h2>Maintainer &amp; Open-Source License</h2>
       <p>Interleaf is created and maintained by Dylan Shade (DPS Labs) in Louisville, Kentucky, USA, and published under the MIT License at <a href="https://github.com/dpshde/interleaf">github.com/dpshde/interleaf</a>.</p>`,
@@ -415,57 +417,57 @@ If you discover a security issue in the web reader, CLI, or parser (such as XSS,
     slug: "privacy",
     title: "Privacy Policy",
     description:
-      "Interleaf Privacy Policy: local-first Bible study storage in IndexedDB and plain-text .leaf files, with optional browser-direct GitHub sync, zero database custody, and zero tracking.",
+      "Interleaf Privacy Policy: local-first Bible study storage in IndexedDB and plain-text .leaf files, optional route.bible live sync and automatic GitHub backup, self-hosted fonts, and zero tracking.",
     md: `# Privacy Policy
 
-Effective date: December 16, 2026
+Effective date: December 19, 2026
 
-Interleaf (operated by DPS Labs at \`https://interleaf.bible\`) is built as a local-first, zero-custody tool. Your Bible study notes, highlights, cross-references, and reading logs belong to you.
+Interleaf (operated by DPS Labs at \`https://interleaf.bible\`) is built as a local-first Bible study tool. Your highlights, margin notes, cross-references, and reading logs belong to you in plain UTF-8 \`.leaf\` text.
 
-## 1. Local-First Data Storage
+## 1. Local-First Data Storage (Default, Zero Account)
 
-- **No Interleaf accounts:** Interleaf does not ask for your name, email address, or password to use the web reader, Graph View, or CLI.
-- **Browser-local vault:** By default, everything you highlight, note, verify, or query is stored locally in your browser's content-addressed \`IndexedDB\` database (\`interleaf-vault\`) alongside a lightweight \`localStorage\` boot mirror (\`interleaf.workspace.v1\`). Nothing leaves your device unless you explicitly connect GitHub Sync.
-- **Portable plain-text, Markdown, Obsidian & Git export:** You can export your entire study at any time as a plain-text \`.leaf\` file, clean Markdown (\`.md\`), an Obsidian vault folder (synced locally on disk with zero servers), or a standard Git \`.bundle\` repository, and clear browser storage whenever you choose.
+- **No account required:** You can read, highlight, write notes, query, import, and export locally in the web reader, Graph View, iOS app, and \`leaf\` CLI without creating an account.
+- **Browser-local vault:** By default, everything you study is stored locally in your browser's content-addressed \`IndexedDB\` database (\`interleaf-vault\`) alongside a lightweight \`localStorage\` boot mirror (\`interleaf.workspace.v1\`). Nothing leaves your device unless you choose to sign in or connect an integration.
+- **Portable plain-text, Markdown, Obsidian & Git export:** Export your entire study at any time as plain-text \`.leaf\`, Markdown (\`.md\`), an Obsidian vault folder (synced locally on disk with zero servers), or a standard Git \`.bundle\` repository, and clear local storage whenever you choose.
 
-## 2. Optional Single-Repo GitHub Sync
+## 2. Optional \`route.bible\` Live Sync & Automatic GitHub Backup
 
-- **Strictly opt-in:** Connecting a private GitHub repository is optional and defaults to manual \`Commit & Push\` (auto-sync is off until you turn it on).
-- **Direct browser-to-GitHub sync:** Your \`.leaf\` study file, \`layers/*.leaf\` overlay files, and commit history are read and written directly between your browser and \`https://api.github.com\`. Interleaf's servers never see, proxy, or store your Bible study files.
-- **Stateless OAuth token exchange:** If you sign in with the Interleaf GitHub App (scoped to a single repository you select), our Cloudflare Worker performs a stateless OAuth code exchange and token refresh with \`github.com\` (\`Cache-Control: no-store\`, same-origin enforced, zero database, zero token storage). Tokens are held only in your browser's local \`IndexedDB\` vault until you click \`Disconnect\` or revoke access on GitHub.
+- **Optional live sync (\`UserLeafDO\`):** If you explicitly sign in with a \`route.bible\` account (passkey, Google, or email code via \`selah-vault-auth\`), your canonical \`.leaf\` document and hashed session/OAuth/PAT tokens are stored in a dedicated per-user SQLite Durable Object (\`UserLeafDO\`) on Cloudflare Workers so your study stays live across \`route.bible\`, Interleaf Web, iOS, CLI, and authorized MCP clients. You can revoke any token or delete your account and Durable Object permanently from Settings (\`DELETE /api/me/account\`).
+- **Optional one-way GitHub backup:** Signed-in users may optionally connect a GitHub repository via the Interleaf GitHub App (scoped to \`Contents: Read and write\` on chosen repositories). Refresh/access tokens are encrypted at rest inside your \`UserLeafDO\` so background Durable Object alarms can push automatic canonical \`.leaf\` commits to your repository. Disconnecting immediately clears the stored GitHub credentials.
+- **Stateless YouVersion import:** If you use one-click YouVersion import, our Worker performs a stateless OAuth 2.0 PKCE exchange and reads your highlights/notes solely to stream them to your client (\`Cache-Control: no-store\`); YouVersion tokens and imported data are never saved to a server database.
 
-## 3. Cookies, Analytics & Tracking
+## 3. Cookies, Fonts, Analytics & Tracking
 
 - Interleaf sets **no tracking cookies**, loads **no advertising networks**, and runs **no behavioral analytics scripts**.
-- External font stylesheets (Google Fonts) may be fetched by your browser to render typography unless blocked by your browser or content blocker.
+- Typography is **100% self-hosted** from \`/fonts/\` (zero third-party Google Fonts requests on Reader, Landing, and Docs).
 
 ## 4. Infrastructure & Server Logs
 
-Interleaf's static website, OAuth exchange endpoint, and content-negotiation Worker run on Cloudflare Workers. Like any public web server, Cloudflare may process transient network metadata (such as IP address, HTTP method, requested path, and user agent) strictly to route requests, prevent abuse, and serve static files reliably. We do not sell, rent, or share visitor data with third parties.
+Interleaf's static website, OAuth endpoints, \`/v1/leaf\`, and \`/mcp\` run on Cloudflare Workers. Like any public web service, Cloudflare processes transient network metadata (such as IP address, HTTP method, requested path, and user agent) strictly to route requests and prevent abuse. We do not sell, rent, or share user data with third parties.
 
 ## 5. Contact
 
-If you have questions about this privacy policy, email Dylan Shade at \`dpshde@gmail.com\` or review the full open-source code at https://github.com/dpshde/interleaf.
+If you have questions about this privacy policy, email Dylan Shade at \`dpshde@gmail.com\` or audit the full open-source code at https://github.com/dpshde/interleaf.
 `,
     bodyHtml: `<h1>Privacy Policy</h1>
-      <p><em>Effective date: December 16, 2026</em></p>
-      <p>Interleaf (operated by <strong>DPS Labs</strong> at <code>https://interleaf.bible</code>) is built as a local-first, zero-custody tool. Your Bible study notes, highlights, cross-references, and reading logs belong strictly to you.</p>
-      <h2>1. Local-First Data Storage</h2>
+      <p><em>Effective date: December 19, 2026</em></p>
+      <p>Interleaf (operated by <strong>DPS Labs</strong> at <code>https://interleaf.bible</code>) is built as a local-first Bible study tool. Your highlights, margin notes, cross-references, and reading logs belong to you in plain UTF-8 <code>.leaf</code> text.</p>
+      <h2>1. Local-First Data Storage (Default, Zero Account)</h2>
       <ul>
-        <li><strong>No Interleaf accounts:</strong> Interleaf never asks for your name, email address, or password to use the web reader, Graph View, or CLI.</li>
-        <li><strong>Browser-local vault:</strong> Everything you highlight, note, verify, or query is stored locally in your browser's content-addressed <code>IndexedDB</code> database (<code>interleaf-vault</code>) with a lightweight <code>localStorage</code> boot mirror (<code>interleaf.workspace.v1</code>). Nothing leaves your device unless you explicitly connect GitHub Sync.</li>
-        <li><strong>Zero lock-in export &amp; local folder sync:</strong> You can export your entire study at any time as a plain-text <code>.leaf</code> file, clean Markdown (<code>.md</code>), an Obsidian vault folder (synced directly on disk with zero accounts), or a standard Git <code>.bundle</code> repository, and clear browser storage whenever you wish.</li>
+        <li><strong>No account required:</strong> You can read, highlight, write notes, query, import, and export locally in the web reader, Graph View, iOS app, and <code>leaf</code> CLI without creating an account.</li>
+        <li><strong>Browser-local vault:</strong> Everything you study is stored locally in your browser's content-addressed <code>IndexedDB</code> database (<code>interleaf-vault</code>) with a lightweight <code>localStorage</code> boot mirror (<code>interleaf.workspace.v1</code>). Nothing leaves your device unless you sign in or connect an integration.</li>
+        <li><strong>Zero lock-in export &amp; local folder sync:</strong> Export your study at any time as plain-text <code>.leaf</code>, Markdown (<code>.md</code>), an Obsidian vault folder (synced directly on disk with zero accounts), or a standard Git <code>.bundle</code> repository, and clear local storage whenever you wish.</li>
       </ul>
-      <h2>2. Optional Single-Repo GitHub Sync</h2>
+      <h2>2. Optional <code>route.bible</code> Live Sync &amp; Automatic GitHub Backup</h2>
       <ul>
-        <li><strong>Strictly opt-in:</strong> Connecting a private GitHub repository is optional and defaults to manual <strong>Commit &amp; Push</strong> (auto-sync stays off unless you enable it).</li>
-        <li><strong>Direct browser-to-GitHub sync:</strong> Your <code>study.leaf</code> file, <code>layers/*.leaf</code> overlays, and commit diffs flow directly between your browser and <code>api.github.com</code>. Interleaf's servers never see, proxy, or store your Bible study content.</li>
-        <li><strong>Stateless OAuth exchange:</strong> When you connect via the Interleaf GitHub App (scoped to a single repository you choose), our Cloudflare Worker performs only a stateless OAuth code exchange and token refresh with GitHub (<code>Cache-Control: no-store</code>, same-origin enforced, zero database, zero stored tokens). Access tokens stay in your browser's local <code>IndexedDB</code> until you click <strong>Disconnect</strong> or revoke the app on GitHub.</li>
+        <li><strong>Optional live sync (<code>UserLeafDO</code>):</strong> If you sign in with a <code>route.bible</code> account (passkey, Google, or email code), your canonical <code>.leaf</code> file and hashed OAuth/PAT tokens are stored in a dedicated per-user SQLite Durable Object (<code>UserLeafDO</code>) so your study syncs live across <code>route.bible</code>, Interleaf Web, iOS, CLI, and authorized MCP clients. You can revoke any token or permanently delete your account and Durable Object from Settings.</li>
+        <li><strong>Optional one-way GitHub backup:</strong> Signed-in users may optionally authorize the Interleaf GitHub App (<code>Contents: Read and write</code> on chosen repositories). Encrypted credentials are held in your <code>UserLeafDO</code> solely to push automatic canonical <code>.leaf</code> backup commits via Durable Object alarms, and are erased immediately when you disconnect.</li>
+        <li><strong>Stateless YouVersion import:</strong> Optional YouVersion OAuth import runs statelessly (<code>Cache-Control: no-store</code>) to hand off your highlights/notes directly to your browser or app without saving YouVersion tokens on our servers.</li>
       </ul>
-      <h2>3. Cookies, Analytics &amp; Tracking</h2>
-      <p>Interleaf sets <strong>zero tracking cookies</strong>, loads <strong>zero advertising pixels</strong>, and runs <strong>zero third-party behavioral analytics</strong>. Your browser may request web fonts from Google Fonts to render typography.</p>
+      <h2>3. Cookies, Fonts, Analytics &amp; Tracking</h2>
+      <p>Interleaf sets <strong>zero tracking cookies</strong>, loads <strong>zero advertising pixels</strong>, and runs <strong>zero third-party behavioral analytics</strong>. Typography is <strong>100% self-hosted</strong> from <code>/fonts/</code> with no third-party font tracking.</p>
       <h2>4. Hosting &amp; Transient Edge Metadata</h2>
-      <p>Interleaf's static site, OAuth exchange endpoint, and content-negotiation Worker run on Cloudflare Workers. As with any public web host, Cloudflare processes standard transient HTTP request metadata (IP address, path, status code, user agent) strictly to deliver assets and defend against abuse. We do not sell, rent, or broker visitor data.</p>
+      <p>Interleaf's static site, OAuth endpoints, <code>/v1/leaf</code>, and <code>/mcp</code> run on Cloudflare Workers. As with any public web host, Cloudflare processes standard transient HTTP request metadata (IP address, path, status code, user agent) strictly to deliver assets and defend against abuse. We do not sell, rent, or broker visitor data.</p>
       <h2>5. Contact</h2>
       <p>Questions about this policy can be sent to <a href="mailto:dpshde@gmail.com">dpshde@gmail.com</a>, and the entire application source can be audited at <a href="https://github.com/dpshde/interleaf">github.com/dpshde/interleaf</a>.</p>`,
   },
@@ -477,66 +479,8 @@ for (const tp of TRUST_PAGES) {
   fs.writeFileSync(path.join(PUBLIC, `${tp.slug}.md`), tp.md);
 }
 
-// 7. Emit Uncut Washi Sheet SVG OG fallback (/og.svg) and Interleaf 9I nib favicon (/favicon.svg)
-fs.writeFileSync(
-  path.join(PUBLIC, "og.svg"),
-  `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
-  <defs>
-    <clipPath id="il-og-nib">
-      <path d="M 35.947 25.383 A 2.2 2.2 0 0 1 37.989 24 L 62.011 24 A 2.2 2.2 0 0 1 64.053 25.383 L 72.84 47.35 A 3.6 3.6 0 0 1 72.591 50.527 L 51.891 85.322 A 2.2 2.2 0 0 1 48.109 85.322 L 27.409 50.527 A 3.6 3.6 0 0 1 27.16 47.35 Z"/>
-    </clipPath>
-  </defs>
-  <rect width="604" height="630" fill="#c33d29"/>
-  <rect x="604" width="596" height="630" fill="#f7f4ea"/>
-  <rect x="604" y="78" width="596" height="256" fill="#1b1a18"/>
-  <rect x="604" y="568" width="596" height="62" fill="#f0eade"/>
-  <line x1="604" y1="0" x2="604" y2="630" stroke="#1a1a1a" stroke-opacity="0.22"/>
-  <line x1="0" y1="78" x2="604" y2="78" stroke="#f8f6e7" stroke-opacity="0.22"/>
-  <line x1="604" y1="78" x2="1200" y2="78" stroke="#1a1a1a" stroke-opacity="0.14"/>
-  <line x1="604" y1="334" x2="1200" y2="334" stroke="#c33d29" stroke-width="2"/>
-  <line x1="0" y1="568" x2="604" y2="568" stroke="#f8f6e7" stroke-opacity="0.22"/>
-  <line x1="604" y1="568" x2="1200" y2="568" stroke="#1a1a1a" stroke-opacity="0.14"/>
-  <g transform="translate(48 24) scale(0.3)">
-    <rect width="100" height="100" rx="22" fill="#F8F6E7"/>
-    <g transform="translate(-0.34 0.15) rotate(14 50 50)">
-      <path d="M 36 15 A 3 3 0 0 1 39 12 L 61 12 A 3 3 0 0 1 64 15 L 64 18.7 A 1.8 1.8 0 0 1 62.2 20.5 L 37.8 20.5 A 1.8 1.8 0 0 1 36 18.7 Z" fill="#1B1A18"/>
-      <g clip-path="url(#il-og-nib)">
-        <polygon points="15,20 50,20 50,69 15,63.5" fill="#C33D29"/>
-        <polygon points="50,20 85,20 85,63.5 50,69" fill="#942818"/>
-        <polygon points="15,63.5 50,69 85,63.5 50,92" fill="#C9A24E"/>
-        <polyline points="20,63.5 50,69 80,63.5" fill="none" stroke="#F8F6E7" stroke-width="3"/>
-        <g transform="translate(50 46.5) scale(0.75) translate(-50 -46.5)">
-          <path d="M 51.5 30.5 C 56.2 37.5 59 43 58.8 49 C 58.6 54.8 54.6 58.4 50 59.4 C 44.8 58.4 40.8 54.4 41.2 48.5 C 41.4 45.5 42.4 43 43.8 41.2 C 43.8 44 45 45.2 45.6 45.4 C 45.2 41.2 47.6 35.5 51.5 30.5 Z" fill="#F8F6E7"/>
-        </g>
-        <polygon points="48.40,53.63 51.60,53.63 51.00,90 49.00,90" fill="#F8F6E7"/>
-      </g>
-    </g>
-  </g>
-  <text x="88" y="45" font-family="system-ui, sans-serif" font-size="18" font-weight="700" letter-spacing="3" fill="#f8f6e7">INTERLEAF</text>
-  <text x="48" y="226" font-family="system-ui, sans-serif" font-size="58" font-weight="700" fill="#f8f6e7">Digital notes</text>
-  <text x="48" y="288" font-family="system-ui, sans-serif" font-size="58" font-weight="700" fill="#f8f6e7">you can</text>
-  <text x="48" y="350" font-family="system-ui, sans-serif" font-size="58" font-weight="700" fill="#f8f6e7">pass on.</text>
-  <text x="48" y="408" font-family="system-ui, sans-serif" font-size="20" fill="#f6dfd4">The last home for your Bible annotations outside</text>
-  <text x="48" y="438" font-family="system-ui, sans-serif" font-size="20" fill="#f6dfd4">a physical Bible. Readable in a hundred years.</text>
-  <text x="48" y="604" font-family="ui-monospace, monospace" font-size="12.5" fill="#f6dfd4">ONE .LEAF FILE</text>
-  <text x="424" y="604" font-family="ui-monospace, monospace" font-size="12.5" fill="#f6dfd4">NO LOCK-IN · MIT</text>
-  <text x="642" y="45" font-family="ui-monospace, monospace" font-size="15" font-weight="600" fill="#1a1a1a">dylan-bible.leaf</text>
-  <text x="1072" y="45" font-family="ui-monospace, monospace" font-size="13.5" font-weight="600" fill="#9d2b1b">1998 — 2058</text>
-  <text x="642" y="146" font-family="ui-monospace, monospace" font-size="14" font-weight="600" fill="#f07867">@ROM.8.1-2</text>
-  <text x="658" y="176" font-family="ui-monospace, monospace" font-size="14" fill="#f2ede2"><tspan fill="#89b8f6">mark</tspan> blue "no condemnation" <tspan fill="#f07867">#assurance</tspan></text>
-  <text x="674" y="204" font-family="ui-monospace, monospace" font-size="14" fill="#a8a094">[by human:dylan, date 1998-06-14]</text>
-  <text x="658" y="234" font-family="ui-monospace, monospace" font-size="14" fill="#f2ede2"><tspan fill="#89b8f6">note</tspan> "Dad passed me this file after graduation."</text>
-  <text x="674" y="262" font-family="ui-monospace, monospace" font-size="14" fill="#a8a094">[by human:clara, date 2058-05-04]</text>
-  <text x="658" y="292" font-family="ui-monospace, monospace" font-size="14" fill="#a8a094"><tspan fill="#89b8f6">xref</tspan> -&gt; <tspan fill="#f07867">ISA.53.5</tspan> [by <tspan fill="#c2a0f2">ai:claude</tspan>, <tspan fill="#6cd09a">verified human:dylan</tspan>]</text>
-  <text x="642" y="396" font-family="ui-monospace, monospace" font-size="12" font-weight="600" letter-spacing="1" fill="#9d2b1b">ROMANS 8:1 · BSB</text>
-  <rect x="910" y="422" width="188" height="32" rx="3" fill="#5494e0" fill-opacity="0.24"/>
-  <text x="642" y="446" font-family="Georgia, serif" font-size="23" fill="#1a1a1a">Therefore, there is now no condemnation for</text>
-  <text x="642" y="482" font-family="Georgia, serif" font-size="23" fill="#1a1a1a">those who are in Christ Jesus.</text>
-  <text x="642" y="520" font-family="ui-monospace, monospace" font-size="12" fill="#5c5851">dylan · 1998  ·  clara · 2058  ·  <tspan fill="#1d6840" font-weight="600">ai:claude ✓</tspan></text>
-  <text x="642" y="604" font-family="ui-monospace, monospace" font-size="12.5" fill="#5c5851">~2 MB · plain text · built for a century</text>
-  <text x="1126" y="604" font-family="ui-monospace, monospace" font-size="12.5" font-weight="600" fill="#9d2b1b">.leaf</text>
-</svg>\n`,
-);
+// 7. Emit Interleaf 9I nib favicon (/favicon.svg) and clean up unused legacy /og.svg
+fs.rmSync(path.join(PUBLIC, "og.svg"), { force: true });
 
 fs.writeFileSync(
   path.join(PUBLIC, "favicon.svg"),
@@ -612,34 +556,21 @@ const toBsbTuple = (v) => {
   return row;
 };
 const seedVerses = [];
-const restVerses = [];
-const kjvMap = {};
 const bsbByBook = new Map();
-const kjvByBook = new Map();
 for (const rawV of fullCorpus.verses) {
   const v = normalizeVerse(rawV);
   const tuple = toBsbTuple(v);
-  kjvMap[v.ref] = v.kjv;
   let bookList = bsbByBook.get(v.book);
   if (!bookList) {
     bookList = [];
     bsbByBook.set(v.book, bookList);
   }
   bookList.push(tuple);
-  let bookKjv = kjvByBook.get(v.book);
-  if (!bookKjv) {
-    bookKjv = {};
-    kjvByBook.set(v.book, bookKjv);
-  }
-  bookKjv[v.ref] = v.kjv;
   if (v.book === "ROM" && v.chapter === 8) seedVerses.push(tuple);
-  else restVerses.push(tuple);
 }
 const seedLayout = fullCorpus.chapterLayout?.["ROM.8"] ? { "ROM.8": fullCorpus.chapterLayout["ROM.8"] } : {};
-const restLayout = {};
 const layoutByBook = new Map();
 for (const [k, blocks] of Object.entries(fullCorpus.chapterLayout ?? {})) {
-  if (k !== "ROM.8") restLayout[k] = blocks;
   const bk = k.split(".")[0];
   let bm = layoutByBook.get(bk);
   if (!bm) {

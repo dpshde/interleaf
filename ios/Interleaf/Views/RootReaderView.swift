@@ -27,8 +27,7 @@ struct RootReaderView: View {
                 if store.viewMode == .reader {
                     ReaderStreamView(
                         store: store,
-                        dockHidden: $dockHiddenByScroll,
-                        onOpenImport: { fileImporterPresented = true }
+                        dockHidden: $dockHiddenByScroll
                     )
                 } else {
                     RawWorkspaceView(
@@ -308,7 +307,6 @@ struct RootReaderView: View {
         let state = args[idx + 1]
         let basePreset = DebugPreviewFixtures.romans8
 
-        store.welcomeDismissed = true
         store.theme = .paper
         store.layout = .paragraph
         store.marginNotes = .markers

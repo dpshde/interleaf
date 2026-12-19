@@ -255,7 +255,6 @@ final class ReaderStore {
     // Import & toast feedback
     var pendingImport: PendingImportState?
     var importError: String?
-    var welcomeDismissed: Bool = false
     var toastMessage: String?
 
     // route.bible Account & Live Sync (DO primary source) + read-only GitHub backup status/log
@@ -285,7 +284,6 @@ final class ReaderStore {
     // Derived workspace (recomputed whenever source, layers, translation, or corpus changes)
     private(set) var primaryDoc: ParsedDocument = .empty
     private(set) var mergedDoc: ParsedDocument = .empty
-    private(set) var computedMarks: [MarkArtifact] = []
     private(set) var workspaceRevision: Int = 0
     private(set) var marksByVerse: [String: [MarkArtifact]] = [:]
     private(set) var notesByVerse: [String: [NoteArtifact]] = [:]
@@ -294,7 +292,6 @@ final class ReaderStore {
     private(set) var chainsByVerse: [String: [ChainDef]] = [:]
     private(set) var readsByVerse: [String: [ReadArtifact]] = [:]
     private(set) var chapterNotesByChapter: [String: [NoteArtifact]] = [:]
-    private(set) var bookNotesByBook: [String: [NoteArtifact]] = [:]
     private(set) var readsByChapter: [String: [ReadArtifact]] = [:]
     private(set) var allTags: [(tag: String, count: Int)] = []
 
@@ -363,10 +360,6 @@ final class ReaderStore {
 
     var diagnosticErrorCount: Int {
         primaryDoc.diagnostics.filter { $0.severity == "error" }.count
-    }
-
-    var totalArtifactCount: Int {
-        mergedDoc.artifacts.count
     }
 
     var skillMarkdown: String {
@@ -440,14 +433,12 @@ final class ReaderStore {
         self.mergedDoc = tagged
 
         let computed = StudyQueryEngine.evaluateRules(doc: tagged, verses: corpus.verses, translation: translation)
-        self.computedMarks = computed
 
         var mMap: [String: [MarkArtifact]] = [:]
         var nMap: [String: [NoteArtifact]] = [:]
         var xMap: [String: [XrefArtifact]] = [:]
         var inXMap: [String: [XrefArtifact]] = [:]
         var chapNotes: [String: [NoteArtifact]] = [:]
-        var bkNotes: [String: [NoteArtifact]] = [:]
         var rMap: [String: [ReadArtifact]] = [:]
         var rvMap: [String: [ReadArtifact]] = [:]
         var cMap: [String: [ChainDef]] = [:]
@@ -462,11 +453,9 @@ final class ReaderStore {
                 }
             case .note(let n):
                 for t in n.tags { tagCounts[t, default: 0] += 1 }
-                if let p = BibleCanon.parseRef(n.ref) {
-                    if p.chapter == nil {
-                        bkNotes[p.book, default: []].append(n)
-                    } else if p.verseStart == nil {
-                        chapNotes["\(p.book).\(p.chapter!)", default: []].append(n)
+                if let p = BibleCanon.parseRef(n.ref), let ch = p.chapter {
+                    if p.verseStart == nil {
+                        chapNotes["\(p.book).\(ch)", default: []].append(n)
                     } else {
                         for vr in BibleCanon.expandRefToVerses(n.ref) {
                             nMap[vr, default: []].append(n)
@@ -518,7 +507,6 @@ final class ReaderStore {
         self.chainsByVerse = cMap
         self.readsByVerse = rvMap
         self.chapterNotesByChapter = chapNotes
-        self.bookNotesByBook = bkNotes
         self.readsByChapter = rMap
         self.allTags = tagCounts
             .map { (tag: $0.key, count: $0.value) }
@@ -1045,14 +1033,6 @@ final class ReaderStore {
         appendCommit(message: "Verify AI proposal (line \(line))")
         InterleafHaptics.success()
         showToast("Verified by \(BibleCanon.formatActorDisplay(activeHumanActor))")
-    }
-
-    func addXref(anchorRef: String, targetRef: String, bidirectional: Bool) {
-        setXrefDirection(
-            anchorRef: anchorRef,
-            targetRef: targetRef,
-            direction: bidirectional ? "bidir" : "out"
-        )
     }
 
     func setXrefDirection(anchorRef: String, targetRef: String, direction: String) {
@@ -1651,7 +1631,6 @@ final class ReaderStore {
         presetId = "saved"
         layers = []
         source = StudyPresets.makeBlankSource(authorSlug: slug.isEmpty ? "reader" : slug)
-        welcomeDismissed = true
         appendCommit(message: "Started blank study")
         InterleafHaptics.warning()
         showToast("Started fresh .leaf file")
@@ -2225,7 +2204,6 @@ final class ReaderStore {
         var fontFamily: ReaderFontFamily
         var theme: ReaderTheme
         var authorId: String
-        var welcomeDismissed: Bool
         var omniHistory: [String]
         var savedViews: [SavedQueryView]?
         var isAccountWorkspace: Bool?
@@ -2271,7 +2249,6 @@ final class ReaderStore {
             fontFamily: fontFamily,
             theme: theme,
             authorId: authorId,
-            welcomeDismissed: welcomeDismissed,
             omniHistory: omniHistory,
             savedViews: savedViews,
             isAccountWorkspace: isAccountWorkspace,
@@ -2325,7 +2302,6 @@ final class ReaderStore {
             self.fontFamily = prefs.fontFamily
             self.theme = prefs.theme
             self.authorId = prefs.authorId
-            self.welcomeDismissed = prefs.welcomeDismissed
             self.omniHistory = prefs.omniHistory
             self.savedViews = (prefs.savedViews ?? []).filter { !$0.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
             self.isAccountWorkspace = prefs.isAccountWorkspace ?? false

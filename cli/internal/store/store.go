@@ -52,11 +52,10 @@ type Store interface {
 
 // OpenOptions governs local vs. remote store resolution.
 type OpenOptions struct {
-	File      string
-	Remote    bool
-	Origin    string
-	Token     string
-	CreateNew bool
+	File   string
+	Remote bool
+	Origin string
+	Token  string
 }
 
 // Open resolves the right Store without requiring remote auth:

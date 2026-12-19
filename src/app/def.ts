@@ -197,7 +197,6 @@ export const QuickRuleDraftSchema = Schema.Struct({
   phrase: Schema.NullOr(Schema.String),
   scope: QuickRuleScope,
 });
-export type QuickRuleDraft = typeof QuickRuleDraftSchema.Type;
 export const XrefDirectionSchema = Schema.Literals(["in", "out", "bidir"]);
 export const XrefPreviewSchema = Schema.Struct({
   anchorRef: Schema.String,
@@ -244,7 +243,6 @@ export const Model = Schema.Struct({
   libraryQuery: Schema.String,
   librarySelectedBooks: Schema.Record(Schema.String, Schema.String),
   libraryDownloadingId: Schema.NullOr(Schema.String),
-  exportMenuOpen: Schema.Boolean,
   // Read-only zero-server share link modal (`/s#v1.<payload>`)
   shareModalOpen: Schema.Boolean,
   shareScope: Schema.Literals(["full", "chapter", "book", "query"]),
@@ -281,8 +279,6 @@ export const Model = Schema.Struct({
   // Infinite scroll stream of consecutive chapters
   visibleChapters: Schema.Array(Schema.String),
   currentChapter: Schema.String,
-  navElevated: Schema.Boolean,
-  navShowTitle: Schema.Boolean,
   pillHidden: Schema.Boolean,
   dockEdge: DockEdge,
   pendingScrollRef: Schema.NullOr(Schema.String),
@@ -388,7 +384,6 @@ export const Model = Schema.Struct({
   coldBackupRepo: Schema.NullOr(Schema.String),
   coldBackupBranch: Schema.String,
   coldBackupPath: Schema.String,
-  coldBackupDirty: Schema.Boolean,
   coldBackupLastAt: Schema.NullOr(Schema.Number),
   coldBackupLastCommitSha: Schema.NullOr(Schema.String),
   coldBackupBusy: Schema.Boolean,
@@ -421,7 +416,6 @@ export const Model = Schema.Struct({
   viewV11n: Schema.Literals(["eng", "org"]),
   layout: Schema.Literals(["paragraph", "vbv"]),
   marginNotes: MarginNotesMode,
-  toggledMarginRefs: Schema.Array(Schema.String),
   theme: Schema.Literals(["paper", "ink"]),
   font: ReadingFont,
   orderMode: OrderModeSchema,
@@ -457,8 +451,6 @@ export const Msg = UiSchema.TaggedEnum({
   PrependPrevChapter: {},
   ScrollViewportChanged: {
     chapter: Schema.String,
-    elevated: Schema.Boolean,
-    showTitle: Schema.Boolean,
     pillHidden: Schema.Boolean,
   },
   // Drag-to-select multiple verses in sequence (or click chapter/book heading)
@@ -501,11 +493,6 @@ export const Msg = UiSchema.TaggedEnum({
   InlineCompleteClose: {},
   SubmitInline: {},
   QuickMark: { style: Schema.String },
-  QuickAddXref: {
-    anchorRef: Schema.String,
-    targetRef: Schema.String,
-    bidirectional: Schema.Boolean,
-  },
   SetXrefPreviewDir: { dir: XrefDirectionSchema },
   SaveXrefDirection: {
     anchorRef: Schema.String,
@@ -733,9 +720,7 @@ export const Msg = UiSchema.TaggedEnum({
     error: Schema.NullOr(Schema.String),
   },
   ToggleExportsSection: {},
-  ToggleExportMenu: {},
   OpenExportMenu: {},
-  CloseExportMenu: {},
   QuickAddChapterNote: {},
   DismissImportError: {},
   ColdBackupDisconnect: {},
@@ -927,7 +912,6 @@ export const Msg = UiSchema.TaggedEnum({
   SetV11n: { v11n: Schema.Literals(["eng", "org"]) },
   SetLayout: { layout: Schema.Literals(["paragraph", "vbv"]) },
   SetMarginNotes: { mode: MarginNotesMode },
-  ToggleMarginNote: { ref: Schema.String },
   SetFont: { font: ReadingFont },
   SetTheme: { theme: Schema.Literals(["paper", "ink"]) },
   ToggleTheme: {},
@@ -1074,8 +1058,6 @@ export function bookOpenIcon(h: Html.H<Msg>, size = 16) {
 export const I = {
   caret:
     "M213.66,101.66l-80,80a8,8,0,0,1-11.32,0l-80-80A8,8,0,0,1,53.66,90.34L128,164.69l74.34-74.35a8,8,0,0,1,11.32,11.32Z",
-  caretUp:
-    "M213.66,165.66a8,8,0,0,1-11.32,0L128,91.31,53.66,165.66a8,8,0,0,1-11.32-11.32l80-80a8,8,0,0,1,11.32,0l80,80A8,8,0,0,1,213.66,165.66Z",
   chevLeft:
     "M165.66,202.34a8,8,0,0,1-11.32,11.32l-80-80a8,8,0,0,1,0-11.32l80-80a8,8,0,0,1,11.32,11.32L91.31,128Z",
   chevRight:
@@ -1148,8 +1130,6 @@ export const I = {
     "M136,80v43.47l36.12,21.67a8,8,0,0,1-8.24,13.72l-40-24A8,8,0,0,1,120,128V80a8,8,0,0,1,16,0Zm-8-48A95.44,95.44,0,0,0,60.08,60.15C52.81,67.51,46.35,74.59,40,82V64a8,8,0,0,0-16,0v40a8,8,0,0,0,8,8H72a8,8,0,0,0,0-16H49c7.15-8.42,14.27-16.35,22.39-24.57a80,80,0,1,1,1.66,114.75,8,8,0,1,0-11,11.64A96,96,0,1,0,128,32Z",
   graph:
     "M200,152a31.84,31.84,0,0,0-19.53,6.68l-23.11-18A31.65,31.65,0,0,0,160,128c0-.74,0-1.48-.08-2.21l13.23-4.41A32,32,0,1,0,168,104c0,.74,0,1.48.08,2.21l-13.23,4.41A32,32,0,0,0,128,96a32.59,32.59,0,0,0-5.27.44L115.89,81A32,32,0,1,0,96,88a32.59,32.59,0,0,0,5.27-.44l6.84,15.4A31.92,31.92,0,0,0,96,128a31.65,31.65,0,0,0,2.64,12.7l-23.11,18A32,32,0,1,0,88,184a31.65,31.65,0,0,0-2.64-12.7l23.11-18a31.86,31.86,0,0,0,39.06,0l23.11,18A32,32,0,1,0,200,152Zm0-64a16,16,0,1,1-16,16A16,16,0,0,1,200,88ZM80,56A16,16,0,1,1,96,72,16,16,0,0,1,80,56ZM56,200a16,16,0,1,1,16-16A16,16,0,0,1,56,200Zm72-56a16,16,0,1,1,16-16A16,16,0,0,1,128,144Zm72,56a16,16,0,1,1,16-16A16,16,0,0,1,200,200Z",
-  sortAsc:
-    "M128,128a8,8,0,0,1-8,8H48a8,8,0,0,1,0-16h72A8,8,0,0,1,128,128ZM48,72H184a8,8,0,0,0,0-16H48a8,8,0,0,0,0,16Zm56,112H48a8,8,0,0,0,0,16h56a8,8,0,0,0,0-16Zm125.66-21.66a8,8,0,0,0-11.32,0L192,188.69V112a8,8,0,0,0-16,0v76.69l-26.34-26.35a8,8,0,0,0-11.32,11.32l40,40a8,8,0,0,0,11.32,0l40-40A8,8,0,0,0,229.66,162.34Z",
   diff:
     "M208,160.8V112a40,40,0,0,0-40-40H147.31l18.35-18.34a8,8,0,0,0-11.32-11.32l-32,32a8,8,0,0,0,0,11.32l32,32a8,8,0,0,0,11.32-11.32L147.31,88H168a24,24,0,0,1,24,24v48.8a32,32,0,1,0,16,0ZM200,208a16,16,0,1,1,16-16A16,16,0,0,1,200,208Zm-66.34-29.66a8,8,0,0,1,0,11.32l-32,32a8,8,0,0,1-11.32-11.32L108.69,192H88a40,40,0,0,1-40-40V95.2a32,32,0,1,1,16,0V152a24,24,0,0,0,24,24h20.69L90.34,157.66a8,8,0,0,1,11.32-11.32ZM40,64A16,16,0,1,0,56,48,16,16,0,0,0,40,64Z",
   layout:
@@ -1164,16 +1144,10 @@ export const I = {
     "M224,128a8,8,0,0,1-8,8H136v80a8,8,0,0,1-16,0V136H40a8,8,0,0,1,0-16h80V40a8,8,0,0,1,16,0v80h80A8,8,0,0,1,224,128Z",
   play:
     "M232.4,114.49,88.32,26.35a16,16,0,0,0-16.2-.3A15.86,15.86,0,0,0,64,39.87V216.13A15.94,15.94,0,0,0,80,232a16.07,16.07,0,0,0,8.36-2.35L232.4,141.51a15.81,15.81,0,0,0,0-27ZM80,215.94V40l143.83,88Z",
-  hash:
-    "M216,152H168.18l11.2-48H224a8,8,0,0,0,0-16H183.11l10.68-45.82a8,8,0,1,0-15.58-3.64L166.69,88H118.18l10.68-45.82a8,8,0,1,0-15.58-3.64L101.76,88H48a8,8,0,0,0,0,16H98l-11.2,48H32a8,8,0,0,0,0,16H83.11L72.43,213.82a8,8,0,0,0,6,9.61,7.8,7.8,0,0,0,1.81.21,8,8,0,0,0,7.78-6.18L99.54,168h48.51l-10.68,45.82a8,8,0,0,0,6,9.61,7.8,7.8,0,0,0,1.81.21,8,8,0,0,0,7.78-6.18L164.45,168H216a8,8,0,0,0,0-16Zm-64.22,0H103.27l11.2-48H163Z",
-  textAa:
-    "M143.52,188.78l-56-136a8,8,0,0,0-14.8,0l-56,136a8,8,0,1,0,14.8,6.08L45.93,160h68.38l14.41,34.86a8,8,0,0,0,14.8-6.08ZM52.52,144,80.12,77l27.6,67ZM240,120v72a8,8,0,0,1-16,0v-5.73A40.12,40.12,0,0,1,196,198c-22.06,0-40-15.25-40-34s17.94-34,40-34a41.91,41.91,0,0,1,28,10.52V120c0-11-12.56-20-28-20a33.22,33.22,0,0,0-22.49,8.46,8,8,0,1,1-11-11.6A49.36,49.36,0,0,1,196,84C220.26,84,240,100.15,240,120Zm-16,44c0-9.93-12.56-18-28-18s-28,8.07-28,18,12.56,18,28,18S224,173.93,224,164Z",
   link:
     "M165.66,90.34a8,8,0,0,1,0,11.32l-64,64a8,8,0,0,1-11.32-11.32l64-64A8,8,0,0,1,165.66,90.34ZM215.6,40.4a56,56,0,0,0-79.2,0L106.34,70.45a8,8,0,0,0,11.32,11.32l30.06-30a40,40,0,0,1,56.57,56.56l-30.07,30.06a8,8,0,0,0,11.31,11.32L215.6,119.6a56,56,0,0,0,0-79.2ZM138.34,174.22l-30.06,30.06a40,40,0,1,1-56.56-56.57l30.05-30.05a8,8,0,0,0-11.32-11.32L40.4,136.4a56,56,0,0,0,79.2,79.2l30.06-30.07a8,8,0,0,0-11.32-11.31Z",
   fileText:
     "M213.66,82.34l-56-56A8,8,0,0,0,152,24H56A16,16,0,0,0,40,40V216a16,16,0,0,0,16,16H200a16,16,0,0,0,16-16V88A8,8,0,0,0,213.66,82.34ZM160,51.31,188.69,80H160ZM200,216H56V40h88V88a8,8,0,0,0,8,8h48V216Zm-32-80a8,8,0,0,1-8,8H96a8,8,0,0,1,0-16h64A8,8,0,0,1,168,136Zm0,32a8,8,0,0,1-8,8H96a8,8,0,0,1,0-16h64A8,8,0,0,1,168,168Z",
-  panelRight:
-    "M216,40H40A16,16,0,0,0,24,56V200a16,16,0,0,0,16,16H216a16,16,0,0,0,16-16V56A16,16,0,0,0,216,40ZM152,200H40V56H152V200Zm64,0H168V56h48V200Z",
   export:
     "M216,112v96a16,16,0,0,1-16,16H56a16,16,0,0,1-16-16V112A16,16,0,0,1,56,96H80a8,8,0,0,1,0,16H56v96H200V112H176a8,8,0,0,1,0-16h24A16,16,0,0,1,216,112ZM93.66,69.66,120,43.31V136a8,8,0,0,0,16,0V43.31l26.34,26.35a8,8,0,0,0,11.32-11.32l-40-40a8,8,0,0,0-11.32,0l-40,40A8,8,0,0,0,93.66,69.66Z",
 } as const;
@@ -2266,8 +2240,6 @@ export function buildJumpToRefTransition(model: Model, ref: string) {
     patch: {
       visibleChapters: stream,
       currentChapter: target.chap,
-      navElevated: false,
-      navShowTitle: false,
       pillHidden: false,
       pendingScrollRef: target.vStart && !canScrollVerseNow ? target.vStart : null,
       rawWindowStart: 0,

@@ -152,28 +152,6 @@ self.addEventListener("fetch", (event) => {
 
   const url = new URL(req.url);
 
-  // Cache Google Fonts stylesheets & font files so offline typography stays intact
-  if (
-    url.origin === "https://fonts.googleapis.com" ||
-    url.origin === "https://fonts.gstatic.com"
-  ) {
-    event.respondWith(
-      caches.open(CACHE_NAME).then(async (cache) => {
-        const cached = await cache.match(req);
-        const network = fetch(req)
-          .then((res) => {
-            if (res.ok || res.type === "opaque") {
-              cache.put(req, res.clone()).catch(() => undefined);
-            }
-            return res;
-          })
-          .catch(() => cached || Response.error());
-        return cached || network;
-      }),
-    );
-    return;
-  }
-
   if (url.origin !== self.location.origin) return;
 
   // Never cache live auth, sync, API, or OAuth endpoints

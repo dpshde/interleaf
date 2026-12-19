@@ -3001,6 +3001,13 @@ assert(
     urlHistory === "/graph?tab=history&layer=westminster-confession-of-faith.leaf&chapter=GEN.1",
     `History Graph URL must preserve tab, layer, and chapter (got ${urlHistory})`,
   );
+
+  // OpenExportMenu from Omnibox lands directly on scriptTab === "export"
+  const exportRes = step({ ...App.init({}).model, openPanel: "omni" }, { _tag: "OpenExportMenu" });
+  assert(
+    exportRes.model.openPanel === "script" && exportRes.model.scriptTab === "export",
+    `OpenExportMenu must open the script popover directly on the export tab (got ${exportRes.model.openPanel}/${exportRes.model.scriptTab})`,
+  );
 }
 
 // Verify client-side note bold/italic emphasis in Raw (asterisks visible) & Rendered/Engraver views

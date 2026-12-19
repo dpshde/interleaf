@@ -29,7 +29,7 @@ by human:dylan
     - Forensic acquittal in union with Christ.
 `;
 
-// Parse & validate against 1,189 Protestant + 19 Deuterocanonical chapter bounds
+// Parse & validate against 85 books (66 Protestant + 19 Deuterocanonical) in v11n: eng
 const doc = leaf.parse(source);
 console.log(doc.diagnostics); // []
 console.log(doc.artifacts.length); // 3
@@ -75,8 +75,8 @@ const leaf = await loadInterleaf(wasmUrl);
 - **Documents & Sync:** `parse`, `mergeDocuments`, `format`, `canonicalize`, `safeCanonicalize`, `serialize`, `order`, `combine`, `mergeForSync`, `hasSemanticChanges`, `prepareSemanticDiffPair`, `describeCommit`, `resolveCommitMessage`
 - **Canon & References (`v11n: eng`):** `booksCatalog`, `engVerseCounts`, `engMaxVerse`, `parseRef`, `expandRef`, `refInScope`, `humanRefLabel`, `compareRefs`, `buildVerseRange`
 - **Queries & Rules:** `validateWhere`, `liftQuery`, `parseQueryParts`, `loadCorpus`, `query`, `evaluateRules`, `applyTagRules`
-- **2-Way Mutations & IntelliSense:** `applyMutation`, `completeLeaf`, `suggestKeywords`
-- **Importers & Exporters:** `detectImportFormat`, `importToLeaf`, `exportMarkdown`, `exportObsidian`, `exportHtml`, `exportCsv`, `exportJson`
+- **2-Way Mutations & IntelliSense:** `applyMutation`, `completeLeaf`
+- **Importers & Exporters:** `detectImportFormat`, `mapColorToStyle`, `normalizeDate`, `normalizeExternalRef`, `importToLeaf`, `exportMarkdown`, `exportObsidian`, `exportHtml`, `exportCsv`, `exportJson`
 
 ## Specification & Conformance
 

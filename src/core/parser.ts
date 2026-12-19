@@ -143,12 +143,6 @@ export interface ParsedDocument {
   readonly diagnostics: readonly Diagnostic[];
 }
 
-export function parseActor(raw: string): { kind: ActorKind; id: string } | null {
-  const m = /^(human|source|ai|group|rule):([a-zA-Z0-9._-]+)$/.exec(raw.trim());
-  if (!m) return null;
-  return { kind: m[1] as ActorKind, id: m[2] };
-}
-
 /**
  * Attaches optional 1-click UI repair metadata to diagnostics returned by
  * the single-source-of-truth Rust WASM parser (`crates/interleaf-core`).

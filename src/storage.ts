@@ -72,7 +72,7 @@ import {
   loadStrongsLexicon,
 } from "./demo-provider";
 import { buildShareUrl, sliceLeafByQuery } from "./core/share";
-import { ensureFontStylesheet, ensureStudyTools, ensureWasmReady } from "./study-tools-loader";
+import { ensureStudyTools, ensureWasmReady } from "./study-tools-loader";
 
 const STORAGE_KEY = "interleaf.workspace.v1";
 const FAST_BOOT_MAX_CHARS = 1_500_000;
@@ -835,16 +835,6 @@ export const LoadSkillMd = Command.make("LoadSkillMd", {}, () =>
     }
     return "# Interleaf Agent Skill\n\nFetch `/skills/interleaf/SKILL.md` for the full specification.";
   }),
-);
-
-export const LoadFontStyle = Command.make(
-  "LoadFontStyle",
-  { args: { family: Schema.Literals(["mono", "literata"]) } },
-  ({ family }) =>
-    Effect.sync(() => {
-      ensureFontStylesheet(family);
-      return Component.noop;
-    }),
 );
 
 export const FormatWithWasm = Command.make(

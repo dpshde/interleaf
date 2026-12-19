@@ -103,11 +103,6 @@ export interface QueryResult {
   readonly items: readonly QueryResultItem[];
 }
 
-export function validateWhereExpression(expr: string): { ok: true } | { ok: false; error: string } {
-  const err = callWasm("wasm_validate_where", expr);
-  return err ? { ok: false, error: err } : { ok: true };
-}
-
 export function compareCanonicalRef(a: string, b: string): number {
   return Number(callWasm("wasm_compare_canonical_ref", JSON.stringify({ a, b }))) || 0;
 }

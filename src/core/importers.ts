@@ -48,26 +48,9 @@ export interface ImportResult {
   readonly warnings: readonly string[];
 }
 
-export function mapColorToStyle(raw: string | null | undefined, fallback: MarkStyle = "gold"): MarkStyle {
-  return callWasm("wasm_map_color_to_style", JSON.stringify({ raw: raw ?? null, fallback })) as MarkStyle;
-}
-
-export function normalizeDate(raw: string | null | undefined): string | null {
-  if (!raw) return null;
-  const out = callWasm("wasm_normalize_date", raw);
-  return out || null;
-}
-
 export function normalizeExternalRef(raw: string): { ref: string; tr: string | null } | null {
   const out = callWasm("wasm_normalize_external_ref", raw);
   return JSON.parse(out) as { ref: string; tr: string | null } | null;
-}
-
-export function detectImportFormat(content: string, filename?: string): Exclude<ImportFormat, "auto"> {
-  return callWasm(
-    "wasm_detect_import_format",
-    JSON.stringify({ content, filename: filename ?? null }),
-  ) as Exclude<ImportFormat, "auto">;
 }
 
 export function importToLeaf(content: string, options: ImportOptions = {}): ImportResult {

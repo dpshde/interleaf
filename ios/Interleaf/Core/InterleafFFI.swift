@@ -53,14 +53,6 @@ enum InterleafFFI {
         source.withCString { takeString(interleaf_format_document($0)) }
     }
 
-    static func canonicalizeDocument(_ source: String) -> String {
-        source.withCString { takeString(interleaf_canonicalize_document($0)) }
-    }
-
-    static func safeCanonicalizeDocument(_ source: String) -> String {
-        source.withCString { takeString(interleaf_safe_canonicalize_document($0)) }
-    }
-
     static func hasSemanticLeafChanges(before: String, after: String) -> Bool {
         if before == after { return false }
         guard let str = encodeJSON(["before": before, "after": after]) else { return true }
@@ -83,48 +75,6 @@ enum InterleafFFI {
             return (before, after)
         }
         return (pair.before, pair.after)
-    }
-
-    struct LeafCommitDescription: Codable, Sendable {
-        let subject: String
-        let body: [String]
-        let message: String
-        let hasChanges: Bool
-        let isInitial: Bool
-        let totalChanges: Int
-    }
-
-    static func describeLeafCommit(
-        before: String?,
-        after: String,
-        path: String = "study.leaf"
-    ) -> LeafCommitDescription {
-        var payload: [String: Any] = ["after": after, "path": path]
-        if let before { payload["before"] = before }
-        guard let str = encodeJSON(payload) else {
-            return LeafCommitDescription(
-                subject: "Update \(path)",
-                body: [],
-                message: "Update \(path)",
-                hasChanges: false,
-                isInitial: before == nil,
-                totalChanges: 0
-            )
-        }
-        let out = str.withCString { takeString(interleaf_describe_leaf_commit($0)) }
-        guard let data = out.data(using: .utf8),
-              let desc = try? decoder.decode(LeafCommitDescription.self, from: data)
-        else {
-            return LeafCommitDescription(
-                subject: "Update \(path)",
-                body: [],
-                message: "Update \(path)",
-                hasChanges: false,
-                isInitial: before == nil,
-                totalChanges: 0
-            )
-        }
-        return desc
     }
 
     static func resolveCommitMessage(
@@ -293,11 +243,6 @@ enum InterleafFFI {
             return doc
         }
         return tagged
-    }
-
-    static func validateWhere(_ expr: String) -> String? {
-        let err = expr.withCString { takeString(interleaf_validate_where($0)) }
-        return err.isEmpty ? nil : err
     }
 
     static func liftQuery(_ raw: String) -> String? {
@@ -490,38 +435,6 @@ enum InterleafFFI {
         source.withCString { takeString(interleaf_export_json($0)) }
     }
 
-    nonisolated static func suggestScriptKeywords(
-        source: String,
-        cursor: Int,
-        currentChapter: String? = nil,
-        todayIso: String? = nil,
-        scope: String? = nil
-    ) -> ScriptLegend {
-        var payload: [String: Any] = [
-            "source": source,
-            "cursor": max(0, cursor),
-        ]
-        if let currentChapter, !currentChapter.isEmpty {
-            payload["currentChapter"] = currentChapter
-        }
-        if let todayIso, !todayIso.isEmpty {
-            payload["todayIso"] = todayIso
-        }
-        if let scope, !scope.isEmpty {
-            payload["scope"] = scope
-        }
-        guard let str = encodeJSON(payload) else {
-            return ScriptLegend(context: "top_level", label: "Keywords", items: [])
-        }
-        let out = str.withCString { takeString(interleaf_suggest_script_keywords($0)) }
-        guard let outData = out.data(using: .utf8),
-              let res = try? decoder.decode(ScriptLegend.self, from: outData)
-        else {
-            return ScriptLegend(context: "top_level", label: "Keywords", items: [])
-        }
-        return res
-    }
-
     // MARK: - Zero-ML v6-Det Scripture Search
 
     nonisolated static var isSearchPackLoaded: Bool {
@@ -656,21 +569,4 @@ struct CoreScriptureSearchResponse: Codable, Sendable, Hashable {
         snapped: [],
         results: []
     )
-}
-
-struct ScriptLegendItem: Codable, Sendable, Hashable, Identifiable {
-    var id: String { "\(token):\(replaceStart):\(replaceEnd)" }
-    let token: String
-    let insert: String
-    let kind: String
-    let hint: String
-    let replaceStart: Int
-    let replaceEnd: Int
-    let caretOffset: Int?
-}
-
-struct ScriptLegend: Codable, Sendable, Hashable {
-    let context: String
-    let label: String
-    let items: [ScriptLegendItem]
 }

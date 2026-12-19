@@ -2,7 +2,7 @@
 title: "Agents & MCP"
 description: "Connect AI assistants via Interleaf's hosted Streamable HTTP MCP server (/mcp), offline local stdio MCP (leaf mcp), OpenAPI 3.1 (/openapi.json), and SKILL.md."
 section: "Automate"
-order: 12
+order: 13
 ---
 
 # Agents & MCP

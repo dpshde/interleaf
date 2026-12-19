@@ -397,20 +397,24 @@ func (m Model) tokenizeStrongs(s string) []Span {
 	return spans
 }
 
+func formatActorDisplay(raw string) string {
+	return strings.TrimPrefix(strings.TrimSpace(raw), "human:")
+}
+
 func (m Model) formatProvenanceLine(a leaf.Artifact, includeHuman bool) []Span {
 	var out []Span
 	if a.IsProposed() {
 		out = append(out,
 			Pill(" PROPOSED ", m.pal.AIViolet, m.pal.AIBg, true),
-			S(" "+a.Blame.By+" · press v to verify", m.pal.AIViolet),
+			S(" "+formatActorDisplay(a.Blame.By)+" · press v to verify", m.pal.AIViolet),
 		)
 	} else if a.Blame.VerifiedBy != nil {
 		out = append(out,
 			Pill(" VERIFIED ", m.pal.OkGreen, m.pal.OkBg, true),
-			S(" "+*a.Blame.VerifiedBy+" · by "+a.Blame.By, m.pal.InkSoft),
+			S(" "+formatActorDisplay(*a.Blame.VerifiedBy)+" · by "+formatActorDisplay(a.Blame.By), m.pal.InkSoft),
 		)
 	} else if includeHuman {
-		out = append(out, S(a.Blame.By, m.pal.InkFaint))
+		out = append(out, S(formatActorDisplay(a.Blame.By), m.pal.InkFaint))
 		if a.Blame.Date != nil && *a.Blame.Date != "" {
 			out = append(out, S(" · "+*a.Blame.Date, m.pal.InkFaint))
 		}
@@ -508,7 +512,7 @@ func (m Model) renderChainsMarginRows(w, leftPad, measure int) ([]string, int, i
 		}
 		rows = append(rows, renderMarginBlockLine(bg, cardBg, w, leftPad, rightPad, measure, bar, []Span{
 			SB(c.Name, m.pal.Ink),
-			S("  "+c.Rel+" · "+c.Blame.By, m.pal.GuideAmber),
+			S("  "+c.Rel+" · "+formatActorDisplay(c.Blame.By), m.pal.GuideAmber),
 		}))
 		for idx, r := range c.Refs {
 			step := []Span{
@@ -851,16 +855,4 @@ func (m Model) studiedChaptersSummary() []studiedPassageChip {
 		}
 	}
 	return out
-}
-
-func firstVerseOfRef(ref string) string {
-	pt, ok := bible.ParsePassage(ref)
-	if !ok {
-		return ref
-	}
-	v := pt.VerseStart
-	if v <= 0 {
-		v = 1
-	}
-	return fmt.Sprintf("%s.%d.%d", pt.Book, pt.Chapter, v)
 }

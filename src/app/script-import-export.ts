@@ -74,7 +74,6 @@ const CLEAR_IMPORT_STATE = {
   pasteImportOpen: false,
   pasteImportDraft: "",
   libraryDownloadingId: null,
-  exportMenuOpen: false,
 } as const;
 
 export type ScriptImportExportMsgTag =
@@ -83,9 +82,7 @@ export type ScriptImportExportMsgTag =
   | "ExportHtml"
   | "ExportCsv"
   | "ExportJson"
-  | "ToggleExportMenu"
   | "OpenExportMenu"
-  | "CloseExportMenu"
   | "DismissImportError"
   | "ExportGitRepo"
   | "ImportLeaf"
@@ -163,11 +160,11 @@ function applyImportTags(p: { readonly filename: string; readonly leafSource: st
 
 export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag> = {
   ExportLeaf: ($) =>
-    $.evolve({ exportMenuOpen: false }).run(
+    $.run(
       ExportLeafFile.make({ filename: "interleaf-study.leaf", source: $.model.source }),
     ),
   ExportMarkdown: ($, { wikilinks }) =>
-    $.evolve({ exportMenuOpen: false }).run(
+    $.run(
       ExportMarkdownFile.make({
         filename: wikilinks ? "interleaf-obsidian.md" : "interleaf-study.md",
         source: $.model.source,
@@ -175,23 +172,21 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
       }),
     ),
   ExportHtml: ($) =>
-    $.evolve({ exportMenuOpen: false }).run(
+    $.run(
       ExportHtmlFile.make({ filename: "interleaf-study.html", source: $.model.source }),
     ),
   ExportCsv: ($) =>
-    $.evolve({ exportMenuOpen: false }).run(
+    $.run(
       ExportCsvFile.make({ filename: "interleaf-study.csv", source: $.model.source }),
     ),
   ExportJson: ($) =>
-    $.evolve({ exportMenuOpen: false }).run(
+    $.run(
       ExportJsonFile.make({ filename: "interleaf-study.json", source: $.model.source }),
     ),
-  ToggleExportMenu: ($) => $.evolve({ exportMenuOpen: !$.model.exportMenuOpen }),
-  OpenExportMenu: ($) => $.evolve({ openPanel: "script", scriptTab: "source", exportMenuOpen: true }),
-  CloseExportMenu: ($) => $.evolve({ exportMenuOpen: false }),
+  OpenExportMenu: ($) => $.evolve({ openPanel: "script", scriptTab: "export" }),
   DismissImportError: ($) => $.evolve({ importError: null }),
   ExportGitRepo: ($) =>
-    $.evolve({ exportMenuOpen: false }).run(
+    $.run(
       ExportGitBundle.make({
         filename: "interleaf-study.bundle",
         authorName: activeHumanActor($.model),
@@ -201,14 +196,13 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
       }),
     ),
   ImportLeaf: ($) =>
-    $.evolve({ exportMenuOpen: false, pasteImportOpen: false }).run(
+    $.evolve({ pasteImportOpen: false }).run(
       ImportLeafFile.make().pipe(Command.map((file) => Msg.LoadedLeafFile({ file }))),
     ),
   ImportYouVersion: ($) =>
     $.evolve({
       openPanel: "script",
       scriptTab: "source",
-      exportMenuOpen: false,
       pasteImportOpen: false,
       pendingImport: null,
       importError: null,
@@ -265,7 +259,6 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
       scriptTab: "source",
       pasteImportOpen: fromOmni ? true : !$.model.pasteImportOpen,
       ...(fromOmni ? { pendingImport: null } : {}),
-      exportMenuOpen: false,
       importError: null,
     });
   },
@@ -282,7 +275,6 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
       libraryError: null,
       pasteImportOpen: false,
       importError: null,
-      exportMenuOpen: false,
     });
     if (hasCatalog) return next;
     return next.run(

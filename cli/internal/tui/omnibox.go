@@ -34,7 +34,6 @@ type omniItem struct {
 	pulled    *bible.PulledPassage
 	artifact  *leaf.Artifact
 	tab       Tab
-	filterQ   string
 }
 
 func (m *Model) rebuildOmniItems() {

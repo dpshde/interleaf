@@ -2880,7 +2880,6 @@ struct LeafSyntaxEditor: UIViewRepresentable {
         var isUpdating = false
         var lastIsDark: Bool
         var lastSyncedText: String = ""
-        var lastConsumedInsertId: UUID?
         var lastFindSignature: FindHighlightSignature? = nil
         var highlightedUTF16 = IndexSet()
         private var lastScrollY: CGFloat = 0

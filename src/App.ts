@@ -1,13 +1,9 @@
-import { Command, Subscription, type View } from "effect/ui";
-import { Html, HtmlCommand, HtmlKeyboard, HtmlSubscription } from "effect/ui/html";
+import { Command, Subscription } from "effect/ui";
+import { HtmlCommand, HtmlKeyboard, HtmlSubscription } from "effect/ui/html";
 import {
   type AccountEvent,
   HydrateVault,
-  LoadFontStyle,
-  LoadFullBsb,
-  LoadKjv,
   LoadRouteBibleSuggestions,
-  LoadSearchPack,
   LoadStudyTools,
   loadSavedWorkspace,
   normalizeSavedOrderMode,
@@ -39,9 +35,6 @@ import {
 import {
   getChapterNoteStarters,
   isChapterHydrated,
-  isFullBsbLoaded,
-  isKjvLoaded,
-  isSearchPackLoaded,
   isSuggestionsLoaded,
   layoutForChapter,
   LOADED_CHAPTER_SET,
@@ -77,7 +70,6 @@ import {
   Msg,
   ReaderTopRef,
   resolveLoadedChapterForRef,
-  scheduleWarmSearchIndexes,
   VerseRef,
 } from "./app/def";
 import { makeOmniboxHandlers, renderOmniboxModal } from "./app/omnibox";
@@ -232,7 +224,6 @@ export const App = AppDef.make({
       libraryQuery: "",
       librarySelectedBooks: {},
       libraryDownloadingId: null,
-      exportMenuOpen: false,
       shareModalOpen: false,
       shareScope: "full",
       shareQuery: "",
@@ -266,8 +257,6 @@ export const App = AppDef.make({
       engraveNotice: null,
       visibleChapters: initialStreamFor(startChapter, startEndChapter),
       currentChapter: startChapter,
-      navElevated: false,
-      navShowTitle: false,
       pillHidden: false,
       dockEdge:
         saved?.dockEdge === "top" ||
@@ -358,7 +347,6 @@ export const App = AppDef.make({
       coldBackupRepo: null,
       coldBackupBranch: "main",
       coldBackupPath: "study.leaf",
-      coldBackupDirty: false,
       coldBackupLastAt: null,
       coldBackupLastCommitSha: null,
       coldBackupBusy: false,
@@ -387,7 +375,6 @@ export const App = AppDef.make({
       viewV11n: saved?.viewV11n ?? "eng",
       layout: saved?.layout ?? "paragraph",
       marginNotes: saved?.marginNotes ?? "markers",
-      toggledMarginRefs: [],
       theme: saved?.theme ?? "paper",
       font: startFont,
       orderMode: normalizeSavedOrderMode(saved?.orderMode),
@@ -439,9 +426,6 @@ export const App = AppDef.make({
     }
     if (startLayers.length > 0 || urlTarget?.vStart) {
       cmds.push(LoadStudyTools.make().pipe(Command.map(() => Msg.DataHydrated())));
-    }
-    if (startFont === "literata" || startFont === "mono") {
-      cmds.push(LoadFontStyle.make({ family: startFont }));
     }
 
     return cmds.length > 0 ? $.set(initialModel).run(...cmds) : $.set(initialModel);
@@ -555,10 +539,8 @@ export const App = AppDef.make({
                       ? Msg.CloseEngraver()
                       : model.shareModalOpen
                         ? Msg.CloseShareModal()
-                        : model.exportMenuOpen
-                          ? Msg.CloseExportMenu()
-                          : model.xrefPreview !== null
-                            ? Msg.CloseXrefPreview()
+                        : model.xrefPreview !== null
+                          ? Msg.CloseXrefPreview()
                             : model.viewMode === "raw" && model.editorCursors.length > 1
                               ? Msg.ClearMultiCursors({})
                               : model.viewMode === "raw" && model.findOpen
@@ -666,8 +648,6 @@ export const App = AppDef.make({
       HtmlSubscription.onWindow("scroll", () =>
         checkScrollPosition(
           model.currentChapter,
-          model.navElevated,
-          model.navShowTitle,
           model.pillHidden,
           model.openPanel !== "none",
         ),
@@ -762,7 +742,6 @@ export const App = AppDef.make({
 
     const sel = activeSelection(model);
     const selectedSet = new Set(sel?.verses ?? []);
-    const toggledMarginSet = new Set(model.toggledMarginRefs);
     const todayIso = new Date().toISOString().slice(0, 10);
     const readsByChapter = new Map<string, ReadArtifact[]>();
     for (const a of doc.artifacts) {
@@ -1744,9 +1723,7 @@ export const App = AppDef.make({
                   },
                   showVerseNum: boolean,
                 ) => {
-                  const isToggled = toggledMarginSet.has(ref);
-                  const isPreviewMode = model.marginNotes === "preview";
-                  const isExpanded = isPreviewMode && !isToggled;
+                  const isExpanded = model.marginNotes === "preview";
                   const noteCountLabel =
                     notes.length > 1 ? `${notes.length} notes` : "note";
                   return h.div
@@ -1885,7 +1862,7 @@ export const App = AppDef.make({
                           if (!node) return null;
                           const sn = sideNotesByRef.get(vr);
                           const hasOpenSn = Boolean(
-                            sn && model.marginNotes === "preview" && !toggledMarginSet.has(vr),
+                            sn && model.marginNotes === "preview",
                           );
                           return h.div
                             .key(`vr:${vr}`)

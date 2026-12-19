@@ -6,15 +6,14 @@ use interleaf_core::{
     build_leaf_atlas_json, build_verse_range,
     canonicalize_document, combine_documents_to_source, compare_canonical_ref, complete_leaf_json,
     computed_rule_marks_to_json, describe_leaf_commit, describe_leaf_commit_to_json,
-    eng_book_verse_counts, evaluate_query_with_index, evaluate_rules_with_corpus,
+    eng_verse_counts_json, evaluate_query_with_index, evaluate_rules_with_corpus,
     expand_ref_to_verses, format_document, has_semantic_leaf_changes, human_ref_label, lift_query,
     merge_documents, merge_leaf_for_sync, order_document, parse_document,
     parse_query_parts_json, parse_ref, parse_search_pack_json, parsed_document_from_json,
     parsed_ref_to_json, prepare_semantic_leaf_diff_pair, ref_in_scope, resolve_commit_message,
-    safe_canonicalize_document, search_error_json, serialize_document,
-    suggest_script_keywords_json, validate_where_expr, CombineOptions, CorpusIndex, LayerIndexStore,
-    LeafSourceFile, OrderMode, ParsedDocument, ScriptureSearchEngine, SearchPack, SearchScratch,
-    BOOKS, DEFAULT_ATLAS_MAX_PASSAGES,
+    safe_canonicalize_document, search_error_json, serialize_document, validate_where_expr,
+    CombineOptions, CorpusIndex, LayerIndexStore, LeafSourceFile, OrderMode, ParsedDocument,
+    ScriptureSearchEngine, SearchPack, SearchScratch, DEFAULT_ATLAS_MAX_PASSAGES,
 };
 use interleaf_import::{
     detect_import_format, export_to_csv, export_to_html, export_to_json, export_to_markdown,
@@ -391,7 +390,8 @@ pub extern "C" fn wasm_prepare_semantic_leaf_diff_pair(ptr: *const u8, len: usiz
 pub extern "C" fn wasm_describe_leaf_commit(ptr: *const u8, len: usize) -> *mut u8 {
     let raw = read_input(ptr, len);
     let Ok(val) = parse_json(raw) else {
-        return write_output(r#"{"subject":"Update study.leaf","body":[],"message":"Update study.leaf","hasChanges":false,"isInitial":false,"totalChanges":0,"headerChanges":[],"counts":{}}"#);
+        let empty = describe_leaf_commit(Some(""), "", "study.leaf");
+        return write_output(&describe_leaf_commit_to_json(&empty));
     };
     let before = val.get("before").and_then(JsonVal::as_str);
     let after = val.get("after").and_then(JsonVal::as_str).unwrap_or("");
@@ -686,34 +686,7 @@ pub extern "C" fn wasm_export_json(ptr: *const u8, len: usize) -> *mut u8 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn wasm_eng_verse_counts(_ptr: *const u8, _len: usize) -> *mut u8 {
-    let mut json = String::with_capacity(6144);
-    json.push('{');
-    let mut first_book = true;
-    for book in BOOKS {
-        if let Some(counts) = eng_book_verse_counts(book.code) {
-            if !first_book {
-                json.push(',');
-            }
-            first_book = false;
-            push_json_escaped(&mut json, book.code);
-            json.push_str(":[");
-            for (i, &v) in counts.iter().enumerate() {
-                if i > 0 {
-                    json.push(',');
-                }
-                push_json_usize(&mut json, v as usize);
-            }
-            json.push(']');
-        }
-    }
-    json.push('}');
-    write_output(&json)
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn wasm_suggest_script_keywords(ptr: *const u8, len: usize) -> *mut u8 {
-    let raw = read_input(ptr, len);
-    write_output(&suggest_script_keywords_json(raw))
+    write_output(&eng_verse_counts_json())
 }
 
 #[unsafe(no_mangle)]

@@ -1170,16 +1170,6 @@ enum LeafHighlighter {
         return out
     }
 
-    static func highlightQuery(
-        _ input: String,
-        palette: ThemePalette,
-        isStructured: Bool
-    ) -> NSAttributedString {
-        let storage = NSTextStorage(string: input)
-        applyQueryHighlightingInPlace(to: storage, palette: palette, isStructured: isStructured)
-        return NSAttributedString(attributedString: storage)
-    }
-
     static func applyQueryHighlightingInPlace(
         to textStorage: NSTextStorage,
         palette: ThemePalette,

@@ -319,71 +319,82 @@ export function renderOAuthConsentHtml(input: {
   <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png?v=9i">
   <meta name="referrer" content="no-referrer">
   <title>${input.valid ? `Connect ${escHtml(clientName)}` : "Connection error"} · ${escHtml(input.brand)}</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,400..500;1,6..72,400&family=Plus+Jakarta+Sans:wght@400;500;600&display=swap" rel="stylesheet">
   <style>
+    @font-face {
+      font-family: "Newsreader";
+      src: url("/fonts/Newsreader-Variable.woff2") format("woff2");
+      font-weight: 400 600;
+      font-style: normal;
+      font-display: swap;
+    }
+    @font-face {
+      font-family: "Source Sans 3";
+      src: url("/fonts/SourceSans3-Variable.woff2") format("woff2");
+      font-weight: 400 600;
+      font-style: normal;
+      font-display: swap;
+    }
     :root {
-      --bg: #f3f0eb;
-      --surface: #faf8f4;
-      --surface-soft: #f4efe6;
-      --fg: #241f19;
-      --fg-2: #554c43;
-      --muted: #786d61;
-      --line: #ddd5c7;
-      --line-soft: #e9e2d6;
-      --hover: #ede6da;
-      --cta-bg: #c2581d;
-      --cta-hover: #ab4b16;
-      --cta-fg: #fffaf4;
-      --accent: #c2581d;
-      --ok: #26734d;
+      --bg: #fdfcf9;
+      --surface: #f7f4ea;
+      --surface-soft: #f4f4f2;
+      --fg: #18181a;
+      --fg-2: #575654;
+      --muted: #7d7c78;
+      --line: rgba(24, 24, 26, 0.14);
+      --line-soft: rgba(24, 24, 26, 0.1);
+      --hover: #ebebea;
+      --cta-bg: #c33d29;
+      --cta-hover: #a32e1d;
+      --cta-fg: #fdfcf9;
+      --accent: #c33d29;
+      --ok: #1d6840;
       --err: #b42318;
-      --tile-rb: #fffafa;
-      --shadow: 0 1px 2px rgba(36, 31, 25, 0.04), 0 12px 32px rgba(36, 31, 25, 0.05);
+      --tile-rb: #f8f6e7;
+      --shadow: 0 1px 2px rgba(24, 24, 26, 0.04), 0 12px 32px rgba(24, 24, 26, 0.05);
       --font-serif: "Newsreader", Georgia, "Times New Roman", serif;
-      --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+      --font-sans: "Source Sans 3", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
       --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace;
     }
     @media (prefers-color-scheme: dark) {
       :root:not([data-theme="light"]) {
-        --bg: #000000;
-        --surface: #0d0c12;
-        --surface-soft: #15131e;
-        --fg: #f1f3f7;
-        --fg-2: #c4c7d1;
-        --muted: #8f93a3;
-        --line: #272436;
-        --line-soft: #1d1b29;
-        --hover: #1b1927;
-        --cta-bg: #bcaeea;
-        --cta-hover: #cfc4f3;
-        --cta-fg: #120f1b;
-        --accent: #bcaeea;
-        --ok: #7bc79a;
+        --bg: #1b1a18;
+        --surface: #23211e;
+        --surface-soft: #2c2925;
+        --fg: #f2ede2;
+        --fg-2: #a8a094;
+        --muted: #787167;
+        --line: rgba(242, 237, 226, 0.18);
+        --line-soft: rgba(242, 237, 226, 0.12);
+        --hover: #2c2925;
+        --cta-bg: #f07867;
+        --cta-hover: #f49284;
+        --cta-fg: #1b1a18;
+        --accent: #f07867;
+        --ok: #6cd09a;
         --err: #f07b73;
-        --tile-rb: #f3eeee;
-        --shadow: 0 0 0 1px rgba(188, 174, 234, 0.06);
+        --tile-rb: #f8f6e7;
+        --shadow: 0 0 0 1px rgba(242, 237, 226, 0.08);
       }
     }
     :root[data-theme="dark"] {
-      --bg: #000000;
-      --surface: #0d0c12;
-      --surface-soft: #15131e;
-      --fg: #f1f3f7;
-      --fg-2: #c4c7d1;
-      --muted: #8f93a3;
-      --line: #272436;
-      --line-soft: #1d1b29;
-      --hover: #1b1927;
-      --cta-bg: #bcaeea;
-      --cta-hover: #cfc4f3;
-      --cta-fg: #120f1b;
-      --accent: #bcaeea;
-      --ok: #7bc79a;
+      --bg: #1b1a18;
+      --surface: #23211e;
+      --surface-soft: #2c2925;
+      --fg: #f2ede2;
+      --fg-2: #a8a094;
+      --muted: #787167;
+      --line: rgba(242, 237, 226, 0.18);
+      --line-soft: rgba(242, 237, 226, 0.12);
+      --hover: #2c2925;
+      --cta-bg: #f07867;
+      --cta-hover: #f49284;
+      --cta-fg: #1b1a18;
+      --accent: #f07867;
+      --ok: #6cd09a;
       --err: #f07b73;
-      --tile-rb: #f3eeee;
-      --shadow: 0 0 0 1px rgba(188, 174, 234, 0.06);
+      --tile-rb: #f8f6e7;
+      --shadow: 0 0 0 1px rgba(242, 237, 226, 0.08);
     }
 
     *, *::before, *::after { box-sizing: border-box; }
@@ -644,16 +655,15 @@ export function renderOAuthConsentHtml(input: {
     .text-link {
       border: 0;
       background: transparent;
-      padding: 4px 2px;
+      padding: 4px 8px;
+      border-radius: 6px;
       font: inherit;
       font-size: 12.5px;
-      font-weight: 500;
-      color: var(--muted);
-      text-decoration: underline;
-      text-underline-offset: 2px;
+      font-weight: 600;
+      color: var(--fg-2);
       cursor: pointer;
     }
-    .text-link:hover { color: var(--fg); }
+    .text-link:hover { color: var(--fg); background: var(--hover); }
 
     .oauth-account {
       display: flex;

@@ -117,7 +117,7 @@ readDist("docs/docs.css");
 readDist("docs/docs.js");
 const docsPages = JSON.parse(readDist("docs/pages.json"));
 assert(
-  Array.isArray(docsPages.order) && docsPages.order.length >= 15 && Boolean(docsPages.pages?.["what-is-interleaf"]?.html),
+  Array.isArray(docsPages.order) && docsPages.order.length >= 16 && Boolean(docsPages.pages?.["what-is-interleaf"]?.html),
   "docs/pages.json bundle incomplete",
 );
 const docsLlmsFull = readDist("docs/llms-full.txt");
@@ -142,6 +142,7 @@ for (const slug of [
   "query/queries",
   "workflows/single-and-multi-file",
   "workflows/importing",
+  "workflows/self-hosting",
   "automate/cli",
   "automate/agents",
   "reference/cli",

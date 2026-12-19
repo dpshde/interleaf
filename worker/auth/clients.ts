@@ -349,7 +349,6 @@ export function scopeAllowsKind(scopes: readonly string[], kind: string): boolea
   return false;
 }
 
-export const USER_ID_RE = /^u_[A-Za-z0-9_-]{22}$/;
 export const TOKEN_RE = /^sv2\.(u_[A-Za-z0-9_-]{22})\.([A-Za-z0-9_-]{43})$/;
 export const REFRESH_TOKEN_RE = /^svr2\.(u_[A-Za-z0-9_-]{22})\.([A-Za-z0-9_-]{43})$/;
 export const SESSION_COOKIE = "selah_session";
@@ -464,13 +463,6 @@ export function parseRefreshToken(raw: string | null | undefined): ParsedToken |
   const m = REFRESH_TOKEN_RE.exec(raw.trim());
   if (!m) return null;
   return { raw: m[0], userId: m[1], secret: m[2] };
-}
-
-export function extractBearerToken(request: Request): ParsedToken | null {
-  const auth = request.headers.get("authorization");
-  if (!auth) return null;
-  const m = /^Bearer\s+(\S+)$/i.exec(auth.trim());
-  return m ? parseToken(m[1]) : null;
 }
 
 export function readCookie(cookieHeader: string | null, name: string): string | null {

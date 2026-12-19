@@ -563,7 +563,6 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       openPanel: "script",
       scriptTab: tab,
       copiedItem: null,
-      exportMenuOpen: false,
       recordingShortcutId: null,
       ...(shouldFetchHistory ? { coldBackupHistoryLoading: true } : {}),
     });

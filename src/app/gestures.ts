@@ -30,7 +30,7 @@ export const pullPrevChapterStream: Stream.Stream<Msg> = Stream.callback<Msg>(
       if (!(target instanceof Element)) return false;
       return Boolean(
         target.closest(
-          ".omni-backdrop, .omni-modal, .script-drawer, .raw-main, .float-dock, .popover-card, .passage-modal-backdrop, .passage-modal, .selection-dock, .share-backdrop, .share-modal, .engrave-backdrop, .engrave-modal, input, textarea, select",
+          ".omni-backdrop, .omni-modal, .raw-main, .float-dock, .popover-card, .passage-modal-backdrop, .passage-modal, .selection-dock, .share-backdrop, .share-modal, .engrave-backdrop, .engrave-modal, input, textarea, select",
         ),
       );
     };
@@ -372,8 +372,6 @@ export function resetPillScrollState(withGrace = false): void {
 
 export function checkScrollPosition(
   currentChapter: string,
-  navElevated: boolean,
-  navShowTitle: boolean,
   pillHidden: boolean,
   panelOpen: boolean,
 ): Msg | undefined {
@@ -384,35 +382,14 @@ export function checkScrollPosition(
   }
 
   const y = Math.max(0, window.scrollY);
-  const elevated = y > 6;
   const sections = document.querySelectorAll<HTMLElement>(".chapter-section[data-chapter]");
   let active = currentChapter;
-  let activeSectionEl: HTMLElement | null = null;
   for (const el of sections) {
     const rect = el.getBoundingClientRect();
     if (rect.top <= window.innerHeight * 0.25 && rect.bottom > 60) {
       active = el.dataset.chapter ?? active;
-      activeSectionEl = el;
-    } else if (!activeSectionEl && el.dataset.chapter === active) {
-      activeSectionEl = el;
     }
   }
-  if (!activeSectionEl) {
-    for (const el of sections) {
-      if (el.dataset.chapter === active) {
-        activeSectionEl = el;
-        break;
-      }
-    }
-  }
-
-  const activeHeading = activeSectionEl?.querySelector<HTMLElement>(".chapter-heading");
-  const showTitle = activeHeading
-    ? (() => {
-        const hRect = activeHeading.getBoundingClientRect();
-        return hRect.bottom <= 20 || hRect.top >= window.innerHeight;
-      })()
-    : elevated;
 
   const now = performance.now();
   const docHeight = document.documentElement.scrollHeight;
@@ -452,16 +429,9 @@ export function checkScrollPosition(
   }
   lastPillScrollY = y;
 
-  if (
-    active !== currentChapter ||
-    elevated !== navElevated ||
-    showTitle !== navShowTitle ||
-    nextPillHidden !== pillHidden
-  ) {
+  if (active !== currentChapter || nextPillHidden !== pillHidden) {
     return Msg.ScrollViewportChanged({
       chapter: active,
-      elevated,
-      showTitle,
       pillHidden: nextPillHidden,
     });
   }

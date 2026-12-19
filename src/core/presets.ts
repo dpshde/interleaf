@@ -159,36 +159,3 @@ status verified
 `,
   },
 ];
-
-export const AGENT_SPEC_SUMMARY = `# Interleaf Bible Study Language (v0.1 — Strict Plain-Text Spec)
-# Zero redundant keywords · Impossible illegal blame states · Cross-chapter refs
-
-## Header (required: \`by\`)
-title "<string>"
-v11n eng                          # canonical Paratext eng (all 85 books)
-by human:<id> | source:<id> | ai:<model> | group:<id>
-date YYYY-MM-DD
-
-## Strict Blame (derived structurally — no \`status\` keyword!)
-1. Every file MUST declare \`by <actor>\` (E001).
-2. \`human:*\`, \`source:*\`, \`group:*\` are trusted by default.
-3. \`ai:*\` is ALWAYS proposed until \`verified human:<id> [YYYY-MM-DD]\` is stamped.
-4. Attempting \`status verified\` on an \`ai:*\` actor fails validation (E003).
-
-## Passage Blocks (single, same-chapter, or cross-chapter: @ISA.52.13-53.12)
-@ROM.8.1-4
-  mark <gold|blue|green|pink|purple|orange|underline> ["phrase"] [#tag...] [meta]
-  xref ->|<-> <REF>[, <REF>...] [rel quotes|alludes|fulfills|parallel|contrasts|see, meta]
-  note: [#tag...] [meta]
-    Single or multi-line note prose or - outline bullets with "unescaped quotes" and [[REF]] links.
-
-## Chains & Declarative Rules
-chain "<name>" [rel see|fulfills|parallel, meta]
-  GEN.3.15 -> ISA.53.5 -> GAL.4.4 -> ROM.8.3 -> REV.12.9
-
-rule "<name>" [meta]
-  where <expr>    # ref in OT|NT|ROM, strongs = G5485, has note, has no read, NT -> OT, text ~ "grace"
-  mark <style> [#tag...]
-
-## Query Grammar
-<verses|chapters|marks|xrefs|notes|reads|artifacts|chains> [where <expr>] [group by <field>] [order by <field> [asc|desc]] [limit <n>]`;

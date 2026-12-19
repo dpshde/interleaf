@@ -1,4 +1,4 @@
-import { Command, type View } from "effect/ui";
+import { Command } from "effect/ui";
 import { Html, HtmlCommand } from "effect/ui/html";
 import {
   CaptureSelectedPhrase,
@@ -28,7 +28,6 @@ import {
   applyGuiMarkToSource,
   applyGuiPhraseMarkToSource,
   applyGuiReadToSource,
-  applyGuiXrefToSource,
   applyRuleToSource,
   chainsContainingVerse,
   type MarkArtifact,
@@ -290,7 +289,7 @@ export function strongsAnchorWordForSelection(
   return null;
 }
 
-export type PassageMsgTag = "VersePointerDown" | "OpenVerseDock" | "SelectScopeRef" | "StartChapterNote" | "OpenStarterCompare" | "VersePointerEnter" | "DocumentPointerUp" | "CapturedPhrase" | "ClearPhrase" | "ClearSelection" | "ToggleTouchHistory" | "ToggleStrongsExpand" | "StartEditNote" | "EditNoteInput" | "SaveEditNote" | "CancelEditNote" | "InlineInput" | "InlineOpenSlash" | "InlineCompleteTrigger" | "InlineCompleteMove" | "InlineCompleteAccept" | "InlineCompleteClose" | "SubmitInline" | "QuickMark" | "QuickAddXref" | "SetXrefPreviewDir" | "SaveXrefDirection" | "OpenXrefPreview" | "CloseXrefPreview" | "OpenQuickRule" | "SetQuickRuleScope" | "SetQuickRuleMode" | "CloseQuickRule" | "ApplyQuickRule" | "MarkReadToday" | "SendArtifactToLeaf" | "QuickAddChapterNote";
+export type PassageMsgTag = "VersePointerDown" | "OpenVerseDock" | "SelectScopeRef" | "StartChapterNote" | "OpenStarterCompare" | "VersePointerEnter" | "DocumentPointerUp" | "CapturedPhrase" | "ClearPhrase" | "ClearSelection" | "ToggleTouchHistory" | "ToggleStrongsExpand" | "StartEditNote" | "EditNoteInput" | "SaveEditNote" | "CancelEditNote" | "InlineInput" | "InlineOpenSlash" | "InlineCompleteTrigger" | "InlineCompleteMove" | "InlineCompleteAccept" | "InlineCompleteClose" | "SubmitInline" | "QuickMark" | "SetXrefPreviewDir" | "SaveXrefDirection" | "OpenXrefPreview" | "CloseXrefPreview" | "OpenQuickRule" | "SetQuickRuleScope" | "SetQuickRuleMode" | "CloseQuickRule" | "ApplyQuickRule" | "MarkReadToday" | "SendArtifactToLeaf" | "QuickAddChapterNote";
 
 export const passageModalHandlers: AppHandlerMap<PassageMsgTag> = {
   VersePointerDown: ($, { ref, shift }) => {
@@ -649,25 +648,6 @@ export const passageModalHandlers: AppHandlerMap<PassageMsgTag> = {
       syncEditRev: nextRev,
     }).run(...persistSourceCmds($.model, nextModel, nextRev));
   },
-  QuickAddXref: ($, { anchorRef, targetRef, bidirectional }) => {
-    const me = activeHumanActor($.model);
-    const nextSource = applyGuiXrefToSource(
-      $.model.source,
-      anchorRef,
-      targetRef,
-      me,
-      bidirectional,
-    );
-    if (nextSource === $.model.source) return $.model;
-    const nextRev = $.model.syncEditRev + 1;
-    const nextModel = { ...$.model, source: nextSource, primaryEnabled: true, presetId: "saved", syncEditRev: nextRev };
-    return $.evolve({
-      source: nextSource,
-      primaryEnabled: true,
-      presetId: "saved",
-      syncEditRev: nextRev,
-    }).run(...persistSourceCmds($.model, nextModel, nextRev));
-  },
   SetXrefPreviewDir: ($, { dir }) =>
     $.model.xrefPreview
       ? $.evolve({ xrefPreview: { ...$.model.xrefPreview, dir } })
@@ -1007,8 +987,6 @@ export function renderPassageModal(
     allMarks,
     allXrefs,
     allNotes,
-    allTags,
-    allPlans,
     marksByVerse,
     xrefsByVerse,
     incomingXrefsByVerse,

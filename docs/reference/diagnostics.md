@@ -2,7 +2,7 @@
 title: "Diagnostics"
 description: "Complete reference for Interleaf v0.1 error codes (E001–E019) and warnings (W002–W005), with failing examples and fixes."
 section: "Reference"
-order: 14
+order: 15
 reference: "diagnostics"
 ---
 

@@ -62,22 +62,15 @@ const CATALOG: readonly WasmBookCatalogEntry[] = getBooksCatalog();
 
 export const BOOKS: readonly BookMeta[] = CATALOG;
 export const PROTESTANT_BOOKS: readonly BookMeta[] = CATALOG.filter((b) => b.testament !== "DC");
-export const CATHOLIC_DC_CODES: ReadonlySet<string> = new Set(
-  CATALOG.filter((b) => b.catholicDc).map((b) => b.code),
-);
 export const BOOK_BY_CODE: ReadonlyMap<string, BookMeta> = new Map(CATALOG.map((b) => [b.code, b]));
 
 const ALIAS_TO_CODE = new Map<string, string>();
-const SECTION_NAME_SET = new Set<string>();
 for (const b of CATALOG) {
   ALIAS_TO_CODE.set(b.code.toLowerCase(), b.code);
   ALIAS_TO_CODE.set(b.name.toLowerCase(), b.code);
   for (const a of b.aliases) {
     ALIAS_TO_CODE.set(a.toLowerCase(), b.code);
     ALIAS_TO_CODE.set(a.replace(/\s+/g, "").toLowerCase(), b.code);
-  }
-  for (const sec of b.sections) {
-    SECTION_NAME_SET.add(sec.toLowerCase());
   }
 }
 
@@ -118,21 +111,6 @@ export function expandRefToVerses(
   if (expandRefCache.size >= REF_CACHE_MAX) expandRefCache.clear();
   expandRefCache.set(ref, out);
   return out;
-}
-
-export function isValidSectionName(s: string): boolean {
-  const t = s.trim().toLowerCase();
-  return t.length > 0 && SECTION_NAME_SET.has(t);
-}
-
-export function bookSections(book: BookMeta): readonly string[] {
-  return book.sections;
-}
-
-export function bookMatchesSection(book: BookMeta, section: string): boolean {
-  const low = section.trim().toLowerCase();
-  if (!low) return false;
-  return book.sections.some((sec) => sec.toLowerCase() === low);
 }
 
 export function refInScope(ref: string, scope: string): boolean {

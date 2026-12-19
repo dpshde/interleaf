@@ -26,7 +26,7 @@
       "name": "entity.name.section.anchor.interleaf"
     },
     "headers": {
-      "match": "^(title|v11n|translation|by|date)\\b",
+      "match": "^(title|v11n|by|date)\\b",
       "name": "keyword.other.header.interleaf"
     },
     "strings": {
@@ -51,7 +51,7 @@
         { "match": "\\bai:[A-Za-z0-9._-]+\\b", "name": "variable.other.blame.ai.interleaf" },
         { "match": "\\bhuman:[A-Za-z0-9._-]+\\b", "name": "variable.other.blame.human.interleaf" },
         { "match": "\\b(?:source|group|rule):[A-Za-z0-9._-]+\\b", "name": "variable.other.blame.source.interleaf" },
-        { "match": "\\b(by|verified|rel|plan|date|translation)\\b", "name": "keyword.other.meta.interleaf" },
+        { "match": "\\b(by|verified|rel|plan|date|tr)\\b", "name": "keyword.other.meta.interleaf" },
         { "match": "\\b\\d{4}-\\d{2}-\\d{2}\\b", "name": "constant.numeric.date.interleaf" }
       ]
     },
@@ -72,7 +72,7 @@
       "name": "keyword.control.interleaf"
     },
     "operators": {
-      "match": "(<->|->|--|!=|[=~]|\\b(?:has\\s+no|has|in|and|or|not|group)\\b)",
+      "match": "(<->|->|--|!=|!~|<=|>=|[=~<>]|\\b(?:has\\s+no|has|contains|in|and|or|not|group|order|limit|asc|desc)\\b)",
       "name": "keyword.operator.interleaf"
     }
   }

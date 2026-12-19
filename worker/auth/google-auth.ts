@@ -62,10 +62,6 @@ export function googleOAuthConfigured(env: Partial<AuthEnv>): boolean {
   return Boolean(env.GOOGLE_CLIENT_ID?.trim() && env.GOOGLE_CLIENT_SECRET?.trim());
 }
 
-export function googleIdTokenConfigured(env: Partial<AuthEnv>): boolean {
-  return Boolean(env.GOOGLE_CLIENT_ID?.trim());
-}
-
 function json(body: unknown, status = 200, extra: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(body), {
     status,

@@ -370,7 +370,7 @@ export const syncHandlers: AppHandlerMap<SyncMsgTag> = {
         ),
       ),
     ),
-  ColdBackupDone: ($, { ok, connected, owner, repo, branch, path, dirty, lastBackedUpAt, lastCommitSha, error }) => {
+  ColdBackupDone: ($, { ok, connected, owner, repo, branch, path, lastBackedUpAt, lastCommitSha, error }) => {
     const step = $.evolve({
       coldBackupBusy: false,
       coldBackupConnected: connected,
@@ -378,7 +378,6 @@ export const syncHandlers: AppHandlerMap<SyncMsgTag> = {
       coldBackupRepo: repo,
       coldBackupBranch: branch ?? "main",
       coldBackupPath: path ?? "study.leaf",
-      coldBackupDirty: dirty,
       coldBackupLastAt: lastBackedUpAt,
       coldBackupLastCommitSha: lastCommitSha,
       coldBackupError: ok ? null : (error ?? "GitHub backup failed."),
@@ -481,7 +480,6 @@ export const syncHandlers: AppHandlerMap<SyncMsgTag> = {
       coldBackupRepo: null,
       coldBackupBranch: "main",
       coldBackupPath: "study.leaf",
-      coldBackupDirty: false,
       coldBackupLastAt: null,
       coldBackupLastCommitSha: null,
       coldBackupBusy: false,
@@ -523,7 +521,6 @@ export const syncHandlers: AppHandlerMap<SyncMsgTag> = {
             coldBackupRepo: coldBackup.repo,
             coldBackupBranch: coldBackup.branch,
             coldBackupPath: coldBackup.path,
-            coldBackupDirty: coldBackup.dirty,
             coldBackupLastAt: coldBackup.lastBackedUpAt,
             coldBackupLastCommitSha: coldBackup.lastCommitSha,
             coldBackupError: coldBackup.lastError,

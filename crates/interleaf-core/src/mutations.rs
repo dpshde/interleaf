@@ -938,17 +938,6 @@ fn is_valid_tr_code(tr: &str) -> bool {
         .all(|b| b.is_ascii_alphanumeric() || *b == b'_' || *b == b'-')
 }
 
-pub fn apply_gui_phrase_mark(
-    source: &str,
-    ref_str: &str,
-    style: &str,
-    phrase: &str,
-    actor: &str,
-    tr: Option<&str>,
-) -> String {
-    apply_gui_phrase_mark_dated(source, ref_str, style, phrase, actor, tr, None)
-}
-
 pub fn apply_gui_phrase_mark_dated(
     source: &str,
     ref_str: &str,
@@ -3511,25 +3500,10 @@ fn normalize_batch_tags(raw: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     for piece in raw.split(|c: char| c.is_whitespace() || c == ',') {
-        let stripped = piece.trim().trim_start_matches('#');
-        if stripped.is_empty() {
-            continue;
-        }
-        let mut cleaned = String::with_capacity(stripped.len() + 1);
-        for ch in stripped.chars() {
-            if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' {
-                cleaned.push(ch);
+        if let Some(tag) = crate::workspace::normalize_tag(piece) {
+            if seen.insert(tag.clone()) {
+                out.push(tag);
             }
-        }
-        if cleaned.is_empty() {
-            continue;
-        }
-        if !cleaned.as_bytes()[0].is_ascii_alphabetic() {
-            cleaned.insert_str(0, "t-");
-        }
-        let key = cleaned.to_ascii_lowercase();
-        if seen.insert(key) {
-            out.push(format!("#{cleaned}"));
         }
     }
     out

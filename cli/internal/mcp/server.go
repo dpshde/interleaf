@@ -41,12 +41,21 @@ type rpcResponse struct {
 
 // Server serves MCP over newline-delimited JSON-RPC 2.0 stdio streams.
 type Server struct {
-	store store.Store
+	store   store.Store
+	version string
 }
 
 // NewServer constructs an MCP stdio server backed by LocalStore or RemoteStore.
 func NewServer(st store.Store) *Server {
-	return &Server{store: st}
+	return &Server{store: st, version: "0.1.0"}
+}
+
+// SetVersion configures the serverInfo version advertised during MCP `initialize`.
+func (s *Server) SetVersion(v string) *Server {
+	if strings.TrimSpace(v) != "" {
+		s.version = strings.TrimSpace(v)
+	}
+	return s
 }
 
 // ServeStdio reads JSON-RPC messages from in and writes replies to out until EOF or ctx cancel.
@@ -108,7 +117,7 @@ func (s *Server) handle(ctx context.Context, req rpcRequest) *rpcResponse {
 					"resources": map[string]any{"subscribe": false, "listChanged": false},
 					"prompts":   map[string]any{"listChanged": false},
 				},
-				"serverInfo":   map[string]any{"name": "interleaf", "version": "0.1.0"},
+				"serverInfo":   map[string]any{"name": "interleaf", "version": s.version},
 				"instructions": serverInstructions,
 			},
 		}
@@ -303,6 +312,16 @@ func (s *Server) callTool(ctx context.Context, name string, args map[string]any)
 		if strings.TrimSpace(src) == "" {
 			return toolErr("`source` cannot be empty.")
 		}
+		if want := strings.TrimSpace(strArg(args, "if_match")); want != "" && want != "*" {
+			if _, _, err := s.store.Load(tctx); err != nil {
+				return toolErr(err.Error())
+			}
+			cur := s.store.Info().ETag
+			norm := func(e string) string { return strings.Trim(strings.TrimPrefix(strings.TrimSpace(e), "W/"), `"`) }
+			if cur != "" && norm(want) != norm(cur) {
+				return toolErr(fmt.Sprintf("Precondition failed: if_match %s does not match current ETag %s. Re-read with leaf_read before retrying.", want, cur))
+			}
+		}
 		doc, _, err := s.store.SaveRaw(tctx, src)
 		if err != nil {
 			return toolErr(err.Error())
@@ -438,20 +457,16 @@ func buildProposalFragment(args map[string]any) (string, error) {
 		if text == "" {
 			return "", fmt.Errorf("`text` is required when kind = 'note'")
 		}
-		if strings.Contains(text, "\n") || strings.Contains(text, `"`) {
-			var b strings.Builder
-			b.WriteString("  note:" + tagPart + "\n")
-			for _, line := range strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
-				if strings.TrimSpace(line) == "" {
-					b.WriteByte('\n')
-				} else {
-					b.WriteString("    " + line + "\n")
-				}
+		var b strings.Builder
+		b.WriteString("  note:" + tagPart + "\n")
+		for _, line := range strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
+			if strings.TrimSpace(line) == "" {
+				b.WriteByte('\n')
+			} else {
+				b.WriteString("    " + line + "\n")
 			}
-			stmt = b.String()
-		} else {
-			stmt = fmt.Sprintf("  note %q%s\n", text, tagPart)
 		}
+		stmt = b.String()
 	case "mark":
 		style := strings.ToLower(strings.TrimSpace(strArg(args, "style")))
 		if style == "" {

@@ -180,10 +180,13 @@ async function check(bytes: Uint8Array): Promise<void> {
   const doc: ParsedDocument = engine.parse("by human:dylan\\n");
   const qr: QueryResult = sync.query(doc, "artifacts");
   const payload: MutationPayload = { op: "applyGuiMark", source: "by human:dylan\\n", ref: "ROM.8.1", style: "gold" };
+  const fixPayload: MutationPayload = { op: "applyDiagnosticFix", source: "@ROM.8.1\\n  mark gold\\n", code: "E001", line: 1, defaultActor: "human:dylan" };
   const next: string = engine.applyMutation(payload);
+  const fixed: string = engine.applyMutation(fixPayload);
   const imp: ImportResult = engine.importToLeaf(next, { format: "leaf" });
   const obs: ObsidianVaultExport = engine.exportObsidian(imp.source);
   void qr.items.length;
+  void fixed.length;
   void obs.files.length;
 }
 void check;
@@ -237,4 +240,7 @@ void check;
   fs.rmSync(tmpDir, { recursive: true, force: true });
 }
 
-console.log(`ALL STANDALONE NPM PACKAGE CHECKS PASSED (${checks} assertions, 62 conformance vectors, strict TS types & npm pack verified).`);
+const totalVectors = vectors.refs.length + vectors.documents.length + vectors.queries.length;
+console.log(
+  `ALL STANDALONE NPM PACKAGE CHECKS PASSED (${checks} assertions, ${totalVectors} conformance vectors, strict TS types & npm pack verified).`,
+);

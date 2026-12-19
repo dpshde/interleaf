@@ -2,7 +2,7 @@
 title: "The CLI & TUI"
 description: "Study, validate, format, query, import, export, sync, and serve MCP from the terminal with leaf — one zero-CGo binary powered by Interleaf's embedded Rust WASM core."
 section: "Automate"
-order: 11
+order: 12
 ---
 
 # The CLI & TUI

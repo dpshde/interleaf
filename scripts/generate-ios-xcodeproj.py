@@ -70,8 +70,8 @@ FONT_FILES = sorted(
 DATA_RESOURCES = [
     ("Interleaf/Resources/seed.ilpack", "seed.ilpack", "file"),
     ("../skills/interleaf/SKILL.md", "SKILL.md", "net.daringfireball.markdown"),
-    ("../assets/plates/washi-cream.png", "washi-cream.png", "image.png"),
-    ("../assets/plates/vermilion-kozo.png", "vermilion-kozo.png", "image.png"),
+    ("../assets/plates/washi-cream.webp", "washi-cream.webp", "image.webp"),
+    ("../assets/plates/vermilion-kozo.webp", "vermilion-kozo.webp", "image.webp"),
 ]
 
 

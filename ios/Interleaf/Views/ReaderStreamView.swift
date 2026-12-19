@@ -190,7 +190,6 @@ struct ReaderStreamView: View {
 
     @Bindable var store: ReaderStore
     @Binding var dockHidden: Bool
-    let onOpenImport: () -> Void
 
     @State private var snapMetrics = ChapterSnapMetricsBox()
     @State private var swipeTransitionEdge: Edge = .trailing
@@ -778,13 +777,6 @@ struct ReaderStreamView: View {
         }
 
         Color.clear.frame(height: 112)
-    }
-
-    private func readLabel(today: Bool, count: Int) -> String {
-        if today {
-            return count > 1 ? "Read · \(count)×" : "Read"
-        }
-        return count > 0 ? "Mark read · \(count)×" : "Mark read"
     }
 
     private func collectParagraphMarginNotes(verseRefs: [String]) -> [(verseRef: String, verseLabel: String, note: NoteArtifact)] {

@@ -25,15 +25,6 @@ enum MarkStyle: String, CaseIterable, Codable, Sendable, Hashable {
     static let quickSwatches: [MarkStyle] = [.gold, .blue, .green, .pink, .underline]
 }
 
-enum XrefRel: String, CaseIterable, Codable, Sendable, Hashable {
-    case quotes
-    case alludes
-    case fulfills
-    case parallel
-    case contrasts
-    case see
-}
-
 enum OrderMode: String, CaseIterable, Codable, Sendable, Identifiable {
     case recent
     case canonical
@@ -350,10 +341,6 @@ struct ImportLeafResult: Codable, Sendable {
     let importedReads: Int
     let skipped: Int
     let warnings: [String]
-
-    var totalImported: Int {
-        importedMarks + importedNotes + importedXrefs + importedReads
-    }
 
     var summary: String {
         var parts: [String] = []

@@ -57,7 +57,6 @@ interface InterleafWasmExports {
   wasm_export_csv(ptr: number, len: number): number;
   wasm_export_json(ptr: number, len: number): number;
   wasm_eng_verse_counts(ptr: number, len: number): number;
-  wasm_suggest_script_keywords(ptr: number, len: number): number;
   wasm_complete_leaf(ptr: number, len: number): number;
   wasm_load_search_pack(ptr: number, len: number): number;
   wasm_search_scripture(ptr: number, len: number): number;
@@ -209,7 +208,6 @@ export type WasmFnName =
   | "wasm_export_csv"
   | "wasm_export_json"
   | "wasm_eng_verse_counts"
-  | "wasm_suggest_script_keywords"
   | "wasm_complete_leaf"
   | "wasm_load_search_pack"
   | "wasm_search_scripture"
@@ -381,45 +379,6 @@ export function ensureWasmCorpusSynced(verses: readonly CorpusSyncVerseLike[]): 
   callWasm("wasm_load_corpus", buildCorpusTsv(verses));
   lastSyncedCorpusSig = sig;
   return sig;
-}
-
-export interface ScriptLegendItem {
-  readonly token: string;
-  readonly insert: string;
-  readonly kind: "keyword" | "style" | "operator" | "field" | "meta" | "sigil" | "value";
-  readonly hint: string;
-  readonly replaceStart: number;
-  readonly replaceEnd: number;
-  readonly caretOffset?: number;
-}
-
-export interface ScriptLegend {
-  readonly context: string;
-  readonly label: string;
-  readonly items: readonly ScriptLegendItem[];
-}
-
-export function suggestScriptKeywords(
-  source: string,
-  cursor: number,
-  currentChapter?: string,
-  todayIso?: string,
-  scope?: "chapter" | "book" | "all",
-): ScriptLegend {
-  if (!isWasmReady() && isBrowser()) {
-    return { context: "top_level", label: "Keywords", items: [] };
-  }
-  const raw = callWasm(
-    "wasm_suggest_script_keywords",
-    JSON.stringify({
-      source,
-      cursor,
-      ...(currentChapter ? { currentChapter } : {}),
-      ...(todayIso ? { todayIso } : {}),
-      ...(scope ? { scope } : {}),
-    }),
-  );
-  return JSON.parse(raw) as ScriptLegend;
 }
 
 export type IntelliSenseMode = "script" | "inline" | "query";

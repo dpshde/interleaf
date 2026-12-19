@@ -824,7 +824,8 @@ enum WashiCardRenderer {
         if let cached = plateCache[name] {
             return cached
         }
-        guard let url = Bundle.main.url(forResource: name, withExtension: "png"),
+        guard let url = Bundle.main.url(forResource: name, withExtension: "webp")
+                ?? Bundle.main.url(forResource: name, withExtension: "png"),
               let img = UIImage(contentsOfFile: url.path)
         else { return nil }
         plateCache[name] = img

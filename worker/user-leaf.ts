@@ -2447,7 +2447,6 @@ export class UserLeafEngine {
       for (const tbl of ["tokens", "leaf_revs", "leaf_ops", "sidecar_events", "compat_v2_events", "cold_backup_diffs", "leaf_meta"]) {
         this.sql.exec(`DELETE FROM ${tbl}`);
       }
-      this.sql.exec("DROP TABLE IF EXISTS leaf_entries");
       if (this.deleteAllFn) await this.deleteAllFn();
       this.initialized = false;
       return jsonResp({ deleted: true, userId });

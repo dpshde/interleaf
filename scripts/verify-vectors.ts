@@ -4,7 +4,6 @@ import os from "os";
 import path from "path";
 import { expandRefToVerses, humanRefLabel, parseRef, readerHrefForRef, splitTextWithAtRefs } from "../src/core/bible";
 import {
-  computeLayersSignature,
   decodeUtf8Base64,
   encodeUtf8Base64,
   fetchRemoteCommitLog,
@@ -12,13 +11,17 @@ import {
   type GitHubSyncConfig,
   makeBlankLeafSource,
   normalizeRepoSlug,
-  pullRemoteLayers,
-  pullRemoteLeaf,
-  pushRemoteLeaf,
-  pushRemoteStudyAndLayers,
   sanitizeLayerFilename,
 } from "../src/core/github-sync";
-import { normalizeQueryClauses } from "../src/core/guide";
+import {
+  applyAllGuideFixes,
+  applyGuideFix,
+  applyInlineInputToSource,
+  guideDocumentDiagnostics,
+  guideInlineInput,
+  guideQuery,
+  normalizeQueryClauses,
+} from "../src/core/guide";
 import { contentHash } from "../src/core/idb-store";
 import {
   syncLocalObsidianFolder,
@@ -29,44 +32,33 @@ import {
 import { extractOmniHighlightSpec, splitOmniHighlight } from "../src/core/omniHighlight";
 import { mergeLeafForSync } from "../src/core/sync-merge";
 import workerHandler from "../worker/index";
+import { completeInlineVerseInput, completeQuery, completeScript, detectInlineIntent } from "../src/core/complete";
+import { exportToMarkdown, exportToObsidianVault } from "../src/core/exporters";
+import { formatDocument } from "../src/core/format";
+import { buildGitBundle } from "../src/core/git-bundle";
+import { tokenizeInlineInput, tokenizeScriptLine } from "../src/core/highlight";
+import { importToLeaf } from "../src/core/importers";
 import {
-  applyAllGuideFixes,
-  applyGuideFix,
   applyGuiMarkToSource,
   applyGuiPhraseMarkToSource,
   applyGuiReadToSource,
-  applyInlineInputToSource,
-  applyTagRules,
-  buildGitBundle,
-  combineDocumentsToSource,
-  completeInlineVerseInput,
-  completeQuery,
-  completeScript,
   deleteLinesFromSource,
-  detectInlineIntent,
-  evaluateQuery,
-  evaluateRules,
-  exportToMarkdown,
-  exportToObsidianVault,
   extractChapterScript,
-  formatDocument,
-  guideDocumentDiagnostics,
-  guideInlineInput,
-  guideQuery,
-  importToLeaf,
-  liftShorthandToQuery,
-  mergeDocuments,
-  orderDocument,
   parseDocument,
-  parseQueryParts,
   passageTouchHistory,
-  searchStrongsLexicon,
   spliceChapterScript,
-  tokenizeInlineInput,
-  tokenizeScriptLine,
   updateNoteLinesInSource,
   verifyLineInSource,
-} from "../src/core/lang";
+} from "../src/core/parser";
+import {
+  applyTagRules,
+  evaluateQuery,
+  evaluateRules,
+  liftShorthandToQuery,
+  parseQueryParts,
+  searchStrongsLexicon,
+} from "../src/core/query";
+import { combineDocumentsToSource, mergeDocuments, orderDocument } from "../src/core/workspace";
 import { PRESETS } from "../src/core/presets";
 import { initInterleafWasm } from "../src/core/wasm-bridge";
 import { demoStudyProvider, hydrateDemoProviderFromDisk } from "../src/demo-provider";
@@ -1146,7 +1138,7 @@ date 2026-12-16
   const ffRemote = mergeLeafForSync(baseLeaf, laptopLeaf, baseLeaf, formatDocument);
   assert(ffRemote.strategy === "fast-forward-remote" && ffRemote.changed, "unchanged local fast-forwards to remote");
 
-  // 4. Mocked browser-direct GitHub pull/push + 304 ETag + >1 MB blob fallback + 409 auto-merge + 401 refresh
+  // 4. Stateless Worker GitHub OAuth config & security checks
   const baseCfg: GitHubSyncConfig = {
     mode: "app",
     login: "dylan",
@@ -1163,142 +1155,6 @@ date 2026-12-16
     lastSyncedAt: null,
     baseSource: baseLeaf,
   };
-
-  // 4a. 304 Not Modified (ETag costs 0 rate-limit)
-  const pull304 = await pullRemoteLeaf(baseCfg, {
-    fetchImpl: (async (_url: RequestInfo | URL, init?: RequestInit) => {
-      const hdrs = (init?.headers ?? {}) as Record<string, string>;
-      assert(hdrs["If-None-Match"] === '"etag-1"', "pullRemoteLeaf sends If-None-Match ETag header");
-      return new Response(null, { status: 304 });
-    }) as typeof fetch,
-  });
-  assert(pull304.status === "unchanged", "304 response resolves cleanly as unchanged");
-
-  // 4b. >1 MB Git Blobs API fallback
-  let hitBlobEndpoint = false;
-  const pullLarge = await pullRemoteLeaf(baseCfg, {
-    ignoreEtag: true,
-    fetchImpl: (async (url: RequestInfo | URL) => {
-      const u = String(url);
-      if (u.includes("/contents/")) {
-        return new Response(
-          JSON.stringify({ sha: "sha_large_999", content: "", encoding: "none", size: 2_500_000 }),
-          { status: 200, headers: { "Content-Type": "application/json", etag: '"etag-large"' } },
-        );
-      }
-      if (u.includes("/git/blobs/sha_large_999")) {
-        hitBlobEndpoint = true;
-        return new Response(laptopLeaf, { status: 200 });
-      }
-      return new Response("not found", { status: 404 });
-    }) as typeof fetch,
-  });
-  assert(hitBlobEndpoint && pullLarge.status === "pulled" && pullLarge.content === laptopLeaf, ">1 MB file falls back to /git/blobs/{sha}");
-
-  // 4c. 409 Conflict -> automatic pull + 3-way semantic merge + retry PUT
-  let putCalls = 0;
-  let lastPushedText = "";
-  const pushConflict = await pushRemoteLeaf(baseCfg, phoneLeaf, "Highlight ROM.8.2", {
-    formatFn: formatDocument,
-    fetchImpl: (async (url: RequestInfo | URL, init?: RequestInit) => {
-      const u = String(url);
-      const method = (init?.method ?? "GET").toUpperCase();
-      if (method === "PUT" && u.includes("/contents/study.leaf")) {
-        putCalls++;
-        const body = JSON.parse(String(init?.body ?? "{}")) as { sha?: string; content?: string };
-        if (putCalls === 1) {
-          assert(body.sha === "sha_base", "first PUT sends stale base SHA");
-          return new Response(JSON.stringify({ message: "study.leaf does not match sha_base" }), { status: 409 });
-        }
-        assert(body.sha === "sha_remote_head", "retry PUT uses fresh remote SHA after merge");
-        lastPushedText = decodeUtf8Base64(body.content ?? "");
-        return new Response(
-          JSON.stringify({ content: { sha: "sha_merged_head" }, commit: { sha: "commit_merged_1" } }),
-          { status: 200 },
-        );
-      }
-      if (method === "GET" && u.includes("/contents/study.leaf")) {
-        return new Response(
-          JSON.stringify({ sha: "sha_remote_head", content: encodeUtf8Base64(laptopLeaf), encoding: "base64" }),
-          { status: 200 },
-        );
-      }
-      return new Response("unexpected", { status: 500 });
-    }) as typeof fetch,
-  });
-  assert(pushConflict.status === "merged" && putCalls === 2, "409 Conflict auto-merges and retries PUT once");
-  assert(
-    lastPushedText.includes("Spirit of life") &&
-      lastPushedText.includes("Anchored to v. 29") &&
-      !lastPushedText.includes("Old draft to delete"),
-    "409 auto-merged commit preserves both devices' edits and local deletion",
-  );
-
-  // 4d. Automatic 401 token refresh via stateless Worker /api/github/oauth/refresh
-  let refreshCalled = false;
-  const pullRefresh = await pullRemoteLeaf(baseCfg, {
-    ignoreEtag: true,
-    fetchImpl: (async (url: RequestInfo | URL, init?: RequestInit) => {
-      const u = String(url);
-      const hdrs = (init?.headers ?? {}) as Record<string, string>;
-      if (u === "/api/github/oauth/refresh") {
-        refreshCalled = true;
-        return new Response(
-          JSON.stringify({ accessToken: "ghu_refreshed", refreshToken: "ghr_next", expiresAt: Date.now() + 28800_000 }),
-          { status: 200 },
-        );
-      }
-      if (hdrs.Authorization === "Bearer ghu_initial") {
-        return new Response(JSON.stringify({ message: "Bad credentials" }), { status: 401 });
-      }
-      if (hdrs.Authorization === "Bearer ghu_refreshed") {
-        return new Response(
-          JSON.stringify({ sha: "sha_fresh", content: encodeUtf8Base64(laptopLeaf), encoding: "base64" }),
-          { status: 200 },
-        );
-      }
-      return new Response("unexpected", { status: 500 });
-    }) as typeof fetch,
-  });
-  assert(
-    refreshCalled && pullRefresh.status === "pulled" && pullRefresh.config.accessToken === "ghu_refreshed",
-    "401 on expiring GitHub App token transparently refreshes and retries",
-  );
-
-  // 4e. Brand-new 0-commit empty repo: PUT with `branch: "main"` returns 404 -> retries without `branch` and succeeds
-  let emptyRepoPutCalls = 0;
-  const emptyRepoCfg: GitHubSyncConfig = { ...baseCfg, remoteSha: null, baseSource: null };
-  const pushEmpty = await pushRemoteLeaf(emptyRepoCfg, phoneLeaf, "Initial commit", {
-    fetchImpl: (async (_url: RequestInfo | URL, init?: RequestInit) => {
-      emptyRepoPutCalls++;
-      const body = JSON.parse(String(init?.body ?? "{}")) as { branch?: string };
-      if (emptyRepoPutCalls === 1) {
-        assert(body.branch === "main", "first PUT includes branch");
-        return new Response(JSON.stringify({ message: "Branch main not found" }), { status: 404 });
-      }
-      assert(body.branch === undefined, "empty-repo retry omits branch so GitHub initializes default branch");
-      return new Response(
-        JSON.stringify({ content: { sha: "sha_init_1" }, commit: { sha: "commit_init_1" } }),
-        { status: 201 },
-      );
-    }) as typeof fetch,
-  });
-  assert(
-    pushEmpty.status === "pushed" && emptyRepoPutCalls === 2 && pushEmpty.config.remoteSha === "sha_init_1",
-    "pushRemoteLeaf initializes a 0-commit empty GitHub repo automatically",
-  );
-
-  // 4f. pullRemoteLeaf distinguishes unauthorized/missing repo from an accessible empty repo
-  let accessErrThrown = false;
-  try {
-    await pullRemoteLeaf(emptyRepoCfg, {
-      ignoreEtag: true,
-      fetchImpl: (async () => new Response(JSON.stringify({ message: "Not Found" }), { status: 404 })) as typeof fetch,
-    });
-  } catch (e) {
-    accessErrThrown = e instanceof Error && e.message.includes("cannot access");
-  }
-  assert(accessErrThrown, "pullRemoteLeaf throws a clear access error when repo itself returns 404");
 
   // 5. Stateless Worker OAuth config & security checks
   const dummyAssets = { fetch: async () => new Response("ok", { status: 200 }) };
@@ -1340,15 +1196,6 @@ date 2026-12-16
     sanitizeLayerFilename("Commentary / Romans 8 Notes") === "Romans-8-Notes.leaf",
     "sanitizeLayerFilename normalizes paths and enforces .leaf extension",
   );
-  const sig1 = computeLayersSignature([
-    { name: "b.leaf", source: "by human:dylan\r\n" },
-    { name: "a", source: "by human:dylan\n" },
-  ]);
-  const sig2 = computeLayersSignature([
-    { name: "a.leaf", source: "by human:dylan" },
-    { name: "b.leaf", source: "by human:dylan" },
-  ]);
-  assert(sig1 === sig2 && sig1.length > 0, "computeLayersSignature is order-independent and CRLF-normalized");
 
   // 7. Historical commit log parentSha + fetchRemoteFileAtRef (base64, >1 MB blob fallback, 404 -> null)
   const logRes = await fetchRemoteCommitLog(baseCfg, (async () =>
@@ -1395,116 +1242,6 @@ date 2026-12-16
     fetchImpl: (async () => new Response("Not Found", { status: 404 })) as typeof fetch,
   });
   assert(refMissing.content === null, "fetchRemoteFileAtRef returns null cleanly on 404");
-
-  // 8. pullRemoteLayers (404 -> [] and populated layers/*.leaf)
-  const emptyLayersPull = await pullRemoteLayers(
-    baseCfg,
-    (async () => new Response("Not Found", { status: 404 })) as typeof fetch,
-  );
-  assert(
-    emptyLayersPull.layers.length === 0 && emptyLayersPull.config.syncedLayersSig === "",
-    "pullRemoteLayers handles missing layers/ folder with zero errors",
-  );
-
-  const layerSrc = 'by source:tsk\n@ROM.8.1\n  xref -> JHN.3.18 [rel parallel]\n';
-  const popLayersPull = await pullRemoteLayers(baseCfg, (async (url: RequestInfo | URL) => {
-    const u = String(url);
-    if (u.endsWith("/contents/layers?ref=main")) {
-      return new Response(
-        JSON.stringify([
-          { type: "file", name: "tsk.leaf", path: "layers/tsk.leaf" },
-          { type: "file", name: "README.md", path: "layers/README.md" },
-        ]),
-        { status: 200 },
-      );
-    }
-    if (u.includes("/contents/layers/tsk.leaf?ref=main")) {
-      return new Response(
-        JSON.stringify({ sha: "sha_tsk", content: encodeUtf8Base64(layerSrc), encoding: "base64" }),
-        { status: 200 },
-      );
-    }
-    return new Response("not found", { status: 404 });
-  }) as typeof fetch);
-  assert(
-    popLayersPull.layers.length === 1 &&
-      popLayersPull.layers[0].name === "tsk.leaf" &&
-      popLayersPull.layers[0].source === layerSrc &&
-      (popLayersPull.config.syncedLayerNames?.length ?? 0) === 1,
-    "pullRemoteLayers fetches layers/*.leaf files and ignores non-.leaf files",
-  );
-
-  // 9. pushRemoteStudyAndLayers: atomic Git Data Trees commit + safe layer deletion + 422 merge retry
-  let treePatchBodies: Array<{ base_tree: string; tree: Array<{ path: string; content?: string; sha?: string | null }> }> = [];
-  let refPatchAttempts = 0;
-  const atomicCfg: GitHubSyncConfig = {
-    ...baseCfg,
-    syncedLayerNames: ["old-removed.leaf", "already-gone.leaf"],
-    syncedLayersSig: "prev-sig",
-  };
-  const atomicPush = await pushRemoteStudyAndLayers(
-    atomicCfg,
-    phoneLeaf,
-    [{ name: "tsk.leaf", source: layerSrc }],
-    "Add TSK layer",
-    {
-      formatFn: formatDocument,
-      fetchImpl: (async (url: RequestInfo | URL, init?: RequestInit) => {
-        const u = String(url);
-        const method = (init?.method ?? "GET").toUpperCase();
-        if (method === "GET" && u.endsWith("/git/ref/heads/main")) {
-          return new Response(JSON.stringify({ object: { sha: refPatchAttempts === 0 ? "head_1" : "head_2" } }), { status: 200 });
-        }
-        if (method === "GET" && u.includes("/git/commits/head_")) {
-          return new Response(JSON.stringify({ tree: { sha: "base_tree_1" } }), { status: 200 });
-        }
-        if (method === "GET" && u.includes("/contents/layers?ref=main")) {
-          // Only old-removed.leaf still exists remotely; already-gone.leaf was deleted externally
-          return new Response(JSON.stringify([{ type: "file", name: "old-removed.leaf" }]), { status: 200 });
-        }
-        if (method === "POST" && u.endsWith("/git/trees")) {
-          const body = JSON.parse(String(init?.body ?? "{}")) as (typeof treePatchBodies)[number];
-          treePatchBodies.push(body);
-          return new Response(
-            JSON.stringify({ sha: "new_tree_1", tree: [{ path: "study.leaf", sha: "sha_primary_new" }] }),
-            { status: 201 },
-          );
-        }
-        if (method === "POST" && u.endsWith("/git/commits")) {
-          return new Response(JSON.stringify({ sha: "new_commit_atomic" }), { status: 201 });
-        }
-        if (method === "PATCH" && u.endsWith("/git/refs/heads/main")) {
-          refPatchAttempts++;
-          if (refPatchAttempts === 1) {
-            return new Response(JSON.stringify({ message: "Update is not a fast forward" }), { status: 422 });
-          }
-          return new Response(JSON.stringify({ object: { sha: "new_commit_atomic" } }), { status: 200 });
-        }
-        if (method === "GET" && u.includes("/contents/study.leaf?ref=main")) {
-          return new Response(
-            JSON.stringify({ sha: "sha_remote_head", content: encodeUtf8Base64(laptopLeaf), encoding: "base64" }),
-            { status: 200 },
-          );
-        }
-        return new Response(`unexpected ${method} ${u}`, { status: 500 });
-      }) as typeof fetch,
-    },
-  );
-  assert(
-    atomicPush.status === "merged" &&
-      refPatchAttempts === 2 &&
-      treePatchBodies.length === 2 &&
-      atomicPush.config.syncedLayerNames?.join(",") === "tsk.leaf",
-    "pushRemoteStudyAndLayers retries 422 non-fast-forward conflict with 3-way merge in a single atomic tree commit",
-  );
-  const finalTree = treePatchBodies[1].tree;
-  assert(
-    finalTree.some((e) => e.path === "study.leaf" && e.content?.includes("Spirit of life") && e.content?.includes("Anchored to v. 29")) &&
-      finalTree.some((e) => e.path === "layers/tsk.leaf" && e.content === layerSrc) &&
-      finalTree.some((e) => e.path === "layers/old-removed.leaf" && e.sha === null) &&
-      !finalTree.some((e) => e.path === "layers/already-gone.leaf"),
-    "atomic tree commit writes merged study.leaf + layers/tsk.leaf, deletes existing old-removed.leaf, and skips already-gone.leaf",
-  );
 }
 
 // ---------------------------------------------------------------------------

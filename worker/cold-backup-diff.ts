@@ -11,7 +11,6 @@
 import {
   describeLeafCommitWasm,
   hasSemanticLeafChangesWasm,
-  resolveCommitMessageWasm,
   type WorkerLeafCommitDescription,
   type WorkerParsedDoc,
 } from "./wasm";
@@ -64,19 +63,4 @@ export function buildColdBackupCommitMessage(
     hasChanges: desc.hasChanges,
     diff: desc,
   };
-}
-
-/**
- * Resolves a commit message via Rust WASM: preserves custom human messages while
- * replacing empty, generic, or legacy misleading auto-labels (`Order script: ...`,
- * `Update study.leaf`, etc.) with the true semantic diff summary.
- */
-export function resolveCommitMessage(
-  prevSource: string | null,
-  nextSource: string,
-  explicitMessage?: string | null,
-  path = "study.leaf",
-  includeBody = false,
-): string {
-  return resolveCommitMessageWasm(prevSource, nextSource, explicitMessage, path, includeBody);
 }

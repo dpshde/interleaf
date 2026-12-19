@@ -11,7 +11,6 @@
 
 import washiCreamUrl from "../../assets/plates/washi-cream.webp";
 import vermilionKozoUrl from "../../assets/plates/vermilion-kozo.webp";
-import { ensureFontStylesheet } from "../study-tools-loader";
 import {
   layoutEngravedDeck,
   resolveFontFamilyCss,
@@ -131,9 +130,6 @@ function cssFontString(font: FontStyleSpec, readingFont: EngraveFont): string {
 
 async function ensureFontsReady(readingFont: EngraveFont): Promise<void> {
   if (typeof document === "undefined" || !("fonts" in document)) return;
-  if (readingFont === "literata") {
-    ensureFontStylesheet("literata");
-  }
   const loads: Array<Promise<unknown>> = [
     document.fonts.load('400 18px "Newsreader"'),
     document.fonts.load('600 24px "Newsreader"'),

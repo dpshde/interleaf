@@ -695,33 +695,7 @@ func ParsePassage(raw string) (PassageTarget, bool) {
 	if m == nil {
 		return PassageTarget{}, false
 	}
-	rawBook := strings.ToLower(strings.Join(strings.Fields(m[1]), " "))
-	code, ok := ci.aliasToBook[rawBook]
-	if !ok {
-		// Also try collapsed without spaces ("1 cor" -> "1cor")
-		collapsed := strings.ReplaceAll(rawBook, " ", "")
-		code, ok = ci.aliasToBook[collapsed]
-		if !ok {
-			// Prefix match if unambiguous >= 3 chars (e.g. "philip" -> PHP, "ephes" -> EPH)
-			if len(collapsed) >= 3 {
-				var matched string
-				for _, bm := range Books {
-					low := strings.ToLower(strings.ReplaceAll(bm.Name, " ", ""))
-					if strings.HasPrefix(low, collapsed) {
-						if matched != "" && matched != bm.Code {
-							matched = ""
-							break
-						}
-						matched = bm.Code
-					}
-				}
-				if matched != "" {
-					code = matched
-					ok = true
-				}
-			}
-		}
-	}
+	code, ok := resolveBookAlias(ci, m[1])
 	if !ok {
 		return PassageTarget{}, false
 	}

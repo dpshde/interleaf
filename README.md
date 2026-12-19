@@ -43,7 +43,7 @@ Notice the strict human–AI boundary: **`ai:*` artifacts are always `proposed`*
 Separated by change rate so the durable core stays small and finishable while bridges and clients evolve freely:
 
 * **`SPEC.md`** — Formal v0.1 specification split into **Part I (Core Data Format)** and **Part II (Optional Rules & Query Layer)**, plus diagnostic codes and conformance rules.
-* **`vectors/v0.1.json`** — Self-contained, language-agnostic conformance test suite (118 vectors + `queryFixture` across refs, cross-chapter spans, strict blame, multi-line `note:`, read logs, per-statement `[tr]`, and positive + negative queries), verified by both Rust (`cargo test`) and TypeScript (`bun run test:vectors`).
+* **`vectors/v0.1.json`** — Self-contained, language-agnostic conformance test suite (`refs`, `documents`, `queries`, and `queryFixture` across canonical refs, cross-chapter spans, strict blame, multi-line `note:`, read logs, per-statement `[tr]`, and positive + negative queries), verified by Rust (`cargo test`), TypeScript (`bun run test:vectors`), npm (`bun run test:pkg`), and Go (`bun run test:go`).
 * **`crates/`** — **Zero-external-crate (`std`-only) Rust workspace:**
   * **`crates/interleaf-core/`** — Pure format engine (`v11n: eng` 85-book table, canonical refs, parser, strict blame, formatter, canonicalizer, 3-way sync merge, 2-way mutators, and query engine). Zero external crates.
   * **`crates/interleaf-import/`** — Consumable third-party bridges: multi-format importers (`route.bible` Selah Vault v2 `.jsonl` + `/v2/bootstrap`, Markdown/Obsidian, HTML for Logos/AndBible, Olive Tree & Readwise CSV/TSV, YouVersion, TSK/OpenBible, JSON, and `stdin`/clipboard text) and zero-dependency Markdown, Obsidian vault, self-contained printable HTML, RFC 4180 CSV, and JSON exporters.
@@ -57,7 +57,7 @@ Separated by change rate so the durable core stays small and finishable while br
   * Flowing USFM book paragraphs + optional Verse-by-Verse (`VBV`) view
   * Traditional inline paper-book highlights & wide-margin Tufte sidenotes
   * Drag-to-select contiguous verse ranges + Bear-style floating Selection Dock (true 2-way highlight toggle/replace, inline WYSIWYG composer, 1-click AI `Verify` & delete, chain hops, Strong's lookup)
-  * Infinite scroll across 32 consecutive BSB & KJV chapters (`Romans 1–16`, `Genesis 1–3`, `Psalms 23 & 50–52`, `Isaiah 52–54`, `John 1–3`, `Galatians 4–5`, `Revelation 12`)
+  * Full offline 66-book, 1,189-chapter BSB & KJV corpus with continuous chapter scroll, Strong's lexicon & interlinear alignment, and deterministic `v6-Det` Scripture search
   * `⌘K` Omnibox with `grab-bcv` instant jumper, natural shorthand lift (`grace in romans`, `unverified ai`), single-line active-clause token bar, searchable `+ Filter` picker, 1-click **Highlight as Rule**, and **Save view** to pin any query as a reusable 2-way editable Raw scope
   * **Zero-account read-only share links (`/s#...`):** Share your full `.leaf` file or any query-filtered subsection (chapter, book, `#tag`, Strong's, or verse text search) via a self-contained compressed URL fragment — zero server storage, zero query clutter for the recipient, and an instant **Pretty / Raw `.leaf`** toggle.
   * **Zero-account migration wedge:** Drop a Logos, YouVersion, `route.bible` (`.jsonl`), Obsidian/Markdown, CSV, TSK, or `.leaf` file anywhere onto the reader to start reading locally in seconds—no login or DSL syntax required.

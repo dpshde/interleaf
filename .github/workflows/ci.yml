@@ -29,5 +29,5 @@ jobs:
       - name: Verify full suite & crates.io packaging (mise run check:all check:crates)
         run: mise run check:all check:crates
 
-      - name: Assert zero manifest or license drift
-        run: git diff --exit-code packages/interleaf/LICENSE crates/Cargo.lock
+      - name: Assert zero manifest, WASM, seed pack, or license drift
+        run: git diff --exit-code packages/interleaf/LICENSE crates/Cargo.lock cli/leaf/interleaf_wasm.wasm.gz src/data/corpus-seed.json ios/Interleaf/Resources/seed.ilpack

@@ -198,10 +198,6 @@ export async function fetchYouVersionConfig(
   }
 }
 
-export function clearCachedYouVersionConfig(): void {
-  cachedConfig = null;
-}
-
 export function readPendingYouVersionPkce(
   storage: StorageLike | null = getBrowserPkceStorage(),
   nowMs = Date.now(),

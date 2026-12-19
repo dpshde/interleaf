@@ -268,3 +268,15 @@ func TestTagOrderCanonicalizationAndConformanceVectors(t *testing.T) {
 		}
 	}
 }
+
+func TestWasmBackedHumanRefAndScope(t *testing.T) {
+	if got := HumanRef("ISA.52.13-53.12"); got != "Isaiah 52:13–53:12" {
+		t.Fatalf("HumanRef cross-chapter = %q, want %q", got, "Isaiah 52:13–53:12")
+	}
+	if got := HumanRef("WIS.1.1"); got != "Wisdom of Solomon 1:1" {
+		t.Fatalf("HumanRef DC book = %q, want %q", got, "Wisdom of Solomon 1:1")
+	}
+	if !RefInScope("ISA.52.13-53.12", "ISA.53") {
+		t.Fatalf("expected ISA.52.13-53.12 to be in scope ISA.53")
+	}
+}

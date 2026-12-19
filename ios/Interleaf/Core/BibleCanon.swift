@@ -58,27 +58,6 @@ enum BibleCanon {
 
     static let chapterIndex: [String: Int] = Dictionary(uniqueKeysWithValues: allChapters.enumerated().map { ($1, $0) })
 
-    private static let aliasToCode: [String: String] = {
-        var map: [String: String] = [:]
-        for b in books {
-            map[b.code.lowercased()] = b.code
-            map[b.name.lowercased()] = b.code
-            for a in b.aliases {
-                map[a.lowercased()] = b.code
-                map[a.replacingOccurrences(of: " ", with: "").lowercased()] = b.code
-            }
-        }
-        return map
-    }()
-
-    static func resolveBookCode(_ raw: String) -> String? {
-        let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
-            .trimmingCharacters(in: CharacterSet(charactersIn: "."))
-        if let hit = aliasToCode[cleaned] { return hit }
-        return aliasToCode[cleaned.replacingOccurrences(of: " ", with: "")]
-    }
-
     static func engMaxVerse(book: String, chapter: Int) -> Int? {
         guard let counts = InterleafFFI.engVerseCounts[book], chapter >= 1, chapter <= counts.count else {
             return nil

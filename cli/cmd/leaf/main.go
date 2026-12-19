@@ -598,21 +598,16 @@ func cmdNote(g globalOpts, args []string) error {
 	if len(tags) > 0 {
 		tagPart = " " + strings.Join(tags, " ")
 	}
-	var stmt string
-	if strings.Contains(text, "\n") || strings.Contains(text, `"`) {
-		var b strings.Builder
-		b.WriteString("  note:" + tagPart + "\n")
-		for _, line := range strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
-			if strings.TrimSpace(line) == "" {
-				b.WriteByte('\n')
-			} else {
-				b.WriteString("    " + line + "\n")
-			}
+	var b strings.Builder
+	b.WriteString("  note:" + tagPart + "\n")
+	for _, line := range strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
+		if strings.TrimSpace(line) == "" {
+			b.WriteByte('\n')
+		} else {
+			b.WriteString("    " + line + "\n")
 		}
-		stmt = b.String()
-	} else {
-		stmt = fmt.Sprintf("  note %q%s\n", text, tagPart)
 	}
+	stmt := b.String()
 
 	st, err := openStore(g, "")
 	if err != nil {
@@ -1012,7 +1007,7 @@ func cmdMCP(g globalOpts, args []string) error {
 	if err != nil {
 		return err
 	}
-	return mcp.NewServer(st).ServeStdio(context.Background(), os.Stdin, os.Stdout)
+	return mcp.NewServer(st).SetVersion(version).ServeStdio(context.Background(), os.Stdin, os.Stdout)
 }
 
 func cmdStatus(g globalOpts) error {

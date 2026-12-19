@@ -6,15 +6,14 @@ use interleaf_core::{
     build_leaf_atlas_json, build_verse_range,
     canonicalize_document, combine_documents_to_source, compare_canonical_ref, complete_leaf_json,
     computed_rule_marks_to_json, describe_leaf_commit, describe_leaf_commit_to_json,
-    eng_book_verse_counts, evaluate_query_with_index, evaluate_rules_with_corpus,
+    eng_verse_counts_json, evaluate_query_with_index, evaluate_rules_with_corpus,
     expand_ref_to_verses, format_document, has_semantic_leaf_changes, human_ref_label, lift_query,
     merge_documents, merge_leaf_for_sync, order_document, parse_document,
     parse_query_parts_json, parse_ref, parse_search_pack_json, parsed_document_from_json,
     parsed_ref_to_json, prepare_semantic_leaf_diff_pair, ref_in_scope, resolve_commit_message,
-    safe_canonicalize_document, search_error_json, serialize_document,
-    suggest_script_keywords_json, validate_where_expr, CombineOptions, CorpusIndex, LayerIndexStore,
-    LeafSourceFile, OrderMode, ParsedDocument, ScriptureSearchEngine, SearchPack, SearchScratch,
-    BOOKS, DEFAULT_ATLAS_MAX_PASSAGES,
+    safe_canonicalize_document, search_error_json, serialize_document, validate_where_expr,
+    CombineOptions, CorpusIndex, LayerIndexStore, LeafSourceFile, OrderMode, ParsedDocument,
+    ScriptureSearchEngine, SearchPack, SearchScratch, DEFAULT_ATLAS_MAX_PASSAGES,
 };
 use interleaf_import::{
     export_to_csv, export_to_html, export_to_json, export_to_markdown, import_to_leaf,
@@ -87,12 +86,8 @@ fn parse_doc_from_request(val: &JsonVal) -> ParsedDocument {
     }
 }
 
-fn parse_export_md_opts(val: Option<&JsonVal>, default_obsidian: bool) -> ExportMarkdownOptions {
-    let base = if default_obsidian {
-        ExportMarkdownOptions::obsidian_default()
-    } else {
-        ExportMarkdownOptions::markdown_default()
-    };
+fn parse_export_md_opts(val: Option<&JsonVal>) -> ExportMarkdownOptions {
+    let base = ExportMarkdownOptions::markdown_default();
     let Some(o) = val else { return base };
     ExportMarkdownOptions {
         wikilinks: o.get("wikilinks").and_then(JsonVal::as_bool).unwrap_or(base.wikilinks),
@@ -188,7 +183,8 @@ pub extern "C" fn interleaf_prepare_semantic_leaf_diff_pair(input_json: *const c
 pub extern "C" fn interleaf_describe_leaf_commit(input_json: *const c_char) -> *mut c_char {
     let raw = cstr_to_str(input_json);
     let Ok(val) = parse_json(raw) else {
-        return string_to_cptr(r#"{"subject":"Update study.leaf","body":[],"message":"Update study.leaf","hasChanges":false,"isInitial":false,"totalChanges":0,"headerChanges":[],"counts":{}}"#.to_string());
+        let empty = describe_leaf_commit(Some(""), "", "study.leaf");
+        return string_to_cptr(describe_leaf_commit_to_json(&empty));
     };
     let before = val.get("before").and_then(JsonVal::as_str);
     let after = val.get("after").and_then(JsonVal::as_str).unwrap_or("");
@@ -557,7 +553,7 @@ pub extern "C" fn interleaf_export_markdown(input_json: *const c_char) -> *mut c
         return string_to_cptr(String::new());
     };
     let src = val.get("source").and_then(JsonVal::as_str).unwrap_or("");
-    let opts = parse_export_md_opts(val.get("options"), false);
+    let opts = parse_export_md_opts(val.get("options"));
     string_to_cptr(export_to_markdown(src, &opts))
 }
 
@@ -588,33 +584,7 @@ pub extern "C" fn interleaf_export_json(source: *const c_char) -> *mut c_char {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn interleaf_eng_verse_counts() -> *mut c_char {
-    let mut json = String::with_capacity(6144);
-    json.push('{');
-    let mut first_book = true;
-    for book in BOOKS {
-        if let Some(counts) = eng_book_verse_counts(book.code) {
-            if !first_book {
-                json.push(',');
-            }
-            first_book = false;
-            push_json_escaped(&mut json, book.code);
-            json.push_str(":[");
-            for (i, &v) in counts.iter().enumerate() {
-                if i > 0 {
-                    json.push(',');
-                }
-                push_json_usize(&mut json, v as usize);
-            }
-            json.push(']');
-        }
-    }
-    json.push('}');
-    string_to_cptr(json)
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn interleaf_suggest_script_keywords(input_json: *const c_char) -> *mut c_char {
-    string_to_cptr(suggest_script_keywords_json(cstr_to_str(input_json)))
+    string_to_cptr(eng_verse_counts_json())
 }
 
 #[unsafe(no_mangle)]

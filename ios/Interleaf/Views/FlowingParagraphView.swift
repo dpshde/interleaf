@@ -300,7 +300,6 @@ struct FlowingParagraphView: UIViewRepresentable {
             let fullText = verse.text(for: translation)
             let wholeVerseMark = staticMarks.first { $0.quote == nil }
             let nsText = fullText as NSString
-            let lowerText = fullText.lowercased()
 
             struct TextSpan {
                 let start: Int
@@ -381,7 +380,6 @@ struct FlowingParagraphView: UIViewRepresentable {
                     }
                 }
             }
-            _ = lowerText
 
             let verseAttr = NSMutableAttributedString(
                 string: fullText,

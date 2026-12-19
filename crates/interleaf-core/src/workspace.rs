@@ -3,8 +3,7 @@ use crate::parser::{
 };
 use crate::refs::compare_canonical_ref;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 #[derive(Debug, Clone)]
 pub struct LeafSourceFile {
@@ -79,46 +78,6 @@ pub fn tag_from_filename(filename: &str) -> Option<String> {
     let p = Path::new(filename);
     let stem = p.file_stem()?.to_str()?;
     normalize_tag(stem)
-}
-
-/// Expands a list of file and/or directory paths into a deterministically sorted list of `.leaf` files.
-/// Single files are returned as-is; directories are walked recursively for `*.leaf` files.
-pub fn collect_leaf_paths(inputs: &[String]) -> Result<Vec<PathBuf>, String> {
-    let mut out = Vec::new();
-    for raw in inputs {
-        let p = Path::new(raw);
-        if !p.exists() {
-            return Err(format!("Path does not exist: '{raw}'"));
-        }
-        if p.is_file() {
-            out.push(p.to_path_buf());
-        } else if p.is_dir() {
-            let mut found = Vec::new();
-            walk_leaf_dir(p, &mut found)?;
-            found.sort();
-            out.extend(found);
-        }
-    }
-    Ok(out)
-}
-
-fn walk_leaf_dir(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
-    let entries = fs::read_dir(dir).map_err(|e| format!("Failed to read dir '{}': {e}", dir.display()))?;
-    for entry in entries {
-        let entry = entry.map_err(|e| format!("Dir entry error in '{}': {e}", dir.display()))?;
-        let path = entry.path();
-        let name = entry.file_name();
-        let name_str = name.to_string_lossy();
-        if name_str.starts_with('.') || name_str == "node_modules" || name_str == "target" {
-            continue;
-        }
-        if path.is_dir() {
-            walk_leaf_dir(&path, out)?;
-        } else if path.is_file() && path.extension().and_then(|s| s.to_str()) == Some("leaf") {
-            out.push(path);
-        }
-    }
-    Ok(())
 }
 
 /// Composes one or more `.leaf` files into a single queryable `ParsedDocument` without mutating files.

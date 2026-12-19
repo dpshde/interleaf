@@ -273,9 +273,6 @@ function buildEngine(instance) {
     completeLeaf(request) {
       return JSON.parse(call("wasm_complete_leaf", JSON.stringify(request ?? {})));
     },
-    suggestKeywords(request) {
-      return JSON.parse(call("wasm_suggest_script_keywords", JSON.stringify(request ?? {})));
-    },
 
     // --- Importers & Exporters (interleaf-import) ---
     detectImportFormat(content, filename = null) {

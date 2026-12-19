@@ -51,12 +51,12 @@ const notes = il.query(leafText, "notes where ref in ROM.8");
 
 ## Deploying on Cloudflare with `cf`
 
-Interleaf uses `cloudflare.config.ts` and the `cf` CLI (`bun run deploy` runs `bun run build:wasm && bun run sync:agentic && cf deploy`):
+Interleaf deploys automatically via Cloudflare Workers Builds on push to `main`. For self-hosted or emergency manual deploys using `cloudflare.config.ts` and the `cf` CLI (`bun run deploy:manual` enforces a clean `origin/main` checkout, builds WASM, syncs agentic/docs assets, and runs `cf deploy`):
 
 ```bash
 bun install
 bun run check
-bun run deploy
+bun run deploy:manual
 ```
 
 `cloudflare.config.ts` declares the `UserLeafDO` SQLite Durable Object export, `USER_LEAFS` binding, and optional `DB` D1 identity binding. Auth fails closed (`HTTP 503`) if `DB` / `USER_LEAFS` are unbound so self-hosted stateless installs stay zero-DB by default.

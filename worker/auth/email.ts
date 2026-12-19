@@ -8,7 +8,7 @@ export const EMAIL_OTP_TTL_MINUTES = EMAIL_OTP_TTL_MS / 60_000;
 export const ROUTE_BIBLE_EMAIL_ICON_URL = "https://route.bible/apple-touch-icon.png";
 
 const CODE_RE = /^\d{6}$/;
-const FONT = "Lexend, 'Helvetica Neue', Helvetica, Arial, sans-serif";
+const FONT = "'Source Sans 3', 'Helvetica Neue', Helvetica, Arial, sans-serif";
 const MONO = "ui-monospace, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace";
 
 export interface SignInCodeEmail {

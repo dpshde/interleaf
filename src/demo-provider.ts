@@ -50,10 +50,6 @@ interface StrongsLexiconBundle {
   readonly lexicon: ReadonlyArray<StrongsLexiconTuple>;
 }
 
-interface StrongsBookAlignBundle {
-  readonly verses: Record<string, ReadonlyArray<readonly [string, string]>>;
-}
-
 interface StrongsAlignBundle {
   readonly lexicon?: ReadonlyArray<StrongsLexiconTuple>;
   readonly verses: Record<string, ReadonlyArray<readonly [string, string]>>;
@@ -178,7 +174,6 @@ const LOADED_CHAPTER_INDEX: ReadonlyMap<string, number> = new Map(
 );
 
 const versesList: VerseEntry[] = [];
-export const CORPUS_VERSES: readonly VerseEntry[] = versesList;
 const verseByRef = new Map<string, VerseEntry>();
 export const VERSE_BY_REF: ReadonlyMap<string, VerseEntry> = verseByRef;
 const versesByChapter = new Map<string, VerseEntry[]>();
@@ -362,10 +357,6 @@ export function isSuggestionsLoaded(): boolean {
   return suggestionsLoaded;
 }
 
-export function isStrongsLexiconLoaded(): boolean {
-  return strongsLexiconLoaded;
-}
-
 export function isSearchPackLoaded(): boolean {
   return searchPackLoaded || isSearchWorkerReady() || isWasmSearchPackLoaded();
 }
@@ -461,13 +452,6 @@ export function loadFullCorpusPack(): Promise<boolean> {
 
 export function loadStrongsLexicon(): Promise<boolean> {
   if (strongsLexiconLoaded || !isBrowserRuntime) return Promise.resolve(false);
-  return loadFullCorpusPack();
-}
-
-export function loadBookStrongsAlign(book: string): Promise<boolean> {
-  if (!isBrowserRuntime || loadedStrongsBooks.has(book)) {
-    return Promise.resolve(false);
-  }
   return loadFullCorpusPack();
 }
 
@@ -673,10 +657,6 @@ function sectionsForChapter(chapterRef: string): readonly PericopeSection[] {
   const rows = rbBundle?.sections[chapterRef];
   if (!rows) return [];
   return rows.map(([ref, title]) => ({ ref, title }));
-}
-
-export function versesInChapter(chapterRef: string): readonly VerseEntry[] {
-  return versesByChapter.get(chapterRef) ?? [];
 }
 
 export function layoutForChapter(chapterRef: string): readonly ChapterBlock[] {

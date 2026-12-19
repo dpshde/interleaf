@@ -4,7 +4,6 @@ pub mod atlas;
 pub mod commit_diff;
 pub mod intellisense;
 pub mod json;
-pub mod legend;
 pub mod mutations;
 pub mod parser;
 pub mod query;
@@ -28,13 +27,9 @@ pub use json::{
     parse_json, push_hex4, push_json_escaped, push_json_opt_str, push_json_str_array,
     push_json_usize, JsonVal,
 };
-pub use legend::{
-    suggest_script_keywords, suggest_script_keywords_json, ScriptLegend, ScriptLegendItem,
-};
 pub use mutations::{
     append_ref_to_chain, apply_diagnostic_fix, apply_diagnostic_fix_dated, apply_gui_mark,
-    apply_gui_mark_dated,
-    apply_gui_phrase_mark, apply_gui_phrase_mark_dated, apply_gui_read, apply_gui_xref,
+    apply_gui_mark_dated, apply_gui_phrase_mark_dated, apply_gui_read, apply_gui_xref,
     apply_gui_xref_dated, apply_mutation_json, apply_mutation_json_with_corpus, apply_rule,
     batch_apply_lines, chain_hops_to_json, chains_containing_verse, delete_lines,
     extract_scoped_script, extract_scoped_script_with_corpus, insert_into_ref_block,
@@ -66,13 +61,12 @@ pub use search::{
     stem, BookHintResult, ScriptureSearchEngine, ScriptureSearchHit, ScriptureSearchResponse,
     SearchPack, SearchScratch,
 };
-pub use v11n_eng::{eng_book_verse_counts, eng_max_verse};
+pub use v11n_eng::{eng_book_verse_counts, eng_max_verse, eng_verse_counts_json};
 pub use workspace::{
-    canonicalize_document, collect_leaf_paths, combine_documents_to_source,
-    has_semantic_leaf_changes, merge_documents, merge_leaf_for_sync, normalize_tag, order_document,
-    prepare_semantic_leaf_diff_pair, safe_canonicalize_document, serialize_document,
-    tag_from_filename, CombineOptions, CombineResult, LeafSourceFile, LeafSyncMergeResult,
-    OrderMode, SyncMergeStats,
+    canonicalize_document, combine_documents_to_source, has_semantic_leaf_changes, merge_documents,
+    merge_leaf_for_sync, normalize_tag, order_document, prepare_semantic_leaf_diff_pair,
+    safe_canonicalize_document, serialize_document, tag_from_filename, CombineOptions,
+    CombineResult, LeafSourceFile, LeafSyncMergeResult, OrderMode, SyncMergeStats,
 };
 
 #[cfg(test)]

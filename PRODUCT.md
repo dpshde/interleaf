@@ -31,31 +31,30 @@ A digital Bible you can actually pass on:
 - Daily and lifelong Scripture study across translations (anchored to canonical Book–Chapter–Verse coordinates under `v11n eng`, 1,189 chapters—never locked to one Bible translation).
 - Passing down a personal study archive to children, family members, small groups, or migrating into future apps.
 - Local-first by default in the web reader (`IndexedDB`, zero account required), with optional `route.bible` live sync (`UserLeafDO` as primary sync), local folder/Obsidian sync, and optional one-way automatic GitHub backup.
-- Standalone `interleaf` CLI for checking, formatting, querying, merging, importing, and exporting `.leaf` files.
+- Standalone `leaf` Go CLI, Bubbletea TUI, and stdio MCP server for checking, formatting, querying, merging, importing, syncing, and exporting `.leaf` files.
 
 ## Capabilities and Constraints
 
 - **Confirmed capabilities:**
   - Formal two-part spec (`SPEC.md`): Part I Core Data Format (`mark`, `xref`, `note`, `note:`, `read`, `chain`, `#tags`, `[metadata]`) and Part II Optional Rules & Query Layer (`rule`, `where` queries).
   - Zero-dependency Rust core (`interleaf-core`) compiled to WASM (`interleaf-wasm`) for browser & Cloudflare Worker execution; parses 20,000 annotations (~1.2 MB, a 50-year study archive) in ~100 ms in WASM; 1,189 Protestant `v11n: eng` chapter verse bounds validated offline.
-  - Self-contained conformance test suite (`vectors/v0.1.json`, 118 vectors) verified in Rust, TypeScript, and Go.
+  - Self-contained conformance test suite (`vectors/v0.1.json`) verified in Rust, TypeScript, npm, and Go.
   - Multi-format importers (`route.bible`, YouVersion, Logos, Obsidian/Markdown, CSV/Readwise, TSK/OpenBible, JSON) and exporters (`.leaf`, Markdown, Obsidian vault, Git `.bundle`).
-  - Existing live web reader at `/` (must stay untouched while exploring the landing page on `/landing` or a preview route).
+  - Live web reader at `/` paired with the Uncut Washi Sheet landing page at `/landing` and native SwiftUI iOS app (`ios/`).
 - **Licensing & pricing:** 100% free and open-source (MIT license). No paid tier or commercial plans.
 - **Terminology (from `brand/voice.md`):** Use `artifact` (not "item"/"record"), `proposed` / `verified` for AI provenance, `margin note` or `sidenote` (not "comment"/"card"), `.leaf file` (not "project"/"database").
-- **Open / exploratory decisions:** Brand and visual direction for the landing page is actively open for exploration (comparing 2–3 distinct visual/brand directions); final decision on whether `/` later becomes the landing page (moving reader to `/read`) is deferred until after exploration.
 
 ## Brand Commitments
 
 - **Permanent name:** Interleaf (`.leaf` file extension), named after historic interleaved Bibles bound with blank study pages between printed Scripture leaves.
 - **Maintainer:** Dylan Shade (DPS Labs), MIT licensed.
 - **Voice:** Calm, concrete, and durable—warm, scholarly, and direct. Respect Scripture without being stuffy, cute, gamified, or preachy. Prefer real `.leaf` artifacts and measured numbers over SaaS slogans. No decorative emojis.
-- **Exploration scope:** The existing reader uses `DESIGN.md` (Paper/Ink), but the user explicitly requested exploring 2–3 distinct visual/brand directions for the landing page and branding rather than locking prematurely to the existing look.
+- **Visual system:** Binding visual, color, typography, and component specification lives in `DESIGN.md` (`Uncut Washi Sheet` for Landing, `Paper` & `Ink` for Reader, Omnibox, Graph View, Docs, and iOS).
 
 ## Evidence on Hand
 
 - Working `.leaf` sample files: `examples/romans-8-study.leaf`
-- Specification & conformance suite: `SPEC.md`, `vectors/v0.1.json` (118 vectors)
+- Specification & conformance suite: `SPEC.md`, `vectors/v0.1.json`
 - Measured metrics from `README.md` / `docs/what-is-interleaf.md`: `1,189` validated chapters (`v11n eng`), `~1–2 MB` for a 50-year study file, `20,000` annotations parsed in `~100 ms` in WASM
 - Working web reader & WASM engine in `src/` and `crates/`
 - Documentation in `docs/` (`quickstart.md`, `what-is-interleaf.md`, language, query, workflows, automate)

@@ -74,20 +74,6 @@ rule "Spirit (G4151) in Romans 8" [by ai:gemini-4-neon]
   where ref in ROM.8 and strongs = G4151
   mark gold #pneuma`;
 
-export const LINE_MARGIN_CALLOUTS: Readonly<Record<string, string>> = {
-  "by human:dylan": "file owner",
-  "@ROM.8": "chapter anchor",
-  "read 1998-04-12": "reading history",
-  "@ROM.8.1-2": "canonical verse anchor",
-  'mark blue "no condemnation"': "phrase highlight + tag",
-  "xref -> ROM.5.1": "typed cross-reference",
-  "note: #justification": "multi-line margin note",
-  "by ai:gemini-4-neon": "AI draft (proposed)",
-  "by human:clara": "next generation's mark",
-  'chain "Seed of the Woman"': "ordered theme chain",
-  'rule "Spirit (G4151)': "inductive Strong's rule",
-};
-
 export const DECADE_FOLDS: readonly DecadeFold[] = [
   {
     index: "01",

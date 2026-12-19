@@ -582,7 +582,6 @@ function renderDocPageHtml(page, pages, groups, isIndex = false) {
     <link rel="describedby" href="/docs/llms-full.txt" type="text/plain" title="Full docs for LLMs" />
     <link rel="service-desc" href="/openapi.json" type="application/openapi+json" title="OpenAPI 3.1 specification" />
     <link rel="preload" href="/fonts/SourceSans3-Variable.woff2" as="font" type="font/woff2" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Puritan:wght@700&display=swap" rel="stylesheet" media="print" onload="this.media='all'" />
     <style id="docs-inline-css">${MINIFIED_DOCS_CSS}</style>
     <link rel="prefetch" href="/docs/docs.css" as="style" />
     <script type="speculationrules">{"prerender":[{"urls":["/"],"eagerness":"eager"}],"prefetch":[{"urls":["/"],"eagerness":"immediate"},{"where":{"href_matches":"/docs/*"},"eagerness":"moderate"}]}</script>

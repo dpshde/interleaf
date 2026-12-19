@@ -896,7 +896,7 @@ export default {
         return new Response(obj.body.pipeThrough(new DecompressionStream("gzip")), { status: 200, headers });
       }
       // Bun <1.3 test runtime fallback where global DecompressionStream is absent
-      const bunRuntime = (globalThis as unknown as { Bun?: { gunzipSync?: (b: Uint8Array) => Uint8Array } }).Bun;
+      const bunRuntime = (globalThis as unknown as { Bun?: { gunzipSync?: (b: Uint8Array) => Uint8Array<ArrayBuffer> } }).Bun;
       if (bunRuntime?.gunzipSync) {
         const rawGz = new Uint8Array(await new Response(obj.body).arrayBuffer());
         return new Response(bunRuntime.gunzipSync(rawGz), { status: 200, headers });

@@ -4,11 +4,9 @@ import {
   AnimatePrevChapter,
   BuildShareLink,
   CopyToClipboard,
-  LoadFontStyle,
   LoadFullBsb,
   LoadKjv,
   LoadLibraryCatalog,
-  LoadRouteBibleSuggestions,
   LoadSearchPack,
   LoadSkillMd,
   LoadStudyTools,
@@ -27,18 +25,15 @@ import { defaultShareTitle, type ShareScopeKind } from "../core/share";
 import { parseRef } from "../core/bible";
 import { parseDocument } from "../core/parser";
 import {
-  isChapterHydrated,
   isFullBsbLoaded,
   isKjvLoaded,
   isSearchPackLoaded,
-  isSuggestionsLoaded,
   nextLoadedChapter,
   prevLoadedChapter,
   VERSE_BY_REF,
 } from "../demo-provider";
 import { getStudyTools } from "../study-tools-loader";
 import {
-  activeHumanActor,
   type AppCmd,
   type AppHandlerMap,
   type AppUpdate,
@@ -107,7 +102,7 @@ export function enterReaderFromRaw($: AppUpdate) {
   });
 }
 
-export type ShellMsgTag = "TogglePanel" | "SetViewMode" | "RawEscape" | "SetDockEdge" | "PickChapterBook" | "ClosePanels" | "SelectChapter" | "JumpToRef" | "NavBack" | "NavForward" | "AppendNextChapter" | "PrependPrevChapter" | "ScrollViewportChanged" | "OpenShareModal" | "CloseShareModal" | "SetShareScope" | "SetShareQuery" | "SetShareTitle" | "ToggleSharePreview" | "ShareLinkBuilt" | "CopyShareLink" | "OpenSharePreview" | "DismissWelcome" | "PreviewChapterStarter" | "DismissChapterStarter" | "RestoreChapterStarter" | "FileDropHover" | "OpenGraphView" | "OpenRoute" | "OpenExternalUrl" | "StartBlankStudy" | "SetTranslation" | "SetV11n" | "SetLayout" | "SetMarginNotes" | "ToggleMarginNote" | "SetFont" | "SetTheme" | "ToggleTheme" | "AuthorDraftInput" | "CommitAuthor" | "StartRecordShortcut" | "CancelRecordShortcut" | "SetShortcutBinding" | "ResetShortcuts" | "DataHydrated" | "Noop";
+export type ShellMsgTag = "TogglePanel" | "SetViewMode" | "RawEscape" | "SetDockEdge" | "PickChapterBook" | "ClosePanels" | "SelectChapter" | "JumpToRef" | "NavBack" | "NavForward" | "AppendNextChapter" | "PrependPrevChapter" | "ScrollViewportChanged" | "OpenShareModal" | "CloseShareModal" | "SetShareScope" | "SetShareQuery" | "SetShareTitle" | "ToggleSharePreview" | "ShareLinkBuilt" | "CopyShareLink" | "OpenSharePreview" | "DismissWelcome" | "PreviewChapterStarter" | "DismissChapterStarter" | "RestoreChapterStarter" | "FileDropHover" | "OpenGraphView" | "OpenRoute" | "OpenExternalUrl" | "StartBlankStudy" | "SetTranslation" | "SetV11n" | "SetLayout" | "SetMarginNotes" | "SetFont" | "SetTheme" | "ToggleTheme" | "AuthorDraftInput" | "CommitAuthor" | "StartRecordShortcut" | "CancelRecordShortcut" | "SetShortcutBinding" | "ResetShortcuts" | "DataHydrated" | "Noop";
 
 export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
   TogglePanel: ($, { panel }) => {
@@ -225,7 +220,6 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
         selAnchor: null,
         selFocus: null,
         isDragging: false,
-        exportMenuOpen: false,
         recordingShortcutId: null,
         editorCompleteOpen: false,
         editorCompleteManual: false,
@@ -294,7 +288,6 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
       filterSearch: "",
       editorCompleteOpen: false,
       editorCompleteManual: false,
-      exportMenuOpen: false,
     });
     return historyChanged ? step.run(persistCmd({ ...$.model, omniHistory: nextHistory })) : step;
   },
@@ -317,8 +310,6 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
     return $.evolve({
       visibleChapters: stream,
       currentChapter: chapter,
-      navElevated: false,
-      navShowTitle: false,
       pillHidden: false,
       pendingScrollRef: null,
       rawWindowStart: 0,
@@ -361,8 +352,6 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
     return $.evolve({
       visibleChapters: stream,
       currentChapter: target.chapter,
-      navElevated: false,
-      navShowTitle: false,
       pillHidden: false,
       pendingScrollRef: targetVerse && !canScrollVerseNow ? targetVerse : null,
       chapterEditorDraft: $.model.currentChapter === target.chapter ? $.model.chapterEditorDraft : null,
@@ -399,8 +388,6 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
     return $.evolve({
       visibleChapters: stream,
       currentChapter: target.chapter,
-      navElevated: false,
-      navShowTitle: false,
       pillHidden: false,
       pendingScrollRef: targetVerse && !canScrollVerseNow ? targetVerse : null,
       chapterEditorDraft: $.model.currentChapter === target.chapter ? $.model.chapterEditorDraft : null,
@@ -446,16 +433,11 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
     ];
     return step.run(...cmds);
   },
-  ScrollViewportChanged: ($, { chapter, elevated, showTitle, pillHidden }) =>
-    $.model.currentChapter === chapter &&
-    $.model.navElevated === elevated &&
-    $.model.navShowTitle === showTitle &&
-    $.model.pillHidden === pillHidden
+  ScrollViewportChanged: ($, { chapter, pillHidden }) =>
+    $.model.currentChapter === chapter && $.model.pillHidden === pillHidden
       ? $.model
       : $.evolve({
           currentChapter: chapter,
-          navElevated: elevated,
-          navShowTitle: showTitle,
           pillHidden,
         }),
 
@@ -489,7 +471,6 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
     const nextSeq = $.model.shareReqSeq + 1;
     return $.evolve({
       openPanel: "none",
-      exportMenuOpen: false,
       engraveOpen: false,
       shareModalOpen: true,
       shareScope: scope,
@@ -679,21 +660,10 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
   SetLayout: ($, { layout }) =>
     $.evolve({ layout }).run(persistCmd({ ...$.model, layout })),
   SetMarginNotes: ($, { mode }) =>
-    $.evolve({ marginNotes: mode, toggledMarginRefs: [] }).run(
+    $.evolve({ marginNotes: mode }).run(
       persistCmd({ ...$.model, marginNotes: mode }),
     ),
-  ToggleMarginNote: ($, { ref }) => {
-    const has = $.model.toggledMarginRefs.includes(ref);
-    const next = has
-      ? $.model.toggledMarginRefs.filter((r) => r !== ref)
-      : [...$.model.toggledMarginRefs, ref];
-    return $.evolve({ toggledMarginRefs: next });
-  },
-  SetFont: ($, { font }) => {
-    const cmds: AppCmd[] = [persistCmd({ ...$.model, font })];
-    if (font === "literata" || font === "mono") cmds.push(LoadFontStyle.make({ family: font }));
-    return $.evolve({ font }).run(...cmds);
-  },
+  SetFont: ($, { font }) => $.evolve({ font }).run(persistCmd({ ...$.model, font })),
   SetTheme: ($, { theme }) => {
     if (typeof document !== "undefined") {
       document.documentElement.classList.toggle("theme-ink", theme === "ink");
