@@ -498,6 +498,35 @@ struct StudyControlsSheet: View {
                         }
                         .buttonStyle(.plain)
                     }
+                    Button {
+                        InterleafHaptics.tap()
+                        store.pendingSheetAction = .openLibrary
+                        store.openPanel = .none
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "books.vertical")
+                                .font(.system(size: 13))
+                            Text("Open .leaf Library")
+                                .font(InterleafFonts.ui(13.5, weight: .semibold))
+                            Spacer(minLength: 0)
+                            Text("Commentaries & Creeds")
+                                .font(InterleafFonts.ui(11.5))
+                                .foregroundStyle(p.inkFaint)
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(p.inkFaint)
+                        }
+                        .foregroundStyle(p.ink)
+                        .padding(.horizontal, 14)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 42)
+                        .background(p.cardBg, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                .stroke(p.cardBorder, lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
                     if youVersionOAuthEnabled {
                         Button {
                             InterleafHaptics.tap()

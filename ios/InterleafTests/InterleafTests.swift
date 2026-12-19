@@ -2047,4 +2047,109 @@ by human:dylan
             XCTAssertNil(store.activeViewId)
         }
     }
+
+    @MainActor
+    func testOpenLeafLibraryCatalogDecodeAndLayerMount() throws {
+        let catalogJSON = """
+        {
+          "version": 1,
+          "bucket": "interleaf-library",
+          "updatedAt": "2026-12-19T00:00:00Z",
+          "totals": {
+            "packs": 2,
+            "files": 3,
+            "notes": 542,
+            "xrefs": 3247,
+            "chains": 0,
+            "rawBytes": 200000,
+            "brBytes": 42000,
+            "gzBytes": 50000
+          },
+          "packs": [
+            {
+              "id": "quotingpassages",
+              "category": "xrefs",
+              "title": "Scripture Passages Quoting Scripture",
+              "shortTitle": "Quoting Scripture",
+              "author": "CrossWire Public Domain",
+              "by": "source:quotingpassages",
+              "description": "Typed OT/NT quotations and allusions.",
+              "license": "Public Domain",
+              "licenseUrl": null,
+              "upstreamUrl": "https://bible.helloao.org/api/c/quotingpassages/complete.simple.json",
+              "kind": "single",
+              "notes": 2,
+              "xrefs": 3247,
+              "chains": 0,
+              "rawBytes": 80736,
+              "brBytes": 10690,
+              "gzBytes": 12720,
+              "path": "helloao/quotingpassages.leaf",
+              "sha256": "abc",
+              "books": null
+            },
+            {
+              "id": "geneva",
+              "category": "study-notes",
+              "title": "Geneva Bible Notes (1599)",
+              "shortTitle": "Geneva 1599",
+              "author": "Geneva Reformers",
+              "by": "source:geneva",
+              "description": "Concise Reformation margin notes.",
+              "license": "Public Domain",
+              "licenseUrl": null,
+              "upstreamUrl": "https://bible.helloao.org/api/c/geneva/complete.simple.json",
+              "kind": "sharded",
+              "notes": 540,
+              "xrefs": 0,
+              "chains": 0,
+              "rawBytes": 119264,
+              "brBytes": 31310,
+              "gzBytes": 37280,
+              "path": null,
+              "sha256": null,
+              "books": {
+                "ROM": { "path": "helloao/geneva/ROM.leaf", "notes": 500, "xrefs": 0, "chains": 0, "rawBytes": 114000, "brBytes": 30000, "gzBytes": 35000, "sha256": "r1" },
+                "GEN": { "path": "helloao/geneva/GEN.leaf", "notes": 40, "xrefs": 0, "chains": 0, "rawBytes": 5264, "brBytes": 1310, "gzBytes": 2280, "sha256": "g1" }
+              }
+            }
+          ]
+        }
+        """
+        let catalog = try JSONDecoder().decode(LeafLibraryCatalog.self, from: Data(catalogJSON.utf8))
+        XCTAssertEqual(catalog.packs.count, 2)
+
+        let qp = catalog.packs[0]
+        let qpSel = try XCTUnwrap(qp.resolveSelection(bookCode: nil))
+        XCTAssertEqual(qpSel.filename, "quotingpassages.leaf")
+        XCTAssertEqual(qpSel.path, "helloao/quotingpassages.leaf")
+
+        let geneva = catalog.packs[1]
+        XCTAssertEqual(geneva.orderedBookCodes, ["GEN", "ROM"], "Books must follow canonical Rust BibleCanon order")
+        XCTAssertEqual(geneva.defaultBookCode(preferring: "ROM"), "ROM")
+        XCTAssertEqual(geneva.defaultBookCode(preferring: "MAT"), "ROM")
+        let genSel = try XCTUnwrap(geneva.resolveSelection(bookCode: "GEN"))
+        XCTAssertEqual(genSel.filename, "geneva-gen.leaf")
+
+        // Mounting a library layer formats via Rust FFI and replaces cleanly on update
+        let store = ReaderStore(corpus: BibleCorpus.shared)
+        store.layers = []
+        let leafText = "title \"Geneva — Romans\"\nv11n eng\nby source:geneva\n\n@ROM.8.1\n  note:\n    No condemnation.\n"
+        store.mountLibraryLayer(filename: "geneva-rom.leaf", label: "Geneva 1599 — Romans", source: leafText)
+        XCTAssertEqual(store.layers.count, 1)
+        XCTAssertEqual(store.layers[0].name, "geneva-rom.leaf")
+        XCTAssertTrue(store.layers[0].enabled)
+        XCTAssertTrue(store.mergedDoc.artifacts.contains(where: { $0.ref == "ROM.8.1" }))
+
+        // Re-mounting same filename updates in place without duplicating
+        store.mountLibraryLayer(filename: "geneva-rom.leaf", label: "Geneva 1599 — Romans", source: leafText)
+        XCTAssertEqual(store.layers.count, 1)
+
+        // Deferred sheet handoff opens .library cleanly
+        store.openPanel = .controls
+        store.pendingSheetAction = .openLibrary
+        store.openPanel = .none
+        store.flushPendingSheetAction()
+        XCTAssertEqual(store.openPanel, .library)
+    }
 }

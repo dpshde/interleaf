@@ -240,6 +240,8 @@ struct RootReaderView: View {
         )
         // Layer 1 — Dedicated Miniature Docs & Help Sheet
         .background(docsSheetHost)
+        // Layer 1 — Open `.leaf` Library Sheet (R2 compressed packs)
+        .background(librarySheetHost)
         // Layer 1 — Native Washi Note Engraver Sheet
         .background(
             Color.clear
@@ -488,6 +490,24 @@ struct RootReaderView: View {
                 }
             ) {
                 DocsSheetView(store: store)
+                    .presentationDetents([.large])
+                    .presentationDragIndicator(.visible)
+                    .presentationCornerRadius(22)
+            }
+    }
+
+    private var librarySheetHost: some View {
+        Color.clear
+            .sheet(
+                isPresented: Binding(
+                    get: { store.openPanel == .library },
+                    set: { if !$0 && store.openPanel == .library { store.openPanel = .none } }
+                ),
+                onDismiss: {
+                    handleSheetDismissed()
+                }
+            ) {
+                LeafLibrarySheetView(store: store)
                     .presentationDetents([.large])
                     .presentationDragIndicator(.visible)
                     .presentationCornerRadius(22)

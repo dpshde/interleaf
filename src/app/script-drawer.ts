@@ -98,6 +98,7 @@ import {
   renderExportTab,
   renderImportErrorBar,
   renderLayersBar,
+  renderLibraryImportBar,
   renderMergeTab,
   renderPasteImportBar,
   renderPendingImportBar,
@@ -1849,7 +1850,7 @@ export function renderScriptDrawer(
       ? model.coldBackupCommits.length
       : model.commits.length;
   const hasImportOverlay = Boolean(
-    model.pasteImportOpen || model.importError || model.pendingImport || model.yvImporting,
+    model.pasteImportOpen || model.libraryOpen || model.importError || model.pendingImport || model.yvImporting,
   );
   const isLocalHost =
     typeof window !== "undefined" &&
@@ -1865,9 +1866,11 @@ export function renderScriptDrawer(
     model.scriptTab === "merge" ||
     hasImportOverlay;
 
-  const drillTitle = hasImportOverlay
-    ? "Import"
-    : model.scriptTab === "merge"
+  const drillTitle = model.libraryOpen
+    ? "Open .leaf library"
+    : hasImportOverlay
+      ? "Import"
+      : model.scriptTab === "merge"
       ? "Merge .leaf files"
       : model.scriptTab === "export"
         ? "Export"
@@ -1877,8 +1880,10 @@ export function renderScriptDrawer(
             ? "JSON"
             : "Agent Skill";
 
-  const backMsg = model.pasteImportOpen
-    ? Msg.ClosePasteImport()
+  const backMsg = model.libraryOpen
+    ? Msg.CloseLibraryImport()
+    : model.pasteImportOpen
+      ? Msg.ClosePasteImport()
     : model.pendingImport || model.yvImporting
       ? Msg.CancelImport()
       : model.importError
@@ -1919,6 +1924,7 @@ export function renderScriptDrawer(
         : null,
 
       renderYouVersionImportingBar(h, model),
+      renderLibraryImportBar(h, model),
       renderPasteImportBar(h, model),
       renderImportErrorBar(h, model),
       renderPendingImportBar(h, model, allTags, tools),
@@ -1971,6 +1977,13 @@ export function renderScriptDrawer(
                     .attr("title", "Paste study text from clipboard")
                     .on("click", Msg.OpenPasteImport())
                     .children("Paste"),
+                  h.span.class("slip-dot").attr("aria-hidden", "true").children("·"),
+                  h.button
+                    .class("slip-inline-btn")
+                    .attr("type", "button")
+                    .attr("title", "Mount open-licensed commentaries, creeds, Church Fathers, and cross-references")
+                    .on("click", Msg.OpenLibraryImport())
+                    .children("Library"),
                   ...(showYouVersionImport
                     ? [
                         h.span.class("slip-dot").attr("aria-hidden", "true").children("·"),

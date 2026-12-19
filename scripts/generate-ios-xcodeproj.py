@@ -42,6 +42,7 @@ APP_SOURCES = [
     ("Interleaf/Core/RouteBibleAccount.swift", "RouteBibleAccount.swift"),
     ("Interleaf/Core/PngLeafMeta.swift", "PngLeafMeta.swift"),
     ("Interleaf/Core/NoteEngraver.swift", "NoteEngraver.swift"),
+    ("Interleaf/Core/LeafLibrary.swift", "LeafLibrary.swift"),
     ("Interleaf/Core/ReaderStore.swift", "ReaderStore.swift"),
     ("Interleaf/Views/FlowingParagraphView.swift", "FlowingParagraphView.swift"),
     ("Interleaf/Views/LiquidGlassSegmentedControl.swift", "LiquidGlassSegmentedControl.swift"),
@@ -53,6 +54,7 @@ APP_SOURCES = [
     ("Interleaf/Views/StudyControlsSheet.swift", "StudyControlsSheet.swift"),
     ("Interleaf/Views/EngraverSheetView.swift", "EngraverSheetView.swift"),
     ("Interleaf/Views/DocsSheetView.swift", "DocsSheetView.swift"),
+    ("Interleaf/Views/LeafLibrarySheetView.swift", "LeafLibrarySheetView.swift"),
     ("Interleaf/Views/RootReaderView.swift", "RootReaderView.swift"),
 ]
 

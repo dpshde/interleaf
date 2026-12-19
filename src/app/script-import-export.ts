@@ -2,6 +2,17 @@ import { Command } from "effect/ui";
 import type { Html } from "effect/ui/html";
 import { sanitizeLayerFilename } from "../core/github-sync";
 import {
+  bookDisplayName,
+  formatCompactLicense,
+  formatLibraryBytes,
+  formatLibraryCounts,
+  getCachedLibraryCatalog,
+  LIBRARY_CATEGORIES,
+  orderedPackBookCodes,
+  pickDefaultBookForPack,
+  resolvePackSelection,
+} from "../core/leaf-library";
+import {
   computeLeafMergePreview,
   defaultLeafMergeConfig,
   executeLeafMerge,
@@ -18,8 +29,10 @@ import {
   ExportJsonFile,
   ExportLeafFile,
   ExportMarkdownFile,
+  FetchLibraryLeaf,
   ImportLeafFile,
   ImportWithWasm,
+  LoadLibraryCatalog,
   LoadStudyTools,
   StartYouVersionOAuth,
 } from "../storage";
@@ -46,6 +59,8 @@ const CLEAR_IMPORT_STATE = {
   importError: null,
   pasteImportOpen: false,
   pasteImportDraft: "",
+  libraryOpen: false,
+  libraryDownloadingId: null,
   exportMenuOpen: false,
 } as const;
 
@@ -65,6 +80,14 @@ export type ScriptImportExportMsgTag =
   | "ClosePasteImport"
   | "PasteImportInput"
   | "SubmitPasteImport"
+  | "OpenLibraryImport"
+  | "CloseLibraryImport"
+  | "LibraryCatalogLoaded"
+  | "SetLibraryCategory"
+  | "SetLibraryQuery"
+  | "SetLibraryBook"
+  | "DownloadLibraryPack"
+  | "LibraryPackDownloaded"
   | "LoadedLeafFile"
   | "ImportReady"
   | "SetImportTag"
@@ -230,6 +253,88 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
   },
   ClosePasteImport: ($) => $.evolve({ pasteImportOpen: false, pasteImportDraft: "" }),
   PasteImportInput: ($, { value }) => $.evolve({ pasteImportDraft: value }),
+  OpenLibraryImport: ($) => {
+    const hasCatalog = Boolean(getCachedLibraryCatalog());
+    const next = $.evolve({
+      openPanel: "script",
+      scriptTab: "source",
+      libraryOpen: true,
+      libraryLoading: !hasCatalog,
+      libraryReady: hasCatalog,
+      libraryError: null,
+      pasteImportOpen: false,
+      importError: null,
+      exportMenuOpen: false,
+    });
+    if (hasCatalog) return next;
+    return next.run(
+      LoadLibraryCatalog.make({}).pipe(
+        Command.map((res) => Msg.LibraryCatalogLoaded({ ok: res.ok, error: res.error })),
+      ),
+    );
+  },
+  CloseLibraryImport: ($) =>
+    $.evolve({
+      libraryOpen: false,
+      libraryDownloadingId: null,
+    }),
+  LibraryCatalogLoaded: ($, { ok, error }) =>
+    $.evolve({
+      libraryLoading: false,
+      libraryReady: ok,
+      libraryError: ok ? null : (error ?? "Could not load open .leaf library."),
+    }),
+  SetLibraryCategory: ($, { category }) => $.evolve({ libraryCategory: category }),
+  SetLibraryQuery: ($, { query }) => $.evolve({ libraryQuery: query }),
+  SetLibraryBook: ($, { packId, book }) =>
+    $.evolve({
+      librarySelectedBooks: { ...$.model.librarySelectedBooks, [packId]: book },
+    }),
+  DownloadLibraryPack: ($, { packId, relPath, filename, label, autoMountLayer }) =>
+    $.evolve({
+      libraryDownloadingId: packId,
+      libraryError: null,
+    }).run(
+      FetchLibraryLeaf.make({
+        packId,
+        relPath,
+        filename,
+        label,
+        autoMountLayer,
+      }).pipe(
+        Command.map((res) =>
+          Msg.LibraryPackDownloaded({
+            ok: res.ok,
+            packId: res.packId,
+            filename: res.filename,
+            label: res.label,
+            source: res.source,
+            autoMountLayer: res.autoMountLayer,
+            error: res.error,
+          }),
+        ),
+      ),
+    ),
+  LibraryPackDownloaded: ($, { ok, filename, label, source, autoMountLayer, error }) => {
+    if (!ok || !source.trim()) {
+      return $.evolve({
+        libraryDownloadingId: null,
+        libraryError: error ?? `Could not download ${label}.`,
+      });
+    }
+    return $.evolve({
+      libraryDownloadingId: null,
+      libraryOpen: false,
+      libraryError: null,
+    }).run(
+      ImportWithWasm.make({
+        filename,
+        content: source,
+        extraDetails: [`Loaded ${label} from Interleaf Open .leaf Library (R2 Brotli-11).`],
+        autoMountLayer,
+      }).pipe(Command.map((pending) => Msg.ImportReady({ pending }))),
+    );
+  },
   SubmitPasteImport: ($) => {
     const raw = $.model.pasteImportDraft;
     if (!raw.trim()) {
@@ -496,6 +601,117 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
     $.evolve({ copiedItem: "skill" }).run(CopySkillFromUrl.make()),
   SkillMdLoaded: ($, { content }) => $.evolve({ skillMd: content }),
 };
+
+export function renderLibraryImportBar(h: Html.H<Msg>, model: Model) {
+  if (!model.libraryOpen) return null;
+  const catalog = getCachedLibraryCatalog();
+  const currentBook = model.currentChapter.split(".")[0]?.toUpperCase() || "ROM";
+  const q = model.libraryQuery.trim().toLowerCase();
+  const mountedNames = new Set(model.layers.map((l) => sanitizeLayerFilename(l.name)));
+
+  const filteredPacks = catalog
+    ? catalog.packs.filter((p) => {
+        if (model.libraryCategory !== "all" && p.category !== model.libraryCategory) return false;
+        if (!q) return true;
+        return (
+          p.shortTitle.toLowerCase().includes(q) ||
+          p.title.toLowerCase().includes(q) ||
+          p.author.toLowerCase().includes(q) ||
+          p.description.toLowerCase().includes(q) ||
+          p.by.toLowerCase().includes(q)
+        );
+      })
+    : [];
+
+  return h.div.class("import-bar library-import-bar").children(
+    h.div.class("import-bar-head").children(
+      h.span.class("import-bar-title").children("Open .leaf library"),
+      h.span.class("import-bar-meta").children(
+        catalog
+          ? `${catalog.totals.packs} packs · ${formatLibraryBytes(catalog.totals.brBytes)} Brotli-11`
+          : "Hosted compressed on R2",
+      ),
+    ),
+    h.input
+      .class("library-search-input")
+      .attr("type", "search")
+      .attr("aria-label", "Filter open .leaf library packs")
+      .attr("placeholder", "Filter commentaries, creeds, Church Fathers…")
+      .value(model.libraryQuery)
+      .on("input", ({ value }) => Msg.SetLibraryQuery({ query: value })),
+    h.div.class("library-cat-row").attr("role", "group").attr("aria-label", "Library categories").children(
+      ...LIBRARY_CATEGORIES.map((cat) =>
+        h.button
+          .key(`lcat:${cat.id}`)
+          .class("drop-pill", model.libraryCategory === cat.id && "is-active")
+          .attr("type", "button")
+          .on("click", Msg.SetLibraryCategory({ category: cat.id }))
+          .children(cat.label),
+      ),
+    ),
+    model.libraryError
+      ? h.div.class("import-report-line is-warn").children(model.libraryError)
+      : null,
+    model.libraryLoading
+      ? h.div.class("library-empty-state").children("Loading open .leaf library…")
+      : filteredPacks.length === 0
+        ? h.div.class("library-empty-state").children("No matching library packs.")
+        : h.div.class("library-pack-list").children(
+            ...filteredPacks.map((pack) => {
+              const chosenBook =
+                pack.kind === "sharded"
+                  ? (model.librarySelectedBooks[pack.id] ?? pickDefaultBookForPack(pack, currentBook))
+                  : null;
+              const sel = resolvePackSelection(pack, chosenBook);
+              if (!sel) return null;
+              const bookCodes = pack.kind === "sharded" ? orderedPackBookCodes(pack) : [];
+              const isBusy = model.libraryDownloadingId === pack.id;
+              const isMounted = mountedNames.has(sanitizeLayerFilename(sel.filename));
+              const counts = formatLibraryCounts(sel.notes, sel.xrefs, sel.chains);
+              const wireSize = formatLibraryBytes(sel.brBytes);
+              return h.div.key(`lpack:${pack.id}`).class("library-pack-row").children(
+                h.div.class("library-pack-top").children(
+                  h.span.class("library-pack-name").children(pack.shortTitle),
+                  h.span.class("library-pack-license").children(formatCompactLicense(pack.license)),
+                ),
+                h.div.class("library-pack-desc").children(pack.description),
+                h.div.class("library-pack-foot").children(
+                  h.span.class("library-pack-meta").children(`${counts} · ${wireSize} br`),
+                  h.div.class("library-pack-actions").children(
+                    pack.kind === "sharded" && bookCodes.length > 0
+                      ? h.select
+                          .class("library-book-select")
+                          .attr("aria-label", `Book for ${pack.shortTitle}`)
+                          .value(chosenBook ?? "")
+                          .on("change", ({ value }) => Msg.SetLibraryBook({ packId: pack.id, book: value }))
+                          .children(
+                            ...bookCodes.map((code) =>
+                              h.option.key(`bk:${code}`).attr("value", code).children(bookDisplayName(code)),
+                            ),
+                          )
+                      : null,
+                    h.button
+                      .class("drop-pill", !isMounted && "is-active")
+                      .attr("type", "button")
+                      .attr("disabled", isBusy ? "true" : undefined)
+                      .on(
+                        "click",
+                        Msg.DownloadLibraryPack({
+                          packId: pack.id,
+                          relPath: sel.path,
+                          filename: sel.filename,
+                          label: sel.label,
+                          autoMountLayer: true,
+                        }),
+                      )
+                      .children(isBusy ? "Loading…" : isMounted ? "Update layer" : "Mount layer"),
+                  ),
+                ),
+              );
+            }),
+          ),
+  );
+}
 
 export function renderPasteImportBar(h: Html.H<Msg>, model: Model) {
   if (!model.pasteImportOpen) return null;

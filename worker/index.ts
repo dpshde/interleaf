@@ -44,6 +44,8 @@ interface Env {
   DB?: D1DatabaseLike;
   /** Optional R2 bucket hosting Ad-Hoc signed iOS OTA artifacts at `/ios/*`. */
   OTA_BUCKET?: R2BucketLike;
+  /** Optional R2 bucket hosting pre-compressed (Brotli-11 / Gzip-9) open `.leaf` study library at `/library/*`. */
+  LIBRARY_BUCKET?: R2BucketLike;
   /** Optional Service Binding to `route-bible` for legacy `/v2/circles*` & `/v2/profile*` transition forwarding. */
   ROUTE_BIBLE?: AssetsBinding;
   APPLE_CLIENT_ID?: string;
@@ -651,6 +653,111 @@ export default {
         return new Response(request.method === "HEAD" ? null : assetRes.body, init);
       }
       return new Response("Search pack unavailable", { status: 404 });
+    }
+
+    // Pre-compressed Open `.leaf` Library hosted in R2 (`/library/catalog.json` & `/library/<path>.leaf`)
+    if (url.pathname.startsWith("/library/")) {
+      if (request.method === "OPTIONS") {
+        return new Response(null, {
+          status: 204,
+          headers: {
+            "Access-Control-Allow-Origin": "*",
+            "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
+            "Access-Control-Allow-Headers": "If-None-Match, Accept-Encoding",
+            "Access-Control-Max-Age": "86400",
+          },
+        });
+      }
+      if (!isRead) {
+        return new Response("Method Not Allowed", { status: 405, headers: { Allow: "GET, HEAD, OPTIONS" } });
+      }
+      if (!env.LIBRARY_BUCKET) {
+        return new Response("Open .leaf library is not configured on this server.", { status: 404 });
+      }
+      const rawRel = url.pathname.slice("/library/".length);
+      const isCatalog = rawRel === "catalog.json";
+      const isSafeLeaf =
+        !isCatalog &&
+        rawRel.length > 5 &&
+        rawRel.length <= 128 &&
+        !rawRel.includes("..") &&
+        !rawRel.includes("//") &&
+        /^[a-z0-9_-]+(?:\/[a-zA-Z0-9._-]+){0,2}\.leaf$/.test(rawRel);
+      if (!isCatalog && !isSafeLeaf) {
+        return new Response("Not Found", { status: 404 });
+      }
+
+      const acceptEncoding = request.headers.get("accept-encoding") ?? "";
+      const wantsBr = /\bbr\b/i.test(acceptEncoding);
+      const wantsGzip = !wantsBr && /\bgzip\b/i.test(acceptEncoding);
+      const variant: "br" | "gzip" | "identity" = wantsBr ? "br" : wantsGzip ? "gzip" : "identity";
+      const r2Key = variant === "br" ? `${rawRel}.br` : `${rawRel}.gz`;
+
+      const obj =
+        request.method === "HEAD"
+          ? await env.LIBRARY_BUCKET.head(r2Key)
+          : await env.LIBRARY_BUCKET.get(r2Key);
+      if (!obj) {
+        return new Response("Library artifact not found.", { status: 404 });
+      }
+
+      const baseTag = (obj.httpEtag ?? `${rawRel}-${obj.size}`).replace(/^W\//, "").replace(/^"|"$/g, "");
+      const etag = `"${baseTag}-${variant}"`;
+      const headers = new Headers();
+      headers.set("Content-Type", isCatalog ? "application/json; charset=utf-8" : "text/plain; charset=utf-8");
+      headers.set(
+        "Cache-Control",
+        isCatalog
+          ? "public, max-age=300, stale-while-revalidate=3600"
+          : "public, max-age=86400, stale-while-revalidate=604800",
+      );
+      headers.set("Vary", "Accept-Encoding");
+      headers.set("ETag", etag);
+      headers.set("Access-Control-Allow-Origin", "*");
+      headers.set("Access-Control-Expose-Headers", "ETag, Content-Length, X-Interleaf-Compression");
+      headers.set("X-Interleaf-Compression", variant);
+      headers.set("X-Content-Type-Options", "nosniff");
+      if (isSafeLeaf && url.searchParams.get("download") === "1") {
+        const dlName = rawRel.replace(/\//g, "-");
+        headers.set("Content-Disposition", `attachment; filename="${dlName}"`);
+      }
+
+      const inm = request.headers.get("if-none-match");
+      if (inm && inm.split(",").some((t) => t.trim() === etag || t.trim() === `W/${etag}`)) {
+        return new Response(null, { status: 304, headers });
+      }
+
+      if (variant === "br" || variant === "gzip") {
+        headers.set("Content-Encoding", variant);
+        headers.set("Content-Length", String(obj.size));
+        const init = {
+          status: 200,
+          headers,
+          encodeBody: "manual",
+        } as ResponseInit;
+        return new Response(request.method === "HEAD" ? null : (obj.body ?? null), init);
+      }
+
+      // Plain-text fallback for clients without Accept-Encoding (e.g. bare `curl`):
+      // stream-decompress `.gz` transparently so every URL returns readable UTF-8 `.leaf` / JSON.
+      if (request.method === "HEAD") {
+        return new Response(null, { status: 200, headers });
+      }
+      if (!obj.body) {
+        return new Response(null, { status: 200, headers });
+      }
+      if (typeof DecompressionStream !== "undefined") {
+        return new Response(obj.body.pipeThrough(new DecompressionStream("gzip")), { status: 200, headers });
+      }
+      // Bun <1.3 test runtime fallback where global DecompressionStream is absent
+      const bunRuntime = (globalThis as unknown as { Bun?: { gunzipSync?: (b: Uint8Array) => Uint8Array } }).Bun;
+      if (bunRuntime?.gunzipSync) {
+        const rawGz = new Uint8Array(await new Response(obj.body).arrayBuffer());
+        return new Response(bunRuntime.gunzipSync(rawGz), { status: 200, headers });
+      }
+      headers.set("Content-Encoding", "gzip");
+      headers.set("Content-Length", String(obj.size));
+      return new Response(obj.body, { status: 200, headers, encodeBody: "manual" } as ResponseInit);
     }
 
     // Ad-Hoc signed iOS OTA distribution (`/ios/`, `/ios/manifest.plist`, `/ios/Interleaf.ipa`)

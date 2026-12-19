@@ -24,6 +24,21 @@ import { evaluateQuery, type QueryResult, type QueryResultItem } from "../core/q
 import { mergeLeafForSync } from "../core/sync-merge";
 import { initInterleafWasm, isWasmReady } from "../core/wasm-bridge";
 import { hasSemanticLeafChanges, normalizeTag } from "../core/workspace";
+import {
+  bookDisplayName,
+  fetchLibraryCatalog,
+  fetchLibraryLeafSource,
+  formatCompactLicense,
+  formatLibraryBytes,
+  formatLibraryCounts,
+  LIBRARY_CATEGORIES,
+  orderedPackBookCodes,
+  pickDefaultBookForPack,
+  resolveLibraryUrl,
+  resolvePackSelection,
+  type LibraryCatalog,
+  type LibraryCategory,
+} from "../core/leaf-library";
 import { saveSeparateLeafLayerToIdb } from "../storage";
 import {
   completeYouVersionImport,
@@ -269,6 +284,11 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
       window.location.hostname === "127.0.0.1" ||
       window.location.hostname === "[::1]");
   let copyFeedback = "";
+  let libraryCatalog: LibraryCatalog | null = null;
+  let libraryError: string | null = null;
+  let libraryCategory: "all" | LibraryCategory = "all";
+  let libraryBusyKey: string | null = null;
+  const librarySelectedBook = new Map<string, string>();
 
   const existingSsr = root.querySelector<HTMLElement>('.il-landing[data-il-ssr="1"]');
   const hydratedFromSsr = existingSsr !== null;
@@ -323,6 +343,9 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
   const portStatsEl = container.querySelector<HTMLElement>("[data-port-stats]")!;
   const portNoticeEl = container.querySelector<HTMLElement>("[data-port-notice]")!;
   const yvReviewEl = container.querySelector<HTMLElement>("[data-yv-review]")!;
+  const libraryTabsEl = container.querySelector<HTMLElement>("[data-library-tabs]");
+  const libraryListEl = container.querySelector<HTMLElement>("[data-library-list]");
+  const libraryFootEl = container.querySelector<HTMLElement>("[data-library-foot]");
   const provSpecimenEl = container.querySelector<HTMLElement>("[data-prov-specimen]")!;
 
   // --- Hot-path caches & surgical DOM handles (< 1ms renders) ---
@@ -1665,6 +1688,124 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
     }
   }
 
+  function renderLibraryShelf(): void {
+    if (!libraryTabsEl || !libraryListEl || !libraryFootEl) return;
+
+    libraryTabsEl.innerHTML = LIBRARY_CATEGORIES.map(
+      (cat) => `
+        <button
+          type="button"
+          class="il-preset-btn"
+          data-lib-cat="${cat.id}"
+          aria-pressed="${libraryCategory === cat.id ? "true" : "false"}"
+        >${escapeHtml(cat.label)}</button>
+      `,
+    ).join("");
+
+    if (libraryError) {
+      libraryListEl.innerHTML = `<div class="il-lib-empty">${escapeHtml(libraryError)}</div>`;
+      return;
+    }
+    if (!libraryCatalog) {
+      libraryListEl.innerHTML = `<div class="il-lib-empty">Loading open .leaf library…</div>`;
+      return;
+    }
+
+    const packs = libraryCatalog.packs.filter(
+      (p) => libraryCategory === "all" || p.category === libraryCategory,
+    );
+    if (packs.length === 0) {
+      libraryListEl.innerHTML = `<div class="il-lib-empty">No packs in this category yet.</div>`;
+      return;
+    }
+
+    libraryListEl.innerHTML = packs
+      .map((pack) => {
+        const chosenBook =
+          pack.kind === "sharded"
+            ? (librarySelectedBook.get(pack.id) ?? pickDefaultBookForPack(pack, "ROM"))
+            : null;
+        const sel = resolvePackSelection(pack, chosenBook);
+        if (!sel) return "";
+        const bookCodes = pack.kind === "sharded" ? orderedPackBookCodes(pack) : [];
+        const selectHtml =
+          pack.kind === "sharded" && bookCodes.length > 0
+            ? `<select class="il-lib-select" aria-label="Choose Bible book for ${escapeHtml(pack.shortTitle)}" data-lib-book="${escapeHtml(pack.id)}">
+                ${bookCodes
+                  .map(
+                    (code) =>
+                      `<option value="${escapeHtml(code)}"${code === chosenBook ? " selected" : ""}>${escapeHtml(bookDisplayName(code))}</option>`,
+                  )
+                  .join("")}
+              </select>`
+            : `<span class="il-lib-scope">Full work</span>`;
+        const isBusy = libraryBusyKey === pack.id;
+        const counts = formatLibraryCounts(sel.notes, sel.xrefs, sel.chains);
+        const wireLbl = formatLibraryBytes(sel.brBytes);
+        const rawLbl = formatLibraryBytes(sel.rawBytes);
+        const downloadHref = resolveLibraryUrl(sel.path, true);
+        return `
+          <div class="il-lib-row">
+            <div class="il-lib-main">
+              <div class="il-lib-name-line">
+                <span class="il-lib-name">${escapeHtml(pack.shortTitle)}</span>
+                <span class="il-lib-license">${escapeHtml(formatCompactLicense(pack.license))}</span>
+              </div>
+              <p class="il-lib-desc">${escapeHtml(pack.description)}</p>
+              <div class="il-lib-meta">
+                <span>${escapeHtml(counts)}</span>
+                <span aria-hidden="true">·</span>
+                <span title="Compressed wire transfer (${escapeHtml(rawLbl)} plain .leaf)">${escapeHtml(wireLbl)} br</span>
+                <span aria-hidden="true">·</span>
+                <span>${escapeHtml(pack.by)}</span>
+              </div>
+            </div>
+            <div class="il-lib-controls">
+              ${selectHtml}
+              <div class="il-lib-actions">
+                <button
+                  type="button"
+                  class="il-link-btn"
+                  data-lib-preview="${escapeHtml(pack.id)}"
+                  ${isBusy ? "disabled" : ""}
+                >${isBusy ? "Loading…" : "Preview"}</button>
+                <button
+                  type="button"
+                  class="il-mini-action"
+                  data-lib-open="${escapeHtml(pack.id)}"
+                  ${isBusy ? "disabled" : ""}
+                >Open in Reader</button>
+                <a
+                  class="il-mini-action"
+                  href="${escapeHtml(downloadHref)}"
+                  download="${escapeHtml(sel.filename)}"
+                >${renderDownloadIconSvg()}.leaf</a>
+              </div>
+            </div>
+          </div>
+        `;
+      })
+      .join("");
+
+    const t = libraryCatalog.totals;
+    const savedPct = Math.round((1 - t.brBytes / Math.max(1, t.rawBytes)) * 100);
+    libraryFootEl.innerHTML = `
+      <span>${t.packs} open packs · ${t.files} canonical .leaf files · ${formatLibraryBytes(t.rawBytes)} plain → ${formatLibraryBytes(t.brBytes)} Brotli-11 (-${savedPct}%)</span>
+    `;
+  }
+
+  async function initLibraryShelf(): Promise<void> {
+    if (!libraryListEl) return;
+    try {
+      libraryCatalog = await fetchLibraryCatalog();
+      libraryError = null;
+    } catch (err) {
+      libraryError =
+        err instanceof Error ? err.message : "Open .leaf library could not be loaded right now.";
+    }
+    renderLibraryShelf();
+  }
+
   // Event delegation
   container.addEventListener("click", (ev) => {
     const target = ev.target as HTMLElement | null;
@@ -2062,6 +2203,85 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
       withWasm(() => renderPortability());
       return;
     }
+
+    const libCatBtn = target.closest<HTMLElement>("[data-lib-cat]");
+    if (libCatBtn?.dataset.libCat) {
+      libraryCategory = libCatBtn.dataset.libCat as "all" | LibraryCategory;
+      renderLibraryShelf();
+      return;
+    }
+
+    const libPreviewBtn = target.closest<HTMLElement>("[data-lib-preview]");
+    if (libPreviewBtn?.dataset.libPreview && libraryCatalog) {
+      const packId = libPreviewBtn.dataset.libPreview;
+      const pack = libraryCatalog.packs.find((p) => p.id === packId);
+      const sel = pack ? resolvePackSelection(pack, librarySelectedBook.get(packId)) : null;
+      if (pack && sel) {
+        libraryBusyKey = packId;
+        renderLibraryShelf();
+        void fetchLibraryLeafSource(sel.path)
+          .then((src) => {
+            libraryBusyKey = null;
+            importFilename = sel.filename;
+            importInputText = src;
+            exportViewMode = "leaf";
+            importFeedback = `Loaded ${sel.label} (${formatLibraryBytes(sel.brBytes)} compressed → ${formatLibraryBytes(sel.rawBytes)} plain .leaf).`;
+            importFeedbackKind = "info";
+            importFeedbackShowWorkbench = false;
+            withWasm(() => renderPortability());
+            renderLibraryShelf();
+            container.querySelector<HTMLElement>("#portability")?.scrollIntoView({ behavior: "smooth", block: "start" });
+          })
+          .catch((err) => {
+            libraryBusyKey = null;
+            importFeedback = err instanceof Error ? err.message : "Could not load library .leaf file.";
+            importFeedbackKind = "error";
+            importFeedbackShowWorkbench = false;
+            renderPortability();
+            renderLibraryShelf();
+          });
+      }
+      return;
+    }
+
+    const libOpenBtn = target.closest<HTMLElement>("[data-lib-open]");
+    if (libOpenBtn?.dataset.libOpen && libraryCatalog) {
+      const packId = libOpenBtn.dataset.libOpen;
+      const pack = libraryCatalog.packs.find((p) => p.id === packId);
+      const sel = pack ? resolvePackSelection(pack, librarySelectedBook.get(packId)) : null;
+      if (pack && sel) {
+        libraryBusyKey = packId;
+        renderLibraryShelf();
+        void fetchLibraryLeafSource(sel.path)
+          .then(async (src) => {
+            const savedName = await saveSeparateLeafLayerToIdb(sel.filename, src);
+            libraryBusyKey = null;
+            importFeedback = `Mounted ${savedName} (${sel.label}) as a separate .leaf layer.`;
+            importFeedbackKind = "info";
+            importFeedbackShowWorkbench = true;
+            renderPortability();
+            renderLibraryShelf();
+            window.location.href = "/";
+          })
+          .catch((err) => {
+            libraryBusyKey = null;
+            importFeedback = err instanceof Error ? err.message : "Could not mount library .leaf file.";
+            importFeedbackKind = "error";
+            importFeedbackShowWorkbench = false;
+            renderPortability();
+            renderLibraryShelf();
+          });
+      }
+      return;
+    }
+  });
+
+  container.addEventListener("change", (ev) => {
+    const sel = (ev.target as HTMLElement | null)?.closest<HTMLSelectElement>("[data-lib-book]");
+    if (sel?.dataset.libBook) {
+      librarySelectedBook.set(sel.dataset.libBook, sel.value);
+      renderLibraryShelf();
+    }
   });
 
   container.addEventListener("keydown", (ev) => {
@@ -2249,7 +2469,7 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
     if (dedicated) return dedicated;
 
     const overflowable = target?.closest<HTMLElement>(
-      ".il-ui-pane, .il-anatomy-after, .il-recipe-preview",
+      ".il-ui-pane, .il-anatomy-after, .il-recipe-preview, .il-lib-list",
     );
     if (overflowable && overflowable.scrollHeight > overflowable.clientHeight + 1) {
       return overflowable;
@@ -2592,6 +2812,7 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
     startAutoCycle();
     withWasm(() => {
       void initYouVersionImport();
+      void initLibraryShelf();
     });
     if (accountGrant || hasAuthCallback) {
       withWasm(() => {
@@ -2608,6 +2829,7 @@ export function mountLandingPage(root: HTMLElement, options: LandingMountOptions
     renderProvenanceDemo();
     startAutoCycle();
     void initYouVersionImport();
+    void initLibraryShelf();
     void initAccountSession();
   }
 

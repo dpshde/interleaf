@@ -8,6 +8,7 @@
 import { Database } from "bun:sqlite";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import zlib from "node:zlib";
 import { handleAuthAndOAuth, type AuthEnv, type D1DatabaseLike, type D1PreparedStatementLike } from "../worker/auth/auth";
 import { sha256B64u, validateOAuthClient } from "../worker/auth/clients";
 import type { DurableObjectNamespaceLike, DurableObjectStubLike, SqlStorageLike } from "../worker/auth/types";
@@ -2441,6 +2442,129 @@ async function run() {
       ghCfgRes.headers.get("x-frame-options") === "DENY",
     "/api/github/config must include API security headers",
   );
+
+  // 13. Pre-compressed Open .leaf Library R2 edge route (`/library/catalog.json` & `/library/<path>.leaf`)
+  {
+    const sampleCatalog = JSON.stringify({
+      version: 1,
+      bucket: "interleaf-library",
+      updatedAt: "2026-12-19T00:00:00Z",
+      totals: { packs: 1, files: 1, notes: 1, xrefs: 0, chains: 0, rawBytes: 64, brBytes: 42, gzBytes: 50 },
+      packs: [],
+    });
+    const sampleLeaf = "title \"Geneva\"\nv11n eng\nby source:geneva\n\n@ROM.8.1\n  note:\n    No condemnation.\n";
+    const mkStream = (buf: Buffer) =>
+      new ReadableStream<Uint8Array>({
+        start(ctrl) {
+          ctrl.enqueue(new Uint8Array(buf));
+          ctrl.close();
+        },
+      });
+    const r2Store = new Map<string, { buf: Buffer; etag: string }>([
+      [
+        "catalog.json.br",
+        { buf: zlib.brotliCompressSync(Buffer.from(sampleCatalog)), etag: "cat-br-1" },
+      ],
+      [
+        "catalog.json.gz",
+        { buf: zlib.gzipSync(Buffer.from(sampleCatalog)), etag: "cat-gz-1" },
+      ],
+      [
+        "helloao/geneva/ROM.leaf.br",
+        { buf: zlib.brotliCompressSync(Buffer.from(sampleLeaf)), etag: "gen-br-1" },
+      ],
+      [
+        "helloao/geneva/ROM.leaf.gz",
+        { buf: zlib.gzipSync(Buffer.from(sampleLeaf)), etag: "gen-gz-1" },
+      ],
+    ]);
+    const libEnv = {
+      ...workerEnv,
+      LIBRARY_BUCKET: {
+        async get(key: string) {
+          const hit = r2Store.get(key);
+          if (!hit) return null;
+          return { body: mkStream(hit.buf), size: hit.buf.length, httpEtag: hit.etag };
+        },
+        async head(key: string) {
+          const hit = r2Store.get(key);
+          if (!hit) return null;
+          return { size: hit.buf.length, httpEtag: hit.etag };
+        },
+      },
+    };
+
+    // Brotli-11 negotiation + ETag 304
+    const brRes = await workerDefault.fetch(
+      new Request("https://interleaf.bible/library/helloao/geneva/ROM.leaf?download=1", {
+        headers: { "accept-encoding": "gzip, deflate, br" },
+      }),
+      libEnv,
+    );
+    assert(
+      brRes.status === 200 &&
+        brRes.headers.get("content-encoding") === "br" &&
+        brRes.headers.get("x-interleaf-compression") === "br" &&
+        brRes.headers.get("content-disposition") === 'attachment; filename="helloao-geneva-ROM.leaf"',
+      "R2 library must serve pre-compressed Brotli with attachment filename when ?download=1",
+    );
+    const brBytes = Buffer.from(await brRes.arrayBuffer());
+    assert(
+      zlib.brotliDecompressSync(brBytes).toString("utf8") === sampleLeaf,
+      "Brotli-11 response body must decompress byte-for-byte to canonical .leaf",
+    );
+    const brEtag = brRes.headers.get("etag") ?? "";
+    const notModRes = await workerDefault.fetch(
+      new Request("https://interleaf.bible/library/helloao/geneva/ROM.leaf", {
+        headers: { "accept-encoding": "br", "if-none-match": brEtag },
+      }),
+      libEnv,
+    );
+    assert(notModRes.status === 304, "R2 library must honor If-None-Match 304 per encoding variant");
+
+    // Gzip fallback
+    const gzRes = await workerDefault.fetch(
+      new Request("https://interleaf.bible/library/catalog.json", {
+        headers: { "accept-encoding": "gzip" },
+      }),
+      libEnv,
+    );
+    assert(
+      gzRes.status === 200 && gzRes.headers.get("content-encoding") === "gzip",
+      "R2 library must serve gzip when client accepts gzip but not br",
+    );
+
+    // Plain-text identity fallback (bare curl without Accept-Encoding)
+    const plainRes = await workerDefault.fetch(
+      new Request("https://interleaf.bible/library/helloao/geneva/ROM.leaf"),
+      libEnv,
+    );
+    assert(
+      plainRes.status === 200 &&
+        !plainRes.headers.get("content-encoding") &&
+        plainRes.headers.get("x-interleaf-compression") === "identity" &&
+        (await plainRes.text()) === sampleLeaf,
+      "R2 library must transparently gunzip for clients without Accept-Encoding",
+    );
+
+    // Path traversal, excessive depth & invalid extension rejected
+    const badPathRes = await workerDefault.fetch(
+      new Request("https://interleaf.bible/library/helloao/..secret.leaf"),
+      libEnv,
+    );
+    const badDepthRes = await workerDefault.fetch(
+      new Request("https://interleaf.bible/library/a/b/c/d.leaf"),
+      libEnv,
+    );
+    const badExtRes = await workerDefault.fetch(
+      new Request("https://interleaf.bible/library/helloao/geneva/ROM.json"),
+      libEnv,
+    );
+    assert(
+      badPathRes.status === 404 && badDepthRes.status === 404 && badExtRes.status === 404,
+      `R2 library must reject path traversal, deep keys, and non-.leaf extensions (got ${badPathRes.status}/${badDepthRes.status}/${badExtRes.status})`,
+    );
+  }
 
   console.log(`✓ Interleaf donated auth + UserLeafDO verification passed (${passed} assertions).`);
 }

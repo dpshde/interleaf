@@ -2343,6 +2343,26 @@ assert(
       readerUrlJson.includes("https://www.desiringgod.org/articles/from-this-day-onward#:~:text=In%20what%20ways"),
     "Reader margin/inline notes render clickable https URLs opening in a new tab",
   );
+
+  // Open .leaf Library drawer & Omnibox state transitions
+  const openLibStep = step(rawUrlModel, { _tag: "OpenLibraryImport" });
+  assert(
+    openLibStep.model.openPanel === "script" &&
+      openLibStep.model.libraryOpen === true &&
+      openLibStep.model.pasteImportOpen === false,
+    "OpenLibraryImport opens the script drawer with libraryOpen=true",
+  );
+  const catLibStep = step(openLibStep.model, { _tag: "SetLibraryCategory", category: "creeds" });
+  const qLibStep = step(catLibStep.model, { _tag: "SetLibraryQuery", query: "westminster" });
+  const bkLibStep = step(qLibStep.model, { _tag: "SetLibraryBook", packId: "geneva", book: "JHN" });
+  assert(
+    bkLibStep.model.libraryCategory === "creeds" &&
+      bkLibStep.model.libraryQuery === "westminster" &&
+      bkLibStep.model.librarySelectedBooks.geneva === "JHN",
+    "Library category, query, and per-pack book selection update cleanly",
+  );
+  const closeLibStep = step(bkLibStep.model, { _tag: "CloseLibraryImport" });
+  assert(!closeLibStep.model.libraryOpen, "CloseLibraryImport closes the library panel cleanly");
 }
 
 // Saved Query Views as 2-way editable Raw views (stored in workspace prefs, never mutating .leaf)

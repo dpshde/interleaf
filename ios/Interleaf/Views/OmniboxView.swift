@@ -831,6 +831,7 @@ struct OmniboxView: View {
         case format
         case markRead
         case routeBibleAuth
+        case openLibrary
         case openURL(URL)
     }
 
@@ -1388,6 +1389,19 @@ struct OmniboxView: View {
                 action: .openURL(rbURL)
             ))
         }
+        if ["library", "commentary", "commentaries", "calvin", "geneva", "tyndale", "creed", "creeds", "westminster", "heidelberg", "catena", "aquinas", "patristic", "fathers", "unfoldingword", "luther", "quoting", "import"].contains(where: { $0.contains(lower) }) {
+            entries.append(OmniEntry(
+                id: "act:open-library",
+                section: "Actions",
+                icon: "books.vertical",
+                title: "Open .leaf Library",
+                subtitle: "Mount Geneva 1599, Tyndale, Calvin, Catena Aurea, Creeds & Church Fathers",
+                isSerifSubtitle: false,
+                blame: nil,
+                line: nil,
+                action: .openLibrary
+            ))
+        }
         if ["route.bible", "sign in", "login", "account", "sync"].contains(where: { $0.contains(lower) }) {
             entries.append(OmniEntry(
                 id: "act:rb-auth",
@@ -1516,6 +1530,9 @@ struct OmniboxView: View {
             } else {
                 store.syncNowWithRouteBible()
             }
+        case .openLibrary:
+            store.pendingSheetAction = .openLibrary
+            closeOmnibox()
         case .openURL(let url):
             closeOmnibox()
             openURL(url)

@@ -21,6 +21,7 @@
 		9CE6B6DA6B18C168B78CD339 /* RouteBibleAccount.swift in Sources */ = {isa = PBXBuildFile; fileRef = DA8481C538299D2372F04AF7 /* RouteBibleAccount.swift */; };
 		903A30A317025FE461CA6B74 /* PngLeafMeta.swift in Sources */ = {isa = PBXBuildFile; fileRef = 682230AC1A92A4C700AFA371 /* PngLeafMeta.swift */; };
 		33E296E0AEAD834026EBD68B /* NoteEngraver.swift in Sources */ = {isa = PBXBuildFile; fileRef = 86FDC8F14D95968350419E15 /* NoteEngraver.swift */; };
+		987F3E1121D8719802D12AA9 /* LeafLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3E24389FE47BC2B2EBCAC47C /* LeafLibrary.swift */; };
 		4651DF68664B220C73F33886 /* ReaderStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = E02F967D28F2FDA445C5E212 /* ReaderStore.swift */; };
 		95549116E61FF0DF6797E26B /* FlowingParagraphView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A02AB53442366EF92FB2CA53 /* FlowingParagraphView.swift */; };
 		46EBBDF56E4B29AE565EB84E /* LiquidGlassSegmentedControl.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1FCB9E2CA556F05014FB034 /* LiquidGlassSegmentedControl.swift */; };
@@ -32,6 +33,7 @@
 		52BE94EFC77D4C345DF85858 /* StudyControlsSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 925DC1203D3619AE377A708D /* StudyControlsSheet.swift */; };
 		E3D5F9D630E18A5D8D6B5F23 /* EngraverSheetView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B43345E0B334462B0F5A444 /* EngraverSheetView.swift */; };
 		BEE9B35D95781580585E61EE /* DocsSheetView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A19D5E05BDB746255B367557 /* DocsSheetView.swift */; };
+		C7DD9B2B1C5F1361DD33A499 /* LeafLibrarySheetView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 09961DFDC8737ACA30A78AE3 /* LeafLibrarySheetView.swift */; };
 		1639209ED76F61B5826EE3C8 /* RootReaderView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD340FA15C0E0225D24B9D72 /* RootReaderView.swift */; };
 		D6F8D35A667A8D459D83E6BE /* InterleafTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 800F4D75F1C717F5F257BAB1 /* InterleafTests.swift */; };
 		1003C56686D9D2122DCCEF8B /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 0F5634211760CD9CE38512DF /* Assets.xcassets */; };
@@ -74,6 +76,7 @@
 		DA8481C538299D2372F04AF7 /* RouteBibleAccount.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "RouteBibleAccount.swift"; path = "Interleaf/Core/RouteBibleAccount.swift"; sourceTree = "<group>"; };
 		682230AC1A92A4C700AFA371 /* PngLeafMeta.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "PngLeafMeta.swift"; path = "Interleaf/Core/PngLeafMeta.swift"; sourceTree = "<group>"; };
 		86FDC8F14D95968350419E15 /* NoteEngraver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "NoteEngraver.swift"; path = "Interleaf/Core/NoteEngraver.swift"; sourceTree = "<group>"; };
+		3E24389FE47BC2B2EBCAC47C /* LeafLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "LeafLibrary.swift"; path = "Interleaf/Core/LeafLibrary.swift"; sourceTree = "<group>"; };
 		E02F967D28F2FDA445C5E212 /* ReaderStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ReaderStore.swift"; path = "Interleaf/Core/ReaderStore.swift"; sourceTree = "<group>"; };
 		A02AB53442366EF92FB2CA53 /* FlowingParagraphView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "FlowingParagraphView.swift"; path = "Interleaf/Views/FlowingParagraphView.swift"; sourceTree = "<group>"; };
 		A1FCB9E2CA556F05014FB034 /* LiquidGlassSegmentedControl.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "LiquidGlassSegmentedControl.swift"; path = "Interleaf/Views/LiquidGlassSegmentedControl.swift"; sourceTree = "<group>"; };
@@ -85,6 +88,7 @@
 		925DC1203D3619AE377A708D /* StudyControlsSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "StudyControlsSheet.swift"; path = "Interleaf/Views/StudyControlsSheet.swift"; sourceTree = "<group>"; };
 		8B43345E0B334462B0F5A444 /* EngraverSheetView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "EngraverSheetView.swift"; path = "Interleaf/Views/EngraverSheetView.swift"; sourceTree = "<group>"; };
 		A19D5E05BDB746255B367557 /* DocsSheetView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DocsSheetView.swift"; path = "Interleaf/Views/DocsSheetView.swift"; sourceTree = "<group>"; };
+		09961DFDC8737ACA30A78AE3 /* LeafLibrarySheetView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "LeafLibrarySheetView.swift"; path = "Interleaf/Views/LeafLibrarySheetView.swift"; sourceTree = "<group>"; };
 		BD340FA15C0E0225D24B9D72 /* RootReaderView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "RootReaderView.swift"; path = "Interleaf/Views/RootReaderView.swift"; sourceTree = "<group>"; };
 		800F4D75F1C717F5F257BAB1 /* InterleafTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "InterleafTests.swift"; path = "InterleafTests/InterleafTests.swift"; sourceTree = "<group>"; };
 		0F5634211760CD9CE38512DF /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; name = Assets.xcassets; path = Interleaf/Resources/Assets.xcassets; sourceTree = "<group>"; };
@@ -151,6 +155,7 @@
 				DA8481C538299D2372F04AF7 /* RouteBibleAccount.swift */,
 				682230AC1A92A4C700AFA371 /* PngLeafMeta.swift */,
 				86FDC8F14D95968350419E15 /* NoteEngraver.swift */,
+				3E24389FE47BC2B2EBCAC47C /* LeafLibrary.swift */,
 				E02F967D28F2FDA445C5E212 /* ReaderStore.swift */,
 				A02AB53442366EF92FB2CA53 /* FlowingParagraphView.swift */,
 				A1FCB9E2CA556F05014FB034 /* LiquidGlassSegmentedControl.swift */,
@@ -162,6 +167,7 @@
 				925DC1203D3619AE377A708D /* StudyControlsSheet.swift */,
 				8B43345E0B334462B0F5A444 /* EngraverSheetView.swift */,
 				A19D5E05BDB746255B367557 /* DocsSheetView.swift */,
+				09961DFDC8737ACA30A78AE3 /* LeafLibrarySheetView.swift */,
 				BD340FA15C0E0225D24B9D72 /* RootReaderView.swift */,
 				0F5634211760CD9CE38512DF /* Assets.xcassets */,
 				F2BE7F381111A31CC9E2E6F1 /* Info.plist */,
@@ -337,6 +343,7 @@
 				9CE6B6DA6B18C168B78CD339 /* RouteBibleAccount.swift */,
 				903A30A317025FE461CA6B74 /* PngLeafMeta.swift */,
 				33E296E0AEAD834026EBD68B /* NoteEngraver.swift */,
+				987F3E1121D8719802D12AA9 /* LeafLibrary.swift */,
 				4651DF68664B220C73F33886 /* ReaderStore.swift */,
 				95549116E61FF0DF6797E26B /* FlowingParagraphView.swift */,
 				46EBBDF56E4B29AE565EB84E /* LiquidGlassSegmentedControl.swift */,
@@ -348,6 +355,7 @@
 				52BE94EFC77D4C345DF85858 /* StudyControlsSheet.swift */,
 				E3D5F9D630E18A5D8D6B5F23 /* EngraverSheetView.swift */,
 				BEE9B35D95781580585E61EE /* DocsSheetView.swift */,
+				C7DD9B2B1C5F1361DD33A499 /* LeafLibrarySheetView.swift */,
 				1639209ED76F61B5826EE3C8 /* RootReaderView.swift */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

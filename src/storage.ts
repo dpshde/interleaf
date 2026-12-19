@@ -4,6 +4,7 @@ import { extractLeafFromPng } from "./engrave/png-meta";
 import type { StudyCommitInput } from "./core/git-bundle";
 import type { CompactDiffSummary } from "./core/diff";
 import { parseDocument } from "./core/parser";
+import { fetchLibraryCatalog, fetchLibraryLeafSource } from "./core/leaf-library";
 import {
   buildGitHubConnectUrl,
   consumeOAuthState,
@@ -1963,4 +1964,67 @@ export const ImportLeafFile = Command.make(
           input.click();
         }),
     ),
+);
+
+export const LoadLibraryCatalog = Command.make(
+  "LoadLibraryCatalog",
+  { args: { force: Schema.optional(Schema.Boolean) } },
+  ({ force }) =>
+    Effect.promise<{ ok: boolean; error: string | null }>(async () => {
+      try {
+        await fetchLibraryCatalog(Boolean(force));
+        return { ok: true, error: null };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : "Could not load open .leaf library.",
+        };
+      }
+    }),
+);
+
+export const FetchLibraryLeaf = Command.make(
+  "FetchLibraryLeaf",
+  {
+    args: {
+      packId: Schema.String,
+      relPath: Schema.String,
+      filename: Schema.String,
+      label: Schema.String,
+      autoMountLayer: Schema.optional(Schema.Boolean),
+    },
+  },
+  ({ packId, relPath, filename, label, autoMountLayer }) =>
+    Effect.promise<{
+      ok: boolean;
+      packId: string;
+      filename: string;
+      label: string;
+      source: string;
+      autoMountLayer: boolean;
+      error: string | null;
+    }>(async () => {
+      try {
+        const source = await fetchLibraryLeafSource(relPath);
+        return {
+          ok: true,
+          packId,
+          filename,
+          label,
+          source,
+          autoMountLayer: autoMountLayer !== false,
+          error: null,
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          packId,
+          filename,
+          label,
+          source: "",
+          autoMountLayer: autoMountLayer !== false,
+          error: err instanceof Error ? err.message : `Could not download ${label}.`,
+        };
+      }
+    }),
 );

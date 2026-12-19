@@ -9,6 +9,7 @@ enum ActivePanel: Equatable, Sendable {
     case controls
     case omnibox
     case docs
+    case library
 }
 
 enum ViewMode: String, Equatable, Sendable {
@@ -127,6 +128,7 @@ final class ReaderStore {
         case openEngraver(EngraveRequest)
         case openScopeSelection(ref: String, prefillNote: String?)
         case openChapterCompare(ChapterComparePair)
+        case openLibrary
     }
 
     // Passage modal / sheet state
@@ -803,6 +805,8 @@ final class ReaderStore {
             applyScopeSelection(ref: ref, prefillNote: prefillNote)
         case .openChapterCompare(let pair):
             openChapterComparePair(pair)
+        case .openLibrary:
+            openPanel = .library
         }
     }
 
@@ -1508,6 +1512,17 @@ final class ReaderStore {
         appendCommit(message: "Mounted layer \(name)")
         InterleafHaptics.success()
         showToast("Mounted layer \(name)")
+    }
+
+    /// Mounts a canonical `.leaf` layer fetched from Interleaf's Open `.leaf` Library.
+    func mountLibraryLayer(filename: String, label: String, source rawSource: String) {
+        let name = filename.hasSuffix(".leaf") ? filename : "\(filename).leaf"
+        let formatted = InterleafFFI.formatDocument(rawSource)
+        layers.removeAll { $0.name == name }
+        layers.append(OverlayLayer(id: "layer:\(name)", name: name, source: formatted, enabled: true))
+        appendCommit(message: "Mounted \(label)")
+        InterleafHaptics.success()
+        showToast("Mounted \(name)")
     }
 
     func commitImportReplace() {

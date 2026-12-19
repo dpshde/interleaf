@@ -750,6 +750,26 @@ export function renderLandingShellHtml(slots: LandingSsrSlots = {}): string {
             </div>
           </div>
           <div class="il-inline-notice il-port-notice" data-port-notice hidden></div>
+
+          <div class="il-lib-shelf" data-library-shelf>
+            <div class="il-lib-head">
+              <div>
+                <h3 class="il-lib-title">Open .leaf library</h3>
+                <p class="il-lib-sub">
+                  Public-domain commentaries, creeds, and typed cross-references hosted compressed on R2—preview, download, or mount as a separate .leaf layer.
+                </p>
+              </div>
+              <div class="il-port-tabs il-lib-tabs" role="group" aria-label="Library categories" data-library-tabs></div>
+            </div>
+            <div class="il-lib-frame">
+              <div class="il-lib-list" data-library-list>
+                <div class="il-lib-empty">Loading open .leaf library…</div>
+              </div>
+              <div class="il-lib-foot" data-library-foot>
+                <span>Brotli-11 text compression · verified 0-error canonical .leaf</span>
+              </div>
+            </div>
+          </div>
         </div>
       </section>
     </main>

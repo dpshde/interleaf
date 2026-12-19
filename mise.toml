@@ -126,6 +126,11 @@ description = "Fetch & export open commentaries, creeds, unfoldingWord TN, and p
 depends = ["wasm"]
 run = "bun run scripts/pipe-commentaries.ts"
 
+[tasks."pipe:publish"]
+description = "Build, compress (Brotli-11 text + Gzip-9), verify, and incrementally upload the Open .leaf Library to Cloudflare R2 (interleaf-library)"
+depends = ["wasm"]
+run = "bun run scripts/publish-library-r2.ts"
+
 [tasks."check:v11n"]
 description = "Verify single-source-of-truth Rust core (no duplicated v11n, canon, ref, query, or mutation engines in TS/Swift; CLI WASM synced)"
 depends = ["wasm"]

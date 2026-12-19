@@ -1,0 +1,617 @@
+#!/usr/bin/env bun
+/**
+ * Builds, compresses (Brotli-11 text mode LGWIN=24 + deterministic Gzip-9), verifies,
+ * and incrementally uploads Interleaf's Open `.leaf` Library to Cloudflare R2 (`interleaf-library`).
+ *
+ * Served by Worker at:
+ *   GET /library/catalog.json   (Brotli-11 / Gzip-9 / plain JSON via Accept-Encoding)
+ *   GET /library/<path>.leaf    (Brotli-11 / Gzip-9 / plain UTF-8 .leaf via Accept-Encoding)
+ *
+ * Usage:
+ *   mise run pipe:publish                    # export missing/all packs, compress, upload to R2
+ *   mise run pipe:publish -- --build-only    # export & compress locally into exports/r2-stage/
+ *   mise run pipe:publish -- --skip-export   # compress & upload existing exports/leaf/
+ *   mise run pipe:publish -- --force         # re-upload all objects ignoring local hash cache
+ */
+
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import zlib from "node:zlib";
+
+export type LibraryCategory =
+  | "study-notes"
+  | "commentaries"
+  | "church-fathers"
+  | "creeds"
+  | "xrefs";
+
+export interface CatalogBookShard {
+  readonly path: string;
+  readonly notes: number;
+  readonly xrefs: number;
+  readonly chains: number;
+  readonly rawBytes: number;
+  readonly brBytes: number;
+  readonly gzBytes: number;
+  readonly sha256: string;
+}
+
+export interface CatalogPack {
+  readonly id: string;
+  readonly category: LibraryCategory;
+  readonly title: string;
+  readonly shortTitle: string;
+  readonly author: string;
+  readonly by: string;
+  readonly description: string;
+  readonly license: string;
+  readonly licenseUrl: string | null;
+  readonly upstreamUrl: string;
+  readonly kind: "single" | "sharded";
+  readonly notes: number;
+  readonly xrefs: number;
+  readonly chains: number;
+  readonly rawBytes: number;
+  readonly brBytes: number;
+  readonly gzBytes: number;
+  readonly path?: string;
+  readonly sha256?: string;
+  readonly books?: Record<string, CatalogBookShard>;
+}
+
+export interface LibraryCatalog {
+  readonly version: 1;
+  readonly bucket: string;
+  readonly updatedAt: string;
+  readonly totals: {
+    readonly packs: number;
+    readonly files: number;
+    readonly notes: number;
+    readonly xrefs: number;
+    readonly chains: number;
+    readonly rawBytes: number;
+    readonly brBytes: number;
+    readonly gzBytes: number;
+  };
+  readonly packs: CatalogPack[];
+}
+
+interface PackSpec {
+  readonly id: string;
+  readonly manifestKey: string;
+  readonly category: LibraryCategory;
+  readonly shortTitle: string;
+  readonly author: string;
+  readonly description: string;
+  readonly pipeArgs: string[];
+  readonly preferredKind: "single" | "sharded";
+}
+
+const DEFAULT_PATRISTIC_BOOKS = ["PHM", "JUD", "2JN", "3JN", "TIT", "COL", "PHP", "GAL", "EPH", "ROM"];
+
+const LIBRARY_SPECS: readonly PackSpec[] = [
+  // Cross-references & Textual Criticism (ultra-compact whole-Bible single files)
+  {
+    id: "quotingpassages",
+    manifestKey: "helloao/quotingpassages",
+    category: "xrefs",
+    shortTitle: "Quoting Scripture",
+    author: "CrossWire Public Domain",
+    description: "Typed OT/NT quotations, allusions, fulfillments, and parallels across 60 books.",
+    pipeArgs: ["helloao", "quotingpassages", "--shard=single", "--strict"],
+    preferredKind: "single",
+  },
+  {
+    id: "spurious",
+    manifestKey: "helloao/spurious",
+    category: "xrefs",
+    shortTitle: "Tischendorf Notes",
+    author: "Constantin von Tischendorf",
+    description: "Textual-criticism notes on major New Testament manuscript variants across 19 books.",
+    pipeArgs: ["helloao", "spurious", "--shard=single", "--strict"],
+    preferredKind: "single",
+  },
+  // Creeds & Confessions (inverted Scripture proof-texts + doctrinal chains)
+  {
+    id: "westminster_confession_of_faith",
+    manifestKey: "creeds/westminster_confession_of_faith",
+    category: "creeds",
+    shortTitle: "Westminster Confession",
+    author: "Westminster Assembly (1647)",
+    description: "Confession proof-texts anchored to Scripture with 442 doctrinal chains.",
+    pipeArgs: ["creeds", "westminster_confession_of_faith", "--strict"],
+    preferredKind: "single",
+  },
+  {
+    id: "heidelberg_catechism",
+    manifestKey: "creeds/heidelberg_catechism",
+    category: "creeds",
+    shortTitle: "Heidelberg Catechism",
+    author: "Ursinus & Olevianus (1563)",
+    description: "129 Q&As inverted onto Scripture with 298 doctrinal proof-text chains.",
+    pipeArgs: ["creeds", "heidelberg_catechism", "--strict"],
+    preferredKind: "single",
+  },
+  {
+    id: "westminster_larger_catechism",
+    manifestKey: "creeds/westminster_larger_catechism",
+    category: "creeds",
+    shortTitle: "Westminster Larger",
+    author: "Westminster Assembly (1648)",
+    description: "Detailed Reformed catechism proof-texts and multi-verse doctrinal chains.",
+    pipeArgs: ["creeds", "westminster_larger_catechism", "--strict"],
+    preferredKind: "single",
+  },
+  {
+    id: "1695_baptist_catechism",
+    manifestKey: "creeds/1695_baptist_catechism",
+    category: "creeds",
+    shortTitle: "1695 Baptist Catechism",
+    author: "William Collins (1695)",
+    description: "Classic Particular Baptist catechism proof-texts and doctrinal chains.",
+    pipeArgs: ["creeds", "1695_baptist_catechism", "--strict"],
+    preferredKind: "single",
+  },
+  // Study Notes (per-book shards for instant per-book mounting)
+  {
+    id: "tyndale",
+    manifestKey: "helloao/tyndale",
+    category: "study-notes",
+    shortTitle: "Tyndale Open Study Notes",
+    author: "Tyndale House Publishers",
+    description: "Modern, accessible verse notes and book introductions across 65 books.",
+    pipeArgs: ["helloao", "tyndale", "--shard=book", "--strict"],
+    preferredKind: "sharded",
+  },
+  {
+    id: "geneva",
+    manifestKey: "helloao/geneva",
+    category: "study-notes",
+    shortTitle: "Geneva Bible Notes (1599)",
+    author: "Geneva Reformers (1599)",
+    description: "Concise historic Reformation margin notes across 63 books.",
+    pipeArgs: ["helloao", "geneva", "--shard=book", "--strict"],
+    preferredKind: "sharded",
+  },
+  {
+    id: "unfoldingword",
+    manifestKey: "unfoldingword/en_tn",
+    category: "study-notes",
+    shortTitle: "unfoldingWord Notes",
+    author: "unfoldingWord Contributors",
+    description: "Exegetical translation notes with Greek/Hebrew phrase quotes across all 66 books.",
+    pipeArgs: ["unfoldingword", "all", "--shard=book", "--strict"],
+    preferredKind: "sharded",
+  },
+  // Classic Commentaries
+  {
+    id: "john-calvin",
+    manifestKey: "helloao/john-calvin",
+    category: "commentaries",
+    shortTitle: "Calvin's Commentaries",
+    author: "John Calvin",
+    description: "Pericope-level Reformation exegesis across 48 Old & New Testament books.",
+    pipeArgs: ["helloao", "john-calvin", "--shard=book", "--strict"],
+    preferredKind: "sharded",
+  },
+  {
+    id: "keil-delitzsch",
+    manifestKey: "helloao/keil-delitzsch",
+    category: "commentaries",
+    shortTitle: "Keil & Delitzsch (OT)",
+    author: "C.F. Keil & F. Delitzsch",
+    description: "Classic philological and historical Old Testament commentary across 39 books.",
+    pipeArgs: ["helloao", "keil-delitzsch", "--shard=book", "--strict"],
+    preferredKind: "sharded",
+  },
+  {
+    id: "jamieson-fausset-brown",
+    manifestKey: "helloao/jamieson-fausset-brown",
+    category: "commentaries",
+    shortTitle: "Jamieson-Fausset-Brown",
+    author: "Jamieson, Fausset & Brown",
+    description: "Compact critical and explanatory commentary across all 66 books.",
+    pipeArgs: ["helloao", "jamieson-fausset-brown", "--shard=book", "--strict"],
+    preferredKind: "sharded",
+  },
+  {
+    id: "luther",
+    manifestKey: "helloao/luther",
+    category: "commentaries",
+    shortTitle: "Luther's Selected Notes",
+    author: "Martin Luther",
+    description: "Prefaces, Galatians, Sermon on the Mount, Genesis, and Church Postil excerpts.",
+    pipeArgs: ["helloao", "luther", "--shard=single", "--strict"],
+    preferredKind: "single",
+  },
+  // Church Fathers
+  {
+    id: "catena",
+    manifestKey: "helloao/catena",
+    category: "church-fathers",
+    shortTitle: "Aquinas: Catena Aurea",
+    author: "Thomas Aquinas (comp.)",
+    description: "Gospel commentary woven from Augustine, Chrysostom, Jerome, Ambrose & more.",
+    pipeArgs: ["helloao", "catena", "--shard=book", "--strict"],
+    preferredKind: "sharded",
+  },
+  {
+    id: "patristic",
+    manifestKey: "patristic/commentaries",
+    category: "church-fathers",
+    shortTitle: "Church Fathers Anthology",
+    author: "Early Church Fathers",
+    description: "Verse-by-verse patristic notes attributed per Father (Chrysostom, Augustine, Jerome, Bede).",
+    pipeArgs: ["patristic", ...DEFAULT_PATRISTIC_BOOKS, "--shard=book", "--strict"],
+    preferredKind: "sharded",
+  },
+];
+
+interface PipeFileRecord {
+  path: string;
+  bytes: number;
+  sha256: string;
+  marks: number;
+  notes: number;
+  xrefs: number;
+  reads: number;
+  chains: number;
+  errors: number;
+  warnings: number;
+  idempotent: boolean;
+}
+
+interface PipePackRecord {
+  id: string;
+  pipe: string;
+  title: string;
+  by: string;
+  license: string;
+  licenseUrl: string | null;
+  upstreamUrl: string;
+  exportedAt: string;
+  skipped: number;
+  importerWarnings: number;
+  files: PipeFileRecord[];
+}
+
+interface PipeManifest {
+  packs: Record<string, PipePackRecord>;
+}
+
+function compressBrotli11Text(raw: Buffer): Buffer {
+  const br = zlib.brotliCompressSync(raw, {
+    params: {
+      [zlib.constants.BROTLI_PARAM_QUALITY]: 11,
+      [zlib.constants.BROTLI_PARAM_MODE]: zlib.constants.BROTLI_MODE_TEXT,
+      [zlib.constants.BROTLI_PARAM_LGWIN]: 24,
+      [zlib.constants.BROTLI_PARAM_SIZE_HINT]: raw.length,
+    },
+  });
+  // Round-trip integrity check
+  const back = zlib.brotliDecompressSync(br);
+  if (!back.equals(raw)) {
+    throw new Error("Brotli-11 round-trip mismatch!");
+  }
+  return br;
+}
+
+function compressGzip9Deterministic(raw: Buffer): Buffer {
+  const gz = zlib.gzipSync(raw, { level: 9 });
+  // Zero mtime (bytes 4..7) and set OS byte (byte 9) = 255 for deterministic output
+  gz[4] = 0;
+  gz[5] = 0;
+  gz[6] = 0;
+  gz[7] = 0;
+  gz[9] = 255;
+  const back = zlib.gunzipSync(gz);
+  if (!back.equals(raw)) {
+    throw new Error("Gzip-9 round-trip mismatch!");
+  }
+  return gz;
+}
+
+function formatBytes(n: number): string {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+async function mapConcurrent<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  fn: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let cursor = 0;
+  async function worker(): Promise<void> {
+    while (true) {
+      const idx = cursor++;
+      if (idx >= items.length) return;
+      results[idx] = await fn(items[idx], idx);
+    }
+  }
+  const count = Math.max(1, Math.min(concurrency, items.length));
+  await Promise.all(Array.from({ length: count }, () => worker()));
+  return results;
+}
+
+async function uploadR2Object(bucket: string, key: string, filePath: string, contentType: string): Promise<void> {
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    const proc = Bun.spawn(
+      [
+        "bunx",
+        "cf",
+        "r2",
+        "objects",
+        "put",
+        key,
+        "--bucket-name",
+        bucket,
+        "--file",
+        filePath,
+        "--content-type",
+        contentType,
+        "--quiet",
+      ],
+      { stdout: "pipe", stderr: "pipe" },
+    );
+    const exit = await proc.exited;
+    if (exit === 0) return;
+    const errTxt = await new Response(proc.stderr).text();
+    if (attempt === 3) {
+      throw new Error(`R2 upload failed for '${key}' (exit ${exit}): ${errTxt.trim()}`);
+    }
+    await new Promise((r) => setTimeout(r, attempt * 800));
+  }
+}
+
+async function main(): Promise<void> {
+  const args = new Set(process.argv.slice(2));
+  const buildOnly = args.has("--build-only");
+  const skipExport = args.has("--skip-export");
+  const forceUpload = args.has("--force");
+  const bucket =
+    process.argv
+      .slice(2)
+      .find((a) => a.startsWith("--bucket="))
+      ?.slice("--bucket=".length) ?? "interleaf-library";
+
+  const root = process.cwd();
+  const leafDir = path.join(root, "exports/leaf");
+  const stageDir = path.join(root, "exports/r2-stage");
+  const hashCachePath = path.join(root, "exports/r2-uploaded-hashes.json");
+
+  // 1. Run pipe:leaf for every spec in LIBRARY_SPECS unless --skip-export
+  if (!skipExport) {
+    console.log(`Exporting ${LIBRARY_SPECS.length} curated library packs into ${leafDir}...`);
+    for (const spec of LIBRARY_SPECS) {
+      const label = `${spec.id} (${spec.pipeArgs.join(" ")})`;
+      const t0 = Date.now();
+      const proc = Bun.spawnSync(["bun", "run", "scripts/pipe-commentaries.ts", ...spec.pipeArgs], {
+        cwd: root,
+        stdout: "pipe",
+        stderr: "inherit",
+      });
+      if (proc.exitCode !== 0) {
+        throw new Error(`pipe-commentaries failed for ${label} (exit ${proc.exitCode})`);
+      }
+      const out = proc.stdout.toString("utf8").trim().split("\n").slice(-2).join(" | ");
+      console.log(`  [${((Date.now() - t0) / 1000).toFixed(1)}s] ${spec.id}: ${out}`);
+    }
+  }
+
+  // 2. Read manifest & compress every .leaf file (Brotli-11 text LGWIN=24 + Gzip-9)
+  const manifestPath = path.join(leafDir, "manifest.json");
+  if (!fs.existsSync(manifestPath)) {
+    throw new Error(`Missing ${manifestPath}. Run without --skip-export first.`);
+  }
+  const pipeManifest = JSON.parse(fs.readFileSync(manifestPath, "utf8")) as PipeManifest;
+  fs.mkdirSync(stageDir, { recursive: true });
+
+  const uploadQueue: Array<{ key: string; filePath: string; contentType: string; sha256: string }> = [];
+  const catalogPacks: CatalogPack[] = [];
+
+  let totalFiles = 0;
+  let totalNotes = 0;
+  let totalXrefs = 0;
+  let totalChains = 0;
+  let totalRaw = 0;
+  let totalBr = 0;
+  let totalGz = 0;
+
+  console.log(`\nCompressing library with Brotli-11 (TEXT, LGWIN=24) + deterministic Gzip-9...`);
+  for (const spec of LIBRARY_SPECS) {
+    const rec = pipeManifest.packs[spec.manifestKey];
+    if (!rec || rec.files.length === 0) {
+      console.warn(`  [SKIP] ${spec.id} (not found in manifest under '${spec.manifestKey}')`);
+      continue;
+    }
+
+    let pNotes = 0;
+    let pXrefs = 0;
+    let pChains = 0;
+    let pRaw = 0;
+    let pBr = 0;
+    let pGz = 0;
+
+    const booksMap: Record<string, CatalogBookShard> = {};
+    let singlePath: string | undefined;
+    let singleSha: string | undefined;
+
+    for (const f of rec.files) {
+      const absLeaf = path.join(leafDir, f.path);
+      const rawBuf = fs.readFileSync(absLeaf);
+      const rawSha = crypto.createHash("sha256").update(rawBuf).digest("hex");
+      const brBuf = compressBrotli11Text(rawBuf);
+      const gzBuf = compressGzip9Deterministic(rawBuf);
+
+      const brStage = path.join(stageDir, `${f.path}.br`);
+      const gzStage = path.join(stageDir, `${f.path}.gz`);
+      fs.mkdirSync(path.dirname(brStage), { recursive: true });
+      fs.writeFileSync(brStage, brBuf);
+      fs.writeFileSync(gzStage, gzBuf);
+
+      uploadQueue.push({
+        key: `${f.path}.br`,
+        filePath: brStage,
+        contentType: "text/plain; charset=utf-8",
+        sha256: crypto.createHash("sha256").update(brBuf).digest("hex"),
+      });
+      uploadQueue.push({
+        key: `${f.path}.gz`,
+        filePath: gzStage,
+        contentType: "text/plain; charset=utf-8",
+        sha256: crypto.createHash("sha256").update(gzBuf).digest("hex"),
+      });
+
+      pNotes += f.notes;
+      pXrefs += f.xrefs;
+      pChains += f.chains;
+      pRaw += rawBuf.length;
+      pBr += brBuf.length;
+      pGz += gzBuf.length;
+      totalFiles++;
+
+      if (spec.preferredKind === "single" && rec.files.length === 1) {
+        singlePath = f.path;
+        singleSha = rawSha;
+      } else {
+        const bookCode = path.basename(f.path, ".leaf").toUpperCase();
+        booksMap[bookCode] = {
+          path: f.path,
+          notes: f.notes,
+          xrefs: f.xrefs,
+          chains: f.chains,
+          rawBytes: rawBuf.length,
+          brBytes: brBuf.length,
+          gzBytes: gzBuf.length,
+          sha256: rawSha,
+        };
+      }
+    }
+
+    totalNotes += pNotes;
+    totalXrefs += pXrefs;
+    totalChains += pChains;
+    totalRaw += pRaw;
+    totalBr += pBr;
+    totalGz += pGz;
+
+    const pct = ((1 - pBr / Math.max(1, pRaw)) * 100).toFixed(1);
+    console.log(
+      `  [PACK] ${spec.id.padEnd(32)} ${String(rec.files.length).padStart(2)} file(s) | raw=${formatBytes(pRaw).padStart(8)} -> br11=${formatBytes(pBr).padStart(8)} (-${pct}%)`,
+    );
+
+    const isSingle = Boolean(singlePath);
+    catalogPacks.push({
+      id: spec.id,
+      category: spec.category,
+      title: rec.title,
+      shortTitle: spec.shortTitle,
+      author: spec.author,
+      by: rec.by,
+      description: spec.description,
+      license: rec.license,
+      licenseUrl: rec.licenseUrl,
+      upstreamUrl: rec.upstreamUrl,
+      kind: isSingle ? "single" : "sharded",
+      notes: pNotes,
+      xrefs: pXrefs,
+      chains: pChains,
+      rawBytes: pRaw,
+      brBytes: pBr,
+      gzBytes: pGz,
+      ...(isSingle ? { path: singlePath, sha256: singleSha } : { books: booksMap }),
+    });
+  }
+
+  const catalog: LibraryCatalog = {
+    version: 1,
+    bucket,
+    updatedAt: new Date().toISOString(),
+    totals: {
+      packs: catalogPacks.length,
+      files: totalFiles,
+      notes: totalNotes,
+      xrefs: totalXrefs,
+      chains: totalChains,
+      rawBytes: totalRaw,
+      brBytes: totalBr,
+      gzBytes: totalGz,
+    },
+    packs: catalogPacks,
+  };
+
+  const catalogRaw = Buffer.from(`${JSON.stringify(catalog)}\n`, "utf8");
+  const catalogBr = compressBrotli11Text(catalogRaw);
+  const catalogGz = compressGzip9Deterministic(catalogRaw);
+
+  const catRawPath = path.join(stageDir, "catalog.json");
+  const catBrPath = path.join(stageDir, "catalog.json.br");
+  const catGzPath = path.join(stageDir, "catalog.json.gz");
+  fs.writeFileSync(catRawPath, catalogRaw);
+  fs.writeFileSync(catBrPath, catalogBr);
+  fs.writeFileSync(catGzPath, catalogGz);
+
+  uploadQueue.push({
+    key: "catalog.json.br",
+    filePath: catBrPath,
+    contentType: "application/json; charset=utf-8",
+    sha256: crypto.createHash("sha256").update(catalogBr).digest("hex"),
+  });
+  uploadQueue.push({
+    key: "catalog.json.gz",
+    filePath: catGzPath,
+    contentType: "application/json; charset=utf-8",
+    sha256: crypto.createHash("sha256").update(catalogGz).digest("hex"),
+  });
+
+  const savingsPct = ((1 - totalBr / Math.max(1, totalRaw)) * 100).toFixed(1);
+  console.log(
+    `\nCatalog ready: ${catalogPacks.length} packs, ${totalFiles} .leaf files | ` +
+      `raw=${formatBytes(totalRaw)} -> br11=${formatBytes(totalBr)} (-${savingsPct}%), gz9=${formatBytes(totalGz)} | ` +
+      `catalog.json=${formatBytes(catalogRaw.length)} -> ${formatBytes(catalogBr.length)} br11`,
+  );
+
+  if (buildOnly) {
+    console.log(`--build-only set; staged ${uploadQueue.length} objects in ${stageDir}.`);
+    return;
+  }
+
+  // 3. Incremental parallel upload to Cloudflare R2
+  let uploadedHashes: Record<string, string> = {};
+  if (!forceUpload && fs.existsSync(hashCachePath)) {
+    try {
+      uploadedHashes = JSON.parse(fs.readFileSync(hashCachePath, "utf8")) as Record<string, string>;
+    } catch {
+      uploadedHashes = {};
+    }
+  }
+
+  const pending = uploadQueue.filter((item) => uploadedHashes[item.key] !== item.sha256);
+  console.log(
+    `\nUploading ${pending.length}/${uploadQueue.length} objects to R2 bucket '${bucket}' (skipping ${uploadQueue.length - pending.length} unchanged)...`,
+  );
+
+  const tUp = Date.now();
+  let done = 0;
+  await mapConcurrent(pending, 12, async (item) => {
+    await uploadR2Object(bucket, item.key, item.filePath, item.contentType);
+    uploadedHashes[item.key] = item.sha256;
+    done++;
+    if (done % 50 === 0 || done === pending.length) {
+      const elapsed = ((Date.now() - tUp) / 1000).toFixed(1);
+      console.log(`  uploaded ${done}/${pending.length} (${elapsed}s)`);
+    }
+  });
+
+  fs.writeFileSync(hashCachePath, `${JSON.stringify(uploadedHashes, null, 2)}\n`, "utf8");
+  console.log(`\nPublished Open .leaf Library to R2 bucket '${bucket}' cleanly.`);
+}
+
+main().catch((err) => {
+  console.error(`pipe:publish error: ${err instanceof Error ? err.message : String(err)}`);
+  process.exit(1);
+});
