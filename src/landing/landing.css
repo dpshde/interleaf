@@ -2926,11 +2926,12 @@ body {
   align-items: center;
   gap: 10px;
   flex-shrink: 0;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   justify-content: flex-end;
 }
 
 .il-lib-select {
+  width: 148px;
   height: 28px;
   padding: 0 24px 0 9px;
   border: 1px solid var(--w-rule-sumi);
@@ -2950,16 +2951,24 @@ body {
 }
 
 .il-lib-scope {
+  width: 148px;
+  text-align: right;
   font-family: var(--w-font-mono);
   font-size: 11.5px;
   color: var(--w-fade);
   padding: 0 4px;
+  white-space: nowrap;
 }
 
 .il-lib-actions {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-shrink: 0;
+}
+
+.il-lib-actions > * {
+  white-space: nowrap;
 }
 
 .il-lib-foot {
@@ -2985,7 +2994,20 @@ body {
   }
 
   .il-lib-controls {
-    justify-content: flex-start;
+    justify-content: space-between;
+    flex-wrap: nowrap;
+  }
+
+  .il-lib-select {
+    width: auto;
+    min-width: 120px;
+    max-width: 156px;
+  }
+
+  .il-lib-scope {
+    width: auto;
+    text-align: left;
+    padding: 0;
   }
 }
 

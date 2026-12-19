@@ -624,34 +624,33 @@ export function renderLibraryImportBar(h: Html.H<Msg>, model: Model) {
     : [];
 
   return h.div.class("import-bar library-import-bar").children(
-    h.div.class("import-bar-head").children(
-      h.span.class("import-bar-title").children("Open .leaf library"),
-      h.span.class("import-bar-meta").children(
+    h.div.class("library-controls-head").children(
+      h.input
+        .class("library-search-input")
+        .attr("type", "search")
+        .attr("aria-label", "Filter open .leaf library packs")
+        .attr("placeholder", "Filter commentaries, creeds, Church Fathers…")
+        .value(model.libraryQuery)
+        .on("input", ({ value }) => Msg.SetLibraryQuery({ query: value })),
+      h.div.class("library-cat-row").attr("role", "group").attr("aria-label", "Library categories").children(
+        ...LIBRARY_CATEGORIES.map((cat) =>
+          h.button
+            .key(`lcat:${cat.id}`)
+            .class("drop-pill library-cat-pill", model.libraryCategory === cat.id && "is-active")
+            .attr("type", "button")
+            .on("click", Msg.SetLibraryCategory({ category: cat.id }))
+            .children(cat.label),
+        ),
+      ),
+      h.div.class("library-summary-line").children(
         catalog
-          ? `${catalog.totals.packs} packs · ${formatLibraryBytes(catalog.totals.brBytes)} Brotli-11`
+          ? `${catalog.totals.packs} packs · ${catalog.totals.files} .leaf files · ${formatLibraryBytes(catalog.totals.brBytes)} Brotli-11`
           : "Hosted compressed on R2",
       ),
+      model.libraryError
+        ? h.div.class("import-report-line is-warn").children(model.libraryError)
+        : null,
     ),
-    h.input
-      .class("library-search-input")
-      .attr("type", "search")
-      .attr("aria-label", "Filter open .leaf library packs")
-      .attr("placeholder", "Filter commentaries, creeds, Church Fathers…")
-      .value(model.libraryQuery)
-      .on("input", ({ value }) => Msg.SetLibraryQuery({ query: value })),
-    h.div.class("library-cat-row").attr("role", "group").attr("aria-label", "Library categories").children(
-      ...LIBRARY_CATEGORIES.map((cat) =>
-        h.button
-          .key(`lcat:${cat.id}`)
-          .class("drop-pill", model.libraryCategory === cat.id && "is-active")
-          .attr("type", "button")
-          .on("click", Msg.SetLibraryCategory({ category: cat.id }))
-          .children(cat.label),
-      ),
-    ),
-    model.libraryError
-      ? h.div.class("import-report-line is-warn").children(model.libraryError)
-      : null,
     model.libraryLoading
       ? h.div.class("library-empty-state").children("Loading open .leaf library…")
       : filteredPacks.length === 0
@@ -675,37 +674,35 @@ export function renderLibraryImportBar(h: Html.H<Msg>, model: Model) {
                   h.span.class("library-pack-license").children(formatCompactLicense(pack.license)),
                 ),
                 h.div.class("library-pack-desc").children(pack.description),
+                h.div.class("library-pack-meta").children(`${counts} · ${wireSize} br`),
                 h.div.class("library-pack-foot").children(
-                  h.span.class("library-pack-meta").children(`${counts} · ${wireSize} br`),
-                  h.div.class("library-pack-actions").children(
-                    pack.kind === "sharded" && bookCodes.length > 0
-                      ? h.select
-                          .class("library-book-select")
-                          .attr("aria-label", `Book for ${pack.shortTitle}`)
-                          .value(chosenBook ?? "")
-                          .on("change", ({ value }) => Msg.SetLibraryBook({ packId: pack.id, book: value }))
-                          .children(
-                            ...bookCodes.map((code) =>
-                              h.option.key(`bk:${code}`).attr("value", code).children(bookDisplayName(code)),
-                            ),
-                          )
-                      : null,
-                    h.button
-                      .class("drop-pill", !isMounted && "is-active")
-                      .attr("type", "button")
-                      .attr("disabled", isBusy ? "true" : undefined)
-                      .on(
-                        "click",
-                        Msg.DownloadLibraryPack({
-                          packId: pack.id,
-                          relPath: sel.path,
-                          filename: sel.filename,
-                          label: sel.label,
-                          autoMountLayer: true,
-                        }),
-                      )
-                      .children(isBusy ? "Loading…" : isMounted ? "Update layer" : "Mount layer"),
-                  ),
+                  pack.kind === "sharded" && bookCodes.length > 0
+                    ? h.select
+                        .class("library-book-select")
+                        .attr("aria-label", `Book for ${pack.shortTitle}`)
+                        .value(chosenBook ?? "")
+                        .on("change", ({ value }) => Msg.SetLibraryBook({ packId: pack.id, book: value }))
+                        .children(
+                          ...bookCodes.map((code) =>
+                            h.option.key(`bk:${code}`).attr("value", code).children(bookDisplayName(code)),
+                          ),
+                        )
+                    : h.span.class("library-pack-scope").children("Full work"),
+                  h.button
+                    .class("drop-pill library-mount-btn", !isMounted && "is-active")
+                    .attr("type", "button")
+                    .attr("disabled", isBusy ? "true" : undefined)
+                    .on(
+                      "click",
+                      Msg.DownloadLibraryPack({
+                        packId: pack.id,
+                        relPath: sel.path,
+                        filename: sel.filename,
+                        label: sel.label,
+                        autoMountLayer: true,
+                      }),
+                    )
+                    .children(isBusy ? "Loading…" : isMounted ? "Update layer" : "Mount layer"),
                 ),
               );
             }),

@@ -254,7 +254,7 @@ struct LeafLibrarySheetView: View {
                         }
                         .foregroundStyle(isMounted ? p.ink : p.bg)
                         .padding(.horizontal, 12)
-                        .frame(height: 34)
+                        .frame(minWidth: 88, minHeight: 34, maxHeight: 34)
                         .background(
                             isMounted ? p.subtle : p.accent,
                             in: RoundedRectangle(cornerRadius: 8, style: .continuous)

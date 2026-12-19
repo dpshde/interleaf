@@ -8739,19 +8739,34 @@ body.is-dock-dragging * {
 }
 
 .library-import-bar {
-  gap: 9px;
+  gap: 0;
+  padding: 0;
+  background: var(--bg);
+  border-bottom: 0;
+  overflow: hidden;
+  flex: 1 1 auto;
+}
+
+.library-controls-head {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 14px 9px;
+  background: var(--subtle);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
 }
 
 .library-search-input {
   width: 100%;
-  height: 32px;
+  height: 34px;
   padding: 0 10px;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-xs);
   background: var(--bg);
   color: var(--ink);
   font-family: var(--font-ui);
-  font-size: 12.5px;
+  font-size: 13px;
 }
 
 .library-search-input:focus-visible {
@@ -8762,17 +8777,35 @@ body.is-dock-dragging * {
 
 .library-cat-row {
   display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
+  flex-wrap: nowrap;
+  gap: 6px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+
+.library-cat-row::-webkit-scrollbar {
+  display: none;
+}
+
+.library-cat-pill {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.library-summary-line {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-faint);
 }
 
 .library-pack-list {
   display: flex;
   flex-direction: column;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-xs);
   background: var(--bg);
-  max-height: 330px;
+  flex: 1 1 auto;
+  min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
 }
@@ -8780,8 +8813,8 @@ body.is-dock-dragging * {
 .library-pack-row {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding: 9px 11px;
+  gap: 5px;
+  padding: 12px 14px;
   border-bottom: 1px solid var(--border);
 }
 
@@ -8793,14 +8826,15 @@ body.is-dock-dragging * {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  gap: 8px;
+  gap: 10px;
 }
 
 .library-pack-name {
   font-family: var(--font-ui);
-  font-size: 13px;
+  font-size: 13.5px;
   font-weight: 600;
   color: var(--ink);
+  min-width: 0;
 }
 
 .library-pack-license {
@@ -8808,22 +8842,14 @@ body.is-dock-dragging * {
   font-size: 10.5px;
   color: var(--ink-faint);
   flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .library-pack-desc {
   font-family: var(--font-ui);
-  font-size: 12px;
-  line-height: 1.4;
+  font-size: 12.5px;
+  line-height: 1.42;
   color: var(--ink-soft);
-}
-
-.library-pack-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-top: 3px;
-  flex-wrap: wrap;
 }
 
 .library-pack-meta {
@@ -8831,24 +8857,36 @@ body.is-dock-dragging * {
   font-size: 11px;
   font-variant-numeric: tabular-nums;
   color: var(--ink-faint);
+  line-height: 1.35;
 }
 
-.library-pack-actions {
+.library-pack-foot {
   display: flex;
   align-items: center;
-  gap: 6px;
+  justify-content: space-between;
+  flex-wrap: nowrap;
+  gap: 10px;
+  margin-top: 4px;
+}
+
+.library-pack-scope {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-faint);
+  white-space: nowrap;
 }
 
 .library-book-select {
-  height: 26px;
-  max-width: 140px;
-  padding: 0 8px;
+  height: 32px;
+  min-width: 126px;
+  max-width: 168px;
+  padding: 0 9px;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-xs);
   background: var(--subtle);
   color: var(--ink);
   font-family: var(--font-ui);
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 600;
 }
 
@@ -8858,11 +8896,19 @@ body.is-dock-dragging * {
   box-shadow: inset 0 0 0 1px var(--accent);
 }
 
+.library-mount-btn {
+  flex: 0 0 auto;
+  min-width: 98px;
+  height: 32px;
+  justify-content: center;
+  white-space: nowrap;
+}
+
 .library-empty-state {
-  padding: 14px 10px;
+  padding: 18px 14px;
   text-align: center;
   font-family: var(--font-ui);
-  font-size: 12px;
+  font-size: 12.5px;
   color: var(--ink-soft);
 }
 
@@ -10114,6 +10160,7 @@ body.is-dock-dragging * {
   }
   .disp-author-input,
   .paste-import-input,
+  .library-search-input,
   .share-input {
     font-size: 16px;
   }
