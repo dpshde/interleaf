@@ -446,6 +446,16 @@ enum LeafHighlighter {
         }
         guard clamped.length > 0 else { return }
 
+        // Separate by scale: above 250k UTF-16 units (e.g. full multi-book commentaries in All scope),
+        // apply clean base monospace styling directly so the main thread never stalls on regex spans.
+        if clamped.length > 250_000 {
+            let baseAttrs = baseSourceAttributes(palette: palette, fontSize: fontSize)
+            textStorage.beginEditing()
+            textStorage.setAttributes(baseAttrs, range: clamped)
+            textStorage.endEditing()
+            return
+        }
+
         let baseFont = InterleafFonts.uiMonoFont(fontSize, weight: .regular)
         let boldFont = InterleafFonts.uiMonoFont(fontSize, weight: .bold)
         let paraStyle = NSMutableParagraphStyle()

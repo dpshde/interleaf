@@ -10,6 +10,7 @@ use crate::parser::{
 };
 use crate::query::{evaluate_query_with_index, lift_query, CorpusIndex};
 use crate::refs::{expand_ref_to_verses, parse_ref, ref_overlaps};
+use crate::workspace::{combine_documents_to_source, CombineOptions, LeafSourceFile, OrderMode};
 use std::collections::{BTreeSet, HashSet};
 
 fn split_lines_owned(source: &str) -> Vec<String> {
@@ -1984,6 +1985,148 @@ pub fn extract_scoped_script_with_corpus(
     }
 }
 
+fn leaf_header_prefix(source: &str) -> String {
+    let mut out = Vec::new();
+    for raw_line in source.replace("\r\n", "\n").split('\n') {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if raw_line.starts_with('@') || raw_line.starts_with("chain ") || raw_line.starts_with("rule ") {
+            break;
+        }
+        let low = trimmed.to_ascii_lowercase();
+        if low.starts_with("title ")
+            || low.starts_with("v11n ")
+            || low.starts_with("by ")
+            || low.starts_with("date ")
+        {
+            out.push(trimmed.to_string());
+        }
+    }
+    out.join("\n")
+}
+
+fn strip_leaf_header_prefix(source: &str) -> String {
+    let norm = source.replace("\r\n", "\n");
+    let lines: Vec<&str> = norm.split('\n').collect();
+    let Some(start) = lines
+        .iter()
+        .position(|l| l.starts_with('@') || l.starts_with("chain ") || l.starts_with("rule "))
+    else {
+        return String::new();
+    };
+    lines[start..].join("\n").trim_end().to_string()
+}
+
+fn count_top_level_blocks(text: &str) -> usize {
+    let mut count = 0usize;
+    let mut at_line_start = true;
+    for b in text.bytes() {
+        if at_line_start && b == b'@' {
+            count += 1;
+            at_line_start = false;
+        } else if b == b'\n' {
+            at_line_start = true;
+        } else if at_line_start && b != b'\r' {
+            at_line_start = false;
+        }
+    }
+    count
+}
+
+/// Composes the active Raw `.leaf` view across 1..N active `.leaf` files (solo or ephemeral
+/// merged view). For scoped views (`chapter` / `book` / `query`), extracts each file's slice
+/// first before invoking `combine_documents_to_source`, keeping 40+ MB commentaries instant
+/// while preserving each file's author blame (`by source:...`).
+pub fn compose_active_raw_script_with_corpus(
+    files: &[LeafSourceFile],
+    scope_kind: &str,
+    scope_ref: &str,
+    active_tr: &str,
+    order_mode: OrderMode,
+    corpus: Option<&CorpusIndex>,
+) -> ScopedScriptSlice {
+    if files.is_empty() {
+        return ScopedScriptSlice {
+            text: String::new(),
+            line_map: Vec::new(),
+            block_count: 0,
+        };
+    }
+    let is_all = scope_kind.is_empty() || scope_kind == "all";
+    if files.len() == 1 {
+        let only = &files[0];
+        if is_all {
+            return ScopedScriptSlice {
+                block_count: count_top_level_blocks(&only.source),
+                text: only.source.clone(),
+                line_map: Vec::new(),
+            };
+        }
+        return extract_scoped_script_with_corpus(
+            &only.source,
+            scope_kind,
+            scope_ref,
+            active_tr,
+            corpus,
+        );
+    }
+
+    let opts = CombineOptions {
+        dedupe: true,
+        order: order_mode,
+        ..CombineOptions::default()
+    };
+
+    if is_all {
+        let combined = combine_documents_to_source(files, &opts).source;
+        return ScopedScriptSlice {
+            block_count: count_top_level_blocks(&combined),
+            text: combined,
+            line_map: Vec::new(),
+        };
+    }
+
+    let mut scoped_files = Vec::new();
+    for f in files {
+        let slice = extract_scoped_script_with_corpus(
+            &f.source,
+            scope_kind,
+            scope_ref,
+            active_tr,
+            corpus,
+        );
+        if slice.text.trim().is_empty() {
+            continue;
+        }
+        let hdr = leaf_header_prefix(&f.source);
+        let doc_src = if hdr.is_empty() {
+            format!("{}\n", slice.text)
+        } else {
+            format!("{hdr}\n\n{}\n", slice.text)
+        };
+        scoped_files.push(LeafSourceFile {
+            name: f.name.clone(),
+            source: doc_src,
+        });
+    }
+    if scoped_files.is_empty() {
+        return ScopedScriptSlice {
+            text: String::new(),
+            line_map: Vec::new(),
+            block_count: 0,
+        };
+    }
+    let combined = combine_documents_to_source(&scoped_files, &opts).source;
+    let body = strip_leaf_header_prefix(&combined);
+    ScopedScriptSlice {
+        block_count: count_top_level_blocks(&body),
+        text: body,
+        line_map: Vec::new(),
+    }
+}
+
 pub fn splice_scoped_script(
     full_source: &str,
     scope_kind: &str,
@@ -2816,6 +2959,47 @@ pub fn apply_mutation_json_with_corpus(raw: &str, corpus: Option<&CorpusIndex>) 
                 .unwrap_or("BSB");
             extract_scoped_script_with_corpus(source, scope_kind, scope_ref, active_tr, corpus)
                 .to_json()
+        }
+        "composeActiveRawScript" => {
+            let scope_kind = val
+                .get("scopeKind")
+                .and_then(JsonVal::as_str)
+                .unwrap_or("all");
+            let scope_ref = val.get("scopeRef").and_then(JsonVal::as_str).unwrap_or("");
+            let active_tr = val
+                .get("activeTranslation")
+                .and_then(JsonVal::as_str)
+                .unwrap_or("BSB");
+            let order_mode = match val.get("order").and_then(JsonVal::as_str) {
+                Some("canonical") => OrderMode::Canonical,
+                Some("chronological") => OrderMode::Chronological,
+                _ => OrderMode::Recent,
+            };
+            let mut files = Vec::new();
+            if let Some(arr) = val.get("files").and_then(JsonVal::as_arr) {
+                for item in arr {
+                    let name = item
+                        .get("name")
+                        .and_then(JsonVal::as_str)
+                        .unwrap_or("study.leaf")
+                        .to_string();
+                    let src = item
+                        .get("source")
+                        .and_then(JsonVal::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    files.push(LeafSourceFile { name, source: src });
+                }
+            }
+            compose_active_raw_script_with_corpus(
+                &files,
+                scope_kind,
+                scope_ref,
+                active_tr,
+                order_mode,
+                corpus,
+            )
+            .to_json()
         }
         "spliceScopedScript" => {
             let scope_kind = val

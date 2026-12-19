@@ -1789,12 +1789,24 @@ function renderOmniPreviewPane(
     return `${parsed.book}.${parsed.chapter}.${v}`;
   };
 
+  const sourceForFile = (fileName?: string | null): string => {
+    if (fileName && fileName !== "study.leaf") {
+      const layer = model.layers.find((l) => l.name === fileName);
+      if (layer) return layer.source;
+    }
+    if (!model.primaryEnabled) {
+      const firstActive = model.layers.find((l) => l.enabled);
+      if (firstActive) return firstActive.source;
+    }
+    return model.source;
+  };
+
   if (active.id === "q:ai") {
     const aiArts = doc.artifacts.filter((a) => isUnverifiedAi(a.blame));
     kicker = `PREVIEW · ${aiArts.length} UNVERIFIED AI ARTIFACT${aiArts.length === 1 ? "" : "S"}`;
     const sample = aiArts[0];
     if (sample) {
-      codeLines = extractOmniLeafBlock(model.source, sample.line, tools, 3);
+      codeLines = extractOmniLeafBlock(sourceForFile(sample.sourceFile), sample.line, tools, 3);
       verseRef = firstVerseOfRef(artifactRef(sample));
       verseText = VERSE_BY_REF.get(verseRef)?.text[model.translation] ?? null;
     } else {
@@ -1805,7 +1817,7 @@ function renderOmniPreviewPane(
     kicker = `PREVIEW · ${humanArts.length} PERSONAL ARTIFACT${humanArts.length === 1 ? "" : "S"}`;
     const sample = humanArts[0];
     if (sample) {
-      codeLines = extractOmniLeafBlock(model.source, sample.line, tools, 3);
+      codeLines = extractOmniLeafBlock(sourceForFile(sample.sourceFile), sample.line, tools, 3);
       verseRef = firstVerseOfRef(artifactRef(sample));
       verseText = VERSE_BY_REF.get(verseRef)?.text[model.translation] ?? null;
     } else {
@@ -1827,7 +1839,7 @@ function renderOmniPreviewPane(
     kicker = `PREVIEW · ${xrefs.length} CROSS-REFERENCE${xrefs.length === 1 ? "" : "S"}`;
     const sample = xrefs.find((a) => a.kind === "xref") ?? xrefs[0];
     if (sample) {
-      codeLines = extractOmniLeafBlock(model.source, sample.line, tools, 3);
+      codeLines = extractOmniLeafBlock(sourceForFile(sample.sourceFile), sample.line, tools, 3);
       verseRef = firstVerseOfRef(artifactRef(sample));
       verseText = VERSE_BY_REF.get(verseRef)?.text[model.translation] ?? null;
     } else {
@@ -1852,11 +1864,12 @@ function renderOmniPreviewPane(
     verseText = VERSE_BY_REF.get(curVerseRef)?.text[nextTr] ?? null;
     secondaryText = `Currently reading ${model.translation}. Highlights and notes remain anchored to canonical verse coordinates across translations.`;
   } else if (active.id === "a:script") {
-    const lineCount = model.source.split(/\r?\n/).length;
+    const activeSrc = sourceForFile(null);
+    const lineCount = activeSrc.split(/\r?\n/).length;
     kicker = `PREVIEW · ${lineCount} LINES · .LEAF`;
     const chapArt = doc.artifacts.find((a) => refInScope(artifactRef(a), model.currentChapter));
-    codeLines = extractOmniLeafBlock(model.source, chapArt?.line, tools, 5);
-    secondaryText = "Edit plain-text highlights, notes, chains, and Strong's rules side by side with Scripture.";
+    codeLines = extractOmniLeafBlock(sourceForFile(chapArt?.sourceFile), chapArt?.line, tools, 5);
+    secondaryText = "View or edit plain-text highlights, notes, chains, and Strong's rules side by side with Scripture.";
   } else if (active.kind === "jump") {
     const rawRef = active.id.replace(/^(ch|atch|bcv|bookch|fch):/, "");
     const vRef = firstVerseOfRef(rawRef);
@@ -1865,7 +1878,7 @@ function renderOmniPreviewPane(
       doc.artifacts.find((a) => artifactTouchesRef(a, rawRef));
     kicker = `PREVIEW · ${humanRefLabel(rawRef).toUpperCase()} · ${model.translation}`;
     if (chapArt) {
-      codeLines = extractOmniLeafBlock(model.source, chapArt.line, tools, 3);
+      codeLines = extractOmniLeafBlock(sourceForFile(chapArt.sourceFile), chapArt.line, tools, 3);
     }
     previewAnchorRef = rawRef;
     previewXrefs = collectXrefsTouchingRef(doc, rawRef, 6);
@@ -1877,7 +1890,7 @@ function renderOmniPreviewPane(
     kicker = `PREVIEW · ${active.title.toUpperCase()} · ${model.translation}`;
     if (vRef) {
       const art = doc.artifacts.find((a) => artifactIsVerseLevel(a) && artifactTouchesRef(a, vRef));
-      if (art) codeLines = extractOmniLeafBlock(model.source, art.line, tools, 3);
+      if (art) codeLines = extractOmniLeafBlock(sourceForFile(art.sourceFile), art.line, tools, 3);
       previewAnchorRef = vRef;
       previewXrefs = collectXrefsTouchingRef(doc, vRef, 6);
       verseRef = vRef;
@@ -1896,7 +1909,7 @@ function renderOmniPreviewPane(
     }
   } else if (active.sourceLine) {
     kicker = `PREVIEW · LINE ${active.sourceLine}${active.section ? ` · ${active.section.toUpperCase()}` : ""}`;
-    codeLines = extractOmniLeafBlock(model.source, active.sourceLine, tools, 4);
+    codeLines = extractOmniLeafBlock(sourceForFile(active.sourceFile), active.sourceLine, tools, 4);
     const parsed = active.previewRef ? parseRef(active.previewRef) : parseRef(active.title);
     if (parsed && parsed.chapter !== null) {
       verseRef = firstVerseOfRef(parsed.canonical);
@@ -1912,7 +1925,7 @@ function renderOmniPreviewPane(
     kicker = `PREVIEW · ${active.title.toUpperCase()} · ${tagged.length} ARTIFACT${tagged.length === 1 ? "" : "S"}`;
     const sample = tagged[0];
     if (sample) {
-      codeLines = extractOmniLeafBlock(model.source, sample.line, tools, 3);
+      codeLines = extractOmniLeafBlock(sourceForFile(sample.sourceFile), sample.line, tools, 3);
       verseRef = firstVerseOfRef(artifactRef(sample));
       verseText = VERSE_BY_REF.get(verseRef)?.text[model.translation] ?? null;
     } else {

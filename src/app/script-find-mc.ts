@@ -60,6 +60,7 @@ import {
   activeSavedView,
   commitSourceChange,
   getActiveEditorText,
+  isPrimarySoloRaw,
   scopeDraftKey,
   spliceScopedScript,
   stampLineBeforeNewlineIfEligible,
@@ -212,6 +213,7 @@ function commitMultiCursorTextEdit(
     readonly extraCmds?: readonly AppCmd[];
   } = {},
 ) {
+  if (!isPrimarySoloRaw($.model)) return $.model;
   resetRawEscape();
   const prevActiveText = getActiveEditorText($.model);
   const prevCursors =
@@ -354,10 +356,11 @@ function readSelectedEditorQuery(): string | null {
 
 export const scriptFindMcHandlers: AppHandlerMap<ScriptFindMcMsgTag> = {
   OpenScriptFind: ($, { withReplace }) => {
+    const canEdit = isPrimarySoloRaw($.model);
     const selectedQuery = readSelectedEditorQuery();
     const nextQuery = selectedQuery ?? $.model.findQuery;
-    const expandReplace = withReplace || $.model.findReplaceExpanded;
-    const focusReplace = withReplace && nextQuery.length > 0 && !selectedQuery;
+    const expandReplace = canEdit && (withReplace || $.model.findReplaceExpanded);
+    const focusReplace = canEdit && withReplace && nextQuery.length > 0 && !selectedQuery;
     const targetRef = focusReplace ? ReplaceInputRef : FindInputRef;
     const targetLen = focusReplace ? $.model.findReplace.length : nextQuery.length;
     const cmds: AppCmd[] = [
@@ -373,9 +376,8 @@ export const scriptFindMcHandlers: AppHandlerMap<ScriptFindMcMsgTag> = {
       findQuery: nextQuery,
       findActiveIndex: 0,
       findNotice: null,
-      // Always search/replace across the complete `.leaf` script so author renames & regex cover the whole file.
-      scriptScope: "all" as const,
-      chapterEditorDraft: null,
+      // Search full study.leaf when editable; preserve current scope on large read-only commentaries.
+      ...(canEdit ? { scriptScope: "all" as const, chapterEditorDraft: null } : {}),
       openPanel: $.model.openPanel === "scope" || $.model.openPanel === "order" ? ("none" as const) : $.model.openPanel,
       editorCompleteOpen: false,
     }).run(...cmds);
@@ -404,6 +406,7 @@ export const scriptFindMcHandlers: AppHandlerMap<ScriptFindMcMsgTag> = {
     }).run(...cmds);
   },
   ToggleScriptFindReplace: ($) => {
+    if (!isPrimarySoloRaw($.model)) return $.model;
     const nextExpanded = !$.model.findReplaceExpanded;
     const step = $.evolve({
       findReplaceExpanded: nextExpanded,
@@ -467,6 +470,7 @@ export const scriptFindMcHandlers: AppHandlerMap<ScriptFindMcMsgTag> = {
     }).run(ScrollRawFindMatch.make({ smooth: true }));
   },
   ReplaceScriptFindCurrent: ($) => {
+    if (!isPrimarySoloRaw($.model)) return $.model;
     const opts = findOptionsFromModel($.model);
     if (!opts.query) return $.model;
     const text = $.model.scriptScope !== "all" ? $.model.source : getActiveEditorText($.model);
@@ -506,6 +510,7 @@ export const scriptFindMcHandlers: AppHandlerMap<ScriptFindMcMsgTag> = {
     );
   },
   ReplaceScriptFindAll: ($) => {
+    if (!isPrimarySoloRaw($.model)) return $.model;
     const opts = findOptionsFromModel($.model);
     if (!opts.query) return $.model;
     const res = replaceAllMatches($.model.source, $.model.findReplace, opts);
@@ -756,12 +761,14 @@ export const scriptFindMcHandlers: AppHandlerMap<ScriptFindMcMsgTag> = {
     );
   },
   EditorUndo: ($) => {
+    if (!isPrimarySoloRaw($.model)) return $.model;
     const activeText = getActiveEditorText($.model);
     const entry = rawEditorHistory.undo($.model.source, activeText);
     if (!entry) return $.model;
     return restoreEditorHistorySnapshot($, entry.beforeSource, entry.beforeActiveText, entry.beforeCursors, entry.scopeKey);
   },
   EditorRedo: ($) => {
+    if (!isPrimarySoloRaw($.model)) return $.model;
     const activeText = getActiveEditorText($.model);
     const entry = rawEditorHistory.redo($.model.source, activeText);
     if (!entry) return $.model;
@@ -844,6 +851,8 @@ export function renderRawFindWidget(
   truncated: boolean,
   regexError: string | null,
 ) {
+  const canReplace = isPrimarySoloRaw(model);
+  const showReplace = canReplace && model.findReplaceExpanded;
   const hasQuery = model.findQuery.length > 0;
   const counterText = regexError
     ? "Invalid regex"
@@ -854,23 +863,25 @@ export function renderRawFindWidget(
         : `${activeIdx + 1} of ${truncated ? `${matchCount}+` : matchCount}`;
 
   return h.div
-    .class("raw-find-widget", model.findReplaceExpanded && "has-replace")
+    .class("raw-find-widget", showReplace && "has-replace")
     .attr("role", "search")
-    .attr("aria-label", "Find and replace in .leaf script")
+    .attr("aria-label", canReplace ? "Find and replace in .leaf script" : "Find in .leaf script")
     .children(
-      h.button
-        .class("raw-find-expand", model.findReplaceExpanded && "is-open")
-        .attr("type", "button")
-        .attr("aria-expanded", model.findReplaceExpanded ? "true" : "false")
-        .attr("aria-label", model.findReplaceExpanded ? "Hide replace" : "Show replace")
-        .attr(
-          "title",
-          model.findReplaceExpanded
-            ? "Hide replace"
-            : `Toggle replace (${formatShortcutCombo("mod+alt+f")})`,
-        )
-        .on("click", Msg.ToggleScriptFindReplace())
-        .children(icon(h, I.caret, 12)),
+      canReplace
+        ? h.button
+            .class("raw-find-expand", showReplace && "is-open")
+            .attr("type", "button")
+            .attr("aria-expanded", showReplace ? "true" : "false")
+            .attr("aria-label", showReplace ? "Hide replace" : "Show replace")
+            .attr(
+              "title",
+              showReplace
+                ? "Hide replace"
+                : `Toggle replace (${formatShortcutCombo("mod+alt+f")})`,
+            )
+            .on("click", Msg.ToggleScriptFindReplace())
+            .children(icon(h, I.caret, 12))
+        : null,
       h.div.class("raw-find-rows").children(
         h.div.class("raw-find-row").children(
           h.div.class("raw-find-input-box", regexError !== null && "has-error").children(
@@ -961,7 +972,7 @@ export function renderRawFindWidget(
               .children(icon(h, I.close, 13)),
           ),
         ),
-        model.findReplaceExpanded
+        showReplace
           ? h.div.class("raw-find-row is-replace").children(
               h.div.class("raw-find-input-box").children(
                 h.input

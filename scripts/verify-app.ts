@@ -2491,12 +2491,33 @@ assert(
   );
   const soloReaderJson = JSON.stringify(App.view(openedSolo, {}));
   assert(
-    soloReaderJson.includes("leaf-view-ribbon") &&
+    soloReaderJson.includes("leaf-switcher-bar") &&
       soloReaderJson.includes("geneva-rom.leaf") &&
-      soloReaderJson.includes("Personal notes off") &&
-      soloReaderJson.includes("+ Overlay my notes") &&
+      soloReaderJson.includes("My notes") &&
       !soloReaderJson.includes("migration-ribbon"),
-    "Reader shows calm leaf-view-ribbon with + Overlay my notes and suppresses migration-ribbon during solo commentary view",
+    "Reader shows calm leaf-switcher-bar with file toggles and suppresses migration-ribbon during solo commentary view",
+  );
+
+  // Clicking Raw (</>) while viewing a solo commentary opens THAT commentary's .leaf (read-only, NOT study.leaf)
+  const soloRawModel = { ...openedSolo, viewMode: "raw" as const, scriptScope: "chapter" as const };
+  const soloRawJson = JSON.stringify(App.view(soloRawModel, {}));
+  assert(
+    soloRawJson.includes("leaf-switcher-bar") &&
+      soloRawJson.includes("Geneva note on no condemnation.") &&
+      !soloRawJson.includes("My personal study reflection.") &&
+      soloRawJson.includes('"readonly":"true"') &&
+      soloRawJson.includes("Read-only") &&
+      soloRawJson.includes("Edit study.leaf"),
+    "Raw view with a solo commentary open renders that commentary's .leaf read-only (not study.leaf)",
+  );
+  const blockedRawEdit = step(soloRawModel, {
+    _tag: "EditorInput",
+    value: "@ROM.8.1\n  note:\n    Overwrite attempt",
+    cursor: 10,
+  }).model;
+  assert(
+    blockedRawEdit.source === personalStudySrc,
+    "Read-only Raw view must ignore EditorInput and never mutate personal study.leaf",
   );
 
   // Ephemeral joined overlay (toggling personal notes ON alongside commentary)
@@ -2520,8 +2541,20 @@ assert(
   );
   const overlayReaderJson = JSON.stringify(App.view(overlaidWithPersonal, {}));
   assert(
-    overlayReaderJson.includes("Overlay") && overlayReaderJson.includes("Hide my notes"),
-    "Reader ribbon displays Overlay mode and Hide my notes when joined with personal notes",
+    overlayReaderJson.includes("leaf-switcher-bar") && overlayReaderJson.includes("Merged (2)"),
+    "Reader switcher bar displays Merged (2) when joined with personal notes",
+  );
+
+  // Clicking Raw (</>) with multiple .leaf files toggled ON renders ONE merged .leaf file with preserved blame
+  const mergedRawModel = { ...overlaidWithPersonal, viewMode: "raw" as const, scriptScope: "chapter" as const };
+  const mergedRawJson = JSON.stringify(App.view(mergedRawModel, {}));
+  assert(
+    mergedRawJson.includes("My personal study reflection.") &&
+      mergedRawJson.includes("Geneva note on no condemnation.") &&
+      mergedRawJson.includes("source:geneva") &&
+      mergedRawJson.includes("Merged (2) · read-only") &&
+      mergedRawModel.source === personalStudySrc,
+    "Raw view with multiple .leaf files toggled on renders one ephemeral merged .leaf preserving source:geneva blame",
   );
 
   // Opening a book-specific commentary solo while reading Romans jumps to its first chapter (MAT.5)
@@ -2552,7 +2585,7 @@ assert(
     "Disabling the last active layer while personal notes are off falls back cleanly to personal study.leaf",
   );
 
-  // Returning to solo personal notes via ViewLeafSolo(__primary__) clears overlays and hides ribbon
+  // Returning to solo personal notes via ViewLeafSolo(__primary__) clears overlays and restores editable Raw
   const backToPersonal = step(overlaidWithPersonal, {
     _tag: "ViewLeafSolo",
     id: "__primary__",
@@ -2561,10 +2594,20 @@ assert(
     backToPersonal.primaryEnabled && backToPersonal.layers.every((l) => !l.enabled),
     "ViewLeafSolo(__primary__) returns cleanly to solo personal study.leaf",
   );
-  const backPersonalJson = JSON.stringify(App.view(backToPersonal, {}));
+  const backPersonalRawJson = JSON.stringify(
+    App.view({ ...backToPersonal, viewMode: "raw" as const, scriptScope: "chapter" as const }, {}),
+  );
   assert(
-    !backPersonalJson.includes("leaf-view-ribbon"),
-    "Solo personal study.leaf view renders zero extra leaf-view-ribbon chrome",
+    backPersonalRawJson.includes("My personal study reflection.") &&
+      !backPersonalRawJson.includes("Geneva note on no condemnation.") &&
+      !backPersonalRawJson.includes("Read-only") &&
+      !backPersonalRawJson.includes('"readonly":"true"'),
+    "Switching back to My notes solo restores editable study.leaf in Raw while keeping switcher bar for loaded files",
+  );
+  const noLayersJson = JSON.stringify(App.view({ ...backToPersonal, layers: [] }, {}));
+  assert(
+    !noLayersJson.includes("leaf-switcher-bar"),
+    "When no extra .leaf files are loaded, Reader renders zero extra leaf-switcher-bar chrome",
   );
 
   // VaultHydrated with pendingOpenLayer (Landing Open in Reader handoff) boots into solo view

@@ -1059,6 +1059,84 @@ export function renderPendingImportBar(
   );
 }
 
+export function renderLeafSwitcherBar(
+  h: Html.H<Msg>,
+  model: Model,
+  opts: { readonly inRaw: boolean },
+) {
+  if (model.layers.length === 0) return null;
+  const enabledLayers = model.layers.filter((l) => l.enabled);
+  const effectivePrimary = model.primaryEnabled || enabledLayers.length === 0;
+  const activeCount = (effectivePrimary ? 1 : 0) + enabledLayers.length;
+  const isPrimarySolo = enabledLayers.length === 0;
+
+  return h.div
+    .class("leaf-switcher-bar", opts.inRaw && "is-raw")
+    .attr("role", "region")
+    .attr("aria-label", "Active .leaf files")
+    .children(
+      h.div
+        .class("leaf-toggle-chips")
+        .attr("role", "group")
+        .attr("aria-label", "Toggle .leaf files in view")
+        .children(
+          h.button
+            .key("ltog:__primary__")
+            .class("leaf-toggle-chip", effectivePrimary && "is-on")
+            .attr("type", "button")
+            .attr("aria-pressed", effectivePrimary ? "true" : "false")
+            .attr(
+              "title",
+              isPrimarySolo
+                ? "Your personal study.leaf (active)"
+                : effectivePrimary
+                  ? "Click to hide study.leaf · double-click to view solo"
+                  : "Click to include study.leaf · double-click to view solo",
+            )
+            .on("click", Msg.TogglePrimaryOverlay())
+            .on("dblclick", Msg.ViewLeafSolo({ id: PRIMARY_LEAF_ID }))
+            .children(
+              effectivePrimary ? icon(h, I.check, 11) : null,
+              h.span.class("leaf-toggle-chip-label").children("My notes"),
+            ),
+          ...model.layers.map((layer) =>
+            h.button
+              .key(`ltog:${layer.id}`)
+              .class("leaf-toggle-chip", layer.enabled && "is-on")
+              .attr("type", "button")
+              .attr("aria-pressed", layer.enabled ? "true" : "false")
+              .attr(
+                "title",
+                layer.enabled
+                  ? `Click to turn off ${layer.name} · double-click to view solo`
+                  : `Click to include ${layer.name} · double-click to view solo`,
+              )
+              .on("click", Msg.ToggleLayer({ id: layer.id }))
+              .on("dblclick", Msg.ViewLeafSolo({ id: layer.id }))
+              .children(
+                layer.enabled ? icon(h, I.check, 11) : null,
+                h.span.class("leaf-toggle-chip-label is-mono").children(layer.name),
+              ),
+          ),
+        ),
+      opts.inRaw && !isPrimarySolo
+        ? h.div.class("leaf-switcher-right").children(
+            h.span
+              .class("leaf-switcher-status")
+              .children(activeCount > 1 ? `Merged (${activeCount}) · read-only` : "Read-only"),
+            h.button
+              .class("leaf-edit-primary-btn")
+              .attr("type", "button")
+              .attr("title", "Switch to study.leaf solo so you can edit directly")
+              .on("click", Msg.ViewLeafSolo({ id: PRIMARY_LEAF_ID }))
+              .children("Edit study.leaf"),
+          )
+        : !opts.inRaw && activeCount > 1
+          ? h.span.class("leaf-switcher-status").children(`Merged (${activeCount})`)
+          : null,
+    );
+}
+
 export function renderLayersBar(h: Html.H<Msg>, model: Model) {
   if (model.layers.length === 0) return null;
   const enabledLayers = model.layers.filter((l) => l.enabled);

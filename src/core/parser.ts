@@ -402,6 +402,25 @@ export function extractBookScript(source: string, bookOrChapterRef: string): Cha
   return json ? (JSON.parse(json) as ChapterScriptSlice) : { text: "", lineMap: [], blockCount: 0 };
 }
 
+export function composeActiveRawScript(
+  files: ReadonlyArray<{ readonly name: string; readonly source: string }>,
+  scopeKind: "all" | "chapter" | "book" | "query",
+  scopeRef: string,
+  activeTranslation: "BSB" | "KJV" = "BSB",
+  order: "recent" | "canonical" | "chronological" = "recent",
+): ChapterScriptSlice {
+  const json = callMutation({
+    op: "composeActiveRawScript",
+    source: "",
+    files,
+    scopeKind,
+    scopeRef,
+    activeTranslation,
+    order,
+  });
+  return json ? (JSON.parse(json) as ChapterScriptSlice) : { text: "", lineMap: [], blockCount: 0 };
+}
+
 export function spliceChapterScript(
   fullSource: string,
   chapterRef: string,

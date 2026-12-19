@@ -2149,7 +2149,7 @@ by human:dylan
         XCTAssertEqual(store.layers[0].name, "geneva-rom.leaf")
         XCTAssertTrue(store.layers[0].enabled)
         XCTAssertFalse(store.primaryEnabled, "Opening a library .leaf solo must turn off personal notes")
-        XCTAssertTrue(store.isViewingSoloSeparateLeaf)
+        XCTAssertFalse(store.isPrimaryEffectivelyEnabled)
         XCTAssertEqual(store.source, personalSource, "Opening a separate .leaf must never mutate study.leaf")
         let soloNotes = store.mergedDoc.artifacts.compactMap { a -> NoteArtifact? in
             if case .note(let n) = a { return n } else { return nil }
@@ -2157,17 +2157,33 @@ by human:dylan
         XCTAssertEqual(soloNotes.count, 1)
         XCTAssertEqual(soloNotes[0].sourceFile, "geneva-rom.leaf", "Solo commentary notes must remain read-only via sourceFile")
         XCTAssertFalse(soloNotes.contains(where: { $0.text.contains("Personal reflection") }))
+        XCTAssertFalse(store.isPrimarySolo)
+
+        // Raw view for solo commentary shows ONLY that commentary's .leaf (never study.leaf)
+        let soloRawChapter = store.composeActiveRawSlice(scopeKind: "chapter", scopeRef: "ROM.8")
+        XCTAssertTrue(soloRawChapter.text.contains("No condemnation."))
+        XCTAssertFalse(soloRawChapter.text.contains("Personal reflection."))
+        let soloRawAll = store.composeActiveRawSlice(scopeKind: nil, scopeRef: nil)
+        XCTAssertTrue(soloRawAll.text.contains("Geneva — Romans"))
+        XCTAssertFalse(soloRawAll.text.contains("Personal reflection."))
 
         // Ephemeral joined overlay: toggle personal notes ON alongside Geneva
         store.togglePrimaryOverlay()
         XCTAssertTrue(store.primaryEnabled)
-        XCTAssertTrue(store.isViewingSeparateOrOverlay)
-        XCTAssertFalse(store.isViewingSoloSeparateLeaf)
+        XCTAssertTrue(store.isPrimaryEffectivelyEnabled)
+        XCTAssertFalse(store.isPrimarySolo)
         let joinedNotes = store.mergedDoc.artifacts.compactMap { a -> NoteArtifact? in
             if case .note(let n) = a { return n } else { return nil }
         }
         XCTAssertTrue(joinedNotes.contains(where: { $0.text.contains("Personal reflection") }))
         XCTAssertTrue(joinedNotes.contains(where: { $0.text.contains("No condemnation") }))
+
+        // Raw view with multiple .leaf files toggled ON renders ONE merged .leaf file preserving blame
+        let mergedRawChapter = store.composeActiveRawSlice(scopeKind: "chapter", scopeRef: "ROM.8")
+        XCTAssertTrue(mergedRawChapter.text.contains("Personal reflection."))
+        XCTAssertTrue(mergedRawChapter.text.contains("No condemnation."))
+        XCTAssertTrue(mergedRawChapter.text.contains("source:geneva"))
+        XCTAssertEqual(store.source, personalSource, "Composing merged Raw view must never mutate study.leaf")
 
         // Opening a book-specific commentary solo while reading Romans jumps to its first chapter
         let catenaText = "title \"Catena Aurea — Matthew\"\nv11n eng\nby source:catena\n\n@MAT.5.3\n  note:\n    Poor in spirit.\n"
@@ -2182,11 +2198,11 @@ by human:dylan
         XCTAssertTrue(store.enabledLayers.isEmpty)
 
         // Re-opening same filename updates in place without duplicating
-        store.mountLibraryLayer(filename: "geneva-rom.leaf", label: "Geneva 1599 — Romans", source: leafText)
+        store.openLibraryLeaf(filename: "geneva-rom.leaf", label: "Geneva 1599 — Romans", source: leafText)
         XCTAssertEqual(store.layers.count, 2)
         store.viewLeafSolo(id: ReaderStore.primaryLeafID)
         XCTAssertTrue(store.primaryEnabled)
-        XCTAssertFalse(store.isViewingSeparateOrOverlay)
+        XCTAssertTrue(store.isPrimarySolo)
 
         // Deferred sheet handoff opens .library cleanly
         store.openPanel = .controls

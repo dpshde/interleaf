@@ -110,12 +110,59 @@ final class ReaderStore {
         primaryEnabled || enabledLayers.isEmpty
     }
 
-    var isViewingSeparateOrOverlay: Bool {
-        !isPrimaryEffectivelyEnabled || !enabledLayers.isEmpty
+    var isPrimarySolo: Bool {
+        enabledLayers.isEmpty
     }
 
-    var isViewingSoloSeparateLeaf: Bool {
-        !isPrimaryEffectivelyEnabled && enabledLayers.count == 1
+    var activeLeafFiles: [(name: String, source: String)] {
+        var files: [(name: String, source: String)] = []
+        if isPrimaryEffectivelyEnabled {
+            files.append((Self.primaryFileName, source))
+        }
+        for l in enabledLayers {
+            files.append((l.name, l.source))
+        }
+        return files
+    }
+
+    private struct ActiveRawCacheKey: Equatable {
+        let workspaceRevision: Int
+        let scopeKind: String
+        let scopeRef: String
+        let translation: BibleTranslation
+        let orderMode: OrderMode
+    }
+
+    @ObservationIgnored private var cachedActiveRawKey: ActiveRawCacheKey?
+    @ObservationIgnored private var cachedActiveRawSlice: InterleafFFI.ScopedSliceResponse = InterleafFFI.ScopedSliceResponse(text: "", lineMap: [], blockCount: 0)
+
+    /// Memoized thin wrapper over single-source-of-truth Rust `composeActiveRawScript`.
+    func composeActiveRawSlice(scopeKind: String?, scopeRef: String?) -> InterleafFFI.ScopedSliceResponse {
+        let resolvedKind = scopeKind ?? "all"
+        let resolvedRef = scopeRef ?? ""
+        let key = ActiveRawCacheKey(
+            workspaceRevision: workspaceRevision,
+            scopeKind: resolvedKind,
+            scopeRef: resolvedRef,
+            translation: translation,
+            orderMode: orderMode
+        )
+        if cachedActiveRawKey == key {
+            return cachedActiveRawSlice
+        }
+        if resolvedKind == "query" {
+            InterleafFFI.ensureCorpusSynced(corpus.verses)
+        }
+        let slice = LeafMutations.composeActiveRawScript(
+            files: activeLeafFiles,
+            scopeKind: resolvedKind,
+            scopeRef: resolvedRef,
+            translation: translation,
+            orderMode: orderMode
+        )
+        cachedActiveRawKey = key
+        cachedActiveRawSlice = slice
+        return slice
     }
     var commits: [StudyCommit] = []
 
@@ -1096,6 +1143,11 @@ final class ReaderStore {
 
     @discardableResult
     func formatSource() -> Bool {
+        guard isPrimarySolo else {
+            InterleafHaptics.soft()
+            showToast("Switch to My notes solo to format study.leaf")
+            return false
+        }
         let preserveLines = primaryDoc.diagnostics.contains(where: { $0.severity == "error" }) || Self.hasEmptyRefBlock(source)
         let formatted = preserveLines
             ? InterleafFFI.formatDocument(source)
@@ -1115,6 +1167,10 @@ final class ReaderStore {
 
     func applyOrder(_ mode: OrderMode) {
         orderMode = mode
+        guard isPrimarySolo else {
+            InterleafHaptics.select()
+            return
+        }
         let hasErrors = primaryDoc.diagnostics.contains(where: { $0.severity == "error" }) || Self.hasEmptyRefBlock(source)
         guard !hasErrors else {
             InterleafHaptics.select()
@@ -1623,11 +1679,6 @@ final class ReaderStore {
         }
         InterleafHaptics.success()
         showToast(overlay ? "Overlaid \(name)" : "Viewing \(name)")
-    }
-
-    /// Backwards-compatible wrapper that opens a library `.leaf` as its own clean page view.
-    func mountLibraryLayer(filename: String, label: String, source rawSource: String) {
-        openLibraryLeaf(filename: filename, label: label, source: rawSource, overlay: false)
     }
 
     /// Switches the Reader to view a single `.leaf` solo (`primaryLeafID` for personal `study.leaf`,

@@ -1925,4 +1925,74 @@ rule "Tag Romans 8 marks"
         assert_eq!(bad_slice.block_count, 0);
         assert!(bad_slice.text.is_empty());
     }
+
+    #[test]
+    fn compose_active_raw_script_solo_and_merged() {
+        let personal = "title \"Personal\"\nv11n eng\nby human:dylan\n\n@ROM.8.1\n  note:\n    Personal reflection.\n\n@PSA.23.1\n  mark gold\n";
+        let geneva = "title \"Geneva\"\nv11n eng\nby source:geneva\n\n@ROM.8.1\n  note:\n    Geneva commentary.\n";
+
+        // 1. Solo separate commentary in chapter & all scopes excludes personal notes
+        let solo_files = vec![LeafSourceFile {
+            name: "geneva.leaf".into(),
+            source: geneva.into(),
+        }];
+        let solo_chap = mutations::compose_active_raw_script_with_corpus(
+            &solo_files,
+            "chapter",
+            "ROM.8",
+            "BSB",
+            OrderMode::Canonical,
+            None,
+        );
+        assert_eq!(solo_chap.block_count, 1);
+        assert!(solo_chap.text.contains("Geneva commentary."));
+        assert!(!solo_chap.text.contains("Personal reflection."));
+
+        let solo_all = mutations::compose_active_raw_script_with_corpus(
+            &solo_files,
+            "all",
+            "",
+            "BSB",
+            OrderMode::Canonical,
+            None,
+        );
+        assert_eq!(solo_all.text, geneva);
+
+        // 2. Merged multiple files in chapter scope preserves source:geneva blame & excludes PSA.23.1
+        let merged_files = vec![
+            LeafSourceFile {
+                name: "study.leaf".into(),
+                source: personal.into(),
+            },
+            LeafSourceFile {
+                name: "geneva.leaf".into(),
+                source: geneva.into(),
+            },
+        ];
+        let merged_chap = mutations::compose_active_raw_script_with_corpus(
+            &merged_files,
+            "chapter",
+            "ROM.8",
+            "BSB",
+            OrderMode::Canonical,
+            None,
+        );
+        assert_eq!(merged_chap.block_count, 1);
+        assert!(merged_chap.text.contains("Personal reflection."));
+        assert!(merged_chap.text.contains("Geneva commentary."));
+        assert!(merged_chap.text.contains("source:geneva"));
+        assert!(!merged_chap.text.contains("@PSA.23.1"));
+
+        // 3. Non-matching chapter returns empty cleanly
+        let empty = mutations::compose_active_raw_script_with_corpus(
+            &merged_files,
+            "chapter",
+            "JHN.1",
+            "BSB",
+            OrderMode::Canonical,
+            None,
+        );
+        assert_eq!(empty.block_count, 0);
+        assert!(empty.text.is_empty());
+    }
 }

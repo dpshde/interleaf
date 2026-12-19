@@ -9857,73 +9857,118 @@ body.is-dock-dragging * {
   color: var(--ink);
 }
 
-/* Calm Reader-top bar shown only when viewing a separate .leaf solo or an ephemeral overlay */
-.leaf-view-ribbon {
+/* Unified .leaf toggle bar (Reader + Raw): click chips to toggle ON/OFF (merged), or pick Solo */
+.leaf-switcher-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 8px 12px;
   margin: 0 0 22px;
-  padding: 9px 13px;
+  padding: 8px 11px;
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   background: var(--subtle);
   font-family: var(--font-ui);
 }
 
-.leaf-view-ribbon-info {
-  display: flex;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: 4px 8px;
-  min-width: 0;
-  flex: 1 1 200px;
+.leaf-switcher-bar.is-raw {
+  width: 100%;
+  max-width: 780px;
+  margin: 0 auto 12px;
+  box-sizing: border-box;
 }
 
-.leaf-view-ribbon-mode {
-  font-size: 10.5px;
-  font-weight: 700;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
-  color: var(--accent-ink);
-}
-
-.leaf-view-ribbon-name {
-  font-family: var(--font-mono);
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--ink);
-  overflow-wrap: anywhere;
-}
-
-.leaf-view-ribbon-sub {
-  font-size: 12px;
-  color: var(--ink-faint);
-}
-
-.leaf-view-ribbon-actions {
+.leaf-toggle-chips {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
+  min-width: 0;
+  flex: 1 1 200px;
 }
 
-.leaf-view-ribbon-actions .drop-pill {
+.leaf-toggle-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  max-width: 220px;
+  padding: 0 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--bg);
+  color: var(--ink-soft);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.leaf-toggle-chip:hover {
+  background: var(--hover);
   color: var(--ink);
-  border-color: var(--border-strong);
 }
 
-.leaf-view-ribbon-actions .drop-pill.is-active {
-  background: var(--accent);
-  color: var(--bg);
+.leaf-toggle-chip.is-on {
   border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-weight: 600;
 }
 
-.leaf-view-ribbon-actions .drop-pill.is-active:hover {
-  background: var(--accent-deep);
-  border-color: var(--accent-deep);
-  color: var(--bg);
+.leaf-toggle-chip-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.leaf-toggle-chip-label.is-mono {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+
+.leaf-switcher-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+
+.leaf-switcher-status {
+  font-size: 11.5px;
+  color: var(--ink-faint);
+  white-space: nowrap;
+}
+
+.leaf-edit-primary-btn {
+  height: 26px;
+  padding: 0 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--bg);
+  color: var(--accent-ink);
+  font-family: var(--font-ui);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.leaf-edit-primary-btn:hover {
+  background: var(--hover);
+}
+
+.code-raw-layer.is-readonly {
+  caret-color: transparent;
+}
+
+.code-stage.is-plain-large .code-raw-layer {
+  position: relative;
+  color: var(--ink);
+  -webkit-text-fill-color: var(--ink);
+  min-height: 70vh;
 }
 
 .file-drop-scrim {
@@ -10564,7 +10609,7 @@ body.is-dock-dragging * {
   .omni-backdrop,
   .sel-dock,
   .migration-ribbon,
-  .leaf-view-ribbon,
+  .leaf-switcher-bar,
   .popover,
   .popover-backdrop,
   .file-drop-scrim,

@@ -51,7 +51,6 @@ import {
   VERSE_BY_REF,
 } from "./demo-provider";
 import { sanitizeLayerFilename } from "./core/github-sync";
-import { PRIMARY_LEAF_ID } from "./core/leaf-merge";
 import { parseDocument, type NoteArtifact, type ReadArtifact } from "./core/parser";
 import { isUnverifiedAi } from "./core/omnibox-clauses";
 import { getStudyTools } from "./study-tools-loader";
@@ -90,6 +89,7 @@ import {
   renderScriptDrawer,
   scriptDrawerHandlers,
 } from "./app/script-drawer";
+import { renderLeafSwitcherBar } from "./app/script-import-export";
 import { renderSyncHistoryTab, syncHandlers } from "./app/sync";
 import { engraverHandlers, renderEngraverModal } from "./app/engraver-modal";
 import { loadSavedEngraveOptions } from "./engrave/model";
@@ -1306,87 +1306,40 @@ export const App = AppDef.make({
         : null,
 
       h.main.class("book-main").children(
-        (() => {
-          const activeLayers = model.layers.filter((l) => l.enabled);
-          const effectivePrimary = model.primaryEnabled || activeLayers.length === 0;
-          const showingSeparateOrOverlay = !effectivePrimary || activeLayers.length > 0;
-          if (showingSeparateOrOverlay) {
-            const isSoloSeparate = !effectivePrimary && activeLayers.length === 1;
-            const joinedParts = [
-              ...(effectivePrimary ? ["My notes"] : []),
-              ...activeLayers.map((l) => l.name),
-            ];
-            return h.div
-              .class("leaf-view-ribbon")
-              .attr("role", "status")
-              .children(
-                h.div.class("leaf-view-ribbon-info").children(
-                  h.span.class("leaf-view-ribbon-mode").children(isSoloSeparate ? "Viewing" : "Overlay"),
-                  h.span
-                    .class("leaf-view-ribbon-name")
-                    .children(isSoloSeparate ? activeLayers[0].name : joinedParts.join(" + ")),
-                  isSoloSeparate
-                    ? h.span.class("leaf-view-ribbon-sub").children("Personal notes off")
-                    : null,
+        model.layers.length > 0
+          ? renderLeafSwitcherBar(h, model, { inRaw: false })
+          : !model.welcomeDismissed &&
+              !model.accountUserId &&
+              PRESETS.some((p) => p.id === model.presetId)
+            ? h.div.class("migration-ribbon").children(
+                h.span.class("migration-ribbon-text").children(
+                  "Sample study · Drop a Logos, YouVersion, or Obsidian export anywhere to start locally",
                 ),
-                h.div.class("leaf-view-ribbon-actions").children(
+                h.div.class("migration-ribbon-actions").children(
                   h.button
-                    .class("drop-pill", !effectivePrimary && "is-active")
+                    .class("drop-pill is-active")
                     .attr("type", "button")
-                    .attr(
-                      "title",
-                      effectivePrimary
-                        ? "Turn off personal notes to view only the open .leaf"
-                        : "Ephemerally overlay your personal study.leaf alongside this view",
-                    )
-                    .on("click", Msg.TogglePrimaryOverlay())
-                    .children(effectivePrimary ? "Hide my notes" : "+ Overlay my notes"),
+                    .on("click", Msg.AccountStartSignIn())
+                    .children("Sign in with route.bible"),
                   h.button
                     .class("drop-pill")
                     .attr("type", "button")
-                    .attr("title", "Return to your personal study.leaf solo")
-                    .on("click", Msg.ViewLeafSolo({ id: PRIMARY_LEAF_ID }))
-                    .children("My notes"),
+                    .on("click", Msg.ImportLeaf())
+                    .children("Import study…"),
+                  h.button
+                    .class("drop-pill")
+                    .attr("type", "button")
+                    .on("click", Msg.StartBlankStudy())
+                    .children("Start blank"),
+                  h.button
+                    .class("migration-dismiss-btn")
+                    .attr("type", "button")
+                    .attr("aria-label", "Dismiss sample study bar")
+                    .on("click", Msg.DismissWelcome())
+                    .children(icon(h, I.close, 13)),
                 ),
-              );
-          }
-
-          if (
-            !model.welcomeDismissed &&
-            !model.accountUserId &&
-            PRESETS.some((p) => p.id === model.presetId)
-          ) {
-            return h.div.class("migration-ribbon").children(
-              h.span.class("migration-ribbon-text").children(
-                "Sample study · Drop a Logos, YouVersion, or Obsidian export anywhere to start locally",
-              ),
-              h.div.class("migration-ribbon-actions").children(
-                h.button
-                  .class("drop-pill is-active")
-                  .attr("type", "button")
-                  .on("click", Msg.AccountStartSignIn())
-                  .children("Sign in with route.bible"),
-                h.button
-                  .class("drop-pill")
-                  .attr("type", "button")
-                  .on("click", Msg.ImportLeaf())
-                  .children("Import study…"),
-                h.button
-                  .class("drop-pill")
-                  .attr("type", "button")
-                  .on("click", Msg.StartBlankStudy())
-                  .children("Start blank"),
-                h.button
-                  .class("migration-dismiss-btn")
-                  .attr("type", "button")
-                  .attr("aria-label", "Dismiss sample study bar")
-                  .on("click", Msg.DismissWelcome())
-                  .children(icon(h, I.close, 13)),
-              ),
-            );
-          }
-          return null;
-        })(),
+              )
+            : null,
 
         prevChap
           ? h.div

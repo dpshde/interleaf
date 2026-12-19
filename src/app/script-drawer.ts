@@ -51,6 +51,7 @@ import {
   type OverlayLayer,
   persistCmd,
   persistSourceCmds,
+  RAW_HIGHLIGHT_CHAR_LIMIT,
   RawTopRef,
   renderIntelliSensePopover,
   renderTextWithAtRefs,
@@ -61,12 +62,14 @@ import {
 import {
   activeSavedView,
   commitSourceChange,
+  composeActiveRawSlice,
   currentBookCode,
   currentBookName,
   extractScopedScript,
   getActiveEditorText,
   hasEmptyRefBlock,
   intelliSenseScope,
+  isPrimarySoloRaw,
   lineStartOffset,
   resolveChapterSliceLineMap,
   scopeDraftKey,
@@ -98,6 +101,7 @@ import {
   renderExportTab,
   renderImportErrorBar,
   renderLayersBar,
+  renderLeafSwitcherBar,
   renderLibraryImportBar,
   renderMergeTab,
   renderPasteImportBar,
@@ -605,6 +609,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
     );
   },
   EditorInput: ($, { value, cursor }) => {
+    if (!isPrimarySoloRaw($.model)) return $.model;
     resetRawEscape();
     const tools = getStudyTools();
     const isScoped = $.model.scriptScope !== "all";
@@ -757,6 +762,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       editorCompleteIndex: 0,
     }).run(HtmlCommand.blur(ScriptEditorRef, () => Msg.Noop())),
   EditorCompleteTrigger: ($) => {
+    if (!isPrimarySoloRaw($.model)) return $.model;
     const tools = getStudyTools();
     const activeText = getActiveEditorText($.model);
     const scriptCtx = buildScriptCompleteContext(
@@ -812,6 +818,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
     }).run(ScrollActiveIntelliSenseItem.make());
   },
   EditorCompleteAccept: ($, { index }) => {
+    if (!isPrimarySoloRaw($.model)) return $.model;
     const tools = getStudyTools();
     const activeText = getActiveEditorText($.model);
     const scriptCtx = buildScriptCompleteContext(
@@ -930,6 +937,11 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
           ...(url !== null ? { rawRefHover: null } : {}),
         }),
   FormatSource: ($) => {
+    if (!isPrimarySoloRaw($.model)) {
+      return $.evolve({
+        rawFormatNotice: "Read-only view — switch to My notes solo to format study.leaf",
+      }).run(FlashRawFormatNotice.make().pipe(Command.map(() => Msg.ClearRawFormatNotice())));
+    }
     try {
       const parsed = parseDocument($.model.source);
       const preserveLines =
@@ -952,6 +964,14 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
   ClearRawFormatNotice: ($) => $.evolve({ rawFormatNotice: null }),
   ApplyOrder: ($, { mode }) => {
     const fromOmni = $.model.openPanel === "omni";
+    if (!isPrimarySoloRaw($.model)) {
+      const nextPatch = {
+        orderMode: mode,
+        openPanel: fromOmni || $.model.openPanel === "order" ? ("none" as const) : $.model.openPanel,
+        ...(fromOmni ? { viewMode: "raw" as const } : {}),
+      };
+      return $.evolve(nextPatch).run(persistCmd({ ...$.model, ...nextPatch }));
+    }
     try {
       const parsed = parseDocument($.model.source);
       const preserveLines = parsed.diagnostics.some((d) => d.severity === "error") || hasEmptyRefBlock($.model.source);
@@ -977,6 +997,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
 
 export interface ScriptDrawerState {
   readonly isScriptSourceOpen: boolean;
+  readonly isReadOnly: boolean;
   readonly activeEditorText: string;
   readonly chapterLineMap: readonly (number | null)[] | null;
   readonly sliceBlockCount: number;
@@ -995,6 +1016,22 @@ export function computeScriptDrawerState(
 ): ScriptDrawerState {
   const { primaryDoc, allTags, allPlans, errorCount } = ws;
   const isScriptSourceOpen = model.viewMode === "raw";
+  const isReadOnly = !isPrimarySoloRaw(model);
+  if (isScriptSourceOpen && isReadOnly) {
+    const composed = composeActiveRawSlice(model);
+    return {
+      isScriptSourceOpen,
+      isReadOnly: true,
+      activeEditorText: composed.text,
+      chapterLineMap: null,
+      sliceBlockCount: composed.blockCount,
+      activeFullLine: undefined,
+      primaryGuided: [],
+      suggestionCount: 0,
+      editorIntelliSense: { context: "none", label: "", items: [] },
+      needsCanonicalFormat: false,
+    };
+  }
   const viewQuery = model.scriptScope === "view" ? (activeSavedView(model)?.query ?? null) : null;
   const chapterSlice =
     isScriptSourceOpen && model.scriptScope !== "all"
@@ -1041,6 +1078,7 @@ export function computeScriptDrawerState(
     : false;
   return {
     isScriptSourceOpen,
+    isReadOnly: false,
     activeEditorText,
     chapterLineMap,
     sliceBlockCount: chapterSlice?.blockCount ?? 0,
@@ -1075,10 +1113,13 @@ export function renderRawTopPill(h: Html.H<Msg>, model: Model, needsCanonicalFor
   const sortHasDir = Boolean(activeSortGroup.ascMode);
   const activeSortLabel = sortIsAsc ? "Oldest" : activeSortGroup.label;
 
+  const isReadOnly = !isPrimarySoloRaw(model);
   const fmtShortcut = formatShortcutCombo("alt+shift+f");
-  const fmtTitle = needsCanonicalFormat
-    ? `Format .leaf indentation & order (${fmtShortcut})`
-    : `Already formatted — indentation & order are canonical (${fmtShortcut})`;
+  const fmtTitle = isReadOnly
+    ? "Read-only view — switch to My notes solo to format study.leaf"
+    : needsCanonicalFormat
+      ? `Format .leaf indentation & order (${fmtShortcut})`
+      : `Already formatted — indentation & order are canonical (${fmtShortcut})`;
 
   return h.div
     .class("raw-pill-dock", (scopeOpen || orderOpen) && "has-popover")
@@ -1141,9 +1182,10 @@ export function renderRawTopPill(h: Html.H<Msg>, model: Model, needsCanonicalFor
         h.button
           .class(
             "raw-pill-trigger raw-fmt-btn",
-            needsCanonicalFormat ? "is-dirty" : "is-clean",
+            !isReadOnly && (needsCanonicalFormat ? "is-dirty" : "is-clean"),
           )
           .attr("type", "button")
+          .attr("disabled", isReadOnly ? "true" : undefined)
           .attr("aria-label", fmtTitle)
           .attr("title", fmtTitle)
           .on("click", Msg.FormatSource())
@@ -1285,7 +1327,8 @@ function renderRawEditorBody(
         )
       : fullGuideLines;
   const guideKey = guideLines.size > 0 ? Array.from(guideLines).sort((a, b) => a - b).join(",") : "";
-  const tokenLines = getCachedScriptTokens(activeEditorText, tools);
+  const isLargePlain = activeEditorText.length > RAW_HIGHLIGHT_CHAR_LIMIT;
+  const tokenLines = isLargePlain ? [] : getCachedScriptTokens(activeEditorText, tools);
   // Only show syntax hits for finished lines (never flag the line the user is actively typing on)
   const visibleGuided = (
     origToSliceLine !== null
@@ -1384,24 +1427,28 @@ function renderRawEditorBody(
         h.div
           .class(
             "code-stage",
+            isLargePlain && "is-plain-large",
             hasMultiCursor && "has-multi-cursor",
             (modActiveRef !== null || modActiveUrl !== null) && "is-ref-mod-link",
           )
           .children(
-          lineMatchesByLine || lineCursorsByLine
-            ? renderCodeHighlightLayer(
-                h,
-                tokenLines,
-                guideKey,
-                modActiveRef,
-                modActiveUrl,
-                lineMatchesByLine,
-                lineCursorsByLine,
-              )
-            : h.lazy(renderCodeHighlightLayer, tokenLines, guideKey, modActiveRef, modActiveUrl),
+          isLargePlain
+            ? null
+            : lineMatchesByLine || lineCursorsByLine
+              ? renderCodeHighlightLayer(
+                  h,
+                  tokenLines,
+                  guideKey,
+                  modActiveRef,
+                  modActiveUrl,
+                  lineMatchesByLine,
+                  lineCursorsByLine,
+                )
+              : h.lazy(renderCodeHighlightLayer, tokenLines, guideKey, modActiveRef, modActiveUrl),
           h.textarea
             .ref(ScriptEditorRef)
-            .class("code-raw-layer")
+            .class("code-raw-layer", state.isReadOnly && "is-readonly")
+            .attr("readonly", state.isReadOnly ? "true" : undefined)
             .attr("spellcheck", "false")
             .attr("autocomplete", "off")
             .attr("autocorrect", "off")
@@ -1409,17 +1456,27 @@ function renderRawEditorBody(
             .attr("enterkeyhint", "enter")
             .attr(
               "placeholder",
-              model.scriptScope === "chapter"
-                ? `No annotations in ${humanRefLabel(model.currentChapter)} yet — type @${model.currentChapter}.1 or press Ctrl+Space`
-                : model.scriptScope === "book"
-                  ? `No annotations in ${currentBookName(model.currentChapter)} yet — type @${currentBookCode(model.currentChapter)} or press Ctrl+Space`
-                  : model.scriptScope === "view"
-                    ? `No annotations match "${activeSavedView(model)?.query ?? ""}" yet — switch to All or edit the query`
-                    : undefined,
+              state.isReadOnly
+                ? model.scriptScope === "chapter"
+                  ? `No entries in ${humanRefLabel(model.currentChapter)} for the active .leaf files — switch scope to All or toggle another file`
+                  : model.scriptScope === "book"
+                    ? `No entries in ${currentBookName(model.currentChapter)} for the active .leaf files — switch scope to All or toggle another file`
+                    : model.scriptScope === "view"
+                      ? `No entries match "${activeSavedView(model)?.query ?? ""}" in the active .leaf files`
+                      : "Active .leaf view is empty"
+                : model.scriptScope === "chapter"
+                  ? `No annotations in ${humanRefLabel(model.currentChapter)} yet — type @${model.currentChapter}.1 or press Ctrl+Space`
+                  : model.scriptScope === "book"
+                    ? `No annotations in ${currentBookName(model.currentChapter)} yet — type @${currentBookCode(model.currentChapter)} or press Ctrl+Space`
+                    : model.scriptScope === "view"
+                      ? `No annotations match "${activeSavedView(model)?.query ?? ""}" yet — switch to All or edit the query`
+                      : undefined,
             )
             .value(activeEditorText)
             .on("input", ({ value, selectionStart }) =>
-              Msg.EditorInput({ value, cursor: selectionStart ?? value.length }),
+              state.isReadOnly
+                ? undefined
+                : Msg.EditorInput({ value, cursor: selectionStart ?? value.length }),
             )
             .on("focus", Msg.EditorFocusChanged({ focused: true }))
             .on("blur", Msg.EditorFocusChanged({ focused: false }))
@@ -1537,6 +1594,12 @@ function renderRawEditorBody(
                   ((mod && !alt && (low === "g" || code === "KeyG")) || (key === "F3" && !mod && !alt))
                 ) {
                   return Msg.StepScriptFindMatch({ delta: shift ? -1 : 1 });
+                }
+
+                // In read-only separate/merged .leaf views, allow navigation/copy/find only
+                if (state.isReadOnly) {
+                  if (key === "Escape") return repeat ? undefined : Msg.RawEscape({});
+                  return undefined;
                 }
 
                 // VS Code multi-cursor spawning shortcuts
@@ -1827,9 +1890,10 @@ export function renderRawWorkspace(
 ) {
   if (model.viewMode !== "raw") return null;
   return h.main
-    .class("raw-main")
+    .class("raw-main", model.layers.length > 0 && "has-leaf-switcher")
     .attr("aria-label", "Raw .leaf source")
     .children(
+      renderLeafSwitcherBar(h, model, { inRaw: true }),
       h.div.class("raw-editor-host").children(renderRawEditorBody(h, model, tools, state)),
       renderRawRefHoverPopover(h, model),
     );

@@ -1421,7 +1421,10 @@ let cachedScriptTokSource = "";
 let cachedScriptTokTools: StudyTools | null = null;
 let cachedScriptTokens: ReadonlyArray<readonly HighlightToken[]> = [];
 
+export const RAW_HIGHLIGHT_CHAR_LIMIT = 250_000;
+
 export function getCachedScriptTokens(text: string, tools: StudyTools | null): ReadonlyArray<readonly HighlightToken[]> {
+  if (text.length > RAW_HIGHLIGHT_CHAR_LIMIT) return [];
   if (text === cachedScriptTokSource && tools === cachedScriptTokTools) {
     return cachedScriptTokens;
   }

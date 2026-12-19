@@ -212,9 +212,9 @@ struct ReaderStreamView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    // Calm Reader-top bar shown only when viewing a separate .leaf solo or an ephemeral overlay
-                    if store.isViewingSeparateOrOverlay {
-                        leafViewRibbon(palette: p)
+                    // Unified .leaf file toggle bar shown whenever extra .leaf files are loaded
+                    if !store.layers.isEmpty {
+                        LeafFileSwitcherBar(store: store, palette: p, inRaw: false)
                             .padding(.bottom, 16)
                     }
 
@@ -374,81 +374,6 @@ struct ReaderStreamView: View {
                 shouldAllow: { !snapMetrics.isDecelerating && dragAnchorRef == nil },
                 onSwipe: { handleHorizontalSwipe(forward: false) }
             )
-        )
-    }
-
-    @ViewBuilder
-    private func leafViewRibbon(palette p: ThemePalette) -> some View {
-        let enabled = store.enabledLayers
-        let effectivePrimary = store.isPrimaryEffectivelyEnabled
-        let isSolo = store.isViewingSoloSeparateLeaf
-        let joinedNames = (effectivePrimary ? ["My notes"] : []) + enabled.map(\.name)
-
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(isSolo ? "VIEWING" : "OVERLAY")
-                    .font(InterleafFonts.ui(10.5, weight: .bold))
-                    .tracking(0.5)
-                    .foregroundStyle(p.accentInk)
-                Text(isSolo ? (enabled.first?.name ?? "") : joinedNames.joined(separator: " + "))
-                    .font(InterleafFonts.mono(12, weight: .semibold))
-                    .foregroundStyle(p.ink)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                if isSolo {
-                    Text("· Personal notes off")
-                        .font(InterleafFonts.ui(11.5))
-                        .foregroundStyle(p.inkFaint)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 0)
-            }
-
-            HStack(spacing: 8) {
-                Button {
-                    store.togglePrimaryOverlay()
-                } label: {
-                    Text(effectivePrimary ? "Hide my notes" : "+ Overlay my notes")
-                        .font(InterleafFonts.ui(12, weight: .semibold))
-                        .foregroundStyle(effectivePrimary ? p.ink : p.bg)
-                        .padding(.horizontal, 10)
-                        .frame(height: 30)
-                        .background(
-                            effectivePrimary ? p.bg : p.accent,
-                            in: RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .stroke(effectivePrimary ? p.borderStrong : p.accent, lineWidth: 1)
-                        )
-                }
-                .buttonStyle(.plain)
-
-                Button {
-                    store.viewLeafSolo(id: ReaderStore.primaryLeafID)
-                } label: {
-                    Text("My notes")
-                        .font(InterleafFonts.ui(12, weight: .semibold))
-                        .foregroundStyle(p.ink)
-                        .padding(.horizontal, 10)
-                        .frame(height: 30)
-                        .background(p.bg, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .stroke(p.borderStrong, lineWidth: 1)
-                        )
-                }
-                .buttonStyle(.plain)
-
-                Spacer(minLength: 0)
-            }
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .background(p.subtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .stroke(p.border, lineWidth: 1)
         )
     }
 

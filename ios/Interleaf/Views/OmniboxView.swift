@@ -1022,8 +1022,7 @@ struct OmniboxView: View {
         let effectiveQuery: String? = parseStructuredQuery(raw) != nil ? raw : InterleafFFI.liftQuery(raw)
         if let queryText = effectiveQuery {
             InterleafFFI.ensureCorpusSynced(store.corpus.verses)
-            var files: [(name: String, source: String)] = [("study.leaf", store.source)]
-            for l in store.layers where l.enabled { files.append((l.name, l.source)) }
+            let files = store.activeLeafFiles
             let coreRes = InterleafFFI.evaluateQuery(
                 queryText,
                 files: files,

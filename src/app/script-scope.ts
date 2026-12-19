@@ -1,5 +1,6 @@
 import { BOOK_BY_CODE } from "../core/bible";
 import {
+  composeActiveRawScript,
   extractBookScript,
   extractChapterScript,
   extractQueryScript,
@@ -15,7 +16,10 @@ import {
   type AppUpdate,
   appendCommitIfChanged,
   type Model,
+  type OrderModeVal,
+  type OverlayLayer,
   persistSourceCmds,
+  PRIMARY_FILE_NAME,
   type SavedQueryView,
   type ScriptScope,
 } from "./def";
@@ -143,7 +147,89 @@ export function spliceScopedScript(
     : spliceChapterScript(source, currentChapter, value);
 }
 
+export function isPrimarySoloRaw(model: Pick<Model, "layers">): boolean {
+  return !model.layers.some((l) => l.enabled);
+}
+
+let cachedActiveRawKey: {
+  readonly source: string;
+  readonly primaryEnabled: boolean;
+  readonly layers: readonly OverlayLayer[];
+  readonly scriptScope: ScriptScope;
+  readonly currentChapter: string;
+  readonly viewQuery: string;
+  readonly translation: "BSB" | "KJV";
+  readonly orderMode: OrderModeVal;
+} | null = null;
+let cachedActiveRawVal: { readonly text: string; readonly blockCount: number } = { text: "", blockCount: 0 };
+
+/**
+ * Memoized thin wrapper over single-source-of-truth Rust `composeActiveRawScript`
+ * for viewing a separate `.leaf` solo or 2+ toggled-on `.leaf` files as one merged `.leaf`.
+ */
+export function composeActiveRawSlice(
+  model: Pick<
+    Model,
+    | "source"
+    | "primaryEnabled"
+    | "layers"
+    | "scriptScope"
+    | "currentChapter"
+    | "savedViews"
+    | "activeViewId"
+    | "translation"
+    | "orderMode"
+  >,
+): { readonly text: string; readonly blockCount: number } {
+  const viewQuery = model.scriptScope === "view" ? (activeSavedView(model)?.query ?? "") : "";
+  if (
+    cachedActiveRawKey &&
+    cachedActiveRawKey.source === model.source &&
+    cachedActiveRawKey.primaryEnabled === model.primaryEnabled &&
+    cachedActiveRawKey.layers === model.layers &&
+    cachedActiveRawKey.scriptScope === model.scriptScope &&
+    cachedActiveRawKey.currentChapter === model.currentChapter &&
+    cachedActiveRawKey.viewQuery === viewQuery &&
+    cachedActiveRawKey.translation === model.translation &&
+    cachedActiveRawKey.orderMode === model.orderMode
+  ) {
+    return cachedActiveRawVal;
+  }
+
+  const enabledLayers = model.layers.filter((l) => l.enabled);
+  const effectivePrimary = model.primaryEnabled || enabledLayers.length === 0;
+  const files = [
+    ...(effectivePrimary ? [{ name: PRIMARY_FILE_NAME, source: model.source }] : []),
+    ...enabledLayers.map((l) => ({ name: l.name, source: l.source })),
+  ];
+  const scopeKind = model.scriptScope === "view" ? "query" : model.scriptScope;
+  const scopeRef =
+    model.scriptScope === "all"
+      ? ""
+      : model.scriptScope === "view"
+        ? viewQuery
+        : model.currentChapter;
+  const slice = composeActiveRawScript(files, scopeKind, scopeRef, model.translation, model.orderMode);
+  const result = { text: slice.text, blockCount: slice.blockCount };
+
+  cachedActiveRawKey = {
+    source: model.source,
+    primaryEnabled: model.primaryEnabled,
+    layers: model.layers,
+    scriptScope: model.scriptScope,
+    currentChapter: model.currentChapter,
+    viewQuery,
+    translation: model.translation,
+    orderMode: model.orderMode,
+  };
+  cachedActiveRawVal = result;
+  return result;
+}
+
 export function getActiveEditorText(model: Model, precomputedSlice?: string): string {
+  if (!isPrimarySoloRaw(model)) {
+    return precomputedSlice ?? composeActiveRawSlice(model).text;
+  }
   if (model.scriptScope === "all") return model.source;
   const viewQuery = model.scriptScope === "view" ? (activeSavedView(model)?.query ?? null) : null;
   const key = scopeDraftKey(model.scriptScope, model.currentChapter, viewQuery);

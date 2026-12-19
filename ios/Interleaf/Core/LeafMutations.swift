@@ -330,6 +330,30 @@ enum LeafMutations {
         return slice
     }
 
+    static func composeActiveRawScript(
+        files: [(name: String, source: String)],
+        scopeKind: String,
+        scopeRef: String,
+        translation: BibleTranslation = .bsb,
+        orderMode: OrderMode = .recent
+    ) -> InterleafFFI.ScopedSliceResponse {
+        let json = InterleafFFI.applyMutation([
+            "op": "composeActiveRawScript",
+            "source": "",
+            "files": files.map { ["name": $0.name, "source": $0.source] },
+            "scopeKind": scopeKind,
+            "scopeRef": scopeRef,
+            "activeTranslation": translation.rawValue,
+            "order": orderMode.rawValue,
+        ])
+        guard let data = json.data(using: .utf8),
+              let slice = try? decoder.decode(InterleafFFI.ScopedSliceResponse.self, from: data)
+        else {
+            return InterleafFFI.ScopedSliceResponse(text: "", lineMap: [], blockCount: 0)
+        }
+        return slice
+    }
+
     static func spliceChapterScript(fullSource: String, chapterRef: String, editedChapterText: String) -> String {
         spliceScopedScript(fullSource: fullSource, scopeKind: "chapter", scopeRef: chapterRef, editedText: editedChapterText)
     }

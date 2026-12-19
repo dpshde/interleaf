@@ -1,6 +1,125 @@
 import SwiftUI
 import UIKit
 
+/// Unified `.leaf` toggle bar shared by Reader and Raw `.leaf` workspace whenever extra `.leaf`
+/// files are loaded: tap any file chip to toggle it ON/OFF (merged live across Reader & Raw),
+/// or long-press a chip to view it separately.
+struct LeafFileSwitcherBar: View {
+    @Bindable var store: ReaderStore
+    let palette: ThemePalette
+    let inRaw: Bool
+
+    var body: some View {
+        let p = palette
+        let enabled = store.enabledLayers
+        let effectivePrimary = store.isPrimaryEffectivelyEnabled
+        let activeCount = (effectivePrimary ? 1 : 0) + enabled.count
+        let isPrimarySolo = store.isPrimarySolo
+
+        VStack(alignment: .leading, spacing: 6) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    Button {
+                        store.togglePrimaryOverlay()
+                    } label: {
+                        HStack(spacing: 4) {
+                            if effectivePrimary {
+                                Image(systemName: "checkmark")
+                                    .font(.system(size: 10, weight: .bold))
+                            }
+                            Text("My notes")
+                                .font(InterleafFonts.ui(12, weight: effectivePrimary ? .semibold : .medium))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(effectivePrimary ? p.accentInk : p.inkSoft)
+                        .padding(.horizontal, 9)
+                        .frame(height: 28)
+                        .background(
+                            effectivePrimary ? p.accentSoft : p.bg,
+                            in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .stroke(effectivePrimary ? p.accent : p.borderStrong, lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .contextMenu {
+                        Button("View My notes separately") {
+                            store.viewLeafSolo(id: ReaderStore.primaryLeafID)
+                        }
+                    }
+
+                    ForEach(store.layers) { layer in
+                        Button {
+                            store.toggleLayer(layer.id)
+                        } label: {
+                            HStack(spacing: 4) {
+                                if layer.enabled {
+                                    Image(systemName: "checkmark")
+                                        .font(.system(size: 10, weight: .bold))
+                                }
+                                Text(layer.name)
+                                    .font(InterleafFonts.mono(11.5, weight: layer.enabled ? .semibold : .medium))
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                            }
+                            .foregroundStyle(layer.enabled ? p.accentInk : p.inkSoft)
+                            .padding(.horizontal, 9)
+                            .frame(height: 28)
+                            .background(
+                                layer.enabled ? p.accentSoft : p.bg,
+                                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .stroke(layer.enabled ? p.accent : p.borderStrong, lineWidth: 1)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .contextMenu {
+                            Button("View \(layer.name) separately") {
+                                store.viewLeafSolo(id: layer.id)
+                            }
+                            Button("Remove \(layer.name)", role: .destructive) {
+                                store.removeLayer(layer.id)
+                            }
+                        }
+                    }
+                }
+            }
+
+            if inRaw && !isPrimarySolo {
+                HStack(spacing: 8) {
+                    Text(activeCount > 1 ? "Merged (\(activeCount)) · read-only" : "Read-only")
+                        .font(InterleafFonts.ui(11))
+                        .foregroundStyle(p.inkFaint)
+                    Spacer(minLength: 0)
+                    Button("Edit study.leaf") {
+                        store.viewLeafSolo(id: ReaderStore.primaryLeafID)
+                    }
+                    .font(InterleafFonts.ui(11.5, weight: .semibold))
+                    .foregroundStyle(p.accentInk)
+                    .buttonStyle(.plain)
+                }
+            } else if !inRaw && activeCount > 1 {
+                Text("Merged (\(activeCount))")
+                    .font(InterleafFonts.ui(11))
+                    .foregroundStyle(p.inkFaint)
+            }
+        }
+        .padding(.horizontal, inRaw ? 16 : 11)
+        .padding(.vertical, 8)
+        .background(p.subtle, in: RoundedRectangle(cornerRadius: inRaw ? 0 : 10, style: .continuous))
+        .overlay {
+            if !inRaw {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .stroke(p.border, lineWidth: 1)
+            }
+        }
+    }
+}
+
 /// Layer 0B — Full-page Raw `.leaf` Workspace (alternates cleanly with Reader via the Liquid Glass FAB),
 /// with live deterministic syntax highlighting, chapter vs full-file scope, block ordering, canonical format,
 /// and live diagnostics tray with 1-tap repair actions.
@@ -48,7 +167,8 @@ struct RawWorkspaceView: View {
 
     var body: some View {
         let p = store.palette
-        let diags = store.primaryDoc.diagnostics
+        let isReadOnly = !store.isPrimarySolo
+        let diags = isReadOnly ? [] : store.primaryDoc.diagnostics
 
         VStack(spacing: 0) {
             // Top Raw Toolbar — flat Paper & Ink hairline controls matching DESIGN.md (no glossy glass on opaque bars)
@@ -200,20 +320,25 @@ struct RawWorkspaceView: View {
                 Spacer(minLength: 4)
 
                 // Quiet borderless utility actions (Find, self-describing Format, and Docs)
-                let needsFormat = store.needsCanonicalFormat
+                let needsFormat = !isReadOnly && store.needsCanonicalFormat
                 HStack(spacing: 2) {
                     Button {
                         InterleafHaptics.tap()
                         findOpen.toggle()
                         if findOpen {
-                            store.rawScope = .all
+                            if !isReadOnly {
+                                store.rawScope = .all
+                            } else {
+                                findReplaceExpanded = false
+                            }
                             findNotice = nil
                             editorBridge.resignFirstResponder()
                             activeFindField = .query
                             findQueryFocusToken += 1
+                            let searchText = currentActiveText()
                             if !findQuery.isEmpty {
                                 let res = ScriptFindReplaceEngine.findAll(
-                                    in: store.source,
+                                    in: searchText,
                                     query: findQuery,
                                     caseSensitive: findCaseSensitive,
                                     wholeWord: findWholeWord,
@@ -256,6 +381,7 @@ struct RawWorkspaceView: View {
                                 .lineLimit(1)
                         }
                         .foregroundStyle(needsFormat ? p.accentInk : p.inkSoft)
+                        .opacity(isReadOnly ? 0.42 : 1.0)
                         .padding(.horizontal, 8)
                         .frame(height: 32)
                         .background(
@@ -265,11 +391,14 @@ struct RawWorkspaceView: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(RawHeaderIconButtonStyle(pressedFill: p.hover))
+                    .disabled(isReadOnly)
                     .fixedSize(horizontal: true, vertical: false)
                     .accessibilityLabel(
-                        needsFormat
-                            ? "Format .leaf indentation and order"
-                            : "Already formatted — tap to verify indentation and order"
+                        isReadOnly
+                            ? "Read-only view — switch to My notes solo to format"
+                            : needsFormat
+                                ? "Format .leaf indentation and order"
+                                : "Already formatted — tap to verify indentation and order"
                     )
 
                     Button {
@@ -294,7 +423,13 @@ struct RawWorkspaceView: View {
 
             Rectangle().fill(p.border).frame(height: 1).zIndex(10)
 
-            let activeText = store.rawScope == .all ? store.source : chapterDraft
+            if !store.layers.isEmpty {
+                LeafFileSwitcherBar(store: store, palette: p, inRaw: true)
+                    .zIndex(10)
+                Rectangle().fill(p.border).frame(height: 1).zIndex(10)
+            }
+
+            let activeText = currentActiveText()
             let findResult = findOpen && !findQuery.isEmpty
                 ? ScriptFindReplaceEngine.findAll(
                     in: activeText,
@@ -374,7 +509,7 @@ struct RawWorkspaceView: View {
                 return prefix
             }()
             let intelliSense: LeafIntelliSenseResult = {
-                guard keyboardVisible && activeFindField == nil else {
+                guard !isReadOnly && keyboardVisible && activeFindField == nil else {
                     return LeafIntelliSenseResult(context: "idle", label: "", items: [])
                 }
                 var verseTexts: [String: String] = [:]
@@ -421,6 +556,18 @@ struct RawWorkspaceView: View {
                 ? LeafHighlighter.urlAtUTF16Offset(cursorUTF16, in: activeText)
                 : nil
             let editorPlaceholder: String = {
+                if isReadOnly {
+                    switch store.rawScope {
+                    case .chapter:
+                        return "No entries in \(chapterLabel) for the active .leaf files — switch scope to All or toggle another file"
+                    case .book:
+                        return "No entries in \(bookLabel) for the active .leaf files — switch scope to All or toggle another file"
+                    case .view:
+                        return "No entries match \"\(activeView?.query ?? "")\" in the active .leaf files"
+                    case .all:
+                        return "Active .leaf view is empty"
+                    }
+                }
                 switch store.rawScope {
                 case .chapter:
                     return "No annotations in \(chapterLabel) yet — tap to type @\(store.currentChapter).1 or switch view"
@@ -445,7 +592,8 @@ struct RawWorkspaceView: View {
                     palette: p,
                     placeholder: editorPlaceholder,
                     keyboardVisible: keyboardVisible,
-                    initialScrollToBottom: store.orderMode == .recent,
+                    isEditable: !isReadOnly,
+                    initialScrollToBottom: !isReadOnly && store.orderMode == .recent,
                     bridge: editorBridge,
                     findMatches: findOpen ? findResult.matches : [],
                     findActiveIndex: safeFindIdx,
@@ -552,11 +700,32 @@ struct RawWorkspaceView: View {
         .onChange(of: store.activeViewId) { _, _ in
             syncChapterDraft(force: true)
         }
-        .onChange(of: store.source) { _, newVal in
-            if newVal != lastSyncedSource && newVal != editorBridge.lastLocalSource {
+        .onChange(of: store.workspaceRevision) { _, _ in
+            if !store.isPrimarySolo {
+                findReplaceExpanded = false
+                syncChapterDraft(force: true)
+            } else if lastSyncedScopeKey.hasPrefix("composed:") {
                 syncChapterDraft(force: true)
             }
         }
+        .onChange(of: store.orderMode) { _, _ in
+            if !store.isPrimarySolo {
+                syncChapterDraft(force: true)
+            }
+        }
+        .onChange(of: store.source) { _, newVal in
+            if store.isPrimarySolo && newVal != lastSyncedSource && newVal != editorBridge.lastLocalSource {
+                syncChapterDraft(force: true)
+            }
+        }
+    }
+
+    private func currentActiveText() -> String {
+        if !store.isPrimarySolo {
+            let params = activeScopeParams()
+            return store.composeActiveRawSlice(scopeKind: params?.kind, scopeRef: params?.ref).text
+        }
+        return store.rawScope == .all ? store.source : chapterDraft
     }
 
     private func activeScopeParams() -> (kind: String, ref: String)? {
@@ -602,7 +771,7 @@ struct RawWorkspaceView: View {
         if findOpen && !findQuery.isEmpty {
             findActiveIndex = 0
             findNotice = nil
-            let nextText = store.rawScope == .all ? store.source : chapterDraft
+            let nextText = currentActiveText()
             let res = ScriptFindReplaceEngine.findAll(
                 in: nextText,
                 query: findQuery,
@@ -620,9 +789,10 @@ struct RawWorkspaceView: View {
     private var activeTextBinding: Binding<String> {
         Binding(
             get: {
-                store.rawScope == .all ? store.source : chapterDraft
+                currentActiveText()
             },
             set: { newValue in
+                guard store.isPrimarySolo else { return }
                 jumpedDiagLine = nil
                 if !store.isAccountWorkspace {
                     store.presetId = "saved"
@@ -670,6 +840,16 @@ struct RawWorkspaceView: View {
     }
 
     private func syncChapterDraft(force: Bool) {
+        if !store.isPrimarySolo {
+            let params = activeScopeParams()
+            let composed = store.composeActiveRawSlice(scopeKind: params?.kind, scopeRef: params?.ref)
+            chapterDraft = composed.text
+            chapterLineMap = []
+            sliceBlockCount = composed.blockCount
+            chapterBaseSource = ""
+            lastSyncedScopeKey = "composed:\(currentScopeKey()):\(store.workspaceRevision):\(store.orderMode.rawValue)"
+            return
+        }
         let scopeKey = currentScopeKey()
         if force || scopeKey != lastSyncedScopeKey || store.source != lastSyncedSource {
             if let params = activeScopeParams() {
@@ -705,8 +885,8 @@ struct RawWorkspaceView: View {
     }
 
     private func jumpForOrderMode(_ mode: OrderMode) {
-        let text = store.rawScope == .all ? store.source : chapterDraft
-        if mode == .recent {
+        let text = currentActiveText()
+        if store.isPrimarySolo && mode == .recent {
             cursorUTF16 = (text as NSString).length
             editorBridge.requestScrollToBottom()
         } else {
@@ -1049,19 +1229,24 @@ struct RawWorkspaceView: View {
             return "\(activeIdx + 1)/\(count)"
         }()
 
+        let canReplace = store.isPrimarySolo
+        let showReplace = canReplace && findReplaceExpanded
+
         HStack(alignment: .top, spacing: 6) {
-            Button {
-                InterleafHaptics.tap()
-                findReplaceExpanded.toggle()
-            } label: {
-                Image(systemName: findReplaceExpanded ? "chevron.down" : "chevron.right")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(p.inkSoft)
-                    .frame(width: 28, height: 32)
-                    .contentShape(Rectangle())
+            if canReplace {
+                Button {
+                    InterleafHaptics.tap()
+                    findReplaceExpanded.toggle()
+                } label: {
+                    Image(systemName: showReplace ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(p.inkSoft)
+                        .frame(width: 28, height: 32)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(showReplace ? "Hide replace" : "Show replace")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(findReplaceExpanded ? "Hide replace" : "Show replace")
 
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
@@ -1162,7 +1347,7 @@ struct RawWorkspaceView: View {
                     .disabled(count == 0)
                 }
 
-                if findReplaceExpanded {
+                if showReplace {
                     HStack(spacing: 6) {
                         RawFindTextField(
                             placeholder: findUseRegex ? "Replace ($1, \\n)" : "Replace (e.g. human:dylan)",
@@ -2578,6 +2763,7 @@ struct LeafSyntaxEditor: UIViewRepresentable {
     let palette: ThemePalette
     let placeholder: String
     let keyboardVisible: Bool
+    var isEditable: Bool = true
     var initialScrollToBottom: Bool = false
     var bridge: LeafEditorBridge? = nil
     var findMatches: [NSRange] = []
@@ -2677,6 +2863,8 @@ struct LeafSyntaxEditor: UIViewRepresentable {
         tv.spellCheckingType = .no
         tv.keyboardDismissMode = .interactive
         tv.alwaysBounceVertical = true
+        tv.isEditable = isEditable
+        tv.isSelectable = true
         tv.contentInsetAdjustmentBehavior = .never
         tv.textContainerInset = UIEdgeInsets(top: 16, left: 16, bottom: 148, right: 16)
         tv.verticalScrollIndicatorInsets = UIEdgeInsets(top: 0, left: 0, bottom: 96, right: 0)
@@ -2716,6 +2904,13 @@ struct LeafSyntaxEditor: UIViewRepresentable {
         }
         if tv.backgroundColor != palette.uiBg { tv.backgroundColor = palette.uiBg }
         if tv.tintColor != palette.uiAccent { tv.tintColor = palette.uiAccent }
+        if tv.isEditable != isEditable {
+            tv.isEditable = isEditable
+            tv.isSelectable = true
+            if !isEditable && tv.isFirstResponder {
+                tv.resignFirstResponder()
+            }
+        }
 
         let desiredInset = UIEdgeInsets(top: 16, left: 16, bottom: keyboardVisible ? 20 : 148, right: 16)
         if tv.textContainerInset != desiredInset {
