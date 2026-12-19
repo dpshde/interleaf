@@ -69,8 +69,15 @@ export type DockEdge = typeof DockEdge.Type;
 export const ScriptTab = Schema.Literals(["source", "export", "history", "ir", "spec", "merge"]);
 export type ScriptTab = typeof ScriptTab.Type;
 
-export const ScriptScope = Schema.Literals(["chapter", "book", "all"]);
+export const ScriptScope = Schema.Literals(["chapter", "book", "all", "view"]);
 export type ScriptScope = typeof ScriptScope.Type;
+
+export const SavedQueryViewSchema = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  query: Schema.String,
+});
+export type SavedQueryView = typeof SavedQueryViewSchema.Type;
 
 export const ChapterEditorDraft = Schema.Struct({
   chapter: Schema.String,
@@ -265,6 +272,8 @@ export const Model = Schema.Struct({
   chapterPickerBook: Schema.NullOr(Schema.String),
   scriptTab: ScriptTab,
   scriptScope: ScriptScope,
+  savedViews: Schema.Array(SavedQueryViewSchema),
+  activeViewId: Schema.NullOr(Schema.String),
   chapterEditorDraft: Schema.NullOr(ChapterEditorDraft),
   // Contiguous verse range drag-selection ("ROM.8.1" -> "ROM.8.4") & native phrase selection
   selAnchor: Schema.NullOr(Schema.String),
@@ -292,6 +301,8 @@ export const Model = Schema.Struct({
   omniCompleteOpen: Schema.Boolean,
   omniCompleteIndex: Schema.Number,
   omniHistory: Schema.Array(Schema.String),
+  omniSaveViewOpen: Schema.Boolean,
+  omniSaveViewName: Schema.String,
   navBackStack: Schema.Array(
     Schema.Struct({
       chapter: Schema.String,
@@ -515,6 +526,11 @@ export const Msg = UiSchema.TaggedEnum({
   OmniCustomClauseValue: { oldClause: Schema.String, field: Schema.String, op: Schema.String },
   OmniSetGroupBy: { groupBy: Schema.NullOr(Schema.String) },
   OmniPinAsRule: { style: Schema.String },
+  OmniToggleSaveView: { query: Schema.String },
+  OmniSaveViewNameInput: { value: Schema.String },
+  OmniSaveView: { name: Schema.String, query: Schema.String, openInRaw: Schema.optional(Schema.Boolean) },
+  OmniDeleteSavedView: { id: Schema.String },
+  OpenSavedViewInRaw: { id: Schema.String },
   // Strict blame verification, deletion & gentle syntax fixes
   VerifyLine: { line: Schema.Number },
   DeleteLines: { startLine: Schema.Number, endLine: Schema.Number },
@@ -879,6 +895,7 @@ export const InlineInputRef = Html.ref("DockInlineInput", "textarea");
 export const OmniInputRef = Html.ref("OmniBoxInput", "input");
 export const OmniRowRef = Html.ref("OmniBoxRow", "div");
 export const FilterSearchRef = Html.ref("OmniFilterSearchInput", "input");
+export const SaveViewNameRef = Html.ref("OmniSaveViewNameInput", "input");
 export const ScriptEditorRef = Html.ref("ScriptSourceEditor", "textarea");
 export const FindInputRef = Html.ref("RawFindInput", "input");
 export const ReplaceInputRef = Html.ref("RawReplaceInput", "input");
@@ -1039,6 +1056,10 @@ export const I = {
     "M197.58,129.06l-51.61-19-19-51.65a15.92,15.92,0,0,0-29.88,0L78.07,110l-51.65,19a15.92,15.92,0,0,0,0,29.88L78,178l19,51.62a15.92,15.92,0,0,0,29.88,0l19-51.61,51.65-19a15.92,15.92,0,0,0,0-29.88ZM140.39,163a15.87,15.87,0,0,0-9.43,9.43l-19,51.46L93,172.39A15.87,15.87,0,0,0,83.61,163h0L32.15,144l51.46-19A15.87,15.87,0,0,0,93,115.61l19-51.46,19,51.46a15.87,15.87,0,0,0,9.43,9.43l51.46,19ZM144,40a8,8,0,0,1,8-8h16V16a8,8,0,0,1,16,0V32h16a8,8,0,0,1,0,16H184V64a8,8,0,0,1-16,0V48H152A8,8,0,0,1,144,40ZM248,88a8,8,0,0,1-8,8h-8v8a8,8,0,0,1-16,0V96h-8a8,8,0,0,1,0-16h8V72a8,8,0,0,1,16,0v8h8A8,8,0,0,1,248,88Z",
   format:
     "M40,64a8,8,0,0,1,8-8H176a8,8,0,0,1,0,16H48A8,8,0,0,1,40,64Zm48,52H208a8,8,0,0,0,0-16H88a8,8,0,0,0,0,16Zm0,44h88a8,8,0,0,0,0-16H88a8,8,0,0,0,0,16ZM144,188H48a8,8,0,0,0,0,16h96a8,8,0,0,0,0-16Z",
+  bookmark:
+    "M184,32H72A16,16,0,0,0,56,48V224a8,8,0,0,0,12.24,6.78L128,193.43l59.77,37.35A8,8,0,0,0,200,224V48A16,16,0,0,0,184,32Zm0,177.57-51.77-32.35a8,8,0,0,0-8.48,0L72,209.57V48H184Z",
+  bookmarkFill:
+    "M184,32H72A16,16,0,0,0,56,48V224a8,8,0,0,0,12.24,6.78L128,193.43l59.77,37.35A8,8,0,0,0,200,224V48A16,16,0,0,0,184,32Z",
   sun:
     "M120,40V16a8,8,0,0,1,16,0V40a8,8,0,0,1-16,0Zm72,88a64,64,0,1,1-64-64A64.07,64.07,0,0,1,192,128Zm-16,0a48,48,0,1,0-48,48A48.05,48.05,0,0,0,176,128ZM58.34,69.66A8,8,0,0,0,69.66,58.34l-16-16A8,8,0,0,0,42.34,53.66Zm0,116.68-16,16a8,8,0,0,0,11.32,11.32l16-16a8,8,0,0,0-11.32-11.32ZM192,72a8,8,0,0,0,5.66-2.34l16-16a8,8,0,0,0-11.32-11.32l-16,16A8,8,0,0,0,192,72Zm5.66,114.34a8,8,0,0,0-11.32,11.32l16,16a8,8,0,0,0,11.32-11.32ZM48,128a8,8,0,0,0-8-8H16a8,8,0,0,0,0,16H40A8,8,0,0,0,48,128Zm80,80a8,8,0,0,0-8,8v24a8,8,0,0,0,16,0V216A8,8,0,0,0,128,208Zm112-88H216a8,8,0,0,0,0,16h24a8,8,0,0,0,0-16Z",
   moon:
@@ -1892,6 +1913,7 @@ export function persistCmd(m: {
   readonly authorId: string;
   readonly keybindings?: Readonly<Record<string, string>>;
   readonly omniHistory?: readonly string[];
+  readonly savedViews?: readonly SavedQueryView[];
 }) {
   return SaveWorkspace.make({
     source: m.source,
@@ -1909,7 +1931,26 @@ export function persistCmd(m: {
     authorId: m.authorId,
     ...(m.keybindings && Object.keys(m.keybindings).length > 0 ? { keybindings: { ...m.keybindings } } : {}),
     ...(m.omniHistory && m.omniHistory.length > 0 ? { omniHistory: [...m.omniHistory] } : {}),
+    ...(m.savedViews ? { savedViews: m.savedViews.map((v) => ({ id: v.id, name: v.name, query: v.query })) } : {}),
   });
+}
+
+export function suggestSavedViewName(query: string): string {
+  const q = query.trim();
+  if (!q) return "Saved view";
+  const tagOnly = q.match(/^(?:(?:artifacts|notes|marks|xrefs)\s+where\s+)?(?:tag\s*=\s*)?(#[A-Za-z0-9_-]+)$/i);
+  if (tagOnly) return tagOnly[1];
+  if (/by\s*=\s*ai:\*/i.test(q) && /verified\s*=\s*none/i.test(q)) return "Unverified AI";
+  const strongs = q.match(/strongs\s*=\s*([GH]\d{1,5})/i) ?? q.match(/^([GH]\d{1,5})$/i);
+  if (strongs) return strongs[1].toUpperCase();
+  const targetMatch = q.match(/^(notes|marks|xrefs|reads|chains|verses|chapters|artifacts)\s+where\s+(.+)$/i);
+  if (targetMatch) {
+    const tgt = targetMatch[1].charAt(0).toUpperCase() + targetMatch[1].slice(1).toLowerCase();
+    const body = targetMatch[2].replace(/\btag\s*=\s*/gi, "").trim();
+    const label = `${tgt}: ${body}`;
+    return label.length <= 28 ? label : `${label.slice(0, 27)}…`;
+  }
+  return q.length <= 28 ? q : `${q.slice(0, 27)}…`;
 }
 
 export function loadBooksForChapters(chapters: readonly string[], translation: Translation): AppCmd[] {

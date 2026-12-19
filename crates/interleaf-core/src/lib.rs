@@ -33,10 +33,11 @@ pub use mutations::{
     append_ref_to_chain, apply_diagnostic_fix, apply_diagnostic_fix_dated, apply_gui_mark,
     apply_gui_mark_dated,
     apply_gui_phrase_mark, apply_gui_phrase_mark_dated, apply_gui_read, apply_gui_xref,
-    apply_gui_xref_dated, apply_mutation_json, apply_rule, batch_apply_lines, chain_hops_to_json,
-    chains_containing_verse, delete_lines, extract_scoped_script, insert_into_ref_block,
+    apply_gui_xref_dated, apply_mutation_json, apply_mutation_json_with_corpus, apply_rule,
+    batch_apply_lines, chain_hops_to_json, chains_containing_verse, delete_lines,
+    extract_scoped_script, extract_scoped_script_with_corpus, insert_into_ref_block,
     passage_touch_history, sanitize_author_slug, set_gui_xref_direction, splice_scoped_script,
-    split_trailing_bracket,
+    splice_scoped_script_with_corpus, split_trailing_bracket,
     resolve_natural_date, stamp_statement_line_date, touch_history_to_json, update_human_header_actor, update_note_lines,
     verify_line, ChainHop, ScopedScriptSlice, TouchEvent,
 };
@@ -1853,5 +1854,75 @@ rule "Tag Romans 8 marks"
         assert!(n5.contains("  note: [date 2025-12-14]\n"), "`note: [date Dec 14, 2025]` converts (got:\n{n5})");
         let n6 = stamp_statement_line_date(&n5, 9, "2026-12-18");
         assert_eq!(n6, n5, "note body prose containing 'yesterday' and 'Dec 14' must never be altered");
+    }
+
+    #[test]
+    fn query_scoped_script_extract_and_splice_round_trip() {
+        let src = concat!(
+            "title \"Study\"\n",
+            "v11n eng\n",
+            "by human:dylan\n\n",
+            "@GEN.1.1\n",
+            "  mark gold #creation\n",
+            "  note: #grace\n",
+            "    Creation begins in grace.\n\n",
+            "@PSA.23.1\n",
+            "  mark blue #shepherd\n\n",
+            "@ROM.8.1\n",
+            "  mark blue #justification [by ai:claude]\n",
+            "  note: #grace\n",
+            "    No condemnation.\n\n",
+            "chain \"Redemption\" [rel fulfills]\n",
+            "  GEN.3.15 -> ROM.8.1\n",
+        );
+
+        // 1. Structured note/tag query extracts full matching @REF blocks with accurate line map
+        let grace = extract_scoped_script(src, "query", "notes where tag = #grace");
+        assert_eq!(grace.block_count, 2);
+        assert!(grace.text.contains("@GEN.1.1") && grace.text.contains("@ROM.8.1"));
+        assert!(!grace.text.contains("@PSA.23.1") && !grace.text.contains("chain \"Redemption\""));
+        assert_eq!(grace.line_map.first().copied().flatten(), Some(5));
+
+        // 2. 2-way splice preserves untouched blocks (Header, @PSA.23.1, chain) while updating matched blocks
+        let base = splice_scoped_script(src, "query", "notes where tag = #grace", "");
+        assert!(base.contains("title \"Study\"") && base.contains("@PSA.23.1") && base.contains("chain \"Redemption\""));
+        assert!(!base.contains("@GEN.1.1") && !base.contains("@ROM.8.1"));
+        let edited = grace.text.replace("No condemnation.", "Zero condemnation in Christ.");
+        let spliced = splice_scoped_script(&base, "query", "notes where tag = #grace", &edited);
+        assert!(spliced.contains("@PSA.23.1") && spliced.contains("Zero condemnation in Christ.") && spliced.contains("chain \"Redemption\""));
+
+        // 3. Targetless shorthand (`by = ai:* and verified = none`) and bare `#tag` shorthand
+        let ai_slice = extract_scoped_script(src, "query", "by = ai:* and verified = none");
+        assert_eq!(ai_slice.block_count, 1);
+        assert!(ai_slice.text.contains("@ROM.8.1"));
+
+        let tag_slice = extract_scoped_script(src, "query", "#shepherd");
+        assert_eq!(tag_slice.block_count, 1);
+        assert!(tag_slice.text.contains("@PSA.23.1"));
+
+        // 4. Chain query extracts matching chain block
+        let chain_slice = extract_scoped_script(src, "query", "chains where rel = fulfills");
+        assert_eq!(chain_slice.block_count, 1);
+        assert!(chain_slice.text.contains("chain \"Redemption\""));
+
+        // 5. Corpus-backed Strong's query (`G4151`) matches overlapping @REF blocks
+        let corpus = CorpusIndex::from_verses(vec![CorpusVerse {
+            ref_str: "ROM.8.1".into(),
+            text: "Therefore there is now no condemnation".into(),
+            translations: vec![],
+            strongs: vec!["G2631".into()],
+            entities: vec![],
+        }]);
+        let strongs_slice = extract_scoped_script_with_corpus(src, "query", "G2631", "BSB", Some(&corpus));
+        assert_eq!(strongs_slice.block_count, 1);
+        assert!(strongs_slice.text.contains("@ROM.8.1"));
+
+        // 6. Invalid or non-matching query returns empty slice safely
+        let empty_slice = extract_scoped_script(src, "query", "notes where #nonexistent");
+        assert_eq!(empty_slice.block_count, 0);
+        assert!(empty_slice.text.is_empty());
+        let bad_slice = extract_scoped_script(src, "query", "bogus_field = 123");
+        assert_eq!(bad_slice.block_count, 0);
+        assert!(bad_slice.text.is_empty());
     }
 }

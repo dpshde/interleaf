@@ -16,7 +16,7 @@ import {
   OrderWithWasm,
   ScrollRawToBottom,
 } from "../storage";
-import { extractScopedScript, hasEmptyRefBlock } from "./script-scope";
+import { activeSavedView, extractScopedScript, hasEmptyRefBlock } from "./script-scope";
 import { applyShortcutOverride, type ShortcutId } from "../core/shortcuts";
 import { makeBlankLeafSource } from "../core/github-sync";
 import { orderDocument } from "../core/workspace";
@@ -117,6 +117,8 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
       recordingShortcutId: null,
       omniIndex: 0,
       omniCompleteOpen: false,
+      omniSaveViewOpen: false,
+      omniSaveViewName: "",
       filterPickerOpen: false,
       filterSearch: "",
     });
@@ -171,17 +173,19 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
       }
       const nextScope = scope ?? $.model.scriptScope;
       const scopeChanged = nextScope !== $.model.scriptScope;
+      const viewQuery = nextScope === "view" ? (activeSavedView($.model)?.query ?? null) : null;
+      const effectiveScope = nextScope === "view" && !viewQuery ? ("all" as const) : nextScope;
       const activeText =
-        nextScope === "all"
+        effectiveScope === "all"
           ? nextSource
-          : extractScopedScript(nextSource, nextScope, $.model.currentChapter).text;
+          : extractScopedScript(nextSource, effectiveScope, $.model.currentChapter, viewQuery, $.model.translation).text;
       const jumpBottom = $.model.orderMode === "recent";
       if (jumpBottom) {
         cmds.push(ScrollRawToBottom.make({ smooth: false, focus: true }));
       }
       const step = $.evolve({
         viewMode: "raw",
-        scriptScope: nextScope,
+        scriptScope: effectiveScope,
         pillHidden: false,
         source: nextSource,
         chapterEditorDraft: nextSource !== $.model.source || scopeChanged ? null : $.model.chapterEditorDraft,
@@ -252,6 +256,8 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
       selFocus: $.model.openPanel === "none" ? null : $.model.selFocus,
       isDragging: false,
       omniCompleteOpen: false,
+      omniSaveViewOpen: false,
+      omniSaveViewName: "",
       filterPickerOpen: false,
       filterSearch: "",
       editorCompleteOpen: false,

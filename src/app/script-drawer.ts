@@ -59,12 +59,14 @@ import {
   type ScriptScope,
 } from "./def";
 import {
+  activeSavedView,
   commitSourceChange,
   currentBookCode,
   currentBookName,
   extractScopedScript,
   getActiveEditorText,
   hasEmptyRefBlock,
+  intelliSenseScope,
   lineStartOffset,
   resolveChapterSliceLineMap,
   scopeDraftKey,
@@ -230,10 +232,11 @@ export function computeEditorIntelliSense(
   tools: StudyTools | null,
   manual: boolean,
 ): CompletionResult {
+  const effectiveScope = intelliSenseScope(scope);
   if (tools) {
     return tools.completeScriptRich(activeText, cursor, translation, demoStudyProvider, {
       ...scriptCtx,
-      scope,
+      scope: effectiveScope,
       todayIso,
       manual,
     });
@@ -244,7 +247,7 @@ export function computeEditorIntelliSense(
     text: activeText,
     cursor,
     manual,
-    scope,
+    scope: effectiveScope,
     currentChapter: scriptCtx.currentChapter,
     todayIso,
     activeActor: scriptCtx.activeActor ?? "human:reader",
@@ -300,10 +303,11 @@ function applyFormattedSource(
     }).run(clearNoticeCmd);
   }
   const prevActive = getActiveEditorText($.model);
+  const viewQuery = $.model.scriptScope === "view" ? (activeSavedView($.model)?.query ?? null) : null;
   const activeText =
     $.model.scriptScope === "all"
       ? nextSource
-      : extractScopedScript(nextSource, $.model.scriptScope, $.model.currentChapter).text;
+      : extractScopedScript(nextSource, $.model.scriptScope, $.model.currentChapter, viewQuery, $.model.translation).text;
   const jumpBottom = $.model.orderMode === "recent";
   const nextCur = jumpBottom ? activeText.length : 0;
   recordRawHistory(
@@ -337,14 +341,16 @@ function applyFormattedSource(
 
 function applyOrderedSource($: AppUpdate, nextSource: string, mode: OrderModeVal, openScript: boolean) {
   const prevActive = getActiveEditorText($.model);
+  const viewQuery = $.model.scriptScope === "view" ? (activeSavedView($.model)?.query ?? null) : null;
   const shouldExpandAll =
     $.model.scriptScope !== "all" &&
-    countRefBlocks(extractScopedScript(nextSource, $.model.scriptScope, $.model.currentChapter).text) < 2;
+    $.model.scriptScope !== "view" &&
+    countRefBlocks(extractScopedScript(nextSource, $.model.scriptScope, $.model.currentChapter, viewQuery, $.model.translation).text) < 2;
   const nextScope = shouldExpandAll ? ("all" as const) : $.model.scriptScope;
   const activeText =
     nextScope === "all"
       ? nextSource
-      : extractScopedScript(nextSource, nextScope, $.model.currentChapter).text;
+      : extractScopedScript(nextSource, nextScope, $.model.currentChapter, viewQuery, $.model.translation).text;
   const jumpBottom = mode === "recent";
   const nextCur = jumpBottom ? activeText.length : 0;
   recordRawHistory(
@@ -409,10 +415,11 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
     }
     const fixedSource = tools.applyGuideFix($.model.source, fix, undefined, todayIso);
     const prevActive = getActiveEditorText($.model);
+    const viewQuery = $.model.scriptScope === "view" ? (activeSavedView($.model)?.query ?? null) : null;
     const nextActive =
       $.model.scriptScope === "all"
         ? fixedSource
-        : extractScopedScript(fixedSource, $.model.scriptScope, $.model.currentChapter).text;
+        : extractScopedScript(fixedSource, $.model.scriptScope, $.model.currentChapter, viewQuery, $.model.translation).text;
     const clampedNextCur = Math.min($.model.editorCursor, nextActive.length);
     recordRawHistory(
       $.model,
@@ -444,7 +451,8 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       });
       let targetGuided: readonly GuidedDiagnostic[] = guided;
       if ($.model.scriptScope !== "all") {
-        const slice = extractScopedScript(nextSource, $.model.scriptScope, $.model.currentChapter);
+        const viewQuery = $.model.scriptScope === "view" ? (activeSavedView($.model)?.query ?? null) : null;
+        const slice = extractScopedScript(nextSource, $.model.scriptScope, $.model.currentChapter, viewQuery, $.model.translation);
         const lineMap =
           pass === 0 ? resolveChapterSliceLineMap($.model, slice) : slice.lineMap;
         if (lineMap) {
@@ -458,10 +466,11 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
     }
     if (nextSource === $.model.source) return $.model;
     const prevActive = getActiveEditorText($.model);
+    const viewQuery = $.model.scriptScope === "view" ? (activeSavedView($.model)?.query ?? null) : null;
     const nextActive =
       $.model.scriptScope === "all"
         ? nextSource
-        : extractScopedScript(nextSource, $.model.scriptScope, $.model.currentChapter).text;
+        : extractScopedScript(nextSource, $.model.scriptScope, $.model.currentChapter, viewQuery, $.model.translation).text;
     const clampedNextCur = Math.min($.model.editorCursor, nextActive.length);
     recordRawHistory(
       $.model,
@@ -485,7 +494,8 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
     let targetLocalLine = targetFullLine;
     let targetText = $.model.source;
     if ($.model.scriptScope !== "all") {
-      const slice = extractScopedScript($.model.source, $.model.scriptScope, $.model.currentChapter);
+      const viewQuery = $.model.scriptScope === "view" ? (activeSavedView($.model)?.query ?? null) : null;
+      const slice = extractScopedScript($.model.source, $.model.scriptScope, $.model.currentChapter, viewQuery, $.model.translation);
       const lineMap = resolveChapterSliceLineMap($.model, slice);
       const sliceIdx = lineMap ? lineMap.indexOf(targetFullLine) : -1;
       if (sliceIdx !== -1) {
@@ -569,13 +579,16 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
     return cmds.length > 0 ? step.run(...cmds) : step;
   },
   SetScriptScope: ($, { scope }) => {
+    const viewQuery = scope === "view" ? (activeSavedView($.model)?.query ?? null) : null;
+    const effectiveScope = scope === "view" && !viewQuery ? ("all" as const) : scope;
     const activeText =
-      scope === "all"
+      effectiveScope === "all"
         ? $.model.source
-        : extractScopedScript($.model.source, scope, $.model.currentChapter).text;
+        : extractScopedScript($.model.source, effectiveScope, $.model.currentChapter, viewQuery, $.model.translation).text;
     const jumpBottom = $.model.orderMode === "recent";
     return $.evolve({
-      scriptScope: scope,
+      scriptScope: effectiveScope,
+      ...(effectiveScope !== "view" ? { activeViewId: null } : {}),
       openPanel: $.model.openPanel === "scope" ? ("none" as const) : $.model.openPanel,
       chapterEditorDraft: null,
       editorCursor: jumpBottom ? activeText.length : 0,
@@ -619,7 +632,8 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       }
     }
 
-    const key = scopeDraftKey($.model.scriptScope, $.model.currentChapter);
+    const viewQuery = $.model.scriptScope === "view" ? (activeSavedView($.model)?.query ?? null) : null;
+    const key = scopeDraftKey($.model.scriptScope, $.model.currentChapter, viewQuery);
     const existingBase =
       isScoped &&
       $.model.chapterEditorDraft &&
@@ -627,10 +641,10 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       $.model.chapterEditorDraft.sourceSnapshot === $.model.source
         ? $.model.chapterEditorDraft.baseSource
         : isScoped
-          ? spliceScopedScript($.model.source, $.model.scriptScope, $.model.currentChapter, "")
+          ? spliceScopedScript($.model.source, $.model.scriptScope, $.model.currentChapter, "", viewQuery, $.model.translation)
           : "";
     const nextSource = isScoped
-      ? spliceScopedScript(existingBase, $.model.scriptScope, $.model.currentChapter, effectiveValue)
+      ? spliceScopedScript(existingBase, $.model.scriptScope, $.model.currentChapter, effectiveValue, viewQuery, $.model.translation)
       : effectiveValue;
     const lenDelta = effectiveValue.length - prevActive.length;
     const insertedChar = lenDelta === 1 && effectiveCursor > 0 ? effectiveValue[effectiveCursor - 1] : "";
@@ -664,7 +678,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       effectiveCursor,
       $.model.translation,
       scriptCtx,
-      $.model.scriptScope,
+      intelliSenseScope($.model.scriptScope),
       todayIso,
       tools,
       false,
@@ -757,7 +771,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       $.model.editorCursor,
       $.model.translation,
       scriptCtx,
-      $.model.scriptScope,
+      intelliSenseScope($.model.scriptScope),
       todayIso,
       tools,
       true,
@@ -785,7 +799,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       $.model.editorCursor,
       $.model.translation,
       scriptCtx,
-      $.model.scriptScope,
+      intelliSenseScope($.model.scriptScope),
       todayIso,
       tools,
       $.model.editorCompleteManual,
@@ -812,7 +826,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       $.model.editorCursor,
       $.model.translation,
       scriptCtx,
-      $.model.scriptScope,
+      intelliSenseScope($.model.scriptScope),
       todayIso,
       tools,
       $.model.editorCompleteManual,
@@ -826,7 +840,8 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
     const nextActiveText = activeText.slice(0, start) + picked.insertText + activeText.slice(end);
     const nextCur = Math.max(0, Math.min(picked.caretOffset, nextActiveText.length));
     const isScoped = $.model.scriptScope !== "all";
-    const key = scopeDraftKey($.model.scriptScope, $.model.currentChapter);
+    const viewQuery = $.model.scriptScope === "view" ? (activeSavedView($.model)?.query ?? null) : null;
+    const key = scopeDraftKey($.model.scriptScope, $.model.currentChapter, viewQuery);
     const existingBase =
       isScoped &&
       $.model.chapterEditorDraft &&
@@ -834,10 +849,10 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       $.model.chapterEditorDraft.sourceSnapshot === $.model.source
         ? $.model.chapterEditorDraft.baseSource
         : isScoped
-          ? spliceScopedScript($.model.source, $.model.scriptScope, $.model.currentChapter, "")
+          ? spliceScopedScript($.model.source, $.model.scriptScope, $.model.currentChapter, "", viewQuery, $.model.translation)
           : "";
     const nextSource = isScoped
-      ? spliceScopedScript(existingBase, $.model.scriptScope, $.model.currentChapter, nextActiveText)
+      ? spliceScopedScript(existingBase, $.model.scriptScope, $.model.currentChapter, nextActiveText, viewQuery, $.model.translation)
       : nextActiveText;
     const nextCtx = buildScriptCompleteContext(
       nextSource,
@@ -851,7 +866,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
       nextCur,
       $.model.translation,
       nextCtx,
-      $.model.scriptScope,
+      intelliSenseScope($.model.scriptScope),
       todayIso,
       tools,
       false,
@@ -963,6 +978,7 @@ export interface ScriptDrawerState {
   readonly isScriptSourceOpen: boolean;
   readonly activeEditorText: string;
   readonly chapterLineMap: readonly (number | null)[] | null;
+  readonly sliceBlockCount: number;
   readonly activeFullLine: number | undefined;
   readonly primaryGuided: readonly GuidedDiagnostic[];
   readonly suggestionCount: number;
@@ -978,9 +994,10 @@ export function computeScriptDrawerState(
 ): ScriptDrawerState {
   const { primaryDoc, allTags, allPlans, errorCount } = ws;
   const isScriptSourceOpen = model.viewMode === "raw";
+  const viewQuery = model.scriptScope === "view" ? (activeSavedView(model)?.query ?? null) : null;
   const chapterSlice =
     isScriptSourceOpen && model.scriptScope !== "all"
-      ? extractScopedScript(model.source, model.scriptScope, model.currentChapter)
+      ? extractScopedScript(model.source, model.scriptScope, model.currentChapter, viewQuery, model.translation)
       : null;
   const activeEditorText = isScriptSourceOpen ? getActiveEditorText(model, chapterSlice?.text) : "";
   const chapterLineMap = isScriptSourceOpen ? resolveChapterSliceLineMap(model, chapterSlice) : null;
@@ -1012,7 +1029,7 @@ export function computeScriptDrawerState(
             plans: allPlans,
             activeActor: meActor,
           },
-          model.scriptScope,
+          intelliSenseScope(model.scriptScope),
           todayIso,
           tools,
           model.editorCompleteManual,
@@ -1025,6 +1042,7 @@ export function computeScriptDrawerState(
     isScriptSourceOpen,
     activeEditorText,
     chapterLineMap,
+    sliceBlockCount: chapterSlice?.blockCount ?? 0,
     activeFullLine,
     primaryGuided,
     suggestionCount,
@@ -1039,8 +1057,15 @@ export function renderRawTopPill(h: Html.H<Msg>, model: Model, needsCanonicalFor
   const orderOpen = model.openPanel === "order";
   const chapterLabel = humanRefLabel(model.currentChapter);
   const bookLabel = currentBookName(model.currentChapter);
+  const activeView = model.scriptScope === "view" ? activeSavedView(model) : null;
   const activeScopeLabel =
-    model.scriptScope === "chapter" ? chapterLabel : model.scriptScope === "book" ? bookLabel : "All";
+    model.scriptScope === "chapter"
+      ? chapterLabel
+      : model.scriptScope === "book"
+        ? bookLabel
+        : activeView
+          ? activeView.name
+          : "All";
 
   const uiOrderMode = model.orderMode;
   const activeSortGroup =
@@ -1061,14 +1086,15 @@ export function renderRawTopPill(h: Html.H<Msg>, model: Model, needsCanonicalFor
     .children(
       h.div.class("raw-pill").children(
         h.button
-          .class("raw-pill-trigger raw-scope-trigger", scopeOpen && "is-open")
+          .class("raw-pill-trigger raw-scope-trigger", scopeOpen && "is-open", activeView && "is-view")
           .attr("type", "button")
           .attr("aria-haspopup", "menu")
           .attr("aria-expanded", scopeOpen ? "true" : "false")
           .attr("aria-label", `Script scope: ${activeScopeLabel}`)
-          .attr("title", `Scope: ${activeScopeLabel}`)
+          .attr("title", activeView ? `Saved view: ${activeView.query}` : `Scope: ${activeScopeLabel}`)
           .on("click", Msg.TogglePanel({ panel: "scope" }))
           .children(
+            activeView ? icon(h, I.bookmarkFill, 11) : null,
             h.span.class("raw-pill-lbl").children(activeScopeLabel),
             icon(h, I.caret, 11),
           ),
@@ -1127,27 +1153,63 @@ export function renderRawTopPill(h: Html.H<Msg>, model: Model, needsCanonicalFor
       ),
       scopeOpen
         ? h.div
-            .class("raw-sub-pill is-scope")
+            .class("raw-sub-pill is-scope", model.savedViews.length > 0 && "has-views")
             .attr("role", "menu")
             .attr("aria-label", "Script scope")
             .children(
-              ...(
-                [
-                  { scope: "chapter" as const, label: chapterLabel },
-                  { scope: "book" as const, label: bookLabel },
-                  { scope: "all" as const, label: "All" },
-                ] as const
-              ).map((item) => {
-                const active = model.scriptScope === item.scope;
-                return h.button
-                  .key(`scp:${item.scope}`)
-                  .class("raw-sub-opt", active && "is-active")
-                  .attr("type", "button")
-                  .attr("role", "menuitemradio")
-                  .attr("aria-checked", active ? "true" : "false")
-                  .on("click", Msg.SetScriptScope({ scope: item.scope }))
-                  .children(h.span.class("raw-pill-lbl").children(item.label));
-              }),
+              h.div.class("raw-scope-row").children(
+                ...(
+                  [
+                    { scope: "chapter" as const, label: chapterLabel },
+                    { scope: "book" as const, label: bookLabel },
+                    { scope: "all" as const, label: "All" },
+                  ] as const
+                ).map((item) => {
+                  const active = model.scriptScope === item.scope;
+                  return h.button
+                    .key(`scp:${item.scope}`)
+                    .class("raw-sub-opt", active && "is-active")
+                    .attr("type", "button")
+                    .attr("role", "menuitemradio")
+                    .attr("aria-checked", active ? "true" : "false")
+                    .on("click", Msg.SetScriptScope({ scope: item.scope }))
+                    .children(h.span.class("raw-pill-lbl").children(item.label));
+                }),
+              ),
+              model.savedViews.length > 0
+                ? h.div.class("raw-views-list").children(
+                    h.div.class("raw-views-kicker").children("Saved query views"),
+                    ...model.savedViews.map((v) => {
+                      const active = model.scriptScope === "view" && model.activeViewId === v.id;
+                      return h.div.key(`sv:${v.id}`).class("raw-view-item", active && "is-active").children(
+                        h.button
+                          .class("raw-view-pick")
+                          .attr("type", "button")
+                          .attr("role", "menuitemradio")
+                          .attr("aria-checked", active ? "true" : "false")
+                          .attr("title", v.query)
+                          .on("click", Msg.OpenSavedViewInRaw({ id: v.id }))
+                          .children(
+                            icon(h, active ? I.bookmarkFill : I.bookmark, 12),
+                            h.span.class("raw-view-name").children(v.name),
+                            h.span.class("raw-view-query").children(v.query),
+                          ),
+                        h.button
+                          .class("raw-view-del")
+                          .attr("type", "button")
+                          .attr("title", `Remove saved view '${v.name}'`)
+                          .attr("aria-label", `Remove saved view ${v.name}`)
+                          .on("click", Msg.OmniDeleteSavedView({ id: v.id }))
+                          .children("×"),
+                      );
+                    }),
+                  )
+                : null,
+              h.button
+                .class("raw-view-new-btn")
+                .attr("type", "button")
+                .on("click", Msg.TogglePanel({ panel: "omni" }))
+                .children(icon(h, I.search, 11), "New query view…"),
             )
         : null,
       orderOpen
@@ -1269,7 +1331,9 @@ function renderRawEditorBody(
     : null;
   const modActiveRef = !hasMultiCursor && model.rawRefHover?.mod ? model.rawRefHover.ref : null;
   const modActiveUrl = !hasMultiCursor ? model.rawUrlHover : null;
-  const hasTopBar = model.findOpen || hasMultiCursor;
+  const activeView = model.scriptScope === "view" ? activeSavedView(model) : null;
+  const showViewBanner = Boolean(activeView && !model.findOpen);
+  const hasTopBar = model.findOpen || hasMultiCursor || showViewBanner;
 
   return h.div.class("script-body", model.findOpen && "has-find-open", hasTopBar && "has-top-bar").children(
     model.findOpen
@@ -1280,6 +1344,27 @@ function renderRawEditorBody(
           findActiveIdx,
           findResult?.truncated ?? false,
           findResult?.error ?? null,
+        )
+      : null,
+    showViewBanner && activeView
+      ? h.div.class("raw-view-banner").children(
+          icon(h, I.bookmarkFill, 12),
+          h.code.class("raw-view-banner-q").attr("title", activeView.query).children(activeView.query),
+          h.span.class("raw-view-banner-cnt").children(
+            `${state.sliceBlockCount} ${state.sliceBlockCount === 1 ? "block" : "blocks"}`,
+          ),
+          h.button
+            .class("raw-view-banner-btn")
+            .attr("type", "button")
+            .attr("title", "Open query in search")
+            .on("click", Msg.OmniSetQuery({ query: activeView.query }))
+            .children("Edit"),
+          h.button
+            .class("raw-view-banner-btn")
+            .attr("type", "button")
+            .attr("title", "Switch back to full .leaf file")
+            .on("click", Msg.SetScriptScope({ scope: "all" }))
+            .children("All"),
         )
       : null,
     hasMultiCursor ? renderMultiCursorBar(h, model, activeEditorText) : null,
@@ -1327,7 +1412,9 @@ function renderRawEditorBody(
                 ? `No annotations in ${humanRefLabel(model.currentChapter)} yet — type @${model.currentChapter}.1 or press Ctrl+Space`
                 : model.scriptScope === "book"
                   ? `No annotations in ${currentBookName(model.currentChapter)} yet — type @${currentBookCode(model.currentChapter)} or press Ctrl+Space`
-                  : undefined,
+                  : model.scriptScope === "view"
+                    ? `No annotations match "${activeSavedView(model)?.query ?? ""}" yet — switch to All or edit the query`
+                    : undefined,
             )
             .value(activeEditorText)
             .on("input", ({ value, selectionStart }) =>

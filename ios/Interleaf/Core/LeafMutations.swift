@@ -299,18 +299,28 @@ enum LeafMutations {
         return insertIntoRefBlock(source: source, ref: ref, stmt: "  note:\(tagStr)\(meta)\n\(indented)")
     }
 
-    // MARK: - Chapter-Scoped Raw Editor Extract & Splice
+    // MARK: - Scoped Raw Editor Extract & Splice (Chapter / Book / Query View)
 
     static func extractChapterScript(source: String, chapterRef: String) -> String {
         extractChapterScriptSlice(source: source, chapterRef: chapterRef).text
     }
 
     static func extractChapterScriptSlice(source: String, chapterRef: String) -> InterleafFFI.ScopedSliceResponse {
+        extractScopedScriptSlice(source: source, scopeKind: "chapter", scopeRef: chapterRef)
+    }
+
+    static func extractScopedScriptSlice(
+        source: String,
+        scopeKind: String,
+        scopeRef: String,
+        translation: BibleTranslation = .bsb
+    ) -> InterleafFFI.ScopedSliceResponse {
         let json = InterleafFFI.applyMutation([
             "op": "extractScopedScript",
             "source": source,
-            "scopeKind": "chapter",
-            "scopeRef": chapterRef,
+            "scopeKind": scopeKind,
+            "scopeRef": scopeRef,
+            "activeTranslation": translation.rawValue,
         ])
         guard let data = json.data(using: .utf8),
               let slice = try? decoder.decode(InterleafFFI.ScopedSliceResponse.self, from: data)
@@ -321,12 +331,23 @@ enum LeafMutations {
     }
 
     static func spliceChapterScript(fullSource: String, chapterRef: String, editedChapterText: String) -> String {
+        spliceScopedScript(fullSource: fullSource, scopeKind: "chapter", scopeRef: chapterRef, editedText: editedChapterText)
+    }
+
+    static func spliceScopedScript(
+        fullSource: String,
+        scopeKind: String,
+        scopeRef: String,
+        editedText: String,
+        translation: BibleTranslation = .bsb
+    ) -> String {
         InterleafFFI.applyMutation([
             "op": "spliceScopedScript",
             "source": fullSource,
-            "scopeKind": "chapter",
-            "scopeRef": chapterRef,
-            "editedText": editedChapterText,
+            "scopeKind": scopeKind,
+            "scopeRef": scopeRef,
+            "editedText": editedText,
+            "activeTranslation": translation.rawValue,
         ])
     }
 

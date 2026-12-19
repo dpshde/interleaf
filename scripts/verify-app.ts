@@ -2345,4 +2345,82 @@ assert(
   );
 }
 
+// Saved Query Views as 2-way editable Raw views (stored in workspace prefs, never mutating .leaf)
+{
+  const viewSrc = [
+    'title "Study"',
+    "v11n eng",
+    "by human:dylan",
+    "",
+    "@GEN.1.1",
+    "  note: #grace",
+    "    Grace at creation.",
+    "",
+    "@PSA.23.1",
+    "  mark blue #shepherd",
+    "",
+    "@ROM.8.1",
+    "  mark gold #justification",
+    "  note: #grace",
+    "    No condemnation.",
+    "",
+  ].join("\n");
+  const baseViewModel = {
+    ...App.init({}).model,
+    source: viewSrc,
+    savedViews: [],
+    activeViewId: null,
+    viewMode: "reader" as const,
+    openPanel: "omni" as const,
+    omniInput: "notes where tag = #grace",
+  };
+  const savedStep = step(baseViewModel, {
+    _tag: "OmniSaveView",
+    name: "Grace notes",
+    query: "notes where tag = #grace",
+    openInRaw: true,
+  });
+  const savedM = savedStep.model;
+  assert(
+    savedM.source === viewSrc &&
+      savedM.savedViews.length === 1 &&
+      savedM.savedViews[0].name === "Grace notes" &&
+      savedM.viewMode === "raw" &&
+      savedM.scriptScope === "view" &&
+      savedM.activeViewId === savedM.savedViews[0].id,
+    "OmniSaveView(openInRaw: true) saves query view without mutating .leaf and activates it in Raw",
+  );
+  const rawViewHtml = JSON.stringify(App.view(savedM, {}));
+  assert(
+    rawViewHtml.includes("Grace notes") &&
+      rawViewHtml.includes("notes where tag = #grace") &&
+      rawViewHtml.includes("2 blocks"),
+    "Raw view renders saved view label, query banner, and matched block count",
+  );
+  // 2-way edit inside the saved query view splices back cleanly without dropping @PSA.23.1
+  const editedSlice = [
+    "@GEN.1.1",
+    "  note: #grace",
+    "    Grace at creation.",
+    "",
+    "@ROM.8.1",
+    "  mark gold #justification",
+    "  note: #grace",
+    "    Zero condemnation in Christ.",
+  ].join("\n");
+  const editedM = step(savedM, { _tag: "EditorInput", value: editedSlice, cursor: editedSlice.length }).model;
+  assert(
+    editedM.source.includes("@PSA.23.1") &&
+      editedM.source.includes("Zero condemnation in Christ.") &&
+      !editedM.source.includes("No condemnation."),
+    "2-way editing inside a saved query Raw view updates matching blocks while preserving untouched passages",
+  );
+  // Deleting an active saved view gracefully falls back to All scope
+  const deletedM = step(editedM, { _tag: "OmniDeleteSavedView", id: savedM.savedViews[0].id }).model;
+  assert(
+    deletedM.savedViews.length === 0 && deletedM.scriptScope === "all" && deletedM.activeViewId === null,
+    "Deleting an active saved query view falls back cleanly to All scope",
+  );
+}
+
 console.log(`PASS verify-app (${assertions} assertions)`);

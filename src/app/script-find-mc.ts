@@ -57,6 +57,7 @@ import {
 import { resetPillScrollState } from "./gestures";
 import { refAtTextOffset, urlAtTextOffset } from "./script-overlay";
 import {
+  activeSavedView,
   commitSourceChange,
   getActiveEditorText,
   scopeDraftKey,
@@ -67,7 +68,9 @@ import {
 export const rawEditorHistory = new EditorHistory();
 
 export function historyScopeKey(m: Model): string {
-  return m.scriptScope === "all" ? "all" : scopeDraftKey(m.scriptScope, m.currentChapter);
+  if (m.scriptScope === "all") return "all";
+  const viewQuery = m.scriptScope === "view" ? (activeSavedView(m)?.query ?? null) : null;
+  return scopeDraftKey(m.scriptScope, m.currentChapter, viewQuery);
 }
 
 export function recordRawHistory(
@@ -220,7 +223,8 @@ function commitMultiCursorTextEdit(
   const activeCursors = normalized.length > 1 ? [...normalized] : [];
   const primary = normalized[normalized.length - 1] ?? { anchor: 0, head: 0 };
   const isScoped = $.model.scriptScope !== "all";
-  const key = scopeDraftKey($.model.scriptScope, $.model.currentChapter);
+  const viewQuery = $.model.scriptScope === "view" ? (activeSavedView($.model)?.query ?? null) : null;
+  const key = scopeDraftKey($.model.scriptScope, $.model.currentChapter, viewQuery);
   const existingBase =
     isScoped &&
     $.model.chapterEditorDraft &&
@@ -228,10 +232,10 @@ function commitMultiCursorTextEdit(
     $.model.chapterEditorDraft.sourceSnapshot === $.model.source
       ? $.model.chapterEditorDraft.baseSource
       : isScoped
-        ? spliceScopedScript($.model.source, $.model.scriptScope, $.model.currentChapter, "")
+        ? spliceScopedScript($.model.source, $.model.scriptScope, $.model.currentChapter, "", viewQuery, $.model.translation)
         : "";
   const nextSource = isScoped
-    ? spliceScopedScript(existingBase, $.model.scriptScope, $.model.currentChapter, nextActiveText)
+    ? spliceScopedScript(existingBase, $.model.scriptScope, $.model.currentChapter, nextActiveText, viewQuery, $.model.translation)
     : nextActiveText;
   if (!opts.skipHistory) {
     recordRawHistory($.model, prevActiveText, prevCursors, nextSource, nextActiveText, normalized, "discrete");
@@ -799,11 +803,12 @@ function restoreEditorHistorySnapshot(
         : getActiveEditorText({ ...$.model, source: targetSource, chapterEditorDraft: null });
   const normalized = normalizeCursors(nextActiveText.length, targetCursors);
   const primary = normalized[normalized.length - 1] ?? { anchor: 0, head: 0 };
+  const viewQuery = $.model.scriptScope === "view" ? (activeSavedView($.model)?.query ?? null) : null;
   const draft =
     isScoped && sameScope
       ? {
-          chapter: scopeDraftKey($.model.scriptScope, $.model.currentChapter),
-          baseSource: spliceScopedScript(targetSource, $.model.scriptScope, $.model.currentChapter, ""),
+          chapter: scopeDraftKey($.model.scriptScope, $.model.currentChapter, viewQuery),
+          baseSource: spliceScopedScript(targetSource, $.model.scriptScope, $.model.currentChapter, "", viewQuery, $.model.translation),
           sourceSnapshot: targetSource,
           text: targetActiveText,
         }

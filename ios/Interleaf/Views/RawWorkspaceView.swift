@@ -11,8 +11,9 @@ struct RawWorkspaceView: View {
     @State private var chapterDraft: String = ""
     @State private var chapterBaseSource: String = ""
     @State private var chapterLineMap: [Int?] = []
+    @State private var sliceBlockCount: Int = 0
     @State private var lastSyncedSource: String = ""
-    @State private var lastSyncedChapter: String = ""
+    @State private var lastSyncedScopeKey: String = ""
     @State private var cursorUTF16: Int = 0
     @State private var editorBridge = LeafEditorBridge()
     @State private var findOpen: Bool = false
@@ -28,7 +29,6 @@ struct RawWorkspaceView: View {
     @State private var findQueryFocusToken: Int = 0
     @State private var findReplaceFocusToken: Int = 0
     @State private var findBlurToken: Int = 0
-    @Namespace private var rawScopeNS
     @State private var guideShowAll: Bool = false
 
     private enum FindField: Hashable {
@@ -52,65 +52,114 @@ struct RawWorkspaceView: View {
 
         VStack(spacing: 0) {
             // Top Raw Toolbar — flat Paper & Ink hairline controls matching DESIGN.md (no glossy glass on opaque bars)
+            let chapterLabel = BibleCanon.humanRefLabel(store.currentChapter)
+            let bookCode = String(store.currentChapter.split(separator: ".").first ?? "")
+            let bookLabel = BibleCanon.bookByCode[bookCode]?.name ?? (bookCode.isEmpty ? "Book" : bookCode)
+            let activeView = store.rawScope == .view ? store.activeSavedView : nil
+            let activeScopeLabel: String = {
+                switch store.rawScope {
+                case .chapter: return chapterLabel
+                case .book: return bookLabel
+                case .all: return "All"
+                case .view: return activeView?.name ?? "All"
+                }
+            }()
+
             HStack(spacing: 6) {
-                // Scope Segmented Control: recessed paper track with single-hairline active thumb
-                HStack(spacing: 2) {
-                    ForEach([RawScope.chapter, RawScope.all], id: \.self) { scope in
-                        let isSelected = store.rawScope == scope
+                // Scope / Saved Query View Menu (Chapter, Book, All, Saved Views, + New query view)
+                Menu {
+                    Section("Scope") {
                         Button {
-                            guard store.rawScope != scope else { return }
-                            InterleafHaptics.select()
-                            withAnimation(.easeOut(duration: 0.16)) {
-                                store.rawScope = scope
-                            }
-                            if scope == .chapter {
-                                syncChapterDraft(force: true)
-                            }
-                            if findOpen && !findQuery.isEmpty {
-                                findActiveIndex = 0
-                                findNotice = nil
-                                let nextText = scope == .all ? store.source : chapterDraft
-                                let res = ScriptFindReplaceEngine.findAll(
-                                    in: nextText,
-                                    query: findQuery,
-                                    caseSensitive: findCaseSensitive,
-                                    wholeWord: findWholeWord,
-                                    useRegex: findUseRegex
-                                )
-                                editorBridge.pendingScrollSelect = false
-                                editorBridge.pendingScrollRange = res.matches.first
-                            } else {
-                                jumpForOrderMode(store.orderMode)
-                            }
+                            selectScope(.chapter)
                         } label: {
-                            Text(scope == .chapter ? BibleCanon.humanRefLabel(store.currentChapter) : "All")
-                                .font(InterleafFonts.ui(12.5, weight: .medium))
-                                .foregroundStyle(isSelected ? p.ink : p.inkSoft)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                                .padding(.horizontal, 9)
-                                .frame(height: 28)
-                                .background {
-                                    if isSelected {
-                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                            .fill(p.bg)
-                                            .overlay(
-                                                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                                    .stroke(p.border, lineWidth: 1)
-                                            )
-                                            .matchedGeometryEffect(id: "rawScopeThumb", in: rawScopeNS)
+                            if store.rawScope == .chapter {
+                                Label(chapterLabel, systemImage: "checkmark")
+                            } else {
+                                Text(chapterLabel)
+                            }
+                        }
+                        Button {
+                            selectScope(.book)
+                        } label: {
+                            if store.rawScope == .book {
+                                Label(bookLabel, systemImage: "checkmark")
+                            } else {
+                                Text(bookLabel)
+                            }
+                        }
+                        Button {
+                            selectScope(.all)
+                        } label: {
+                            if store.rawScope == .all {
+                                Label("All", systemImage: "checkmark")
+                            } else {
+                                Text("All")
+                            }
+                        }
+                    }
+
+                    if !store.savedViews.isEmpty {
+                        Section("Saved Views") {
+                            ForEach(store.savedViews) { view in
+                                Button {
+                                    selectSavedView(view)
+                                } label: {
+                                    if store.rawScope == .view && store.activeViewId == view.id {
+                                        Label(view.name, systemImage: "checkmark")
+                                    } else {
+                                        Label(view.name, systemImage: "bookmark")
                                     }
                                 }
-                                .contentShape(Rectangle())
+                            }
+                            if let activeView {
+                                Button(role: .destructive) {
+                                    store.deleteSavedQueryView(id: activeView.id)
+                                    syncChapterDraft(force: true)
+                                } label: {
+                                    Label("Remove \"\(activeView.name)\"", systemImage: "trash")
+                                }
+                            }
                         }
-                        .buttonStyle(.plain)
-                        .fixedSize(horizontal: scope == .all, vertical: false)
-                        .layoutPriority(scope == .chapter ? -1 : 1)
                     }
+
+                    Section {
+                        Button {
+                            InterleafHaptics.tap()
+                            store.openPanel = .omnibox
+                        } label: {
+                            Label("New query view…", systemImage: "magnifyingglass")
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        if activeView != nil {
+                            Image(systemName: "bookmark.fill")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(p.accent)
+                        }
+                        Text(activeScopeLabel)
+                            .font(InterleafFonts.ui(12.5, weight: .medium))
+                            .foregroundStyle(p.ink)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(p.inkSoft)
+                    }
+                    .padding(.horizontal, 10)
+                    .frame(height: 32)
+                    .background(
+                        activeView != nil ? p.accentSoft : p.subtle,
+                        in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .stroke(activeView != nil ? p.accent.opacity(0.35) : p.border, lineWidth: 1)
+                    )
+                    .contentShape(Rectangle())
                 }
-                .padding(2)
-                .frame(height: 32)
-                .background(p.subtle, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .layoutPriority(-1)
+                .accessibilityLabel("Script view: \(activeScopeLabel)")
 
                 // Order Menu — quiet hairline button
                 Menu {
@@ -268,6 +317,41 @@ struct RawWorkspaceView: View {
                 )
                 .zIndex(10)
                 Rectangle().fill(p.border).frame(height: 1).zIndex(10)
+            } else if let activeView {
+                HStack(spacing: 8) {
+                    Image(systemName: "bookmark.fill")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(p.accent)
+                    Text(activeView.query)
+                        .font(InterleafFonts.mono(11.5))
+                        .foregroundStyle(p.ink)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Spacer(minLength: 4)
+                    Text("\(sliceBlockCount) \(sliceBlockCount == 1 ? "block" : "blocks")")
+                        .font(InterleafFonts.ui(11.5))
+                        .monospacedDigit()
+                        .foregroundStyle(p.inkFaint)
+                    Button("Edit") {
+                        InterleafHaptics.tap()
+                        store.omniInput = activeView.query
+                        store.openPanel = .omnibox
+                    }
+                    .font(InterleafFonts.ui(11.5, weight: .semibold))
+                    .foregroundStyle(p.inkSoft)
+                    .buttonStyle(.plain)
+                    Button("All") {
+                        selectScope(.all)
+                    }
+                    .font(InterleafFonts.ui(11.5, weight: .semibold))
+                    .foregroundStyle(p.accentInk)
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 7)
+                .background(p.subtle)
+                .zIndex(10)
+                Rectangle().fill(p.border).frame(height: 1).zIndex(10)
             }
 
             let activeFullLine = resolvedActiveFullLine(in: activeText)
@@ -322,7 +406,7 @@ struct RawWorkspaceView: View {
                     text: activeText,
                     cursor: cursorUTF16,
                     manual: false,
-                    scope: store.rawScope.rawValue,
+                    scope: store.rawScope == .view ? "all" : store.rawScope.rawValue,
                     currentChapter: store.currentChapter,
                     todayIso: Self.isoDayFormatter.string(from: Date()),
                     activeActor: store.activeHumanActor,
@@ -336,9 +420,18 @@ struct RawWorkspaceView: View {
             let cursorURL: URL? = keyboardVisible && cursorRef == nil
                 ? LeafHighlighter.urlAtUTF16Offset(cursorUTF16, in: activeText)
                 : nil
-            let editorPlaceholder = store.rawScope == .chapter
-                ? "No annotations in \(BibleCanon.humanRefLabel(store.currentChapter)) yet — tap to type @\(store.currentChapter).1 or switch to All"
-                : "by human:reader"
+            let editorPlaceholder: String = {
+                switch store.rawScope {
+                case .chapter:
+                    return "No annotations in \(chapterLabel) yet — tap to type @\(store.currentChapter).1 or switch view"
+                case .book:
+                    return "No annotations in \(bookLabel) yet — tap to type @\(bookCode) or switch view"
+                case .view:
+                    return "No annotations match \"\(activeView?.query ?? "")\" yet — switch to All or edit the query"
+                case .all:
+                    return "by human:reader"
+                }
+            }()
 
             let showEditorBottomBleed = !keyboardVisible && visibleDiags.isEmpty
 
@@ -453,10 +546,74 @@ struct RawWorkspaceView: View {
         .onChange(of: store.currentChapter) { _, _ in
             syncChapterDraft(force: true)
         }
+        .onChange(of: store.rawScope) { _, _ in
+            syncChapterDraft(force: true)
+        }
+        .onChange(of: store.activeViewId) { _, _ in
+            syncChapterDraft(force: true)
+        }
         .onChange(of: store.source) { _, newVal in
             if newVal != lastSyncedSource && newVal != editorBridge.lastLocalSource {
                 syncChapterDraft(force: true)
             }
+        }
+    }
+
+    private func activeScopeParams() -> (kind: String, ref: String)? {
+        switch store.rawScope {
+        case .all:
+            return nil
+        case .chapter:
+            return ("chapter", store.currentChapter)
+        case .book:
+            return ("book", store.currentChapter)
+        case .view:
+            guard let q = store.activeSavedView?.query.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !q.isEmpty else { return nil }
+            return ("query", q)
+        }
+    }
+
+    private func currentScopeKey() -> String {
+        guard let params = activeScopeParams() else { return "all" }
+        return "\(params.kind):\(params.ref):\(store.translation.rawValue)"
+    }
+
+    private func selectScope(_ scope: RawScope) {
+        guard store.rawScope != scope else { return }
+        InterleafHaptics.select()
+        store.rawScope = scope
+        if scope != .view {
+            store.activeViewId = nil
+        }
+        syncChapterDraft(force: true)
+        updateFindOrScrollAfterScopeChange()
+    }
+
+    private func selectSavedView(_ view: SavedQueryView) {
+        InterleafHaptics.select()
+        store.activeViewId = view.id
+        store.rawScope = .view
+        syncChapterDraft(force: true)
+        updateFindOrScrollAfterScopeChange()
+    }
+
+    private func updateFindOrScrollAfterScopeChange() {
+        if findOpen && !findQuery.isEmpty {
+            findActiveIndex = 0
+            findNotice = nil
+            let nextText = store.rawScope == .all ? store.source : chapterDraft
+            let res = ScriptFindReplaceEngine.findAll(
+                in: nextText,
+                query: findQuery,
+                caseSensitive: findCaseSensitive,
+                wholeWord: findWholeWord,
+                useRegex: findUseRegex
+            )
+            editorBridge.pendingScrollSelect = false
+            editorBridge.pendingScrollRange = res.matches.first
+        } else {
+            jumpForOrderMode(store.orderMode)
         }
     }
 
@@ -470,50 +627,80 @@ struct RawWorkspaceView: View {
                 if !store.isAccountWorkspace {
                     store.presetId = "saved"
                 }
-                if store.rawScope == .all {
+                guard let params = activeScopeParams() else {
                     editorBridge.lastLocalSource = newValue
                     lastSyncedSource = newValue
                     store.source = newValue
-                } else {
-                    chapterDraft = newValue
-                    let base = chapterBaseSource.isEmpty
-                        ? LeafMutations.spliceChapterScript(
-                            fullSource: store.source,
-                            chapterRef: store.currentChapter,
-                            editedChapterText: ""
-                        )
-                        : chapterBaseSource
-                    chapterBaseSource = base
-                    let spliced = LeafMutations.spliceChapterScript(
-                        fullSource: base,
-                        chapterRef: store.currentChapter,
-                        editedChapterText: newValue
-                    )
-                    editorBridge.lastLocalSource = spliced
-                    lastSyncedSource = spliced
-                    store.source = spliced
-                    chapterLineMap = LeafMutations.extractChapterScriptSlice(
-                        source: spliced,
-                        chapterRef: store.currentChapter
-                    ).lineMap
+                    return
                 }
+                if params.kind == "query" {
+                    InterleafFFI.ensureCorpusSynced(store.corpus.verses)
+                }
+                chapterDraft = newValue
+                let base = chapterBaseSource.isEmpty
+                    ? LeafMutations.spliceScopedScript(
+                        fullSource: store.source,
+                        scopeKind: params.kind,
+                        scopeRef: params.ref,
+                        editedText: "",
+                        translation: store.translation
+                    )
+                    : chapterBaseSource
+                chapterBaseSource = base
+                let spliced = LeafMutations.spliceScopedScript(
+                    fullSource: base,
+                    scopeKind: params.kind,
+                    scopeRef: params.ref,
+                    editedText: newValue,
+                    translation: store.translation
+                )
+                editorBridge.lastLocalSource = spliced
+                lastSyncedSource = spliced
+                store.source = spliced
+                let slice = LeafMutations.extractScopedScriptSlice(
+                    source: spliced,
+                    scopeKind: params.kind,
+                    scopeRef: params.ref,
+                    translation: store.translation
+                )
+                chapterLineMap = slice.lineMap
+                sliceBlockCount = slice.blockCount
             }
         )
     }
 
     private func syncChapterDraft(force: Bool) {
-        if force || store.currentChapter != lastSyncedChapter || store.source != lastSyncedSource {
-            let slice = LeafMutations.extractChapterScriptSlice(source: store.source, chapterRef: store.currentChapter)
-            chapterDraft = slice.text
-            chapterLineMap = slice.lineMap
-            chapterBaseSource = LeafMutations.spliceChapterScript(
-                fullSource: store.source,
-                chapterRef: store.currentChapter,
-                editedChapterText: ""
-            )
+        let scopeKey = currentScopeKey()
+        if force || scopeKey != lastSyncedScopeKey || store.source != lastSyncedSource {
+            if let params = activeScopeParams() {
+                if params.kind == "query" {
+                    InterleafFFI.ensureCorpusSynced(store.corpus.verses)
+                }
+                let slice = LeafMutations.extractScopedScriptSlice(
+                    source: store.source,
+                    scopeKind: params.kind,
+                    scopeRef: params.ref,
+                    translation: store.translation
+                )
+                chapterDraft = slice.text
+                chapterLineMap = slice.lineMap
+                sliceBlockCount = slice.blockCount
+                chapterBaseSource = LeafMutations.spliceScopedScript(
+                    fullSource: store.source,
+                    scopeKind: params.kind,
+                    scopeRef: params.ref,
+                    editedText: "",
+                    translation: store.translation
+                )
+            } else {
+                chapterDraft = ""
+                chapterLineMap = []
+                sliceBlockCount = 0
+                chapterBaseSource = ""
+            }
             editorBridge.lastLocalSource = store.source
             lastSyncedSource = store.source
-            lastSyncedChapter = store.currentChapter
+            lastSyncedScopeKey = scopeKey
         }
     }
 
@@ -529,11 +716,24 @@ struct RawWorkspaceView: View {
     }
 
     private func resolvedActiveFullLine(in activeText: String) -> Int? {
-        let lineMap: [Int?] = store.rawScope == .all
-            ? []
-            : (chapterLineMap.isEmpty
-                ? LeafMutations.extractChapterScriptSlice(source: store.source, chapterRef: store.currentChapter).lineMap
-                : chapterLineMap)
+        let lineMap: [Int?]
+        if let params = activeScopeParams() {
+            if chapterLineMap.isEmpty {
+                if params.kind == "query" {
+                    InterleafFFI.ensureCorpusSynced(store.corpus.verses)
+                }
+                lineMap = LeafMutations.extractScopedScriptSlice(
+                    source: store.source,
+                    scopeKind: params.kind,
+                    scopeRef: params.ref,
+                    translation: store.translation
+                ).lineMap
+            } else {
+                lineMap = chapterLineMap
+            }
+        } else {
+            lineMap = []
+        }
         return Self.resolveActiveFullLine(
             activeText: activeText,
             cursorUTF16: cursorUTF16,
@@ -642,10 +842,21 @@ struct RawWorkspaceView: View {
         let targetFull = max(1, fullLine)
         jumpedDiagLine = targetFull
         InterleafHaptics.tap()
-        if store.rawScope == .chapter {
-            let lineMap = chapterLineMap.isEmpty
-                ? LeafMutations.extractChapterScriptSlice(source: store.source, chapterRef: store.currentChapter).lineMap
-                : chapterLineMap
+        if let params = activeScopeParams() {
+            let lineMap: [Int?]
+            if chapterLineMap.isEmpty {
+                if params.kind == "query" {
+                    InterleafFFI.ensureCorpusSynced(store.corpus.verses)
+                }
+                lineMap = LeafMutations.extractScopedScriptSlice(
+                    source: store.source,
+                    scopeKind: params.kind,
+                    scopeRef: params.ref,
+                    translation: store.translation
+                ).lineMap
+            } else {
+                lineMap = chapterLineMap
+            }
             if let sliceIdx = lineMap.firstIndex(of: targetFull) {
                 let range = Self.lineRange(forOneBasedLine: sliceIdx + 1, in: chapterDraft)
                 editorBridge.scrollToRange(range, select: true)
@@ -654,6 +865,7 @@ struct RawWorkspaceView: View {
             let fullRange = Self.lineRange(forOneBasedLine: targetFull, in: store.source)
             editorBridge.pendingScrollSelect = true
             editorBridge.pendingScrollRange = fullRange
+            store.activeViewId = nil
             store.rawScope = .all
             return
         }
@@ -790,10 +1002,9 @@ struct RawWorkspaceView: View {
                     .accessibilityLabel(guideShowAll ? "Show one suggestion at a time" : "Show all suggestions")
                 }
 
-                if store.rawScope == .chapter {
+                if store.rawScope != .all {
                     Button("Full file") {
-                        InterleafHaptics.select()
-                        store.rawScope = .all
+                        selectScope(.all)
                     }
                     .font(InterleafFonts.ui(11.5, weight: .semibold))
                     .foregroundStyle(p.accentInk)
@@ -1206,7 +1417,14 @@ struct RawWorkspaceView: View {
             findActiveIndex: 0,
             scrollTo: nil
         )
-        let scopeSuffix = store.rawScope == .chapter ? " in chapter" : ""
+        let scopeSuffix: String = {
+            switch store.rawScope {
+            case .chapter: return " in chapter"
+            case .book: return " in book"
+            case .view: return " in view"
+            case .all: return ""
+            }
+        }()
         findNotice = "Replaced \(res.count) occurrence\(res.count == 1 ? "" : "s")\(scopeSuffix)"
         InterleafHaptics.success()
     }

@@ -10,6 +10,9 @@ struct OmniboxView: View {
     @Bindable var store: ReaderStore
     @State private var inputFocused: Bool = false
     @State private var blurToken: Int = 0
+    @State private var saveViewAlertOpen: Bool = false
+    @State private var saveViewNameDraft: String = ""
+    @State private var saveViewQueryDraft: String = ""
     @FocusState private var filterFocused: Bool
 
     private static let queryTargets = ["verses", "marks", "xrefs", "notes", "reads", "artifacts", "chapters", "chains"]
@@ -18,6 +21,7 @@ struct OmniboxView: View {
         let p = store.palette
         let results = computeResults()
         let structured = parseStructuredQuery(store.omniInput)
+        let saveableQuery = results.error == nil ? ReaderStore.resolveSaveableQuery(store.omniInput) : nil
 
         VStack(spacing: 0) {
             // Single elevated Fold-White search bar anchored cleanly below the native sheet grabber
@@ -26,9 +30,9 @@ struct OmniboxView: View {
                 .padding(.top, 24)
                 .padding(.bottom, 10)
 
-            // Interactive QL Token Bar (only when a structured query is active)
-            if let structured, !store.filterPickerOpen {
-                tokenBar(structured: structured, resultCount: results.totalMatches, palette: p)
+            // Interactive QL Token Bar (when a structured or saveable query is active)
+            if (structured != nil || saveableQuery != nil), !store.filterPickerOpen {
+                tokenBar(structured: structured, saveableQuery: saveableQuery, resultCount: results.totalMatches, palette: p)
             }
 
             // Body: Filter Builder, Calm Study Index Launchpad, or Grouped Results
@@ -49,6 +53,22 @@ struct OmniboxView: View {
             if store.filterPickerOpen {
                 filterFocused = true
             }
+        }
+        .alert("Save Query View", isPresented: $saveViewAlertOpen) {
+            TextField("View name", text: $saveViewNameDraft)
+            Button("Save") {
+                store.saveQueryView(name: saveViewNameDraft, query: saveViewQueryDraft)
+            }
+            Button("Save & Open in Raw") {
+                if let saved = store.saveQueryView(name: saveViewNameDraft, query: saveViewQueryDraft) {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) {
+                        store.openSavedViewInRaw(id: saved.id)
+                    }
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Use this saved query as a 2-way editable view on the Raw page.\n\(saveViewQueryDraft)")
         }
     }
 
@@ -204,86 +224,160 @@ struct OmniboxView: View {
     }
 
     @ViewBuilder
-    private func tokenBar(structured: StructuredQuery, resultCount: Int, palette p: ThemePalette) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                Menu {
-                    ForEach(Self.queryTargets, id: \.self) { t in
-                        Button(t) {
-                            InterleafHaptics.select()
-                            if let w = structured.whereExpr {
-                                store.omniInput = "\(t) where \(w)"
-                            } else {
-                                store.omniInput = t
+    private func tokenBar(
+        structured: StructuredQuery?,
+        saveableQuery: String?,
+        resultCount: Int,
+        palette p: ThemePalette
+    ) -> some View {
+        let existingSavedView = saveableQuery.flatMap { q in
+            store.savedViews.first(where: { $0.query.lowercased() == q.lowercased() })
+        }
+
+        HStack(spacing: 8) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    if let structured {
+                        Menu {
+                            ForEach(Self.queryTargets, id: \.self) { t in
+                                Button(t) {
+                                    InterleafHaptics.select()
+                                    if let w = structured.whereExpr {
+                                        store.omniInput = "\(t) where \(w)"
+                                    } else {
+                                        store.omniInput = t
+                                    }
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Text(structured.target)
+                                    .font(InterleafFonts.mono(12, weight: .semibold))
+                                Image(systemName: "chevron.down")
+                                    .font(.system(size: 9, weight: .bold))
+                            }
+                            .foregroundStyle(p.accentInk)
+                            .padding(.horizontal, 10)
+                            .frame(height: 28)
+                            .background(p.accentSoft, in: Capsule())
+                        }
+
+                        ForEach(structured.clauses, id: \.self) { clause in
+                            Button {
+                                InterleafHaptics.soft()
+                                removeClause(clause, from: structured)
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Text(Self.formatReadableText(clause))
+                                        .font(InterleafFonts.mono(11.5, weight: .medium))
+                                        .foregroundStyle(p.inkSoft)
+                                    Image(systemName: "xmark")
+                                        .font(.system(size: 8.5, weight: .bold))
+                                        .foregroundStyle(p.inkFaint)
+                                }
+                                .padding(.horizontal, 10)
+                                .frame(height: 28)
+                                .background(p.cardBg, in: Capsule())
+                                .overlay(Capsule().stroke(p.cardBorder, lineWidth: 1))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+
+                    // Pin as Rule swatches for `verses where ...`
+                    if let structured, structured.target == "verses", let whereExpr = structured.whereExpr, resultCount > 0 {
+                        HStack(spacing: 6) {
+                            Image(systemName: "sparkles")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(p.inkFaint)
+                            ForEach(MarkStyle.quickSwatches, id: \.self) { st in
+                                Button {
+                                    store.pinOmniboxQueryAsRule(whereExpr: whereExpr, style: st)
+                                } label: {
+                                    ZStack {
+                                        Circle()
+                                            .fill(p.swatchFill(for: st))
+                                            .frame(width: 22, height: 22)
+                                            .overlay(Circle().stroke(p.cardBorder, lineWidth: 1))
+                                        if st == .underline {
+                                            Image(systemName: "underline")
+                                                .font(.system(size: 9.5, weight: .semibold))
+                                                .foregroundStyle(p.inkSoft)
+                                        }
+                                    }
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Pin rule \(st.rawValue)")
                             }
                         }
+                        .padding(.leading, 4)
                     }
-                } label: {
-                    HStack(spacing: 4) {
-                        Text(structured.target)
-                            .font(InterleafFonts.mono(12, weight: .semibold))
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 9, weight: .bold))
-                    }
-                    .foregroundStyle(p.accentInk)
-                    .padding(.horizontal, 10)
-                    .frame(height: 28)
-                    .background(p.accentSoft, in: Capsule())
                 }
+                .padding(.leading, 16)
+                .padding(.trailing, 4)
+            }
 
-                ForEach(structured.clauses, id: \.self) { clause in
+            // Pinned trailing action: always visible without horizontal scrolling
+            if let q = saveableQuery {
+                if let saved = existingSavedView {
+                    HStack(spacing: 4) {
+                        Button {
+                            store.openSavedViewInRaw(id: saved.id)
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "bookmark.fill")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                Text("Raw")
+                                    .font(InterleafFonts.ui(12, weight: .semibold))
+                            }
+                            .foregroundStyle(p.accentInk)
+                            .padding(.horizontal, 10)
+                            .frame(height: 28)
+                            .background(p.accentSoft, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Open in Raw")
+
+                        Button {
+                            store.deleteSavedQueryView(id: saved.id)
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 9, weight: .bold))
+                                .foregroundStyle(p.inkFaint)
+                                .frame(width: 26, height: 28)
+                                .background(p.cardBg, in: Capsule())
+                                .overlay(Capsule().stroke(p.cardBorder, lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Remove saved view \(saved.name)")
+                    }
+                    .padding(.trailing, 16)
+                } else {
                     Button {
-                        InterleafHaptics.soft()
-                        removeClause(clause, from: structured)
+                        InterleafHaptics.tap()
+                        saveViewQueryDraft = q
+                        saveViewNameDraft = ReaderStore.suggestSavedViewName(for: q)
+                        saveViewAlertOpen = true
                     } label: {
                         HStack(spacing: 4) {
-                            Text(Self.formatReadableText(clause))
-                                .font(InterleafFonts.mono(11.5, weight: .medium))
-                                .foregroundStyle(p.inkSoft)
-                            Image(systemName: "xmark")
-                                .font(.system(size: 8.5, weight: .bold))
-                                .foregroundStyle(p.inkFaint)
+                            Image(systemName: "bookmark")
+                                .font(.system(size: 10.5, weight: .semibold))
+                            Text("Save view")
+                                .font(InterleafFonts.ui(12, weight: .semibold))
                         }
+                        .foregroundStyle(p.ink)
                         .padding(.horizontal, 10)
                         .frame(height: 28)
                         .background(p.cardBg, in: Capsule())
                         .overlay(Capsule().stroke(p.cardBorder, lineWidth: 1))
                     }
                     .buttonStyle(.plain)
-                }
-
-                // Pin as Rule swatches for `verses where ...`
-                if structured.target == "verses", let whereExpr = structured.whereExpr, resultCount > 0 {
-                    HStack(spacing: 6) {
-                        Image(systemName: "sparkles")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(p.inkFaint)
-                        ForEach(MarkStyle.quickSwatches, id: \.self) { st in
-                            Button {
-                                store.pinOmniboxQueryAsRule(whereExpr: whereExpr, style: st)
-                            } label: {
-                                ZStack {
-                                    Circle()
-                                        .fill(p.swatchFill(for: st))
-                                        .frame(width: 22, height: 22)
-                                        .overlay(Circle().stroke(p.cardBorder, lineWidth: 1))
-                                    if st == .underline {
-                                        Image(systemName: "underline")
-                                            .font(.system(size: 9.5, weight: .semibold))
-                                            .foregroundStyle(p.inkSoft)
-                                    }
-                                }
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("Pin rule \(st.rawValue)")
-                        }
-                    }
-                    .padding(.leading, 6)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .padding(.trailing, 16)
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.bottom, 10)
         }
+        .padding(.bottom, 10)
     }
 
     private func removeClause(_ clause: String, from structured: StructuredQuery) {
@@ -505,6 +599,84 @@ struct OmniboxView: View {
 
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
+                // Saved Query Views (open directly as 2-way editable Raw views or run in search)
+                if !store.savedViews.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("SAVED VIEWS")
+                            .font(InterleafFonts.ui(11, weight: .semibold))
+                            .tracking(0.6)
+                            .foregroundStyle(p.inkFaint)
+                            .padding(.horizontal, 4)
+
+                        VStack(spacing: 0) {
+                            ForEach(Array(store.savedViews.enumerated()), id: \.element.id) { idx, view in
+                                HStack(spacing: 10) {
+                                    Button {
+                                        InterleafHaptics.select()
+                                        store.omniInput = view.query
+                                    } label: {
+                                        HStack(spacing: 10) {
+                                            Image(systemName: "bookmark.fill")
+                                                .font(.system(size: 13, weight: .medium))
+                                                .foregroundStyle(p.accent)
+                                                .frame(width: 22)
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                Text(view.name)
+                                                    .font(InterleafFonts.ui(14.5, weight: .semibold))
+                                                    .foregroundStyle(p.ink)
+                                                    .lineLimit(1)
+                                                Text(Self.formatReadableText(view.query))
+                                                    .font(InterleafFonts.mono(11.5))
+                                                    .foregroundStyle(p.inkFaint)
+                                                    .lineLimit(1)
+                                            }
+                                            Spacer(minLength: 4)
+                                        }
+                                        .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+
+                                    Button {
+                                        store.openSavedViewInRaw(id: view.id)
+                                    } label: {
+                                        Text("Raw")
+                                            .font(InterleafFonts.ui(12, weight: .semibold))
+                                            .foregroundStyle(p.accentInk)
+                                            .padding(.horizontal, 10)
+                                            .frame(height: 28)
+                                            .background(p.accentSoft, in: Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel("Open \(view.name) in Raw")
+                                }
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 10)
+                                .contextMenu {
+                                    Button {
+                                        store.openSavedViewInRaw(id: view.id)
+                                    } label: {
+                                        Label("Open in Raw", systemImage: "chevron.left.forwardslash.chevron.right")
+                                    }
+                                    Button(role: .destructive) {
+                                        store.deleteSavedQueryView(id: view.id)
+                                    } label: {
+                                        Label("Remove saved view", systemImage: "trash")
+                                    }
+                                }
+
+                                if idx + 1 < store.savedViews.count {
+                                    Rectangle()
+                                        .fill(p.border.opacity(0.6))
+                                        .frame(height: 0.5)
+                                        .padding(.leading, 46)
+                                }
+                            }
+                        }
+                        .background(p.cardBg, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(p.cardBorder, lineWidth: 1))
+                    }
+                }
+
                 // Recent searches (shown only when user has history)
                 if !store.omniHistory.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {

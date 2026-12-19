@@ -429,3 +429,34 @@ export function spliceBookScript(
     editedText: editedBookText,
   });
 }
+
+export function extractQueryScript(
+  source: string,
+  query: string,
+  activeTranslation: "BSB" | "KJV" = "BSB",
+): ChapterScriptSlice {
+  const json = callMutation({
+    op: "extractScopedScript",
+    source,
+    scopeKind: "query",
+    scopeRef: query,
+    activeTranslation,
+  });
+  return json ? (JSON.parse(json) as ChapterScriptSlice) : { text: "", lineMap: [], blockCount: 0 };
+}
+
+export function spliceQueryScript(
+  fullSource: string,
+  query: string,
+  editedQueryText: string,
+  activeTranslation: "BSB" | "KJV" = "BSB",
+): string {
+  return callMutation({
+    op: "spliceScopedScript",
+    source: fullSource,
+    scopeKind: "query",
+    scopeRef: query,
+    editedText: editedQueryText,
+    activeTranslation,
+  });
+}

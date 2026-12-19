@@ -26,7 +26,15 @@ enum ControlsTab: String, CaseIterable, Identifiable, Sendable {
 
 enum RawScope: String, CaseIterable, Sendable {
     case chapter
+    case book
     case all
+    case view
+}
+
+struct SavedQueryView: Identifiable, Codable, Equatable, Hashable, Sendable {
+    let id: String
+    var name: String
+    var query: String
 }
 
 struct PassageSelection: Equatable, Sendable, Identifiable {
@@ -96,7 +104,14 @@ final class ReaderStore {
     }
     var controlsTab: ControlsTab = .files
     var rawScope: RawScope = .chapter
+    var savedViews: [SavedQueryView] = []
+    var activeViewId: String? = nil
     var orderMode: OrderMode = .recent { didSet { persistState() } }
+
+    var activeSavedView: SavedQueryView? {
+        guard let id = activeViewId else { return nil }
+        return savedViews.first(where: { $0.id == id })
+    }
     var chapterPickerBook: String?
 
     // Passage navigation stack (back/forward across wiki links, xrefs, chains, omnibox, and chapter jumps)
@@ -1697,6 +1712,98 @@ final class ReaderStore {
         persistState()
     }
 
+    static func resolveSaveableQuery(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed.hasPrefix("#"), trimmed.count > 1, !trimmed.contains(where: \.isWhitespace) {
+            return "artifacts where tag = \(trimmed)"
+        }
+        let upper = trimmed.uppercased()
+        if (upper.hasPrefix("G") || upper.hasPrefix("H")),
+           upper.count >= 2, upper.count <= 6,
+           upper.dropFirst().allSatisfy(\.isNumber) {
+            return "verses where strongs = \(upper)"
+        }
+        let targets = ["verses", "chapters", "marks", "xrefs", "notes", "reads", "artifacts", "chains"]
+        if let first = trimmed.split(maxSplits: 1, whereSeparator: \.isWhitespace).first,
+           targets.contains(String(first).lowercased()) {
+            return trimmed
+        }
+        return InterleafFFI.liftQuery(trimmed)
+    }
+
+    static func suggestSavedViewName(for query: String) -> String {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return "Saved view" }
+        let low = q.lowercased()
+        if low.contains("by = ai:*") && low.contains("verified = none") {
+            return "Unverified AI"
+        }
+        if let range = q.range(of: #"^(?:(?:artifacts|notes|marks|xrefs)\s+where\s+)?(?:tag\s*=\s*)?(#[A-Za-z0-9_-]+)$"#, options: [.regularExpression, .caseInsensitive]) {
+            let matched = String(q[range])
+            if let hashIdx = matched.lastIndex(of: "#") {
+                return String(matched[hashIdx...])
+            }
+        }
+        if let range = q.range(of: #"[GH]\d{1,5}"#, options: [.regularExpression, .caseInsensitive]),
+           low.contains("strongs") || q.count <= 6 {
+            return String(q[range]).uppercased()
+        }
+        let parts = q.components(separatedBy: " where ")
+        if parts.count == 2 {
+            let tgt = parts[0].trimmingCharacters(in: .whitespaces)
+            let body = parts[1]
+                .replacingOccurrences(of: "tag = ", with: "", options: .caseInsensitive)
+                .trimmingCharacters(in: .whitespaces)
+            let capped = tgt.prefix(1).uppercased() + tgt.dropFirst().lowercased()
+            let label = "\(capped): \(body)"
+            return label.count <= 28 ? label : "\(label.prefix(27))…"
+        }
+        return q.count <= 28 ? q : "\(q.prefix(27))…"
+    }
+
+    @discardableResult
+    func saveQueryView(name: String, query: String) -> SavedQueryView? {
+        let cleanQuery = Self.resolveSaveableQuery(query) ?? query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanQuery.isEmpty else { return nil }
+        let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedName = cleanName.isEmpty ? Self.suggestSavedViewName(for: cleanQuery) : cleanName
+        if let idx = savedViews.firstIndex(where: { $0.query.lowercased() == cleanQuery.lowercased() }) {
+            savedViews[idx].name = resolvedName
+            savedViews[idx].query = cleanQuery
+            persistPrefsNow()
+            InterleafHaptics.success()
+            showToast("Saved view: \(resolvedName)")
+            return savedViews[idx]
+        }
+        let item = SavedQueryView(id: "view:\(UUID().uuidString.prefix(8))", name: resolvedName, query: cleanQuery)
+        savedViews.insert(item, at: 0)
+        persistPrefsNow()
+        InterleafHaptics.success()
+        showToast("Saved view: \(resolvedName)")
+        return item
+    }
+
+    func deleteSavedQueryView(id: String) {
+        savedViews.removeAll(where: { $0.id == id })
+        if rawScope == .view && activeViewId == id {
+            activeViewId = nil
+            rawScope = .all
+        }
+        persistPrefsNow()
+        InterleafHaptics.soft()
+    }
+
+    func openSavedViewInRaw(id: String) {
+        guard savedViews.contains(where: { $0.id == id }) else { return }
+        activeViewId = id
+        rawScope = .view
+        openPanel = .none
+        filterPickerOpen = false
+        viewMode = .raw
+        InterleafHaptics.medium()
+    }
+
     func showToast(_ message: String) {
         toastDismissTask?.cancel()
         toastMessage = message
@@ -1736,6 +1843,7 @@ final class ReaderStore {
         var authorId: String
         var welcomeDismissed: Bool
         var omniHistory: [String]
+        var savedViews: [SavedQueryView]?
         var isAccountWorkspace: Bool?
         var orderMode: OrderMode?
     }
@@ -1774,6 +1882,7 @@ final class ReaderStore {
             authorId: authorId,
             welcomeDismissed: welcomeDismissed,
             omniHistory: omniHistory,
+            savedViews: savedViews,
             isAccountWorkspace: isAccountWorkspace,
             orderMode: orderMode
         )
@@ -1825,6 +1934,7 @@ final class ReaderStore {
             self.authorId = prefs.authorId
             self.welcomeDismissed = prefs.welcomeDismissed
             self.omniHistory = prefs.omniHistory
+            self.savedViews = (prefs.savedViews ?? []).filter { !$0.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
             self.isAccountWorkspace = prefs.isAccountWorkspace ?? false
             self.orderMode = prefs.orderMode ?? .recent
 

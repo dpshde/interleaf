@@ -1973,4 +1973,78 @@ by human:dylan
         )
         XCTAssertNil(LeafHighlighter.urlAtUTF16Offset(2, in: rawWithURL))
     }
+
+    @MainActor
+    func testSavedQueryViewsPersistAndSliceTwoWayInRaw() {
+        let store = ReaderStore()
+        store.accountGrant = nil
+        store.isAccountWorkspace = false
+        let original = """
+        title "Study"
+        v11n eng
+        by human:dylan
+
+        @GEN.1.1
+          note: #grace
+            Grace at creation.
+
+        @PSA.23.1
+          mark blue #shepherd
+
+        @ROM.8.1
+          mark gold #justification
+          note: #grace
+            No condemnation.
+        """
+        store.source = original
+        store.savedViews = []
+        store.activeViewId = nil
+
+        let saved = store.saveQueryView(name: "", query: "notes where tag = #grace")
+        XCTAssertNotNil(saved)
+        XCTAssertEqual(store.source, original, "Saving a query view must never mutate the .leaf document")
+        XCTAssertEqual(store.savedViews.count, 1)
+        XCTAssertEqual(saved?.name, "#grace")
+
+        if let id = saved?.id {
+            store.openSavedViewInRaw(id: id)
+            XCTAssertEqual(store.viewMode, .raw)
+            XCTAssertEqual(store.rawScope, .view)
+            XCTAssertEqual(store.activeSavedView?.id, id)
+
+            let slice = LeafMutations.extractScopedScriptSlice(
+                source: store.source,
+                scopeKind: "query",
+                scopeRef: saved!.query,
+                translation: store.translation
+            )
+            XCTAssertEqual(slice.blockCount, 2)
+            XCTAssertTrue(slice.text.contains("@GEN.1.1"))
+            XCTAssertTrue(slice.text.contains("@ROM.8.1"))
+            XCTAssertFalse(slice.text.contains("@PSA.23.1"))
+
+            let base = LeafMutations.spliceScopedScript(
+                fullSource: store.source,
+                scopeKind: "query",
+                scopeRef: saved!.query,
+                editedText: "",
+                translation: store.translation
+            )
+            let edited = slice.text.replacingOccurrences(of: "No condemnation.", with: "Zero condemnation.")
+            let spliced = LeafMutations.spliceScopedScript(
+                fullSource: base,
+                scopeKind: "query",
+                scopeRef: saved!.query,
+                editedText: edited,
+                translation: store.translation
+            )
+            XCTAssertTrue(spliced.contains("@PSA.23.1"), "Untouched blocks must survive 2-way query-view splice")
+            XCTAssertTrue(spliced.contains("Zero condemnation."))
+
+            store.deleteSavedQueryView(id: id)
+            XCTAssertTrue(store.savedViews.isEmpty)
+            XCTAssertEqual(store.rawScope, .all)
+            XCTAssertNil(store.activeViewId)
+        }
+    }
 }

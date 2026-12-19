@@ -92,6 +92,12 @@ export interface SavedCommit {
   readonly layers: readonly SavedOverlayLayer[];
 }
 
+export interface SavedQueryView {
+  readonly id: string;
+  readonly name: string;
+  readonly query: string;
+}
+
 export type SavedReadingFont = "newsreader" | "literata" | "sans" | "mono";
 export type SavedOrderMode = "recent" | "canonical" | "chronological";
 export type SavedMarginNotes = "markers" | "preview";
@@ -127,6 +133,7 @@ export interface SavedWorkspace {
   readonly authorId?: string;
   readonly keybindings?: Readonly<Record<string, string>>;
   readonly omniHistory?: readonly string[];
+  readonly savedViews?: readonly SavedQueryView[];
 }
 
 // Linked Obsidian folder handle, hydrated account grant & pending GitHub OAuth session
@@ -387,6 +394,12 @@ const CommitSchema = Schema.Struct({
   layers: Schema.Array(OverlayLayerSchema),
 });
 
+const SavedQueryViewStorageSchema = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  query: Schema.String,
+});
+
 export const SaveWorkspace = Command.make(
   "SaveWorkspace",
   {
@@ -406,6 +419,7 @@ export const SaveWorkspace = Command.make(
       authorId: Schema.String,
       keybindings: Schema.optional(Schema.Record(Schema.String, Schema.String)),
       omniHistory: Schema.optional(Schema.Array(Schema.String)),
+      savedViews: Schema.optional(Schema.Array(SavedQueryViewStorageSchema)),
     },
   },
   (args) =>

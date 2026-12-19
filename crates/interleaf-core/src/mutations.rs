@@ -8,7 +8,8 @@ use crate::json::{parse_json, push_json_escaped, push_json_opt_str, push_json_us
 use crate::parser::{
     format_document, parse_document, parsed_document_from_json, ActorKind, Artifact, ParsedDocument,
 };
-use crate::refs::{expand_ref_to_verses, parse_ref};
+use crate::query::{evaluate_query_with_index, lift_query, CorpusIndex};
+use crate::refs::{expand_ref_to_verses, parse_ref, ref_overlaps};
 use std::collections::{BTreeSet, HashSet};
 
 fn split_lines_owned(source: &str) -> Vec<String> {
@@ -1695,6 +1696,7 @@ struct TopLevelSegment {
     kind: SegmentKind,
     start_line: usize,
     end_line: usize,
+    raw_anchor: Option<String>,
     matches_scope: bool,
 }
 
@@ -1764,6 +1766,7 @@ where
             kind: SegmentKind::Header,
             start_line: header_start,
             end_line: header_end,
+            raw_anchor: None,
             matches_scope: false,
         });
     }
@@ -1817,6 +1820,7 @@ where
                 kind: SegmentKind::Anchor,
                 start_line: start,
                 end_line: end,
+                raw_anchor: Some(raw_anchor.to_string()),
                 matches_scope: matches_anchor(raw_anchor),
             });
         } else {
@@ -1824,6 +1828,7 @@ where
                 kind: SegmentKind::Other,
                 start_line: start,
                 end_line: end,
+                raw_anchor: None,
                 matches_scope: false,
             });
         }
@@ -1860,17 +1865,98 @@ impl ScopedScriptSlice {
     }
 }
 
+fn normalize_scope_query(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if trimmed.starts_with('#') && trimmed.len() > 1 && !trimmed.chars().any(char::is_whitespace) {
+        return format!("artifacts where tag = {trimmed}");
+    }
+    let bytes = trimmed.as_bytes();
+    if bytes.len() >= 2
+        && bytes.len() <= 6
+        && matches!(bytes[0], b'G' | b'H' | b'g' | b'h')
+        && bytes[1..].iter().all(|b| b.is_ascii_digit())
+    {
+        return format!("verses where strongs = {}", trimmed.to_ascii_uppercase());
+    }
+    lift_query(trimmed).unwrap_or_else(|| trimmed.to_string())
+}
+
+fn partition_segments_for_scope(
+    source: &str,
+    lines: &[String],
+    scope_kind: &str,
+    scope_ref: &str,
+    active_tr: &str,
+    corpus: Option<&CorpusIndex>,
+) -> Vec<TopLevelSegment> {
+    if scope_kind.eq_ignore_ascii_case("query") {
+        let mut segments = partition_top_level_segments(lines, |_| false);
+        let effective = normalize_scope_query(scope_ref);
+        if effective.is_empty() {
+            return segments;
+        }
+        let doc = parse_document(source);
+        let res = evaluate_query_with_index(&effective, &doc, active_tr, corpus, false);
+        if !res.ok || res.items.is_empty() {
+            return segments;
+        }
+        let mut matched_lines: Vec<usize> = Vec::new();
+        let mut matched_refs: Vec<String> = Vec::new();
+        for item in &res.items {
+            if let Some(ln) = item.source_line {
+                matched_lines.push(ln);
+            } else if !item.ref_str.is_empty() {
+                matched_refs.push(item.ref_str.clone());
+            }
+        }
+        for seg in &mut segments {
+            if seg.kind == SegmentKind::Header {
+                continue;
+            }
+            let start_1 = seg.start_line + 1;
+            let end_1 = seg.end_line;
+            if matched_lines.iter().any(|&ln| ln >= start_1 && ln <= end_1) {
+                seg.matches_scope = true;
+                continue;
+            }
+            if !matched_refs.is_empty() {
+                if let Some(anchor_raw) = seg.raw_anchor.as_deref() {
+                    if let Some(parsed) = parse_ref(anchor_raw) {
+                        if matched_refs.iter().any(|r| ref_overlaps(&parsed.canonical, r)) {
+                            seg.matches_scope = true;
+                        }
+                    }
+                }
+            }
+        }
+        segments
+    } else if scope_kind.eq_ignore_ascii_case("book") {
+        partition_top_level_segments(lines, |raw| anchor_matches_book(raw, scope_ref))
+    } else {
+        partition_top_level_segments(lines, |raw| anchor_matches_chapter(raw, scope_ref))
+    }
+}
+
 pub fn extract_scoped_script(
     source: &str,
     scope_kind: &str,
     scope_ref: &str,
 ) -> ScopedScriptSlice {
+    extract_scoped_script_with_corpus(source, scope_kind, scope_ref, "BSB", None)
+}
+
+pub fn extract_scoped_script_with_corpus(
+    source: &str,
+    scope_kind: &str,
+    scope_ref: &str,
+    active_tr: &str,
+    corpus: Option<&CorpusIndex>,
+) -> ScopedScriptSlice {
     let lines = split_lines_owned(source);
-    let segments = if scope_kind.eq_ignore_ascii_case("book") {
-        partition_top_level_segments(&lines, |raw| anchor_matches_book(raw, scope_ref))
-    } else {
-        partition_top_level_segments(&lines, |raw| anchor_matches_chapter(raw, scope_ref))
-    };
+    let segments = partition_segments_for_scope(source, &lines, scope_kind, scope_ref, active_tr, corpus);
     let matched: Vec<&TopLevelSegment> = segments.iter().filter(|s| s.matches_scope).collect();
     if matched.is_empty() {
         return ScopedScriptSlice {
@@ -1904,12 +1990,20 @@ pub fn splice_scoped_script(
     scope_ref: &str,
     edited_text: &str,
 ) -> String {
+    splice_scoped_script_with_corpus(full_source, scope_kind, scope_ref, edited_text, "BSB", None)
+}
+
+pub fn splice_scoped_script_with_corpus(
+    full_source: &str,
+    scope_kind: &str,
+    scope_ref: &str,
+    edited_text: &str,
+    active_tr: &str,
+    corpus: Option<&CorpusIndex>,
+) -> String {
     let lines = split_lines_owned(full_source);
-    let segments = if scope_kind.eq_ignore_ascii_case("book") {
-        partition_top_level_segments(&lines, |raw| anchor_matches_book(raw, scope_ref))
-    } else {
-        partition_top_level_segments(&lines, |raw| anchor_matches_chapter(raw, scope_ref))
-    };
+    let segments =
+        partition_segments_for_scope(full_source, &lines, scope_kind, scope_ref, active_tr, corpus);
     let seg_text = |seg: &TopLevelSegment| lines[seg.start_line..seg.end_line].join("\n");
 
     let (before, after): (Vec<&TopLevelSegment>, Vec<&TopLevelSegment>) =
@@ -2533,6 +2627,11 @@ pub fn batch_apply_lines(
 
 /// Unified JSON dispatcher for all deterministic `.leaf` mutations (shared by WASM and C-FFI).
 pub fn apply_mutation_json(raw: &str) -> String {
+    apply_mutation_json_with_corpus(raw, None)
+}
+
+/// Unified JSON dispatcher with optional loaded `CorpusIndex` for corpus-backed query scopes.
+pub fn apply_mutation_json_with_corpus(raw: &str, corpus: Option<&CorpusIndex>) -> String {
     let Ok(val) = parse_json(raw) else {
         return String::new();
     };
@@ -2711,7 +2810,12 @@ pub fn apply_mutation_json(raw: &str) -> String {
                 .and_then(JsonVal::as_str)
                 .unwrap_or("chapter");
             let scope_ref = val.get("scopeRef").and_then(JsonVal::as_str).unwrap_or("");
-            extract_scoped_script(source, scope_kind, scope_ref).to_json()
+            let active_tr = val
+                .get("activeTranslation")
+                .and_then(JsonVal::as_str)
+                .unwrap_or("BSB");
+            extract_scoped_script_with_corpus(source, scope_kind, scope_ref, active_tr, corpus)
+                .to_json()
         }
         "spliceScopedScript" => {
             let scope_kind = val
@@ -2720,7 +2824,13 @@ pub fn apply_mutation_json(raw: &str) -> String {
                 .unwrap_or("chapter");
             let scope_ref = val.get("scopeRef").and_then(JsonVal::as_str).unwrap_or("");
             let edited = val.get("editedText").and_then(JsonVal::as_str).unwrap_or("");
-            splice_scoped_script(source, scope_kind, scope_ref, edited)
+            let active_tr = val
+                .get("activeTranslation")
+                .and_then(JsonVal::as_str)
+                .unwrap_or("BSB");
+            splice_scoped_script_with_corpus(
+                source, scope_kind, scope_ref, edited, active_tr, corpus,
+            )
         }
         "passageTouchHistory" => {
             let ref_str = val.get("ref").and_then(JsonVal::as_str).unwrap_or("");

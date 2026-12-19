@@ -2,8 +2,10 @@ import { BOOK_BY_CODE } from "../core/bible";
 import {
   extractBookScript,
   extractChapterScript,
+  extractQueryScript,
   spliceBookScript,
   spliceChapterScript,
+  spliceQueryScript,
   stampStatementLineDateInSource,
   todayIsoDate,
 } from "../core/parser";
@@ -14,6 +16,7 @@ import {
   appendCommitIfChanged,
   type Model,
   persistSourceCmds,
+  type SavedQueryView,
   type ScriptScope,
 } from "./def";
 
@@ -87,11 +90,37 @@ export function currentBookName(chapterRef: string): string {
   return BOOK_BY_CODE.get(code)?.name ?? (code || "Book");
 }
 
-export function scopeDraftKey(scope: ScriptScope, currentChapter: string): string {
+export function activeSavedView(
+  model: Pick<Model, "savedViews" | "activeViewId">,
+): SavedQueryView | null {
+  if (!model.activeViewId) return null;
+  return model.savedViews.find((v) => v.id === model.activeViewId) ?? null;
+}
+
+export function intelliSenseScope(scope: ScriptScope): "chapter" | "book" | "all" {
+  return scope === "view" ? "all" : scope;
+}
+
+export function scopeDraftKey(
+  scope: ScriptScope,
+  currentChapter: string,
+  viewQuery?: string | null,
+): string {
+  if (scope === "view") return `view:${(viewQuery ?? "").trim()}`;
   return scope === "book" ? `book:${currentBookCode(currentChapter)}` : `chap:${currentChapter}`;
 }
 
-export function extractScopedScript(source: string, scope: ScriptScope, currentChapter: string) {
+export function extractScopedScript(
+  source: string,
+  scope: ScriptScope,
+  currentChapter: string,
+  viewQuery?: string | null,
+  translation: "BSB" | "KJV" = "BSB",
+) {
+  if (scope === "view") {
+    const q = (viewQuery ?? "").trim();
+    return q ? extractQueryScript(source, q, translation) : { text: "", lineMap: [], blockCount: 0 };
+  }
   return scope === "book"
     ? extractBookScript(source, currentChapter)
     : extractChapterScript(source, currentChapter);
@@ -102,7 +131,13 @@ export function spliceScopedScript(
   scope: ScriptScope,
   currentChapter: string,
   value: string,
+  viewQuery?: string | null,
+  translation: "BSB" | "KJV" = "BSB",
 ): string {
+  if (scope === "view") {
+    const q = (viewQuery ?? "").trim();
+    return q ? spliceQueryScript(source, q, value, translation) : source;
+  }
   return scope === "book"
     ? spliceBookScript(source, currentChapter, value)
     : spliceChapterScript(source, currentChapter, value);
@@ -110,7 +145,8 @@ export function spliceScopedScript(
 
 export function getActiveEditorText(model: Model, precomputedSlice?: string): string {
   if (model.scriptScope === "all") return model.source;
-  const key = scopeDraftKey(model.scriptScope, model.currentChapter);
+  const viewQuery = model.scriptScope === "view" ? (activeSavedView(model)?.query ?? null) : null;
+  const key = scopeDraftKey(model.scriptScope, model.currentChapter, viewQuery);
   if (
     model.chapterEditorDraft &&
     model.chapterEditorDraft.chapter === key &&
@@ -118,7 +154,10 @@ export function getActiveEditorText(model: Model, precomputedSlice?: string): st
   ) {
     return model.chapterEditorDraft.text;
   }
-  return precomputedSlice ?? extractScopedScript(model.source, model.scriptScope, model.currentChapter).text;
+  return (
+    precomputedSlice ??
+    extractScopedScript(model.source, model.scriptScope, model.currentChapter, viewQuery, model.translation).text
+  );
 }
 
 export function resolveChapterSliceLineMap(
@@ -126,7 +165,8 @@ export function resolveChapterSliceLineMap(
   chapterSlice: { readonly lineMap: readonly (number | null)[] } | null,
 ): readonly (number | null)[] | null {
   if (model.scriptScope === "all") return null;
-  const key = scopeDraftKey(model.scriptScope, model.currentChapter);
+  const viewQuery = model.scriptScope === "view" ? (activeSavedView(model)?.query ?? null) : null;
+  const key = scopeDraftKey(model.scriptScope, model.currentChapter, viewQuery);
   if (
     model.chapterEditorDraft &&
     model.chapterEditorDraft.chapter === key &&

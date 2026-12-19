@@ -241,6 +241,12 @@ export const App = AppDef.make({
       chapterPickerBook: null,
       scriptTab: "source",
       scriptScope: "chapter",
+      savedViews: saved?.savedViews
+        ? saved.savedViews
+            .filter((v) => v && typeof v.id === "string" && typeof v.name === "string" && typeof v.query === "string" && v.query.trim().length > 0)
+            .map((v) => ({ id: v.id, name: v.name.trim() || v.query.trim(), query: v.query.trim() }))
+        : [],
+      activeViewId: null,
       chapterEditorDraft: null,
       selAnchor: urlTarget?.vStart ?? null,
       selFocus: urlTarget?.vEnd ?? null,
@@ -264,6 +270,8 @@ export const App = AppDef.make({
       omniCompleteOpen: false,
       omniCompleteIndex: 0,
       omniHistory: saved?.omniHistory ? [...saved.omniHistory].slice(0, 8) : [],
+      omniSaveViewOpen: false,
+      omniSaveViewName: "",
       navBackStack: [],
       navForwardStack: [],
       filterPickerOpen: false,

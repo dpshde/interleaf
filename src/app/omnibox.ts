@@ -1,6 +1,6 @@
 import { Command, type View } from "effect/ui";
 import { Html, HtmlCommand } from "effect/ui/html";
-import { LoadFullBsb, LoadSearchPack, LoadStudyTools, supportsLocalFolderSync } from "../storage";
+import { LoadFullBsb, LoadSearchPack, LoadStudyTools, ScrollRawToBottom, supportsLocalFolderSync } from "../storage";
 import { formatShortcutCombo, resolveShortcutCombo } from "../core/shortcuts";
 import { formatActorDisplay } from "../core/actor-display";
 import {
@@ -78,11 +78,15 @@ import {
   persistCmd,
   persistSourceCmds,
   pushOmniHistory,
+  RawTopRef,
   renderRefLink,
+  SaveViewNameRef,
   smartCaretAfterInsert,
+  suggestSavedViewName,
   SWATCHES,
   withActiveActor,
 } from "./def";
+import { extractScopedScript } from "./script-scope";
 
 interface FilterOption {
   readonly id: string;
@@ -2012,7 +2016,17 @@ export function confirmOmniAction(
   );
 }
 
-export type OmniboxMsgTag = "OmniInput" | "OmniMove" | "OmniHoverAt" | "OmniConfirm" | "OmniConfirmAt" | "OmniTabComplete" | "OmniCompleteMove" | "OmniPickComplete" | "OmniSetQuery" | "OmniClearHistory" | "OmniToggleFilterPicker" | "OmniFilterSearch" | "OmniSetTarget" | "OmniToggleClause" | "OmniReplaceClause" | "OmniCustomClauseValue" | "OmniSetGroupBy" | "OmniPinAsRule";
+export type OmniboxMsgTag = "OmniInput" | "OmniMove" | "OmniHoverAt" | "OmniConfirm" | "OmniConfirmAt" | "OmniTabComplete" | "OmniCompleteMove" | "OmniPickComplete" | "OmniSetQuery" | "OmniClearHistory" | "OmniToggleFilterPicker" | "OmniFilterSearch" | "OmniSetTarget" | "OmniToggleClause" | "OmniReplaceClause" | "OmniCustomClauseValue" | "OmniSetGroupBy" | "OmniPinAsRule" | "OmniToggleSaveView" | "OmniSaveViewNameInput" | "OmniSaveView" | "OmniDeleteSavedView" | "OpenSavedViewInRaw";
+
+function resolveSaveableQuery(raw: string, tools: StudyTools | null): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (/^#[A-Za-z0-9_-]+$/.test(trimmed)) return `artifacts where tag = ${trimmed}`;
+  if (/^[GH]\d{1,5}$/i.test(trimmed)) return `verses where strongs = ${trimmed.toUpperCase()}`;
+  if (/^(artifacts|marks|xrefs|notes|reads|verses|chapters|chains)\b/i.test(trimmed)) return trimmed;
+  if (!tools) return null;
+  return tools.liftTargetlessQuery(trimmed);
+}
 
 export function makeOmniboxHandlers(dispatch: AppDispatcher): AppHandlerMap<OmniboxMsgTag> {
   return {
@@ -2025,6 +2039,8 @@ export function makeOmniboxHandlers(dispatch: AppDispatcher): AppHandlerMap<Omni
       omniIndex: 0,
       omniCompleteOpen: ac.length > 0,
       omniCompleteIndex: 0,
+      omniSaveViewOpen: false,
+      omniSaveViewName: "",
     });
   },
   OmniMove: ($, { delta }) => {
@@ -2274,6 +2290,114 @@ export function makeOmniboxHandlers(dispatch: AppDispatcher): AppHandlerMap<Omni
       syncEditRev: nextRev,
     }).run(...persistSourceCmds($.model, nextModel, nextRev));
   },
+  OmniToggleSaveView: ($, { query }) => {
+    const nextOpen = !$.model.omniSaveViewOpen;
+    if (!nextOpen) {
+      return $.evolve({ omniSaveViewOpen: false, omniSaveViewName: "" });
+    }
+    const suggested = suggestSavedViewName(query);
+    return $.evolve({
+      omniSaveViewOpen: true,
+      omniSaveViewName: suggested,
+      omniCompleteOpen: false,
+    }).run(
+      HtmlCommand.focus(SaveViewNameRef, () => Msg.Noop()),
+      HtmlCommand.select(SaveViewNameRef, () => Msg.Noop(), { start: 0, end: suggested.length }),
+    );
+  },
+  OmniSaveViewNameInput: ($, { value }) => $.evolve({ omniSaveViewName: value }),
+  OmniSaveView: ($, { name, query, openInRaw }) => {
+    const tools = getStudyTools();
+    const cleanQuery = resolveSaveableQuery(query, tools) ?? query.trim();
+    if (!cleanQuery) return $.evolve({ omniSaveViewOpen: false, omniSaveViewName: "" });
+    const cleanName = name.trim() || suggestSavedViewName(cleanQuery);
+    const existing = $.model.savedViews.find(
+      (v) => v.query.trim().toLowerCase() === cleanQuery.toLowerCase(),
+    );
+    const savedId = existing?.id ?? `view:${Date.now().toString(36)}:${Math.random().toString(36).slice(2, 6)}`;
+    const nextViews = existing
+      ? $.model.savedViews.map((v) => (v.id === existing.id ? { ...v, name: cleanName, query: cleanQuery } : v))
+      : [{ id: savedId, name: cleanName, query: cleanQuery }, ...$.model.savedViews];
+    const nextHistory = pushOmniHistory($.model.omniHistory, cleanQuery);
+    if (openInRaw) {
+      const slice = extractScopedScript($.model.source, "view", $.model.currentChapter, cleanQuery, $.model.translation);
+      const jumpBottom = $.model.orderMode === "recent";
+      const nextModel = { ...$.model, savedViews: nextViews, omniHistory: nextHistory };
+      return $.evolve({
+        savedViews: nextViews,
+        activeViewId: savedId,
+        scriptScope: "view" as const,
+        viewMode: "raw" as const,
+        openPanel: "none" as const,
+        pillHidden: false,
+        chapterEditorDraft: null,
+        editorCursor: jumpBottom ? slice.text.length : 0,
+        editorCursors: [],
+        omniInput: "",
+        omniCursor: 0,
+        omniCompleteOpen: false,
+        omniSaveViewOpen: false,
+        omniSaveViewName: "",
+        omniHistory: nextHistory,
+        filterPickerOpen: false,
+        filterSearch: "",
+      }).run(
+        persistCmd(nextModel),
+        jumpBottom
+          ? ScrollRawToBottom.make({ smooth: false, focus: false })
+          : HtmlCommand.scrollIntoView(RawTopRef, () => Msg.Noop()),
+      );
+    }
+    return $.evolve({
+      savedViews: nextViews,
+      omniSaveViewOpen: false,
+      omniSaveViewName: "",
+      omniHistory: nextHistory,
+    }).run(persistCmd({ ...$.model, savedViews: nextViews, omniHistory: nextHistory }));
+  },
+  OmniDeleteSavedView: ($, { id }) => {
+    const nextViews = $.model.savedViews.filter((v) => v.id !== id);
+    const wasActive = $.model.scriptScope === "view" && $.model.activeViewId === id;
+    const nextPatch = {
+      savedViews: nextViews,
+      ...(wasActive
+        ? {
+            scriptScope: "all" as const,
+            activeViewId: null,
+            chapterEditorDraft: null,
+          }
+        : {}),
+    };
+    return $.evolve(nextPatch).run(persistCmd({ ...$.model, ...nextPatch }));
+  },
+  OpenSavedViewInRaw: ($, { id }) => {
+    const view = $.model.savedViews.find((v) => v.id === id);
+    if (!view) return $.model;
+    const slice = extractScopedScript($.model.source, "view", $.model.currentChapter, view.query, $.model.translation);
+    const jumpBottom = $.model.orderMode === "recent";
+    return $.evolve({
+      viewMode: "raw" as const,
+      scriptScope: "view" as const,
+      activeViewId: view.id,
+      openPanel: "none" as const,
+      pillHidden: false,
+      chapterEditorDraft: null,
+      editorCursor: jumpBottom ? slice.text.length : 0,
+      editorCursors: [],
+      multiBatchNotice: null,
+      editorCompleteOpen: false,
+      editorCompleteManual: false,
+      editorCompleteIndex: 0,
+      omniSaveViewOpen: false,
+      omniSaveViewName: "",
+      filterPickerOpen: false,
+      filterSearch: "",
+    }).run(
+      jumpBottom
+        ? ScrollRawToBottom.make({ smooth: false, focus: false })
+        : HtmlCommand.scrollIntoView(RawTopRef, () => Msg.Noop()),
+    );
+  },
   };
 }
 
@@ -2414,7 +2538,14 @@ export function renderOmniboxModal(
                       tools !== null &&
                       tools.extractQueryWhereExpr(model.omniInput) !== null &&
                       omniData.resultCount > 0;
-                    if (!hasTokens && !showCompletions) return null;
+                    const saveableQuery = resolveSaveableQuery(model.omniInput, tools);
+                    const existingSavedView = saveableQuery
+                      ? (model.savedViews.find(
+                          (v) => v.query.trim().toLowerCase() === saveableQuery.toLowerCase(),
+                        ) ?? null)
+                      : null;
+                    const canSaveView = Boolean(saveableQuery && !omniData.queryGuide);
+                    if (!hasTokens && !showCompletions && !canSaveView) return null;
                     return h.div.class("token-bar").children(
                       parts && hasTokens
                         ? h.select
@@ -2594,6 +2725,81 @@ export function renderOmniboxModal(
                               ),
                             )
                         : null,
+                      canSaveView && saveableQuery
+                        ? existingSavedView
+                          ? h.span.class("qb-save-group").children(
+                              h.button
+                                .class("qb-save-btn is-saved")
+                                .attr("type", "button")
+                                .attr("title", `Open '${existingSavedView.name}' as a 2-way editable Raw view`)
+                                .on("click", Msg.OpenSavedViewInRaw({ id: existingSavedView.id }))
+                                .children(icon(h, I.bookmarkFill, 11), "Open in Raw"),
+                              h.button
+                                .class("qb-unsave-btn")
+                                .attr("type", "button")
+                                .attr("title", `Remove saved view '${existingSavedView.name}'`)
+                                .attr("aria-label", `Remove saved view ${existingSavedView.name}`)
+                                .on("click", Msg.OmniDeleteSavedView({ id: existingSavedView.id }))
+                                .children("×"),
+                            )
+                          : model.omniSaveViewOpen
+                            ? h.span.class("omni-save-form").children(
+                                h.input
+                                  .ref(SaveViewNameRef)
+                                  .class("omni-save-input")
+                                  .attr("type", "text")
+                                  .attr("placeholder", "View name…")
+                                  .attr("aria-label", "Saved view name")
+                                  .value(model.omniSaveViewName)
+                                  .on("input", ({ value }) => Msg.OmniSaveViewNameInput({ value }))
+                                  .on(
+                                    "keydown",
+                                    ({ key }) => {
+                                      if (key === "Escape") return Msg.OmniToggleSaveView({ query: saveableQuery });
+                                      if (key === "Enter") {
+                                        return Msg.OmniSaveView({
+                                          name: model.omniSaveViewName,
+                                          query: saveableQuery,
+                                          openInRaw: false,
+                                        });
+                                      }
+                                      return undefined;
+                                    },
+                                    { preventDefault: true },
+                                  ),
+                                h.button
+                                  .class("qb-save-btn is-confirm")
+                                  .attr("type", "button")
+                                  .on(
+                                    "click",
+                                    Msg.OmniSaveView({
+                                      name: model.omniSaveViewName,
+                                      query: saveableQuery,
+                                      openInRaw: false,
+                                    }),
+                                  )
+                                  .children("Save"),
+                                h.button
+                                  .class("qb-save-btn is-saved")
+                                  .attr("type", "button")
+                                  .attr("title", "Save and open directly in Raw")
+                                  .on(
+                                    "click",
+                                    Msg.OmniSaveView({
+                                      name: model.omniSaveViewName,
+                                      query: saveableQuery,
+                                      openInRaw: true,
+                                    }),
+                                  )
+                                  .children("Raw"),
+                              )
+                            : h.button
+                                .class("qb-save-btn")
+                                .attr("type", "button")
+                                .attr("title", "Save query as a reusable Raw view")
+                                .on("click", Msg.OmniToggleSaveView({ query: saveableQuery }))
+                                .children(icon(h, I.bookmark, 11), "Save view")
+                        : null,
                       model.omniInput.trim().length > 0 && omniData.resultCount > 0
                         ? h.button
                             .class("qb-share-btn")
@@ -2653,6 +2859,42 @@ export function renderOmniboxModal(
                                 const quickActions = indexed.filter(({ entry }) => entry.kind !== "jump");
                                 const passageJumps = indexed.filter(({ entry }) => entry.kind === "jump");
                                 return h.div.class("omni-launch").children(
+                                  model.savedViews.length > 0
+                                    ? h.div.class("omni-section").children(
+                                        h.div.class("omni-section-head").children(
+                                          h.div.class("omni-section-lbl").children("Saved views"),
+                                        ),
+                                        h.div.class("omni-saved-list").children(
+                                          ...model.savedViews.map((v) =>
+                                            h.div.key(`osv:${v.id}`).class("omni-saved-row").children(
+                                              h.button
+                                                .class("omni-saved-pick")
+                                                .attr("type", "button")
+                                                .attr("title", `Run query: ${v.query}`)
+                                                .on("click", Msg.OmniSetQuery({ query: v.query }))
+                                                .children(
+                                                  icon(h, I.bookmarkFill, 12),
+                                                  h.span.class("omni-saved-name").children(v.name),
+                                                  h.code.class("omni-saved-query").children(v.query),
+                                                ),
+                                              h.button
+                                                .class("omni-saved-raw")
+                                                .attr("type", "button")
+                                                .attr("title", `Open '${v.name}' in Raw editor`)
+                                                .on("click", Msg.OpenSavedViewInRaw({ id: v.id }))
+                                                .children("Raw"),
+                                              h.button
+                                                .class("omni-saved-del")
+                                                .attr("type", "button")
+                                                .attr("title", `Remove saved view '${v.name}'`)
+                                                .attr("aria-label", `Remove saved view ${v.name}`)
+                                                .on("click", Msg.OmniDeleteSavedView({ id: v.id }))
+                                                .children("×"),
+                                            ),
+                                          ),
+                                        ),
+                                      )
+                                    : null,
                                   model.omniHistory.length > 0
                                     ? h.div.class("omni-section").children(
                                         h.div.class("omni-section-head").children(
