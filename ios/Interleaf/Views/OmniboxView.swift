@@ -1200,7 +1200,7 @@ struct OmniboxView: View {
             entries.append(OmniEntry(id: "act:raw", section: "Actions", icon: "chevron.left.forwardslash.chevron.right", title: "Toggle Raw .leaf editor", subtitle: nil, isSerifSubtitle: false, blame: nil, line: nil, action: .toggleRaw))
         }
         if ["format", "clean", "tidy"].contains(where: { $0.contains(lower) }) {
-            entries.append(OmniEntry(id: "act:fmt", section: "Actions", icon: "sparkles", title: "Format .leaf study file", subtitle: nil, isSerifSubtitle: false, blame: nil, line: nil, action: .format))
+            entries.append(OmniEntry(id: "act:fmt", section: "Actions", icon: "text.alignleft", title: "Format .leaf study file", subtitle: "Normalize .leaf indentation, anchors & order", isSerifSubtitle: false, blame: nil, line: nil, action: .format))
         }
         if ["route", "route.bible", "rb", "open", "browser"].contains(where: { $0.contains(lower) }),
            let rbURL = BibleCanon.routeBibleURL(for: store.currentChapter) {

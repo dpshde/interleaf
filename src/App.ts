@@ -287,6 +287,7 @@ export const App = AppDef.make({
       findUseRegex: false,
       findActiveIndex: 0,
       findNotice: null,
+      rawFormatNotice: null,
       guideShowAll: false,
       guideActiveIndex: 0,
       copiedItem: null,

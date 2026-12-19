@@ -197,6 +197,10 @@ final class ReaderStore {
     private let accountOAuth = RouteBibleOAuthCoordinator()
     private let accountSync = RouteBibleLiveSyncClient()
     private var isApplyingRemoteSync: Bool = false
+    @ObservationIgnored private var cachedFmtSource: String = ""
+    @ObservationIgnored private var cachedFmtMode: OrderMode = .recent
+    @ObservationIgnored private var cachedFmtPreserve: Bool = false
+    @ObservationIgnored private var cachedNeedsFormat: Bool = false
 
     private static let prefsKey = "interleaf.ios.prefs.v1"
     private static let commitsFileName = "commits.json"
@@ -1008,8 +1012,37 @@ final class ReaderStore {
         }
     }
 
-    func formatSource() {
-        let preserveLines = !primaryDoc.diagnostics.isEmpty || Self.hasEmptyRefBlock(source)
+    var needsCanonicalFormat: Bool {
+        let src = source
+        let mode = orderMode
+        let preserveLines = primaryDoc.diagnostics.contains(where: { $0.severity == "error" }) || Self.hasEmptyRefBlock(src)
+        if src == cachedFmtSource && mode == cachedFmtMode && preserveLines == cachedFmtPreserve {
+            return cachedNeedsFormat
+        }
+        let norm: (String) -> String = {
+            $0.replacingOccurrences(of: "\r\n", with: "\n")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let trimmed = norm(src)
+        let dirty: Bool
+        if trimmed.isEmpty {
+            dirty = false
+        } else {
+            let target = preserveLines
+                ? InterleafFFI.formatDocument(src)
+                : InterleafFFI.orderDocument(src, mode: mode)
+            dirty = !target.isEmpty && norm(target) != trimmed
+        }
+        cachedFmtSource = src
+        cachedFmtMode = mode
+        cachedFmtPreserve = preserveLines
+        cachedNeedsFormat = dirty
+        return dirty
+    }
+
+    @discardableResult
+    func formatSource() -> Bool {
+        let preserveLines = primaryDoc.diagnostics.contains(where: { $0.severity == "error" }) || Self.hasEmptyRefBlock(source)
         let formatted = preserveLines
             ? InterleafFFI.formatDocument(source)
             : InterleafFFI.orderDocument(source, mode: orderMode)
@@ -1017,9 +1050,12 @@ final class ReaderStore {
             if !isAccountWorkspace { presetId = "saved" }
             source = formatted
             InterleafHaptics.success()
-            showToast("Formatted .leaf file")
+            showToast(preserveLines ? "Formatted indentation & syntax" : "Formatted indentation & order")
+            return true
         } else {
             InterleafHaptics.soft()
+            showToast("Already formatted (indentation & order)")
+            return false
         }
     }
 

@@ -90,6 +90,7 @@ export function enterReaderFromRaw($: AppUpdate) {
     pillHidden: false,
     findOpen: false,
     findNotice: null,
+    rawFormatNotice: null,
     openPanel:
       $.model.openPanel === "order" || $.model.openPanel === "scope"
         ? ("none" as const)

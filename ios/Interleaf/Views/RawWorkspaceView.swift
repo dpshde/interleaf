@@ -52,7 +52,7 @@ struct RawWorkspaceView: View {
 
         VStack(spacing: 0) {
             // Top Raw Toolbar — flat Paper & Ink hairline controls matching DESIGN.md (no glossy glass on opaque bars)
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 // Scope Segmented Control: recessed paper track with single-hairline active thumb
                 HStack(spacing: 2) {
                     ForEach([RawScope.chapter, RawScope.all], id: \.self) { scope in
@@ -87,7 +87,8 @@ struct RawWorkspaceView: View {
                                 .font(InterleafFonts.ui(12.5, weight: .medium))
                                 .foregroundStyle(isSelected ? p.ink : p.inkSoft)
                                 .lineLimit(1)
-                                .padding(.horizontal, 10)
+                                .truncationMode(.tail)
+                                .padding(.horizontal, 9)
                                 .frame(height: 28)
                                 .background {
                                     if isSelected {
@@ -103,6 +104,8 @@ struct RawWorkspaceView: View {
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .fixedSize(horizontal: scope == .all, vertical: false)
+                        .layoutPriority(scope == .chapter ? -1 : 1)
                     }
                 }
                 .padding(2)
@@ -125,7 +128,7 @@ struct RawWorkspaceView: View {
                         }
                     }
                 } label: {
-                    HStack(spacing: 5) {
+                    HStack(spacing: 4) {
                         Image(systemName: "arrow.up.arrow.down")
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(p.inkSoft)
@@ -134,7 +137,7 @@ struct RawWorkspaceView: View {
                             .foregroundStyle(p.ink)
                             .lineLimit(1)
                     }
-                    .padding(.horizontal, 10)
+                    .padding(.horizontal, 9)
                     .frame(height: 32)
                     .background(p.subtle, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                     .overlay(
@@ -143,10 +146,12 @@ struct RawWorkspaceView: View {
                     )
                     .contentShape(Rectangle())
                 }
+                .fixedSize(horizontal: true, vertical: false)
 
                 Spacer(minLength: 4)
 
-                // Whisper-quiet borderless icon actions (matching Web `.pill-ico-btn`)
+                // Quiet borderless utility actions (Find, self-describing Format, and Docs)
+                let needsFormat = store.needsCanonicalFormat
                 HStack(spacing: 2) {
                     Button {
                         InterleafHaptics.tap()
@@ -190,19 +195,33 @@ struct RawWorkspaceView: View {
                     .accessibilityLabel(findOpen ? "Close find and replace" : "Find and replace in script")
 
                     Button {
-                        InterleafHaptics.tap()
-                        store.formatSource()
-                        syncChapterDraft(force: true)
-                        jumpForOrderMode(store.orderMode)
+                        if store.formatSource() {
+                            syncChapterDraft(force: true)
+                            jumpForOrderMode(store.orderMode)
+                        }
                     } label: {
-                        Image(systemName: "sparkles")
-                            .font(.system(size: 14.5, weight: .medium))
-                            .foregroundStyle(p.inkSoft)
-                            .frame(width: 32, height: 32)
-                            .contentShape(Rectangle())
+                        HStack(spacing: 4) {
+                            LeafFormatIcon(size: 13)
+                            Text("Format")
+                                .font(InterleafFonts.ui(12.5, weight: .medium))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(needsFormat ? p.accentInk : p.inkSoft)
+                        .padding(.horizontal, 8)
+                        .frame(height: 32)
+                        .background(
+                            needsFormat ? p.accentSoft : Color.clear,
+                            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        )
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(RawHeaderIconButtonStyle(pressedFill: p.hover))
-                    .accessibilityLabel("Format study script")
+                    .fixedSize(horizontal: true, vertical: false)
+                    .accessibilityLabel(
+                        needsFormat
+                            ? "Format .leaf indentation and order"
+                            : "Already formatted — tap to verify indentation and order"
+                    )
 
                     Button {
                         InterleafHaptics.tap()
@@ -211,12 +230,13 @@ struct RawWorkspaceView: View {
                         Image(systemName: "questionmark")
                             .font(.system(size: 14, weight: .medium))
                             .foregroundStyle(p.inkSoft)
-                            .frame(width: 32, height: 32)
+                            .frame(width: 30, height: 32)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(RawHeaderIconButtonStyle(pressedFill: p.hover))
                     .accessibilityLabel("Open syntax and AI documentation")
                 }
+                .fixedSize(horizontal: true, vertical: false)
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 8)
@@ -365,10 +385,10 @@ struct RawWorkspaceView: View {
                         stepFindMatch(delta: delta, matches: res.matches)
                     },
                     onFormat: {
-                        InterleafHaptics.tap()
-                        store.formatSource()
-                        syncChapterDraft(force: true)
-                        jumpForOrderMode(store.orderMode)
+                        if store.formatSource() {
+                            syncChapterDraft(force: true)
+                            jumpForOrderMode(store.orderMode)
+                        }
                     },
                     onEditorBeginEditing: {
                         if activeFindField != nil {

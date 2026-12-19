@@ -362,9 +362,19 @@ assert(
 const formattedKeptOrder = step(orderedChrono, { _tag: "FormatSource" }).model;
 assert(
   formattedKeptOrder.orderMode === "chronological" &&
-    formattedKeptOrder.source === orderedChrono.source,
-  "FormatSource formats cleanly while preserving active orderMode",
+    formattedKeptOrder.source === orderedChrono.source &&
+    formattedKeptOrder.rawFormatNotice === "Already formatted (indentation & order)",
+  "FormatSource formats cleanly while preserving active orderMode and surfaces Already formatted notice",
 );
+const messyForFormat = { ...orderedChrono, source: "by human:dylan\n@rom.8.1\n    mark gold\n", editorCursor: 12 };
+const formattedDirty = step(messyForFormat, { _tag: "FormatSource" }).model;
+assert(
+  formattedDirty.source.includes("@ROM.8.1\n  mark gold") &&
+    formattedDirty.rawFormatNotice === "Formatted indentation & order",
+  "FormatSource normalizes messy indentation/anchors and surfaces Formatted notice",
+);
+const clearedFmtNotice = step(formattedDirty, { _tag: "ClearRawFormatNotice" }).model;
+assert(clearedFmtNotice.rawFormatNotice === null, "ClearRawFormatNotice dismisses the format notice");
 const orderedCanon = step(formattedKeptOrder, { _tag: "ApplyOrder", mode: "canonical" }).model;
 assert(
   orderedCanon.orderMode === "canonical" &&

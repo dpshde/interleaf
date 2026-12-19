@@ -422,9 +422,20 @@ by human:dylan
         ]
         store.applyOrder(.recent)
         store.applyOrder(.chronological)
-        store.formatSource()
+        XCTAssertFalse(store.needsCanonicalFormat, "Freshly ordered document should report clean canonical format")
+        let changedClean = store.formatSource()
+        XCTAssertFalse(changedClean, "Formatting an already-canonical document should return false")
+        XCTAssertEqual(store.toastMessage, "Already formatted (indentation & order)")
         XCTAssertEqual(store.commits.count, 1, "Reordering and formatting must not create local snapshots")
         XCTAssertFalse(store.appendCommit(message: "Manual no-op"), "Manual snapshot with no semantic delta must be skipped")
+
+        store.source = "by human:dylan\n@gen.1.1\n    mark gold\n"
+        XCTAssertTrue(store.needsCanonicalFormat, "Messy indentation/lowercase anchor should mark needsCanonicalFormat")
+        let changedDirty = store.formatSource()
+        XCTAssertTrue(changedDirty, "Formatting a messy document should apply canonical indentation and return true")
+        XCTAssertFalse(store.needsCanonicalFormat, "Formatted document should immediately clear needsCanonicalFormat")
+        XCTAssertEqual(store.toastMessage, "Formatted indentation & order")
+        store.source = original
 
         // Insert pure reorders and a legacy mislabeled "Order script: Date added" commit whose real delta was adding a title
         let withoutTitle = "v11n eng\nby human:dylan\n\n@GEN.1.1\n  mark gold #creation #first [date 2026-01-10]\n"

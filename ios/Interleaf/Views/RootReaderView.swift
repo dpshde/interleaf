@@ -48,7 +48,7 @@ struct RootReaderView: View {
                         .padding(.horizontal, 14)
                         .padding(.vertical, 8)
                         .glassEffect(.regular, in: .capsule)
-                        .padding(.top, 10)
+                        .padding(.top, store.viewMode == .raw ? 56 : 10)
                     Spacer()
                 }
                 .transition(.move(edge: .top).combined(with: .opacity))

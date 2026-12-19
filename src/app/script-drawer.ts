@@ -2,6 +2,7 @@ import { Command, type View } from "effect/ui";
 import { Html, HtmlCommand } from "effect/ui/html";
 import {
   FetchColdBackupHistory,
+  FlashRawFormatNotice,
   FormatWithWasm,
   LoadSkillMd,
   LoadStudyTools,
@@ -277,12 +278,27 @@ type ScriptCoreMsgTag =
   | "SetRawUrlHover"
   | "FormatSource"
   | "FormattedSource"
+  | "ClearRawFormatNotice"
   | "ApplyOrder"
   | "OrderedSource";
 
 export type ScriptDrawerMsgTag = ScriptCoreMsgTag | ScriptFindMcMsgTag | ScriptImportExportMsgTag;
 
-function applyFormattedSource($: AppUpdate, nextSource: string, openPanel = $.model.openPanel) {
+function applyFormattedSource(
+  $: AppUpdate,
+  nextSource: string,
+  openPanel = $.model.openPanel,
+  preserveLines = false,
+) {
+  const clearNoticeCmd = FlashRawFormatNotice.make().pipe(
+    Command.map(() => Msg.ClearRawFormatNotice()),
+  );
+  if (nextSource === $.model.source) {
+    return $.evolve({
+      openPanel,
+      rawFormatNotice: "Already formatted (indentation & order)",
+    }).run(clearNoticeCmd);
+  }
   const prevActive = getActiveEditorText($.model);
   const activeText =
     $.model.scriptScope === "all"
@@ -306,9 +322,13 @@ function applyFormattedSource($: AppUpdate, nextSource: string, openPanel = $.mo
     editorCursor: nextCur,
     editorCursors: [],
     openPanel,
+    rawFormatNotice: preserveLines
+      ? "Formatted indentation & syntax"
+      : "Formatted indentation & order",
   };
   return $.evolve(patch).run(
     persistCmd({ ...$.model, ...patch }),
+    clearNoticeCmd,
     jumpBottom
       ? ScrollRawToBottom.make({ smooth: false, focus: true })
       : HtmlCommand.scrollIntoView(RawTopRef, () => Msg.Noop()),
@@ -896,13 +916,14 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
   FormatSource: ($) => {
     try {
       const parsed = parseDocument($.model.source);
-      const preserveLines = parsed.diagnostics.length > 0 || hasEmptyRefBlock($.model.source);
+      const preserveLines =
+        parsed.diagnostics.some((d) => d.severity === "error") || hasEmptyRefBlock($.model.source);
       const nextSource = preserveLines
         ? formatDocument($.model.source)
         : orderDocument($.model.source, $.model.orderMode);
       const nextOpenPanel =
         $.model.openPanel === "order" || $.model.openPanel === "scope" ? ("none" as const) : $.model.openPanel;
-      return applyFormattedSource($, nextSource, nextOpenPanel);
+      return applyFormattedSource($, nextSource, nextOpenPanel, preserveLines);
     } catch {
       return $.run(
         FormatWithWasm.make({ source: $.model.source, mode: $.model.orderMode }).pipe(
@@ -912,6 +933,7 @@ export const scriptDrawerHandlers: AppHandlerMap<ScriptDrawerMsgTag> = {
     }
   },
   FormattedSource: ($, { source: nextSource }) => applyFormattedSource($, nextSource),
+  ClearRawFormatNotice: ($) => $.evolve({ rawFormatNotice: null }),
   ApplyOrder: ($, { mode }) => {
     const fromOmni = $.model.openPanel === "omni";
     try {
@@ -1028,7 +1050,9 @@ export function renderRawTopPill(h: Html.H<Msg>, model: Model, needsCanonicalFor
   const activeSortLabel = sortIsAsc ? "Oldest" : activeSortGroup.label;
 
   const fmtShortcut = formatShortcutCombo("alt+shift+f");
-  const fmtTitle = needsCanonicalFormat ? `Format .leaf script (${fmtShortcut})` : `Formatted (${fmtShortcut})`;
+  const fmtTitle = needsCanonicalFormat
+    ? `Format .leaf indentation & order (${fmtShortcut})`
+    : `Already formatted — indentation & order are canonical (${fmtShortcut})`;
 
   return h.div
     .class("raw-pill-dock", (scopeOpen || orderOpen) && "has-popover")
@@ -1089,7 +1113,7 @@ export function renderRawTopPill(h: Html.H<Msg>, model: Model, needsCanonicalFor
           .children(icon(h, I.search, 14)),
         h.button
           .class(
-            "pill-ico-btn raw-fmt-btn",
+            "raw-pill-trigger raw-fmt-btn",
             needsCanonicalFormat ? "is-dirty" : "is-clean",
           )
           .attr("type", "button")
@@ -1097,8 +1121,8 @@ export function renderRawTopPill(h: Html.H<Msg>, model: Model, needsCanonicalFor
           .attr("title", fmtTitle)
           .on("click", Msg.FormatSource())
           .children(
-            icon(h, I.sparkles, 14),
-            needsCanonicalFormat ? h.span.class("fmt-dot").attr("aria-hidden", "true") : null,
+            icon(h, I.format, 13),
+            h.span.class("raw-pill-lbl").children("Format"),
           ),
       ),
       scopeOpen
@@ -1158,6 +1182,13 @@ export function renderRawTopPill(h: Html.H<Msg>, model: Model, needsCanonicalFor
                   );
               }),
             )
+        : null,
+      !scopeOpen && !orderOpen && model.rawFormatNotice
+        ? h.div
+            .class("raw-format-notice")
+            .attr("role", "status")
+            .attr("aria-live", "polite")
+            .children(model.rawFormatNotice)
         : null,
     );
 }

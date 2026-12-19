@@ -594,6 +594,40 @@ struct RouteBibleIcon: View {
     }
 }
 
+/// Crisp 4-line canonical `.leaf` block formatting glyph (flush `@REF`, two indented lines,
+/// flush anchor), matching Web's `I.format` SVG icon with zero AI/sparkles ambiguity.
+struct LeafFormatIcon: View {
+    var size: CGFloat = 13
+
+    var body: some View {
+        Canvas { ctx, canvasSize in
+            let s = min(canvasSize.width, canvasSize.height) / 256.0
+            let ox = (canvasSize.width - 256.0 * s) / 2.0
+            let oy = (canvasSize.height - 256.0 * s) / 2.0
+            let barH = max(1.4, 18.0 * s)
+            let radius = barH / 2.0
+            let bars: [(CGFloat, CGFloat, CGFloat)] = [
+                (40, 176, 64),
+                (88, 208, 108),
+                (88, 176, 152),
+                (40, 144, 196),
+            ]
+            for (x0, x1, cy) in bars {
+                let rect = CGRect(
+                    x: ox + x0 * s,
+                    y: oy + cy * s - barH / 2.0,
+                    width: (x1 - x0) * s,
+                    height: barH
+                )
+                let path = Path(roundedRect: rect, cornerRadius: radius)
+                ctx.fill(path, with: .foreground)
+            }
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
+    }
+}
+
 /// Soft ground fade at the bottom of scrollable reading/editor surfaces so scrolled lines
 /// dissolve smoothly behind the floating Liquid Glass dock and never appear sliced in half
 /// underneath the pill or along the home-indicator edge.

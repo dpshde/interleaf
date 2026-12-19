@@ -837,6 +837,13 @@ export const FormatWithWasm = Command.make(
     }),
 );
 
+export const FlashRawFormatNotice = Command.make("FlashRawFormatNotice", {}, () =>
+  Effect.promise(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 2200));
+    return null;
+  }),
+);
+
 export const OrderWithWasm = Command.make(
   "OrderWithWasm",
   {
