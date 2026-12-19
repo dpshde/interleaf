@@ -174,7 +174,6 @@ struct LeafLibrarySheetView: View {
             let isBusy = downloadingPackId == pack.id
             let existing = store.layers.first(where: { $0.name == sel.filename })
             let isViewingSolo = existing != nil && !store.isPrimaryEffectivelyEnabled && existing!.enabled && store.enabledLayers.count == 1
-            let isInOverlay = existing != nil && existing!.enabled && !isViewingSolo
 
             VStack(alignment: .leading, spacing: 8) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -273,37 +272,10 @@ struct LeafLibrarySheetView: View {
                     Button {
                         InterleafHaptics.tap()
                         if let existing {
-                            let turningOn = !existing.enabled
-                            store.toggleLayer(existing.id)
-                            if turningOn { dismiss() }
-                        } else {
-                            Task { await downloadAndOpen(pack: pack, selection: sel, overlay: true) }
-                        }
-                    } label: {
-                        Text(isInOverlay ? "Overlaid" : "Overlay")
-                            .font(InterleafFonts.ui(12.5, weight: .semibold))
-                            .foregroundStyle(isInOverlay ? p.accentInk : p.inkSoft)
-                            .padding(.horizontal, 10)
-                            .frame(height: 34)
-                            .background(
-                                isInOverlay ? p.accentSoft : p.subtle,
-                                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .stroke(isInOverlay ? p.accent : Color.clear, lineWidth: 1)
-                            )
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(isBusy)
-
-                    Button {
-                        InterleafHaptics.tap()
-                        if let existing {
                             store.viewLeafSolo(id: existing.id)
                             dismiss()
                         } else {
-                            Task { await downloadAndOpen(pack: pack, selection: sel, overlay: false) }
+                            Task { await downloadAndOpen(pack: pack, selection: sel) }
                         }
                     } label: {
                         HStack(spacing: 5) {
@@ -347,12 +319,12 @@ struct LeafLibrarySheetView: View {
         isLoading = false
     }
 
-    private func downloadAndOpen(pack: LeafLibraryPack, selection: LeafLibrarySelection, overlay: Bool) async {
+    private func downloadAndOpen(pack: LeafLibraryPack, selection: LeafLibrarySelection) async {
         downloadingPackId = pack.id
         errorMessage = nil
         do {
             let source = try await LeafLibraryClient.shared.downloadLeaf(relPath: selection.path)
-            store.openLibraryLeaf(filename: selection.filename, label: selection.label, source: source, overlay: overlay)
+            store.openLibraryLeaf(filename: selection.filename, label: selection.label, source: source, overlay: false)
             dismiss()
         } catch {
             errorMessage = error.localizedDescription

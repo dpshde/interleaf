@@ -746,7 +746,6 @@ export function renderLibraryImportBar(h: Html.H<Msg>, model: Model) {
               const isViewingSolo = Boolean(
                 existing && !model.primaryEnabled && existing.enabled && enabledLayerCount === 1,
               );
-              const isInOverlay = Boolean(existing && existing.enabled && !isViewingSolo);
               const counts = formatLibraryCounts(sel.notes, sel.xrefs, sel.chains);
               const wireSize = formatLibraryBytes(sel.brBytes);
               return h.div.key(`lpack:${pack.id}`).class("library-pack-row").children(
@@ -787,36 +786,10 @@ export function renderLibraryImportBar(h: Html.H<Msg>, model: Model) {
                       )
                       .children(icon(h, I.download, 13)),
                     h.button
-                      .class("drop-pill library-overlay-btn", isInOverlay && "is-active")
-                      .attr("type", "button")
-                      .attr("disabled", isBusy ? "true" : undefined)
-                      .attr(
-                        "title",
-                        isInOverlay
-                          ? `Remove ${sel.label} from ephemeral overlay`
-                          : `Overlay ${sel.label} alongside current view without modifying study.leaf`,
-                      )
-                      .on(
-                        "click",
-                        existing
-                          ? Msg.ToggleLayer({ id: existing.id, closePanel: !existing.enabled })
-                          : Msg.DownloadLibraryPack({
-                              packId: pack.id,
-                              relPath: sel.path,
-                              filename: sel.filename,
-                              label: sel.label,
-                              mode: "overlay",
-                            }),
-                      )
-                      .children(isInOverlay ? "Overlaid" : "Overlay"),
-                    h.button
                       .class("drop-pill library-mount-btn", !isViewingSolo && "is-active")
                       .attr("type", "button")
                       .attr("disabled", isBusy ? "true" : undefined)
-                      .attr(
-                        "title",
-                        `Open ${sel.label} as its own page view (personal notes off)`,
-                      )
+                      .attr("title", `Open ${sel.label} as a space`)
                       .on(
                         "click",
                         existing
@@ -1090,23 +1063,9 @@ export function renderSpacesPopover(h: Html.H<Msg>, model: Model) {
               h.span.class("space-row-label").children("My notes"),
               h.span.class("space-row-sub").children("study.leaf"),
             ),
-          !isPrimarySolo
-            ? h.button
-                .class("space-overlay-btn", effectivePrimary && "is-on")
-                .attr("type", "button")
-                .attr(
-                  "title",
-                  effectivePrimary
-                    ? "Hide personal notes from current view"
-                    : "Overlay personal notes alongside current space",
-                )
-                .on("click", Msg.TogglePrimaryOverlay())
-                .children(effectivePrimary ? "Overlaid" : "Overlay")
-            : null,
         ),
-        ...model.layers.map((layer) => {
-          const isLayerSolo = !effectivePrimary && layer.enabled && enabledLayers.length === 1;
-          return h.div.key(layer.id).class("space-row", layer.enabled && "is-active").children(
+        ...model.layers.map((layer) =>
+          h.div.key(layer.id).class("space-row", layer.enabled && "is-active").children(
             h.button
               .class("space-row-main")
               .attr("type", "button")
@@ -1118,19 +1077,6 @@ export function renderSpacesPopover(h: Html.H<Msg>, model: Model) {
                 ),
                 h.span.class("space-row-label is-mono").children(layer.name),
               ),
-            !isLayerSolo
-              ? h.button
-                  .class("space-overlay-btn", layer.enabled && "is-on")
-                  .attr("type", "button")
-                  .attr(
-                    "title",
-                    layer.enabled
-                      ? `Remove ${layer.name} from overlay`
-                      : `Overlay ${layer.name} alongside current space`,
-                  )
-                  .on("click", Msg.ToggleLayer({ id: layer.id }))
-                  .children(layer.enabled ? "Overlaid" : "Overlay")
-              : null,
             h.button
               .class("space-remove-btn")
               .attr("type", "button")
@@ -1138,8 +1084,8 @@ export function renderSpacesPopover(h: Html.H<Msg>, model: Model) {
               .attr("title", `Remove ${layer.name}`)
               .on("click", Msg.RemoveLayer({ id: layer.id }))
               .children(icon(h, I.close, 11)),
-          );
-        }),
+          ),
+        ),
         h.button
           .class("space-action-row")
           .attr("type", "button")

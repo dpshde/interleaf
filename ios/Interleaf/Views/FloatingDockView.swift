@@ -92,31 +92,6 @@ struct FloatingDockView: View {
 
                             if !store.layers.isEmpty {
                                 Menu {
-                                    Button {
-                                        store.togglePrimaryOverlay()
-                                    } label: {
-                                        if store.isPrimaryEffectivelyEnabled {
-                                            Label("My notes", systemImage: "checkmark")
-                                        } else {
-                                            Text("My notes")
-                                        }
-                                    }
-                                    ForEach(store.layers) { layer in
-                                        Button {
-                                            store.toggleLayer(layer.id)
-                                        } label: {
-                                            if layer.enabled {
-                                                Label(layer.name, systemImage: "checkmark")
-                                            } else {
-                                                Text(layer.name)
-                                            }
-                                        }
-                                    }
-                                } label: {
-                                    Label("Overlay spaces…", systemImage: "square.stack")
-                                }
-
-                                Menu {
                                     ForEach(store.layers) { layer in
                                         Button(role: .destructive) {
                                             store.removeLayer(layer.id)
