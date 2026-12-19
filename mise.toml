@@ -80,7 +80,8 @@ description = "Verify only the zero-dependency Rust core & conformance vectors (
 run = "cargo test --manifest-path crates/Cargo.toml -p interleaf-core"
 
 [tasks."check:rust"]
-description = "Run the full Rust workspace test suite (core, import, wasm, ffi)"
+description = "Run the full Rust workspace test suite (core, import, wasm, ffi) with dead_code and unused_imports denied"
+env = { RUSTFLAGS = "-D dead_code -D unused_imports" }
 run = "cargo test --manifest-path crates/Cargo.toml"
 
 [tasks."check:vectors"]

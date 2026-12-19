@@ -207,6 +207,68 @@ for (const rel of ["scripts/generate-ios-xcodeproj.py", "ios/Interleaf.xcodeproj
   );
 }
 
+// 5c. ADR 0007 anti-drift guards: thin Rust ABI shells, zero Google Fonts CDNs, zero orphan wrangler, zero dead Effect Model/Msg entries.
+for (const abiRel of ["crates/interleaf-wasm/src/lib.rs", "crates/interleaf-ffi/src/lib.rs"]) {
+  const abiSrc = readRepoFile(abiRel);
+  for (const forbidden of ["parse_json(", "push_json_escaped(", "push_json_str_array(", "JsonVal"]) {
+    assert(
+      !abiSrc.includes(forbidden),
+      `${abiRel} must remain a thin ABI wrapper over interleaf-core/interleaf-import bridge modules (found '${forbidden}')`,
+    );
+  }
+}
+
+assert(
+  !pkgJson.includes('"wrangler"'),
+  'package.json must not re-add orphan "wrangler" dependency (Cloudflare Workers Builds / cf CLI is canonical)',
+);
+
+const walkTsFiles = (dir: string, out: string[] = []): string[] => {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) walkTsFiles(full, out);
+    else if (entry.name.endsWith(".ts") || entry.name.endsWith(".mjs")) out.push(full);
+  }
+  return out;
+};
+
+for (const relFile of [
+  ...walkTsFiles(path.join(ROOT, "src")).map((p) => path.relative(ROOT, p)),
+  ...walkTsFiles(path.join(ROOT, "worker")).map((p) => path.relative(ROOT, p)),
+  "scripts/build-docs.mjs",
+  "scripts/sync-pwa.mjs",
+]) {
+  const content = readRepoFile(relFile);
+  assert(
+    !content.includes("fonts.googleapis.com") && !content.includes("fonts.gstatic.com"),
+    `${relFile} must not reference third-party Google Fonts CDNs (self-hosted fonts only per DESIGN.md & ADR 0007)`,
+  );
+}
+
+const srcTsTexts = walkTsFiles(path.join(ROOT, "src")).map((p) => fs.readFileSync(p, "utf8"));
+const defSrc = readRepoFile("src/app/def.ts");
+const modelBody = defSrc.match(/export const Model = Schema\.Struct\(\{([\s\S]*?)\n\}\);/)?.[1] ?? "";
+for (const m of modelBody.matchAll(/^\s{2}([a-zA-Z0-9_]+):/gm)) {
+  const field = m[1]!;
+  const rx = new RegExp(`\\b${field}\\b`, "g");
+  const count = srcTsTexts.reduce((acc, txt) => acc + (txt.match(rx)?.length ?? 0), 0);
+  assert(
+    count >= 3,
+    `src/app/def.ts Model field '${field}' is unreferenced outside declaration/init (${count} occurrences in src/); remove dead state per ADR 0007`,
+  );
+}
+const msgStart = defSrc.indexOf("export const Msg =");
+const msgBody = msgStart >= 0 ? defSrc.slice(msgStart, defSrc.indexOf("\n});", msgStart)) : "";
+for (const m of msgBody.matchAll(/^\s{2}([A-Z][a-zA-Z0-9_]+):/gm)) {
+  const variant = m[1]!;
+  const rx = new RegExp(`\\b${variant}\\b`, "g");
+  const count = srcTsTexts.reduce((acc, txt) => acc + (txt.match(rx)?.length ?? 0), 0);
+  assert(
+    count >= 3,
+    `src/app/def.ts Msg variant '${variant}' is unreferenced outside declaration/handler (${count} occurrences in src/); remove dead Msg per ADR 0007`,
+  );
+}
+
 // 6. Runtime single-source-of-truth checks via WASM bridge.
 await initInterleafWasm();
 const counts = getEngVerseCounts();
