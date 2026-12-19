@@ -271,3 +271,296 @@ export async function fetchLibraryLeafSource(relPath: string): Promise<string> {
   }
   return await res.text();
 }
+
+export type SpaceCategoryId = "local" | LibraryCategory;
+
+export const SPACE_CATEGORY_ORDER: readonly { readonly id: SpaceCategoryId; readonly label: string }[] = [
+  { id: "local", label: "Local & Imported" },
+  { id: "study-notes", label: "Study Notes" },
+  { id: "commentaries", label: "Commentaries" },
+  { id: "church-fathers", label: "Church Fathers" },
+  { id: "creeds", label: "Creeds" },
+  { id: "xrefs", label: "Cross-Refs" },
+];
+
+export const SPACE_GROUP_PREVIEW_LIMIT = 4;
+
+export interface SpaceLayerLike {
+  readonly id: string;
+  readonly name: string;
+  readonly source: string;
+  readonly enabled: boolean;
+}
+
+export interface LoadedSpaceEntry {
+  readonly id: string;
+  readonly name: string;
+  readonly scopeLabel: string | null;
+  readonly bookCode: string | null;
+  readonly isFull: boolean;
+  readonly enabled: boolean;
+  readonly sourceBytes: number;
+}
+
+export interface LoadedSpaceWork {
+  readonly key: string;
+  readonly title: string;
+  readonly category: SpaceCategoryId;
+  readonly packId: string | null;
+  readonly hasActive: boolean;
+  readonly entries: readonly LoadedSpaceEntry[];
+}
+
+export interface LoadedSpaceGroup {
+  readonly id: SpaceCategoryId;
+  readonly label: string;
+  readonly totalWorks: number;
+  readonly hiddenCount: number;
+  readonly works: readonly LoadedSpaceWork[];
+}
+
+function formatSpaceTitle(filename: string): string {
+  const stem = filename.trim().replace(/\.leaf$/i, "");
+  const words = stem
+    .split(/[-_\s]+/)
+    .filter(Boolean)
+    .map((w) => (w.length <= 4 && w === w.toUpperCase() ? w : w.charAt(0).toUpperCase() + w.slice(1)));
+  return words.join(" ") || filename;
+}
+
+function canonicalBookIndexMap(): Map<string, { name: string; index: number }> {
+  const map = new Map<string, { name: string; index: number }>();
+  try {
+    const catalog = getBooksCatalog();
+    for (let i = 0; i < catalog.length; i++) {
+      const b = catalog[i];
+      map.set(b.code.toUpperCase(), { name: b.name, index: i });
+    }
+  } catch {
+    // WASM may not be ready yet in minimal test environments
+  }
+  return map;
+}
+
+/**
+ * Organizes loaded `.leaf` spaces into auto-grouped categories with work-level shard
+ * collapsing (e.g. `john-calvin-rom.leaf` + `john-calvin-gen.leaf` -> one `John Calvin`
+ * work with compact scope chips) and bounded disclosure so Spaces scale cleanly from
+ * 0 to 100+ files without manual folder upkeep.
+ */
+export function groupLoadedSpaces(
+  layers: readonly SpaceLayerLike[],
+  catalog: LibraryCatalog | null,
+  query = "",
+  expandedGroups: ReadonlySet<string> = new Set(),
+): readonly LoadedSpaceGroup[] {
+  if (layers.length === 0) return [];
+  const q = query.trim().toLowerCase();
+  const booksMap = canonicalBookIndexMap();
+  const packs = catalog?.packs ?? [];
+  const packMatchers = packs.map((pack) => ({
+    pack,
+    normId: pack.id.replace(/_/g, "-").toLowerCase(),
+  }));
+
+  interface ClassifiedLayer {
+    readonly layer: SpaceLayerLike;
+    readonly category: SpaceCategoryId;
+    readonly workKey: string;
+    readonly workTitle: string;
+    readonly packId: string | null;
+    readonly scopeLabel: string | null;
+    readonly bookCode: string | null;
+    readonly isFull: boolean;
+    readonly searchBlob: string;
+  }
+
+  // First pass: check offline stem-shard counts for unmatched layers so 2+ local
+  // `<stem>-<book>.leaf` shards collapse under one work without mis-splitting single files.
+  const unmatchedStemParts = new Map<string, { base: string; bookCode: string }>();
+  const unmatchedBaseCounts = new Map<string, number>();
+
+  const matchPack = (stem: string) => {
+    for (const pm of packMatchers) {
+      if (stem === pm.normId) {
+        return {
+          pack: pm.pack,
+          bookCode: null as string | null,
+          isFull: true,
+        };
+      }
+      const prefix = `${pm.normId}-`;
+      if (stem.startsWith(prefix)) {
+        const tail = stem.slice(prefix.length).toUpperCase();
+        if (pm.pack.books?.[tail] || booksMap.has(tail)) {
+          return {
+            pack: pm.pack,
+            bookCode: tail,
+            isFull: false,
+          };
+        }
+      }
+    }
+    return null;
+  };
+
+  for (const layer of layers) {
+    const stem = layer.name.trim().replace(/\.leaf$/i, "").toLowerCase();
+    if (matchPack(stem)) continue;
+    const dashIdx = stem.lastIndexOf("-");
+    if (dashIdx > 0 && dashIdx < stem.length - 1) {
+      const base = stem.slice(0, dashIdx);
+      const tail = stem.slice(dashIdx + 1).toUpperCase();
+      if (booksMap.has(tail)) {
+        unmatchedStemParts.set(layer.id, { base, bookCode: tail });
+        unmatchedBaseCounts.set(base, (unmatchedBaseCounts.get(base) ?? 0) + 1);
+      }
+    }
+  }
+
+  const classified: ClassifiedLayer[] = layers.map((layer) => {
+    const stem = layer.name.trim().replace(/\.leaf$/i, "").toLowerCase();
+    const packHit = matchPack(stem);
+    if (packHit) {
+      const scopeLabel = packHit.isFull
+        ? packHit.pack.kind === "sharded"
+          ? "Full work"
+          : null
+        : packHit.bookCode
+          ? (booksMap.get(packHit.bookCode)?.name ?? packHit.bookCode)
+          : null;
+      const catLabel =
+        SPACE_CATEGORY_ORDER.find((c) => c.id === packHit.pack.category)?.label ?? packHit.pack.category;
+      return {
+        layer,
+        category: packHit.pack.category,
+        workKey: `pack:${packHit.pack.id}`,
+        workTitle: packHit.pack.shortTitle,
+        packId: packHit.pack.id,
+        scopeLabel,
+        bookCode: packHit.bookCode,
+        isFull: packHit.isFull,
+        searchBlob: `${packHit.pack.shortTitle} ${packHit.pack.title} ${packHit.pack.author} ${scopeLabel ?? ""} ${layer.name} ${catLabel}`.toLowerCase(),
+      };
+    }
+
+    const shardPart = unmatchedStemParts.get(layer.id);
+    if (shardPart && (unmatchedBaseCounts.get(shardPart.base) ?? 0) >= 2) {
+      const workTitle = formatSpaceTitle(shardPart.base);
+      const scopeLabel = booksMap.get(shardPart.bookCode)?.name ?? shardPart.bookCode;
+      return {
+        layer,
+        category: "local",
+        workKey: `stem:${shardPart.base}`,
+        workTitle,
+        packId: null,
+        scopeLabel,
+        bookCode: shardPart.bookCode,
+        isFull: false,
+        searchBlob: `${workTitle} ${scopeLabel} ${layer.name} local imported`.toLowerCase(),
+      };
+    }
+
+    const workTitle = formatSpaceTitle(layer.name);
+    return {
+      layer,
+      category: "local",
+      workKey: `layer:${layer.id}`,
+      workTitle,
+      packId: null,
+      scopeLabel: null,
+      bookCode: null,
+      isFull: true,
+      searchBlob: `${workTitle} ${layer.name} local imported`.toLowerCase(),
+    };
+  });
+
+  // Aggregate entries into works preserving MRU order of first occurrence
+  const worksByKey = new Map<
+    string,
+    {
+      key: string;
+      title: string;
+      category: SpaceCategoryId;
+      packId: string | null;
+      hasActive: boolean;
+      entries: LoadedSpaceEntry[];
+    }
+  >();
+  const workOrder: string[] = [];
+
+  for (const item of classified) {
+    if (q && !item.searchBlob.includes(q)) continue;
+    const entry: LoadedSpaceEntry = {
+      id: item.layer.id,
+      name: item.layer.name,
+      scopeLabel: item.scopeLabel,
+      bookCode: item.bookCode,
+      isFull: item.isFull,
+      enabled: item.layer.enabled,
+      sourceBytes: item.layer.source.length,
+    };
+    const existing = worksByKey.get(item.workKey);
+    if (existing) {
+      existing.entries.push(entry);
+      if (entry.enabled) existing.hasActive = true;
+    } else {
+      worksByKey.set(item.workKey, {
+        key: item.workKey,
+        title: item.workTitle,
+        category: item.category,
+        packId: item.packId,
+        hasActive: entry.enabled,
+        entries: [entry],
+      });
+      workOrder.push(item.workKey);
+    }
+  }
+
+  // Sort entries within multi-shard works: Full work first, then canonical book order
+  for (const work of worksByKey.values()) {
+    if (work.entries.length > 1) {
+      work.entries.sort((a, b) => {
+        if (a.isFull !== b.isFull) return a.isFull ? -1 : 1;
+        const ai = a.bookCode ? (booksMap.get(a.bookCode)?.index ?? 999) : 999;
+        const bi = b.bookCode ? (booksMap.get(b.bookCode)?.index ?? 999) : 999;
+        if (ai !== bi) return ai - bi;
+        return a.name.localeCompare(b.name);
+      });
+    }
+  }
+
+  const groups: LoadedSpaceGroup[] = [];
+  for (const cat of SPACE_CATEGORY_ORDER) {
+    const catWorks: LoadedSpaceWork[] = [];
+    for (const key of workOrder) {
+      const w = worksByKey.get(key);
+      if (w && w.category === cat.id) catWorks.push(w);
+    }
+    if (catWorks.length === 0) continue;
+
+    let visibleWorks = catWorks;
+    let hiddenCount = 0;
+    if (!q && !expandedGroups.has(cat.id) && catWorks.length > SPACE_GROUP_PREVIEW_LIMIT) {
+      const sliced = catWorks.slice(0, SPACE_GROUP_PREVIEW_LIMIT);
+      if (!sliced.some((w) => w.hasActive)) {
+        const activeWork = catWorks.find((w) => w.hasActive);
+        if (activeWork) {
+          sliced[SPACE_GROUP_PREVIEW_LIMIT - 1] = activeWork;
+        }
+      }
+      visibleWorks = sliced;
+      hiddenCount = catWorks.length - sliced.length;
+    }
+
+    groups.push({
+      id: cat.id,
+      label: cat.label,
+      totalWorks: catWorks.length,
+      hiddenCount,
+      works: visibleWorks,
+    });
+  }
+
+  return groups;
+}

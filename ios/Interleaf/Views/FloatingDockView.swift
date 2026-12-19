@@ -63,49 +63,12 @@ struct FloatingDockView: View {
 
                 // Main Reader Pill — Native iOS 26 interactive Liquid Glass capsule
                 HStack(spacing: 2) {
-                    // Vermilion Interleaf brand mark -> pure Spaces switcher
-                    Menu {
-                        Button {
-                            InterleafHaptics.select()
-                            store.viewLeafSolo(id: ReaderStore.primaryLeafID)
-                        } label: {
-                            if store.isPrimarySolo {
-                                Label("My notes", systemImage: "checkmark")
-                            } else {
-                                Text("My notes")
-                            }
-                        }
-
-                        ForEach(store.layers) { layer in
-                            Button {
-                                InterleafHaptics.select()
-                                store.viewLeafSolo(id: layer.id)
-                            } label: {
-                                let label = ReaderStore.spaceDisplayName(layer.name)
-                                if layer.enabled {
-                                    Label(label, systemImage: "checkmark")
-                                } else {
-                                    Text(label)
-                                }
-                            }
-                        }
-
-                        Divider()
-
-                        Button {
-                            InterleafHaptics.tap()
-                            store.openPanel = .library
-                        } label: {
-                            Label("Add space…", systemImage: "plus")
-                        }
-
-                        if let activeExternal = store.activeExternalSpace {
-                            Button(role: .destructive) {
-                                store.removeLayer(activeExternal.id)
-                            } label: {
-                                Label("Remove \(ReaderStore.spaceDisplayName(activeExternal.name))", systemImage: "trash")
-                            }
-                        }
+                    // Vermilion Interleaf brand mark -> unified searchable Spaces sheet
+                    // (long-press while in an external space offers instant return to My notes)
+                    Button {
+                        InterleafHaptics.tap()
+                        store.spacesTab = .spaces
+                        store.openPanel = .spaces
                     } label: {
                         ZStack {
                             if !store.isPrimarySolo {
@@ -117,6 +80,23 @@ struct FloatingDockView: View {
                         }
                         .frame(width: 40, height: 44)
                         .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .contextMenu {
+                        if let activeExternal = store.activeExternalSpace {
+                            Button {
+                                InterleafHaptics.select()
+                                store.viewLeafSolo(id: ReaderStore.primaryLeafID)
+                            } label: {
+                                Label("My notes", systemImage: "house")
+                            }
+                            Divider()
+                            Button(role: .destructive) {
+                                store.removeLayer(activeExternal.id)
+                            } label: {
+                                Label("Remove \(ReaderStore.spaceDisplayName(activeExternal.name))", systemImage: "trash")
+                            }
+                        }
                     }
                     .accessibilityLabel(store.isPrimarySolo ? "Spaces" : "Spaces, external space active")
 

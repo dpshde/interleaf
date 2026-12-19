@@ -9,11 +9,14 @@ import {
   FULL_PACK_BOOK_CODE,
   fullWorkOptionLabel,
   getCachedLibraryCatalog,
+  groupLoadedSpaces,
   LIBRARY_CATEGORIES,
+  type LibraryPack,
   orderedPackBookCodes,
   pickDefaultBookForPack,
   resolveLibraryUrl,
   resolvePackSelection,
+  SPACE_GROUP_PREVIEW_LIMIT,
 } from "../core/leaf-library";
 import {
   computeLeafMergePreview,
@@ -67,7 +70,6 @@ const CLEAR_IMPORT_STATE = {
   importError: null,
   pasteImportOpen: false,
   pasteImportDraft: "",
-  libraryOpen: false,
   libraryDownloadingId: null,
   exportMenuOpen: false,
 } as const;
@@ -90,6 +92,8 @@ export type ScriptImportExportMsgTag =
   | "SubmitPasteImport"
   | "OpenLibraryImport"
   | "CloseLibraryImport"
+  | "SetSpacesTab"
+  | "ToggleSpacesGroup"
   | "LibraryCatalogLoaded"
   | "SetLibraryCategory"
   | "SetLibraryQuery"
@@ -266,9 +270,8 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
   OpenLibraryImport: ($) => {
     const hasCatalog = Boolean(getCachedLibraryCatalog());
     const next = $.evolve({
-      openPanel: "script",
-      scriptTab: "source",
-      libraryOpen: true,
+      openPanel: "spaces",
+      spacesTab: "library",
       libraryLoading: !hasCatalog,
       libraryReady: hasCatalog,
       libraryError: null,
@@ -285,9 +288,29 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
   },
   CloseLibraryImport: ($) =>
     $.evolve({
-      libraryOpen: false,
+      openPanel: $.model.openPanel === "spaces" ? "none" : $.model.openPanel,
       libraryDownloadingId: null,
     }),
+  SetSpacesTab: ($, { tab }) => {
+    const hasCatalog = Boolean(getCachedLibraryCatalog());
+    const next = $.evolve({
+      spacesTab: tab,
+      ...(tab === "library" ? { libraryLoading: !hasCatalog, libraryReady: hasCatalog, libraryError: null } : {}),
+    });
+    if (tab === "library" && !hasCatalog) {
+      return next.run(
+        LoadLibraryCatalog.make({}).pipe(
+          Command.map((res) => Msg.LibraryCatalogLoaded({ ok: res.ok, error: res.error })),
+        ),
+      );
+    }
+    return next;
+  },
+  ToggleSpacesGroup: ($, { group }) => {
+    const cur = $.model.spacesExpandedGroups;
+    const next = cur.includes(group) ? cur.filter((g) => g !== group) : [...cur, group];
+    return $.evolve({ spacesExpandedGroups: next });
+  },
   LibraryCatalogLoaded: ($, { ok, error }) =>
     $.evolve({
       libraryLoading: false,
@@ -342,7 +365,8 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
     const otherLayers = $.model.layers
       .filter((l) => sanitizeLayerFilename(l.name) !== layerName)
       .map((l) => (isSolo ? { ...l, enabled: false } : l));
-    const nextLayers = [...otherLayers, { id: layerId, name: layerName, source: normalized, enabled: true }];
+    // Place newly opened layer at index 0 (MRU order) without adding extra persisted fields.
+    const nextLayers = [{ id: layerId, name: layerName, source: normalized, enabled: true }, ...otherLayers];
     const nextPrimaryEnabled = isSolo ? false : $.model.primaryEnabled;
 
     const currentBook = $.model.currentChapter.split(".")[0]?.toUpperCase() || "";
@@ -499,8 +523,8 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
       p.filename.endsWith(".leaf") ? p.filename : `${p.filename.replace(/\.[^.]+$/, "")}.leaf`,
     );
     const nextLayers = [
-      ...$.model.layers.filter((l) => sanitizeLayerFilename(l.name) !== layerName),
       { id: `layer:${layerName}`, name: layerName, source: applyImportTags(p), enabled: true },
+      ...$.model.layers.filter((l) => sanitizeLayerFilename(l.name) !== layerName),
     ];
     return commitSourceChange(
       $,
@@ -532,13 +556,17 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
         primaryEnabled: true,
         layers: nextLayers,
         rawWindowStart: 0,
-        ...(closePanel ? { openPanel: "none" as const, libraryOpen: false } : {}),
+        ...(closePanel ? { openPanel: "none" as const } : {}),
       };
       return $.evolve(patch).run(persistCmd({ ...$.model, ...patch }));
     }
     const target = $.model.layers.find((l) => l.id === id);
     if (!target) return $.model;
-    const nextLayers = $.model.layers.map((l) => ({ ...l, enabled: l.id === id }));
+    // Move selected space to index 0 (MRU order) so recently visited spaces stay surfaced
+    const nextLayers = [
+      { ...target, enabled: true },
+      ...$.model.layers.filter((l) => l.id !== id).map((l) => (l.enabled ? { ...l, enabled: false } : l)),
+    ];
     const currentBook = $.model.currentChapter.split(".")[0]?.toUpperCase() || "";
     const jumpChap = findFirstChapterInSource(target.source, currentBook);
     const nextChapters = jumpChap ? initialStreamFor(jumpChap) : $.model.visibleChapters;
@@ -547,7 +575,7 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
       layers: nextLayers,
       rawWindowStart: 0,
       ...(jumpChap ? { currentChapter: jumpChap, visibleChapters: nextChapters } : {}),
-      ...(closePanel ? { openPanel: "none" as const, libraryOpen: false } : {}),
+      ...(closePanel ? { openPanel: "none" as const } : {}),
     };
     const cmds: AppCmd[] = [
       persistCmd({ ...$.model, ...patch }),
@@ -570,7 +598,7 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
       layers: nextLayers,
       primaryEnabled: nextPrimaryEnabled,
       rawWindowStart: 0,
-      ...(closePanel ? { openPanel: "none" as const, libraryOpen: false, viewMode: "reader" as const } : {}),
+      ...(closePanel ? { openPanel: "none" as const, viewMode: "reader" as const } : {}),
     };
     return $.evolve(patch).run(persistCmd({ ...$.model, ...patch }));
   },
@@ -679,136 +707,85 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
   SkillMdLoaded: ($, { content }) => $.evolve({ skillMd: content }),
 };
 
-export function renderLibraryImportBar(h: Html.H<Msg>, model: Model) {
-  if (!model.libraryOpen) return null;
-  const catalog = getCachedLibraryCatalog();
-  const currentBook = model.currentChapter.split(".")[0]?.toUpperCase() || "ROM";
-  const q = model.libraryQuery.trim().toLowerCase();
-  const layersByName = new Map(model.layers.map((l) => [sanitizeLayerFilename(l.name), l]));
-  const enabledLayerCount = model.layers.filter((l) => l.enabled).length;
-
-  const filteredPacks = catalog
-    ? catalog.packs.filter((p) => {
-        if (model.libraryCategory !== "all" && p.category !== model.libraryCategory) return false;
-        if (!q) return true;
-        return (
-          p.shortTitle.toLowerCase().includes(q) ||
-          p.title.toLowerCase().includes(q) ||
-          p.author.toLowerCase().includes(q) ||
-          p.description.toLowerCase().includes(q) ||
-          p.by.toLowerCase().includes(q)
-        );
-      })
-    : [];
-
-  return h.div.class("import-bar library-import-bar").children(
-    h.div.class("library-controls-head").children(
-      h.input
-        .class("library-search-input")
-        .attr("type", "search")
-        .attr("aria-label", "Filter open .leaf library packs")
-        .attr("placeholder", "Filter commentaries, creeds, Church Fathers…")
-        .value(model.libraryQuery)
-        .on("input", ({ value }) => Msg.SetLibraryQuery({ query: value })),
-      h.div.class("library-cat-row").attr("role", "group").attr("aria-label", "Library categories").children(
-        ...LIBRARY_CATEGORIES.map((cat) =>
-          h.button
-            .key(`lcat:${cat.id}`)
-            .class("drop-pill library-cat-pill", model.libraryCategory === cat.id && "is-active")
-            .attr("type", "button")
-            .on("click", Msg.SetLibraryCategory({ category: cat.id }))
-            .children(cat.label),
-        ),
-      ),
-      h.div.class("library-summary-line").children(
-        catalog
-          ? `${catalog.totals.packs} packs · ${catalog.totals.files} .leaf files · ${formatLibraryBytes(catalog.totals.brBytes)} Brotli-11`
-          : "Hosted compressed on R2",
-      ),
-      model.libraryError
-        ? h.div.class("import-report-line is-warn").children(model.libraryError)
-        : null,
+function renderLibraryPackRow(
+  h: Html.H<Msg>,
+  model: Model,
+  pack: LibraryPack,
+  currentBook: string,
+  layersByName: ReadonlyMap<string, Model["layers"][number]>,
+  enabledLayerCount: number,
+) {
+  const chosenBook =
+    pack.kind === "sharded"
+      ? (model.librarySelectedBooks[pack.id] ?? pickDefaultBookForPack(pack, currentBook))
+      : null;
+  const sel = resolvePackSelection(pack, chosenBook);
+  if (!sel) return null;
+  const bookCodes = pack.kind === "sharded" ? orderedPackBookCodes(pack) : [];
+  const isBusy = model.libraryDownloadingId === pack.id;
+  const existing = layersByName.get(sanitizeLayerFilename(sel.filename));
+  const isViewingSolo = Boolean(
+    existing && !model.primaryEnabled && existing.enabled && enabledLayerCount === 1,
+  );
+  const counts = formatLibraryCounts(sel.notes, sel.xrefs, sel.chains);
+  const wireSize = formatLibraryBytes(sel.brBytes);
+  return h.div.key(`lpack:${pack.id}`).class("library-pack-row").children(
+    h.div.class("library-pack-top").children(
+      h.span.class("library-pack-name").children(pack.shortTitle),
+      h.span.class("library-pack-license").children(formatCompactLicense(pack.license)),
     ),
-    model.libraryLoading
-      ? h.div.class("library-empty-state").children("Loading open .leaf library…")
-      : filteredPacks.length === 0
-        ? h.div.class("library-empty-state").children("No matching library packs.")
-        : h.div.class("library-pack-list").children(
-            ...filteredPacks.map((pack) => {
-              const chosenBook =
-                pack.kind === "sharded"
-                  ? (model.librarySelectedBooks[pack.id] ?? pickDefaultBookForPack(pack, currentBook))
-                  : null;
-              const sel = resolvePackSelection(pack, chosenBook);
-              if (!sel) return null;
-              const bookCodes = pack.kind === "sharded" ? orderedPackBookCodes(pack) : [];
-              const isBusy = model.libraryDownloadingId === pack.id;
-              const existing = layersByName.get(sanitizeLayerFilename(sel.filename));
-              const isViewingSolo = Boolean(
-                existing && !model.primaryEnabled && existing.enabled && enabledLayerCount === 1,
-              );
-              const counts = formatLibraryCounts(sel.notes, sel.xrefs, sel.chains);
-              const wireSize = formatLibraryBytes(sel.brBytes);
-              return h.div.key(`lpack:${pack.id}`).class("library-pack-row").children(
-                h.div.class("library-pack-top").children(
-                  h.span.class("library-pack-name").children(pack.shortTitle),
-                  h.span.class("library-pack-license").children(formatCompactLicense(pack.license)),
-                ),
-                h.div.class("library-pack-desc").children(pack.description),
-                h.div.class("library-pack-meta").children(`${counts} · ${wireSize} br`),
-                h.div.class("library-pack-foot").children(
-                  pack.kind === "sharded" && bookCodes.length > 0
-                    ? h.select
-                        .class("library-book-select")
-                        .attr("aria-label", `Scope or book for ${pack.shortTitle}`)
-                        .value(chosenBook ?? "")
-                        .on("change", ({ value }) => Msg.SetLibraryBook({ packId: pack.id, book: value }))
-                        .children(
-                          pack.path
-                            ? h.option
-                                .key("bk:ALL")
-                                .attr("value", FULL_PACK_BOOK_CODE)
-                                .children(fullWorkOptionLabel(pack))
-                            : null,
-                          ...bookCodes.map((code) =>
-                            h.option.key(`bk:${code}`).attr("value", code).children(bookDisplayName(code)),
-                          ),
-                        )
-                    : h.span.class("library-pack-scope").children("Full work"),
-                  h.div.class("library-pack-actions").children(
-                    h.a
-                      .class("drop-pill library-dl-btn")
-                      .attr("href", resolveLibraryUrl(sel.path, true))
-                      .attr("download", sel.filename)
-                      .attr("aria-label", `Download ${sel.filename}`)
-                      .attr(
-                        "title",
-                        `Download ${sel.filename} (${wireSize} br → ${formatLibraryBytes(sel.rawBytes)} plain .leaf)`,
-                      )
-                      .children(icon(h, I.download, 13)),
-                    h.button
-                      .class("drop-pill library-mount-btn", !isViewingSolo && "is-active")
-                      .attr("type", "button")
-                      .attr("disabled", isBusy ? "true" : undefined)
-                      .attr("title", `Open ${sel.label} as a space`)
-                      .on(
-                        "click",
-                        existing
-                          ? Msg.ViewLeafSolo({ id: existing.id, closePanel: true })
-                          : Msg.DownloadLibraryPack({
-                              packId: pack.id,
-                              relPath: sel.path,
-                              filename: sel.filename,
-                              label: sel.label,
-                              mode: "solo",
-                            }),
-                      )
-                      .children(isBusy ? "Loading…" : isViewingSolo ? "Viewing" : "Open"),
-                  ),
-                ),
-              );
-            }),
-          ),
+    h.div.class("library-pack-desc").children(pack.description),
+    h.div.class("library-pack-meta").children(`${counts} · ${wireSize} br`),
+    h.div.class("library-pack-foot").children(
+      pack.kind === "sharded" && bookCodes.length > 0
+        ? h.select
+            .class("library-book-select")
+            .attr("aria-label", `Scope or book for ${pack.shortTitle}`)
+            .value(chosenBook ?? "")
+            .on("change", ({ value }) => Msg.SetLibraryBook({ packId: pack.id, book: value }))
+            .children(
+              pack.path
+                ? h.option
+                    .key("bk:ALL")
+                    .attr("value", FULL_PACK_BOOK_CODE)
+                    .children(fullWorkOptionLabel(pack))
+                : null,
+              ...bookCodes.map((code) =>
+                h.option.key(`bk:${code}`).attr("value", code).children(bookDisplayName(code)),
+              ),
+            )
+        : h.span.class("library-pack-scope").children("Full work"),
+      h.div.class("library-pack-actions").children(
+        h.a
+          .class("drop-pill library-dl-btn")
+          .attr("href", resolveLibraryUrl(sel.path, true))
+          .attr("download", sel.filename)
+          .attr("aria-label", `Download ${sel.filename}`)
+          .attr(
+            "title",
+            `Download ${sel.filename} (${wireSize} br → ${formatLibraryBytes(sel.rawBytes)} plain .leaf)`,
+          )
+          .children(icon(h, I.download, 13)),
+        h.button
+          .class("drop-pill library-mount-btn", !isViewingSolo && "is-active")
+          .attr("type", "button")
+          .attr("disabled", isBusy ? "true" : undefined)
+          .attr("title", `Open ${sel.label} as a space`)
+          .on(
+            "click",
+            existing
+              ? Msg.ViewLeafSolo({ id: existing.id, closePanel: true })
+              : Msg.DownloadLibraryPack({
+                  packId: pack.id,
+                  relPath: sel.path,
+                  filename: sel.filename,
+                  label: sel.label,
+                  mode: "solo",
+                }),
+          )
+          .children(isBusy ? "Loading…" : isViewingSolo ? "Viewing" : "Open"),
+      ),
+    ),
   );
 }
 
@@ -1038,64 +1015,290 @@ export function renderPendingImportBar(
   );
 }
 
-export function renderSpacesPopover(h: Html.H<Msg>, model: Model) {
+export function renderSpacesSheet(h: Html.H<Msg>, model: Model) {
   if (model.openPanel !== "spaces") return null;
+  const catalog = getCachedLibraryCatalog();
+  const currentBook = model.currentChapter.split(".")[0]?.toUpperCase() || "ROM";
+  const q = model.libraryQuery.trim().toLowerCase();
   const enabledLayers = model.layers.filter((l) => l.enabled);
   const effectivePrimary = model.primaryEnabled || enabledLayers.length === 0;
   const isPrimarySolo = effectivePrimary && enabledLayers.length === 0;
-  const activeExternal = !isPrimarySolo ? (enabledLayers[0] ?? null) : null;
+  const layersByName = new Map(model.layers.map((l) => [sanitizeLayerFilename(l.name), l]));
+  const expandedSet = new Set(model.spacesExpandedGroups);
+
+  const groupedSpaces = groupLoadedSpaces(model.layers, catalog, model.libraryQuery, expandedSet);
+  const showMyNotes = !q || "my notes personal study.leaf".includes(q);
+
+  const filterCatalogPacks = (categoryFilter: string) =>
+    catalog
+      ? catalog.packs.filter((p) => {
+          if (categoryFilter !== "all" && p.category !== categoryFilter) return false;
+          if (!q) return true;
+          return (
+            p.shortTitle.toLowerCase().includes(q) ||
+            p.title.toLowerCase().includes(q) ||
+            p.author.toLowerCase().includes(q) ||
+            p.description.toLowerCase().includes(q) ||
+            p.by.toLowerCase().includes(q)
+          );
+        })
+      : [];
+
+  const libraryTabPacks = model.spacesTab === "library" ? filterCatalogPacks(model.libraryCategory) : [];
+  const crossSearchLibraryPacks = model.spacesTab === "spaces" && q ? filterCatalogPacks("all") : [];
 
   return h.div
-    .class("popover-card spaces-popover")
+    .class("popover-card spaces-sheet")
     .attr("role", "dialog")
     .attr("aria-label", "Spaces")
     .children(
-      h.div.class("spaces-list").children(
-        h.div.class("space-row", isPrimarySolo && "is-active").children(
+      // Sheet header: Spaces | Library segmented toggle + Import + Close
+      h.div.class("spaces-sheet-head").children(
+        h.div.class("seg-control spaces-seg").attr("role", "tablist").attr("aria-label", "Spaces sections").children(
           h.button
-            .class("space-row-main")
+            .class("seg-opt", model.spacesTab === "spaces" && "is-active")
             .attr("type", "button")
-            .attr("title", "Switch to My notes (study.leaf)")
-            .on("click", Msg.ViewLeafSolo({ id: PRIMARY_LEAF_ID, closePanel: true }))
-            .children(
-              h.span.class("space-row-check", effectivePrimary && "is-on").children(
-                effectivePrimary ? icon(h, I.check, 12) : null,
-              ),
-              h.span.class("space-row-label").children("My notes"),
-            ),
+            .attr("role", "tab")
+            .attr("aria-selected", model.spacesTab === "spaces" ? "true" : "false")
+            .on("click", Msg.SetSpacesTab({ tab: "spaces" }))
+            .children("Spaces"),
+          h.button
+            .class("seg-opt", model.spacesTab === "library" && "is-active")
+            .attr("type", "button")
+            .attr("role", "tab")
+            .attr("aria-selected", model.spacesTab === "library" ? "true" : "false")
+            .on("click", Msg.SetSpacesTab({ tab: "library" }))
+            .children("Library"),
         ),
-        ...model.layers.map((layer) => {
-          const label = spaceDisplayName(layer.name);
-          return h.div.key(layer.id).class("space-row", layer.enabled && "is-active").children(
-            h.button
-              .class("space-row-main")
-              .attr("type", "button")
-              .attr("title", `Switch to ${label} (${layer.name})`)
-              .on("click", Msg.ViewLeafSolo({ id: layer.id, closePanel: true }))
-              .children(
-                h.span.class("space-row-check", layer.enabled && "is-on").children(
-                  layer.enabled ? icon(h, I.check, 12) : null,
-                ),
-                h.span.class("space-row-label").children(label),
-              ),
-          );
-        }),
+        h.div.class("spaces-head-actions").children(
+          h.button
+            .class("spaces-import-btn")
+            .attr("type", "button")
+            .attr("title", "Import a .leaf, Markdown, HTML, CSV, JSON, Logos, or YouVersion file")
+            .on("click", Msg.ImportLeaf())
+            .children(icon(h, I.plus, 12), "Import"),
+          h.button
+            .class("nav-ico-btn controls-close-btn")
+            .attr("type", "button")
+            .attr("aria-label", "Close spaces")
+            .on("click", Msg.ClosePanels())
+            .children(icon(h, I.close, 15)),
+        ),
       ),
-      h.div.class("spaces-divider"),
-      h.div.class("spaces-list").children(
-        h.button
-          .class("space-action-row")
-          .attr("type", "button")
-          .on("click", Msg.OpenLibraryImport())
-          .children(icon(h, I.plus, 12), "Add space…"),
-        activeExternal
+
+      // Single unified search bar filtering both loaded spaces & open library
+      h.div.class("spaces-search-wrap").children(
+        h.span.class("spaces-search-ico").attr("aria-hidden", "true").children(icon(h, I.search, 13)),
+        h.input
+          .class("library-search-input spaces-search-input")
+          .attr("type", "search")
+          .attr("aria-label", "Search spaces and open .leaf library")
+          .attr("placeholder", "Search spaces & open library…")
+          .value(model.libraryQuery)
+          .on("input", ({ value }) => Msg.SetLibraryQuery({ query: value })),
+        model.libraryQuery
           ? h.button
-              .class("space-action-row is-danger")
+              .class("spaces-search-clear")
               .attr("type", "button")
-              .on("click", Msg.RemoveLayer({ id: activeExternal.id }))
-              .children(icon(h, I.trash, 12), `Remove ${spaceDisplayName(activeExternal.name)}`)
+              .attr("aria-label", "Clear search")
+              .on("click", Msg.SetLibraryQuery({ query: "" }))
+              .children(icon(h, I.close, 12))
           : null,
       ),
+
+      model.libraryError
+        ? h.div.class("spaces-error-line").children(model.libraryError)
+        : null,
+
+      model.spacesTab === "spaces"
+        ? h.div.class("spaces-body").children(
+            // Pinned personal core (always fixed at top; never buried by external spaces)
+            showMyNotes
+              ? h.div.class("spaces-pinned-section").children(
+                  h.div.class("space-row space-row-primary", isPrimarySolo && "is-active").children(
+                    h.button
+                      .class("space-row-main")
+                      .attr("type", "button")
+                      .attr("title", "Switch to My notes (study.leaf)")
+                      .on("click", Msg.ViewLeafSolo({ id: PRIMARY_LEAF_ID, closePanel: true }))
+                      .children(
+                        h.span.class("space-row-check", effectivePrimary && "is-on").children(
+                          effectivePrimary ? icon(h, I.check, 12) : null,
+                        ),
+                        h.span.class("space-row-label").children("My notes"),
+                        h.span.class("space-row-meta").children("Personal"),
+                      ),
+                  ),
+                )
+              : null,
+
+            // Auto-grouped loaded spaces (collapsed by work + bounded disclosure per category)
+            ...groupedSpaces.map((group) =>
+              h.div.key(`sgrp:${group.id}`).class("spaces-group").children(
+                h.div.class("spaces-group-head").children(
+                  h.span.class("spaces-group-label").children(group.label),
+                  h.span.class("spaces-group-count").children(`${group.totalWorks}`),
+                ),
+                h.div.class("spaces-group-list").children(
+                  ...group.works.map((work) => {
+                    if (work.entries.length === 1) {
+                      const entry = work.entries[0];
+                      return h.div
+                        .key(entry.id)
+                        .class("space-row", entry.enabled && "is-active")
+                        .children(
+                          h.button
+                            .class("space-row-main")
+                            .attr("type", "button")
+                            .attr("title", `Switch to ${work.title} (${entry.name})`)
+                            .on("click", Msg.ViewLeafSolo({ id: entry.id, closePanel: true }))
+                            .children(
+                              h.span.class("space-row-check", entry.enabled && "is-on").children(
+                                entry.enabled ? icon(h, I.check, 12) : null,
+                              ),
+                              h.span.class("space-row-label").children(work.title),
+                              entry.scopeLabel
+                                ? h.span.class("space-row-scope").children(entry.scopeLabel)
+                                : null,
+                            ),
+                          h.button
+                            .class("space-row-remove")
+                            .attr("type", "button")
+                            .attr("aria-label", `Remove ${work.title}`)
+                            .attr("title", `Remove ${work.title}`)
+                            .on("click", Msg.RemoveLayer({ id: entry.id }))
+                            .children(icon(h, I.close, 12)),
+                        );
+                    }
+
+                    // Multi-shard work collapsed into ONE grouped work card with compact book chips
+                    return h.div
+                      .key(work.key)
+                      .class("space-work-card", work.hasActive && "is-active")
+                      .children(
+                        h.div.class("space-work-head").children(
+                          h.span.class("space-work-title").children(work.title),
+                          h.span.class("space-work-count").children(`${work.entries.length} scopes`),
+                        ),
+                        h.div.class("space-shard-rail").children(
+                          ...work.entries.map((entry) => {
+                            const chipLabel = entry.scopeLabel ?? spaceDisplayName(entry.name);
+                            return h.div
+                              .key(entry.id)
+                              .class("space-shard-chip", entry.enabled && "is-active")
+                              .children(
+                                h.button
+                                  .class("space-shard-open")
+                                  .attr("type", "button")
+                                  .attr("title", `Switch to ${work.title} — ${chipLabel}`)
+                                  .on("click", Msg.ViewLeafSolo({ id: entry.id, closePanel: true }))
+                                  .children(
+                                    entry.enabled ? icon(h, I.check, 11) : null,
+                                    h.span.children(chipLabel),
+                                  ),
+                                h.button
+                                  .class("space-shard-remove")
+                                  .attr("type", "button")
+                                  .attr("aria-label", `Remove ${work.title} ${chipLabel}`)
+                                  .on("click", Msg.RemoveLayer({ id: entry.id }))
+                                  .children(icon(h, I.close, 10)),
+                              );
+                          }),
+                        ),
+                      );
+                  }),
+                  group.hiddenCount > 0
+                    ? h.button
+                        .class("spaces-more-btn")
+                        .attr("type", "button")
+                        .on("click", Msg.ToggleSpacesGroup({ group: group.id }))
+                        .children(`Show ${group.hiddenCount} more`)
+                    : !q && group.totalWorks > SPACE_GROUP_PREVIEW_LIMIT && expandedSet.has(group.id)
+                      ? h.button
+                          .class("spaces-more-btn")
+                          .attr("type", "button")
+                          .on("click", Msg.ToggleSpacesGroup({ group: group.id }))
+                          .children("Show less")
+                      : null,
+                ),
+              ),
+            ),
+
+            // Quiet gateway when no external spaces are loaded yet
+            model.layers.length === 0 && !q
+              ? h.div.class("spaces-empty-gateway").children(
+                  h.p.class("spaces-empty-copy").children(
+                    "Open commentaries, creeds, or imported .leaf files as separate spaces.",
+                  ),
+                  h.button
+                    .class("drop-pill is-active")
+                    .attr("type", "button")
+                    .on("click", Msg.SetSpacesTab({ tab: "library" }))
+                    .children("Browse Library"),
+                )
+              : null,
+
+            // Cross-search inline Open Library matches while typing in Spaces
+            q && crossSearchLibraryPacks.length > 0
+              ? h.div.class("spaces-group spaces-library-inline").children(
+                  h.div.class("spaces-group-head").children(
+                    h.span.class("spaces-group-label").children("From Open Library"),
+                    h.span.class("spaces-group-count").children(`${crossSearchLibraryPacks.length}`),
+                  ),
+                  h.div.class("library-pack-list").children(
+                    ...crossSearchLibraryPacks
+                      .slice(0, 6)
+                      .map((pack) =>
+                        renderLibraryPackRow(h, model, pack, currentBook, layersByName, enabledLayers.length),
+                      ),
+                  ),
+                  crossSearchLibraryPacks.length > 6
+                    ? h.button
+                        .class("spaces-more-btn")
+                        .attr("type", "button")
+                        .on("click", Msg.SetSpacesTab({ tab: "library" }))
+                        .children(`View all ${crossSearchLibraryPacks.length} in Library`)
+                    : null,
+                )
+              : null,
+
+            q && !showMyNotes && groupedSpaces.length === 0 && crossSearchLibraryPacks.length === 0
+              ? h.div.class("library-empty-state").children(`No spaces or library packs match “${model.libraryQuery.trim()}”.`)
+              : null,
+          )
+        : // Library tab (category filter rail + catalog packs)
+          h.div.class("spaces-library-panel").children(
+            h.div.class("library-controls-head spaces-lib-subhead").children(
+              h.div
+                .class("library-cat-row")
+                .attr("role", "group")
+                .attr("aria-label", "Library categories")
+                .children(
+                  ...LIBRARY_CATEGORIES.map((cat) =>
+                    h.button
+                      .key(`lcat:${cat.id}`)
+                      .class("drop-pill library-cat-pill", model.libraryCategory === cat.id && "is-active")
+                      .attr("type", "button")
+                      .on("click", Msg.SetLibraryCategory({ category: cat.id }))
+                      .children(cat.label),
+                  ),
+                ),
+              h.div.class("library-summary-line").children(
+                catalog
+                  ? `${catalog.totals.packs} packs · ${catalog.totals.files} .leaf files · ${formatLibraryBytes(catalog.totals.brBytes)} Brotli-11`
+                  : "Hosted compressed on R2",
+              ),
+            ),
+            model.libraryLoading
+              ? h.div.class("library-empty-state").children("Loading open .leaf library…")
+              : libraryTabPacks.length === 0
+                ? h.div.class("library-empty-state").children("No matching library packs.")
+                : h.div.class("library-pack-list").children(
+                    ...libraryTabPacks.map((pack) =>
+                      renderLibraryPackRow(h, model, pack, currentBook, layersByName, enabledLayers.length),
+                    ),
+                  ),
+          ),
     );
 }
 

@@ -19,8 +19,10 @@ import { getDerivedWorkspace, splitTextWithUrls } from "../src/app/def";
 import {
   FULL_PACK_BOOK_CODE,
   fullWorkOptionLabel,
+  groupLoadedSpaces,
   pickDefaultBookForPack,
   resolvePackSelection,
+  type LibraryCatalog,
   type LibraryPack,
 } from "../src/core/leaf-library";
 import { applyAllGuideFixes, applyGuideFix, guideDocumentDiagnostics } from "../src/core/guide";
@@ -2358,13 +2360,13 @@ assert(
     "Reader margin/inline notes render clickable https URLs opening in a new tab",
   );
 
-  // Open .leaf Library drawer & Omnibox state transitions
+  // Unified Spaces sheet & Open .leaf Library state transitions
   const openLibStep = step(rawUrlModel, { _tag: "OpenLibraryImport" });
   assert(
-    openLibStep.model.openPanel === "script" &&
-      openLibStep.model.libraryOpen === true &&
+    openLibStep.model.openPanel === "spaces" &&
+      openLibStep.model.spacesTab === "library" &&
       openLibStep.model.pasteImportOpen === false,
-    "OpenLibraryImport opens the script drawer with libraryOpen=true",
+    "OpenLibraryImport opens the unified Spaces sheet directly on the Library tab",
   );
   const catLibStep = step(openLibStep.model, { _tag: "SetLibraryCategory", category: "creeds" });
   const qLibStep = step(catLibStep.model, { _tag: "SetLibraryQuery", query: "westminster" });
@@ -2376,7 +2378,7 @@ assert(
     "Library category, query, and per-pack book selection update cleanly",
   );
   const closeLibStep = step(bkLibStep.model, { _tag: "CloseLibraryImport" });
-  assert(!closeLibStep.model.libraryOpen, "CloseLibraryImport closes the library panel cleanly");
+  assert(closeLibStep.model.openPanel === "none", "CloseLibraryImport closes the unified Spaces sheet cleanly");
 
   // Full .leaf selection defaults to complete full work while preserving per-book subsections
   const sampleShardedPack: LibraryPack = {
@@ -2460,8 +2462,8 @@ assert(
     currentChapter: "ROM.8",
     visibleChapters: ["ROM.8", "ROM.9"],
     viewMode: "reader" as const,
-    openPanel: "script" as const,
-    libraryOpen: true,
+    openPanel: "spaces" as const,
+    spacesTab: "library" as const,
   };
   const openedSolo = step(soloBase, {
     _tag: "LibraryPackDownloaded",
@@ -2476,12 +2478,11 @@ assert(
   assert(
     !openedSolo.primaryEnabled &&
       openedSolo.openPanel === "none" &&
-      !openedSolo.libraryOpen &&
       openedSolo.source === personalStudySrc &&
       openedSolo.currentChapter === "ROM.8" &&
       openedSolo.layers.length === 1 &&
       openedSolo.layers[0].enabled,
-    "Opening a library .leaf solo hides personal notes, closes library without opening Merge, and never mutates study.leaf",
+    "Opening a library .leaf solo hides personal notes, closes Spaces sheet without opening Merge, and never mutates study.leaf",
   );
   const soloWs = getDerivedWorkspace(
     openedSolo.source,
@@ -2505,18 +2506,89 @@ assert(
     "Reader renders zero top switcher chrome or personal chapter starter during solo external space view, marking the Interleaf pill icon subtly instead",
   );
 
-  // Tapping the Interleaf icon opens the pure Spaces popover (clean names, Add space…, Remove active; zero account/docs bloat)
+  // Tapping the Interleaf icon opens the unified searchable Spaces sheet (pinned My notes, auto-grouped spaces, Library tab, zero flat popover)
   const spacesOpenModel = step(openedSolo, { _tag: "TogglePanel", panel: "spaces" }).model;
-  const spacesPopJson = JSON.stringify(App.view(spacesOpenModel, {}));
+  const spacesSheetJson = JSON.stringify(App.view(spacesOpenModel, {}));
   assert(
     spacesOpenModel.openPanel === "spaces" &&
-      spacesPopJson.includes("spaces-popover") &&
-      spacesPopJson.includes("Geneva Rom") &&
-      spacesPopJson.includes("My notes") &&
-      spacesPopJson.includes("Add space…") &&
-      spacesPopJson.includes("Remove Geneva Rom") &&
-      !spacesPopJson.includes("spaces-foot"),
-    "Interleaf pill icon opens pure Spaces popover with human names, Add space…, Remove active space, and zero duplicated account/docs links",
+      spacesOpenModel.spacesTab === "spaces" &&
+      spacesSheetJson.includes("spaces-sheet") &&
+      spacesSheetJson.includes("spaces-search-input") &&
+      spacesSheetJson.includes("My notes") &&
+      spacesSheetJson.includes("Personal") &&
+      spacesSheetJson.includes("Geneva Rom") &&
+      spacesSheetJson.includes("Library") &&
+      spacesSheetJson.includes("Local & Imported") &&
+      !spacesSheetJson.includes("spaces-popover"),
+    "Interleaf pill icon opens unified searchable Spaces sheet with pinned My notes, grouped spaces, and Library tab",
+  );
+
+  // Auto-grouping collapses multi-shard works & bounds large categories to 4 visible works with disclosure
+  const sampleCatalog: LibraryCatalog = {
+    version: 1,
+    bucket: "interleaf-library",
+    updatedAt: "2026-12-19T00:00:00Z",
+    totals: { packs: 1, files: 3, notes: 540, xrefs: 0, chains: 0, rawBytes: 120000, brBytes: 31000, gzBytes: 37000 },
+    packs: [sampleShardedPack],
+  };
+  const manyLayers = [
+    { id: "layer:geneva-rom.leaf", name: "geneva-rom.leaf", source: genevaRomSrc, enabled: false },
+    { id: "layer:geneva-gen.leaf", name: "geneva-gen.leaf", source: genevaRomSrc, enabled: false },
+    { id: "layer:geneva.leaf", name: "geneva.leaf", source: genevaRomSrc, enabled: false },
+    { id: "layer:alpha.leaf", name: "alpha.leaf", source: personalStudySrc, enabled: false },
+    { id: "layer:beta.leaf", name: "beta.leaf", source: personalStudySrc, enabled: false },
+    { id: "layer:gamma.leaf", name: "gamma.leaf", source: personalStudySrc, enabled: false },
+    { id: "layer:delta.leaf", name: "delta.leaf", source: personalStudySrc, enabled: false },
+    { id: "layer:epsilon.leaf", name: "epsilon.leaf", source: personalStudySrc, enabled: true },
+  ];
+  const groupedPreview = groupLoadedSpaces(manyLayers, sampleCatalog, "", new Set());
+  const localGrp = groupedPreview.find((g) => g.id === "local");
+  const studyGrp = groupedPreview.find((g) => g.id === "study-notes");
+  assert(
+    Boolean(
+      studyGrp &&
+        studyGrp.works.length === 1 &&
+        studyGrp.works[0].title === "Geneva 1599" &&
+        studyGrp.works[0].entries.length === 3 &&
+        studyGrp.works[0].entries[0].scopeLabel === "Full work" &&
+        studyGrp.works[0].entries[1].scopeLabel === "Genesis" &&
+        studyGrp.works[0].entries[2].scopeLabel === "Romans",
+    ),
+    "groupLoadedSpaces collapses sharded pack files into one work with Full work + canonical book order",
+  );
+  assert(
+    Boolean(
+      localGrp &&
+        localGrp.totalWorks === 5 &&
+        localGrp.works.length === 4 &&
+        localGrp.hiddenCount === 1 &&
+        localGrp.works.some((w) => w.title === "Epsilon" && w.hasActive),
+    ),
+    "groupLoadedSpaces bounds categories > 4 works while keeping the active space visible",
+  );
+  const groupedExpanded = groupLoadedSpaces(manyLayers, sampleCatalog, "", new Set(["local"]));
+  const localExpanded = groupedExpanded.find((g) => g.id === "local");
+  assert(
+    Boolean(localExpanded && localExpanded.works.length === 5 && localExpanded.hiddenCount === 0),
+    "Expanding a bounded Spaces category reveals all hidden works",
+  );
+  const groupedFiltered = groupLoadedSpaces(manyLayers, sampleCatalog, "romans", new Set());
+  assert(
+    groupedFiltered.length === 1 &&
+      groupedFiltered[0].works.length === 1 &&
+      groupedFiltered[0].works[0].entries.length === 1 &&
+      groupedFiltered[0].works[0].entries[0].name === "geneva-rom.leaf",
+    "Searching Spaces filters works and book shards accurately",
+  );
+  // MRU reordering on ViewLeafSolo moves selected space to index 0
+  const mruModel = step({ ...spacesOpenModel, layers: manyLayers }, {
+    _tag: "ViewLeafSolo",
+    id: "layer:gamma.leaf",
+    closePanel: true,
+  }).model;
+  assert(
+    mruModel.layers[0]?.id === "layer:gamma.leaf" && mruModel.layers[0]?.enabled === true && mruModel.openPanel === "none",
+    "ViewLeafSolo promotes selected space to MRU index 0 and closes the Spaces sheet",
   );
 
   // Personal notes never sprout Send to buttons even when small external spaces are loaded

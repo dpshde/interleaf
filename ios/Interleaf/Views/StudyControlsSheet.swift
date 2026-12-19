@@ -496,7 +496,7 @@ struct StudyControlsSheet: View {
                     }
                     Button {
                         InterleafHaptics.tap()
-                        store.pendingSheetAction = .openLibrary
+                        store.pendingSheetAction = .openSpaces(tab: .library)
                         store.openPanel = .none
                     } label: {
                         HStack(spacing: 6) {

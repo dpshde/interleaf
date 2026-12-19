@@ -7,6 +7,7 @@ import {
   LoadFontStyle,
   LoadFullBsb,
   LoadKjv,
+  LoadLibraryCatalog,
   LoadRouteBibleSuggestions,
   LoadSearchPack,
   LoadSkillMd,
@@ -20,6 +21,7 @@ import { activeSavedView, extractScopedScript, hasEmptyRefBlock, isPrimarySoloRa
 import { applyShortcutOverride, type ShortcutId } from "../core/shortcuts";
 import { makeBlankLeafSource } from "../core/github-sync";
 import { orderDocument } from "../core/workspace";
+import { getCachedLibraryCatalog } from "../core/leaf-library";
 import { isWasmReady } from "../core/wasm-bridge";
 import { defaultShareTitle, type ShareScopeKind } from "../core/share";
 import { parseRef } from "../core/bible";
@@ -110,11 +112,22 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
   TogglePanel: ($, { panel }) => {
     const next: Panel = $.model.openPanel === panel ? "none" : panel;
     resetPillScrollState(false);
+    const hasCatalog = Boolean(getCachedLibraryCatalog());
     const step = $.evolve({
       openPanel: next,
       pillHidden: false,
       chapterPickerBook: null,
       ...(next === "script" ? { scriptTab: "source" as const } : {}),
+      ...(next === "spaces"
+        ? {
+            spacesTab: "spaces" as const,
+            spacesExpandedGroups: [],
+            libraryQuery: "",
+            libraryLoading: !hasCatalog,
+            libraryReady: hasCatalog,
+            libraryError: null,
+          }
+        : {}),
       recordingShortcutId: null,
       omniIndex: 0,
       omniCompleteOpen: false,
@@ -124,6 +137,13 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
       filterSearch: "",
     });
     const cmds: AppCmd[] = [];
+    if (next === "spaces" && !hasCatalog) {
+      cmds.push(
+        LoadLibraryCatalog.make({}).pipe(
+          Command.map((res) => Msg.LibraryCatalogLoaded({ ok: res.ok, error: res.error })),
+        ),
+      );
+    }
     if (next === "omni") {
       if (!isFullBsbLoaded()) cmds.push(LoadFullBsb.make().pipe(Command.map(() => Msg.DataHydrated())));
       if (!isSearchPackLoaded()) cmds.push(LoadSearchPack.make().pipe(Command.map(() => Msg.DataHydrated())));
@@ -257,6 +277,8 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
     const step = $.evolve({
       openPanel: "none",
       chapterPickerBook: null,
+      spacesExpandedGroups: [],
+      libraryDownloadingId: null,
       recordingShortcutId: null,
       omniHistory: nextHistory,
       selAnchor: $.model.openPanel === "none" ? null : $.model.selAnchor,

@@ -63,6 +63,9 @@ import { getStudyTools } from "../study-tools-loader";
 export const Panel = Schema.Literals(["none", "spaces", "chapter", "display", "omni", "script", "shortcuts", "scope", "order"]);
 export type Panel = typeof Panel.Type;
 
+export const SpacesTab = Schema.Literals(["spaces", "library"]);
+export type SpacesTab = typeof SpacesTab.Type;
+
 export const ViewMode = Schema.Literals(["reader", "raw"]);
 export type ViewMode = typeof ViewMode.Type;
 
@@ -232,7 +235,8 @@ export const Model = Schema.Struct({
   importError: Schema.NullOr(ImportErrorState),
   pasteImportOpen: Schema.Boolean,
   pasteImportDraft: Schema.String,
-  libraryOpen: Schema.Boolean,
+  spacesTab: SpacesTab,
+  spacesExpandedGroups: Schema.Array(Schema.String),
   libraryLoading: Schema.Boolean,
   libraryReady: Schema.Boolean,
   libraryError: Schema.NullOr(Schema.String),
@@ -804,6 +808,8 @@ export const Msg = UiSchema.TaggedEnum({
   SubmitPasteImport: {},
   OpenLibraryImport: {},
   CloseLibraryImport: {},
+  SetSpacesTab: { tab: SpacesTab },
+  ToggleSpacesGroup: { group: Schema.String },
   LibraryCatalogLoaded: { ok: Schema.Boolean, error: Schema.NullOr(Schema.String) },
   SetLibraryCategory: { category: Schema.String },
   SetLibraryQuery: { query: Schema.String },

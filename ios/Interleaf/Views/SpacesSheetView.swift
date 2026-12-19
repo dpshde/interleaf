@@ -1,0 +1,732 @@
+import SwiftUI
+
+/// Unified native iOS sheet for switching, searching, and managing `.leaf` Spaces
+/// alongside Interleaf's Open `.leaf` Library hosted pre-compressed on Cloudflare R2.
+///
+/// Replaces both the flat nib dropdown and the separate Library sheet with one
+/// bounded, searchable, auto-grouped surface that scales from 0 to 100+ spaces.
+struct SpacesSheetView: View {
+    @Bindable var store: ReaderStore
+    @Binding var detent: PresentationDetent
+    let onRequestImportFile: () -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    private struct LeafExportPayload: Identifiable {
+        let id = UUID()
+        let url: URL
+    }
+
+    @State private var catalog: LeafLibraryCatalog?
+    @State private var isLoading = false
+    @State private var errorMessage: String?
+    @State private var selectedCategory: LeafLibraryCategory = .all
+    @State private var searchQuery = ""
+    @State private var selectedBookByPack: [String: String] = [:]
+    @State private var downloadingPackId: String?
+    @State private var expandedGroups: Set<SpaceCategoryId> = []
+    @State private var exportPayload: LeafExportPayload?
+
+    private var currentBookCode: String {
+        store.currentChapter.split(separator: ".").first.map { String($0).uppercased() } ?? "ROM"
+    }
+
+    private var trimmedQuery: String {
+        searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    private func matchingLibraryPacks(category: LeafLibraryCategory) -> [LeafLibraryPack] {
+        guard let catalog else { return [] }
+        let q = trimmedQuery
+        return catalog.packs.filter { pack in
+            if category != .all && pack.category != category.rawValue {
+                return false
+            }
+            if q.isEmpty { return true }
+            return pack.shortTitle.lowercased().contains(q)
+                || pack.title.lowercased().contains(q)
+                || pack.author.lowercased().contains(q)
+                || pack.description.lowercased().contains(q)
+                || pack.by.lowercased().contains(q)
+        }
+    }
+
+    var body: some View {
+        let p = store.palette
+
+        NavigationStack {
+            VStack(spacing: 0) {
+                LiquidGlassSegmentedControl(
+                    selection: $store.spacesTab,
+                    palette: p,
+                    height: 36,
+                    options: [
+                        (.spaces, { Text("Spaces") }),
+                        (.library, { Text("Library") }),
+                    ]
+                )
+                .padding(.horizontal, 16)
+                .padding(.top, 4)
+                .padding(.bottom, 10)
+
+                if let errorMessage {
+                    HStack(spacing: 8) {
+                        Image(systemName: "info.circle")
+                            .font(.system(size: 13))
+                            .foregroundStyle(p.accentInk)
+                        Text(errorMessage)
+                            .font(InterleafFonts.ui(12.5))
+                            .foregroundStyle(p.inkSoft)
+                        Spacer(minLength: 0)
+                        Button("Retry") {
+                            InterleafHaptics.tap()
+                            Task { await loadCatalog(force: true) }
+                        }
+                        .font(InterleafFonts.ui(12.5, weight: .semibold))
+                        .foregroundStyle(p.accentInk)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 9)
+                    .background(p.subtle)
+                    Divider().overlay(p.border)
+                }
+
+                switch store.spacesTab {
+                case .spaces:
+                    spacesTabContent(palette: p)
+                case .library:
+                    libraryTabContent(palette: p)
+                }
+            }
+            .background(p.sheetBg.ignoresSafeArea())
+            .navigationTitle("Spaces")
+            .navigationBarTitleDisplayMode(.inline)
+            .searchable(
+                text: $searchQuery,
+                placement: .navigationBarDrawer(displayMode: .always),
+                prompt: "Search spaces & open library"
+            )
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button {
+                        InterleafHaptics.tap()
+                        onRequestImportFile()
+                    } label: {
+                        Image(systemName: "plus")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(p.ink)
+                    }
+                    .accessibilityLabel("Import .leaf file")
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") {
+                        InterleafHaptics.tap()
+                        dismiss()
+                    }
+                    .font(InterleafFonts.ui(14, weight: .semibold))
+                    .foregroundStyle(p.accentInk)
+                }
+            }
+        }
+        .tint(p.accent)
+        .preferredColorScheme(store.theme.colorScheme)
+        .onAppear {
+            catalog = LeafLibraryClient.shared.cachedCatalogSnapshot
+            if store.spacesTab == .library {
+                detent = .large
+            }
+        }
+        .onChange(of: store.spacesTab) { _, tab in
+            if tab == .library {
+                withAnimation(.easeOut(duration: 0.2)) {
+                    detent = .large
+                }
+            }
+        }
+        .onChange(of: searchQuery) { _, query in
+            if !query.isEmpty && detent != .large {
+                withAnimation(.easeOut(duration: 0.2)) {
+                    detent = .large
+                }
+            }
+        }
+        .task {
+            await loadCatalog(force: false)
+        }
+        .sheet(item: $exportPayload) { payload in
+            ActivityShareSheet(items: [payload.url]) {
+                try? FileManager.default.removeItem(at: payload.url)
+                exportPayload = nil
+            }
+            .presentationDetents([.medium, .large])
+        }
+    }
+
+    // MARK: - Spaces Tab (Pinned My Notes + Auto-Grouped Works + Cross-Search)
+
+    @ViewBuilder
+    private func spacesTabContent(palette p: ThemePalette) -> some View {
+        let q = trimmedQuery
+        let showMyNotes = q.isEmpty || "my notes personal study.leaf".contains(q)
+        let groups = SpaceGrouping.group(
+            layers: store.layers,
+            catalog: catalog,
+            query: searchQuery,
+            expandedGroups: expandedGroups
+        )
+        let crossSearchPacks = q.isEmpty ? [] : matchingLibraryPacks(category: .all)
+
+        List {
+            if showMyNotes {
+                Section {
+                    Button {
+                        InterleafHaptics.select()
+                        store.viewLeafSolo(id: ReaderStore.primaryLeafID)
+                        dismiss()
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: store.isPrimarySolo ? "checkmark" : "doc.plaintext")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(store.isPrimarySolo ? p.accentInk : p.inkFaint)
+                                .frame(width: 18)
+
+                            Text("My notes")
+                                .font(InterleafFonts.ui(15, weight: store.isPrimarySolo ? .semibold : .medium))
+                                .foregroundStyle(store.isPrimarySolo ? p.accentInk : p.ink)
+
+                            Spacer(minLength: 8)
+
+                            Text("Personal")
+                                .font(InterleafFonts.mono(11))
+                                .foregroundStyle(store.isPrimarySolo ? p.accentInk.opacity(0.8) : p.inkFaint)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .listRowBackground(store.isPrimarySolo ? p.accentSoft : p.cardBg)
+                }
+            }
+
+            ForEach(groups) { group in
+                Section {
+                    ForEach(group.works) { work in
+                        if work.entries.count == 1, let entry = work.entries.first {
+                            singleSpaceRow(work: work, entry: entry, palette: p)
+                        } else {
+                            multiShardWorkRow(work: work, palette: p)
+                        }
+                    }
+
+                    if group.hiddenCount > 0 {
+                        Button {
+                            InterleafHaptics.tap()
+                            withAnimation(.easeOut(duration: 0.18)) {
+                                _ = expandedGroups.insert(group.id)
+                            }
+                        } label: {
+                            Text("Show \(group.hiddenCount) more")
+                                .font(InterleafFonts.ui(13.5, weight: .semibold))
+                                .foregroundStyle(p.accentInk)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .buttonStyle(.plain)
+                        .listRowBackground(p.cardBg)
+                    } else if q.isEmpty && group.totalWorks > SpaceGrouping.previewLimit && expandedGroups.contains(group.id) {
+                        Button {
+                            InterleafHaptics.tap()
+                            withAnimation(.easeOut(duration: 0.18)) {
+                                _ = expandedGroups.remove(group.id)
+                            }
+                        } label: {
+                            Text("Show less")
+                                .font(InterleafFonts.ui(13.5, weight: .semibold))
+                                .foregroundStyle(p.inkSoft)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .buttonStyle(.plain)
+                        .listRowBackground(p.cardBg)
+                    }
+                } header: {
+                    HStack {
+                        Text(group.label.uppercased())
+                            .font(InterleafFonts.ui(11, weight: .semibold))
+                            .tracking(0.6)
+                            .foregroundStyle(p.inkFaint)
+                        Spacer()
+                        Text("\(group.totalWorks)")
+                            .font(InterleafFonts.mono(11))
+                            .monospacedDigit()
+                            .foregroundStyle(p.inkFaint)
+                    }
+                }
+            }
+
+            if store.layers.isEmpty && q.isEmpty {
+                Section {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Open commentaries, creeds, or imported .leaf files as separate spaces.")
+                            .font(InterleafFonts.ui(13.5))
+                            .foregroundStyle(p.inkSoft)
+                            .fixedSize(horizontal: false, vertical: true)
+
+                        HStack(spacing: 8) {
+                            Button {
+                                InterleafHaptics.tap()
+                                store.spacesTab = .library
+                                withAnimation(.easeOut(duration: 0.2)) {
+                                    detent = .large
+                                }
+                            } label: {
+                                Text("Browse Library")
+                                    .font(InterleafFonts.ui(13, weight: .semibold))
+                                    .foregroundStyle(p.bg)
+                                    .padding(.horizontal, 13)
+                                    .frame(height: 34)
+                                    .background(p.accent, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+
+                            Button {
+                                InterleafHaptics.tap()
+                                onRequestImportFile()
+                            } label: {
+                                Text("Import .leaf")
+                                    .font(InterleafFonts.ui(13, weight: .semibold))
+                                    .foregroundStyle(p.ink)
+                                    .padding(.horizontal, 13)
+                                    .frame(height: 34)
+                                    .background(p.subtle, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                    .listRowBackground(p.cardBg)
+                }
+            }
+
+            if !q.isEmpty && !crossSearchPacks.isEmpty {
+                Section {
+                    ForEach(Array(crossSearchPacks.prefix(6))) { pack in
+                        packRow(pack, palette: p)
+                            .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
+                    }
+                    if crossSearchPacks.count > 6 {
+                        Button {
+                            InterleafHaptics.tap()
+                            store.spacesTab = .library
+                        } label: {
+                            Text("View all \(crossSearchPacks.count) in Library")
+                                .font(InterleafFonts.ui(13.5, weight: .semibold))
+                                .foregroundStyle(p.accentInk)
+                        }
+                        .buttonStyle(.plain)
+                        .listRowBackground(p.cardBg)
+                    }
+                } header: {
+                    HStack {
+                        Text("FROM OPEN LIBRARY")
+                            .font(InterleafFonts.ui(11, weight: .semibold))
+                            .tracking(0.6)
+                            .foregroundStyle(p.inkFaint)
+                        Spacer()
+                        Text("\(crossSearchPacks.count)")
+                            .font(InterleafFonts.mono(11))
+                            .monospacedDigit()
+                            .foregroundStyle(p.inkFaint)
+                    }
+                }
+            }
+
+            if !q.isEmpty && !showMyNotes && groups.isEmpty && crossSearchPacks.isEmpty {
+                Section {
+                    Text("No spaces or library packs match “\(searchQuery.trimmingCharacters(in: .whitespacesAndNewlines))”.")
+                        .font(InterleafFonts.ui(13.5))
+                        .foregroundStyle(p.inkSoft)
+                        .listRowBackground(p.cardBg)
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .scrollContentBackground(.hidden)
+        .scrollDismissesKeyboard(.interactively)
+    }
+
+    @ViewBuilder
+    private func singleSpaceRow(work: LoadedSpaceWork, entry: LoadedSpaceEntry, palette p: ThemePalette) -> some View {
+        Button {
+            InterleafHaptics.select()
+            store.viewLeafSolo(id: entry.id)
+            dismiss()
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: entry.enabled ? "checkmark" : "doc")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(entry.enabled ? p.accentInk : p.inkFaint)
+                    .frame(width: 18)
+
+                Text(work.title)
+                    .font(InterleafFonts.ui(15, weight: entry.enabled ? .semibold : .medium))
+                    .foregroundStyle(entry.enabled ? p.accentInk : p.ink)
+                    .lineLimit(1)
+
+                Spacer(minLength: 8)
+
+                if let scope = entry.scopeLabel {
+                    Text(scope)
+                        .font(InterleafFonts.mono(11))
+                        .foregroundStyle(entry.enabled ? p.accentInk.opacity(0.85) : p.inkFaint)
+                        .lineLimit(1)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .listRowBackground(entry.enabled ? p.accentSoft : p.cardBg)
+        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+            Button(role: .destructive) {
+                store.removeLayer(entry.id)
+            } label: {
+                Label("Remove", systemImage: "trash")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func multiShardWorkRow(work: LoadedSpaceWork, palette p: ThemePalette) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(work.title)
+                    .font(InterleafFonts.ui(15, weight: .semibold))
+                    .foregroundStyle(work.hasActive ? p.accentInk : p.ink)
+                    .lineLimit(1)
+                Spacer(minLength: 8)
+                Text("\(work.entries.count) scopes")
+                    .font(InterleafFonts.mono(11))
+                    .monospacedDigit()
+                    .foregroundStyle(p.inkFaint)
+            }
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(work.entries) { entry in
+                        let chipLabel = entry.scopeLabel ?? ReaderStore.spaceDisplayName(entry.name)
+                        Button {
+                            InterleafHaptics.select()
+                            store.viewLeafSolo(id: entry.id)
+                            dismiss()
+                        } label: {
+                            HStack(spacing: 4) {
+                                if entry.enabled {
+                                    Image(systemName: "checkmark")
+                                        .font(.system(size: 10.5, weight: .bold))
+                                }
+                                Text(chipLabel)
+                                    .font(InterleafFonts.ui(12.5, weight: entry.enabled ? .semibold : .medium))
+                                    .lineLimit(1)
+                            }
+                            .foregroundStyle(entry.enabled ? p.bg : p.ink)
+                            .padding(.horizontal, 10)
+                            .frame(height: 30)
+                            .background(
+                                entry.enabled ? p.accent : p.subtle,
+                                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .contextMenu {
+                            Button(role: .destructive) {
+                                store.removeLayer(entry.id)
+                            } label: {
+                                Label("Remove \(chipLabel)", systemImage: "trash")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .padding(.vertical, 3)
+        .listRowBackground(work.hasActive ? p.accentSoft : p.cardBg)
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            Button(role: .destructive) {
+                for entry in work.entries {
+                    store.removeLayer(entry.id)
+                }
+            } label: {
+                Label("Remove all", systemImage: "trash")
+            }
+        }
+    }
+
+    // MARK: - Library Tab (Open .leaf Library hosted on R2)
+
+    @ViewBuilder
+    private func libraryTabContent(palette p: ThemePalette) -> some View {
+        let filteredPacks = matchingLibraryPacks(category: selectedCategory)
+
+        VStack(spacing: 0) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 7) {
+                    ForEach(LeafLibraryCategory.allCases) { category in
+                        let isSelected = selectedCategory == category
+                        Button {
+                            InterleafHaptics.tap()
+                            selectedCategory = category
+                        } label: {
+                            Text(category.label)
+                                .font(InterleafFonts.ui(12.5, weight: .semibold))
+                                .foregroundStyle(isSelected ? p.bg : p.inkSoft)
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 6)
+                                .background(
+                                    isSelected ? p.accent : p.subtle,
+                                    in: Capsule()
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 10)
+            }
+
+            Divider().overlay(p.border)
+
+            if isLoading && catalog == nil {
+                VStack(spacing: 12) {
+                    ProgressView()
+                    Text("Loading open .leaf library…")
+                        .font(InterleafFonts.ui(13))
+                        .foregroundStyle(p.inkSoft)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if filteredPacks.isEmpty {
+                VStack(spacing: 8) {
+                    Image(systemName: "books.vertical")
+                        .font(.system(size: 24))
+                        .foregroundStyle(p.inkFaint)
+                    Text(catalog == nil ? "Library unavailable offline." : "No matching packs.")
+                        .font(InterleafFonts.ui(13.5))
+                        .foregroundStyle(p.inkSoft)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 10) {
+                        if let totals = catalog?.totals {
+                            let savedPct = Int(((1.0 - Double(totals.brBytes) / Double(max(1, totals.rawBytes))) * 100.0).rounded())
+                            HStack {
+                                Text("\(totals.packs) packs · \(totals.files) .leaf files")
+                                Spacer(minLength: 0)
+                                Text("\(LeafLibraryFormat.bytes(totals.brBytes)) br (-\(savedPct)%)")
+                            }
+                            .font(InterleafFonts.mono(11))
+                            .monospacedDigit()
+                            .foregroundStyle(p.inkFaint)
+                            .padding(.horizontal, 4)
+                        }
+
+                        ForEach(filteredPacks) { pack in
+                            packRow(pack, palette: p)
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 14)
+                }
+                .scrollDismissesKeyboard(.interactively)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func packRow(_ pack: LeafLibraryPack, palette p: ThemePalette) -> some View {
+        let chosenBook = pack.isSharded
+            ? (selectedBookByPack[pack.id] ?? pack.defaultBookCode(preferring: currentBookCode))
+            : nil
+        if let sel = pack.resolveSelection(bookCode: chosenBook) {
+            let isBusy = downloadingPackId == pack.id
+            let existing = store.layers.first(where: { $0.name == sel.filename })
+            let isViewingSolo = existing != nil && !store.isPrimaryEffectivelyEnabled && existing!.enabled && store.enabledLayers.count == 1
+
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(pack.shortTitle)
+                        .font(InterleafFonts.ui(15, weight: .semibold))
+                        .foregroundStyle(p.ink)
+                    Spacer(minLength: 0)
+                    Text(pack.compactLicense)
+                        .font(InterleafFonts.mono(10.5))
+                        .foregroundStyle(p.inkFaint)
+                }
+
+                Text(pack.description)
+                    .font(InterleafFonts.ui(13))
+                    .foregroundStyle(p.inkSoft)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                Text(sel.summaryLine)
+                    .font(InterleafFonts.mono(11))
+                    .monospacedDigit()
+                    .foregroundStyle(p.inkFaint)
+
+                HStack(spacing: 8) {
+                    if pack.isSharded {
+                        let codes = pack.orderedBookCodes
+                        let selectedLabel: String = {
+                            if chosenBook == LeafLibraryPack.fullPackCode || chosenBook == nil {
+                                return pack.fullWorkLabel
+                            }
+                            return chosenBook.flatMap { BibleCanon.bookByCode[$0]?.name } ?? (chosenBook ?? "Book")
+                        }()
+                        Menu {
+                            if pack.hasFullFile {
+                                Button {
+                                    InterleafHaptics.tap()
+                                    selectedBookByPack[pack.id] = LeafLibraryPack.fullPackCode
+                                } label: {
+                                    if chosenBook == LeafLibraryPack.fullPackCode {
+                                        Label(pack.fullWorkLabel, systemImage: "checkmark")
+                                    } else {
+                                        Text(pack.fullWorkLabel)
+                                    }
+                                }
+                                Divider()
+                            }
+                            ForEach(codes, id: \.self) { code in
+                                Button {
+                                    InterleafHaptics.tap()
+                                    selectedBookByPack[pack.id] = code
+                                } label: {
+                                    let name = BibleCanon.bookByCode[code]?.name ?? code
+                                    if code == chosenBook {
+                                        Label(name, systemImage: "checkmark")
+                                    } else {
+                                        Text(name)
+                                    }
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 5) {
+                                Text(selectedLabel)
+                                    .font(InterleafFonts.ui(12.5, weight: .semibold))
+                                    .lineLimit(1)
+                                Image(systemName: "chevron.up.chevron.down")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(p.inkFaint)
+                            }
+                            .foregroundStyle(p.ink)
+                            .padding(.horizontal, 10)
+                            .frame(height: 34)
+                            .background(p.subtle, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    } else {
+                        Text("Full work")
+                            .font(InterleafFonts.mono(11))
+                            .foregroundStyle(p.inkFaint)
+                    }
+
+                    Spacer(minLength: 0)
+
+                    Button {
+                        InterleafHaptics.tap()
+                        Task { await downloadAndExportFile(pack: pack, selection: sel) }
+                    } label: {
+                        Image(systemName: "square.and.arrow.up")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(p.inkSoft)
+                            .frame(width: 34, height: 34)
+                            .background(p.subtle, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isBusy)
+                    .accessibilityLabel("Download or share \(sel.filename)")
+
+                    Button {
+                        InterleafHaptics.tap()
+                        if let existing {
+                            store.viewLeafSolo(id: existing.id)
+                            dismiss()
+                        } else {
+                            Task { await downloadAndOpen(pack: pack, selection: sel) }
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            if isBusy {
+                                ProgressView()
+                                    .controlSize(.mini)
+                                    .tint(isViewingSolo ? p.ink : p.bg)
+                            }
+                            Text(isBusy ? "Loading…" : isViewingSolo ? "Viewing" : "Open")
+                                .font(InterleafFonts.ui(12.5, weight: .semibold))
+                        }
+                        .foregroundStyle(isViewingSolo ? p.ink : p.bg)
+                        .padding(.horizontal, 12)
+                        .frame(minWidth: 68, minHeight: 34, maxHeight: 34)
+                        .background(
+                            isViewingSolo ? p.subtle : p.accent,
+                            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isBusy)
+                }
+            }
+            .padding(14)
+            .background(p.cardBg, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .stroke(p.cardBorder, lineWidth: 1)
+            )
+        }
+    }
+
+    private func loadCatalog(force: Bool) async {
+        isLoading = true
+        errorMessage = nil
+        do {
+            catalog = try await LeafLibraryClient.shared.loadCatalog(forceRefresh: force)
+        } catch {
+            // Only show an inline error banner when actively browsing Library without cached packs
+            if store.spacesTab == .library && catalog == nil {
+                errorMessage = error.localizedDescription
+            }
+        }
+        isLoading = false
+    }
+
+    private func downloadAndOpen(pack: LeafLibraryPack, selection: LeafLibrarySelection) async {
+        downloadingPackId = pack.id
+        errorMessage = nil
+        do {
+            let source = try await LeafLibraryClient.shared.downloadLeaf(relPath: selection.path)
+            store.openLibraryLeaf(filename: selection.filename, label: selection.label, source: source, overlay: false)
+            dismiss()
+        } catch {
+            errorMessage = error.localizedDescription
+            InterleafHaptics.warning()
+        }
+        downloadingPackId = nil
+    }
+
+    private func downloadAndExportFile(pack: LeafLibraryPack, selection: LeafLibrarySelection) async {
+        downloadingPackId = pack.id
+        errorMessage = nil
+        do {
+            let source: String
+            if let cached = store.layers.first(where: { $0.name == selection.filename }) {
+                source = cached.source
+            } else {
+                source = try await LeafLibraryClient.shared.downloadLeaf(relPath: selection.path)
+            }
+            let tmpURL = FileManager.default.temporaryDirectory.appendingPathComponent(selection.filename)
+            try source.write(to: tmpURL, atomically: true, encoding: .utf8)
+            exportPayload = LeafExportPayload(url: tmpURL)
+        } catch {
+            errorMessage = error.localizedDescription
+            InterleafHaptics.warning()
+        }
+        downloadingPackId = nil
+    }
+}

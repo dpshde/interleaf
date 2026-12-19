@@ -4,12 +4,19 @@ import SwiftUI
 
 enum ActivePanel: Equatable, Sendable {
     case none
+    case spaces
     case chapter
     case display
     case controls
     case omnibox
     case docs
-    case library
+}
+
+enum SpacesTab: String, CaseIterable, Identifiable, Equatable, Sendable {
+    case spaces = "Spaces"
+    case library = "Library"
+
+    var id: String { rawValue }
 }
 
 enum ViewMode: String, Equatable, Sendable {
@@ -188,6 +195,7 @@ final class ReaderStore {
         }
     }
     var controlsTab: ControlsTab = .files
+    var spacesTab: SpacesTab = .spaces
     var rawScope: RawScope = .chapter
     var savedViews: [SavedQueryView] = []
     var activeViewId: String? = nil
@@ -212,7 +220,7 @@ final class ReaderStore {
         case openEngraver(EngraveRequest)
         case openScopeSelection(ref: String, prefillNote: String?)
         case openChapterCompare(ChapterComparePair)
-        case openLibrary
+        case openSpaces(tab: SpacesTab)
     }
 
     // Passage modal / sheet state
@@ -926,8 +934,9 @@ final class ReaderStore {
             applyScopeSelection(ref: ref, prefillNote: prefillNote)
         case .openChapterCompare(let pair):
             openChapterComparePair(pair)
-        case .openLibrary:
-            openPanel = .library
+        case .openSpaces(let tab):
+            spacesTab = tab
+            openPanel = .spaces
         }
     }
 
@@ -1779,7 +1788,7 @@ final class ReaderStore {
             ? pending.filename
             : "\(pending.filename.components(separatedBy: ".").first ?? pending.filename).leaf"
         layers.removeAll { $0.name == name }
-        layers.append(OverlayLayer(id: "layer:\(name)", name: name, source: layerSource, enabled: true))
+        layers.insert(OverlayLayer(id: "layer:\(name)", name: name, source: layerSource, enabled: true), at: 0)
         pendingImport = nil
         appendCommit(message: "Mounted layer \(name)")
         InterleafHaptics.success()
@@ -1815,7 +1824,7 @@ final class ReaderStore {
             }
             primaryEnabled = false
         }
-        nextLayers.append(OverlayLayer(id: "layer:\(name)", name: name, source: normalized, enabled: true))
+        nextLayers.insert(OverlayLayer(id: "layer:\(name)", name: name, source: normalized, enabled: true), at: 0)
         layers = nextLayers
         if !overlay {
             jumpToDocumentChapterIfNeeded(normalized)
@@ -1847,9 +1856,13 @@ final class ReaderStore {
             return
         }
         primaryEnabled = false
-        layers = layers.map {
-            OverlayLayer(id: $0.id, name: $0.name, source: $0.source, enabled: $0.id == id)
+        var reordered: [OverlayLayer] = [
+            OverlayLayer(id: target.id, name: target.name, source: target.source, enabled: true)
+        ]
+        for layer in layers where layer.id != id {
+            reordered.append(OverlayLayer(id: layer.id, name: layer.name, source: layer.source, enabled: false))
         }
+        layers = reordered
         jumpToDocumentChapterIfNeeded(target.source)
         isBatchingLayerUpdate = false
         recomputeWorkspace()

@@ -8,10 +8,12 @@ struct RootReaderView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State var store = ReaderStore()
     @State private var fileImporterPresented = false
+    @State private var pendingFileImporter = false
     @State private var keyboardVisible = false
     @State private var dockHiddenByScroll = false
     @State private var passageDetent: PresentationDetent = .medium
     @State private var displayDetent: PresentationDetent = .height(475)
+    @State private var spacesDetent: PresentationDetent = .medium
     @State private var chapterBooksDetent: PresentationDetent = .medium
     @State private var chapterLargeBookDetent: PresentationDetent = .large
 
@@ -240,8 +242,8 @@ struct RootReaderView: View {
         )
         // Layer 1 — Dedicated Miniature Docs & Help Sheet
         .background(docsSheetHost)
-        // Layer 1 — Open `.leaf` Library Sheet (R2 compressed packs)
-        .background(librarySheetHost)
+        // Layer 1 — Unified Searchable Spaces & Open `.leaf` Library Sheet
+        .background(spacesSheetHost)
         // Layer 1 — Native Washi Note Engraver Sheet
         .background(
             Color.clear
@@ -472,6 +474,13 @@ struct RootReaderView: View {
     #endif
 
     private func handleSheetDismissed() {
+        if pendingFileImporter {
+            pendingFileImporter = false
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                fileImporterPresented = true
+            }
+            return
+        }
         guard store.pendingSheetAction != nil else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
             store.flushPendingSheetAction()
@@ -496,21 +505,34 @@ struct RootReaderView: View {
             }
     }
 
-    private var librarySheetHost: some View {
+    private var spacesSheetHost: some View {
         Color.clear
             .sheet(
                 isPresented: Binding(
-                    get: { store.openPanel == .library },
-                    set: { if !$0 && store.openPanel == .library { store.openPanel = .none } }
+                    get: { store.openPanel == .spaces },
+                    set: {
+                        if !$0 && store.openPanel == .spaces {
+                            store.openPanel = .none
+                            spacesDetent = .medium
+                        }
+                    }
                 ),
                 onDismiss: {
+                    spacesDetent = .medium
                     handleSheetDismissed()
                 }
             ) {
-                LeafLibrarySheetView(store: store)
-                    .presentationDetents([.large])
-                    .presentationDragIndicator(.visible)
-                    .presentationCornerRadius(22)
+                SpacesSheetView(
+                    store: store,
+                    detent: $spacesDetent,
+                    onRequestImportFile: {
+                        pendingFileImporter = true
+                        store.openPanel = .none
+                    }
+                )
+                .presentationDetents([.medium, .large], selection: $spacesDetent)
+                .presentationDragIndicator(.visible)
+                .presentationCornerRadius(22)
             }
     }
 

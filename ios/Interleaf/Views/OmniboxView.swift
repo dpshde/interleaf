@@ -1531,7 +1531,7 @@ struct OmniboxView: View {
                 store.syncNowWithRouteBible()
             }
         case .openLibrary:
-            store.pendingSheetAction = .openLibrary
+            store.pendingSheetAction = .openSpaces(tab: .library)
             closeOmnibox()
         case .openURL(let url):
             closeOmnibox()

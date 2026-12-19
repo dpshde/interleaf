@@ -102,7 +102,6 @@ import {
 import {
   renderExportTab,
   renderImportErrorBar,
-  renderLibraryImportBar,
   renderMergeTab,
   renderPasteImportBar,
   renderPendingImportBar,
@@ -2055,7 +2054,7 @@ export function renderScriptDrawer(
       ? model.coldBackupCommits.length
       : model.commits.length;
   const hasImportOverlay = Boolean(
-    model.pasteImportOpen || model.libraryOpen || model.importError || model.pendingImport || model.yvImporting,
+    model.pasteImportOpen || model.importError || model.pendingImport || model.yvImporting,
   );
   const isLocalHost =
     typeof window !== "undefined" &&
@@ -2071,11 +2070,9 @@ export function renderScriptDrawer(
     model.scriptTab === "merge" ||
     hasImportOverlay;
 
-  const drillTitle = model.libraryOpen
-    ? "Open .leaf library"
-    : hasImportOverlay
-      ? "Import"
-      : model.scriptTab === "merge"
+  const drillTitle = hasImportOverlay
+    ? "Import"
+    : model.scriptTab === "merge"
       ? "Merge .leaf files"
       : model.scriptTab === "export"
         ? "Export"
@@ -2085,10 +2082,8 @@ export function renderScriptDrawer(
             ? "JSON"
             : "Agent Skill";
 
-  const backMsg = model.libraryOpen
-    ? Msg.CloseLibraryImport()
-    : model.pasteImportOpen
-      ? Msg.ClosePasteImport()
+  const backMsg = model.pasteImportOpen
+    ? Msg.ClosePasteImport()
     : model.pendingImport || model.yvImporting
       ? Msg.CancelImport()
       : model.importError
@@ -2129,7 +2124,6 @@ export function renderScriptDrawer(
         : null,
 
       renderYouVersionImportingBar(h, model),
-      renderLibraryImportBar(h, model),
       renderPasteImportBar(h, model),
       renderImportErrorBar(h, model),
       renderPendingImportBar(h, model, allTags, tools),

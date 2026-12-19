@@ -2204,12 +2204,62 @@ by human:dylan
         XCTAssertTrue(store.primaryEnabled)
         XCTAssertTrue(store.isPrimarySolo)
 
-        // Deferred sheet handoff opens .library cleanly
+        // Deferred sheet handoff opens unified .spaces sheet on the .library tab cleanly
         store.openPanel = .controls
-        store.pendingSheetAction = .openLibrary
+        store.pendingSheetAction = .openSpaces(tab: .library)
         store.openPanel = .none
         store.flushPendingSheetAction()
-        XCTAssertEqual(store.openPanel, .library)
+        XCTAssertEqual(store.openPanel, .spaces)
+        XCTAssertEqual(store.spacesTab, .library)
+
+        // Auto-grouping collapses sharded library works, bounds categories > 4 works, and preserves active space
+        let sampleCatalog = LeafLibraryCatalog(
+            version: 1,
+            bucket: "interleaf-library",
+            updatedAt: "2026-12-19T00:00:00Z",
+            totals: LeafLibraryTotals(packs: 1, files: 3, notes: 100, xrefs: 0, chains: 0, rawBytes: 30000, brBytes: 10000, gzBytes: 12000),
+            packs: [geneva]
+        )
+        let groupedInput: [OverlayLayer] = [
+            OverlayLayer(id: "layer:geneva-rom.leaf", name: "geneva-rom.leaf", source: leafText, enabled: false),
+            OverlayLayer(id: "layer:geneva-gen.leaf", name: "geneva-gen.leaf", source: leafText, enabled: false),
+            OverlayLayer(id: "layer:geneva.leaf", name: "geneva.leaf", source: leafText, enabled: false),
+            OverlayLayer(id: "layer:alpha.leaf", name: "alpha.leaf", source: personalSource, enabled: false),
+            OverlayLayer(id: "layer:beta.leaf", name: "beta.leaf", source: personalSource, enabled: false),
+            OverlayLayer(id: "layer:gamma.leaf", name: "gamma.leaf", source: personalSource, enabled: false),
+            OverlayLayer(id: "layer:delta.leaf", name: "delta.leaf", source: personalSource, enabled: false),
+            OverlayLayer(id: "layer:epsilon.leaf", name: "epsilon.leaf", source: personalSource, enabled: true),
+        ]
+        let grouped = SpaceGrouping.group(layers: groupedInput, catalog: sampleCatalog)
+        let studyGroup = try XCTUnwrap(grouped.first(where: { $0.id == .studyNotes }))
+        XCTAssertEqual(studyGroup.works.count, 1)
+        XCTAssertEqual(studyGroup.works[0].title, "Geneva 1599")
+        XCTAssertEqual(studyGroup.works[0].entries.map(\.scopeLabel), ["Full work", "Genesis", "Romans"])
+
+        let localGroup = try XCTUnwrap(grouped.first(where: { $0.id == .local }))
+        XCTAssertEqual(localGroup.totalWorks, 5)
+        XCTAssertEqual(localGroup.works.count, 4)
+        XCTAssertEqual(localGroup.hiddenCount, 1)
+        XCTAssertTrue(localGroup.works.contains(where: { $0.title == "Epsilon" && $0.hasActive }))
+
+        let expandedLocal = try XCTUnwrap(SpaceGrouping.group(layers: groupedInput, catalog: sampleCatalog, expandedGroups: [.local]).first(where: { $0.id == .local }))
+        XCTAssertEqual(expandedLocal.works.count, 5)
+        XCTAssertEqual(expandedLocal.hiddenCount, 0)
+
+        let searched = SpaceGrouping.group(layers: groupedInput, catalog: sampleCatalog, query: "romans")
+        XCTAssertEqual(searched.count, 1)
+        XCTAssertEqual(searched[0].works[0].entries.map(\.name), ["geneva-rom.leaf"])
+
+        // MRU ordering promotes switched space to index 0
+        store.layers = groupedInput
+        store.viewLeafSolo(id: "layer:gamma.leaf")
+        XCTAssertEqual(store.layers.first?.id, "layer:gamma.leaf")
+        XCTAssertTrue(store.layers.first?.enabled == true)
+        store.layers = [
+            OverlayLayer(id: "layer:geneva-rom.leaf", name: "geneva-rom.leaf", source: leafText, enabled: false),
+            OverlayLayer(id: "layer:catena-mat.leaf", name: "catena-mat.leaf", source: catenaText, enabled: false),
+        ]
+        store.viewLeafSolo(id: ReaderStore.primaryLeafID)
 
         // Large-layer optimization: zero-copy firstChapterInSource & visibleChapters-scoped workspace
         XCTAssertEqual(LeafMutations.firstChapterInSource(source: catenaText, currentBook: "ROM"), "MAT.5")

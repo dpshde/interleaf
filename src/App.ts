@@ -89,7 +89,7 @@ import {
   renderScriptDrawer,
   scriptDrawerHandlers,
 } from "./app/script-drawer";
-import { renderSpacesPopover } from "./app/script-import-export";
+import { renderSpacesSheet } from "./app/script-import-export";
 import { renderSyncHistoryTab, syncHandlers } from "./app/sync";
 import { engraverHandlers, renderEngraverModal } from "./app/engraver-modal";
 import { loadSavedEngraveOptions } from "./engrave/model";
@@ -223,7 +223,8 @@ export const App = AppDef.make({
       importError: null,
       pasteImportOpen: false,
       pasteImportDraft: "",
-      libraryOpen: false,
+      spacesTab: "spaces",
+      spacesExpandedGroups: [],
       libraryLoading: false,
       libraryReady: false,
       libraryError: null,
@@ -970,8 +971,8 @@ export const App = AppDef.make({
                   .children(isRaw ? bookOpenIcon(h, 16) : icon(h, I.code, 16));
               })(),
 
-        // Compact floating Spaces Popover (tied to the Interleaf icon in the action pill)
-        renderSpacesPopover(h, model),
+        // Unified Searchable Spaces Sheet (Spaces + Open .leaf Library, tied to the Interleaf icon)
+        renderSpacesSheet(h, model),
 
         // Compact floating Navigation Popover (Book grid -> Chapter grid)
         model.openPanel === "chapter"
@@ -1219,6 +1220,7 @@ export const App = AppDef.make({
         : null,
 
       // Transparent outside-click catcher for floating popovers (zero dimming of Scripture)
+      model.openPanel === "spaces" ||
       model.openPanel === "chapter" ||
       model.openPanel === "display" ||
       model.openPanel === "script" ||

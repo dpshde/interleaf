@@ -261,4 +261,276 @@ final class LeafLibraryClient {
         }
         return text
     }
+
+    var cachedCatalogSnapshot: LeafLibraryCatalog? {
+        cachedCatalog
+    }
+}
+
+// MARK: - Auto-Grouped Spaces Model (Zero Manual Folders, Scales to 100+ Spaces)
+
+enum SpaceCategoryId: String, CaseIterable, Identifiable, Hashable, Sendable {
+    case local = "local"
+    case studyNotes = "study-notes"
+    case commentaries = "commentaries"
+    case churchFathers = "church-fathers"
+    case creeds = "creeds"
+    case xrefs = "xrefs"
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .local: return "Local & Imported"
+        case .studyNotes: return "Study Notes"
+        case .commentaries: return "Commentaries"
+        case .churchFathers: return "Church Fathers"
+        case .creeds: return "Creeds"
+        case .xrefs: return "Cross-Refs"
+        }
+    }
+}
+
+struct LoadedSpaceEntry: Identifiable, Equatable, Sendable {
+    let id: String
+    let name: String
+    let scopeLabel: String?
+    let bookCode: String?
+    let isFull: Bool
+    let enabled: Bool
+    let sourceBytes: Int
+}
+
+struct LoadedSpaceWork: Identifiable, Equatable, Sendable {
+    let key: String
+    let title: String
+    let category: SpaceCategoryId
+    let packId: String?
+    let hasActive: Bool
+    let entries: [LoadedSpaceEntry]
+
+    var id: String { key }
+}
+
+struct LoadedSpaceGroup: Identifiable, Equatable, Sendable {
+    let id: SpaceCategoryId
+    let label: String
+    let totalWorks: Int
+    let hiddenCount: Int
+    let works: [LoadedSpaceWork]
+}
+
+enum SpaceGrouping {
+    static let previewLimit = 4
+
+    /// Organizes loaded `.leaf` spaces into auto-grouped categories with work-level shard
+    /// collapsing and bounded disclosure so Spaces scale cleanly from 0 to 100+ files.
+    static func group(
+        layers: [OverlayLayer],
+        catalog: LeafLibraryCatalog?,
+        query: String = "",
+        expandedGroups: Set<SpaceCategoryId> = []
+    ) -> [LoadedSpaceGroup] {
+        guard !layers.isEmpty else { return [] }
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+        var bookIndexByCode: [String: Int] = [:]
+        for (idx, meta) in BibleCanon.books.enumerated() {
+            bookIndexByCode[meta.code.uppercased()] = idx
+        }
+
+        let packMatchers: [(pack: LeafLibraryPack, normId: String)] = (catalog?.packs ?? []).map { pack in
+            (pack, pack.id.replacingOccurrences(of: "_", with: "-").lowercased())
+        }
+
+        func stripLeaf(_ name: String) -> String {
+            name.trimmingCharacters(in: .whitespacesAndNewlines)
+                .replacingOccurrences(of: #"\.leaf$"#, with: "", options: [.regularExpression, .caseInsensitive])
+        }
+
+        func formatTitle(_ filename: String) -> String {
+            let stem = stripLeaf(filename)
+            let words = stem
+                .split(whereSeparator: { $0 == "-" || $0 == "_" || $0.isWhitespace })
+                .map { part -> String in
+                    let s = String(part)
+                    if s.count <= 4 && s == s.uppercased() && s.rangeOfCharacter(from: .letters) != nil {
+                        return s
+                    }
+                    return s.prefix(1).uppercased() + s.dropFirst()
+                }
+            let joined = words.joined(separator: " ")
+            return joined.isEmpty ? filename : joined
+        }
+
+        func matchPack(_ stem: String) -> (pack: LeafLibraryPack, bookCode: String?, isFull: Bool)? {
+            for pm in packMatchers {
+                if stem == pm.normId {
+                    return (pm.pack, nil, true)
+                }
+                let prefix = pm.normId + "-"
+                if stem.hasPrefix(prefix) {
+                    let tail = String(stem.dropFirst(prefix.count)).uppercased()
+                    if pm.pack.books?[tail] != nil || BibleCanon.bookByCode[tail] != nil {
+                        return (pm.pack, tail, false)
+                    }
+                }
+            }
+            return nil
+        }
+
+        // Count offline `<stem>-<bookCode>` shards so 2+ shards of the same work group cleanly
+        // without splitting single local filenames that happen to end with a book code.
+        var unmatchedShardParts: [String: (base: String, bookCode: String)] = [:]
+        var unmatchedBaseCounts: [String: Int] = [:]
+
+        for layer in layers {
+            let stem = stripLeaf(layer.name).lowercased()
+            if matchPack(stem) != nil { continue }
+            if let dash = stem.lastIndex(of: "-"), dash > stem.startIndex, dash < stem.index(before: stem.endIndex) {
+                let base = String(stem[..<dash])
+                let tail = String(stem[stem.index(after: dash)...]).uppercased()
+                if BibleCanon.bookByCode[tail] != nil {
+                    unmatchedShardParts[layer.id] = (base, tail)
+                    unmatchedBaseCounts[base, default: 0] += 1
+                }
+            }
+        }
+
+        struct MutableWork {
+            let key: String
+            let title: String
+            let category: SpaceCategoryId
+            let packId: String?
+            var hasActive: Bool
+            var entries: [LoadedSpaceEntry]
+        }
+
+        var worksByKey: [String: MutableWork] = [:]
+        var workOrder: [String] = []
+
+        for layer in layers {
+            let stem = stripLeaf(layer.name).lowercased()
+            let category: SpaceCategoryId
+            let workKey: String
+            let workTitle: String
+            let packId: String?
+            let scopeLabel: String?
+            let bookCode: String?
+            let isFull: Bool
+            let searchBlob: String
+
+            if let hit = matchPack(stem) {
+                category = SpaceCategoryId(rawValue: hit.pack.category) ?? .local
+                workKey = "pack:\(hit.pack.id)"
+                workTitle = hit.pack.shortTitle
+                packId = hit.pack.id
+                bookCode = hit.bookCode
+                isFull = hit.isFull
+                if hit.isFull {
+                    scopeLabel = hit.pack.isSharded ? "Full work" : nil
+                } else if let bc = hit.bookCode {
+                    scopeLabel = BibleCanon.bookByCode[bc]?.name ?? bc
+                } else {
+                    scopeLabel = nil
+                }
+                searchBlob = "\(hit.pack.shortTitle) \(hit.pack.title) \(hit.pack.author) \(scopeLabel ?? "") \(layer.name) \(category.label)".lowercased()
+            } else if let part = unmatchedShardParts[layer.id], (unmatchedBaseCounts[part.base] ?? 0) >= 2 {
+                category = .local
+                workKey = "stem:\(part.base)"
+                workTitle = formatTitle(part.base)
+                packId = nil
+                bookCode = part.bookCode
+                isFull = false
+                scopeLabel = BibleCanon.bookByCode[part.bookCode]?.name ?? part.bookCode
+                searchBlob = "\(workTitle) \(scopeLabel ?? "") \(layer.name) local imported".lowercased()
+            } else {
+                category = .local
+                workKey = "layer:\(layer.id)"
+                workTitle = formatTitle(layer.name)
+                packId = nil
+                bookCode = nil
+                isFull = true
+                scopeLabel = nil
+                searchBlob = "\(workTitle) \(layer.name) local imported".lowercased()
+            }
+
+            if !q.isEmpty && !searchBlob.contains(q) { continue }
+
+            let entry = LoadedSpaceEntry(
+                id: layer.id,
+                name: layer.name,
+                scopeLabel: scopeLabel,
+                bookCode: bookCode,
+                isFull: isFull,
+                enabled: layer.enabled,
+                sourceBytes: layer.source.utf8.count
+            )
+
+            if var existing = worksByKey[workKey] {
+                existing.entries.append(entry)
+                if entry.enabled { existing.hasActive = true }
+                worksByKey[workKey] = existing
+            } else {
+                worksByKey[workKey] = MutableWork(
+                    key: workKey,
+                    title: workTitle,
+                    category: category,
+                    packId: packId,
+                    hasActive: entry.enabled,
+                    entries: [entry]
+                )
+                workOrder.append(workKey)
+            }
+        }
+
+        var groups: [LoadedSpaceGroup] = []
+        for cat in SpaceCategoryId.allCases {
+            var catWorks: [LoadedSpaceWork] = []
+            for key in workOrder {
+                guard let mw = worksByKey[key], mw.category == cat else { continue }
+                var sortedEntries = mw.entries
+                if sortedEntries.count > 1 {
+                    sortedEntries.sort { a, b in
+                        if a.isFull != b.isFull { return a.isFull }
+                        let ai = a.bookCode.flatMap { bookIndexByCode[$0] } ?? 999
+                        let bi = b.bookCode.flatMap { bookIndexByCode[$0] } ?? 999
+                        if ai != bi { return ai < bi }
+                        return a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
+                    }
+                }
+                catWorks.append(LoadedSpaceWork(
+                    key: mw.key,
+                    title: mw.title,
+                    category: mw.category,
+                    packId: mw.packId,
+                    hasActive: mw.hasActive,
+                    entries: sortedEntries
+                ))
+            }
+            guard !catWorks.isEmpty else { continue }
+
+            var visibleWorks = catWorks
+            var hiddenCount = 0
+            if q.isEmpty && !expandedGroups.contains(cat) && catWorks.count > previewLimit {
+                var sliced = Array(catWorks.prefix(previewLimit))
+                if !sliced.contains(where: \.hasActive),
+                   let activeWork = catWorks.first(where: \.hasActive) {
+                    sliced[previewLimit - 1] = activeWork
+                }
+                visibleWorks = sliced
+                hiddenCount = catWorks.count - sliced.count
+            }
+
+            groups.append(LoadedSpaceGroup(
+                id: cat,
+                label: cat.label,
+                totalWorks: catWorks.count,
+                hiddenCount: hiddenCount,
+                works: visibleWorks
+            ))
+        }
+
+        return groups
+    }
 }
