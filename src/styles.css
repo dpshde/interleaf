@@ -3073,7 +3073,7 @@ body.is-dock-dragging * {
 .dock-notes-section {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 5px;
 }
 
 .dock-section-head {
@@ -3092,13 +3092,16 @@ body.is-dock-dragging * {
 .dock-notes-list {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 6px;
 }
 
 .dock-note {
   display: flex;
-  flex-direction: column;
-  gap: 5px;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 4px 12px;
   padding: 2px 0;
   background: transparent;
   border: 0;
@@ -3107,13 +3110,16 @@ body.is-dock-dragging * {
 }
 
 .dock-note.is-ai {
-  padding: 10px 12px;
+  padding: 8px 10px;
   background: var(--ai-soft);
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
 }
 
 .dock-note.is-editing {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
   background: var(--subtle);
   border: 1px solid var(--accent);
   border-radius: var(--radius-sm);
@@ -3121,14 +3127,20 @@ body.is-dock-dragging * {
 }
 
 .dock-note-body {
+  flex: 1 1 260px;
+  min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 3px;
   font-family: var(--font-serif);
   font-size: 14.5px;
-  line-height: 1.56;
+  line-height: 1.5;
   color: var(--ink);
   border-radius: var(--radius-xs);
+}
+
+.dock-note > .xref-rec-row {
+  flex: 1 0 100%;
 }
 
 .dock-note-body.is-editable {
@@ -3179,6 +3191,7 @@ body.is-dock-dragging * {
 }
 
 .dock-note-foot {
+  flex: 1 0 100%;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -3188,7 +3201,10 @@ body.is-dock-dragging * {
 }
 
 .dock-note-foot.no-tags {
+  flex: 0 0 auto;
   justify-content: flex-end;
+  padding-top: 1px;
+  margin-left: auto;
 }
 
 .dock-note-meta {
