@@ -235,7 +235,6 @@ const STRONGS_BARE_PRONOUNS = new Set([
   "which", "that", "this", "these", "those", "one", "ones",
   "i", "me", "my", "we", "us", "our", "you", "your",
 ]);
-const MULTI_VERSE_STRONGS_COLLAPSE = 12;
 
 function cleanStrongsAnchorPhrase(raw: string): string {
   const trimmed = raw.trim();
@@ -1941,15 +1940,6 @@ export function renderPassageModal(
                                         .attr("title", "Engrave note as Washi image card")
                                         .on("click", Msg.OpenEngraver({ mode: "note", noteId: n.id }))
                                         .children(icon(h, I.export, 12)),
-                                      canEdit
-                                        ? h.button
-                                            .class("dock-note-edit-btn")
-                                            .attr("type", "button")
-                                            .attr("aria-label", "Edit note")
-                                            .attr("title", "Edit note")
-                                            .on("click", Msg.StartEditNote({ startLine: n.line, endLine: n.endLine, text: n.text }))
-                                            .children(icon(h, I.pencil, 12))
-                                        : null,
                                       blamePill(h, n.blame, n.line, n.endLine, n.sourceFile),
                                     ),
                                   ),
@@ -2116,60 +2106,65 @@ export function renderPassageModal(
                     ),
                     orderedSelStrongs.length > 0
                       ? (() => {
-                          const canCollapse =
-                            sel.verses.length > 1 && orderedSelStrongs.length > MULTI_VERSE_STRONGS_COLLAPSE;
-                          const isExpanded = model.strongsExpandedRef === sel.canonical;
-                          const visibleCodes =
-                            canCollapse && !isExpanded
-                              ? orderedSelStrongs.slice(0, MULTI_VERSE_STRONGS_COLLAPSE)
-                              : orderedSelStrongs;
-                          const hiddenCount = orderedSelStrongs.length - visibleCodes.length;
-                          return h.div.class("verse-strongs").children(
-                            ...visibleCodes.map((code) => {
-                              const s = STRONGS_BY_CODE.get(code);
-                              const anchorWord = strongsAnchorWordForSelection(
-                                code,
-                                sel.verses,
-                                model.translation,
-                              );
-                              const isRuleOpen =
-                                activeQuickRule?.mode === "strongs" &&
-                                activeQuickRule.strongsCode === code;
-                              const isMatched = matchedPhraseStrongs?.entry.code === code;
-                              const tooltip = s
-                                ? `${code} ${s.lemma} (${s.translit}) — ${s.definition ? `${s.definition} (${s.gloss})` : s.gloss}`
-                                : `${code} — click to inspect & create highlight rule`;
-                              return h.button
-                                .key(`ds:${code}`)
-                                .class("strongs-btn", isRuleOpen && "is-active", isMatched && "is-matched")
-                                .attr("type", "button")
-                                .attr("title", tooltip)
-                                .on(
-                                  "click",
-                                  Msg.OpenQuickRule({
-                                    mode: "strongs",
-                                    strongsCode: code,
-                                    phrase: isMatched ? model.selectedPhrase : null,
+                          const isStrongsRuleOpen = activeQuickRule?.mode === "strongs";
+                          const isExpanded =
+                            model.strongsExpandedRef === sel.canonical || isStrongsRuleOpen;
+                          return h.div.class("verse-strongs-section").children(
+                            h.button
+                              .key("ds:more")
+                              .class("strongs-disclosure-btn", isExpanded && "is-open")
+                              .attr("type", "button")
+                              .attr("aria-expanded", isExpanded ? "true" : "false")
+                              .on("click", Msg.ToggleStrongsExpand({ ref: sel.canonical }))
+                              .children(
+                                h.span.class("strongs-disclosure-label").children(
+                                  isExpanded ? "Show fewer" : `Original language · ${orderedSelStrongs.length}`,
+                                ),
+                                h.span.class("strongs-disclosure-meta").children(
+                                  isExpanded ? `${orderedSelStrongs.length}` : null,
+                                  icon(h, isExpanded ? I.caret : I.chevRight, 12),
+                                ),
+                              ),
+                            isExpanded
+                              ? h.div.class("verse-strongs").children(
+                                  ...orderedSelStrongs.map((code) => {
+                                    const s = STRONGS_BY_CODE.get(code);
+                                    const anchorWord = strongsAnchorWordForSelection(
+                                      code,
+                                      sel.verses,
+                                      model.translation,
+                                    );
+                                    const isRuleOpen =
+                                      activeQuickRule?.mode === "strongs" &&
+                                      activeQuickRule.strongsCode === code;
+                                    const isMatched = matchedPhraseStrongs?.entry.code === code;
+                                    const tooltip = s
+                                      ? `${code} ${s.lemma} (${s.translit}) — ${s.definition ? `${s.definition} (${s.gloss})` : s.gloss}`
+                                      : `${code} — click to inspect & create highlight rule`;
+                                    return h.button
+                                      .key(`ds:${code}`)
+                                      .class("strongs-btn", isRuleOpen && "is-active", isMatched && "is-matched")
+                                      .attr("type", "button")
+                                      .attr("title", tooltip)
+                                      .on(
+                                        "click",
+                                        Msg.OpenQuickRule({
+                                          mode: "strongs",
+                                          strongsCode: code,
+                                          phrase: isMatched ? model.selectedPhrase : null,
+                                        }),
+                                      )
+                                      .children(
+                                        anchorWord
+                                          ? h.span.class("strongs-word").children(anchorWord)
+                                          : null,
+                                        s
+                                          ? h.span.class("strongs-lemma").children(s.lemma)
+                                          : null,
+                                        h.span.class("strongs-code").children(code),
+                                      );
                                   }),
                                 )
-                                .children(
-                                  anchorWord
-                                    ? h.span.class("strongs-word").children(anchorWord)
-                                    : null,
-                                  s
-                                    ? h.span.class("strongs-lemma").children(s.lemma)
-                                    : null,
-                                  h.span.class("strongs-code").children(code),
-                                );
-                            }),
-                            canCollapse
-                              ? h.button
-                                  .key("ds:more")
-                                  .class("strongs-more-btn")
-                                  .attr("type", "button")
-                                  .attr("aria-expanded", isExpanded ? "true" : "false")
-                                  .on("click", Msg.ToggleStrongsExpand({ ref: sel.canonical }))
-                                  .children(isExpanded ? "Show fewer" : `+${hiddenCount} more`)
                               : null,
                           );
                         })()

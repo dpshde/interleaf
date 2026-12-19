@@ -1486,20 +1486,28 @@ assert(
   "Note editor shortcut hint must use plain readable key labels without ⌘↵ or ↑↓ glyphs",
 );
 
-// Word-anchored Strong's chips: single verses never silently truncate (e.g. Jonah 3:10 has all 9 incl. H5162),
-// multi-verse selections collapse cleanly with an explicit +N more toggle, and placeholder "vvv" spans are stripped.
+// Word-anchored Strong's chips: collapsed behind a calm Original language disclosure by default,
+// expanding to all chips with zero silent truncation (e.g. Jonah 3:10 has all 9 incl. H5162),
+// and placeholder "vvv" spans are stripped.
 const jonah310 = step(step(booted.model, { _tag: "SelectChapter", chapter: "JON.3" }).model, {
   _tag: "OpenVerseDock",
   ref: "JON.3.10",
 }).model;
-const jonah310Html = JSON.stringify(App.view(jonah310, {}));
+const jonah310CollapsedHtml = JSON.stringify(App.view(jonah310, {}));
+assert(
+  jonah310CollapsedHtml.includes(`"ds:more"`) &&
+    jonah310CollapsedHtml.includes("Original language · 9") &&
+    !jonah310CollapsedHtml.includes(`"ds:H430"`),
+  "Single-verse dock must collapse Strong's chips behind the quiet Original language disclosure by default",
+);
+const jonah310Expanded = step(jonah310, { _tag: "ToggleStrongsExpand", ref: "JON.3.10" }).model;
+const jonah310Html = JSON.stringify(App.view(jonah310Expanded, {}));
 for (const code of ["H430", "H7200", "H4639", "H7725", "H7451", "H1870", "H5162", "H1696", "H6213"]) {
   assert(
     jonah310Html.includes(`"ds:${code}"`),
-    `Jonah 3:10 single-verse dock must include Strong's ${code} without silent truncation`,
+    `Jonah 3:10 expanded Strong's list must include ${code} without silent truncation`,
   );
 }
-assert(!jonah310Html.includes(`"ds:more"`), "Single-verse selection must not collapse Strong's behind +N more");
 assert(
   strongsAnchorWordForSelection("H5162", ["JON.3.10"], "BSB") === "relented",
   `Jonah 3:10 H5162 BSB anchor must be 'relented' (got ${strongsAnchorWordForSelection("H5162", ["JON.3.10"], "BSB")})`,

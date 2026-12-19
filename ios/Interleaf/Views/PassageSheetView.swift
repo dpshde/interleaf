@@ -539,75 +539,97 @@ struct PassageSheetView: View {
                     }
                 }
 
-                // 5. Strong's Lexicon Chips (word-anchored, zero silent single-verse truncation)
+                // 5. Strong's Lexicon Chips (collapsed by default to keep the sheet calm; auto-expands on lookup)
                 if !details.strongs.isEmpty {
-                    let canCollapse = selection.verses.count > 1 && details.strongs.count > Self.multiVerseStrongsCollapse
-                    let isExpanded = expandedStrongsRef == selection.canonical
-                    let visibleCodes = (canCollapse && !isExpanded)
-                        ? Array(details.strongs.prefix(Self.multiVerseStrongsCollapse))
-                        : details.strongs
-                    let hiddenCount = details.strongs.count - visibleCodes.count
+                    let isStrongsRuleOpen = store.quickRule?.mode == .strongs
+                    let isExpanded = expandedStrongsRef == selection.canonical || isStrongsRuleOpen
                     VStack(alignment: .leading, spacing: 8) {
-                        sectionEyebrow("ORIGINAL LANGUAGE", count: details.strongs.count, palette: p)
-                        FlowLayout(spacing: 7) {
-                            ForEach(visibleCodes, id: \.self) { code in
-                                let entry = store.corpus.strongs(code)
-                                let anchorWord = strongsAnchorWord(for: code)
-                                let isOpen = store.quickRule?.mode == .strongs && store.quickRule?.strongsCode == code
-                                Button {
-                                    InterleafHaptics.select()
-                                    withAnimation(.easeOut(duration: 0.16)) {
-                                        store.quickRule = isOpen ? nil : QuickRuleDraft(mode: .strongs, strongsCode: code, phrase: nil, scope: .all)
+                        Button {
+                            InterleafHaptics.select()
+                            withAnimation(.easeOut(duration: 0.16)) {
+                                if isExpanded {
+                                    expandedStrongsRef = nil
+                                    if store.quickRule?.mode == .strongs {
+                                        store.quickRule = nil
                                     }
-                                } label: {
-                                    HStack(spacing: 5) {
-                                        if let anchorWord {
-                                            Text(anchorWord)
-                                                .font(InterleafFonts.ui(12.5, weight: .medium))
-                                                .foregroundStyle(isOpen ? p.accent : p.ink)
-                                        }
-                                        if let entry {
-                                            Text(entry.lemma)
-                                                .font(.system(size: 13.5, weight: .regular))
-                                                .foregroundStyle(isOpen ? p.accent : p.inkSoft)
-                                        }
-                                        Text(code)
-                                            .font(InterleafFonts.mono(11, weight: .medium))
-                                            .monospacedDigit()
-                                            .foregroundStyle(isOpen ? p.accent.opacity(0.85) : p.inkFaint)
-                                    }
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 7)
-                                    .background(isOpen ? p.accentSoft : p.cardBg, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                            .stroke(isOpen ? p.accent : p.cardBorder, lineWidth: 1)
-                                    )
+                                } else {
+                                    expandedStrongsRef = selection.canonical
                                 }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel(
-                                    [anchorWord, entry?.lemma, entry?.translit, code]
-                                        .compactMap { $0 }
-                                        .joined(separator: ", ")
-                                )
                             }
-                            if canCollapse {
-                                Button {
-                                    InterleafHaptics.select()
-                                    withAnimation(.easeOut(duration: 0.16)) {
-                                        expandedStrongsRef = isExpanded ? nil : selection.canonical
-                                    }
-                                } label: {
-                                    Text(isExpanded ? "Show fewer" : "+\(hiddenCount) more")
-                                        .font(InterleafFonts.mono(11.5, weight: .medium))
-                                        .monospacedDigit()
-                                        .foregroundStyle(p.inkSoft)
+                        } label: {
+                            HStack(spacing: 6) {
+                                Text("ORIGINAL LANGUAGE")
+                                    .font(InterleafFonts.ui(11, weight: .semibold))
+                                    .tracking(0.6)
+                                    .foregroundStyle(isExpanded ? p.inkSoft : p.inkFaint)
+                                Text("\(details.strongs.count)")
+                                    .font(InterleafFonts.mono(10.5, weight: .medium))
+                                    .monospacedDigit()
+                                    .foregroundStyle(p.inkFaint)
+                                Spacer()
+                                Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(p.inkFaint)
+                            }
+                            .padding(.vertical, 4)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(
+                            isExpanded
+                                ? "Hide \(details.strongs.count) original language words"
+                                : "Show \(details.strongs.count) original language words"
+                        )
+
+                        if isExpanded {
+                            FlowLayout(spacing: 7) {
+                                ForEach(details.strongs, id: \.self) { code in
+                                    let entry = store.corpus.strongs(code)
+                                    let anchorWord = strongsAnchorWord(for: code)
+                                    let isOpen = store.quickRule?.mode == .strongs && store.quickRule?.strongsCode == code
+                                    Button {
+                                        InterleafHaptics.select()
+                                        withAnimation(.easeOut(duration: 0.16)) {
+                                            store.quickRule = isOpen ? nil : QuickRuleDraft(mode: .strongs, strongsCode: code, phrase: nil, scope: .all)
+                                        }
+                                    } label: {
+                                        HStack(spacing: 5) {
+                                            if let anchorWord {
+                                                Text(anchorWord)
+                                                    .font(InterleafFonts.ui(12.5, weight: .medium))
+                                                    .foregroundStyle(isOpen ? p.accent : p.ink)
+                                            }
+                                            if let entry {
+                                                Text(entry.lemma)
+                                                    .font(.system(size: 13.5, weight: .regular))
+                                                    .foregroundStyle(isOpen ? p.accent : p.inkSoft)
+                                            }
+                                            Text(code)
+                                                .font(InterleafFonts.mono(11, weight: .medium))
+                                                .monospacedDigit()
+                                                .foregroundStyle(isOpen ? p.accent.opacity(0.85) : p.inkFaint)
+                                        }
                                         .padding(.horizontal, 10)
                                         .padding(.vertical, 7)
+                                        .background(isOpen ? p.accentSoft : Color.clear, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                                .stroke(isOpen ? p.accent : p.cardBorder, lineWidth: 1)
+                                        )
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel(
+                                        [anchorWord, entry?.lemma, entry?.translit, code]
+                                            .compactMap { $0 }
+                                            .joined(separator: ", ")
+                                    )
                                 }
-                                .buttonStyle(.plain)
                             }
                         }
+                    }
+                    .padding(.top, 4)
+                    .overlay(alignment: .top) {
+                        Rectangle().fill(p.border.opacity(0.6)).frame(height: 0.5)
                     }
                 }
 
@@ -1884,7 +1906,6 @@ struct PassageSheetView: View {
         return explicitItems + autoItems
     }
 
-    private static let multiVerseStrongsCollapse = 12
     private static let strongsLeadingConjunctions = [
         "when ", "then ", "and ", "but ", "for ", "so ", "now ", "yet ", "that ", "also ", "even "
     ]
