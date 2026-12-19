@@ -546,7 +546,7 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
       layers: nextLayers,
       rawWindowStart: 0,
       ...(jumpChap ? { currentChapter: jumpChap, visibleChapters: nextChapters } : {}),
-      ...(closePanel ? { openPanel: "none" as const, libraryOpen: false, viewMode: "reader" as const } : {}),
+      ...(closePanel ? { openPanel: "none" as const, libraryOpen: false } : {}),
     };
     const cmds: AppCmd[] = [
       persistCmd({ ...$.model, ...patch }),
@@ -1064,182 +1064,109 @@ export function renderPendingImportBar(
   );
 }
 
-export function renderLeafSwitcherBar(
-  h: Html.H<Msg>,
-  model: Model,
-  opts: { readonly inRaw: boolean },
-) {
-  if (model.layers.length === 0) return null;
-  const enabledLayers = model.layers.filter((l) => l.enabled);
-  const effectivePrimary = model.primaryEnabled || enabledLayers.length === 0;
-  const activeCount = (effectivePrimary ? 1 : 0) + enabledLayers.length;
-  const isPrimarySolo = enabledLayers.length === 0;
-  if (!opts.inRaw && isPrimarySolo) return null;
-  const isCrowded = model.layers.length >= 4;
-
-  return h.div
-    .class("leaf-switcher-bar", opts.inRaw && "is-raw", isCrowded && "is-crowded")
-    .attr("role", "region")
-    .attr("aria-label", "Active .leaf files")
-    .children(
-      h.div
-        .class("leaf-toggle-chips", isCrowded && "is-scroll-rail")
-        .attr("role", "group")
-        .attr("aria-label", "Toggle .leaf files in view")
-        .children(
-          h.button
-            .key("ltog:__primary__")
-            .class("leaf-toggle-chip", effectivePrimary && "is-on")
-            .attr("type", "button")
-            .attr("aria-pressed", effectivePrimary ? "true" : "false")
-            .attr(
-              "title",
-              isPrimarySolo
-                ? "Your personal study.leaf (active)"
-                : effectivePrimary
-                  ? "Click to hide study.leaf · double-click to view solo"
-                  : "Click to include study.leaf · double-click to view solo",
-            )
-            .on("click", Msg.TogglePrimaryOverlay())
-            .on("dblclick", Msg.ViewLeafSolo({ id: PRIMARY_LEAF_ID }))
-            .children(
-              effectivePrimary ? icon(h, I.check, 11) : null,
-              h.span.class("leaf-toggle-chip-label").children("My notes"),
-            ),
-          ...model.layers.map((layer) =>
-            h.button
-              .key(`ltog:${layer.id}`)
-              .class("leaf-toggle-chip", layer.enabled && "is-on")
-              .attr("type", "button")
-              .attr("aria-pressed", layer.enabled ? "true" : "false")
-              .attr(
-                "title",
-                layer.enabled
-                  ? `Click to turn off ${layer.name} · double-click to view solo`
-                  : `Click to include ${layer.name} · double-click to view solo`,
-              )
-              .on("click", Msg.ToggleLayer({ id: layer.id }))
-              .on("dblclick", Msg.ViewLeafSolo({ id: layer.id }))
-              .children(
-                layer.enabled ? icon(h, I.check, 11) : null,
-                h.span.class("leaf-toggle-chip-label is-mono").children(layer.name),
-              ),
-          ),
-        ),
-      opts.inRaw && !isPrimarySolo
-        ? h.div.class("leaf-switcher-right").children(
-            h.span
-              .class("leaf-switcher-status")
-              .children(activeCount > 1 ? `Merged (${activeCount}) · read-only` : "Read-only"),
-            h.button
-              .class("leaf-edit-primary-btn")
-              .attr("type", "button")
-              .attr("title", "Switch to study.leaf solo so you can edit directly")
-              .on("click", Msg.ViewLeafSolo({ id: PRIMARY_LEAF_ID }))
-              .children("Edit study.leaf"),
-          )
-        : !opts.inRaw
-          ? h.div.class("leaf-switcher-right").children(
-              activeCount > 1
-                ? h.span.class("leaf-switcher-status").children(`Merged (${activeCount})`)
-                : null,
-              h.button
-                .class("leaf-dismiss-btn")
-                .attr("type", "button")
-                .attr("aria-label", "Close external views and return to My notes")
-                .attr("title", "Close external views and return to personal study.leaf")
-                .on("click", Msg.ViewLeafSolo({ id: PRIMARY_LEAF_ID }))
-                .children(icon(h, I.close, 12)),
-            )
-          : null,
-    );
-}
-
-export function renderLayersBar(h: Html.H<Msg>, model: Model) {
-  if (model.layers.length === 0) return null;
+export function renderSpacesPopover(h: Html.H<Msg>, model: Model) {
+  if (model.openPanel !== "spaces") return null;
   const enabledLayers = model.layers.filter((l) => l.enabled);
   const effectivePrimary = model.primaryEnabled || enabledLayers.length === 0;
   const isPrimarySolo = effectivePrimary && enabledLayers.length === 0;
 
-  return h.div.class("leaf-files-bar").children(
-    h.div.class("leaf-files-head").children(
-      h.span.class("layers-label").children(`.leaf views (${model.layers.length + 1})`),
-      h.button
-        .class("slip-inline-btn")
-        .attr("type", "button")
-        .attr("title", "Permanently merge one .leaf file into another")
-        .on("click", Msg.OpenMergeLeafPanel({}))
-        .children(icon(h, I.gitMerge, 12), "Merge…"),
-    ),
-    h.div.class("leaf-files-list").children(
-      h.div.class("leaf-file-row is-primary", effectivePrimary && "is-active").children(
-        h.button
-          .class("leaf-file-toggle")
-          .attr("type", "button")
-          .attr("title", "View your personal study.leaf solo")
-          .on("click", Msg.ViewLeafSolo({ id: PRIMARY_LEAF_ID }))
-          .children(
-            h.span.class("leaf-file-name").children(PRIMARY_FILE_NAME),
-            h.span.class("leaf-file-sub").children("My notes"),
-          ),
-        h.span.class("leaf-file-actions").children(
-          isPrimarySolo
-            ? h.span.class("leaf-file-badge is-viewing").children("Viewing")
-            : h.button
-                .class("leaf-overlay-pill", effectivePrimary && "is-on")
+  return h.div
+    .class("popover-card spaces-popover")
+    .attr("role", "dialog")
+    .attr("aria-label", "Interleaf spaces")
+    .children(
+      h.div.class("spaces-section-head").children("Spaces"),
+      h.div.class("spaces-list").children(
+        h.div.class("space-row", isPrimarySolo && "is-active").children(
+          h.button
+            .class("space-row-main")
+            .attr("type", "button")
+            .attr("title", "Switch to your personal study.leaf space")
+            .on("click", Msg.ViewLeafSolo({ id: PRIMARY_LEAF_ID, closePanel: true }))
+            .children(
+              h.span.class("space-row-check", effectivePrimary && "is-on").children(
+                effectivePrimary ? icon(h, I.check, 12) : null,
+              ),
+              h.span.class("space-row-label").children("My notes"),
+              h.span.class("space-row-sub").children("study.leaf"),
+            ),
+          !isPrimarySolo
+            ? h.button
+                .class("space-overlay-btn", effectivePrimary && "is-on")
                 .attr("type", "button")
                 .attr(
                   "title",
                   effectivePrimary
-                    ? "Hide personal notes from this view"
-                    : "Overlay personal notes ephemerally alongside this view",
+                    ? "Hide personal notes from current view"
+                    : "Overlay personal notes alongside current space",
                 )
                 .on("click", Msg.TogglePrimaryOverlay())
-                .children(effectivePrimary ? "Overlaid" : "Overlay"),
+                .children(effectivePrimary ? "Overlaid" : "Overlay")
+            : null,
         ),
-      ),
-      ...model.layers.map((layer) => {
-        const isLayerSolo = !effectivePrimary && layer.enabled && enabledLayers.length === 1;
-        return h.div.key(layer.id).class("leaf-file-row", layer.enabled && "is-active").children(
-          h.button
-            .class("leaf-file-toggle")
-            .attr("type", "button")
-            .attr("title", `View ${layer.name} solo (turns off personal notes)`)
-            .on("click", Msg.ViewLeafSolo({ id: layer.id }))
-            .children(h.span.class("leaf-file-name").children(layer.name)),
-          h.span.class("leaf-file-actions").children(
-            isLayerSolo
-              ? h.span.class("leaf-file-badge is-viewing").children("Viewing")
-              : h.button
-                  .class("leaf-overlay-pill", layer.enabled && "is-on")
+        ...model.layers.map((layer) => {
+          const isLayerSolo = !effectivePrimary && layer.enabled && enabledLayers.length === 1;
+          return h.div.key(layer.id).class("space-row", layer.enabled && "is-active").children(
+            h.button
+              .class("space-row-main")
+              .attr("type", "button")
+              .attr("title", `Switch to ${layer.name} space`)
+              .on("click", Msg.ViewLeafSolo({ id: layer.id, closePanel: true }))
+              .children(
+                h.span.class("space-row-check", layer.enabled && "is-on").children(
+                  layer.enabled ? icon(h, I.check, 12) : null,
+                ),
+                h.span.class("space-row-label is-mono").children(layer.name),
+              ),
+            !isLayerSolo
+              ? h.button
+                  .class("space-overlay-btn", layer.enabled && "is-on")
                   .attr("type", "button")
                   .attr(
                     "title",
                     layer.enabled
-                      ? `Remove ${layer.name} from ephemeral overlay`
-                      : `Overlay ${layer.name} ephemerally alongside current view`,
+                      ? `Remove ${layer.name} from overlay`
+                      : `Overlay ${layer.name} alongside current space`,
                   )
                   .on("click", Msg.ToggleLayer({ id: layer.id }))
-                  .children(layer.enabled ? "Overlaid" : "Overlay"),
+                  .children(layer.enabled ? "Overlaid" : "Overlay")
+              : null,
             h.button
-              .class("layer-act")
-              .attr("type", "button")
-              .attr("aria-label", `Download ${layer.name}`)
-              .attr("title", `Download ${layer.name}`)
-              .on("click", Msg.ExportLayerLeaf({ id: layer.id }))
-              .children(icon(h, I.download, 12)),
-            h.button
-              .class("layer-act")
+              .class("space-remove-btn")
               .attr("type", "button")
               .attr("aria-label", `Remove ${layer.name}`)
               .attr("title", `Remove ${layer.name}`)
               .on("click", Msg.RemoveLayer({ id: layer.id }))
               .children(icon(h, I.close, 11)),
-          ),
-        );
-      }),
-    ),
-  );
+          );
+        }),
+        h.button
+          .class("space-action-row")
+          .attr("type", "button")
+          .on("click", Msg.OpenLibraryImport())
+          .children(icon(h, I.book, 13), "Open .leaf library…"),
+      ),
+      h.div.class("spaces-foot").children(
+        model.accountUserId
+          ? h.button
+              .class("space-foot-btn")
+              .attr("type", "button")
+              .on("click", Msg.SetScriptTab({ tab: "history" }))
+              .children(icon(h, I.refresh, 12), model.accountUserName ?? "route.bible")
+          : h.button
+              .class("space-foot-btn")
+              .attr("type", "button")
+              .on("click", Msg.AccountStartSignIn())
+              .children(icon(h, I.routeBible, 13), "Sign in"),
+        h.button
+          .class("space-foot-btn")
+          .attr("type", "button")
+          .on("click", Msg.StartBlankStudy())
+          .children("New blank"),
+        h.a.class("space-foot-btn").attr("href", "/landing").children("Landing"),
+        h.a.class("space-foot-btn").attr("href", "/docs").children("Docs"),
+      ),
+    );
 }
 
 export function renderMergeTab(h: Html.H<Msg>, model: Model, tools: StudyTools | null) {

@@ -89,7 +89,7 @@ import {
   renderScriptDrawer,
   scriptDrawerHandlers,
 } from "./app/script-drawer";
-import { renderLeafSwitcherBar } from "./app/script-import-export";
+import { renderSpacesPopover } from "./app/script-import-export";
 import { renderSyncHistoryTab, syncHandlers } from "./app/sync";
 import { engraverHandlers, renderEngraverModal } from "./app/engraver-modal";
 import { loadSavedEngraveOptions } from "./engrave/model";
@@ -295,6 +295,7 @@ export const App = AppDef.make({
       editingNoteStart: null,
       editingNoteEnd: null,
       editingNoteDraft: "",
+      sentArtifactKeys: [],
       touchHistoryOpen: false,
       strongsExpandedRef: null,
       quickRule: null,
@@ -814,7 +815,10 @@ export const App = AppDef.make({
         ? h.nav
             .class(
               "float-dock",
-              (model.openPanel === "chapter" || model.openPanel === "display" || model.openPanel === "script") &&
+              (model.openPanel === "spaces" ||
+                model.openPanel === "chapter" ||
+                model.openPanel === "display" ||
+                model.openPanel === "script") &&
                 "has-popover",
               model.pillHidden &&
                 model.viewMode === "reader" &&
@@ -838,12 +842,26 @@ export const App = AppDef.make({
                   })()
                 : null,
               h.div.class("float-pill").children(
-                h.a
-                  .class("pill-brand-link")
-                  .attr("href", "/landing")
-                  .attr("aria-label", "Interleaf overview")
-                  .attr("title", "Interleaf")
-                  .children(h.span.class("nav-brand-mark").children(interleafBrandIcon(h, 20, "nav"))),
+                (() => {
+                  const hasExternalSpace = model.layers.some((l) => l.enabled);
+                  return h.button
+                    .class(
+                      "pill-brand-link",
+                      model.openPanel === "spaces" && "is-open",
+                      hasExternalSpace && "is-alt-space",
+                    )
+                    .attr("type", "button")
+                    .attr("aria-expanded", model.openPanel === "spaces" ? "true" : "false")
+                    .attr(
+                      "aria-label",
+                      hasExternalSpace
+                        ? "Interleaf spaces menu (external space active)"
+                        : "Interleaf spaces and study menu",
+                    )
+                    .attr("title", hasExternalSpace ? "Spaces (external space active)" : "Spaces & Interleaf")
+                    .on("click", Msg.TogglePanel({ panel: "spaces" }))
+                    .children(h.span.class("nav-brand-mark").children(interleafBrandIcon(h, 20, "nav")));
+                })(),
                 h.button
                   .class("pill-passage-btn", model.openPanel === "chapter" && "is-open")
                   .attr("type", "button")
@@ -951,6 +969,9 @@ export const App = AppDef.make({
                   .on("click", Msg.SetViewMode({ mode: isRaw ? "reader" : "raw" }))
                   .children(isRaw ? bookOpenIcon(h, 16) : icon(h, I.code, 16));
               })(),
+
+        // Compact floating Spaces Popover (tied to the Interleaf icon in the action pill)
+        renderSpacesPopover(h, model),
 
         // Compact floating Navigation Popover (Book grid -> Chapter grid)
         model.openPanel === "chapter"
@@ -1313,12 +1334,10 @@ export const App = AppDef.make({
         : null,
 
       h.main.class("book-main").children(
-        model.layers.some((l) => l.enabled)
-          ? renderLeafSwitcherBar(h, model, { inRaw: false })
-          : model.layers.length === 0 &&
-              !model.welcomeDismissed &&
-              !model.accountUserId &&
-              PRESETS.some((p) => p.id === model.presetId)
+        model.layers.length === 0 &&
+          !model.welcomeDismissed &&
+          !model.accountUserId &&
+          PRESETS.some((p) => p.id === model.presetId)
             ? h.div.class("migration-ribbon").children(
                 h.span.class("migration-ribbon-text").children(
                   "Sample study · Drop a Logos, YouVersion, or Obsidian export anywhere to start locally",
@@ -1501,7 +1520,9 @@ export const App = AppDef.make({
                         h.div.key(cn.id).class("chapter-note-item").children(renderInlineNote(h, cn.text, cn.tags, cn.computedTags)),
                       ),
                     )
-                : blocks.length > 0 && !model.dismissedChapterStarters.includes(chapKey)
+                : (model.primaryEnabled || !model.layers.some((l) => l.enabled)) &&
+                    blocks.length > 0 &&
+                    !model.dismissedChapterStarters.includes(chapKey)
                   ? (() => {
                       const starters = getChapterNoteStarters(chapKey);
                       const activeStarter =

@@ -39,7 +39,8 @@ pub use mutations::{
     passage_touch_history, sanitize_author_slug, set_gui_xref_direction, splice_scoped_script,
     splice_scoped_script_with_corpus, split_trailing_bracket,
     resolve_natural_date, stamp_statement_line_date, touch_history_to_json, update_human_header_actor, update_note_lines,
-    verify_line, ChainHop, LayerIndexStore, LeafSpanIndex, ScopedScriptSlice, TouchEvent,
+    verify_line, ChainHop, LayerIndexStore, LeafSpanIndex, ScopedScriptSlice, SendArtifactRequest,
+    SendArtifactResult, TouchEvent,
 };
 pub use parser::{
     blame_from_json, format_document, parse_actor, parse_document, parsed_document_from_json,
@@ -2031,6 +2032,102 @@ rule "Tag Romans 8 marks"
             None,
         );
         assert!(idx_merged.contains("Personal reflection.") && idx_merged.contains("Geneva commentary.") && idx_merged.contains("source:geneva"));
+
+        // 6. send_artifact_to_leaf preserves original author/source, tags, date, verified & dedupes
+        let send_note = mutations::send_artifact_to_leaf(
+            personal,
+            &SendArtifactRequest {
+                kind: "note",
+                ref_str: "ROM.8.1",
+                text: Some("There is therefore now no condemnation."),
+                to: None,
+                bidirectional: false,
+                rel: None,
+                style: None,
+                quote: None,
+                tr: None,
+                tags: vec!["#reformed".into()],
+                by: Some("source:john-calvin"),
+                date: Some("2026-12-19"),
+                verified_by: Some("human:dylan"),
+                verified_date: Some("2026-12-19"),
+                origin_file: Some("john-calvin.leaf"),
+            },
+        );
+        assert!(send_note.added);
+        let reparsed = parse_document(&send_note.source);
+        assert!(
+            reparsed.diagnostics.is_empty(),
+            "send_artifact_to_leaf must emit zero-diagnostic canonical .leaf: {:?}",
+            reparsed.diagnostics
+        );
+        let sent_notes: Vec<_> = reparsed
+            .artifacts
+            .iter()
+            .filter_map(|a| match a {
+                Artifact::Note { ref_str, text, tags, blame, .. }
+                    if ref_str == "ROM.8.1" && text.contains("no condemnation") =>
+                {
+                    Some((tags, blame))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sent_notes.len(), 1);
+        assert_eq!(sent_notes[0].1.by, "source:john-calvin");
+        assert_eq!(sent_notes[0].1.verified_by.as_deref(), Some("human:dylan"));
+        assert!(sent_notes[0].0.contains(&"#reformed".to_string()));
+        assert!(sent_notes[0].0.contains(&"#john-calvin".to_string()));
+
+        // Idempotent duplicate send returns added = false
+        let dup_send = mutations::send_artifact_to_leaf(
+            &send_note.source,
+            &SendArtifactRequest {
+                kind: "note",
+                ref_str: "ROM.8.1",
+                text: Some("There is therefore now no condemnation."),
+                to: None,
+                bidirectional: false,
+                rel: None,
+                style: None,
+                quote: None,
+                tr: None,
+                tags: vec!["#reformed".into()],
+                by: Some("source:john-calvin"),
+                date: Some("2026-12-19"),
+                verified_by: Some("human:dylan"),
+                verified_date: Some("2026-12-19"),
+                origin_file: Some("john-calvin.leaf"),
+            },
+        );
+        assert!(!dup_send.added);
+        assert_eq!(dup_send.source, send_note.source);
+
+        // Sending an xref preserves bidirectional arrow, rel, and source attribution
+        let send_xref = mutations::send_artifact_to_leaf(
+            personal,
+            &SendArtifactRequest {
+                kind: "xref",
+                ref_str: "ROM.8.1",
+                text: None,
+                to: Some("GAL.5.1"),
+                bidirectional: true,
+                rel: Some("parallel"),
+                style: None,
+                quote: None,
+                tr: None,
+                tags: vec![],
+                by: Some("source:tsk"),
+                date: None,
+                verified_by: None,
+                verified_date: None,
+                origin_file: Some("tsk.leaf"),
+            },
+        );
+        assert!(send_xref.added);
+        let reparsed_xref = parse_document(&send_xref.source);
+        assert!(reparsed_xref.diagnostics.is_empty());
+        assert!(send_xref.source.contains("xref <-> GAL.5.1 [rel parallel, by source:tsk]"));
     }
 
     #[test]

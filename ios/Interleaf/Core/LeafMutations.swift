@@ -147,6 +147,57 @@ enum LeafMutations {
         ])
     }
 
+    struct SendArtifactResponse: Decodable {
+        let source: String
+        let added: Bool
+    }
+
+    static func sendArtifactToLeaf(
+        targetSource: String,
+        kind: String,
+        ref: String,
+        text: String? = nil,
+        to: String? = nil,
+        bidirectional: Bool = false,
+        rel: String? = nil,
+        style: String? = nil,
+        quote: String? = nil,
+        tr: String? = nil,
+        tags: [String] = [],
+        by: String? = nil,
+        date: String? = nil,
+        verifiedBy: String? = nil,
+        verifiedDate: String? = nil,
+        originFile: String? = nil
+    ) -> SendArtifactResponse {
+        var payload: [String: Any] = [
+            "op": "sendArtifactToLeaf",
+            "source": targetSource,
+            "kind": kind,
+            "ref": ref,
+            "bidirectional": bidirectional,
+            "tags": tags,
+        ]
+        if let text { payload["text"] = text }
+        if let to { payload["to"] = to }
+        if let rel { payload["rel"] = rel }
+        if let style { payload["style"] = style }
+        if let quote { payload["quote"] = quote }
+        if let tr { payload["tr"] = tr }
+        if let by { payload["by"] = by }
+        if let date { payload["date"] = date }
+        if let verifiedBy { payload["verifiedBy"] = verifiedBy }
+        if let verifiedDate { payload["verifiedDate"] = verifiedDate }
+        if let originFile { payload["originFile"] = originFile }
+        let json = InterleafFFI.applyMutation(payload)
+        guard let data = json.data(using: .utf8),
+              let res = try? decoder.decode(SendArtifactResponse.self, from: data)
+        else {
+            return SendArtifactResponse(source: targetSource, added: false)
+        }
+        return res
+    }
+
     static func deleteLines(from source: String, startLine: Int, endLine: Int) -> String {
         InterleafFFI.applyMutation([
             "op": "deleteLines",

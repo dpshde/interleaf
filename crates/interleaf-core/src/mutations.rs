@@ -10,7 +10,10 @@ use crate::parser::{
 };
 use crate::query::{evaluate_query_with_index, lift_query, CorpusIndex};
 use crate::refs::{expand_ref_to_verses, parse_ref, ref_overlaps};
-use crate::workspace::{combine_documents_to_source, CombineOptions, LeafSourceFile, OrderMode};
+use crate::workspace::{
+    combine_documents_to_source, normalize_tag, tag_from_filename, CombineOptions, LeafSourceFile,
+    OrderMode,
+};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 fn split_lines_owned(source: &str) -> Vec<String> {
@@ -257,6 +260,14 @@ pub fn insert_into_ref_block(source: &str, ref_str: &str, stmt: &str) -> String 
             while j < lines.len() {
                 let cur = &lines[j];
                 if cur.trim().is_empty() {
+                    let mut peek = j + 1;
+                    while peek < lines.len() && lines[peek].trim().is_empty() {
+                        peek += 1;
+                    }
+                    if peek < lines.len() && (lines[peek].starts_with(' ') || lines[peek].starts_with('\t')) {
+                        j = peek;
+                        continue;
+                    }
                     break;
                 }
                 if cur.starts_with(' ') || cur.starts_with('\t') {
@@ -1235,6 +1246,293 @@ pub fn set_gui_xref_direction(
             apply_gui_xref_dated(source, new_anchor, new_target, actor, false, rel, date)
         }
         _ => source.to_string(),
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct SendArtifactRequest<'a> {
+    pub kind: &'a str,
+    pub ref_str: &'a str,
+    pub text: Option<&'a str>,
+    pub to: Option<&'a str>,
+    pub bidirectional: bool,
+    pub rel: Option<&'a str>,
+    pub style: Option<&'a str>,
+    pub quote: Option<&'a str>,
+    pub tr: Option<&'a str>,
+    pub tags: Vec<String>,
+    pub by: Option<&'a str>,
+    pub date: Option<&'a str>,
+    pub verified_by: Option<&'a str>,
+    pub verified_date: Option<&'a str>,
+    pub origin_file: Option<&'a str>,
+}
+
+#[derive(Debug, Clone)]
+pub struct SendArtifactResult {
+    pub source: String,
+    pub added: bool,
+}
+
+impl SendArtifactResult {
+    pub fn to_json(&self) -> String {
+        let mut out = String::with_capacity(self.source.len() + 48);
+        out.push_str("{\"source\":");
+        push_json_escaped(&mut out, &self.source);
+        out.push_str(",\"added\":");
+        out.push_str(if self.added { "true" } else { "false" });
+        out.push('}');
+        out
+    }
+}
+
+fn is_external_origin_file(origin_file: Option<&str>) -> Option<&str> {
+    let f = origin_file?.trim();
+    if f.is_empty() {
+        return None;
+    }
+    let low = f.to_ascii_lowercase();
+    if low == "study.leaf" || low == "primary.leaf" {
+        return None;
+    }
+    Some(f)
+}
+
+/// Copies a single artifact (`note`, `xref`, or `mark`) into `target_source` with full
+/// canonical provenance (`by`, `verified`, `date`, `rel`, `tr`, and merged `#tags` including
+/// a canonical source tag from `origin_file`), deduplicating idempotently without disturbing
+/// existing comments or block order in `target_source`.
+pub fn send_artifact_to_leaf(target_source: &str, req: &SendArtifactRequest<'_>) -> SendArtifactResult {
+    let canon_ref = parse_ref(req.ref_str)
+        .map(|p| p.canonical)
+        .unwrap_or_else(|| req.ref_str.trim().to_string());
+    if canon_ref.is_empty() {
+        return SendArtifactResult {
+            source: target_source.to_string(),
+            added: false,
+        };
+    }
+
+    let target_doc = parse_document(target_source);
+    let target_header_by = target_doc.header.by.as_deref().unwrap_or("");
+    let target_header_date = target_doc.header.date.as_deref();
+    let external_origin = is_external_origin_file(req.origin_file);
+
+    // Resolve authoritative `by` attribution: preserve original author/source, never silently
+    // attributing an external commentary's artifact to the target file's personal human author.
+    let mut effective_by = req.by.unwrap_or("").trim().to_string();
+    if let Some(ext_file) = external_origin {
+        if effective_by.is_empty() || effective_by == "human:reader" {
+            if let Some(tag) = tag_from_filename(ext_file) {
+                let slug = tag.trim_start_matches('#');
+                if !slug.is_empty() {
+                    effective_by = format!("source:{slug}");
+                }
+            }
+        }
+    }
+
+    // Merge and canonicalize tags (original artifact tags + source tag from external origin file).
+    let mut merged_tags: Vec<String> = Vec::new();
+    let mut seen_tags: HashSet<String> = HashSet::new();
+    for raw_tag in &req.tags {
+        if let Some(t) = normalize_tag(raw_tag) {
+            if seen_tags.insert(t.clone()) {
+                merged_tags.push(t);
+            }
+        }
+    }
+    if let Some(ext_file) = external_origin {
+        if let Some(src_tag) = tag_from_filename(ext_file) {
+            if seen_tags.insert(src_tag.clone()) {
+                merged_tags.push(src_tag);
+            }
+        }
+    }
+    merged_tags.sort();
+
+    let mut meta_parts: Vec<String> = Vec::new();
+    let emit_by = !effective_by.is_empty()
+        && (effective_by != target_header_by
+            || effective_by.starts_with("source:")
+            || effective_by.starts_with("ai:"));
+    let valid_date = req.date.map(str::trim).filter(|d| is_valid_iso_date(d));
+    let valid_vby = req.verified_by.map(str::trim).filter(|s| !s.is_empty());
+    let valid_vdate = req.verified_date.map(str::trim).filter(|d| is_valid_iso_date(d));
+
+    let stmt = match req.kind {
+        "note" => {
+            let clean_text = req.text.unwrap_or("").trim();
+            if clean_text.is_empty() {
+                return SendArtifactResult {
+                    source: target_source.to_string(),
+                    added: false,
+                };
+            }
+            let norm_new = clean_text.replace("\r\n", "\n");
+            let dup = target_doc.artifacts.iter().any(|a| {
+                matches!(
+                    a,
+                    Artifact::Note { ref_str, text, blame, .. }
+                        if ref_str == &canon_ref
+                            && text.trim().replace("\r\n", "\n") == norm_new
+                            && (effective_by.is_empty() || blame.by == effective_by)
+                )
+            });
+            if dup {
+                return SendArtifactResult {
+                    source: target_source.to_string(),
+                    added: false,
+                };
+            }
+            if emit_by {
+                meta_parts.push(format!("by {effective_by}"));
+            }
+            if let Some(vb) = valid_vby {
+                match valid_vdate {
+                    Some(vd) => meta_parts.push(format!("verified {vb} {vd}")),
+                    None => meta_parts.push(format!("verified {vb}")),
+                }
+            }
+            if let Some(dt) = valid_date {
+                if target_header_date != Some(dt) {
+                    meta_parts.push(format!("date {dt}"));
+                }
+            }
+            let tag_str = if merged_tags.is_empty() {
+                String::new()
+            } else {
+                format!(" {}", merged_tags.join(" "))
+            };
+            let meta_str = if meta_parts.is_empty() {
+                String::new()
+            } else {
+                format!(" [{}]", meta_parts.join(", "))
+            };
+            let mut out = format!("  note:{tag_str}{meta_str}");
+            for ln in norm_new.lines() {
+                out.push('\n');
+                if !ln.trim().is_empty() {
+                    out.push_str("    ");
+                    out.push_str(ln.trim_end());
+                }
+            }
+            out
+        }
+        "xref" => {
+            let raw_to = req.to.unwrap_or("").trim();
+            let canon_to = parse_ref(raw_to)
+                .map(|p| p.canonical)
+                .unwrap_or_else(|| raw_to.to_string());
+            if canon_to.is_empty() {
+                return SendArtifactResult {
+                    source: target_source.to_string(),
+                    added: false,
+                };
+            }
+            let dup = target_doc.artifacts.iter().any(|a| {
+                matches!(
+                    a,
+                    Artifact::Xref { from, to, bidirectional, blame, .. }
+                        if from == &canon_ref
+                            && to == &canon_to
+                            && *bidirectional == req.bidirectional
+                            && (effective_by.is_empty() || blame.by == effective_by)
+                )
+            });
+            if dup {
+                return SendArtifactResult {
+                    source: target_source.to_string(),
+                    added: false,
+                };
+            }
+            if let Some(rel) = req.rel.map(str::trim).filter(|r| !r.is_empty() && *r != "see") {
+                meta_parts.push(format!("rel {rel}"));
+            }
+            if emit_by {
+                meta_parts.push(format!("by {effective_by}"));
+            }
+            if let Some(vb) = valid_vby {
+                match valid_vdate {
+                    Some(vd) => meta_parts.push(format!("verified {vb} {vd}")),
+                    None => meta_parts.push(format!("verified {vb}")),
+                }
+            }
+            if let Some(dt) = valid_date {
+                if target_header_date != Some(dt) {
+                    meta_parts.push(format!("date {dt}"));
+                }
+            }
+            let arrow = if req.bidirectional { "<->" } else { "->" };
+            let meta_str = if meta_parts.is_empty() {
+                String::new()
+            } else {
+                format!(" [{}]", meta_parts.join(", "))
+            };
+            format!("  xref {arrow} {canon_to}{meta_str}")
+        }
+        "mark" => {
+            let style = req.style.unwrap_or("gold").trim();
+            let clean_quote = req.quote.map(str::trim).filter(|q| !q.is_empty());
+            let dup = target_doc.artifacts.iter().any(|a| {
+                matches!(
+                    a,
+                    Artifact::Mark { ref_str, style: s, quote, blame, .. }
+                        if ref_str == &canon_ref
+                            && s == style
+                            && quote.as_deref() == clean_quote
+                            && (effective_by.is_empty() || blame.by == effective_by)
+                )
+            });
+            if dup {
+                return SendArtifactResult {
+                    source: target_source.to_string(),
+                    added: false,
+                };
+            }
+            if emit_by {
+                meta_parts.push(format!("by {effective_by}"));
+            }
+            if let Some(vb) = valid_vby {
+                match valid_vdate {
+                    Some(vd) => meta_parts.push(format!("verified {vb} {vd}")),
+                    None => meta_parts.push(format!("verified {vb}")),
+                }
+            }
+            if let Some(dt) = valid_date {
+                if target_header_date != Some(dt) {
+                    meta_parts.push(format!("date {dt}"));
+                }
+            }
+            if let Some(tr) = req.tr.map(str::trim).filter(|t| is_valid_tr_code(t)) {
+                meta_parts.push(format!("tr {}", tr.to_ascii_uppercase()));
+            }
+            let q_str = clean_quote
+                .map(|q| format!(" \"{}\"", q.replace('\\', "\\\\").replace('"', "\\\"")))
+                .unwrap_or_default();
+            let tag_str = if merged_tags.is_empty() {
+                String::new()
+            } else {
+                format!(" {}", merged_tags.join(" "))
+            };
+            let meta_str = if meta_parts.is_empty() {
+                String::new()
+            } else {
+                format!(" [{}]", meta_parts.join(", "))
+            };
+            format!("  mark {style}{q_str}{tag_str}{meta_str}")
+        }
+        _ => {
+            return SendArtifactResult {
+                source: target_source.to_string(),
+                added: false,
+            };
+        }
+    };
+
+    SendArtifactResult {
+        source: insert_into_ref_block(target_source, &canon_ref, &stmt),
+        added: true,
     }
 }
 
@@ -3838,6 +4136,35 @@ pub fn apply_mutation_json_with_corpus(raw: &str, corpus: Option<&CorpusIndex>) 
                 parse_document(source)
             };
             chain_hops_to_json(&chains_containing_verse(&doc, ref_str))
+        }
+        "sendArtifactToLeaf" => {
+            let tags: Vec<String> = val
+                .get("tags")
+                .and_then(JsonVal::as_arr)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let req = SendArtifactRequest {
+                kind: val.get("kind").and_then(JsonVal::as_str).unwrap_or("note"),
+                ref_str: val.get("ref").and_then(JsonVal::as_str).unwrap_or(""),
+                text: val.get("text").and_then(JsonVal::as_str),
+                to: val.get("to").and_then(JsonVal::as_str),
+                bidirectional: val.get("bidirectional").and_then(JsonVal::as_bool).unwrap_or(false),
+                rel: val.get("rel").and_then(JsonVal::as_str),
+                style: val.get("style").and_then(JsonVal::as_str),
+                quote: val.get("quote").and_then(JsonVal::as_str),
+                tr: val.get("tr").and_then(JsonVal::as_str),
+                tags,
+                by: val.get("by").and_then(JsonVal::as_str),
+                date: val.get("date").and_then(JsonVal::as_str),
+                verified_by: val.get("verifiedBy").and_then(JsonVal::as_str),
+                verified_date: val.get("verifiedDate").and_then(JsonVal::as_str),
+                origin_file: val.get("originFile").and_then(JsonVal::as_str),
+            };
+            send_artifact_to_leaf(source, &req).to_json()
         }
         _ => source.to_string(),
     }

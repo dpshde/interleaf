@@ -2261,6 +2261,17 @@ by human:dylan
         XCTAssertEqual(genNotes.count, 1)
         XCTAssertEqual(genNotes[0].ref, "GEN.1.1")
 
+        // Send to study.leaf copies an external note with exact original author, source tag, and zero diagnostics
+        let targets = store.sendTargets(excludingSourceFile: genNotes[0].sourceFile)
+        XCTAssertTrue(targets.contains(where: { $0.id == ReaderStore.primaryLeafID && $0.name == "study.leaf" }))
+        XCTAssertTrue(store.sendNote(genNotes[0], toTargetId: ReaderStore.primaryLeafID))
+        XCTAssertTrue(store.source.contains("Genesis creation entry."))
+        XCTAssertTrue(store.source.contains("by source:calvin"))
+        XCTAssertTrue(store.source.contains("#calvin-stress"))
+        XCTAssertTrue(InterleafFFI.parseDocument(store.source).diagnostics.isEmpty)
+        // Duplicate send is idempotent
+        XCTAssertFalse(store.sendNote(genNotes[0], toTargetId: ReaderStore.primaryLeafID))
+
         // Restore clean personal-solo state so persisted test layers never bleed into later tests
         for layer in store.layers {
             store.removeLayer(layer.id)

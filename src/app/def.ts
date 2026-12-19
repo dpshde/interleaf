@@ -60,7 +60,7 @@ import type {
 import { isSearchWorkerActive } from "../core/search-client";
 import { getStudyTools } from "../study-tools-loader";
 
-export const Panel = Schema.Literals(["none", "chapter", "display", "omni", "script", "shortcuts", "scope", "order"]);
+export const Panel = Schema.Literals(["none", "spaces", "chapter", "display", "omni", "script", "shortcuts", "scope", "order"]);
 export type Panel = typeof Panel.Type;
 
 export const ViewMode = Schema.Literals(["reader", "raw"]);
@@ -299,6 +299,7 @@ export const Model = Schema.Struct({
   editingNoteStart: Schema.NullOr(Schema.Number),
   editingNoteEnd: Schema.NullOr(Schema.Number),
   editingNoteDraft: Schema.String,
+  sentArtifactKeys: Schema.Array(Schema.String),
   touchHistoryOpen: Schema.Boolean,
   strongsExpandedRef: Schema.NullOr(Schema.String),
   quickRule: Schema.NullOr(QuickRuleDraftSchema),
@@ -523,6 +524,25 @@ export const Msg = UiSchema.TaggedEnum({
   CloseQuickRule: {},
   ApplyQuickRule: { style: Schema.String },
   MarkReadToday: { ref: Schema.String },
+  SendArtifactToLeaf: {
+    artifactKey: Schema.String,
+    targetId: Schema.String,
+    kind: Schema.Literals(["note", "xref", "mark"]),
+    ref: Schema.String,
+    text: Schema.optional(Schema.String),
+    to: Schema.optional(Schema.String),
+    bidirectional: Schema.optional(Schema.Boolean),
+    rel: Schema.optional(Schema.String),
+    style: Schema.optional(Schema.String),
+    quote: Schema.optional(Schema.String),
+    tr: Schema.optional(Schema.String),
+    tags: Schema.optional(Schema.Array(Schema.String)),
+    by: Schema.optional(Schema.String),
+    date: Schema.optional(Schema.NullOr(Schema.String)),
+    verifiedBy: Schema.optional(Schema.NullOr(Schema.String)),
+    verifiedDate: Schema.optional(Schema.NullOr(Schema.String)),
+    originFile: Schema.optional(Schema.NullOr(Schema.String)),
+  },
   // ⌘K Omnibox
   OmniInput: { value: Schema.String, cursor: Schema.Number },
   OmniMove: { delta: Schema.Number },
@@ -1069,6 +1089,8 @@ export const I = {
     "M205.66,149.66l-72,72a8,8,0,0,1-11.32,0l-72-72a8,8,0,0,1,11.32-11.32L120,196.69V40a8,8,0,0,1,16,0V196.69l58.34-58.35a8,8,0,0,1,11.32,11.32Z",
   arrowUpRight:
     "M200,64V168a8,8,0,0,1-16,0V83.31L69.66,197.66a8,8,0,0,1-11.32-11.32L172.69,72H88a8,8,0,0,1,0-16H192A8,8,0,0,1,200,64Z",
+  paperPlane:
+    "M227.32,28.68a16,16,0,0,0-15.66-4.08l-.15,0L19.57,82.84a16,16,0,0,0-2.49,29.8L102,154l41.3,84.87A15.86,15.86,0,0,0,157.74,248q.69,0,1.38-.06a15.88,15.88,0,0,0,14-11.51l58.2-191.94c0-.05,0-.1,0-.15A16,16,0,0,0,227.32,28.68ZM157.83,231.85l-.05.14,0-.07-40.06-82.3,48-48a8,8,0,0,0-11.31-11.31l-48,48L24.08,98.25l-.07,0,.14,0L216,40Z",
   routeBible:
     "M32.5 32.5 L45 45 L45 35 L55 35 L55 45 L67.5 32.5 L52.828 17.828 A4 4 0 0 0 47.172 17.828 ZM67.5 32.5 L55 45 L65 45 L65 55 L55 55 L67.5 67.5 L82.172 52.828 A4 4 0 0 0 82.172 47.172 ZM67.5 67.5 L55 55 L55 58 L57.111 72.247 A2.5 2.5 0 0 0 61.352 73.648 ZM32.5 67.5 L38.648 73.648 A2.5 2.5 0 0 0 42.889 72.247 L45 58 L45 55 ZM32.5 67.5 L45 55 L35 55 L35 45 L45 45 L32.5 32.5 L17.828 47.172 A4 4 0 0 0 17.828 52.828 Z",
   arrowsLeftRight:
@@ -1207,6 +1229,29 @@ export interface DerivedWorkspace {
 
 const LARGE_LAYER_SCOPE_THRESHOLD = 400_000;
 const MAX_COMMIT_LAYER_CHARS = 120_000;
+
+export interface SendTargetSpace {
+  readonly id: string;
+  readonly name: string;
+}
+
+export function sendTargetSpaces(
+  layers: readonly OverlayLayer[],
+  excludeSourceFile?: string | null,
+): readonly SendTargetSpace[] {
+  const originNorm = excludeSourceFile?.trim().toLowerCase() ?? "";
+  const isOriginPrimary = !originNorm || originNorm === PRIMARY_FILE_NAME || originNorm === "study.leaf";
+  const targets: SendTargetSpace[] = [];
+  if (!isOriginPrimary) {
+    targets.push({ id: "__primary__", name: "study.leaf" });
+  }
+  for (const l of layers) {
+    if (l.source.length <= LARGE_LAYER_SCOPE_THRESHOLD && l.name.toLowerCase() !== originNorm) {
+      targets.push({ id: l.id, name: l.name });
+    }
+  }
+  return targets;
+}
 
 let cachedScopedLayerMap = new Map<string, string>();
 let cachedScopedLayerOwner: string | null = null;

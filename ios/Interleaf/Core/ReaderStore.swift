@@ -1078,6 +1078,124 @@ final class ReaderStore {
         }
     }
 
+    struct SendTargetSpace: Identifiable, Equatable {
+        let id: String
+        let name: String
+    }
+
+    /// Eligible `.leaf` destination spaces for "Send to XYZ.leaf" (always includes `study.leaf`
+    /// when viewing an external artifact, plus any other small editable `.leaf` spaces).
+    func sendTargets(excludingSourceFile sourceFile: String?) -> [SendTargetSpace] {
+        let originNorm = sourceFile?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let isOriginPrimary = originNorm == nil || originNorm == Self.primaryFileName || originNorm == "primary.leaf"
+        var targets: [SendTargetSpace] = []
+        if !isOriginPrimary {
+            targets.append(SendTargetSpace(id: Self.primaryLeafID, name: Self.primaryFileName))
+        }
+        for layer in layers where layer.source.utf8.count <= Self.largeLayerScopeThreshold {
+            if layer.name.lowercased() != originNorm {
+                targets.append(SendTargetSpace(id: layer.id, name: layer.name))
+            }
+        }
+        return targets
+    }
+
+    @discardableResult
+    private func commitSentArtifact(
+        toTargetId targetId: String,
+        originFile: String?,
+        kind: String,
+        apply: (String) -> LeafMutations.SendArtifactResponse
+    ) -> Bool {
+        if targetId == Self.primaryLeafID {
+            let res = apply(source)
+            guard res.added else {
+                InterleafHaptics.soft()
+                showToast("Already in \(Self.primaryFileName)")
+                return false
+            }
+            presetId = "saved"
+            source = res.source
+            let originSuffix = originFile.map { " from \($0)" } ?? ""
+            appendCommit(message: "Sent \(kind)\(originSuffix)")
+            InterleafHaptics.success()
+            showToast("Sent to \(Self.primaryFileName)")
+            return true
+        }
+        guard let idx = layers.firstIndex(where: { $0.id == targetId }) else { return false }
+        let targetName = layers[idx].name
+        let res = apply(layers[idx].source)
+        guard res.added else {
+            InterleafHaptics.soft()
+            showToast("Already in \(targetName)")
+            return false
+        }
+        let prev = layers[idx]
+        layers[idx] = OverlayLayer(id: prev.id, name: prev.name, source: res.source, enabled: prev.enabled)
+        persistState()
+        recomputeWorkspace()
+        InterleafHaptics.success()
+        showToast("Sent to \(targetName)")
+        return true
+    }
+
+    @discardableResult
+    func sendNote(_ note: NoteArtifact, toTargetId targetId: String) -> Bool {
+        commitSentArtifact(toTargetId: targetId, originFile: note.sourceFile, kind: "note") { targetSrc in
+            LeafMutations.sendArtifactToLeaf(
+                targetSource: targetSrc,
+                kind: "note",
+                ref: note.ref,
+                text: note.text,
+                tags: note.tags,
+                by: note.blame.by,
+                date: note.blame.date,
+                verifiedBy: note.blame.verifiedBy,
+                verifiedDate: note.blame.verifiedDate,
+                originFile: note.sourceFile
+            )
+        }
+    }
+
+    @discardableResult
+    func sendXref(_ xref: XrefArtifact, toTargetId targetId: String) -> Bool {
+        commitSentArtifact(toTargetId: targetId, originFile: xref.sourceFile, kind: "xref") { targetSrc in
+            LeafMutations.sendArtifactToLeaf(
+                targetSource: targetSrc,
+                kind: "xref",
+                ref: xref.from,
+                to: xref.to,
+                bidirectional: xref.bidirectional,
+                rel: xref.rel,
+                by: xref.blame.by,
+                date: xref.blame.date,
+                verifiedBy: xref.blame.verifiedBy,
+                verifiedDate: xref.blame.verifiedDate,
+                originFile: xref.sourceFile
+            )
+        }
+    }
+
+    @discardableResult
+    func sendMark(_ mark: MarkArtifact, toTargetId targetId: String) -> Bool {
+        commitSentArtifact(toTargetId: targetId, originFile: mark.sourceFile, kind: "mark") { targetSrc in
+            LeafMutations.sendArtifactToLeaf(
+                targetSource: targetSrc,
+                kind: "mark",
+                ref: mark.ref,
+                style: mark.style.rawValue,
+                quote: mark.quote,
+                tr: mark.tr,
+                tags: mark.tags,
+                by: mark.blame.by,
+                date: mark.blame.date,
+                verifiedBy: mark.blame.verifiedBy,
+                verifiedDate: mark.blame.verifiedDate,
+                originFile: mark.sourceFile
+            )
+        }
+    }
+
     func applyQuickRule(style: MarkStyle) {
         guard let sel = selection, let draft = quickRule,
               let info = StudyQueryEngine.describeQuickRule(draft, anchorRef: sel.canonical, translation: translation, corpus: corpus, doc: mergedDoc)

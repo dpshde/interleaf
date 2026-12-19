@@ -102,8 +102,6 @@ import {
 import {
   renderExportTab,
   renderImportErrorBar,
-  renderLayersBar,
-  renderLeafSwitcherBar,
   renderLibraryImportBar,
   renderMergeTab,
   renderPasteImportBar,
@@ -2034,10 +2032,9 @@ export function renderRawWorkspace(
 ) {
   if (model.viewMode !== "raw") return null;
   return h.main
-    .class("raw-main", model.layers.length > 0 && "has-leaf-switcher")
+    .class("raw-main")
     .attr("aria-label", "Raw .leaf source")
     .children(
-      renderLeafSwitcherBar(h, model, { inRaw: true }),
       h.div.class("raw-editor-host").children(renderRawEditorBody(h, model, tools, state)),
       renderRawRefHoverPopover(h, model),
     );
@@ -2136,8 +2133,6 @@ export function renderScriptDrawer(
       renderPasteImportBar(h, model),
       renderImportErrorBar(h, model),
       renderPendingImportBar(h, model, allTags, tools),
-
-      !hasImportOverlay && model.scriptTab === "source" ? renderLayersBar(h, model) : null,
 
       hasImportOverlay
         ? null

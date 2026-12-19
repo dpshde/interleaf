@@ -35,11 +35,13 @@ import {
   type MarkStyle,
   type NoteArtifact,
   passageTouchHistory,
+  sendArtifactToLeaf,
   setGuiXrefDirectionInSource,
   updateNoteLinesInSource,
   type XrefArtifact,
   type XrefDirection,
 } from "../core/parser";
+import { PRIMARY_LEAF_ID } from "../core/leaf-merge";
 import { matchStrongsForPhrase } from "../core/query";
 import { describeQuickRule, isUnverifiedAi } from "../core/omnibox-clauses";
 import { formatShortcutCombo, resolveShortcutCombo } from "../core/shortcuts";
@@ -62,10 +64,13 @@ import {
   loadBooksForChapters,
   type Model,
   Msg,
+  persistCmd,
   persistSourceCmds,
   renderIntelliSensePopover,
+  sendTargetSpaces,
   SWATCHES,
 } from "./def";
+import { commitSourceChange } from "./script-scope";
 import { renderNoteRichLines } from "./reader-inline";
 
 export interface LinkedPairNote {
@@ -285,7 +290,7 @@ export function strongsAnchorWordForSelection(
   return null;
 }
 
-export type PassageMsgTag = "VersePointerDown" | "OpenVerseDock" | "SelectScopeRef" | "StartChapterNote" | "OpenStarterCompare" | "VersePointerEnter" | "DocumentPointerUp" | "CapturedPhrase" | "ClearPhrase" | "ClearSelection" | "ToggleTouchHistory" | "ToggleStrongsExpand" | "StartEditNote" | "EditNoteInput" | "SaveEditNote" | "CancelEditNote" | "InlineInput" | "InlineOpenSlash" | "InlineCompleteTrigger" | "InlineCompleteMove" | "InlineCompleteAccept" | "InlineCompleteClose" | "SubmitInline" | "QuickMark" | "QuickAddXref" | "SetXrefPreviewDir" | "SaveXrefDirection" | "OpenXrefPreview" | "CloseXrefPreview" | "OpenQuickRule" | "SetQuickRuleScope" | "SetQuickRuleMode" | "CloseQuickRule" | "ApplyQuickRule" | "MarkReadToday" | "QuickAddChapterNote";
+export type PassageMsgTag = "VersePointerDown" | "OpenVerseDock" | "SelectScopeRef" | "StartChapterNote" | "OpenStarterCompare" | "VersePointerEnter" | "DocumentPointerUp" | "CapturedPhrase" | "ClearPhrase" | "ClearSelection" | "ToggleTouchHistory" | "ToggleStrongsExpand" | "StartEditNote" | "EditNoteInput" | "SaveEditNote" | "CancelEditNote" | "InlineInput" | "InlineOpenSlash" | "InlineCompleteTrigger" | "InlineCompleteMove" | "InlineCompleteAccept" | "InlineCompleteClose" | "SubmitInline" | "QuickMark" | "QuickAddXref" | "SetXrefPreviewDir" | "SaveXrefDirection" | "OpenXrefPreview" | "CloseXrefPreview" | "OpenQuickRule" | "SetQuickRuleScope" | "SetQuickRuleMode" | "CloseQuickRule" | "ApplyQuickRule" | "MarkReadToday" | "SendArtifactToLeaf" | "QuickAddChapterNote";
 
 export const passageModalHandlers: AppHandlerMap<PassageMsgTag> = {
   VersePointerDown: ($, { ref, shift }) => {
@@ -438,6 +443,7 @@ export const passageModalHandlers: AppHandlerMap<PassageMsgTag> = {
       editingNoteStart: null,
       editingNoteEnd: null,
       editingNoteDraft: "",
+      sentArtifactKeys: [],
       touchHistoryOpen: false,
       strongsExpandedRef: null,
       quickRule: null,
@@ -781,6 +787,56 @@ export const passageModalHandlers: AppHandlerMap<PassageMsgTag> = {
       presetId: "saved",
       syncEditRev: nextRev,
     }).run(...persistSourceCmds($.model, nextModel, nextRev));
+  },
+  SendArtifactToLeaf: ($, msg) => {
+    const key = `${msg.artifactKey}:${msg.targetId}`;
+    const nextSent = $.model.sentArtifactKeys.includes(key)
+      ? [...$.model.sentArtifactKeys]
+      : [...$.model.sentArtifactKeys, key];
+    const params = {
+      kind: msg.kind,
+      ref: msg.ref,
+      text: msg.text,
+      to: msg.to,
+      bidirectional: msg.bidirectional,
+      rel: msg.rel,
+      style: msg.style,
+      quote: msg.quote,
+      tr: msg.tr,
+      tags: msg.tags,
+      by: msg.by,
+      date: msg.date,
+      verifiedBy: msg.verifiedBy,
+      verifiedDate: msg.verifiedDate,
+      originFile: msg.originFile,
+    };
+    if (msg.targetId === PRIMARY_LEAF_ID) {
+      const res = sendArtifactToLeaf($.model.source, params);
+      if (!res.added) {
+        return $.evolve({ sentArtifactKeys: nextSent });
+      }
+      const originSuffix = msg.originFile ? ` from ${msg.originFile}` : "";
+      return commitSourceChange(
+        $,
+        {
+          source: res.source,
+          presetId: "saved",
+          sentArtifactKeys: nextSent,
+          // Keep current space view intact when sending from an external space into study.leaf
+          primaryEnabled: $.model.primaryEnabled,
+        },
+        { commitSummary: `Sent ${msg.kind}${originSuffix}` },
+      );
+    }
+    const idx = $.model.layers.findIndex((l) => l.id === msg.targetId);
+    if (idx < 0) return $.model;
+    const res = sendArtifactToLeaf($.model.layers[idx].source, params);
+    if (!res.added) {
+      return $.evolve({ sentArtifactKeys: nextSent });
+    }
+    const nextLayers = $.model.layers.map((l, i) => (i === idx ? { ...l, source: res.source } : l));
+    const patch = { layers: nextLayers, sentArtifactKeys: nextSent };
+    return $.evolve(patch).run(persistCmd({ ...$.model, ...patch }));
   },
 
   // ⌘K Omnibox handlers
@@ -1324,6 +1380,35 @@ export function renderPassageModal(
                                               .children(`From ${humanRefLabel(ln.note.ref)}`)
                                           : h.span.class("xc-link-note-origin"),
                                         h.div.class("dock-note-meta").children(
+                                          ...sendTargetSpaces(model.layers, ln.note.sourceFile).map((target) => {
+                                            const sentKey = `lnote:${ln.note.id}:${target.id}`;
+                                            const isSent = model.sentArtifactKeys.includes(sentKey);
+                                            return h.button
+                                              .key(`send:${sentKey}`)
+                                              .class("send-leaf-btn", isSent && "is-sent")
+                                              .attr("type", "button")
+                                              .attr("title", `Send to ${target.name} with author, source, and tags`)
+                                              .on(
+                                                "click",
+                                                Msg.SendArtifactToLeaf({
+                                                  artifactKey: `lnote:${ln.note.id}`,
+                                                  targetId: target.id,
+                                                  kind: "note",
+                                                  ref: ln.note.ref,
+                                                  text: ln.note.text,
+                                                  tags: [...ln.note.tags],
+                                                  by: ln.note.blame.by,
+                                                  date: ln.note.blame.date ?? null,
+                                                  verifiedBy: ln.note.blame.verifiedBy ?? null,
+                                                  verifiedDate: ln.note.blame.verifiedDate ?? null,
+                                                  originFile: ln.note.sourceFile ?? null,
+                                                }),
+                                              )
+                                              .children(
+                                                icon(h, isSent ? I.check : I.paperPlane, 11),
+                                                isSent ? `Sent to ${target.name}` : `Send to ${target.name}`,
+                                              );
+                                          }),
                                           canEdit
                                             ? h.button
                                                 .class("dock-note-edit-btn")
@@ -1940,6 +2025,35 @@ export function renderPassageModal(
                                         )
                                       : null,
                                     h.div.class("dock-note-meta").children(
+                                      ...sendTargetSpaces(model.layers, n.sourceFile).map((target) => {
+                                        const sentKey = `note:${n.id}:${target.id}`;
+                                        const isSent = model.sentArtifactKeys.includes(sentKey);
+                                        return h.button
+                                          .key(`send:${sentKey}`)
+                                          .class("send-leaf-btn", isSent && "is-sent")
+                                          .attr("type", "button")
+                                          .attr("title", `Send to ${target.name} with author, source, and tags`)
+                                          .on(
+                                            "click",
+                                            Msg.SendArtifactToLeaf({
+                                              artifactKey: `note:${n.id}`,
+                                              targetId: target.id,
+                                              kind: "note",
+                                              ref: n.ref,
+                                              text: n.text,
+                                              tags: [...n.tags],
+                                              by: n.blame.by,
+                                              date: n.blame.date ?? null,
+                                              verifiedBy: n.blame.verifiedBy ?? null,
+                                              verifiedDate: n.blame.verifiedDate ?? null,
+                                              originFile: n.sourceFile ?? null,
+                                            }),
+                                          )
+                                          .children(
+                                            icon(h, isSent ? I.check : I.paperPlane, 11),
+                                            isSent ? `Sent to ${target.name}` : `Send to ${target.name}`,
+                                          );
+                                      }),
                                       h.button
                                         .class("dock-note-share-btn")
                                         .attr("type", "button")
@@ -1991,6 +2105,34 @@ export function renderPassageModal(
                               `${humanRefLabel(target)}${relSuffix}`,
                             ),
                           h.div.class("d-xref-actions").children(
+                            ...sendTargetSpaces(model.layers, x.sourceFile).map((target) => {
+                              const sentKey = `xref:${x.id}:${target.id}`;
+                              const isSent = model.sentArtifactKeys.includes(sentKey);
+                              return h.button
+                                .key(`send:${sentKey}`)
+                                .class("send-leaf-btn is-compact", isSent && "is-sent")
+                                .attr("type", "button")
+                                .attr("aria-label", `Send cross-reference to ${target.name}`)
+                                .attr("title", `Send to ${target.name}`)
+                                .on(
+                                  "click",
+                                  Msg.SendArtifactToLeaf({
+                                    artifactKey: `xref:${x.id}`,
+                                    targetId: target.id,
+                                    kind: "xref",
+                                    ref: x.from,
+                                    to: x.to,
+                                    bidirectional: x.bidirectional,
+                                    rel: x.rel,
+                                    by: x.blame.by,
+                                    date: x.blame.date ?? null,
+                                    verifiedBy: x.blame.verifiedBy ?? null,
+                                    verifiedDate: x.blame.verifiedDate ?? null,
+                                    originFile: x.sourceFile ?? null,
+                                  }),
+                                )
+                                .children(icon(h, isSent ? I.check : I.paperPlane, 11));
+                            }),
                             h.button
                               .class("xref-note-btn")
                               .attr("type", "button")
@@ -2058,6 +2200,34 @@ export function renderPassageModal(
                             )
                             .children(icon(h, I.arrowLeft, 12), `${humanRefLabel(x.from)}${relSuffix}`),
                           h.div.class("d-xref-actions").children(
+                            ...sendTargetSpaces(model.layers, x.sourceFile).map((target) => {
+                              const sentKey = `inxref:${x.id}:${target.id}`;
+                              const isSent = model.sentArtifactKeys.includes(sentKey);
+                              return h.button
+                                .key(`send:${sentKey}`)
+                                .class("send-leaf-btn is-compact", isSent && "is-sent")
+                                .attr("type", "button")
+                                .attr("aria-label", `Send cross-reference to ${target.name}`)
+                                .attr("title", `Send to ${target.name}`)
+                                .on(
+                                  "click",
+                                  Msg.SendArtifactToLeaf({
+                                    artifactKey: `inxref:${x.id}`,
+                                    targetId: target.id,
+                                    kind: "xref",
+                                    ref: x.from,
+                                    to: x.to,
+                                    bidirectional: x.bidirectional,
+                                    rel: x.rel,
+                                    by: x.blame.by,
+                                    date: x.blame.date ?? null,
+                                    verifiedBy: x.blame.verifiedBy ?? null,
+                                    verifiedDate: x.blame.verifiedDate ?? null,
+                                    originFile: x.sourceFile ?? null,
+                                  }),
+                                )
+                                .children(icon(h, isSent ? I.check : I.paperPlane, 11));
+                            }),
                             h.button
                               .class("xref-note-btn")
                               .attr("type", "button")

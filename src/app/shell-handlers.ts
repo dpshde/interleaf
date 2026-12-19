@@ -74,6 +74,7 @@ export const clearSelectionPatch = {
   editingNoteStart: null,
   editingNoteEnd: null,
   editingNoteDraft: "",
+  sentArtifactKeys: [],
   touchHistoryOpen: false,
   strongsExpandedRef: null,
   quickRule: null,

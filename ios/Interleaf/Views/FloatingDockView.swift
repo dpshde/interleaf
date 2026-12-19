@@ -63,8 +63,80 @@ struct FloatingDockView: View {
 
                 // Main Reader Pill — Native iOS 26 interactive Liquid Glass capsule
                 HStack(spacing: 2) {
-                    // Vermilion Interleaf brand mark -> route.bible sync & personal study menu
+                    // Vermilion Interleaf brand mark -> Spaces switcher, library & account menu
                     Menu {
+                        Section("Spaces") {
+                            Button {
+                                InterleafHaptics.select()
+                                store.viewLeafSolo(id: ReaderStore.primaryLeafID)
+                            } label: {
+                                if store.isPrimarySolo {
+                                    Label("My notes", systemImage: "checkmark")
+                                } else {
+                                    Text("My notes")
+                                }
+                            }
+
+                            ForEach(store.layers) { layer in
+                                Button {
+                                    InterleafHaptics.select()
+                                    store.viewLeafSolo(id: layer.id)
+                                } label: {
+                                    if layer.enabled {
+                                        Label(layer.name, systemImage: "checkmark")
+                                    } else {
+                                        Text(layer.name)
+                                    }
+                                }
+                            }
+
+                            if !store.layers.isEmpty {
+                                Menu {
+                                    Button {
+                                        store.togglePrimaryOverlay()
+                                    } label: {
+                                        if store.isPrimaryEffectivelyEnabled {
+                                            Label("My notes", systemImage: "checkmark")
+                                        } else {
+                                            Text("My notes")
+                                        }
+                                    }
+                                    ForEach(store.layers) { layer in
+                                        Button {
+                                            store.toggleLayer(layer.id)
+                                        } label: {
+                                            if layer.enabled {
+                                                Label(layer.name, systemImage: "checkmark")
+                                            } else {
+                                                Text(layer.name)
+                                            }
+                                        }
+                                    }
+                                } label: {
+                                    Label("Overlay spaces…", systemImage: "square.stack")
+                                }
+
+                                Menu {
+                                    ForEach(store.layers) { layer in
+                                        Button(role: .destructive) {
+                                            store.removeLayer(layer.id)
+                                        } label: {
+                                            Label("Remove \(layer.name)", systemImage: "trash")
+                                        }
+                                    }
+                                } label: {
+                                    Label("Remove space…", systemImage: "minus.circle")
+                                }
+                            }
+
+                            Button {
+                                InterleafHaptics.tap()
+                                store.openPanel = .library
+                            } label: {
+                                Label("Open .leaf library…", systemImage: "books.vertical")
+                            }
+                        }
+
                         if let grant = store.accountGrant {
                             Section("route.bible · \(grant.userName)") {
                                 Button {
@@ -79,31 +151,41 @@ struct FloatingDockView: View {
                                 }
                             }
                         } else {
-                            Button {
-                                store.signInWithRouteBible()
-                            } label: {
-                                Label("Sign in with route.bible", systemImage: "person.crop.circle.badge.plus")
-                            }
-                            Divider()
-                            Button {
-                                store.startBlankStudy()
-                            } label: {
-                                Label("New blank .leaf study", systemImage: "doc.badge.plus")
+                            Section {
+                                Button {
+                                    store.signInWithRouteBible()
+                                } label: {
+                                    Label("Sign in with route.bible", systemImage: "person.crop.circle.badge.plus")
+                                }
+                                Button {
+                                    store.startBlankStudy()
+                                } label: {
+                                    Label("New blank .leaf study", systemImage: "doc.badge.plus")
+                                }
                             }
                         }
-                        Divider()
-                        Button {
-                            InterleafHaptics.tap()
-                            store.openPanel = .docs
-                        } label: {
-                            Label("Docs & Syntax Guide", systemImage: "book.closed")
+
+                        Section {
+                            Button {
+                                InterleafHaptics.tap()
+                                store.openPanel = .docs
+                            } label: {
+                                Label("Docs & Syntax Guide", systemImage: "book.closed")
+                            }
                         }
                     } label: {
-                        InterleafBrandMark(size: 22)
-                            .frame(width: 40, height: 44)
-                            .contentShape(Rectangle())
+                        ZStack {
+                            if !store.isPrimarySolo {
+                                Circle()
+                                    .fill(p.accentSoft)
+                                    .frame(width: 34, height: 34)
+                            }
+                            InterleafBrandMark(size: 22)
+                        }
+                        .frame(width: 40, height: 44)
+                        .contentShape(Rectangle())
                     }
-                    .accessibilityLabel("Interleaf account and study menu")
+                    .accessibilityLabel(store.isPrimarySolo ? "Interleaf spaces and study menu" : "Interleaf spaces menu, external space active")
 
                     // Passage selector button (`Romans 8`) -> Native Chapter Sheet
                     Button {

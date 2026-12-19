@@ -308,6 +308,55 @@ export function updateNoteLinesInSource(
   return callMutation({ op: "updateNoteLines", source, startLine, endLine, nextText });
 }
 
+export interface SendArtifactParams {
+  readonly kind: "note" | "xref" | "mark";
+  readonly ref: string;
+  readonly text?: string;
+  readonly to?: string;
+  readonly bidirectional?: boolean;
+  readonly rel?: string;
+  readonly style?: string;
+  readonly quote?: string;
+  readonly tr?: string;
+  readonly tags?: readonly string[];
+  readonly by?: string;
+  readonly date?: string | null;
+  readonly verifiedBy?: string | null;
+  readonly verifiedDate?: string | null;
+  readonly originFile?: string | null;
+}
+
+export function sendArtifactToLeaf(
+  targetSource: string,
+  params: SendArtifactParams,
+): { readonly source: string; readonly added: boolean } {
+  const json = callMutation({
+    op: "sendArtifactToLeaf",
+    source: targetSource,
+    kind: params.kind,
+    ref: params.ref,
+    text: params.text ?? null,
+    to: params.to ?? null,
+    bidirectional: Boolean(params.bidirectional),
+    rel: params.rel ?? null,
+    style: params.style ?? null,
+    quote: params.quote ?? null,
+    tr: params.tr ?? null,
+    tags: params.tags ? [...params.tags] : [],
+    by: params.by ?? null,
+    date: params.date ?? null,
+    verifiedBy: params.verifiedBy ?? null,
+    verifiedDate: params.verifiedDate ?? null,
+    originFile: params.originFile ?? null,
+  });
+  if (!json) return { source: targetSource, added: false };
+  try {
+    return JSON.parse(json) as { readonly source: string; readonly added: boolean };
+  } catch {
+    return { source: targetSource, added: false };
+  }
+}
+
 export function deleteLinesFromSource(source: string, startLine: number, endLine = startLine): string {
   return callMutation({ op: "deleteLines", source, startLine, endLine });
 }

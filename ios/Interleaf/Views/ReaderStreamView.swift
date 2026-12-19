@@ -212,13 +212,6 @@ struct ReaderStreamView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    // Unified .leaf file toggle bar shown ONLY when an external .leaf file is toggled ON
-                    // so personal note-taking stays pure and distraction-free by default.
-                    if !store.isPrimarySolo {
-                        LeafFileSwitcherBar(store: store, palette: p, inRaw: false)
-                            .padding(.bottom, 16)
-                    }
-
                     // Flowing visible chapters (flattened directly into LazyVStack for true paragraph-level laziness)
                     ForEach(Array(store.visibleChapters.enumerated()), id: \.element) { chapIdx, chapKey in
                         chapterSection(
@@ -626,7 +619,7 @@ struct ReaderStreamView: View {
                 }
             }
             .padding(.bottom, 18)
-        } else if !blocks.isEmpty && !store.dismissedChapterStarters.contains(chapKey) {
+        } else if store.isPrimaryEffectivelyEnabled && !blocks.isEmpty && !store.dismissedChapterStarters.contains(chapKey) {
             ChapterNoteStarterCardView(
                 chapterKey: chapKey,
                 starters: store.corpus.chapterNoteStarters(for: chapKey),

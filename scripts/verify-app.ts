@@ -2498,24 +2498,69 @@ assert(
   );
   const soloReaderJson = JSON.stringify(App.view(openedSolo, {}));
   assert(
-    soloReaderJson.includes("leaf-switcher-bar") &&
-      soloReaderJson.includes("geneva-rom.leaf") &&
-      soloReaderJson.includes("My notes") &&
-      !soloReaderJson.includes("migration-ribbon"),
-    "Reader shows calm leaf-switcher-bar with file toggles and suppresses migration-ribbon during solo commentary view",
+    !soloReaderJson.includes("leaf-switcher-bar") &&
+      !soloReaderJson.includes("migration-ribbon") &&
+      !soloReaderJson.includes("No chapter notes yet") &&
+      soloReaderJson.includes("is-alt-space"),
+    "Reader renders zero top switcher chrome or personal chapter starter during solo external space view, marking the Interleaf pill icon subtly instead",
   );
 
-  // Clicking Raw (</>) while viewing a solo commentary opens THAT commentary's .leaf (read-only, NOT study.leaf)
+  // Tapping the Interleaf icon opens the Spaces popover with My notes + loaded spaces
+  const spacesOpenModel = step(openedSolo, { _tag: "TogglePanel", panel: "spaces" }).model;
+  const spacesPopJson = JSON.stringify(App.view(spacesOpenModel, {}));
+  assert(
+    spacesOpenModel.openPanel === "spaces" &&
+      spacesPopJson.includes("spaces-popover") &&
+      spacesPopJson.includes("geneva-rom.leaf") &&
+      spacesPopJson.includes("My notes"),
+    "Interleaf pill icon opens Spaces popover listing My notes and loaded .leaf spaces",
+  );
+
+  // Tapping a verse with an external note offers "Send to study.leaf" preserving author, source & tags
+  const soloVerseDock = { ...openedSolo, selAnchor: "ROM.8.1", selFocus: "ROM.8.1" };
+  const soloDockJson = JSON.stringify(App.view(soloVerseDock, {}));
+  assert(
+    soloDockJson.includes("Send to study.leaf") && soloDockJson.includes("Geneva note on no condemnation."),
+    "Passage Dock on an external space shows Send to study.leaf for external commentary notes",
+  );
+  const sentToStudy = step(soloVerseDock, {
+    _tag: "SendArtifactToLeaf",
+    artifactKey: `note:${soloWs.allNotes[0].id}`,
+    targetId: "__primary__",
+    kind: "note",
+    ref: soloWs.allNotes[0].ref,
+    text: soloWs.allNotes[0].text,
+    tags: ["#reformed"],
+    by: soloWs.allNotes[0].blame.by,
+    date: soloWs.allNotes[0].blame.date ?? null,
+    verifiedBy: soloWs.allNotes[0].blame.verifiedBy ?? null,
+    verifiedDate: soloWs.allNotes[0].blame.verifiedDate ?? null,
+    originFile: soloWs.allNotes[0].sourceFile ?? null,
+  }).model;
+  assert(
+    !sentToStudy.primaryEnabled &&
+      sentToStudy.source.includes("Geneva note on no condemnation.") &&
+      sentToStudy.source.includes("by source:geneva") &&
+      sentToStudy.source.includes("#geneva-rom") &&
+      sentToStudy.source.includes("#reformed") &&
+      parseDocument(sentToStudy.source).diagnostics.length === 0,
+    "SendArtifactToLeaf copies note into study.leaf with exact author/source, tags, zero diagnostics, and keeps active space intact",
+  );
+  const sentDockJson = JSON.stringify(App.view(sentToStudy, {}));
+  assert(
+    sentDockJson.includes("Sent to study.leaf"),
+    "After sending an artifact, Passage Dock reflects Sent to study.leaf feedback",
+  );
+
+  // Clicking Raw (</>) while viewing a solo commentary opens THAT commentary's .leaf (read-only, NOT study.leaf, zero top switcher bar)
   const soloRawModel = { ...openedSolo, viewMode: "raw" as const, scriptScope: "chapter" as const };
   const soloRawJson = JSON.stringify(App.view(soloRawModel, {}));
   assert(
-    soloRawJson.includes("leaf-switcher-bar") &&
+    !soloRawJson.includes("leaf-switcher-bar") &&
       soloRawJson.includes("Geneva note on no condemnation.") &&
       !soloRawJson.includes("My personal study reflection.") &&
-      soloRawJson.includes('"readonly":"true"') &&
-      soloRawJson.includes("Read-only") &&
-      soloRawJson.includes("Edit study.leaf"),
-    "Raw view with a solo commentary open renders that commentary's .leaf read-only (not study.leaf)",
+      soloRawJson.includes('"readonly":"true"'),
+    "Raw view with a solo commentary open renders that commentary's .leaf read-only (not study.leaf) with zero extra switcher bar",
   );
   const blockedRawEdit = step(soloRawModel, {
     _tag: "EditorInput",
@@ -2527,7 +2572,7 @@ assert(
     "Read-only Raw view must ignore EditorInput and never mutate personal study.leaf",
   );
 
-  // Ephemeral joined overlay (toggling personal notes ON alongside commentary)
+  // Ephemeral joined overlay (toggling personal notes ON alongside commentary from Spaces menu)
   const overlaidWithPersonal = step(openedSolo, { _tag: "TogglePrimaryOverlay" }).model;
   assert(
     overlaidWithPersonal.primaryEnabled &&
@@ -2548,8 +2593,8 @@ assert(
   );
   const overlayReaderJson = JSON.stringify(App.view(overlaidWithPersonal, {}));
   assert(
-    overlayReaderJson.includes("leaf-switcher-bar") && overlayReaderJson.includes("Merged (2)"),
-    "Reader switcher bar displays Merged (2) when joined with personal notes",
+    !overlayReaderJson.includes("leaf-switcher-bar") && overlayReaderJson.includes("is-alt-space"),
+    "Reader renders zero top switcher bar even when overlaid, keeping Spaces exclusively on the Interleaf pill icon",
   );
 
   // Clicking Raw (</>) with multiple .leaf files toggled ON renders ONE merged .leaf file with preserved blame
@@ -2559,7 +2604,6 @@ assert(
     mergedRawJson.includes("My personal study reflection.") &&
       mergedRawJson.includes("Geneva note on no condemnation.") &&
       mergedRawJson.includes("source:geneva") &&
-      mergedRawJson.includes("Merged (2) · read-only") &&
       mergedRawModel.source === personalStudySrc,
     "Raw view with multiple .leaf files toggled on renders one ephemeral merged .leaf preserving source:geneva blame",
   );
@@ -2603,12 +2647,8 @@ assert(
   );
   const backPersonalReaderJson = JSON.stringify(App.view(backToPersonal, {}));
   assert(
-    !backPersonalReaderJson.includes("leaf-switcher-bar"),
-    "When reading personal study.leaf solo (even with optional files downloaded), Reader hides leaf-switcher-bar so personal note-taking stays uncluttered",
-  );
-  assert(
-    soloReaderJson.includes("leaf-dismiss-btn"),
-    "When an optional external .leaf file is active in Reader, the switcher bar includes a 1-tap dismiss control back to My notes",
+    !backPersonalReaderJson.includes("leaf-switcher-bar") && !backPersonalReaderJson.includes("is-alt-space"),
+    "Returning to personal study.leaf solo renders pure Reader with zero switcher bar and standard Interleaf icon",
   );
   const backPersonalRawJson = JSON.stringify(
     App.view({ ...backToPersonal, viewMode: "raw" as const, scriptScope: "chapter" as const }, {}),
@@ -2616,14 +2656,13 @@ assert(
   assert(
     backPersonalRawJson.includes("My personal study reflection.") &&
       !backPersonalRawJson.includes("Geneva note on no condemnation.") &&
-      !backPersonalRawJson.includes("Read-only") &&
       !backPersonalRawJson.includes('"readonly":"true"'),
-    "Switching back to My notes solo restores editable study.leaf in Raw while keeping switcher bar for loaded files",
+    "Switching back to My notes solo restores editable study.leaf in Raw",
   );
   const noLayersJson = JSON.stringify(App.view({ ...backToPersonal, layers: [] }, {}));
   assert(
     !noLayersJson.includes("leaf-switcher-bar"),
-    "When no extra .leaf files are loaded, Reader renders zero extra leaf-switcher-bar chrome",
+    "When no extra .leaf files are loaded, Reader renders zero extra switcher chrome",
   );
 
   // Large .leaf optimization: scoped workspace + 400-line windowed syntax highlighting + Find jump

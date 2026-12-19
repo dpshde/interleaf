@@ -12,6 +12,7 @@ struct PassageSheetView: View {
     @State private var editingNote: NoteArtifact?
     @State private var editingNoteDraft: String = ""
     @State private var expandedTagNoteIds: Set<String> = []
+    @State private var sentArtifactKeys: Set<String> = []
     @State private var expandedStrongsRef: String?
     @State private var selectedCompareDir: XrefDirection? = nil
     @FocusState private var composerFocused: Bool
@@ -398,6 +399,17 @@ struct PassageSheetView: View {
                                     .buttonStyle(.plain)
                                     .accessibilityLabel("Note on link to \(BibleCanon.humanRefLabel(target))")
 
+                                    sendToLeafControl(
+                                        artifactKey: "xref:\(x.id)",
+                                        targets: store.sendTargets(excludingSourceFile: x.sourceFile),
+                                        compact: true,
+                                        palette: p,
+                                        onSend: { targetId in
+                                            store.sendXref(x, toTargetId: targetId)
+                                            sentArtifactKeys.insert("xref:\(x.id):\(targetId)")
+                                        }
+                                    )
+
                                     BlamePillView(
                                         blame: x.blame,
                                         line: x.line,
@@ -479,6 +491,17 @@ struct PassageSheetView: View {
                                     }
                                     .buttonStyle(.plain)
                                     .accessibilityLabel("Note on link to \(BibleCanon.humanRefLabel(x.from))")
+
+                                    sendToLeafControl(
+                                        artifactKey: "inxref:\(x.id)",
+                                        targets: store.sendTargets(excludingSourceFile: x.sourceFile),
+                                        compact: true,
+                                        palette: p,
+                                        onSend: { targetId in
+                                            store.sendXref(x, toTargetId: targetId)
+                                            sentArtifactKeys.insert("inxref:\(x.id):\(targetId)")
+                                        }
+                                    )
 
                                     BlamePillView(
                                         blame: x.blame,
@@ -999,6 +1022,16 @@ struct PassageSheetView: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel("Edit note")
                 }
+                sendToLeafControl(
+                    artifactKey: "lnote:\(note.id)",
+                    targets: store.sendTargets(excludingSourceFile: note.sourceFile),
+                    compact: false,
+                    palette: p,
+                    onSend: { targetId in
+                        store.sendNote(note, toTargetId: targetId)
+                        sentArtifactKeys.insert("lnote:\(note.id):\(targetId)")
+                    }
+                )
                 BlamePillView(
                     blame: note.blame,
                     line: note.line,
@@ -1620,6 +1653,68 @@ struct PassageSheetView: View {
     }
 
     @ViewBuilder
+    private func sendToLeafControl(
+        artifactKey: String,
+        targets: [ReaderStore.SendTargetSpace],
+        compact: Bool,
+        palette p: ThemePalette,
+        onSend: @escaping (String) -> Void
+    ) -> some View {
+        if targets.count == 1, let only = targets.first {
+            let isSent = sentArtifactKeys.contains("\(artifactKey):\(only.id)")
+            Button {
+                onSend(only.id)
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: isSent ? "checkmark" : "paperplane")
+                        .font(.system(size: 11, weight: isSent ? .bold : .medium))
+                    if !compact {
+                        Text(isSent ? "Sent to \(only.name)" : "Send to \(only.name)")
+                            .font(InterleafFonts.ui(11.5, weight: .medium))
+                            .lineLimit(1)
+                    }
+                }
+                .foregroundStyle(isSent ? p.ok : p.accentInk)
+                .padding(.horizontal, compact ? 4 : 6)
+                .frame(height: 24)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(isSent ? "Sent to \(only.name)" : "Send to \(only.name)")
+        } else if targets.count > 1 {
+            let anySent = targets.contains { sentArtifactKeys.contains("\(artifactKey):\($0.id)") }
+            Menu {
+                ForEach(targets) { target in
+                    let isSent = sentArtifactKeys.contains("\(artifactKey):\(target.id)")
+                    Button {
+                        onSend(target.id)
+                    } label: {
+                        Label(
+                            isSent ? "Sent to \(target.name)" : "Send to \(target.name)",
+                            systemImage: isSent ? "checkmark" : "paperplane"
+                        )
+                    }
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: anySent ? "checkmark" : "paperplane")
+                        .font(.system(size: 11, weight: anySent ? .bold : .medium))
+                    if !compact {
+                        Text("Send to…")
+                            .font(InterleafFonts.ui(11.5, weight: .medium))
+                            .lineLimit(1)
+                    }
+                }
+                .foregroundStyle(anySent ? p.ok : p.accentInk)
+                .padding(.horizontal, compact ? 4 : 6)
+                .frame(height: 24)
+                .contentShape(Rectangle())
+            }
+            .accessibilityLabel("Send to another .leaf file")
+        }
+    }
+
+    @ViewBuilder
     private func noteCard(_ note: NoteArtifact, existingLinked: Set<String>, palette p: ThemePalette) -> some View {
         let canEdit = note.sourceFile == nil || note.sourceFile == "study.leaf"
         let isEditing = editingNote?.id == note.id
@@ -1828,6 +1923,16 @@ struct PassageSheetView: View {
                         .buttonStyle(.plain)
                         .accessibilityLabel("Edit note")
                     }
+                    sendToLeafControl(
+                        artifactKey: "note:\(note.id)",
+                        targets: store.sendTargets(excludingSourceFile: note.sourceFile),
+                        compact: false,
+                        palette: p,
+                        onSend: { targetId in
+                            store.sendNote(note, toTargetId: targetId)
+                            sentArtifactKeys.insert("note:\(note.id):\(targetId)")
+                        }
+                    )
                     BlamePillView(
                         blame: note.blame,
                         line: note.line,
