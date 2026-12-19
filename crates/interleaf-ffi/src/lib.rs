@@ -17,7 +17,7 @@ use interleaf_core::{
 };
 use interleaf_import::{
     export_to_csv, export_to_html, export_to_json, export_to_markdown, import_to_leaf,
-    ExportMarkdownOptions, ImportOptions,
+    parse_reference_verses_option, ExportMarkdownOptions, ImportOptions,
 };
 use std::cmp::Ordering;
 use std::ffi::{CStr, CString};
@@ -525,6 +525,7 @@ pub extern "C" fn interleaf_import_to_leaf(input_json: *const c_char) -> *mut c_
             .and_then(|o| o.get("minVotes"))
             .and_then(JsonVal::as_i64)
             .unwrap_or(0),
+        reference_verses: parse_reference_verses_option(opts_val),
     };
     let res = import_to_leaf(content, &opts);
     let mut json = String::with_capacity(res.source.len() + 192);

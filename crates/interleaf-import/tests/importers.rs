@@ -1229,3 +1229,257 @@ append_to_author_name='Homilies on Romans'
     assert!(toml_res.source.contains("[[1KI.19.18]]"));
     assert_clean_idempotent_leaf(&toml_res.source, "patristic-toml");
 }
+
+#[test]
+fn commentary_verse_text_leak_scrubbing() {
+    use std::collections::BTreeMap;
+
+    // 1. Calvin: single-verse ref heading + English/Latin pair, pure bilingual verse entry dropped,
+    //    Harmony multi-verse inline header stripped, and standalone Latin verse dropped.
+    let calvin_json = r#"{
+      "commentary": { "id": "john-calvin", "name": "John Calvin's Commentaries" },
+      "books": [
+        {
+          "id": "ROM",
+          "chapters": [{
+            "number": 4,
+            "content": [{
+              "type": "verse",
+              "number": 13,
+              "text": "Romans 4:13\n\n13. For the promise, that he should be the heir of the world, was not to Abraham, or to his seed, through the law, but through the righteousness of faith.\n\n13. Non enim per Legem promissio Abrahae et semini ejus data est, ut esset haeres mundi; sed per justitiam fidei.\n\n13. For the promise, etc. He now more clearly sets the law and faith in opposition."
+            }]
+          }]
+        },
+        {
+          "id": "EXO",
+          "chapters": [{
+            "number": 20,
+            "content": [{
+              "type": "verse",
+              "number": 8,
+              "text": "Exodus 20:8-11\n\n8. Remember the sabbath day, to keep it holy.\n\n8. Recordare diei Sabbathi, ut sanctifices eum:\n\n9. Six days shalt thou labour, and do all thy work:\n\n9. Sex diebus operaberis et facies universum opus tuum."
+            }]
+          }]
+        },
+        {
+          "id": "MAT",
+          "chapters": [{
+            "number": 1,
+            "content": [{
+              "type": "verse",
+              "number": 1,
+              "text": "Matthew 1:1-17\n\nMatthew 1:1-17\n\nLuke 3:23-38\n\n1. The book of the generation of Jesus Christ. 2. And Abraham begat Isaac. 3. And Judah begat Pharez.\n\n23. Jesus was supposed to be the son of Joseph. 24. Who was the son of Matthat.\n\nAs all are not agreed about these two genealogies, we must examine them carefully."
+            }]
+          }]
+        },
+        {
+          "id": "NUM",
+          "chapters": [{
+            "number": 22,
+            "content": [{
+              "type": "verse",
+              "number": 34,
+              "text": "Dixit igitur Balaam ad angelum Jehovae, Peccavi: non enim sciebam quod tu stares in occursum mei in via."
+            }]
+          }]
+        }
+      ]
+    }"#;
+    let calvin_res = import_to_leaf(calvin_json, &ImportOptions::default());
+    assert_eq!(calvin_res.imported_notes, 2, "Pure bilingual EXO.20.8 and pure Latin NUM.22.34 must be dropped");
+    assert!(calvin_res.source.contains("He now more clearly sets the law and faith in opposition."));
+    assert!(!calvin_res.source.contains("Non enim per Legem"));
+    assert!(!calvin_res.source.contains("[[ROM.4.13]]"));
+    assert!(!calvin_res.source.contains("Recordare diei"));
+    assert!(calvin_res.source.contains("As all are not agreed about these two genealogies"));
+    assert!(!calvin_res.source.contains("The book of the generation of Jesus Christ."));
+    assert!(!calvin_res.source.contains("Dixit igitur Balaam"));
+    assert_clean_idempotent_leaf(&calvin_res.source, "calvin-scrubbed");
+
+    // 2. Geneva: `{i}` multiline verse + `{i}` footnote, single-line `{a} ... (a) ...`, and duplicate `(h) ... (h) ...`
+    let geneva_json = r#"{
+      "commentary": { "id": "geneva", "name": "Geneva Bible Notes" },
+      "books": [{
+        "id": "GEN",
+        "chapters": [
+          {
+            "number": 4,
+            "content": [{
+              "type": "verse",
+              "number": 10,
+              "text": "And he said, What hast thou done? the {i} voice of thy brother's blood crieth unto me from the ground.\n{i} God avenges the wrongs against his saints."
+            }]
+          },
+          {
+            "number": 29,
+            "content": [{
+              "type": "verse",
+              "number": 1,
+              "text": "Then Jacob {a} went on his journey, and came into the land of the people of the east. (a) Or, \"lifted up his feet\"."
+            }]
+          },
+          {
+            "number": 27,
+            "content": [{
+              "type": "verse",
+              "number": 37,
+              "text": "And Isaac answered and said unto Esau, Behold, I have made him (h) thy lord, and all his brethren have I given to him. (h) Meaning the preeminence of the birthright."
+            }]
+          }
+        ]
+      }]
+    }"#;
+    let geneva_res = import_to_leaf(geneva_json, &ImportOptions::default());
+    assert_eq!(geneva_res.imported_notes, 3);
+    assert!(geneva_res.source.contains("(i) God avenges the wrongs against his saints."));
+    assert!(!geneva_res.source.contains("What hast thou done?"));
+    assert!(geneva_res.source.contains("(a) Or, \"lifted up his feet\"."));
+    assert!(!geneva_res.source.contains("Then Jacob"));
+    assert!(geneva_res.source.contains("(h) Meaning the preeminence of the birthright."));
+    assert!(!geneva_res.source.contains("And Isaac answered"));
+    assert_clean_idempotent_leaf(&geneva_res.source, "geneva-scrubbed");
+
+    // 3. Catena Aurea: `Ver 12-15.`, `24.Then`, and bare `9. And, lo` Gospel headers stripped
+    let catena_json = r#"{
+      "commentary": { "id": "catena", "name": "Catena Aurea" },
+      "books": [{
+        "id": "MAT",
+        "chapters": [
+          {
+            "number": 1,
+            "content": [{
+              "type": "verse",
+              "number": 24,
+              "text": "24.Then Joseph being raised from sleep did as the angel of the Lord had bidden him: 25. And knew her not till she had brought forth her first-born Son.\nJerome: From this it is clear that Joseph obeyed immediately."
+            }]
+          },
+          {
+            "number": 2,
+            "content": [{
+              "type": "verse",
+              "number": 9,
+              "text": "9. And, lo, the star, which they saw in the east, went before them.\nPseudo-Chrysostom: This passage shews that the star guided the Magi."
+            }]
+          }
+        ]
+      }]
+    }"#;
+    let catena_res = import_to_leaf(catena_json, &ImportOptions::default());
+    assert_eq!(catena_res.imported_notes, 2);
+    assert!(catena_res.source.contains("@MAT.1.24-25"));
+    assert!(!catena_res.source.contains("Then Joseph being raised"));
+    assert!(!catena_res.source.contains("And, lo, the star"));
+    assert!(catena_res.source.contains("From this it is clear that Joseph obeyed immediately."));
+    assert!(catena_res.source.contains("This passage shews that the star guided the Magi."));
+    assert_clean_idempotent_leaf(&catena_res.source, "catena-scrubbed");
+
+    // 4. Luther: `LUTHER ON ...` + `V.10. <verse>` stripped while commentary preserved
+    let luther_json = r#"{
+      "commentary": { "id": "luther", "name": "Luther's Commentary" },
+      "books": [{
+        "id": "GEN",
+        "chapters": [{
+          "number": 4,
+          "content": [{
+            "type": "verse",
+            "number": 10,
+            "text": "LUTHER ON SIN AND THE FLOOD\nCHAPTER IV.\nV.10. And he said, What hast thou done? The voice of thy brother's blood crieth unto me from the ground.\n162. Cain's sin hath hitherto lain at the door."
+          }]
+        }]
+      }]
+    }"#;
+    let luther_res = import_to_leaf(luther_json, &ImportOptions::default());
+    assert_eq!(luther_res.imported_notes, 1);
+    assert!(luther_res.source.contains("162. Cain's sin hath hitherto lain at the door."));
+    assert!(!luther_res.source.contains("V.10."));
+    assert!(!luther_res.source.contains("What hast thou done?"));
+    assert!(!luther_res.source.contains("LUTHER ON SIN"));
+    assert_clean_idempotent_leaf(&luther_res.source, "luther-scrubbed");
+
+    // 5. Patristic (author-delimited + corpus-matched verse prefix) and JFB pure-verse vs grammatical lemma
+    let mut ref_verses = BTreeMap::new();
+    ref_verses.insert(
+        "ROM.1.1".to_string(),
+        vec!["Paul, a servant of Jesus Christ, called to be an apostle, separated unto the gospel of God,".to_string()],
+    );
+    ref_verses.insert(
+        "MAT.4.20".to_string(),
+        vec!["And they straightway left their nets, and followed him.".to_string()],
+    );
+    ref_verses.insert(
+        "GEN.6.8".to_string(),
+        vec!["But Noah found grace in the eyes of the LORD.".to_string()],
+    );
+
+    let pat_json = r#"{
+      "verses": [{
+        "verse_reference": "ROM 1:1",
+        "book": "rom",
+        "chapter": 1,
+        "verse": 1,
+        "commentaries": [
+          {
+            "author": "Irenaeus of Lyons",
+            "period": "AD202",
+            "content": "Paul, a servant of Jesus Christ, called to be an apostle, separated unto the gospel of God, Irenaeus of Lyons Paul, when writing to the Romans, has explained this very point."
+          },
+          {
+            "author": "George Leo Haydock",
+            "period": "AD1849",
+            "content": "Paul, a servant of Jesus Christ, called to be an apostle, separated unto the gospel of God, Called to be an apostle, or a called apostle."
+          }
+        ]
+      }]
+    }"#;
+    let pat_res = import_to_leaf(
+        pat_json,
+        &ImportOptions {
+            reference_verses: ref_verses.clone(),
+            ..Default::default()
+        },
+    );
+    assert_eq!(pat_res.imported_notes, 2);
+    assert!(!pat_res.source.contains("separated unto the gospel of God"));
+    assert!(pat_res.source.contains("Paul, when writing to the Romans, has explained this very point."));
+    assert!(pat_res.source.contains("Called to be an apostle, or a called apostle."));
+    assert_clean_idempotent_leaf(&pat_res.source, "patristic-scrubbed");
+
+    let jfb_json = r#"{
+      "commentary": { "id": "jamieson-fausset-brown", "name": "Jamieson-Fausset-Brown" },
+      "books": [
+        {
+          "id": "MAT",
+          "chapters": [{
+            "number": 4,
+            "content": [{
+              "type": "verse",
+              "number": 20,
+              "text": "And they straightway left their nets, and followed him."
+            }]
+          }]
+        },
+        {
+          "id": "GEN",
+          "chapters": [{
+            "number": 6,
+            "content": [{
+              "type": "verse",
+              "number": 8,
+              "text": "But Noah found grace in the eyes of the Lord--favor. What an awful state of things!"
+            }]
+          }]
+        }
+      ]
+    }"#;
+    let jfb_res = import_to_leaf(
+        jfb_json,
+        &ImportOptions {
+            reference_verses: ref_verses,
+            ..Default::default()
+        },
+    );
+    assert_eq!(jfb_res.imported_notes, 1, "Pure verse MAT.4.20 must be dropped while grammatical lemma GEN.6.8 is kept");
+    assert!(!jfb_res.source.contains("MAT.4.20"));
+    assert!(jfb_res.source.contains("But Noah found grace in the eyes of the Lord--favor."));
+    assert_clean_idempotent_leaf(&jfb_res.source, "jfb-scrubbed");
+}

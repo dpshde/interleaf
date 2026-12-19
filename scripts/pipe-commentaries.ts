@@ -23,12 +23,61 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import zlib from "node:zlib";
 import { parseRef } from "../src/core/bible";
 import { formatDocument } from "../src/core/format";
+import { decodeIlpackRaw } from "../src/core/ilpack";
 import { importToLeaf, type ImportFormat, type ImportOptions } from "../src/core/importers";
 import { parseDocument } from "../src/core/parser";
 import { getBooksCatalog, initInterleafWasm } from "../src/core/wasm-bridge";
 import { combineDocumentsToSource, type LeafSourceFile } from "../src/core/workspace";
+
+// Cached KJV + BSB canonical verse lookup for Rust's zero-verse-leak commentary scrubber
+let cachedVersesByBook: Map<string, Record<string, string[]>> | null = null;
+let cachedAllVerses: Record<string, string[]> | null = null;
+
+function ensureReferenceVersesLoaded(): void {
+  if (cachedVersesByBook && cachedAllVerses) return;
+  cachedVersesByBook = new Map();
+  cachedAllVerses = {};
+  const packPath = path.resolve(process.cwd(), "public/data/corpus-web.ilpack.br");
+  if (!fs.existsSync(packPath)) return;
+  try {
+    const raw = zlib.brotliDecompressSync(fs.readFileSync(packPath));
+    const decoded = decodeIlpackRaw(new Uint8Array(raw));
+    for (const v of decoded.verses) {
+      const texts: string[] = [];
+      if (v.text.KJV) texts.push(v.text.KJV);
+      if (v.text.BSB) texts.push(v.text.BSB);
+      if (texts.length === 0) continue;
+      cachedAllVerses[v.ref] = texts;
+      let bkMap = cachedVersesByBook.get(v.book);
+      if (!bkMap) {
+        bkMap = {};
+        cachedVersesByBook.set(v.book, bkMap);
+      }
+      bkMap[v.ref] = texts;
+    }
+  } catch {
+    // Fallback cleanly if ilpack isn't present in a standalone checkout
+  }
+}
+
+function getReferenceVersesForBook(bookCode: string): Record<string, string[]> | undefined {
+  ensureReferenceVersesLoaded();
+  return cachedVersesByBook?.get(bookCode.toUpperCase());
+}
+
+function getReferenceVersesForBooks(bookCodes: readonly string[]): Record<string, string[]> | undefined {
+  ensureReferenceVersesLoaded();
+  if (!cachedVersesByBook) return undefined;
+  const out: Record<string, string[]> = {};
+  for (const code of bookCodes) {
+    const m = cachedVersesByBook.get(code.toUpperCase());
+    if (m) Object.assign(out, m);
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
 
 const HELLOAO_BASE = "https://bible.helloao.org";
 const CREEDS_API = "https://api.github.com/repos/NonlinearFruit/Creeds.json/contents/creeds";
@@ -503,6 +552,7 @@ async function runHelloAoPipe(targets: string[], flags: CliFlags): Promise<Expor
             by: flags.by,
             title: `${baseTitle} — ${bk.name}`,
             extraTags: flags.extraTags,
+            referenceVerses: getReferenceVersesForBook(bookCode),
           });
           totalSkipped += res.skipped;
           totalWarnings += res.warnings.length;
@@ -571,6 +621,7 @@ async function runHelloAoPipe(targets: string[], flags: CliFlags): Promise<Expor
             by: flags.by,
             title: `${baseTitle} — ${bk.name || bookCode}`,
             extraTags: flags.extraTags,
+            referenceVerses: getReferenceVersesForBook(bookCode),
           });
           totalSkipped += res.skipped;
           totalWarnings += res.warnings.length;
@@ -593,11 +644,16 @@ async function runHelloAoPipe(targets: string[], flags: CliFlags): Promise<Expor
           );
         }
       } else {
+        const parsedSingle = JSON.parse(rawText) as HelloAoCompleteSimple;
+        const singleBookCodes = (parsedSingle.books ?? [])
+          .map((b) => parseRef(b.id)?.book ?? b.id.toUpperCase())
+          .filter(Boolean);
         const res = importToLeaf(rawText, {
           format: "helloao",
           by: flags.by,
           title: baseTitle,
           extraTags: flags.extraTags,
+          referenceVerses: getReferenceVersesForBooks(singleBookCodes),
         });
         totalSkipped += res.skipped;
         totalWarnings += res.warnings.length;
@@ -766,6 +822,7 @@ async function runUnfoldingWordPipe(targets: string[], flags: CliFlags): Promise
       by: flags.by,
       title: flags.title,
       extraTags: flags.extraTags,
+      referenceVerses: getReferenceVersesForBook(code),
     });
     return { code, url, res };
   });
@@ -931,6 +988,7 @@ async function runPatristicPipe(targets: string[], flags: CliFlags): Promise<Exp
       by: flags.by,
       title: flags.title,
       extraTags: flags.extraTags,
+      referenceVerses: getReferenceVersesForBook(code),
     });
     totalSkipped += res.skipped;
     totalWarnings += res.warnings.length;

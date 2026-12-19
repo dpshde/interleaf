@@ -34,6 +34,7 @@ export interface ImportOptions {
   readonly extraTags?: readonly string[];
   readonly tagFromFilename?: boolean;
   readonly minVotes?: number;
+  readonly referenceVerses?: Readonly<Record<string, readonly string[]>>;
 }
 
 export interface ImportResult {

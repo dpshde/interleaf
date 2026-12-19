@@ -27,6 +27,38 @@ pub struct ImportOptions {
     pub extra_tags: Vec<String>,
     pub tag_from_filename: bool,
     pub min_votes: i64,
+    /// Optional map of canonical verse ref (`"ROM.1.1"`) -> canonical verse texts (`[KJV, BSB]`)
+    /// used to strip full-verse leaks and drop pure-verse notes from imported commentaries.
+    pub reference_verses: BTreeMap<String, Vec<String>>,
+}
+
+/// Parses optional `options.referenceVerses` (`{ "ROM.1.1": ["KJV text", "BSB text"] }`)
+/// symmetrically for both WASM and C-FFI bridges.
+pub fn parse_reference_verses_option(opts_val: Option<&JsonVal>) -> BTreeMap<String, Vec<String>> {
+    let mut map = BTreeMap::new();
+    let Some(rv) = opts_val.and_then(|o| o.get("referenceVerses")) else {
+        return map;
+    };
+    let Some(obj) = rv.as_obj() else {
+        return map;
+    };
+    for (k, v) in obj {
+        if let Some(arr) = v.as_arr() {
+            let texts: Vec<String> = arr
+                .iter()
+                .filter_map(|x| x.as_str().map(str::to_string))
+                .filter(|s| !s.trim().is_empty())
+                .collect();
+            if !texts.is_empty() {
+                map.insert(k.clone(), texts);
+            }
+        } else if let Some(s) = v.as_str() {
+            if !s.trim().is_empty() {
+                map.insert(k.clone(), vec![s.to_string()]);
+            }
+        }
+    }
+    map
 }
 
 #[derive(Debug, Clone)]
@@ -4476,7 +4508,7 @@ pub fn import_to_leaf(content: &str, opts: &ImportOptions) -> ImportResult {
 
     let mut detected_title: Option<String> = None;
     let mut md_meta: Option<MarkdownDocMeta> = None;
-    let (entries, skipped) = match fmt.as_str() {
+    let (mut entries, mut skipped) = match fmt.as_str() {
         "route-bible" => {
             let (e, s, t) = import_route_bible(content, default_style, default_tr.as_deref(), &mut warnings);
             detected_title = t;
@@ -4562,6 +4594,16 @@ pub fn import_to_leaf(content: &str, opts: &ImportOptions) -> ImportResult {
         .map(str::to_string)
         .or_else(|| md_meta.as_ref().and_then(|m| m.by.clone()))
         .unwrap_or_else(|| if fmt == "tsk" { "source:tsk".into() } else { "human:reader".into() });
+
+    if !opts.reference_verses.is_empty() {
+        commentary::scrub_entries_with_reference_verses(
+            &mut entries,
+            &mut skipped,
+            &fmt,
+            Some(header_by.as_str()),
+            &opts.reference_verses,
+        );
+    }
 
     let title = opts.title.clone().or(detected_title).or_else(|| {
         opts.filename.as_deref().map(|f| {

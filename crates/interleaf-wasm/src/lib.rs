@@ -18,7 +18,7 @@ use interleaf_core::{
 use interleaf_import::{
     detect_import_format, export_to_csv, export_to_html, export_to_json, export_to_markdown,
     export_to_obsidian_vault, import_to_leaf, map_color_to_style, normalize_date,
-    normalize_external_ref, ExportMarkdownOptions, ImportOptions,
+    normalize_external_ref, parse_reference_verses_option, ExportMarkdownOptions, ImportOptions,
 };
 use std::alloc::{alloc as std_alloc, dealloc as std_dealloc, Layout};
 use std::cell::{Cell, RefCell};
@@ -572,6 +572,7 @@ pub extern "C" fn wasm_import_to_leaf(ptr: *const u8, len: usize) -> *mut u8 {
             .and_then(|o| o.get("minVotes"))
             .and_then(JsonVal::as_i64)
             .unwrap_or(0),
+        reference_verses: parse_reference_verses_option(opts_val),
     };
 
     let res = import_to_leaf(content, &opts);

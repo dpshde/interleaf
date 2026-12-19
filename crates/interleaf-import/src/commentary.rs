@@ -15,9 +15,9 @@
 use crate::{decode_html_entities, html_to_import_text, MarkdownDocMeta, RawChain, RawEntry};
 use interleaf_core::json::{parse_json, JsonVal};
 use interleaf_core::parser::parse_actor;
-use interleaf_core::refs::{lookup_book, parse_ref, BOOKS};
+use interleaf_core::refs::{expand_ref_to_verses, lookup_book, parse_ref, BOOKS};
 use interleaf_core::workspace::normalize_tag;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 // ---------- Shared slug, text, and reference helpers ----------
 
@@ -703,42 +703,184 @@ fn promote_pericope_ref(
     (default_ref, None)
 }
 
-fn starts_with_geneva_marker(s: &str) -> bool {
+/// Parses a Geneva footnote marker like `(a) `, `(12) `, `{i} `, or `{12} ` at the start of `s`.
+/// Returns `(marker_key, byte_len_including_closing_delim)` (without consuming trailing space).
+fn parse_geneva_marker_token(s: &str) -> Option<(String, usize)> {
     let bytes = s.as_bytes();
-    if bytes.len() < 4 || bytes[0] != b'(' {
-        return false;
+    if bytes.len() < 3 {
+        return None;
+    }
+    let close = match bytes[0] {
+        b'(' => b')',
+        b'{' => b'}',
+        _ => return None,
+    };
+    if bytes[1].is_ascii_lowercase() && bytes.get(2) == Some(&close) {
+        return Some((String::from(bytes[1] as char), 3));
     }
     let mut j = 1usize;
-    if bytes[1].is_ascii_lowercase() && bytes.get(2) == Some(&b')') {
-        return bytes.get(3) == Some(&b' ');
-    }
     while j < bytes.len() && bytes[j].is_ascii_digit() {
         j += 1;
     }
-    j > 1 && j <= 4 && bytes.get(j) == Some(&b')') && bytes.get(j + 1) == Some(&b' ')
+    if j > 1 && j <= 4 && bytes.get(j) == Some(&close) {
+        return Some((s[1..j].to_string(), j + 1));
+    }
+    None
 }
 
-/// Strips redundant printed Geneva Bible verse text when line 1 contains `{1}`/`{a}` markers
-/// and the following text contains `(n)`/`(a)` margin notes, and splits notes cleanly.
+fn starts_with_geneva_marker(s: &str) -> bool {
+    if let Some((_, end)) = parse_geneva_marker_token(s) {
+        return s.as_bytes().get(end) == Some(&b' ');
+    }
+    false
+}
+
+/// Finds the byte offset of the first footnote definition `(x) ` or `{x} ` occurring after an inline
+/// `{x}` verse callout on the same line (e.g., `"Then Jacob {a} went... (a) Or, lifted up..."`).
+fn strip_inline_geneva_verse_prefix(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let len = bytes.len();
+
+    // Case 1: inline `{x}` verse callout followed by `(x) ` or `{x} ` footnote definition
+    let mut i = 0usize;
+    while i < len {
+        if bytes[i] == b'{' {
+            if let Some((key, tok_len)) = parse_geneva_marker_token(&text[i..]) {
+                let search_from = i + tok_len;
+                let mut k = search_from;
+                while k < len {
+                    let at_sep = k == search_from || bytes[k - 1].is_ascii_whitespace();
+                    if at_sep && (bytes[k] == b'(' || bytes[k] == b'{') {
+                        if let Some((k2, t2)) = parse_geneva_marker_token(&text[k..]) {
+                            if k2 == key && bytes.get(k + t2) == Some(&b' ') {
+                                let tail = text[k..].trim();
+                                if !tail.is_empty() {
+                                    return Some(tail.to_string());
+                                }
+                            }
+                        }
+                    }
+                    let ch = text[k..].chars().next().unwrap();
+                    k += ch.len_utf8();
+                }
+                // Also handle mismatched-key footnote definition `(y) ` after a sentence-ending verse
+                let mut m = search_from;
+                while m < len {
+                    let at_sep = m > 1 && bytes[m - 1].is_ascii_whitespace()
+                        && matches!(bytes[m - 2], b'.' | b'?' | b'!' | b':' | b';' | b',' | b'"');
+                    if at_sep && bytes[m] == b'(' {
+                        if let Some((_, t2)) = parse_geneva_marker_token(&text[m..]) {
+                            if bytes.get(m + t2) == Some(&b' ') {
+                                let tail = text[m..].trim();
+                                if !tail.is_empty() {
+                                    return Some(tail.to_string());
+                                }
+                            }
+                        }
+                    }
+                    let ch = text[m..].chars().next().unwrap();
+                    m += ch.len_utf8();
+                }
+                break;
+            }
+        }
+        let ch = text[i..].chars().next().unwrap();
+        i += ch.len_utf8();
+    }
+
+    // Case 2: inline `(x)` inside printed verse text followed later by duplicate `(x) ` footnote
+    // (e.g., `"And Isaac answered... Behold, I have made him (h) thy lord... (h) ..."`).
+    if !starts_with_geneva_marker(text.trim_start()) {
+        let mut p = 0usize;
+        while p < len {
+            let at_sep = p == 0 || bytes[p - 1].is_ascii_whitespace();
+            if at_sep && bytes[p] == b'(' {
+                if let Some((key, tok_len)) = parse_geneva_marker_token(&text[p..]) {
+                    if bytes.get(p + tok_len) == Some(&b' ') {
+                        let mut q = p + tok_len + 1;
+                        while q < len {
+                            let sep2 = bytes[q - 1].is_ascii_whitespace();
+                            if sep2 && bytes[q] == b'(' {
+                                if let Some((k2, t2)) = parse_geneva_marker_token(&text[q..]) {
+                                    if k2 == key && q > p + 12 && bytes.get(q + t2) == Some(&b' ') {
+                                        let tail = text[q..].trim();
+                                        if !tail.is_empty() {
+                                            return Some(tail.to_string());
+                                        }
+                                    }
+                                }
+                            }
+                            let ch = text[q..].chars().next().unwrap();
+                            q += ch.len_utf8();
+                        }
+                        break;
+                    }
+                }
+            }
+            let ch = text[p..].chars().next().unwrap();
+            p += ch.len_utf8();
+        }
+    }
+
+    None
+}
+
+/// Normalizes `{x} ` footnote markers inside Geneva note bodies to `(x) ` for consistent formatting.
+fn normalize_geneva_brace_markers(s: &str) -> String {
+    if !s.contains('{') {
+        return s.to_string();
+    }
+    let bytes = s.as_bytes();
+    let len = bytes.len();
+    let mut out = String::with_capacity(len);
+    let mut i = 0usize;
+    while i < len {
+        let at_sep = i == 0 || bytes[i - 1].is_ascii_whitespace();
+        if at_sep && bytes[i] == b'{' {
+            if let Some((key, tok_len)) = parse_geneva_marker_token(&s[i..]) {
+                if bytes.get(i + tok_len) == Some(&b' ') {
+                    out.push('(');
+                    out.push_str(&key);
+                    out.push(')');
+                    i += tok_len;
+                    continue;
+                }
+            }
+        }
+        let ch = s[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// Strips redundant printed Geneva Bible verse text (multiline `{1}`/`{a}` headers, curly-brace
+/// `{a}` footnotes, inline single-line `{a} ... (a) ...`, and duplicate `(a) ... (a) ...`
+/// verse headers), and splits notes cleanly onto readable outline items.
 fn clean_geneva_note(text: &str) -> String {
     let mut lines = text.lines();
     let first = lines.next().unwrap_or("").trim();
     let rest: Vec<&str> = lines.collect();
-    if rest.is_empty() {
-        return text.to_string();
-    }
-    let body = rest.join("\n").trim().to_string();
-    let first_looks_like_verse = first.contains('{') && first.contains('}');
-    let body_has_markers = starts_with_geneva_marker(&body)
-        || body.lines().any(|l| starts_with_geneva_marker(l.trim_start()));
-    let working = if first_looks_like_verse && body_has_markers {
-        body
-    } else {
-        text.to_string()
-    };
+    let mut working = text.to_string();
 
+    if !rest.is_empty() {
+        let body = rest.join("\n").trim().to_string();
+        let first_has_brace = first.contains('{') && first.contains('}');
+        let first_starts_marker = starts_with_geneva_marker(first);
+        let body_has_markers = starts_with_geneva_marker(&body)
+            || body.lines().any(|l| starts_with_geneva_marker(l.trim_start()));
+        if (first_has_brace || !first_starts_marker) && body_has_markers {
+            working = body;
+        }
+    }
+
+    if let Some(stripped) = strip_inline_geneva_verse_prefix(&working) {
+        working = stripped;
+    }
+
+    let normalized = normalize_geneva_brace_markers(&working);
     // Put each `(1) ` / `(2) ` / `(a) ` footnote marker onto its own readable outline item
-    split_geneva_markers(&working)
+    split_geneva_markers(&normalized)
 }
 
 fn split_geneva_markers(s: &str) -> String {
@@ -785,51 +927,255 @@ fn split_geneva_markers(s: &str) -> String {
     }
 }
 
-/// Strips redundant KJV + Latin quoted verse header blocks from Calvin's Commentaries
-/// (`john-calvin`) while preserving all exegetical prose.
-fn clean_calvin_note(text: &str, heading_len: Option<usize>) -> String {
+/// Returns true if a short paragraph is purely a Bible reference heading such as
+/// `"Romans 4:13"`, `"Matthew 1:1-17"`, `"Luke 3:23-38"`, `"Exodus 12:15, 19"`, or `"Exodus 13:1, 2, 16-Nov"`.
+fn is_calvin_ref_heading(p: &str) -> bool {
+    let t = p.trim();
+    if t.is_empty() || t.len() > 72 || t.contains('\n') {
+        return false;
+    }
+    if parse_flexible_ref(t, None, None).is_some() {
+        return true;
+    }
+    // Check `<Book> <digits>:<digits>...` list headings (`Exodus 12:15, 19`, `Exodus 13:1, 2, 16-Nov`)
+    if let Some((_, rest)) = split_book_prefix(t) {
+        let rest_t = rest.trim();
+        let has_colon_digit = rest_t.contains(':') && rest_t.chars().next().is_some_and(|c| c.is_ascii_digit());
+        if has_colon_digit {
+            let prose_words = rest_t
+                .split(|c: char| !c.is_ascii_alphabetic())
+                .filter(|w| w.len() >= 4)
+                .count();
+            if prose_words == 0 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Strips a leading self-reference prefix like `"Exodus 20:3 "` or `"Exodus 20:7."`
+/// (or a parallel Harmony ref like `"Deuteronomy 14:21 "`) from the start of a Calvin paragraph.
+fn strip_leading_book_ref_prefix<'a>(p: &'a str, _book: &str, _chapter: u16) -> &'a str {
+    let t = p.trim_start();
+    let Some((raw_bk, rest)) = split_book_prefix(t) else {
+        return p;
+    };
+    if resolve_book_code(raw_bk).is_none() {
+        return p;
+    }
+    let r = rest.trim_start();
+    let bytes = r.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        i += 1;
+    }
+    if i == 0 || i >= bytes.len() || bytes[i] != b':' {
+        return p;
+    }
+    i += 1;
+    let v_start = i;
+    while i < bytes.len()
+        && (bytes[i].is_ascii_digit() || matches!(bytes[i], b'-' | b',' | b'.' | b';'))
+    {
+        i += 1;
+    }
+    if i == v_start {
+        return p;
+    }
+    // Allow either whitespace (`Exodus 20:3 Thou...`) or dot-joined (`Exodus 20:7.Thou...`)
+    let had_dot_end = bytes[i - 1] == b'.';
+    if i >= bytes.len() || (!bytes[i].is_ascii_whitespace() && !had_dot_end) {
+        return p;
+    }
+    let rem = r[i..].trim_start();
+    if rem.len() >= 10 {
+        rem
+    } else {
+        p
+    }
+}
+
+/// Detects Latin Scripture paragraphs (Calvin's Latin translations in HelloAO `john-calvin`).
+fn looks_like_latin_verse(s: &str) -> bool {
+    let mut total = 0usize;
+    let mut latin = 0usize;
+    let mut english = 0usize;
+    for raw_w in s.split(|c: char| !c.is_ascii_alphabetic()) {
+        if raw_w.is_empty() {
+            continue;
+        }
+        total += 1;
+        let w = raw_w.to_ascii_lowercase();
+        match w.as_str() {
+            "et" | "enim" | "autem" | "igitur" | "quod" | "quia" | "non" | "est" | "sunt"
+            | "sed" | "cum" | "ad" | "ex" | "per" | "ut" | "qui" | "quae" | "quem" | "quos"
+            | "eum" | "eos" | "ejus" | "suum" | "suam" | "suis" | "dixit" | "loquutus"
+            | "jehova" | "jehovae" | "dominus" | "domini" | "deus" | "dei" | "terra"
+            | "terrae" | "filii" | "mosen" | "dicendo" | "ergo" | "tibi" | "mihi" | "vobis"
+            | "vestris" | "omnes" | "omnia" | "neque" | "quoniam" | "propterea" | "facies"
+            | "sabbathi" | "legem" | "fidei" | "peccavi" | "angelum" | "populum" | "manum"
+            | "vestram" | "habitatores" | "dies" | "septimus" | "fecit" | "coelum" | "mare"
+            | "nomen" | "vanum" | "mensis" | "iste" | "fermentum" | "comederit" | "primus"
+            | "secundum" | "domum" | "patrum" | "agnum" | "praeter" | "spem" | "credidit" => {
+                latin += 1;
+            }
+            "the" | "and" | "that" | "with" | "this" | "from" | "which" | "have" | "they"
+            | "were" | "their" | "would" | "should" | "there" | "shall" | "unto" | "therefore"
+            | "because" | "however" | "though" | "through" | "against" | "before" | "between" => {
+                english += 1;
+            }
+            _ => {}
+        }
+    }
+    total >= 4 && latin >= 2 && latin * 100 >= total * 25 && english * 100 < total * 12
+}
+
+/// Detects Harmony-of-the-Gospels inline multi-verse blocks like
+/// `"1. The book of the generation... 2. And Abraham... 3. And Judah..."`.
+fn looks_like_inline_multi_verse_para(p: &str, strict_two_transitions: bool) -> bool {
+    let Some(first_v) = leading_numbered_prefix(p) else {
+        return false;
+    };
+    let next1 = format!("{}. ", first_v + 1);
+    if !p.contains(&next1) {
+        return false;
+    }
+    if !strict_two_transitions {
+        return true;
+    }
+    let next2 = format!("{}. ", first_v + 2);
+    p.contains(&next2)
+}
+
+/// Strips redundant reference headings, KJV + Latin quoted verse header blocks, Harmony
+/// multi-verse Scripture headers, and pure-Scripture entries from Calvin's Commentaries
+/// (`john-calvin`) while preserving 100% of Calvin's exegetical prose.
+fn clean_calvin_note(text: &str, book: &str, chapter: u16, _verse: u16, heading_len: Option<usize>) -> String {
     let body = match heading_len {
         Some(n) if n < text.len() => text[n..].trim(),
         _ => text.trim(),
     };
 
-    // In HelloAO's `john-calvin`, pericopes often print alternating English + Latin verses:
-    //   1. There is therefore now...
-    //   1. Nulla igitur condemnatio...
-    //   2. For the law...
-    //   2. Lex enim Spiritus...
-    //   1. There is then, etc. After having described...
-    // Detect when numbered verse `1.` restarts after at least 2 alternating verse paragraphs.
-    let paras: Vec<&str> = body.split("\n\n").map(str::trim).filter(|p| !p.is_empty()).collect();
-    if paras.len() >= 3 {
-        let p0_num = leading_numbered_prefix(paras[0]);
-        let p1_num = leading_numbered_prefix(paras[1]);
-        if let Some(first_v) = p0_num {
-            // Unmistakable English + Latin verse pair header (e.g. `1. English...` / `1. Latin...`)
-            let has_bilingual_pair = p1_num == Some(first_v);
-            let mut restart_idx: Option<usize> = None;
-            for (idx, p) in paras.iter().enumerate().skip(2) {
-                match leading_numbered_prefix(p) {
-                    Some(num) if num == first_v => {
-                        if leading_numbered_prefix(paras[idx - 1]).is_some() {
-                            restart_idx = Some(idx);
-                            break;
+    let mut paras: Vec<&str> = body.split("\n\n").map(str::trim).filter(|p| !p.is_empty()).collect();
+    if paras.is_empty() {
+        return String::new();
+    }
+
+    let mut stripped_heading = heading_len.is_some();
+
+    // Loop cleanly to peel stacked Harmony-of-the-Law / Harmony-of-the-Gospels headers:
+    // e.g. Exodus 20:13 -> 13. Eng / 13. Lat -> Deuteronomy 5:17 -> 17. Eng / 17. Lat -> commentary!
+    for _ in 0..8 {
+        if paras.is_empty() {
+            return String::new();
+        }
+        let mut progressed = false;
+
+        // 1. Strip consecutive leading reference-heading paragraphs (`Romans 4:13`, `Deuteronomy 5:17`, etc.)
+        let mut start = 0usize;
+        while start < paras.len() && is_calvin_ref_heading(paras[start]) {
+            start += 1;
+            stripped_heading = true;
+        }
+        if start > 0 {
+            if start >= paras.len() {
+                return String::new();
+            }
+            paras = paras[start..].to_vec();
+            progressed = true;
+        }
+
+        // 2. Strip inline leading book-ref prefix on paras[0] (`Deuteronomy 14:21 21. ...`, `Exodus 20:7.Thou...`)
+        let stripped_first = strip_leading_book_ref_prefix(paras[0], book, chapter);
+        if stripped_first.len() < paras[0].len() {
+            paras[0] = stripped_first;
+            stripped_heading = true;
+            progressed = true;
+        }
+
+        // 3. Strip Harmony inline multi-verse Scripture paragraphs (`1. The book... 2. And Abraham...`)
+        let mut idx = 0usize;
+        while idx < paras.len() && looks_like_inline_multi_verse_para(paras[idx], !stripped_heading) {
+            idx += 1;
+        }
+        if idx > 0 {
+            if idx >= paras.len() {
+                return String::new();
+            }
+            paras = paras[idx..].to_vec();
+            progressed = true;
+        }
+
+        // 4. Strip alternating English + Latin bilingual verse header pairs:
+        //    13. For the promise... / 13. Non enim... / ...
+        if paras.len() >= 2 {
+            let p0_num = leading_calvin_verse_num(paras[0]);
+            let p1_num = leading_calvin_verse_num(paras[1]);
+            let is_bilingual_start = match (p0_num, p1_num) {
+                (Some(v0), Some(v1)) if v0 == v1 => true,
+                (Some(_), _) if looks_like_latin_verse(paras[1]) => true,
+                _ => false,
+            };
+            if is_bilingual_start {
+                let mut cur = 0usize;
+                let mut last_pair_v: Option<u16> = None;
+                while cur + 1 < paras.len() {
+                    let n0 = leading_calvin_verse_num(paras[cur]);
+                    let n1 = leading_calvin_verse_num(paras[cur + 1]);
+                    let pair_match = match (n0, n1) {
+                        (Some(a), Some(b)) if a == b => {
+                            if let Some(prev) = last_pair_v {
+                                a > prev && a <= prev + 3
+                            } else {
+                                true
+                            }
                         }
-                    }
-                    None if has_bilingual_pair => {
-                        restart_idx = Some(idx);
+                        (Some(a), _) if looks_like_latin_verse(paras[cur + 1]) => {
+                            if let Some(prev) = last_pair_v {
+                                a > prev && a <= prev + 3
+                            } else {
+                                true
+                            }
+                        }
+                        _ => false,
+                    };
+                    if pair_match {
+                        last_pair_v = n0;
+                        cur += 2;
+                    } else {
                         break;
                     }
-                    _ => {}
+                }
+                if cur >= paras.len() {
+                    return String::new();
+                }
+                if cur > 0 {
+                    paras = paras[cur..].to_vec();
+                    progressed = true;
                 }
             }
-            if let Some(start) = restart_idx {
-                return paras[start..].join("\n\n");
+        }
+
+        // 5. Strip any remaining leading pure-Latin verse paragraphs (e.g., NUM.22.34)
+        let mut lat_idx = 0usize;
+        while lat_idx < paras.len() && looks_like_latin_verse(paras[lat_idx]) {
+            lat_idx += 1;
+        }
+        if lat_idx > 0 {
+            if lat_idx >= paras.len() {
+                return String::new();
             }
+            paras = paras[lat_idx..].to_vec();
+            progressed = true;
+        }
+
+        if !progressed {
+            break;
         }
     }
 
-    body.to_string()
+    paras.join("\n\n")
 }
 
 fn leading_numbered_prefix(s: &str) -> Option<u16> {
@@ -844,6 +1190,94 @@ fn leading_numbered_prefix(s: &str) -> Option<u16> {
     } else {
         None
     }
+}
+
+/// Like `leading_numbered_prefix`, also accepting `"3 And Moses..."` (missing period) in Calvin verse headers.
+fn leading_calvin_verse_num(s: &str) -> Option<u16> {
+    if let Some(v) = leading_numbered_prefix(s) {
+        return Some(v);
+    }
+    let trimmed = s.trim_start();
+    let digits: String = trimmed.chars().take_while(|c| c.is_ascii_digit()).collect();
+    if digits.is_empty() || digits.len() > 3 {
+        return None;
+    }
+    let after = &trimmed[digits.len()..];
+    let bytes = after.as_bytes();
+    if bytes.len() >= 2 && bytes[0] == b' ' && bytes[1].is_ascii_uppercase() {
+        digits.parse::<u16>().ok()
+    } else {
+        None
+    }
+}
+
+/// Strips Luther's printed Scripture lines (`V.10. ...`, `V.8a. ...`, `Verse 10. ...`) and
+/// SWORD module book/chapter boilerplate headers (`LUTHER ON ...`, `COMMENTARY ON ...`, `CHAPTER IV.`).
+fn clean_luther_note(text: &str) -> String {
+    let mut out_lines: Vec<&str> = Vec::new();
+    let mut has_prose = false;
+
+    for raw_line in text.lines() {
+        let t = raw_line.trim();
+        if t.is_empty() {
+            if !out_lines.is_empty() && !out_lines.last().unwrap().is_empty() {
+                out_lines.push("");
+            }
+            continue;
+        }
+        // Strip boilerplate book/chapter titles
+        let up = t.to_ascii_uppercase();
+        if up.starts_with("LUTHER ON ")
+            || up.starts_with("COMMENTARY ON ")
+            || (up.starts_with("CHAPTER ") && t.len() <= 24)
+        {
+            continue;
+        }
+        // Strip printed verse header lines: "V.10. ...", "V.8a. ...", "v. 10. ...", "Verse 10. ..."
+        if is_luther_verse_line(t) {
+            continue;
+        }
+        out_lines.push(t);
+        if t.len() >= 24 && !t.chars().all(|c| !c.is_ascii_lowercase()) {
+            has_prose = true;
+        }
+    }
+
+    if !has_prose {
+        return String::new();
+    }
+    out_lines.join("\n").trim().to_string()
+}
+
+fn is_luther_verse_line(line: &str) -> bool {
+    let rest = if let Some(r) = strip_prefix_ci(line, "verse ") {
+        r
+    } else if let Some(r) = strip_prefix_ci(line, "v.") {
+        r.trim_start()
+    } else if let Some(r) = strip_prefix_ci(line, "ver.") {
+        r.trim_start()
+    } else {
+        return false;
+    };
+    let bytes = rest.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        i += 1;
+    }
+    if i == 0 || i > 3 {
+        return false;
+    }
+    // Optional sub-verse letter (`8a`, `12b`) or range (`10-12`)
+    while i < bytes.len()
+        && (bytes[i].is_ascii_lowercase() || bytes[i] == b'-' || bytes[i].is_ascii_digit())
+    {
+        i += 1;
+    }
+    i < bytes.len()
+        && bytes[i] == b'.'
+        && bytes
+            .get(i + 1)
+            .is_some_and(|b| b.is_ascii_whitespace() || b.is_ascii_uppercase())
 }
 
 /// Maps abbreviated Church Father labels from Aquinas's *Catena Aurea* to canonical actor slugs.
@@ -900,7 +1334,42 @@ fn map_catena_father_actor(prefix: &str) -> Option<String> {
     Some(format!("source:{canonical}"))
 }
 
-/// Parses an Aquinas *Catena Aurea* verse entry into per-Father `RawEntry` notes.
+fn is_catena_father_line(line: &str) -> bool {
+    line.split_once(':')
+        .and_then(|(prefix, _)| map_catena_father_actor(prefix))
+        .is_some()
+}
+
+fn is_catena_verse_header_line(line: &str, start_verse: u16) -> bool {
+    let t = line.trim();
+    if t.is_empty() || is_catena_father_line(t) {
+        return false;
+    }
+    if strip_prefix_ci(t, "ver.").is_some()
+        || strip_prefix_ci(t, "ver ").is_some()
+        || strip_prefix_ci(t, "v.").is_some()
+        || strip_prefix_ci(t, "v ").is_some()
+    {
+        return true;
+    }
+    // Bare verse-numbered Gospel header (`1. Now when Jesus...`, `24.Then Joseph...`, `9. And, lo...`)
+    let bytes = t.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        i += 1;
+    }
+    if i > 0 && i <= 3 && i < bytes.len() && bytes[i] == b'.' {
+        if let Ok(v) = t[..i].parse::<u16>() {
+            if v == start_verse || (v > 0 && v <= start_verse.saturating_add(12)) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Parses an Aquinas *Catena Aurea* verse entry into per-Father `RawEntry` notes,
+/// stripping ALL leading Gospel verse header lines (`Ver. 1.`, `Ver 12-15.`, `1. Now...`, `24.Then...`).
 fn parse_catena_entries(
     book: &str,
     chapter: u16,
@@ -913,24 +1382,31 @@ fn parse_catena_entries(
         return;
     }
 
-    // Detect Gospel verse span from leading "Ver. 1. ... 2. ... 3. ..."
-    let mut target_ref = format!("{book}.{chapter}.{verse}");
-    let mut body_lines: Vec<&str> = Vec::new();
-    for (idx, line) in cleaned.lines().enumerate() {
-        let t = line.trim();
-        if idx == 0 && (t.starts_with("Ver. ") || t.starts_with("Ver.") || t.starts_with("v. ")) {
-            // Check highest verse number quoted in the header line (e.g., "...2. And...3. Blessed...")
-            if let Some(max_v) = detect_catena_header_end_verse(t, verse) {
-                let cand = format!("{book}.{chapter}.{verse}-{max_v}");
-                if let Some(p) = parse_ref(&cand) {
-                    target_ref = p.canonical;
-                }
-            }
-            continue;
-        }
-        body_lines.push(t);
+    let raw_lines: Vec<&str> = cleaned.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    if raw_lines.is_empty() {
+        return;
     }
 
+    // Detect Gospel verse span from leading verse-header line(s) and strip them cleanly
+    let mut target_ref = format!("{book}.{chapter}.{verse}");
+    let mut max_end_v = verse;
+    let mut start_idx = 0usize;
+    while start_idx < raw_lines.len() && is_catena_verse_header_line(raw_lines[start_idx], max_end_v) {
+        if let Some(end_v) = detect_catena_header_end_verse(raw_lines[start_idx], max_end_v) {
+            if end_v > max_end_v {
+                max_end_v = end_v;
+            }
+        }
+        start_idx += 1;
+    }
+    if max_end_v > verse {
+        let cand = format!("{book}.{chapter}.{verse}-{max_end_v}");
+        if let Some(p) = parse_ref(&cand) {
+            target_ref = p.canonical;
+        }
+    }
+
+    let body_lines = &raw_lines[start_idx..];
     if body_lines.is_empty() {
         return;
     }
@@ -957,10 +1433,7 @@ fn parse_catena_entries(
         *actor = None;
     };
 
-    for line in body_lines {
-        if line.is_empty() {
-            continue;
-        }
+    for &line in body_lines {
         if let Some((prefix, rest)) = line.split_once(':') {
             if let Some(actor) = map_catena_father_actor(prefix) {
                 flush_cur(&mut cur_actor, &mut cur_buf, out);
@@ -986,6 +1459,24 @@ fn parse_catena_entries(
 
 fn detect_catena_header_end_verse(header: &str, start_verse: u16) -> Option<u16> {
     let mut best = start_verse;
+    // Check explicit range `Ver 12-15.` / `Ver. 12-15.`
+    let norm_hdr = header.replace(['\u{2013}', '\u{2014}'], "-");
+    if let Some(after_ver) = strip_prefix_ci(&norm_hdr, "ver.")
+        .or_else(|| strip_prefix_ci(&norm_hdr, "ver "))
+        .or_else(|| strip_prefix_ci(&norm_hdr, "v."))
+    {
+        let trimmed = after_ver.trim_start();
+        let d1: String = trimmed.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if let Some(rest) = trimmed[d1.len()..].strip_prefix('-') {
+            let d2: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+            if let Ok(end_v) = d2.parse::<u16>() {
+                if end_v > best {
+                    best = end_v;
+                }
+            }
+        }
+    }
+
     let bytes = header.as_bytes();
     let len = bytes.len();
     let mut i = 0usize;
@@ -995,7 +1486,12 @@ fn detect_catena_header_end_verse(header: &str, start_verse: u16) -> Option<u16>
             while i < len && bytes[i].is_ascii_digit() {
                 i += 1;
             }
-            if i < len && bytes[i] == b'.' && i + 1 < len && bytes[i + 1] == b' ' {
+            // Match `2. Saying`, `24.Then`, `...Jerusalem.2. Saying`
+            if i < len
+                && bytes[i] == b'.'
+                && i + 1 < len
+                && (bytes[i + 1] == b' ' || bytes[i + 1].is_ascii_uppercase())
+            {
                 if let Ok(v) = header[s..i].parse::<u16>() {
                     if v == best + 1 {
                         best = v;
@@ -1206,6 +1702,7 @@ fn process_helloao_chapter(
     let is_catena = id_low == "catena";
     let is_geneva = id_low == "geneva";
     let is_calvin = id_low.contains("calvin");
+    let is_luther = id_low == "luther";
 
     let Some(items) = ch_obj.get("content").and_then(JsonVal::as_arr) else {
         return;
@@ -1279,10 +1776,16 @@ fn process_helloao_chapter(
         let body = if is_geneva {
             clean_geneva_note(&cleaned)
         } else if is_calvin {
-            clean_calvin_note(&cleaned, heading_len)
+            clean_calvin_note(&cleaned, book_code, chapter_num, v_num, heading_len)
+        } else if is_luther {
+            clean_luther_note(&cleaned)
         } else {
             cleaned
         };
+
+        if body.trim().is_empty() {
+            continue;
+        }
 
         let linked = link_inline_refs(&body);
         if linked.trim().is_empty() {
@@ -2085,6 +2588,37 @@ fn resolve_patristic_ref(obj: &JsonVal) -> Option<String> {
     parse_ref(&cand).map(|p| p.canonical)
 }
 
+/// Strips scraped `<verse text> <Author Name> ` prefixes from `neuu-org/bible-commentaries-dataset`
+/// (e.g., `"Paul, a servant..., Irenaeus of Lyons Paul, when writing..."` -> `"Paul, when writing..."`).
+fn clean_patristic_body(author: &str, text: &str) -> String {
+    let auth = author.trim();
+    if auth.len() >= 4 {
+        let low_text = text.to_ascii_lowercase();
+        let low_auth = auth.to_ascii_lowercase();
+        let mut search_cap = low_text.len().min(520);
+        while search_cap > 0 && !low_text.is_char_boundary(search_cap) {
+            search_cap -= 1;
+        }
+        if let Some(pos) = low_text[..search_cap].find(&low_auth) {
+            if pos >= 20 {
+                let before = text[..pos].trim_end();
+                let after_start = pos + auth.len();
+                if before.ends_with(|c: char| matches!(c, ',' | ';' | ':' | '.' | '?' | '!'))
+                    && after_start < text.len()
+                    && text.is_char_boundary(after_start)
+                    && text[after_start..].starts_with(char::is_whitespace)
+                {
+                    let rem = text[after_start..].trim();
+                    if rem.len() >= 12 {
+                        return rem.to_string();
+                    }
+                }
+            }
+        }
+    }
+    text.to_string()
+}
+
 fn push_patristic_item(
     canon_ref: &str,
     author: &str,
@@ -2093,7 +2627,8 @@ fn push_patristic_item(
     raw_body: &str,
     entries: &mut Vec<RawEntry>,
 ) {
-    let cleaned = clean_prose(raw_body);
+    let cleaned_raw = clean_prose(raw_body);
+    let cleaned = clean_patristic_body(author, &cleaned_raw);
     if cleaned.is_empty() {
         return;
     }
@@ -2380,4 +2915,310 @@ pub(crate) fn import_patristic(
     }
 
     (entries, skipped, meta)
+}
+
+// ---------- 5. Corpus-Backed Verse-Text Leak Scrubber ----------
+
+struct WordSpan {
+    norm: String,
+    end: usize,
+}
+
+fn canonicalize_verse_word(raw: &str) -> String {
+    let low = raw.to_ascii_lowercase();
+    match low.as_str() {
+        "ye" | "thee" | "thou" => "you".into(),
+        "thy" | "thine" => "your".into(),
+        "hath" => "has".into(),
+        "doth" => "does".into(),
+        "shalt" => "shall".into(),
+        "wilt" => "will".into(),
+        "spake" => "spoke".into(),
+        "unto" => "to".into(),
+        "saith" => "says".into(),
+        "shewed" => "showed".into(),
+        "shew" => "show".into(),
+        "worshipped" => "worshiped".into(),
+        "descendants" | "offspring" => "seed".into(),
+        "judaea" => "judea".into(),
+        "saviour" => "savior".into(),
+        "honour" => "honor".into(),
+        "favour" => "favor".into(),
+        "labour" => "labor".into(),
+        "colour" => "color".into(),
+        "jehovah" => "lord".into(),
+        "who" | "which" => "that".into(),
+        _ => low,
+    }
+}
+
+fn tokenize_words_with_spans(s: &str) -> Vec<WordSpan> {
+    let mut out = Vec::new();
+    let mut start: Option<usize> = None;
+    for (idx, ch) in s.char_indices() {
+        if ch.is_alphanumeric() {
+            if start.is_none() {
+                start = Some(idx);
+            }
+        } else if let Some(st) = start.take() {
+            out.push(WordSpan {
+                norm: canonicalize_verse_word(&s[st..idx]),
+                end: idx,
+            });
+        }
+    }
+    if let Some(st) = start {
+        out.push(WordSpan {
+            norm: canonicalize_verse_word(&s[st..]),
+            end: s.len(),
+        });
+    }
+    out
+}
+
+fn tokenize_verse_words(s: &str) -> Vec<String> {
+    tokenize_words_with_spans(s)
+        .into_iter()
+        .map(|w| w.norm)
+        .collect()
+}
+
+/// Aligns the start of `note_words` against a full canonical verse (`verse_words`, >= 5 words),
+/// tolerating minor KJV/modern translation differences (`hath`/`has`, `seed`/`descendants`,
+/// 1-word substitutions/insertions). Returns the next word index in `note_words` right after
+/// the matched verse when >= 78% of the verse aligns through its final words.
+fn match_leading_full_verse(note_words: &[WordSpan], verse_words: &[String]) -> Option<usize> {
+    let vlen = verse_words.len();
+    if vlen < 5 || note_words.len() < vlen.saturating_sub(2) {
+        return None;
+    }
+
+    // Allow optional leading verse marker (`13`, `v 13`, `ver 13`, `verse 13`)
+    let mut ni = 0usize;
+    if ni < note_words.len()
+        && matches!(note_words[ni].norm.as_str(), "v" | "ver" | "verse")
+        && ni + 1 < note_words.len()
+        && note_words[ni + 1].norm.chars().all(|c| c.is_ascii_digit())
+    {
+        ni += 2;
+    } else if ni < note_words.len()
+        && note_words[ni].norm.chars().all(|c| c.is_ascii_digit())
+        && note_words[ni].norm.len() <= 3
+    {
+        ni += 1;
+    }
+    if ni >= note_words.len() {
+        return None;
+    }
+
+    let mut vi = 0usize;
+    let mut matched = 0usize;
+    let mut misses = 0usize;
+    let max_misses = (vlen / 4).max(2);
+
+    while vi < vlen && ni < note_words.len() {
+        if note_words[ni].norm == verse_words[vi] {
+            matched += 1;
+            ni += 1;
+            vi += 1;
+            continue;
+        }
+        // 1-for-1 substitution where next token re-syncs
+        if vi + 1 < vlen
+            && ni + 1 < note_words.len()
+            && note_words[ni + 1].norm == verse_words[vi + 1]
+        {
+            misses += 1;
+            if misses > max_misses {
+                return None;
+            }
+            ni += 1;
+            vi += 1;
+            continue;
+        }
+        // Small lookahead (1..=2) in note (extra word / inline translator bracket)
+        let mut synced = false;
+        for skip_n in 1..=2 {
+            if ni + skip_n < note_words.len() && note_words[ni + skip_n].norm == verse_words[vi] {
+                misses += skip_n;
+                if misses > max_misses {
+                    return None;
+                }
+                ni += skip_n;
+                synced = true;
+                break;
+            }
+        }
+        if synced {
+            continue;
+        }
+        // Small lookahead (1..=2) in verse (omitted word / contraction)
+        for skip_v in 1..=2 {
+            if vi + skip_v < vlen && note_words[ni].norm == verse_words[vi + skip_v] {
+                misses += skip_v;
+                if misses > max_misses {
+                    return None;
+                }
+                vi += skip_v;
+                synced = true;
+                break;
+            }
+        }
+        if synced {
+            continue;
+        }
+        // Allow trailing 1-word mismatch at the very end of the verse
+        if vi + 1 == vlen {
+            ni += 1;
+            vi += 1;
+            break;
+        }
+        return None;
+    }
+
+    if vi + 1 >= vlen && matched * 100 >= vlen * 78 {
+        Some(ni)
+    } else {
+        None
+    }
+}
+
+/// Scrubs pure-verse notes and full-verse leaked prefixes from imported commentary notes using
+/// canonical verse texts (`reference_verses`: `"BOOK.CH.V"` -> `["KJV text", "BSB text", ...]`).
+/// Preserves short exegetical lemma cues (e.g. `"In the beginning."`, `"--favor."`) and skips
+/// textual-criticism apparatus (`source:spurious`) and confessions (`creeds`).
+pub(crate) fn scrub_entries_with_reference_verses(
+    entries: &mut Vec<RawEntry>,
+    skipped: &mut usize,
+    fmt: &str,
+    header_by: Option<&str>,
+    reference_verses: &BTreeMap<String, Vec<String>>,
+) {
+    if reference_verses.is_empty()
+        || fmt == "creeds"
+        || header_by == Some("source:spurious")
+    {
+        return;
+    }
+
+    let mut kept: Vec<RawEntry> = Vec::with_capacity(entries.len());
+
+    for mut entry in entries.drain(..) {
+        if entry.kind != "note" {
+            kept.push(entry);
+            continue;
+        }
+        let Some(orig_text) = entry.text.as_deref() else {
+            kept.push(entry);
+            continue;
+        };
+
+        let expanded = expand_ref_to_verses(&entry.ref_str);
+        if expanded.is_empty() {
+            kept.push(entry);
+            continue;
+        }
+        let start_parsed = parse_ref(&expanded[0]);
+
+        let mut working = orig_text.trim().to_string();
+        let mut dropped = false;
+
+        // Up to 8 passes to strip multi-verse Scripture blocks (including when verses v, v+1, v+2...
+        // were printed under a single-verse anchor like @MAT.1.3).
+        for step_idx in 0..8 {
+            if working.is_empty() {
+                break;
+            }
+            let cur_ref = if step_idx < expanded.len() {
+                expanded[step_idx].clone()
+            } else if let Some(ref sp) = start_parsed {
+                if let (Some(ch), Some(vs)) = (sp.chapter, sp.verse_start) {
+                    format!("{}.{}.{}", sp.book, ch, vs.saturating_add(step_idx as u16))
+                } else {
+                    break;
+                }
+            } else {
+                break;
+            };
+            let Some(candidates) = reference_verses.get(&cur_ref) else {
+                break;
+            };
+            let note_words = tokenize_words_with_spans(&working);
+            if note_words.is_empty() {
+                dropped = true;
+                break;
+            }
+
+            let mut best_end_word: Option<usize> = None;
+            for verse_text in candidates {
+                let v_words = tokenize_verse_words(verse_text);
+                if let Some(end_w) = match_leading_full_verse(&note_words, &v_words) {
+                    if best_end_word.is_none_or(|prev| end_w > prev) {
+                        best_end_word = Some(end_w);
+                    }
+                }
+            }
+
+            let Some(end_w) = best_end_word else {
+                break;
+            };
+
+            // If virtually nothing remains after the matched verse -> pure-verse note, drop it!
+            let remaining_words = note_words.len().saturating_sub(end_w);
+            let cut_byte = note_words[end_w - 1].end;
+            let raw_after = working[cut_byte..].trim_start();
+            if remaining_words == 0 || (remaining_words <= 2 && raw_after.len() < 16) {
+                dropped = true;
+                break;
+            }
+
+            // Inspect the boundary right after the matched verse text
+            let after_closing_quote = raw_after.trim_start_matches(|c: char| {
+                matches!(c, '"' | '\'' | '\u{201D}' | '\u{2019}' | '.' | ',' | ';' | ':' | '?' | '!' | ')')
+                    || c.is_whitespace()
+            });
+            let sep_slice = &working[cut_byte..working.len() - after_closing_quote.len()];
+            let is_dash_sep = after_closing_quote.starts_with("--")
+                || after_closing_quote.starts_with('\u{2014}')
+                || after_closing_quote.starts_with("- ")
+                || sep_slice.contains("--")
+                || sep_slice.contains(" - ");
+
+            let stripped_tail = after_closing_quote
+                .trim_start_matches("--")
+                .trim_start_matches('\u{2014}')
+                .trim_start_matches("- ")
+                .trim_start();
+
+            if stripped_tail.len() < 3 {
+                dropped = true;
+                break;
+            }
+
+            let first_ch = stripped_tail.chars().next().unwrap_or('a');
+            let starts_sentence = first_ch.is_uppercase()
+                || first_ch.is_ascii_digit()
+                || matches!(first_ch, '"' | '\u{201C}' | '(' | '[');
+
+            if is_dash_sep && !starts_sentence {
+                // Preserve grammatical inline lemma glosses like `"But Noah found grace...--favor."`
+                break;
+            }
+
+            if !starts_sentence && !sep_slice.contains('\n') && !sep_slice.contains('.') {
+                break;
+            }
+
+            working = stripped_tail.to_string();
+        }
+
+        if dropped || working.trim().is_empty() {
+            *skipped += 1;
+            continue;
+        }
+        entry.text = Some(working);
+        kept.push(entry);
+    }
+
+    *entries = kept;
 }
