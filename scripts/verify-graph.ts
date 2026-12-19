@@ -1,6 +1,10 @@
+import fs from "node:fs";
+import path from "node:path";
 import { register, render } from "pele/core";
 import flowchart from "pele/diagrams/flowchart";
 import gitGraph from "pele/diagrams/gitGraph";
+import worker from "../worker/index";
+import { setWorkerWasmInstanceForTest } from "../worker/wasm";
 import { buildDiffHunks, styleLeafDiffLine, summarizeDiff } from "../src/core/diff";
 import { extractScopedLeafDocument, getLayerScopeIndex, parseDocument } from "../src/core/parser";
 import type { LibraryCatalog } from "../src/core/leaf-library";
@@ -14,6 +18,7 @@ import {
   summarizeSemanticLeafDiff,
 } from "../src/core/workspace";
 import {
+  buildGraphShareUrl,
   buildHistoryGraph,
   buildLayerHistoryGraph,
   buildXrefGraph,
@@ -26,8 +31,10 @@ import {
   formatSourceActorLabel,
   formatSpaceSourceLabel,
   MAX_MERMAID_CHARS,
+  parseGraphShareUrl,
   pickDefaultXrefNodeId,
   refToNodeId,
+  resolveLibraryPackForLayer,
 } from "../src/extensions/graph-model";
 import type { SavedCommit } from "../src/storage";
 
@@ -484,6 +491,187 @@ assert(
     formatSpaceSourceLabel("john-calvin-rom.leaf", mockCatalog) === "Calvin's Commentaries · Romans" &&
     formatSourceActorLabel("westminster-confession-of-faith", mockCatalog) === "Westminster Confession",
   "Library space and source actor labels format cleanly from catalog metadata",
+);
+
+// 7. Shareable URLs for presets & Open .leaf Library commentaries/creeds
+const matchedWcf = resolveLibraryPackForLayer("westminster-confession-of-faith.leaf", mockCatalog);
+const matchedCalvinRom = resolveLibraryPackForLayer("john-calvin-rom.leaf", mockCatalog);
+const matchedCalvinFull = resolveLibraryPackForLayer("john-calvin.leaf", mockCatalog);
+const matchedPrivate = resolveLibraryPackForLayer("youversion.leaf", mockCatalog);
+assert(
+  matchedWcf?.pack.id === "westminster_confession_of_faith" &&
+    matchedWcf.isFull &&
+    matchedCalvinRom?.pack.id === "john-calvin" &&
+    matchedCalvinRom.bookCode === "ROM" &&
+    !matchedCalvinRom.isFull &&
+    matchedCalvinFull?.pack.id === "john-calvin" &&
+    matchedCalvinFull.isFull &&
+    matchedPrivate === null,
+  "resolveLibraryPackForLayer distinguishes public Open Library packs/shards from private files",
+);
+
+// Preset share link round-trip with filters, focus ref, hop, provenance, edgeKind, query, and direction
+const presetUrl = buildGraphShareUrl(
+  "https://interleaf.bible",
+  {
+    target: { kind: "preset", presetId: "romans8-mixed" },
+    ref: "ROM.8.1-2",
+    hopScope: "1",
+    provenance: "ai",
+    edgeKind: "xref",
+    query: "grace",
+    direction: "TB",
+  },
+  mockCatalog,
+);
+const parsedPresetUrl = parseGraphShareUrl(new URL(presetUrl).search);
+assert(
+  parsedPresetUrl.kind === "preset" &&
+    parsedPresetUrl.presetId === "romans8-mixed" &&
+    parsedPresetUrl.ref === "ROM.8.1-2" &&
+    parsedPresetUrl.hopScope === "1" &&
+    parsedPresetUrl.provenance === "ai" &&
+    parsedPresetUrl.edgeKind === "xref" &&
+    parsedPresetUrl.query === "grace" &&
+    parsedPresetUrl.direction === "TB",
+  `Preset share URL must round-trip losslessly (got ${presetUrl} -> ${JSON.stringify(parsedPresetUrl)})`,
+);
+
+// Sharded commentary full-work narrowed to ROM.8 optimizes link to lightweight ROM shard (omits shard=ALL)
+const calvinRom8Url = buildGraphShareUrl(
+  "https://interleaf.bible",
+  {
+    target: { kind: "pack", packId: "john-calvin", shard: null },
+    bookScope: "ROM",
+    chapterScope: "ROM.8",
+    ref: "ROM.8.28",
+  },
+  mockCatalog,
+);
+assert(
+  calvinRom8Url === "https://interleaf.bible/graph?pack=john-calvin&book=ROM&chapter=ROM.8&ref=ROM.8.28",
+  `Sharded commentary narrowed to ROM.8 should emit compact fast-shard URL (got ${calvinRom8Url})`,
+);
+const parsedCalvinRom8 = parseGraphShareUrl(new URL(calvinRom8Url).search);
+assert(
+  parsedCalvinRom8.kind === "pack" &&
+    parsedCalvinRom8.packId === "john-calvin" &&
+    parsedCalvinRom8.bookScope === "ROM" &&
+    parsedCalvinRom8.chapterScope === "ROM.8" &&
+    parsedCalvinRom8.ref === "ROM.8.28",
+  "Parsed sharded commentary share URL restores pack, book, chapter, and ref",
+);
+
+// Single-book shard filtered to a different target book (e.g. Calvin ROM filtered to ISA) retains shard=ROM&book=ISA
+const calvinCrossBookUrl = buildGraphShareUrl(
+  "https://interleaf.bible",
+  {
+    target: { kind: "pack", packId: "john-calvin", shard: "ROM" },
+    bookScope: "ISA",
+  },
+  mockCatalog,
+);
+const parsedCrossBook = parseGraphShareUrl(new URL(calvinCrossBookUrl).search);
+assert(
+  parsedCrossBook.packId === "john-calvin" &&
+    parsedCrossBook.shard === "ROM" &&
+    parsedCrossBook.bookScope === "ISA",
+  `Cross-book filter on single-book shard must preserve both shard and target book (got ${calvinCrossBookUrl})`,
+);
+
+// Creed share link preserves doctrinal chain name + focused proof-text
+const wcfChainUrl = buildGraphShareUrl(
+  "https://interleaf.bible",
+  {
+    target: { kind: "pack", packId: "westminster_confession_of_faith" },
+    chainName: "Westminster Confession of Faith 2.3 [1]",
+    ref: "MAT.28.19",
+  },
+  mockCatalog,
+);
+const parsedWcfChain = parseGraphShareUrl(new URL(wcfChainUrl).search);
+assert(
+  parsedWcfChain.packId === "westminster_confession_of_faith" &&
+    parsedWcfChain.chainName === "Westminster Confession of Faith 2.3 [1]" &&
+    parsedWcfChain.ref === "MAT.28.19",
+  "Creed doctrinal chain share URL round-trips losslessly",
+);
+
+// Reader context handoff (?layer=...&chapter=ROM.8) sets preferredChapter without forcing chapterScope
+const readerHandoff = parseGraphShareUrl("?layer=quotingpassages.leaf&chapter=ROM.8");
+assert(
+  readerHandoff.kind === "layer" &&
+    readerHandoff.layerName === "quotingpassages.leaf" &&
+    readerHandoff.preferredChapter === "ROM.8" &&
+    readerHandoff.chapterScope === null,
+  "Reader layer handoff preserves chapter as gentle preferredChapter hint without forcing chapterScope",
+);
+
+// 8. Worker Open Graph & <title> rewriting for shared preset & commentary graph links
+const repoRoot = path.resolve(import.meta.dir, "..");
+setWorkerWasmInstanceForTest(
+  new WebAssembly.Module(fs.readFileSync(path.join(repoRoot, "src/core/interleaf_wasm.wasm"))),
+);
+const indexHtml = fs.readFileSync(path.join(repoRoot, "index.html"), "utf8");
+const gzCatalog = Bun.gzipSync(new TextEncoder().encode(JSON.stringify(mockCatalog)));
+const mockWorkerEnv = {
+  ASSETS: {
+    async fetch() {
+      return new Response(indexHtml, { status: 200, headers: { "Content-Type": "text/html; charset=utf-8" } });
+    },
+  },
+  LIBRARY_BUCKET: {
+    async get(key: string) {
+      if (key !== "catalog.json.gz") return null;
+      return {
+        size: gzCatalog.byteLength,
+        body: new ReadableStream({
+          start(ctrl) {
+            ctrl.enqueue(gzCatalog);
+            ctrl.close();
+          },
+        }),
+      };
+    },
+    async head() {
+      return null;
+    },
+  },
+};
+
+const calvinOgRes = await worker.fetch(
+  new Request("https://interleaf.bible/graph?pack=john-calvin&book=ROM&chapter=ROM.8"),
+  mockWorkerEnv,
+);
+const calvinOgHtml = await calvinOgRes.text();
+assert(
+  calvinOgHtml.includes("<title>Calvin&#39;s Commentaries · Romans 8 — Interleaf Graph</title>") &&
+    calvinOgHtml.includes('property="og:title" content="Calvin&#39;s Commentaries · Romans 8 — Interleaf Graph"') &&
+    calvinOgHtml.includes('rel="canonical" href="https://interleaf.bible/graph?pack=john-calvin&amp;book=ROM&amp;chapter=ROM.8"'),
+  "Worker rewrites <title>, og:title, and canonical URL for shared sharded commentary graph links",
+);
+
+const wcfOgRes = await worker.fetch(
+  new Request(
+    "https://interleaf.bible/graph?pack=westminster_confession_of_faith&chain=Westminster+Confession+of+Faith+2.3+%5B1%5D&ref=MAT.28.19",
+  ),
+  mockWorkerEnv,
+);
+const wcfOgHtml = await wcfOgRes.text();
+assert(
+  wcfOgHtml.includes("<title>Westminster Confession · Westminster Confession of Faith 2.3 [1] — Interleaf Graph</title>") &&
+    wcfOgHtml.includes('property="og:description" content="Westminster Confession — Confession proof-texts"'),
+  "Worker rewrites creed chain share preview title and catalog description",
+);
+
+const presetOgRes = await worker.fetch(
+  new Request("https://interleaf.bible/graph?preset=romans8-mixed&ref=ROM.8.1-2&hop=1&dir=TB"),
+  mockWorkerEnv,
+);
+const presetOgHtml = await presetOgRes.text();
+assert(
+  presetOgHtml.includes("<title>Romans 8 · Human + AI + TSK · Romans 8:1–2 — Interleaf Graph</title>"),
+  "Worker rewrites preset share preview title with Rust-formatted human passage label",
 );
 
 console.log(`ALL GRAPH EXTENSION CHECKS PASSED (${checks} assertions).`);

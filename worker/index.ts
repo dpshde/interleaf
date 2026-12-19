@@ -16,9 +16,11 @@ import {
   withRequestCors,
 } from "./auth/clients";
 import type { D1DatabaseLike, DurableObjectNamespaceLike as AuthDONamespace } from "./auth/types";
+import { PRESETS } from "../src/core/presets";
 import { handleMcpRequest } from "./mcp";
 import { buildOpenApiSpec } from "./openapi";
 import { UserLeafDO } from "./user-leaf";
+import { humanRefLabelWasm } from "./wasm";
 import { handleYouVersionApi } from "./youversion";
 
 export { UserLeafDO };
@@ -309,6 +311,142 @@ function escapeHtml(value: string): string {
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;")
     .replaceAll("'", "&#39;");
+}
+
+interface CachedLibraryCatalogMeta {
+  readonly fetchedAt: number;
+  readonly packs: ReadonlyMap<string, { readonly shortTitle: string; readonly title: string; readonly description: string }>;
+}
+
+let cachedLibraryMeta: CachedLibraryCatalogMeta | null = null;
+const LIBRARY_META_TTL_MS = 5 * 60 * 1000;
+
+async function lookupLibraryPackMeta(
+  env: Env,
+  packId: string,
+): Promise<{ readonly shortTitle: string; readonly title: string; readonly description: string } | null> {
+  const key = packId.trim().toLowerCase().replace(/_/g, "-");
+  if (!key) return null;
+  if (cachedLibraryMeta && Date.now() - cachedLibraryMeta.fetchedAt < LIBRARY_META_TTL_MS) {
+    return cachedLibraryMeta.packs.get(key) ?? null;
+  }
+  if (!env.LIBRARY_BUCKET) return null;
+  try {
+    const obj = await env.LIBRARY_BUCKET.get("catalog.json.gz");
+    if (!obj?.body) return null;
+    let rawJson: string;
+    if (typeof DecompressionStream !== "undefined") {
+      rawJson = await new Response(obj.body.pipeThrough(new DecompressionStream("gzip"))).text();
+    } else {
+      const bunRuntime = (globalThis as unknown as { Bun?: { gunzipSync?: (b: Uint8Array) => Uint8Array } }).Bun;
+      if (!bunRuntime?.gunzipSync) return null;
+      const gz = new Uint8Array(await new Response(obj.body).arrayBuffer());
+      rawJson = new TextDecoder().decode(bunRuntime.gunzipSync(gz));
+    }
+    const parsed = JSON.parse(rawJson) as {
+      packs?: Array<{ id?: string; shortTitle?: string; title?: string; description?: string }>;
+    };
+    const packs = new Map<string, { shortTitle: string; title: string; description: string }>();
+    for (const p of parsed.packs ?? []) {
+      if (!p.id) continue;
+      packs.set(p.id.toLowerCase().replace(/_/g, "-"), {
+        shortTitle: p.shortTitle ?? p.title ?? p.id,
+        title: p.title ?? p.shortTitle ?? p.id,
+        description: p.description ?? "",
+      });
+    }
+    cachedLibraryMeta = { fetchedAt: Date.now(), packs };
+    return packs.get(key) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function formatFallbackPackTitle(packId: string): string {
+  return packId
+    .trim()
+    .split(/[-_]+/)
+    .filter(Boolean)
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+    .join(" ");
+}
+
+async function rewriteGraphSocialHtml(html: string, url: URL, env: Env): Promise<string> {
+  const presetId = url.searchParams.get("preset")?.trim() || null;
+  const packId = url.searchParams.get("pack")?.trim() || null;
+  const chain = url.searchParams.get("chain")?.trim() || null;
+  const ref = url.searchParams.get("ref")?.trim() || null;
+  const chapter = url.searchParams.get("chapter")?.trim() || null;
+  const book = url.searchParams.get("book")?.trim() || null;
+
+  let baseTitle = "Interleaf Graph View";
+  let description =
+    "Interactive Scripture cross-reference network, commentary graphs, and plain-text .leaf version history.";
+
+  if (presetId) {
+    const preset = PRESETS.find((p) => p.id === presetId);
+    if (preset) {
+      baseTitle = preset.label;
+      description = `Interactive Scripture cross-reference graph for ${preset.label} on Interleaf.`;
+    }
+  } else if (packId) {
+    const meta = await lookupLibraryPackMeta(env, packId);
+    baseTitle = meta?.shortTitle ?? formatFallbackPackTitle(packId);
+    description = meta?.description
+      ? `${meta.shortTitle} — ${meta.description}`
+      : `Interactive Scripture cross-reference graph for ${baseTitle} on Interleaf.`;
+  }
+
+  const scopeParts: string[] = [];
+  if (chain) {
+    scopeParts.push(chain);
+  } else if (ref) {
+    scopeParts.push(humanRefLabelWasm(ref));
+  } else if (chapter) {
+    scopeParts.push(humanRefLabelWasm(chapter));
+  } else if (book && book.toUpperCase() !== "ALL") {
+    scopeParts.push(humanRefLabelWasm(book));
+  }
+
+  const fullTitle =
+    presetId || packId
+      ? `${baseTitle}${scopeParts.length > 0 ? ` · ${scopeParts.join(" · ")}` : ""} — Interleaf Graph`
+      : "Interleaf | Graph View";
+
+  const safeTitle = escapeHtml(fullTitle);
+  const safeDesc = escapeHtml(description);
+  const safeUrl = escapeHtml(url.toString());
+
+  return html
+    .replace(/<title>[\s\S]*?<\/title>/i, `<title>${safeTitle}</title>`)
+    .replace(
+      /<meta\s+name="description"[\s\S]*?content="[^"]*"\s*\/?>/i,
+      `<meta name="description" content="${safeDesc}" />`,
+    )
+    .replace(
+      /<meta\s+property="og:title"[\s\S]*?content="[^"]*"\s*\/?>/i,
+      `<meta property="og:title" content="${safeTitle}" />`,
+    )
+    .replace(
+      /<meta\s+property="og:description"[\s\S]*?content="[^"]*"\s*\/?>/i,
+      `<meta property="og:description" content="${safeDesc}" />`,
+    )
+    .replace(
+      /<meta\s+property="og:url"[\s\S]*?content="[^"]*"\s*\/?>/i,
+      `<meta property="og:url" content="${safeUrl}" />`,
+    )
+    .replace(
+      /<meta\s+name="twitter:title"[\s\S]*?content="[^"]*"\s*\/?>/i,
+      `<meta name="twitter:title" content="${safeTitle}" />`,
+    )
+    .replace(
+      /<meta\s+name="twitter:description"[\s\S]*?content="[^"]*"\s*\/?>/i,
+      `<meta name="twitter:description" content="${safeDesc}" />`,
+    )
+    .replace(
+      /<link\s+rel="canonical"[\s\S]*?href="[^"]*"\s*\/?>/i,
+      `<link rel="canonical" href="${safeUrl}" />`,
+    );
 }
 
 function withApiSecurityHeaders(request: Request, response: Response): Response {
@@ -921,15 +1059,15 @@ export default {
 
     // Optional extra UI views (`/graph`, `/s`) — serves the SPA shell cleanly
     if (EXTRA_VIEW_SPA_ROUTES.has(url.pathname)) {
+      const isShareRoute =
+        url.pathname === "/s" ||
+        url.pathname === "/s/" ||
+        url.pathname === "/share" ||
+        url.pathname === "/share/";
       if (accept.includes("text/markdown")) {
-        const isShareRoute =
-          url.pathname === "/s" ||
-          url.pathname === "/s/" ||
-          url.pathname === "/share" ||
-          url.pathname === "/share/";
         const mdBody = isShareRoute
           ? `# Interleaf Read-Only Share Preview\n\nSelf-contained, zero-server read-only preview at \`/s#v1.<payload>\`. Decodes a compressed \`.leaf\` study (full file or query-filtered subsection) directly in the browser with a toggle between pretty reading view and raw \`.leaf\` syntax.\n`
-          : `# Interleaf Graph View (Optional Extra View)\n\nInteractive browser view at \`/graph\` visualizing \`.leaf\` cross-references (\`flowchart\`) and study version history (\`gitGraph\`) via \`pele\` (pele.run), with clickable node inspection and one-way Mermaid, JSON Canvas (\`.canvas\`), and Git (\`.bundle\`) exports.\n`;
+          : `# Interleaf Graph View (Optional Extra View)\n\nInteractive browser view at \`/graph\` visualizing \`.leaf\` cross-references (\`flowchart\`) and study version history (\`gitGraph\`) via \`pele\` (pele.run), with shareable preset & Open \`.leaf\` Library URLs (\`?preset=<id>\`, \`?pack=<id>&book=<BOOK>&chapter=<BOOK.CH>&chain=<name>&ref=<REF>\`), clickable node inspection, and one-way Mermaid, JSON Canvas (\`.canvas\`), and Git (\`.bundle\`) exports.\n`;
         return new Response(
           mdBody,
           {
@@ -946,6 +1084,12 @@ export default {
       const indexRes = await env.ASSETS.fetch(new Request(indexUrl, request));
       const headers = new Headers(indexRes.headers);
       headers.set("Vary", "Accept");
+      if (!isShareRoute && request.method === "GET" && indexRes.ok) {
+        const rawHtml = await indexRes.text();
+        const patched = await rewriteGraphSocialHtml(rawHtml, url, env);
+        headers.delete("Content-Length");
+        return withPageSecurityHeaders(request, new Response(patched, { status: indexRes.status, headers }));
+      }
       return withPageSecurityHeaders(request, new Response(indexRes.body, { status: indexRes.status, headers }));
     }
 

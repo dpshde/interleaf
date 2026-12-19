@@ -81,6 +81,7 @@ import {
   type SavedWorkspace,
 } from "../storage";
 import {
+  buildGraphShareUrl,
   buildHistoryGraph,
   buildLayerHistoryGraph,
   buildXrefGraph,
@@ -94,10 +95,13 @@ import {
   formatSpaceSourceLabel,
   LARGE_GRAPH_SOURCE_BYTES,
   lookupPassageVerses,
+  parseGraphShareUrl,
   pickDefaultXrefNodeId,
   refToNodeId,
+  resolveLibraryPackForLayer,
   type EdgeKindFilter,
   type GraphDirection,
+  type GraphShareTarget,
   type HistoryCommitNode,
   type HistoryGraph,
   type HopScope,
@@ -114,10 +118,20 @@ type ViewTab = "xrefs" | "history";
 type SpacesSheetTab = "spaces" | "library";
 
 const LAYER_SOURCE_PREFIX = "layer:";
+const PACK_SOURCE_PREFIX = "pack:";
 const LARGE_BOOK_AUTO_CHAPTER_BLOCKS = 160;
 const NOTE_COLLAPSE_CHARS = 900;
 const NOTES_INITIAL_VISIBLE = 5;
 const EDGES_INITIAL_VISIBLE = 18;
+const LINK_ICON_PATH = "M6.5 9.5l3-3M5 7.5L3.8 8.7a2.5 2.5 0 0 0 3.5 3.5L8.5 11M11 8.5l1.2-1.2a2.5 2.5 0 0 0-3.5-3.5L7.5 5";
+
+interface EphemeralPackSource {
+  readonly packId: string;
+  readonly shard: string | null;
+  readonly filename: string;
+  readonly label: string;
+  readonly source: string;
+}
 
 interface ViewState {
   tab: ViewTab;
@@ -157,11 +171,16 @@ interface ViewState {
   libraryCategory: "all" | LibraryCategory;
   librarySelectedBooks: Record<string, string>;
   libraryDownloadingId: string | null;
-  // Context hints from URL / Reader
+  // Context hints from URL / Reader & ephemeral shared library links
   preferredChapter: string | null;
   pendingLayerName: string | null;
   pendingPackId: string | null;
+  pendingPackShard: string | null;
   pendingPackBook: string | null;
+  ephemeralPack: EphemeralPackSource | null;
+  sharedPackLoading: string | null;
+  sharedPackError: string | null;
+  copiedShareLink: boolean;
   // Inspector local disclosures
   expandedNoteIds: Set<string>;
   showAllNotesForNode: string | null;
@@ -170,7 +189,7 @@ interface ViewState {
 
 interface ActiveSourceData {
   readonly sourceId: string;
-  readonly kind: "workspace" | "layer" | "preset";
+  readonly kind: "workspace" | "layer" | "pack" | "preset";
   readonly label: string;
   readonly filename: string;
   readonly source: string;
@@ -180,6 +199,8 @@ interface ActiveSourceData {
   readonly commits: readonly SavedCommit[];
   readonly isWorkspace: boolean;
   readonly isLargeIndexed: boolean;
+  readonly isEphemeralShared: boolean;
+  readonly shareTarget: GraphShareTarget | null;
 }
 
 function el<K extends keyof HTMLElementTagNameMap>(
@@ -371,59 +392,61 @@ function formatCommitTime(sec: number | null): string {
 }
 
 export function mountGraphView(root: HTMLElement): void {
-  const params = new URLSearchParams(window.location.search);
+  const parsedUrl = parseGraphShareUrl(window.location.search);
   const saved = loadSavedWorkspace();
-  const matchedPreset = params.get("preset") ? PRESETS.find((p) => p.id === params.get("preset")) : null;
-  const urlLayerRaw = params.get("layer")?.trim() || null;
-  const urlLayerNorm = urlLayerRaw ? sanitizeLayerFilename(urlLayerRaw) : null;
-  const urlPackId = params.get("pack")?.trim() || null;
-  const urlBookRaw = params.get("book")?.trim().toUpperCase() || null;
-  const urlChapterRaw = params.get("chapter")?.trim().toUpperCase() || null;
-  const urlRefRaw = params.get("ref")?.trim() || null;
-  const parsedUrlRef = urlRefRaw ? parseRef(urlRefRaw) : null;
-  const parsedUrlChapter = urlChapterRaw ? parseRef(urlChapterRaw) : null;
+  const matchedPreset = parsedUrl.presetId ? PRESETS.find((p) => p.id === parsedUrl.presetId) : null;
+  const urlLayerNorm = parsedUrl.layerName ? sanitizeLayerFilename(parsedUrl.layerName) : null;
+  const urlPackId = parsedUrl.packId;
+  const parsedUrlRef = parsedUrl.ref ? parseRef(parsedUrl.ref) : null;
 
   const initialLayers = saved?.layers ?? [];
   const matchedUrlLayer = urlLayerNorm
     ? initialLayers.find((l) => sanitizeLayerFilename(l.name) === urlLayerNorm)
     : null;
-  const activeSavedLayer = !matchedPreset && !urlLayerNorm ? initialLayers.find((l) => l.enabled) ?? null : null;
+  const activeSavedLayer =
+    !matchedPreset && !urlLayerNorm && !urlPackId
+      ? initialLayers.find((l) => l.enabled) ?? null
+      : null;
 
   const initialSourceId = matchedPreset
     ? matchedPreset.id
-    : matchedUrlLayer
-      ? layerSourceId(matchedUrlLayer.name)
-      : activeSavedLayer
-        ? layerSourceId(activeSavedLayer.name)
-        : saved?.source?.trim()
-          ? "workspace"
-          : PRESETS[0].id;
+    : urlPackId
+      ? `${PACK_SOURCE_PREFIX}${urlPackId}`
+      : matchedUrlLayer
+        ? layerSourceId(matchedUrlLayer.name)
+        : activeSavedLayer
+          ? layerSourceId(activeSavedLayer.name)
+          : saved?.source?.trim()
+            ? "workspace"
+            : PRESETS[0].id;
 
-  const preferredChapter =
-    (parsedUrlRef && parsedUrlRef.chapter !== null ? `${parsedUrlRef.book}.${parsedUrlRef.chapter}` : null) ??
-    (parsedUrlChapter && parsedUrlChapter.chapter !== null
-      ? `${parsedUrlChapter.book}.${parsedUrlChapter.chapter}`
-      : null) ??
-    saved?.currentChapter ??
-    null;
+  const preferredChapter = parsedUrl.preferredChapter ?? saved?.currentChapter ?? null;
 
   const state: ViewState = {
-    tab: params.get("tab") === "history" ? "history" : "xrefs",
+    tab: parsedUrl.tab,
     sourceId: initialSourceId,
     overlayPersonal: false,
     theme: saved?.theme === "ink" ? "ink" : "paper",
     translation: saved?.translation === "KJV" ? "KJV" : "BSB",
-    direction: "LR",
-    provenance: "all",
-    edgeKind: "all",
-    bookScope: urlBookRaw && BOOK_BY_CODE.has(urlBookRaw) ? urlBookRaw : null,
-    chapterScope: null,
+    direction: parsedUrl.direction,
+    provenance: parsedUrl.provenance,
+    edgeKind: parsedUrl.edgeKind,
+    bookScope: parsedUrl.bookScope,
+    chapterScope: parsedUrl.chapterScope,
     userClearedBookChapter: false,
-    chainName: null,
-    query: "",
-    hopScope: "all",
-    selectedNodeId: parsedUrlRef ? refToNodeId(parsedUrlRef.canonical) : urlRefRaw ? refToNodeId(urlRefRaw) : null,
-    budgetCenterNodeId: parsedUrlRef ? refToNodeId(parsedUrlRef.canonical) : urlRefRaw ? refToNodeId(urlRefRaw) : null,
+    chainName: parsedUrl.chainName,
+    query: parsedUrl.query,
+    hopScope: parsedUrl.hopScope,
+    selectedNodeId: parsedUrlRef
+      ? refToNodeId(parsedUrlRef.canonical)
+      : parsedUrl.ref
+        ? refToNodeId(parsedUrl.ref)
+        : null,
+    budgetCenterNodeId: parsedUrlRef
+      ? refToNodeId(parsedUrlRef.canonical)
+      : parsedUrl.ref
+        ? refToNodeId(parsedUrl.ref)
+        : null,
     selectedCommitId: null,
     showMermaidDrawer: false,
     showFullSnapshot: false,
@@ -447,7 +470,12 @@ export function mountGraphView(root: HTMLElement): void {
     preferredChapter,
     pendingLayerName: urlLayerNorm && !matchedUrlLayer ? urlLayerNorm : null,
     pendingPackId: urlPackId,
-    pendingPackBook: urlBookRaw,
+    pendingPackShard: parsedUrl.shard,
+    pendingPackBook: parsedUrl.bookScope,
+    ephemeralPack: null,
+    sharedPackLoading: urlPackId ? formatSourceActorLabel(urlPackId) : null,
+    sharedPackError: null,
+    copiedShareLink: false,
     expandedNoteIds: new Set<string>(),
     showAllNotesForNode: null,
     showAllEdgesKey: null,
@@ -474,6 +502,7 @@ export function mountGraphView(root: HTMLElement): void {
   let userAdjustedView = false;
   let toastTimer: number | null = null;
   let toastEl: HTMLDivElement | null = null;
+  let copiedShareTimer: number | null = null;
   let zoomReadoutEl: HTMLButtonElement | null = null;
   let dirBtnEl: HTMLButtonElement | null = null;
   let searchDebounceTimer: number | null = null;
@@ -535,6 +564,7 @@ export function mountGraphView(root: HTMLElement): void {
     state.expandedNoteIds.clear();
     state.showAllNotesForNode = null;
     state.showAllEdgesKey = null;
+    state.sharedPackError = null;
   };
 
   const showToast = (msg: string) => {
@@ -550,8 +580,68 @@ export function mountGraphView(root: HTMLElement): void {
     }, 2600);
   };
 
+  const resolvePendingSharedPack = (catalog: LibraryCatalog) => {
+    if (!state.pendingPackId) return;
+    const packId = state.pendingPackId;
+    const reqShard = state.pendingPackShard;
+    const reqBook = state.pendingPackBook;
+    state.pendingPackId = null;
+    state.pendingPackShard = null;
+    state.pendingPackBook = null;
+    const pack = catalog.packs.find(
+      (p) => p.id === packId || p.id.replace(/_/g, "-") === packId.replace(/_/g, "-"),
+    );
+    if (!pack) {
+      state.sharedPackLoading = null;
+      state.sharedPackError = `Library pack “${packId}” was not found in the Open .leaf Library.`;
+      state.sourceId = state.savedWorkspace?.source?.trim() ? "workspace" : PRESETS[0].id;
+      renderAll();
+      return;
+    }
+    const chosenShard =
+      pack.kind === "sharded"
+        ? reqShard === FULL_PACK_BOOK_CODE
+          ? FULL_PACK_BOOK_CODE
+          : reqShard && pack.books?.[reqShard]
+            ? reqShard
+            : reqBook && pack.books?.[reqBook]
+              ? reqBook
+              : pickDefaultBookForPack(pack, state.preferredChapter?.split(".")[0] ?? null)
+        : null;
+    const sel = resolvePackSelection(pack, chosenShard);
+    if (sel) {
+      const shardCode = !sel.isFull && chosenShard && chosenShard !== FULL_PACK_BOOK_CODE ? chosenShard : null;
+      const existing = (state.savedWorkspace?.layers ?? []).find(
+        (l) => sanitizeLayerFilename(l.name) === sanitizeLayerFilename(sel.filename),
+      );
+      if (existing) {
+        state.sharedPackLoading = null;
+        state.sharedPackError = null;
+        state.ephemeralPack = null;
+        state.sourceId = layerSourceId(existing.name);
+        renderAll();
+      } else {
+        state.sharedPackLoading = sel.label;
+        renderAll();
+        void openLibraryPack(pack, sel, {
+          persistToIdb: false,
+          preserveFilters: true,
+          shardBookCode: shardCode,
+        });
+      }
+    } else {
+      state.sharedPackLoading = null;
+      state.sharedPackError = `Could not resolve ${pack.shortTitle}.`;
+      renderAll();
+    }
+  };
+
   const ensureLibraryCatalogLoaded = (force = false) => {
-    if (!force && (state.libraryCatalog || state.libraryLoading)) return;
+    if (!force && state.libraryCatalog) {
+      if (state.pendingPackId) resolvePendingSharedPack(state.libraryCatalog);
+      return;
+    }
+    if (!force && state.libraryLoading) return;
     state.libraryLoading = true;
     state.libraryError = null;
     if (state.spacesOpen) renderSpacesSheet();
@@ -562,78 +652,119 @@ export function mountGraphView(root: HTMLElement): void {
         state.libraryError = null;
         renderTopbar();
         if (state.spacesOpen) refreshSpacesSheetPreservingFocus();
-        // Handle deep-linked `?pack=<packId>&book=<BOOK>` if present
         if (state.pendingPackId) {
-          const packId = state.pendingPackId;
-          const reqBook = state.pendingPackBook;
-          state.pendingPackId = null;
-          state.pendingPackBook = null;
-          const pack = catalog.packs.find((p) => p.id === packId);
-          if (pack) {
-            const chosenBook =
-              pack.kind === "sharded"
-                ? reqBook && (reqBook === FULL_PACK_BOOK_CODE || pack.books?.[reqBook])
-                  ? reqBook
-                  : pickDefaultBookForPack(pack, state.preferredChapter?.split(".")[0] ?? null)
-                : null;
-            const sel = resolvePackSelection(pack, chosenBook);
-            if (sel) {
-              const existing = (state.savedWorkspace?.layers ?? []).find(
-                (l) => sanitizeLayerFilename(l.name) === sanitizeLayerFilename(sel.filename),
-              );
-              if (existing) {
-                state.sourceId = layerSourceId(existing.name);
-                resetScopeForNewSource();
-                renderAll();
-              } else {
-                void openLibraryPack(pack, sel);
-              }
-            }
-          }
+          resolvePendingSharedPack(catalog);
+        } else {
+          // Catalog metadata arrival unlocks canonical share URLs for already-mounted library spaces
+          syncBrowserUrl(getActiveSourceData());
+          renderFooterAndDrawer(getActiveSourceData());
         }
       })
       .catch((err) => {
         state.libraryLoading = false;
-        state.libraryError = err instanceof Error ? err.message : "Could not load Open .leaf Library.";
-        if (state.spacesOpen) refreshSpacesSheetPreservingFocus();
+        const msg = err instanceof Error ? err.message : "Could not load Open .leaf Library.";
+        state.libraryError = msg;
+        if (state.sharedPackLoading) {
+          state.sharedPackLoading = null;
+          state.sharedPackError = msg;
+          renderAll();
+        } else if (state.spacesOpen) {
+          refreshSpacesSheetPreservingFocus();
+        }
       });
   };
 
   const openLibraryPack = async (
     pack: LibraryPack,
     sel: NonNullable<ReturnType<typeof resolvePackSelection>>,
+    options: {
+      readonly persistToIdb?: boolean;
+      readonly preserveFilters?: boolean;
+      readonly shardBookCode?: string | null;
+    } = {},
   ) => {
+    const persistToIdb = options.persistToIdb ?? true;
+    const preserveFilters = options.preserveFilters ?? false;
     state.libraryDownloadingId = pack.id;
     state.libraryError = null;
+    state.sharedPackError = null;
     if (state.spacesOpen) renderSpacesSheet();
     try {
       const raw = await fetchLibraryLeafSource(sel.path);
       const normalized = raw.endsWith("\n") ? raw : `${raw}\n`;
-      const savedName = await saveSeparateLeafLayerToIdb(sel.filename, normalized, { solo: true });
-      const prevLayers = state.savedWorkspace?.layers ?? [];
-      const others = prevLayers
-        .filter((l) => sanitizeLayerFilename(l.name) !== savedName)
-        .map((l) => ({ ...l, enabled: false }));
-      const nextLayers: SavedOverlayLayer[] = [
-        { id: `layer:${savedName}`, name: savedName, source: normalized, enabled: true },
-        ...others,
-      ];
-      state.savedWorkspace = {
-        ...(state.savedWorkspace ?? {}),
-        layers: nextLayers,
-      };
-      state.sourceId = layerSourceId(savedName);
+      if (persistToIdb) {
+        const savedName = await saveSeparateLeafLayerToIdb(sel.filename, normalized, { solo: true });
+        const prevLayers = state.savedWorkspace?.layers ?? [];
+        const others = prevLayers
+          .filter((l) => sanitizeLayerFilename(l.name) !== savedName)
+          .map((l) => ({ ...l, enabled: false }));
+        const nextLayers: SavedOverlayLayer[] = [
+          { id: `layer:${savedName}`, name: savedName, source: normalized, enabled: true },
+          ...others,
+        ];
+        state.savedWorkspace = {
+          ...(state.savedWorkspace ?? {}),
+          layers: nextLayers,
+        };
+        state.ephemeralPack = null;
+        state.sourceId = layerSourceId(savedName);
+      } else {
+        const cleanName = sanitizeLayerFilename(sel.filename);
+        state.ephemeralPack = {
+          packId: pack.id,
+          shard: options.shardBookCode ?? null,
+          filename: cleanName,
+          label: sel.label,
+          source: normalized,
+        };
+        state.sourceId = `${PACK_SOURCE_PREFIX}${pack.id}`;
+      }
+      state.sharedPackLoading = null;
       state.overlayPersonal = false;
       state.libraryDownloadingId = null;
       state.spacesOpen = false;
-      resetScopeForNewSource();
-      showToast(`Opened ${sel.label}`);
+      if (!preserveFilters) {
+        resetScopeForNewSource();
+        showToast(`Opened ${sel.label}`);
+      }
       renderAll();
     } catch (err) {
+      const msg = err instanceof Error ? err.message : `Could not load ${sel.label}.`;
       state.libraryDownloadingId = null;
-      state.libraryError = err instanceof Error ? err.message : `Could not load ${sel.label}.`;
-      if (state.spacesOpen) renderSpacesSheet();
+      state.libraryError = msg;
+      if (state.sharedPackLoading) {
+        state.sharedPackLoading = null;
+        state.sharedPackError = msg;
+        renderAll();
+      } else if (state.spacesOpen) {
+        renderSpacesSheet();
+      }
     }
+  };
+
+  const persistEphemeralPackToSpaces = async (silent = false): Promise<string | null> => {
+    const ep = state.ephemeralPack;
+    if (!ep) return null;
+    const savedName = await saveSeparateLeafLayerToIdb(ep.filename, ep.source, { solo: true });
+    const prevLayers = state.savedWorkspace?.layers ?? [];
+    const others = prevLayers
+      .filter((l) => sanitizeLayerFilename(l.name) !== savedName)
+      .map((l) => ({ ...l, enabled: false }));
+    const nextLayers: SavedOverlayLayer[] = [
+      { id: `layer:${savedName}`, name: savedName, source: ep.source, enabled: true },
+      ...others,
+    ];
+    state.savedWorkspace = {
+      ...(state.savedWorkspace ?? {}),
+      layers: nextLayers,
+    };
+    state.ephemeralPack = null;
+    state.sourceId = layerSourceId(savedName);
+    if (!silent) {
+      showToast(`Saved ${ep.label} to Spaces`);
+      renderAll();
+    }
+    return savedName;
   };
 
   fileInput.onchange = () => {
@@ -778,9 +909,49 @@ export function mountGraphView(root: HTMLElement): void {
     const layers = state.savedWorkspace?.layers ?? [];
     const personalSource = state.savedWorkspace?.source ?? "";
 
+    if (state.sourceId.startsWith(PACK_SOURCE_PREFIX)) {
+      if (state.ephemeralPack) {
+        const ep = state.ephemeralPack;
+        return {
+          sourceId: state.sourceId,
+          kind: "pack",
+          label: ep.label,
+          filename: ep.filename,
+          source: ep.source,
+          personalSource,
+          layer: null,
+          layers,
+          commits: [],
+          isWorkspace: false,
+          isLargeIndexed: ep.source.length > LARGE_GRAPH_SOURCE_BYTES,
+          isEphemeralShared: true,
+          shareTarget: { kind: "pack", packId: ep.packId, shard: ep.shard },
+        };
+      }
+      if (state.sharedPackLoading || state.sharedPackError) {
+        const packId = state.sourceId.slice(PACK_SOURCE_PREFIX.length);
+        return {
+          sourceId: state.sourceId,
+          kind: "pack",
+          label: state.sharedPackLoading ?? formatSourceActorLabel(packId, state.libraryCatalog),
+          filename: `${packId}.leaf`,
+          source: "",
+          personalSource,
+          layer: null,
+          layers,
+          commits: [],
+          isWorkspace: false,
+          isLargeIndexed: false,
+          isEphemeralShared: true,
+          shareTarget: null,
+        };
+      }
+    }
+
     if (state.sourceId.startsWith(LAYER_SOURCE_PREFIX)) {
       const layer = findLayerBySourceId(layers, state.sourceId);
       if (layer) {
+        const matchedLib = resolveLibraryPackForLayer(layer.name, state.libraryCatalog);
         return {
           sourceId: state.sourceId,
           kind: "layer",
@@ -793,6 +964,10 @@ export function mountGraphView(root: HTMLElement): void {
           commits: state.savedWorkspace?.commits ?? [],
           isWorkspace: false,
           isLargeIndexed: layer.source.length > LARGE_GRAPH_SOURCE_BYTES,
+          isEphemeralShared: false,
+          shareTarget: matchedLib
+            ? { kind: "pack", packId: matchedLib.pack.id, shard: matchedLib.bookCode }
+            : null,
         };
       }
     }
@@ -811,6 +986,8 @@ export function mountGraphView(root: HTMLElement): void {
         commits: useGitHub ? state.githubCommits : (state.savedWorkspace?.commits ?? []),
         isWorkspace: true,
         isLargeIndexed: personalSource.length > LARGE_GRAPH_SOURCE_BYTES,
+        isEphemeralShared: false,
+        shareTarget: null,
       };
     }
 
@@ -827,7 +1004,74 @@ export function mountGraphView(root: HTMLElement): void {
       commits: [],
       isWorkspace: false,
       isLargeIndexed: false,
+      isEphemeralShared: false,
+      shareTarget: { kind: "preset", presetId: preset.id },
     };
+  };
+
+  const buildCurrentShareUrl = (data: ActiveSourceData): string | null => {
+    if (!data.shareTarget || state.sharedPackLoading) return null;
+    const g = state.tab === "xrefs" ? getXrefGraph(data) : null;
+    const selectedRef =
+      state.tab === "xrefs" && state.selectedNodeId
+        ? (g?.nodeById.get(state.selectedNodeId)?.ref ?? null)
+        : null;
+    const origin = typeof window !== "undefined" ? window.location.origin : "";
+    return buildGraphShareUrl(
+      origin,
+      {
+        target: data.shareTarget,
+        tab: state.tab,
+        bookScope: state.bookScope,
+        chapterScope: state.chapterScope,
+        chainName: state.chainName,
+        ref: selectedRef,
+        hopScope: state.hopScope,
+        provenance: state.provenance,
+        edgeKind: state.edgeKind,
+        query: state.query,
+        direction: state.direction,
+      },
+      state.libraryCatalog,
+    );
+  };
+
+  const syncBrowserUrl = (data: ActiveSourceData) => {
+    if (typeof window === "undefined" || state.sharedPackLoading || state.pendingPackId) return;
+    const shareUrl = buildCurrentShareUrl(data);
+    let nextPath = state.tab === "history" ? "/graph?tab=history" : "/graph";
+    if (shareUrl) {
+      const origin = window.location.origin;
+      nextPath = shareUrl.startsWith(origin) ? shareUrl.slice(origin.length) : shareUrl;
+    }
+    const curPath = `${window.location.pathname}${window.location.search}`;
+    if (curPath !== nextPath) {
+      try {
+        window.history.replaceState(null, "", nextPath);
+      } catch {
+        // Ignore restricted history APIs
+      }
+    }
+    if (data.shareTarget) {
+      const scopePart = state.chainName
+        ? state.chainName
+        : state.chapterScope
+          ? humanRefLabel(state.chapterScope)
+          : state.bookScope
+            ? bookDisplayName(state.bookScope)
+            : null;
+      document.title = scopePart
+        ? `${data.label} · ${scopePart} — Interleaf Graph`
+        : `${data.label} — Interleaf Graph`;
+    } else {
+      document.title = "Interleaf | Graph View";
+    }
+  };
+
+  const copyShareUrl = async (url: string, successMessage: string) => {
+    const ok = await copyTextToClipboard(url);
+    showToast(ok ? successMessage : "Clipboard unavailable");
+    return ok;
   };
 
   const getScopeIndexForLargeSource = (source: string): LayerScopeIndex => {
@@ -871,7 +1115,9 @@ export function mountGraphView(root: HTMLElement): void {
   const getParsedDocForSource = (data: ActiveSourceData): ParsedDocument => {
     const scopeIdx = ensureLargeLayerScope(data);
     const useOverlay =
-      data.kind === "layer" && state.overlayPersonal && data.personalSource.trim().length > 0;
+      (data.kind === "layer" || data.kind === "pack") &&
+      state.overlayPersonal &&
+      data.personalSource.trim().length > 0;
 
     let effectiveSource = data.source;
     let sliceTag = "full";
@@ -984,6 +1230,7 @@ export function mountGraphView(root: HTMLElement): void {
   };
 
   const ensureValidSelection = (data: ActiveSourceData) => {
+    if (state.sharedPackLoading || state.pendingPackId) return;
     if (state.tab === "xrefs") {
       const g = getXrefGraph(data);
       if (!state.selectedNodeId || !g.nodeById.has(state.selectedNodeId)) {
@@ -1137,7 +1384,7 @@ export function mountGraphView(root: HTMLElement): void {
   zoomReadoutEl = btn("gp-zoom-btn", "100%", fitCanvas, "Fit & center graph");
   dirBtnEl = btn(
     "gp-zoom-btn",
-    "LR",
+    state.direction,
     () => {
       state.direction = state.direction === "LR" ? "TB" : "LR";
       if (dirBtnEl) dirBtnEl.textContent = state.direction;
@@ -1304,6 +1551,29 @@ export function mountGraphView(root: HTMLElement): void {
       }
 
       const actions = el("div", "gp-lib-actions");
+      const shareBtn = el("button", "gp-pill-btn gp-lib-dl-btn");
+      shareBtn.type = "button";
+      shareBtn.setAttribute("aria-label", `Copy shareable link for ${sel.label}`);
+      shareBtn.title = `Copy shareable graph link for ${sel.label}`;
+      shareBtn.append(svgIcon(LINK_ICON_PATH, 12));
+      shareBtn.onclick = () => {
+        const shardParam =
+          pack.kind === "sharded"
+            ? chosenBook === FULL_PACK_BOOK_CODE
+              ? FULL_PACK_BOOK_CODE
+              : chosenBook
+            : null;
+        const shareUrl = buildGraphShareUrl(
+          window.location.origin,
+          {
+            target: { kind: "pack", packId: pack.id, shard: shardParam },
+            bookScope: shardParam && shardParam !== FULL_PACK_BOOK_CODE ? shardParam : null,
+          },
+          state.libraryCatalog,
+        );
+        void copyShareUrl(shareUrl, `Copied link to ${sel.label}`);
+      };
+
       const dl = el("a", "gp-pill-btn gp-lib-dl-btn");
       dl.href = resolveLibraryUrl(sel.path, true);
       dl.download = sel.filename;
@@ -1316,19 +1586,20 @@ export function mountGraphView(root: HTMLElement): void {
         isBusy ? "Loading…" : isViewing ? "Viewing" : "Open",
         () => {
           if (existing) {
+            state.ephemeralPack = null;
             state.sourceId = layerSourceId(existing.name);
             state.overlayPersonal = false;
             state.spacesOpen = false;
             resetScopeForNewSource();
             renderAll();
           } else {
-            void openLibraryPack(pack, sel);
+            void openLibraryPack(pack, sel, { persistToIdb: true, preserveFilters: false });
           }
         },
         `Graph ${sel.label}`,
       );
       openBtn.disabled = isBusy;
-      actions.append(dl, openBtn);
+      actions.append(shareBtn, dl, openBtn);
       foot.append(actions);
       row.append(top, desc, meta, foot);
       return row;
@@ -1376,6 +1647,7 @@ export function mountGraphView(root: HTMLElement): void {
             el("span", "gp-space-meta", meta),
           );
           mainBtn.onclick = () => {
+            state.ephemeralPack = null;
             state.sourceId = "workspace";
             state.overlayPersonal = false;
             state.spacesOpen = false;
@@ -1422,19 +1694,46 @@ export function mountGraphView(root: HTMLElement): void {
                 mainBtn.append(el("span", "gp-space-scope", entry.scopeLabel));
               }
               mainBtn.onclick = () => {
+                state.ephemeralPack = null;
                 state.sourceId = layerSourceId(entry.name);
                 state.overlayPersonal = false;
                 state.spacesOpen = false;
                 resetScopeForNewSource();
                 renderAll();
               };
+              const matchedPack = resolveLibraryPackForLayer(entry.name, catalog);
+              if (matchedPack) {
+                const shareRowBtn = el("button", "gp-space-remove");
+                shareRowBtn.type = "button";
+                shareRowBtn.setAttribute("aria-label", `Copy link to ${work.title}`);
+                shareRowBtn.title = `Copy shareable graph link for ${work.title}`;
+                shareRowBtn.append(svgIcon(LINK_ICON_PATH, 11));
+                shareRowBtn.onclick = () => {
+                  const shareUrl = buildGraphShareUrl(
+                    window.location.origin,
+                    {
+                      target: {
+                        kind: "pack",
+                        packId: matchedPack.pack.id,
+                        shard: matchedPack.bookCode,
+                      },
+                      bookScope: matchedPack.bookCode,
+                    },
+                    catalog,
+                  );
+                  void copyShareUrl(shareUrl, `Copied link to ${work.title}`);
+                };
+                row.append(mainBtn, shareRowBtn);
+              } else {
+                row.append(mainBtn);
+              }
               const rmBtn = el("button", "gp-space-remove");
               rmBtn.type = "button";
               rmBtn.setAttribute("aria-label", `Remove ${work.title}`);
               rmBtn.title = `Remove ${work.title}`;
               rmBtn.append(svgIcon("M4 4l8 8M12 4l-8 8", 11));
               rmBtn.onclick = () => removeLayer(entry.id, work.title);
-              row.append(mainBtn, rmBtn);
+              row.append(rmBtn);
               list.append(row);
             } else {
               // Multi-shard work collapsed into one work card with compact book chips
@@ -1455,6 +1754,7 @@ export function mountGraphView(root: HTMLElement): void {
                 if (isActive) openChip.append(svgIcon("M3 8.5l3 3 7-7", 10));
                 openChip.append(el("span", undefined, chipLabel));
                 openChip.onclick = () => {
+                  state.ephemeralPack = null;
                   state.sourceId = layerSourceId(entry.name);
                   state.overlayPersonal = false;
                   state.spacesOpen = false;
@@ -1576,13 +1876,27 @@ export function mountGraphView(root: HTMLElement): void {
               el("span", "gp-space-meta", "Sample"),
             );
             mainBtn.onclick = () => {
+              state.ephemeralPack = null;
               state.sourceId = preset.id;
               state.overlayPersonal = false;
               state.spacesOpen = false;
               resetScopeForNewSource();
               renderAll();
             };
-            row.append(mainBtn);
+            const sharePresetBtn = el("button", "gp-space-remove");
+            sharePresetBtn.type = "button";
+            sharePresetBtn.setAttribute("aria-label", `Copy link to ${preset.label}`);
+            sharePresetBtn.title = `Copy shareable graph link for ${preset.label}`;
+            sharePresetBtn.append(svgIcon(LINK_ICON_PATH, 11));
+            sharePresetBtn.onclick = () => {
+              const shareUrl = buildGraphShareUrl(
+                window.location.origin,
+                { target: { kind: "preset", presetId: preset.id } },
+                state.libraryCatalog,
+              );
+              void copyShareUrl(shareUrl, `Copied link to ${preset.label}`);
+            };
+            row.append(mainBtn, sharePresetBtn);
             sList.append(row);
           }
           sampleGrp.append(sHead, sList);
@@ -1669,9 +1983,18 @@ export function mountGraphView(root: HTMLElement): void {
 
     const left = el("div", "gp-topbar-left");
     const back = el("a", "gp-back-link");
-    back.href = activeData.layer
-      ? `/?openLayer=${encodeURIComponent(activeData.layer.name)}`
+    const backLayerName = activeData.layer?.name ?? (activeData.isEphemeralShared ? activeData.filename : null);
+    back.href = backLayerName
+      ? `/?openLayer=${encodeURIComponent(backLayerName)}`
       : "/";
+    if (activeData.isEphemeralShared) {
+      back.onclick = (e) => {
+        e.preventDefault();
+        void persistEphemeralPackToSpaces(true).then((savedName) => {
+          window.location.href = savedName ? `/?openLayer=${encodeURIComponent(savedName)}` : "/";
+        });
+      };
+    }
     back.append(svgIcon("M10 3L5 8l5 5", 13), document.createTextNode("Reader"));
     const brandWrap = el("span", "gp-brand-wrap");
     const mark = el("span", "gp-brand-mark");
@@ -1719,15 +2042,19 @@ export function mountGraphView(root: HTMLElement): void {
     const layerCount = (state.savedWorkspace?.layers ?? []).length;
     const triggerBtn = el(
       "button",
-      `gp-space-trigger${state.spacesOpen ? " is-open" : ""}${activeData.kind === "layer" ? " is-library" : ""}`,
+      `gp-space-trigger${state.spacesOpen ? " is-open" : ""}${activeData.kind === "layer" || activeData.kind === "pack" ? " is-library" : ""}`,
     );
     triggerBtn.type = "button";
     triggerBtn.setAttribute("aria-haspopup", "dialog");
     triggerBtn.setAttribute("aria-expanded", state.spacesOpen ? "true" : "false");
     triggerBtn.title = "Switch study space or browse Open .leaf Library";
-    const trigLabel = el("span", "gp-space-trigger-label", activeData.label);
+    const trigLabel = el(
+      "span",
+      "gp-space-trigger-label",
+      state.sharedPackLoading ? `Loading ${state.sharedPackLoading}…` : activeData.label,
+    );
     triggerBtn.append(trigLabel);
-    if (activeData.kind === "layer" && state.overlayPersonal) {
+    if ((activeData.kind === "layer" || activeData.kind === "pack") && state.overlayPersonal) {
       triggerBtn.append(el("span", "gp-space-trigger-badge", "+ Notes"));
     } else if (layerCount > 0 && activeData.kind === "workspace") {
       triggerBtn.append(el("span", "gp-space-trigger-count", `+${layerCount}`));
@@ -1759,6 +2086,26 @@ export function mountGraphView(root: HTMLElement): void {
   const renderToolbar = (data: ActiveSourceData) => {
     toolbar.innerHTML = "";
     const leftGroup = el("div", "gp-filter-group");
+
+    if (state.sharedPackLoading) {
+      leftGroup.append(el("span", "gp-muted-note", `Loading ${state.sharedPackLoading} from Open .leaf Library…`));
+      toolbar.append(leftGroup);
+      return;
+    }
+    if (state.sharedPackError) {
+      leftGroup.append(
+        el("span", "gp-muted-note", state.sharedPackError),
+        btn("gp-pill-btn is-active", "Browse Library", () => {
+          state.spacesOpen = true;
+          state.spacesTab = "library";
+          ensureLibraryCatalogLoaded();
+          renderTopbar();
+          renderSpacesSheet();
+        }),
+      );
+      toolbar.append(leftGroup);
+      return;
+    }
 
     if (state.tab === "xrefs") {
       const largeIdx = data.isLargeIndexed ? ensureLargeLayerScope(data) : null;
@@ -1869,6 +2216,7 @@ export function mountGraphView(root: HTMLElement): void {
         graph.totalUnfilteredNodes > 20 ||
         graph.allDocRefs.size > 20 ||
         data.kind === "layer" ||
+        data.kind === "pack" ||
         state.query.length > 0
       ) {
         const searchWrap = el("div", "gp-filter-search-wrap");
@@ -1899,7 +2247,7 @@ export function mountGraphView(root: HTMLElement): void {
       }
 
       // 5. Provenance segmented filter (always shown on personal/preset/overlaid views; compact on pure source packs)
-      const isPureSingleSource = data.kind === "layer" && !state.overlayPersonal;
+      const isPureSingleSource = (data.kind === "layer" || data.kind === "pack") && !state.overlayPersonal;
       if (!isPureSingleSource) {
         const seg = el("div", "gp-segmented gp-segmented-sm");
         for (const [id, lbl] of [
@@ -1939,8 +2287,8 @@ export function mountGraphView(root: HTMLElement): void {
         leftGroup.append(edgeSeg);
       }
 
-      // 7. Overlay "+ My notes" toggle when viewing an imported library space alongside a personal study
-      if (data.kind === "layer" && data.personalSource.trim().length > 0) {
+      // 7. Overlay "+ My notes" toggle when viewing a library space alongside a personal study
+      if ((data.kind === "layer" || data.kind === "pack") && data.personalSource.trim().length > 0) {
         leftGroup.append(
           btn(
             `gp-pill-btn${state.overlayPersonal ? " is-active" : ""}`,
@@ -1953,6 +2301,19 @@ export function mountGraphView(root: HTMLElement): void {
               renderAll();
             },
             "Overlay your personal study.leaf marks, notes, and cross-references onto this library graph",
+          ),
+        );
+      }
+
+      if (data.isEphemeralShared) {
+        leftGroup.append(
+          btn(
+            "gp-pill-btn",
+            "Save to Spaces",
+            () => {
+              void persistEphemeralPackToSpaces(false);
+            },
+            "Save this shared library pack into your local Interleaf Spaces",
           ),
         );
       }
@@ -2030,14 +2391,14 @@ export function mountGraphView(root: HTMLElement): void {
         ),
       );
       leftGroup.append(row);
-    } else if (data.kind === "layer") {
+    } else if (data.kind === "layer" || data.kind === "pack") {
       const h = getHistoryGraph(data);
       const note = el(
         "span",
         "gp-muted-note",
         h.savedCommitCount > 1
           ? `${data.label} — showing ${h.savedCommitCount} saved revisions.`
-          : `${data.label} — imported reference snapshot.`,
+          : `${data.label} — reference library snapshot.`,
       );
       leftGroup.append(note);
       if (data.personalSource.trim()) {
@@ -2112,7 +2473,7 @@ export function mountGraphView(root: HTMLElement): void {
 
   const renderScopeNotice = (data: ActiveSourceData) => {
     scopeNotice.innerHTML = "";
-    if (state.tab !== "xrefs") {
+    if (state.tab !== "xrefs" || state.sharedPackLoading || state.sharedPackError) {
       scopeNotice.style.display = "none";
       return;
     }
@@ -2175,6 +2536,24 @@ export function mountGraphView(root: HTMLElement): void {
   };
 
   const renderGraphSvg = (data: ActiveSourceData) => {
+    if (state.sharedPackLoading) {
+      lastGraphRenderKey = `loading|${state.sharedPackLoading}`;
+      stageCanvas.innerHTML = "";
+      stageCanvas.append(el("div", "gp-banner gp-loading-banner", `Loading ${state.sharedPackLoading}…`));
+      naturalW = 0;
+      naturalH = 0;
+      fitCanvas();
+      return;
+    }
+    if (state.sharedPackError) {
+      lastGraphRenderKey = `err|${state.sharedPackError}`;
+      stageCanvas.innerHTML = "";
+      stageCanvas.append(el("div", "gp-banner gp-loading-banner", state.sharedPackError));
+      naturalW = 0;
+      naturalH = 0;
+      fitCanvas();
+      return;
+    }
     if (state.tab === "xrefs") getXrefGraph(data);
     const graphKey =
       state.tab === "xrefs"
@@ -2219,6 +2598,18 @@ export function mountGraphView(root: HTMLElement): void {
 
   const renderFooterAndDrawer = (data: ActiveSourceData) => {
     footerBar.innerHTML = "";
+    if (state.sharedPackLoading || state.sharedPackError) {
+      footerBar.append(
+        el(
+          "span",
+          "gp-stats",
+          state.sharedPackLoading ? `Loading ${state.sharedPackLoading}…` : "Library pack unavailable",
+        ),
+      );
+      mermaidDrawer.style.display = "none";
+      mermaidDrawer.innerHTML = "";
+      return;
+    }
     const mermaid = getMermaidSource(data);
 
     let statsText: string;
@@ -2243,6 +2634,38 @@ export function mountGraphView(root: HTMLElement): void {
     }
 
     const actions = el("div", "gp-export-actions");
+    const shareUrl = buildCurrentShareUrl(data);
+    if (shareUrl) {
+      const shareBtn = el(
+        "button",
+        `gp-pill-btn${state.copiedShareLink ? " is-active" : ""}`,
+      );
+      shareBtn.type = "button";
+      shareBtn.title = "Copy shareable URL for this graph view";
+      shareBtn.append(
+        svgIcon(state.copiedShareLink ? "M3 8.5l3 3 7-7" : LINK_ICON_PATH, 12),
+        document.createTextNode(state.copiedShareLink ? "Copied link" : "Share link"),
+      );
+      shareBtn.onclick = async () => {
+        const latestUrl = buildCurrentShareUrl(getActiveSourceData());
+        if (!latestUrl) return;
+        const msg = state.overlayPersonal
+          ? "Copied public library link (personal notes stay private)"
+          : "Copied shareable graph link";
+        const ok = await copyShareUrl(latestUrl, msg);
+        if (ok) {
+          state.copiedShareLink = true;
+          renderFooterAndDrawer(getActiveSourceData());
+          if (copiedShareTimer !== null) window.clearTimeout(copiedShareTimer);
+          copiedShareTimer = window.setTimeout(() => {
+            state.copiedShareLink = false;
+            renderFooterAndDrawer(getActiveSourceData());
+          }, 1800);
+        }
+      };
+      actions.append(shareBtn);
+    }
+
     actions.append(
       btn(
         `gp-pill-btn${state.showMermaidDrawer ? " is-active" : ""}`,
@@ -2318,6 +2741,20 @@ export function mountGraphView(root: HTMLElement): void {
     data: ActiveSourceData,
   ) => {
     inspector.innerHTML = "";
+    if (state.sharedPackLoading) {
+      inspector.append(
+        el("h2", "gp-inspector-title", `Loading ${state.sharedPackLoading}…`),
+        el("p", "gp-muted-note", "Fetching this shared study pack from Interleaf’s Open .leaf Library."),
+      );
+      return;
+    }
+    if (state.sharedPackError) {
+      inspector.append(
+        el("h2", "gp-inspector-title", "Library pack unavailable"),
+        el("p", "gp-muted-note", state.sharedPackError),
+      );
+      return;
+    }
     if (!node) {
       inspector.append(
         el("h2", "gp-inspector-title", "No passage selected"),
@@ -2330,7 +2767,7 @@ export function mountGraphView(root: HTMLElement): void {
       return;
     }
 
-    const openLayerName = data.layer?.name ?? null;
+    const openLayerName = data.layer?.name ?? (data.isEphemeralShared ? data.filename : null);
 
     const focusGraphRef = (canonicalRef: string): boolean => {
       const targetId = refToNodeId(canonicalRef);
@@ -2418,8 +2855,15 @@ export function mountGraphView(root: HTMLElement): void {
     const openLink = el("a", "gp-action-link", "Open in Reader ↗");
     const baseHref = readerHrefForRef(node.ref);
     openLink.href = openLayerName ? `${baseHref}&openLayer=${encodeURIComponent(openLayerName)}` : baseHref;
-    openLink.onclick = () => {
+    openLink.onclick = (e) => {
       patchWorkspace({ currentChapter: node.chapterRef });
+      if (data.isEphemeralShared) {
+        e.preventDefault();
+        void persistEphemeralPackToSpaces(true).then((savedName) => {
+          const href = savedName ? `${baseHref}&openLayer=${encodeURIComponent(savedName)}` : baseHref;
+          window.location.href = href;
+        });
+      }
     };
     actions.append(openLink);
 
@@ -2882,6 +3326,7 @@ export function mountGraphView(root: HTMLElement): void {
       const h = getHistoryGraph(data);
       renderHistoryInspector(state.selectedCommitId ? h.commitById.get(state.selectedCommitId) : undefined, data);
     }
+    syncBrowserUrl(data);
   };
 
   /** Updates graph + inspector without tearing down toolbar focus (for smooth live filter typing). */
@@ -2895,6 +3340,7 @@ export function mountGraphView(root: HTMLElement): void {
       const g = getXrefGraph(data);
       renderXrefInspector(state.selectedNodeId ? g.nodeById.get(state.selectedNodeId) : undefined, g, data);
     }
+    syncBrowserUrl(data);
   };
 
   const renderAll = () => {
@@ -2913,6 +3359,7 @@ export function mountGraphView(root: HTMLElement): void {
       const h = getHistoryGraph(data);
       renderHistoryInspector(state.selectedCommitId ? h.commitById.get(state.selectedCommitId) : undefined, data);
     }
+    syncBrowserUrl(data);
   };
 
   window.addEventListener("keydown", (e) => {
@@ -2971,7 +3418,7 @@ export function mountGraphView(root: HTMLElement): void {
           state.selectedCommitId = null;
           shouldRender = true;
         }
-      } else if (!matchedPreset && !urlLayerNorm && !state.pendingPackId) {
+      } else if (!matchedPreset && !urlLayerNorm && !urlPackId && !state.ephemeralPack) {
         const enabledLayer = hydratedLayers.find((l) => l.enabled);
         if (enabledLayer && state.sourceId !== layerSourceId(enabledLayer.name)) {
           state.sourceId = layerSourceId(enabledLayer.name);

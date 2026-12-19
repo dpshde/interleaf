@@ -1420,6 +1420,11 @@
   line-height: 1.45;
 }
 
+.gp-loading-banner {
+  margin: 24px;
+  white-space: nowrap;
+}
+
 .gp-text-input {
   height: 28px;
   font-family: var(--font-ui);

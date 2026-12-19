@@ -20,7 +20,7 @@ import {
   type Translation,
 } from "../core/bible";
 import { computeLineDiff, type DiffLine } from "../core/diff";
-import { groupLoadedSpaces, type LibraryCatalog } from "../core/leaf-library";
+import { FULL_PACK_BOOK_CODE, groupLoadedSpaces, type LibraryCatalog, type LibraryPack } from "../core/leaf-library";
 import { computeSemanticLeafDiff, hasSemanticLeafChanges } from "../core/workspace";
 import {
   parseDocument,
@@ -235,6 +235,213 @@ export function formatSourceActorLabel(actorId: string, catalog: LibraryCatalog 
     .filter(Boolean)
     .map((w) => (w.length <= 3 && /^(tsk|kjv|bsb|ot|nt|wcf|wlc|gnt)$/i.test(w) ? w.toUpperCase() : w[0].toUpperCase() + w.slice(1)))
     .join(" ");
+}
+
+export interface MatchedLibraryPack {
+  readonly pack: LibraryPack;
+  readonly bookCode: string | null;
+  readonly isFull: boolean;
+}
+
+export interface GraphShareTarget {
+  readonly kind: "preset" | "pack";
+  readonly presetId?: string;
+  readonly packId?: string;
+  /** Optional R2 shard book code (e.g. `"ROM"`) or `"ALL"` for sharded packs. */
+  readonly shard?: string | null;
+}
+
+export interface GraphShareParams {
+  readonly target: GraphShareTarget;
+  readonly tab?: "xrefs" | "history";
+  readonly bookScope?: string | null;
+  readonly chapterScope?: string | null;
+  readonly chainName?: string | null;
+  readonly ref?: string | null;
+  readonly hopScope?: HopScope;
+  readonly provenance?: ProvenanceFilter;
+  readonly edgeKind?: EdgeKindFilter;
+  readonly query?: string | null;
+  readonly direction?: GraphDirection;
+}
+
+export interface ParsedGraphShareUrl {
+  readonly kind: "preset" | "pack" | "layer" | "default";
+  readonly presetId: string | null;
+  readonly packId: string | null;
+  readonly shard: string | null;
+  readonly layerName: string | null;
+  readonly tab: "xrefs" | "history";
+  readonly bookScope: string | null;
+  readonly chapterScope: string | null;
+  readonly preferredChapter: string | null;
+  readonly chainName: string | null;
+  readonly ref: string | null;
+  readonly hopScope: HopScope;
+  readonly provenance: ProvenanceFilter;
+  readonly edgeKind: EdgeKindFilter;
+  readonly query: string;
+  readonly direction: GraphDirection;
+}
+
+/** Resolves an imported `.leaf` space filename back to its Open `.leaf` Library pack & shard (if any). */
+export function resolveLibraryPackForLayer(
+  filename: string,
+  catalog: LibraryCatalog | null,
+): MatchedLibraryPack | null {
+  if (!catalog || !filename.trim()) return null;
+  const stem = filename.trim().replace(/\.leaf$/i, "").toLowerCase();
+  for (const pack of catalog.packs) {
+    const idLower = pack.id.toLowerCase();
+    const normId = idLower.replace(/_/g, "-");
+    if (stem === normId || stem === idLower) {
+      return { pack, bookCode: null, isFull: true };
+    }
+    for (const prefix of normId === idLower ? [`${normId}-`] : [`${normId}-`, `${idLower}-`]) {
+      if (stem.startsWith(prefix)) {
+        const tail = stem.slice(prefix.length).toUpperCase();
+        if (pack.books?.[tail] || BOOK_BY_CODE.has(tail)) {
+          return { pack, bookCode: tail, isFull: false };
+        }
+      }
+    }
+  }
+  return null;
+}
+
+/** Builds a clean, canonical, zero-server shareable `/graph?...` URL for any preset or Open Library pack. */
+export function buildGraphShareUrl(
+  origin: string,
+  params: GraphShareParams,
+  catalog: LibraryCatalog | null = null,
+): string {
+  const qs = new URLSearchParams();
+  const bookScope = params.bookScope?.trim().toUpperCase() || null;
+  const chapterScope = params.chapterScope?.trim().toUpperCase() || null;
+  let effectiveBookParam = bookScope;
+
+  if (params.target.kind === "preset" && params.target.presetId) {
+    qs.set("preset", params.target.presetId);
+  } else if (params.target.kind === "pack" && params.target.packId) {
+    qs.set("pack", params.target.packId);
+    const pack = catalog?.packs.find((p) => p.id === params.target.packId) ?? null;
+    const rawShard = params.target.shard?.trim().toUpperCase() || null;
+    if (rawShard && rawShard !== FULL_PACK_BOOK_CODE) {
+      if (!effectiveBookParam || effectiveBookParam === rawShard) {
+        effectiveBookParam = rawShard;
+      } else {
+        qs.set("shard", rawShard);
+      }
+    } else if (pack?.kind === "sharded") {
+      if (effectiveBookParam && pack.books?.[effectiveBookParam]) {
+        // Fast-shard optimization: recipients fetch the lightweight book shard instead of 40+ MB full work
+      } else {
+        qs.set("shard", FULL_PACK_BOOK_CODE);
+      }
+    } else if (rawShard === FULL_PACK_BOOK_CODE) {
+      qs.set("shard", FULL_PACK_BOOK_CODE);
+    }
+  }
+
+  if (params.tab === "history") qs.set("tab", "history");
+  if (effectiveBookParam && BOOK_BY_CODE.has(effectiveBookParam)) qs.set("book", effectiveBookParam);
+  if (chapterScope) {
+    const parsedCh = parseRef(chapterScope);
+    if (parsedCh && parsedCh.chapter !== null) {
+      qs.set("chapter", `${parsedCh.book}.${parsedCh.chapter}`);
+    }
+  }
+  const chain = params.chainName?.trim();
+  if (chain) qs.set("chain", chain);
+  const rawRef = params.ref?.trim();
+  if (rawRef) {
+    const parsed = parseRef(rawRef);
+    qs.set("ref", parsed ? parsed.canonical : rawRef);
+  }
+  if (params.hopScope === "1" || params.hopScope === "2") qs.set("hop", params.hopScope);
+  if (params.provenance && params.provenance !== "all") qs.set("prov", params.provenance);
+  if (params.edgeKind && params.edgeKind !== "all") qs.set("kind", params.edgeKind);
+  const q = params.query?.trim();
+  if (q) qs.set("q", q);
+  if (params.direction === "TB") qs.set("dir", "TB");
+
+  const base = origin ? `${origin.replace(/\/+$/, "")}/graph` : "/graph";
+  const queryStr = qs.toString();
+  return queryStr ? `${base}?${queryStr}` : base;
+}
+
+/** Parses `/graph` query string into strongly-validated initial state for shared presets & library packs. */
+export function parseGraphShareUrl(search: string): ParsedGraphShareUrl {
+  const qs = new URLSearchParams(search);
+  const presetId = qs.get("preset")?.trim() || null;
+  const packId = qs.get("pack")?.trim() || null;
+  const layerName = qs.get("layer")?.trim() || null;
+  const rawShard = qs.get("shard")?.trim().toUpperCase() || null;
+  const shard =
+    rawShard && (rawShard === FULL_PACK_BOOK_CODE || BOOK_BY_CODE.has(rawShard)) ? rawShard : null;
+
+  const kind: ParsedGraphShareUrl["kind"] = presetId
+    ? "preset"
+    : packId
+      ? "pack"
+      : layerName
+        ? "layer"
+        : "default";
+
+  const rawBook = qs.get("book")?.trim().toUpperCase() || null;
+  let bookScope = rawBook && BOOK_BY_CODE.has(rawBook) ? rawBook : null;
+
+  const rawChapter = qs.get("chapter")?.trim() || null;
+  const parsedCh = rawChapter ? parseRef(rawChapter) : null;
+  const normChapter = parsedCh && parsedCh.chapter !== null ? `${parsedCh.book}.${parsedCh.chapter}` : null;
+
+  let chapterScope: string | null = null;
+  if (normChapter && (kind === "preset" || kind === "pack" || bookScope !== null)) {
+    chapterScope = normChapter;
+    if (!bookScope && parsedCh) bookScope = parsedCh.book;
+  }
+
+  const rawRef = qs.get("ref")?.trim() || null;
+  const parsedRef = rawRef ? parseRef(rawRef) : null;
+  const ref = parsedRef ? parsedRef.canonical : rawRef;
+
+  const preferredChapter =
+    (parsedRef && parsedRef.chapter !== null ? `${parsedRef.book}.${parsedRef.chapter}` : null) ??
+    normChapter ??
+    null;
+
+  const rawHop = qs.get("hop")?.trim();
+  const hopScope: HopScope = rawHop === "1" || rawHop === "2" ? rawHop : "all";
+
+  const rawProv = qs.get("prov")?.trim();
+  const provenance: ProvenanceFilter =
+    rawProv === "trusted" || rawProv === "ai" || rawProv === "source" ? rawProv : "all";
+
+  const rawKind = qs.get("kind")?.trim();
+  const edgeKind: EdgeKindFilter =
+    rawKind === "xref" || rawKind === "chain" || rawKind === "inline" ? rawKind : "all";
+
+  const rawDir = qs.get("dir")?.trim().toUpperCase();
+  const direction: GraphDirection = rawDir === "TB" ? "TB" : "LR";
+
+  return {
+    kind,
+    presetId,
+    packId,
+    shard,
+    layerName,
+    tab: qs.get("tab") === "history" ? "history" : "xrefs",
+    bookScope,
+    chapterScope,
+    preferredChapter,
+    chainName: qs.get("chain")?.trim() || null,
+    ref,
+    hopScope,
+    provenance,
+    edgeKind,
+    query: qs.get("q")?.trim() ?? "",
+    direction,
+  };
 }
 
 export function classifyBlame(blame: Blame): NodeProvenance {

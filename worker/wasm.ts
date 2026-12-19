@@ -31,6 +31,7 @@ interface WorkerWasmExports {
   wasm_export_csv(ptr: number, len: number): number;
   wasm_export_json(ptr: number, len: number): number;
   wasm_import_to_leaf(ptr: number, len: number): number;
+  wasm_human_ref_label(ptr: number, len: number): number;
 }
 
 type WorkerWasmFn =
@@ -50,7 +51,8 @@ type WorkerWasmFn =
   | "wasm_export_html"
   | "wasm_export_csv"
   | "wasm_export_json"
-  | "wasm_import_to_leaf";
+  | "wasm_import_to_leaf"
+  | "wasm_human_ref_label";
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -360,4 +362,14 @@ export function importToLeafWasm(
   return JSON.parse(
     callWorkerWasm("wasm_import_to_leaf", JSON.stringify({ content, options })),
   ) as WorkerImportResult;
+}
+
+export function humanRefLabelWasm(ref: string): string {
+  const s = ref.trim();
+  if (!s) return "";
+  try {
+    return callWorkerWasm("wasm_human_ref_label", s) || s;
+  } catch {
+    return s;
+  }
 }
