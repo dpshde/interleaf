@@ -1083,15 +1083,37 @@ final class ReaderStore {
         let name: String
     }
 
-    /// Eligible `.leaf` destination spaces for "Send to XYZ.leaf" (always includes `study.leaf`
-    /// when viewing an external artifact, plus any other small editable `.leaf` spaces).
+    static func spaceDisplayName(_ filename: String) -> String {
+        let stem = filename
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: #"\.leaf$"#, with: "", options: [.regularExpression, .caseInsensitive])
+        let words = stem
+            .split(whereSeparator: { $0 == "-" || $0 == "_" || $0.isWhitespace })
+            .map { part -> String in
+                let s = String(part)
+                if s.count <= 4 && s == s.uppercased() && s.rangeOfCharacter(from: .letters) != nil {
+                    return s
+                }
+                return s.prefix(1).uppercased() + s.dropFirst()
+            }
+        let joined = words.joined(separator: " ")
+        return joined.isEmpty ? filename : joined
+    }
+
+    var activeExternalSpace: OverlayLayer? {
+        guard !isPrimarySolo else { return nil }
+        return layers.first(where: \.enabled)
+    }
+
+    /// Eligible `.leaf` destination spaces for "Send to XYZ.leaf" — shown strictly on external
+    /// artifacts so personal `study.leaf` notes stay completely uncluttered.
     func sendTargets(excludingSourceFile sourceFile: String?) -> [SendTargetSpace] {
         let originNorm = sourceFile?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let isOriginPrimary = originNorm == nil || originNorm == Self.primaryFileName || originNorm == "primary.leaf"
-        var targets: [SendTargetSpace] = []
-        if !isOriginPrimary {
-            targets.append(SendTargetSpace(id: Self.primaryLeafID, name: Self.primaryFileName))
-        }
+        guard !isOriginPrimary else { return [] }
+        var targets: [SendTargetSpace] = [
+            SendTargetSpace(id: Self.primaryLeafID, name: Self.primaryFileName)
+        ]
         for layer in layers where layer.source.utf8.count <= Self.largeLayerScopeThreshold {
             if layer.name.lowercased() != originNorm {
                 targets.append(SendTargetSpace(id: layer.id, name: layer.name))

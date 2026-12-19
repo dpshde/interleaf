@@ -945,6 +945,54 @@ export function collectPassageTags(
   return [...explicit, ...auto];
 }
 
+function renderSendToLeafControl(
+  h: Html.H<Msg>,
+  model: Model,
+  opts: {
+    readonly artifactKey: string;
+    readonly sourceFile?: string;
+    readonly compact: boolean;
+    readonly buildMsg: (targetId: string) => Msg;
+  },
+) {
+  const targets = sendTargetSpaces(model.layers, opts.sourceFile);
+  if (targets.length === 0) return null;
+  if (targets.length === 1) {
+    const only = targets[0];
+    const sentKey = `${opts.artifactKey}:${only.id}`;
+    const isSent = model.sentArtifactKeys.includes(sentKey);
+    return h.button
+      .key(`send:${sentKey}`)
+      .class("send-leaf-btn", opts.compact && "is-compact", isSent && "is-sent")
+      .attr("type", "button")
+      .attr("aria-label", isSent ? `Sent to ${only.name}` : `Send to ${only.name}`)
+      .attr("title", `Send to ${only.name} with author, source, and tags`)
+      .on("click", opts.buildMsg(only.id))
+      .children(
+        icon(h, isSent ? I.check : I.paperPlane, 11),
+        opts.compact ? null : isSent ? `Sent to ${only.name}` : `Send to ${only.name}`,
+      );
+  }
+  const anySent = targets.some((t) => model.sentArtifactKeys.includes(`${opts.artifactKey}:${t.id}`));
+  return h.select
+    .key(`sendsel:${opts.artifactKey}`)
+    .class("send-leaf-select", opts.compact && "is-compact", anySent && "is-sent")
+    .attr("aria-label", "Send to another .leaf file")
+    .attr("title", "Send with author, source, and tags")
+    .value("")
+    .on("change", ({ value }) => (value ? opts.buildMsg(value) : undefined))
+    .children(
+      h.option.key("opt:prompt").attr("value", "").children(anySent ? "Sent…" : "Send to…"),
+      ...targets.map((t) => {
+        const sent = model.sentArtifactKeys.includes(`${opts.artifactKey}:${t.id}`);
+        return h.option
+          .key(`opt:${t.id}`)
+          .attr("value", t.id)
+          .children(sent ? `Sent to ${t.name}` : `Send to ${t.name}`);
+      }),
+    );
+}
+
 export function renderPassageModal(
   h: Html.H<Msg>,
   model: Model,
@@ -1380,34 +1428,24 @@ export function renderPassageModal(
                                               .children(`From ${humanRefLabel(ln.note.ref)}`)
                                           : h.span.class("xc-link-note-origin"),
                                         h.div.class("dock-note-meta").children(
-                                          ...sendTargetSpaces(model.layers, ln.note.sourceFile).map((target) => {
-                                            const sentKey = `lnote:${ln.note.id}:${target.id}`;
-                                            const isSent = model.sentArtifactKeys.includes(sentKey);
-                                            return h.button
-                                              .key(`send:${sentKey}`)
-                                              .class("send-leaf-btn", isSent && "is-sent")
-                                              .attr("type", "button")
-                                              .attr("title", `Send to ${target.name} with author, source, and tags`)
-                                              .on(
-                                                "click",
-                                                Msg.SendArtifactToLeaf({
-                                                  artifactKey: `lnote:${ln.note.id}`,
-                                                  targetId: target.id,
-                                                  kind: "note",
-                                                  ref: ln.note.ref,
-                                                  text: ln.note.text,
-                                                  tags: [...ln.note.tags],
-                                                  by: ln.note.blame.by,
-                                                  date: ln.note.blame.date ?? null,
-                                                  verifiedBy: ln.note.blame.verifiedBy ?? null,
-                                                  verifiedDate: ln.note.blame.verifiedDate ?? null,
-                                                  originFile: ln.note.sourceFile ?? null,
-                                                }),
-                                              )
-                                              .children(
-                                                icon(h, isSent ? I.check : I.paperPlane, 11),
-                                                isSent ? `Sent to ${target.name}` : `Send to ${target.name}`,
-                                              );
+                                          renderSendToLeafControl(h, model, {
+                                            artifactKey: `lnote:${ln.note.id}`,
+                                            sourceFile: ln.note.sourceFile,
+                                            compact: false,
+                                            buildMsg: (targetId) =>
+                                              Msg.SendArtifactToLeaf({
+                                                artifactKey: `lnote:${ln.note.id}`,
+                                                targetId,
+                                                kind: "note",
+                                                ref: ln.note.ref,
+                                                text: ln.note.text,
+                                                tags: [...ln.note.tags],
+                                                by: ln.note.blame.by,
+                                                date: ln.note.blame.date ?? null,
+                                                verifiedBy: ln.note.blame.verifiedBy ?? null,
+                                                verifiedDate: ln.note.blame.verifiedDate ?? null,
+                                                originFile: ln.note.sourceFile ?? null,
+                                              }),
                                           }),
                                           canEdit
                                             ? h.button
@@ -2025,34 +2063,24 @@ export function renderPassageModal(
                                         )
                                       : null,
                                     h.div.class("dock-note-meta").children(
-                                      ...sendTargetSpaces(model.layers, n.sourceFile).map((target) => {
-                                        const sentKey = `note:${n.id}:${target.id}`;
-                                        const isSent = model.sentArtifactKeys.includes(sentKey);
-                                        return h.button
-                                          .key(`send:${sentKey}`)
-                                          .class("send-leaf-btn", isSent && "is-sent")
-                                          .attr("type", "button")
-                                          .attr("title", `Send to ${target.name} with author, source, and tags`)
-                                          .on(
-                                            "click",
-                                            Msg.SendArtifactToLeaf({
-                                              artifactKey: `note:${n.id}`,
-                                              targetId: target.id,
-                                              kind: "note",
-                                              ref: n.ref,
-                                              text: n.text,
-                                              tags: [...n.tags],
-                                              by: n.blame.by,
-                                              date: n.blame.date ?? null,
-                                              verifiedBy: n.blame.verifiedBy ?? null,
-                                              verifiedDate: n.blame.verifiedDate ?? null,
-                                              originFile: n.sourceFile ?? null,
-                                            }),
-                                          )
-                                          .children(
-                                            icon(h, isSent ? I.check : I.paperPlane, 11),
-                                            isSent ? `Sent to ${target.name}` : `Send to ${target.name}`,
-                                          );
+                                      renderSendToLeafControl(h, model, {
+                                        artifactKey: `note:${n.id}`,
+                                        sourceFile: n.sourceFile,
+                                        compact: false,
+                                        buildMsg: (targetId) =>
+                                          Msg.SendArtifactToLeaf({
+                                            artifactKey: `note:${n.id}`,
+                                            targetId,
+                                            kind: "note",
+                                            ref: n.ref,
+                                            text: n.text,
+                                            tags: [...n.tags],
+                                            by: n.blame.by,
+                                            date: n.blame.date ?? null,
+                                            verifiedBy: n.blame.verifiedBy ?? null,
+                                            verifiedDate: n.blame.verifiedDate ?? null,
+                                            originFile: n.sourceFile ?? null,
+                                          }),
                                       }),
                                       h.button
                                         .class("dock-note-share-btn")
@@ -2105,33 +2133,25 @@ export function renderPassageModal(
                               `${humanRefLabel(target)}${relSuffix}`,
                             ),
                           h.div.class("d-xref-actions").children(
-                            ...sendTargetSpaces(model.layers, x.sourceFile).map((target) => {
-                              const sentKey = `xref:${x.id}:${target.id}`;
-                              const isSent = model.sentArtifactKeys.includes(sentKey);
-                              return h.button
-                                .key(`send:${sentKey}`)
-                                .class("send-leaf-btn is-compact", isSent && "is-sent")
-                                .attr("type", "button")
-                                .attr("aria-label", `Send cross-reference to ${target.name}`)
-                                .attr("title", `Send to ${target.name}`)
-                                .on(
-                                  "click",
-                                  Msg.SendArtifactToLeaf({
-                                    artifactKey: `xref:${x.id}`,
-                                    targetId: target.id,
-                                    kind: "xref",
-                                    ref: x.from,
-                                    to: x.to,
-                                    bidirectional: x.bidirectional,
-                                    rel: x.rel,
-                                    by: x.blame.by,
-                                    date: x.blame.date ?? null,
-                                    verifiedBy: x.blame.verifiedBy ?? null,
-                                    verifiedDate: x.blame.verifiedDate ?? null,
-                                    originFile: x.sourceFile ?? null,
-                                  }),
-                                )
-                                .children(icon(h, isSent ? I.check : I.paperPlane, 11));
+                            renderSendToLeafControl(h, model, {
+                              artifactKey: `xref:${x.id}`,
+                              sourceFile: x.sourceFile,
+                              compact: true,
+                              buildMsg: (targetId) =>
+                                Msg.SendArtifactToLeaf({
+                                  artifactKey: `xref:${x.id}`,
+                                  targetId,
+                                  kind: "xref",
+                                  ref: x.from,
+                                  to: x.to,
+                                  bidirectional: x.bidirectional,
+                                  rel: x.rel,
+                                  by: x.blame.by,
+                                  date: x.blame.date ?? null,
+                                  verifiedBy: x.blame.verifiedBy ?? null,
+                                  verifiedDate: x.blame.verifiedDate ?? null,
+                                  originFile: x.sourceFile ?? null,
+                                }),
                             }),
                             h.button
                               .class("xref-note-btn")
@@ -2200,33 +2220,25 @@ export function renderPassageModal(
                             )
                             .children(icon(h, I.arrowLeft, 12), `${humanRefLabel(x.from)}${relSuffix}`),
                           h.div.class("d-xref-actions").children(
-                            ...sendTargetSpaces(model.layers, x.sourceFile).map((target) => {
-                              const sentKey = `inxref:${x.id}:${target.id}`;
-                              const isSent = model.sentArtifactKeys.includes(sentKey);
-                              return h.button
-                                .key(`send:${sentKey}`)
-                                .class("send-leaf-btn is-compact", isSent && "is-sent")
-                                .attr("type", "button")
-                                .attr("aria-label", `Send cross-reference to ${target.name}`)
-                                .attr("title", `Send to ${target.name}`)
-                                .on(
-                                  "click",
-                                  Msg.SendArtifactToLeaf({
-                                    artifactKey: `inxref:${x.id}`,
-                                    targetId: target.id,
-                                    kind: "xref",
-                                    ref: x.from,
-                                    to: x.to,
-                                    bidirectional: x.bidirectional,
-                                    rel: x.rel,
-                                    by: x.blame.by,
-                                    date: x.blame.date ?? null,
-                                    verifiedBy: x.blame.verifiedBy ?? null,
-                                    verifiedDate: x.blame.verifiedDate ?? null,
-                                    originFile: x.sourceFile ?? null,
-                                  }),
-                                )
-                                .children(icon(h, isSent ? I.check : I.paperPlane, 11));
+                            renderSendToLeafControl(h, model, {
+                              artifactKey: `inxref:${x.id}`,
+                              sourceFile: x.sourceFile,
+                              compact: true,
+                              buildMsg: (targetId) =>
+                                Msg.SendArtifactToLeaf({
+                                  artifactKey: `inxref:${x.id}`,
+                                  targetId,
+                                  kind: "xref",
+                                  ref: x.from,
+                                  to: x.to,
+                                  bidirectional: x.bidirectional,
+                                  rel: x.rel,
+                                  by: x.blame.by,
+                                  date: x.blame.date ?? null,
+                                  verifiedBy: x.blame.verifiedBy ?? null,
+                                  verifiedDate: x.blame.verifiedDate ?? null,
+                                  originFile: x.sourceFile ?? null,
+                                }),
                             }),
                             h.button
                               .class("xref-note-btn")

@@ -2261,6 +2261,12 @@ by human:dylan
         XCTAssertEqual(genNotes.count, 1)
         XCTAssertEqual(genNotes[0].ref, "GEN.1.1")
 
+        // Clean human space display name & personal notes never get Send to targets
+        XCTAssertEqual(ReaderStore.spaceDisplayName("john-calvin.leaf"), "John Calvin")
+        XCTAssertEqual(ReaderStore.spaceDisplayName("spurious.leaf"), "Spurious")
+        XCTAssertTrue(store.sendTargets(excludingSourceFile: nil).isEmpty, "Personal study.leaf notes must not sprout Send to buttons")
+        XCTAssertTrue(store.sendTargets(excludingSourceFile: "study.leaf").isEmpty)
+
         // Send to study.leaf copies an external note with exact original author, source tag, and zero diagnostics
         let targets = store.sendTargets(excludingSourceFile: genNotes[0].sourceFile)
         XCTAssertTrue(targets.contains(where: { $0.id == ReaderStore.primaryLeafID && $0.name == "study.leaf" }))

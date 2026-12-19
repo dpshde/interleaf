@@ -9860,21 +9860,12 @@ body.is-dock-dragging * {
 
 /* Spaces Popover (tied exclusively to the Interleaf icon in the action pill) */
 .spaces-popover {
-  width: min(300px, calc(100vw - 24px));
-  padding: 8px;
+  width: min(228px, calc(100vw - 24px));
+  padding: 6px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
   font-family: var(--font-ui);
-}
-
-.spaces-section-head {
-  padding: 2px 8px 0;
-  font-size: 10.5px;
-  font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--ink-faint);
 }
 
 .spaces-list {
@@ -9883,10 +9874,15 @@ body.is-dock-dragging * {
   gap: 2px;
 }
 
+.spaces-divider {
+  height: 1px;
+  background: var(--border);
+  margin: 2px 6px;
+}
+
 .space-row {
   display: flex;
   align-items: center;
-  gap: 4px;
   border-radius: var(--radius-sm);
   transition: background var(--dur-fast) var(--ease);
 }
@@ -9938,47 +9934,12 @@ body.is-dock-dragging * {
   white-space: nowrap;
 }
 
-.space-row-label.is-mono {
-  font-family: var(--font-mono);
-  font-size: 12px;
-}
-
-.space-row-sub {
-  font-family: var(--font-mono);
-  font-size: 11px;
-  color: var(--ink-faint);
-  margin-left: auto;
-  flex-shrink: 0;
-}
-
-.space-remove-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 24px;
-  height: 24px;
-  margin-right: 4px;
-  padding: 0;
-  border: none;
-  border-radius: var(--radius-xs);
-  background: transparent;
-  color: var(--ink-faint);
-  cursor: pointer;
-  flex-shrink: 0;
-}
-
-.space-remove-btn:hover {
-  background: var(--subtle);
-  color: var(--ink);
-}
-
 .space-action-row {
   display: flex;
   align-items: center;
   gap: 8px;
   width: 100%;
-  height: 32px;
-  margin-top: 2px;
+  height: 30px;
   padding: 0 8px;
   border: none;
   border-radius: var(--radius-sm);
@@ -9996,39 +9957,17 @@ body.is-dock-dragging * {
   color: var(--ink);
 }
 
-.spaces-foot {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 2px;
-  padding-top: 6px;
-  border-top: 1px solid var(--border);
+.space-action-row.is-danger {
+  color: var(--accent-ink);
 }
 
-.space-foot-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 26px;
-  padding: 0 7px;
-  border: none;
-  border-radius: var(--radius-xs);
-  background: transparent;
-  color: var(--ink-soft);
-  font-family: var(--font-ui);
-  font-size: 11.5px;
-  font-weight: 500;
-  text-decoration: none;
-  cursor: pointer;
+.space-action-row.is-danger:hover {
+  background: var(--accent-soft);
 }
 
-.space-foot-btn:hover {
-  background: var(--hover);
-  color: var(--ink);
-}
-
-/* Cross-space "Send to XYZ.leaf" action inside Passage Dock */
-.send-leaf-btn {
+/* Cross-space "Send to XYZ.leaf" action inside Passage Dock (external artifacts only) */
+.send-leaf-btn,
+.send-leaf-select {
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -10045,19 +9984,23 @@ body.is-dock-dragging * {
   white-space: nowrap;
 }
 
-.send-leaf-btn:hover {
+.send-leaf-btn:hover,
+.send-leaf-select:hover {
   background: var(--accent-soft);
 }
 
-.send-leaf-btn.is-sent {
+.send-leaf-btn.is-sent,
+.send-leaf-select.is-sent {
   color: var(--ok);
 }
 
-.send-leaf-btn.is-sent:hover {
+.send-leaf-btn.is-sent:hover,
+.send-leaf-select.is-sent:hover {
   background: var(--ok-soft);
 }
 
-.send-leaf-btn.is-compact {
+.send-leaf-btn.is-compact,
+.send-leaf-select.is-compact {
   padding: 0 4px;
 }
 

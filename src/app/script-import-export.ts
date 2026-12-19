@@ -55,6 +55,7 @@ import {
   persistCmd,
   PRIMARY_FILE_NAME,
   renderTextWithAtRefs,
+  spaceDisplayName,
 } from "./def";
 import { commitSourceChange } from "./script-scope";
 
@@ -1042,75 +1043,58 @@ export function renderSpacesPopover(h: Html.H<Msg>, model: Model) {
   const enabledLayers = model.layers.filter((l) => l.enabled);
   const effectivePrimary = model.primaryEnabled || enabledLayers.length === 0;
   const isPrimarySolo = effectivePrimary && enabledLayers.length === 0;
+  const activeExternal = !isPrimarySolo ? (enabledLayers[0] ?? null) : null;
 
   return h.div
     .class("popover-card spaces-popover")
     .attr("role", "dialog")
-    .attr("aria-label", "Interleaf spaces")
+    .attr("aria-label", "Spaces")
     .children(
-      h.div.class("spaces-section-head").children("Spaces"),
       h.div.class("spaces-list").children(
         h.div.class("space-row", isPrimarySolo && "is-active").children(
           h.button
             .class("space-row-main")
             .attr("type", "button")
-            .attr("title", "Switch to your personal study.leaf space")
+            .attr("title", "Switch to My notes (study.leaf)")
             .on("click", Msg.ViewLeafSolo({ id: PRIMARY_LEAF_ID, closePanel: true }))
             .children(
               h.span.class("space-row-check", effectivePrimary && "is-on").children(
                 effectivePrimary ? icon(h, I.check, 12) : null,
               ),
               h.span.class("space-row-label").children("My notes"),
-              h.span.class("space-row-sub").children("study.leaf"),
             ),
         ),
-        ...model.layers.map((layer) =>
-          h.div.key(layer.id).class("space-row", layer.enabled && "is-active").children(
+        ...model.layers.map((layer) => {
+          const label = spaceDisplayName(layer.name);
+          return h.div.key(layer.id).class("space-row", layer.enabled && "is-active").children(
             h.button
               .class("space-row-main")
               .attr("type", "button")
-              .attr("title", `Switch to ${layer.name} space`)
+              .attr("title", `Switch to ${label} (${layer.name})`)
               .on("click", Msg.ViewLeafSolo({ id: layer.id, closePanel: true }))
               .children(
                 h.span.class("space-row-check", layer.enabled && "is-on").children(
                   layer.enabled ? icon(h, I.check, 12) : null,
                 ),
-                h.span.class("space-row-label is-mono").children(layer.name),
+                h.span.class("space-row-label").children(label),
               ),
-            h.button
-              .class("space-remove-btn")
-              .attr("type", "button")
-              .attr("aria-label", `Remove ${layer.name}`)
-              .attr("title", `Remove ${layer.name}`)
-              .on("click", Msg.RemoveLayer({ id: layer.id }))
-              .children(icon(h, I.close, 11)),
-          ),
-        ),
+          );
+        }),
+      ),
+      h.div.class("spaces-divider"),
+      h.div.class("spaces-list").children(
         h.button
           .class("space-action-row")
           .attr("type", "button")
           .on("click", Msg.OpenLibraryImport())
-          .children(icon(h, I.book, 13), "Open .leaf library…"),
-      ),
-      h.div.class("spaces-foot").children(
-        model.accountUserId
+          .children(icon(h, I.plus, 12), "Add space…"),
+        activeExternal
           ? h.button
-              .class("space-foot-btn")
+              .class("space-action-row is-danger")
               .attr("type", "button")
-              .on("click", Msg.SetScriptTab({ tab: "history" }))
-              .children(icon(h, I.refresh, 12), model.accountUserName ?? "route.bible")
-          : h.button
-              .class("space-foot-btn")
-              .attr("type", "button")
-              .on("click", Msg.AccountStartSignIn())
-              .children(icon(h, I.routeBible, 13), "Sign in"),
-        h.button
-          .class("space-foot-btn")
-          .attr("type", "button")
-          .on("click", Msg.StartBlankStudy())
-          .children("New blank"),
-        h.a.class("space-foot-btn").attr("href", "/landing").children("Landing"),
-        h.a.class("space-foot-btn").attr("href", "/docs").children("Docs"),
+              .on("click", Msg.RemoveLayer({ id: activeExternal.id }))
+              .children(icon(h, I.trash, 12), `Remove ${spaceDisplayName(activeExternal.name)}`)
+          : null,
       ),
     );
 }

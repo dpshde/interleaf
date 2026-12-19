@@ -2505,15 +2505,32 @@ assert(
     "Reader renders zero top switcher chrome or personal chapter starter during solo external space view, marking the Interleaf pill icon subtly instead",
   );
 
-  // Tapping the Interleaf icon opens the Spaces popover with My notes + loaded spaces
+  // Tapping the Interleaf icon opens the pure Spaces popover (clean names, Add space…, Remove active; zero account/docs bloat)
   const spacesOpenModel = step(openedSolo, { _tag: "TogglePanel", panel: "spaces" }).model;
   const spacesPopJson = JSON.stringify(App.view(spacesOpenModel, {}));
   assert(
     spacesOpenModel.openPanel === "spaces" &&
       spacesPopJson.includes("spaces-popover") &&
-      spacesPopJson.includes("geneva-rom.leaf") &&
-      spacesPopJson.includes("My notes"),
-    "Interleaf pill icon opens Spaces popover listing My notes and loaded .leaf spaces",
+      spacesPopJson.includes("Geneva Rom") &&
+      spacesPopJson.includes("My notes") &&
+      spacesPopJson.includes("Add space…") &&
+      spacesPopJson.includes("Remove Geneva Rom") &&
+      !spacesPopJson.includes("spaces-foot"),
+    "Interleaf pill icon opens pure Spaces popover with human names, Add space…, Remove active space, and zero duplicated account/docs links",
+  );
+
+  // Personal notes never sprout Send to buttons even when small external spaces are loaded
+  const personalVerseDock = {
+    ...openedSolo,
+    primaryEnabled: true,
+    layers: openedSolo.layers.map((l) => ({ ...l, enabled: false })),
+    selAnchor: "ROM.8.1",
+    selFocus: "ROM.8.1",
+  };
+  const personalDockJson = JSON.stringify(App.view(personalVerseDock, {}));
+  assert(
+    personalDockJson.includes("My personal study reflection.") && !personalDockJson.includes("Send to"),
+    "Personal study.leaf notes stay uncluttered and never show Send to buttons",
   );
 
   // Tapping a verse with an external note offers "Send to study.leaf" preserving author, source & tags

@@ -1235,16 +1235,23 @@ export interface SendTargetSpace {
   readonly name: string;
 }
 
+export function spaceDisplayName(filename: string): string {
+  const stem = filename.trim().replace(/\.leaf$/i, "");
+  const words = stem
+    .split(/[-_\s]+/)
+    .filter((w) => w.length > 0)
+    .map((w) => (w.length <= 4 && w === w.toUpperCase() && /[A-Z]/.test(w) ? w : w[0].toUpperCase() + w.slice(1)));
+  return words.length > 0 ? words.join(" ") : filename;
+}
+
 export function sendTargetSpaces(
   layers: readonly OverlayLayer[],
   excludeSourceFile?: string | null,
 ): readonly SendTargetSpace[] {
   const originNorm = excludeSourceFile?.trim().toLowerCase() ?? "";
   const isOriginPrimary = !originNorm || originNorm === PRIMARY_FILE_NAME || originNorm === "study.leaf";
-  const targets: SendTargetSpace[] = [];
-  if (!isOriginPrimary) {
-    targets.push({ id: "__primary__", name: "study.leaf" });
-  }
+  if (isOriginPrimary) return [];
+  const targets: SendTargetSpace[] = [{ id: "__primary__", name: "study.leaf" }];
   for (const l of layers) {
     if (l.source.length <= LARGE_LAYER_SCOPE_THRESHOLD && l.name.toLowerCase() !== originNorm) {
       targets.push({ id: l.id, name: l.name });
