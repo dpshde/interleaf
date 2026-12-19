@@ -533,4 +533,54 @@ enum SpaceGrouping {
 
         return groups
     }
+
+    static let quickPickerLimit = 3
+
+    /// Returns at most `limit` most-recently-used external spaces for the minimal
+    /// Liquid Glass quick picker, always guaranteeing an active external space is shown.
+    static func quickPickerSpaces(from layers: [OverlayLayer], limit: Int = quickPickerLimit) -> [OverlayLayer] {
+        guard layers.count > limit else { return layers }
+        let sliced = Array(layers.prefix(limit))
+        if !sliced.contains(where: \.enabled),
+           let active = layers.first(where: \.enabled) {
+            return [active] + Array(sliced.prefix(max(0, limit - 1)))
+        }
+        return sliced
+    }
+
+    /// Concise human-readable label for a space inside the minimal quick picker.
+    static func quickSpaceLabel(filename: String, catalog: LeafLibraryCatalog?) -> String {
+        let stem = filename
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: #"\.leaf$"#, with: "", options: [.regularExpression, .caseInsensitive])
+            .lowercased()
+        if let catalog {
+            for pack in catalog.packs {
+                let normId = pack.id.replacingOccurrences(of: "_", with: "-").lowercased()
+                if stem == normId { return pack.shortTitle }
+                let prefix = normId + "-"
+                if stem.hasPrefix(prefix) {
+                    let tail = String(stem.dropFirst(prefix.count)).uppercased()
+                    if pack.books?[tail] != nil || BibleCanon.bookByCode[tail] != nil {
+                        let bookName = BibleCanon.bookByCode[tail]?.name ?? tail
+                        return "\(pack.shortTitle) · \(bookName)"
+                    }
+                }
+            }
+        }
+        let cleaned = filename
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: #"\.leaf$"#, with: "", options: [.regularExpression, .caseInsensitive])
+        let words = cleaned
+            .split(whereSeparator: { $0 == "-" || $0 == "_" || $0.isWhitespace })
+            .map { part -> String in
+                let s = String(part)
+                if s.count <= 4 && s == s.uppercased() && s.rangeOfCharacter(from: .letters) != nil {
+                    return s
+                }
+                return s.prefix(1).uppercased() + s.dropFirst()
+            }
+        let joined = words.joined(separator: " ")
+        return joined.isEmpty ? filename : joined
+    }
 }

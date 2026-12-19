@@ -564,3 +564,46 @@ export function groupLoadedSpaces(
 
   return groups;
 }
+
+export const QUICK_SPACES_LIMIT = 3;
+
+/**
+ * Returns at most `limit` most-recently-used external spaces for the minimal quick
+ * picker on the Interleaf pill icon, always guaranteeing an active external space is
+ * included even if persisted before MRU ordering existed.
+ */
+export function quickPickerSpaces<T extends SpaceLayerLike>(
+  layers: readonly T[],
+  limit = QUICK_SPACES_LIMIT,
+): readonly T[] {
+  if (layers.length <= limit) return layers;
+  const sliced = layers.slice(0, limit);
+  if (!sliced.some((l) => l.enabled)) {
+    const active = layers.find((l) => l.enabled);
+    if (active) {
+      return [active, ...sliced.slice(0, limit - 1)];
+    }
+  }
+  return sliced;
+}
+
+/** Concise human-readable label for a space inside the minimal quick picker. */
+export function quickSpaceLabel(filename: string, catalog: LibraryCatalog | null): string {
+  const stem = filename.trim().replace(/\.leaf$/i, "").toLowerCase();
+  if (catalog) {
+    const booksMap = canonicalBookIndexMap();
+    for (const pack of catalog.packs) {
+      const normId = pack.id.replace(/_/g, "-").toLowerCase();
+      if (stem === normId) return pack.shortTitle;
+      const prefix = `${normId}-`;
+      if (stem.startsWith(prefix)) {
+        const tail = stem.slice(prefix.length).toUpperCase();
+        if (pack.books?.[tail] || booksMap.has(tail)) {
+          const bookName = booksMap.get(tail)?.name ?? tail;
+          return `${pack.shortTitle} · ${bookName}`;
+        }
+      }
+    }
+  }
+  return formatSpaceTitle(filename);
+}

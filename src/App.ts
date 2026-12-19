@@ -89,7 +89,7 @@ import {
   renderScriptDrawer,
   scriptDrawerHandlers,
 } from "./app/script-drawer";
-import { renderSpacesSheet } from "./app/script-import-export";
+import { renderSpacesQuickPicker, renderSpacesSheet } from "./app/script-import-export";
 import { renderSyncHistoryTab, syncHandlers } from "./app/sync";
 import { engraverHandlers, renderEngraverModal } from "./app/engraver-modal";
 import { loadSavedEngraveOptions } from "./engrave/model";
@@ -817,6 +817,7 @@ export const App = AppDef.make({
             .class(
               "float-dock",
               (model.openPanel === "spaces" ||
+                model.openPanel === "spaces-sheet" ||
                 model.openPanel === "chapter" ||
                 model.openPanel === "display" ||
                 model.openPanel === "script") &&
@@ -848,11 +849,14 @@ export const App = AppDef.make({
                   return h.button
                     .class(
                       "pill-brand-link",
-                      model.openPanel === "spaces" && "is-open",
+                      (model.openPanel === "spaces" || model.openPanel === "spaces-sheet") && "is-open",
                       hasExternalSpace && "is-alt-space",
                     )
                     .attr("type", "button")
-                    .attr("aria-expanded", model.openPanel === "spaces" ? "true" : "false")
+                    .attr(
+                      "aria-expanded",
+                      model.openPanel === "spaces" || model.openPanel === "spaces-sheet" ? "true" : "false",
+                    )
                     .attr(
                       "aria-label",
                       hasExternalSpace
@@ -971,7 +975,10 @@ export const App = AppDef.make({
                   .children(isRaw ? bookOpenIcon(h, 16) : icon(h, I.code, 16));
               })(),
 
-        // Unified Searchable Spaces Sheet (Spaces + Open .leaf Library, tied to the Interleaf icon)
+        // Minimal bounded Spaces quick picker (My notes + up to 3 recent + All Spaces…)
+        renderSpacesQuickPicker(h, model),
+
+        // Dedicated Searchable Spaces Sheet (Spaces + Open .leaf Library)
         renderSpacesSheet(h, model),
 
         // Compact floating Navigation Popover (Book grid -> Chapter grid)
@@ -1221,6 +1228,7 @@ export const App = AppDef.make({
 
       // Transparent outside-click catcher for floating popovers (zero dimming of Scripture)
       model.openPanel === "spaces" ||
+      model.openPanel === "spaces-sheet" ||
       model.openPanel === "chapter" ||
       model.openPanel === "display" ||
       model.openPanel === "script" ||

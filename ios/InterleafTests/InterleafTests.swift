@@ -2250,6 +2250,14 @@ by human:dylan
         XCTAssertEqual(searched.count, 1)
         XCTAssertEqual(searched[0].works[0].entries.map(\.name), ["geneva-rom.leaf"])
 
+        // Minimal Liquid Glass quick picker caps to 3 spaces, guarantees active space, and formats clean labels
+        let quickCapped = SpaceGrouping.quickPickerSpaces(from: groupedInput)
+        XCTAssertEqual(quickCapped.count, 3)
+        XCTAssertEqual(quickCapped.first?.id, "layer:epsilon.leaf")
+        XCTAssertEqual(SpaceGrouping.quickSpaceLabel(filename: "geneva-rom.leaf", catalog: sampleCatalog), "Geneva 1599 · Romans")
+        XCTAssertEqual(SpaceGrouping.quickSpaceLabel(filename: "geneva.leaf", catalog: sampleCatalog), "Geneva 1599")
+        XCTAssertEqual(SpaceGrouping.quickSpaceLabel(filename: "spurious.leaf", catalog: nil), "Spurious")
+
         // MRU ordering promotes switched space to index 0
         store.layers = groupedInput
         store.viewLeafSolo(id: "layer:gamma.leaf")

@@ -21,6 +21,8 @@ import {
   fullWorkOptionLabel,
   groupLoadedSpaces,
   pickDefaultBookForPack,
+  quickPickerSpaces,
+  quickSpaceLabel,
   resolvePackSelection,
   type LibraryCatalog,
   type LibraryPack,
@@ -2360,13 +2362,13 @@ assert(
     "Reader margin/inline notes render clickable https URLs opening in a new tab",
   );
 
-  // Unified Spaces sheet & Open .leaf Library state transitions
+  // Dedicated Spaces sheet & Open .leaf Library state transitions
   const openLibStep = step(rawUrlModel, { _tag: "OpenLibraryImport" });
   assert(
-    openLibStep.model.openPanel === "spaces" &&
+    openLibStep.model.openPanel === "spaces-sheet" &&
       openLibStep.model.spacesTab === "library" &&
       openLibStep.model.pasteImportOpen === false,
-    "OpenLibraryImport opens the unified Spaces sheet directly on the Library tab",
+    "OpenLibraryImport opens the dedicated Spaces sheet directly on the Library tab",
   );
   const catLibStep = step(openLibStep.model, { _tag: "SetLibraryCategory", category: "creeds" });
   const qLibStep = step(catLibStep.model, { _tag: "SetLibraryQuery", query: "westminster" });
@@ -2462,7 +2464,7 @@ assert(
     currentChapter: "ROM.8",
     visibleChapters: ["ROM.8", "ROM.9"],
     viewMode: "reader" as const,
-    openPanel: "spaces" as const,
+    openPanel: "spaces-sheet" as const,
     spacesTab: "library" as const,
   };
   const openedSolo = step(soloBase, {
@@ -2506,24 +2508,36 @@ assert(
     "Reader renders zero top switcher chrome or personal chapter starter during solo external space view, marking the Interleaf pill icon subtly instead",
   );
 
-  // Tapping the Interleaf icon opens the unified searchable Spaces sheet (pinned My notes, auto-grouped spaces, Library tab, zero flat popover)
+  // Tapping the Interleaf icon opens the minimal bounded quick picker, linking to the dedicated Spaces sheet
   const spacesOpenModel = step(openedSolo, { _tag: "TogglePanel", panel: "spaces" }).model;
-  const spacesSheetJson = JSON.stringify(App.view(spacesOpenModel, {}));
+  const quickPickerJson = JSON.stringify(App.view(spacesOpenModel, {}));
   assert(
     spacesOpenModel.openPanel === "spaces" &&
-      spacesOpenModel.spacesTab === "spaces" &&
+      quickPickerJson.includes("spaces-quick-picker") &&
+      quickPickerJson.includes("My notes") &&
+      quickPickerJson.includes("Geneva Rom") &&
+      quickPickerJson.includes("All Spaces…") &&
+      !quickPickerJson.includes("spaces-search-input"),
+    "Interleaf pill icon opens minimal bounded quick picker with My notes, recent spaces, and All Spaces… button",
+  );
+
+  // Opening the dedicated searchable Spaces sheet from the quick picker
+  const dedicatedSheetModel = step(spacesOpenModel, { _tag: "OpenSpacesSheet", tab: "spaces" }).model;
+  const spacesSheetJson = JSON.stringify(App.view(dedicatedSheetModel, {}));
+  assert(
+    dedicatedSheetModel.openPanel === "spaces-sheet" &&
+      dedicatedSheetModel.spacesTab === "spaces" &&
       spacesSheetJson.includes("spaces-sheet") &&
       spacesSheetJson.includes("spaces-search-input") &&
       spacesSheetJson.includes("My notes") &&
       spacesSheetJson.includes("Personal") &&
       spacesSheetJson.includes("Geneva Rom") &&
       spacesSheetJson.includes("Library") &&
-      spacesSheetJson.includes("Local & Imported") &&
-      !spacesSheetJson.includes("spaces-popover"),
-    "Interleaf pill icon opens unified searchable Spaces sheet with pinned My notes, grouped spaces, and Library tab",
+      spacesSheetJson.includes("Local & Imported"),
+    "OpenSpacesSheet opens the dedicated searchable, auto-grouped Spaces sheet with pinned My notes and Library tab",
   );
 
-  // Auto-grouping collapses multi-shard works & bounds large categories to 4 visible works with disclosure
+  // Quick picker stays hard-capped at 3 recent spaces even with 8 loaded spaces and always keeps active space visible
   const sampleCatalog: LibraryCatalog = {
     version: 1,
     bucket: "interleaf-library",
@@ -2541,6 +2555,21 @@ assert(
     { id: "layer:delta.leaf", name: "delta.leaf", source: personalStudySrc, enabled: false },
     { id: "layer:epsilon.leaf", name: "epsilon.leaf", source: personalStudySrc, enabled: true },
   ];
+  const quickCapped = quickPickerSpaces(manyLayers);
+  assert(
+    quickCapped.length === 3 &&
+      quickCapped[0].id === "layer:epsilon.leaf" &&
+      quickSpaceLabel("geneva-rom.leaf", sampleCatalog) === "Geneva 1599 · Romans" &&
+      quickSpaceLabel("geneva.leaf", sampleCatalog) === "Geneva 1599",
+    "quickPickerSpaces caps the quick picker at 3 spaces while keeping the active space visible and formatting clean labels",
+  );
+  const cappedQuickJson = JSON.stringify(App.view({ ...spacesOpenModel, layers: manyLayers }, {}));
+  assert(
+    cappedQuickJson.includes("All Spaces (8)…") &&
+      cappedQuickJson.includes("Epsilon") &&
+      !cappedQuickJson.includes("Delta"),
+    "Quick picker renders capped count All Spaces (8)… and never dumps all 8 spaces as a flat list",
+  );
   const groupedPreview = groupLoadedSpaces(manyLayers, sampleCatalog, "", new Set());
   const localGrp = groupedPreview.find((g) => g.id === "local");
   const studyGrp = groupedPreview.find((g) => g.id === "study-notes");

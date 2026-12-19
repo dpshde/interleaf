@@ -14,6 +14,9 @@ import {
   type LibraryPack,
   orderedPackBookCodes,
   pickDefaultBookForPack,
+  QUICK_SPACES_LIMIT,
+  quickPickerSpaces,
+  quickSpaceLabel,
   resolveLibraryUrl,
   resolvePackSelection,
   SPACE_GROUP_PREVIEW_LIMIT,
@@ -92,6 +95,7 @@ export type ScriptImportExportMsgTag =
   | "SubmitPasteImport"
   | "OpenLibraryImport"
   | "CloseLibraryImport"
+  | "OpenSpacesSheet"
   | "SetSpacesTab"
   | "ToggleSpacesGroup"
   | "LibraryCatalogLoaded"
@@ -270,8 +274,9 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
   OpenLibraryImport: ($) => {
     const hasCatalog = Boolean(getCachedLibraryCatalog());
     const next = $.evolve({
-      openPanel: "spaces",
+      openPanel: "spaces-sheet",
       spacesTab: "library",
+      spacesExpandedGroups: [],
       libraryLoading: !hasCatalog,
       libraryReady: hasCatalog,
       libraryError: null,
@@ -288,9 +293,28 @@ export const scriptImportExportHandlers: AppHandlerMap<ScriptImportExportMsgTag>
   },
   CloseLibraryImport: ($) =>
     $.evolve({
-      openPanel: $.model.openPanel === "spaces" ? "none" : $.model.openPanel,
+      openPanel: $.model.openPanel === "spaces" || $.model.openPanel === "spaces-sheet" ? "none" : $.model.openPanel,
       libraryDownloadingId: null,
     }),
+  OpenSpacesSheet: ($, { tab }) => {
+    const hasCatalog = Boolean(getCachedLibraryCatalog());
+    const resolvedTab = tab ?? ($.model.layers.length === 0 ? "library" : "spaces");
+    const next = $.evolve({
+      openPanel: "spaces-sheet",
+      spacesTab: resolvedTab,
+      spacesExpandedGroups: [],
+      libraryQuery: "",
+      libraryLoading: !hasCatalog,
+      libraryReady: hasCatalog,
+      libraryError: null,
+    });
+    if (hasCatalog) return next;
+    return next.run(
+      LoadLibraryCatalog.make({}).pipe(
+        Command.map((res) => Msg.LibraryCatalogLoaded({ ok: res.ok, error: res.error })),
+      ),
+    );
+  },
   SetSpacesTab: ($, { tab }) => {
     const hasCatalog = Boolean(getCachedLibraryCatalog());
     const next = $.evolve({
@@ -1015,8 +1039,71 @@ export function renderPendingImportBar(
   );
 }
 
-export function renderSpacesSheet(h: Html.H<Msg>, model: Model) {
+export function renderSpacesQuickPicker(h: Html.H<Msg>, model: Model) {
   if (model.openPanel !== "spaces") return null;
+  const catalog = getCachedLibraryCatalog();
+  const enabledLayers = model.layers.filter((l) => l.enabled);
+  const effectivePrimary = model.primaryEnabled || enabledLayers.length === 0;
+  const isPrimarySolo = effectivePrimary && enabledLayers.length === 0;
+  const recentSpaces = quickPickerSpaces(model.layers);
+  const allSpacesLabel =
+    model.layers.length === 0
+      ? "Spaces & Library…"
+      : model.layers.length > QUICK_SPACES_LIMIT
+        ? `All Spaces (${model.layers.length})…`
+        : "All Spaces…";
+
+  return h.div
+    .class("popover-card spaces-quick-picker")
+    .attr("role", "dialog")
+    .attr("aria-label", "Quick spaces picker")
+    .children(
+      h.div.class("spaces-quick-list").children(
+        h.div.class("space-row", isPrimarySolo && "is-active").children(
+          h.button
+            .class("space-row-main space-quick-btn")
+            .attr("type", "button")
+            .attr("title", "Switch to My notes (study.leaf)")
+            .on("click", Msg.ViewLeafSolo({ id: PRIMARY_LEAF_ID, closePanel: true }))
+            .children(
+              h.span.class("space-row-check", effectivePrimary && "is-on").children(
+                effectivePrimary ? icon(h, I.check, 12) : null,
+              ),
+              h.span.class("space-row-label").children("My notes"),
+            ),
+        ),
+        ...recentSpaces.map((layer) => {
+          const label = quickSpaceLabel(layer.name, catalog);
+          return h.div.key(layer.id).class("space-row", layer.enabled && "is-active").children(
+            h.button
+              .class("space-row-main space-quick-btn")
+              .attr("type", "button")
+              .attr("title", `Switch to ${label} (${layer.name})`)
+              .on("click", Msg.ViewLeafSolo({ id: layer.id, closePanel: true }))
+              .children(
+                h.span.class("space-row-check", layer.enabled && "is-on").children(
+                  layer.enabled ? icon(h, I.check, 12) : null,
+                ),
+                h.span.class("space-row-label").children(label),
+              ),
+          );
+        }),
+      ),
+      h.div.class("spaces-quick-divider"),
+      h.button
+        .class("space-quick-all-btn")
+        .attr("type", "button")
+        .on("click", Msg.OpenSpacesSheet({ tab: model.layers.length === 0 ? "library" : "spaces" }))
+        .children(
+          icon(h, I.book, 12),
+          h.span.class("space-row-label").children(allSpacesLabel),
+          icon(h, I.chevRight, 11),
+        ),
+    );
+}
+
+export function renderSpacesSheet(h: Html.H<Msg>, model: Model) {
+  if (model.openPanel !== "spaces-sheet") return null;
   const catalog = getCachedLibraryCatalog();
   const currentBook = model.currentChapter.split(".")[0]?.toUpperCase() || "ROM";
   const q = model.libraryQuery.trim().toLowerCase();

@@ -110,7 +110,9 @@ export type ShellMsgTag = "TogglePanel" | "SetViewMode" | "RawEscape" | "SetDock
 
 export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
   TogglePanel: ($, { panel }) => {
-    const next: Panel = $.model.openPanel === panel ? "none" : panel;
+    const isClosingSpaces =
+      panel === "spaces" && ($.model.openPanel === "spaces" || $.model.openPanel === "spaces-sheet");
+    const next: Panel = isClosingSpaces || $.model.openPanel === panel ? "none" : panel;
     resetPillScrollState(false);
     const hasCatalog = Boolean(getCachedLibraryCatalog());
     const step = $.evolve({
@@ -118,7 +120,7 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
       pillHidden: false,
       chapterPickerBook: null,
       ...(next === "script" ? { scriptTab: "source" as const } : {}),
-      ...(next === "spaces"
+      ...(next === "spaces" || next === "spaces-sheet"
         ? {
             spacesTab: "spaces" as const,
             spacesExpandedGroups: [],
@@ -137,7 +139,7 @@ export const shellHandlers: AppHandlerMap<ShellMsgTag> = {
       filterSearch: "",
     });
     const cmds: AppCmd[] = [];
-    if (next === "spaces" && !hasCatalog) {
+    if ((next === "spaces" || next === "spaces-sheet") && !hasCatalog) {
       cmds.push(
         LoadLibraryCatalog.make({}).pipe(
           Command.map((res) => Msg.LibraryCatalogLoaded({ ok: res.ok, error: res.error })),
